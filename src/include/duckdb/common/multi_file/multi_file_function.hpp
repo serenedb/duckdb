@@ -9,11 +9,13 @@
 #pragma once
 
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
+#include "duckdb/parallel/lookup_tasks.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -74,6 +76,9 @@ struct MultiFileReaderInterface {
 	virtual MultiFileReadAhead GetReadAheadType(const MultiFileBindData &bind_data) const {
 		return MultiFileReadAhead::NONE;
 	}
+	virtual bool SupportsLookup(const MultiFileBindData &bind_data, TableFunctionLookupInfo &info) const {
+		return false;
+	}
 	virtual shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
 	                                                BaseUnionData &union_data,
 	                                                const MultiFileBindData &bind_data_p) = 0;
@@ -118,6 +123,8 @@ public:
 		get_partition_info = MultiFileGetPartitionInfo;
 		get_virtual_columns = MultiFileGetVirtualColumns;
 		get_metrics = MultiFileGetMetrics;
+		supports_lookup = MultiFileSupportsLookup;
+		get_lookup_function = MultiFileGetLookupFunction;
 		MultiFileReader::AddParameters(*this, parameters);
 	}
 
@@ -361,7 +368,8 @@ public:
 	static ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data, const MultiFileBindData &bind_data,
 	                                             const vector<ColumnIndex> &global_column_ids,
 	                                             optional_ptr<TableFilterSet> table_filters, ClientContext &context,
-	                                             optional_idx file_idx, MultiFileGlobalState &global_state) {
+	                                             optional_idx file_idx, MultiFileGlobalState &global_state,
+	                                             bool create_file_filter = true) {
 		auto &reader = *reader_data.reader;
 		// Mark the file in the file list we are scanning here
 		reader.file_list_idx = file_idx;
@@ -372,7 +380,7 @@ public:
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
 		auto result = bind_data.multi_file_reader->InitializeReader(
 		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
-		if (result == ReaderInitializeType::INITIALIZED && !reader.deletion_filter) {
+		if (result == ReaderInitializeType::INITIALIZED && create_file_filter && !reader.deletion_filter) {
 			// the file list can describe the rows of a file to scan with its options
 			reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);
 		}
@@ -629,8 +637,13 @@ public:
 	static void InitializeDecodeChunk(ClientContext &context, MultiFileLocalState &lstate,
 	                                  MultiFileGlobalState &gstate) {
 		auto &job = *lstate.job;
-		auto &reader = *job.reader;
-		auto &reader_data = *job.reader_data;
+		InitializeDecodeChunk(context, *job.reader, *job.reader_data, gstate, lstate.scan_chunk, lstate.executor);
+		lstate.scan_chunk_file_index = job.file_index;
+	}
+
+	static void InitializeDecodeChunk(ClientContext &context, BaseFileReader &reader, MultiFileReaderData &reader_data,
+	                                  MultiFileGlobalState &gstate, DataChunk &scan_chunk,
+	                                  ExpressionExecutor &executor) {
 		auto &projection_ids = gstate.projection_ids;
 
 		if (!reader_data.extra_columns.empty()) {
@@ -694,10 +707,9 @@ public:
 				}
 			}
 		}
-		lstate.scan_chunk.Destroy();
-		lstate.scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
+		scan_chunk.Destroy();
+		scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
 
-		auto &executor = lstate.executor;
 		executor.ClearExpressions();
 		if (!projection_ids.empty()) {
 			for (auto &id : projection_ids) {
@@ -708,7 +720,6 @@ public:
 				executor.AddExpression(*expr);
 			}
 		}
-		lstate.scan_chunk_file_index = job.file_index;
 	}
 
 	static MultiFileClaimResult ClaimNextJobInternal(ClientContext &context, const MultiFileBindData &bind_data,
@@ -934,6 +945,12 @@ public:
 		if (max_threads.IsValid()) {
 			result->max_threads = MinValue<idx_t>(result->max_threads, max_threads.GetIndex());
 		}
+		InitializeProjection(bind_data, input, result);
+		return std::move(result);
+	}
+
+	static void InitializeProjection(const MultiFileBindData &bind_data, TableFunctionInitInput &input,
+	                                 unique_ptr<MultiFileGlobalState> &result) {
 		bool require_extra_columns =
 		    result->multi_file_reader_state && result->multi_file_reader_state->RequiresExtraColumns();
 		if (input.CanRemoveFilterColumns() || require_extra_columns) {
@@ -960,7 +977,169 @@ public:
 				}
 			}
 		}
+	}
+
+	static bool MultiFileSupportsLookup(ClientContext &context, const LogicalGet &get, TableFunctionLookupInfo &info) {
+		auto &bind_data = get.bind_data->Cast<MultiFileBindData>();
+		if (IsEmptyResult(bind_data)) {
+			return false;
+		}
+		info.remote = FileSystem::IsRemoteFile(bind_data.file_list->GetFirstFile().path);
+		if (!bind_data.interface->SupportsLookup(bind_data, info) || get.function.get_multi_file_reader ||
+		    bind_data.file_options.hive_partitioning || bind_data.file_options.filename) {
+			return false;
+		}
+		auto &column_ids = get.GetColumnIds();
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			info.fetchable[i] = info.fetchable[i] && !column_ids[i].IsVirtualColumn();
+		}
+		return true;
+	}
+
+	static TableFunction MultiFileGetLookupFunction(ClientContext &context, const LogicalGet &source) {
+		TableFunction lookup;
+		lookup.init_global = MultiFileLookupInitGlobal;
+		lookup.init_local = MultiFileLookupInitLocal;
+		lookup.in_out_function = MultiFileLookup;
+		lookup.get_metrics = source.function.get_metrics;
+		return lookup;
+	}
+
+	static unique_ptr<GlobalTableFunctionState> MultiFileLookupInitGlobal(ClientContext &context,
+	                                                                      TableFunctionInitInput &input) {
+		auto &bind_data = input.bind_data->CastNoConst<MultiFileBindData>();
+		auto result = make_uniq<MultiFileGlobalState>(*bind_data.file_list);
+		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
+		result->multi_file_reader_state = bind_data.multi_file_reader->InitializeGlobalState(
+		    context, bind_data.file_options, bind_data.reader_bind, *bind_data.file_list, global_columns,
+		    input.column_indexes);
+		for (auto &file : bind_data.file_list->GetAllFiles()) {
+			result->readers.push_back(make_uniq<MultiFileReaderData>(file));
+		}
+		result->column_indexes = input.column_indexes;
+		result->filters = input.filters.get();
+		result->op = input.op;
+		result->global_state = bind_data.interface->InitializeGlobalState(context, bind_data, *result);
+		result->max_threads = TaskScheduler::QueryThreads(context);
+		InitializeProjection(bind_data, input, result);
 		return std::move(result);
+	}
+
+	static unique_ptr<LocalTableFunctionState>
+	MultiFileLookupInitLocal(ExecutionContext &context, TableFunctionInitInput &, GlobalTableFunctionState *) {
+		return make_uniq<MultiFileLookupLocalState>();
+	}
+
+	static MultiFileReaderData &GetLookupReader(ClientContext &context, const MultiFileBindData &bind_data,
+	                                            MultiFileGlobalState &gstate, idx_t file_index) {
+		lock_guard<mutex> guard(gstate.lock);
+		auto &reader_data = *gstate.readers[file_index];
+		if (reader_data.file_state == MultiFileFileState::UNOPENED) {
+			reader_data.reader = bind_data.multi_file_reader->CreateReader(
+			    context, *gstate.global_state, reader_data.file_to_be_opened, file_index, bind_data);
+			gstate.files_opened++;
+			if (InitializeReader(reader_data, bind_data, gstate.column_indexes, gstate.filters, context, file_index,
+			                     gstate, false) == ReaderInitializeType::SKIP_READING_FILE) {
+				reader_data.file_state = MultiFileFileState::SKIPPED;
+				reader_data.reader = nullptr;
+				return reader_data;
+			}
+			reader_data.reader->PrepareReader(context, *gstate.global_state);
+			reader_data.file_state = MultiFileFileState::OPEN;
+		}
+		return reader_data;
+	}
+
+	struct LookupOutput {
+		DataChunk &output;
+		std::span<idx_t> survivors;
+		idx_t found = 0;
+		mutex lock;
+	};
+
+	static void LookupFileGroup(ClientContext &context, MultiFileBindData &bind_data, MultiFileGlobalState &gstate,
+	                            MultiFileLookupLocalState &lstate, MultiFileLookupWorkspace &workspace,
+	                            const MultiFileLookupGroup &group, LookupOutput &result) {
+		auto &reader_data = GetLookupReader(context, bind_data, gstate, group.file_index);
+		if (!reader_data.reader) {
+			return;
+		}
+		auto &reader = *reader_data.reader;
+		if (workspace.scan_chunk_file_index != group.file_index) {
+			InitializeDecodeChunk(context, reader, reader_data, gstate, workspace.scan_chunk, workspace.executor);
+			workspace.scan_chunk_file_index = group.file_index;
+		}
+		const auto count = group.end - group.begin;
+		workspace.survivors.resize(count);
+		workspace.scan_chunk.Reset();
+		reader.Lookup(context, *gstate.global_state, *lstate.scan_states.at(group.file_index),
+		              std::span<const int64_t>(lstate.rows.data() + group.begin, count), workspace.survivors,
+		              workspace.scan_chunk);
+		const auto read = workspace.scan_chunk.size();
+		if (read == 0) {
+			return;
+		}
+		workspace.file_output.Reset();
+		workspace.file_output.SetChildCardinality(read);
+		bind_data.multi_file_reader->FinalizeChunk(context, bind_data, reader, reader_data, workspace.scan_chunk,
+		                                           workspace.file_output, workspace.executor,
+		                                           gstate.multi_file_reader_state);
+		lock_guard<mutex> guard(result.lock);
+		for (idx_t c = 0; c < result.output.ColumnCount(); c++) {
+			VectorOperations::Copy(workspace.file_output.data[c], result.output.data[c], read, 0, result.found);
+		}
+		for (idx_t r = 0; r < read; r++) {
+			result.survivors[result.found + r] = lstate.order[group.begin + workspace.survivors[r]];
+		}
+		result.found += read;
+	}
+
+	static OperatorResultType MultiFileLookup(ExecutionContext &context, TableFunctionInput &data, DataChunk &input,
+	                                          DataChunk &output) {
+		auto &bind_data = data.bind_data->CastNoConst<MultiFileBindData>();
+		auto &gstate = data.global_state->Cast<MultiFileGlobalState>();
+		auto &lstate = data.local_state->Cast<MultiFileLookupLocalState>();
+		const auto count = input.size();
+		const auto files = input.data[0].Values<idx_t>();
+		const auto rows = input.data[1].Values<int64_t>();
+		lstate.order.resize(count);
+		std::iota(lstate.order.begin(), lstate.order.end(), 0);
+		std::sort(lstate.order.begin(), lstate.order.end(), [&](idx_t a, idx_t b) {
+			const auto file_a = files[a].GetValue();
+			const auto file_b = files[b].GetValue();
+			return file_a != file_b ? file_a < file_b : rows[a].GetValue() < rows[b].GetValue();
+		});
+		lstate.rows.resize(count);
+		lstate.groups.clear();
+		for (idx_t i = 0; i < count; i++) {
+			const auto file_index = files[lstate.order[i]].GetValue();
+			lstate.rows[i] = rows[lstate.order[i]].GetValue();
+			if (lstate.groups.empty() || lstate.groups.back().file_index != file_index) {
+				lstate.groups.push_back({file_index, i, i});
+				auto &scan_state = lstate.scan_states[file_index];
+				if (!scan_state) {
+					scan_state = bind_data.interface->InitializeLocalState(context.client, *gstate.global_state);
+				}
+			}
+			lstate.groups.back().end = i + 1;
+		}
+		const auto tasks = MinValue<idx_t>(lstate.groups.size(), TaskScheduler::QueryThreads(context.client));
+		while (lstate.workspaces.size() < tasks) {
+			lstate.workspaces.push_back(make_uniq<MultiFileLookupWorkspace>(context.client, output.GetTypes()));
+		}
+		LookupOutput result {output, data.pk_survivors};
+		if (tasks <= 1) {
+			for (auto &group : lstate.groups) {
+				LookupFileGroup(context.client, bind_data, gstate, lstate, *lstate.workspaces[0], group, result);
+			}
+		} else {
+			RunLookupTasks(context.client, tasks, lstate.groups.size(), [&](idx_t task, idx_t group) {
+				LookupFileGroup(context.client, bind_data, gstate, lstate, *lstate.workspaces[task],
+				                lstate.groups[group], result);
+			});
+		}
+		output.SetCardinality(result.found);
+		return OperatorResultType::NEED_MORE_INPUT;
 	}
 
 	static OperatorPartitionData MultiFileGetPartitionData(ClientContext &context,
