@@ -3094,6 +3094,15 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 	D_ASSERT(!filters || state.scan_filters.size() == filters->ColumnFilterCount());
 
 	bool is_first_filter = true;
+	if (!state.lookup_rows.empty()) {
+		D_ASSERT(!deletion_filter);
+		state.sel.Initialize(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < state.lookup_rows.size(); i++) {
+			state.sel.set_index(i, state.lookup_rows[i]);
+		}
+		filter_count = state.lookup_rows.size();
+		is_first_filter = false;
+	}
 	if (deletion_filter) {
 		auto row_start = UnsafeNumericCast<row_t>(state.offset_in_group + state.group_offset);
 		filter_count = deletion_filter->Filter(row_start, scan_count, state.sel);
@@ -3245,7 +3254,7 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 	auto define_ptr = (uint8_t *)state.define_buf.GetCurrentLoc();
 	auto repeat_ptr = (uint8_t *)state.repeat_buf.GetCurrentLoc();
 
-	if (filters || deletion_filter) {
+	if (filters || deletion_filter || !state.lookup_rows.empty()) {
 		auto res = ProcessFilters(state, result, scan_count, define_ptr, repeat_ptr, log_prefetch);
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
 			// we must wait  on the payload I/O
@@ -3271,6 +3280,19 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 	state.offset_in_group += scan_count;
 	state.resuming_payload = false;
 	return SourceResultType::HAVE_MORE_OUTPUT;
+}
+
+void ParquetReader::SkipRows(ParquetReaderScanState &state, idx_t num_rows) {
+	if (num_rows == 0) {
+		return;
+	}
+	// Skip in each projected column reader (walks page headers, no decompress) and advance the in-group
+	// cursor so the next Process() decodes from the new position.
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		auto col_idx = MultiFileLocalIndex(i);
+		state.GetColumnReader(col_idx).Skip(num_rows);
+	}
+	state.offset_in_group += num_rows;
 }
 
 } // namespace duckdb

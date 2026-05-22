@@ -129,6 +129,13 @@ void ColumnBindingResolver::VisitOperator(LogicalOperator &op) {
 		types = op.types;
 		return;
 	}
+	case LogicalOperatorType::LOGICAL_LOOKUP_JOIN: {
+		VisitOperator(*op.children[0]);
+		VisitOperatorExpressions(op);
+		VisitOperator(*op.children[1]);
+		SetBindings(op.GetColumnBindings(), op.types);
+		return;
+	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN: {
 		// ANY join, this join is different because we evaluate the expression on the bindings of BOTH join sides at
 		// once i.e. we set the bindings first to the full bindings of both children, and then resolve the expressions

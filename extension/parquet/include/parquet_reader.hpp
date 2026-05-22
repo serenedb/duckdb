@@ -239,6 +239,7 @@ public:
 	//! Set while resuming payload-column decode after the filter-column I/O blocked (vs a fresh row-group pass)
 	bool resuming_payload = false;
 	SelectionVector sel;
+	std::span<const sel_t> lookup_rows;
 
 	ResizeableBuffer define_buf;
 	ResizeableBuffer repeat_buf;
@@ -426,6 +427,11 @@ public:
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
 	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
+	//! Skip `num_rows` forward in the currently-open row group WITHOUT decoding them -- each column reader
+	//! walks page headers (ColumnReader::Skip) instead of decompressing -- and advance offset_in_group. Lets
+	//! the lookup jump straight to a target row's vector rather than decoding every intervening row, like the
+	//! native storage lookup's skip-to-vector. Only valid on the no-filter scan path (dense decode).
+	void SkipRows(ParquetReaderScanState &state, idx_t num_rows);
 	double GetProgressInFile(ClientContext &context) override;
 	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
