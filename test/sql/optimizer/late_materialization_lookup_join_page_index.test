@@ -1,0 +1,109 @@
+# name: test/sql/optimizer/late_materialization_lookup_join_page_index.test
+# description: A LOOKUP_JOIN reads only the pages of the looked up rows from a Parquet file with a page index
+# group: [optimizer]
+
+require parquet
+
+require vector_size 2048
+
+statement ok
+CREATE TABLE data AS
+	SELECT range AS id, (range IN (50001, 150002, 250003))::INTEGER AS k,
+	       CASE WHEN range BETWEEN 20480 AND 22527 OR range BETWEEN 61440 AND 63487 THEN 0 ELSE 1 END AS r,
+	       'p' || (range % 5000)::VARCHAR AS payload, 'str_' || lpad(range::VARCHAR, 6, '0') AS s
+	FROM range(300000);
+
+statement ok
+COPY data TO '{TEST_DIR}/lj_page_index.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET enable_external_file_cache = false;
+
+statement ok
+SET parquet_prefetch_column_gap = 16384;
+
+statement ok
+CREATE MACRO bytes_read() AS (SELECT coalesce(sum(bytes), 0) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND parse_filename(path) = 'lj_page_index.parquet');
+
+statement ok
+CREATE MACRO largest_read() AS (SELECT coalesce(max(bytes), 0) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND parse_filename(path) = 'lj_page_index.parquet');
+
+query II
+EXPLAIN SELECT id, payload, s FROM '{TEST_DIR}/lj_page_index.parquet' ORDER BY k DESC LIMIT 3;
+----
+physical_plan	<REGEX>:.*LOOKUP_JOIN.*TOP_N.*
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query III rowsort
+SELECT id, payload, s FROM '{TEST_DIR}/lj_page_index.parquet' ORDER BY k DESC LIMIT 3;
+----
+150002	p2	str_150002
+250003	p3	str_250003
+50001	p1	str_050001
+
+statement ok
+CALL disable_logging();
+
+statement ok
+CREATE TABLE with_index AS SELECT bytes_read() AS bytes, largest_read() AS largest;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SET parquet_use_page_index = false;
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query III rowsort
+SELECT id, payload, s FROM '{TEST_DIR}/lj_page_index.parquet' ORDER BY k DESC LIMIT 3;
+----
+150002	p2	str_150002
+250003	p3	str_250003
+50001	p1	str_050001
+
+statement ok
+CALL disable_logging();
+
+statement ok
+CREATE TABLE without_index AS SELECT bytes_read() AS bytes, largest_read() AS largest;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SET parquet_use_page_index = true;
+
+query II
+SELECT with_index.bytes * 2 < without_index.bytes, with_index.largest < 1000000 FROM with_index, without_index;
+----
+true	true
+
+statement ok
+SET late_materialization_lookup_max_rows = 10000;
+
+query II
+EXPLAIN SELECT id, payload, s FROM '{TEST_DIR}/lj_page_index.parquet' ORDER BY r, id LIMIT 4096;
+----
+physical_plan	<REGEX>:.*LOOKUP_JOIN.*TOP_N.*
+
+query IIII
+SELECT count(*), min(id), max(id), bool_and(payload = 'p' || (id % 5000)::VARCHAR AND s = 'str_' || lpad(id::VARCHAR, 6, '0'))
+FROM (SELECT id, payload, s FROM '{TEST_DIR}/lj_page_index.parquet' ORDER BY r, id LIMIT 4096);
+----
+4096	20480	63487	true
+
+statement ok
+SET parquet_use_page_index = false;
+
+query IIII
+SELECT count(*), min(id), max(id), bool_and(payload = 'p' || (id % 5000)::VARCHAR AND s = 'str_' || lpad(id::VARCHAR, 6, '0'))
+FROM (SELECT id, payload, s FROM '{TEST_DIR}/lj_page_index.parquet' ORDER BY r, id LIMIT 4096);
+----
+4096	20480	63487	true

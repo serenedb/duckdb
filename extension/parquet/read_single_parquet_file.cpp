@@ -9,6 +9,9 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include <algorithm>
+#include <numeric>
+
 namespace duckdb {
 
 //! Bind data of read_single_parquet_file - the single file that is read, and how it is read
@@ -98,6 +101,9 @@ public:
 
 struct ReadSingleParquetFileLocalState : public LocalTableFunctionState {
 	ParquetReadLocalState state;
+	unique_ptr<ParquetLookupCursor> lookup;
+	vector<idx_t> lookup_order;
+	vector<int64_t> lookup_rows;
 	//! Whether our caller claims the row groups we read - see table_function_claim_batch_t
 	bool claimed_externally = false;
 	//! Whether this thread holds a row group that it has not finished scanning
@@ -386,6 +392,53 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 	}
 }
 
+static void ReadSingleParquetFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
+	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	auto &reader = *gstate.reader;
+	if (!lstate.lookup) {
+		vector<idx_t> output_to_scan_col(output.ColumnCount());
+		std::iota(output_to_scan_col.begin(), output_to_scan_col.end(), 0);
+		lstate.lookup =
+		    make_uniq<ParquetLookupCursor>(context, reader, output.GetTypes(), std::move(output_to_scan_col));
+	}
+	ParquetLookupRows(context, reader, gstate.state, *lstate.lookup, input.pk_lookups, input.pk_survivors, output);
+}
+
+static OperatorResultType ReadSingleParquetFileLookupRows(ExecutionContext &context, TableFunctionInput &data,
+                                                          DataChunk &input, DataChunk &output) {
+	auto &lstate = data.local_state->Cast<ReadSingleParquetFileLocalState>();
+	const auto count = input.size();
+	const auto rows = input.data[0].Values<int64_t>();
+	lstate.lookup_order.resize(count);
+	std::iota(lstate.lookup_order.begin(), lstate.lookup_order.end(), 0);
+	std::sort(lstate.lookup_order.begin(), lstate.lookup_order.end(),
+	          [&](idx_t a, idx_t b) { return rows[a].GetValue() < rows[b].GetValue(); });
+	lstate.lookup_rows.resize(count);
+	for (idx_t i = 0; i < count; i++) {
+		lstate.lookup_rows[i] = rows[lstate.lookup_order[i]].GetValue();
+	}
+	data.pk_lookups = std::span<const int64_t>(lstate.lookup_rows.data(), count);
+	ReadSingleParquetFileLookup(context.client, data, output);
+	for (idx_t r = 0; r < output.size(); r++) {
+		data.pk_survivors[r] = lstate.lookup_order[data.pk_survivors[r]];
+	}
+	return OperatorResultType::NEED_MORE_INPUT;
+}
+
+static bool ReadSingleParquetFileSupportsLookup(ClientContext &, const LogicalGet &, TableFunctionLookupInfo &) {
+	return true;
+}
+
+static TableFunction ReadSingleParquetFileGetLookupFunction(ClientContext &, const LogicalGet &source) {
+	TableFunction lookup;
+	lookup.init_global = ReadSingleParquetFileInitGlobal;
+	lookup.init_local = ReadSingleParquetFileInitLocal;
+	lookup.in_out_function = ReadSingleParquetFileLookupRows;
+	lookup.get_metrics = source.function.get_metrics;
+	return lookup;
+}
+
 static double ReadSingleParquetFileProgress(ClientContext &context, const FunctionData *bind_data,
                                             const GlobalTableFunctionState *global_state) {
 	if (!global_state) {
@@ -583,6 +636,8 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.projection_pushdown = true;
 	read_parquet.late_materialization = true;
 	read_parquet.get_row_id_columns = ReadSingleParquetFileRowIdColumns;
+	read_parquet.supports_lookup = ReadSingleParquetFileSupportsLookup;
+	read_parquet.get_lookup_function = ReadSingleParquetFileGetLookupFunction;
 	read_parquet.filter_pushdown = true;
 	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
 	read_parquet.filter_prune = false;
@@ -602,6 +657,7 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;
 	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
+	settings.lookup = ReadSingleParquetFileLookup;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file
 	settings.reuses_local_state = true;
 	settings.reports_bytes_scanned = true;
