@@ -42,7 +42,7 @@ struct ParquetRowGroupPageIndex {
 	ArenaAllocator arena {Allocator::DefaultAllocator()};
 	//! The OffsetIndex per column chunk of the row group (empty entries for chunks without one)
 	vector<unique_ptr<duckdb_parquet::OffsetIndex>> offset_indexes;
-	//! The rows of the row group that may match the filters, sorted and non-overlapping
+	//! The rows of the row group that may match the filters and are looked up, sorted and non-overlapping
 	vector<ParquetPageRowRange> row_ranges;
 
 	void Reset() {
