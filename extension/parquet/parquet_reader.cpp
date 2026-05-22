@@ -2321,9 +2321,10 @@ void ParquetReader::PreparePageIndex(ClientContext &context, ParquetReaderScanSt
 
 void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetReaderScanState &state) {
 	auto &group = GetGroup(state);
-	if (!filters || !state.use_page_index || parquet_options.encryption_config || group.num_rows <= 0 ||
-	    state.offset_in_group == NumericCast<idx_t>(group.num_rows)) {
-		// no filters to prune with, the page index is disabled, or the row group was skipped already
+	auto &lookup_ranges = state.lookup_ranges;
+	if ((!filters && lookup_ranges.empty()) || !state.use_page_index || parquet_options.encryption_config ||
+	    group.num_rows <= 0 || state.offset_in_group == NumericCast<idx_t>(group.num_rows)) {
+		// no filters or looked up rows to prune with, the page index is disabled, or the row group was skipped already
 		return;
 	}
 	const auto row_group_num_rows = NumericCast<idx_t>(group.num_rows);
@@ -2360,7 +2361,7 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		column_index_end = MaxValue(column_index_end, begin + NumericCast<idx_t>(column_chunk.column_index_length));
 		filter_columns.push_back({column_chunk_idx, column_reader, scan_filter.filter});
 	}
-	if (filter_columns.empty()) {
+	if (filter_columns.empty() && lookup_ranges.empty()) {
 		return;
 	}
 
@@ -2381,6 +2382,9 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		offset_index_begin = MinValue(offset_index_begin, begin);
 		offset_index_end = MaxValue(offset_index_end, begin + NumericCast<idx_t>(column_chunk.offset_index_length));
 	}
+	if (offset_index_end == 0) {
+		return;
+	}
 	if (column_index_end > file_size || offset_index_end > file_size) {
 		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Page index lies outside the file",
 		                            GetFileName());
@@ -2390,13 +2394,14 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 	// group fetches the ColumnIndexes of its filter columns, and the OffsetIndexes of its scanned columns join that
 	// read when the bytes between the two ranges are within the accepted column gap
 	const bool whole_index_attached = TryAttachPageIndexBuffer(trans);
-	const auto index_begin = MinValue(column_index_begin, offset_index_begin);
-	const auto index_end = MaxValue(column_index_end, offset_index_end);
-	const auto covered = (column_index_end - column_index_begin) + (offset_index_end - offset_index_begin);
-	const auto gap_between = index_end - index_begin > covered ? index_end - index_begin - covered : 0;
-	const bool fetch_indexes_together = !whole_index_attached && gap_between <= trans.GetAcceptedColumnGap();
-	if (!whole_index_attached) {
-		if (fetch_indexes_together) {
+	bool offset_indexes_fetched = whole_index_attached;
+	if (!whole_index_attached && !filter_columns.empty()) {
+		const auto index_begin = MinValue(column_index_begin, offset_index_begin);
+		const auto index_end = MaxValue(column_index_end, offset_index_end);
+		const auto covered = (column_index_end - column_index_begin) + (offset_index_end - offset_index_begin);
+		const auto gap_between = index_end - index_begin > covered ? index_end - index_begin - covered : 0;
+		offset_indexes_fetched = gap_between <= trans.GetAcceptedColumnGap();
+		if (offset_indexes_fetched) {
 			trans.Prefetch(index_begin, index_end - index_begin);
 		} else {
 			trans.Prefetch(column_index_begin, column_index_end - column_index_begin);
@@ -2423,13 +2428,13 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 			any_page_pruned = any_page_pruned || !may_match;
 		}
 	}
-	if (!any_page_pruned) {
+	if (!any_page_pruned && lookup_ranges.empty()) {
 		// every page may match: the OffsetIndex is not needed
 		trans.ClearPrefetch();
 		return;
 	}
 
-	if (!whole_index_attached && !fetch_indexes_together) {
+	if (!offset_indexes_fetched) {
 		trans.Prefetch(offset_index_begin, offset_index_end - offset_index_begin);
 	}
 	state.page_index.offset_indexes.resize(group.columns.size());
@@ -2460,6 +2465,10 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		    ParquetPageIndexUtils::PagesToRowRanges(*offset_index, page_may_match[i], row_group_num_rows);
 		row_ranges =
 		    first ? std::move(column_ranges) : ParquetPageIndexUtils::IntersectRowRanges(row_ranges, column_ranges);
+		first = false;
+	}
+	if (!lookup_ranges.empty()) {
+		row_ranges = first ? lookup_ranges : ParquetPageIndexUtils::IntersectRowRanges(row_ranges, lookup_ranges);
 		first = false;
 	}
 	if (first) {
@@ -3094,6 +3103,15 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 	D_ASSERT(!filters || state.scan_filters.size() == filters->ColumnFilterCount());
 
 	bool is_first_filter = true;
+	if (!state.lookup_rows.empty()) {
+		D_ASSERT(!deletion_filter);
+		state.sel.Initialize(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < state.lookup_rows.size(); i++) {
+			state.sel.set_index(i, state.lookup_rows[i]);
+		}
+		filter_count = state.lookup_rows.size();
+		is_first_filter = false;
+	}
 	if (deletion_filter) {
 		auto row_start = UnsafeNumericCast<row_t>(state.offset_in_group + state.group_offset);
 		filter_count = deletion_filter->Filter(row_start, scan_count, state.sel);
@@ -3245,7 +3263,7 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 	auto define_ptr = (uint8_t *)state.define_buf.GetCurrentLoc();
 	auto repeat_ptr = (uint8_t *)state.repeat_buf.GetCurrentLoc();
 
-	if (filters || deletion_filter) {
+	if (filters || deletion_filter || !state.lookup_rows.empty()) {
 		auto res = ProcessFilters(state, result, scan_count, define_ptr, repeat_ptr, log_prefetch);
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
 			// we must wait  on the payload I/O
@@ -3271,6 +3289,19 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 	state.offset_in_group += scan_count;
 	state.resuming_payload = false;
 	return SourceResultType::HAVE_MORE_OUTPUT;
+}
+
+void ParquetReader::SkipRows(ParquetReaderScanState &state, idx_t num_rows) {
+	if (num_rows == 0) {
+		return;
+	}
+	// Skip in each projected column reader (whole pages, no decompress) and advance the in-group
+	// cursor so the next Process() decodes from the new position.
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		auto col_idx = MultiFileLocalIndex(i);
+		state.GetColumnReader(col_idx).Skip(num_rows);
+	}
+	state.offset_in_group += num_rows;
 }
 
 } // namespace duckdb

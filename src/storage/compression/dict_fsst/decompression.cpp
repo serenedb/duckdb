@@ -394,13 +394,8 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 				result_data.WriteNull();
 				continue;
 			}
-			if (decompress_position > string_number) {
-				throw InternalException("DICT_FSST: not performing a sequential scan?");
-			}
-			for (; decompress_position < string_number; decompress_position++) {
-				decompress_offset += string_lengths[decompress_position];
-			}
-			result_data.WriteStringRef(FetchStringFromDict(result, decompress_offset, string_number));
+			result_data.WriteStringRef(
+			    FetchStringFromDict(result, GetStringOffset(string_number, false), string_number));
 		}
 	}
 }
