@@ -487,11 +487,8 @@ void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_o
 	}
 	active_operator = phys_op;
 
-	if (!OperatorMetricsIsInitialized(*active_operator)) {
-		// first time calling into this operator - fetch the info
-		auto &info = GetOperatorMetrics(*active_operator);
-		info.SetExtraInfo(active_operator->ParamsToValue());
-	}
+	// the first call into this operator fetches the info
+	GetOperatorMetrics(*active_operator);
 
 	// Start the timing of the current operator.
 	op.Start();
@@ -589,8 +586,9 @@ OperatorMetrics &OperatorProfiler::GetOperatorMetrics(const PhysicalOperator &ph
 	}
 
 	// Add a new entry.
-	operator_metrics[phys_op] = OperatorMetrics();
-	return operator_metrics[phys_op];
+	auto &info = operator_metrics[phys_op];
+	info.SetExtraInfo(phys_op.ParamsToValue());
+	return info;
 }
 
 void OperatorProfiler::Flush(const PhysicalOperator &phys_op) {
