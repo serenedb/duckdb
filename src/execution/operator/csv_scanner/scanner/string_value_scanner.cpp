@@ -1054,6 +1054,7 @@ bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_
 			} else {
 				result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
 			}
+			result.StoreLinePosition();
 			result.number_of_rows++;
 		}
 		if (static_cast<idx_t>(result.number_of_rows) >= result.result_size) {
@@ -1095,6 +1096,52 @@ StringValueScanner::StringValueScanner(const shared_ptr<CSVBufferManager> &buffe
 		lines_read += csv_file_scan->skipped_rows;
 	}
 	iterator.buffer_size = state_machine->options.buffer_size_option.GetValue();
+}
+
+void StringValueScanner::ResetForAppend(const CSVIterator &new_iterator) {
+	// Reposition iterator. Caller must vouch new_iterator.first_one == true
+	// (set by SetExactBoundary) so SetStart skips its line-start search.
+	iterator = new_iterator;
+	iterator.buffer_size = state_machine->options.buffer_size_option.GetValue();
+
+	// Per-row state-machine reset; matches Reset() for everything except we
+	// DO NOT touch result.number_of_rows / parse_chunk content / validity_mask.
+	states = CSVStates {};
+	ever_quoted = false;
+	ever_escaped = false;
+	used_unstrictness = false;
+	previous_buffer_handle = nullptr;
+	start_pos = 0;
+	bytes_read = 0;
+
+	// Per-row parse counters: each row starts at column 0.
+	result.cur_col_id = 0;
+	result.chunk_col_id = 0;
+	result.current_errors.Reset();
+
+	// Reload buffer for the new offset; re-anchor row-position to it (without
+	// touching number_of_rows or already-anchored positions of prior rows --
+	// those live in line_positions_per_row[i] for i < number_of_rows).
+	cur_buffer_handle = buffer_manager->GetBuffer(iterator.GetBufferIdx());
+	buffer_handle_ptr = cur_buffer_handle ? cur_buffer_handle->Ptr() : nullptr;
+	if (cur_buffer_handle) {
+		result.buffer_ptr = cur_buffer_handle->Ptr();
+		result.buffer_size = cur_buffer_handle->actual_size;
+		result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, cur_buffer_handle->actual_size};
+		result.current_line_position.begin = result.last_position;
+		result.current_line_position.end = result.current_line_position.begin;
+		result.buffer_handles[cur_buffer_handle->buffer_idx] = cur_buffer_handle;
+	}
+
+	Initialize();
+}
+
+StringValueResult &StringValueScanner::ParseChunkAppend() {
+	// Skip the usual result.Reset() so number_of_rows + parse_chunk's already-
+	// written rows are preserved. The parser writes the next row into slot
+	// `result.number_of_rows` (its internal counter) and increments it.
+	ParseChunkInternal(result);
+	return result;
 }
 
 unique_ptr<StringValueScanner> StringValueScanner::GetCSVScanner(ClientContext &context, CSVReaderOptions &options,
@@ -1141,11 +1188,11 @@ void StringValueScanner::ResumeParse() {
 	}
 }
 
-void StringValueScanner::Flush(DataChunk &insert_chunk) {
+void StringValueScanner::Flush(DataChunk &insert_chunk, bool parse) {
 	bool continue_processing;
 	do {
 		continue_processing = false;
-		auto &process_result = ParseChunk();
+		auto &process_result = parse ? ParseChunk() : result;
 		if (IsSuspended()) {
 			// Suspended on a buffer load
 			return;
@@ -1166,7 +1213,10 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 
 		auto &names = csv_file_scan->GetNames();
 		// Now Do the cast-aroo
-		for (idx_t i = 0; i < csv_file_scan->column_ids.size(); i++) {
+		const idx_t row_number_idx = csv_file_scan->file_row_number_idx;
+		const idx_t parsed_column_count =
+		    csv_file_scan->column_ids.size() - (row_number_idx == DConstants::INVALID_INDEX ? 0 : 1);
+		for (idx_t i = 0; i < parsed_column_count; i++) {
 			idx_t result_idx = i;
 			if (!csv_file_scan->projection_ids.empty()) {
 				result_idx = csv_file_scan->projection_ids[i].second;
@@ -1261,6 +1311,20 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 				}
 			}
 		}
+		// Fill file_row_number virtual column with byte offsets. Done before the
+		// borked-rows Slice so the offsets are sliced along with the real columns
+		// and stay aligned with the emitted rows.
+		if (row_number_idx != DConstants::INVALID_INDEX) {
+			auto &result_vector = insert_chunk.data[row_number_idx];
+			auto *data = FlatVector::GetDataMutable<int64_t>(result_vector);
+			for (idx_t row = 0; row < parse_chunk.size(); ++row) {
+				bool first_nl = false;
+				auto global_pos =
+				    result.line_positions_per_row[row].begin.GetGlobalPosition(result.requested_size, first_nl);
+				data[row] = static_cast<int64_t>(global_pos);
+			}
+		}
+
 		if (!result.borked_rows.empty()) {
 			// We must remove the borked lines from our chunk
 			SelectionVector successful_rows(parse_chunk.size());
@@ -1288,7 +1352,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			if (iterator.pos.buffer_pos < to_pos) {
 				// If a chunk is complete with errors, we might get to this situation where we must proceed with the
 				// scanning
-				continue_processing = true;
+				continue_processing = parse;
 			}
 		}
 	} while (continue_processing);
@@ -1309,7 +1373,7 @@ void StringValueScanner::Initialize() {
 	result.current_line_position.end = result.current_line_position.begin;
 }
 
-void StringValueScanner::ProcessExtraRow() {
+bool StringValueScanner::ProcessExtraRow() {
 	result.NullPaddingQuotedNewlineCheck();
 	idx_t to_pos = cur_buffer_handle->actual_size;
 	while (iterator.pos.buffer_pos < to_pos) {
@@ -1318,13 +1382,13 @@ void StringValueScanner::ProcessExtraRow() {
 		case CSVState::INVALID:
 			result.InvalidState(result);
 			iterator.pos.buffer_pos++;
-			return;
+			return true;
 		case CSVState::RECORD_SEPARATOR:
 			if (states.states[0] == CSVState::RECORD_SEPARATOR) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			} else if (states.states[0] != CSVState::CARRIAGE_RETURN) {
 				if (result.IsCommentSet(result)) {
 					result.UnsetComment(result, iterator.pos.buffer_pos);
@@ -1333,7 +1397,7 @@ void StringValueScanner::ProcessExtraRow() {
 				}
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			}
 			lines_read++;
 			iterator.pos.buffer_pos++;
@@ -1347,12 +1411,12 @@ void StringValueScanner::ProcessExtraRow() {
 				}
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			} else {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				lines_read++;
-				return;
+				return true;
 			}
 			break;
 		case CSVState::DELIMITER:
@@ -1409,6 +1473,7 @@ void StringValueScanner::ProcessExtraRow() {
 			break;
 		}
 	}
+	return false;
 }
 
 string_t StringValueScanner::RemoveEscape(const char *str_ptr, idx_t end, char escape, char quote, bool strict_mode,
@@ -2091,10 +2156,11 @@ void StringValueScanner::FinalizeChunkProcess() {
 
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	if (cur_buffer_handle) {
-		if (moved && result.cur_col_id > 0) {
-			ProcessExtraRow();
-		} else if (!moved) {
-			ProcessExtraRow();
+		if (!moved || result.cur_col_id > 0) {
+			const auto rows = result.number_of_rows;
+			while (!ProcessExtraRow() && row_lookup && !cur_buffer_handle->is_last_buffer &&
+			       TryMoveToNextBuffer() == MoveBufferResult::MOVED && result.number_of_rows == rows) {
+			}
 		}
 		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
