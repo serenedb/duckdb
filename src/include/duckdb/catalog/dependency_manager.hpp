@@ -95,6 +95,8 @@ public:
 	void RemoveDependencyBetween(CatalogTransaction transaction, CatalogEntry &dependent, CatalogEntry &subject);
 
 	void AddOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry);
+	void RemoveOwnership(CatalogTransaction transaction, CatalogEntry &entry);
+	catalog_entry_vector_t OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner);
 	catalog_entry_vector_t FollowingDependents(CatalogTransaction transaction, const CatalogEntry &object);
 	optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &entry);
 
@@ -108,7 +110,7 @@ private:
 	CatalogSet dependents;
 
 private:
-	bool IsSystemEntry(CatalogEntry &entry) const;
+	bool IsSystemEntry(const CatalogEntry &entry) const;
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, CatalogEntry &dependency);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const CatalogEntryInfo &info);
 	//! Look up a trigger dependency through the table it is defined on

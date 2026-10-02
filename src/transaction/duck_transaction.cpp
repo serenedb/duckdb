@@ -139,25 +139,20 @@ UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entr
 	return undo_entry;
 }
 
-void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const SequenceData &data) {
+void DuckTransaction::PushSequenceUsage(const SequenceValue &value) {
 	lock_guard<mutex> l(sequence_lock);
+	auto &sequence = *value.entry;
 	auto entry = sequence_usage.find(sequence);
 	if (entry == sequence_usage.end()) {
 		auto undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue));
-		auto sequence_info = reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable());
-		sequence_info->entry = &sequence;
-		sequence_info->usage_count = data.usage_count;
-		sequence_info->counter = data.counter;
-		sequence_info->has_last_value = data.last_value.has_value();
-		sequence_info->last_value = data.last_value.value_or(0);
+		auto sequence_info = new (undo_entry.GetDataMutable()) SequenceValue(value);
 		sequence_usage.emplace(sequence, *sequence_info);
 	} else {
 		auto &sequence_info = entry->second.get();
 		D_ASSERT(RefersToSameObject(*sequence_info.entry, sequence));
-		sequence_info.usage_count = data.usage_count;
-		sequence_info.counter = data.counter;
-		sequence_info.has_last_value = data.last_value.has_value();
-		sequence_info.last_value = data.last_value.value_or(0);
+		if (value.usage_count > sequence_info.usage_count) {
+			sequence_info = value;
+		}
 	}
 }
 
