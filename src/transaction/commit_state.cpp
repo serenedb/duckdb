@@ -372,7 +372,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &info)
 		    new_entry, new_entry.type == CatalogType::DELETED_ENTRY ? old_entry : new_entry);
 
 		// drop any blocks associated with the catalog entry if possible (e.g. in case of a DROP or ALTER)
-		CommitEntryDrop(old_entry, data + sizeof(CatalogEntry *), info);
+		CommitEntryDrop(old_entry, data + DuckTransaction::CATALOG_UNDO_HEADER, info);
 		break;
 	}
 	case UndoFlags::INSERT_TUPLE: {

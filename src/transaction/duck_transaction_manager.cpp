@@ -327,10 +327,9 @@ transaction_t DuckTransactionManager::GetCommitTimestamp() {
 
 DuckTransactionManager::DurableSnapshot DuckTransactionManager::GetDurableSnapshot() {
 	DurableSnapshot durable;
-	optional_ptr<DuckTransaction> first_unsynced;
-	for (auto &active_transaction : active_transactions) {
-		if (active_transaction->wal_sync_offset == 0 || active_transaction->commit_id < durable_bound) {
-			// not committed, or durable already - its own thread has not removed it yet
+	for (auto &commit : unsynced_commits) {
+		auto &transaction = commit.transaction.get();
+		if (transaction.decision_log && transaction.decision_log->GetDurableOffset() >= transaction.wal_sync_offset) {
 			continue;
 		}
 		// a snapshot stops below the first commit that is not durable and sees the catalog version
@@ -517,21 +516,31 @@ void DuckTransactionManager::CheckTruncate(DuckTransaction &transaction, DataTab
 }
 
 ErrorData DuckTransactionManager::PrepareTransaction(ClientContext &context, Transaction &transaction_p,
-                                                     WriteAheadLog &catalog_log, const hugeint_t &txid,
+                                                     AttachedDatabase &catalog_owner, const hugeint_t &txid,
                                                      vector<pair<idx_t, idx_t>> &participants) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!transaction.ChangesMade() || !db.HasStorageManager() || !transaction.ShouldWriteToWAL(db)) {
+	const bool logs_sequences = db.GetCatalog().UsesCatalogLog() && transaction.HasLoggedSequenceUsage();
+	const bool writes = transaction.ChangesMade() && db.HasStorageManager() && transaction.ShouldWriteToWAL(db);
+	if (!writes && !logs_sequences) {
 		return ErrorData();
 	}
+	optional_ptr<BlockManager> block_manager;
+	if (db.HasStorageManager()) {
+		block_manager = db.GetStorageManager().GetBlockManager();
+	}
+	transaction.prepared = make_uniq<DuckTransaction::PreparedCommit>(block_manager);
+	if (!writes) {
+		return ErrorData();
+	}
+	auto &prepared = *transaction.prepared;
 	auto error = transaction.PreFlushOptimisticBlocks(db);
 	if (error.HasError()) {
 		return error;
 	}
-	auto prepared = make_uniq<DuckTransaction::PreparedCommit>();
 	auto &storage_manager = db.GetStorageManager();
 	prepared.table_locks = transaction.LockModifiedTables();
-	if (&catalog_log.GetStorageManager() != &storage_manager) {
-		prepared->commit_lock = storage_manager.GetCommitLock();
+	if (&catalog_owner != &db) {
+		prepared.commit_lock = storage_manager.GetCommitLock();
 	}
 	if (context.registered_state) {
 		try {
@@ -543,33 +552,167 @@ ErrorData DuckTransactionManager::PrepareTransaction(ClientContext &context, Tra
 			return ErrorData(ex);
 		}
 	}
-	error = transaction.AppendLocalStorage(context, db, prepared->commit_state);
+	error = transaction.AppendLocalStorage(context, db, prepared.commit_state);
 	if (!error.HasError()) {
-		error = transaction.WriteToWAL(context, db, prepared->commit_state, catalog_log);
+		error = transaction.WriteToWAL(context, db, prepared.commit_state, prepared.catalog_run);
 	}
 	if (error.HasError()) {
 		return error;
 	}
-	if (prepared->commit_state) {
+	if (prepared.commit_state) {
 		try {
-			auto prepared_offset = prepared->commit_state->PrepareCommit(txid);
-			if (prepared_offset > 0) {
-				participants.emplace_back(db.oid, storage_manager.GetBlockManager().GetCheckpointIteration());
-				storage_manager.GetWAL()->SyncUpTo(prepared_offset);
-			}
+			prepared.prepared_offset = prepared.commit_state->PrepareCommit(txid);
 		} catch (std::exception &ex) {
 			return ErrorData(ex);
 		}
+		if (prepared.prepared_offset > 0) {
+			participants.emplace_back(db.oid, storage_manager.GetWAL()->GetCheckpointIteration());
+		}
 	}
-	transaction.prepared = std::move(prepared);
+	return ErrorData();
+}
+
+ErrorData DuckTransactionManager::SyncPreparedTransaction(Transaction &transaction_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (!transaction.prepared || !transaction.prepared->commit_state) {
+		return ErrorData();
+	}
+	try {
+		auto &wal = *db.GetStorageManager().GetWAL();
+		const auto flushed_offset = wal.GetFlushedOffset();
+		if (flushed_offset > 0) {
+			wal.SyncUpTo(flushed_offset, [&](idx_t synced_offset) { RetireSyncedCommits(wal, synced_offset); });
+		}
+	} catch (std::exception &ex) {
+		return ErrorData(ex);
+	}
+	return ErrorData();
+}
+
+ErrorData DuckTransactionManager::ApplyPreparedTransaction(ClientContext &context, Transaction &transaction_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (!transaction.prepared) {
+		return ErrorData();
+	}
+	lock_guard<mutex> t_lock(transaction_lock);
+	unsynced_commits.reserve(unsynced_commits.size() + 1);
+	CommitInfo info;
+	info.commit_id = GetCommitTimestamp();
+	info.active_transactions = HasOtherTransactions(transaction) ? ActiveTransactionState::OTHER_TRANSACTIONS
+	                                                             : ActiveTransactionState::NO_OTHER_TRANSACTIONS;
+	auto error = transaction.ApplyPrepared(db, info);
+	if (error.HasError()) {
+		transaction.commit_id = 0;
+		return error;
+	}
+	if (!transaction.prepared->applied) {
+		return ErrorData();
+	}
+	DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
+	last_commit = info.commit_id;
+	transaction.wal_sync_offset = NumericLimits<idx_t>::Maximum();
+	transaction.catalog_version_before_commit = last_committed_version;
+	unsynced_commits.push_back(UnsyncedCommit {transaction, nullptr, false, nullptr});
+	sync_window.fetch_add(1, std::memory_order_relaxed);
+	if (transaction.catalog_version >= TRANSACTION_ID_START) {
+		transaction.catalog_version = ++last_committed_version;
+	}
+	return ErrorData();
+}
+
+void DuckTransactionManager::RevertPreparedTransaction(Transaction &transaction_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (!transaction.prepared || !transaction.prepared->applied) {
+		return;
+	}
+	lock_guard<mutex> t_lock(transaction_lock);
+	try {
+		transaction.RevertPrepared();
+	} catch (std::exception &ex) {
+		ValidChecker::Invalidate(db, "Failed to revert a prepared commit: " + ErrorData(ex).RawMessage());
+	}
+	if (transaction.catalog_version == last_committed_version &&
+	    transaction.catalog_version > transaction.catalog_version_before_commit) {
+		last_committed_version = transaction.catalog_version_before_commit;
+	}
+	transaction.commit_id = 0;
+	transaction.wal_sync_offset = 0;
+	if (EraseUnsyncedCommit(transaction)) {
+		LeaveSyncWindow();
+	}
+}
+
+void DuckTransactionManager::DecidePreparedTransaction(Transaction &transaction_p,
+                                                       shared_ptr<WriteAheadLog> decision_log, idx_t decision_offset) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (!transaction.prepared || !transaction.prepared->applied) {
+		return;
+	}
+	lock_guard<mutex> t_lock(transaction_lock);
+	transaction.decision_log = std::move(decision_log);
+	transaction.wal_sync_offset = decision_offset;
+}
+
+ErrorData DuckTransactionManager::FinishPreparedTransaction(ClientContext &context, Transaction &transaction_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	D_ASSERT(transaction.prepared);
+	for (auto &value : transaction.prepared->sequences) {
+		value.entry->MarkDurable(value);
+	}
+	auto undo_properties = transaction.GetUndoProperties();
+	unique_ptr<DuckTransaction::PreparedCommit> prepared;
+	vector<shared_ptr<ClientContextState>> states;
+	{
+		unique_lock<mutex> t_lock(transaction_lock);
+		if (transaction.prepared->applied) {
+			transaction.FinishPrepared();
+			if (context.registered_state && db.HasStorageManager()) {
+				auto &storage_manager = db.GetStorageManager();
+				idx_t wal_generation = storage_manager.GetBlockManager().GetCheckpointIteration();
+				idx_t wal_end_offset = 0;
+				if (transaction.prepared->commit_lock.owns_lock()) {
+					if (auto wal = storage_manager.GetWAL()) {
+						wal_generation = wal->GetCheckpointIteration();
+						wal_end_offset = storage_manager.GetWALSize();
+					}
+				}
+				states = context.registered_state->States();
+				for (auto &state : states) {
+					state->TransactionPreCheckpoint(db, context, wal_generation, wal_end_offset);
+				}
+			}
+		}
+		if (EraseUnsyncedCommit(transaction)) {
+			LeaveSyncWindow();
+		}
+		transaction.wal_sync_offset = 0;
+		transaction.decision_log.reset();
+		OnCommitCheckpointDecision(CheckpointDecision("the commit is prepared"), transaction);
+		bool store_transaction =
+		    undo_properties.has_updates || undo_properties.has_index_deletes || undo_properties.has_catalog_changes;
+		prepared = std::move(transaction.prepared);
+		QueueCleanup(RemoveTransaction(transaction, store_transaction, CreateCleanupInfo()));
+	}
+	prepared.reset();
+	for (auto &state : states) {
+		state->TransactionDurable(db, context);
+	}
+	CleanupTransactions();
+	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 	return ErrorData();
 }
 
 ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	auto prepared = std::move(transaction.prepared);
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
-	ErrorData error = prepared ? ErrorData() : transaction.PreFlushOptimisticBlocks(db);
+	ErrorData error = transaction.PreFlushOptimisticBlocks(db);
+	if (!error.HasError() && db.GetCatalog().UsesCatalogLog() && transaction.HasLoggedSequenceUsage()) {
+		try {
+			transaction.CoverSequenceUsage();
+		} catch (std::exception &ex) {
+			error = ErrorData(ex);
+		}
+	}
 	if (!error.HasError() && transaction.IsReadOnly() && !transaction.ChangesMade()) {
 		return CommitReadOnly(context, transaction);
 	}
@@ -586,8 +729,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// check if we can checkpoint
 	unique_ptr<StorageLockKey> lock;
 	auto undo_properties = transaction.GetUndoProperties();
-	auto checkpoint_decision =
-	    prepared ? CheckpointDecision("the commit is prepared") : CanCheckpoint(transaction, lock, undo_properties);
+	auto checkpoint_decision = CanCheckpoint(transaction, lock, undo_properties);
 	// orders this commit's append and commit or revert against checkpoints; read-only transactions commit without it
 	vector<unique_ptr<StorageLockKey>> table_locks;
 	unique_lock<mutex> held_commit_lock;
@@ -596,11 +738,6 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	atomic<bool> retired {false};
 	bool skip_wal_write_due_to_checkpoint = false;
 	bool wal_written = false;
-	if (prepared) {
-		held_commit_lock = std::move(prepared->commit_lock);
-		commit_state = std::move(prepared->commit_state);
-		wal_written = commit_state != nullptr;
-	}
 	if (checkpoint_decision.can_checkpoint) {
 		// we can perform an automatic checkpoint
 		// we have two options:
@@ -615,7 +752,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			skip_wal_write_due_to_checkpoint = true;
 		}
 	}
-	bool has_changes = !prepared && !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
+	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
@@ -772,13 +909,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			lock.reset();
 		}
 		if (synced) {
-			// advance the durable bound over every commit the sync covered
-			for (auto &active_transaction : active_transactions) {
-				if (active_transaction->wal_sync_offset != 0 &&
-				    active_transaction->wal_sync_offset <= info.wal_sync_offset &&
-				    active_transaction->commit_id >= durable_bound) {
-					durable_bound = VisibilityBound::Through(active_transaction->commit_id);
-				}
+			for (auto &state : states) {
+				state->TransactionDurable(db, context);
 			}
 		}
 		if (!retired.load(std::memory_order_acquire)) {
@@ -839,19 +971,21 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 void DuckTransactionManager::RollbackTransaction(Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	transaction.prepared.reset();
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
 	ErrorData error;
+	unique_ptr<DuckTransaction::PreparedCommit> prepared;
 	{
 		// Obtain the transaction lock and roll back.
 		lock_guard<mutex> t_lock(transaction_lock);
 		error = transaction.Rollback();
+		prepared = std::move(transaction.prepared);
 
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		QueueCleanup(RemoveTransaction(transaction, CreateCleanupInfo()));
 	}
+	prepared.reset();
 
 	CleanupTransactions();
 
@@ -1016,7 +1150,7 @@ void DuckTransactionManager::PushCatalogEntry(Transaction &transaction_p, duckdb
 		                        "this should not be possible");
 	}
 	transaction.catalog_version = ++last_uncommitted_catalog_version;
-	transaction.PushCatalogEntry(entry, extra_data, extra_data_size);
+	transaction.PushCatalogEntry(entry, DatabaseManager::Get(db).NextCatalogChange(), extra_data, extra_data_size);
 }
 
 void DuckTransactionManager::PushAttach(Transaction &transaction_p, AttachedDatabase &attached_db) {

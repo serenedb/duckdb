@@ -16,6 +16,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/alter_sequence_info.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/catalog/dependency_catalog_set.hpp"
@@ -858,6 +859,7 @@ catalog_entry_map_t<subdependency_set_t> DependencyManager::CheckDropDependencie
 
 	catalog_entry_set_t blocking_dependents;
 
+	const bool owners_depend = catalog.Compatibility() != SqlCompatibility::POSTGRES;
 	auto info = GetLookupProperties(transaction, object);
 	// Look through all the objects that depend on the 'object'
 	ScanDependents(transaction, info, [&](DependencyEntry &dep) {
@@ -866,8 +868,12 @@ catalog_entry_map_t<subdependency_set_t> DependencyManager::CheckDropDependencie
 		if (!entry) {
 			return;
 		}
+		const auto &flags = dep.Dependent().flags;
+		if (!owners_depend && flags.IsOwnedBy() && !flags.IsBlocking()) {
+			return;
+		}
 
-		if (!CascadeDrop(cascade, dep.Dependent().flags)) {
+		if (!CascadeDrop(cascade, flags)) {
 			// no cascade and there are objects that depend on this object: throw error
 			blocking_dependents.insert(*entry);
 		} else {
@@ -1135,6 +1141,12 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 			disallow_alter = false;
 			break;
 		}
+		case AlterType::ALTER_SEQUENCE: {
+			if (alter_info.Cast<AlterSequenceInfo>().alter_sequence_type == AlterSequenceType::RESTART_SEQUENCE) {
+				disallow_alter = false;
+			}
+			break;
+		}
 		default:
 			break;
 		}
@@ -1235,6 +1247,24 @@ void DependencyManager::Scan(
 	}
 }
 
+catalog_entry_vector_t DependencyManager::OwnedEntries(CatalogTransaction transaction, CatalogEntry &owner) {
+	catalog_entry_vector_t result;
+	if (IsSystemEntry(owner)) {
+		return result;
+	}
+	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	ScanSubjects(transaction, GetLookupProperties(transaction, owner), [&](DependencyEntry &dep) {
+		if (!dep.Subject().flags.IsOwnership()) {
+			return;
+		}
+		auto entry = LookupEntry(transaction, dep);
+		if (entry) {
+			result.push_back(*entry);
+		}
+	});
+	return result;
+}
+
 catalog_entry_vector_t DependencyManager::FollowingDependents(CatalogTransaction transaction,
                                                               const CatalogEntry &object) {
 	catalog_entry_vector_t result;
@@ -1321,6 +1351,28 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 	                     /*subject = */ DependencySubject {GetLookupProperties(transaction, entry),
 	                                                       DependencySubjectFlags().SetOwnership(), optional_idx()}};
 	CreateDependency(transaction, info);
+}
+
+void DependencyManager::RemoveOwnership(CatalogTransaction transaction, CatalogEntry &entry) {
+	if (IsSystemEntry(entry)) {
+		return;
+	}
+	vector<DependencyInfo> owners;
+	ScanDependents(transaction, GetLookupProperties(transaction, entry), [&](DependencyEntry &dep) {
+		if (dep.Dependent().flags.IsOwnedBy()) {
+			owners.push_back(DependencyInfo::FromDependent(dep));
+		}
+	});
+	for (auto &owner : owners) {
+		RemoveDependency(transaction, owner);
+		if (!owner.dependent.flags.IsBlocking()) {
+			continue;
+		}
+		DependencyInfo remaining {DependencyDependent {owner.dependent.entry, DependencyDependentFlags().SetBlocking(),
+		                                               owner.dependent.subdependencies},
+		                          DependencySubject {owner.subject.entry, DependencySubjectFlags(), optional_idx()}};
+		CreateDependency(transaction, remaining);
+	}
 }
 
 static string FormatString(const MangledEntryName &mangled) {

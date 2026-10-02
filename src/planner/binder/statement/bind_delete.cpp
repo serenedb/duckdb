@@ -8,6 +8,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -19,19 +20,17 @@ BoundStatement Binder::Bind(DeleteStatement &stmt) {
 	return Bind(*stmt.node);
 }
 
-vector<reference<TableCatalogEntry>> Binder::TruncateReferencingTables(ClientContext &context,
-                                                                       TableCatalogEntry &table) {
-	vector<reference<TableCatalogEntry>> result;
-	for (auto &constraint : table.GetConstraints()) {
-		if (constraint->type != ConstraintType::FOREIGN_KEY) {
-			continue;
-		}
-		auto &foreign_key = constraint->Cast<ForeignKeyConstraint>();
-		if (foreign_key.info.type != ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE) {
-			continue;
-		}
-		result.push_back(Catalog::GetEntry<TableCatalogEntry>(
-		    context, QualifiedName(table.ParentCatalog().GetName(), foreign_key.info.schema, foreign_key.info.table)));
+vector<QualifiedName> Binder::TruncateIdentitySequences(ClientContext &context, TableCatalogEntry &table) {
+	vector<QualifiedName> result;
+	auto &catalog = table.ParentCatalog();
+	auto dependencies = catalog.GetDependencyManager();
+	if (!dependencies) {
+		return result;
+	}
+	for (auto &owned : dependencies->OwnedEntries(catalog.GetCatalogTransaction(context), table)) {
+		auto &entry = owned.get();
+		result.push_back(
+		    QualifiedName::FromCatalogSchema(catalog.GetName(), entry.ParentSchemaPath(transaction), entry.name));
 	}
 	return result;
 }
@@ -42,7 +41,7 @@ vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry
 		auto name = BindTableName(entry_retriever, target->Cast<BaseTableRef>().GetQualifiedName());
 		group.push_back(entry_retriever.GetEntry<TableCatalogEntry>(name).oid);
 	}
-	for (auto &entry : TruncateReferencingTables(context, table)) {
+	for (auto &entry : table.ReferencingTables(context)) {
 		auto &referencing = entry.get();
 		if (std::find(group.begin(), group.end(), referencing.oid) != group.end()) {
 			continue;

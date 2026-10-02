@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/enums/trigger_type.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/constraint.hpp"
@@ -33,6 +34,7 @@ struct ChangeOwnershipInfo : public AlterInfo {
 
 	Identifier owner_schema;
 	Identifier owner_name;
+	vector<Identifier> owner_path;
 
 public:
 	CatalogType GetCatalogType() const override;

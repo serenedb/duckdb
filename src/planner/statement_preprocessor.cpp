@@ -5,9 +5,16 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/parsed_data/alter_sequence_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_sequence_info.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
+#include "duckdb/parser/query_node/update_query_node.hpp"
+#include "duckdb/parser/statement/alter_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/parsed_data/bound_pragma_info.hpp"
@@ -118,6 +125,7 @@ static unique_ptr<TableRef> TruncateTargetRef(ClientContext &context, TableCatal
 
 void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) const {
 	bool cascade = false;
+	bool restart_identity = false;
 	for (auto &statement : multi_statement.statements) {
 		if (statement->type != StatementType::DELETE_STATEMENT) {
 			return;
@@ -127,8 +135,9 @@ void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) cons
 			return;
 		}
 		cascade = cascade || node.truncate_cascade;
+		restart_identity = restart_identity || node.truncate_restart_identity;
 	}
-	if (!cascade) {
+	if (!cascade && !restart_identity) {
 		return;
 	}
 	vector<reference<TableCatalogEntry>> group;
@@ -147,17 +156,18 @@ void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) cons
 		    Binder::BindTableName(retriever, node.table->Cast<BaseTableRef>().GetQualifiedName())));
 	}
 	const auto named = group.size();
-	for (idx_t i = 0; i < group.size(); i++) {
-		for (auto &referencing : Binder::TruncateReferencingTables(context, group[i].get())) {
+	for (idx_t i = 0; cascade && i < group.size(); i++) {
+		for (auto &referencing : group[i].get().ReferencingTables(context)) {
 			add(referencing.get());
 		}
 	}
 	auto &first = multi_statement.statements[0]->Cast<DeleteStatement>();
+	const auto query = first.query;
 	for (idx_t i = named; i < group.size(); i++) {
 		auto statement = make_uniq<DeleteStatement>();
 		statement->node = unique_ptr_cast<QueryNode, DeleteQueryNode>(first.node->Copy());
 		statement->node->table = TruncateTargetRef(context, group[i].get());
-		statement->query = first.query;
+		statement->query = query;
 		multi_statement.statements.push_back(std::move(statement));
 	}
 	for (auto &statement : multi_statement.statements) {
@@ -167,6 +177,27 @@ void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) cons
 			node.truncate_group.push_back(TruncateTargetRef(context, member.get()));
 		}
 	}
+	if (!restart_identity) {
+		return;
+	}
+	vector<unique_ptr<SQLStatement>> restarts;
+	for (auto &member : group) {
+		for (auto &sequence : Binder::TruncateIdentitySequences(context, member.get())) {
+			auto statement = make_uniq<AlterStatement>();
+			statement->info = make_uniq<RestartSequenceInfo>(
+			    AlterEntryData(std::move(sequence), OnEntryNotFound::THROW_EXCEPTION), optional<int64_t>());
+			statement->query = query;
+			restarts.push_back(std::move(statement));
+		}
+	}
+	multi_statement.statements.insert(multi_statement.statements.begin(), std::make_move_iterator(restarts.begin()),
+	                                  std::make_move_iterator(restarts.end()));
+}
+
+static unique_ptr<ParsedExpression> NextvalOf(const Identifier &sequence) {
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(ConstantExpression::String(QualifiedName(sequence).ToString()));
+	return make_uniq<FunctionExpression>(Identifier("nextval"), std::move(arguments));
 }
 
 void StatementPreprocessor::ResolveAddColumn(MultiStatement &multi_statement) const {
@@ -180,12 +211,56 @@ void StatementPreprocessor::ResolveAddColumn(MultiStatement &multi_statement) co
 		return;
 	}
 	auto &add_column = alter.Cast<AddColumnInfo>();
-	if (add_column.if_not_found != OnEntryNotFound::RETURN_NULL) {
+	auto entry = CatalogEntryRetriever(context).GetEntry(
+	    EntryLookupInfo(CatalogType::TABLE_ENTRY, add_column.GetQualifiedName()), OnEntryNotFound::RETURN_NULL);
+	if (!entry) {
+		if (add_column.if_not_found == OnEntryNotFound::RETURN_NULL) {
+			statements.resize(1);
+		}
 		return;
 	}
-	if (!Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, add_column.GetQualifiedName()),
-	                       OnEntryNotFound::RETURN_NULL)) {
-		statements.resize(1);
+	if (entry->type != CatalogType::TABLE_ENTRY) {
+		return;
+	}
+	auto &table = entry->Cast<TableCatalogEntry>();
+	auto &column = add_column.new_column.Name();
+	if (add_column.if_column_not_exists) {
+		if (table.ColumnExists(column)) {
+			statements.resize(1);
+			return;
+		}
+		add_column.if_column_not_exists = false;
+		statements[0]->query = statements[0]->ToString();
+	}
+	for (auto &statement : statements) {
+		if (statement->type != StatementType::CREATE_STATEMENT) {
+			continue;
+		}
+		auto &info = *statement->Cast<CreateStatement>().info;
+		if (info.type != CatalogType::SEQUENCE_ENTRY || !info.Cast<CreateSequenceInfo>().serial) {
+			continue;
+		}
+		auto &sequence = info.Cast<CreateSequenceInfo>();
+		auto transaction = table.ParentCatalog().GetCatalogTransaction(context);
+		auto name = Binder::FreeSequenceName(transaction, table.ParentSchema(transaction), table.name, column);
+		sequence.SetQualifiedName(table.GetQualifiedName(name));
+		sequence.temporary = table.temporary;
+		sequence.owned_by = table.GetQualifiedName(table.name).Path();
+		sequence.owned_by.push_back(column);
+		statement->query = statement->ToString();
+		for (auto &step : statements) {
+			if (step->type == StatementType::UPDATE_STATEMENT) {
+				step->Cast<UpdateStatement>().node->set_info->expressions[0] = NextvalOf(name);
+				step->query = step->ToString() + ";";
+			} else if (step->type == StatementType::ALTER_STATEMENT) {
+				auto &step_info = *step->Cast<AlterStatement>().info;
+				if (step_info.type == AlterType::ALTER_TABLE &&
+				    step_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::SET_DEFAULT) {
+					step_info.Cast<SetDefaultInfo>().expression = NextvalOf(name);
+					step->query = step->ToString();
+				}
+			}
+		}
 	}
 }
 

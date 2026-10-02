@@ -17,6 +17,7 @@ struct CreateTableDefinition {
 	case_insensitive_map_t<unique_ptr<ParsedExpression>> options;
 	vector<string> null_conflict_columns;
 	vector<string> duplicate_default_columns;
+	vector<Identifier> serial_columns;
 	optional<Identifier> tablespace;
 };
 } // namespace duckdb

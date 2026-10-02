@@ -10,6 +10,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
@@ -469,9 +470,15 @@ void WriteCatalogEntries(WriteAheadLog &log, DuckCatalog &catalog) {
 		case CatalogType::TYPE_ENTRY:
 			log.WriteCreateType(entry.Cast<TypeCatalogEntry>());
 			break;
-		case CatalogType::SEQUENCE_ENTRY:
-			log.WriteCreateSequence(entry.Cast<SequenceCatalogEntry>());
+		case CatalogType::SEQUENCE_ENTRY: {
+			auto &sequence = entry.Cast<SequenceCatalogEntry>();
+			log.WriteCreateSequence(sequence);
+			auto reserved = sequence.GetReservedValue();
+			if (reserved.usage_count > sequence.GetData().usage_count) {
+				log.WriteSequenceValue(reserved);
+			}
 			break;
+		}
 		case CatalogType::TABLE_ENTRY:
 			log.WriteCreateTable(entry.Cast<TableCatalogEntry>());
 			break;
@@ -504,6 +511,28 @@ void WriteCatalogEntries(WriteAheadLog &log, DuckCatalog &catalog) {
 			break;
 		default:
 			throw InternalException("Unrecognized catalog type in WriteCatalogEntries");
+		}
+	}
+	CatalogTransaction committed(catalog.GetDatabase(), MAX_COMMIT_ID, VisibilityBound::Through(MAX_COMMIT_ID));
+	auto &dependencies = *catalog.GetDependencyManager();
+	for (auto &entry_ref : entries) {
+		auto &owner = entry_ref.get();
+		if (owner.type != CatalogType::TABLE_ENTRY && owner.type != CatalogType::SEQUENCE_ENTRY) {
+			continue;
+		}
+		auto &declared = owner.Cast<StandardEntry>().dependencies;
+		for (auto &owned_ref : dependencies.OwnedEntries(committed, owner)) {
+			auto &owned = owned_ref.get();
+			const auto implied = absl::c_any_of(
+			    declared.Set(), [&](const LogicalDependency &dep) { return dep.owned_by && dep.Refers(owned); });
+			if (implied) {
+				continue;
+			}
+			auto owned_name = QualifiedName::FromCatalogSchema(catalog.GetName(), owned.ParentSchemaPath(), owned.name);
+			ChangeOwnershipInfo ownership(owned.type, AlterEntryData(owned_name, OnEntryNotFound::THROW_EXCEPTION),
+			                              owner.ParentSchemaName(), owner.name);
+			ownership.oid = owned.oid;
+			log.WriteAlter(owned, ownership);
 		}
 	}
 }
