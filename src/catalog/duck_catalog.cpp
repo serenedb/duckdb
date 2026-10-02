@@ -58,6 +58,14 @@ optional_ptr<DependencyManager> DuckCatalog::GetDependencyManager() {
 	return dependency_manager.get();
 }
 
+catalog_entry_vector_t DuckCatalog::OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner) {
+	return dependency_manager->OwnedEntries(transaction, owner);
+}
+
+optional_ptr<CatalogEntry> DuckCatalog::OwnerOf(CatalogTransaction transaction, CatalogEntry &owned) {
+	return dependency_manager->OwnerOf(transaction, owned);
+}
+
 //===--------------------------------------------------------------------===//
 // Schema
 //===--------------------------------------------------------------------===//

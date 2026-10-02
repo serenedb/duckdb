@@ -1,10 +1,11 @@
 #include "duckdb/parser/parsed_data/create_sequence_info.hpp"
+#include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
 
 CreateSequenceInfo::CreateSequenceInfo()
     : CreateInfo(CatalogType::SEQUENCE_ENTRY, Identifier::InvalidSchema()), usage_count(0), increment(1), min_value(1),
-      max_value(NumericLimits<int64_t>::Maximum()), start_value(1), cycle(false) {
+      max_value(NumericLimits<int64_t>::Maximum()), start_value(1), cycle(false), cache(1) {
 }
 
 unique_ptr<CreateInfo> CreateSequenceInfo::Copy() const {
@@ -16,8 +17,23 @@ unique_ptr<CreateInfo> CreateSequenceInfo::Copy() const {
 	result->max_value = max_value;
 	result->start_value = start_value;
 	result->cycle = cycle;
+	result->cache = cache;
 	result->last_value = last_value;
+	result->recorded_start = recorded_start;
+	result->owned_by = owned_by;
+	result->owner_column = owner_column;
+	result->serial = serial;
 	return std::move(result);
+}
+
+string CreateSequenceInfo::StartValueError() const {
+	if (start_value < min_value) {
+		return StringUtil::Format("START value (%lld) cannot be less than MINVALUE (%lld)", start_value, min_value);
+	}
+	if (start_value > max_value) {
+		return StringUtil::Format("START value (%lld) cannot be greater than MAXVALUE (%lld)", start_value, max_value);
+	}
+	return string();
 }
 
 string CreateSequenceInfo::ToString() const {
@@ -38,6 +54,9 @@ string CreateSequenceInfo::ToString() const {
 	ss << " MINVALUE " << min_value;
 	ss << " MAXVALUE " << max_value;
 	ss << " START " << start_value;
+	if (cache != 1) {
+		ss << " CACHE " << cache;
+	}
 	ss << " " << (cycle ? "CYCLE" : "NO CYCLE") << ";";
 	return ss.str();
 }

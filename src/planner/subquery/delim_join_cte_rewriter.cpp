@@ -1099,10 +1099,8 @@ static bool CanEvaluateUnmatchedRows(const LogicalOperator &op, bool allow_aggre
 	}
 	bool safe = true;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](optional_ptr<const unique_ptr<Expression>> expression) {
-		safe &= !ExpressionBarrier::Required(**expression) && !ExpressionBarrier::Contains(**expression);
-		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
-		    **expression,
-		    [&](const BoundFunctionExpression &function) { safe &= !function.Function().RequiresOrderedExecution(); });
+		safe &= !ExpressionBarrier::Required(**expression) && !ExpressionBarrier::Contains(**expression) &&
+		        !(*expression)->RequiresOrderedExecution();
 	});
 	if (!safe) {
 		return false;
@@ -2182,10 +2180,8 @@ static bool CanRestrictCorrelationDomain(LogicalOperator &op, unordered_set<Tabl
 	}
 	bool repeatable = true;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
-		repeatable &= !(*expr)->IsVolatile() && !ExpressionBarrier::Contains(**expr);
-		ExpressionIterator::VisitExpression<BoundFunctionExpression>(**expr, [&](const BoundFunctionExpression &func) {
-			repeatable &= !func.Function().RequiresOrderedExecution();
-		});
+		repeatable &=
+		    !(*expr)->IsVolatile() && !(*expr)->RequiresOrderedExecution() && !ExpressionBarrier::Contains(**expr);
 	});
 	if (!repeatable) {
 		return false;

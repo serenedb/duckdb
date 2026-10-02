@@ -59,7 +59,7 @@ static void RequirePivotStreamingEffects(Connection &connection) {
 		REQUIRE(first);
 		REQUIRE(first->size() > 0);
 		// The barrier evaluated every nextval before the first row reached the consumer
-		REQUIRE(sequence_entry.CurrentValue() == 5000);
+		REQUIRE(sequence_entry.GetData().last_value == 5000);
 		// Draining ends the statement: closing it early would abort it, and invalidate the transaction
 		while (stream.Fetch()) {
 		}

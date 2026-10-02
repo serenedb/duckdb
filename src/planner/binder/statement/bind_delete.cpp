@@ -18,6 +18,18 @@ BoundStatement Binder::Bind(DeleteStatement &stmt) {
 	return Bind(*stmt.node);
 }
 
+vector<QualifiedName> Binder::TruncateIdentitySequences(ClientContext &context, TableCatalogEntry &table) {
+	vector<QualifiedName> result;
+	auto &catalog = table.ParentCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	for (auto &owned : catalog.OwnedEntries(transaction, table)) {
+		auto &entry = owned.get();
+		result.push_back(
+		    QualifiedName::FromCatalogSchema(catalog.GetName(), entry.ParentSchemaPath(transaction), entry.name));
+	}
+	return result;
+}
+
 vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry &table) {
 	vector<idx_t> group {table.oid};
 	for (auto &target : node.truncate_group) {

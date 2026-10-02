@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_map.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/enums/catalog_lookup_behavior.hpp"
@@ -70,6 +71,7 @@ class DatabaseInstance;
 class DependencyManager;
 
 struct CatalogLookup;
+struct SequenceValue;
 struct CatalogEntryLookup;
 struct SimilarCatalogEntry;
 
@@ -146,6 +148,12 @@ public:
 	}
 	bool IsCaseSensitive() const {
 		return Compatibility() == SqlCompatibility::POSTGRES;
+	}
+
+	virtual bool LogsSequences() const {
+		return false;
+	}
+	virtual void LogSequenceValue(const SequenceValue &value) {
 	}
 
 	virtual void Initialize(bool load_builtin) = 0;
@@ -470,6 +478,8 @@ public:
 
 	//! Returns the dependency manager of this catalog - if the catalog has any
 	virtual optional_ptr<DependencyManager> GetDependencyManager();
+	virtual catalog_entry_vector_t OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner);
+	virtual optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &owned);
 
 	//! Whether attaching a catalog with the given path and attach options would be considered a conflict
 	virtual bool HasConflictingAttachOptions(const string &path, const AttachOptions &options);

@@ -79,6 +79,7 @@ public:
 	static bool IsNeverFoldable(ExpressionClass expression_class);
 	virtual bool CanThrow() const;
 	virtual FunctionStability GetStability() const;
+	virtual bool RequiresOrderedExecution() const;
 
 	hash_t Hash() const;
 	template <class F>
