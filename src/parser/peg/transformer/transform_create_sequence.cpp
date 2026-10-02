@@ -41,6 +41,18 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSequenceStmt(
 	bool has_start_value = false;
 	bool min_value_set = false;
 	bool max_value_set = false;
+	auto type_min = NumericLimits<int64_t>::Minimum();
+	auto type_max = NumericLimits<int64_t>::Maximum();
+	string type_name;
+	auto as_type = sequence_options.find("as");
+	if (as_type != sequence_options.end()) {
+		auto type = unique_ptr_cast<SequenceOption, ValueSequenceOption>(std::move(as_type->second))->value.type();
+		type_min = Value::MinimumValue(type).GetValue<int64_t>();
+		type_max = Value::MaximumValue(type).GetValue<int64_t>();
+		type_name = StringUtil::Lower(type.ToString());
+		info->max_value = type_max;
+		sequence_options.erase(as_type);
+	}
 
 	for (auto &option : sequence_options) {
 		if (option.first == "increment") {
@@ -50,17 +62,17 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSequenceStmt(
 			}
 			info->increment = seq_val_option->value.GetValue<int64_t>();
 			if (info->increment == 0) {
-				throw ParserException("Increment must not be zero");
+				throw InvalidInputException("Increment must not be zero");
 			} else if (info->increment < 0) {
 				if (!min_value_set) {
-					info->min_value = NumericLimits<int64_t>::Minimum();
+					info->min_value = type_min;
 				}
 				if (!max_value_set) {
 					info->max_value = -1;
 				}
 			} else {
 				if (!max_value_set) {
-					info->max_value = NumericLimits<int64_t>::Maximum();
+					info->max_value = type_max;
 				}
 				if (!min_value_set) {
 					info->min_value = 1;
@@ -96,9 +108,35 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSequenceStmt(
 		} else if (option.first == "cycle") {
 			auto seq_val_option = unique_ptr_cast<SequenceOption, ValueSequenceOption>(std::move(option.second));
 			info->cycle = seq_val_option->value.GetValue<bool>();
+		} else if (option.first == "cache") {
+			auto seq_val_option = unique_ptr_cast<SequenceOption, ValueSequenceOption>(std::move(option.second));
+			if (seq_val_option->value.IsNull()) {
+				throw ParserException("CACHE must not be NULL");
+			}
+			auto cache = seq_val_option->value.GetValue<int64_t>();
+			if (cache <= 0) {
+				throw InvalidInputException("CACHE (%lld) must be greater than zero", cache);
+			}
+			info->cache = static_cast<uint64_t>(cache);
+		} else if (option.first == "owned") {
+			auto owned_by = unique_ptr_cast<SequenceOption, QualifiedSequenceOption>(std::move(option.second));
+			auto &owner = owned_by->qualified_name;
+			for (auto &part : owner.Path()) {
+				if (!part.empty()) {
+					info->owned_by.push_back(part);
+				}
+			}
 		} else {
 			throw ParserException("Unrecognized option \"%s\" for CREATE SEQUENCE", option.first);
 		}
+	}
+	if (info->min_value < type_min) {
+		throw InvalidInputException("MINVALUE (%lld) is out of range for sequence data type %s", info->min_value,
+		                            type_name);
+	}
+	if (info->max_value > type_max) {
+		throw InvalidInputException("MAXVALUE (%lld) is out of range for sequence data type %s", info->max_value,
+		                            type_name);
 	}
 	if (!has_start_value) {
 		if (info->increment < 0) {
@@ -108,18 +146,15 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateSequenceStmt(
 		}
 	}
 	if (info->max_value <= info->min_value) {
-		throw ParserException("MINVALUE (%lld) must be less than MAXVALUE (%lld)", info->min_value, info->max_value);
+		throw InvalidInputException("MINVALUE (%lld) must be less than MAXVALUE (%lld)", info->min_value,
+		                            info->max_value);
 	}
 	// a non cycling sequence can start outside its range, the exhausted state EXPORT DATABASE writes once the counter
 	// has moved past the last value. a cycling sequence wraps and never exhausts, so its range still bounds its START
 	if (info->cycle) {
-		if (info->start_value < info->min_value) {
-			throw ParserException("START value (%lld) cannot be less than MINVALUE (%lld)", info->start_value,
-			                      info->min_value);
-		}
-		if (info->start_value > info->max_value) {
-			throw ParserException("START value (%lld) cannot be greater than MAXVALUE (%lld)", info->start_value,
-			                      info->max_value);
+		const auto error = info->StartValueError();
+		if (!error.empty()) {
+			throw InvalidInputException(error);
 		}
 	}
 	result->info = std::move(info);
@@ -135,65 +170,43 @@ pair<string, unique_ptr<SequenceOption>> PEGTransformerFactory::TransformSeqNoCy
 }
 
 //! Sequence options take integer constants; anything else used to be rounded or cast silently
-static void CheckIntegerSequenceOption(const char *option, const Literal &literal) {
-	if (!literal.IsNull() && literal.kind != LiteralKind::INTEGER) {
-		throw ParserException("Expected an integer argument for %s, got %s", option, literal.ToString());
+static Value IntegerSequenceOption(const char *option, const ParsedExpression &expression) {
+	reference<const ParsedExpression> operand(expression);
+	bool negate = false;
+	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expression.Cast<FunctionExpression>();
+		negate = function.FunctionName() == "-";
+		if (function.GetArguments().size() == 1 && (negate || function.FunctionName() == "+")) {
+			operand = function.GetArguments()[0].GetExpression();
+		}
 	}
+	if (operand.get().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		throw ParserException("Expected constant expression.");
+	}
+	auto &literal = operand.get().Cast<ConstantExpression>().GetLiteral();
+	if (literal.IsNull()) {
+		return Value();
+	}
+	if (literal.kind != LiteralKind::INTEGER) {
+		throw ConversionException("Expected an integer argument for %s, got %s", option, literal.ToString());
+	}
+	return negate ? literal.Negate().ToValue() : literal.ToValue();
 }
 
 pair<string, unique_ptr<SequenceOption>>
 PEGTransformerFactory::TransformSeqSetIncrement(PEGTransformer &transformer, const bool &has_result,
                                                 unique_ptr<ParsedExpression> expression) {
-	if (expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto func_expr = unique_ptr_cast<ParsedExpression, FunctionExpression>(std::move(expression));
-		if (func_expr->FunctionName() != "-") {
-			throw InvalidInputException("Expected a minus function instead of %s", func_expr->FunctionName());
-		}
-		D_ASSERT(!func_expr->GetArguments().empty());
-		if (func_expr->GetArguments()[0].GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
-			throw InvalidInputException("Expected constant expression as child of minus function");
-		}
-		auto &literal = func_expr->GetArguments()[0].GetExpression().Cast<ConstantExpression>().GetLiteral();
-		if (!literal.IsNumeric()) {
-			throw InvalidInputException("Expected constant expression as child of minus function");
-		}
-		expression = ConstantExpression::FromLiteral(literal.Negate());
-	}
-	if (expression->GetExpressionClass() != ExpressionClass::CONSTANT) {
-		throw ParserException("Expected constant expression.");
-	}
-	auto &const_expr = expression->Cast<ConstantExpression>();
-	CheckIntegerSequenceOption("INCREMENT", const_expr.GetLiteral());
-	return make_pair("increment",
-	                 make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_INC, const_expr.GetLiteral().ToValue()));
+	return make_pair("increment", make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_INC,
+	                                                             IntegerSequenceOption("INCREMENT", *expression)));
 }
 
 pair<string, unique_ptr<SequenceOption>>
 PEGTransformerFactory::TransformSeqSetMinMax(PEGTransformer &transformer, const string &seq_min_or_max,
                                              unique_ptr<ParsedExpression> expression) {
-	if (expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto func_expr = unique_ptr_cast<ParsedExpression, FunctionExpression>(std::move(expression));
-		if (func_expr->FunctionName() != "-") {
-			throw InvalidInputException("Expected a minus function instead of %s", func_expr->FunctionName());
-		}
-		D_ASSERT(!func_expr->GetArguments().empty());
-		if (func_expr->GetArguments()[0].GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
-			throw InvalidInputException("Expected constant expression as child of minus function");
-		}
-		auto &literal = func_expr->GetArguments()[0].GetExpression().Cast<ConstantExpression>().GetLiteral();
-		if (!literal.IsNumeric()) {
-			throw InvalidInputException("Expected constant expression as child of minus function");
-		}
-		expression = ConstantExpression::FromLiteral(literal.Negate());
-	}
-
-	if (expression->GetExpressionClass() != ExpressionClass::CONSTANT) {
-		throw ParserException("Expected constant expression.");
-	}
-	auto &const_expr = expression->Cast<ConstantExpression>();
-	CheckIntegerSequenceOption(seq_min_or_max == "minvalue" ? "MINVALUE" : "MAXVALUE", const_expr.GetLiteral());
-	auto seq_info = seq_min_or_max == "minvalue" ? SequenceInfo::SEQ_MIN : SequenceInfo::SEQ_MAX;
-	return make_pair(seq_min_or_max, make_uniq<ValueSequenceOption>(seq_info, const_expr.GetLiteral().ToValue()));
+	const bool minimum = seq_min_or_max == "minvalue";
+	auto value = IntegerSequenceOption(minimum ? "MINVALUE" : "MAXVALUE", *expression);
+	return make_pair(seq_min_or_max, make_uniq<ValueSequenceOption>(
+	                                     minimum ? SequenceInfo::SEQ_MIN : SequenceInfo::SEQ_MAX, std::move(value)));
 }
 
 pair<string, unique_ptr<SequenceOption>> PEGTransformerFactory::TransformSeqNoMinMax(PEGTransformer &transformer,
@@ -205,19 +218,56 @@ pair<string, unique_ptr<SequenceOption>> PEGTransformerFactory::TransformSeqNoMi
 pair<string, unique_ptr<SequenceOption>>
 PEGTransformerFactory::TransformSeqStartWith(PEGTransformer &transformer, const bool &has_result,
                                              unique_ptr<ParsedExpression> expression) {
-	if (expression->GetExpressionClass() != ExpressionClass::CONSTANT) {
-		throw ParserException("Expected constant expression.");
-	}
-	auto &const_expr = expression->Cast<ConstantExpression>();
-	CheckIntegerSequenceOption("START", const_expr.GetLiteral());
-	return make_pair("start",
-	                 make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_START, const_expr.GetLiteral().ToValue()));
+	return make_pair(
+	    "start", make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_START, IntegerSequenceOption("START", *expression)));
 }
 
 pair<string, unique_ptr<SequenceOption>>
-PEGTransformerFactory::TransformSeqOwnedBy(PEGTransformer &transformer, const QualifiedName &qualified_name) {
-	// Unused by old transformer
-	return make_pair("owned", make_uniq<QualifiedSequenceOption>(SequenceInfo::SEQ_OWN, qualified_name));
+PEGTransformerFactory::TransformSeqCache(PEGTransformer &transformer, unique_ptr<ParsedExpression> expression) {
+	return make_pair(
+	    "cache", make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_CACHE, IntegerSequenceOption("CACHE", *expression)));
+}
+
+pair<string, unique_ptr<SequenceOption>>
+PEGTransformerFactory::TransformSeqRestart(PEGTransformer &transformer,
+                                           optional<unique_ptr<ParsedExpression>> seq_restart_value) {
+	Value value;
+	if (seq_restart_value) {
+		value = IntegerSequenceOption("RESTART", **seq_restart_value);
+		if (value.IsNull()) {
+			throw ParserException("RESTART value must not be NULL");
+		}
+	}
+	return make_pair("restart", make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_START, std::move(value)));
+}
+
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformSeqRestartValue(PEGTransformer &transformer,
+                                                                             const bool &has_result,
+                                                                             unique_ptr<ParsedExpression> expression) {
+	return expression;
+}
+
+pair<string, unique_ptr<SequenceOption>> PEGTransformerFactory::TransformSeqAsType(PEGTransformer &transformer,
+                                                                                   const LogicalType &parsed_type) {
+	const auto type = parsed_type.IsUnbound() ? UnboundType::TryDefaultBind(parsed_type) : parsed_type;
+	switch (type.id()) {
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+		break;
+	default:
+		throw InvalidInputException("sequence type must be smallint, integer, or bigint");
+	}
+	return make_pair("as", make_uniq<ValueSequenceOption>(SequenceInfo::SEQ_MAX, Value(type)));
+}
+
+pair<string, unique_ptr<SequenceOption>> PEGTransformerFactory::TransformSeqOwnedBy(PEGTransformer &transformer,
+                                                                                    const QualifiedName &seq_owner) {
+	return make_pair("owned", make_uniq<QualifiedSequenceOption>(SequenceInfo::SEQ_OWN, seq_owner));
+}
+
+QualifiedName PEGTransformerFactory::TransformSeqOwnerNone(PEGTransformer &transformer) {
+	return QualifiedName();
 }
 
 string PEGTransformerFactory::TransformMinValue(PEGTransformer &transformer) {

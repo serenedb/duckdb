@@ -48,7 +48,8 @@ string QualifiedName::ToString(QualifiedNameToStringMode mode) const {
 //! characters like ()'- and keywords without requiring double quotes. It only requires double quotes around .
 //! characters and doubled double quotes (which collapse into a single double quote). It's only possible to fully
 //! double quote a component or not quote it at all.
-static bool TryParseComponents(std::string_view input, vector<Identifier> &result, string &error) {
+static bool TryParseComponents(std::string_view input, vector<Identifier> &result, string &error,
+                               IdentifierCaseMode mode) {
 	idx_t idx = 0;
 	while (idx < input.size()) {
 		string entry;
@@ -75,6 +76,11 @@ static bool TryParseComponents(std::string_view input, vector<Identifier> &resul
 				}
 				entry += input[idx];
 			}
+			if (mode == IdentifierCaseMode::LOWERCASE) {
+				entry = StringUtil::Lower(entry);
+			} else if (mode == IdentifierCaseMode::UPPERCASE) {
+				entry = StringUtil::Upper(entry);
+			}
 		}
 		result.emplace_back(std::move(entry));
 		if (idx < input.size()) {
@@ -84,10 +90,10 @@ static bool TryParseComponents(std::string_view input, vector<Identifier> &resul
 	return true;
 }
 
-vector<Identifier> QualifiedName::ParseComponents(std::string_view input) {
+vector<Identifier> QualifiedName::ParseComponents(std::string_view input, IdentifierCaseMode mode) {
 	vector<Identifier> result;
 	string error;
-	if (!TryParseComponents(input, result, error)) {
+	if (!TryParseComponents(input, result, error, mode)) {
 		throw ParserException(error);
 	}
 	return result;
@@ -119,13 +125,13 @@ bool QualifiedName::operator!=(const QualifiedName &rhs) const {
 	return !(*this == rhs);
 }
 
-QualifiedName QualifiedName::Parse(std::string_view input) {
-	return FromPath(ParseComponents(input));
+QualifiedName QualifiedName::Parse(std::string_view input, IdentifierCaseMode mode) {
+	return FromPath(ParseComponents(input, mode));
 }
 
-bool QualifiedName::TryParse(std::string_view input, QualifiedName &result, string &error) {
+bool QualifiedName::TryParse(std::string_view input, QualifiedName &result, string &error, IdentifierCaseMode mode) {
 	vector<Identifier> components;
-	if (!TryParseComponents(input, components, error)) {
+	if (!TryParseComponents(input, components, error, mode)) {
 		return false;
 	}
 	if (components.empty()) {

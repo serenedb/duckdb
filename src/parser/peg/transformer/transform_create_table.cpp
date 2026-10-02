@@ -99,6 +99,7 @@ unique_ptr<CreateStatement> PEGTransformerFactory::TransformCreateTableStmt(
 	info->partition_keys = std::move(create_table_definition.partition_keys);
 	info->sort_keys = std::move(create_table_definition.sort_keys);
 	info->options = std::move(create_table_definition.options);
+	info->serial_columns = std::move(create_table_definition.serial_columns);
 
 	result->info = std::move(info);
 	return result;
@@ -169,6 +170,7 @@ CreateTableDefinition PEGTransformerFactory::TransformCreateColumnList(
 		result.constraints = std::move(create_table_column_list->constraints);
 		result.null_conflict_columns = std::move(create_table_column_list->null_conflict_columns);
 		result.duplicate_default_columns = std::move(create_table_column_list->duplicate_default_columns);
+		result.serial_columns = std::move(create_table_column_list->serial_columns);
 	}
 	if (partition_sorted_options) {
 		result.partition_keys = std::move(partition_sorted_options->partition_keys);
@@ -220,6 +222,9 @@ PEGTransformerFactory::TransformCreateTableColumnList(PEGTransformer &transforme
 				made->constraint_name = std::move(constraint_type.name);
 				result.constraints.push_back(std::move(made));
 			}
+			if (column_result.serial) {
+				result.serial_columns.push_back(column_result.column_definition.GetName());
+			}
 			result.columns.AddColumn(std::move(column_result.column_definition));
 		} else {
 			result.constraints.push_back(std::move(column_element.constraint));
@@ -270,6 +275,31 @@ vector<string> PEGTransformerFactory::TransformDottedIdentifier(PEGTransformer &
 
 string PEGTransformerFactory::TransformDotColLabel(PEGTransformer &transformer, const string &col_label) {
 	return col_label;
+}
+
+bool PEGTransformerFactory::TransformSerialType(LogicalType &type) {
+	if (!type.IsUnbound()) {
+		return false;
+	}
+	auto &expr = UnboundType::GetTypeExpression(type);
+	if (expr->GetExpressionClass() != ExpressionClass::TYPE) {
+		return false;
+	}
+	auto &type_expr = expr->Cast<TypeExpression>();
+	if (!type_expr.GetQualifiedName().Schema().empty()) {
+		return false;
+	}
+	const auto &type_name = type_expr.GetTypeName();
+	if (type_name == "serial" || type_name == "serial4") {
+		type = LogicalType::INTEGER;
+	} else if (type_name == "bigserial" || type_name == "serial8") {
+		type = LogicalType::BIGINT;
+	} else if (type_name == "smallserial" || type_name == "serial2") {
+		type = LogicalType::SMALLINT;
+	} else {
+		return false;
+	}
+	return true;
 }
 
 ConstraintColumnDefinition PEGTransformerFactory::TransformColumnDefinition(
@@ -368,6 +398,12 @@ ConstraintColumnDefinition PEGTransformerFactory::TransformColumnDefinition(
 		return result;
 	}
 
+	bool serial = TransformSerialType(column_type);
+	if (serial && !accumulated_constraints.has_not_null) {
+		accumulated_constraints.has_not_null = true;
+		accumulated_constraints.constraint_types.push_back(ColumnConstraintTypeInfo {false, ConstraintType::NOT_NULL});
+	}
+
 	ColumnDefinition col(qualified_name.Name(), column_type);
 
 	if (accumulated_constraints.default_value) {
@@ -380,7 +416,9 @@ ConstraintColumnDefinition PEGTransformerFactory::TransformColumnDefinition(
 	result.has_explicit_null = accumulated_constraints.has_explicit_null;
 	result.has_not_null = accumulated_constraints.has_not_null;
 	result.has_primary_key = accumulated_constraints.has_primary_key;
-	result.has_duplicate_default = accumulated_constraints.has_duplicate_default;
+	result.has_duplicate_default =
+	    accumulated_constraints.has_duplicate_default || (serial && result.column_definition.HasDefaultValue());
+	result.serial = serial;
 	return result;
 }
 

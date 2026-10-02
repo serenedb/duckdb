@@ -146,9 +146,29 @@ SELECT nextval('up');
 ----
 9223372036854775806
 
-# a range of every int64 has no counter outside of it, so it stops before its last value
+# a range of every int64 has no counter outside of it
 statement ok
 CREATE SEQUENCE whole MINVALUE -9223372036854775808 MAXVALUE 9223372036854775807 START 9223372036854775807;
+
+query I
+SELECT nextval('whole');
+----
+9223372036854775807
+
+statement error
+SELECT nextval('whole');
+----
+reached maximum value of sequence "whole"
+
+query I
+SELECT setval('whole', 9223372036854775807, false);
+----
+9223372036854775807
+
+query I
+SELECT nextval('whole');
+----
+9223372036854775807
 
 statement error
 SELECT nextval('whole');
@@ -210,6 +230,11 @@ statement error
 SELECT nextval('down');
 ----
 reached minimum value of sequence "down"
+
+statement error
+SELECT nextval('whole');
+----
+reached maximum value of sequence "whole"
 
 statement error
 SELECT nextval('wal_up');

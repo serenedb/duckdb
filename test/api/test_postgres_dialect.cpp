@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/enums/sql_compatibility.hpp"
 #include "duckdb/main/config.hpp"
@@ -11,22 +12,43 @@ using namespace duckdb;
 
 namespace {
 
+struct SequenceLog : StorageExtensionInfo {
+	duckdb::mutex lock;
+	unordered_map<string, vector<SequenceValue>> records;
+
+	vector<SequenceValue> Records(const string &sequence) {
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
+		return records[sequence];
+	}
+};
+
 class PostgresDialectCatalog : public DuckCatalog {
 public:
-	explicit PostgresDialectCatalog(AttachedDatabase &db) : DuckCatalog(db) {
+	PostgresDialectCatalog(AttachedDatabase &db, SequenceLog &log_p) : DuckCatalog(db), log(log_p) {
 	}
 
 	SqlCompatibility Compatibility() const override {
 		return SqlCompatibility::POSTGRES;
 	}
+	bool LogsSequences() const override {
+		return true;
+	}
+	void LogSequenceValue(const SequenceValue &value) override {
+		duckdb::lock_guard<duckdb::mutex> guard(log.lock);
+		log.records[value.entry->name.GetIdentifierName()].push_back(value);
+	}
+
+private:
+	SequenceLog &log;
 };
 
 struct PostgresDialectStorageExtension : StorageExtension {
-	PostgresDialectStorageExtension() {
-		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
+	explicit PostgresDialectStorageExtension(shared_ptr<SequenceLog> log = make_shared_ptr<SequenceLog>()) {
+		storage_info = std::move(log);
+		attach = [](optional_ptr<StorageExtensionInfo> log, ClientContext &, AttachedDatabase &db, const string &,
 		            AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
 			info.path = IN_MEMORY_PATH;
-			return make_uniq_base<Catalog, PostgresDialectCatalog>(db);
+			return make_uniq_base<Catalog, PostgresDialectCatalog>(db, static_cast<SequenceLog &>(*log));
 		};
 		create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
 		                                Catalog &) -> unique_ptr<TransactionManager> {
@@ -328,5 +350,95 @@ TEST_CASE("Patterns and divisions in both SQL dialects", "[api][dialect]") {
 		REQUIRE_FAIL(failed);
 		REQUIRE(failed->GetErrorType() == division_error);
 		REQUIRE(StringUtil::Contains(failed->GetError(), "Division by zero in expression"));
+	}
+}
+
+TEST_CASE("Sequences keep values per session and log them ahead in a PostgreSQL catalog", "[api][dialect]") {
+	auto log = make_shared_ptr<SequenceLog>();
+	DBConfig config;
+	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>(log));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	Connection other(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'dialect' AS pg (TYPE postgres_dialect)"));
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(other.Query("USE pg"));
+	auto require = [](Connection &session, const string &call, int64_t expected) {
+		INFO(call);
+		auto result = session.Query("SELECT " + call);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(expected)}));
+	};
+
+	SECTION("currval is the session's own value") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
+		require(con, "nextval('s')", 1);
+		auto undefined = other.Query("SELECT currval('s')");
+		REQUIRE_FAIL(undefined);
+		REQUIRE(StringUtil::Contains(undefined->GetError(), "not yet defined in this session"));
+		require(other, "nextval('s')", 2);
+		require(con, "currval('s')", 1);
+		require(con, "setval('s', 10, false)", 10);
+		require(con, "currval('s')", 1);
+		require(other, "nextval('s')", 10);
+	}
+	SECTION("a session takes the values it cached first") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s CACHE 10"));
+		require(con, "nextval('s')", 1);
+		require(other, "nextval('s')", 11);
+		require(con, "nextval('s')", 2);
+		require(con, "setval('s', 50)", 50);
+		require(con, "nextval('s')", 51);
+		require(other, "nextval('s')", 12);
+		REQUIRE_NO_FAIL(other.Query("ALTER SEQUENCE s RESTART WITH 100"));
+		require(con, "currval('s')", 51);
+		require(con, "nextval('s')", 100);
+		require(other, "nextval('s')", 110);
+	}
+	SECTION("a block is as long as the sequence has values") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s MAXVALUE 3 CACHE 9223372036854775807 CYCLE"));
+		for (int64_t value : {1, 2, 3, 1, 2}) {
+			require(con, "nextval('s')", value);
+		}
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE ends MAXVALUE 3 CACHE 9223372036854775807"));
+		for (int64_t value : {1, 2, 3}) {
+			require(con, "nextval('ends')", value);
+		}
+		auto reached = con.Query("SELECT nextval('ends')");
+		REQUIRE_FAIL(reached);
+		REQUIRE(StringUtil::Contains(reached->GetError(), "reached maximum value of sequence \"ends\" (3)"));
+	}
+	SECTION("a value is logged before it is returned") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
+		REQUIRE(log->Records("s").empty());
+		for (int64_t value = 1; value <= 1000; value++) {
+			require(value % 3 == 0 ? other : con, "nextval('s')", value);
+			REQUIRE(log->Records("s").back().counter > value);
+		}
+		REQUIRE(log->Records("s").size() < 100);
+		require(con, "max(nextval('s')) FROM range(100000)", 101000);
+		REQUIRE(log->Records("s").back().counter > 101000);
+		require(con, "setval('s', 7)", 7);
+		auto records = log->Records("s");
+		REQUIRE(records.back().last_value == 7);
+		for (idx_t i = 1; i < records.size(); i++) {
+			REQUIRE(records[i].usage_count > records[i - 1].usage_count);
+		}
+	}
+	SECTION("a sequence of an open transaction is logged by its commit") {
+		REQUIRE_NO_FAIL(con.Query("BEGIN"));
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
+		require(con, "nextval('s')", 1);
+		REQUIRE(log->Records("s").empty());
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+		require(other, "nextval('s')", 2);
+		REQUIRE(log->Records("s").back().counter > 2);
+	}
+	SECTION("START is within the range") {
+		auto failed = con.Query("CREATE SEQUENCE s START 11 MAXVALUE 10");
+		REQUIRE_FAIL(failed);
+		REQUIRE(failed->GetErrorType() == ExceptionType::INVALID_INPUT);
+		REQUIRE(StringUtil::Contains(failed->GetError(), "START value (11) cannot be greater than MAXVALUE (10)"));
+		REQUIRE_FAIL(con.Query("CREATE SEQUENCE s START 0"));
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE memory.s START 11 MAXVALUE 10"));
 	}
 }

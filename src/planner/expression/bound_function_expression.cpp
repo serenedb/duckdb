@@ -39,18 +39,6 @@ ExpressionType BoundFunctionExpression::GetFunctionExpressionType(const BoundSca
 	return bound_function.GetExpressionType(input);
 }
 
-bool BoundFunctionExpression::RequiresOrderedExecution() const {
-	if (function.RequiresOrderedExecution()) {
-		return true;
-	}
-	bool has_value = false;
-	ExpressionIterator::EnumerateChildren(*this, [&](const Expression &child) {
-		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
-		    child, [&](const auto &child_function) { has_value |= child_function.RequiresOrderedExecution(); });
-	});
-	return has_value;
-}
-
 bool BoundFunctionExpression::IsNodeVolatile() const {
 	auto lambda_expr = GetLambdaExpression(*this);
 	return function.GetStability() == FunctionStability::VOLATILE || (lambda_expr && lambda_expr->IsVolatile());
@@ -83,6 +71,12 @@ FunctionStability BoundFunctionExpression::GetStability() const {
 		stability = LeastStable(stability, lambda_expr->GetStability());
 	}
 	return stability;
+}
+
+bool BoundFunctionExpression::RequiresOrderedExecution() const {
+	auto lambda_expr = GetLambdaExpression(*this);
+	return function.RequiresOrderedExecution() || (lambda_expr && lambda_expr->RequiresOrderedExecution()) ||
+	       Expression::RequiresOrderedExecution();
 }
 
 string BoundFunctionExpression::ToString() const {
