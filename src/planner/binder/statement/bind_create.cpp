@@ -28,6 +28,7 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
+#include "duckdb/parser/parsed_data/create_sequence_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_secret_info.hpp"
@@ -1254,6 +1255,12 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 	}
 	case CatalogType::SEQUENCE_ENTRY: {
 		auto &schema = BindCreateSchema(*stmt.info);
+		if (schema.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES) {
+			const auto error = stmt.info->Cast<CreateSequenceInfo>().StartValueError();
+			if (!error.empty()) {
+				throw InvalidInputException(error);
+			}
+		}
 		result.plan =
 		    make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_SEQUENCE, std::move(stmt.info), &schema);
 		break;

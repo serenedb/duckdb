@@ -107,7 +107,7 @@ DependencyInfo DependencyInfo::FromDependent(DependencyEntry &dep) {
 
 // ----------- DEPENDENCY_MANAGER -----------
 
-bool DependencyManager::IsSystemEntry(CatalogEntry &entry) const {
+bool DependencyManager::IsSystemEntry(const CatalogEntry &entry) const {
 	if (entry.internal) {
 		return true;
 	}
@@ -1028,6 +1028,24 @@ void DependencyManager::Scan(
 	}
 }
 
+catalog_entry_vector_t DependencyManager::OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner) {
+	catalog_entry_vector_t result;
+	if (IsSystemEntry(owner)) {
+		return result;
+	}
+	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	ScanSubjects(transaction, GetLookupProperties(transaction, owner), [&](DependencyEntry &dep) {
+		if (!dep.Subject().flags.IsOwnership()) {
+			return;
+		}
+		auto entry = LookupEntry(transaction, dep);
+		if (entry) {
+			result.push_back(*entry);
+		}
+	});
+	return result;
+}
+
 optional_ptr<CatalogEntry> DependencyManager::OwnerOf(CatalogTransaction transaction, CatalogEntry &entry) {
 	optional_ptr<CatalogEntry> owner;
 	if (IsSystemEntry(entry)) {
@@ -1094,6 +1112,28 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 	    /*subject = */ DependencySubject {GetLookupProperties(entry), DependencySubjectFlags().SetOwnership(),
 	                                      optional_idx()}};
 	CreateDependency(transaction, info);
+}
+
+void DependencyManager::RemoveOwnership(CatalogTransaction transaction, CatalogEntry &entry) {
+	if (IsSystemEntry(entry)) {
+		return;
+	}
+	vector<DependencyInfo> owners;
+	ScanDependents(transaction, GetLookupProperties(entry), [&](DependencyEntry &dep) {
+		if (dep.Dependent().flags.IsOwnedBy()) {
+			owners.push_back(DependencyInfo::FromDependent(dep));
+		}
+	});
+	for (auto &owner : owners) {
+		RemoveDependency(transaction, owner);
+		if (!owner.dependent.flags.IsBlocking()) {
+			continue;
+		}
+		DependencyInfo remaining {DependencyDependent {owner.dependent.entry, DependencyDependentFlags().SetBlocking(),
+		                                               owner.dependent.subdependencies},
+		                          DependencySubject {owner.subject.entry, DependencySubjectFlags(), optional_idx()}};
+		CreateDependency(transaction, remaining);
+	}
 }
 
 static string FormatString(const MangledEntryName &mangled) {

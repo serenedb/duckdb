@@ -3,9 +3,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -29,13 +27,8 @@ vector<CTEJoinFilter> CTEJoinFilterCollector::Collect(LogicalOperator &op,
 }
 
 static bool CTEJoinKeyExpressionIsSafe(const Expression &expr) {
-	if (expr.IsVolatile() || expr.CanThrow() || ExpressionBarrier::Contains(expr)) {
-		return false;
-	}
-	bool safe = true;
-	ExpressionIterator::VisitExpression<BoundFunctionExpression>(
-	    expr, [&](const BoundFunctionExpression &func) { safe &= !func.Function().RequiresOrderedExecution(); });
-	return safe;
+	return !expr.IsVolatile() && !expr.CanThrow() && !expr.RequiresOrderedExecution() &&
+	       !ExpressionBarrier::Contains(expr);
 }
 
 static optional_ptr<const BoundColumnRefExpression> GetSingleColumnRef(const Expression &expr) {

@@ -21,6 +21,7 @@
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
+#include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
@@ -343,6 +344,11 @@ public:
 	DUCKDB_API static shared_ptr<Binder> CreateBinder(ClientContext &context, optional_ptr<Binder> parent = nullptr,
 	                                                  BinderType binder_type = BinderType::REGULAR_BINDER);
 	~Binder();
+	static vector<QualifiedName> TruncateIdentitySequences(ClientContext &context, TableCatalogEntry &table);
+	static bool DefaultNamesSequence(const ColumnDefinition &column, const QualifiedName &sequence,
+	                                 const IdentifierEquality &equals);
+	static Identifier FreeSequenceName(CatalogTransaction transaction, SchemaCatalogEntry &schema,
+	                                   const Identifier &table, const Identifier &column);
 	//! Returns the correlated-column scope name for a given event type ("new" for INSERT, "old" for DELETE).
 	static string RowScopeName(TriggerEventType event_type);
 

@@ -251,6 +251,12 @@ bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipI
 	if (!entry) {
 		return false;
 	}
+	auto &dependencies = *catalog.GetDependencyManager();
+	if (info.owner_path.empty() && info.owner_name.empty()) {
+		write_lock.unlock();
+		dependencies.RemoveOwnership(transaction, *entry);
+		return true;
+	}
 	optional_ptr<CatalogEntry> owner_entry;
 	auto schema = catalog.GetSchema(transaction, info.owner_schema, OnEntryNotFound::RETURN_NULL);
 	if (schema) {
@@ -267,7 +273,7 @@ bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipI
 		                       info.owner_name.GetIdentifierName());
 	}
 	write_lock.unlock();
-	catalog.GetDependencyManager()->AddOwnership(transaction, *owner_entry, *entry);
+	dependencies.AddOwnership(transaction, *owner_entry, *entry);
 	return true;
 }
 

@@ -1,5 +1,6 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/constraints/list.hpp"
@@ -31,6 +32,7 @@
 
 #include <absl/algorithm/container.h>
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -118,6 +120,257 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_
 		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
 	}
 	return bound_constraints;
+}
+
+namespace {
+
+string SequenceText(const QualifiedName &name) {
+	string result;
+	for (auto &component : name.Path()) {
+		if (component.empty()) {
+			continue;
+		}
+		if (!result.empty()) {
+			result += '.';
+		}
+		result += KeywordHelper::WriteOptionallyQuoted(component.GetIdentifierName(), '"', false);
+	}
+	return result;
+}
+
+//! A function, a sequence or a type that a table expression names, as one scope resolves it
+struct TableExpressionName {
+	optional_ptr<FunctionExpression> function;
+	//! The string constant naming the sequence, as in nextval('seq'); null for a function
+	optional_ptr<unique_ptr<ParsedExpression>> sequence_name;
+	optional_ptr<TypeExpression> type;
+	QualifiedName name;
+	CatalogEntry &entry;
+
+	const char *Kind() const {
+		return sequence_name ? "sequence" : type ? "type" : "function";
+	}
+
+	void Rename(const QualifiedName &qualified) {
+		if (sequence_name) {
+			*sequence_name = ConstantExpression::String(SequenceText(qualified));
+		} else if (type) {
+			type->GetQualifiedNameMutable() = qualified;
+		} else {
+			function->SetQualifiedName(qualified);
+		}
+	}
+};
+
+} // namespace
+
+static optional_ptr<CatalogEntry> LookupName(CatalogEntryRetriever &scope, CatalogType type, QualifiedName name) {
+	Binder::BindSchemaOrCatalog(scope, name);
+	return scope.GetEntry(EntryLookupInfo(type, Binder::BindTableName(scope, name)), OnEntryNotFound::RETURN_NULL);
+}
+
+static optional_ptr<CatalogEntry> LookupName(CatalogEntryRetriever &scope, const TableExpressionName &use) {
+	return LookupName(scope,
+	                  use.entry.type == CatalogType::SEQUENCE_ENTRY || use.entry.type == CatalogType::TYPE_ENTRY
+	                      ? use.entry.type
+	                      : CatalogType::SCALAR_FUNCTION_ENTRY,
+	                  use.name);
+}
+
+static optional_ptr<unique_ptr<ParsedExpression>> SequenceName(FunctionExpression &function) {
+	auto &arguments = function.GetArgumentsMutable();
+	if (arguments.empty()) {
+		return nullptr;
+	}
+	reference<unique_ptr<ParsedExpression>> argument = arguments[0].GetExpressionMutable();
+	while (argument.get()->GetExpressionClass() == ExpressionClass::CAST) {
+		argument = argument.get()->Cast<CastExpression>().ChildMutable();
+	}
+	if (argument.get()->GetExpressionClass() != ExpressionClass::CONSTANT ||
+	    argument.get()->Cast<ConstantExpression>().GetLiteral().IsNull()) {
+		return nullptr;
+	}
+	return &argument.get();
+}
+
+static string SequenceNameText(const unique_ptr<ParsedExpression> &sequence_name) {
+	return sequence_name->Cast<ConstantExpression>().GetLiteral().ToValue().ToString();
+}
+
+static bool TakesSequenceName(const FunctionExpression &function) {
+	auto &name = function.GetQualifiedName().Name();
+	return name == Identifier("nextval") || name == Identifier("currval") || name == Identifier("setval");
+}
+
+//! Resolves the function a call names in the scope; x.f() that names no function f of a schema x is a call of f on
+//! the column x and is rewritten to f(x), the form it binds as
+static optional_ptr<CatalogEntry> ResolveFunction(CatalogEntryRetriever &scope, FunctionExpression &function,
+                                                  bool copy) {
+	auto name = function.GetQualifiedName();
+	Binder::BindSchemaOrCatalog(scope, name);
+	auto entry = LookupName(scope, CatalogType::SCALAR_FUNCTION_ENTRY, name);
+	if (entry || name.Schema().empty() || !name.Catalog().empty()) {
+		return entry;
+	}
+	entry = LookupName(scope, CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(name.Name()));
+	if (!entry || (entry->internal && !copy)) {
+		return nullptr;
+	}
+	unique_ptr<ParsedExpression> column = make_uniq<ColumnRefExpression>(name.Schema());
+	function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(column));
+	function.SetQualifiedName(QualifiedName(name.Name()));
+	return entry;
+}
+
+//! Calls the callback for every function and sequence the expression names that the scope resolves; a copy also gets
+//! the built-ins it calls as methods and the user types it names
+template <class CALLBACK>
+static void ForEachName(CatalogEntryRetriever &scope, ParsedExpression &expression, CALLBACK &&callback,
+                        bool copy = false) {
+	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expression.Cast<FunctionExpression>();
+		if (!function.IsOperator()) {
+			if (auto entry = ResolveFunction(scope, function, copy)) {
+				callback(TableExpressionName {&function, nullptr, nullptr, function.GetQualifiedName(), *entry});
+			}
+			auto sequence_name = TakesSequenceName(function) ? SequenceName(function) : nullptr;
+			if (sequence_name) {
+				auto name = QualifiedName::Parse(SequenceNameText(*sequence_name),
+				                                 Settings::Get<PreserveIdentifierCaseSetting>(scope.GetContext()));
+				if (auto entry = LookupName(scope, CatalogType::SEQUENCE_ENTRY, name)) {
+					callback(TableExpressionName {&function, sequence_name, nullptr, std::move(name), *entry});
+				}
+			}
+		}
+	}
+	if (copy && expression.GetExpressionClass() == ExpressionClass::TYPE) {
+		auto &type = expression.Cast<TypeExpression>();
+		auto entry = LookupName(scope, CatalogType::TYPE_ENTRY, type.GetQualifiedName());
+		if (entry && !entry->internal) {
+			callback(TableExpressionName {nullptr, nullptr, &type, type.GetQualifiedName(), *entry});
+		}
+	}
+	if (copy && expression.GetExpressionClass() == ExpressionClass::CAST) {
+		ForEachName(scope, expression.Cast<CastExpression>().TargetTypeMutable(), callback, copy);
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expression, [&](ParsedExpression &child) { ForEachName(scope, child, callback, copy); });
+}
+
+static void VerifyNotTemporary(const TableExpressionName &use, const Catalog &home) {
+	if (use.entry.ParentCatalog().IsTemporaryCatalog() && !home.IsTemporaryCatalog()) {
+		throw BinderException("Cannot use temporary %s %s in a non-temporary relation", use.Kind(), use.entry.name);
+	}
+}
+
+static QualifiedName FullName(CatalogEntry &entry, const Catalog &home) {
+	auto &catalog = entry.ParentCatalog();
+	if (catalog.IsSystemCatalog()) {
+		D_ASSERT(!catalog.IsDuckCatalog());
+		// the system catalog serves its entries as a schema of every database
+		return QualifiedName(home.GetName(), *catalog.GetDefaultSchema(), entry.name);
+	}
+	return entry.Cast<StandardEntry>().GetQualifiedName(entry.name);
+}
+
+//! The name stored for an entry: without the database when it is the table's, unless the entry's schema is nested
+static QualifiedName StoredName(CatalogEntry &entry, const Catalog &home) {
+	auto qualified = FullName(entry, home);
+	if (&entry.ParentCatalog() == &home && entry.ParentSchemaPath().size() == 1) {
+		qualified.StripCatalog();
+	}
+	return qualified;
+}
+
+void Binder::QualifyUserFunctions(const Catalog &home, ParsedExpression &expression) {
+	ForEachName(entry_retriever, expression, [&](TableExpressionName use) {
+		if (use.entry.internal) {
+			return;
+		}
+		VerifyNotTemporary(use, home);
+		use.Rename(StoredName(use.entry, home));
+	});
+}
+
+void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, ParsedExpression &expression) {
+	auto &catalog = home.ParentCatalog();
+	CatalogEntryRetriever table_scope(context);
+	table_scope.SetTableSearchPath(home);
+	ForEachName(entry_retriever, expression, [&](TableExpressionName use) {
+		if (use.entry.internal) {
+			return;
+		}
+		VerifyNotTemporary(use, catalog);
+		// a nested schema's path is read positionally, so without its database a replay takes its head for one
+		if (use.entry.ParentSchemaOid() != home.oid || use.entry.ParentSchemaPath().size() > 1 ||
+		    LookupName(table_scope, use).get() != &use.entry) {
+			use.Rename(StoredName(use.entry, catalog));
+		}
+	});
+}
+
+unique_ptr<ParsedExpression> Binder::QualifyTableExpression(ClientContext &context, const TableCatalogEntry &table,
+                                                            unique_ptr<ParsedExpression> expression) {
+	if (table.ParentCatalog().Compatibility() != SqlCompatibility::POSTGRES ||
+	    table.ParentCatalog().IsTemporaryCatalog()) {
+		return expression;
+	}
+	CatalogEntryRetriever table_scope(context);
+	table_scope.SetTableSearchPath(table.ParentSchema(context));
+	ForEachName(
+	    table_scope, *expression,
+	    [&](TableExpressionName use) { use.Rename(FullName(use.entry, table.ParentCatalog())); }, true);
+	return expression;
+}
+
+unique_ptr<ParsedExpression> Binder::QualifiedGeneratedExpression(ClientContext &context,
+                                                                  const TableCatalogEntry &table,
+                                                                  const ColumnDefinition &column) {
+	return QualifyTableExpression(context, table, table.GetColumns().SharedGeneratedExpression(column));
+}
+
+unique_ptr<ParsedExpression> Binder::QualifiedDefaultValue(ClientContext &context, const TableCatalogEntry &table,
+                                                           const ColumnDefinition &column) {
+	if (!column.HasDefaultValue()) {
+		return ConstantExpression::FromValue(Value(column.Type()));
+	}
+	return QualifyTableExpression(context, table, column.DefaultValue().Copy());
+}
+
+void Binder::VerifyMovedTableExpressions(ClientContext &context, TableCatalogEntry &table,
+                                         const SchemaCatalogEntry &target) {
+	CatalogEntryRetriever current(context);
+	current.SetTableSearchPath(table.ParentSchema(context));
+	CatalogEntryRetriever moved(context);
+	moved.SetTableSearchPath(target);
+	auto &catalog = table.ParentCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto verify = [&](const ParsedExpression &expression) {
+		ForEachName(current, *expression.Copy(), [&](TableExpressionName use) {
+			if (LookupName(moved, use).get() == &use.entry) {
+				return;
+			}
+			if (use.sequence_name && catalog.OwnerOf(transaction, use.entry).get() == &table) {
+				return;
+			}
+			throw BinderException("Cannot move table %s to schema %s: its expressions %s %s %s, which would resolve "
+			                      "to a different %s there",
+			                      table.name, target.name, use.sequence_name ? "use" : "call", use.Kind(),
+			                      use.entry.name, use.Kind());
+		});
+	};
+	for (auto &column : table.GetColumns().Logical()) {
+		if (column.Generated()) {
+			verify(column.GeneratedExpression());
+		} else if (column.HasDefaultValue()) {
+			verify(column.DefaultValue());
+		}
+	}
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type == ConstraintType::CHECK) {
+			verify(*constraint->Cast<CheckConstraint>().expression);
+		}
+	}
 }
 
 void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, ColumnDefinition &column) {
@@ -813,6 +1066,93 @@ static bool ReplacesTableWithIndexes(ClientContext &context, SchemaCatalogEntry 
 	return !table.IsDuckTable() || table.GetStorage().HasIndexes();
 }
 
+Identifier Binder::FreeSequenceName(CatalogTransaction transaction, SchemaCatalogEntry &schema, const Identifier &table,
+                                    const Identifier &column) {
+	auto taken = [&](const Identifier &name) {
+		for (auto type : {CatalogType::SEQUENCE_ENTRY, CatalogType::TABLE_ENTRY, CatalogType::INDEX_ENTRY}) {
+			if (schema.GetEntry(transaction, type, name)) {
+				return true;
+			}
+		}
+		return transaction.HasContext() &&
+		       Catalog::GetEntry(transaction.GetContext(),
+		                         EntryLookupInfo(CatalogType::SEQUENCE_ENTRY, QualifiedName(name)),
+		                         OnEntryNotFound::RETURN_NULL);
+	};
+	auto stem = table.GetIdentifierName() + "_" + column.GetIdentifierName() + "_seq";
+	Identifier candidate(stem);
+	for (idx_t suffix = 1; taken(candidate); suffix++) {
+		candidate = Identifier(stem + to_string(suffix));
+	}
+	return candidate;
+}
+
+bool Binder::DefaultNamesSequence(const ColumnDefinition &column, const QualifiedName &sequence,
+                                  const IdentifierEquality &equals) {
+	if (!column.HasDefaultValue() || column.DefaultValue().GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &function = column.DefaultValue().Cast<FunctionExpression>();
+	auto &arguments = function.GetArguments();
+	if (!(function.GetQualifiedName().Name() == Identifier("nextval")) || arguments.size() != 1) {
+		return false;
+	}
+	reference<const ParsedExpression> argument = arguments[0].GetExpression();
+	while (argument.get().GetExpressionClass() == ExpressionClass::CAST) {
+		argument = argument.get().Cast<CastExpression>().Child();
+	}
+	if (argument.get().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &literal = argument.get().Cast<ConstantExpression>().GetLiteral();
+	if (literal.IsNull()) {
+		return false;
+	}
+	auto named = QualifiedName::Parse(literal.ToValue().ToString());
+	const auto named_schema = named.SchemaPath();
+	const auto schema = sequence.SchemaPath();
+	return (named.Catalog().empty() || equals(named.Catalog(), sequence.Catalog())) &&
+	       (named_schema.empty() ||
+	        std::equal(named_schema.begin(), named_schema.end(), schema.begin(), schema.end(), equals)) &&
+	       equals(named.Name(), sequence.Name());
+}
+
+static void BindSerialSequences(ClientContext &context, SchemaCatalogEntry &schema, BoundCreateTableInfo &result) {
+	auto &table = result.Base();
+	auto &catalog = schema.ParentCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	IdentifierEquality equals(catalog.IsCaseSensitive());
+	for (auto &serial_column : table.serial_columns) {
+		BoundSerialSequence serial;
+		serial.column = serial_column;
+		serial.name = Binder::FreeSequenceName(transaction, schema, table.GetTableName(), serial_column);
+		auto sequence = schema.GetQualifiedName(serial.name);
+		vector<unique_ptr<ParsedExpression>> arguments;
+		arguments.push_back(ConstantExpression::String(
+		    SequenceText(schema.GetParentSchemaPath().empty() ? QualifiedName(serial.name) : sequence)));
+		table.columns.GetColumnMutable(serial_column)
+		    .SetDefaultValue(make_uniq<FunctionExpression>(Identifier("nextval"), std::move(arguments)));
+		for (auto &column : table.columns.Physical()) {
+			if (Binder::DefaultNamesSequence(column, sequence, equals)) {
+				serial.dependents.push_back(column.Name());
+			}
+		}
+		result.serial_sequences.push_back(std::move(serial));
+	}
+}
+
+static bool NamesPendingSerialSequence(BoundCreateTableInfo &info, const Identifier &column) {
+	IdentifierEquality equals(info.Base().columns.IsCaseSensitive());
+	for (auto &serial : info.serial_sequences) {
+		for (auto &dependent : serial.dependents) {
+			if (equals(dependent, column)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateInfo> info, SchemaCatalogEntry &schema,
                                                              vector<unique_ptr<Expression>> &bound_defaults,
                                                              AlterBindMode bind_mode) {
@@ -944,10 +1284,13 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
-			// bind the default values
+			BindSerialSequences(context, schema, *result);
 			shared_ptr<Binder> default_binder;
 			for (auto &column : base.columns.Physical()) {
 				result->AddSubDependency(AlterTableType::SET_DEFAULT, column.Name());
+				if (NamesPendingSerialSequence(*result, column.Name())) {
+					continue;
+				}
 				bound_defaults.push_back(BindDefaultValue(column, schema, default_binder));
 			}
 		}
