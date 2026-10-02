@@ -95,6 +95,8 @@ public:
 	void RemoveDependencyBetween(CatalogTransaction transaction, CatalogEntry &dependent, CatalogEntry &subject);
 
 	void AddOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry);
+	void RemoveOwnership(CatalogTransaction transaction, CatalogEntry &entry);
+	catalog_entry_vector_t OwnedEntries(CatalogTransaction transaction, CatalogEntry &owner);
 	catalog_entry_vector_t FollowingDependents(CatalogTransaction transaction, const CatalogEntry &object);
 	optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &entry);
 

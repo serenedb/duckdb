@@ -21,9 +21,12 @@
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/table_log_storage.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/wal_entry.hpp"
 #include "duckdb/main/attached_database.hpp"
+
+#include <roaring/roaring.h>
 
 namespace duckdb {
 
@@ -64,6 +67,9 @@ BufferedFileWriter &WriteAheadLog::Initialize() {
 		} else {
 			storage_manager.SetWALSize(writer->GetFileSize());
 		}
+		const auto parallel =
+		    writer->handle->file_system.SyncParallelism(*writer->handle) == FileSyncParallelism::PARALLEL;
+		sync_lanes.store(parallel ? NumericLimits<idx_t>::Maximum() : 1, std::memory_order_relaxed);
 		init_state = WALInitState::INITIALIZED;
 	}
 	return *writer;
@@ -74,6 +80,14 @@ idx_t WriteAheadLog::GetTotalWritten() const {
 		return 0;
 	}
 	return writer->GetTotalWritten();
+}
+
+idx_t WriteAheadLog::GetFlushedOffset() const {
+	return requested_sync_offset.load(std::memory_order_acquire);
+}
+
+idx_t WriteAheadLog::GetDurableOffset() const {
+	return durable_offset.load(std::memory_order_acquire);
 }
 
 void WriteAheadLog::Truncate(idx_t size) {
@@ -99,23 +113,55 @@ bool WriteAheadLog::Initialized() const {
 //===--------------------------------------------------------------------===//
 class ChecksumWriter : public WriteStream {
 public:
-	explicit ChecksumWriter(WriteAheadLog &wal) : wal(wal), memory_stream(Allocator::Get(wal.GetDatabase())) {
+	explicit ChecksumWriter(WriteAheadLog &wal)
+	    : database(wal.GetDatabase()), wal(&wal), memory_stream(Allocator::Get(database)) {
+	}
+	ChecksumWriter(AttachedDatabase &database, MemoryStream &target)
+	    : database(database), stream(&target), memory_stream(Allocator::Get(database)) {
+		if (!database.GetCatalog().Cast<DuckCatalog>().GetIsEncrypted()) {
+			direct = &target;
+			target.Write<uint64_t>(0);
+			target.Write<uint64_t>(0);
+			payload = &target;
+			payload_start = target.GetPosition();
+		}
 	}
 
 	void WriteData(const_data_ptr_t buffer, idx_t write_size) override {
-		// buffer data into the memory stream
-		memory_stream.WriteData(buffer, write_size);
+		payload->WriteData(buffer, write_size);
+	}
+
+	idx_t PayloadSize() const {
+		return payload->GetPosition() - payload_start;
+	}
+
+	data_ptr_t ReserveAligned(idx_t size, idx_t alignment) {
+		const auto position = PayloadSize();
+		const auto padding = AlignValue<idx_t>(position, alignment) - position;
+		payload->GrowCapacity(padding + size);
+		auto bytes = payload->GetData() + payload->GetPosition();
+		memset(bytes, 0, padding);
+		payload->SetPosition(payload->GetPosition() + padding + size);
+		return bytes + padding;
 	}
 
 	void Flush() {
+		if (direct) {
+			auto body = direct->GetData() + payload_start;
+			auto header = body - 2 * sizeof(uint64_t);
+			uint64_t size = PayloadSize();
+			Store<uint64_t>(size, header);
+			Store<uint64_t>(Checksum(body, size), header + sizeof(uint64_t));
+			return;
+		}
 		if (!stream) {
-			stream = wal.Initialize();
+			stream = wal->Initialize();
 		}
 
 		// if the config.encrypt WAL is true
 		// and if the attached database is encrypted
 		// then encrypt WAL before flushing
-		auto &catalog = wal.GetDatabase().GetCatalog().Cast<DuckCatalog>();
+		auto &catalog = database.GetCatalog().Cast<DuckCatalog>();
 
 		if (catalog.GetIsEncrypted()) {
 			return FlushEncrypted();
@@ -135,7 +181,7 @@ public:
 	}
 
 	void FlushEncrypted() {
-		auto &catalog = wal.GetDatabase().GetCatalog().Cast<DuckCatalog>();
+		auto &catalog = database.GetCatalog().Cast<DuckCatalog>();
 		auto encryption_key_id = catalog.GetEncryptionKeyId();
 
 		auto data = memory_stream.GetData();
@@ -144,7 +190,7 @@ public:
 		// compute the checksum over the entry
 		auto checksum = Checksum(data, size);
 
-		auto &db = wal.GetDatabase();
+		auto &db = database;
 		auto &keys = EncryptionKeyManager::Get(db.GetDatabase());
 		auto metadata = make_uniq<EncryptionStateMetadata>(db.GetStorageManager().GetCipher(),
 		                                                   MainHeader::DEFAULT_ENCRYPTION_KEY_LENGTH,
@@ -190,14 +236,18 @@ public:
 		memory_stream.Rewind();
 	}
 
-	WriteAheadLog &GetWAL() {
+	optional_ptr<WriteAheadLog> GetWAL() {
 		return wal;
 	}
 
 private:
-	WriteAheadLog &wal;
+	AttachedDatabase &database;
+	optional_ptr<WriteAheadLog> wal;
 	optional_ptr<WriteStream> stream;
 	MemoryStream memory_stream;
+	optional_ptr<MemoryStream> direct;
+	MemoryStream *payload = &memory_stream;
+	idx_t payload_start = 0;
 };
 
 class WriteAheadLogSerializer {
@@ -213,10 +263,18 @@ public:
 		serializer.WriteProperty(100, "wal_type", wal_type);
 	}
 
+	WriteAheadLogSerializer(AttachedDatabase &database, MemoryStream &stream, WALType wal_type)
+	    : checksum_writer(database, stream), serializer(checksum_writer, SerializationOptions(database)) {
+		serializer.Begin();
+		serializer.WriteProperty(100, "wal_type", wal_type);
+	}
+
 	void End() {
 		serializer.End();
 		checksum_writer.Flush();
-		checksum_writer.GetWAL().IncrementWALEntriesCount();
+		if (auto wal = checksum_writer.GetWAL()) {
+			wal->IncrementWALEntriesCount();
+		}
 	}
 
 	template <class T>
@@ -233,6 +291,24 @@ public:
 	template <class FUNC>
 	void WriteList(const field_id_t field_id, const char *tag, idx_t count, FUNC func) {
 		serializer.WriteList(field_id, tag, count, func);
+	}
+
+	void WriteBitmap(const field_id_t size_field, const field_id_t bitmap_field, const char *tag,
+	                 const ::roaring::api::roaring_bitmap_t *bitmap) {
+		const idx_t size = bitmap ? ::roaring::api::roaring_bitmap_frozen_size_in_bytes(bitmap) : 0;
+		serializer.WriteProperty(size_field, "size", size);
+		serializer.OnPropertyBegin(bitmap_field, tag);
+		if (size != 0) {
+			static constexpr auto alignment = std::align_val_t {WAL_FROZEN_BITMAP_ALIGNMENT};
+			const auto release = [](data_t *frozen) {
+				::operator delete(frozen, alignment);
+			};
+			std::unique_ptr<data_t, decltype(release)> frozen(static_cast<data_t *>(::operator new(size, alignment)),
+			                                                  release);
+			::roaring::api::roaring_bitmap_frozen_serialize(bitmap, char_ptr_cast(frozen.get()));
+			memcpy(checksum_writer.ReserveAligned(size, WAL_FROZEN_BITMAP_ALIGNMENT), frozen.get(), size);
+		}
+		serializer.OnPropertyEnd();
 	}
 
 private:
@@ -344,7 +420,7 @@ void WriteAheadLog::WriteSequenceValue(SequenceValue val) {
 	WriteAheadLogSerializer serializer(*this, WALType::SEQUENCE_VALUE);
 	// last_value (id 105) is only serialized from storage version v2.0.0 onwards, and is omitted when unset
 	serializer.WriteEntry(WALSequenceValue(QualifiedName(sequence.ParentSchemaPath(), sequence.name), val.usage_count,
-	                                       val.counter, val.entry->GetData().last_value));
+	                                       val.counter, val.last_value, sequence.oid));
 	serializer.End();
 }
 
@@ -561,6 +637,77 @@ void WriteAheadLog::WriteDelete(DataChunk &chunk) {
 	serializer.End();
 }
 
+void WriteAheadLog::WriteEntries(const WALEntryBuffer &entries) {
+	if (entries.entry_count == 0) {
+		return;
+	}
+	auto &stream = Initialize();
+	WriteHeader();
+	stream.WriteData(entries.stream.GetData(), entries.stream.GetPosition());
+	for (idx_t i = 0; i < entries.entry_count; i++) {
+		IncrementWALEntriesCount();
+	}
+}
+
+WALEntryBuffer::WALEntryBuffer(AttachedDatabase &database, idx_t capacity)
+    : database(database), stream(Allocator::Get(database),
+                                 NextPowerOfTwo(MaxValue<idx_t>(capacity, MemoryStream::DEFAULT_INITIAL_CAPACITY))) {
+}
+
+void WALEntryBuffer::WriteInsert(DataChunk &chunk) {
+	D_ASSERT(chunk.size() > 0);
+	chunk.Verify(database.GetDatabase());
+
+	WriteAheadLogSerializer serializer(database, stream, WALType::INSERT_TUPLE);
+	serializer.WriteProperty(101, "chunk", chunk);
+	serializer.End();
+	entry_count++;
+}
+
+void WALEntryBuffer::WriteTruncateTable() {
+	WriteAheadLogSerializer serializer(database, stream, WALType::TRUNCATE_TABLE);
+	serializer.End();
+	entry_count++;
+}
+
+void WALEntryBuffer::WriteAdoptSegments(vector<string> segments) {
+	WriteAheadLogSerializer serializer(database, stream, WALType::ADOPT_SEGMENTS);
+	serializer.WriteEntry(WALAdoptSegments {std::move(segments)});
+	serializer.End();
+	entry_count++;
+}
+
+void WALEntryBuffer::WriteDeleteRowPositions(idx_t count, absl::FunctionRef<WALRowPositionGroup(idx_t)> groups) {
+	WriteAheadLogSerializer serializer(database, stream, WALType::DELETE_ROW_POSITIONS);
+	serializer.WriteList(101, "groups", count, [&](Serializer::List &list, idx_t i) {
+		const auto group = groups(i);
+		list.WriteObject([&](Serializer &object) {
+			object.WriteProperty(100, "segment", group.segment);
+			serializer.WriteBitmap(101, 102, "docs", group.docs);
+		});
+	});
+	serializer.End();
+	entry_count++;
+}
+
+void WALEntryBuffer::WriteRowPositionMaps(uint64_t source, idx_t count,
+                                          absl::FunctionRef<WALRowPositionMap(idx_t)> maps) {
+	WriteAheadLogSerializer serializer(database, stream, WALType::ROW_POSITION_MAPS);
+	serializer.WriteProperty(101, "source", source);
+	serializer.WriteList(102, "maps", count, [&](Serializer::List &list, idx_t i) {
+		const auto map = maps(i);
+		list.WriteObject([&](Serializer &object) {
+			object.WriteProperty(100, "target", map.target);
+			object.WriteProperty(101, "base", map.base);
+			object.WriteProperty(102, "rank_begin", map.rank_begin);
+			object.WriteProperty(103, "rank_end", map.rank_end);
+			serializer.WriteBitmap(104, 105, "mask", map.mask);
+		});
+	});
+	serializer.End();
+	entry_count++;
+}
+
 void WriteAheadLog::WriteUpdate(DataChunk &chunk, const vector<column_t> &column_indexes) {
 	D_ASSERT(chunk.size() > 0);
 	D_ASSERT(chunk.ColumnCount() == 2);
@@ -599,6 +746,13 @@ void WriteAheadLog::WriteAlter(CatalogEntry &entry, const AlterInfo &info) {
 //===--------------------------------------------------------------------===//
 // FLUSH
 //===--------------------------------------------------------------------===//
+static void RaiseTo(atomic<idx_t> &value, idx_t target) {
+	auto current = value.load(std::memory_order_relaxed);
+	while (current < target &&
+	       !value.compare_exchange_weak(current, target, std::memory_order_release, std::memory_order_relaxed)) {
+	}
+}
+
 void WriteAheadLog::Flush() {
 	if (!writer) {
 		return;
@@ -620,38 +774,43 @@ idx_t WriteAheadLog::FlushMarker() {
 	writer->Flush();
 	storage_manager.SetWALSize(writer->GetFileSize());
 	auto marker_offset = writer->GetTotalWritten();
-	{
-		lock_guard<mutex> guard(sync_lock);
-		if (marker_offset > requested_sync_offset) {
-			requested_sync_offset = marker_offset;
-		}
-	}
+	RaiseTo(requested_sync_offset, marker_offset);
 	return marker_offset;
 }
 
 void WriteAheadLog::SyncUpTo(idx_t offset) {
+	SyncUpTo(offset, [](idx_t) {});
+}
+
+void WriteAheadLog::SyncUpTo(idx_t offset, absl::FunctionRef<void(idx_t)> on_synced) {
 	D_ASSERT(writer && offset > 0);
 	auto &db_instance = GetDatabase().GetDatabase();
 	auto fsync_sleep_ms = Settings::Get<DebugWalFsyncSleepMsSetting>(db_instance);
 	auto force_fsync_failure = Settings::Get<DebugForceWalFsyncFailureSetting>(db_instance);
-	unique_lock<mutex> guard(sync_lock);
-	// durable_offset only advances on successful syncs, so an offset it covers stays durable
-	while (durable_offset < offset) {
-		if (sync_failed) {
-			throw IOException("Cannot sync WAL \"%s\": a previous sync of this WAL has failed", wal_path);
+	while (true) {
+		const auto lane_seen = lane_epoch.load(std::memory_order_acquire);
+		const auto durable_seen = durable_epoch.load(std::memory_order_acquire);
+		// durable_offset only advances on successful syncs, so an offset it covers stays durable
+		if (durable_offset.load(std::memory_order_acquire) >= offset) {
+			return;
 		}
-		if (sync_in_flight) {
-			// one sync at a time: the next syncer covers every marker flushed meanwhile
-			auto sync_settled = [this]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
-				return !sync_in_flight;
-			};
-			sync_lock.Await(absl::Condition(&sync_settled));
+		if (sync_failed.load(std::memory_order_acquire)) {
+			throw IOException("Cannot sync WAL \"%s\": a previous sync of this WAL has failed: %s", wal_path,
+			                  sync_failure);
+		}
+		if (syncing_offset.load(std::memory_order_acquire) >= offset) {
+			durable_epoch.wait(durable_seen, std::memory_order_acquire);
+			continue;
+		}
+		auto in_flight = syncs_in_flight.load(std::memory_order_acquire);
+		if (in_flight >= sync_lanes.load(std::memory_order_relaxed) ||
+		    !syncs_in_flight.compare_exchange_strong(in_flight, in_flight + 1, std::memory_order_acq_rel)) {
+			lane_epoch.wait(lane_seen, std::memory_order_acquire);
 			continue;
 		}
 		// sync everything flushed so far, on behalf of every waiter
-		auto target = requested_sync_offset;
-		sync_in_flight = true;
-		guard.unlock();
+		auto target = requested_sync_offset.load(std::memory_order_acquire);
+		RaiseTo(syncing_offset, target);
 		ErrorData error;
 		try {
 			if (fsync_sleep_ms > 0) {
@@ -664,14 +823,23 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 		} catch (std::exception &ex) {
 			error = ErrorData(ex);
 		}
-		guard.lock();
-		sync_in_flight = false;
-		if (error.HasError()) {
-			// the OS may have dropped the dirty pages: this WAL must never be synced again
-			sync_failed = true;
-		} else {
-			durable_offset = target;
+		if (error.HasError() && !sync_failed.load(std::memory_order_relaxed)) {
+			lock_guard<mutex> guard(sync_failure_lock);
+			if (!sync_failed.load(std::memory_order_relaxed)) {
+				sync_failure = error.RawMessage();
+				// the OS may have dropped the dirty pages: this WAL must never be synced again
+				sync_failed.store(true, std::memory_order_release);
+			}
 		}
+		syncs_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+		lane_epoch.fetch_add(1, std::memory_order_release);
+		lane_epoch.notify_all();
+		if (!error.HasError() && !sync_failed.load(std::memory_order_relaxed)) {
+			on_synced(target);
+			RaiseTo(durable_offset, target);
+		}
+		durable_epoch.fetch_add(1, std::memory_order_release);
+		durable_epoch.notify_all();
 		if (error.HasError()) {
 			error.Throw();
 		}
