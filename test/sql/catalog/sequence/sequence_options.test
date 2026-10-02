@@ -1,0 +1,205 @@
+# name: test/sql/catalog/sequence/sequence_options.test
+# description: The options of CREATE SEQUENCE and ALTER SEQUENCE
+# group: [sequence]
+
+require skip_reload
+
+statement ok
+CREATE SEQUENCE signed START WITH -5 INCREMENT BY +2 MINVALUE -10 MAXVALUE +10 CACHE +7;
+
+query I
+SELECT nextval('signed') FROM range(3);
+----
+-5
+-3
+-1
+
+foreach option INCREMENT MINVALUE MAXVALUE START CACHE
+
+statement error
+CREATE SEQUENCE s {option} 5 - 3;
+----
+Parser Error: Expected constant expression.
+
+statement error
+CREATE SEQUENCE s {option} '5';
+----
+Parser Error: Expected an integer argument for
+
+statement error
+CREATE SEQUENCE s {option} NULL;
+----
+must not be NULL
+
+endloop
+
+statement error
+CREATE SEQUENCE s CACHE 0;
+----
+CACHE (0) must be greater than zero
+
+statement error
+CREATE SEQUENCE s CACHE -1;
+----
+CACHE (-1) must be greater than zero
+
+statement error
+CREATE SEQUENCE s CACHE 2 CACHE 3;
+----
+Cache should be passed at most once
+
+# the number of cached values bounds no loop and no counter
+statement ok
+CREATE SEQUENCE cached MAXVALUE 3 CACHE 9223372036854775807 CYCLE;
+
+query I
+SELECT nextval('cached') FROM range(5);
+----
+1
+2
+3
+1
+2
+
+# AS gives the range of the type
+statement ok
+CREATE SEQUENCE small AS SMALLINT START 32767;
+
+query I
+SELECT nextval('small');
+----
+32767
+
+statement error
+SELECT nextval('small');
+----
+nextval: reached maximum value of sequence "small" (32767)
+
+statement ok
+CREATE SEQUENCE small_down INCREMENT -1 AS SMALLINT START -32768;
+
+query I
+SELECT nextval('small_down');
+----
+-32768
+
+statement error
+SELECT nextval('small_down');
+----
+nextval: reached minimum value of sequence "small_down" (-32768)
+
+statement error
+CREATE SEQUENCE s AS SMALLINT MAXVALUE 40000;
+----
+MAXVALUE (40000) is out of range for sequence data type smallint
+
+statement error
+CREATE SEQUENCE s AS INTEGER MINVALUE -3000000000;
+----
+MINVALUE (-3000000000) is out of range for sequence data type integer
+
+statement error
+CREATE SEQUENCE s AS VARCHAR;
+----
+sequence type must be smallint, integer, or bigint
+
+# RESTART goes back to the START value the sequence was created with
+statement ok
+CREATE SEQUENCE r START 5 MAXVALUE 20;
+
+query I
+SELECT nextval('r') FROM range(3);
+----
+5
+6
+7
+
+statement ok
+ALTER SEQUENCE r RESTART;
+
+query I
+SELECT nextval('r');
+----
+5
+
+statement ok
+ALTER SEQUENCE r RESTART WITH 12;
+
+query I
+SELECT nextval('r');
+----
+12
+
+statement error
+ALTER SEQUENCE r RESTART WITH 21;
+----
+RESTART value (21) cannot be greater than MAXVALUE (20)
+
+statement error
+ALTER SEQUENCE r RESTART 0;
+----
+RESTART value (0) cannot be less than MINVALUE (1)
+
+statement error
+ALTER SEQUENCE r RESTART NULL;
+----
+RESTART value must not be NULL
+
+statement error
+ALTER SEQUENCE r RESTART WITH 1.5;
+----
+Expected an integer argument for RESTART
+
+statement error
+ALTER SEQUENCE r RESTART WITH 3 RESTART WITH 4;
+----
+conflicting or redundant options
+
+# it is undone with its transaction, what nextval returned before isn't
+statement ok
+BEGIN
+
+statement ok
+ALTER SEQUENCE r RESTART WITH 18
+
+query I
+SELECT nextval('r')
+----
+18
+
+statement ok
+ROLLBACK
+
+query I
+SELECT nextval('r')
+----
+13
+
+# another session waits for neither, it gets a conflict
+statement ok
+BEGIN
+
+statement ok
+ALTER SEQUENCE r RESTART
+
+statement error con2
+SELECT nextval('r')
+----
+sequence "r" was altered by another transaction
+
+statement ok
+COMMIT
+
+query I con2
+SELECT nextval('r')
+----
+5
+
+# a comment gives no new counter
+statement ok
+COMMENT ON SEQUENCE r IS 'counted'
+
+query I
+SELECT nextval('r')
+----
+6

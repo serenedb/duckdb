@@ -10,6 +10,7 @@
 
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/enums/identifier_case_mode.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/common/vector.hpp"
@@ -149,10 +150,12 @@ struct QualifiedName {
 
 	//! Parse the (optional) schema and a name from a string in the format of e.g. "schema"."table"; if there is no dot
 	//! the schema will be set to INVALID_SCHEMA
-	static QualifiedName Parse(std::string_view input);
+	static QualifiedName Parse(std::string_view input, IdentifierCaseMode mode = IdentifierCaseMode::PRESERVE_CASE);
 	//! Parse a qualified name, returning false and setting the error if it is malformed or any component is empty
-	static bool TryParse(std::string_view input, QualifiedName &result, string &error);
-	static vector<Identifier> ParseComponents(std::string_view input);
+	static bool TryParse(std::string_view input, QualifiedName &result, string &error,
+	                     IdentifierCaseMode mode = IdentifierCaseMode::PRESERVE_CASE);
+	static vector<Identifier> ParseComponents(std::string_view input,
+	                                          IdentifierCaseMode mode = IdentifierCaseMode::PRESERVE_CASE);
 	string ToString(QualifiedNameToStringMode mode = QualifiedNameToStringMode::DEFAULT) const;
 	//! Render only the qualification (every component before the name), with a trailing "." after each component
 	string QualificationToString(QualifiedNameToStringMode mode = QualifiedNameToStringMode::DEFAULT) const;
