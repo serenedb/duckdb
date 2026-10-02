@@ -486,6 +486,32 @@
         "name": "last_value",
         "type": "optional<int64_t>",
         "version": "v2.0.0"
+      },
+      {
+        "id": 16584,
+        "name": "cache",
+        "type": "uint64_t",
+        "default": "1ULL",
+        "version": "serenedb_v1"
+      },
+      {
+        "id": 16585,
+        "name": "recorded_start",
+        "type": "optional<int64_t>",
+        "version": "serenedb_v1"
+      },
+      {
+        "id": 16586,
+        "name": "owned_by",
+        "type": "vector<Identifier>",
+        "version": "serenedb_v1"
+      },
+      {
+        "id": 16587,
+        "name": "owner_column",
+        "type": "optional_idx",
+        "default": "optional_idx()",
+        "version": "serenedb_v1"
       }
     ],
     "methods": {

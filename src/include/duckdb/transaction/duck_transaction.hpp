@@ -13,6 +13,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/transaction/undo_buffer.hpp"
+#include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
 
 namespace duckdb {
@@ -51,6 +52,7 @@ public:
 	idx_t wal_sync_offset = 0;
 	//! The committed catalog version just before this commit published
 	idx_t catalog_version_before_commit = 0;
+	shared_ptr<WriteAheadLog> decision_log;
 	vector<shared_ptr<TransactionLogWriter>> log_writers;
 
 	atomic<idx_t> catalog_version;
@@ -66,7 +68,8 @@ public:
 	static DuckTransaction &Get(ClientContext &context, Catalog &catalog);
 	LocalStorage &GetLocalStorage();
 
-	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
+	static constexpr idx_t CATALOG_UNDO_HEADER = sizeof(CatalogEntry *) + sizeof(idx_t);
+	void PushCatalogEntry(CatalogEntry &entry, idx_t change, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);
 
 	void SetModifications(DatabaseModificationType type) override;
@@ -78,11 +81,14 @@ public:
 	                             unique_ptr<StorageCommitState> &commit_state) noexcept;
 	//! Writes the undo buffer to the WAL, with the commit state of AppendLocalStorage
 	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db, unique_ptr<StorageCommitState> &commit_state,
-	                     optional_ptr<WriteAheadLog> catalog_log = nullptr) noexcept;
+	                     optional_ptr<vector<CatalogRunEntry>> catalog_run = nullptr) noexcept;
 	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
 	//! commit failed, or an empty string if the commit was successful
 	ErrorData Commit(AttachedDatabase &db, CommitInfo &commit_info,
 	                 unique_ptr<StorageCommitState> commit_state) noexcept;
+	ErrorData ApplyPrepared(AttachedDatabase &db, CommitInfo &commit_info) noexcept;
+	void RevertPrepared();
+	void FinishPrepared();
 	//! Returns whether or not a commit of this transaction should trigger an automatic checkpoint
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
 
@@ -97,7 +103,10 @@ public:
 
 	void PushDelete(DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx, row_t rows[], idx_t count,
 	                idx_t base_row);
-	void PushSequenceUsage(SequenceCatalogEntry &entry, const SequenceData &data);
+	void PushSequenceUsage(const SequenceValue &value);
+	bool HasLoggedSequenceUsage();
+	void CoverSequenceUsage();
+	vector<SequenceValue> ReserveSequenceUsage(WriteAheadLog &catalog_log);
 	void PushAppend(DuckTableEntry &table_entry, idx_t row_start, idx_t row_count);
 	UndoBufferReference CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t entries,
 	                                     idx_t row_group_start);
@@ -118,9 +127,18 @@ public:
 	}
 
 	struct PreparedCommit {
+		explicit PreparedCommit(optional_ptr<BlockManager> block_manager);
+		~PreparedCommit();
+
 		vector<unique_ptr<StorageLockKey>> table_locks;
 		unique_lock<mutex> commit_lock;
 		unique_ptr<StorageCommitState> commit_state;
+		idx_t prepared_offset = 0;
+		vector<CatalogRunEntry> catalog_run;
+		vector<SequenceValue> sequences;
+		UndoBuffer::IteratorState iterator_state;
+		CommitDropState drop_state;
+		bool applied = false;
 	};
 	unique_ptr<PreparedCommit> prepared;
 
@@ -136,8 +154,8 @@ private:
 	unique_ptr<StorageLockKey> vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
-	//! Map of all sequences that were used during the transaction and the value they had in this transaction
 	reference_map_t<SequenceCatalogEntry, reference<SequenceValue>> sequence_usage;
+	reference_map_t<SequenceCatalogEntry, uint64_t> logged_sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
 	bool is_checkpoint_transaction = false;
 };

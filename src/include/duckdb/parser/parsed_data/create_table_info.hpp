@@ -42,6 +42,7 @@ struct CreateTableInfo : public CreateInfo {
 	vector<unique_ptr<ParsedExpression>> sort_keys;
 	//! Extra Table options if any
 	case_insensitive_map_t<unique_ptr<ParsedExpression>> options;
+	vector<Identifier> serial_columns;
 	idx_t row_type_oid = 0;
 
 public:
