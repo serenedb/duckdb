@@ -1,0 +1,9 @@
+# name: test/sql/function/list/list_functions_constant_child.test
+# description: list functions on lists whose child vector is not flat
+# group: [list]
+
+# TRY_CAST of a list with no valid conversion produces a constant NULL child vector
+query II
+SELECT list_select(TRY_CAST(l AS UUID[]), [2, 1]), list_where(TRY_CAST(l AS UUID[]), [true, false]) FROM (SELECT [1, 2, 3] l)
+----
+[NULL, NULL]	[NULL]
