@@ -49,7 +49,6 @@ bool ExtractAll(duckdb_re2::StringPiece &input, duckdb_re2::RE2 &pattern, idx_t 
 		// Empty match: advance exactly one UTF-8 codepoint
 		consumed = regexp_util::AdvanceOneUTF8Basic(input, *startpos);
 	}
-	*startpos += consumed;
 	return true;
 }
 
@@ -193,7 +192,6 @@ static inline bool ExtractAllStruct(duckdb_re2::StringPiece &input, duckdb_re2::
 	if (!consumed) {
 		consumed = regexp_util::AdvanceOneUTF8Basic(input, startpos);
 	}
-	startpos += consumed;
 	return true;
 }
 
