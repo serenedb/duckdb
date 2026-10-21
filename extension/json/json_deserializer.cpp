@@ -3,6 +3,26 @@
 
 namespace duckdb {
 
+namespace {
+
+template <class T>
+T CheckSignedRange(int64_t value, const char *type_name) {
+	if (value < int64_t(NumericLimits<T>::Minimum()) || value > int64_t(NumericLimits<T>::Maximum())) {
+		throw SerializationException("Value %lld is out of range for type '%s'", value, type_name);
+	}
+	return static_cast<T>(value);
+}
+
+template <class T>
+T CheckUnsignedRange(uint64_t value, const char *type_name) {
+	if (value > uint64_t(NumericLimits<T>::Maximum())) {
+		throw SerializationException("Value %llu is out of range for type '%s'", value, type_name);
+	}
+	return static_cast<T>(value);
+}
+
+} // namespace
+
 void JsonDeserializer::OnPropertyBegin(const field_id_t, const char *tag) {
 	current_tag = tag;
 }
