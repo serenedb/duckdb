@@ -26,7 +26,21 @@ static inline string_t GetString(yyjson_val *val) {
 	return string_t(unsafe_yyjson_get_str(val), NumericCast<uint32_t>(unsafe_yyjson_get_len(val)));
 }
 
-} // namespace
+//! Traversal state of an ARRAY or OBJECT whose children are still being converted
+struct JSONConversionFrame {
+	//! Whether this frame belongs to an OBJECT (ARRAY otherwise)
+	bool is_object = false;
+	//! Iteration state of an ARRAY
+	yyjson_arr_iter arr_iter {};
+	idx_t members_begin = 0;
+	idx_t members_end = 0;
+	//! The next OBJECT entry to convert
+	idx_t member_index = 0;
+	//! The children index reserved for the container's next child
+	idx_t child_index = 0;
+	//! The keys index reserved for the OBJECT's next key
+	uint32_t key_index = 0;
+};
 
 template <bool WRITE_DATA, bool IGNORE_NULLS>
 static bool ConvertJSON(yyjson_val *val, ToVariantGlobalResultData &result, idx_t result_index, bool is_root);
@@ -46,8 +60,8 @@ static bool ConvertJSONArray(yyjson_val *arr, ToVariantGlobalResultData &result,
 	                                 0, VariantLogicalType::ARRAY);
 
 	auto &children_list_entry = variant.children_data[result_index];
-	uint32_t count = NumericCast<uint32_t>(iter.max);
-	auto start_child_index = children_list_entry.offset + children_offset_data[result_index];
+	uint32_t count = NumericCast<uint32_t>(frame.arr_iter.max);
+	frame.child_index = children_list_entry.offset + children_offset_data[result_index];
 	WriteContainerData<WRITE_DATA>(result.variant, result_index, blob_offset_data[result_index], count,
 	                               children_offset_data[result_index]);
 
@@ -113,7 +127,7 @@ static bool ConvertJSONObject(yyjson_val *obj, ToVariantGlobalResultData &result
 	WriteContainerData<WRITE_DATA>(result.variant, result_index, blob_offset_data[result_index], count,
 	                               children_offset_data[result_index]);
 
-	auto start_key_index = keys_offset_data[result_index];
+	frame.key_index = keys_offset_data[result_index];
 	//! Reserve these indices for the object
 	children_offset_data[result_index] += count;
 	keys_offset_data[result_index] += count;
@@ -220,6 +234,7 @@ static bool ConvertJSONPrimitive(yyjson_val *val, ToVariantGlobalResultData &res
 	return true;
 }
 
+//! Convert a single value, pushing a frame for containers so their children are converted iteratively
 template <bool WRITE_DATA, bool IGNORE_NULLS>
 static bool ConvertJSON(yyjson_val *val, ToVariantGlobalResultData &result, idx_t result_index, bool is_root) {
 	auto values_offset_data = OffsetData::GetValues(result.offsets);
@@ -227,6 +242,8 @@ static bool ConvertJSON(yyjson_val *val, ToVariantGlobalResultData &result, idx_
 
 	if (unsafe_yyjson_is_null(val)) {
 		if (!IGNORE_NULLS) {
+			auto values_offset_data = OffsetData::GetValues(result.offsets);
+			auto blob_offset_data = OffsetData::GetBlob(result.offsets);
 			HandleVariantNull<WRITE_DATA>(result, result_index, values_offset_data, blob_offset_data[result_index],
 			                              nullptr, 0, is_root);
 		}
@@ -241,6 +258,49 @@ static bool ConvertJSON(yyjson_val *val, ToVariantGlobalResultData &result, idx_
 	} else {
 		return ConvertJSONPrimitive<WRITE_DATA>(val, result, result_index, is_root);
 	}
+
+	auto &variant = result.variant;
+	auto values_offset_data = OffsetData::GetValues(result.offsets);
+	while (!frames.empty()) {
+		auto &frame = frames.back();
+		yyjson_val *child;
+		if (frame.is_object) {
+			if (frame.member_index == frame.members_end) {
+				members.resize(frame.members_begin);
+				frames.pop_back();
+				continue;
+			}
+			const auto member = members[frame.member_index++];
+			if (WRITE_DATA) {
+				auto keys_index = frame.key_index++;
+				auto dictionary_index = result.GetOrCreateIndex(member.key);
+				auto &keys_list_entry = variant.keys_data[result_index];
+
+				//! Set the keys_index
+				variant.keys_index_data[frame.child_index] = keys_index;
+				//! Set the values_index
+				variant.values_index_data[frame.child_index++] = values_offset_data[result_index];
+				result.keys_selvec.set_index(keys_list_entry.offset + keys_index, dictionary_index);
+			}
+			child = member.value;
+		} else {
+			if (!yyjson_arr_iter_has_next(&frame.arr_iter)) {
+				frames.pop_back();
+				continue;
+			}
+			child = yyjson_arr_iter_next(&frame.arr_iter);
+			if (WRITE_DATA) {
+				//! Set the child index
+				variant.keys_index_validity.SetInvalid(frame.child_index);
+				variant.values_index_data[frame.child_index++] = values_offset_data[result_index];
+			}
+		}
+		//! Converting the child may push a new frame, invalidating 'frame'
+		if (!ConvertJSONValue<WRITE_DATA, IGNORE_NULLS>(child, result, result_index, false, stack)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 template <bool WRITE_DATA, bool IGNORE_NULLS>
