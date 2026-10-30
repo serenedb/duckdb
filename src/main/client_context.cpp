@@ -260,7 +260,12 @@ connection_t ClientContext::GetConnectionId() const {
 	return connection_id;
 }
 
-static bool IsExplainAnalyze(SQLStatement *statement) {
+static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
+	if (statement && statement->type == StatementType::EXECUTE_STATEMENT) {
+		auto &prepared_statements = ClientData::Get(context).prepared_statements;
+		auto entry = prepared_statements.find(statement->Cast<ExecuteStatement>().name);
+		statement = entry == prepared_statements.end() ? nullptr : entry->second->plan->unbound_statement.get();
+	}
 	if (!statement) {
 		return false;
 	}
@@ -278,7 +283,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 	auto result = make_shared_ptr<PreparedStatementData>(statement_type);
 
 	auto &profiler = QueryProfiler::Get(*this);
-	profiler.StartQuery(statement->query, IsExplainAnalyze(statement.get()));
+	profiler.StartQuery(statement->query, IsExplainAnalyze(*this, statement.get()));
 	Planner logical_planner(*this);
 	if (parameters.statement_args) {
 		auto &parameter_values = *parameters.statement_args;
@@ -286,7 +291,6 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 			logical_planner.parameter_data.emplace(value.first, BoundParameterData(value.second));
 		}
 	}
-
 	{
 		auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
 		logical_planner.CreatePlan(std::move(statement));
@@ -322,9 +326,11 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
                                                                          const QueryParameters &parameters) {
 	// check if any client context state could request a rebind
 	bool can_request_rebind = false;
-	for (auto &state : registered_state->States()) {
-		if (state->CanRequestRebind()) {
-			can_request_rebind = true;
+	if (statement->type != StatementType::LOGICAL_PLAN_STATEMENT) {
+		for (auto &state : registered_state->States()) {
+			if (state->CanRequestRebind()) {
+				can_request_rebind = true;
+			}
 		}
 	}
 	if (can_request_rebind) {
@@ -493,27 +499,77 @@ static PreparedStatementInfo GetPreparedStatementInfo(PreparedStatementData &dat
 	return info;
 }
 
-unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &lock,
-                                                             unique_ptr<SQLStatement> statement) {
+static constexpr std::string_view PREPARED_STATEMENT_HANDLE_PREFIX = "duckdb_prepare_internal_";
+
+bool ClientContext::IsPreparedStatementHandle(const Identifier &name) {
+	return std::string_view(name.GetIdentifierName()).starts_with(PREPARED_STATEMENT_HANDLE_PREFIX);
+}
+
+unique_ptr<PreparedStatement>
+ClientContext::PrepareInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
+                               optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints,
+                               optional_ptr<const Identifier> name) {
 	auto statement_query = statement->query;
 	// prepare the statement under a generated name - the returned PreparedStatement only refers to that name
-	auto name = "duckdb_prepare_internal_" + UUID::ToString(UUID::GenerateRandomUUID());
+	Identifier handle(string(PREPARED_STATEMENT_HANDLE_PREFIX) + UUID::ToString(UUID::GenerateRandomUUID()));
 	auto prepare = make_uniq<PrepareStatement>();
-	prepare->name = Identifier(name);
+	prepare->name = handle;
 	prepare->query = statement_query;
 	prepare->stmt_location = statement->stmt_location;
 	prepare->statement = std::move(statement);
+	if (parameter_type_hints) {
+		prepare->parameter_type_hints = *parameter_type_hints;
+	}
 
 	QueryParameters parameters;
 	parameters.result_eagerness = ResultEagerness::FORCED;
 	auto result = RunStatementInternal(lock, std::move(prepare), parameters, false);
 	result->ThrowIfError();
-	auto entry = client_data->prepared_statements.find(name);
-	if (entry == client_data->prepared_statements.end()) {
+	auto &statements = client_data->prepared_statements;
+	auto entry = statements.find(handle);
+	if (entry == statements.end()) {
 		throw InternalException("PREPARE succeeded but the prepared statement was not registered");
 	}
-	return make_uniq<PreparedStatement>(shared_from_this(), std::move(name), std::move(statement_query),
-	                                    GetPreparedStatementInfo(*entry->second));
+	auto prepared = entry->second;
+	if (name && !statements.try_emplace(*name, prepared).second) {
+		statements.erase(handle);
+		throw CatalogException::DuplicatePreparedStatement(*name);
+	}
+	return make_uniq<PreparedStatement>(shared_from_this(), handle.GetIdentifierName(), std::move(statement_query),
+	                                    GetPreparedStatementInfo(*prepared->plan));
+}
+
+unique_ptr<PreparedStatement>
+ClientContext::Replan(const shared_ptr<PreparedStatementEntry> &entry, unique_ptr<SQLStatement> statement,
+                      optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints) {
+	return PrepareOf(entry, std::move(statement), parameter_type_hints, false);
+}
+
+unique_ptr<PreparedStatement>
+ClientContext::PrepareCustomPlan(const shared_ptr<PreparedStatementEntry> &entry, unique_ptr<SQLStatement> statement,
+                                 optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints) {
+	return PrepareOf(entry, std::move(statement), parameter_type_hints, true);
+}
+
+unique_ptr<PreparedStatement>
+ClientContext::PrepareOf(const shared_ptr<PreparedStatementEntry> &entry, unique_ptr<SQLStatement> statement,
+                         optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints, bool custom) {
+	auto lock = LockContext();
+	auto query = statement->query;
+	try {
+		InitialCleanup(*lock);
+		auto prepared = PrepareInternal(*lock, std::move(statement), parameter_type_hints, nullptr);
+		auto &handle = client_data->prepared_statements.find(prepared->GetName())->second;
+		if (custom) {
+			handle->MakeCustomPlanOf(entry);
+		} else {
+			entry->Replan(std::move(handle->plan));
+			handle = entry;
+		}
+		return prepared;
+	} catch (std::exception &ex) {
+		return ErrorResult<PreparedStatement>(ErrorData(ex), query);
+	}
 }
 
 void ClientContext::RemovePreparedStatement(const string &name) {
@@ -521,7 +577,24 @@ void ClientContext::RemovePreparedStatement(const string &name) {
 	client_data->prepared_statements.erase(name);
 }
 
-unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> statement) {
+shared_ptr<PreparedStatementEntry> ClientContext::RegisterPreparedStatement(const Identifier &name,
+                                                                            unique_ptr<SQLStatement> statement) {
+	auto lock = LockContext();
+	auto prepared = make_shared_ptr<PreparedStatementData>(statement->type);
+	prepared->unbound_statement = std::move(statement);
+	prepared->properties.return_type = StatementReturnType::NOTHING;
+	prepared->properties.always_require_rebind = true;
+	auto entry = make_shared_ptr<PreparedStatementEntry>(std::move(prepared));
+	if (!client_data->prepared_statements.try_emplace(name, entry).second) {
+		throw CatalogException::DuplicatePreparedStatement(name);
+	}
+	return entry;
+}
+
+unique_ptr<PreparedStatement>
+ClientContext::Prepare(unique_ptr<SQLStatement> statement,
+                       optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints,
+                       optional_ptr<const Identifier> name) {
 	auto lock = LockContext();
 	// Store the query in case of an error.
 	auto query = statement->query;
@@ -529,7 +602,7 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> st
 	// Try to prepare.
 	try {
 		InitialCleanup(*lock);
-		return PrepareInternal(*lock, std::move(statement));
+		return PrepareInternal(*lock, std::move(statement), parameter_type_hints, name);
 	} catch (std::exception &ex) {
 		return ErrorResult<PreparedStatement>(ErrorData(ex), query);
 	}
@@ -579,7 +652,9 @@ StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> stateme
 	return signature;
 }
 
-unique_ptr<PreparedStatement> ClientContext::Prepare(const string &query) {
+unique_ptr<PreparedStatement>
+ClientContext::Prepare(const string &query,
+                       optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints) {
 	auto lock = LockContext();
 	// prepare the query
 	try {
@@ -593,7 +668,7 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(const string &query) {
 		if (statements.size() > 1) {
 			throw InvalidInputException("Cannot prepare multiple statements at once!");
 		}
-		return PrepareInternal(*lock, std::move(statements[0]));
+		return PrepareInternal(*lock, std::move(statements[0]), parameter_type_hints);
 	} catch (std::exception &ex) {
 		return ErrorResult<PreparedStatement>(ErrorData(ex), query);
 	}

@@ -1,5 +1,6 @@
 #include "duckdb/planner/planner.hpp"
 
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -59,6 +60,7 @@ void Planner::Optimize() {
 			optimize = false;
 		}
 	}
+	Optimizer::TrackDataVersions(*plan);
 	if (plan->RequireOptimizer()) {
 		{
 			auto optimizer_timer = profiler.StartTimer<MetricOptimizerTotalTime>();
@@ -199,7 +201,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	auto &profiler = QueryProfiler::Get(context);
 	auto parameter_count = statement.named_param_map.size();
 
-	BoundParameterMap bound_parameters(parameter_data);
+	BoundParameterMap bound_parameters(parameter_data, &parameter_type_hints);
 
 	// first bind the tables and columns to the catalog
 	bool parameters_resolved = true;
@@ -255,6 +257,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	this->properties = binder->GetStatementProperties();
 	this->properties.parameter_count = parameter_count;
 	properties.bound_all_parameters = !bound_parameters.rebind && parameters_resolved;
+	properties.search_path_generation = ClientData::Get(context).catalog_search_path->Generation();
 	properties.integer_overflow = Settings::Get<IntegerOverflowSetting>(context);
 
 	Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr());

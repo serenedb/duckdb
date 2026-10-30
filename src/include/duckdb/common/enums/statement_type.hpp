@@ -100,10 +100,16 @@ struct StatementProperties {
 		DatabaseModificationType modifications;
 	};
 
+	struct DataRead {
+		const CatalogEntry *entry = nullptr;
+		idx_t version = 0;
+	};
+
 	//! The set of databases this statement will read from
 	identifier_map_t<CatalogIdentity> read_databases;
 	//! The set of databases this statement will modify
 	identifier_map_t<ModificationInfo> modified_databases;
+	vector<DataRead> data_reads;
 	//! Whether or not the statement requires a valid transaction. Almost all statements require this, with the
 	//! exception of ROLLBACK
 	bool requires_valid_transaction;
@@ -119,6 +125,7 @@ struct StatementProperties {
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
 	optional<ReplicationRole> replication_role;
+	optional_idx search_path_generation;
 	optional<IntegerOverflowMode> integer_overflow;
 
 	bool IsReadOnly() {
@@ -127,6 +134,7 @@ struct StatementProperties {
 
 	void RegisterDBRead(Catalog &catalog, ClientContext &context);
 	void RegisterDBModify(Catalog &catalog, ClientContext &context, DatabaseModificationType modification);
+	void RegisterDataRead(const CatalogEntry &entry, ClientContext &context);
 };
 
 } // namespace duckdb
