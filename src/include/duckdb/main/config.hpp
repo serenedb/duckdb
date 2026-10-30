@@ -243,6 +243,7 @@ public:
 	create_postgres_decoder_t create_postgres_decoder = nullptr;
 	//! Database configuration variables as controlled by SET
 	GlobalUserSettings user_settings;
+	identifier_set_t superuser_functions;
 
 public:
 	DUCKDB_API static DBConfig &GetConfig(ClientContext &context);
