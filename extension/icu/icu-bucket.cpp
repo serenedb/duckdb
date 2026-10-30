@@ -302,7 +302,7 @@ struct ICUBucket : public ICUDateFunc {
 		AddBucketFunctions(set, LogicalType::TIMESTAMP_TZ, LogicalType::BIGINT, BucketFunction<timestamp_tz_t>);
 		AddBucketFunctions(set, LogicalType::TIMESTAMP_TZ_NS, LogicalType::BIGINT, BucketFunction<timestamp_tz_ns_t>);
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		return set;
 	}
 
@@ -310,7 +310,7 @@ struct ICUBucket : public ICUDateFunc {
 		ScalarFunctionSet set("__internal_icu_date_trunc_unbucket");
 		AddBucketFunctions(set, LogicalType::BIGINT, LogicalType::TIMESTAMP_TZ, UnbucketFunction);
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		return set;
 	}
 
@@ -540,7 +540,7 @@ struct ICUBucket : public ICUDateFunc {
 		set.AddFunction(ScalarFunction(set.name, {LogicalType::TIMESTAMP_TZ_NS, LogicalType::BIGINT},
 		                               LogicalType::BIGINT, TimeOfDayFunction<timestamp_tz_ns_t>, Bind));
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		return set;
 	}
 
@@ -558,7 +558,7 @@ struct ICUBucket : public ICUDateFunc {
 		set.AddFunction(ScalarFunction(set.name, {LogicalType::VARCHAR, LogicalType::TIMESTAMP_TZ_NS},
 		                               LogicalType::BIGINT, CyclicFunction<timestamp_tz_ns_t>, Bind));
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		return set;
 	}
 

@@ -15,6 +15,8 @@ namespace duckdb {
 class BaseStatistics;
 class ClientContext;
 
+enum class FunctionStability : uint8_t;
+
 enum class RewriteGuard : uint8_t {
 	NONE,
 	SCORED,
@@ -76,9 +78,7 @@ public:
 	virtual bool IsFoldable() const;
 	static bool IsNeverFoldable(ExpressionClass expression_class);
 	virtual bool CanThrow() const;
-	//! Whether a function or a cast of the expression can return another result in another query, so a statement that
-	//! contains it must be bound again
-	virtual bool RequiresRebind() const;
+	virtual FunctionStability GetStability() const;
 
 	hash_t Hash() const;
 	template <class F>

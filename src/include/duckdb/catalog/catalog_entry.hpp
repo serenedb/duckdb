@@ -85,6 +85,9 @@ public:
 	//! version of this entry, possibly several alters back, so the answer has to hold across a chain of alters
 	virtual bool InvalidatesDependents(const CatalogEntry &previous) const;
 
+	virtual optional_idx GetDataVersion(ClientContext &context) const;
+	virtual optional_idx GetLayoutVersion(ClientContext &context) const;
+
 	virtual unique_ptr<CatalogEntry> Copy(ClientContext &context) const;
 
 	virtual unique_ptr<CreateInfo> GetInfo() const;

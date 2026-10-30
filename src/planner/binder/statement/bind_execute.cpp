@@ -1,4 +1,5 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/parser/statement/execute_statement.hpp"
@@ -25,29 +26,8 @@ static bool OnlyPositionalParameters(const identifier_map_t<idx_t> &parameters) 
 	return true;
 }
 
-static bool ResultTypesAreFixed(const PreparedStatementData &prepared,
-                                const identifier_map_t<BoundParameterData> &values) {
-	if (!prepared.properties.bound_all_parameters) {
-		return false;
-	}
-	for (auto &entry : prepared.value_map) {
-		auto value = values.find(entry.first);
-		if (value != values.end() && value->second.GetValue().type() != entry.second->return_type) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static void VerifyResultTypes(const PreparedExecution &execution, const PreparedStatementData &replanned) {
-	auto &stored = *execution.prepared;
-	if (replanned.types != stored.types && !ClientContext::IsPreparedStatementHandle(execution.name) &&
-	    ResultTypesAreFixed(stored, execution.bind_values)) {
-		throw NotImplementedException("cached plan must not change result type");
-	}
-}
-
 PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
+	StackDepth::Check();
 	auto parameter_count = stmt.named_param_map.size();
 
 	// bind the prepared statement
@@ -60,7 +40,8 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 
 	// check if we need to rebind the prepared statement
 	// this happens if the catalog changes, since in this case e.g. tables we relied on may have been deleted
-	auto prepared = entry->second;
+	auto statement = entry->second;
+	auto prepared = statement->plan;
 	auto &named_param_map = prepared->unbound_statement->named_param_map;
 	const auto provided = stmt.bound_values.empty() ? stmt.named_values.size() : stmt.bound_values.size();
 	if (provided != named_param_map.size() && OnlyPositionalParameters(named_param_map)) {
@@ -128,26 +109,12 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	}
 	PreparedExecution result;
 	result.name = stmt.name;
+	result.statement = std::move(statement);
 	result.prepared = std::move(prepared);
 	result.bind_values = std::move(bind_values);
 	result.rebind = rebind == RebindQueryInfo::ATTEMPT_TO_REBIND;
 	result.parameter_count = parameter_count;
 	return result;
-}
-
-unique_ptr<LogicalOperator> Binder::BindGenericExecute(PreparedExecution &execution) {
-	Planner generic_planner(context);
-	generic_planner.parameter_type_hints = execution.prepared->parameter_type_hints;
-	auto replanned = generic_planner.PrepareSQLStatement(execution.prepared->unbound_statement->Copy());
-	if (!replanned->properties.bound_all_parameters) {
-		return nullptr;
-	}
-	VerifyResultTypes(execution, *replanned);
-	replanned->parameter_type_hints = execution.prepared->parameter_type_hints;
-	replanned->prepare_time = execution.prepared->prepare_time;
-	global_binder_state->bound_tables = generic_planner.binder->global_binder_state->bound_tables;
-	execution.prepared = std::move(replanned);
-	return std::move(generic_planner.plan);
 }
 
 BoundStatement Binder::BindExecute(PreparedExecution &execution) {
@@ -157,13 +124,14 @@ BoundStatement Binder::BindExecute(PreparedExecution &execution) {
 	prepared_planner.parameter_type_hints = execution.prepared->parameter_type_hints;
 	auto prepared = prepared_planner.PrepareSQLStatement(execution.prepared->unbound_statement->Copy());
 	D_ASSERT(prepared->properties.bound_all_parameters);
-	VerifyResultTypes(execution, *prepared);
+	execution.VerifyResultTypes(prepared->types);
 	global_binder_state->bound_tables = prepared_planner.binder->global_binder_state->bound_tables;
 
 	// copy the properties of the prepared statement into the planner
 	auto &properties = GetStatementProperties();
 	properties = prepared->properties;
 	properties.parameter_count = execution.parameter_count;
+	properties.executes_prepared_statement = true;
 
 	prepared->Bind(context, execution.bind_values);
 

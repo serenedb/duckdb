@@ -1268,9 +1268,7 @@ bool ExpressionBinder::FoldMacroValue(unique_ptr<Expression> &bound, idx_t max_s
 	if (!bound->IsFoldable() || !ExpressionExecutor::TryEvaluateFoldable(context, *bound, value, max_size)) {
 		return false;
 	}
-	if (bound->RequiresRebind()) {
-		binder.SetAlwaysRequireRebind();
-	}
+	binder.TrackStability(bound->GetStability());
 	const auto type = bound->GetReturnType();
 	bound = BoundCastExpression::AddCastToType(context, make_uniq<BoundConstantExpression>(std::move(value)), type);
 	return true;
@@ -1937,18 +1935,22 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
 	                                expr->GetExpressionClass() == ExpressionClass::FUNCTION && !function.Distinct() &&
 	                                !function.Filter() && (!function.OrderBy() || function.OrderBy()->orders.empty());
 	auto &constant_macros = binder.global_binder_state->constant_macros;
-	auto &requires_rebind = binder.GetStatementProperties().always_require_rebind;
-	const bool statement_requires_rebind = requires_rebind;
-	absl::Cleanup restore_requires_rebind = [&] {
-		requires_rebind |= statement_requires_rebind;
+	auto &properties = binder.GetStatementProperties();
+	const bool statement_requires_rebind = properties.always_require_rebind;
+	const auto statement_stability = properties.function_stability;
+	absl::Cleanup restore_properties = [&] {
+		properties.always_require_rebind |= statement_requires_rebind;
+		properties.function_stability = LeastStable(properties.function_stability, statement_stability);
 	};
 	if (constant_candidate) {
 		auto constant = constant_macros.find(&macro_func);
 		if (constant != constant_macros.end()) {
-			requires_rebind |= constant->second.requires_rebind;
+			properties.always_require_rebind |= constant->second.requires_rebind;
+			properties.function_stability = LeastStable(properties.function_stability, constant->second.stability);
 			return BindResult(constant->second.expression->Copy());
 		}
-		requires_rebind = false;
+		properties.always_require_rebind = false;
+		properties.function_stability = FunctionStability::CONSISTENT;
 	}
 
 	// unfold the macro expression
@@ -2002,7 +2004,8 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
 		}
 	}
 	if (constant_candidate && FoldMacroValue(result.expression, ExpressionExecutor::MAX_FOLDED_VALUE_SIZE)) {
-		constant_macros.emplace(&macro_func, ConstantMacro {result.expression->Copy(), requires_rebind});
+		constant_macros.emplace(&macro_func, ConstantMacro {result.expression->Copy(), properties.always_require_rebind,
+		                                                    properties.function_stability});
 	}
 	return result;
 }

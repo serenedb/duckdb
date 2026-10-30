@@ -21,7 +21,7 @@ class CatalogSearchPath;
 class ExpressionRewriter;
 class FileSystem;
 class QueryProfiler;
-class PreparedStatementData;
+class PreparedStatementEntry;
 class RandomEngine;
 
 struct ClientData {
@@ -33,7 +33,7 @@ public:
 	//! The set of temporary objects belonging to this client.
 	shared_ptr<AttachedDatabase> temporary_objects;
 	//! The set of bound prepared statements belonging to this client.
-	identifier_map_t<shared_ptr<PreparedStatementData>> prepared_statements;
+	identifier_map_t<shared_ptr<PreparedStatementEntry>> prepared_statements;
 
 	//! The random generator used by random().
 	//! Its seed value can be set by setseed().
