@@ -29,6 +29,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_job_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -361,6 +362,7 @@ SchemaCatalogEntry &Binder::BindCreateSchema(CreateInfo &info) {
 		throw BinderException("Cannot create entry in system catalog");
 	}
 	if (info.type != CatalogType::TRIGGER_ENTRY) {
+		RequireSchemaCreate(schema);
 		RequireReplaceOwner(schema, info, info.GetQualifiedName().Name());
 	}
 	return schema;
@@ -1165,6 +1167,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 	case CatalogType::SCHEMA_ENTRY: {
 		auto &info = stmt.info->Cast<CreateSchemaInfo>();
 		BindCreateSchema(info);
+		RequireDatabasePrivilege(info.SchemaCatalog(), AclMode::Create);
 		properties.RegisterDBModify(Catalog::GetCatalog(context, info.SchemaCatalog()), context,
 		                            DatabaseModificationType::CREATE_CATALOG_ENTRY);
 		result.plan = make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_SCHEMA, std::move(stmt.info));
@@ -1459,6 +1462,10 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		break;
 	case CatalogType::FOREIGN_SERVER_ENTRY: {
 		auto catalog = BindCatalog(stmt.info->GetQualifiedName().Catalog());
+		if (principal && !principal->is_superuser) {
+			throw PermissionException("permission denied for foreign-data wrapper %s",
+			                          stmt.info->Cast<CreateForeignServerInfo>().fdw_name);
+		}
 		properties.RegisterDBModify(Catalog::GetCatalog(context, catalog), context,
 		                            DatabaseModificationType::CREATE_CATALOG_ENTRY);
 		result.plan =
