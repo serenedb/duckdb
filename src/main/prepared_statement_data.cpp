@@ -5,6 +5,8 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/main/settings.hpp"
@@ -113,6 +115,10 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	if (properties.replication_role && *properties.replication_role != GetReplicationRole(context)) {
 		return true;
 	}
+	if (properties.search_path_generation.IsValid() &&
+	    properties.search_path_generation.GetIndex() != ClientData::Get(context).catalog_search_path->Generation()) {
+		return true;
+	}
 	if (properties.integer_overflow && *properties.integer_overflow != Settings::Get<IntegerOverflowSetting>(context)) {
 		return true;
 	}
@@ -144,8 +150,9 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 }
 
 bool PreparedStatementData::DataIsCurrent(ClientContext &context) const {
-	for (auto &version : data_versions) {
-		if (!version->IsCurrent(context)) {
+	for (auto &read : properties.data_reads) {
+		const auto current = read.entry->GetDataVersion(context);
+		if (!current.IsValid() || current.GetIndex() != read.version) {
 			return false;
 		}
 	}

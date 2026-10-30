@@ -1,4 +1,6 @@
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/function/macro_function.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
@@ -6,8 +8,18 @@
 namespace duckdb {
 
 BoundStatement Binder::Bind(PrepareStatement &stmt) {
+	const bool declared = !ClientContext::IsPreparedStatementHandle(stmt.name);
+	for (auto &entry : stmt.parameter_type_hints) {
+		BindLogicalType(entry.second);
+		if (declared) {
+			entry.second = MacroFunction::WithoutTypmod(entry.second, context);
+		}
+	}
 	Planner prepared_planner(context);
+	prepared_planner.parameter_type_hints = stmt.parameter_type_hints;
+	stmt.statement->query = stmt.query;
 	auto prepared_data = prepared_planner.PrepareSQLStatement(std::move(stmt.statement));
+	prepared_data->parameter_type_hints = std::move(stmt.parameter_type_hints);
 	global_binder_state->bound_tables = prepared_planner.binder->global_binder_state->bound_tables;
 
 	if (prepared_planner.properties.always_require_rebind) {
