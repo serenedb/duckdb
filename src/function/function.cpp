@@ -195,8 +195,34 @@ bool FunctionData::ReadsParametersAtExecution() const {
 	return false;
 }
 
-shared_ptr<PlanDataVersion> FunctionData::GetPlanDataVersion() const {
-	return nullptr;
+static idx_t StabilityRank(FunctionStability stability) {
+	switch (stability) {
+	case FunctionStability::CONSISTENT:
+		return 0;
+	case FunctionStability::CONSISTENT_WITHIN_SETTINGS:
+		return 1;
+	case FunctionStability::CONSISTENT_WITHIN_QUERY:
+		return 2;
+	case FunctionStability::VOLATILE:
+		return 3;
+	}
+	throw InternalException("Unsupported FunctionStability");
+}
+
+FunctionStability LeastStable(FunctionStability left, FunctionStability right) {
+	return StabilityRank(left) >= StabilityRank(right) ? left : right;
+}
+
+bool ChangesBetweenQueries(FunctionStability stability) {
+	return StabilityRank(stability) > StabilityRank(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
+}
+
+bool FunctionData::RegistersDataVersions() const {
+	return false;
+}
+
+bool FunctionData::IsPointRead() const {
+	return false;
 }
 
 Function::Function(Identifier name_p) : name(std::move(name_p)) {

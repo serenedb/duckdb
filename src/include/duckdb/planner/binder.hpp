@@ -64,7 +64,9 @@ class ScalarMacroCatalogEntry;
 class UpdateSetInfo;
 class LogicalProjection;
 class LogicalGet;
+class LogicalPrepare;
 class LogicalUpdate;
+class PhysicalOperator;
 class CopyQueryNode;
 class LogicalVacuum;
 
@@ -257,6 +259,7 @@ struct BoundMacroArgument {
 struct ConstantMacro {
 	unique_ptr<Expression> expression;
 	bool requires_rebind;
+	FunctionStability stability;
 };
 
 struct MacroParameterReference {
@@ -369,7 +372,11 @@ public:
 	PreparedExecution ResolveExecute(ExecuteStatement &stmt);
 	//! Plan the prepared statement of an EXECUTE from its unbound statement, using the resolved parameter values
 	BoundStatement BindExecute(PreparedExecution &execution);
-	unique_ptr<LogicalOperator> BindGenericExecute(PreparedExecution &execution);
+	unique_ptr<LogicalPrepare> BindPrepare(const Identifier &name, unique_ptr<SQLStatement> statement,
+	                                       case_insensitive_map_t<LogicalType> parameter_type_hints);
+	bool ExplainsLogicalPlan(const ExplainStatement &stmt);
+	BoundStatement BindExplain(const ExplainStatement &stmt, BoundStatement plan,
+	                           optional_ptr<PhysicalOperator> reused_plan = nullptr);
 
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info);
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info, SchemaCatalogEntry &schema,
@@ -541,6 +548,7 @@ public:
 	void SetCanContainNulls(bool can_contain_nulls);
 	bool CanContainNulls() const;
 	void SetAlwaysRequireRebind();
+	void TrackStability(FunctionStability stability);
 	void SetInsideSubquery();
 	bool IsInsideSubquery() const;
 	//! Set while binding the key expressions of an index
@@ -914,6 +922,24 @@ private:
 
 private:
 	Binder(ClientContext &context, shared_ptr<Binder> parent, BinderType binder_type);
+};
+
+//! Records the functions that are bound while it lives apart from those of the rest of the statement, for expressions
+//! that are kept and computed again by other statements
+class StabilityScope {
+public:
+	DUCKDB_API explicit StabilityScope(Binder &binder);
+	DUCKDB_API ~StabilityScope();
+	StabilityScope(const StabilityScope &) = delete;
+	StabilityScope &operator=(const StabilityScope &) = delete;
+
+	//! The least stable function the bound expression calls, including those folded while binding it
+	DUCKDB_API FunctionStability GetStability(const Expression &bound) const;
+
+private:
+	StatementProperties &properties;
+	const bool always_require_rebind;
+	const FunctionStability function_stability;
 };
 
 } // namespace duckdb

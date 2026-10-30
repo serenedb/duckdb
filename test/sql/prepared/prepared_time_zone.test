@@ -1,5 +1,5 @@
 # name: test/sql/prepared/prepared_time_zone.test
-# description: Prepared statements whose binds read the TimeZone setting are bound again at every execution
+# description: Prepared statements whose binds read the TimeZone setting are bound again after it changes
 # group: [prepared]
 
 require icu
@@ -118,3 +118,45 @@ SELECT max(ts) - min(ts) FROM local_times;
 
 statement ok
 COMMIT;
+
+statement ok
+PREPARE zoned_hour(TIMESTAMPTZ) AS SELECT hour($1);
+
+query I
+EXECUTE zoned_hour('2026-01-01 00:00:00+00');
+----
+5
+
+# the plan is kept as long as the TimeZone is
+
+query II
+EXPLAIN EXECUTE zoned_hour('2026-01-01 00:00:00+00');
+----
+physical_plan	<REGEX>:.*\$1.*
+
+statement ok
+PREPARE elapsed(TIMESTAMPTZ) AS SELECT $1 < now();
+
+query II
+EXPLAIN EXECUTE elapsed('2026-01-01 00:00:00+00');
+----
+physical_plan	<!REGEX>:.*\$1.*
+
+statement ok
+PREPARE zoned_cast(TIMESTAMP) AS SELECT epoch_us($1::TIMESTAMPTZ);
+
+query I
+EXECUTE zoned_cast('2026-01-01 05:30:00');
+----
+1767225600000000
+
+statement ok
+SET disable_timestamptz_casts = true;
+
+statement error
+EXECUTE zoned_cast('2026-01-01 05:30:00');
+----
+has been disabled
+
+statement ok
+RESET disable_timestamptz_casts;

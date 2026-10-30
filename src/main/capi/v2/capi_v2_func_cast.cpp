@@ -277,17 +277,6 @@ static auto BindCall(BindCastInput &input, const ScalarFunction &function, const
 	return shared_ptr<BoundFunctionExpression>(unique_ptr_cast<Expression, BoundFunctionExpression>(std::move(call)));
 }
 
-//! The least stable of two stabilities
-static auto LeastStable(FunctionStability a, FunctionStability b) -> FunctionStability {
-	if (a == FunctionStability::VOLATILE || b == FunctionStability::VOLATILE) {
-		return FunctionStability::VOLATILE;
-	}
-	if (a == FunctionStability::CONSISTENT_WITHIN_QUERY || b == FunctionStability::CONSISTENT_WITHIN_QUERY) {
-		return FunctionStability::CONSISTENT_WITHIN_QUERY;
-	}
-	return FunctionStability::CONSISTENT;
-}
-
 static auto CV2CastBind(BindCastInput &input, const LogicalType &source, const LogicalType &target) -> BoundCastInfo {
 	D_ASSERT(input.info);
 	const auto &info = input.info->Cast<CV2CastBindFunctionInfo>();

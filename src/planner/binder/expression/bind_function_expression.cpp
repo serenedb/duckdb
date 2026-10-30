@@ -459,10 +459,7 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 		error.Throw();
 	}
 	if (result->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-		auto &bound_function = result->Cast<BoundFunctionExpression>();
-		if (bound_function.Function().GetStability() == FunctionStability::CONSISTENT_WITHIN_QUERY) {
-			binder.SetAlwaysRequireRebind();
-		}
+		binder.TrackStability(result->Cast<BoundFunctionExpression>().Function().GetStability());
 	}
 	return BindResult(std::move(result));
 }

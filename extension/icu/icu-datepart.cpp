@@ -519,7 +519,7 @@ struct ICUDatePart : public ICUDateFunc {
 	//! The epoch is read from the instant itself, every other part from the calendar of the settings
 	static FunctionStability PartCodeStability(DatePartSpecifier part_code) {
 		return part_code == DatePartSpecifier::EPOCH ? FunctionStability::CONSISTENT
-		                                             : FunctionStability::CONSISTENT_WITHIN_QUERY;
+		                                             : FunctionStability::CONSISTENT_WITHIN_SETTINGS;
 	}
 
 	static void SetPartCodesStability(BoundScalarFunction &bound_function,
@@ -647,7 +647,7 @@ struct ICUDatePart : public ICUDateFunc {
 		set.AddFunction(GetBinaryPartCodeFunction<timestamp_tz_ns_t, double>(LogicalType::TIMESTAMP_TZ_NS));
 		set.AddFunction(GetStructFunction<timestamp_tz_ns_t>(LogicalType::TIMESTAMP_TZ_NS));
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		loader.RegisterFunction(set);
 	}
 
@@ -672,7 +672,7 @@ struct ICUDatePart : public ICUDateFunc {
 		set.AddFunction(GetLastDayFunction<timestamp_tz_t>(LogicalType::TIMESTAMP_TZ));
 		set.AddFunction(GetLastDayFunction<timestamp_tz_ns_t>(LogicalType::TIMESTAMP_TZ_NS));
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		loader.RegisterFunction(set);
 	}
 
@@ -696,7 +696,7 @@ struct ICUDatePart : public ICUDateFunc {
 		set.AddFunction(GetMonthNameFunction<timestamp_tz_t>(LogicalType::TIMESTAMP_TZ));
 		set.AddFunction(GetMonthNameFunction<timestamp_tz_ns_t>(LogicalType::TIMESTAMP_TZ_NS));
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		loader.RegisterFunction(set);
 	}
 
@@ -720,7 +720,7 @@ struct ICUDatePart : public ICUDateFunc {
 		set.AddFunction(GetDayNameFunction<timestamp_tz_t>(LogicalType::TIMESTAMP_TZ));
 		set.AddFunction(GetDayNameFunction<timestamp_tz_ns_t>(LogicalType::TIMESTAMP_TZ_NS));
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		loader.RegisterFunction(set);
 	}
 };

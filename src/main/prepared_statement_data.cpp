@@ -4,9 +4,9 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 
@@ -16,6 +16,52 @@ PreparedStatementData::PreparedStatementData(StatementType type) : statement_typ
 }
 
 PreparedStatementData::~PreparedStatementData() {
+}
+
+PreparedStatementEntry::PreparedStatementEntry(shared_ptr<PreparedStatementData> plan_p)
+    : plan(std::move(plan_p)), prepare_time(Timestamp::GetCurrentTimestamp()) {
+	D_ASSERT(plan);
+}
+
+void PreparedStatementEntry::Replan(shared_ptr<PreparedStatementData> replanned) {
+	plan = std::move(replanned);
+	unexecuted_replan = true;
+}
+
+void PreparedStatementEntry::MakeCustomPlanOf(shared_ptr<PreparedStatementEntry> statement) {
+	statement->unexecuted_replan = true;
+	custom_plan_of = std::move(statement);
+}
+
+void PreparedStatementEntry::CountExecution(bool planned) {
+	auto &statement = custom_plan_of ? *custom_plan_of : *this;
+	if (planned || statement.unexecuted_replan) {
+		statement.custom_plans++;
+	} else {
+		statement.generic_plans++;
+	}
+	statement.unexecuted_replan = false;
+}
+
+static bool ResultTypesAreFixed(const PreparedStatementData &prepared,
+                                const identifier_map_t<BoundParameterData> &values) {
+	if (!prepared.properties.bound_all_parameters) {
+		return false;
+	}
+	for (auto &entry : prepared.value_map) {
+		auto value = values.find(entry.first);
+		if (value != values.end() && value->second.GetValue().type() != entry.second->return_type) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void PreparedExecution::VerifyResultTypes(const vector<LogicalType> &types) const {
+	if (types != prepared->types && !ClientContext::IsPreparedStatementHandle(name) &&
+	    ResultTypesAreFixed(*prepared, bind_values)) {
+		throw NotImplementedException("cached plan must not change result type");
+	}
 }
 
 void PreparedStatementData::CheckParameterCount(idx_t parameter_count) {
@@ -111,11 +157,8 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	}
 	// the values were verified by PopulateMissingParameterValues
 	const bool allow_user_variables = HasNamedParameters(*this);
-	if (properties.always_require_rebind) {
+	if (properties.always_require_rebind || properties.executes_prepared_statement) {
 		// this statement must always be re-bound
-		return true;
-	}
-	if (properties.integer_overflow && *properties.integer_overflow != Settings::Get<IntegerOverflowSetting>(context)) {
 		return true;
 	}
 	if (!properties.bound_all_parameters) {
@@ -133,23 +176,38 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 			return true;
 		}
 	}
+	return false;
+}
+
+bool PreparedStatementData::IsCurrent(ClientContext &context) const {
+	if (properties.binding_generation != context.BindingGeneration()) {
+		return false;
+	}
 	// Check the catalog versions to ensure all catalog entries we rely on are current
 	for (auto &it : properties.read_databases) {
 		if (!CheckCatalogIdentity(context, it.first, it.second)) {
-			return true;
+			return false;
 		}
 	}
 	for (auto &it : properties.modified_databases) {
 		if (!CheckCatalogIdentity(context, it.first, it.second.identity)) {
-			return true;
+			return false;
 		}
 	}
-	return false;
-}
-
-bool PreparedStatementData::DataIsCurrent(ClientContext &context) const {
-	for (auto &version : data_versions) {
-		if (!version->IsCurrent(context)) {
+	if (properties.layout_dependent) {
+		for (auto &read : properties.data_reads) {
+			const auto current = read.entry->GetLayoutVersion(context);
+			if (!current.IsValid() || current.GetIndex() != read.layout_version) {
+				return false;
+			}
+		}
+	}
+	if (properties.point_reads_only) {
+		return true;
+	}
+	for (auto &read : properties.data_reads) {
+		const auto current = read.entry->GetDataVersion(context);
+		if (!current.IsValid() || current.GetIndex() != read.version) {
 			return false;
 		}
 	}

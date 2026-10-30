@@ -18,7 +18,8 @@ struct PreparedStatementWrapperV2 {
 //! prepare time, or a non-cacheable plan -- which a table scan makes it -- forces a
 //! re-bind on every execution.
 bool PreparedReusesPlanV2(const StatementProperties &properties) {
-	return properties.bound_all_parameters && !properties.always_require_rebind;
+	return properties.bound_all_parameters && !properties.always_require_rebind &&
+	       !properties.executes_prepared_statement;
 }
 
 } // namespace

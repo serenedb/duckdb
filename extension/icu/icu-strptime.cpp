@@ -297,7 +297,7 @@ struct ICUStrptime : public ICUDateFunc {
 				bound_function.SetFunctionCallback(function);
 				bound_function.SetInitStateCallback(InitCalendarCache);
 				bound_function.SetReturnType(has_ns ? LogicalType::TIMESTAMP_TZ_NS : LogicalType::TIMESTAMP_TZ);
-				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 				return make_uniq<ICUStrptimeBindData>(context, format);
 			}
 		} else if (format_value.type() == LogicalType::LIST(LogicalType::VARCHAR)) {
@@ -326,7 +326,7 @@ struct ICUStrptime : public ICUDateFunc {
 				bound_function.SetFunctionCallback(function);
 				bound_function.SetInitStateCallback(InitCalendarCache);
 				bound_function.SetReturnType(has_ns ? LogicalType::TIMESTAMP_TZ_NS : LogicalType::TIMESTAMP_TZ);
-				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+				bound_function.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 				return make_uniq<ICUStrptimeBindData>(context, formats);
 			}
 		}
@@ -672,7 +672,7 @@ struct ICUStrftime : public ICUDateFunc {
 		set.AddFunction(tstz_ns_fun);
 		// throws for unsupported format specifiers
 		set.SetFallible();
-		set.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+		set.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 		loader.RegisterFunction(set);
 	}
 

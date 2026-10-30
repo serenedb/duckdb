@@ -77,10 +77,12 @@ bool BoundFunctionExpression::CanThrow() const {
 	       (lambda_expr && lambda_expr->CanThrow()) || Expression::CanThrow();
 }
 
-bool BoundFunctionExpression::RequiresRebind() const {
-	auto lambda_expr = GetLambdaExpression(*this);
-	return function.GetStability() == FunctionStability::CONSISTENT_WITHIN_QUERY ||
-	       (lambda_expr && lambda_expr->RequiresRebind()) || Expression::RequiresRebind();
+FunctionStability BoundFunctionExpression::GetStability() const {
+	auto stability = LeastStable(function.GetStability(), Expression::GetStability());
+	if (auto lambda_expr = GetLambdaExpression(*this)) {
+		stability = LeastStable(stability, lambda_expr->GetStability());
+	}
+	return stability;
 }
 
 string BoundFunctionExpression::ToString() const {

@@ -11,10 +11,10 @@
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/table_index.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
-#include "duckdb/common/enums/integer_overflow_mode.hpp"
-#include "duckdb/common/optional.hpp"
 
 namespace duckdb {
 
@@ -70,7 +70,9 @@ enum class StatementReturnType : uint8_t {
 std::string_view StatementReturnTypeToString(StatementReturnType type);
 
 class Catalog;
+class CatalogEntry;
 class ClientContext;
+enum class FunctionStability : uint8_t;
 
 //! A struct containing various properties of a SQL statement
 struct StatementProperties {
@@ -97,10 +99,20 @@ struct StatementProperties {
 		DatabaseModificationType modifications;
 	};
 
+	struct DataRead {
+		const CatalogEntry *entry = nullptr;
+		idx_t version = 0;
+		TableIndex table_index;
+		idx_t layout_version = 0;
+	};
+
 	//! The set of databases this statement will read from
 	identifier_map_t<CatalogIdentity> read_databases;
 	//! The set of databases this statement will modify
 	identifier_map_t<ModificationInfo> modified_databases;
+	vector<DataRead> data_reads;
+	bool point_reads_only = false;
+	bool layout_dependent = false;
 	//! Whether or not the statement requires a valid transaction. Almost all statements require this, with the
 	//! exception of ROLLBACK
 	bool requires_valid_transaction;
@@ -112,7 +124,10 @@ struct StatementProperties {
 	idx_t parameter_count;
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
-	optional<IntegerOverflowMode> integer_overflow;
+	//! The least stable scalar function the statement calls, including those folded while binding
+	FunctionStability function_stability {};
+	bool executes_prepared_statement = false;
+	idx_t binding_generation = 0;
 
 	bool IsReadOnly() const {
 		return modified_databases.empty();
@@ -120,6 +135,7 @@ struct StatementProperties {
 
 	void RegisterDBRead(Catalog &catalog, ClientContext &context);
 	void RegisterDBModify(Catalog &catalog, ClientContext &context, DatabaseModificationType modification);
+	void RegisterDataRead(const CatalogEntry &entry, ClientContext &context, TableIndex table_index = TableIndex());
 };
 
 } // namespace duckdb
