@@ -1,5 +1,3 @@
-#include <absl/cleanup/cleanup.h>
-
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -420,29 +418,23 @@ static optional_ptr<const BoundFunctionExpression> FindFunction(const Expression
 	return result;
 }
 
-unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key, ErrorData &error) {
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
-	const absl::Cleanup restore = [&] {
-		properties.always_require_rebind = statement_requires_rebind;
-	};
-	properties.always_require_rebind = false;
+unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key, bool stored, ErrorData &error) {
+	StabilityScope calls(binder);
 	auto result = Bind(key);
-	auto inconsistent = FindFunction(*result, [](const BoundFunctionExpression &function) {
-		return function.Function().GetStability() != FunctionStability::CONSISTENT &&
-		       !BoundCastExpression::IsCast(function);
+	auto changing = FindFunction(*result, [](const BoundFunctionExpression &function) {
+		return ChangesBetweenQueries(function.Function().GetStability()) && !BoundCastExpression::IsCast(function);
 	});
-	if (inconsistent) {
-		error = BinderException(*inconsistent,
+	const auto stability = calls.GetStability(*result);
+	if (changing) {
+		error = BinderException(*changing,
 		                        "Index keys cannot contain expressions with side effects. Function %s is not "
 		                        "immutable.",
-		                        inconsistent->Function().GetName());
-	} else if (properties.always_require_rebind || result->RequiresRebind()) {
-		// casts are bound without the binder, so a cast that reads settings such as TimeZone is found in the key
+		                        changing->Function().GetName());
+	} else if (stability == FunctionStability::VOLATILE) {
+		error = BinderException("Index keys cannot contain expressions with side effects.");
+	} else if (ChangesBetweenQueries(stability) || (stored && stability != FunctionStability::CONSISTENT)) {
 		error = BinderException("Index keys cannot contain expressions with side effects. They also cannot depend on "
 		                        "settings such as TimeZone.");
-	} else if (!result->IsConsistent()) {
-		error = BinderException("Index keys cannot contain expressions with side effects.");
 	}
 	return result;
 }
@@ -452,7 +444,7 @@ unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key) {
 	IndexKeyBindingScope scope(keys, binding);
 	KeyDecimalWidthScope key_width(binder, binding.version);
 	ErrorData error;
-	auto result = BindKey(key, error);
+	auto result = BindKey(key, false, error);
 	if (error.HasError()) {
 		error.Throw();
 	}
@@ -462,7 +454,7 @@ unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key) {
 unique_ptr<Expression> IndexBinder::BindStoredKey(unique_ptr<ParsedExpression> &key, const ParsedExpression &definition,
                                                   const Identifier &table_name, ErrorData &error) {
 	const auto shared_macro_arguments = SharedMacroArguments();
-	auto result = BindKey(key, error);
+	auto result = BindKey(key, true, error);
 	const bool shares_macro_arguments = SharedMacroArguments() != shared_macro_arguments;
 	if (shares_macro_arguments) {
 		result->SetAlias(CreateIndexInfo::ExpressionName(definition, table_name));

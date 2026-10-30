@@ -104,6 +104,7 @@ struct ConfigurationOption {
 	bool is_debug = false;
 	bool is_deprecated = false;
 	bool no_reset_all = false;
+	bool rebind = false;
 	//! The typed default value of a generic setting
 	get_default_value_function_t get_default_value = nullptr;
 	//! Computes the default of a generic setting whose default is not a constant
@@ -168,6 +169,7 @@ struct ExtensionOption {
 	bool is_debug = false;
 	bool is_deprecated = false;
 	bool no_reset_all = false;
+	bool rebind = false;
 	bool refuses_null = false;
 	//! Whether the option can be set globally, and per session
 	bool supports_global = true;

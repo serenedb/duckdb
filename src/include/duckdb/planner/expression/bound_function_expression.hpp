@@ -55,7 +55,7 @@ public:
 	bool IsConsistent() const override;
 	bool IsFoldable() const override;
 	bool CanThrow() const override;
-	bool RequiresRebind() const override;
+	FunctionStability GetStability() const override;
 	string ToString() const override;
 	bool PropagatesNullValues() const override;
 	bool Equals(const BaseExpression &other) const override;

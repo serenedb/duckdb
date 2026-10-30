@@ -227,33 +227,14 @@ static auto CV2ScalarEmitReplacement(FunctionBindExpressionInput &input) -> uniq
 	return input.bind_data->Cast<CV2ReplacementData>().expression->Copy();
 }
 
-//! How much a stability restricts reuse of the result: VOLATILE restricts most
-static auto StabilityRank(FunctionStability stability) -> idx_t {
-	switch (stability) {
-	case FunctionStability::CONSISTENT:
-		return 0;
-	case FunctionStability::CONSISTENT_WITHIN_QUERY:
-		return 1;
-	case FunctionStability::VOLATILE:
-		return 2;
-	default:
-		throw InternalException("Unknown function stability");
-	}
-}
-
 //! Makes bind_expression emit the bound replacement in place of the call being bound
 static auto CV2ScalarUseReplacement(BindScalarFunctionInput &input, unique_ptr<Expression> expression,
                                     const optional<FunctionStability> &bind_stability) -> unique_ptr<FunctionData> {
 	// the call is as stable as the expression it is replaced with, which binding it already accounted for
-	auto stability = FunctionStability::CONSISTENT;
-	if (expression->IsVolatile()) {
-		stability = FunctionStability::VOLATILE;
-	} else if (expression->RequiresRebind()) {
-		stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
-	}
+	auto stability = expression->GetStability();
 	// unless the bind callback set a stricter one for the call, e.g. because it picked the replacement from state
 	// outside the query - the stability the function was registered with does not count
-	if (bind_stability && StabilityRank(*bind_stability) > StabilityRank(stability)) {
+	if (bind_stability && LeastStable(stability, *bind_stability) != stability) {
 		stability = *bind_stability;
 		// the emitted replacement carries the declaration, as folding and index validation read it from there
 		if (expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {

@@ -1204,7 +1204,7 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 		auto fold_binder = Binder::CreateBinder(binder.context);
 		ConstantBinder constant_binder(*fold_binder, binder.context, "remote pushdown");
 		bound_expr = constant_binder.Bind(expr_copy);
-		// binding can fold arguments that depend on the query or on settings into constants
+		// binding can fold arguments that depend on the query into constants
 		requires_rebind = fold_binder->GetStatementProperties().always_require_rebind;
 	} catch (std::exception &) {
 		// the expression cannot be bound as a constant (e.g. no matching function overload)
@@ -1217,8 +1217,8 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 		// volatile functions (random(), ...) must be re-evaluated on every row
 		return ConstantFoldResult::NOT_FOLDABLE;
 	}
-	if (requires_rebind || bound_expr->RequiresRebind()) {
-		// functions like now() or strftime() must be re-folded when a prepared statement is re-executed
+	if (requires_rebind || bound_expr->GetStability() == FunctionStability::CONSISTENT_WITHIN_QUERY) {
+		// functions like now() must be re-folded when a prepared statement is re-executed
 		binder.SetAlwaysRequireRebind();
 	}
 	Value fold_result;

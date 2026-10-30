@@ -883,7 +883,7 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 
 		set.ApplyToFunctions([](ScalarFunction &func) {
 			func.SetFallible();
-			func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+			func.SetStability(FunctionStability::CONSISTENT_WITHIN_SETTINGS);
 			func.SetInitStateCallback(InitCalendarCache);
 			if (func.GetReturnType().id() != LogicalTypeId::TIME_TZ) {
 				func.SetStatisticsCallback(ICUTimeZoneStats::Propagate);

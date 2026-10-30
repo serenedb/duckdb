@@ -137,6 +137,7 @@ struct TableFunctionBindInput {
 	optional_ptr<unique_ptr<LogicalOperator>> input_plan;
 	//! (Optional) Set when a multi-file scan binds this function to read one of its files
 	optional_ptr<const TableFunctionFileBindInput> multi_file_input;
+	TableIndex table_index;
 };
 
 struct TableFunctionInitInput {

@@ -11,7 +11,9 @@ LogicalExplain::LogicalExplain(unique_ptr<LogicalOperator> plan, ExplainType exp
                                const ProfilerPrintFormat &format, ExplainFormatShape output_shape)
     : LogicalOperator(LogicalOperatorType::LOGICAL_EXPLAIN), explain_type(explain_type), format(format),
       output_shape(output_shape) {
-	children.push_back(std::move(plan));
+	if (plan) {
+		children.push_back(std::move(plan));
+	}
 }
 
 unique_ptr<LogicalOperator> LogicalExplain::CreateSQLResult(ClientContext &context, TableIndex table_index) {
