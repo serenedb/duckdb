@@ -29,24 +29,6 @@ Context &BindCastInput::GetContext() {
 	return *services;
 }
 
-//! Orders the stabilities from the most to the least stable
-static idx_t StabilityRank(FunctionStability stability) {
-	switch (stability) {
-	case FunctionStability::CONSISTENT:
-		return 0;
-	case FunctionStability::CONSISTENT_WITHIN_QUERY:
-		return 1;
-	case FunctionStability::VOLATILE:
-		return 2;
-	}
-	throw InternalException("Unsupported FunctionStability");
-}
-
-//! A cast that applies other casts is as stable as the least stable of them
-static FunctionStability LeastStable(FunctionStability left, FunctionStability right) {
-	return StabilityRank(left) >= StabilityRank(right) ? left : right;
-}
-
 GetCastFunctionInput::GetCastFunctionInput(Context &context_p)
     : client_context(context_p.TryGetClientContext()), context(context_p) {
 }

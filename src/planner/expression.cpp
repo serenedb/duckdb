@@ -52,8 +52,11 @@ bool Expression::CanThrow() const {
 	return ExpressionIterator::AnyChild(*this, [](const Expression &child) { return child.CanThrow(); });
 }
 
-bool Expression::RequiresRebind() const {
-	return ExpressionIterator::AnyChild(*this, [](const Expression &child) { return child.RequiresRebind(); });
+FunctionStability Expression::GetStability() const {
+	auto stability = FunctionStability::CONSISTENT;
+	ExpressionIterator::EnumerateChildren(
+	    *this, [&](const Expression &child) { stability = LeastStable(stability, child.GetStability()); });
+	return stability;
 }
 
 bool Expression::PropagatesNullValues() const {

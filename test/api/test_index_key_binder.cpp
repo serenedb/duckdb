@@ -42,10 +42,10 @@ TEST_CASE("An index key that its caller computes is bound as CREATE INDEX binds 
 	REQUIRE(refuse("list_transform(l, lambda x: x + random())") ==
 	        side_effects + "Function \"random\" is not immutable.");
 
-	const auto settings = side_effects + "They also cannot depend on settings such as TimeZone.";
-	REQUIRE(refuse("i + getvariable('x')") == settings);
-	REQUIRE(refuse("i > cutoff()") == settings);
-	REQUIRE(refuse("i > cutoff()") == settings);
+	const string folded = "Index keys cannot contain expressions with side effects.";
+	REQUIRE(refuse("i + getvariable('x')") == folded);
+	REQUIRE(refuse("i > cutoff()") == folded);
+	REQUIRE(refuse("i > cutoff()") == folded);
 	REQUIRE(!properties.always_require_rebind);
 
 	REQUIRE(bind("list_transform(l, lambda x: x + 1)")->GetReturnType() == LogicalType::LIST(LogicalType::BIGINT));

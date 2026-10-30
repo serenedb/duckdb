@@ -1,0 +1,283 @@
+# name: test/sql/prepared/prepared_settings.test
+# description: A prepared statement is bound again after a setting changes that decides what it means
+# group: [prepared]
+
+statement ok
+PREPARE root(DOUBLE) AS SELECT isnan(sqrt($1))
+
+statement ok
+PREPARE ratio(DOUBLE) AS SELECT 1 / $1
+
+query I
+EXECUTE root(-1)
+----
+true
+
+statement ok
+SET ieee_floating_point_ops = false
+
+statement error
+EXECUTE root(-1)
+----
+cannot take square root of a negative number
+
+statement error
+EXECUTE ratio(0)
+----
+Division by zero
+
+statement ok
+SET error_on_division_by_zero = false
+
+query I
+EXECUTE ratio(0)
+----
+NULL
+
+statement ok
+RESET error_on_division_by_zero
+
+statement ok
+RESET ieee_floating_point_ops
+
+query I
+EXECUTE root(-1)
+----
+true
+
+statement ok
+PREPARE product(DECIMAL(38, 0)) AS SELECT $1 * $1
+
+query I
+EXECUTE product(10)
+----
+100
+
+statement ok
+SET max_decimal_width = 50
+
+statement error
+EXECUTE product(10)
+----
+the maximum DECIMAL width is 50
+
+statement ok
+RESET max_decimal_width
+
+statement ok
+PREPARE first_row(INTEGER) AS SELECT (SELECT unnest([$1, $1]))
+
+statement error
+EXECUTE first_row(1)
+----
+More than one row returned by a subquery used as an expression
+
+statement ok
+SET scalar_subquery_error_on_multiple_rows = false
+
+query I
+EXECUTE first_row(1)
+----
+1
+
+statement ok
+RESET scalar_subquery_error_on_multiple_rows
+
+statement ok
+SET order_by_non_integer_literal = true
+
+statement ok
+PREPARE ordered AS SELECT 42 AS i ORDER BY 'x'
+
+query I
+EXECUTE ordered
+----
+42
+
+statement ok
+RESET order_by_non_integer_literal
+
+statement error
+EXECUTE ordered
+----
+non-integer literal has no effect
+
+statement ok
+SET old_implicit_casting = true
+
+statement ok
+PREPARE digits AS SELECT substring(4142, 1, 2)
+
+query I
+EXECUTE digits
+----
+41
+
+statement ok
+RESET old_implicit_casting
+
+statement error
+EXECUTE digits
+----
+substring
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW'
+
+statement ok
+PREPARE arrow AS SELECT list_transform([1, 2], x -> x + 1)
+
+query I
+EXECUTE arrow
+----
+[2, 3]
+
+statement ok
+SET lambda_syntax = 'DISABLE_SINGLE_ARROW'
+
+statement error
+EXECUTE arrow
+----
+Deprecated lambda arrow (->) detected
+
+statement ok
+RESET lambda_syntax
+
+statement ok
+PREPARE positions AS SELECT list_transform([10, 20], lambda x, i: i)
+
+query I
+EXECUTE positions
+----
+[1, 2]
+
+statement ok
+SET dialect_compatibility_mode = 'spark'
+
+query I
+EXECUTE positions
+----
+[0, 1]
+
+statement ok
+RESET dialect_compatibility_mode
+
+statement ok
+SET implicit_lateral_subqueries = 'allow'
+
+statement ok
+PREPARE lateral_subquery(INTEGER) AS SELECT u.j FROM (SELECT $1 AS i) t, (SELECT t.i + 1 AS j) u
+
+query I
+EXECUTE lateral_subquery(1)
+----
+2
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement error
+EXECUTE lateral_subquery(1)
+----
+without the LATERAL keyword
+
+statement ok
+RESET implicit_lateral_subqueries
+
+statement ok
+SET ignore_unknown_crs = true
+
+statement ok
+PREPARE located AS SELECT NULL::GEOMETRY('FOO:1') IS NULL
+
+query I
+EXECUTE located
+----
+true
+
+statement ok
+RESET ignore_unknown_crs
+
+statement error
+EXECUTE located
+----
+unrecognized coordinate system 'FOO:1'
+
+statement ok
+PREPARE exported AS COPY (SELECT 42 AS i) TO '{TEST_DIR}/prepared_settings.csv'
+
+statement ok
+EXECUTE exported
+
+query I
+SELECT replace(content, chr(10), '|') FROM read_text('{TEST_DIR}/prepared_settings.csv')
+----
+i|42|
+
+statement ok
+SET copy_csv_header_default = false
+
+statement ok
+EXECUTE exported
+
+query I
+SELECT replace(content, chr(10), '|') FROM read_text('{TEST_DIR}/prepared_settings.csv')
+----
+42|
+
+statement ok
+RESET copy_csv_header_default
+
+# a plan whose result types would change is refused
+
+statement ok
+PREPARE untyped_null AS SELECT NULL AS n
+
+query I
+EXECUTE untyped_null
+----
+NULL
+
+statement ok
+SET legacy_disable_null_type = true
+
+statement error
+EXECUTE untyped_null
+----
+cached plan must not change result type
+
+statement ok
+RESET legacy_disable_null_type
+
+# names are looked up again after the search path changes
+
+statement ok
+CREATE SCHEMA a
+
+statement ok
+CREATE SCHEMA b
+
+statement ok
+CREATE MACRO a.version_of() AS 'a'
+
+statement ok
+CREATE MACRO b.version_of() AS 'b'
+
+statement ok
+USE a
+
+statement ok
+PREPARE looked_up AS SELECT version_of()
+
+query I
+EXECUTE looked_up
+----
+a
+
+statement ok
+USE b
+
+query I
+EXECUTE looked_up
+----
+b

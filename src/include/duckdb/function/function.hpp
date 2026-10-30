@@ -19,7 +19,6 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/cow_ptr.hpp"
-#include "duckdb/function/plan_data_version.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
@@ -53,13 +52,24 @@ struct PragmaInfo;
 //! The default null handling is NULL in, NULL out
 enum class FunctionNullHandling : uint8_t { DEFAULT_NULL_HANDLING = 0, SPECIAL_HANDLING = 1 };
 //! The stability of the function, used by the optimizer
-//! CONSISTENT              -> this function always returns the same result when given the same input, no variance
-//! CONSISTENT_WITHIN_QUERY -> this function returns the same result for the same input WITHIN the same query, but the
-//!                            result might change across queries (e.g. NOW(), or functions whose bind reads settings
-//!                            such as TimeZone). The optimizer treats it as consistent, statements that call it are
-//!                            bound again at every execution, and index keys cannot contain it
-//! VOLATILE                -> the result of this function might change per row (e.g. RANDOM())
-enum class FunctionStability : uint8_t { CONSISTENT = 0, VOLATILE = 1, CONSISTENT_WITHIN_QUERY = 2 };
+//! CONSISTENT                 -> this function always returns the same result when given the same input, no variance
+//! CONSISTENT_WITHIN_SETTINGS -> as CONSISTENT_WITHIN_QUERY, but the result only changes with a setting that is
+//!                               registered with rebind (e.g. TimeZone): statements that call it are bound again after
+//!                               such a setting changes
+//! CONSISTENT_WITHIN_QUERY    -> this function returns the same result for the same input WITHIN the same query, but
+//!                               the result might change across queries (e.g. NOW()). The optimizer treats it as
+//!                               consistent, statements that call it are bound again at every execution, and index
+//!                               keys cannot contain it
+//! VOLATILE                   -> the result of this function might change per row (e.g. RANDOM())
+enum class FunctionStability : uint8_t {
+	CONSISTENT = 0,
+	VOLATILE = 1,
+	CONSISTENT_WITHIN_QUERY = 2,
+	CONSISTENT_WITHIN_SETTINGS = 3
+};
+DUCKDB_API FunctionStability LeastStable(FunctionStability left, FunctionStability right);
+//! Whether the result for the same input can change from one query to the next although no setting did
+DUCKDB_API bool ChangesBetweenQueries(FunctionStability stability);
 
 //! How to handle collations
 //! PROPAGATE_COLLATIONS        -> this function combines collation from its inputs and emits them again (default)
@@ -87,7 +97,8 @@ public:
 	//! the bind data adds no identity of its own
 	DUCKDB_API virtual bool IsIdentifiedByCall() const;
 	DUCKDB_API virtual bool ReadsParametersAtExecution() const;
-	DUCKDB_API virtual shared_ptr<PlanDataVersion> GetPlanDataVersion() const;
+	DUCKDB_API virtual bool RegistersDataVersions() const;
+	DUCKDB_API virtual bool IsPointRead() const;
 
 	template <class TARGET>
 	TARGET &Cast() {

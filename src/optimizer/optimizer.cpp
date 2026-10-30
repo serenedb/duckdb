@@ -188,43 +188,79 @@ static void ClearProjectionMaps(LogicalOperator &op) {
 	}
 }
 
-static bool CollectDataVersions(const LogicalOperator &op, vector<shared_ptr<PlanDataVersion>> &versions) {
+static bool ContainsUnversionedData(const LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
-		auto version = get.bind_data ? get.bind_data->GetPlanDataVersion() : nullptr;
-		if (!version) {
-			return false;
+		if (!get.bind_data || !get.bind_data->RegistersDataVersions()) {
+			return true;
 		}
-		versions.push_back(std::move(version));
 	}
 	for (auto &child : op.children) {
-		if (!CollectDataVersions(*child, versions)) {
-			return false;
+		if (ContainsUnversionedData(*child)) {
+			return true;
 		}
 	}
-	return true;
+	return false;
+}
+
+static void CollectPointReads(const LogicalOperator &op, vector<TableIndex> &point_reads) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		if (get.bind_data && get.bind_data->IsPointRead()) {
+			point_reads.push_back(get.table_index);
+		}
+	}
+	for (auto &child : op.children) {
+		CollectPointReads(*child, point_reads);
+	}
+}
+
+static bool ReadsPointsOnly(const LogicalOperator &plan, const vector<StatementProperties::DataRead> &reads) {
+	if (reads.empty()) {
+		return false;
+	}
+	vector<TableIndex> point_reads;
+	CollectPointReads(plan, point_reads);
+	return std::all_of(reads.begin(), reads.end(), [&](const StatementProperties::DataRead &read) {
+		return std::find(point_reads.begin(), point_reads.end(), read.table_index) != point_reads.end();
+	});
+}
+
+static bool PrunesByLayout(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &options = op.Cast<LogicalGet>().row_group_order_options;
+		if (options && (options->row_group_offset != 0 || options->leading_null_group_offset != 0)) {
+			return true;
+		}
+	}
+	for (auto &child : op.children) {
+		if (PrunesByLayout(*child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 template <class VISIT>
-static void VisitPreparedStatements(LogicalOperator &op, VISIT &&visit) {
-	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
-		visit(op, *op.Cast<LogicalPrepare>().prepared);
-	}
-	for (auto &child : op.children) {
-		VisitPreparedStatements(*child, visit);
+static void VisitPreparedStatements(LogicalOperator &plan, VISIT &&visit) {
+	for (optional_ptr<LogicalOperator> op = &plan; op; op = op->children.empty() ? nullptr : op->children[0].get()) {
+		if (op->type == LogicalOperatorType::LOGICAL_PREPARE) {
+			visit(*op, *op->Cast<LogicalPrepare>().prepared);
+		} else if (op->type != LogicalOperatorType::LOGICAL_EXPLAIN) {
+			break;
+		}
 	}
 }
 
-void Optimizer::TrackDataVersions(const LogicalOperator &plan, PreparedStatementData &prepared) {
-	if (prepared.properties.read_databases.empty()) {
-		return;
-	}
-	vector<shared_ptr<PlanDataVersion>> versions;
-	if (CollectDataVersions(plan, versions)) {
-		prepared.data_versions = std::move(versions);
-	} else {
-		prepared.properties.always_require_rebind = true;
-	}
+// Optimizers can embed the current database state in the plan, so a reused plan can miss later changes.
+void Optimizer::TrackDataVersions(LogicalOperator &plan) {
+	VisitPreparedStatements(plan, [](LogicalOperator &prepare, PreparedStatementData &prepared) {
+		if (!prepared.properties.read_databases.empty() && ContainsUnversionedData(prepare)) {
+			prepared.properties.always_require_rebind = true;
+			// every EXECUTE binds and optimizes the statement again, so the plan is never used
+			prepare.children.clear();
+		}
+	});
 }
 
 void Optimizer::OptimizeStatement(Binder &binder, ClientContext &context, unique_ptr<SQLStatement> &statement) {
@@ -741,17 +777,6 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	// Optimizers can embed the current database state in the plan, so a reused plan can miss later changes.
-	VisitPreparedStatements(*plan, [](LogicalOperator &prepare, PreparedStatementData &prepared) {
-		TrackDataVersions(prepare, prepared);
-		if (prepared.properties.always_require_rebind) {
-			// every EXECUTE binds and optimizes the statement again, so the plan is never used
-			prepare.children.clear();
-		}
-	});
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
-		return std::move(plan);
-	}
 
 	for (auto &pre_optimizer_extension : optimizer_extensions) {
 		if (pre_optimizer_extension.anchor != OptimizerType::INVALID) {
@@ -785,6 +810,22 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 			prepared.properties.always_require_rebind = true;
 		});
 	}
+	VisitPreparedStatements(*plan, [&](const LogicalOperator &planned, PreparedStatementData &prepared) {
+		auto &properties = prepared.properties;
+		properties.point_reads_only = ReadsPointsOnly(planned, properties.data_reads);
+		if (!PrunesByLayout(planned)) {
+			return;
+		}
+		properties.layout_dependent = true;
+		for (auto &read : properties.data_reads) {
+			const auto layout = read.entry->GetLayoutVersion(context);
+			if (!layout.IsValid()) {
+				properties.always_require_rebind = true;
+				return;
+			}
+			read.layout_version = layout.GetIndex();
+		}
+	});
 
 	Planner::VerifyPlan(context, plan);
 

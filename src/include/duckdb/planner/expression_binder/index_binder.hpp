@@ -57,7 +57,7 @@ protected:
 	string UnsupportedAggregateMessage() override;
 
 private:
-	unique_ptr<Expression> BindKey(unique_ptr<ParsedExpression> &key, ErrorData &error);
+	unique_ptr<Expression> BindKey(unique_ptr<ParsedExpression> &key, bool stored, ErrorData &error);
 	unique_ptr<Expression> BindStoredKey(unique_ptr<ParsedExpression> &key, const ParsedExpression &definition,
 	                                     const Identifier &table_name, ErrorData &error);
 	unique_ptr<Expression> BindPredicate(const ParsedExpression &predicate, const Identifier &table_name,
