@@ -41,6 +41,7 @@ public:
 	static void AddExpressionRules(ExpressionRewriter &rewriter);
 	static unique_ptr<Expression> OptimizeExpression(ClientContext &context, unique_ptr<Expression> expr);
 	static void OptimizeExpressions(ClientContext &context, vector<unique_ptr<Expression>> &expressions);
+	static void TrackDataVersions(ClientContext &context, LogicalOperator &plan);
 
 public:
 	ClientContext &context;
