@@ -43,6 +43,7 @@ class FileOpener;
 class LogicalOperator;
 class PreparedStatement;
 class PreparedStatementData;
+class PreparedStatementEntry;
 class StatementIterator;
 class Relation;
 class BufferedFileWriter;
@@ -244,13 +245,29 @@ public:
 	//! Blocking. Runs a relation to completion and returns its handle
 	DUCKDB_API unique_ptr<QueryResult> Execute(const shared_ptr<Relation> &relation);
 
-	//! Prepare a query
-	DUCKDB_API unique_ptr<PreparedStatement> Prepare(const string &query);
+	//! Prepare a query. Optional `parameter_type_hints` declares
+	//! per-parameter bind types (e.g. PG protocol Parse OIDs) without supplying
+	//! a value -- the slot remains a real parameter and is re-bound at Execute.
+	//! Identifiers use the same scheme as named_param_map (positional "1",
+	//! "2", ... or named).
+	DUCKDB_API unique_ptr<PreparedStatement>
+	Prepare(const string &query,
+	        optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints = nullptr);
 	//! Directly prepare a SQL statement
-	DUCKDB_API unique_ptr<PreparedStatement> Prepare(unique_ptr<SQLStatement> statement);
+	DUCKDB_API unique_ptr<PreparedStatement>
+	Prepare(unique_ptr<SQLStatement> statement,
+	        optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints = nullptr,
+	        optional_ptr<const Identifier> name = nullptr);
+	DUCKDB_API unique_ptr<PreparedStatement>
+	Replan(const shared_ptr<PreparedStatementEntry> &entry, unique_ptr<SQLStatement> statement,
+	       optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints = nullptr);
+	DUCKDB_API unique_ptr<PreparedStatement>
+	PrepareCustomPlan(const shared_ptr<PreparedStatementEntry> &entry, unique_ptr<SQLStatement> statement,
+	                  optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints = nullptr);
 	//! Deallocate the prepared statement with the given name - does nothing if it does not exist
 	DUCKDB_API void RemovePreparedStatement(const string &name);
-	DUCKDB_API void RegisterPreparedStatement(const Identifier &name, unique_ptr<SQLStatement> statement);
+	DUCKDB_API shared_ptr<PreparedStatementEntry> RegisterPreparedStatement(const Identifier &name,
+	                                                                        unique_ptr<SQLStatement> statement);
 	DUCKDB_API static bool IsPreparedStatementHandle(const Identifier &name);
 	//! Bind a statement and return its signature, without building a PreparedStatement, optimizing, or
 	//! executing. Read-only: binding touches no in-flight query state, so a live result survives. Throws on error.
@@ -372,7 +389,13 @@ private:
 	                                                const QueryParameters &parameters);
 	unique_ptr<QueryResult> RunStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
 	                                             const QueryParameters &parameters, bool verify = true);
-	unique_ptr<PreparedStatement> PrepareInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement);
+	unique_ptr<PreparedStatement>
+	PrepareInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
+	                optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints = nullptr,
+	                optional_ptr<const Identifier> name = nullptr);
+	unique_ptr<PreparedStatement>
+	PrepareOf(const shared_ptr<PreparedStatementEntry> &entry, unique_ptr<SQLStatement> statement,
+	          optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints, bool custom);
 	void LogQueryInternal(ClientContextLock &lock, std::string_view query);
 
 	unique_ptr<ClientContextLock> LockContext();
@@ -412,6 +435,7 @@ private:
 	QueryProgress query_progress;
 	//! The connection corresponding to this client context
 	connection_t connection_id;
+	atomic<idx_t> binding_generation {0};
 	//! Routing target for SQL execution while CONNECT-ed (CONNECT/DISCONNECT). When is_connected is
 	//! true and connected_to_database can be locked, the chokepoint dispatches non-control SQL via
 	//! `Catalog::RemoteExecute(string)` and wraps the returned TableRef into a SelectStatement.

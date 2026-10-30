@@ -252,28 +252,66 @@ static bool ContainsDML(const LogicalOperator &op) {
 	return false;
 }
 
-static bool CollectDataVersions(const LogicalOperator &op, vector<shared_ptr<PlanDataVersion>> &versions) {
+static bool ContainsUnversionedData(const LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
-		auto version = get.bind_data ? get.bind_data->GetPlanDataVersion() : nullptr;
-		if (!version) {
-			return false;
+		if (!get.bind_data || !get.bind_data->RegistersDataVersions()) {
+			return true;
 		}
-		versions.push_back(std::move(version));
 	}
-	if (op.type == LogicalOperatorType::LOGICAL_EXECUTE && op.children.empty()) {
-		auto &executed = *op.Cast<LogicalExecute>().prepared;
-		if (executed.properties.always_require_rebind) {
-			return false;
-		}
-		versions.insert(versions.end(), executed.data_versions.begin(), executed.data_versions.end());
+	if (op.type == LogicalOperatorType::LOGICAL_EXECUTE && op.children.empty() &&
+	    op.Cast<LogicalExecute>().prepared->properties.always_require_rebind) {
+		return true;
 	}
 	for (auto &child : op.children) {
-		if (!CollectDataVersions(*child, versions)) {
-			return false;
+		if (ContainsUnversionedData(*child)) {
+			return true;
 		}
 	}
-	return true;
+	return false;
+}
+
+static void CollectPointReads(const LogicalOperator &op, vector<TableIndex> &point_reads) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		if (get.bind_data && get.bind_data->IsPointRead()) {
+			point_reads.push_back(get.table_index);
+		}
+	}
+	for (auto &child : op.children) {
+		CollectPointReads(*child, point_reads);
+	}
+}
+
+static bool ReadsPointsOnly(const LogicalOperator &plan, const vector<StatementProperties::DataRead> &reads) {
+	if (reads.empty()) {
+		return false;
+	}
+	vector<TableIndex> point_reads;
+	CollectPointReads(plan, point_reads);
+	return std::all_of(reads.begin(), reads.end(), [&](const StatementProperties::DataRead &read) {
+		return std::find(point_reads.begin(), point_reads.end(), read.table_index) != point_reads.end();
+	});
+}
+
+static bool PrunesByLayout(const LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = op.Cast<LogicalGet>();
+		auto &options = get.row_group_order_options;
+		if (options && (options->row_group_offset != 0 || options->leading_null_group_offset != 0)) {
+			return true;
+		}
+		if (!get.scan_partition_indices.empty()) {
+			// the row groups a partial precomputation skips are numbered by the layout
+			return true;
+		}
+	}
+	for (auto &child : op.children) {
+		if (PrunesByLayout(*child)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 template <class VISIT>
@@ -281,24 +319,24 @@ static void VisitPreparedStatements(LogicalOperator &plan, VISIT &&visit) {
 	for (optional_ptr<LogicalOperator> op = &plan; op; op = op->children.empty() ? nullptr : op->children[0].get()) {
 		if (op->type == LogicalOperatorType::LOGICAL_PREPARE) {
 			visit(plan, *op->Cast<LogicalPrepare>().prepared);
-		} else if (op->type == LogicalOperatorType::LOGICAL_EXECUTE && op->Cast<LogicalExecute>().replaces) {
-			visit(*op->children[0], *op->Cast<LogicalExecute>().prepared);
-		} else {
+		} else if (op->type == LogicalOperatorType::LOGICAL_EXECUTE) {
+			if (op->Cast<LogicalExecute>().replaces_plan) {
+				visit(*op->children[0], *op->Cast<LogicalExecute>().prepared);
+			}
+		} else if (op->type != LogicalOperatorType::LOGICAL_EXPLAIN) {
 			break;
 		}
 	}
 }
 
-static void TrackDataVersions(const LogicalOperator &plan, PreparedStatementData &prepared) {
-	if (prepared.properties.read_databases.empty()) {
-		return;
-	}
-	vector<shared_ptr<PlanDataVersion>> versions;
-	if (CollectDataVersions(plan, versions)) {
-		prepared.data_versions = std::move(versions);
-	} else {
-		prepared.properties.always_require_rebind = true;
-	}
+void Optimizer::TrackDataVersions(LogicalOperator &plan) {
+	VisitPreparedStatements(plan, [](const LogicalOperator &planned, PreparedStatementData &prepared) {
+		if (!prepared.properties.read_databases.empty() && ContainsUnversionedData(planned)) {
+			prepared.properties.always_require_rebind = true;
+		}
+		prepared.security = context.security;
+		prepared.principal_role = context.principal_role;
+	});
 }
 
 // Returns true if the plan contains a DML statement inside a CTE body. A top-level
@@ -679,7 +717,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 
 	this->plan = std::move(plan_p);
 	VisitPreparedStatements(*plan, [](const LogicalOperator &planned, PreparedStatementData &prepared) {
-		TrackDataVersions(planned, prepared);
+		if (!prepared.properties.read_databases.empty() && ContainsUnversionedData(planned)) {
+			prepared.properties.always_require_rebind = true;
+		}
 	});
 
 	for (auto &pre_optimizer_extension : optimizer_extensions) {
@@ -714,6 +754,22 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 			prepared.properties.always_require_rebind = true;
 		});
 	}
+	VisitPreparedStatements(*plan, [&](const LogicalOperator &planned, PreparedStatementData &prepared) {
+		auto &properties = prepared.properties;
+		properties.point_reads_only = ReadsPointsOnly(planned, properties.data_reads);
+		if (!PrunesByLayout(planned)) {
+			return;
+		}
+		properties.layout_dependent = true;
+		for (auto &read : properties.data_reads) {
+			const auto layout = read.entry->GetLayoutVersion(context);
+			if (!layout.IsValid()) {
+				properties.always_require_rebind = true;
+				return;
+			}
+			read.layout_version = layout.GetIndex();
+		}
+	});
 
 	Planner::VerifyPlan(context, plan);
 

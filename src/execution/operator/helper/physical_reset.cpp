@@ -74,6 +74,9 @@ void PhysicalReset::ResetExtensionVariable(ClientContext &context, DBConfig &con
 	} else {
 		client_config.user_settings.ClearSetting(setting_index);
 	}
+	if (extension_option.rebind) {
+		PhysicalSet::Rebind(context, effective_scope);
+	}
 }
 
 void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const ConfigurationOption &option,
@@ -108,6 +111,9 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 			client_config.user_settings.ClearSetting(setting_index);
 		} else {
 			config.ResetGenericOption(setting_index);
+		}
+		if (option.rebind) {
+			PhysicalSet::Rebind(context, variable_scope);
 		}
 		return;
 	}
@@ -144,6 +150,9 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 	}
 	default:
 		throw InternalException("Unsupported SetScope for variable");
+	}
+	if (option.rebind) {
+		PhysicalSet::Rebind(context, variable_scope);
 	}
 }
 
