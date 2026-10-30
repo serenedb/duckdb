@@ -7,7 +7,6 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -21,6 +20,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/statement/execute_statement.hpp"
+#include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/planner/subquery/flatten_dependent_join.hpp"
 #include "duckdb/planner/subquery/recursive_dependent_join_planner.hpp"
@@ -30,6 +30,7 @@
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 
 namespace duckdb {
@@ -63,6 +64,7 @@ void Planner::Optimize() {
 			optimize = false;
 		}
 	}
+	Optimizer::TrackDataVersions(*plan);
 	if (plan->RequireOptimizer()) {
 		{
 			auto optimizer_timer = profiler.StartTimer<MetricOptimizerTotalTime>();
@@ -245,8 +247,9 @@ static void CheckParameterGaps(const SQLStatement &statement) {
 void Planner::CreatePlan(SQLStatement &statement) {
 	auto &profiler = QueryProfiler::Get(context);
 	auto parameter_count = statement.named_param_map.size();
+	const auto binding_generation = context.BindingGeneration();
 
-	BoundParameterMap bound_parameters(parameter_data);
+	BoundParameterMap bound_parameters(parameter_data, &parameter_type_hints);
 
 	// first bind the tables and columns to the catalog
 	bool parameters_resolved = true;
@@ -312,7 +315,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	this->properties = binder->GetStatementProperties();
 	this->properties.parameter_count = parameter_count;
 	properties.bound_all_parameters = !bound_parameters.rebind && parameters_resolved;
-	properties.integer_overflow = Settings::Get<IntegerOverflowSetting>(context);
+	properties.binding_generation = binding_generation;
 
 	if (mode == PlanningMode::FULL) {
 		Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr());
@@ -349,45 +352,86 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 	return prepared_data;
 }
 
-void Planner::CreateExecutePlan(ExecuteStatement &statement) {
-	RunPreBindExtensions(context, *binder, statement);
-	auto execution = binder->ResolveExecute(statement);
-	if (!execution.rebind && !execution.prepared->DataIsCurrent(context)) {
-		auto generic_plan = binder->BindGenericExecute(execution);
-		if (generic_plan) {
-			auto &replanned = *execution.prepared;
-			Optimizer::TrackDataVersions(*generic_plan, replanned);
-			plan = std::move(generic_plan);
-			Optimize();
-			if (binder->GetStatementProperties().always_require_rebind) {
-				replanned.properties.always_require_rebind = true;
-			}
-			PhysicalPlanGenerator physical_planner(context);
-			replanned.physical_plan = physical_planner.Plan(std::move(plan));
-			replanned.types = replanned.physical_plan->Root().types;
-			ClientData::Get(context).prepared_statements[statement.name] = execution.prepared;
-		} else {
-			execution.rebind = true;
-		}
+bool Planner::EnsureCurrentPlan(PreparedExecution &execution) {
+	if (execution.rebind) {
+		return false;
 	}
-	if (!execution.rebind && execution.prepared->physical_plan) {
+	if (!execution.prepared->IsCurrent(context)) {
+		auto &stale = *execution.prepared;
+		auto prepare = binder->BindPrepare(execution.name, stale.unbound_statement->Copy(), stale.parameter_type_hints);
+		auto replanned = prepare->prepared;
+		if (!replanned->properties.bound_all_parameters) {
+			return false;
+		}
+		execution.VerifyResultTypes(replanned->types);
+		plan = std::move(prepare);
+		Optimize();
+		PhysicalPlanGenerator(context).Plan(std::move(plan));
+		execution.statement->Replan(replanned);
+		execution.prepared = std::move(replanned);
+	}
+	return execution.prepared->physical_plan != nullptr;
+}
+
+void Planner::CreateExecutePlan(SQLStatement &statement) {
+	RunPreBindExtensions(context, *binder, statement);
+	optional_ptr<ExplainStatement> explain;
+	if (statement.type == StatementType::EXPLAIN_STATEMENT) {
+		explain = statement.Cast<ExplainStatement>();
+	}
+	auto execution = binder->ResolveExecute((explain ? *explain->stmt : statement).Cast<ExecuteStatement>());
+
+	BoundStatement bound_statement;
+	bool planned = true;
+	if (explain && binder->ExplainsLogicalPlan(*explain)) {
+		bound_statement = binder->BindExecute(execution);
+	} else if (execution.prepared->properties.executes_prepared_statement) {
+		CreatePlan(execution.prepared->unbound_statement->Copy());
+		planned = !reused_statement;
+		execution.VerifyResultTypes(types);
+		bound_statement.names = std::move(names);
+		bound_statement.types = std::move(types);
+		bound_statement.plan = std::move(plan);
+	} else if (EnsureCurrentPlan(execution)) {
 		auto &prepared = *execution.prepared;
 		prepared.Bind(context, execution.bind_values);
-		names = prepared.names;
-		types = prepared.types;
-		properties = prepared.properties;
-		properties.parameter_count = execution.parameter_count;
-		reused_statement = std::move(execution.prepared);
-		return;
+		bound_statement.names = prepared.names;
+		bound_statement.types = prepared.types;
+		binder->GetStatementProperties() = prepared.properties;
+		reused_statement = execution.prepared;
+		planned = false;
+	} else {
+		// plan the prepared statement again
+		bound_statement = binder->BindExecute(execution);
 	}
-	// plan the prepared statement again
-	auto bound_statement = binder->BindExecute(execution);
-	RunPostBindExtensions(context, *binder, bound_statement);
+	executed_statements.push_back({std::move(execution.statement), planned});
+
+	if (explain) {
+		optional_ptr<PhysicalOperator> reused_plan;
+		if (!bound_statement.plan) {
+			reused_plan = reused_statement->physical_plan->Root();
+		}
+		bound_statement = binder->BindExplain(*explain, std::move(bound_statement), reused_plan);
+	}
+	if (!reused_statement) {
+		RunPostBindExtensions(context, *binder, bound_statement);
+	}
 	names = std::move(bound_statement.names);
 	types = std::move(bound_statement.types);
 	plan = std::move(bound_statement.plan);
 	properties = binder->GetStatementProperties();
+	properties.parameter_count = execution.parameter_count;
 	properties.bound_all_parameters = true;
+	properties.executes_prepared_statement = true;
+}
+
+static bool ExecutesPreparedStatement(const SQLStatement &statement) {
+	if (statement.type == StatementType::EXPLAIN_STATEMENT) {
+		auto &explain = statement.Cast<ExplainStatement>();
+		return explain.explain_type != ExplainType::EXPLAIN_SQL &&
+		       explain.stmt->type == StatementType::EXECUTE_STATEMENT;
+	}
+	return statement.type == StatementType::EXECUTE_STATEMENT;
 }
 
 void Planner::CreatePlan(unique_ptr<SQLStatement> statement) {
@@ -404,7 +448,6 @@ void Planner::CreatePlan(unique_ptr<SQLStatement> statement) {
 	case StatementType::DROP_STATEMENT:
 	case StatementType::ALTER_STATEMENT:
 	case StatementType::TRANSACTION_STATEMENT:
-	case StatementType::EXPLAIN_STATEMENT:
 	case StatementType::VACUUM_STATEMENT:
 	case StatementType::CALL_STATEMENT:
 	case StatementType::EXPORT_STATEMENT:
@@ -423,9 +466,10 @@ void Planner::CreatePlan(unique_ptr<SQLStatement> statement) {
 	case StatementType::EXTERNAL_RESOURCE_STATEMENT:
 		CreatePlan(*statement);
 		break;
+	case StatementType::EXPLAIN_STATEMENT:
 	case StatementType::EXECUTE_STATEMENT:
-		if (reuse_prepared_plans) {
-			CreateExecutePlan(statement->Cast<ExecuteStatement>());
+		if (reuse_prepared_plans && ExecutesPreparedStatement(*statement)) {
+			CreateExecutePlan(*statement);
 		} else {
 			CreatePlan(*statement);
 		}

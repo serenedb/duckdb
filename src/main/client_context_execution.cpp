@@ -383,6 +383,9 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 		// Recorded before Initialize schedules the statement's tasks, which may write before it returns
 		active_query->RecordDatabases(statement_data.properties);
 	}
+	for (auto &execution : statement_data.executed_statements) {
+		execution.statement->CountExecution(execution.planned);
+	}
 	executor.Initialize(std::move(collector));
 
 	D_ASSERT(executor.GetTypes() == statement_data.types);

@@ -138,6 +138,7 @@ Value FunctionStabilityToValue(FunctionStability stability) {
 		return Value("VOLATILE");
 	case FunctionStability::CONSISTENT:
 		return Value("CONSISTENT");
+	case FunctionStability::CONSISTENT_WITHIN_SETTINGS:
 	case FunctionStability::CONSISTENT_WITHIN_QUERY:
 		return Value("CONSISTENT_WITHIN_QUERY");
 	default:

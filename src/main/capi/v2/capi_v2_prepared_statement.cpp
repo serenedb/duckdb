@@ -15,10 +15,12 @@ struct PreparedStatementWrapperV2 {
 
 //! The reuse predicate: the exact negation of the engine's re-bind gate
 //! (PreparedStatementData::RequireRebind). A parameter whose type was not resolved at
-//! prepare time, or a non-cacheable plan -- which a table scan makes it -- forces a
+//! prepare time, a plan that is never kept -- which a scan of data without versions
+//! (DuckDB's own tables, files) makes it -- or a statement that runs EXECUTE forces a
 //! re-bind on every execution.
 bool PreparedReusesPlanV2(const StatementProperties &properties) {
-	return properties.bound_all_parameters && !properties.always_require_rebind;
+	return properties.bound_all_parameters && !properties.always_require_rebind &&
+	       !properties.executes_prepared_statement;
 }
 
 } // namespace
@@ -60,8 +62,9 @@ DUCKDB_V2_ERROR duckdb_v2_prepared_statement_create(duckdb_v2_connection_handle 
 		if (require_cacheable && !PreparedReusesPlanV2(prepared->GetStatementProperties())) {
 			throw duckdb::InvalidInputException(
 			    "prepared_statement_create(require_cacheable): this plan is re-bound on every execution (an unresolved "
-			    "parameter type, a table scan, or a statement that expands into several), so executing it is no faster "
-			    "than statement_execute; prepare without require_cacheable to accept that");
+			    "parameter type, a scan of data without versions such as a DuckDB table or a file, a function whose "
+			    "value is fixed for one query such as now(), a statement that expands into several, or an EXECUTE), so "
+			    "executing it is no faster than statement_execute; prepare without require_cacheable to accept that");
 		}
 		auto wrapper = duckdb::make_uniq<PreparedStatementWrapperV2>();
 		wrapper->context = connection->context;

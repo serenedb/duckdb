@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 
@@ -83,7 +85,11 @@ TEST_CASE("Test prepared EXPLAIN ANALYZE", "[api]") {
 		auto plan = result->Collection().GetValue(1, 0).ToString();
 		REQUIRE(!StringUtil::Contains(plan, "Query profiling is disabled"));
 		REQUIRE(StringUtil::Contains(plan, "Total Time"));
+		REQUIRE(!StringUtil::Contains(StringUtil::Lower(plan), "execute"));
+		REQUIRE(!StringUtil::Contains(StringUtil::Lower(plan), "explain_analyze"));
 	}
+	auto result = con.Query("SELECT 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
 TEST_CASE("Test prepared statements and dependencies", "[api]") {
@@ -736,4 +742,194 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+static duckdb::shared_ptr<PreparedStatementEntry> GetPreparedStatement(Connection &con, const string &name) {
+	return ClientData::Get(*con.context).prepared_statements.at(Identifier(name));
+}
+
+TEST_CASE("A kept plan serves every EXECUTE until a setting changes", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("PREPARE ratio(DOUBLE) AS SELECT 1 / $1"));
+	auto ratio = GetPreparedStatement(con, "ratio");
+	REQUIRE(ratio->from_sql);
+	auto plan = ratio->plan;
+	REQUIRE(plan->physical_plan);
+
+	for (idx_t i = 0; i < 2; i++) {
+		auto result = con.Query("EXECUTE ratio(2)");
+		REQUIRE(CHECK_COLUMN(result, 0, {0.5}));
+	}
+	REQUIRE(ratio->plan == plan);
+	REQUIRE(ratio->generic_plans == 2);
+	REQUIRE(ratio->custom_plans == 0);
+
+	Connection other(db);
+	REQUIRE_NO_FAIL(other.Query("SET ieee_floating_point_ops = false"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE ratio(0)"));
+	REQUIRE(ratio->plan == plan);
+	REQUIRE(ratio->generic_plans == 3);
+
+	REQUIRE_NO_FAIL(con.Query("SET ieee_floating_point_ops = false"));
+	REQUIRE_FAIL(con.Query("EXECUTE ratio(0)"));
+	REQUIRE(ratio->plan != plan);
+	REQUIRE(ratio->generic_plans == 3);
+	REQUIRE(ratio->custom_plans == 1);
+	plan = ratio->plan;
+	REQUIRE_FAIL(con.Query("EXECUTE ratio(0)"));
+	REQUIRE(ratio->plan == plan);
+	REQUIRE(ratio->generic_plans == 4);
+
+	REQUIRE_NO_FAIL(other.Query("SET GLOBAL ieee_floating_point_ops = false"));
+	REQUIRE_FAIL(con.Query("EXECUTE ratio(0)"));
+	REQUIRE(ratio->plan != plan);
+	REQUIRE(ratio->custom_plans == 2);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE scan AS SELECT count(*) FROM t"));
+	auto scan = GetPreparedStatement(con, "scan");
+	REQUIRE(!scan->plan->physical_plan);
+	REQUIRE_NO_FAIL(con.Query("EXECUTE scan"));
+	REQUIRE(scan->generic_plans == 0);
+	REQUIRE(scan->custom_plans == 1);
+}
+
+TEST_CASE("EXECUTE of a prepared EXECUTE runs the kept plan", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("PREPARE target AS SELECT $1::INTEGER + 1"));
+	const Identifier name("forward");
+	auto prepared = con.context->Prepare(std::move(con.ExtractStatements("EXECUTE target(41)")[0]), nullptr, name);
+	REQUIRE(!prepared->HasError());
+	auto target = GetPreparedStatement(con, "target");
+	auto forward = GetPreparedStatement(con, "forward");
+	auto plan = target->plan;
+	REQUIRE(!forward->plan->physical_plan);
+
+	auto result = con.Query("EXECUTE forward");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+	REQUIRE(target->generic_plans == 1);
+	REQUIRE(forward->generic_plans == 1);
+
+	prepared = con.Prepare("EXECUTE target(1)");
+	REQUIRE(!prepared->HasError());
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(target->generic_plans == 2);
+	REQUIRE(target->custom_plans == 0);
+	REQUIRE(target->plan == plan);
+
+	con.context->RegisterPreparedStatement("loop_a", std::move(con.ExtractStatements("EXECUTE loop_b")[0]));
+	con.context->RegisterPreparedStatement("loop_b", std::move(con.ExtractStatements("EXECUTE loop_a")[0]));
+	REQUIRE_FAIL(con.Query("EXECUTE loop_a"));
+}
+
+TEST_CASE("EXPLAIN of an EXECUTE shows the kept plan", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT $1::INTEGER + 1"));
+	auto q = GetPreparedStatement(con, "q");
+	auto plan = q->plan;
+
+	auto result = con.Query("EXPLAIN EXECUTE q(41)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(StringUtil::Contains(result->Collection().GetValue(1, 0).ToString(), "$1"));
+
+	result = con.Query("EXPLAIN ANALYZE EXECUTE q(41)");
+	REQUIRE_NO_FAIL(*result);
+	auto analyzed = result->Collection().GetValue(1, 0).ToString();
+	REQUIRE(StringUtil::Contains(analyzed, "$1"));
+	REQUIRE(StringUtil::Contains(analyzed, "Total Time"));
+	REQUIRE(q->plan == plan);
+	REQUIRE(q->custom_plans == 0);
+
+	REQUIRE_NO_FAIL(con.Query("SET explain_output = 'all'"));
+	result = con.Query("EXPLAIN EXECUTE q(41)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"logical_plan", "logical_opt", "physical_plan"}));
+
+	result = con.Query("EXECUTE q(41)");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
+
+TEST_CASE("A prepared EXPLAIN follows the settings of its output", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto explain = con.Prepare("EXPLAIN SELECT 42");
+	REQUIRE(!explain->HasError());
+	auto result = explain->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"physical_plan"}));
+
+	REQUIRE_NO_FAIL(con.Query("SET explain_output = 'optimized_only'"));
+	result = explain->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {"logical_opt"}));
+
+	REQUIRE_NO_FAIL(con.Query("SET explain_output_format = 'SERVER'"));
+	result = explain->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->ColumnCount() == 1);
+}
+
+TEST_CASE("DISCARD ALL is refused in a transaction block however it is run", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const Identifier name("discard_all");
+	auto discard = con.context->Prepare(std::move(con.ExtractStatements("DISCARD ALL")[0]), nullptr, name);
+	REQUIRE(!discard->HasError());
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_FAIL(con.Query("EXECUTE discard_all"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_FAIL(discard->Execute());
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	REQUIRE_NO_FAIL(con.Query("EXECUTE discard_all"));
+	REQUIRE(ClientData::Get(*con.context).prepared_statements.count(name) == 0);
+	REQUIRE_NO_FAIL(discard->Execute());
+}
+
+TEST_CASE("Statements prepared under a client's name", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const Identifier name("client_name");
+	const case_insensitive_map_t<LogicalType> hints {{"1", LogicalType::BIGINT}};
+	auto statement = std::move(con.ExtractStatements("SELECT $1 + 1")[0]);
+
+	auto prepared = con.context->Prepare(statement->Copy(), hints, name);
+	REQUIRE(!prepared->HasError());
+	REQUIRE(prepared->GetTypes() == duckdb::vector<LogicalType> {LogicalType::BIGINT});
+	auto entry = GetPreparedStatement(con, "client_name");
+	REQUIRE(!entry->from_sql);
+	REQUIRE_FAIL(con.context->Prepare(statement->Copy(), hints, name));
+
+	auto result = con.Query("EXECUTE client_name(41)");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(42)}));
+	result = prepared->Execute(1);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2)}));
+	REQUIRE(entry->generic_plans == 2);
+
+	auto custom = con.context->PrepareCustomPlan(entry, std::move(con.ExtractStatements("SELECT 41::BIGINT + 1")[0]));
+	REQUIRE(!custom->HasError());
+	result = custom->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(42)}));
+	REQUIRE(entry->generic_plans == 2);
+	REQUIRE(entry->custom_plans == 1);
+
+	auto plan = entry->plan;
+	auto replanned = con.context->Replan(entry, statement->Copy(), hints);
+	REQUIRE(!replanned->HasError());
+	REQUIRE(entry->plan != plan);
+	result = replanned->Execute(41);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(42)}));
+	REQUIRE(entry->custom_plans == 2);
+	result = con.Query("EXECUTE client_name(41)");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(42)}));
+	REQUIRE(entry->generic_plans == 3);
+
+	const Identifier expanding("expanding");
+	auto deferred =
+	    con.context->Prepare(std::move(con.ExtractStatements("PIVOT (SELECT 1 AS i) ON i")[0]), nullptr, expanding);
+	REQUIRE(!deferred->HasError());
+	REQUIRE(GetPreparedStatement(con, "expanding")->plan->properties.always_require_rebind);
 }

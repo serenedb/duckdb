@@ -13,6 +13,7 @@
 #include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
+class PhysicalOperator;
 
 class LogicalExplain : public LogicalOperator {
 	explicit LogicalExplain(ExplainType explain_type)
@@ -33,6 +34,7 @@ public:
 	string logical_plan_opt;
 	vector<Identifier> sql_output_names;
 	bool allow_unsupported_sql = false;
+	optional_ptr<PhysicalOperator> reused_plan;
 
 public:
 	void Serialize(Serializer &serializer) const override;
@@ -42,6 +44,9 @@ public:
 
 	idx_t EstimateCardinality(ClientContext &context) override;
 	bool SupportSerialization() const override;
+	bool RequireOptimizer() const override {
+		return !children.empty();
+	}
 
 protected:
 	void ResolveTypes() override;
