@@ -329,14 +329,16 @@ bool RoleAccess::CanColumns(const Permissions &permissions, AclMode need,
 	});
 }
 
-bool RoleAccess::CanAnyColumn(const Permissions &permissions, AclMode need,
-                              std::span<const std::span<const AclItem>> acls) const {
+bool RoleAccess::CanAnyColumn(const Permissions &permissions, AclMode need, const ColumnList &columns) const {
 	if (Can(CatalogType::TABLE_ENTRY, permissions, need)) {
 		return true;
 	}
-	return std::any_of(acls.begin(), acls.end(), [&](std::span<const AclItem> acl) {
-		return Allows(*this, acl, CatalogType::TABLE_ENTRY, need, false);
-	});
+	for (auto &column : columns.Logical()) {
+		if (Allows(*this, column.Acl(), CatalogType::TABLE_ENTRY, need, false)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 AclMode RoleAccess::HeldModes(std::span<const AclItem> acl) const {
