@@ -485,6 +485,34 @@ void Binder::SetAlwaysRequireRebind() {
 	properties.always_require_rebind = true;
 }
 
+void Binder::TrackStability(FunctionStability stability) {
+	auto &properties = GetStatementProperties();
+	properties.function_stability = LeastStable(properties.function_stability, stability);
+	if (stability == FunctionStability::CONSISTENT_WITHIN_QUERY) {
+		properties.always_require_rebind = true;
+	}
+}
+
+StabilityScope::StabilityScope(Binder &binder)
+    : properties(binder.GetStatementProperties()), always_require_rebind(properties.always_require_rebind),
+      function_stability(properties.function_stability) {
+	properties.always_require_rebind = false;
+	properties.function_stability = FunctionStability::CONSISTENT;
+}
+
+StabilityScope::~StabilityScope() {
+	properties.always_require_rebind = always_require_rebind;
+	properties.function_stability = function_stability;
+}
+
+FunctionStability StabilityScope::GetStability(const Expression &bound) const {
+	auto stability = LeastStable(properties.function_stability, bound.GetStability());
+	if (properties.always_require_rebind) {
+		stability = LeastStable(stability, FunctionStability::CONSISTENT_WITHIN_QUERY);
+	}
+	return stability;
+}
+
 void Binder::AddTableName(string table_name) {
 	global_binder_state->table_names.insert(std::move(table_name));
 }

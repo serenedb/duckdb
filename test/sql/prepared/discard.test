@@ -117,3 +117,14 @@ query I
 SELECT count(*) FROM pt
 ----
 0
+
+statement ok
+BEGIN
+
+statement error
+DISCARD ALL
+----
+DISCARD ALL cannot run inside a transaction block
+
+statement ok
+ROLLBACK

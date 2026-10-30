@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -15,8 +16,6 @@
 
 namespace duckdb {
 class ClientContext;
-class PreparedStatementData;
-class ExecuteStatement;
 
 //! FULL plans for execution; BIND_ONLY stops after the bind, which already decides names, types, parameters and
 //! properties
@@ -35,6 +34,9 @@ public:
 	vector<Identifier> names;
 	vector<LogicalType> types;
 	identifier_map_t<BoundParameterData> parameter_data;
+	// per-identifier type hints for parameter binding (e.g. PG OIDs
+	// from the Parse message). Type-only -- does not constant-fold.
+	case_insensitive_map_t<LogicalType> parameter_type_hints;
 
 	shared_ptr<Binder> binder;
 	ClientContext &context;
@@ -43,10 +45,11 @@ public:
 	StatementProperties properties;
 	bound_parameter_map_t value_map;
 
-	//! Whether a top-level EXECUTE may re-use the physical plan of its prepared statement
+	//! Whether a top-level EXECUTE, or the EXPLAIN of one, may re-use the physical plan of its prepared statement
 	bool reuse_prepared_plans = false;
-	//! The prepared statement whose physical plan is re-used - set instead of plan
+	//! The prepared statement whose physical plan is re-used - set instead of plan, or beside the plan of its EXPLAIN
 	shared_ptr<PreparedStatementData> reused_statement;
+	vector<ExecutedStatement> executed_statements;
 
 public:
 	void CreatePlan(unique_ptr<SQLStatement> statement);
@@ -57,7 +60,8 @@ public:
 
 private:
 	void CreatePlan(SQLStatement &statement);
-	void CreateExecutePlan(ExecuteStatement &statement);
+	void CreateExecutePlan(SQLStatement &statement);
+	bool EnsureCurrentPlan(PreparedExecution &execution);
 	shared_ptr<PreparedStatementData> PrepareSQLStatement(unique_ptr<SQLStatement> statement);
 };
 } // namespace duckdb

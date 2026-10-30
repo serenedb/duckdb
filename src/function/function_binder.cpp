@@ -1302,9 +1302,9 @@ static bool FoldConstantArgument(ClientContext &context, unique_ptr<Expression> 
 	if (child->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA || !child->IsFoldable()) {
 		return false;
 	}
-	if (binder && child->RequiresRebind()) {
+	if (binder) {
 		// the constant no longer shows that its value can change across queries
-		binder->SetAlwaysRequireRebind();
+		binder->TrackStability(child->GetStability());
 	}
 	Value result;
 	if (!ExpressionExecutor::TryEvaluateFoldable(context, *child, result)) {
@@ -1713,9 +1713,8 @@ FunctionBinder::ResolveScalarFunction(const FunctionBinding &binding, vector<uni
 	if (binder && (bound_function.HasBindCallback() || bound_function.HasBindExpressionCallback())) {
 		// the callbacks can evaluate constant arguments and drop them, which hides casts that read settings
 		for (auto &argument : arguments) {
-			if (argument->IsFoldable() && argument->RequiresRebind()) {
-				binder->SetAlwaysRequireRebind();
-				break;
+			if (argument->IsFoldable()) {
+				binder->TrackStability(argument->GetStability());
 			}
 		}
 	}
@@ -1783,9 +1782,9 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const FunctionBinding 
 	auto result_func = make_uniq<BoundFunctionExpression>(std::move(bound_function), std::move(children),
 	                                                      std::move(bind_info), is_operator, alias, query_location);
 
-	if (binder && result_func->Function().GetStability() == FunctionStability::CONSISTENT_WITHIN_QUERY) {
+	if (binder) {
 		// the result depends on the query it is bound in, also when the bind_expression callback folds it
-		binder->SetAlwaysRequireRebind();
+		binder->TrackStability(result_func->Function().GetStability());
 	}
 	if (result_func->Function().HasBindExpressionCallback()) {
 		// if a bind_expression callback is registered - call it and emit the resulting expression

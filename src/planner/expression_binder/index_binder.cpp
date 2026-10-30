@@ -416,10 +416,10 @@ static optional_ptr<const BoundFunctionExpression> FindLambdaFunction(const Expr
 	return result;
 }
 
-static bool IsValidIndexExpression(Binder &binder, const Expression &expr, bool shares_macro_arguments,
+static bool IsValidIndexExpression(FunctionStability stability, const Expression &expr, bool shares_macro_arguments,
                                    ErrorData &error) {
-	// casts are bound without the binder, so a cast that reads settings such as TimeZone is found in the key
-	if (binder.GetStatementProperties().always_require_rebind || expr.RequiresRebind()) {
+	if (stability == FunctionStability::CONSISTENT_WITHIN_QUERY ||
+	    stability == FunctionStability::CONSISTENT_WITHIN_SETTINGS) {
 		error = BinderException("Index keys cannot contain expressions with side effects. They also cannot depend on "
 		                        "settings such as TimeZone.");
 		return false;
@@ -431,7 +431,7 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, bool 
 		                        lambda_function->Function().GetName());
 		return false;
 	}
-	if (!expr.IsConsistent()) {
+	if (stability == FunctionStability::VOLATILE) {
 		error = BinderException("Index keys cannot contain expressions with side effects.");
 		return false;
 	}
@@ -441,12 +441,13 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, bool 
 unique_ptr<Expression> IndexBinder::BindPredicate(const ParsedExpression &predicate, const Identifier &table_name,
                                                   ErrorData &error) {
 	auto copy = predicate.Copy();
-	binder.GetStatementProperties().always_require_rebind = false;
+	StabilityScope calls(binder);
 	const auto shared_macro_arguments = SharedMacroArguments();
 	target_type = LogicalType::BOOLEAN;
 	auto condition = Bind(copy);
 	target_type = LogicalType();
-	if (!IsValidIndexExpression(binder, *condition, SharedMacroArguments() != shared_macro_arguments, error)) {
+	if (!IsValidIndexExpression(calls.GetStability(*condition), *condition,
+	                            SharedMacroArguments() != shared_macro_arguments, error)) {
 		return condition;
 	}
 	auto key =
@@ -475,8 +476,6 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 	// bind the parsed expressions to create unbound expressions, within the decimal width of their storage version
 	// and as the engines of that version bound them
 	IndexKeyBinding binding {IndexKeyStorageVersion(unbound_index.db, storage_info), true, string()};
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
 	vector<unique_ptr<Expression>> unbound_expressions;
 	unbound_expressions.reserve(parsed_expressions.size() + 1);
 	{
@@ -484,7 +483,7 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : parsed_expressions) {
 			auto copy = expr->Copy();
-			properties.always_require_rebind = false;
+			StabilityScope calls(binder);
 			const auto shared_macro_arguments = SharedMacroArguments();
 			auto key = Bind(copy);
 			const bool shares_macro_arguments = SharedMacroArguments() != shared_macro_arguments;
@@ -494,7 +493,8 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 			unbound_expressions.push_back(std::move(key));
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
-			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), shares_macro_arguments, error)) {
+			auto &bound_key = *unbound_expressions.back();
+			if (!IsValidIndexExpression(calls.GetStability(bound_key), bound_key, shares_macro_arguments, error)) {
 				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
 			}
 		}
@@ -506,7 +506,6 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 			}
 		}
 	}
-	properties.always_require_rebind = statement_requires_rebind;
 	if (KeysPredateWideDecimals(binding.version)) {
 		auto difference = DescribeLegacyKeyDifference(unbound_expressions, binding);
 		if (!difference.empty()) {
@@ -584,8 +583,6 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	auto &db = table_entry.ParentCatalog().GetAttached();
 	const auto key_version = db.HasStorageManager() ? IndexKeyStorageVersion(db, nullptr) : StorageVersion::LATEST;
 	IndexKeyBinding binding {key_version, false, string()};
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {
@@ -601,7 +598,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, key_version);
 		for (idx_t i = 0; i < create_index_info->expressions.size(); i++) {
-			properties.always_require_rebind = false;
+			StabilityScope calls(binder);
 			const auto shared_macro_arguments = SharedMacroArguments();
 			auto key = Bind(create_index_info->expressions[i]);
 			const bool shares_macro_arguments = SharedMacroArguments() != shared_macro_arguments;
@@ -611,7 +608,8 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 			}
 			expressions.push_back(std::move(key));
 			ErrorData error;
-			if (!IsValidIndexExpression(binder, *expressions.back(), shares_macro_arguments, error)) {
+			auto &bound_key = *expressions.back();
+			if (!IsValidIndexExpression(calls.GetStability(bound_key), bound_key, shares_macro_arguments, error)) {
 				error.Throw();
 			}
 		}
@@ -623,7 +621,6 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 			}
 		}
 	}
-	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);
 
 	auto &get = plan->Cast<LogicalGet>();

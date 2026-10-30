@@ -10,7 +10,7 @@
 namespace duckdb {
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExplain &op) {
-	D_ASSERT(op.children.size() == 1);
+	D_ASSERT(op.children.size() == (op.reused_plan ? 0 : 1));
 	// single-plan formats (e.g. FORMAT WEB) render only the final plan, so they produce a single artifact
 	auto renderer = TreeRenderer::CreateRenderer(context, op.format);
 	bool single_plan = renderer && renderer->RendersSinglePlan();
@@ -21,7 +21,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExplain &op) {
 	if (!analyze && !single_plan && explain_output != ExplainOutputType::PHYSICAL_ONLY) {
 		logical_plan_opt = op.children[0]->ToString(context, op.format);
 	}
-	auto &plan = CreatePlanRecursive(*op.children[0]);
+	auto &plan = op.reused_plan ? *op.reused_plan : CreatePlanRecursive(*op.children[0]);
 	if (analyze) {
 		auto &explain = Make<PhysicalExplainAnalyze>(op.types, op.format);
 		explain.children.push_back(plan);

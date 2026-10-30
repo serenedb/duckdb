@@ -37,12 +37,12 @@ public:
 	bool OptimizerDisabled(OptimizerType type);
 	static bool OptimizerDisabledInternal(ClientContext &context, OptimizerType type);
 	static bool OptimizerDisabled(ClientContext &context, OptimizerType type);
-	static void TrackDataVersions(const LogicalOperator &plan, PreparedStatementData &prepared);
 
 	//! Pre-binder statement-level optimization pass
 	static void OptimizeStatement(Binder &binder, ClientContext &context, unique_ptr<SQLStatement> &statement);
 	static unique_ptr<Expression> OptimizeExpression(ClientContext &context, unique_ptr<Expression> expr);
 	static void OptimizeExpressions(ClientContext &context, vector<unique_ptr<Expression>> &expressions);
+	static void TrackDataVersions(LogicalOperator &plan);
 
 public:
 	ClientContext &context;
