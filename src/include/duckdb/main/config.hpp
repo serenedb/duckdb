@@ -240,6 +240,7 @@ public:
 	GlobalUserSettings user_settings;
 	identifier_set_t superuser_functions;
 	identifier_set_t file_free_functions;
+	identifier_set_t builtin_relations;
 	Identifier cluster_catalog;
 
 public:
