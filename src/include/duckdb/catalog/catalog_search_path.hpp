@@ -117,6 +117,8 @@ private:
 private:
 	ClientContext &context;
 	vector<CatalogSearchEntry> paths;
+	bool builtins_first_order = false;
+	bool postgres_mode = false;
 	//! Only the paths that were explicitly set (minus the always included paths)
 	vector<CatalogSearchEntry> set_paths;
 	//! Connection-level defaults restored by Reset() (RESET search_path / RESET ALL).
