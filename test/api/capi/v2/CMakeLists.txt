@@ -62,7 +62,7 @@ target_compile_definitions(
   PRIVATE DUCKDB_EXTENSION_NAME=cpp_api_static_demo
           DUCKDB_EXTENSION_API_VERSION_UNSTABLE=${DUCKDB_NORMALIZED_VERSION})
 target_include_directories(test_capi_v2_static_extension
-                           PRIVATE ${CMAKE_SOURCE_DIR}/tools/cpp)
+                           PRIVATE ${PROJECT_SOURCE_DIR}/tools/cpp)
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_sql_capi_v2>

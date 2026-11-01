@@ -15,7 +15,7 @@ TEST_CASE("Flushing a thread without a jemalloc tcache", "[api]") {
 	std::thread worker([&]() {
 		try {
 			bool enabled = false;
-			if (duckdb_je_mallctl("thread.tcache.enabled", nullptr, nullptr, &enabled, sizeof(enabled)) != 0) {
+			if (mallctl("thread.tcache.enabled", nullptr, nullptr, &enabled, sizeof(enabled)) != 0) {
 				error = "failed to disable the tcache";
 				return;
 			}

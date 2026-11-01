@@ -12,8 +12,6 @@
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
-#include <cstddef>
-
 namespace duckdb {
 
 //! CRC-32 (IEEE 802.3, as used by gzip). Pass 0 as the initial value.
@@ -33,11 +31,7 @@ enum class InflateStatus : uint8_t {
 //! Streaming decoder for raw DEFLATE (RFC 1951) data
 class DeflateDecompressor {
 public:
-	//! If streaming is true the decoder keeps the last 32KB of output as history, so that a stream can be
-	//! decoded through output buffers that do not retain earlier output. Otherwise all output of a stream must
-	//! be written to one contiguous buffer: each Inflate call has to continue at the output pointer the previous
-	//! call returned, as earlier output is referenced in place.
-	DUCKDB_API explicit DeflateDecompressor(bool streaming = false);
+	DUCKDB_API DeflateDecompressor();
 	DUCKDB_API ~DeflateDecompressor();
 
 	DeflateDecompressor(const DeflateDecompressor &) = delete;
@@ -54,61 +48,12 @@ public:
 	}
 
 private:
-	enum class State : uint8_t {
-		BLOCK_HEADER,
-		STORED_LENGTH,
-		STORED_COPY,
-		DYNAMIC_COUNTS,
-		DYNAMIC_PRECODE,
-		DYNAMIC_LENGTHS,
-		BLOCK_SYMBOLS,
-		MATCH_COPY,
-		FINISH,
-		DONE,
-		FAILED
-	};
-
-	static constexpr idx_t WINDOW_SIZE = 32768;
-	static constexpr idx_t LITLEN_TABLE_CAPACITY = 2560;
-	static constexpr idx_t DIST_TABLE_CAPACITY = 1024;
-
-private:
-	bool BuildDynamicTables();
-	void SaveWindow(const uint8_t *out_base, const uint8_t *out_end);
-	InflateStatus Fail(const char *message);
-
-private:
-	bool streaming;
-	State state = State::BLOCK_HEADER;
-	bool final_block = false;
-	uint64_t bitbuf = 0;
-	uint32_t bitcount = 0;
-	//! Remaining stored bytes / pending match length
-	uint32_t length = 0;
-	uint32_t match_dist = 0;
-	//! Dynamic header state
-	uint32_t num_litlen = 0;
-	uint32_t num_dist = 0;
-	uint32_t num_precode = 0;
-	uint32_t header_index = 0;
+	struct Impl;
+	unique_ptr<Impl> impl;
 	const char *error = nullptr;
-
-	const uint32_t *litlen_table = nullptr;
-	const uint32_t *dist_table = nullptr;
-
-	idx_t window_size = 0;
-	unsafe_unique_array<uint8_t> window;
-	//! Non-streaming mode: start of the stream's output, and where the next call has to continue writing
-	uint8_t *stream_origin = nullptr;
-	uint8_t *stream_next = nullptr;
-
-	uint8_t lens[288 + 32 + 16];
-	uint32_t dynamic_litlen_table[LITLEN_TABLE_CAPACITY];
-	uint32_t dynamic_dist_table[DIST_TABLE_CAPACITY];
-	uint32_t precode_table[128];
 };
 
-//! Block-based DEFLATE (RFC 1951) encoder: hash-chain matching with lazy evaluation and dynamic Huffman codes
+//! DEFLATE (RFC 1951) encoder
 class DeflateCompressor {
 public:
 	//! level: 1 (fastest) to 9 (best compression)

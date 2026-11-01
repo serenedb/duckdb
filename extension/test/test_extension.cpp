@@ -350,18 +350,6 @@ static string TestPathForDisplay(const string &path, const string &working_direc
 	return normalized_path;
 }
 
-static void ListFilesRecursive(FileSystem &fs, const string &path,
-                               const std::function<void(const string &)> &callback) {
-	fs.ListFiles(path, [&](const string &name, bool is_directory) {
-		auto full_path = fs.JoinPath(path, name);
-		if (is_directory) {
-			ListFilesRecursive(fs, full_path, callback);
-		} else {
-			callback(full_path);
-		}
-	});
-}
-
 enum class SelectorPatternType : uint8_t { NAME, TAG };
 
 struct SelectorPattern {
@@ -542,104 +530,8 @@ static bool MatchesSelector(const TestDescription &test, const vector<SelectorFi
 	});
 }
 
-static bool IsSQLLogicTest(const string &path) {
-	return StringUtil::EndsWith(path, ".test") || StringUtil::EndsWith(path, ".test_slow") ||
-	       StringUtil::EndsWith(path, ".test_coverage");
-}
-
-static string SQLTestTags(const string &path) {
-	string tags;
-	auto normalized = NormalizePath(path);
-	auto components = StringUtil::Split(normalized, "/");
-	if (components.size() >= 2) {
-		tags = "[" + components[components.size() - 2] + "]";
-	}
-	if (StringUtil::EndsWith(path, ".test_slow")) {
-		tags += "[.]";
-	}
-	if (StringUtil::EndsWith(path, ".test_coverage")) {
-		tags += "[coverage][.]";
-	}
-	return tags;
-}
-
 static bool IsSQLiteTestRoot(const string &root) {
 	return StringUtil::EndsWith(root, "/third_party/sqllogictest/test");
-}
-
-static bool IsExcludedSQLiteLogicTest(const string &path) {
-	static const vector<string> excludes = {
-	    "test/select1.test",
-	    "test/select2.test",
-	    "test/select3.test",
-	    "test/select4.test",
-	    "evidence/slt_lang_replace.test",
-	    "evidence/slt_lang_reindex.test",
-	    "evidence/slt_lang_update.test",
-	    "evidence/slt_lang_createtrigger.test",
-	    "evidence/slt_lang_droptrigger.test",
-	    "test/index/random/10/slt_good_14.test",
-	    "test/index/random/10/slt_good_1.test",
-	    "test/index/random/10/slt_good_0.test",
-	    "test/index/random/10/slt_good_12.test",
-	    "test/index/random/10/slt_good_6.test",
-	    "test/index/random/10/slt_good_13.test",
-	    "test/index/random/10/slt_good_5.test",
-	    "test/index/random/10/slt_good_10.test",
-	    "test/index/random/10/slt_good_11.test",
-	    "test/index/random/10/slt_good_4.test",
-	    "test/index/random/10/slt_good_8.test",
-	    "test/index/random/10/slt_good_3.test",
-	    "test/index/random/10/slt_good_2.test",
-	    "test/index/random/100/slt_good_1.test",
-	    "test/index/random/100/slt_good_0.test",
-	    "test/index/random/1000/slt_good_0.test",
-	    "test/index/random/1000/slt_good_7.test",
-	    "test/index/random/1000/slt_good_6.test",
-	    "test/index/random/1000/slt_good_5.test",
-	    "test/index/random/1000/slt_good_8.test",
-	    "test/random/aggregates/slt_good_96.test",
-	    "test/random/aggregates/slt_good_75.test",
-	    "test/random/aggregates/slt_good_64.test",
-	    "test/random/aggregates/slt_good_9.test",
-	    "test/random/aggregates/slt_good_110.test",
-	    "test/random/aggregates/slt_good_101.test",
-	    "test/random/expr/slt_good_55.test",
-	    "test/random/expr/slt_good_115.test",
-	    "test/random/expr/slt_good_103.test",
-	    "test/random/expr/slt_good_80.test",
-	    "test/random/expr/slt_good_75.test",
-	    "test/random/expr/slt_good_42.test",
-	    "test/random/expr/slt_good_49.test",
-	    "test/random/expr/slt_good_24.test",
-	    "test/random/expr/slt_good_30.test",
-	    "test/random/expr/slt_good_8.test",
-	    "test/random/expr/slt_good_61.test",
-	    "evidence/in1.test",
-	    "test/index/view/1000/slt_good_0.test",
-	    "test/index/view/100/slt_good_0.test",
-	    "test/index/view/100/slt_good_5.test",
-	    "test/index/view/100/slt_good_1.test",
-	    "test/index/view/100/slt_good_3.test",
-	    "test/index/view/100/slt_good_4.test",
-	    "test/index/view/100/slt_good_2.test",
-	    "test/index/view/10000/slt_good_0.test",
-	    "test/index/view/10/slt_good_5.test",
-	    "test/index/view/10/slt_good_7.test",
-	    "test/index/view/10/slt_good_1.test",
-	    "test/index/view/10/slt_good_3.test",
-	    "test/index/view/10/slt_good_4.test",
-	    "test/index/view/10/slt_good_6.test",
-	    "test/index/view/10/slt_good_2.test",
-	    "test/index/random/10/slt_good_7.test",
-	    "test/index/random/10/slt_good_9.test",
-	};
-	for (auto &exclude : excludes) {
-		if (StringUtil::EndsWith(path, exclude)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 static void DiscoverBundles(ClientContext &context, const vector<string> &extension_roots) {

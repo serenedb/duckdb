@@ -75,7 +75,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_VERBOSE_MAKEFILE OFF)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MACOSX_RPATH 1)
 if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -266,11 +265,6 @@ if(MUSL_ENABLED)
   add_link_options(-Wl,-z,stack-size=8388608)
 endif()
 
-set(M32_FLAG "")
-if(FORCE_32_BIT)
-  set(M32_FLAG " -m32 ")
-endif()
-
 set(OS_NAME "unknown")
 set(OS_ARCH "amd64")
 
@@ -320,8 +314,6 @@ function(duckdb_codesign_for_debugging target)
       VERBATIM)
   endif()
 endfunction()
-
-option(FORCE_WARN_UNUSED "Unused code objects lead to compiler warnings." FALSE)
 
 option(
   EXTENSION_TESTS_ONLY
@@ -373,8 +365,6 @@ if(${ENABLE_THREAD_SANITIZER})
 elseif(${ENABLE_SANITIZER})
   if(FORCE_ASSERT OR RELEASE_SANITIZER)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address")
-  else()
-    set(CXX_EXTRA_DEBUG "${CXX_EXTRA_DEBUG} -fsanitize=address")
   endif()
 endif()
 
@@ -405,19 +395,8 @@ if(${ENABLE_UBSAN})
       if(${DISABLE_VPTR_SANITIZER})
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-sanitize=vptr")
       endif()
-    else()
-      set(CXX_EXTRA_DEBUG
-          "${CXX_EXTRA_DEBUG} -fsanitize=undefined -fno-sanitize-recover=all")
-      if(${DISABLE_VPTR_SANITIZER})
-        set(CXX_EXTRA_DEBUG "${CXX_EXTRA_DEBUG} -fno-sanitize=vptr")
-      endif()
     endif()
   endif()
-endif()
-
-option(EXPLICIT_EXCEPTIONS "Explicitly enable C++ exceptions." FALSE)
-if(${EXPLICIT_EXCEPTIONS})
-  set(CXX_EXTRA "${CXX_EXTRA} -fexceptions")
 endif()
 
 option(EXPORT_DYNAMIC_SYMBOLS "Export dynamic symbols." FALSE)
@@ -472,7 +451,6 @@ endif()
 
 set(SUN FALSE)
 if(${CMAKE_SYSTEM_NAME} STREQUAL "SunOS")
-  set(CXX_EXTRA "${CXX_EXTRA} -mimpure-text")
   add_definitions(-DSUN=1)
   set(SUN TRUE)
 endif()
@@ -1038,75 +1016,7 @@ if(DEFINED STANDARD_VECTOR_SIZE AND NOT STANDARD_VECTOR_SIZE STREQUAL "")
   endif()
 endif()
 
-if(NOT MSVC)
-  set(CXX_EXTRA_DEBUG
-      "${CXX_EXTRA_DEBUG} -Wunused -Werror=vla -Wnarrowing -pedantic")
-
-  if(${FORCE_WARN_UNUSED})
-    set(CXX_EXTRA "${CXX_EXTRA} -Wunused")
-  endif()
-  if(TREAT_WARNINGS_AS_ERRORS)
-    set(CXX_EXTRA "${CXX_EXTRA} -Werror")
-  endif()
-  if(FORCE_DEBUG)
-    set(CXX_EXTRA "${CXX_EXTRA} -Wall ${CXX_EXTRA_DEBUG}")
-  endif()
-
-  if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang$")
-    include(CheckCXXCompilerFlag)
-    check_cxx_compiler_flag("-Wc2y-extensions"
-                            COMPILER_SUPPORTS_C2Y_EXTENSIONS_WARNING)
-    if(COMPILER_SUPPORTS_C2Y_EXTENSIONS_WARNING)
-      set(CXX_EXTRA "${CXX_EXTRA} -Wno-c2y-extensions")
-    endif()
-  endif()
-
-  if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION
-                                                   VERSION_GREATER 8.0)
-    if(REDUCE_SYMBOLS)
-      set(CXX_EXTRA "${CXX_EXTRA} -g1 -gsplit-dwarf")
-    endif()
-  elseif("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang$"
-         AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 9.0)
-    if(REDUCE_SYMBOLS)
-      set(CXX_EXTRA "${CXX_EXTRA} -gline-tables-only")
-    endif()
-  else()
-    message(WARNING "Please use a recent compiler for debug builds")
-  endif()
-
-  set(CMAKE_CXX_FLAGS_DEBUG
-      "${CMAKE_CXX_FLAGS_DEBUG} -g -O0 -DDEBUG -Wall ${M32_FLAG} ${CXX_EXTRA}")
-  set(CMAKE_CXX_FLAGS_RELEASE
-      "${CMAKE_CXX_FLAGS_RELEASE} -O3 -DNDEBUG ${M32_FLAG} ${CXX_EXTRA}")
-
-  set(CMAKE_LTO_JOBS
-      ""
-      CACHE STRING "Number of LTO backend jobs")
-  if("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang$" AND CMAKE_LTO)
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -flto=${CMAKE_LTO}")
-    if(CMAKE_LTO_JOBS AND CMAKE_LTO STREQUAL "thin")
-      foreach(LINKER_TYPE EXE SHARED MODULE)
-        set(CMAKE_${LINKER_TYPE}_LINKER_FLAGS_RELEASE
-            "${CMAKE_${LINKER_TYPE}_LINKER_FLAGS_RELEASE} -flto-jobs=${CMAKE_LTO_JOBS}"
-        )
-        set(CMAKE_${LINKER_TYPE}_LINKER_FLAGS_RELWITHDEBINFO
-            "${CMAKE_${LINKER_TYPE}_LINKER_FLAGS_RELWITHDEBINFO} -flto-jobs=${CMAKE_LTO_JOBS}"
-        )
-      endforeach()
-    endif()
-  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_LTO)
-    if(CMAKE_LTO_JOBS)
-      set(CMAKE_CXX_FLAGS_RELEASE
-          "${CMAKE_CXX_FLAGS_RELEASE} -flto=${CMAKE_LTO_JOBS}")
-    else()
-      set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -flto")
-    endif()
-  endif()
-
-  set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} ${CXX_EXTRA_DEBUG}")
-  set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELEASE} -g")
-else()
+if(MSVC)
   set(CMAKE_CXX_WINDOWS_FLAGS
       "/wd4244 /wd4267 /wd4200 /wd26451 /wd26495 /D_CRT_SECURE_NO_WARNINGS /utf-8"
   )
@@ -1122,56 +1032,22 @@ endif()
 
 # todo use CHECK_CXX_COMPILER_FLAG(-fsanitize=address SUPPORTS_SANITIZER) etc.
 
-set(CMAKE_C_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
-set(CMAKE_C_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
-set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-
-set(DUCKDB_RELEASE_LINK_JOBS
-    4
-    CACHE STRING "Maximum number of concurrent linker jobs for Release builds")
-set(DUCKDB_DEBUG_LINK_JOBS
-    2
-    CACHE STRING
-          "Maximum number of concurrent linker jobs for non-Release builds")
-
-# Throttle linker concurrency (mainly effective for Ninja) to avoid OOM in
-# debug-like builds.
-set_property(
-  GLOBAL PROPERTY JOB_POOLS release_link_jobs=${DUCKDB_RELEASE_LINK_JOBS}
-                  debug_link_jobs=${DUCKDB_DEBUG_LINK_JOBS})
-if(NOT DEFINED CMAKE_JOB_POOL_LINK)
-  if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(CMAKE_JOB_POOL_LINK release_link_jobs)
-  else()
-    set(CMAKE_JOB_POOL_LINK debug_link_jobs)
-  endif()
-endif()
-message(
-  STATUS
-    "Build workers: compile=$ENV{CMAKE_BUILD_PARALLEL_LEVEL} link_release=${DUCKDB_RELEASE_LINK_JOBS} link_non_release=${DUCKDB_DEBUG_LINK_JOBS}"
-)
-
 include_directories(src/include)
 if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/fsst)
-  include_directories(third_party/fmt/include)
   include_directories(third_party/hyperloglog)
   include_directories(third_party/fastpforlib)
   include_directories(third_party/skiplist)
   include_directories(third_party/ska_sort)
-  include_directories(third_party/fast_float)
-  include_directories(third_party/re2)
   include_directories(third_party/utf8proc/include)
   include_directories(third_party/concurrentqueue)
   include_directories(third_party/pcg)
   include_directories(third_party/pdqsort)
   include_directories(third_party/tdigest)
   include_directories(third_party/mbedtls/include)
-  include_directories(third_party/httplib)
   include_directories(third_party/jaro_winkler)
   include_directories(third_party/vergesort)
   include_directories(third_party/yyjson/include)
-  include_directories(third_party/zstd/include)
 endif()
 
 # todo only regenerate ub file if one of the input files changed hack alert
@@ -1278,6 +1154,18 @@ function(add_third_party NAME)
                    ${_DUCKDB_PROJECT_BIN_DIR}/third_party/${NAME})
 endfunction()
 
+link_libraries(
+  fmt::fmt
+  FastFloat::fast_float
+  re2::re2
+  zstd::zstd
+  ZLIB::ZLIB
+  ada::ada
+  absl::strings
+  absl::node_hash_set
+  absl::node_hash_map
+  absl::synchronization)
+
 # this depends on disable_target_warnings so the order matters
 include(${PROJECT_SOURCE_DIR}/extension/extension_build_tools.cmake)
 
@@ -1291,6 +1179,7 @@ add_definitions(-DDUCKDB_PATCH_VERSION=${DUCKDB_PATCH_VERSION})
 
 if(BUILD_MAIN_DUCKDB_LIBRARY
    AND NOT PREBUILT_BINARY
+   AND TARGET jemalloc
    AND ENABLE_JEMALLOC
    AND CMAKE_SIZEOF_VOID_P EQUAL 8
    AND NOT FORCE_32_BIT
@@ -1304,8 +1193,6 @@ if(BUILD_MAIN_DUCKDB_LIBRARY
    AND NOT ${MUSL_ENABLED})
   set(JEMALLOC_ENABLED TRUE)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_ENABLE_JEMALLOC")
-  include_directories(third_party/jemalloc/include)
-  add_third_party(jemalloc)
 endif()
 
 if(PREBUILT_BINARY)
@@ -1392,15 +1279,12 @@ if(PREBUILT_BINARY)
   foreach(
     DUCKDB_PREBUILT_THIRD_PARTY
     fastpforlib
-    fmt
     fsst
     hyperloglog
     mbedtls
-    re2
     skiplist
     utf8proc
-    yyjson
-    zstd)
+    yyjson)
     add_subdirectory(
       third_party/${DUCKDB_PREBUILT_THIRD_PARTY}
       third_party/${DUCKDB_PREBUILT_THIRD_PARTY} EXCLUDE_FROM_ALL)
@@ -1421,15 +1305,12 @@ if(NOT EXTENSION_CONFIG_BUILD)
     message(STATUS "Prebuilt DuckDB helper libraries are built on demand")
   else()
     add_third_party(fastpforlib)
-    add_third_party(fmt)
     add_third_party(fsst)
     add_third_party(hyperloglog)
     add_third_party(mbedtls)
-    add_third_party(re2)
     add_third_party(skiplist)
     add_third_party(utf8proc)
     add_third_party(yyjson)
-    add_third_party(zstd)
   endif()
   if(NOT DUCKDB_EXPLICIT_PLATFORM)
     set(VERSION_SOURCES tools/utils/test_platform.cpp)
@@ -1484,8 +1365,6 @@ duckdb_apply_architecture_flags()
 if(NOT ${EXTENSION_CONFIG_BUILD})
   # Write the export set for build and install tree
   install(EXPORT "${DUCKDB_EXPORT_SET}" DESTINATION "${INSTALL_CMAKE_DIR}")
-  export(EXPORT "${DUCKDB_EXPORT_SET}"
-         FILE "${PROJECT_BINARY_DIR}/${DUCKDB_EXPORT_SET}.cmake")
 endif()
 
 # Only write the cmake package configuration if the templates exist

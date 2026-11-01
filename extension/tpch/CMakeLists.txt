@@ -29,7 +29,6 @@ add_library(
   dbgen/speed_seed.cpp
   dbgen/text.cpp)
 target_include_directories(tpch_dbgen PRIVATE ${TPCH_INCLUDE_DIRS})
-set_target_properties(tpch_dbgen PROPERTIES POSITION_INDEPENDENT_CODE ON)
 disable_target_warnings(tpch_dbgen)
 
 set(TPCH_EXTENSION_FILES tpch_extension.cpp $<TARGET_OBJECTS:tpch_dbgen>)

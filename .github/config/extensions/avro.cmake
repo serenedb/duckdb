@@ -1,9 +1,8 @@
 if (NOT MINGW)
     duckdb_extension_load(avro
+            SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/duckdb_avro
+            INCLUDE_DIR ${CMAKE_SOURCE_DIR}/third_party/duckdb_avro/src/include
             LOAD_TESTS
-            GIT_URL https://github.com/duckdb/duckdb-avro
-            GIT_TAG 4d95356ce9433a14165156dbc6f59dcc91bd4889
-            SUBMODULES "third_party/avro-c"
-            APPLY_PATCHES
+            TEST_DIR ${CMAKE_SOURCE_DIR}/third_party/duckdb_avro/test
     )
 endif()

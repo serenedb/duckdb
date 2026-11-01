@@ -194,8 +194,8 @@ class ExtensionLinkageTest(unittest.TestCase):
             self.assertIn("test_loadable_extension", dependencies("duckdb_local_extension_repo"))
             self.assertIn("tpcds_loadable_extension", dependencies("duckdb_local_extension_repo"))
             if prebuilt:
-                self.assertEqual(targets["duckdb_re2"]["type"], "STATIC_LIBRARY")
-                self.assertIn("duckdb_re2", dependencies("test_loadable_extension"))
+                self.assertEqual(targets["re2"]["type"], "STATIC_LIBRARY")
+                self.assertIn("re2", dependencies("test_loadable_extension"))
                 self.assertEqual(
                     {Path(source["path"]).name for source in targets["test_extension"]["sources"]},
                     {"prebuilt_extension.cpp"},

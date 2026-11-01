@@ -3332,28 +3332,19 @@ static bool CanUseDecimalFloatingPointFastPath(SRC input, uint32_t scale) {
 
 //! Rounds magnitude * 10^-scale to the nearest float from its full decimal digits
 template <class DST>
-static duckdb_fast_float::adjusted_mantissa ComputeFloatFromDigits(hugeint_t magnitude, uint32_t scale) {
-	char buffer[DecimalWidth<hugeint_t>::max + 1];
-	auto end = buffer + sizeof(buffer);
-	auto begin = NumericHelper::FormatUnsigned(magnitude, end);
-
-	duckdb_fast_float::decimal decimal;
-	decimal.num_digits = UnsafeNumericCast<uint32_t>(end - begin);
-	for (uint32_t i = 0; i < decimal.num_digits; i++) {
-		decimal.digits[i] = UnsafeNumericCast<uint8_t>(begin[i] - '0');
-	}
-	decimal.decimal_point = UnsafeNumericCast<int32_t>(decimal.num_digits) - UnsafeNumericCast<int32_t>(scale);
-	while (decimal.num_digits > 0 && decimal.digits[decimal.num_digits - 1] == 0) {
-		decimal.num_digits--;
-	}
-	for (uint32_t i = decimal.num_digits; i < duckdb_fast_float::max_digit_without_overflow; i++) {
-		decimal.digits[i] = 0;
-	}
-	return duckdb_fast_float::compute_float<duckdb_fast_float::binary_format<DST>>(decimal);
+static bool TryCastDecimalDigitsToFloatingPoint(hugeint_t magnitude, uint32_t scale, DST &result) {
+	constexpr uint32_t width = DecimalWidth<hugeint_t>::max;
+	char decimal_buffer[DecimalWidth<hugeint_t>::max + 3];
+	auto len = DecimalToString::DecimalLength<hugeint_t>(magnitude, width, scale);
+	D_ASSERT(len <= static_cast<int>(sizeof(decimal_buffer)));
+	DecimalToString::FormatDecimal<hugeint_t>(magnitude, width, scale, decimal_buffer, UnsafeNumericCast<idx_t>(len));
+	auto parse_result =
+	    duckdb_fast_float::from_chars(decimal_buffer, decimal_buffer + UnsafeNumericCast<idx_t>(len), result);
+	return parse_result.ec == std::errc();
 }
 
 template <class DST>
-static void CastDecimalToFloatingPointRounded(hugeint_t input, DST &result, uint32_t scale) {
+static bool TryCastDecimalToFloatingPointRounded(hugeint_t input, DST &result, uint32_t scale) {
 	using binary = duckdb_fast_float::binary_format<DST>;
 	const bool negative = input < 0;
 	if (negative) {
@@ -3376,9 +3367,16 @@ static void CastDecimalToFloatingPointRounded(hugeint_t input, DST &result, uint
 	    remainder != 0 && (mantissa == NumericLimits<uint64_t>::Maximum() ||
 	                       rounded != duckdb_fast_float::compute_float<binary>(exponent, mantissa + 1));
 	if (truncation_matters || rounded.power2 < 0) {
-		rounded = ComputeFloatFromDigits<DST>(input, scale);
+		if (!TryCastDecimalDigitsToFloatingPoint<DST>(input, scale, result)) {
+			return false;
+		}
+		if (negative) {
+			result = -result;
+		}
+		return true;
 	}
-	duckdb_fast_float::detail::to_float(negative, rounded, result);
+	duckdb_fast_float::to_float(negative, rounded, result);
+	return true;
 }
 
 template <class SRC, class DST>
@@ -3388,8 +3386,7 @@ bool TryCastDecimalToFloatingPoint(SRC input, DST &result, uint32_t scale) {
 		result = Cast::Operation<SRC, DST>(input) / DST(NumericHelper::DOUBLE_POWERS_OF_TEN[scale]);
 		return true;
 	}
-	CastDecimalToFloatingPointRounded<DST>(hugeint_t(input), result, scale);
-	return true;
+	return TryCastDecimalToFloatingPointRounded<DST>(hugeint_t(input), result, scale);
 }
 
 // DECIMAL -> FLOAT
