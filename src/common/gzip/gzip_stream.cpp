@@ -57,7 +57,7 @@ void GZipStream::Compress(const char *uncompressed_data, idx_t uncompressed_size
 }
 
 idx_t GZipStream::Decompress(const char *compressed_data, idx_t compressed_size, char *out_data, idx_t out_size) {
-	DeflateDecompressor decompressor(false);
+	DeflateDecompressor decompressor;
 	// loop over the members
 	while (compressed_size > 0) {
 		if (compressed_size < GZIP_HEADER_MINSIZE) {

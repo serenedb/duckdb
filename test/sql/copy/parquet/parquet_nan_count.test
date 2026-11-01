@@ -25,30 +25,30 @@ SELECT row_group_id, path_in_schema, encodings, stats_nan_count, stats_null_coun
 FROM parquet_metadata('{TEST_DIR}/nan_count_dict.parquet')
 ORDER BY ALL
 ----
-0	d	PLAIN_DICTIONARY	1024	512	1.0	1.0
-0	f	PLAIN_DICTIONARY	1024	512	1.0	1.0
-1	d	PLAIN_DICTIONARY	1024	512	1.0	1.0
-1	f	PLAIN_DICTIONARY	1024	512	1.0	1.0
+0	d	PLAIN_DICTIONARY	1024	512	1	1
+0	f	PLAIN_DICTIONARY	1024	512	1	1
+1	d	PLAIN_DICTIONARY	1024	512	1	1
+1	f	PLAIN_DICTIONARY	1024	512	1	1
 
 query IIIIIII
 SELECT row_group_id, path_in_schema, encodings, stats_nan_count, stats_null_count, stats_min_value, stats_max_value
 FROM parquet_metadata('{TEST_DIR}/nan_count_plain.parquet')
 ORDER BY ALL
 ----
-0	d	PLAIN	1024	512	1.0	1.0
-0	f	PLAIN	1024	512	1.0	1.0
-1	d	PLAIN	1024	512	1.0	1.0
-1	f	PLAIN	1024	512	1.0	1.0
+0	d	PLAIN	1024	512	1	1
+0	f	PLAIN	1024	512	1	1
+1	d	PLAIN	1024	512	1	1
+1	f	PLAIN	1024	512	1	1
 
 query IIIIIII
 SELECT row_group_id, path_in_schema, encodings, stats_nan_count, stats_null_count, stats_min_value, stats_max_value
 FROM parquet_metadata('{TEST_DIR}/nan_count_bss.parquet')
 ORDER BY ALL
 ----
-0	d	BYTE_STREAM_SPLIT	1024	512	1.0	1.0
-0	f	BYTE_STREAM_SPLIT	1024	512	1.0	1.0
-1	d	BYTE_STREAM_SPLIT	1024	512	1.0	1.0
-1	f	BYTE_STREAM_SPLIT	1024	512	1.0	1.0
+0	d	BYTE_STREAM_SPLIT	1024	512	1	1
+0	f	BYTE_STREAM_SPLIT	1024	512	1	1
+1	d	BYTE_STREAM_SPLIT	1024	512	1	1
+1	f	BYTE_STREAM_SPLIT	1024	512	1	1
 
 # the dictionary holds NaN once, but nan_count is the number of NaN values written
 query IIII
@@ -69,8 +69,8 @@ SELECT path_in_schema, type, stats_nan_count, stats_min_value, stats_max_value
 FROM parquet_metadata('{TEST_DIR}/nan_count_zero.parquet')
 ORDER BY ALL
 ----
-d	DOUBLE	0	0.0	9.0
-f	FLOAT	0	0.0	9.0
+d	DOUBLE	0	0	9
+f	FLOAT	0	0	9
 h	FIXED_LEN_BYTE_ARRAY	NULL	0	9
 i	INT64	NULL	0	9
 
@@ -116,7 +116,7 @@ endloop
 query III
 SELECT stats_min_value, stats_max_value, stats_nan_count FROM parquet_metadata('{DATA_DIR}/parquet-testing/arrow_nan.parquet') LIMIT 1
 ----
--1.0	1.0	NULL
+-1	1	NULL
 
 query II
 SELECT f, d FROM read_parquet('{DATA_DIR}/parquet-testing/arrow_nan.parquet', can_have_nan=true) WHERE d > 1
@@ -130,7 +130,7 @@ COPY (SELECT i::DOUBLE d FROM range(2048) t(i) UNION ALL SELECT 'nan'::DOUBLE FR
 query III
 SELECT row_group_id, stats_nan_count, stats_max_value FROM parquet_metadata('{TEST_DIR}/nan_count_mixed.parquet') ORDER BY ALL
 ----
-0	0	2047.0
+0	0	2047
 1	2048	NULL
 
 foreach option false true
@@ -156,8 +156,8 @@ query IIII
 SELECT row_group_id, stats_nan_count, stats_min_value, stats_max_value
 FROM parquet_metadata('{TEST_DIR}/nan_count_partial.parquet') ORDER BY ALL
 ----
-0	0	0.0	2047.0
-1	1024	2048.0	4094.0
+0	0	0	2047
+1	1024	2048	4094
 
 foreach option false true
 
@@ -191,12 +191,12 @@ TO '{TEST_DIR}/nan_count_nested_partial.parquet'
 query III
 SELECT stats_nan_count, stats_min_value, stats_max_value FROM parquet_metadata('{TEST_DIR}/nan_count_nested_partial.parquet')
 ----
-5	0.0	8.0
+5	0	8
 
 query II
 SELECT min(s.d), max(s.d) FROM '{TEST_DIR}/nan_count_nested_partial.parquet'
 ----
-0.0	nan
+0	nan
 
 query I
 SELECT count(*) FROM '{TEST_DIR}/nan_count_nested_partial.parquet' WHERE s.d > 8

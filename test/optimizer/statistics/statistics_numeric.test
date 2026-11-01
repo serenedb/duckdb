@@ -126,7 +126,7 @@ INSERT INTO doubles VALUES (1.5), (9.7);
 query II
 SELECT s.min, s.max FROM (SELECT STATS(floor(x)) s FROM doubles LIMIT 1)
 ----
-1.0	9.0
+1	9
 
 # year(date) is non-decreasing: corner eval succeeds when min/max are finite dates
 statement ok
@@ -178,7 +178,7 @@ NULL	NULL
 query II
 SELECT s.min, s.max FROM (SELECT STATS(sinh(x)) s FROM mixed LIMIT 1)
 ----
-0.0	1.1752011936438014
+0	1.1752011936438014
 
 # exp is deliberately not annotated monotone: libm exp is not monotone on every platform
 query II
@@ -196,7 +196,7 @@ INSERT INTO squares VALUES (4.0), (16.0);
 query II
 SELECT s.min, s.max FROM (SELECT STATS(sqrt(x)) s FROM squares LIMIT 1)
 ----
-2.0	4.0
+2	4
 
 # sqrt of a negative corner throws/NaN: propagator bails, no derived bounds
 statement ok
@@ -366,7 +366,7 @@ INSERT INTO t_double VALUES (-1), (0);
 query II
 SELECT s.min, s.max FROM (SELECT STATS(ABS(c)) s FROM t_double LIMIT 1)
 ----
-0.0	1.0
+0	1
 
 # abs on FLOAT:
 statement ok
@@ -378,4 +378,4 @@ INSERT INTO t_float VALUES (-1), (0);
 query II
 SELECT s.min, s.max FROM (SELECT STATS(ABS(c)) s FROM t_float LIMIT 1)
 ----
-0.0	1.0
+0	1

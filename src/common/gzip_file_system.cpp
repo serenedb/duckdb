@@ -175,7 +175,7 @@ void GZipStreamWrapper::Initialize(Context &context, CompressedFile &file, bool 
 		file.child_handle->Seek(data_start);
 		file.AddConsumedBytes(data_start);
 		// stream is now set to beginning of payload data
-		inflater = make_uniq<DeflateDecompressor>(true);
+		inflater = make_uniq<DeflateDecompressor>();
 	}
 	file_initialized = true;
 }
@@ -459,7 +459,7 @@ string GZipFileSystem::UncompressGZIPString(const char *data, idx_t size) {
 	}
 
 	// stream is now set to beginning of payload data
-	DeflateDecompressor inflater(true);
+	DeflateDecompressor inflater;
 	auto in = const_uchar_ptr_cast(body_ptr);
 	auto in_end = const_uchar_ptr_cast(data + size);
 

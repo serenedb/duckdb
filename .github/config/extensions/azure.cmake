@@ -1,8 +1,8 @@
 if (NOT MINGW AND NOT ${WASM_ENABLED})
   duckdb_extension_load(azure
+        SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/duckdb_azure
+        INCLUDE_DIR ${CMAKE_SOURCE_DIR}/third_party/duckdb_azure/src/include
         LOAD_TESTS
-        GIT_URL https://github.com/duckdb/duckdb-azure
-        GIT_TAG 906e92458c33309e5d9413e14a85aad7b4d2275f
-        APPLY_PATCHES
+        TEST_DIR ${CMAKE_SOURCE_DIR}/third_party/duckdb_azure/test
   )
 endif()

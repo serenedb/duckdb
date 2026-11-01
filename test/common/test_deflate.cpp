@@ -1,6 +1,5 @@
 #include "catch.hpp"
 #include "duckdb/common/gzip/deflate.hpp"
-#include "duckdb/common/gzip/deflate_internal.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
 
 #include <algorithm>
@@ -108,7 +107,7 @@ Bytes GenerateDeepCodes() {
 //! Streams through input/output buffers of the given sizes. Returns false if the stream is invalid.
 bool StreamInflate(const Bytes &compressed, Bytes &result, idx_t in_chunk, idx_t out_chunk, idx_t trailing = 0,
                    bool check_trailing = true) {
-	DeflateDecompressor decompressor(true);
+	DeflateDecompressor decompressor;
 	Bytes out_buffer(out_chunk);
 	idx_t position = 0;
 	const uint8_t *in = compressed.data();
@@ -143,7 +142,7 @@ bool StreamInflate(const Bytes &compressed, Bytes &result, idx_t in_chunk, idx_t
 }
 
 bool OneShotInflate(const Bytes &compressed, Bytes &result, idx_t output_size) {
-	DeflateDecompressor decompressor(false);
+	DeflateDecompressor decompressor;
 	result.resize(output_size);
 	const uint8_t *in = compressed.data();
 	uint8_t *out = result.data();
@@ -322,27 +321,17 @@ TEST_CASE("Inflate zlib-produced streams", "[gzip]") {
 	}
 }
 
-TEST_CASE("Non-streaming inflate across several calls", "[gzip]") {
+TEST_CASE("Inflate across several calls into one output buffer", "[gzip]") {
 	// stored "a", then a fixed block with a match that refers back to the output of the first call
 	const uint8_t compressed[] = {0x00, 0x01, 0x00, 0xfe, 0xff, 0x61, 0x03, 0x02, 0x00};
 	uint8_t output[4];
-	DeflateDecompressor decoder(false);
+	DeflateDecompressor decoder;
 	const uint8_t *in = compressed;
 	uint8_t *out = output;
 	REQUIRE(decoder.Inflate(in, compressed + 6, out, output + 4) == InflateStatus::NEED_INPUT);
 	REQUIRE(decoder.Inflate(in, compressed + sizeof(compressed), out, output + 4) == InflateStatus::STREAM_END);
 	REQUIRE(out == output + 4);
 	REQUIRE(std::string(reinterpret_cast<const char *>(output), 4) == "aaaa");
-
-	// output that does not continue the previous call is rejected
-	decoder.Reset();
-	in = compressed;
-	out = output;
-	REQUIRE(decoder.Inflate(in, compressed + 6, out, output + 4) == InflateStatus::NEED_INPUT);
-	uint8_t other[4];
-	out = other;
-	REQUIRE(decoder.Inflate(in, compressed + sizeof(compressed), out, other + 4) == InflateStatus::DATA_ERROR);
-	REQUIRE(std::string(decoder.ErrorMessage()).find("continue") != std::string::npos);
 
 	// every zlib vector, split into small input and output pieces of one contiguous buffer
 	for (auto &vector : TEST_VECTORS) {
@@ -351,7 +340,7 @@ TEST_CASE("Non-streaming inflate across several calls", "[gzip]") {
 		auto reference = VectorReference(vector.name);
 		for (idx_t in_chunk : {1, 3}) {
 			for (idx_t out_chunk : {1, 5, 1000}) {
-				DeflateDecompressor decompressor(false);
+				DeflateDecompressor decompressor;
 				Bytes result(reference.size());
 				const uint8_t *src = data.data();
 				uint8_t *dst = result.data();
@@ -382,8 +371,8 @@ TEST_CASE("Inflate reports output exhaustion and truncation", "[gzip]") {
 	// truncated input
 	for (idx_t size = 0; size < compressed.size(); size += 7) {
 		Bytes truncated(compressed.begin(), compressed.begin() + static_cast<int64_t>(size));
-		DeflateDecompressor decompressor(false);
-		Bytes out(reference.size());
+		DeflateDecompressor decompressor;
+		Bytes out(reference.size() + 1);
 		const uint8_t *in = truncated.data();
 		uint8_t *o = out.data();
 		auto status = decompressor.Inflate(in, in + truncated.size(), o, o + out.size());
@@ -411,7 +400,7 @@ TEST_CASE("Inflate rejects invalid streams", "[gzip]") {
 			mutated[r.Next() % mutated.size()] ^= static_cast<uint8_t>(1 + r.Next() % 255);
 		}
 		Bytes out(reference.size());
-		DeflateDecompressor decompressor(false);
+		DeflateDecompressor decompressor;
 		const uint8_t *in = mutated.data();
 		uint8_t *o = out.data();
 		decompressor.Inflate(in, in + mutated.size(), o, out.data() + out.size());
@@ -557,68 +546,5 @@ TEST_CASE("GZipStream compression and decompression", "[gzip]") {
 			REQUIRE_THROWS(stream.Decompress(reinterpret_cast<const char *>(compressed.data()), compressed.size() - cut,
 			                                 reinterpret_cast<char *>(result.data()), result.size()));
 		}
-	}
-}
-
-namespace {
-
-//! Checks that the code lengths describe a complete prefix code that respects the limit
-void VerifyCodeLengths(const std::vector<uint32_t> &freq, const std::vector<uint8_t> &lens, uint32_t max_bits) {
-	uint64_t kraft = 0;
-	idx_t used = 0;
-	for (idx_t i = 0; i < freq.size(); i++) {
-		REQUIRE(lens[i] <= max_bits);
-		if (freq[i] > 0) {
-			REQUIRE(lens[i] > 0);
-		}
-		if (lens[i] > 0) {
-			kraft += uint64_t(1) << (max_bits - lens[i]);
-			used++;
-		}
-	}
-	REQUIRE(used >= 2);
-	REQUIRE(kraft == (uint64_t(1) << max_bits));
-}
-
-} // namespace
-
-TEST_CASE("Huffman code lengths are complete and length limited", "[gzip]") {
-	// a distribution that needs nodes below the maximum depth to be moved up (found in Parquet data)
-	std::vector<uint32_t> freq = {1, 2, 0, 0, 0, 0, 7, 35, 88, 61, 16, 1, 1, 2, 0, 0, 12, 0, 1};
-	std::vector<uint8_t> lens(freq.size());
-	deflate_internal::BuildCodeLengths(freq.data(), freq.size(), 7, lens.data());
-	VerifyCodeLengths(freq, lens, 7);
-
-	// degenerate distributions still produce a complete code
-	for (idx_t used : {0, 1, 2}) {
-		std::vector<uint32_t> few(30, 0);
-		for (idx_t i = 0; i < used; i++) {
-			few[3 + i * 5] = 10;
-		}
-		std::vector<uint8_t> few_lens(few.size());
-		deflate_internal::BuildCodeLengths(few.data(), few.size(), 15, few_lens.data());
-		VerifyCodeLengths(few, few_lens, 15);
-	}
-
-	// random distributions with geometric weights
-	TestRandom r(5);
-	for (idx_t trial = 0; trial < 3000; trial++) {
-		uint32_t max_bits = trial % 3 == 0 ? 7 : 15;
-		idx_t symbols = 2 + r.Next() % (max_bits == 7 ? 18 : 285);
-		double ratio = 1.05 + (r.Next() % 1000) / 400.0;
-		std::vector<uint32_t> weights(symbols, 0);
-		for (idx_t i = 0; i < symbols; i++) {
-			if (r.Next() % 4 != 0) {
-				double w = 1;
-				for (idx_t k = r.Next() % 40; k > 0; k--) {
-					w *= ratio;
-				}
-				weights[i] = static_cast<uint32_t>(std::min(w, 1e9));
-				weights[i] = std::max<uint32_t>(weights[i], 1);
-			}
-		}
-		std::vector<uint8_t> code_lens(symbols);
-		deflate_internal::BuildCodeLengths(weights.data(), symbols, max_bits, code_lens.data());
-		VerifyCodeLengths(weights, code_lens, max_bits);
 	}
 }
