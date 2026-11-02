@@ -303,7 +303,7 @@ void Binder::RegisterEntryRead(optional_ptr<Binder> binder, ClientContext &conte
 		binder->GetStatementProperties().RegisterDBRead(entry.ParentCatalog(), context);
 	}
 	if (!binder || !binder->InViewBody()) {
-		context.CheckEntryReference(entry);
+		context.CheckEntryReference(binder ? binder->principal : context.principal, entry);
 	}
 }
 
