@@ -138,6 +138,7 @@ enum class PhysicalOperatorType : uint8_t {
 	//! Source of a MERGE INTO action pipeline. Keep appended to preserve existing enum values.
 	MERGE_ACTION_SOURCE,
 	LOOKUP_JOIN,
+	CREATE_SUBSCRIPTION,
 };
 
 string PhysicalOperatorToString(PhysicalOperatorType type);

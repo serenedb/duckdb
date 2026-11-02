@@ -91,6 +91,10 @@ SQLStatement:
     - DetachStatement
     - DisconnectStatement
     - DropStatement
+    - CreatePublicationStatement
+    - CreateSubscriptionStatement
+    - DropSubscriptionStatement
+    - AlterSubscriptionStatement
     - ExecuteStatement
     - ExplainStatement
     - ExplainableStatements
@@ -2231,6 +2235,22 @@ excluded_rules:
   - CharacterType
   - IntervalNumber
   - AtTimeZoneOperator
+  - PublicationFor
+  - PublicationForAllTables
+  - PublicationForTable
+  - SubscriptionWith
+  - SubscriptionOption
+  - SubscriptionOptionArg
+  - SubscriptionAlterAction
+  - SubscriptionEnableAction
+  - SubscriptionConnectionAction
+  - SubscriptionPublicationAction
+  - SubscriptionPublicationMode
+  - SubscriptionRefreshAction
+  - SubscriptionSkipAction
+  - SubscriptionRenameAction
+  - SubscriptionOwnerAction
+  - SubscriptionSetOptions
   - UsingSample
   - TableSample
   - NamedParameterAssignment
