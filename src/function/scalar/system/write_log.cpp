@@ -175,6 +175,7 @@ ScalarFunctionSet WriteLogFun::GetFunctions() {
 	fun.GetSignature().AddKwargs("kwargs", LogicalType::ANY);
 	fun.GetProperties().SetRequiresExpressionNames(true);
 	fun.SetUnbindCallback(WriteLogUnbind);
+	fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(fun));
 
 	return set;

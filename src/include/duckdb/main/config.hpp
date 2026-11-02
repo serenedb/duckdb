@@ -249,7 +249,6 @@ public:
 	create_postgres_decoder_t create_postgres_decoder = nullptr;
 	//! Database configuration variables as controlled by SET
 	GlobalUserSettings user_settings;
-	identifier_map_t<RoleCapability> superuser_functions;
 	identifier_set_t file_free_functions;
 	unordered_map<string, ForeignDataWrapper> foreign_data_wrappers;
 	Identifier cluster_catalog;
