@@ -858,6 +858,7 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 	config.replacement_scans = std::move(new_config.replacement_scans);
 	config.file_free_functions = std::move(new_config.file_free_functions);
 	config.cluster_catalog = std::move(new_config.cluster_catalog);
+	config.hidden_settings = std::move(new_config.hidden_settings);
 	if (new_config.callback_manager) {
 		config.callback_manager = std::move(new_config.callback_manager);
 		new_config.callback_manager = make_uniq<ExtensionCallbackManager>();
