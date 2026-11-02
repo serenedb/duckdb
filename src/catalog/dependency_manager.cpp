@@ -83,6 +83,8 @@ vector<Identifier> DependencyManager::GetSchemaPath(const CatalogEntry &entry) {
 		return entry.Cast<SchemaCatalogEntry>().GetParentSchemaPath();
 	case CatalogType::DATABASE_ENTRY:
 	case CatalogType::FOREIGN_SERVER_ENTRY:
+	case CatalogType::SUBSCRIPTION_ENTRY:
+	case CatalogType::REPLICATION_ORIGIN_ENTRY:
 	case CatalogType::TABLESPACE_ENTRY:
 		return vector<Identifier>();
 	default:
@@ -97,6 +99,8 @@ vector<Identifier> DependencyManager::GetSchemaPath(CatalogTransaction transacti
 	case CatalogType::ROLE_ENTRY:
 	case CatalogType::DATABASE_ENTRY:
 	case CatalogType::FOREIGN_SERVER_ENTRY:
+	case CatalogType::SUBSCRIPTION_ENTRY:
+	case CatalogType::REPLICATION_ORIGIN_ENTRY:
 	case CatalogType::TABLESPACE_ENTRY:
 		return vector<Identifier>();
 	default:
@@ -577,6 +581,12 @@ static string EntryToString(const CatalogEntryInfo &info) {
 	}
 	case CatalogType::FOREIGN_SERVER_ENTRY: {
 		return StringUtil::Format("server %s", info.name);
+	}
+	case CatalogType::SUBSCRIPTION_ENTRY: {
+		return StringUtil::Format("subscription %s", info.name);
+	}
+	case CatalogType::REPLICATION_ORIGIN_ENTRY: {
+		return StringUtil::Format("replication origin %s", info.name);
 	}
 	case CatalogType::TABLESPACE_ENTRY: {
 		return StringUtil::Format("tablespace %s", info.name);

@@ -48,6 +48,7 @@ struct CreateFunctionInfo;
 struct CreateViewInfo;
 struct CreateSequenceInfo;
 struct CreateTablespaceInfo;
+struct CreateSubscriptionInfo;
 struct CreateCollationInfo;
 struct CreateCoordinateSystemInfo;
 struct CreateIndexInfo;
@@ -299,6 +300,9 @@ public:
 
 	//! Whether schema strings can denote nested paths as well as literal schema names.
 	virtual bool SupportsNestedSchemas() const {
+		return false;
+	}
+	virtual bool SupportsSubscriptions() const {
 		return false;
 	}
 	//! Resolve a string schema argument, preferring an existing nested entry over a literal dotted schema.

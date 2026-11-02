@@ -8,6 +8,7 @@ add_library_unity(
   alter_database_info.cpp
   alter_schema_info.cpp
   alter_sequence_info.cpp
+  alter_subscription_info.cpp
   attach_info.cpp
   comment_on_column_info.cpp
   connect_info.cpp
@@ -24,8 +25,10 @@ add_library_unity(
   create_foreign_server_info.cpp
   create_macro_info.cpp
   create_pragma_function_info.cpp
+  create_replication_origin_info.cpp
   create_secret_info.cpp
   create_sequence_info.cpp
+  create_subscription_info.cpp
   create_tokenizer_info.cpp
   create_tablespace_info.cpp
   alter_tablespace_info.cpp
