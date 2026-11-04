@@ -154,8 +154,11 @@ string TransformGrantedBy(PEGTransformer &transformer, ParseResult &list, idx_t 
 }
 
 CatalogType GrantObjectType(const string &keyword) {
-	if (keyword == "TABLE" || keyword == "VIEW" || keyword == "TABLES") {
+	if (keyword == "TABLE" || keyword == "TABLES") {
 		return CatalogType::TABLE_ENTRY;
+	}
+	if (keyword == "VIEW") {
+		return CatalogType::VIEW_ENTRY;
 	}
 	if (keyword == "SEQUENCE" || keyword == "SEQUENCES") {
 		return CatalogType::SEQUENCE_ENTRY;
@@ -524,8 +527,6 @@ Identifier PEGTransformerFactory::TransformOwnerRoleSpec(PEGTransformer &transfo
 	return transformer.Transform<Identifier>(role);
 }
 
-// ALTER <objtype> name OWNER TO role
-//   -> PRAGMA serenedb_alter_owner('objtype', 'name', 'new_owner')
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterOwnerStatement(PEGTransformer &transformer,
                                                                              ParseResult &parse_result) {
 	auto &list_pr = parse_result.Cast<ListParseResult>();
@@ -533,8 +534,11 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterOwnerStatement(PEG
 	    list_pr.GetChild(1).Cast<ListParseResult>().Child<ChoiceParseResult>(0).GetResult().Cast<ListParseResult>();
 	auto info = make_uniq<AlterPermissionsInfo>(CatalogType::INVALID, QualifiedName());
 	if (target.Name() == "OwnerRoutineTarget") {
+		const auto kind = ObjectTypeKeyword(target.GetChild(0));
 		SetObjectTarget(*info, CatalogType::MACRO_ENTRY,
 		                transformer.Transform<QualifiedName>(target.Child<ListParseResult>(1).GetChild(0)));
+		info->include_functions = kind != "PROCEDURE";
+		info->include_procedures = kind != "FUNCTION";
 	} else {
 		SetObjectTarget(*info, GrantObjectType(ObjectTypeKeyword(target.GetChild(0))),
 		                transformer.Transform<QualifiedName>(target.GetChild(1)));
