@@ -197,6 +197,7 @@ struct Permissions {
 	vector<NamedAcl> parameters;
 	vector<ObjectAcl> languages;
 	vector<RelationAcl> relations;
+	vector<ObjectAcl> schemas;
 
 	bool operator==(const Permissions &rhs) const = default;
 
@@ -331,6 +332,7 @@ DUCKDB_API std::span<const AclItem> FindColumnAcl(const vector<ColumnAcl> &colum
 DUCKDB_API std::span<const AclItem> ColumnAclAt(const CatalogEntry &entry,
                                                 optional_ptr<const vector<ColumnAcl>> column_acls, idx_t column_index);
 DUCKDB_API bool CanUseSchema(const RoleAccess &role, const CatalogEntry &schema);
+DUCKDB_API bool CanUseNamedSchema(ClientContext &context, const RoleAccess &role, const CatalogEntry &schema);
 DUCKDB_API bool EntryVisible(ClientContext &context, const RoleAccess &role, CatalogEntry &entry);
 constexpr uint64_t VISIBLE_TO_ALL = ~uint64_t(0);
 DUCKDB_API uint64_t VisibilityBits(const CatalogEntry &entry);
