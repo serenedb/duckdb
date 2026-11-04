@@ -42,6 +42,8 @@ public:
 	bool has_func_args = false;
 	//! Whether this is DROP PROCEDURE (vs DROP FUNCTION)
 	bool is_procedure = false;
+	vector<unique_ptr<DropInfo>> additional_drops;
+	vector<idx_t> dropped_together;
 
 	//! Extra info related to this drop
 	unique_ptr<ExtraDropInfo> extra_drop_info;
