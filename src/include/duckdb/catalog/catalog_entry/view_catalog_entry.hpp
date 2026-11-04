@@ -54,7 +54,7 @@ public:
 	vector<vector<AclItem>> column_acls;
 	vector<NameBinding> name_bindings;
 
-	vector<idx_t> GetSubObjectOids() const;
+	vector<idx_t> GetSubObjectOids() const override;
 
 	std::span<const AclItem> ColumnAcl(idx_t column_index) const;
 	//! Returns the view column info, if the view is bound. Otherwise returns `nullptr`
