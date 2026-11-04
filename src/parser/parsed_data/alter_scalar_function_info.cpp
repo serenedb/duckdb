@@ -4,6 +4,10 @@
 
 namespace duckdb {
 
+static string ParameterTypesToSQL(const vector<LogicalType> &types) {
+	return "(" + StringUtil::Join(types, ", ", [](const LogicalType &type) { return type.ToString(); }) + ")";
+}
+
 //===--------------------------------------------------------------------===//
 // AlterScalarFunctionInfo
 //===--------------------------------------------------------------------===//
@@ -30,6 +34,9 @@ unique_ptr<AlterInfo> RenameScalarFunctionInfo::Copy() const {
 	auto result = make_uniq<RenameScalarFunctionInfo>(GetAlterEntryData(), new_name);
 	result->include_functions = include_functions;
 	result->include_procedures = include_procedures;
+	result->func_parameters = func_parameters;
+	result->has_func_args = has_func_args;
+	result->overload_oid = overload_oid;
 	return std::move(result);
 }
 
@@ -38,8 +45,11 @@ string RenameScalarFunctionInfo::ToString() const {
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
 	}
-	return result + GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA) + " RENAME TO " +
-	       SQLIdentifier(new_name) + ";";
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	if (has_func_args) {
+		result += ParameterTypesToSQL(func_parameters);
+	}
+	return result + " RENAME TO " + SQLIdentifier(new_name) + ";";
 }
 
 AlterFunctionAttributesInfo::AlterFunctionAttributesInfo()
@@ -71,11 +81,7 @@ string AlterFunctionAttributesInfo::ToString() const {
 	string result =
 	    "ALTER " + RoutineKeyword() + " " + GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	if (has_parameter_types) {
-		result += "(";
-		for (idx_t i = 0; i < parameter_types.size(); i++) {
-			result += (i ? ", " : "") + parameter_types[i].ToString();
-		}
-		result += ")";
+		result += ParameterTypesToSQL(parameter_types);
 	}
 	if (set_security) {
 		result += security_definer ? " SECURITY DEFINER" : " SECURITY INVOKER";
