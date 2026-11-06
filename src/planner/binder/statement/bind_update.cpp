@@ -341,6 +341,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	for (auto index : update->columns) {
 		updated.push_back(table.GetColumns().GetColumn(index).Logical());
 	}
+	RequireIndexCalls(table, updated);
 	RequirePrivilege(table, AclMode::Update, std::move(updated), false);
 
 	// bind any extra columns necessary for CHECK constraints or indexes;
