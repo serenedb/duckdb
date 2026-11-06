@@ -1,6 +1,8 @@
 #include "duckdb/planner/binder.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -398,6 +400,30 @@ void Binder::BindSharedDefinition() {
 	BindStoredDefinition();
 }
 
+void Binder::RecordCalls(optional_ptr<vector<FunctionCall>> calls) {
+	global_binder_state->recorded_calls = calls;
+}
+
+void Binder::RecordCall(const CatalogEntry &function, idx_t overload) {
+	if (global_binder_state->recorded_calls) {
+		global_binder_state->recorded_calls->push_back(FunctionCallOf(context, function, overload));
+	}
+}
+
+void Binder::RecordCall(MacroCatalogEntry &macro, const MacroFunction &overload, idx_t overload_index) {
+	if (global_binder_state->recorded_calls) {
+		global_binder_state->recorded_calls->push_back(MacroCallOf(context, macro, overload, overload_index));
+	}
+}
+
+void Binder::RequireIndexCalls(TableCatalogEntry &table, optional_ptr<const vector<LogicalIndex>> changed) {
+	auto &role = CurrentRole();
+	if (role.is_superuser) {
+		return;
+	}
+	global_binder_state->index_writes.push_back({table, role, changed ? *changed : vector<LogicalIndex>(), !changed});
+}
+
 void Binder::BindAsFunctionBody(const SelectStatement &statement) {
 	if (!statement.function_body) {
 		return;
@@ -452,8 +478,10 @@ void Binder::AdoptPrivilegeChecks(Binder &other) {
 	state.column_reads.insert(state.column_reads.end(), source.column_reads.begin(), source.column_reads.end());
 	state.required_privileges.insert(state.required_privileges.end(), source.required_privileges.begin(),
 	                                 source.required_privileges.end());
+	state.index_writes.insert(state.index_writes.end(), source.index_writes.begin(), source.index_writes.end());
 	source.column_reads.clear();
 	source.required_privileges.clear();
+	source.index_writes.clear();
 }
 
 void Binder::RequirePrivilege(TableCatalogEntry &table, AclMode mode, vector<LogicalIndex> columns, bool any_column) {
@@ -555,6 +583,24 @@ void Binder::CheckPrivileges() {
 		if (!read->Allowed()) {
 			ThrowPermissionDenied(read->entry);
 		}
+	}
+	for (auto &write : global_binder_state->index_writes) {
+		auto &table = write.table.get();
+		table.ParentSchema(context).Scan(context, CatalogType::INDEX_ENTRY, [&](CatalogEntry &entry) {
+			auto &index = entry.Cast<IndexCatalogEntry>();
+			if (index.table_oid != table.oid) {
+				return;
+			}
+			const auto calls = index.GetFunctionCalls();
+			const auto changes = write.all_columns ||
+			                     std::any_of(index.column_ids.begin(), index.column_ids.end(), [&](column_t column) {
+				                     return std::find(write.changed.begin(), write.changed.end(),
+				                                      LogicalIndex(column)) != write.changed.end();
+			                     });
+			if (!calls.empty() && changes) {
+				CheckFunctionCalls(context, write.role, calls);
+			}
+		});
 	}
 }
 

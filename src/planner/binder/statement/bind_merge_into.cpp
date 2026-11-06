@@ -79,6 +79,11 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		unique_ptr<LogicalOperator> fake_root;
 		BindUpdateSet(proj_index, fake_root, *action.update_info, table, result->columns, merge_into.bound_defaults,
 		              result->expressions, expressions);
+		vector<LogicalIndex> updated;
+		for (auto index : result->columns) {
+			updated.push_back(table.GetColumns().GetColumn(index).Logical());
+		}
+		RequireIndexCalls(table, updated);
 
 		// bind any additional columns that need to be bound for update constraints
 		// FIXME: this is pretty hacky
@@ -117,6 +122,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		break;
 	}
 	case MergeActionType::MERGE_INSERT: {
+		RequireIndexCalls(table, nullptr);
 		if (action.column_order == InsertColumnOrder::INSERT_BY_NAME) {
 			// INSERT BY NAME - get the name list from the source binder and push it into the table
 			if (!action.insert_columns.empty()) {
