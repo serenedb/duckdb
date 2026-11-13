@@ -24,6 +24,11 @@
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/types/string.hpp"
+#include "duckdb/storage/storage_index.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
+#include "duckdb/storage/write_ahead_log.hpp"
+#include "duckdb/transaction/duck_transaction.hpp"
 
 #include <functional>
 
@@ -132,6 +137,29 @@ public:
 	DUCKDB_API DatabaseInstance &GetDatabase();
 
 	virtual bool IsDuckCatalog() {
+		return false;
+	}
+
+	virtual bool UsesCatalogLog() const {
+		return false;
+	}
+	virtual bool IsDropped() const {
+		return false;
+	}
+	virtual shared_ptr<WriteAheadLog> CatalogLog() {
+		return nullptr;
+	}
+	virtual Catalog &ReplayUseCatalog(ClientContext &context, idx_t catalog_oid);
+	virtual void OnCatalogLogPrepared() {
+	}
+	virtual void OnCatalogLogDecided() {
+	}
+	virtual void EndCatalogLogCommit() {
+	}
+	virtual bool AppendLocalIndexes(DuckTransaction &transaction, TableIndexList &index_list,
+	                                RowGroupCollection &source, const vector<StorageIndex> &mapped_column_ids,
+	                                row_t row_start, ErrorData &error,
+	                                optional_ptr<const unordered_set<idx_t>> dropped_indexes) {
 		return false;
 	}
 
@@ -390,6 +418,8 @@ public:
 	                                        LogicalMergeInto &op, PhysicalOperator &plan);
 	virtual unique_ptr<LogicalOperator> BindCreateIndex(Binder &binder, CreateStatement &stmt, TableCatalogEntry &table,
 	                                                    unique_ptr<LogicalOperator> plan);
+	virtual unique_ptr<LogicalOperator> BindCreateViewIndex(Binder &binder, CreateStatement &stmt,
+	                                                        ViewCatalogEntry &view, unique_ptr<LogicalOperator> plan);
 	virtual unique_ptr<LogicalOperator> BindAlterAddIndex(Binder &binder, TableCatalogEntry &table_entry,
 	                                                      unique_ptr<LogicalOperator> plan,
 	                                                      unique_ptr<CreateIndexInfo> create_info,
