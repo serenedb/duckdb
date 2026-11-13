@@ -144,6 +144,9 @@ static void DropTogether(ClientContext &context, DropInfo &info) {
 		return;
 	}
 	auto &catalog = entries[0].get().ParentCatalog();
+	if (!info.cascade && entries.size() > 1) {
+		catalog.RefuseDroppingTogether(catalog.GetCatalogTransaction(context), entries);
+	}
 	vector<idx_t> together;
 	for (auto &entry : entries) {
 		together.push_back(entry.get().oid);
