@@ -478,11 +478,15 @@ bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool 
 }
 
 //! Verify that the object referenced by the dependency still exists when we commit the dependency
-void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, CatalogEntry &entry) {
+void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, VisibilityBound visibility_bound,
+                                             CatalogEntry &entry) {
 	auto &duck_catalog = GetCatalog();
 
-	// Make sure that we don't see any uncommitted changes
-	auto transaction_id = MAX_TRANSACTION_ID;
+	// Resolve the dependency target against this transaction's own entries (already stamped with commit_id
+	// by UpdateTimestamp), not only earlier commits. Renaming a table or dropping a column underneath a
+	// secondary index -- which AlterObject lets through -- recreates the index's dependency edge in this same
+	// transaction; with MAX_TRANSACTION_ID the commit-time check sees only the deleted old index and aborts.
+	auto transaction_id = commit_id;
 	D_ASSERT(IsCommitted(commit_id));
 	// This will allow us to see all committed changes made before this COMMIT happened
 	CatalogTransaction commit_transaction(duck_catalog.GetDatabase(), transaction_id,
@@ -490,7 +494,7 @@ void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, CatalogEnt
 
 	D_ASSERT(entry.type == CatalogType::DEPENDENCY_ENTRY);
 	auto &dep = entry.Cast<DependencyEntry>();
-	duck_catalog.GetDependencyManager()->VerifyExistence(commit_transaction, dep);
+	duck_catalog.GetDependencyManager()->VerifyExistence(commit_transaction, visibility_bound, dep);
 }
 
 //! Verify that no dependencies creations were committed since our transaction started, that reference the entry we're
@@ -506,6 +510,11 @@ void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_
 	                                      VisibilityBound::Before(commit_id));
 
 	duck_catalog.GetDependencyManager()->VerifyCommitDrop(commit_transaction, visibility_bound, entry);
+}
+
+void CatalogSet::CommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &previous,
+                             CatalogEntry &altered) {
+	GetCatalog().GetDependencyManager()->VerifyCommitAlter(commit_id, visibility_bound, previous, altered);
 }
 
 DuckCatalog &CatalogSet::GetCatalog() {
@@ -669,15 +678,15 @@ void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
 }
 
 void CatalogSet::Undo(CatalogEntry &entry) {
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
-	lock_guard<mutex> lock(catalog_lock);
-
 	// entry has to be restored
 	// and entry->parent has to be removed ("rolled back")
 
 	// i.e. we have to place (entry) as (entry->parent) again
 	auto &to_be_removed_node = entry.Parent();
 	to_be_removed_node.Rollback(entry);
+
+	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> lock(catalog_lock);
 
 	D_ASSERT(entry.name == to_be_removed_node.name);
 	if (!to_be_removed_node.HasParent()) {

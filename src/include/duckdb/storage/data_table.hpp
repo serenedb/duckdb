@@ -250,9 +250,10 @@ public:
 
 	//! Scans the next chunk for the CREATE INDEX operator
 	bool CreateIndexScan(TableScanState &state, DataChunk &result);
-	//! Returns true, if the index name is unique (i.e., no PK, UNIQUE, FK constraint has the same name)
+	//! Returns true, if the index name is unique (i.e., no PK, UNIQUE, FK constraint other than the dropped indexes
+	//! and the replaced one has the same name)
 	//! FIXME: This is only necessary until we treat all indexes as catalog entries, allowing to alter constraints
-	bool IndexNameIsUnique(const string &name);
+	bool IndexNameIsUnique(const string &name, optional_ptr<const unordered_set<idx_t>> dropped, optional_idx replaced);
 
 	//! Initialize constraint verification state
 	unique_ptr<ConstraintState> InitializeConstraintState(TableCatalogEntry &table,
@@ -272,6 +273,7 @@ public:
 	void BindIndexes(ClientContext &context);
 	bool HasIndexes() const;
 	bool HasUniqueIndexes() const;
+	bool HasDeleteIndexes() const;
 	bool HasForeignKeyIndex(std::span<const PhysicalIndex> keys, ForeignKeyType type);
 	void SetIndexStorageInfo(vector<IndexStorageInfo> index_storage_info);
 	void VacuumIndexes();
@@ -293,6 +295,8 @@ public:
 	              IndexStorageInfo index_info, idx_t index_oid, ConstraintCheckMode check_mode);
 	//! AddIndex moves an index to this table's index list.
 	void AddIndex(unique_ptr<Index> index, idx_t index_oid);
+	shared_ptr<IndexEntry> AddBuiltIndex(DuckTransaction &transaction, unique_ptr<BoundIndex> index, idx_t index_oid,
+	                                     ConstraintCheckMode check_mode, idx_t built_row_end);
 
 	//! Returns a list of the partition stats
 	vector<PartitionStatistics> GetPartitionStats(ClientContext &context);
