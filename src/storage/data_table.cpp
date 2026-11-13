@@ -5,8 +5,10 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/helper.hpp"
@@ -17,6 +19,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
@@ -119,25 +122,80 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 	parent.version = DataTableVersion::ALTERED;
 }
 
-DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
+namespace {
+
+struct IndexDependency {
+	Identifier name;
+	idx_t oid;
+	bool building;
+	unordered_set<column_t> column_ids;
+};
+
+} // namespace
+
+static vector<IndexDependency> GetIndexDependencies(ClientContext &context, DataTableInfo &info,
+                                                    optional_ptr<const unordered_set<idx_t>> dropped_indexes,
+                                                    const unordered_set<idx_t> &dropped_with_column) {
+	vector<IndexDependency> indexes;
+	for (auto index_entry : info.GetIndexes().IndexEntries()) {
+		auto index_oid = index_entry->GetIndexOid();
+		if ((dropped_indexes && dropped_indexes->contains(index_oid)) || dropped_with_column.contains(index_oid)) {
+			continue;
+		}
+		indexes.push_back({index_entry->GetName(), index_oid, index_entry->IsBuilding(),
+		                   std::move(index_entry->GetStorageInfo().column_set)});
+	}
+
+	auto &catalog = info.GetDB().GetCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto schema = catalog.GetSchema(transaction, info.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
+	if (!schema) {
+		return indexes;
+	}
+	for (auto &index : indexes) {
+		if (index.building) {
+			continue;
+		}
+		auto entry = schema->GetEntry(transaction, CatalogType::INDEX_ENTRY, index.name);
+		if (!entry || entry->oid != index.oid) {
+			continue;
+		}
+		auto &definition = entry->Cast<DuckIndexEntry>();
+		auto &table = definition.GetTable(transaction);
+		for (auto &column : definition.GetReadColumns(table)) {
+			auto &read_column = table.GetColumn(column);
+			if (!read_column.Generated()) {
+				index.column_ids.insert(read_column.Physical().index);
+			}
+		}
+	}
+	return indexes;
+}
+
+DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column,
+                     const unordered_set<idx_t> &dropped_with_column)
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
-	// prevent any new tuples from being added to the parent
 	auto &local_storage = LocalStorage::Get(context, db);
+
+	// Bind all indexes.
+	info->BindIndexes(context);
+
+	// prevent any new tuples from being added to the parent
 	lock_guard<mutex> parent_lock(parent.append_lock);
 
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
 
-	// Bind all indexes.
-	info->BindIndexes(context);
-
 	// first check if there are any indexes that exist that point to the removed column
-	for (const auto column_id : info->indexes.GetIndexedColumns()) {
-		if (column_id == removed_column) {
-			throw CatalogException("Cannot drop this column: an index depends on it!");
-		} else if (column_id > removed_column) {
-			throw CatalogException("Cannot drop this column: an index depends on a column after it!");
+	for (auto &index : GetIndexDependencies(context, *info, local_storage.DroppedIndexes(), dropped_with_column)) {
+		for (auto column_id : index.column_ids) {
+			if (column_id == removed_column) {
+				throw CatalogException("Cannot drop this column: an index depends on it!");
+			} else if (column_id > removed_column) {
+				throw CatalogException(Exception::InitializeExtraInfo("UNSUPPORTED", optional_idx()),
+				                       "Cannot drop this column: an index depends on a column after it!");
+			}
 		}
 	}
 
@@ -149,7 +207,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 	for (idx_t i = 0; i < column_definitions.size(); i++) {
 		auto &col = column_definitions[i];
 		col.SetOid(i);
-		if (col.Generated()) {
+		if (col.Category() == TableColumnType::GENERATED_VIRTUAL) {
 			continue;
 		}
 		col.SetStorageOid(storage_idx++);
@@ -159,7 +217,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 	this->row_groups = parent.row_groups->RemoveColumn(removed_column);
 
 	// scan the original table, and fill the new column with the transformed value
-	local_storage.DropColumn(context, parent, *this, removed_column);
+	local_storage.DropColumn(context, parent, *this, removed_column, dropped_with_column);
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
 	parent.version = DataTableVersion::ALTERED;
@@ -203,6 +261,10 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
+
+	// Bind all indexes.
+	info->BindIndexes(context);
+
 	// Function state can acquire transaction locks. Initialize it before taking the append lock.
 	ExpressionExecutor cast_executor(context, cast_expr);
 	// prevent any tuples from being added to the parent
@@ -211,12 +273,9 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 		column_definitions.emplace_back(column_def.Copy());
 	}
 
-	// Bind all indexes.
-	info->BindIndexes(context);
-
 	// first check if there are any indexes that exist that point to the changed column
-	for (const auto column_id : info->indexes.GetIndexedColumns()) {
-		if (column_id == changed_idx) {
+	for (auto &index : GetIndexDependencies(context, *info, local_storage.DroppedIndexes(), {})) {
+		if (index.column_ids.count(changed_idx)) {
 			throw CatalogException("Cannot change the type of this column: an index depends on it!");
 		}
 	}
@@ -412,6 +471,10 @@ bool DataTable::HasUniqueIndexes() const {
 	return info->indexes.HasUniqueIndexes();
 }
 
+bool DataTable::HasDeleteIndexes(ClientContext &context) const {
+	return info->indexes.HasDeleteIndexes(LocalStorage::Get(context, db).DroppedIndexes());
+}
+
 unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lock) {
 	while (true) {
 		auto commit_lock = db.GetStorageManager().GetCommitLock();
@@ -597,10 +660,10 @@ void DataTable::SetTableName(Identifier new_name) {
 	info->SetTableName(std::move(new_name));
 }
 
-TableStorageInfo DataTable::GetStorageInfo() const {
+TableStorageInfo DataTable::GetStorageInfo(ClientContext &context) const {
 	TableStorageInfo result;
 	result.cardinality = GetTotalRows();
-	result.index_info = info->indexes.GetStorageInfo();
+	result.index_info = info->indexes.GetStorageInfo(LocalStorage::Get(context, db).DroppedIndexes());
 	return result;
 }
 
@@ -964,7 +1027,8 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 	}
 
 	if (HasUniqueIndexes()) {
-		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager);
+		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager,
+		                                  LocalStorage::Get(context, db).DroppedIndexes());
 	}
 
 	auto &constraints = table.GetConstraints();
@@ -1373,12 +1437,13 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 		auto next_row_id = row_groups->GetNextRowId();
 		D_ASSERT(start_row <= next_row_id);
 		idx_t scan_count = MinValue<idx_t>(count, next_row_id - start_row);
+		auto dropped_indexes = transaction.GetLocalStorage().DroppedIndexes();
 		ScanTableSegment(transaction, start_row, scan_count, [&](DataChunk &chunk) {
 			auto row_id_writer = FlatVector::Writer<row_t>(row_identifiers, chunk.size());
 			for (idx_t i = 0; i < chunk.size(); i++) {
 				row_id_writer.WriteValue(NumericCast<row_t>(current_row_base + i));
 			}
-			info->indexes.RevertAppend(chunk, row_identifiers);
+			info->indexes.RevertAppend(chunk, row_identifiers, dropped_indexes);
 			current_row_base += chunk.size();
 		});
 	}
@@ -1401,9 +1466,10 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 // Indexes
 //===--------------------------------------------------------------------===//
 void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-                                  optional_idx active_checkpoint, VisibilityBound bound) {
+                                  optional_idx active_checkpoint, VisibilityBound bound,
+                                  optional_ptr<const unordered_set<idx_t>> dropped_indexes) {
 	row_groups->RemoveFromIndexes(context, info->indexes, row_identifiers, count, removal_type, active_checkpoint,
-	                              bound);
+	                              bound, dropped_indexes);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1636,7 +1702,9 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	VerifyUpdateConstraints(*state.constraint_state, context, updates, column_ids);
 	// Ensure that we never call UPDATE for indexed columns.
 	// Instead, we must rewrite these updates into DELETE + INSERT.
-	info->indexes.VerifyUpdate(column_ids);
+#ifdef DEBUG
+	info->indexes.VerifyUpdate(column_ids, LocalStorage::Get(context, db).DroppedIndexes());
+#endif
 
 	// now perform the actual update
 	Vector row_ids_slice(LogicalType::BIGINT);
