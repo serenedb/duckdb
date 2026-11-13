@@ -1,5 +1,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -318,6 +320,28 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(CatalogTransaction transacti
 	return AddForeignKeyConstraint(foreign_key_constraint_info);
 }
 
+// The indexes over a table keep the table and its columns by name: in their key expressions, in their
+// dependency list and in the CREATE INDEX SQL. All three are read back when the database is loaded, so a
+// rename has to reach them as well - otherwise the index only resolves until the next restart.
+static void AlterDependentIndexes(ClientContext &context, DuckTableEntry &table, const AlterTableInfo &info) {
+	auto &data_table_info = table.GetStorage().GetDataTableInfo();
+	auto transaction = table.catalog.GetCatalogTransaction(context);
+	auto &indexes = table.schema.Cast<DuckSchemaEntry>().GetCatalogSet(CatalogType::INDEX_ENTRY);
+	vector<Identifier> dependent_indexes;
+	indexes.Scan(transaction, [&](CatalogEntry &entry) {
+		if (RefersToSameObject(entry.Cast<DuckIndexEntry>().GetDataTableInfo(), *data_table_info)) {
+			dependent_indexes.push_back(entry.name);
+		}
+	});
+	if (dependent_indexes.empty()) {
+		return;
+	}
+	auto index_alter_info = info.Copy();
+	for (auto &index_name : dependent_indexes) {
+		indexes.AlterEntry(transaction, index_name, *index_alter_info);
+	}
+}
+
 unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
 	D_ASSERT(!internal);
 
@@ -356,6 +380,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 					    colref.ColumnNamesMutable()[0] = rename_info.new_table_name;
 				    }
 			    });
+		}
+		if (!set || !set->GetEntry(context, rename_info.new_table_name)) {
+			AlterDependentIndexes(context, *this, rename_info);
 		}
 		return copied_table;
 	}
@@ -565,6 +592,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 	for (const auto &trigger_name : triggers_to_update) {
 		triggers->AlterEntry(txn, trigger_name, *trigger_alter_info);
 	}
+	AlterDependentIndexes(context, *this, info);
 
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
@@ -1397,7 +1425,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(ClientContext 
 		auto constraint = constraints[i]->Copy();
 		if (constraint->type == ConstraintType::FOREIGN_KEY) {
 			ForeignKeyConstraint &fk = constraint->Cast<ForeignKeyConstraint>();
-			if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE && fk.info.table == info.fk_table) {
+			// Symmetric removal: drops the PK-side back-reference when applied
+			// to the main-key table, and the FK constraint itself when applied
+			// to the referencing table.
+			if (fk.info.table == info.fk_table) {
 				continue;
 			}
 		}

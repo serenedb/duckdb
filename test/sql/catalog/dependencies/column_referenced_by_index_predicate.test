@@ -1,0 +1,67 @@
+# name: test/sql/catalog/dependencies/column_referenced_by_index_predicate.test
+# description: A column that only the predicate of a partial index reads is a dependency of the index like a key column
+# group: [dependencies]
+
+statement ok
+create table tbl(a integer, b integer);
+
+statement ok
+create index idx on tbl(a) where b > 0;
+
+statement error
+alter table tbl drop column b;
+----
+Catalog Error: Cannot drop this column: an index depends on it!
+
+statement error
+alter table tbl alter b set type bigint;
+----
+Catalog Error: Cannot change the type of this column: an index depends on it!
+
+# a column the predicate reads after the dropped column refuses the drop as a key column does
+statement ok
+create table after_dropped(a integer, b integer, c integer);
+
+statement ok
+create index after_dropped_idx on after_dropped(a) where c > 0;
+
+statement error
+alter table after_dropped drop column b;
+----
+Catalog Error: Cannot drop this column: an index depends on a column after it!
+
+# a generated column in the predicate reads the stored columns it is computed from
+statement ok
+create table gen(a integer, b integer, c integer generated always as (b + 1) virtual);
+
+statement ok
+create index gen_idx on gen(a) where c > 0;
+
+statement error
+alter table gen drop column b cascade;
+----
+Catalog Error: Cannot drop this column: an index depends on it!
+
+# the indexes a transaction dropped refuse none of its changes
+statement ok
+BEGIN;
+
+statement ok
+drop index idx;
+
+statement ok
+alter table tbl alter a set type bigint;
+
+statement ok
+alter table tbl drop column b;
+
+statement ok
+COMMIT;
+
+statement ok
+insert into tbl values (1);
+
+query II
+select a, typeof(a) from tbl;
+----
+1	BIGINT

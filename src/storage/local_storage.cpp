@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -19,9 +20,11 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
-LocalTableStorage::LocalTableStorage(Context &context, DataTable &table)
+LocalTableStorage::LocalTableStorage(Context &context, DataTable &table, const unordered_set<idx_t> &dropped_indexes)
     : table_ref(table), allocator(Allocator::Get(table.db)), deleted_rows(0), optimistic_writer(table),
       indexes(make_shared_ptr<LocalStorageIndexes>()) {
 	auto types = table.GetTypes();
@@ -31,7 +34,7 @@ LocalTableStorage::LocalTableStorage(Context &context, DataTable &table)
 	collection.InitializeEmpty();
 
 	// Create the transaction-local delete and append indexes.
-	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes());
+	data_table_info->GetIndexes().InitializeLocalIndexes(GetDeleteIndexes(), GetAppendIndexes(), dropped_indexes);
 }
 
 //! The storage of the old version of the table stays as it is: it shares the indexes and the persistent column
@@ -75,6 +78,8 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 	auto new_collection = parent_collection.RemoveColumn(drop_column_index);
 	parent_collection.CommitDropColumn(drop_column_index);
 	row_groups = CreateAlteredCollection(std::move(new_collection));
+	GetAppendIndexes().RemoveIndexesOnColumn(drop_column_index);
+	GetDeleteIndexes().RemoveIndexesOnColumn(drop_column_index);
 }
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent,
@@ -177,7 +182,8 @@ bool LocalTableStorage::IsBulkAppend() const {
 
 ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGroupCollection &source,
                                              TableIndexList &index_list, const vector<LogicalType> &table_types,
-                                             row_t &start_row) {
+                                             row_t &start_row,
+                                             optional_ptr<const unordered_set<idx_t>> dropped_indexes) {
 	// We only scan the indexed columns: mapped_column_ids lists them (sorted for a deterministic order),
 	// and the scan below produces index_chunk in that order, i.e., index_chunk.data[i] holds the data of
 	// the table's physical column mapped_column_ids[i].
@@ -188,6 +194,14 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 		mapped_column_ids.emplace_back(col);
 	}
 	std::sort(mapped_column_ids.begin(), mapped_column_ids.end());
+	if (deleted_rows == 0) {
+		ErrorData error;
+		if (source.GetAttached().GetCatalog().AppendLocalIndexes(transaction, index_list, source, mapped_column_ids,
+		                                                         start_row, error)) {
+			start_row += UnsafeNumericCast<row_t>(source.GetTotalRows());
+			return error;
+		}
+	}
 	auto checkpoint_id = transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
 
 	// The bound expressions of the indexes (and their bound column references) are in relation to
@@ -197,24 +211,24 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 	table_chunk.InitializeEmpty(table_types);
 
 	ErrorData error;
-	try {
-		for (auto &index_chunk : source.Chunks(transaction, mapped_column_ids)) {
-			D_ASSERT(index_chunk.ColumnCount() == mapped_column_ids.size());
-			for (idx_t i = 0; i < mapped_column_ids.size(); i++) {
-				auto col_id = mapped_column_ids[i].GetPrimaryIndex();
-				table_chunk.data[col_id].Reference(index_chunk.data[i]);
-			}
-
-			error = index_list.Append(GetDeleteIndexes(), table_chunk, start_row, index_append_mode, checkpoint_id);
-			if (error.HasError()) {
-				break;
-			}
-			start_row += UnsafeNumericCast<row_t>(index_chunk.size());
-		}
-	} catch (...) {
+	absl::Cleanup finish = [&] {
 		index_list.FinishAppend();
-		throw;
+	};
+	for (auto &index_chunk : source.Chunks(transaction, mapped_column_ids)) {
+		D_ASSERT(index_chunk.ColumnCount() == mapped_column_ids.size());
+		for (idx_t i = 0; i < mapped_column_ids.size(); i++) {
+			auto col_id = mapped_column_ids[i].GetPrimaryIndex();
+			table_chunk.data[col_id].Reference(index_chunk.data[i]);
+		}
+
+		error = index_list.Append(GetDeleteIndexes(), table_chunk, start_row, index_append_mode, checkpoint_id,
+		                          dropped_indexes);
+		if (error.HasError()) {
+			break;
+		}
+		start_row += UnsafeNumericCast<row_t>(index_chunk.size());
 	}
+	std::move(finish).Cancel();
 	auto finished = index_list.FinishAppend();
 	if (!error.HasError()) {
 		error = std::move(finished);
@@ -248,7 +262,8 @@ ErrorData LocalTableStorage::AppendToTable(DuckTransaction &transaction, TableAp
 	return ErrorData();
 }
 
-ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, TableAppendState &append_state) {
+ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, TableAppendState &append_state,
+                                             const unordered_set<idx_t> &dropped_indexes) {
 	// In this function, we might scan all table columns,
 	// as we might also append to the table itself (append_to_table).
 	auto &table = table_ref.get();
@@ -259,7 +274,8 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, Table
 	auto data_table_info = table.GetDataTableInfo();
 	auto &index_list = data_table_info->GetIndexes();
 	auto &collection = *row_groups->collection;
-	auto error = AppendToIndexes(transaction, collection, index_list, table.GetTypes(), append_state.current_row);
+	auto error = AppendToIndexes(transaction, collection, index_list, table.GetTypes(), append_state.current_row,
+	                             dropped_indexes);
 	if (error.HasError()) {
 		// the failing chunk's keys were already removed; revert the chunks appended before it
 		auto revert_error = RevertAppendToIndexes(transaction, append_state.row_start, append_state.current_row);
@@ -388,7 +404,7 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &con
 		if (altered_tables.find(table) != altered_tables.end()) {
 			throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
 		}
-		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table);
+		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table, dropped_indexes);
 		entry = table_storage.insert(make_pair(reference<const DataTable>(table), std::move(new_storage))).first;
 	}
 	if (table_entry) {
@@ -400,6 +416,14 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &con
 bool LocalTableManager::IsEmpty() const {
 	lock_guard<mutex> l(table_storage_lock);
 	return table_storage.empty();
+}
+
+void LocalTableManager::DropIndex(idx_t index_oid) {
+	dropped_indexes.insert(index_oid);
+}
+
+const unordered_set<idx_t> &LocalTableManager::DroppedIndexes() const {
+	return dropped_indexes;
 }
 
 vector<reference<DataTable>> LocalTableManager::GetTables() const {
@@ -598,7 +622,7 @@ void LocalStorage::Append(LocalAppendState &state, DataChunk &table_chunk) {
 	if (!storage->GetAppendIndexes().Empty()) {
 		auto error =
 		    storage->GetAppendIndexes().Append(storage->GetDeleteIndexes(), table_chunk, NumericCast<row_t>(base_id),
-		                                       storage->index_append_mode, optional_idx());
+		                                       storage->index_append_mode, optional_idx(), nullptr);
 		if (error.HasError()) {
 			error.Throw();
 		}
@@ -627,7 +651,7 @@ void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry
 		// append data to indexes if required
 		row_t base_id = MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId());
 		auto error = storage.AppendToIndexes(transaction, *collection.collection, storage.GetAppendIndexes(),
-		                                     table.GetTypes(), base_id);
+		                                     table.GetTypes(), base_id, nullptr);
 		if (error.HasError()) {
 			error.Throw();
 		}
@@ -758,7 +782,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			// first flush any outstanding blocks
 			storage.FlushBlocks(context);
 			// Append to the indexes.
-			error = storage.AppendToIndexes(transaction, append_state);
+			error = storage.AppendToIndexes(transaction, append_state, table_manager.DroppedIndexes());
 			if (!error.HasError()) {
 				// finally move over the row groups
 				table.MergeStorage(storage.GetCollection(), commit_state);
@@ -771,7 +795,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			// flushed a partial row group that does not qualify as a bulk append
 			storage.Rollback();
 			// append to the indexes
-			error = storage.AppendToIndexes(transaction, append_state);
+			error = storage.AppendToIndexes(transaction, append_state, table_manager.DroppedIndexes());
 			if (!error.HasError()) {
 				// after that is successful - append to the table
 				error = storage.AppendToTable(transaction, append_state);
@@ -872,6 +896,20 @@ void LocalStorage::DropTable(DataTable &table) {
 		return;
 	}
 	storage->is_dropped = true;
+}
+
+void LocalStorage::DropIndex(DataTable &table, idx_t index_oid) {
+	table_manager.DropIndex(index_oid);
+	auto storage = table_manager.GetStorage(table);
+	if (!storage) {
+		return;
+	}
+	storage->GetAppendIndexes().RemoveIndex(index_oid);
+	storage->GetDeleteIndexes().RemoveIndex(index_oid);
+}
+
+const unordered_set<idx_t> &LocalStorage::DroppedIndexes() const {
+	return table_manager.DroppedIndexes();
 }
 
 void LocalStorage::MoveStorage(ClientContext &context, DataTable &old_dt, DataTable &new_dt) {
