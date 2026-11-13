@@ -77,6 +77,9 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			deserializer.End();
 
 			auto &alter_info = parse_info->Cast<AlterInfo>();
+			if (parent.type == CatalogType::INDEX_ENTRY && alter_info.type == AlterType::ALTER_TABLE) {
+				return;
+			}
 			log.WriteAlter(entry, alter_info);
 		} else {
 			switch (parent.type) {
@@ -278,6 +281,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		if (!info->table->GetStorage().IsTemporary()) {
+			SwitchTable(*info->table, UndoFlags::INSERT_TUPLE);
 			info->table->GetStorage().WriteToLog(transaction, log, info->start_row, info->count, commit_state.get());
 		}
 		break;

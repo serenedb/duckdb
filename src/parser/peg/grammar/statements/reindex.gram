@@ -1,0 +1,2 @@
+ReindexStatement <- 'REINDEX' ReindexKind IndexConcurrently? BaseTableName
+ReindexKind <- 'INDEX'

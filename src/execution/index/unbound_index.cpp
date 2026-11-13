@@ -65,9 +65,9 @@ IndexCheckpointResult UnboundIndex::Checkpoint(PartialBlockManager &, StorageVer
 	return {storage_info, nullptr};
 }
 
-unique_ptr<BoundIndex> UnboundIndex::Bind(IndexBinder &binder, const vector<LogicalType> &physical_column_types,
-                                          bool skip_mismatched_keys) {
-	auto bound_index = binder.BindIndex(*this, skip_mismatched_keys);
+unique_ptr<BoundIndex> UnboundIndex::Bind(IndexBinder &binder, const IndexCatalogEntry &definition,
+                                          const vector<LogicalType> &physical_column_types, bool skip_mismatched_keys) {
+	auto bound_index = binder.BindIndex(*this, definition, skip_mismatched_keys);
 	if (!bound_index) {
 		return nullptr;
 	}
