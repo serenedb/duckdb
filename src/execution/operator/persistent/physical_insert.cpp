@@ -423,7 +423,7 @@ static void VerifyOnConflictCondition(ExecutionContext &context, DataChunk &comb
 
 	auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
 	auto storage = local_storage.GetStorage(data_table);
-	indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, nullptr);
+	indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, nullptr, nullptr);
 	throw InternalException("VerifyUniqueIndexes was expected to throw but didn't");
 }
 
@@ -445,7 +445,8 @@ static idx_t HandleInsertConflicts(DuckTableEntry &table, ExecutionContext &cont
 		data_table.VerifyAppendConstraints(constraint_state, context.client, tuples, storage, &conflict_manager);
 	} else {
 		auto &indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-		indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, &conflict_manager);
+		indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, tuples, &conflict_manager,
+		                            nullptr);
 	}
 
 	if (!conflict_manager.HasConflicts()) {
@@ -533,10 +534,10 @@ idx_t PhysicalInsert::OnConflictHandling(DuckTableEntry &table, ExecutionContext
 	if (conflict_info.column_ids.empty()) {
 		const auto &global_indexes = data_table.GetDataTableInfo()->GetIndexes();
 		// We care about every index that applies to the table if no ON CONFLICT (...) target is given
-		matching_index_columns = global_indexes.GetConflictTargetColumns(conflict_info);
+		matching_index_columns = global_indexes.GetConflictTargetColumns(conflict_info, local_storage.DroppedIndexes());
 
 		const auto &local_indexes = local_storage.GetIndexes(context.client.GetContext(), data_table);
-		auto local_index_columns = local_indexes.GetConflictTargetColumns(conflict_info);
+		auto local_index_columns = local_indexes.GetConflictTargetColumns(conflict_info, nullptr);
 		for (auto &column_set : local_index_columns) {
 			matching_index_columns.push_back(std::move(column_set));
 		}

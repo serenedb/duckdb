@@ -659,6 +659,12 @@
         "id": 106,
         "name": "tags",
         "type": "InsertionOrderPreservingMap<string>"
+      },
+      {
+        "id": 16485,
+        "name": "catalog_oid",
+        "type": "idx_t",
+        "version": "serenedb_v1"
       }
     ],
     "constructor": [
