@@ -9,7 +9,8 @@ namespace duckdb {
 
 PhysicalOperator &DuckCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGenerator &planner, LogicalUpdate &op,
                                           PhysicalOperator &plan) {
-	auto &update = planner.Make<PhysicalUpdate>(op.types, op.table.Cast<DuckTableEntry>(), op.table.GetStorage(),
+	auto &storage_table = op.table.Cast<DuckTableEntry>();
+	auto &update = planner.Make<PhysicalUpdate>(context, op.types, storage_table, storage_table.GetStorage(),
 	                                            op.columns, std::move(op.expressions), std::move(op.bound_defaults),
 	                                            std::move(op.bound_constraints), op.estimated_cardinality,
 	                                            op.return_chunk, op.capture_old_rows, std::move(op.old_row_columns));

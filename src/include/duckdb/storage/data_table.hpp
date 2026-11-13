@@ -79,7 +79,8 @@ public:
 	//! Constructs a DataTable as a delta on an existing data table with a newly added column
 	DataTable(ClientContext &context, DataTable &parent, ColumnDefinition &new_column, Expression &default_value);
 	//! Constructs a DataTable as a delta on an existing data table but with one column removed
-	DataTable(ClientContext &context, DataTable &parent, idx_t removed_column);
+	DataTable(ClientContext &context, DataTable &parent, idx_t removed_column,
+	          const unordered_set<idx_t> &dropped_with_column);
 	//! Constructs a DataTable as a delta on an existing data table but with one column changed type
 	DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
 	          const vector<StorageIndex> &bound_columns, Expression &cast_expr,
@@ -216,7 +217,8 @@ public:
 
 	//! Remove the row identifiers from the indexes of the table added before the bound
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-	                       optional_idx checkpoint_id, VisibilityBound bound);
+	                       optional_idx checkpoint_id, VisibilityBound bound,
+	                       optional_ptr<const unordered_set<idx_t>> dropped_indexes);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;
@@ -290,6 +292,7 @@ public:
 	void BindIndexes(ClientContext &context);
 	bool HasIndexes() const;
 	bool HasUniqueIndexes() const;
+	bool HasDeleteIndexes(ClientContext &context) const;
 	bool HasForeignKeyIndex(std::span<const PhysicalIndex> keys, ForeignKeyType type);
 	void SetIndexStorageInfo(vector<IndexStorageInfo> index_storage_info);
 	void VacuumIndexes();
@@ -301,7 +304,7 @@ public:
 	Identifier GetTableName() const;
 	void SetTableName(Identifier new_name);
 
-	TableStorageInfo GetStorageInfo() const;
+	TableStorageInfo GetStorageInfo(ClientContext &context) const;
 
 	idx_t GetRowGroupSize() const;
 

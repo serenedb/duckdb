@@ -179,7 +179,7 @@ void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 void IndexEntry::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	D_ASSERT(owned_index->IsBound());
-	if (!owned_index->IsUnique()) {
+	if (!owned_index->IsUnique() && !owned_index->IsForeign()) {
 		return;
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
@@ -326,7 +326,19 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
 		// Buffer the delete: chunk is in table layout with all indexed columns populated.
-		owned_index->Cast<UnboundIndex>().BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+		auto &unbound_index = owned_index->Cast<UnboundIndex>();
+		switch (removal_type) {
+		case IndexRemovalType::MAIN_INDEX:
+		case IndexRemovalType::MAIN_INDEX_ONLY:
+			unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+			break;
+		case IndexRemovalType::REVERT_MAIN_INDEX:
+		case IndexRemovalType::REVERT_MAIN_INDEX_ONLY:
+			unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
+			break;
+		case IndexRemovalType::DELETED_ROWS_IN_USE:
+			break;
+		}
 		return;
 	}
 
@@ -366,6 +378,11 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 bool IndexEntry::IsUnique() const {
 	auto entry_lock = lock.GetSharedLock();
 	return owned_index->IsUnique();
+}
+
+bool IndexEntry::IsForeign() const {
+	auto entry_lock = lock.GetSharedLock();
+	return owned_index->IsForeign();
 }
 
 bool IndexEntry::IsDeferred() const {
@@ -428,10 +445,10 @@ void IndexEntry::Retire() {
 	bind_state = IndexBindState::RETIRED;
 }
 
-unique_ptr<BoundIndex> IndexEntry::Bind(IndexBinder &binder, const vector<LogicalType> &table_types,
-                                        bool skip_mismatched_keys) {
+unique_ptr<BoundIndex> IndexEntry::Bind(IndexBinder &binder, const IndexCatalogEntry &definition,
+                                        const vector<LogicalType> &table_types, bool skip_mismatched_keys) {
 	auto entry_lock = lock.GetExclusiveLock();
-	return owned_index->Cast<UnboundIndex>().Bind(binder, table_types, skip_mismatched_keys);
+	return owned_index->Cast<UnboundIndex>().Bind(binder, definition, table_types, skip_mismatched_keys);
 }
 
 void IndexEntry::CommitBind(unique_ptr<BoundIndex> bound_index) {
@@ -571,6 +588,8 @@ IndexInfo IndexEntry::GetStorageInfo() const {
 	result.is_foreign = owned_index->IsForeign();
 	result.check_mode = check_mode;
 	result.column_set = owned_index->GetColumnIdSet();
+	result.removal_needs_column_values =
+	    !owned_index->IsBound() || owned_index->Cast<BoundIndex>().RemovalNeedsColumnValues();
 	return result;
 }
 
