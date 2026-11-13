@@ -1,6 +1,11 @@
 #include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/planner/binding_alias.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/transaction/commit_state.hpp"
@@ -26,7 +31,7 @@ void DuckIndexEntry::Rollback(CatalogEntry &prev_entry) {
 
 DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &create_info,
                                TableCatalogEntry &table_p)
-    : IndexCatalogEntry(catalog, schema, create_info), initial_index_size(0) {
+    : IndexCatalogEntry(catalog, schema, create_info), initial_index_size(0), table_name(table_p.name) {
 	auto &table = table_p.Cast<DuckTableEntry>();
 	auto &storage = table.GetStorage();
 	info = make_shared_ptr<IndexDataTableInfo>(storage.GetDataTableInfo());
@@ -34,7 +39,8 @@ DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, Cre
 
 DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &create_info,
                                shared_ptr<IndexDataTableInfo> storage_info)
-    : IndexCatalogEntry(catalog, schema, create_info), info(std::move(storage_info)), initial_index_size(0) {
+    : IndexCatalogEntry(catalog, schema, create_info), info(std::move(storage_info)), initial_index_size(0),
+      table_name(create_info.table) {
 }
 
 unique_ptr<CatalogEntry> DuckIndexEntry::Copy(ClientContext &context) const {
@@ -47,12 +53,108 @@ unique_ptr<CatalogEntry> DuckIndexEntry::Copy(ClientContext &context) const {
 	return std::move(result);
 }
 
+static idx_t IndexKeyColumnNameIndex(const ColumnRefExpression &colref, const TableCatalogEntry &table,
+                                     const BindingAlias &table_alias) {
+	auto &names = colref.ColumnNames();
+	for (idx_t column_idx = names.size() - 1; column_idx > 0; column_idx--) {
+		if (!table.ColumnExists(names[column_idx])) {
+			continue;
+		}
+		for (auto &qualification : BindingAlias::TableQualifications(names, column_idx - 1)) {
+			if (table_alias.Matches(qualification)) {
+				return column_idx;
+			}
+		}
+	}
+	return 0;
+}
+
+static bool RenameColumnReferences(CreateIndexInfo &definition, const TableCatalogEntry &table,
+                                   const std::function<bool(vector<Identifier> &names, idx_t column_idx)> &rename) {
+	BindingAlias table_alias(table);
+	bool renamed = false;
+	auto rename_expression = [&](ParsedExpression &expr) {
+		ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(expr, [&](ColumnRefExpression &colref) {
+			if (rename(colref.ColumnNamesMutable(), IndexKeyColumnNameIndex(colref, table, table_alias))) {
+				renamed = true;
+			}
+		});
+	};
+	for (auto &expr : definition.expressions) {
+		rename_expression(*expr);
+	}
+	for (auto &expr : definition.parsed_expressions) {
+		rename_expression(*expr);
+	}
+	if (definition.where_clause) {
+		rename_expression(*definition.where_clause);
+	}
+	return renamed;
+}
+
+static void RenameTableDependency(LogicalDependencyList &dependencies, const Identifier &old_name,
+                                  const Identifier &new_name) {
+	LogicalDependencyList renamed;
+	for (auto &dependency : dependencies.Set()) {
+		auto copy = dependency;
+		if (copy.entry.type == CatalogType::TABLE_ENTRY && copy.entry.name == old_name) {
+			copy.entry.name = new_name;
+		}
+		renamed.AddDependency(copy);
+	}
+	dependencies = std::move(renamed);
+}
+
+unique_ptr<CatalogEntry> DuckIndexEntry::AlterEntry(CatalogTransaction transaction, AlterInfo &alter_info) {
+	if (alter_info.type != AlterType::ALTER_TABLE) {
+		return IndexCatalogEntry::AlterEntry(transaction, alter_info);
+	}
+	auto &table_info = alter_info.Cast<AlterTableInfo>();
+	if (table_info.alter_table_type != AlterTableType::RENAME_TABLE &&
+	    table_info.alter_table_type != AlterTableType::RENAME_COLUMN) {
+		return IndexCatalogEntry::AlterEntry(transaction, alter_info);
+	}
+	auto table_entry = schema.GetEntry(transaction, CatalogType::TABLE_ENTRY, table_name);
+	if (!table_entry) {
+		throw InternalException("Index %s refers to table %s, which does not exist", name, table_name);
+	}
+	auto &table = table_entry->Cast<TableCatalogEntry>();
+	auto definition = GetInfo();
+	auto &index_info = definition->Cast<CreateIndexInfo>();
+	if (table_info.alter_table_type == AlterTableType::RENAME_TABLE) {
+		auto &new_table_name = table_info.Cast<RenameTableInfo>().new_table_name;
+		RenameColumnReferences(index_info, table, [&](vector<Identifier> &names, idx_t column_idx) {
+			if (column_idx == 0) {
+				return false;
+			}
+			names[column_idx - 1] = new_table_name;
+			return true;
+		});
+		RenameTableDependency(index_info.dependencies, table.name, new_table_name);
+		index_info.table = new_table_name;
+	} else {
+		auto &rename_info = table_info.Cast<RenameColumnInfo>();
+		auto renamed = RenameColumnReferences(index_info, table, [&](vector<Identifier> &names, idx_t column_idx) {
+			if (names[column_idx] == rename_info.old_name) {
+				names[column_idx] = rename_info.new_name;
+				return true;
+			}
+			return false;
+		});
+		if (!renamed) {
+			return nullptr;
+		}
+	}
+	index_info.sql = index_info.ToString();
+	return make_uniq<DuckIndexEntry>(catalog, schema, index_info, info);
+}
+
 Identifier DuckIndexEntry::GetSchemaName() const {
 	return GetDataTableInfo().GetSchemaName();
 }
 
 Identifier DuckIndexEntry::GetTableName() const {
-	return GetDataTableInfo().GetTableName();
+	return table_name;
 }
 
 DataTableInfo &DuckIndexEntry::GetDataTableInfo() const {

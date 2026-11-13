@@ -7,18 +7,22 @@ namespace duckdb {
 IndexCatalogEntry::IndexCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &info)
     : StandardEntry(CatalogType::INDEX_ENTRY, schema, catalog, info.GetIndexName()), sql(info.sql),
       options(info.options), index_type(info.index_type), index_constraint_type(info.constraint_type),
-      column_ids(info.column_ids) {
+      column_ids(info.column_ids), column_opclasses(info.column_opclasses),
+      column_opclass_options(info.column_opclass_options) {
 	this->temporary = info.temporary;
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
 	this->tags = info.tags;
-	for (auto &expr : expressions) {
+	for (auto &expr : info.expressions) {
 		D_ASSERT(expr);
 		expressions.push_back(expr->Copy());
 	}
 	for (auto &parsed_expr : info.parsed_expressions) {
 		D_ASSERT(parsed_expr);
 		parsed_expressions.push_back(parsed_expr->Copy());
+	}
+	if (info.where_clause) {
+		where_clause = info.where_clause->Copy();
 	}
 }
 
@@ -40,6 +44,11 @@ unique_ptr<CreateInfo> IndexCatalogEntry::GetInfo() const {
 	for (auto &expr : parsed_expressions) {
 		result->parsed_expressions.push_back(expr->Copy());
 	}
+	if (where_clause) {
+		result->where_clause = where_clause->Copy();
+	}
+	result->column_opclasses = column_opclasses;
+	result->column_opclass_options = column_opclass_options;
 
 	result->comment = comment;
 	result->tags = tags;

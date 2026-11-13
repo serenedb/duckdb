@@ -32,6 +32,7 @@ public:
 	               shared_ptr<IndexDataTableInfo> storage_info);
 
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
+	unique_ptr<CatalogEntry> AlterEntry(CatalogTransaction transaction, AlterInfo &alter_info) override;
 	void Rollback(CatalogEntry &prev_entry) override;
 
 	//! The indexed table information
@@ -48,6 +49,9 @@ public:
 
 	//! Saves index removal into drop_state to be removed after FlushCommit().
 	void CommitDrop(CommitDropState &drop_state);
+
+private:
+	Identifier table_name;
 };
 
 } // namespace duckdb

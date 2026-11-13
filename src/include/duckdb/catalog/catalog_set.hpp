@@ -83,6 +83,8 @@ public:
 	void VerifyCommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
 	//! Verify we can still drop the entry while committing
 	DUCKDB_API void CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
+	void CommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &previous,
+	                 CatalogEntry &altered);
 
 	DUCKDB_API DuckCatalog &GetCatalog();
 

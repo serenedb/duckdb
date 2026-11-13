@@ -2,12 +2,307 @@
 # group: [dependencies]
 
 statement ok
-create table tbl(a varchar);
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
 
 statement ok
-create index idx on tbl(a);
+create table db.tbl(a varchar);
+
+statement ok
+create index idx on db.tbl(a);
+
+statement ok
+insert into db.tbl values ('x');
+
+# an index over the column does not block renaming it: the index follows the column
+statement ok
+alter table db.tbl rename a to b;
+
+query I
+select sql from duckdb_indexes() where index_name='idx';
+----
+CREATE INDEX idx ON tbl(b);
+
+# and it is still usable after a reload
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+statement ok
+insert into db.tbl values ('y');
+
+query I
+select b from db.tbl where b = 'x';
+----
+x
+
+# keys qualified with the schema or the catalog follow the renames too
+statement ok
+create table db.qual(a integer, b integer);
+
+statement ok
+create index qual_schema on db.qual(main.qual.a);
+
+statement ok
+create index qual_catalog on db.qual(db.main.qual.b);
+
+statement ok
+insert into db.qual values (1, 10), (2, 20);
+
+statement ok
+alter table db.qual rename to qual2;
+
+statement ok
+alter table db.qual2 rename a to c;
+
+statement ok
+alter table db.qual2 rename b to d;
+
+query II
+select index_name, sql from duckdb_indexes() where database_name = 'db' and table_name = 'qual2' order by index_name;
+----
+qual_catalog	CREATE INDEX qual_catalog ON qual2((db.main.qual2.d));
+qual_schema	CREATE INDEX qual_schema ON qual2((main.qual2.c));
+
+# a struct column named like the table is not a table qualifier: only renaming the column changes it
+statement ok
+create table db.s(s struct(n integer));
+
+statement ok
+create index s_field on db.s((s.n::VARCHAR));
+
+statement ok
+insert into db.s values ({'n': 1}), ({'n': 2});
+
+statement ok
+alter table db.s rename to s2;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 's_field';
+----
+CREATE INDEX s_field ON s2((CAST(s.n AS VARCHAR)));
+
+statement ok
+alter table db.s2 rename s to r;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 's_field';
+----
+CREATE INDEX s_field ON s2((CAST(r.n AS VARCHAR)));
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+statement ok
+insert into db.qual2 values (3, 30);
+
+query II
+select c, d from db.qual2 where c = 2;
+----
+2	20
+
+query II
+select c, d from db.qual2 where d = 30;
+----
+3	30
+
+statement ok
+insert into db.s2 values ({'n': 3});
+
+query I
+select r.n from db.s2 where r.n::VARCHAR = '2';
+----
+2
+
+# a rename that rolls back leaves the indexes over the table as they were
+statement ok
+create table db.rb(a integer);
+
+statement ok
+create unique index rb_idx on db.rb(a);
+
+statement ok
+insert into db.rb values (1), (2);
+
+statement ok
+BEGIN;
+
+statement ok
+alter table db.rb rename a to b;
+
+query II
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb	CREATE UNIQUE INDEX rb_idx ON rb(b);
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+alter table db.rb rename to rb2;
+
+query II
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb2	CREATE UNIQUE INDEX rb_idx ON rb2(a);
+
+statement ok
+ROLLBACK;
+
+query II
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb	CREATE UNIQUE INDEX rb_idx ON rb(a);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+query II
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb	CREATE UNIQUE INDEX rb_idx ON rb(a);
 
 statement error
-alter table tbl rename a to b;
+insert into db.rb values (2);
 ----
-Cannot alter entry "tbl" because there are entries that depend on it.
+violates unique constraint
+
+# other connections see the indexes as they were until the rename commits
+statement ok con1
+BEGIN;
+
+statement ok con1
+alter table db.rb rename a to c;
+
+query II con2
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb	CREATE UNIQUE INDEX rb_idx ON rb(a);
+
+statement ok con1
+COMMIT;
+
+query II con2
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb	CREATE UNIQUE INDEX rb_idx ON rb(c);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+alter table db.rb rename to rb3;
+
+query II con2
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb	CREATE UNIQUE INDEX rb_idx ON rb(c);
+
+statement ok con1
+COMMIT;
+
+query II con2
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb3	CREATE UNIQUE INDEX rb_idx ON rb3(c);
+
+# a reloaded index is bound by the first write that needs it, so renames before that write keep it working
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+statement ok
+alter table db.rb3 rename c to d;
+
+statement ok
+alter table db.rb3 rename to rb4;
+
+statement error
+insert into db.rb4 values (2);
+----
+violates unique constraint
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+CREATE UNIQUE INDEX rb_idx ON rb4(d);
+
+# a rename refused for a taken name leaves the indexes as they were, also in a transaction the error does not end
+statement ok
+SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
+
+statement ok
+BEGIN;
+
+statement error
+alter table db.rb4 rename to tbl;
+----
+another entry with this name already exists
+
+query II
+select table_name, sql from duckdb_indexes() where database_name = 'db' and index_name = 'rb_idx';
+----
+rb4	CREATE UNIQUE INDEX rb_idx ON rb4(d);
+
+statement ok
+COMMIT;
+
+statement ok
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION';
+
+# a partial index keeps its predicate, which follows the renames like the keys
+statement ok
+create table db.p(a integer, b integer);
+
+statement ok
+create index p_idx on db.p(a) where p.b > 1 and b < 100;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 'p_idx';
+----
+CREATE INDEX p_idx ON p(a) WHERE ((p.b > 1) AND (b < 100));
+
+statement ok
+alter table db.p rename to p2;
+
+statement ok
+alter table db.p2 rename b to c;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 'p_idx';
+----
+CREATE INDEX p_idx ON p2(a) WHERE ((p2.c > 1) AND (c < 100));
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 'p_idx';
+----
+CREATE INDEX p_idx ON p2(a) WHERE ((p2.c > 1) AND (c < 100));
+
+statement ok
+insert into db.p2 values (1, 50);
+
+query II
+select a, c from db.p2 where a = 1;
+----
+1	50
