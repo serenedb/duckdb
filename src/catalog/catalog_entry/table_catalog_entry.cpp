@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
@@ -39,6 +40,26 @@ TableCatalogEntry::TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schem
 bool TableCatalogEntry::HasGeneratedColumns() const {
 	auto &columns = GetColumns();
 	return columns.LogicalColumnCount() != columns.PhysicalColumnCount();
+}
+
+bool TableCatalogEntry::InvalidatesDependents(const CatalogEntry &previous) const {
+	if (previous.type != CatalogType::TABLE_ENTRY) {
+		return false;
+	}
+	auto &columns = GetColumns();
+	auto &previous_columns = previous.Cast<TableCatalogEntry>().GetColumns();
+	if (columns.LogicalColumnCount() != previous_columns.LogicalColumnCount()) {
+		return true;
+	}
+	for (idx_t i = 0; i < columns.LogicalColumnCount(); i++) {
+		auto &column = columns.GetColumn(LogicalIndex(i));
+		auto &previous_column = previous_columns.GetColumn(LogicalIndex(i));
+		if (column.Name() != previous_column.Name() || column.Type() != previous_column.Type() ||
+		    column.CatalogOid() != previous_column.CatalogOid()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 StorageIndex TableCatalogEntry::GetStorageIndex(const ColumnIndex &column_id) const {
@@ -242,6 +263,10 @@ DataTable &TableCatalogEntry::GetStorage() {
 	throw InternalException("Calling GetStorage on a TableCatalogEntry that is not a DuckTableEntry");
 }
 // LCOV_EXCL_STOP
+
+DuckTableEntry &TableCatalogEntry::GetStorageTableEntry(ClientContext &context) {
+	return Cast<DuckTableEntry>();
+}
 
 void LogicalUpdate::BindExtraColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
                                      LogicalUpdate &update, physical_index_set_t &bound_columns,

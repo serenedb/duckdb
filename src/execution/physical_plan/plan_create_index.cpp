@@ -21,9 +21,11 @@ namespace duckdb {
 
 static PhysicalOperator &AddCreateIndex(PhysicalPlanGenerator &plan, LogicalCreateIndex &op, PhysicalOperator &prev,
                                         const IndexType &index_type, unique_ptr<IndexBuildBindData> bind_data) {
-	auto &cindex = plan.Make<PhysicalCreateIndex>(op, op.table, op.info->column_ids, std::move(op.info),
-	                                              std::move(op.unbound_expressions), op.estimated_cardinality,
-	                                              index_type, std::move(bind_data), std::move(op.alter_table_info));
+	// Generic path: tables only; cast is safe.
+	auto &cindex =
+	    plan.Make<PhysicalCreateIndex>(op, op.table.Cast<TableCatalogEntry>(), op.info->column_ids, std::move(op.info),
+	                                   std::move(op.unbound_expressions), op.estimated_cardinality, index_type,
+	                                   std::move(bind_data), std::move(op.alter_table_info));
 
 	cindex.children.push_back(prev);
 	return cindex;
@@ -32,7 +34,7 @@ static PhysicalOperator &AddCreateIndex(PhysicalPlanGenerator &plan, LogicalCrea
 //! Returns an empty index to build in place, or nullptr if the index type does not support it
 static shared_ptr<const BoundIndex> CreateIndexTemplate(ClientContext &context, LogicalCreateIndex &op,
                                                         const IndexType &index_type) {
-	if (index_type.create_plan || !index_type.create_instance) {
+	if (index_type.create_plan || !index_type.create_instance || op.table.type != CatalogType::TABLE_ENTRY) {
 		return nullptr;
 	}
 	auto &table = op.table.Cast<DuckTableEntry>();
@@ -121,22 +123,25 @@ static PhysicalOperator &AddSort(PhysicalPlanGenerator &plan, LogicalCreateIndex
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
-	// Early-out, if the index already exists.
+	// op.table is either a table or a view; for views, index_type->create_plan must be set.
 	// ALTER TABLE ADD PRIMARY KEY / UNIQUE creates a constraint index, which has no catalog entry.
 	if (!op.alter_table_info) {
-		auto &schema = op.table.schema;
+		auto &schema = op.table.Cast<StandardEntry>().schema;
 		auto entry =
 		    schema.GetEntry(schema.GetCatalogTransaction(context), CatalogType::INDEX_ENTRY, op.info->GetIndexName());
 		if (entry) {
-			if (op.info->on_conflict != OnCreateConflict::IGNORE_ON_CONFLICT) {
+			if (op.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
+				return Make<PhysicalDummyScan>(op.types, op.estimated_cardinality);
+			}
+			if (op.info->on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT) {
 				throw CatalogException("Index with name %s already exists!", op.info->GetIndexName());
 			}
-			return Make<PhysicalDummyScan>(op.types, op.estimated_cardinality);
+			if (entry->type != CatalogType::INDEX_ENTRY) {
+				throw CatalogException("Existing object %s is of type %s, trying to replace with type %s",
+				                       op.info->GetIndexName(), CatalogTypeToString(entry->type),
+				                       CatalogTypeToString(CatalogType::INDEX_ENTRY));
+			}
 		}
-	}
-
-	if (!op.table.IsDuckTable()) {
-		throw BinderException("Indexes can only be created on DuckDB tables.");
 	}
 
 	// Ensure that all expressions contain valid scalar functions.
@@ -160,8 +165,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 	D_ASSERT(op.info->scan_types.size() - 1 <= op.info->column_ids.size());
 
 	D_ASSERT(op.children.size() == 1);
-	auto &get = op.children[0]->Cast<LogicalGet>();
-	get.bind_data.write().Cast<TableScanBindData>().index_template = CreateIndexTemplate(context, op, *index_type);
+	auto index_template = CreateIndexTemplate(context, op, *index_type);
+	if (index_template) {
+		auto &get = op.children[0]->Cast<LogicalGet>();
+		get.bind_data.write().Cast<TableScanBindData>().index_template = std::move(index_template);
+	}
 	auto &scan = CreatePlanRecursive(*op.children[0]);
 
 	// Index has a plan replacement function
@@ -170,8 +178,16 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 		return index_type->create_plan(input);
 	}
 
-	// Fall back to generic index creation plan
+	return CreateDefaultIndexPlan(op, scan);
+}
+
+PhysicalOperator &PhysicalPlanGenerator::CreateDefaultIndexPlan(LogicalCreateIndex &op, PhysicalOperator &scan) {
+	const auto index_type = context.db->config.GetIndexTypes().FindByName(op.info->index_type);
+	D_ASSERT(index_type);
 	// SCAN -> PROJECTION -> [FILTER] -> [SORT] -> CREATE INDEX
+	if (op.table.type != CatalogType::TABLE_ENTRY) {
+		throw BinderException("CREATE INDEX with the default index type only supports base tables.");
+	}
 
 	// "Bind" the index and determine if we need a sort.
 	auto &duck_table = op.table.Cast<DuckTableEntry>();

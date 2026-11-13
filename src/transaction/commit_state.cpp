@@ -200,9 +200,6 @@ IndexRemovalType CommitState::GetIndexRemovalType(ActiveTransactionState transac
 
 void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, CommitInfo &info) {
 	auto &drop_state = *info.drop_state;
-	if (entry.temporary || entry.Parent().temporary) {
-		return;
-	}
 
 	// look at the type of the parent entry
 	auto &parent = entry.Parent();
@@ -331,6 +328,9 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 				                           old_entry.name);
 			}
 		}
+		// Grab a write lock on the catalog
+		auto &duck_catalog = catalog.Cast<DuckCatalog>();
+		lock_guard<mutex> write_lock(duck_catalog.GetWriteLock());
 		if (new_entry.type == CatalogType::DEPENDENCY_ENTRY) {
 			auto &dep = new_entry.Cast<DependencyEntry>();
 			if (dep.Side() == DependencyEntryType::SUBJECT) {
@@ -343,9 +343,6 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 			// an alter that breaks what dependents rely on must not race a dependency created meanwhile, like a drop
 			old_entry.set->VerifyCommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
 		}
-		// Grab a write lock on the catalog
-		auto &duck_catalog = catalog.Cast<DuckCatalog>();
-		lock_guard<mutex> write_lock(duck_catalog.GetWriteLock());
 		lock_guard<mutex> read_lock(old_entry.set->GetCatalogLock());
 
 		// For a genuine CREATE TRIGGER (not an ALTER propagation), verify that the table version

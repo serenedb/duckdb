@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/table_index_list.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -101,6 +102,10 @@ TableIndexList::~TableIndexList() {
 	{
 		annotated_lock_guard lock(index_entries_lock);
 		entries = std::move(index_entries);
+		for (auto &entry : detached_entries) {
+			entries.push_back(std::move(entry));
+		}
+		detached_entries.clear();
 		unbound_count = 0;
 	}
 	for (auto &entry : entries) {
@@ -159,7 +164,8 @@ idx_t TableIndexList::CountBuiltIndexes() const {
 	return count;
 }
 
-void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
+void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes,
+                                            const unordered_set<idx_t> &dropped_indexes) const {
 	D_ASSERT(this != &delete_indexes);
 	D_ASSERT(this != &append_indexes);
 	D_ASSERT(&delete_indexes != &append_indexes);
@@ -168,6 +174,9 @@ void TableIndexList::InitializeLocalIndexes(TableIndexList &delete_indexes, Tabl
 
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
+		if (dropped_indexes.contains(entry->GetIndexOid())) {
+			continue;
+		}
 		entry->InitializeLocalIndexes(delete_indexes, append_indexes);
 	}
 }
@@ -180,7 +189,8 @@ void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 }
 
 ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
-                                 IndexAppendMode append_mode, optional_idx active_checkpoint) {
+                                 IndexAppendMode append_mode, optional_idx active_checkpoint,
+                                 optional_ptr<const unordered_set<idx_t>> dropped_indexes) {
 	Vector row_ids(LogicalType::ROW_TYPE);
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
@@ -189,6 +199,9 @@ ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, Da
 
 	ErrorData error;
 	for (const auto &entry : index_entries) {
+		if (dropped_indexes && dropped_indexes->contains(entry->GetIndexOid())) {
+			continue;
+		}
 		shared_ptr<IndexEntry> delete_entry;
 		if (delete_indexes && entry->IsUnique()) {
 			delete_entry = delete_indexes->FindEntry(*entry);
@@ -206,6 +219,18 @@ ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, Da
 		}
 	}
 	return error;
+}
+
+ErrorData TableIndexList::FinishAppend() {
+	annotated_lock_guard lock(index_entries_lock);
+	ErrorData result;
+	for (const auto &entry : index_entries) {
+		auto finished = entry->FinishAppend();
+		if (!result.HasError()) {
+			result = std::move(finished);
+		}
+	}
+	return result;
 }
 
 void TableIndexList::RevertAppend(DataChunk &chunk, Vector &row_ids) {
@@ -244,7 +269,14 @@ void TableIndexList::RemoveIndex(idx_t index_oid) {
 	shared_ptr<IndexEntry> removed_entry;
 	{
 		annotated_lock_guard lock(index_entries_lock);
-		for (idx_t i = 0; i < index_entries.size(); i++) {
+		for (idx_t i = 0; i < detached_entries.size(); i++) {
+			if (detached_entries[i]->GetIndexOid() == index_oid) {
+				removed_entry = std::move(detached_entries[i]);
+				detached_entries.erase_at(i);
+				break;
+			}
+		}
+		for (idx_t i = 0; !removed_entry && i < index_entries.size(); i++) {
 			auto &entry = index_entries[i];
 			if (entry->GetIndexOid() != index_oid) {
 				continue;
@@ -254,12 +286,89 @@ void TableIndexList::RemoveIndex(idx_t index_oid) {
 			}
 			removed_entry = std::move(entry);
 			index_entries.erase_at(i);
-			break;
 		}
 	}
 	if (removed_entry) {
 		removed_entry->Retire();
 	}
+}
+
+void TableIndexList::RemoveIndexesOnColumn(column_t column_id) {
+	vector<shared_ptr<IndexEntry>> removed_entries;
+	{
+		annotated_lock_guard lock(index_entries_lock);
+		for (idx_t i = index_entries.size(); i > 0; i--) {
+			auto &entry = index_entries[i - 1];
+			if (!entry->GetStorageInfo().column_set.contains(column_id)) {
+				continue;
+			}
+			if (entry->GetBindState() != IndexBindState::BOUND) {
+				unbound_count--;
+			}
+			removed_entries.push_back(std::move(entry));
+			index_entries.erase_at(i - 1);
+		}
+	}
+	for (auto &entry : removed_entries) {
+		entry->Retire();
+	}
+}
+
+void TableIndexList::SyncColumnLayout(IndexTypeSet &index_types, const vector<idx_t> &old_column_oids,
+                                      const vector<idx_t> &new_column_oids) {
+	unordered_map<idx_t, column_t> new_positions;
+	for (idx_t i = 0; i < new_column_oids.size(); i++) {
+		new_positions.emplace(new_column_oids[i], i);
+	}
+	annotated_lock_guard lock(index_entries_lock);
+	vector<shared_ptr<IndexEntry>> attached;
+	vector<shared_ptr<IndexEntry>> detached;
+	auto place = [&](shared_ptr<IndexEntry> entry) {
+		vector<column_t> positions;
+		for (auto oid : entry->column_oids) {
+			auto position = new_positions.find(oid);
+			if (position == new_positions.end()) {
+				detached.push_back(std::move(entry));
+				return;
+			}
+			positions.push_back(position->second);
+		}
+		if (positions != entry->GetColumnIds()) {
+			auto index_type = index_types.FindByName(entry->GetIndexType());
+			if (!index_type || !index_type->remaps_columns) {
+				detached.push_back(std::move(entry));
+				return;
+			}
+			entry->RemapColumnIds(positions);
+		}
+		attached.push_back(std::move(entry));
+	};
+	for (auto &entry : index_entries) {
+		if (entry->column_oids.empty()) {
+			auto column_ids = entry->GetColumnIds();
+			const bool in_layout = std::all_of(column_ids.begin(), column_ids.end(),
+			                                   [&](column_t column_id) { return column_id < old_column_oids.size(); });
+			if (!in_layout) {
+				attached.push_back(std::move(entry));
+				continue;
+			}
+			for (auto column_id : column_ids) {
+				entry->column_oids.push_back(old_column_oids[column_id]);
+			}
+		}
+		place(std::move(entry));
+	}
+	for (auto &entry : detached_entries) {
+		place(std::move(entry));
+	}
+	unbound_count = 0;
+	for (auto &entry : attached) {
+		if (entry->GetBindState() != IndexBindState::BOUND) {
+			unbound_count++;
+		}
+	}
+	index_entries = std::move(attached);
+	detached_entries = std::move(detached);
 }
 
 bool TableIndexList::HasUniqueIndexes() const {
@@ -272,12 +381,27 @@ bool TableIndexList::HasUniqueIndexes() const {
 	return false;
 }
 
+bool TableIndexList::HasDeleteIndexes() const {
+	annotated_lock_guard lock(index_entries_lock);
+	for (const auto &entry : index_entries) {
+		if (entry->IsUnique() || entry->IsForeign()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
-                                         optional_ptr<ConflictManager> manager) const {
+                                         optional_ptr<ConflictManager> manager,
+                                         optional_ptr<const unordered_set<idx_t>> dropped_indexes) const {
+	auto verifies = [&](const shared_ptr<IndexEntry> &entry) {
+		return entry->IsUnique() && !entry->IsDeferred() && entry->GetIndexType() == ART::TYPE_NAME &&
+		       !(dropped_indexes && dropped_indexes->contains(entry->GetIndexOid()));
+	};
 	annotated_lock_guard lock(index_entries_lock);
 	if (!manager) {
 		for (const auto &entry : index_entries) {
-			if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME) {
+			if (!verifies(entry)) {
 				continue;
 			}
 			auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -290,9 +414,7 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 	const auto &conflict_info = manager->GetConflictInfo();
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
-		if (!index_info.is_unique || index_info.check_mode == ConstraintCheckMode::DEFERRED ||
-		    entry->GetIndexType() != ART::TYPE_NAME ||
-		    !conflict_info.ConflictTargetMatches(index_info.is_unique, index_info.column_set)) {
+		if (!verifies(entry) || !conflict_info.ConflictTargetMatches(index_info.is_unique, index_info.column_set)) {
 			continue;
 		}
 		auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -310,8 +432,7 @@ void TableIndexList::VerifyUniqueIndexes(optional_ptr<const TableIndexList> dele
 	// Scan the other indexes and throw if there are any conflicts.
 	manager->SetMode(ConflictManagerMode::THROW);
 	for (const auto &entry : index_entries) {
-		if (!entry->IsUnique() || entry->IsDeferred() || entry->GetIndexType() != ART::TYPE_NAME ||
-		    manager->IndexMatches(entry)) {
+		if (!verifies(entry) || manager->IndexMatches(entry)) {
 			continue;
 		}
 		auto delete_entry = delete_indexes ? delete_indexes->FindEntry(*entry) : nullptr;
@@ -431,8 +552,11 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 	auto &table_entry = catalog.GetEntry<TableCatalogEntry>(
 	    context,
 	    QualifiedName::FromCatalogSchema(catalog.GetName(), table_info.GetSchemaPath(), table_info.GetTableName()));
-	auto &table = table_entry.Cast<DuckTableEntry>();
+	Bind(context, table_entry, index_type, skip_mismatched_keys);
+}
 
+void TableIndexList::Bind(ClientContext &context, TableCatalogEntry &table, const optional<string> &index_type,
+                          bool skip_mismatched_keys) {
 	vector<LogicalType> column_types;
 	vector<string> column_names;
 	for (auto &col : table.GetColumns().Logical()) {
@@ -447,9 +571,22 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 	while (true) {
 		shared_ptr<IndexEntry> index_entry;
 		for (auto &entry : index_entries) {
-			if (entry->GetBindState() != IndexBindState::BOUND &&
-			    (!index_type || entry->GetIndexType() == *index_type) &&
-			    std::find(skipped.begin(), skipped.end(), entry) == skipped.end()) {
+			if (entry->GetBindState() == IndexBindState::BOUND ||
+			    std::find(skipped.begin(), skipped.end(), entry) != skipped.end()) {
+				continue;
+			}
+			bool should_bind;
+			if (index_type) {
+				should_bind = entry->GetIndexType() == *index_type;
+			} else {
+				// Implicit "bind all" pass: skip index types that opt out of it
+				// (bound explicitly by name once their dependencies are ready).
+				// Keeps external indexes (e.g. serenedb's inverted index) from
+				// being bound during an ALTER-driven rebuild / WAL replay.
+				auto idx_type = context.db->config.GetIndexTypes().FindByName(entry->GetIndexType());
+				should_bind = !(idx_type && idx_type->defer_implicit_bind);
+			}
+			if (should_bind) {
 				index_entry = entry;
 				break;
 			}
@@ -566,6 +703,25 @@ unordered_set<column_t> TableIndexList::GetIndexedColumns(const VisibilityBound 
 	return column_ids;
 }
 
+optional<unordered_set<column_t>> TableIndexList::GetRemovalColumns(const VisibilityBound bound) const {
+	annotated_lock_guard lock(index_entries_lock);
+	optional<unordered_set<column_t>> column_ids;
+	for (const auto &entry : index_entries) {
+		if (!entry->AddedBefore(bound)) {
+			continue;
+		}
+		if (!column_ids) {
+			column_ids.emplace();
+		}
+		auto index_info = entry->GetStorageInfo();
+		if (unbound_count == 0 && !index_info.removal_needs_column_values) {
+			continue;
+		}
+		column_ids->insert(index_info.column_set.begin(), index_info.column_set.end());
+	}
+	return column_ids;
+}
+
 namespace {
 
 class PendingIndexPublication final : public PendingPublication {
@@ -617,12 +773,12 @@ vector<unordered_set<column_t>> TableIndexList::GetConflictTargetColumns(const C
 	return result;
 }
 
-unordered_set<column_t> TableIndexList::GetUniqueIndexColumns() const {
+unordered_set<column_t> TableIndexList::GetDeleteIndexColumns() const {
 	annotated_lock_guard lock(index_entries_lock);
 	unordered_set<column_t> result;
 	for (const auto &entry : index_entries) {
 		auto index_info = entry->GetStorageInfo();
-		if (!index_info.is_unique) {
+		if (!index_info.is_unique && !index_info.is_foreign) {
 			continue;
 		}
 		result.insert(index_info.column_set.begin(), index_info.column_set.end());
