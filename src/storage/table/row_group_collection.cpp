@@ -1132,13 +1132,15 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 
 void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
                                            idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
-                                           VisibilityBound bound) {
-	// Collect the indexed columns of the indexes we remove from.
-	auto indexed_column_id_set = indexes.GetIndexedColumns(bound);
-	if (indexed_column_id_set.empty()) {
-		// no index was added before this commit
+                                           VisibilityBound bound,
+                                           optional_ptr<const unordered_set<idx_t>> dropped_indexes) {
+	// Collect the columns whose values the indexes we remove from need.
+	auto removal_columns = indexes.GetRemovalColumns(bound, dropped_indexes);
+	if (!removal_columns) {
+		// no index that this commit maintains was added before it
 		return;
 	}
+	auto &indexed_column_id_set = *removal_columns;
 
 	// Sorted so that the fetched columns align with the ascending physical order used when
 	// referencing them into result_chunk below.
@@ -1152,12 +1154,15 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 	}
 
 	DataChunk fetch_chunk;
-	fetch_chunk.Initialize(GetAllocator(), column_types);
-
-	ColumnFetchState state(context);
-	state.fetch_type = FetchType::FORCE_FETCH;
-	TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
-	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
+	const bool fetch_values = !column_ids.empty();
+	if (fetch_values) {
+		fetch_chunk.Initialize(GetAllocator(), column_types);
+		ColumnFetchState state(context);
+		state.fetch_type = FetchType::FORCE_FETCH;
+		TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
+		Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
+	}
+	const idx_t result_count = fetch_values ? fetch_chunk.size() : count;
 
 	// Used for index value removal.
 	// Contains all columns but only initializes indexed ones.
@@ -1176,10 +1181,10 @@ void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &ind
 			result_chunk.data[j].Reference(fetch_chunk.data[fetch_idx++]);
 			continue;
 		}
-		result_chunk.data[j].Reference(Value(types[j]), count_t(fetch_chunk.size()));
+		result_chunk.data[j].Reference(Value(types[j]), count_t(result_count));
 	}
 
-	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound);
+	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound, dropped_indexes);
 }
 
 void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,

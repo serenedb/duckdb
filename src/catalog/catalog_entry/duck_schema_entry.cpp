@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -172,11 +173,11 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
 	}
 
-	OnDropEntry(transaction, entry);
 	auto &set = GetCatalogSet(entry.type);
 	if (!set.DropEntry(transaction, name, cascade, allow_drop_internal)) {
 		return false;
 	}
+	OnDropEntry(transaction, entry);
 
 	// remove the foreign key constraint in main key table if main key table's name is valid
 	for (auto &fk_info : fk_arrays) {
@@ -334,6 +335,31 @@ void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		if (!set.AlterEntry(transaction, name, info)) {
 			throw CatalogException::MissingEntry(type, name, string());
 		}
+		if (info.type == AlterType::ALTER_TABLE &&
+		    info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::REMOVE_COLUMN &&
+		    info.bind_mode != AlterBindMode::SKIP_BINDING) {
+			for (auto &index : info.Cast<RemoveColumnInfo>().dropped_indexes) {
+				DropInfo drop;
+				drop.type = CatalogType::INDEX_ENTRY;
+				drop.SetQualifiedName(GetQualifiedName(index));
+				DropEntry(transaction.GetContext(), drop);
+			}
+		}
+		// Detaching a foreign-key pair must also remove the dependency edge
+		// registered at CREATE, or the referenced (main-key) table stays undroppable.
+		if (info.type == AlterType::ALTER_TABLE &&
+		    info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::FOREIGN_KEY_CONSTRAINT) {
+			auto &fk_info = info.Cast<AlterForeignKeyInfo>();
+			if (fk_info.type == AlterForeignKeyType::AFT_DELETE) {
+				auto altered = set.GetEntry(transaction, name);
+				auto other = set.GetEntry(transaction, fk_info.fk_table);
+				auto dependency_manager = catalog.GetDependencyManager();
+				if (altered && other && dependency_manager) {
+					dependency_manager->RemoveDependencyBetween(transaction, *altered, *other);
+					dependency_manager->RemoveDependencyBetween(transaction, *other, *altered);
+				}
+			}
+		}
 	}
 }
 
@@ -383,6 +409,16 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 
 void DuckSchemaEntry::OnDropEntry(CatalogTransaction transaction, CatalogEntry &entry) {
 	if (!transaction.transaction) {
+		return;
+	}
+	if (entry.type == CatalogType::INDEX_ENTRY) {
+		auto &index = entry.Cast<IndexCatalogEntry>();
+		auto table = GetCatalogSet(CatalogType::TABLE_ENTRY).GetEntry(transaction, index.GetTableName());
+		if (!table || table->type != CatalogType::TABLE_ENTRY || !table->Cast<TableCatalogEntry>().IsDuckTable()) {
+			return;
+		}
+		auto &local_storage = LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>());
+		local_storage.DropIndex(table->Cast<TableCatalogEntry>().GetStorage(), index.oid);
 		return;
 	}
 	if (entry.type != CatalogType::TABLE_ENTRY) {

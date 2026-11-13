@@ -974,8 +974,10 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 			auto buffer_handle = buffer_manager.Allocate(MemoryTag::ART_INDEX, block_manager.get(), false);
 			auto block_handle = buffer_handle.GetBlockHandle();
 			auto data_ptr = buffer_handle.GetDataMutable();
+			auto allocation_size = data_info.allocation_sizes[j];
 
-			list.ReadElement<bool>(data_ptr, data_info.allocation_sizes[j]);
+			list.ReadElement<bool>(data_ptr, allocation_size);
+			memset(data_ptr + allocation_size, 0, buffer_handle.GetFileBuffer().Size() - allocation_size);
 
 			// For read-only mode, retain the transient block handle and release the pin held by the buffer handle. The
 			// buffer can then be evicted to temporary storage until the index is bound.
@@ -1432,7 +1434,7 @@ void WriteAheadLogDeserializer::ReplayRowGroupData() {
 			// Deleted index entries are removed when the replay transaction commits. Duplicates can temporarily
 			// exist, similar to tuple WAL replay.
 			auto error = indexes.Append(nullptr, chunk, NumericCast<row_t>(current_row_id),
-			                            IndexAppendMode::INSERT_DUPLICATES, optional_idx());
+			                            IndexAppendMode::INSERT_DUPLICATES, optional_idx(), nullptr);
 			if (error.HasError()) {
 				throw InternalException("Failed to append to index during ROW_GROUP_DATA WAL replay: %s",
 				                        error.Message());
