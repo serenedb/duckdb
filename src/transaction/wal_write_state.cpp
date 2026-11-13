@@ -77,6 +77,9 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			deserializer.End();
 
 			auto &alter_info = parse_info->Cast<AlterInfo>();
+			if (parent.type == CatalogType::INDEX_ENTRY && alter_info.type == AlterType::ALTER_TABLE) {
+				return;
+			}
 			log.WriteAlter(entry, alter_info);
 		} else {
 			switch (parent.type) {

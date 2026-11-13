@@ -1,0 +1,202 @@
+# name: test/sql/catalog/dependencies/test_concurrent_alter_index_creation.test
+# description: CREATE INDEX and an ALTER TABLE that changes the columns or the name of its table conflict at commit in either order, CREATE VIEW does not
+# group: [dependencies]
+
+statement ok
+CREATE TABLE t(a INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1), (2);
+
+# The ALTER commits first: the index, bound against the old columns, cannot commit.
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+CREATE INDEX i ON t(a);
+
+statement ok con1
+ALTER TABLE t ADD COLUMN b INTEGER;
+
+statement ok con1
+COMMIT;
+
+statement error con2
+COMMIT;
+----
+Catalog write-write conflict on create with "i": table "t" was altered by a concurrent transaction
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE index_name = 'i';
+----
+0
+
+query II
+SELECT * FROM t ORDER BY a;
+----
+1	NULL
+2	NULL
+
+# The index commits first: the ALTER, which did not see it, cannot commit.
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+CREATE INDEX i ON t(a);
+
+statement ok con1
+ALTER TABLE t RENAME COLUMN b TO c;
+
+statement ok con2
+COMMIT;
+
+statement error con1
+COMMIT;
+----
+Catalog write-write conflict on alter of "t": index "i" was created by a concurrent transaction
+
+query I
+SELECT sql FROM duckdb_indexes() WHERE index_name = 'i';
+----
+CREATE INDEX i ON t(a);
+
+query II
+SELECT a, b FROM t WHERE a = 2;
+----
+2	NULL
+
+# A view racing a column change of its table commits in either order.
+statement ok con2
+SET enable_view_dependencies=true;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+ALTER TABLE t ADD COLUMN d INTEGER;
+
+statement ok con2
+CREATE VIEW v1 AS SELECT a FROM t;
+
+statement ok con1
+COMMIT;
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+BEGIN;
+
+statement ok con2
+BEGIN;
+
+statement ok con1
+ALTER TABLE t ADD COLUMN e INTEGER;
+
+statement ok con2
+CREATE VIEW v2 AS SELECT a FROM t;
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+COMMIT;
+
+query IIII
+SELECT * FROM t ORDER BY a;
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+
+query II
+SELECT (SELECT sum(a) FROM v1), (SELECT sum(a) FROM v2);
+----
+3	3
+
+# A RENAME TABLE moves the indexes it sees: an index on the old name that it did not see makes it conflict at commit.
+statement ok
+CREATE TABLE r(a INTEGER);
+
+statement ok
+INSERT INTO r VALUES (1), (2);
+
+statement ok
+CREATE INDEX r_seen ON r(a);
+
+# The rename is in flight when the index is created.
+statement ok con1
+BEGIN;
+
+statement ok con1
+ALTER TABLE r RENAME TO r2;
+
+statement ok con2
+CREATE INDEX r_during ON r(a);
+
+statement error con1
+COMMIT;
+----
+Catalog write-write conflict on alter of "r": index "r_during" was created by a concurrent transaction
+
+# The index commits after the renaming transaction started, before the rename.
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM r;
+----
+2
+
+statement ok con2
+CREATE INDEX r_before ON r(a);
+
+statement ok con1
+ALTER TABLE r RENAME TO r2;
+
+statement error con1
+COMMIT;
+----
+Catalog write-write conflict on alter of "r": index "r_before" was created by a concurrent transaction
+
+query II
+SELECT index_name, table_name FROM duckdb_indexes() WHERE table_name IN ('r', 'r2') ORDER BY index_name;
+----
+r_before	r
+r_during	r
+r_seen	r
+
+# The index commits after the rename: its table is gone.
+statement ok con2
+BEGIN;
+
+statement ok con2
+CREATE INDEX r_after ON r(a);
+
+statement ok con1
+ALTER TABLE r RENAME TO r2;
+
+statement error con2
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject .* has been deleted.*
+
+query II
+SELECT index_name, table_name FROM duckdb_indexes() WHERE table_name IN ('r', 'r2') ORDER BY index_name;
+----
+r_before	r2
+r_during	r2
+r_seen	r2
+
+query I
+SELECT a FROM r2 WHERE a = 2;
+----
+2

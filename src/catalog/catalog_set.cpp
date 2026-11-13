@@ -470,16 +470,36 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 	return true;
 }
 
+static void DropLocalStorage(CatalogTransaction transaction, CatalogEntry &entry) {
+	if (!transaction.transaction) {
+		return;
+	}
+	if (entry.type == CatalogType::INDEX_ENTRY) {
+		LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>()).DropIndex(entry.oid);
+	} else if (entry.type == CatalogType::TABLE_ENTRY && entry.Cast<TableCatalogEntry>().IsDuckTable()) {
+		LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>())
+		    .DropTable(entry.Cast<DuckTableEntry>().GetStorage());
+	}
+}
+
 bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade,
                            bool allow_drop_internal) {
 	if (!DropDependencies(transaction, name, cascade, allow_drop_internal)) {
 		return false;
 	}
 	auto entry = GetEntry(transaction, name);
-	auto table_lock = entry ? LockTableStorage(*entry) : nullptr;
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
-	lock_guard<mutex> read_lock(catalog_lock);
-	return DropEntryInternal(transaction, name, allow_drop_internal);
+	{
+		auto table_lock = entry ? LockTableStorage(*entry) : nullptr;
+		lock_guard<mutex> write_lock(catalog.GetWriteLock());
+		lock_guard<mutex> read_lock(catalog_lock);
+		if (!DropEntryInternal(transaction, name, allow_drop_internal)) {
+			return false;
+		}
+	}
+	if (entry) {
+		DropLocalStorage(transaction, *entry);
+	}
+	return true;
 }
 
 bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool cascade, bool allow_drop_internal) {
@@ -522,6 +542,15 @@ void CatalogSet::VerifyCommitDrop(transaction_t commit_id, VisibilityBound visib
 
 void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry) {
 	VerifyCommitDrop(commit_id, visibility_bound, entry);
+}
+
+void CatalogSet::CommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &previous,
+                             CatalogEntry &altered) {
+	auto &duck_catalog = GetCatalog();
+	D_ASSERT(IsCommitted(commit_id));
+	CatalogTransaction commit_transaction(duck_catalog.GetDatabase(), MAX_TRANSACTION_ID,
+	                                      VisibilityBound::Before(commit_id));
+	duck_catalog.GetDependencyManager()->VerifyCommitAlter(commit_transaction, visibility_bound, previous, altered);
 }
 
 DuckCatalog &CatalogSet::GetCatalog() {
@@ -687,15 +716,15 @@ void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
 }
 
 void CatalogSet::Undo(CatalogEntry &entry) {
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
-	lock_guard<mutex> lock(catalog_lock);
-
 	// entry has to be restored
 	// and entry->parent has to be removed ("rolled back")
 
 	// i.e. we have to place (entry) as (entry->parent) again
 	auto &to_be_removed_node = entry.Parent();
 	to_be_removed_node.Rollback(entry);
+
+	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> lock(catalog_lock);
 
 	D_ASSERT(entry.name == to_be_removed_node.name);
 	if (!to_be_removed_node.HasParent()) {
