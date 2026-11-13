@@ -333,13 +333,14 @@ void DomainAnalysis::SummarizePassthrough(LogicalOperator &op, DomainInput &resu
 	}
 }
 
-static bool DomainScanHasIndex(LogicalGet &get) {
+static bool DomainScanHasIndex(ClientContext &context, LogicalGet &get) {
 	auto table = get.GetTable();
 	if (!table || !table->IsDuckTable()) {
 		return false;
 	}
 	auto &storage = table->Cast<DuckTableEntry>().GetStorage();
-	for (auto &index : storage.GetDataTableInfo()->GetIndexes().GetStorageInfo()) {
+	auto &dropped_indexes = LocalStorage::Get(context, storage.db).DroppedIndexes();
+	for (auto &index : storage.GetDataTableInfo()->GetIndexes().GetStorageInfo(dropped_indexes)) {
 		// Compound index scans are not supported.
 		if (index.column_set.size() == 1) {
 			return true;
@@ -366,7 +367,7 @@ void DomainAnalysis::Summarize(LogicalOperator &op) {
 	if (stats) {
 		result.maximum_rows = stats->max_cardinality;
 		result.stats = make_shared_ptr<RelationStats>(std::move(*stats));
-		if (op.type == LogicalOperatorType::LOGICAL_GET && DomainScanHasIndex(op.Cast<LogicalGet>())) {
+		if (op.type == LogicalOperatorType::LOGICAL_GET && DomainScanHasIndex(context, op.Cast<LogicalGet>())) {
 			result.indexed_scan_work += result.stats->cardinality.GetDouble();
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {

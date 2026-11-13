@@ -12,6 +12,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
@@ -228,6 +229,23 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 	serializer.WriteProperty(101, "table_pointer", pointer);
 	serializer.WriteProperty(102, "total_rows", total_rows);
 
+	unordered_set<idx_t> constraint_index_oids;
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type == ConstraintType::UNIQUE ||
+		    (constraint->type == ConstraintType::FOREIGN_KEY &&
+		     constraint->Cast<ForeignKeyConstraint>().info.IsAppendConstraint())) {
+			constraint_index_oids.insert(constraint->GetBackingIndexOid());
+		}
+	}
+	vector<idx_t> index_order;
+	for (const bool constraint_indexes : {true, false}) {
+		for (idx_t i = 0; i < index_infos.entries.size(); i++) {
+			if (constraint_index_oids.contains(index_infos.entries[i]->GetIndexOid()) == constraint_indexes) {
+				index_order.push_back(i);
+			}
+		}
+	}
+
 	if (debug_verify_blocks) {
 		for (const auto &index_info : index_infos.storage_infos) {
 			for (const auto &allocator : index_info->allocator_infos) {
@@ -241,16 +259,17 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 	// write empty block pointers for forwards compatibility
 	const vector<BlockPointer> compat_block_pointers;
 	serializer.WriteProperty(103, "index_pointers", compat_block_pointers);
-	serializer.WriteList(104, "index_storage_infos", index_infos.storage_infos.size(),
-	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(*index_infos.storage_infos[i]); });
+	serializer.WriteList(104, "index_storage_infos", index_order.size(), [&](Serializer::List &list, idx_t i) {
+		list.WriteElement(*index_infos.storage_infos[index_order[i]]);
+	});
 
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 		serializer.WriteProperty(105, "next_row_id", next_row_id);
 	}
 	if (table.ParentCatalog().UsesCatalogLog()) {
 		vector<idx_t> index_oids;
-		for (auto &entry : index_infos.entries) {
-			index_oids.push_back(CatalogIndexOid(table, *entry));
+		for (auto i : index_order) {
+			index_oids.push_back(CatalogIndexOid(table, *index_infos.entries[i]));
 		}
 		serializer.WriteProperty(16484, "index_oids", index_oids);
 	}

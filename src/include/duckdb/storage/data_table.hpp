@@ -216,7 +216,8 @@ public:
 
 	//! Remove the row identifiers from the indexes of the table added before the bound
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-	                       optional_idx checkpoint_id, VisibilityBound bound);
+	                       optional_idx checkpoint_id, VisibilityBound bound,
+	                       const unordered_set<idx_t> &dropped_indexes);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;
@@ -290,6 +291,7 @@ public:
 	void BindIndexes(ClientContext &context);
 	bool HasIndexes() const;
 	bool HasUniqueIndexes() const;
+	bool HasDeleteIndexes(ClientContext &context) const;
 	bool HasForeignKeyIndex(const vector<PhysicalIndex> &keys, ForeignKeyType type);
 	void SetIndexStorageInfo(vector<IndexStorageInfo> index_storage_info);
 	void VacuumIndexes();
@@ -301,7 +303,7 @@ public:
 	Identifier GetTableName() const;
 	void SetTableName(Identifier new_name);
 
-	TableStorageInfo GetStorageInfo() const;
+	TableStorageInfo GetStorageInfo(ClientContext &context) const;
 
 	idx_t GetRowGroupSize() const;
 
