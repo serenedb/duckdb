@@ -37,7 +37,8 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 		return std::move(*expanded);
 	}
 
-	GetStatementProperties().RegisterDBModify(table.catalog, context, DatabaseModificationType::DELETE_DATA);
+	GetStatementProperties().RegisterDBModify(table.GetStorageCatalog(context), context,
+	                                          DatabaseModificationType::DELETE_DATA);
 
 	// plan any tables from the various using clauses
 	if (!node.using_clauses.empty()) {
@@ -82,7 +83,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 
 	// Add columns to the scan to avoid fetching by row ID in PhysicalDelete:
 	// - If RETURNING: add all physical columns (for RETURNING projection)
-	// - Else if unique indexes exist: add only indexed columns (for delete index tracking)
+	// - Else if unique or foreign key indexes exist: add only indexed columns (for delete index tracking)
 	if (!node.returning_list.empty()) {
 		// Add all physical columns for RETURNING
 		if (is_duck_table) {
@@ -93,7 +94,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	} else if (is_duck_table) {
 		// Only optimize for DuckDB tables (not attached external tables like SQLite)
 		auto &storage = table.GetStorage();
-		if (storage.HasUniqueIndexes()) {
+		if (storage.HasDeleteIndexes(context)) {
 			BindDeleteIndexColumns(table, get, del->return_columns, del->expressions, get);
 		}
 	}

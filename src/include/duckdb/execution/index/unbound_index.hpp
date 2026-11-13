@@ -19,6 +19,7 @@ class BoundIndex;
 class ColumnDataCollection;
 class DataChunk;
 class IndexBinder;
+class IndexCatalogEntry;
 
 enum class BufferedIndexReplay : uint8_t { INSERT_ENTRY = 0, DEL_ENTRY = 1 };
 
@@ -87,6 +88,7 @@ public:
 
 public:
 	void ResetStorage() override;
+	void RemapColumnIds(const vector<column_t> &new_column_ids) override;
 
 	bool IsBound() const override {
 		return false;
@@ -119,8 +121,8 @@ public:
 	//! but all columns required by this index must be populated.
 	void BufferChunk(DataChunk &table_chunk, Vector &row_ids, BufferedIndexReplay replay_type);
 	//! Binds the index, or returns nullptr for an index with mismatched stored keys when those are skipped
-	unique_ptr<BoundIndex> Bind(IndexBinder &binder, const vector<LogicalType> &physical_column_types,
-	                            bool skip_mismatched_keys = false);
+	unique_ptr<BoundIndex> Bind(IndexBinder &binder, const IndexCatalogEntry &definition,
+	                            const vector<LogicalType> &physical_column_types, bool skip_mismatched_keys = false);
 	bool HasBufferedReplays() const {
 		return buffered_replays.HasBufferedReplays();
 	}

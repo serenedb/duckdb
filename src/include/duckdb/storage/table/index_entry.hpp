@@ -26,6 +26,7 @@ enum class VerifyExistenceType : uint8_t;
 enum class ForeignKeyType : uint8_t;
 
 class ConflictManager;
+class IndexCatalogEntry;
 class IndexEntry;
 class IndexBinder;
 class TableIndexList;
@@ -52,6 +53,7 @@ public:
 	//! Removes the delta of the given type and returns it
 	unique_ptr<BoundIndex> Take(IndexDeltaType type);
 	void Reset();
+	void RemapColumnIds(const vector<column_t> &column_ids);
 
 private:
 	const unique_ptr<BoundIndex> &GetPointer(IndexDeltaType type) const;
@@ -145,6 +147,7 @@ public:
 	                     optional_idx active_checkpoint);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
+	bool IsForeign() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
 	bool IsDeferred() const;
 	//! Returns whether the physical index matches the foreign key columns and role.
@@ -158,8 +161,8 @@ public:
 	//! Destroys the physical index.
 	void Retire();
 	//! Binds the unbound physical index without replacing it (nullptr for skipped mismatched keys).
-	unique_ptr<BoundIndex> Bind(IndexBinder &binder, const vector<LogicalType> &table_types,
-	                            bool skip_mismatched_keys = false);
+	unique_ptr<BoundIndex> Bind(IndexBinder &binder, const IndexCatalogEntry &definition,
+	                            const vector<LogicalType> &table_types, bool skip_mismatched_keys = false);
 	//! Replaces the unbound physical index with its bound representation.
 	void CommitBind(unique_ptr<BoundIndex> bound_index);
 	//! Verifies that rows can be appended to the bound physical index.
@@ -183,6 +186,8 @@ public:
 	void VerifyBuffers();
 	//! Returns a copy of the physical index's table storage metadata.
 	IndexInfo GetStorageInfo() const;
+	vector<column_t> GetColumnIds() const;
+	void RemapColumnIds(const vector<column_t> &column_ids);
 	//! Returns the in-memory size of the physical index, or zero if it is unbound.
 	idx_t GetInMemorySize() const;
 	//! Persist the index through the index writer and optionally returns a shadow index.
@@ -249,6 +254,7 @@ private:
 	friend class IndexReadHandle;
 	template <class>
 	friend class IndexWriteHandle;
+	friend class TableIndexList;
 	void InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 	                                    optional_ptr<TableIndexList> append_indexes) const;
 
@@ -261,6 +267,7 @@ private:
 	atomic<IndexBindState> bind_state;
 	//! The OID of this index (set when a build finishes)
 	atomic<idx_t> index_oid;
+	vector<idx_t> column_oids;
 	//! The commit an online build scanned through (0 if not built online)
 	const transaction_t last_commit;
 	//! Phase-fair lock protecting the physical index and all delta indexes owned by this entry.
