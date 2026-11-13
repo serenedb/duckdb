@@ -14,4 +14,10 @@ IndexCheckpointResult Index::Checkpoint(PartialBlockManager &partial_block_manag
 	throw NotImplementedException("Checkpoint not implemented for index type \"%s\"", GetIndexType());
 }
 
+void Index::RemapColumnIds(const vector<column_t> &new_column_ids) {
+	column_ids = new_column_ids;
+	column_id_set.clear();
+	column_id_set.insert(column_ids.begin(), column_ids.end());
+}
+
 } // namespace duckdb

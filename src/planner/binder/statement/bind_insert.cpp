@@ -35,7 +35,6 @@
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
-#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/bound_ref_wrapper.hpp"
@@ -722,7 +721,8 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		auto merge_into = GenerateMergeInto(node, table);
 		return Bind(*merge_into);
 	}
-	GetStatementProperties().RegisterDBModify(table.catalog, context, DatabaseModificationType::INSERT_DATA);
+	GetStatementProperties().RegisterDBModify(table.GetStorageCatalog(context), context,
+	                                          DatabaseModificationType::INSERT_DATA);
 
 	auto insert = make_uniq<LogicalInsert>(table, GenerateTableIndex());
 

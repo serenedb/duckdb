@@ -1,0 +1,76 @@
+# name: test/sql/index/art/create_drop/test_art_unseen_index_refuses_drop_column.test
+# description: An index that the transaction does not see refuses a column drop or type change that its columns do not follow
+# group: [create_drop]
+
+# an index that another transaction created and has not committed yet
+statement ok
+CREATE TABLE uncommitted(x INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO uncommitted VALUES (0, 1), (0, 2);
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+CREATE INDEX uncommitted_a ON uncommitted(a);
+
+statement error con1
+ALTER TABLE uncommitted DROP COLUMN x;
+----
+Catalog Error: Cannot drop this column: an index depends on a column after it!
+
+statement error con1
+ALTER TABLE uncommitted ALTER a SET TYPE BIGINT;
+----
+Catalog Error: Cannot change the type of this column: an index depends on it!
+
+statement ok con2
+COMMIT;
+
+query II
+SELECT x, a FROM uncommitted WHERE a = 2;
+----
+0	2
+
+# an index that another transaction committed after this transaction started
+statement ok
+CREATE TABLE later(x INTEGER, a INTEGER);
+
+statement ok
+INSERT INTO later VALUES (0, 1), (0, 2);
+
+statement ok con1
+SET default_transaction_invalidation_policy='SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM later;
+----
+2
+
+statement ok con2
+CREATE INDEX later_a ON later(a);
+
+statement error con1
+ALTER TABLE later DROP COLUMN x;
+----
+Catalog Error: Cannot drop this column: an index depends on a column after it!
+
+statement error con1
+ALTER TABLE later ALTER a SET TYPE BIGINT;
+----
+Catalog Error: Cannot change the type of this column: an index depends on it!
+
+statement ok con1
+ROLLBACK;
+
+statement ok con1
+SET default_transaction_invalidation_policy='ALL_ERRORS_INVALIDATE_TRANSACTION';
+
+query II
+SELECT x, a FROM later WHERE a = 2;
+----
+0	2

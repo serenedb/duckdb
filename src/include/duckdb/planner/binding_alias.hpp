@@ -22,6 +22,9 @@ struct BindingAlias {
 	//! Construct from an explicit catalog + (possibly nested) schema path + alias
 	BindingAlias(Identifier catalog, const vector<Identifier> &schema_path, Identifier alias);
 	explicit BindingAlias(const StandardEntry &entry);
+	//! The candidate table-qualification interpretations for a reference "[qualifiers...].table", in precedence order
+	//! (most top-level first): "catalog + schema path" before "schema path only".
+	static vector<BindingAlias> TableQualifications(const vector<Identifier> &names, idx_t table_index);
 
 	bool IsSet() const;
 	const Identifier &GetAlias() const;
