@@ -2,12 +2,118 @@
 # group: [dependencies]
 
 statement ok
-create table tbl(a varchar);
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
 
 statement ok
-create index idx on tbl(a);
+create table db.tbl(a varchar);
 
-statement error
-alter table tbl rename a to b;
+statement ok
+create index idx on db.tbl(a);
+
+statement ok
+insert into db.tbl values ('x');
+
+# an index over the column does not block renaming it: the index follows the column
+statement ok
+alter table db.tbl rename a to b;
+
+query I
+select sql from duckdb_indexes() where index_name='idx';
 ----
-Cannot alter entry "tbl" because there are entries that depend on it.
+CREATE INDEX idx ON tbl(b);
+
+# and it is still usable after a reload
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+statement ok
+insert into db.tbl values ('y');
+
+query I
+select b from db.tbl where b = 'x';
+----
+x
+
+# keys qualified with the schema or the catalog follow the renames too
+statement ok
+create table db.qual(a integer, b integer);
+
+statement ok
+create index qual_schema on db.qual(main.qual.a);
+
+statement ok
+create index qual_catalog on db.qual(db.main.qual.b);
+
+statement ok
+insert into db.qual values (1, 10), (2, 20);
+
+statement ok
+alter table db.qual rename to qual2;
+
+statement ok
+alter table db.qual2 rename a to c;
+
+statement ok
+alter table db.qual2 rename b to d;
+
+query II
+select index_name, sql from duckdb_indexes() where database_name = 'db' and table_name = 'qual2' order by index_name;
+----
+qual_catalog	CREATE INDEX qual_catalog ON qual2((db.main.qual2.d));
+qual_schema	CREATE INDEX qual_schema ON qual2((main.qual2.c));
+
+# a struct column named like the table is not a table qualifier: only renaming the column changes it
+statement ok
+create table db.s(s struct(n integer));
+
+statement ok
+create index s_field on db.s((s.n::VARCHAR));
+
+statement ok
+insert into db.s values ({'n': 1}), ({'n': 2});
+
+statement ok
+alter table db.s rename to s2;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 's_field';
+----
+CREATE INDEX s_field ON s2((CAST(s.n AS VARCHAR)));
+
+statement ok
+alter table db.s2 rename s to r;
+
+query I
+select sql from duckdb_indexes() where database_name = 'db' and index_name = 's_field';
+----
+CREATE INDEX s_field ON s2((CAST(r.n AS VARCHAR)));
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/rename_column_referenced_by_index.db' AS db;
+
+statement ok
+insert into db.qual2 values (3, 30);
+
+query II
+select c, d from db.qual2 where c = 2;
+----
+2	20
+
+query II
+select c, d from db.qual2 where d = 30;
+----
+3	30
+
+statement ok
+insert into db.s2 values ({'n': 3});
+
+query I
+select r.n from db.s2 where r.n::VARCHAR = '2';
+----
+2

@@ -524,6 +524,15 @@ void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_
 	VerifyCommitDrop(commit_id, visibility_bound, entry);
 }
 
+void CatalogSet::CommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &previous,
+                             CatalogEntry &altered) {
+	auto &duck_catalog = GetCatalog();
+	D_ASSERT(IsCommitted(commit_id));
+	CatalogTransaction commit_transaction(duck_catalog.GetDatabase(), MAX_TRANSACTION_ID,
+	                                      VisibilityBound::Before(commit_id));
+	duck_catalog.GetDependencyManager()->VerifyCommitAlter(commit_transaction, visibility_bound, previous, altered);
+}
+
 DuckCatalog &CatalogSet::GetCatalog() {
 	return catalog;
 }
@@ -687,15 +696,15 @@ void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
 }
 
 void CatalogSet::Undo(CatalogEntry &entry) {
-	lock_guard<mutex> write_lock(catalog.GetWriteLock());
-	lock_guard<mutex> lock(catalog_lock);
-
 	// entry has to be restored
 	// and entry->parent has to be removed ("rolled back")
 
 	// i.e. we have to place (entry) as (entry->parent) again
 	auto &to_be_removed_node = entry.Parent();
 	to_be_removed_node.Rollback(entry);
+
+	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	lock_guard<mutex> lock(catalog_lock);
 
 	D_ASSERT(entry.name == to_be_removed_node.name);
 	if (!to_be_removed_node.HasParent()) {

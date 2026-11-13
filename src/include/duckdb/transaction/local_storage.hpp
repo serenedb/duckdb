@@ -51,7 +51,7 @@ struct LocalStorageIndexes {
 class LocalTableStorage : public enable_shared_from_this<LocalTableStorage> {
 public:
 	// Create a new LocalTableStorage
-	explicit LocalTableStorage(Context &context, DataTable &table);
+	LocalTableStorage(Context &context, DataTable &table, const unordered_set<idx_t> &dropped_indexes);
 	//! Create the LocalTableStorage of the new version of a table from an ALTER TYPE: the storage of the old version
 	//! is not modified (it can still be in use), the new one shares what can be shared with it.
 	LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
@@ -120,11 +120,13 @@ public:
 	idx_t EstimatedSize() const;
 
 	//! Appends to the table's indexes at commit. A returned error means the indexes were restored.
-	ErrorData AppendToIndexes(DuckTransaction &transaction, TableAppendState &append_state);
+	ErrorData AppendToIndexes(DuckTransaction &transaction, TableAppendState &append_state,
+	                          const unordered_set<idx_t> &dropped_indexes);
 	//! Appends to the table at commit. A returned error means the table and its indexes were restored.
 	ErrorData AppendToTable(DuckTransaction &transaction, TableAppendState &append_state);
 	ErrorData AppendToIndexes(DuckTransaction &transaction, RowGroupCollection &source, TableIndexList &index_list,
-	                          const vector<LogicalType> &table_types, row_t &start_row);
+	                          const vector<LogicalType> &table_types, row_t &start_row,
+	                          optional_ptr<const unordered_set<idx_t>> dropped_indexes);
 	//! Removes the rows of this storage that were appended to the indexes of the table at [row_start, row_end)
 	ErrorData RevertAppendToIndexes(DuckTransaction &transaction, row_t row_start, row_t row_end);
 	void AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk);
@@ -170,12 +172,15 @@ public:
 	bool IsEmpty() const;
 	vector<reference<DataTable>> GetTables() const;
 	void InsertEntry(DataTable &table, shared_ptr<LocalTableStorage> entry);
+	void DropIndex(idx_t index_oid);
+	const unordered_set<idx_t> &DroppedIndexes() const;
 
 private:
 	mutable mutex table_storage_lock;
 	reference_map_t<const DataTable, shared_ptr<LocalTableStorage>> table_storage;
 	//! The old versions of the tables whose storage was replaced by an ALTER
 	reference_set_t<const DataTable> altered_tables;
+	unordered_set<idx_t> dropped_indexes;
 };
 
 //! The LocalStorage class holds appends that have not been committed yet
@@ -244,6 +249,8 @@ public:
 	idx_t EstimatedSize();
 
 	void DropTable(DataTable &table);
+	void DropIndex(DataTable &table, idx_t index_oid);
+	const unordered_set<idx_t> &DroppedIndexes() const;
 	bool Find(DataTable &table);
 	vector<reference<DataTable>> GetTables() const;
 
