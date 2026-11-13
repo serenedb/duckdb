@@ -90,6 +90,8 @@ public:
 	//! Scans all dependencies, returning pairs of (object, dependent)
 	void Scan(ClientContext &context,
 	          const std::function<void(CatalogEntry &, CatalogEntry &, const DependencyDependentFlags &)> &callback);
+	//! Removes the (dependent -> subject) dependency edge if present; one direction only, no-op when absent.
+	void RemoveDependencyBetween(CatalogTransaction transaction, CatalogEntry &dependent, CatalogEntry &subject);
 
 	void AddOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry);
 
@@ -132,8 +134,10 @@ private:
 	                  catalog_entry_vector_t &order, bool allow_internal);
 	void ReorderEntries(catalog_entry_vector_t &entries, CatalogTransaction transaction, bool allow_internal);
 	void AddObject(CatalogTransaction transaction, CatalogEntry &object, const LogicalDependencyList &dependencies);
-	void VerifyExistence(CatalogTransaction transaction, DependencyEntry &object);
+	void VerifyExistence(CatalogTransaction transaction, VisibilityBound visibility_bound, DependencyEntry &object);
 	void VerifyCommitDrop(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &object);
+	void VerifyCommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &previous,
+	                       CatalogEntry &altered);
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_set_t CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
 	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade);

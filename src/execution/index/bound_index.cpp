@@ -132,6 +132,11 @@ idx_t BoundIndex::GetInMemorySize() const {
 	return GetInMemorySize(state);
 }
 
+idx_t BoundIndex::GetAllocationSize() const {
+	IndexLock state(*this);
+	return GetAllocationSize(state);
+}
+
 void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result) const {
 	executor.Execute(input, result);
 }
@@ -145,6 +150,17 @@ unique_ptr<Expression> BoundIndex::CopyUnboundExpression(const idx_t index) cons
 	auto &expression = unbound_expressions[index];
 	D_ASSERT(expression);
 	return expression->Copy();
+}
+
+void BoundIndex::RemapColumnIds(const vector<column_t> &new_column_ids) {
+	IndexLock index_lock(*this);
+	Index::RemapColumnIds(new_column_ids);
+	bound_expressions.clear();
+	executor.ClearExpressions();
+	for (auto &expr : unbound_expressions) {
+		bound_expressions.push_back(BindExpression(expr->Copy()));
+		executor.AddExpression(*bound_expressions.back());
+	}
 }
 
 unique_ptr<Expression> BoundIndex::BindExpression(unique_ptr<Expression> root_expr) {

@@ -1,5 +1,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -8,6 +10,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -139,11 +142,50 @@ virtual_column_map_t DuckTableEntry::GetVirtualColumns() const {
 	return virtual_columns;
 }
 
+vector<column_t> DuckTableEntry::StorageColumnIds(const IndexCatalogEntry &index) const {
+	auto index_type = catalog.GetDatabase().config.GetIndexTypes().FindByName(index.index_type);
+	if (!index_type || !index_type->remaps_columns) {
+		return index.column_ids;
+	}
+	vector<column_t> storage_ids;
+	storage_ids.reserve(index.column_ids.size());
+	for (auto column_id : index.column_ids) {
+		storage_ids.push_back(columns.LogicalToPhysical(LogicalIndex(column_id)).index);
+	}
+	return storage_ids;
+}
+
+vector<idx_t> DuckTableEntry::SyncIndexColumnLayout(DataTableInfo &info, const ColumnList &columns,
+                                                    vector<idx_t> &logical_oids) {
+	vector<idx_t> physical_oids;
+	for (auto &column : columns.Logical()) {
+		logical_oids.push_back(column.CatalogOid());
+	}
+	for (auto &column : columns.Physical()) {
+		physical_oids.push_back(column.CatalogOid());
+	}
+	return info.SetIndexColumnLayout(logical_oids, std::move(physical_oids));
+}
+
+static void AssignCatalogOids(Catalog &catalog, ColumnList &columns) {
+	auto &manager = catalog.GetDatabase().GetDatabaseManager();
+	const bool assign = catalog.Compatibility() == SqlCompatibility::POSTGRES;
+	for (idx_t i = 0; i < columns.LogicalColumnCount(); i++) {
+		auto &column = columns.GetColumnMutable(LogicalIndex(i));
+		if (column.CatalogOid()) {
+			manager.ClaimOid(column.CatalogOid());
+		} else if (assign) {
+			column.SetCatalogOid(manager.NextOid());
+		}
+	}
+}
+
 DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, BoundCreateTableInfo &info,
                                shared_ptr<DataTable> inherited_storage, shared_ptr<CatalogSet> inherited_triggers)
     : TableCatalogEntry(catalog, schema, info.Base()), columns(std::move(info.Base().columns)),
       storage(std::move(inherited_storage)), triggers(std::move(inherited_triggers)),
       column_dependency_manager(std::move(info.column_dependency_manager)) {
+	AssignCatalogOids(catalog, columns);
 	if (!triggers) {
 		triggers = make_shared_ptr<CatalogSet>(catalog);
 	}
@@ -163,6 +205,8 @@ DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, Bou
 	}
 	storage = make_shared_ptr<DataTable>(catalog.GetAttached(), StorageManager::Get(catalog).GetTableIOManager(&info),
 	                                     schema.GetSchemaPath(), name, std::move(column_defs), std::move(info.data));
+	vector<idx_t> logical_oids;
+	SyncIndexColumnLayout(*storage->GetDataTableInfo(), columns, logical_oids);
 
 	// Create the unique indexes for the UNIQUE, PRIMARY KEY, and FOREIGN KEY constraints.
 	idx_t indexes_idx = 0;
@@ -306,6 +350,42 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(CatalogTransaction transacti
 	return AddForeignKeyConstraint(foreign_key_constraint_info);
 }
 
+// The indexes over a table keep the table and its columns by name: in their key expressions, in their
+// dependency list and in the CREATE INDEX SQL. All three are read back when the database is loaded, so a
+// rename has to reach them as well - otherwise the index only resolves until the next restart.
+static void UpdateDependentIndexes(ClientContext &context, DuckTableEntry &table,
+                                   const std::function<void(DuckIndexEntry &)> &update) {
+	auto &data_table_info = table.GetStorage().GetDataTableInfo();
+	table.schema.Scan(context, CatalogType::INDEX_ENTRY, [&](CatalogEntry &entry) {
+		auto &index = entry.Cast<DuckIndexEntry>();
+		if (RefersToSameObject(index.GetDataTableInfo(), *data_table_info)) {
+			update(index);
+			index.sql = index.GetInfo()->ToString();
+		}
+	});
+}
+
+static void RewriteIndexExpressions(DuckIndexEntry &index, const std::function<void(ParsedExpression &)> &rewrite) {
+	for (auto &expr : index.expressions) {
+		rewrite(*expr);
+	}
+	for (auto &expr : index.parsed_expressions) {
+		rewrite(*expr);
+	}
+}
+
+static void RewriteIndexDependencies(DuckIndexEntry &index, const Identifier &old_name, const Identifier &new_name) {
+	LogicalDependencyList updated;
+	for (auto &dependency : index.dependencies.Set()) {
+		auto renamed = dependency;
+		if (renamed.entry.type == CatalogType::TABLE_ENTRY && renamed.entry.name == old_name) {
+			renamed.entry.name = new_name;
+		}
+		updated.AddDependency(renamed);
+	}
+	index.dependencies = std::move(updated);
+}
+
 unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
 	D_ASSERT(!internal);
 
@@ -332,6 +412,24 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 		auto &rename_info = table_info.Cast<RenameTableInfo>();
 		auto copied_table = Copy(context);
 		copied_table->name = rename_info.new_table_name;
+		auto old_table_name = name;
+		auto &new_table_name = rename_info.new_table_name;
+		// the storage carries the name the index definitions are regenerated with, so rename it first
+		storage->SetTableName(new_table_name);
+		UpdateDependentIndexes(context, *this, [&](DuckIndexEntry &index) {
+			RewriteIndexExpressions(index, [&](ParsedExpression &expr) {
+				ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
+				    expr, [&](ColumnRefExpression &colref) {
+					    auto &names = colref.ColumnNamesMutable();
+					    for (idx_t i = 0; i + 1 < names.size(); i++) {
+						    if (names[i] == old_table_name) {
+							    names[i] = new_table_name;
+						    }
+					    }
+				    });
+			});
+			RewriteIndexDependencies(index, old_table_name, new_table_name);
+		});
 		return copied_table;
 	}
 	case AlterTableType::ADD_COLUMN: {
@@ -442,6 +540,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 	if (rename_idx.index == COLUMN_IDENTIFIER_ROW_ID) {
 		throw CatalogException("Cannot rename rowid column");
 	}
+	UpdateDependentIndexes(context, *this, [&](DuckIndexEntry &index) {
+		RewriteIndexExpressions(index, [&](ParsedExpression &expr) { RenameExpression(expr, info); });
+	});
 	auto create_info = make_uniq<CreateTableInfo>(schema, name);
 	create_info->temporary = temporary;
 	create_info->comment = comment;
@@ -576,6 +677,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 
 	info.new_column.SetOid(columns.LogicalColumnCount());
 	info.new_column.SetStorageOid(columns.PhysicalColumnCount());
+	if (!info.new_column.CatalogOid() && catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+		info.new_column.SetCatalogOid(catalog.GetDatabase().GetDatabaseManager().NextOid());
+	}
 	auto col = info.new_column.Copy();
 
 	create_info->columns.AddColumn(std::move(col));
@@ -886,11 +990,20 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveColumn(ClientContext &context, Re
 
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
 	SetAlterDependencies(*bound_create_info, info);
-	if (columns.GetColumn(LogicalIndex(removed_index)).Generated()) {
+	vector<idx_t> removed_physical;
+	for (auto &col : columns.Physical()) {
+		if (col.Logical() == removed_index || removed_columns.contains(col.Logical())) {
+			removed_physical.push_back(col.Physical().index);
+		}
+	}
+	if (removed_physical.empty()) {
 		return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 	}
-	auto new_storage =
-	    make_shared_ptr<DataTable>(context, *storage, columns.LogicalToPhysical(LogicalIndex(removed_index)).index);
+	std::sort(removed_physical.rbegin(), removed_physical.rend());
+	auto new_storage = storage;
+	for (auto physical : removed_physical) {
+		new_storage = make_shared_ptr<DataTable>(context, *new_storage, physical);
+	}
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
 }
 
@@ -1355,7 +1468,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(ClientContext 
 		auto constraint = constraints[i]->Copy();
 		if (constraint->type == ConstraintType::FOREIGN_KEY) {
 			ForeignKeyConstraint &fk = constraint->Cast<ForeignKeyConstraint>();
-			if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE && fk.info.table == info.fk_table) {
+			// Symmetric removal: drops the PK-side back-reference when applied
+			// to the main-key table, and the FK constraint itself when applied
+			// to the referencing table.
+			if (fk.info.table == info.fk_table) {
 				continue;
 			}
 		}

@@ -5,6 +5,7 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/helper.hpp"
@@ -14,8 +15,11 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parser/constraints/list.hpp"
@@ -115,23 +119,55 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
-	// prevent any new tuples from being added to the parent
 	auto &local_storage = LocalStorage::Get(context, db);
+
+	// Bind all indexes.
+	info->BindIndexes(context);
+
+	// prevent any new tuples from being added to the parent
 	lock_guard<mutex> parent_lock(parent.append_lock);
 
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
 
-	// Bind all indexes.
-	info->BindIndexes(context);
+	struct IndexColumns {
+		Identifier name;
+		bool entry_backed;
+		bool remaps_columns;
+		unordered_set<column_t> column_ids;
+	};
+	auto &index_catalog = db.GetCatalog();
+	const bool stable_column_ids = index_catalog.Compatibility() == SqlCompatibility::POSTGRES;
+	auto &index_types = db.GetDatabase().config.GetIndexTypes();
+	vector<IndexColumns> index_columns;
+	for (auto index_entry : info->indexes.IndexEntries()) {
+		auto index_info = index_entry->GetStorageInfo();
+		auto index_type = index_types.FindByName(index_entry->GetIndexType());
+		index_columns.push_back(
+		    {index_entry->GetName(), !index_info.is_unique && !index_info.is_primary && !index_info.is_foreign,
+		     stable_column_ids && index_type && index_type->remaps_columns, std::move(index_info.column_set)});
+	}
 
 	// first check if there are any indexes that exist that point to the removed column
-	for (const auto column_id : info->indexes.GetIndexedColumns()) {
-		if (column_id == removed_column) {
-			throw CatalogException("Cannot drop this column: an index depends on it!");
-		} else if (column_id > removed_column) {
-			throw CatalogException("Cannot drop this column: an index depends on a column after it!");
+	auto catalog_transaction = index_catalog.GetCatalogTransaction(context);
+	auto schema = index_catalog.GetSchema(catalog_transaction, info->GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
+	for (auto &index : index_columns) {
+		if (schema) {
+			EntryLookupInfo lookup_info(CatalogType::INDEX_ENTRY, index.name);
+			auto lookup = schema->LookupEntryDetailed(catalog_transaction, lookup_info);
+			const bool dropped = lookup.reason == CatalogSet::EntryLookup::FailureReason::DELETED;
+			if (dropped || (index.entry_backed && !lookup.result)) {
+				continue;
+			}
+		}
+		for (auto column_id : index.column_ids) {
+			if (column_id == removed_column) {
+				throw CatalogException("Cannot drop this column: an index depends on it!");
+			} else if (column_id > removed_column && !index.remaps_columns) {
+				throw CatalogException(Exception::InitializeExtraInfo("UNSUPPORTED", optional_idx()),
+				                       "Cannot drop this column: an index depends on a column after it!");
+			}
 		}
 	}
 
@@ -143,7 +179,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 	for (idx_t i = 0; i < column_definitions.size(); i++) {
 		auto &col = column_definitions[i];
 		col.SetOid(i);
-		if (col.Generated()) {
+		if (col.Category() == TableColumnType::GENERATED_VIRTUAL) {
 			continue;
 		}
 		col.SetStorageOid(storage_idx++);
@@ -185,14 +221,15 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	auto &transaction = DuckTransaction::Get(context, db);
 	auto &local_storage = LocalStorage::Get(transaction);
+
+	// Bind all indexes.
+	info->BindIndexes(context);
+
 	// prevent any tuples from being added to the parent
 	lock_guard<mutex> parent_lock(parent.append_lock);
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
-
-	// Bind all indexes.
-	info->BindIndexes(context);
 
 	// first check if there are any indexes that exist that point to the changed column
 	for (const auto column_id : info->indexes.GetIndexedColumns()) {
@@ -344,7 +381,7 @@ void DataTable::Scan(DuckTransaction &transaction, DataChunk &result, TableScanS
 }
 
 bool DataTable::CreateIndexScan(TableScanState &state, DataChunk &result) {
-	return state.table_state.Scan(result, TableScanType::TABLE_SCAN_OMIT_PERMANENTLY_DELETED);
+	return state.table_state.Scan(result, TableScanType::TABLE_SCAN_COMMITTED_ROWS);
 }
 
 //===--------------------------------------------------------------------===//
@@ -366,8 +403,41 @@ bool DataTable::HasUniqueIndexes() const {
 	return info->indexes.HasUniqueIndexes();
 }
 
+bool DataTable::HasDeleteIndexes() const {
+	return info->indexes.HasDeleteIndexes();
+}
+
 void DataTable::AddIndex(unique_ptr<Index> index, idx_t index_oid) {
 	info->indexes.AddIndex(std::move(index), index_oid, ConstraintCheckMode::DEFAULT);
+}
+
+shared_ptr<IndexEntry> DataTable::AddBuiltIndex(DuckTransaction &transaction, unique_ptr<BoundIndex> index,
+                                                idx_t index_oid, ConstraintCheckMode check_mode, idx_t built_row_end) {
+	lock_guard<mutex> lock(append_lock);
+	auto row_end = row_groups->GetNextRowId();
+	if (row_end > built_row_end) {
+		row_t row_data[STANDARD_VECTOR_SIZE];
+		Vector row_identifiers(LogicalType::ROW_TYPE, data_ptr_cast(row_data), STANDARD_VECTOR_SIZE);
+		auto current_row = built_row_end;
+		ScanTableSegment(transaction, built_row_end, row_end - built_row_end, [&](DataChunk &chunk) {
+			auto row_id_writer = FlatVector::Writer<row_t>(row_identifiers, chunk.size());
+			for (idx_t i = 0; i < chunk.size(); i++) {
+				row_id_writer.WriteValue(NumericCast<row_t>(current_row + i));
+			}
+			IndexAppendInfo append_info;
+			auto error = index->Append(chunk, row_identifiers, append_info);
+			if (error.HasError()) {
+				error.Throw();
+			}
+			current_row += chunk.size();
+		});
+		auto error = index->FinishAppend();
+		if (error.HasError()) {
+			error.Throw();
+		}
+	}
+	return info->indexes.AddIndex(std::move(index), index_oid, check_mode,
+	                              DuckTransactionManager::Get(db).GetLastCommit());
 }
 
 bool DataTable::HasForeignKeyIndex(const vector<PhysicalIndex> &keys, ForeignKeyType type) {
@@ -435,8 +505,9 @@ void DataTable::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t sta
 	row_groups->CleanupAppend(lowest_visibility_bound, start, count);
 }
 
-bool DataTable::IndexNameIsUnique(const string &name) {
-	return info->indexes.NameIsUnique(name);
+bool DataTable::IndexNameIsUnique(const string &name, optional_ptr<const unordered_set<idx_t>> dropped,
+                                  optional_idx replaced) {
+	return info->indexes.NameIsUnique(name, dropped, replaced);
 }
 
 Identifier DataTableInfo::GetSchemaName() {
@@ -455,6 +526,27 @@ Identifier DataTableInfo::GetTableName() {
 void DataTableInfo::SetTableName(Identifier name) {
 	lock_guard<mutex> l(name_lock);
 	table = std::move(name);
+}
+
+static bool HasStableColumnOids(const vector<idx_t> &column_oids) {
+	return !column_oids.empty() &&
+	       std::all_of(column_oids.begin(), column_oids.end(), [](idx_t column_oid) { return column_oid != 0; });
+}
+
+vector<idx_t> DataTableInfo::SetIndexColumnLayout(vector<idx_t> logical_column_oids,
+                                                  vector<idx_t> physical_column_oids) {
+	auto previous_logical = std::move(index_logical_column_oids);
+	auto previous_physical = std::move(index_physical_column_oids);
+	index_logical_column_oids = std::move(logical_column_oids);
+	index_physical_column_oids = std::move(physical_column_oids);
+	if (!HasStableColumnOids(previous_physical) || !HasStableColumnOids(index_physical_column_oids)) {
+		return {};
+	}
+	if (previous_physical != index_physical_column_oids) {
+		indexes.SyncColumnLayout(db.GetDatabase().config.GetIndexTypes(), previous_physical,
+		                         index_physical_column_oids);
+	}
+	return previous_logical;
 }
 
 Identifier DataTable::GetTableName() const {
@@ -589,8 +681,8 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 	}
 }
 
-static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
-                                  CheckConstraint &check) {
+static void VerifyCheckConstraintExpression(ClientContext &context, TableCatalogEntry &table, Expression &expr,
+                                            DataChunk &chunk, const string &check_text) {
 	ExpressionExecutor executor(context, expr);
 	Vector result(LogicalType::INTEGER);
 	try {
@@ -598,18 +690,22 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
 		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Error: %s)", table.name,
-		                          check.ToString(), error.RawMessage());
+		                          check_text, error.RawMessage());
 	} catch (...) {
 		// LCOV_EXCL_START
 		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)", table.name,
-		                          check.ToString());
+		                          check_text);
 	} // LCOV_EXCL_STOP
 	for (auto entry : result.Values<int32_t>()) {
 		if (entry.IsValid() && entry.GetValue() == 0) {
-			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
-			                          check.ToString());
+			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name, check_text);
 		}
 	}
+}
+
+static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
+                                  CheckConstraint &check) {
+	VerifyCheckConstraintExpression(context, table, expr, chunk, check.ToString());
 }
 
 static idx_t FirstMissingMatch(ConflictManager &manager, const idx_t count) {
@@ -829,13 +925,23 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 	}
 
 	if (HasUniqueIndexes()) {
-		info->indexes.VerifyUniqueIndexes(storage ? &storage->delete_indexes : nullptr, chunk, manager);
+		info->indexes.VerifyUniqueIndexes(storage ? &storage->delete_indexes : nullptr, chunk, manager,
+		                                  LocalStorage::Get(context, db).DroppedIndexes());
 	}
 
 	auto &constraints = table.GetConstraints();
 	for (idx_t i = 0; i < constraint_state.bound_constraints.size(); i++) {
-		auto &base_constraint = constraints[i];
 		auto &constraint = constraint_state.bound_constraints[i];
+		if (i >= constraints.size()) {
+			// Engine-supplied extra constraints carry no parsed counterpart in
+			// this entry (e.g. a facade catalog enforcing its own checks
+			// through a delegated table); they are always CHECK constraints.
+			auto &bound_check = constraint->Cast<BoundCheckConstraint>();
+			VerifyCheckConstraintExpression(context, table, *bound_check.expression, chunk,
+			                                "CHECK(" + bound_check.expression->ToString() + ")");
+			continue;
+		}
+		auto &base_constraint = constraints[i];
 		switch (base_constraint->type) {
 		case ConstraintType::NOT_NULL: {
 			auto &bound_not_null = constraint->Cast<BoundNotNullConstraint>();
@@ -1429,8 +1535,20 @@ void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &c
 	auto &constraints = table.GetConstraints();
 	auto &bound_constraints = state.bound_constraints;
 	for (idx_t constr_idx = 0; constr_idx < bound_constraints.size(); constr_idx++) {
-		auto &base_constraint = constraints[constr_idx];
 		auto &constraint = bound_constraints[constr_idx];
+		if (constr_idx >= constraints.size()) {
+			// Engine-supplied extra constraints carry no parsed counterpart in
+			// this entry (e.g. a facade catalog enforcing its own checks
+			// through a delegated table); they are always CHECK constraints.
+			auto &bound_check = constraint->Cast<BoundCheckConstraint>();
+			DataChunk mock_chunk;
+			if (CreateMockChunk(table, column_ids, bound_check.bound_columns, chunk, mock_chunk)) {
+				VerifyCheckConstraintExpression(context, table, *bound_check.expression, mock_chunk,
+				                                "CHECK(" + bound_check.expression->ToString() + ")");
+			}
+			continue;
+		}
+		auto &base_constraint = constraints[constr_idx];
 		switch (constraint->type) {
 		case ConstraintType::NOT_NULL: {
 			auto &bound_not_null = constraint->Cast<BoundNotNullConstraint>();

@@ -15,6 +15,7 @@
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/storage/index.hpp"
 #include "duckdb/storage/storage_lock.hpp"
+#include "duckdb/transaction/transaction_data.hpp"
 
 #include <functional>
 #include <memory>
@@ -45,6 +46,7 @@ public:
 	ErrorData MergeCheckpointDeltas(BoundIndex &index);
 	void MarkWritten(optional_idx checkpoint_id);
 	void Reset();
+	void RemapColumnIds(const vector<column_t> &column_ids);
 
 private:
 	const unique_ptr<BoundIndex> &GetPointer(IndexDeltaType type) const;
@@ -112,7 +114,8 @@ private:
 //! The IndexEntry provides a stable logical identity which refers to an interchangeable snapshot of an index.
 class IndexEntry : public enable_shared_from_this<IndexEntry> {
 public:
-	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
+	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode,
+	           transaction_t built_through = 0);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete and checkpoint indexes where required.
@@ -125,8 +128,12 @@ public:
 	//! Applies a removal or removal rollback to the physical index and its deltas.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                     optional_idx active_checkpoint);
+	bool ServesSnapshot(const SnapshotView &view) const {
+		return view.Sees(built_through);
+	}
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
+	bool IsForeign() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
 	bool IsDeferred() const;
 	//! Returns whether the physical index matches the foreign key columns and role.
@@ -164,6 +171,8 @@ public:
 	void VerifyBuffers();
 	//! Returns a copy of the physical index's table storage metadata.
 	IndexInfo GetStorageInfo() const;
+	vector<column_t> GetColumnIds() const;
+	void RemapColumnIds(const vector<column_t> &column_ids);
 	//! Returns the in-memory size of the physical index, or zero if it is unbound.
 	idx_t GetInMemorySize() const;
 	//! Serializes the physical index for a checkpoint.
@@ -203,18 +212,21 @@ private:
 	friend class IndexReadHandle;
 	template <class>
 	friend class IndexWriteHandle;
+	friend class TableIndexList;
 	void InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 	                                    optional_ptr<TableIndexList> append_indexes) const;
 
 	atomic<IndexBindState> bind_state;
 	//! The OID of this index.
 	const idx_t index_oid;
+	vector<idx_t> column_oids;
 	//! Phase-fair lock protecting the physical index and all delta indexes owned by this entry.
 	mutable StorageLock lock;
 	//! The physical index owned by this stable logical entry.
 	unique_ptr<Index> owned_index;
 	//! Whether the enforced constraint is deferred. Derived from the catalog constraint, not serialized.
 	const ConstraintCheckMode check_mode;
+	const transaction_t built_through;
 	IndexDeltas deltas;
 };
 
