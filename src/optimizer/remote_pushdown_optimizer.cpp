@@ -1795,6 +1795,9 @@ void RemotePushdownOptimizer::StripCatalogName(CreateInfo &info, const Identifie
 		for (auto &expr : index_info.expressions) {
 			StripCatalogName(*expr, catalog_name);
 		}
+		if (index_info.where_clause) {
+			StripCatalogName(*index_info.where_clause, catalog_name);
+		}
 		break;
 	}
 	case CatalogType::MACRO_ENTRY:

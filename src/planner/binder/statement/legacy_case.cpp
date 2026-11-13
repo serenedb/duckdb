@@ -107,6 +107,9 @@ void LegacyCase::Normalize(Catalog &catalog, CreateInfo &info) {
 		for (auto &expr : index.parsed_expressions) {
 			RewriteSimpleCases(*expr);
 		}
+		if (index.where_clause) {
+			RewriteSimpleCases(*index.where_clause);
+		}
 		break;
 	}
 	case CatalogType::TRIGGER_ENTRY:

@@ -1,0 +1,41 @@
+# name: test/sql/catalog/dependencies/test_cascade_drop_appended_rows.test
+# description: A table that a CASCADE drops discards the rows its transaction appended, as a plain DROP TABLE does
+# group: [dependencies]
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TABLE s.t(a INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE kept(a INTEGER PRIMARY KEY);
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO s.t VALUES (1);
+
+statement ok con1
+INSERT INTO kept VALUES (1);
+
+# the same key committed meanwhile would fail the commit of the appended rows
+statement ok con2
+INSERT INTO s.t VALUES (1);
+
+statement ok con1
+DROP SCHEMA s CASCADE;
+
+statement ok con1
+COMMIT;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE schema_name = 's';
+----
+0
+
+query I
+SELECT a FROM kept;
+----
+1

@@ -255,6 +255,7 @@ struct RemoveColumnInfo : public AlterTableInfo {
 	bool if_column_exists;
 	//! Whether or not the column should be removed if a dependency conflict arises (used by GENERATED columns)
 	bool cascade;
+	vector<Identifier> dropped_indexes;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;

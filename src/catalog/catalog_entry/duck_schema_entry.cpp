@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -61,8 +62,17 @@ static void FindForeignKeyInformation(TableCatalogEntry &table, AlterForeignKeyT
 			fk_arrays.push_back(make_uniq<AlterForeignKeyInfo>(std::move(alter_data), name, fk.pk_columns,
 			                                                   fk.fk_columns, fk.info.pk_keys, fk.info.fk_keys,
 			                                                   alter_fk_type));
-		} else if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE &&
-		           alter_fk_type == AlterForeignKeyType::AFT_DELETE) {
+		}
+	}
+}
+
+static void VerifyNotReferencedByForeignKey(TableCatalogEntry &table) {
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &fk = constraint->Cast<ForeignKeyConstraint>();
+		if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE) {
 			throw CatalogException("Could not drop the table because this table is main key table of the table %s",
 			                       fk.info.table);
 		}
@@ -166,23 +176,18 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 
 bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogEntry &entry, const Identifier &name,
                                         bool cascade, bool allow_drop_internal) {
-	vector<unique_ptr<AlterForeignKeyInfo>> fk_arrays;
 	if (entry.type == CatalogType::TABLE_ENTRY) {
-		// if there is a foreign key constraint, get that information
-		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
+		VerifyNotReferencedByForeignKey(entry.Cast<TableCatalogEntry>());
 	}
+	return GetCatalogSet(entry.type).DropEntry(transaction, name, cascade, allow_drop_internal);
+}
 
-	OnDropEntry(transaction, entry);
-	auto &set = GetCatalogSet(entry.type);
-	if (!set.DropEntry(transaction, name, cascade, allow_drop_internal)) {
-		return false;
-	}
-
-	// remove the foreign key constraint in main key table if main key table's name is valid
+void DuckSchemaEntry::RemoveForeignKeyReferences(CatalogTransaction transaction, TableCatalogEntry &table) {
+	vector<unique_ptr<AlterForeignKeyInfo>> fk_arrays;
+	FindForeignKeyInformation(table, AlterForeignKeyType::AFT_DELETE, fk_arrays);
 	for (auto &fk_info : fk_arrays) {
 		Alter(transaction, *fk_info);
 	}
-	return true;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
@@ -334,6 +339,31 @@ void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		if (!set.AlterEntry(transaction, name, info)) {
 			throw CatalogException::MissingEntry(type, name, string());
 		}
+		if (info.type == AlterType::ALTER_TABLE &&
+		    info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::REMOVE_COLUMN &&
+		    info.bind_mode != AlterBindMode::SKIP_BINDING) {
+			for (auto &index : info.Cast<RemoveColumnInfo>().dropped_indexes) {
+				DropInfo drop;
+				drop.type = CatalogType::INDEX_ENTRY;
+				drop.SetQualifiedName(GetQualifiedName(index));
+				DropEntry(transaction.GetContext(), drop);
+			}
+		}
+		// Detaching a foreign-key pair must also remove the dependency edge
+		// registered at CREATE, or the referenced (main-key) table stays undroppable.
+		if (info.type == AlterType::ALTER_TABLE &&
+		    info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::FOREIGN_KEY_CONSTRAINT) {
+			auto &fk_info = info.Cast<AlterForeignKeyInfo>();
+			if (fk_info.type == AlterForeignKeyType::AFT_DELETE) {
+				auto altered = set.GetEntry(transaction, name);
+				auto other = set.GetEntry(transaction, fk_info.fk_table);
+				auto dependency_manager = catalog.GetDependencyManager();
+				if (altered && other && dependency_manager) {
+					dependency_manager->RemoveDependencyBetween(transaction, *altered, *other);
+					dependency_manager->RemoveDependencyBetween(transaction, *other, *altered);
+				}
+			}
+		}
 	}
 }
 
@@ -379,19 +409,6 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 	                       info.allow_drop_internal)) {
 		throw InternalException("Could not drop element because of an internal error");
 	}
-}
-
-void DuckSchemaEntry::OnDropEntry(CatalogTransaction transaction, CatalogEntry &entry) {
-	if (!transaction.transaction) {
-		return;
-	}
-	if (entry.type != CatalogType::TABLE_ENTRY) {
-		return;
-	}
-	// if we have transaction local insertions for this table - clear them
-	auto &table_entry = entry.Cast<TableCatalogEntry>();
-	auto &local_storage = LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>());
-	local_storage.DropTable(table_entry.GetStorage());
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::LookupEntry(CatalogTransaction transaction,
