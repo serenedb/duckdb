@@ -90,6 +90,8 @@ public:
 	//! Scans all dependencies, returning pairs of (object, dependent)
 	void Scan(ClientContext &context,
 	          const std::function<void(CatalogEntry &, CatalogEntry &, const DependencyDependentFlags &)> &callback);
+	//! Removes the (dependent -> subject) dependency edge if present; one direction only, no-op when absent.
+	void RemoveDependencyBetween(CatalogTransaction transaction, CatalogEntry &dependent, CatalogEntry &subject);
 
 	void AddOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry);
 
@@ -135,6 +137,8 @@ private:
 	void VerifyExistence(CatalogTransaction transaction, CatalogTransaction snapshot_transaction,
 	                     DependencyEntry &object);
 	void VerifyCommitDrop(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &object);
+	void VerifyCommitAlter(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &previous,
+	                       CatalogEntry &altered);
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_set_t CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
 	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade);

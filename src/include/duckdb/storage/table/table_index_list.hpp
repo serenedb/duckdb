@@ -63,33 +63,39 @@ public:
 	//! Returns the number of indexes that are not being built
 	idx_t CountBuiltIndexes() const;
 	//! Initializes the transaction-local delete and append indexes.
-	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
+	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes,
+	                            optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Appends a chunk to all index entries.
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
 	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
-	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
-	ErrorData FinishAppend();
-	//! Reverts an append to all index entries.
-	void RevertAppend(DataChunk &chunk, Vector &row_ids);
+	                 IndexAppendMode append_mode, optional_idx active_checkpoint,
+	                 optional_ptr<const unordered_set<idx_t>> dropped_indexes);
+	ErrorData FinishAppend(optional_ptr<const unordered_set<idx_t>> dropped_indexes);
+	//! Reverts an append to the index entries that are not dropped.
+	void RevertAppend(DataChunk &chunk, Vector &row_ids, optional_ptr<const unordered_set<idx_t>> dropped_indexes);
 	//! Reverts an append with generated row IDs starting at row_start.
-	void RevertAppend(DataChunk &chunk, row_t row_start);
+	void RevertAppend(DataChunk &chunk, row_t row_start, optional_ptr<const unordered_set<idx_t>> dropped_indexes);
 	//! Appends deleted rows to all unique indexes.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the index entries added before the bound.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                       optional_idx active_checkpoint = optional_idx(),
-	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	                       optional_idx active_checkpoint, VisibilityBound bound,
+	                       optional_ptr<const unordered_set<idx_t>> dropped_indexes);
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
+	void RemoveIndexesOnColumn(column_t column_id, const unordered_set<idx_t> &dropped_with_column);
 	//! Returns the entry matching the index OID.
 	shared_ptr<IndexEntry> FindEntry(const IndexEntry &index) const;
 	shared_ptr<IndexEntry> FindEntry(idx_t index_oid) const;
 	//! Binds unbound indexes possibly present after loading an extension. An index whose stored keys bind to other
 	//! types here is refused, or left unbound when skip_mismatched_keys is set, for a read that can do without it.
+	//! An index is bound from its catalog entry as the transaction of the context sees it, which renames keep current;
+	//! an index whose entry the transaction does not see stays unbound.
 	void Bind(ClientContext &context, DataTableInfo &table_info, const optional<string> &index_type = {},
 	          bool skip_mismatched_keys = false);
-	void Bind(ClientContext &context, TableCatalogEntry &table, const optional<string> &index_type = {});
+	void Bind(ClientContext &context, TableCatalogEntry &table, const optional<string> &index_type = {},
+	          bool skip_mismatched_keys = false);
 	//! Returns true, if there are no index entries.
 	bool Empty() const {
 		return Count() == 0;
@@ -108,9 +114,11 @@ public:
 	bool HasBufferedReplays() const;
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
+	bool HasDeleteIndexes(optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
-	                         optional_ptr<ConflictManager> manager) const;
+	                         optional_ptr<ConflictManager> manager,
+	                         optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Vacuums all bound indexes.
 	void Vacuum();
 	//! Rebuilds all indexes with chunks supplied by the scan callback.
@@ -118,9 +126,10 @@ public:
 	//! Verifies the buffers of all bound indexes and their delete deltas.
 	void VerifyBuffers() const;
 	//! Verifies that no index is updated by the given columns.
-	void VerifyUpdate(std::span<const PhysicalIndex> column_ids) const;
-	//! Returns table storage metadata for all indexes.
-	vector<IndexInfo> GetStorageInfo() const;
+	void VerifyUpdate(std::span<const PhysicalIndex> column_ids,
+	                  optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
+	//! Returns table storage metadata for the indexes that are not dropped.
+	vector<IndexInfo> GetStorageInfo(optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Returns the combined in-memory size of all bound indexes.
 	idx_t GetInMemorySize() const;
 	//! Returns the set of distinct index types across all bound indexes.
@@ -149,11 +158,15 @@ public:
 	//! Persist index buffers and install replacements before returning their metadata.
 	IndexCheckpointInfos Checkpoint(TableIndexWriter &writer);
 	//! Returns the physical table columns of the indexes added before the bound (by default all).
-	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
+	unordered_set<column_t> GetIndexedColumns(optional_ptr<const unordered_set<idx_t>> dropped_indexes,
+	                                          VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
+	optional<unordered_set<column_t>> GetRemovalColumns(VisibilityBound bound,
+	                                                    optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
-	vector<unordered_set<column_t>> GetConflictTargetColumns(const ConflictInfo &conflict_info) const;
-	//! Get the combined column ids of the unique indexes.
-	unordered_set<column_t> GetUniqueIndexColumns() const;
+	vector<unordered_set<column_t>>
+	GetConflictTargetColumns(const ConflictInfo &conflict_info,
+	                         optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
+	unordered_set<column_t> GetDeleteIndexColumns(optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Serializes the index matching the OID for the write-ahead log, if it exists.
 	unique_ptr<IndexStorageInfo> SerializeToWAL(idx_t index_oid, const StorageVersion version);
 
@@ -168,6 +181,10 @@ public:
 private:
 	template <class>
 	friend class TableIndexIterationHelper;
+
+	void Bind(ClientContext &context, SchemaCatalogEntry &schema, const optional<string> &index_type,
+	          bool skip_mismatched_keys);
+	static bool IsDropped(const IndexEntry &entry, optional_ptr<const unordered_set<idx_t>> dropped_indexes);
 
 	//! A lock to prevent any concurrent changes to the index entries.
 	mutable annotated_mutex index_entries_lock;
