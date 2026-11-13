@@ -1,6 +1,7 @@
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/common/error_data.hpp"
 
 #include "duckdb/planner/binder.hpp"
@@ -261,22 +262,22 @@ string DescribeLegacyKeyDifference(const vector<unique_ptr<Expression>> &keys, c
 
 //! A stored index whose keys the engines of its storage version computed otherwise would leave the stored keys
 //! unmatched (a UNIQUE index would accept duplicates), so it is not bound until it is created again
-void ThrowMismatchedStoredKey(const UnboundIndex &unbound_index, StorageVersion key_version, const string &difference) {
-	auto &name = unbound_index.GetIndexName();
+void ThrowMismatchedStoredKey(const IndexCatalogEntry &definition, StorageVersion key_version,
+                              const string &difference) {
+	auto &name = definition.name;
 	throw BinderException("Cannot bind index %s on table %s: the index was stored at storage version %s, whose engines "
 	                      "compute other keys for its expression (%s), so the stored keys differ from the keys this "
 	                      "engine computes. DROP INDEX %s and CREATE it again; until then writes to the table fail, as "
 	                      "does a CHECKPOINT after writes replayed from the write-ahead log",
-	                      name, unbound_index.GetTableName(), GetStorageVersionName(key_version, false), difference,
-	                      name);
+	                      name, definition.GetTableName(), GetStorageVersionName(key_version, false), difference, name);
 }
 
 //! The types the keys of an index were stored with, from the record of the index: a record that is not a list of
 //! types is a damaged file
-vector<LogicalType> ReadStoredKeyTypes(const UnboundIndex &unbound_index, const Value &record) {
+vector<LogicalType> ReadStoredKeyTypes(const IndexCatalogEntry &definition, const Value &record) {
 	auto corrupt = [&](const string &what) {
 		return DataCorruptionException("Corrupt index %s on table %s: the record of the types of its keys %s",
-		                               unbound_index.GetIndexName(), unbound_index.GetTableName(), what);
+		                               definition.name, definition.GetTableName(), what);
 	};
 	if (record.IsNull() || record.type().id() != LogicalTypeId::LIST ||
 	    ListType::GetChildType(record.type()).id() != LogicalTypeId::TYPE) {
@@ -315,7 +316,7 @@ bool StoredKeyTypeMatches(const LogicalType &stored, const LogicalType &bound) {
 //! decided by the engine that binds it) computes keys of another encoding. The engines of that storage version that
 //! stored no record bound the same column types, so their keys over plain columns match; the type their key
 //! expressions had is unknown
-string DescribeStoredKeyTypeDifference(const UnboundIndex &unbound_index, const vector<unique_ptr<Expression>> &keys,
+string DescribeStoredKeyTypeDifference(const IndexCatalogEntry &definition, const vector<unique_ptr<Expression>> &keys,
                                        const IndexStorageInfo &storage_info) {
 	auto entry = storage_info.options.find("key_types");
 	if (entry == storage_info.options.end()) {
@@ -329,7 +330,7 @@ string DescribeStoredKeyTypeDifference(const UnboundIndex &unbound_index, const 
 		}
 		return string();
 	}
-	auto stored_types = ReadStoredKeyTypes(unbound_index, entry->second);
+	auto stored_types = ReadStoredKeyTypes(definition, entry->second);
 	if (stored_types.size() != keys.size()) {
 		return StringUtil::Format("the index stores %llu keys, its definition has %llu", stored_types.size(),
 		                          keys.size());
@@ -344,13 +345,13 @@ string DescribeStoredKeyTypeDifference(const UnboundIndex &unbound_index, const 
 	return string();
 }
 
-void ThrowMismatchedStoredKeyType(const UnboundIndex &unbound_index, const string &difference) {
-	auto &name = unbound_index.GetIndexName();
+void ThrowMismatchedStoredKeyType(const IndexCatalogEntry &definition, const string &difference) {
+	auto &name = definition.name;
 	throw BinderException(
 	    "Cannot bind index %s on table %s: %s, so the stored keys cannot be matched with the keys this "
 	    "engine computes. DROP INDEX %s and CREATE it again; until then writes to the table fail, as does "
 	    "a CHECKPOINT after writes replayed from the write-ahead log",
-	    name, unbound_index.GetTableName(), difference, name);
+	    name, definition.GetTableName(), difference, name);
 }
 
 //! The keys of a new index are stored at the storage version of its database: a key the engines of that version
@@ -428,19 +429,21 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 	return true;
 }
 
-unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index, bool skip_mismatched_keys) {
+unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index, const IndexCatalogEntry &definition,
+                                              bool skip_mismatched_keys) {
 	auto &index_type_name = unbound_index.GetIndexType();
 	// Do we know the type of this index now?
 	auto index_type = context.db->config.GetIndexTypes().FindByName(index_type_name);
 	if (!index_type) {
+		auto table_name = definition.GetTableName();
 		throw MissingExtensionException("Cannot bind index %s, unknown index type '%s'. You need to load the "
 		                                "extension that provides this index type before table %s can be modified.",
-		                                unbound_index.GetTableName(), index_type_name, unbound_index.GetTableName());
+		                                table_name, index_type_name, table_name);
 	}
 
 	auto &create_info = unbound_index.GetCreateInfo();
 	auto &storage_info = unbound_index.GetStorageInfo();
-	auto &parsed_expressions = unbound_index.GetParsedExpressions();
+	auto &parsed_expressions = definition.parsed_expressions;
 
 	// bind the parsed expressions to create unbound expressions, within the decimal width of their storage version
 	// and as the engines of that version bound them
@@ -470,15 +473,15 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 			if (skip_mismatched_keys) {
 				return nullptr;
 			}
-			ThrowMismatchedStoredKey(unbound_index, binding.version, difference);
+			ThrowMismatchedStoredKey(definition, binding.version, difference);
 		}
 	} else if (storage_info.IsValid()) {
-		auto difference = DescribeStoredKeyTypeDifference(unbound_index, unbound_expressions, storage_info);
+		auto difference = DescribeStoredKeyTypeDifference(definition, unbound_expressions, storage_info);
 		if (!difference.empty()) {
 			if (skip_mismatched_keys) {
 				return nullptr;
 			}
-			ThrowMismatchedStoredKeyType(unbound_index, difference);
+			ThrowMismatchedStoredKeyType(definition, difference);
 		}
 	}
 

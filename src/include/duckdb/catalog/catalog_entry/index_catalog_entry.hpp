@@ -14,6 +14,7 @@
 namespace duckdb {
 
 struct DataTableInfo;
+class TableCatalogEntry;
 
 //! An index catalog entry
 class IndexCatalogEntry : public StandardEntry {
@@ -39,6 +40,9 @@ public:
 	//! The set of expressions to index by
 	vector<unique_ptr<ParsedExpression>> expressions;
 	vector<unique_ptr<ParsedExpression>> parsed_expressions;
+	unique_ptr<ParsedExpression> where_clause;
+	vector<string> column_opclasses;
+	vector<std::optional<case_insensitive_map_t<Value>>> column_opclass_options;
 
 public:
 	//! Returns the CreateIndexInfo
@@ -48,6 +52,7 @@ public:
 
 	virtual Identifier GetSchemaName() const = 0;
 	virtual Identifier GetTableName() const = 0;
+	TableCatalogEntry &GetTable(CatalogTransaction transaction);
 
 	//! Returns true, if this index is UNIQUE
 	bool IsUnique() const;
