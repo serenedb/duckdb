@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
+#include "duckdb/common/index_map.hpp"
 
 namespace duckdb {
 class CommitDropState;
@@ -32,6 +33,7 @@ public:
 	               shared_ptr<IndexDataTableInfo> storage_info);
 
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
+	unique_ptr<CatalogEntry> AlterEntry(CatalogTransaction transaction, AlterInfo &alter_info) override;
 	void Rollback(CatalogEntry &prev_entry) override;
 
 	//! The indexed table information
@@ -43,11 +45,15 @@ public:
 public:
 	Identifier GetSchemaName() const override;
 	Identifier GetTableName() const override;
+	logical_index_set_t GetReadColumns(const TableCatalogEntry &table) const;
 
 	DataTableInfo &GetDataTableInfo() const;
 
 	//! Saves index removal into drop_state to be removed after FlushCommit().
 	void CommitDrop(CommitDropState &drop_state);
+
+private:
+	Identifier table_name;
 };
 
 } // namespace duckdb

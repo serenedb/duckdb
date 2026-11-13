@@ -430,6 +430,27 @@ void DependencyManager::CleanupDependencies(CatalogTransaction transaction, Cata
 	}
 }
 
+void DependencyManager::RemoveDependencyBetween(CatalogTransaction transaction, CatalogEntry &dependent,
+                                                CatalogEntry &subject) {
+	if (IsSystemEntry(dependent) || IsSystemEntry(subject)) {
+		return;
+	}
+	auto dependent_info = GetLookupProperties(dependent);
+	auto subject_info = GetLookupProperties(subject);
+	auto matches = [](const CatalogEntryInfo &a, const CatalogEntryInfo &b) {
+		return a.type == b.type && a.schema_path == b.schema_path && a.name == b.name;
+	};
+	vector<DependencyInfo> to_remove;
+	ScanSubjects(transaction, dependent_info, [&](DependencyEntry &dep) {
+		if (matches(dep.EntryInfo(), subject_info)) {
+			to_remove.push_back(DependencyInfo::FromSubject(dep));
+		}
+	});
+	for (auto &dep : to_remove) {
+		RemoveDependency(transaction, dep);
+	}
+}
+
 static string EntryToString(const CatalogEntryInfo &info) {
 	auto type = info.type;
 	switch (type) {
@@ -540,6 +561,26 @@ string DependencyManager::CollectDependents(CatalogTransaction transaction, cata
 	return result;
 }
 
+static bool ColumnsChanged(const CatalogEntry &previous, const CatalogEntry &current) {
+	if (previous.type != CatalogType::TABLE_ENTRY || current.type != CatalogType::TABLE_ENTRY) {
+		return false;
+	}
+	auto &previous_columns = previous.Cast<TableCatalogEntry>().GetColumns();
+	auto &columns = current.Cast<TableCatalogEntry>().GetColumns();
+	if (previous_columns.LogicalColumnCount() != columns.LogicalColumnCount()) {
+		return true;
+	}
+	for (idx_t i = 0; i < columns.LogicalColumnCount(); i++) {
+		auto &previous_column = previous_columns.GetColumn(LogicalIndex(i));
+		auto &column = columns.GetColumn(LogicalIndex(i));
+		if (previous_column.Name() != column.Name() || previous_column.Type() != column.Type() ||
+		    previous_column.CatalogOid() != column.CatalogOid()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogTransaction snapshot_transaction,
                                         DependencyEntry &object) {
 	auto &subject = object.Subject();
@@ -588,6 +629,37 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 			                          "by another transaction",
 			                          object.EntryInfo().name);
 		}
+		auto &dependent = object.Dependent().entry;
+		if (bound_entry && dependent.type == CatalogType::INDEX_ENTRY &&
+		    ColumnsChanged(*bound_entry, *lookup_result.result)) {
+			throw TransactionException("Catalog write-write conflict on create with %s: table %s was altered by a "
+			                           "concurrent transaction",
+			                           dependent.name, name);
+		}
+	}
+}
+
+void DependencyManager::VerifyCommitAlter(CatalogTransaction transaction, VisibilityBound visibility_bound,
+                                          CatalogEntry &previous, CatalogEntry &altered) {
+	if (IsSystemEntry(previous)) {
+		return;
+	}
+	auto renamed = altered.type == CatalogType::RENAMED_ENTRY;
+	if (!renamed && !ColumnsChanged(previous, altered)) {
+		return;
+	}
+	auto verify = [&](DependencyEntry &dep) {
+		auto &other = dep.EntryInfo();
+		if ((renamed || other.type == CatalogType::INDEX_ENTRY) && dep.timestamp.load() >= visibility_bound) {
+			throw TransactionException("Catalog write-write conflict on alter of %s: a dependency between it and %s "
+			                           "was created by a concurrent transaction",
+			                           previous.name, EntryToString(other));
+		}
+	};
+	auto info = GetLookupProperties(previous);
+	ScanDependents(transaction, info, verify);
+	if (renamed) {
+		ScanSubjects(transaction, info, verify);
 	}
 }
 
@@ -686,6 +758,9 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 		D_ASSERT(set);
 		set->DropEntry(transaction, entry.get().name, cascade);
 	}
+	if (!to_drop.empty()) {
+		CleanupDependencies(transaction, object);
+	}
 }
 
 void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context) {
@@ -766,6 +841,25 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 			case AlterTableType::ADD_COLUMN:
 			case AlterTableType::SET_DEFAULT: {
 				disallow_alter = false;
+				break;
+			}
+			case AlterTableType::REMOVE_COLUMN: {
+				// The drop handles its index dependents itself: it drops or refuses
+				// the indexes that read the column, and refuses the ones that read
+				// a column after it.
+				if (dep.EntryInfo().type == CatalogType::INDEX_ENTRY) {
+					disallow_alter = false;
+				}
+				break;
+			}
+			case AlterTableType::RENAME_TABLE:
+			case AlterTableType::RENAME_COLUMN: {
+				// Secondary indexes reference their table by catalog entry and
+				// their key columns by storage position, so a rename underneath
+				// them does not affect index lookups.
+				if (dep.EntryInfo().type == CatalogType::INDEX_ENTRY) {
+					disallow_alter = false;
+				}
 				break;
 			}
 			default:

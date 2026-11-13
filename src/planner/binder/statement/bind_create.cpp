@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
@@ -1023,22 +1024,43 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		auto table_ref = make_uniq<BaseTableRef>(table_description);
 		auto bound_table = Bind(*table_ref);
 		auto plan = std::move(bound_table.plan);
-		if (plan->type != LogicalOperatorType::LOGICAL_GET) {
-			throw BinderException("can only create an index on a base table");
+		// Tables go through the LOGICAL_GET; otherwise resolve a view and let its catalog decide.
+		optional_ptr<TableCatalogEntry> table_ptr;
+		if (plan->type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = plan->Cast<LogicalGet>();
+			table_ptr = get.GetTable();
 		}
-		auto &get = plan->Cast<LogicalGet>();
-		auto table_ptr = get.GetTable();
-		if (!table_ptr) {
-			throw BinderException("can only create an index on a base table");
+		if (table_ptr) {
+			// CREATE INDEX is dispatched on table.catalog (below). A facade
+			// catalog delegates the scan to a storage table in another catalog;
+			// dispatching on that scanned table would build the index in the
+			// store catalog and skip the owning catalog's index routing. Resolve
+			// the named entry so dispatch lands on the catalog that owns it.
+			EntryLookupInfo table_lookup(
+			    CatalogType::TABLE_ENTRY,
+			    BindTableName(create_index_info.GetQualifiedName().WithName(create_index_info.table)));
+			auto resolved = EntryRetriever().GetEntry(table_lookup, OnEntryNotFound::RETURN_NULL);
+			if (resolved && resolved->type == CatalogType::TABLE_ENTRY) {
+				table_ptr = &resolved->Cast<TableCatalogEntry>();
+			}
 		}
-
-		auto &table = *table_ptr;
-		if (table.temporary) {
-			stmt.info->temporary = true;
+		if (table_ptr) {
+			auto &table = *table_ptr;
+			if (table.temporary) {
+				stmt.info->temporary = true;
+			}
+			properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_INDEX);
+			LegacyCase::Normalize(table.catalog, create_index_info);
+			result.plan = table.catalog.BindCreateIndex(*this, stmt, table, std::move(plan));
+		} else {
+			EntryLookupInfo view_lookup(
+			    CatalogType::VIEW_ENTRY,
+			    BindTableName(create_index_info.GetQualifiedName().WithName(create_index_info.table)));
+			auto &view = EntryRetriever().GetEntry(view_lookup)->Cast<ViewCatalogEntry>();
+			properties.RegisterDBModify(view.catalog, context, DatabaseModificationType::CREATE_INDEX);
+			LegacyCase::Normalize(view.catalog, create_index_info);
+			result.plan = view.catalog.BindCreateViewIndex(*this, stmt, view, std::move(plan));
 		}
-		properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_INDEX);
-		LegacyCase::Normalize(table.catalog, create_index_info);
-		result.plan = table.catalog.BindCreateIndex(*this, stmt, table, std::move(plan));
 		break;
 	}
 	case CatalogType::TABLE_ENTRY: {

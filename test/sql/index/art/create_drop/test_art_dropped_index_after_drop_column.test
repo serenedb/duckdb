@@ -1,0 +1,280 @@
+# name: test/sql/index/art/create_drop/test_art_dropped_index_after_drop_column.test
+# description: A transaction neither checks nor maintains an index it dropped, also after it dropped a column before the index columns
+# group: [create_drop]
+
+# the commit appends to the index the transaction kept, not to the one it dropped
+statement ok
+CREATE TABLE dropped_append(a INTEGER, x INTEGER, b INTEGER);
+
+statement ok
+CREATE INDEX dropped_append_a ON dropped_append(a);
+
+statement ok
+CREATE UNIQUE INDEX dropped_append_b ON dropped_append(b);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_append_b;
+
+statement ok
+ALTER TABLE dropped_append DROP COLUMN x;
+
+statement ok
+INSERT INTO dropped_append VALUES (1, 10), (2, 10);
+
+statement ok
+COMMIT;
+
+query II
+SELECT a, b FROM dropped_append WHERE a = 2;
+----
+2	10
+
+# a commit that fails in a later chunk reverts the chunks before it from the indexes it kept, not from the one it dropped
+statement ok
+CREATE TABLE dropped_revert(k INTEGER UNIQUE DEFERRED, x INTEGER, v INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX dropped_revert_v ON dropped_revert(v);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_revert_v;
+
+statement ok
+ALTER TABLE dropped_revert DROP COLUMN x;
+
+statement ok
+INSERT INTO dropped_revert SELECT range, range FROM range(3000) UNION ALL SELECT 2999, 0;
+
+statement error
+COMMIT;
+----
+Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key
+
+query I
+SELECT count(*) FROM dropped_revert;
+----
+0
+
+statement ok
+INSERT INTO dropped_revert VALUES (1, 0, 1);
+
+statement error
+INSERT INTO dropped_revert VALUES (2, 0, 1);
+----
+violates unique constraint
+
+# an UPDATE of a column that only dropped indexes covered is done in place
+statement ok
+CREATE TABLE dropped_update(x INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO dropped_update VALUES (0, 1, 10), (0, 2, 20);
+
+statement ok
+CREATE INDEX dropped_update_a ON dropped_update(a);
+
+statement ok
+CREATE UNIQUE INDEX dropped_update_b ON dropped_update(b);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_update_a;
+
+statement ok
+DROP INDEX dropped_update_b;
+
+statement ok
+ALTER TABLE dropped_update DROP COLUMN x;
+
+statement ok
+UPDATE dropped_update SET b = b + 1;
+
+statement ok
+COMMIT;
+
+query II
+SELECT a, b FROM dropped_update ORDER BY a;
+----
+1	11
+2	21
+
+# an UPDATE of a kept index column fetches no delete index keys for a dropped unique index
+statement ok
+CREATE TABLE dropped_unique(a INTEGER, x INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO dropped_unique VALUES (1, 0, 10), (2, 0, 20);
+
+statement ok
+CREATE INDEX dropped_unique_a ON dropped_unique(a);
+
+statement ok
+CREATE UNIQUE INDEX dropped_unique_b ON dropped_unique(b);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_unique_b;
+
+statement ok
+ALTER TABLE dropped_unique DROP COLUMN x;
+
+statement ok
+UPDATE dropped_unique SET a = a + 10, b = 10;
+
+statement ok
+COMMIT;
+
+query II
+SELECT a, b FROM dropped_unique WHERE a = 12;
+----
+12	10
+
+# a DELETE keeps no delete index entries for a dropped unique index, and its commit removes nothing from it
+statement ok
+CREATE TABLE dropped_delete(x INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO dropped_delete VALUES (0, 1, 10), (0, 2, 20);
+
+statement ok
+CREATE UNIQUE INDEX dropped_delete_b ON dropped_delete(b);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_delete_b;
+
+statement ok
+ALTER TABLE dropped_delete DROP COLUMN x;
+
+statement ok
+DELETE FROM dropped_delete WHERE a = 1;
+
+statement ok
+INSERT INTO dropped_delete VALUES (3, 20);
+
+statement ok
+COMMIT;
+
+query II
+SELECT a, b FROM dropped_delete ORDER BY a;
+----
+2	20
+3	20
+
+# a dropped unique index is no conflict target
+statement ok
+CREATE TABLE dropped_conflict(a INTEGER, b INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX dropped_conflict_b ON dropped_conflict(b);
+
+statement ok
+INSERT INTO dropped_conflict VALUES (1, 10);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_conflict_b;
+
+statement error
+INSERT INTO dropped_conflict VALUES (2, 10) ON CONFLICT (b) DO NOTHING;
+----
+Binder Error: The specified columns as conflict target are not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+statement error
+INSERT OR IGNORE INTO dropped_conflict VALUES (2, 10);
+----
+Binder Error: There are no UNIQUE/PRIMARY KEY constraints that refer to this table, specify ON CONFLICT columns manually
+
+statement ok
+INSERT INTO dropped_conflict VALUES (2, 10);
+
+statement ok
+COMMIT;
+
+query II
+SELECT a, b FROM dropped_conflict ORDER BY a;
+----
+1	10
+2	10
+
+# a scan does not use a dropped index
+statement ok
+CREATE TABLE dropped_scan(x INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO dropped_scan VALUES (0, 1, 2), (0, 2, 1);
+
+statement ok
+CREATE INDEX dropped_scan_a ON dropped_scan(a);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX dropped_scan_a;
+
+statement ok
+ALTER TABLE dropped_scan DROP COLUMN x;
+
+query II
+SELECT a, b FROM dropped_scan WHERE b = 2;
+----
+1	2
+
+statement ok
+COMMIT;
+
+# an index that a CASCADE drops along with a macro its key uses is dropped for the transaction as well
+statement ok
+CREATE MACRO dropped_cascade_key(x) AS x + 1;
+
+statement ok
+CREATE TABLE dropped_cascade(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO dropped_cascade VALUES (1, 0), (2, 0);
+
+statement ok
+CREATE UNIQUE INDEX dropped_cascade_a ON dropped_cascade(dropped_cascade_key(a));
+
+statement ok
+CREATE INDEX dropped_cascade_b ON dropped_cascade(b);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP MACRO dropped_cascade_key CASCADE;
+
+statement ok
+INSERT INTO dropped_cascade VALUES (1, 0), (2, 0);
+
+statement ok
+COMMIT;
+
+query I
+SELECT index_name FROM duckdb_indexes() WHERE table_name = 'dropped_cascade';
+----
+dropped_cascade_b
+
+query II
+SELECT a, b FROM dropped_cascade WHERE b = 0 ORDER BY a;
+----
+1	0
+1	0
+2	0
+2	0
