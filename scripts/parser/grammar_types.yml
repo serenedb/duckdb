@@ -122,6 +122,7 @@ SQLStatement:
     - CreateExtensionRepositoryStmt
     - CreateExtensionRepositoryFromHostStmt
     - DropExtensionRepositoryStmt
+    - ReindexStatement
 
 SelectStatement:
   type: "unique_ptr<SelectStatement>"
@@ -240,6 +241,7 @@ AlterTableInfo:
   by_value: true
   rules:
     - AlterTableOptions
+    - AlterIndexAlter
     - AlterSchemaOptions
     - AddColumn
     - DropConstraint
@@ -570,7 +572,6 @@ Expression:
     - CopyFileNameIdentifierColId
     - DatabasePath
     - UsingExpression
-    - IndexElement
     - RelOptionArgumentOpt
     - ExpressionAlias
     - MeasuresElement
@@ -1185,6 +1186,7 @@ String:
     - BooleanType
     - DoubleType
     - UpdateSetColumnTarget
+    - ReindexKind
 
 ConstraintCheckMode:
   type: "ConstraintCheckMode"
@@ -1722,6 +1724,28 @@ overrides:
   RelOption:
     type: "pair<Identifier, unique_ptr<ParsedExpression>>"
     by_value: true
+  IndexElement:
+    type: "IndexElementDefinition"
+    by_value: true
+  IndexOpclass:
+    type: "IndexOpclassDefinition"
+    by_value: true
+  IndexOpclassOptions:
+    type: "case_insensitive_map_t<Value>"
+    by_value: true
+  IndexOpclassOption: "pair<string, Value>"
+  IndexColumns:
+    type: "IndexColumnsDefinition"
+    by_value: true
+  IndexKeyColumns:
+    type: "IndexColumnsDefinition"
+    by_value: true
+  IncludeClause:
+    type: "IndexColumnsDefinition"
+    by_value: true
+  IncludedColumn:
+    type: "IncludedColumnDefinition"
+    by_value: true
   # create_table.gram
   ColumnDefinition:
     type: "ConstraintColumnDefinition"
@@ -2103,7 +2127,7 @@ excluded_rules:
   - ExternalResourceKeyword
   # Syntax only: OVERRIDING {USER|SYSTEM} VALUE is accepted and ignored.
   - OverridingClause
-  # Syntax only: CREATE INDEX CONCURRENTLY is accepted and ignored.
+  # Syntax only: CONCURRENTLY of CREATE INDEX and REINDEX INDEX is accepted and ignored.
   - IndexConcurrently
   # Suggestion-only: exists so autocomplete offers the special SHOW forms as keywords; parsing of e.g.
   # "SHOW databases" resolves through ShowSettingName (the identifier), which the transformer special-cases.

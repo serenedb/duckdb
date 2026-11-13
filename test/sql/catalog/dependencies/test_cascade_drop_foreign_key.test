@@ -1,0 +1,138 @@
+# name: test/sql/catalog/dependencies/test_cascade_drop_foreign_key.test
+# description: A table that a CASCADE drops removes its foreign keys from the tables it references, as a plain DROP TABLE does
+# group: [dependencies]
+
+load {TEST_DIR}/cascade_drop_foreign_key.db
+
+statement ok
+CREATE TYPE tag AS ENUM ('x', 'y');
+
+statement ok
+CREATE TABLE referenced(a INTEGER PRIMARY KEY);
+
+statement ok
+INSERT INTO referenced VALUES (1), (2), (3);
+
+statement ok
+CREATE TABLE referencing(a INTEGER REFERENCES referenced(a), t tag);
+
+statement ok
+INSERT INTO referencing VALUES (1, 'x');
+
+# A rolled back cascade leaves the foreign key on both tables.
+statement ok
+BEGIN;
+
+statement ok
+DROP TYPE tag CASCADE;
+
+statement ok
+ROLLBACK;
+
+statement error
+DELETE FROM referenced WHERE a = 1;
+----
+is still referenced by a foreign key in a different table
+
+statement error
+INSERT INTO referencing VALUES (4, 'y');
+----
+does not exist in the referenced table
+
+statement error
+DROP TABLE referenced;
+----
+Could not drop the table because this table is main key table of the table "referencing"
+
+# The cascade drops the referencing table, the referenced one no longer refers to it.
+statement ok
+DROP TYPE tag CASCADE;
+
+statement ok
+DELETE FROM referenced WHERE a = 1;
+
+statement ok
+UPDATE referenced SET a = 4 WHERE a = 2;
+
+restart
+
+query I
+SELECT a FROM referenced ORDER BY a;
+----
+3
+4
+
+statement ok
+DROP TABLE referenced;
+
+# A cascade that drops the referenced table as well leaves no dependency of either behind.
+statement ok
+CREATE TYPE tag AS ENUM ('x', 'y');
+
+statement ok
+CREATE TABLE referenced(a INTEGER PRIMARY KEY, t tag);
+
+statement ok
+CREATE TABLE referencing(a INTEGER REFERENCES referenced(a));
+
+statement ok
+INSERT INTO referenced VALUES (1, 'x');
+
+statement ok
+INSERT INTO referencing VALUES (1);
+
+statement ok
+DROP TYPE tag CASCADE;
+
+statement ok
+CREATE TYPE tag AS ENUM ('x', 'y');
+
+statement ok
+CREATE TABLE referenced(a INTEGER);
+
+statement ok
+DROP TYPE tag;
+
+statement ok
+DROP TABLE referenced;
+
+# A schema cascade drops both tables, and its rollback keeps the foreign key.
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE TABLE s.referenced(a INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE s.referencing(a INTEGER REFERENCES s.referenced(a));
+
+statement ok
+INSERT INTO s.referenced VALUES (1), (2);
+
+statement ok
+INSERT INTO s.referencing VALUES (1);
+
+statement ok
+BEGIN;
+
+statement ok
+DROP SCHEMA s CASCADE;
+
+statement ok
+ROLLBACK;
+
+statement error
+DELETE FROM s.referenced WHERE a = 1;
+----
+is still referenced by a foreign key in a different table
+
+statement ok
+DELETE FROM s.referenced WHERE a = 2;
+
+statement ok
+DROP SCHEMA s CASCADE;
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE schema_name = 's';
+----
+0
