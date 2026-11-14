@@ -1216,6 +1216,10 @@ Bool:
     - DropBehavior
     - CascadeDropBehavior
     - RestrictDropBehavior
+    - OverridingClause
+    - OverridingKind
+    - OverridingSystem
+    - OverridingUser
     - AnyOrAll
     - SubqueryAny
     - SubqueryAll

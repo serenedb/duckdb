@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/row_id_handling.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
 
@@ -26,7 +27,9 @@ public:
 	TableIndex table_index;
 	bool return_chunk;
 	vector<idx_t> return_columns;
+	vector<column_t> returning_virtual_columns;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
+	RowIdHandling row_id_handling = RowIdHandling::ASSUME_UNIQUE;
 
 public:
 	void Serialize(Serializer &serializer) const override;

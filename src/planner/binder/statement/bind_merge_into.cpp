@@ -1,8 +1,6 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/query_node/merge_query_node.hpp"
-#include "duckdb/parser/tableref.hpp"
-#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/planner/tableref/bound_joinref.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
@@ -42,6 +40,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
                         const vector<BindingAlias> &source_aliases, const vector<Identifier> &source_names) {
 	auto result = make_uniq<BoundMergeIntoAction>();
 	result->action_type = action.action_type;
+	result->on_conflict_update = action.on_conflict_update;
 	if (action.condition) {
 		ProjectionBinder proj_binder(*this, context, proj_index, expressions, "WHERE clause");
 		proj_binder.target_type = LogicalType::BOOLEAN;
@@ -90,6 +89,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		update.bound_defaults = std::move(merge_into.bound_defaults);
 		update.bound_constraints = std::move(merge_into.bound_constraints);
 		update.update_is_del_and_insert = false;
+		update.update_column_count = 0;
 
 		// call BindUpdateConstraints -- storage-derived decisions (an index
 		// update forces delete+insert) come from the scan-bound table when the
@@ -108,6 +108,10 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		result->columns = std::move(update.columns);
 		result->expressions = std::move(update.expressions);
 		result->update_is_del_and_insert = update.update_is_del_and_insert;
+		result->update_column_count = update.update_column_count;
+		result->old_value_positions = std::move(update.old_value_positions);
+		result->old_value_inputs = std::move(update.old_value_inputs);
+		result->in_place_unchanged_rows = update.in_place_unchanged_rows;
 		break;
 	}
 	case MergeActionType::MERGE_INSERT: {
@@ -226,19 +230,17 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 	if (bound_table.plan->type != LogicalOperatorType::LOGICAL_GET) {
 		throw BinderException("Can only merge into base tables!");
 	}
-	auto table_ptr = bound_table.plan->Cast<LogicalGet>().GetTable();
+	auto &target_get = bound_table.plan->Cast<LogicalGet>();
+	auto table_ptr = target_get.GetTable();
 	if (!table_ptr) {
 		throw BinderException("Can only merge into base tables!");
 	}
-	if (node.target->type == TableReferenceType::BASE_TABLE) {
-		// A catalog may delegate the scan of its table to a storage table in
-		// another catalog; the merge targets the entry the name resolves to.
-		auto &target_ref = node.target->Cast<BaseTableRef>();
-		EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, target_ref.GetQualifiedName());
-		auto resolved = Catalog::GetEntry(context, table_lookup, OnEntryNotFound::RETURN_NULL);
-		if (resolved && resolved->type == CatalogType::TABLE_ENTRY) {
-			table_ptr = &resolved->Cast<TableCatalogEntry>();
-		}
+	if (target_get.function.verify_dml_target) {
+		target_get.function.verify_dml_target(context, target_get.bind_data.get());
+	}
+	auto resolved = target_binder->bind_context.GetBinding(target_get.table_index)->GetStandardEntry();
+	if (resolved && resolved->type == CatalogType::TABLE_ENTRY) {
+		table_ptr = &resolved->Cast<TableCatalogEntry>();
 	}
 	auto &table = *table_ptr;
 
@@ -305,6 +307,12 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 	                  schema_name.GetIdentifierName());
 
 	merge_into->bound_constraints = BindConstraints(table);
+
+	// must be set before ANY action is bound: update actions bound with return_chunk
+	// project every table column (PhysicalUpdate builds the full RETURNING row from them)
+	if (!node.returning_list.empty()) {
+		merge_into->return_chunk = true;
+	}
 
 	for (auto &entry : node.actions) {
 		if (entry.first == MergeActionCondition::WHEN_MATCHED) {

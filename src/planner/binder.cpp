@@ -563,7 +563,8 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 
 BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
                                      const Identifier &alias, TableIndex update_table_index,
-                                     unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns) {
+                                     unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns,
+                                     optional_ptr<vector<column_t>> bound_virtual_columns) {
 	vector<LogicalType> types;
 	vector<Identifier> names;
 
@@ -579,6 +580,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 		}
 		column_count++;
 	}
+	const auto table_column_count = bound_columns.size();
 
 	binder->bind_context.AddBaseTable(update_table_index, alias, names, types, bound_columns, table,
 	                                  std::move(virtual_columns));
@@ -591,13 +593,19 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	binder->ExpandStarExpressions(returning_list, new_returning_list);
 	for (auto &returning_expr : new_returning_list) {
 		VerifyNotExcluded(*returning_expr);
+		auto name = returning_expr->GetColumnName();
 		auto expr = returning_binder.Bind(returning_expr, &result_type);
-		result.names.push_back(expr->GetName());
+		result.names.emplace_back(std::move(name));
 		result.types.push_back(result_type);
 		projection_expressions.push_back(std::move(expr));
 	}
 	if (new_returning_list.empty()) {
 		throw BinderException("RETURNING list is empty!");
+	}
+	if (bound_virtual_columns) {
+		for (idx_t i = table_column_count; i < bound_columns.size(); i++) {
+			bound_virtual_columns->push_back(bound_columns[i].GetPrimaryIndex());
+		}
 	}
 	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(projection_expressions));
 	projection->AddChild(std::move(child_operator));

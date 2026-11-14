@@ -28,6 +28,9 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	if (!table_ptr) {
 		throw BinderException("Can only delete from base table");
 	}
+	if (get.function.verify_dml_target) {
+		get.function.verify_dml_target(context, get.bind_data.get());
+	}
 	auto &table = *table_ptr;
 
 	if (auto expanded = TryExpandTriggers(node, table, TriggerEventType::DELETE_EVENT)) {
@@ -77,9 +80,11 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	// create the delete node
 	auto del = make_uniq<LogicalDelete>(table, GenerateTableIndex());
 	del->bound_constraints = BindConstraints(table);
+	del->row_id_handling = node.using_clauses.empty() ? RowIdHandling::ASSUME_UNIQUE : RowIdHandling::KEEP_FIRST;
 
 	auto is_duck_table = table.IsDuckTable();
-	if (is_duck_table) {
+	auto columns_as_expressions = is_duck_table || table.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+	if (columns_as_expressions) {
 		// Bind the row id before the table columns so it remains the first delete expression.
 		BindRowIdColumns(table, get, del->expressions);
 	}
@@ -89,7 +94,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	// - Else if unique or foreign key indexes exist: add only indexed columns (for delete index tracking)
 	if (!node.returning_list.empty()) {
 		// Add all physical columns for RETURNING
-		if (is_duck_table) {
+		if (columns_as_expressions) {
 			BindDeleteReturningColumns(table, get, del->return_columns, del->expressions, get);
 		} else {
 			BindDeleteReturningColumns(table, get, del->return_columns);
@@ -104,7 +109,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 
 	del->AddChild(std::move(root));
 
-	if (!is_duck_table) {
+	if (!columns_as_expressions) {
 		// Bind external table row IDs after the returning columns to preserve their scan layout.
 		BindRowIdColumns(table, get, del->expressions);
 	}
@@ -115,11 +120,12 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 		auto update_table_index = GenerateTableIndex();
 		del->table_index = update_table_index;
 
+		auto &returned_virtual_columns = del->returning_virtual_columns;
 		unique_ptr<LogicalOperator> del_as_logicaloperator = std::move(del);
 		// Include virtual columns (like rowid) so they can be referenced in RETURNING
 		auto virtual_columns = table.GetVirtualColumns();
 		return BindReturning(std::move(node.returning_list), table, node.table->alias, update_table_index,
-		                     std::move(del_as_logicaloperator), std::move(virtual_columns));
+		                     std::move(del_as_logicaloperator), std::move(virtual_columns), &returned_virtual_columns);
 	}
 	BoundStatement result;
 	result.plan = std::move(del);
