@@ -109,7 +109,7 @@ static unique_ptr<QueryNode> InsertedValues(const TableCatalogEntry &table, Logi
 
 static LogicalPlanSQLExportResult ExportInsertNode(LogicalInsert &op, LogicalPlanSQLExportContext &context,
                                                    const LogicalPlanVerificationPath &path) {
-	if (op.on_conflict_info.action_type != OnConflictAction::THROW || !op.insert_values.empty()) {
+	if (op.action_type != OnConflictAction::THROW || !op.insert_values.empty()) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "insert_on_conflict", "INSERT ... ON CONFLICT cannot be exported")});
 	}
@@ -205,6 +205,10 @@ static LogicalPlanSQLExportResult ExportDeleteNode(LogicalDelete &op, LogicalPla
 	return LogicalPlanSQLExportResult::Success({std::move(node), std::move(fields.GetValue())});
 }
 
+static idx_t AssignedColumnCount(idx_t update_column_count, const vector<PhysicalIndex> &columns) {
+	return update_column_count == 0 ? columns.size() : update_column_count;
+}
+
 static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPlanSQLExportContext &context,
                                                    const LogicalPlanVerificationPath &path) {
 	if (op.children.size() != 1) {
@@ -240,7 +244,8 @@ static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPla
 		set_expressions.push_back(*expression);
 	}
 	auto set_info = make_uniq<UpdateSetInfo>();
-	for (idx_t i = 0; i < op.columns.size(); i++) {
+	const auto assigned_columns = AssignedColumnCount(op.update_column_count, op.columns);
+	for (idx_t i = 0; i < assigned_columns; i++) {
 		auto &column = op.table.GetColumns().GetColumn(op.columns[i]);
 		if (column.Generated()) {
 			continue;
@@ -322,6 +327,10 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 	for (auto &entry : op.actions) {
 		vector<unique_ptr<MergeIntoAction>> actions;
 		for (auto &bound_action : entry.second) {
+			if (bound_action->on_conflict_update) {
+				return LogicalPlanSQLExportResult::Failure(
+				    {UnsupportedDML(path, "insert_on_conflict", "INSERT ... ON CONFLICT cannot be exported")});
+			}
 			auto action = make_uniq<MergeIntoAction>();
 			action->action_type = bound_action->action_type;
 			if (bound_action->condition) {
@@ -338,13 +347,15 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 					    path, "merge_update", "The MERGE update action does not pair its columns and expressions")});
 				}
 				auto set_info = make_uniq<UpdateSetInfo>();
+				const auto assigned_columns =
+				    AssignedColumnCount(bound_action->update_column_count, bound_action->columns);
 				for (idx_t i = 0; i < bound_action->columns.size(); i++) {
 					auto value = export_input();
 					if (value.HasError()) {
 						return LogicalPlanSQLExportResult::Failure(value);
 					}
 					auto &column = op.table.GetColumns().GetColumn(bound_action->columns[i]);
-					if (column.Generated()) {
+					if (i >= assigned_columns || column.Generated()) {
 						continue;
 					}
 					set_info->columns.push_back(column.Name());
@@ -363,7 +374,7 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 				auto &columns = op.table.GetColumns();
 				action->insert_columns = InsertedColumns(op.table);
 				if (action->insert_columns.empty() ||
-				    bound_action->expressions.size() != columns.PhysicalColumnCount()) {
+				    bound_action->expressions.size() < columns.PhysicalColumnCount()) {
 					return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
 					    path, "merge_insert", "The MERGE insert action does not cover the table's physical columns")});
 				}
@@ -376,6 +387,7 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 						action->expressions.push_back(std::move(value.GetValue()));
 					}
 				}
+				input_ordinal += bound_action->expressions.size() - columns.PhysicalColumnCount();
 				break;
 			}
 			case MergeActionType::MERGE_ERROR: {

@@ -386,3 +386,33 @@ TEST_CASE("Only the defaults that a statement evaluates need privileges for thei
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 7}));
 	REQUIRE(CHECK_COLUMN(result, 1, {2, 5}));
 }
+
+TEST_CASE("ON CONFLICT needs privileges for what it reads and updates", "[api][roles]") {
+	auto db = RoleDatabase();
+	Connection admin(*db);
+	Connection writer(*db);
+	ActAs(admin, TEST_ADMIN);
+	ActAs(writer, TEST_WRITER);
+	REQUIRE_NO_FAIL(admin.Query("CREATE TABLE counters(id INTEGER PRIMARY KEY, hits INTEGER, note VARCHAR)"));
+	REQUIRE_NO_FAIL(admin.Query("GRANT INSERT ON counters TO writer"));
+
+	const string insert = "INSERT INTO counters VALUES (1, 1, 'first') ON CONFLICT (id) ";
+	const auto denied = "permission denied for table counters";
+	RequireDenied(writer, insert + "DO NOTHING", denied);
+	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT (id), UPDATE (hits) ON counters TO writer"));
+	REQUIRE_NO_FAIL(writer.Query(insert + "DO NOTHING"));
+	REQUIRE_NO_FAIL(writer.Query(insert + "DO UPDATE SET hits = 2"));
+	RequireDenied(writer, insert + "DO UPDATE SET hits = counters.hits + 1", denied);
+	RequireDenied(writer, insert + "DO UPDATE SET hits = excluded.hits + 1", denied);
+	RequireDenied(writer, insert + "DO UPDATE SET hits = (SELECT excluded.hits)", denied);
+	RequireDenied(writer, insert + "DO UPDATE SET hits = 3 WHERE excluded.note = 'first'", denied);
+	RequireDenied(writer, insert + "DO UPDATE SET note = 'second'", denied);
+	RequireDenied(writer, "INSERT OR REPLACE INTO counters VALUES (1, 4, 'second')", denied);
+	REQUIRE_NO_FAIL(writer.Query("INSERT OR REPLACE INTO counters(id, hits) VALUES (1, 4)"));
+
+	REQUIRE_NO_FAIL(admin.Query("GRANT SELECT (hits) ON counters TO writer"));
+	REQUIRE_NO_FAIL(writer.Query(insert + "DO UPDATE SET hits = counters.hits + excluded.hits"));
+	auto result = admin.Query("SELECT hits, note FROM counters");
+	REQUIRE(CHECK_COLUMN(result, 0, {5}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"first"}));
+}

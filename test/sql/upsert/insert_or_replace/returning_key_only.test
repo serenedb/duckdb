@@ -1,0 +1,40 @@
+# name: test/sql/upsert/insert_or_replace/returning_key_only.test
+# description: INSERT OR REPLACE into a table that has only key columns
+# group: [insert_or_replace]
+
+statement ok
+CREATE TABLE k(id INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE c(id INTEGER REFERENCES k(id));
+
+statement ok
+INSERT INTO k VALUES (1), (2);
+
+statement ok
+INSERT INTO c VALUES (1);
+
+query I rowsort
+INSERT OR REPLACE INTO k VALUES (1), (3) RETURNING id;
+----
+1
+3
+
+query II
+SELECT rowid, id FROM k ORDER BY id;
+----
+0	1
+1	2
+2	3
+
+query I
+INSERT OR REPLACE INTO k VALUES (1), (2), (3);
+----
+3
+
+query II
+SELECT rowid, id FROM k ORDER BY id;
+----
+0	1
+1	2
+2	3

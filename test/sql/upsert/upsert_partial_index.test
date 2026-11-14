@@ -1,0 +1,241 @@
+# name: test/sql/upsert/upsert_partial_index.test
+# description: ON CONFLICT with partial and expression unique indexes
+# group: [upsert]
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER, c INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX t_a ON t(a) WHERE b > 0;
+
+statement ok
+INSERT INTO t VALUES (1, 5, 0), (1, -5, 0);
+
+# a partial index is a conflict target only for a statement whose WHERE clause implies its predicate
+statement error
+INSERT INTO t VALUES (1, 2, 1) ON CONFLICT (a) DO NOTHING;
+----
+not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+statement error
+INSERT INTO t VALUES (1, 2, 1) ON CONFLICT (a) WHERE c > 0 DO NOTHING;
+----
+not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+# the columns of the predicate are not part of the key
+statement error
+INSERT INTO t VALUES (1, 2, 1) ON CONFLICT (a, b) DO NOTHING;
+----
+not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+statement error
+INSERT INTO t VALUES (1, 2, 1) ON CONFLICT (a, b) WHERE b > 0 DO NOTHING;
+----
+not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+statement error
+INSERT INTO t VALUES (1, 2, 1) ON CONFLICT (a) WHERE missing > 0 DO NOTHING;
+----
+<REGEX>:.*Binder Error.*missing.*
+
+statement ok
+INSERT INTO t VALUES (1, 2, 1) ON CONFLICT (a) WHERE b > 0 DO NOTHING;
+
+query III
+SELECT * FROM t ORDER BY ALL;
+----
+1	-5	0
+1	5	0
+
+statement ok
+INSERT INTO t VALUES (1, 2, 1), (1, -6, 1), (2, 1, 1) ON CONFLICT (a) WHERE b > 0 AND c = 1 DO UPDATE SET b = excluded.b, c = t.c + 2;
+
+query III
+SELECT * FROM t ORDER BY ALL;
+----
+1	-6	1
+1	-5	0
+1	2	2
+2	1	1
+
+# the predicate can name the target by its alias
+statement ok
+INSERT INTO t AS x VALUES (2, 4, 1) ON CONFLICT (a) WHERE x.b > 0 DO UPDATE SET c = x.c + excluded.b;
+
+query III
+SELECT * FROM t WHERE a = 2;
+----
+2	1	5
+
+# without a conflict target every unique index arbitrates, for the rows it holds
+statement ok
+INSERT INTO t VALUES (1, 3, 9), (2, 7, 9), (3, 1, 9), (3, 2, 9), (3, -1, 9), (3, -1, 9), (NULL, 1, 9), (NULL, 1, 9) ON CONFLICT DO NOTHING;
+
+query III
+SELECT * FROM t WHERE c = 9 ORDER BY ALL;
+----
+3	-1	9
+3	-1	9
+3	1	9
+NULL	1	9
+NULL	1	9
+
+statement ok
+INSERT OR IGNORE INTO t VALUES (3, 5, 10), (4, 5, 10), (4, 6, 10);
+
+query III
+SELECT * FROM t WHERE c = 10;
+----
+4	5	10
+
+# REPLACE also sets the columns of the predicate
+statement ok
+INSERT OR REPLACE INTO t VALUES (3, 8, 11), (3, -8, 11);
+
+query III
+SELECT * FROM t WHERE a = 3 ORDER BY ALL;
+----
+3	-8	11
+3	-1	9
+3	-1	9
+3	8	11
+
+statement error
+INSERT INTO t VALUES (3, 4, 0);
+----
+<REGEX>:.*Constraint Error.*
+
+# beside another unique index
+statement ok
+CREATE TABLE u(a INTEGER PRIMARY KEY, b INTEGER, c BOOLEAN);
+
+statement ok
+CREATE UNIQUE INDEX u_b ON u(b) WHERE c;
+
+statement ok
+INSERT INTO u VALUES (1, 1, true), (2, 1, false);
+
+statement ok
+INSERT INTO u VALUES (1, 9, true), (3, 1, true), (4, 1, false), (5, 5, true) ON CONFLICT DO NOTHING;
+
+query III
+SELECT * FROM u ORDER BY a;
+----
+1	1	true
+2	1	false
+4	1	false
+5	5	true
+
+statement error
+INSERT INTO u VALUES (6, 5, true) ON CONFLICT (a) DO NOTHING;
+----
+<REGEX>:.*Constraint Error.*
+
+statement error
+INSERT INTO u VALUES (6, 5, true) ON CONFLICT DO UPDATE SET c = false;
+----
+Conflict target has to be provided for a DO UPDATE operation when the table has multiple UNIQUE/PRIMARY KEY constraints
+
+statement error
+INSERT OR REPLACE INTO u VALUES (6, 5, true);
+----
+Conflict target has to be provided for a DO UPDATE operation when the table has multiple UNIQUE/PRIMARY KEY constraints
+
+statement ok
+INSERT INTO u VALUES (6, 5, true) ON CONFLICT (b) WHERE c DO UPDATE SET c = false;
+
+statement ok
+INSERT INTO u VALUES (6, 5, true) ON CONFLICT (b) WHERE c DO UPDATE SET c = false;
+
+query III
+SELECT * FROM u WHERE b = 5 ORDER BY a;
+----
+5	5	false
+6	5	true
+
+# a full index is a conflict target with every WHERE clause
+statement ok
+INSERT INTO u VALUES (6, 7, true) ON CONFLICT (a) WHERE c DO UPDATE SET b = excluded.b;
+
+query III
+SELECT * FROM u WHERE a = 6;
+----
+6	7	true
+
+# expression indexes
+statement ok
+CREATE TABLE e(s VARCHAR, n INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX e_lower ON e(lower(s));
+
+statement ok
+INSERT INTO e VALUES ('Duck', 1);
+
+statement error
+INSERT INTO e VALUES ('duck', 2) ON CONFLICT (s) DO NOTHING;
+----
+not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+statement ok
+INSERT INTO e VALUES ('DUCK', 2), ('goose', 3), ('GOOSE', 4), (NULL, 5), (NULL, 6) ON CONFLICT DO NOTHING;
+
+query TI
+SELECT * FROM e ORDER BY n;
+----
+Duck	1
+goose	3
+NULL	5
+NULL	6
+
+statement ok
+INSERT OR REPLACE INTO e VALUES ('GOOSE', 7), ('Swan', 8);
+
+query TI
+SELECT * FROM e WHERE s IS NOT NULL ORDER BY n;
+----
+Duck	1
+GOOSE	7
+Swan	8
+
+# an index on a virtual generated column
+statement ok
+CREATE TABLE g(a INTEGER, v INTEGER GENERATED ALWAYS AS (a % 10) VIRTUAL, n INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX g_v ON g(v);
+
+statement ok
+INSERT INTO g VALUES (1, 1);
+
+statement error
+INSERT INTO g VALUES (11, 2) ON CONFLICT (v) DO NOTHING;
+----
+Cannot specify a virtual generated column as ON CONFLICT target
+
+statement ok
+INSERT INTO g VALUES (11, 2), (2, 3), (12, 4) ON CONFLICT DO NOTHING;
+
+query III
+SELECT * FROM g ORDER BY n;
+----
+1	1	1
+2	2	3
+
+# an index dropped by the transaction is no conflict target
+statement ok
+BEGIN;
+
+statement ok
+DROP INDEX u_b;
+
+statement ok
+INSERT INTO u VALUES (6, 8, true) ON CONFLICT DO UPDATE SET b = excluded.b;
+
+statement error
+INSERT INTO u VALUES (7, 8, true) ON CONFLICT (b) WHERE c DO NOTHING;
+----
+not referenced by a UNIQUE/PRIMARY KEY CONSTRAINT or INDEX
+
+statement ok
+ROLLBACK;

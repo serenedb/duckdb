@@ -84,7 +84,7 @@ idx_t PipelineTask::PartialChunkCount() const {
 }
 
 Pipeline::Pipeline(Executor &executor_p)
-    : executor(executor_p), ready(false), initialized(false), source(nullptr), sink(nullptr) {
+    : executor(executor_p), ready(false), initialized(false), scheduled_threads(0), source(nullptr), sink(nullptr) {
 }
 
 ClientContext &Pipeline::GetClientContext() {
@@ -151,6 +151,7 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 void Pipeline::ScheduleSequentialTask(shared_ptr<Event> &event) {
 	vector<shared_ptr<Task>> tasks;
 	tasks.push_back(make_uniq<PipelineTask>(*this, event));
+	scheduled_threads.store(1, std::memory_order_relaxed);
 	event->SetTasks(std::move(tasks));
 }
 
@@ -231,6 +232,11 @@ PipelineExecutionOrder Pipeline::GetExecutionOrder() const {
 		return PipelineExecutionOrder::PARTITIONED;
 	}
 	return IsOrderDependent() ? PipelineExecutionOrder::ORDERED : PipelineExecutionOrder::UNORDERED;
+}
+
+optional_idx Pipeline::GetScheduledThreads() const {
+	const auto threads = scheduled_threads.load(std::memory_order_relaxed);
+	return threads == 0 ? optional_idx() : optional_idx(threads);
 }
 
 bool Pipeline::IsOrderDependent() const {
@@ -378,6 +384,7 @@ bool Pipeline::LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads) {
 	for (idx_t i = 0; i < max_threads; i++) {
 		tasks.push_back(make_uniq<PipelineTask>(*this, event));
 	}
+	scheduled_threads.store(max_threads, std::memory_order_relaxed);
 	event->SetTasks(std::move(tasks));
 	return true;
 }

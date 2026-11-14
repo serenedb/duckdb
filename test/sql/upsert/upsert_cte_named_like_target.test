@@ -1,0 +1,53 @@
+# name: test/sql/upsert/upsert_cte_named_like_target.test
+# description: ON CONFLICT of an INSERT that reads a CTE with the name of its target table
+# group: [upsert]
+
+statement ok
+CREATE TABLE t(i INTEGER PRIMARY KEY, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 1);
+
+statement ok
+WITH t AS (SELECT 1 AS i, 5 AS j UNION ALL SELECT 2, 6)
+INSERT INTO t SELECT i, j FROM t ON CONFLICT (i) DO UPDATE SET j = excluded.j;
+
+query II
+SELECT * FROM t ORDER BY i;
+----
+1	5
+2	6
+
+statement ok
+WITH t AS (SELECT 2 AS i, 7 AS j UNION ALL SELECT 3, 8)
+INSERT INTO t SELECT i, j FROM t ON CONFLICT DO NOTHING;
+
+query II
+SELECT * FROM t ORDER BY i;
+----
+1	5
+2	6
+3	8
+
+statement ok
+WITH t AS (SELECT 3 AS i, 9 AS j)
+INSERT OR REPLACE INTO t SELECT i, j FROM t;
+
+query II
+WITH t AS (SELECT 1 AS i, 10 AS j)
+INSERT INTO t SELECT i, j FROM t ON CONFLICT (i) DO UPDATE SET j = excluded.j + t.j RETURNING t.i, j;
+----
+1	15
+
+query II
+WITH x AS (SELECT 2 AS i, 10 AS j)
+INSERT INTO t AS x SELECT i, j FROM x ON CONFLICT (i) DO UPDATE SET j = excluded.j + x.j RETURNING x.i, j;
+----
+2	16
+
+query II
+SELECT * FROM t ORDER BY i;
+----
+1	15
+2	16
+3	9

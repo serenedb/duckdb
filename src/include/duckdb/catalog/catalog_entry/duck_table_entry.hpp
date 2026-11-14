@@ -101,6 +101,10 @@ public:
 	//! Returns the virtual columns for this table
 	virtual_column_map_t GetVirtualColumns() const override;
 
+	unique_ptr<RowIdSet> GetMatchedRowSet(ClientContext &context, vector<LogicalType> row_id_types) const override {
+		return nullptr;
+	}
+
 	using TableCatalogEntry::ScanTriggers;
 	//! Scan the triggers visible at the bound (used by checkpoint writer)
 	void ScanTriggers(VisibilityBound bound, const std::function<void(CatalogEntry &)> &callback);

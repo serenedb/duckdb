@@ -739,3 +739,86 @@ TEST_CASE("Column privileges tell columns apart that differ only in case", "[api
 		REQUIRE(Rows(reader, "SELECT *" + from) == "a,A | 1,2");
 	}
 }
+
+TEST_CASE("INSERT, UPDATE and MERGE compare column names as their catalog does", "[api][dialect]") {
+	DBConfig config;
+	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto run = [&](const string &query) {
+		INFO(query);
+		REQUIRE_NO_FAIL(con.Query(query));
+	};
+	auto require = [&](const string &query, const vector<vector<Value>> &columns) {
+		INFO(query);
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->ColumnCount() == columns.size());
+		for (idx_t i = 0; i < columns.size(); i++) {
+			REQUIRE(CHECK_COLUMN(result, i, columns[i]));
+		}
+	};
+	run("ATTACH 'dialect' AS pg (TYPE postgres_dialect)");
+	run("USE pg");
+	run(R"(CREATE TABLE t(a INTEGER PRIMARY KEY, "A" INTEGER DEFAULT 7))");
+	const string rows = R"(SELECT a, "A" FROM t ORDER BY a)";
+
+	SECTION("ON CONFLICT") {
+		run("INSERT INTO t(a) VALUES (1) ON CONFLICT (a) DO NOTHING");
+		require(rows, {{1}, {7}});
+		run(R"(INSERT INTO t VALUES (1, 8), (2, 9) ON CONFLICT (a) DO UPDATE SET "A" = excluded."A")");
+		require(rows, {{1, 2}, {8, 9}});
+		run(R"(INSERT INTO t("A", a) VALUES (10, 1), (DEFAULT, 3)
+		       ON CONFLICT (a) DO UPDATE SET "A" = excluded."A" + t."A" WHERE t.a < excluded."A")");
+		require(rows, {{1, 2, 3}, {18, 9, 7}});
+		run(R"(INSERT OR REPLACE INTO t("A", a) VALUES (11, 2))");
+		require(rows, {{1, 2, 3}, {18, 11, 7}});
+		require(R"(INSERT INTO t VALUES (3, 12) ON CONFLICT (a) DO UPDATE SET "A" = excluded."A" RETURNING "A", a)",
+		        {{12}, {3}});
+		auto refused = con.Query(R"(INSERT INTO t VALUES (3, 3) ON CONFLICT ("A") DO NOTHING)");
+		REQUIRE_FAIL(refused);
+		REQUIRE(StringUtil::Contains(refused->GetError(), "not referenced by a UNIQUE/PRIMARY KEY"));
+	}
+	SECTION("ON CONFLICT of a key that has both columns") {
+		run(R"(CREATE TABLE pairs(a INTEGER, "A" INTEGER, v INTEGER, PRIMARY KEY (a, "A")))");
+		run("INSERT INTO pairs VALUES (1, 2, 0), (2, 1, 0)");
+		run(R"(INSERT INTO pairs VALUES (1, 2, 1), (1, 1, 1) ON CONFLICT (a, "A") DO UPDATE SET v = excluded.v)");
+		require(R"(SELECT a, "A", v FROM pairs ORDER BY a, "A")", {{1, 1, 2}, {1, 2, 1}, {1, 1, 0}});
+	}
+	SECTION("ON CONFLICT with a stored generated column") {
+		run(R"(CREATE TABLE generated(a INTEGER PRIMARY KEY, "A" INTEGER DEFAULT 7,
+		                              g INTEGER GENERATED ALWAYS AS ("A" * 10) STORED))");
+		run("INSERT INTO generated(a) VALUES (1), (2) ON CONFLICT (a) DO NOTHING");
+		run(R"(INSERT INTO generated(a, "A") VALUES (1, 8), (3, 9) ON CONFLICT (a) DO UPDATE SET "A" = excluded.g)");
+		require(R"(SELECT a, "A", g FROM generated ORDER BY a)", {{1, 2, 3}, {80, 7, 9}, {800, 70, 90}});
+	}
+	SECTION("UPDATE and MERGE") {
+		run("INSERT INTO t VALUES (1, 8), (2, 9)");
+		run(R"(UPDATE t SET "A" = DEFAULT WHERE a = 1)");
+		require(rows, {{1, 2}, {7, 9}});
+		run(R"(UPDATE t SET "A" = a + "A")");
+		require(rows, {{1, 2}, {8, 11}});
+		run(R"(MERGE INTO t USING (VALUES (1, 20), (3, 30), (4, 40)) s(k, v) ON t.a = s.k
+		       WHEN MATCHED THEN UPDATE SET "A" = s.v
+		       WHEN NOT MATCHED AND s.k = 3 THEN INSERT ("A", a) VALUES (s.v, s.k)
+		       WHEN NOT MATCHED THEN INSERT (a) VALUES (s.k))");
+		require(rows, {{1, 2, 3, 4}, {20, 11, 30, 7}});
+	}
+	SECTION("a DuckDB catalog finds a name in any case and returns the column's own") {
+		run("USE memory");
+		run(R"(CREATE TABLE named("Id" INTEGER PRIMARY KEY, x INTEGER))");
+		for (auto &statement : {
+		         "INSERT INTO named VALUES (1, 2)",
+		         "INSERT INTO named VALUES (1, 4) ON CONFLICT (ID) DO UPDATE SET X = EXCLUDED.X",
+		         "UPDATE named SET X = 3",
+		         "DELETE FROM named",
+		     }) {
+			INFO(statement);
+			auto result = con.Query(string(statement) + " RETURNING ID, #2, id + x");
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->ColumnName(0).GetIdentifierName() == "Id");
+			REQUIRE(result->ColumnName(1).GetIdentifierName() == "x");
+			REQUIRE(result->ColumnName(2).GetIdentifierName() == "?column?");
+		}
+	}
+}

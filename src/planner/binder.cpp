@@ -577,7 +577,7 @@ identifier_map_t<unique_ptr<TableRef>> &Binder::GetReplacementScans() {
 }
 
 // FIXME: this is extremely naive
-void VerifyNotExcluded(const ParsedExpression &root_expr) {
+static void VerifyNotExcluded(const ParsedExpression &root_expr) {
 	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
 	    root_expr, [&](const ColumnRefExpression &column_ref) {
 		    if (!column_ref.IsQualified()) {
@@ -590,6 +590,13 @@ void VerifyNotExcluded(const ParsedExpression &root_expr) {
 			        "'excluded' qualified columns are not supported in the RETURNING clause yet");
 		    }
 	    });
+}
+
+Identifier QualifyReturningExpression(Binder &binder, unique_ptr<ParsedExpression> &expr) {
+	VerifyNotExcluded(*expr);
+	Identifier name(expr->GetColumnName());
+	ExpressionBinder::QualifyColumnNames(binder, expr);
+	return expr->GetAlias().empty() ? name : expr->GetAlias();
 }
 
 void Binder::BindDeleteReturningColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns) {
@@ -726,7 +733,8 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 BoundStatement Binder::BindReturning(QueryNode &node, vector<unique_ptr<ParsedExpression>> returning_list,
                                      TableCatalogEntry &table, const RelationChecks &target, const Identifier &alias,
                                      TableIndex update_table_index, unique_ptr<LogicalOperator> child_operator,
-                                     virtual_column_map_t virtual_columns) {
+                                     virtual_column_map_t virtual_columns,
+                                     optional_ptr<vector<column_t>> bound_virtual_columns) {
 	vector<LogicalType> types;
 	vector<Identifier> names;
 
@@ -742,6 +750,7 @@ BoundStatement Binder::BindReturning(QueryNode &node, vector<unique_ptr<ParsedEx
 		}
 		column_count++;
 	}
+	const auto table_column_count = bound_columns.size();
 
 	binder->bind_context
 	    .AddBaseTable(update_table_index, alias, names, types, bound_columns, table, std::move(virtual_columns))
@@ -754,14 +763,18 @@ BoundStatement Binder::BindReturning(QueryNode &node, vector<unique_ptr<ParsedEx
 	BoundStatement result;
 	binder->ExpandStarExpressions(returning_list, new_returning_list);
 	for (auto &returning_expr : new_returning_list) {
-		VerifyNotExcluded(*returning_expr);
+		result.names.push_back(QualifyReturningExpression(*binder, returning_expr));
 		auto expr = returning_binder.Bind(returning_expr, &result_type);
-		result.names.push_back(expr->GetName());
 		result.types.push_back(result_type);
 		projection_expressions.push_back(std::move(expr));
 	}
 	if (new_returning_list.empty()) {
 		throw BinderException("RETURNING list is empty!");
+	}
+	if (bound_virtual_columns) {
+		for (idx_t i = table_column_count; i < bound_columns.size(); i++) {
+			bound_virtual_columns->push_back(bound_columns[i].GetPrimaryIndex());
+		}
 	}
 	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(projection_expressions));
 	projection->AddChild(std::move(child_operator));

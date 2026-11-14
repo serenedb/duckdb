@@ -1,0 +1,40 @@
+# name: test/sql/returning/returning_update_serialized_plan.test
+# description: UPDATE ... RETURNING of a deserialized plan still writes only the assigned columns
+# group: [returning]
+
+statement ok
+CREATE TABLE t(id INTEGER, xs INTEGER[]);
+
+statement ok
+INSERT INTO t VALUES (1, [1]), (2, [2]);
+
+foreach serializer false true
+
+statement ok
+SET debug_verify_serializer = {serializer};
+
+query II rowsort
+UPDATE t SET id = id + 10 RETURNING id, xs;
+----
+11	[1]
+12	[2]
+
+query III
+SELECT rowid, * FROM t ORDER BY id;
+----
+0	11	[1]
+1	12	[2]
+
+query II rowsort
+UPDATE t SET id = id - 10 RETURNING *;
+----
+1	[1]
+2	[2]
+
+query III
+SELECT rowid, * FROM t ORDER BY id;
+----
+0	1	[1]
+1	2	[2]
+
+endloop
