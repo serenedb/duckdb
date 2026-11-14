@@ -2,6 +2,8 @@
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/planner/binding_alias.hpp"
 
 namespace duckdb {
 
@@ -75,6 +77,22 @@ string IndexCatalogEntry::ToSQL() const {
 	auto info = GetInfo();
 	info->StripCatalogQualification();
 	return info->ToString();
+}
+
+idx_t IndexCatalogEntry::GetColumnNameIndex(const ColumnRefExpression &colref, const TableCatalogEntry &table,
+                                            const BindingAlias &table_alias) {
+	auto &names = colref.ColumnNames();
+	for (idx_t column_idx = names.size() - 1; column_idx > 0; column_idx--) {
+		if (!table.ColumnExists(names[column_idx])) {
+			continue;
+		}
+		for (auto &qualification : BindingAlias::TableQualifications(names, column_idx - 1)) {
+			if (table_alias.Matches(qualification)) {
+				return column_idx;
+			}
+		}
+	}
+	return 0;
 }
 
 bool IndexCatalogEntry::IsUnique() const {

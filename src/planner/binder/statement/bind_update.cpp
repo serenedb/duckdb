@@ -1,9 +1,6 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
-#include "duckdb/parser/tableref.hpp"
-#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -25,21 +22,6 @@
 #include <algorithm>
 
 namespace duckdb {
-
-void Binder::ExpandStoredGeneratedExpression(unique_ptr<ParsedExpression> &expr, TableCatalogEntry &table) {
-	if (expr->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-		ParsedExpressionIterator::EnumerateChildren(
-		    *expr, [&](unique_ptr<ParsedExpression> &child) { ExpandStoredGeneratedExpression(child, table); });
-		return;
-	}
-	const auto &name = expr->Cast<ColumnRefExpression>().GetColumnName();
-	// A reference to another generated column is inlined and expanded, so chains resolve here.
-	if (table.ColumnExists(name) && table.GetColumn(name).Generated()) {
-		expr = QualifyTableExpression(context, table,
-		                              table.GetColumns().SharedGeneratedExpression(table.GetColumn(name), true));
-		ExpandStoredGeneratedExpression(expr, table);
-	}
-}
 
 static ColumnBinding ScanColumn(LogicalGet &get, column_t column) {
 	auto &column_ids = get.GetColumnIds();
@@ -269,15 +251,12 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	if (!table_ptr) {
 		throw BinderException("Can only update base table");
 	}
-	if (node.table->type == TableReferenceType::BASE_TABLE) {
-		// A catalog may delegate the scan of its table to a storage table in
-		// another catalog; the update targets the entry the name resolves to.
-		auto &target_ref = node.table->Cast<BaseTableRef>();
-		EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, target_ref.GetQualifiedName());
-		auto resolved = Catalog::GetEntry(context, table_lookup, OnEntryNotFound::RETURN_NULL);
-		if (resolved && resolved->type == CatalogType::TABLE_ENTRY) {
-			table_ptr = &resolved->Cast<TableCatalogEntry>();
-		}
+	if (bound_table_get.function.verify_dml_target) {
+		bound_table_get.function.verify_dml_target(context, bound_table_get.bind_data.get());
+	}
+	auto resolved = bind_context.GetBinding(bound_table_get.table_index)->GetStandardEntry();
+	if (resolved && resolved->type == CatalogType::TABLE_ENTRY) {
+		table_ptr = &resolved->Cast<TableCatalogEntry>();
 	}
 	auto &table = *table_ptr;
 
@@ -304,6 +283,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	GetStatementProperties().RegisterDBModify(table.GetStorageCatalog(context), context,
 	                                          DatabaseModificationType::UPDATE_DATA);
 	auto update = make_uniq<LogicalUpdate>(table);
+	update->row_id_handling = node.from_table ? RowIdHandling::KEEP_FIRST : RowIdHandling::ASSUME_UNIQUE;
 
 	// Trigger expansion flags its generated base UPDATE for OLD capture via scoped binder state (keyed by node
 	// identity), so the parsed AST carries no trigger-internal state.

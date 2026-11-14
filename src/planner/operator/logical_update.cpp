@@ -65,8 +65,9 @@ void LogicalUpdate::RewriteInPlaceUpdates(LogicalOperator &update_op) {
 		return;
 	}
 	auto needs_reinsert = false;
-	for (auto &col_idx : update.columns) {
-		auto &column = update.table.GetColumns().GetColumn(col_idx);
+	const auto written_columns = update.update_column_count == 0 ? update.columns.size() : update.update_column_count;
+	for (idx_t i = 0; i < written_columns; i++) {
+		auto &column = update.table.GetColumns().GetColumn(update.columns[i]);
 		if (!column.Type().SupportsRegularUpdate()) {
 			needs_reinsert = true;
 			break;

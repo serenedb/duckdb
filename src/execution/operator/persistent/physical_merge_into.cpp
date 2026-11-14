@@ -3,6 +3,7 @@
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -59,7 +60,18 @@ public:
 	}
 
 	idx_t MaxThreads() override {
-		return max_threads;
+		if (max_threads <= 1) {
+			return max_threads;
+		}
+		idx_t producer_threads = 0;
+		for (auto &producer : exchange->GetProducerPipelines()) {
+			auto threads = producer.get().GetScheduledThreads();
+			if (!threads.IsValid()) {
+				return max_threads;
+			}
+			producer_threads += threads.GetIndex();
+		}
+		return producer_threads == 0 ? max_threads : MinValue(max_threads, producer_threads);
 	}
 
 	//! Signal that the pipeline of this action no longer reads from the exchange - the merge into must not block on
@@ -130,8 +142,9 @@ InsertionOrderPreservingMap<string> PhysicalMergeActionSource::ParamsToString() 
 PhysicalMergeInto::PhysicalMergeInto(PhysicalPlan &physical_plan, vector<LogicalType> types, PhysicalOperator &child,
                                      map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions_p,
                                      idx_t row_id_index, optional_idx source_marker, bool parallel_p,
-                                     bool return_chunk_p, bool serialize_actions_p)
-    : PhysicalOperator(physical_plan, PhysicalOperatorType::MERGE_INTO, std::move(types), 1),
+                                     bool return_chunk_p, bool serialize_actions_p,
+                                     optional_ptr<TableCatalogEntry> table_p)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::MERGE_INTO, std::move(types), 1), table(table_p),
       row_id_index(row_id_index), source_marker(source_marker), parallel(parallel_p), return_chunk(return_chunk_p),
       serialize_actions(serialize_actions_p) {
 	children.push_back(child);
@@ -350,7 +363,8 @@ public:
 
 class MergeIntoGlobalState : public GlobalSinkState {
 public:
-	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op) : op(op) {
+	MergeIntoGlobalState(ClientContext &context, const PhysicalMergeInto &op)
+	    : op(op), matched_rows(CreateMatchedRowSet(context, op)) {
 		merged_count = 0;
 		for (auto &action : op.actions) {
 			shared_ptr<PipelineBroadcastExchange> exchange;
@@ -377,6 +391,55 @@ public:
 	//! The exchange of every action - NULL for actions that have no operator to push data into
 	vector<shared_ptr<PipelineBroadcastExchange>> exchanges;
 	atomic<idx_t> merged_count;
+	//! Target row-ids already matched by a WHEN MATCHED modifying action, to detect a second action on a row.
+	unique_ptr<RowIdSet> matched_rows;
+
+	static bool ModifiesMatchedRows(MergeActionCondition condition, const MergeIntoOperator &action) {
+		return condition == MergeActionCondition::WHEN_MATCHED &&
+		       (action.action_type == MergeActionType::MERGE_UPDATE ||
+		        action.action_type == MergeActionType::MERGE_DELETE);
+	}
+
+	static vector<LogicalType> GetRowIdTypes(const PhysicalMergeInto &op) {
+		auto &input_types = op.children[0].get().types;
+		if (op.row_id_index >= input_types.size()) {
+			throw InternalException("MERGE row ID index is out of range");
+		}
+		auto row_id_offset = NumericCast<vector<LogicalType>::difference_type>(op.row_id_index);
+		return vector<LogicalType>(input_types.begin() + row_id_offset, input_types.end());
+	}
+
+	static unique_ptr<RowIdSet> CreateMatchedRowSet(ClientContext &context, const PhysicalMergeInto &op) {
+		for (auto &range : op.action_ranges) {
+			for (idx_t i = range.start; i < range.end; i++) {
+				if (!ModifiesMatchedRows(range.condition, *op.actions[i])) {
+					continue;
+				}
+				if (op.table) {
+					return op.table->GetMatchedRowSet(context, GetRowIdTypes(op));
+				}
+				return make_uniq<LockedRowIdSet>(context, GetRowIdTypes(op));
+			}
+		}
+		return nullptr;
+	}
+
+	//! Record the matched target rows; throw if any row was already matched (cardinality violation). A distinct
+	//! count below the input count means a row ID repeated.
+	void CheckMatchedRows(DataChunk &matched, idx_t row_id_index, bool on_conflict_update) {
+		const auto count = matched.size();
+		if (matched_rows->Register(matched, row_id_index) == count) {
+			return;
+		}
+		const auto extra_info = Exception::InitializeExtraInfo("CARDINALITY_VIOLATION", QueryLocation());
+		if (on_conflict_update) {
+			throw InvalidInputException(extra_info, "ON CONFLICT DO UPDATE command cannot affect row a second time");
+		}
+		throw InvalidInputException(
+		    extra_info,
+		    "MERGE INTO command cannot affect the same target row more than once. A target row matched more "
+		    "than one source row; ensure the source rows are deduplicated or the ON condition is unique.");
+	}
 
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, MergeIntoLocalState &local_state,
 	                    OperatorSinkInput &input, MergeActionRange range, idx_t &index_in_match) {
@@ -391,6 +454,13 @@ public:
 				if (!input_chunk) {
 					// no data for this action - move to next action
 					continue;
+				}
+				// A WHEN MATCHED update/delete must not affect the same target row twice (cardinality violation).
+				// Checked here, on the freshly condition-selected rows (which still carry the row-id column), so
+				// rows filtered out by the action condition are not counted - matching PostgreSQL. Runs once per
+				// input chunk: on a BLOCKED resume input_chunk is still set and we skip re-checking.
+				if (matched_rows && ModifiesMatchedRows(range.condition, *action)) {
+					CheckMatchedRows(*input_chunk, op.row_id_index, action->on_conflict_update);
 				}
 			}
 			// process the action
@@ -614,6 +684,15 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 	// build the pipelines that push data into the merge into
 	auto &child_meta_pipeline = meta_pipeline.CreateChildMetaPipeline(current, *this);
 	child_meta_pipeline.Build(children[0].get());
+	vector<shared_ptr<Pipeline>> producers;
+	child_meta_pipeline.GetPipelines(producers, false);
+	std::erase_if(producers,
+	              [this](const shared_ptr<Pipeline> &pipeline) { return pipeline->GetSink().get() != this; });
+	for (auto &action : actions) {
+		if (action->source && !producers.empty()) {
+			action->source->exchange->SetProducerPipelines(producers);
+		}
+	}
 
 	// with RETURNING every action emits its own set of rows - create a pipeline per action to emit them
 	vector<reference<Pipeline>> result_pipelines;
@@ -623,7 +702,7 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 		result_pipelines.push_back(current);
 		for (idx_t i = 1; i < action_pipeline_count; i++) {
 			// the actions emit their rows in order - the union pipelines run after the current pipeline
-			auto &union_pipeline = meta_pipeline.CreateUnionPipeline(current, true);
+			auto &union_pipeline = meta_pipeline.CreateUnionPipeline(result_pipelines.back(), true);
 			meta_pipeline.AssignNextBatchIndex(union_pipeline);
 			result_pipelines.push_back(union_pipeline);
 		}
@@ -642,6 +721,9 @@ void PhysicalMergeInto::BuildPipelines(Pipeline &current, MetaPipeline &meta_pip
 		auto &action_meta_pipeline = meta_pipeline.CreateChildMetaPipeline(current, *action->op);
 		action_meta_pipeline.Build(action->op->children[0].get());
 		auto &action_pipeline = action_meta_pipeline.GetBasePipeline();
+		for (auto &producer : producers) {
+			action_pipeline->AddDataflowDependency(producer);
+		}
 		if (serialize_actions && previous_action_pipeline) {
 			// the operators of the actions cannot append to the table concurrently - chain the pipelines
 			action_pipeline->AddDependency(*previous_action_pipeline);

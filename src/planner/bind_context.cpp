@@ -914,6 +914,15 @@ void BindContext::AddGenericBinding(TableIndex index, const Identifier &alias, c
 	                              case_sensitive || binder.IsCaseSensitive(names)));
 }
 
+optional_ptr<Binding> BindContext::GetBinding(TableIndex index) {
+	for (auto &binding : bindings_list) {
+		if (binding->GetIndex() == index) {
+			return binding.get();
+		}
+	}
+	return nullptr;
+}
+
 void BindContext::AddColumnAlias(TableIndex index, const Identifier &column_alias, column_t column_index) {
 	for (auto &binding : bindings_list) {
 		if (binding->GetIndex() == index) {
