@@ -1,0 +1,123 @@
+# name: test/sql/merge/merge_into_insert_defaults.test
+# description: The INSERT action of MERGE evaluates defaults and stored generated columns only for the rows it inserts
+# group: [merge]
+
+foreach verify_serializer false true
+
+statement ok
+SET debug_verify_serializer={verify_serializer};
+
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE t(k INTEGER, id INTEGER DEFAULT nextval('seq'), code INTEGER GENERATED ALWAYS AS (id * 10) STORED);
+
+statement ok
+INSERT INTO t(k, id) VALUES (1, 100), (2, 200);
+
+statement ok
+MERGE INTO t USING (VALUES (1), (2), (3)) s(k) ON t.k = s.k
+WHEN MATCHED THEN UPDATE SET id = t.id + 1
+WHEN NOT MATCHED THEN INSERT (k) VALUES (s.k);
+
+statement ok
+MERGE INTO t USING (VALUES (1), (2), (4)) s(k) ON t.k = s.k
+WHEN MATCHED THEN DO NOTHING
+WHEN NOT MATCHED THEN INSERT (k, id, code) VALUES (s.k, DEFAULT, DEFAULT);
+
+statement ok
+MERGE INTO t USING (VALUES (1), (5)) s(k) ON t.k = s.k
+WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+
+query III
+SELECT * FROM t ORDER BY k;
+----
+1	101	1010
+2	201	2010
+3	1	10
+4	2	20
+NULL	3	30
+
+# each action has defaults of its own
+query IIII rowsort
+MERGE INTO t USING (VALUES (1), (6), (7), (8)) s(k) ON t.k = s.k
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED AND s.k = 6 THEN INSERT (k, id) VALUES (s.k, 600)
+WHEN NOT MATCHED AND s.k = 7 THEN INSERT (k) VALUES (s.k)
+WHEN NOT MATCHED THEN INSERT (id, k) VALUES (s.k * 100, s.k)
+RETURNING merge_action, k, id, code;
+----
+DELETE	1	101	1010
+INSERT	6	600	6000
+INSERT	7	4	40
+INSERT	8	800	8000
+
+query I
+SELECT nextval('seq');
+----
+5
+
+# generated columns that read each other, the values written and the defaults
+statement ok
+CREATE TABLE chain(k INTEGER, a INTEGER DEFAULT nextval('seq'), b INTEGER GENERATED ALWAYS AS (a / 2) STORED, v INTEGER GENERATED ALWAYS AS (b * 10) VIRTUAL, c INTEGER GENERATED ALWAYS AS (v + b + k) STORED);
+
+statement ok
+MERGE INTO chain USING (VALUES (1, 3.4), (2, 7.6)) s(k, a) ON chain.k = s.k
+WHEN NOT MATCHED AND s.k = 1 THEN INSERT (k, a) VALUES (s.k, s.a)
+WHEN NOT MATCHED THEN INSERT (k) VALUES (s.k + 0.4);
+
+query IIIII
+SELECT * FROM chain ORDER BY k;
+----
+1	3	2	20	23
+2	6	3	30	35
+
+statement ok
+DROP TABLE chain;
+
+statement ok
+DROP TABLE t;
+
+statement ok
+DROP SEQUENCE seq;
+
+endloop
+
+# a volatile expression of a generated column is evaluated once per row
+statement ok
+CREATE TABLE volatiles(k INTEGER, r DOUBLE GENERATED ALWAYS AS (random()) STORED, c DOUBLE GENERATED ALWAYS AS (r) STORED, d DOUBLE GENERATED ALWAYS AS (r + c) STORED);
+
+statement ok
+MERGE INTO volatiles USING range(3000) s(k) ON volatiles.k = s.k
+WHEN NOT MATCHED THEN INSERT (k) VALUES (s.k);
+
+query III
+SELECT count(DISTINCT r) > 1000, bool_and(c = r), bool_and(d = r + c) FROM volatiles;
+----
+true	true	true
+
+# a value of the source for a generated column is refused, not ignored
+statement ok
+CREATE TABLE g(k INTEGER, a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 10) STORED);
+
+statement error
+MERGE INTO g USING (VALUES (1, 2, 3)) s(k, a, b) ON g.k = s.k
+WHEN NOT MATCHED THEN INSERT *;
+----
+Cannot insert a non-DEFAULT value into generated column "b"
+
+statement error
+MERGE INTO g USING (VALUES (1, 2, 3)) s(k, a, b) ON g.k = s.k
+WHEN MATCHED THEN UPDATE SET *;
+----
+Cant update column "b" because it is a generated column!
+
+statement ok
+MERGE INTO g USING (VALUES (1, 2)) s(k, a) ON g.k = s.k
+WHEN NOT MATCHED THEN INSERT BY NAME;
+
+query III
+SELECT * FROM g;
+----
+1	2	20

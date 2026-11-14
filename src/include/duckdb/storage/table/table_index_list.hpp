@@ -23,7 +23,6 @@ namespace duckdb {
 enum class ForeignKeyType : uint8_t;
 
 class ConflictManager;
-class ConflictInfo;
 class IndexEntry;
 class TableIndexList;
 template <class TARGET>
@@ -116,9 +115,8 @@ public:
 	//! Returns true, if there are unique indexes.
 	bool HasUniqueIndexes() const;
 	bool HasDeleteIndexes(optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
-	//! Verifies all unique ART indexes that are not deferred, optionally recording conflicts.
+	//! Verifies all unique ART indexes that are not deferred.
 	void VerifyUniqueIndexes(optional_ptr<const TableIndexList> delete_indexes, DataChunk &chunk,
-	                         optional_ptr<ConflictManager> manager,
 	                         optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Vacuums all bound indexes.
 	void Vacuum();
@@ -163,10 +161,6 @@ public:
 	                                          VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	optional<unordered_set<column_t>> GetRemovalColumns(VisibilityBound bound,
 	                                                    optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
-	//! Returns the column sets of unique indexes matching the conflict target.
-	vector<unordered_set<column_t>>
-	GetConflictTargetColumns(const ConflictInfo &conflict_info,
-	                         optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	unordered_set<column_t> GetDeleteIndexColumns(optional_ptr<const unordered_set<idx_t>> dropped_indexes) const;
 	//! Serializes the index matching the OID for the write-ahead log, if it exists.
 	unique_ptr<IndexStorageInfo> SerializeToWAL(idx_t index_oid, const StorageVersion version);

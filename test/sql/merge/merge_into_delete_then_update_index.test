@@ -1,0 +1,88 @@
+# name: test/sql/merge/merge_into_delete_then_update_index.test
+# description: MERGE whose source matches one target row twice, for a DELETE and then for an UPDATE that deletes and inserts the row
+# group: [merge]
+
+statement ok
+CREATE TABLE u(id INTEGER, value INTEGER UNIQUE, v INTEGER);
+
+statement ok
+INSERT INTO u VALUES (1, 0, 0);
+
+# the UPDATE changes the indexed value
+statement error
+MERGE INTO u
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON u.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 2, 2);
+----
+Conflict on update!
+
+statement error
+MERGE INTO u
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON u.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = u.value + 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 2, 2);
+----
+Conflict on update!
+
+# the UPDATE keeps the indexed value
+statement error
+MERGE INTO u
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON u.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = u.value, v = 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 2, 2);
+----
+Conflict on update!
+
+query III
+SELECT * FROM u;
+----
+1	0	0
+
+query I
+SELECT id FROM u WHERE value = 0;
+----
+1
+
+# a type that is not updated in place
+statement ok
+CREATE TABLE l(id INTEGER, value INTEGER[]);
+
+statement ok
+INSERT INTO l VALUES (1, [0]);
+
+statement error
+MERGE INTO l
+USING (VALUES (1, 'd'), (1, 'u')) AS s(id, action)
+ON l.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = [1]
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, [2]);
+----
+Conflict on update!
+
+query II
+SELECT * FROM l;
+----
+1	[0]
+
+# the source matches each target row once
+statement ok
+MERGE INTO u
+USING (VALUES (1, 'u'), (2, 'i')) AS s(id, action)
+ON u.id = s.id
+WHEN MATCHED AND s.action = 'd' THEN DELETE
+WHEN MATCHED THEN UPDATE SET value = 1
+WHEN NOT MATCHED THEN INSERT VALUES (s.id, 2, 2);
+
+query III
+SELECT * FROM u ORDER BY id;
+----
+1	1	0
+2	2	2

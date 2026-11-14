@@ -993,7 +993,7 @@ void Binder::BindLogicalType(LogicalType &type) {
 	});
 }
 
-bool BoundBodyContainsTrigger(const LogicalOperator &op);
+void VerifyRowTriggerBody(const LogicalOperator &op, const Identifier &trigger_name, const TableCatalogEntry &table);
 
 SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trigger_info) {
 	if (create_trigger_info.temporary) {
@@ -1164,12 +1164,7 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 			                      "column in the trigger body (use FOR EACH STATEMENT if row data is not needed)",
 			                      create_trigger_info.GetTriggerName(), table.name);
 		}
-		if (BoundBodyContainsTrigger(*bound_body.plan)) {
-			throw NotImplementedException(
-			    "FOR EACH ROW trigger %s on table %s writes to a table that has its own FOR EACH ROW "
-			    "trigger (cascading row triggers are not yet supported)",
-			    create_trigger_info.GetTriggerName(), table.name);
-		}
+		VerifyRowTriggerBody(*bound_body.plan, create_trigger_info.GetTriggerName(), table);
 	} else {
 		validation_binder->Bind(*body_copy);
 	}

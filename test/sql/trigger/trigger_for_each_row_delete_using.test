@@ -1,0 +1,41 @@
+# name: test/sql/trigger/trigger_for_each_row_delete_using.test
+# description: The USING clause of a DELETE in the body of a FOR EACH ROW trigger reads NEW and OLD
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE events(id INTEGER, stays BOOLEAN);
+
+statement ok
+CREATE TABLE counts(id INTEGER);
+
+statement ok
+INSERT INTO counts VALUES (1), (2), (3), (4), (5);
+
+statement ok
+CREATE TRIGGER forget AFTER INSERT ON events FOR EACH ROW
+    DELETE FROM counts USING (SELECT NEW.id AS id) s WHERE counts.id = s.id;
+
+statement ok
+INSERT INTO events VALUES (1, false), (3, true), (3, true);
+
+query I
+SELECT id FROM counts ORDER BY id;
+----
+2
+4
+5
+
+statement ok
+CREATE OR REPLACE TRIGGER forget AFTER INSERT ON events FOR EACH ROW
+    DELETE FROM counts USING (SELECT NEW.id AS id) s WHERE counts.id = s.id AND NOT NEW.stays;
+
+statement ok
+INSERT INTO events VALUES (2, false), (4, true);
+
+query I
+SELECT id FROM counts ORDER BY id;
+----
+4
+5

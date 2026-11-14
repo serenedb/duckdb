@@ -97,6 +97,10 @@ public:
 	//! Returns the virtual columns for this table
 	virtual_column_map_t GetVirtualColumns() const override;
 
+	unique_ptr<RowIdSet> GetMatchedRowSet(ClientContext &context, vector<LogicalType> row_id_types) const override {
+		return nullptr;
+	}
+
 	optional_ptr<CatalogEntry> CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) override;
 	optional_ptr<CatalogEntry> GetTrigger(CatalogTransaction transaction, const Identifier &name) const override;
 	void ScanTriggers(CatalogTransaction transaction,

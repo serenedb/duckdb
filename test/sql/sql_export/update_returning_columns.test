@@ -1,0 +1,44 @@
+# name: test/sql/sql_export/update_returning_columns.test
+# description: Exported UPDATE ... RETURNING and MERGE ... RETURNING set only the assigned columns
+# group: [sql_export]
+
+statement ok
+CREATE TABLE returned(a INTEGER, b INTEGER, xs INTEGER[]);
+
+statement ok
+INSERT INTO returned VALUES (1, 10, [1]), (2, 20, [2]);
+
+statement ok
+CREATE TABLE changes(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO changes VALUES (2, 22);
+
+query TT
+EXPLAIN (SQL) UPDATE returned SET b = b + 1 RETURNING a, b, xs;
+----
+sql	<REGEX>:(?s)UPDATE\s+\w+\.main\.returned\s+SET\s+b\s+=\s+r\d+\.c\d+\s+FROM\s+\(.*RETURNING\s+a\s+AS\s+a,\s*b\s+AS\s+b,\s*xs\s+AS\s+xs
+
+query TT
+EXPLAIN (SQL) MERGE INTO returned USING changes ON returned.a = changes.a WHEN MATCHED THEN UPDATE SET b = changes.b RETURNING merge_action, a, b, xs;
+----
+sql	<REGEX>:(?s)MERGE\s+INTO\s+\w+\.main\.returned\s+USING.*WHEN\s+MATCHED\s+THEN\s+UPDATE\s+SET\s+b\s+=\s+r\d+\.c\d+\s+RETURNING\s+merge_action\s+AS\s+merge_action,\s*a\s+AS\s+a,\s*b\s+AS\s+b,\s*xs\s+AS\s+xs
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query III
+WITH updated AS (UPDATE returned SET b = b + 1 RETURNING a, b, xs) SELECT * FROM updated ORDER BY a;
+----
+1	11	[1]
+2	21	[2]
+
+statement ok
+RESET debug_verify_statement;
+
+# the list column was not written, so the rows stay where they are
+query IIII
+SELECT rowid, * FROM returned ORDER BY a;
+----
+0	1	11	[1]
+1	2	21	[2]

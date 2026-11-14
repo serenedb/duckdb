@@ -124,8 +124,7 @@ public:
 	}
 
 	//! Verify that data can be appended to the index without a constraint violation.
-	virtual void VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<ConflictManager> manager)
-	    DUCKDB_EXCLUDES(lock);
+	virtual void VerifyAppend(DataChunk &chunk, IndexAppendInfo &info) DUCKDB_EXCLUDES(lock);
 	//! Verifies the constraint for a chunk of data.
 	virtual void VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager)
 	    DUCKDB_EXCLUDES(lock);

@@ -87,7 +87,6 @@ struct CreateTriggerInfo;
 struct QualifiedName;
 struct BoundCreateTableInfo;
 struct CreateMacroInfo;
-struct BoundOnConflictInfo;
 struct CommonTableExpressionInfo;
 struct BoundParameterMap;
 struct BoundPragmaInfo;
@@ -99,6 +98,7 @@ struct CopyInfo;
 struct CopyOption;
 struct BoundSetOpChild;
 struct BoundCTEData;
+struct ConflictArbiter;
 enum class CopyToType : uint8_t;
 template <class T, class INDEX_TYPE>
 class IndexVector;
@@ -711,7 +711,8 @@ private:
 	BoundStatement BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
 	                             const Identifier &alias, TableIndex update_table_index,
 	                             unique_ptr<LogicalOperator> child_operator,
-	                             virtual_column_map_t virtual_columns = virtual_column_map_t());
+	                             virtual_column_map_t virtual_columns = virtual_column_map_t(),
+	                             optional_ptr<vector<column_t>> bound_virtual_columns = nullptr);
 
 	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, MacroCatalogEntry &macro_func, idx_t depth,
 	                                     optional_ptr<MacroFunction> &definition);
@@ -877,8 +878,6 @@ private:
 	void BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &columns, bool default_values,
 	                          vector<LogicalIndex> &named_column_map, vector<LogicalType> &expected_types,
 	                          IndexVector<idx_t, PhysicalIndex> &column_index_map);
-	void TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const TableCatalogEntry &table,
-	                                 const ColumnDefinition &column);
 	void ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
 	                               optional_ptr<ExpressionListRef> values_list,
 	                               const vector<LogicalIndex> &named_column_map);
@@ -905,7 +904,8 @@ private:
 	                vector<unique_ptr<Expression>> &expressions, MergeIntoAction &action,
 	                const vector<BindingAlias> &source_aliases, const vector<Identifier> &source_names);
 
-	unique_ptr<MergeIntoStatement> GenerateMergeInto(InsertQueryNode &node, TableCatalogEntry &table);
+	BoundStatement BindOnConflict(InsertQueryNode &node, TableCatalogEntry &table,
+	                              const vector<ConflictArbiter> &arbiters, unique_ptr<LogicalOperator> rows);
 
 	static void CheckInsertColumnCountMismatch(idx_t expected_columns, idx_t result_columns, bool columns_provided,
 	                                           const Identifier &tname);
