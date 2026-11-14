@@ -48,6 +48,7 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 
 	result->action_type = action.action_type;
 	result->condition = std::move(action.condition);
+	result->on_conflict_update = action.on_conflict_update;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	for (auto &constraint : op.bound_constraints) {
 		bound_constraints.push_back(constraint->Copy());
@@ -75,6 +76,9 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		                                          /*row_id_handling=*/RowIdHandling::ASSUME_UNIQUE);
 		auto &cast_update = result->op->Cast<PhysicalUpdate>();
 		cast_update.update_is_del_and_insert = action.update_is_del_and_insert;
+		cast_update.update_column_count = action.update_column_count;
+		cast_update.InitializeDelAndInsert(action.old_value_positions, action.old_value_inputs,
+		                                   action.in_place_unchanged_rows);
 		result->op->children.push_back(action_input);
 		break;
 	}
@@ -89,20 +93,11 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		break;
 	}
 	case MergeActionType::MERGE_INSERT: {
-		vector<unique_ptr<Expression>> set_expressions;
-		vector<PhysicalIndex> set_columns;
-		vector<LogicalType> set_types;
-		unordered_set<column_t> on_conflict_filter;
-		vector<column_t> columns_to_fetch;
-
 		result->expressions = std::move(action.expressions);
 		auto &action_input = PlanMergeActionSource(planner, plan, condition, *result);
 
 		result->op = planner.Make<PhysicalInsert>(std::move(return_types), storage_table, std::move(bound_constraints),
-		                                          std::move(set_expressions), std::move(set_columns),
-		                                          std::move(set_types), cardinality, op.return_chunk, !op.return_chunk,
-		                                          OnConflictAction::THROW, nullptr, nullptr,
-		                                          std::move(on_conflict_filter), std::move(columns_to_fetch), false);
+		                                          cardinality, op.return_chunk, !op.return_chunk);
 		result->op->children.push_back(action_input);
 		break;
 	}
@@ -143,7 +138,7 @@ PhysicalOperator &DuckCatalog::PlanMergeInto(ClientContext &context, PhysicalPla
 	bool serialize_actions = append_count > 1;
 
 	return planner.Make<PhysicalMergeInto>(op.types, plan, std::move(actions), op.row_id_start, op.source_marker,
-	                                       parallel, op.return_chunk, serialize_actions);
+	                                       parallel, op.return_chunk, serialize_actions, &op.table);
 }
 
 //===--------------------------------------------------------------------===//
@@ -192,6 +187,7 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 	auto result = make_uniq<MergeIntoOperator>();
 	result->action_type = action.action_type;
 	result->condition = std::move(action.condition);
+	result->on_conflict_update = action.on_conflict_update;
 
 	auto &catalog = op.table.catalog;
 	// the operators of an action emit the same rows as those of a regular INSERT/UPDATE/DELETE - resolve the types
@@ -218,7 +214,9 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 		LogicalUpdate update(op.table);
 		update.columns = std::move(action.columns);
 		update.expressions = std::move(update_expressions);
+		update.return_chunk = op.return_chunk;
 		update.update_is_del_and_insert = action.update_is_del_and_insert;
+		update.update_column_count = action.update_column_count;
 		update.bound_constraints = CopyBoundConstraints(op);
 		for (auto &def : op.bound_defaults) {
 			update.bound_defaults.push_back(def->Copy());
@@ -234,6 +232,15 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 
 		LogicalDelete delete_op(op.table, TableIndex(0));
 		delete_op.expressions = PlanMergeRowIdReferences(op, plan);
+		delete_op.return_chunk = op.return_chunk;
+		for (auto column : op.delete_return_columns) {
+			if (column == DConstants::INVALID_INDEX) {
+				delete_op.return_columns.push_back(column);
+				continue;
+			}
+			delete_op.return_columns.push_back(delete_op.expressions.size());
+			delete_op.expressions.push_back(make_uniq<BoundReferenceExpression>(plan.types[column], column));
+		}
 		delete_op.bound_constraints = CopyBoundConstraints(op);
 		delete_op.estimated_cardinality = cardinality;
 		delete_op.ResolveOperatorTypes();
@@ -248,6 +255,7 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 		auto &action_input = PlanMergeActionSource(planner, plan, condition, *result);
 
 		LogicalInsert insert(op.table, TableIndex(0));
+		insert.return_chunk = op.return_chunk;
 		insert.bound_constraints = CopyBoundConstraints(op);
 		for (auto &def : op.bound_defaults) {
 			insert.bound_defaults.push_back(def->Copy());
@@ -270,10 +278,6 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 
 PhysicalOperator &Catalog::PlanMergeInto(ClientContext &context, PhysicalPlanGenerator &planner, LogicalMergeInto &op,
                                          PhysicalOperator &plan) {
-	if (op.return_chunk) {
-		throw NotImplementedException("RETURNING clause not yet supported for MERGE INTO for database type \"%s\"",
-		                              GetCatalogType());
-	}
 	map<MergeActionCondition, vector<unique_ptr<MergeIntoOperator>>> actions;
 	idx_t append_count = 0;
 	for (auto &entry : op.actions) {
@@ -291,8 +295,9 @@ PhysicalOperator &Catalog::PlanMergeInto(ClientContext &context, PhysicalPlanGen
 	}
 	// multiple operators appending to the same table cannot run concurrently - run their actions one after the other
 	bool serialize_actions = append_count > 1;
+	bool parallel = !serialize_actions && !op.return_chunk;
 	return planner.Make<PhysicalMergeInto>(op.types, plan, std::move(actions), op.row_id_start, op.source_marker,
-	                                       !serialize_actions, op.return_chunk, serialize_actions);
+	                                       parallel, op.return_chunk, serialize_actions, &op.table);
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalMergeInto &op) {
