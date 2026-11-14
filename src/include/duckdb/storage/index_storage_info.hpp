@@ -97,6 +97,8 @@ struct IndexInfo {
 	ConstraintCheckMode check_mode = ConstraintCheckMode::DEFAULT;
 	unordered_set<column_t> column_set;
 	bool removal_needs_column_values = true;
+	idx_t index_oid = DConstants::INVALID_INDEX;
+	Identifier index_name;
 };
 
 } // namespace duckdb

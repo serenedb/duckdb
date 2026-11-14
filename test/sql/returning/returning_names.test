@@ -1,0 +1,50 @@
+# name: test/sql/returning/returning_names.test
+# description: RETURNING names its columns like a SELECT list, with and without triggers on the table
+# group: [returning]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE fired(event VARCHAR);
+
+statement ok
+CREATE TABLE plain(i INTEGER, s VARCHAR);
+
+statement ok
+CREATE TABLE triggered(i INTEGER, s VARCHAR);
+
+foreach event INSERT UPDATE DELETE
+
+statement ok
+CREATE TRIGGER after_{event} AFTER {event} ON triggered FOR EACH STATEMENT INSERT INTO fired VALUES ('{event}');
+
+endloop
+
+foreach table plain triggered
+
+query IIII
+WITH inserted AS (INSERT INTO {table} VALUES (1, 'A') RETURNING i + 1, lower(s), i::BIGINT, s AS renamed)
+SELECT "?column?", "lower", i, renamed FROM inserted;
+----
+2	a	1	A
+
+query IIII
+WITH updated AS (UPDATE {table} SET i = i + 1 RETURNING i * 2, upper(s), {table}.i, #2)
+SELECT "?column?", "upper", i, s FROM updated;
+----
+4	A	2	A
+
+query II
+WITH deleted AS (DELETE FROM {table} RETURNING -i, coalesce(s, ''))
+SELECT "?column?", "coalesce" FROM deleted;
+----
+-2	A
+
+endloop
+
+query I
+SELECT event FROM fired ORDER BY event;
+----
+DELETE
+INSERT
+UPDATE

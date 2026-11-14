@@ -149,13 +149,12 @@ bool ColumnList::ColumnExists(const Identifier &name) const {
 	return entry != name_map.end();
 }
 
-unique_ptr<ParsedExpression> ColumnList::SharedGeneratedExpression(const ColumnDefinition &column,
-                                                                   bool inline_stored) const {
+unique_ptr<ParsedExpression> ColumnList::SharedGeneratedExpression(const ColumnDefinition &column) const {
 	auto expression = column.GeneratedExpression().Copy();
 	vector<idx_t> uses(columns.size(), 0);
 	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(*expression, [&](const ColumnRefExpression &colref) {
 		auto &referenced = GetColumn(colref.GetColumnName());
-		if (referenced.Category() == TableColumnType::GENERATED_VIRTUAL || (inline_stored && referenced.Generated())) {
+		if (referenced.Category() == TableColumnType::GENERATED_VIRTUAL) {
 			uses[referenced.Logical().index]++;
 		}
 	});
