@@ -101,7 +101,7 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
 			if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
 				lookup_append_info.delete_indexes.push_back(*delta);
 			}
-			bound_index.VerifyAppend(chunk, lookup_append_info, optional_ptr<ConflictManager>());
+			bound_index.VerifyAppend(chunk, lookup_append_info);
 		}
 	} catch (std::exception &ex) {
 		// the lookup is read-only: nothing was inserted yet
@@ -457,8 +457,7 @@ void IndexEntry::CommitBind(unique_ptr<BoundIndex> bound_index) {
 	bind_state = IndexBindState::BOUND;
 }
 
-void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk,
-                              optional_ptr<ConflictManager> manager) {
+void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataChunk &chunk) {
 	auto entry_lock = lock.GetExclusiveLock();
 	D_ASSERT(owned_index->IsBound());
 	auto &bound_index = owned_index->Cast<BoundIndex>();
@@ -470,15 +469,13 @@ void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataCh
 		D_ASSERT(delete_entry->owned_index->IsBound());
 		index_append_info.delete_indexes.push_back(delete_entry->owned_index->Cast<BoundIndex>());
 	}
-	if (!manager) {
-		if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
-			index_append_info.delete_indexes.push_back(*delta);
-		}
+	if (auto delta = deltas.Find(IndexDeltaType::REMOVED_DATA)) {
+		index_append_info.delete_indexes.push_back(*delta);
 	}
-	bound_index.VerifyAppend(chunk, index_append_info, manager);
+	bound_index.VerifyAppend(chunk, index_append_info);
 	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
 		// rows committed while a checkpoint runs are only in this delta
-		delta->VerifyAppend(chunk, index_append_info, manager);
+		delta->VerifyAppend(chunk, index_append_info);
 	}
 }
 
@@ -590,6 +587,8 @@ IndexInfo IndexEntry::GetStorageInfo() const {
 	result.column_set = owned_index->GetColumnIdSet();
 	result.removal_needs_column_values =
 	    !owned_index->IsBound() || owned_index->Cast<BoundIndex>().RemovalNeedsColumnValues();
+	result.index_oid = index_oid;
+	result.index_name = owned_index->GetIndexName();
 	return result;
 }
 

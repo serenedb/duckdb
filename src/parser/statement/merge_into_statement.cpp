@@ -38,7 +38,7 @@ bool MergeIntoAction::Equals(const MergeIntoAction &left, const MergeIntoAction 
 	if (left.default_values != right.default_values) {
 		return false;
 	}
-	if (left.exclude_columns != right.exclude_columns) {
+	if (left.on_conflict != right.on_conflict) {
 		return false;
 	}
 	if (left.expressions.size() != right.expressions.size()) {
@@ -126,6 +126,7 @@ unique_ptr<MergeIntoAction> MergeIntoAction::Copy() const {
 	result->insert_columns = insert_columns;
 	result->default_values = default_values;
 	result->column_order = column_order;
+	result->on_conflict = on_conflict;
 	for (auto &expr : expressions) {
 		result->expressions.push_back(expr->Copy());
 	}

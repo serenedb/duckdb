@@ -572,7 +572,7 @@ SELECT typeof(rowid) FROM d;
 ----
 BIGINT
 
-# rowid in an expression — name is (rowid + CAST(1 AS BIGINT)), matching the no-trigger path
+# rowid in an expression — name is ?column?, matching the no-trigger path
 statement ok
 CREATE TABLE rowid_expr (id INTEGER);
 
@@ -588,7 +588,7 @@ CREATE TRIGGER tr_rowid_expr AFTER DELETE ON rowid_expr FOR EACH STATEMENT
 
 query I
 WITH d AS (DELETE FROM rowid_expr RETURNING rowid + 1)
-SELECT "(rowid + CAST(1 AS BIGINT))" FROM d;
+SELECT "?column?" FROM d;
 ----
 1
 

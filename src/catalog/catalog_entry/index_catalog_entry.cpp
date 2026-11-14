@@ -2,6 +2,8 @@
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/planner/binding_alias.hpp"
 
 namespace duckdb {
 
@@ -77,6 +79,37 @@ string IndexCatalogEntry::ToSQL() const {
 	auto info = GetInfo();
 	info->StripCatalogQualification();
 	return info->ToString();
+}
+
+idx_t IndexCatalogEntry::GetColumnNameIndex(const ColumnRefExpression &colref, const TableCatalogEntry &table,
+                                            const BindingAlias &table_alias) {
+	auto &names = colref.ColumnNames();
+	for (idx_t column_idx = names.size() - 1; column_idx > 0; column_idx--) {
+		if (!table.ColumnExists(names[column_idx])) {
+			continue;
+		}
+		for (auto &qualification : BindingAlias::TableQualifications(names, column_idx - 1)) {
+			if (table_alias.Matches(qualification)) {
+				return column_idx;
+			}
+		}
+	}
+	return 0;
+}
+
+optional_ptr<IndexCatalogEntry> IndexCatalogEntry::Find(SchemaCatalogEntry &schema, CatalogTransaction transaction,
+                                                        const Identifier &name, idx_t oid) {
+	auto entry = schema.GetEntry(transaction, CatalogType::INDEX_ENTRY, name);
+	if (entry && entry->oid == oid) {
+		return entry->Cast<IndexCatalogEntry>();
+	}
+	optional_ptr<IndexCatalogEntry> result;
+	schema.Scan(transaction, CatalogType::INDEX_ENTRY, [&](CatalogEntry &index) {
+		if (index.oid == oid) {
+			result = index.Cast<IndexCatalogEntry>();
+		}
+	});
+	return result;
 }
 
 bool IndexCatalogEntry::IsUnique() const {

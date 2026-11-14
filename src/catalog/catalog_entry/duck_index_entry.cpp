@@ -55,29 +55,14 @@ unique_ptr<CatalogEntry> DuckIndexEntry::Copy(ClientContext &context) const {
 	return std::move(result);
 }
 
-static idx_t IndexKeyColumnNameIndex(const ColumnRefExpression &colref, const TableCatalogEntry &table,
-                                     const BindingAlias &table_alias) {
-	auto &names = colref.ColumnNames();
-	for (idx_t column_idx = names.size() - 1; column_idx > 0; column_idx--) {
-		if (!table.ColumnExists(names[column_idx])) {
-			continue;
-		}
-		for (auto &qualification : BindingAlias::TableQualifications(names, column_idx - 1)) {
-			if (table_alias.Matches(qualification)) {
-				return column_idx;
-			}
-		}
-	}
-	return 0;
-}
-
 static bool RenameColumnReferences(CreateIndexInfo &definition, const TableCatalogEntry &table,
                                    const std::function<bool(vector<Identifier> &names, idx_t column_idx)> &rename) {
 	BindingAlias table_alias(table);
 	bool renamed = false;
 	auto rename_expression = [&](ParsedExpression &expr) {
 		ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(expr, [&](ColumnRefExpression &colref) {
-			if (rename(colref.ColumnNamesMutable(), IndexKeyColumnNameIndex(colref, table, table_alias))) {
+			if (rename(colref.ColumnNamesMutable(),
+			           IndexCatalogEntry::GetColumnNameIndex(colref, table, table_alias))) {
 				renamed = true;
 			}
 		});
@@ -114,7 +99,7 @@ logical_index_set_t DuckIndexEntry::GetReadColumns(const TableCatalogEntry &tabl
 	BindingAlias table_alias(table);
 	auto add_expression = [&](const ParsedExpression &expr) {
 		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(expr, [&](const ColumnRefExpression &colref) {
-			auto &name = colref.ColumnNames()[IndexKeyColumnNameIndex(colref, table, table_alias)];
+			auto &name = colref.ColumnNames()[GetColumnNameIndex(colref, table, table_alias)];
 			if (table.ColumnExists(name)) {
 				AddReadColumn(table, table.GetColumn(name), columns);
 			}

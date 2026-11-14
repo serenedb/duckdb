@@ -40,8 +40,8 @@
 
 namespace duckdb {
 
-// Defined in binder.cpp — rejects 'excluded'-qualified columns in RETURNING, matching the no-trigger path.
-void VerifyNotExcluded(const ParsedExpression &root_expr);
+// Defined in binder.cpp — names a RETURNING column and rejects 'excluded'-qualified ones, matching the no-trigger path.
+Identifier QualifyReturningExpression(Binder &binder, unique_ptr<ParsedExpression> &expr);
 
 vector<const_reference<TriggerCatalogEntry>> Binder::FiringTriggers(TableCatalogEntry &table, TriggerTiming timing,
                                                                     TriggerEventType event_type,
@@ -519,10 +519,9 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	BoundStatement result;
 	vector<unique_ptr<Expression>> proj_exprs;
 	for (auto &returning_expr : expanded_returning) {
-		VerifyNotExcluded(*returning_expr);
+		result.names.push_back(QualifyReturningExpression(*returning_binder_owner, returning_expr));
 		LogicalType result_type;
 		auto bound_expr = returning_binder.Bind(returning_expr, &result_type);
-		result.names.push_back(bound_expr->GetName());
 		result.types.push_back(result_type);
 		proj_exprs.push_back(std::move(bound_expr));
 	}
@@ -578,23 +577,29 @@ static bool BoundBodyTargetsTable(const LogicalOperator &op, const TableCatalogE
 	return false;
 }
 
-// Detects a nested LogicalTrigger in a bound trigger body, which means the body targets a table that itself has a
+// A nested LogicalTrigger in a bound trigger body means the body targets a table that itself has a
 // FOR EACH ROW trigger (a cascade). Cascades are rejected for now for two reasons:
 //  1. Over-firing: the inner trigger's affected-row set gets cross-joined with the outer rows during decorrelation,
 //     so it fires once per (outer row x inner row) instead of once per inner row.
 //  2. all firings run as one set-based batch against a single snapshot, so a downstream trigger cannot
 //     see rows an upstream trigger wrote earlier in the same statement. Correct semantics need per-row execution.
-bool BoundBodyContainsTrigger(const LogicalOperator &op) {
+void VerifyRowTriggerBody(const LogicalOperator &op, const Identifier &trigger_name, const TableCatalogEntry &table) {
 	StackDepth::Check();
 	if (op.type == LogicalOperatorType::LOGICAL_TRIGGER) {
-		return true;
+		throw NotImplementedException("FOR EACH ROW trigger %s on table %s writes to a table that has its "
+		                              "own FOR EACH ROW trigger (cascading row triggers are not yet supported)",
+		                              trigger_name, table.name);
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+		throw NotImplementedException("FOR EACH ROW trigger %s on table %s runs MERGE INTO or ON CONFLICT "
+		                              "(not yet supported in row triggers)",
+		                              trigger_name, table.name);
 	}
 	for (auto &child : op.children) {
-		if (child && BoundBodyContainsTrigger(*child)) {
-			return true;
+		if (child) {
+			VerifyRowTriggerBody(*child, trigger_name, table);
 		}
 	}
-	return false;
 }
 
 unique_ptr<BoundStatement> Binder::TryExpandRowTriggers(QueryNode &node,
@@ -715,11 +720,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 			                      trigger.name, table.name);
 		}
 
-		if (BoundBodyContainsTrigger(*bound_body.plan)) {
-			throw NotImplementedException("FOR EACH ROW trigger %s on table %s writes to a table that has its "
-			                              "own FOR EACH ROW trigger (cascading row triggers are not yet supported)",
-			                              trigger.name, table.name);
-		}
+		VerifyRowTriggerBody(*bound_body.plan, trigger.name, table);
 
 		auto logi_trig = make_uniq<LogicalTrigger>(trigger.name.GetIdentifierName(), trigger.timing, trigger.event_type,
 		                                           std::move(corr_cols));

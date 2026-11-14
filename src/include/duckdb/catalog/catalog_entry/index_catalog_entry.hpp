@@ -15,7 +15,9 @@
 
 namespace duckdb {
 
+class ColumnRefExpression;
 class Context;
+struct BindingAlias;
 struct DataTableInfo;
 class TableCatalogEntry;
 
@@ -67,6 +69,11 @@ public:
 	                                   vector<ColumnSegmentInfo> &result) const {
 		return false;
 	}
+
+	static idx_t GetColumnNameIndex(const ColumnRefExpression &colref, const TableCatalogEntry &table,
+	                                const BindingAlias &table_alias);
+	static optional_ptr<IndexCatalogEntry> Find(SchemaCatalogEntry &schema, CatalogTransaction transaction,
+	                                            const Identifier &name, idx_t oid);
 
 	//! Returns true, if this index is UNIQUE
 	bool IsUnique() const;

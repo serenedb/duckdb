@@ -40,8 +40,7 @@ public:
 	DUCKDB_API bool ColumnExists(const Identifier &name) const;
 
 	static constexpr const char *SHARED_GENERATED_PREFIX = "0_generated_";
-	unique_ptr<ParsedExpression> SharedGeneratedExpression(const ColumnDefinition &column,
-	                                                       bool inline_stored = false) const;
+	unique_ptr<ParsedExpression> SharedGeneratedExpression(const ColumnDefinition &column) const;
 	vector<LogicalIndex> GeneratedColumns(optional_ptr<const logical_index_set_t> changed = nullptr) const;
 
 	DUCKDB_API LogicalIndex GetColumnIndex(Identifier &column_name) const;
