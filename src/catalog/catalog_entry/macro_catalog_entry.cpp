@@ -5,7 +5,7 @@
 #include "duckdb/parser/parsed_data/alter_macro_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/common/storage_compatibility.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
@@ -99,9 +99,9 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transa
 	auto &attached = ParentCatalog().GetAttached();
 	if (!temporary && attached.HasStorageManager() && !attached.IsTemporary()) {
 		auto &storage_manager = attached.GetStorageManager();
-		const auto since = StorageCompatibility::FromString("v2.1.0").storage_version;
 		// a committed record replays regardless of the version in the file header
-		if (storage_manager.IsLoaded() && !storage_manager.InMemory() && storage_manager.GetStorageVersion() < since) {
+		if (storage_manager.IsLoaded() && !storage_manager.InMemory() &&
+		    storage_manager.GetStorageVersion() < StorageVersion::V2_1_0) {
 			string msg = "Dropping a single overload is only supported for storage versions v2.1.0 and higher.\n";
 			msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.1.0), or a TEMP macro";
 			throw CatalogException(msg);

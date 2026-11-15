@@ -1,7 +1,7 @@
-DescribeStatement <- ShowExternalResourceTypes / ShowExternalResources / ShowTables / ShowDeprecatedSelect / DescribeSelect / ShowAllTables / ShowByName / DescribeByName
+DescribeStatement <- ShowExternalResourceTypes / ShowExternalResources / ShowTables / ShowDeprecatedSelect / DescribeSelect / ShowAllTables / ShowAliasedSetting / ShowAllSettings / ShowByName / DescribeByName
 
 # "SHOW [ALL] EXTERNAL RESOURCES" is a query over duckdb_external_resources, so it works as a subquery too. It and
-# ShowExternalResourceTypes come first: "SHOW ALL" alone is ShowAllTables, and "SHOW <name>" is ShowByName, and
+# ShowExternalResourceTypes come first: "SHOW ALL" alone is ShowAllSettings, and "SHOW <name>" is ShowByName, and
 # neither can be retried once matched.
 ShowExternalResources <- ShowRule 'ALL'? 'EXTERNAL' 'RESOURCES' ShowExternalResourcesType?
 # "WITH TYPE aws.s3tables.bucket" (or the type in quotes) restricts the listing (and the discovery) to one type.
@@ -13,7 +13,8 @@ ShowExternalResourceTypes <- ShowRule 'EXTERNAL' 'RESOURCE' 'TYPES'
 # so ShowDeprecatedSelect is parsed yet suppressed from autocomplete (matcher_factory.cpp) - SHOW won't offer to complete a query.
 ShowDeprecatedSelect <- ShowRule SelectStatementInternal
 DescribeSelect <- DescribeOrSummarize SelectStatementInternal
-ShowAllTables <- ShowOrDescribe 'ALL' 'TABLES'?
+ShowAllTables <- ShowOrDescribe 'ALL' 'TABLES'
+ShowAllSettings <- ShowOrDescribe 'ALL'
 ShowTables <- ShowOrDescribe 'TABLES' 'FROM' QualifiedName
 
 # "SHOW name" is settings-first, so its target autocompletes setting names (and the special MySQL forms), not
@@ -38,6 +39,9 @@ ShowSpecialForm <- 'DATABASES' / 'SCHEMAS' / 'TABLES' / 'VARIABLES'
 DescribeTarget <- DescribeBaseTableName / DescribeStringLiteral
 DescribeBaseTableName <- BaseTableName
 DescribeStringLiteral <- StringLiteral
+
+ShowAliasedSetting <- ShowRule ShowSettingAlias
+ShowSettingAlias <- ('TRANSACTION' 'ISOLATION' 'LEVEL') / ('SESSION' 'AUTHORIZATION') / ('TIME' 'ZONE')
 
 Summarize <- SummarizeRule
 SummarizeRule <- 'SUMMARIZE'

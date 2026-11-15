@@ -1,0 +1,25 @@
+# name: test/sql/settings/set_local_global_only.test
+# description: A global-only setting cannot be set or reset for the transaction alone
+# group: [settings]
+
+statement ok
+BEGIN
+
+statement error
+SET LOCAL checkpoint_on_shutdown = false
+----
+can only be set globally
+
+statement ok
+ROLLBACK
+
+statement ok
+BEGIN
+
+statement error
+RESET LOCAL checkpoint_on_shutdown
+----
+can only be set globally
+
+statement ok
+ROLLBACK

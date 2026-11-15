@@ -15,3 +15,6 @@ SET VARIABLE common_subplan_sql = (
 
 run
 PREPARE common_subplan_groups AS FROM query(getvariable('common_subplan_sql'));
+
+cleanup
+DEALLOCATE common_subplan_groups;

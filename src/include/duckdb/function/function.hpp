@@ -19,6 +19,7 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/cow_ptr.hpp"
+#include "duckdb/function/plan_data_version.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
@@ -85,6 +86,8 @@ public:
 	//! Whether the call that bound this data, the function and its arguments, identifies what its scan reads, i.e.
 	//! the bind data adds no identity of its own
 	DUCKDB_API virtual bool IsIdentifiedByCall() const;
+	DUCKDB_API virtual bool ReadsParametersAtExecution() const;
+	DUCKDB_API virtual shared_ptr<PlanDataVersion> GetPlanDataVersion() const;
 
 	template <class TARGET>
 	TARGET &Cast() {

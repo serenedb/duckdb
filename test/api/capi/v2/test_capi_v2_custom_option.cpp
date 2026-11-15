@@ -226,6 +226,27 @@ TEST_CASE("V2 custom option: supported scopes are enforced", "[capi_v2][custom_o
 	REQUIRE(ReadOption(fx.config, "global_only") == 2);
 }
 
+TEST_CASE("V2 custom option: a global default scope keeps the session scope", "[capi_v2][custom_option]") {
+	EnvFixture fx;
+	auto option = MakeOption(fx.factory, "global_default", true, nullptr);
+	REQUIRE(duckdb_v2_custom_option_set_default_scope(option, DUCKDB_V2_SETTING_SCOPE_GLOBAL, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	RegisterOption(fx.conn, option);
+
+	auto descriptor = Describe(fx.config, "global_default");
+	REQUIRE(SupportsScope(descriptor, DUCKDB_V2_SETTING_SCOPE_SESSION));
+	duckdb_v2_option_destroy(&descriptor);
+
+	REQUIRE(RunSql(fx.conn, "SET global_default = 1") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "SET SESSION global_default = 2") == DUCKDB_V2_ERROR_NONE);
+	DUCKDB_V2_SETTING_SCOPE scope = DUCKDB_V2_SETTING_SCOPE_DEFAULT;
+	REQUIRE(ReadOption(fx.config, "global_default", &scope) == 2);
+	REQUIRE(scope == DUCKDB_V2_SETTING_SCOPE_SESSION);
+	REQUIRE(RunSql(fx.conn, "RESET SESSION global_default") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ReadOption(fx.config, "global_default", &scope) == 1);
+	REQUIRE(scope == DUCKDB_V2_SETTING_SCOPE_GLOBAL);
+}
+
 TEST_CASE("V2 custom option: the update callback validates and normalizes", "[capi_v2][custom_option]") {
 	EnvFixture fx;
 	auto log = new UpdateLog();

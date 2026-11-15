@@ -1,10 +1,11 @@
 #include "duckdb/execution/operator/helper/physical_set.hpp"
-#include "duckdb/catalog/catalog.hpp"
 
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/setting_info.hpp"
 
 namespace duckdb {
 
@@ -27,22 +28,31 @@ void PhysicalSet::SetExtensionVariable(ClientContext &context, ExtensionOption &
 
 void PhysicalSet::SetExtensionVariable(ClientContext &context, const Identifier &name,
                                        ExtensionOption &extension_option, SetScope scope, const Value &value) {
-	auto &target_type = extension_option.type;
-	Value target_value = value.CastAs(context, target_type);
-	auto resolved_scope = extension_option.ResolveScope(name, scope);
+	// Resolve AUTOMATIC against the option's default_scope first so downstream
+	// checks and callbacks work off the effective scope, not the raw one.
+	auto effective_scope = extension_option.ResolveScope(name, scope);
+
+	// Compatibility: a SESSION-only option can't be set locally.
+	if (extension_option.default_scope == SetScope::SESSION && effective_scope == SetScope::LOCAL) {
+		throw InvalidInputException("parameter %s cannot be set locally", name);
+	}
+	// Global writes are DB-wide and shouldn't land mid-transaction.
+	if (effective_scope == SetScope::GLOBAL && !context.transaction.IsAutoCommit()) {
+		throw InvalidInputException("parameter %s is global and cannot be set inside a transaction", name);
+	}
+
+	Value target_value = value.CastAs(context, extension_option.type);
 	if (extension_option.set_function) {
-		extension_option.set_function(context, scope, target_value);
+		extension_option.set_function(context, effective_scope, target_value);
 	}
 	if (extension_option.info) {
-		extension_option.info->OnSet(context, resolved_scope, target_value, false);
+		extension_option.info->OnSet(context, effective_scope, target_value, false);
 	}
 	// after the callbacks, which may still refuse the value
 	if (extension_option.is_deprecated) {
-		SettingCallbackInfo(context, resolved_scope).WarnDeprecated(name.GetIdentifierName());
+		SettingCallbackInfo(context, effective_scope).WarnDeprecated(name.GetIdentifierName());
 	}
-	scope = resolved_scope;
-	auto setting_index = extension_option.setting_index.GetIndex();
-	SetGenericVariable(context, setting_index, scope, std::move(target_value));
+	SetGenericVariable(context, extension_option.setting_index.GetIndex(), effective_scope, std::move(target_value));
 }
 
 SetScope PhysicalSet::GetSettingScope(const ConfigurationOption &option, SetScope variable_scope) {
@@ -65,7 +75,8 @@ SetScope PhysicalSet::GetSettingScope(const ConfigurationOption &option, SetScop
 			throw InvalidInputException("Setting \"%s\" does not have a valid scope defined", option.name);
 		}
 	}
-	if (variable_scope == SetScope::SESSION && option.scope == SettingScopeTarget::GLOBAL_ONLY) {
+	if ((variable_scope == SetScope::SESSION || variable_scope == SetScope::LOCAL) &&
+	    option.scope == SettingScopeTarget::GLOBAL_ONLY) {
 		throw InvalidInputException("Setting \"%s\" cannot be set as a session variable - it can only be set globally",
 		                            option.name);
 	}
@@ -78,24 +89,35 @@ SetScope PhysicalSet::GetSettingScope(const ConfigurationOption &option, SetScop
 
 void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, SetScope scope, const Value &value) {
 	auto &config = DBConfig::GetConfig(context);
-	// check if we are allowed to change the configuration option
 	config.CheckLock(name);
+	// SET LOCAL is only meaningful inside an explicit transaction; PG rejects
+	// it outside with an error.
+	if (scope == SetScope::LOCAL && context.transaction.IsAutoCommit()) {
+		throw InvalidInputException("SET LOCAL can only be used in transaction blocks");
+	}
 	auto option = DBConfig::GetOptionByName(name);
 	if (!option) {
 		ExtensionOption extension_option;
-		// check if this is an extra extension variable
 		if (!config.TryGetExtensionOption(name, extension_option)) {
-			auto extension_name = Catalog::AutoloadExtensionByConfigName(context, name);
+			Catalog::AutoloadExtensionByConfigName(context, name);
 			if (!config.TryGetExtensionOption(name, extension_option)) {
 				throw InvalidInputException("Extension parameter %s was not found after autoloading", name);
 			}
 		}
-		SetExtensionVariable(context, name, extension_option, scope, value);
+		// Invoke the pre-SET observer after resolution so the handler only sees
+		// valid option names and can safely snapshot the current value.
+		Value casted_value = value.CastAs(context, extension_option.type);
+		if (context.setting_change_handler) {
+			context.setting_change_handler(context, name.GetIdentifierName(), scope);
+		}
+		SetExtensionVariable(context, name, extension_option, scope, casted_value);
 		return;
 	}
 	SetScope variable_scope = GetSettingScope(*option, scope);
-
 	Value input_val = value.CastAs(context, DBConfig::ParseLogicalType(option->parameter_type));
+	if (context.setting_change_handler) {
+		context.setting_change_handler(context, name.GetIdentifierName(), scope);
+	}
 	if (option->IsGeneric()) {
 		SettingCallbackInfo info(context, variable_scope);
 		if (option->set_callback) {
@@ -105,8 +127,7 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 		if (option->is_deprecated) {
 			info.WarnDeprecated(option->name);
 		}
-		auto setting_index = option->setting_idx.GetIndex();
-		SetGenericVariable(context, setting_index, variable_scope, std::move(input_val));
+		SetGenericVariable(context, option->setting_idx.GetIndex(), variable_scope, std::move(input_val));
 		return;
 	}
 	switch (variable_scope) {
@@ -118,7 +139,10 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 		config.SetOption(&db, *option, input_val);
 		break;
 	}
+	case SetScope::LOCAL:
 	case SetScope::SESSION:
+		// SET LOCAL is tracked for rollback by the setting_change_handler; at
+		// this layer it applies via the same set_local path as SESSION.
 		if (!option->set_local) {
 			throw CatalogException("option %s cannot be set locally", name);
 		}

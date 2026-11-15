@@ -53,6 +53,9 @@ EXECUTE formatted_parameter("{parameter}" := 42);
 ----
 42	42
 
+statement ok
+DEALLOCATE formatted_parameter
+
 endloop
 
 endloop
@@ -86,6 +89,9 @@ query IT
 EXECUTE formatted_case("{parameter}" := false);
 ----
 false	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+
+statement ok
+DEALLOCATE formatted_case
 
 endloop
 

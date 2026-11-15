@@ -1102,6 +1102,9 @@ b	1
 statement ok
 SET enable_optimizer = true;
 
+statement ok
+DEALLOCATE p
+
 endloop
 
 # ---- The switch ----------------------------------------------------------------------------------------------------
