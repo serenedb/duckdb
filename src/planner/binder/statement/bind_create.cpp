@@ -427,9 +427,8 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 		return;
 	}
 	auto &storage_manager = attached.GetStorageManager();
-	const auto since = StorageCompatibility::FromString("v2.1.0").storage_version;
 	if (!info.temporary && !attached.IsTemporary() && !storage_manager.InMemory() &&
-	    storage_manager.GetStorageVersion() < since) {
+	    storage_manager.GetStorageVersion() < StorageVersion::V2_1_0) {
 		string msg = "Macros with a declared RETURNS type are only supported for storage versions v2.1.0 and higher.\n";
 		msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.1.0), or create a TEMP macro";
 		throw BinderException(msg);
@@ -475,9 +474,8 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	if (attached.HasStorageManager()) {
 		// If DuckDB is used as a storage, we must check the version.
 		auto &storage_manager = attached.GetStorageManager();
-		const auto since = StorageCompatibility::FromString("v1.4.0").storage_version;
 		store_types = info.temporary || attached.IsTemporary() || storage_manager.InMemory() ||
-		              storage_manager.GetStorageVersion() >= since;
+		              storage_manager.GetStorageVersion() >= StorageVersion::V1_4_0;
 	}
 	// try to bind each of the included functions
 	vector_of_logical_type_set_t type_overloads;

@@ -17,3 +17,6 @@ SET VARIABLE materialized_cte_chain_sql = (
 
 run
 PREPARE materialized_cte_chain AS FROM query(getvariable('materialized_cte_chain_sql'));
+
+cleanup
+DEALLOCATE materialized_cte_chain;

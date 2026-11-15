@@ -274,6 +274,13 @@
         ]
     },
     {
+        "name": "copy_csv_header_default",
+        "description": "Whether COPY ... TO a CSV file writes a header line when HEADER is not specified",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "true"
+    },
+    {
         "name": "current_dialect",
         "description": "The SQL dialect used by the parser.",
         "type": "VARCHAR",
@@ -755,6 +762,23 @@
         "default_value": "ALL_ERRORS_INVALIDATE_TRANSACTION"
     },
     {
+        "name": "default_transaction_isolation",
+        "description": "Sets the transaction isolation level of each new transaction.",
+        "type": "ENUM<TransactionIsolationLevel>",
+        "default_scope": "local",
+        "default_value": "repeatable read",
+        "custom_implementation": [
+            "set"
+        ]
+    },
+    {
+        "name": "default_transaction_read_only",
+        "description": "Sets the default read-only status of new transactions.",
+        "type": "BOOLEAN",
+        "default_scope": "local",
+        "default_value": "false"
+    },
+    {
         "name": "delim_join_as_cte",
         "description": "Rewrite delim joins to materialized CTEs during dependent join flattening.",
         "type": "BOOLEAN",
@@ -818,7 +842,7 @@
         "name": "disabled_optimizers",
         "description": "Disable a specific, comma-separated set of optimizers.",
         "type": "VARCHAR",
-        "scope": "global",
+        "default_scope": "local",
         "default_value": "",
         "custom_implementation": [
             "set"
@@ -902,14 +926,6 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false"
-    },
-    {
-        "name": "enable_object_cache",
-        "description": "Deprecated legacy setting, does nothing.",
-        "type": "BOOLEAN",
-        "default_scope": "global",
-        "default_value": "false",
-        "is_deprecated": true
     },
     {
         "name": "enable_optimistic_write",
@@ -1474,13 +1490,6 @@
         "default_value": "100"
     },
     {
-        "name": "password",
-        "description": "The password to use. Kept for legacy compatibility.",
-        "type": "VARCHAR",
-        "default_scope": "global",
-        "default_value": ""
-    },
-    {
         "name": "perfect_ht_threshold",
         "description": "Threshold in bytes for when to use a perfect hash table.",
         "type": "UBIGINT",
@@ -1677,7 +1686,7 @@
         "name": "show_behavior",
         "description": "Configures how SHOW resolves a bare identifier. 'auto' describes a table if one exists, else it describes a setting (deprecated). 'table' always describes a table, and 'setting' always describes a setting.",
         "type": "ENUM<ShowBehaviorType>",
-        "default_scope": "global",
+        "default_scope": "local",
         "default_value": "AUTO"
     },
     {
@@ -1766,21 +1775,19 @@
         ]
     },
     {
+        "name": "transaction_isolation",
+        "description": "Sets the current transaction's isolation level.",
+        "type": "ENUM<TransactionIsolationLevel>",
+        "scope": "local",
+        "custom_implementation": true,
+        "no_reset_all": true
+    },
+    {
         "name": "trim_free_blocks",
         "description": "Whether to invoke filesystem trim on free blocks after checkpoint. This reclaims space for sparse files, on platforms that support it.",
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "false"
-    },
-    {
-        "name": "username",
-        "description": "The username to use. Kept for legacy compatibility.",
-        "type": "VARCHAR",
-        "default_scope": "global",
-        "default_value": "",
-        "aliases": [
-            "user"
-        ]
     },
     {
         "name": "vacuum_rebuild_indexes",
