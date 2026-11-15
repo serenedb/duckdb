@@ -15,9 +15,9 @@ namespace duckdb {
 
 MetaTransaction::MetaTransaction(DatabaseInstance &db, shared_ptr<AttachedDatabase> temporary_objects_p,
                                  timestamp_t start_timestamp_p, transaction_t transaction_id_p)
-    : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p), transaction_validity(db),
-      modified_database(nullptr), is_read_only(false), temporary_objects(std::move(temporary_objects_p)),
-      finished(false) {
+    : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p),
+      transaction_validity(db, ValidChecker::Scope::TRANSACTION), modified_database(nullptr), is_read_only(false),
+      temporary_objects(std::move(temporary_objects_p)), finished(false) {
 }
 
 MetaTransaction::~MetaTransaction() = default;
@@ -65,6 +65,9 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 		throw IOException("%s", ValidChecker::InvalidatedMessage(db));
 	}
 	lock_guard<mutex> guard(lock);
+	if (scoped_override_txn && scoped_override_db && RefersToSameObject(*scoped_override_db, db)) {
+		return *scoped_override_txn;
+	}
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
 		auto &new_transaction = db.GetTransactionManager().StartTransaction(context.GetContext(), *this);

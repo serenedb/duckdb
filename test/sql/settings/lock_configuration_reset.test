@@ -1,0 +1,31 @@
+# name: test/sql/settings/lock_configuration_reset.test
+# description: A locked configuration refuses RESET of an extension setting as it refuses SET
+# group: [settings]
+
+require icu
+
+statement ok
+SET Calendar='japanese'
+
+statement ok
+SET lock_configuration=true
+
+statement error
+SET Calendar='gregorian'
+----
+configuration has been locked
+
+statement error
+RESET Calendar
+----
+configuration has been locked
+
+statement error
+RESET ALL
+----
+configuration has been locked
+
+query I
+SELECT current_setting('Calendar')
+----
+japanese

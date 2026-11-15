@@ -103,6 +103,7 @@ struct ConfigurationOption {
 	optional_idx setting_idx;
 	bool is_debug = false;
 	bool is_deprecated = false;
+	bool no_reset_all = false;
 	//! The typed default value of a generic setting
 	get_default_value_function_t get_default_value = nullptr;
 	//! Computes the default of a generic setting whose default is not a constant
@@ -124,6 +125,7 @@ struct ConfigurationAlias {
 };
 
 typedef void (*set_option_callback_t)(ClientContext &context, SetScope scope, Value &parameter);
+typedef void (*reset_option_callback_t)(ClientContext &context, SetScope scope);
 
 //! Extra state and behavior of an extension option
 struct ExtensionOptionInfo {
@@ -153,17 +155,20 @@ struct ExtensionOption {
 	                Value default_value_p, SetScope default_scope_p, bool is_debug_p, bool is_deprecated_p)
 	    : description(std::move(description_p)), type(std::move(type_p)), set_function(set_function_p),
 	      default_value(std::move(default_value_p)), default_scope(default_scope_p), is_debug(is_debug_p),
-	      is_deprecated(is_deprecated_p) {
+	      is_deprecated(is_deprecated_p), supports_session(default_scope_p != SetScope::GLOBAL) {
 	}
 
 	string description;
 	LogicalType type;
 	set_option_callback_t set_function;
+	reset_option_callback_t reset_function = nullptr;
 	Value default_value;
 	SetScope default_scope;
 	optional_idx setting_index;
 	bool is_debug = false;
 	bool is_deprecated = false;
+	bool no_reset_all = false;
+	bool refuses_null = false;
 	//! Whether the option can be set globally, and per session
 	bool supports_global = true;
 	bool supports_session = true;

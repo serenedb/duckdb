@@ -20,6 +20,14 @@ enum class TransactionModifierType : uint8_t {
 	TRANSACTION_READ_WRITE
 };
 
+enum class TransactionIsolationLevel : uint8_t {
+	TRANSACTION_DEFAULT_ISOLATION,
+	READ_UNCOMMITTED,
+	READ_COMMITTED,
+	REPEATABLE_READ,
+	SERIALIZABLE
+};
+
 enum class TransactionInvalidationPolicy : uint8_t {
 	STANDARD_POLICY,
 	SYNTACTIC_ERRORS_DO_NOT_INVALIDATE,
@@ -46,6 +54,8 @@ public:
 	bool auto_rollback;
 	//! The shared transaction to join (JOIN_TRANSACTION only)
 	string share_id;
+	//! Isolation level from BEGIN/START TRANSACTION ISOLATION LEVEL
+	TransactionIsolationLevel isolation_level = TransactionIsolationLevel::TRANSACTION_DEFAULT_ISOLATION;
 
 public:
 	void Serialize(Serializer &serializer) const override;

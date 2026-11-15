@@ -20,3 +20,6 @@ CREATE VIEW v12 AS SELECT ${EVEN_KEY} AS k, a.v FROM v11 a JOIN v11 b ON a.k = b
 
 run
 PREPARE large_join AS SELECT count(*) FROM ${VIEW};
+
+cleanup
+DEALLOCATE large_join;

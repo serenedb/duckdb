@@ -725,6 +725,37 @@ TEST_CASE("Test extension option defaults are not user settings", "[api]") {
 	REQUIRE(!con.context->TryGetCurrentSetting(Identifier("my_option_without_default"), value));
 }
 
+TEST_CASE("Test extension options with a global default scope are global only", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &config = DBConfig::GetConfig(*db.instance);
+	config.AddExtensionOption("my_global_option", "An option", LogicalType::BOOLEAN, Value(false), nullptr,
+	                          SetScope::GLOBAL);
+	ExtensionOption option;
+	REQUIRE(config.TryGetExtensionOption(Identifier("my_global_option"), option));
+	REQUIRE(option.supports_global);
+	REQUIRE(!option.supports_session);
+
+	REQUIRE_NO_FAIL(con.Query("SET my_global_option = true"));
+	auto result = con.Query("SET SESSION my_global_option = false");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "can only be set globally"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	result = con.Query("SET LOCAL my_global_option = false");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "can only be set globally"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("RESET LOCAL ALL"));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE_NO_FAIL(con.Query("RESET ALL"));
+
+	result = con.Query("SELECT current_setting('my_global_option')");
+	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+}
+
 TEST_CASE("Test every deprecated setting warns when set", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

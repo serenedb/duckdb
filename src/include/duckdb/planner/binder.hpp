@@ -281,6 +281,7 @@ public:
 	PreparedExecution ResolveExecute(ExecuteStatement &stmt);
 	//! Plan the prepared statement of an EXECUTE from its unbound statement, using the resolved parameter values
 	BoundStatement BindExecute(PreparedExecution &execution);
+	unique_ptr<LogicalOperator> BindGenericExecute(PreparedExecution &execution);
 
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info);
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info, SchemaCatalogEntry &schema,
@@ -744,6 +745,7 @@ private:
 	BoundStatement BindShow(ShowRef &ref);
 	//! Binds "SHOW name" to the value of the setting "name", returns false if no such setting exists
 	bool TryBindShowSetting(ShowRef &ref, BoundStatement &result);
+	BoundStatement BindShowSetting(const Identifier &setting_name);
 	BoundStatement BindSummarize(ShowRef &ref);
 
 	void BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &columns, bool default_values,
