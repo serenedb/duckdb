@@ -78,11 +78,17 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 	}
 
 	auto &config = DBConfig::GetConfig(context);
+	auto visible = [&](const string &name) {
+		return !context.setting_visibility || context.setting_visibility(context, name);
+	};
 	auto options_count = DBConfig::GetOptionCount();
 	for (idx_t i = 0; i < options_count; i++) {
 		auto option = DBConfig::GetOptionByIndex(i);
 		D_ASSERT(option);
 		if (!bind_data.Includes(option->is_debug, option->is_deprecated)) {
+			continue;
+		}
+		if (!visible(option->name)) {
 			continue;
 		}
 		DuckDBSettingValue value;
@@ -110,8 +116,12 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 			value.aliases = std::move(entry->second);
 		}
 		for (auto &alias : value.aliases) {
+			auto alias_name = alias.GetValue<Identifier>();
+			if (!visible(alias_name.GetIdentifierName())) {
+				continue;
+			}
 			DuckDBSettingValue alias_value = value;
-			alias_value.name = alias.GetValue<Identifier>();
+			alias_value.name = std::move(alias_name);
 			alias_value.aliases.clear();
 			settings.push_back(std::move(alias_value));
 		}
@@ -119,6 +129,9 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 	}
 	for (auto &ext_param : config.GetExtensionSettings()) {
 		if (!bind_data.Includes(ext_param.second.is_debug, ext_param.second.is_deprecated)) {
+			continue;
+		}
+		if (!visible(ext_param.first.GetIdentifierName())) {
 			continue;
 		}
 		Value setting_val;

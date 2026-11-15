@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
@@ -33,7 +34,9 @@ public:
 	ClientContext &GetContext();
 	//! Whether the specific optimizer is disabled
 	bool OptimizerDisabled(OptimizerType type);
+	static bool OptimizerDisabledInternal(ClientContext &context, OptimizerType type);
 	static bool OptimizerDisabled(ClientContext &context, OptimizerType type);
+	static void TrackDataVersions(const LogicalOperator &plan, PreparedStatementData &prepared);
 
 	//! Pre-binder statement-level optimization pass
 	void OptimizeStatement(unique_ptr<SQLStatement> &statement);
@@ -62,6 +65,10 @@ public:
 
 private:
 	unique_ptr<LogicalOperator> plan;
+	//! Value of the enable_optimizer setting, read once per optimizer
+	bool enable_optimizer;
+	//! Snapshot of the registered optimizer extensions, taken once per optimizer
+	ExtensionCallbackIteratorHelper<OptimizerExtension> optimizer_extensions;
 
 private:
 	unique_ptr<Expression> BindScalarFunction(const Identifier &name, vector<unique_ptr<Expression>> children,
