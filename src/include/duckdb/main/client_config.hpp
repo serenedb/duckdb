@@ -12,6 +12,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/enums/output_type.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -55,6 +56,11 @@ struct ClientConfig {
 	//! The wait time before showing the progress bar
 	int wait_time = 2000;
 
+	//! Session-scoped override of the disabled_optimizers setting; when unset
+	//! the database-wide DBConfig set applies.
+	bool has_disabled_optimizers = false;
+	set<OptimizerType> disabled_optimizers;
+
 	//! Force parallelism of small tables, used for testing
 	bool verify_parallelism = false;
 	//! If this context should also try to use the available replacement scans
@@ -83,6 +89,9 @@ struct ClientConfig {
 
 	//! Variables set by the user
 	identifier_map_t<Value> user_variables;
+	case_insensitive_map_t<Value> custom_settings;
+
+	identifier_map_t<Value> session_defaults;
 
 	//! Function that is used to create the result collector for a materialized result.
 	get_result_collector_t get_result_collector = nullptr;

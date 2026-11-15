@@ -101,6 +101,12 @@ static idx_t GetAvailableSystemMemory(DBConfig &config) {
 	return DBConfig::GetSystemAvailableMemory(*local_fs);
 }
 
+void RefuseNull(const char *name, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", name);
+	}
+}
+
 } // namespace
 
 //===----------------------------------------------------------------------===//
@@ -118,6 +124,7 @@ bool AccessModeSetting::OnGlobalSet(DatabaseInstance *db, DBConfig &config, cons
 // Allocator Background Threads
 //===----------------------------------------------------------------------===//
 void AllocatorBackgroundThreadsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	RefuseNull(Name, input);
 	Allocator::SetBackgroundThreads(input.GetValue<bool>());
 }
 
@@ -233,6 +240,7 @@ void ExtensionRepositoryDirectorySetting::OnSet(SettingCallbackInfo &info, Value
 // Allow Persistent Secrets
 //===----------------------------------------------------------------------===//
 void AllowPersistentSecretsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	RefuseNull(Name, input);
 	auto value = input.DefaultCastAs(LogicalType::BOOLEAN);
 	config.secret_manager->SetEnablePersistentSecrets(value.GetValue<bool>());
 }
@@ -250,6 +258,7 @@ Value AllowPersistentSecretsSetting::GetSetting(const ClientContext &context) {
 // Allow Unredacted Secrets
 //===----------------------------------------------------------------------===//
 void AllowUnredactedSecretsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	RefuseNull(Name, input);
 	if ((info.db || info.context) && input.GetValue<bool>()) {
 		throw InvalidInputException("Cannot change allow_unredacted_secrets setting while database is running");
 	}
@@ -277,6 +286,7 @@ void AllowUnsignedExtensionsSetting::OnSet(SettingCallbackInfo &info, Value &inp
 // Allowed Configs
 //===----------------------------------------------------------------------===//
 void AllowedConfigsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	RefuseNull(Name, input);
 	config.options.allowed_configs.clear();
 	auto &list = ListValue::GetChildren(input);
 	for (auto &val : list) {
@@ -301,6 +311,7 @@ Value AllowedConfigsSetting::GetSetting(const ClientContext &context) {
 // Allowed Directories
 //===----------------------------------------------------------------------===//
 void AllowedDirectoriesSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	RefuseNull(Name, input);
 	if (!Settings::Get<EnableExternalAccessSetting>(config)) {
 		throw InvalidInputException("Cannot change allowed_directories when enable_external_access is disabled");
 	}
@@ -334,6 +345,7 @@ Value AllowedDirectoriesSetting::GetSetting(const ClientContext &context) {
 // Allowed Paths
 //===----------------------------------------------------------------------===//void
 void AllowedPathsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	RefuseNull(Name, input);
 	if (!Settings::Get<EnableExternalAccessSetting>(config)) {
 		throw InvalidInputException("Cannot change allowed_paths when enable_external_access is disabled");
 	}
@@ -440,6 +452,7 @@ Value DebugVerificationModeSetting::GetSetting(const ClientContext &context) {
 // Default Block Size
 //===----------------------------------------------------------------------===//
 void DefaultBlockSizeSetting::OnSet(SettingCallbackInfo &, Value &input) {
+	RefuseNull(Name, input);
 	auto block_alloc_size = input.GetValue<uint64_t>();
 	Storage::VerifyBlockAllocSize(block_alloc_size);
 }
@@ -630,6 +643,7 @@ void VacuumRebuildIndexesSetting::OnSet(SettingCallbackInfo &info, Value &input)
 // Enable External Access
 //===----------------------------------------------------------------------===//
 void EnableExternalAccessSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	RefuseNull(Name, input);
 	if (!info.db) {
 		return;
 	}
@@ -658,6 +672,7 @@ void EnableExternalAccessSetting::OnSet(SettingCallbackInfo &info, Value &input)
 // Enable External File Cache
 //===----------------------------------------------------------------------===//
 void EnableExternalFileCacheSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	RefuseNull(Name, input);
 	if (info.db) {
 		ExternalFileCache::Get(*info.db).SetEnabled(input.GetValue<bool>());
 	}
@@ -667,6 +682,7 @@ void EnableExternalFileCacheSetting::OnSet(SettingCallbackInfo &info, Value &inp
 // External File Cache Block Sizes
 //===----------------------------------------------------------------------===//
 static void ValidateExternalFileCacheBlockSize(const char *name, const Value &input) {
+	RefuseNull(name, input);
 	const auto bytes = input.GetValue<uint64_t>();
 	if (bytes == 0) {
 		throw InvalidInputException("Invalid option for %s: value must be positive", string(name));
@@ -696,6 +712,7 @@ Value EnableLogging::GetSetting(const ClientContext &context) {
 	return context.db->GetLogManager().GetConfig().enabled;
 }
 void EnableLogging::SetGlobal(DatabaseInstance *db_p, DBConfig &config, const Value &parameter) {
+	RefuseNull(Name, parameter);
 	auto &db = GetDB<EnableLogging>(db_p);
 	db.GetLogManager().SetEnableLogging(parameter.GetValue<bool>());
 }
@@ -1112,6 +1129,7 @@ void HTTPProxySetting::ResetGlobal(DatabaseInstance *, DBConfig &config) {
 // Index Scan Percentage
 //===----------------------------------------------------------------------===//
 void IndexScanPercentageSetting::OnSet(SettingCallbackInfo &, Value &input) {
+	RefuseNull(Name, input);
 	auto index_scan_percentage = input.GetValue<double>();
 	if (index_scan_percentage < 0 || index_scan_percentage > 1.0) {
 		throw InvalidInputException("the index scan percentage must be within [0, 1]");
@@ -1122,6 +1140,7 @@ void IndexScanPercentageSetting::OnSet(SettingCallbackInfo &, Value &input) {
 // Initial Column Segment Size
 //===----------------------------------------------------------------------===//
 void InitialColumnSegmentSizeSetting::OnSet(SettingCallbackInfo &, Value &input) {
+	RefuseNull(Name, input);
 	auto initial_column_segment_size = input.GetValue<uint64_t>();
 	if (initial_column_segment_size < DEFAULT_BLOCK_HEADER_STORAGE_SIZE) {
 		throw InvalidInputException(
@@ -1183,6 +1202,7 @@ Value MaxMemorySetting::GetSetting(const ClientContext &context) {
 // Max Temp Directory Size
 //===----------------------------------------------------------------------===//
 void MaxTempDirectorySizeSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	RefuseNull(Name, input);
 	if (input == "90% of available disk space") {
 		ResetGlobal(db, config);
 		return;
@@ -1441,6 +1461,7 @@ Value ProfilingCoverageSetting::GetSetting(const ClientContext &context) {
 // Progress Bar Time
 //===----------------------------------------------------------------------===//
 void ProgressBarTimeSetting::SetLocal(ClientContext &context, const Value &input) {
+	RefuseNull(Name, input);
 	auto &config = ClientConfig::GetConfig(context);
 	ProgressBar::SystemOverrideCheck(config);
 	config.wait_time = input.GetValue<int32_t>();
@@ -1630,6 +1651,7 @@ void TempFileEncryptionSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 // Tracked Metrics
 //===----------------------------------------------------------------------===//
 void TrackedMetricsSetting::SetLocal(ClientContext &context, const Value &input) {
+	RefuseNull(Name, input);
 	auto &config = ClientConfig::GetConfig(context);
 	config.tracked_metrics.clear();
 	if (input.type() == LogicalType::LIST(LogicalType::VARCHAR)) {
@@ -1759,6 +1781,7 @@ Value HTTPClientPoolCapacitySetting::GetSetting(const ClientContext &context) {
 //===----------------------------------------------------------------------===//
 
 void WarningsAsErrorsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	RefuseNull(Name, input);
 	auto &log_manager = LogManager::Get(*info.context);
 	if (input == Value(true) && !log_manager.GetConfig().enabled) {
 		throw Exception(
@@ -1957,10 +1980,6 @@ void DelimJoinAsCteSetting::OnSet(SettingCallbackInfo &info, Value &) {
 	WarnDeprecatedSetting(info, DelimJoinAsCteSetting::Name);
 }
 
-void EnableObjectCacheSetting::OnSet(SettingCallbackInfo &info, Value &) {
-	WarnDeprecatedSetting(info, EnableObjectCacheSetting::Name);
-}
-
 void ErrorOnDivisionByZeroSetting::OnSet(SettingCallbackInfo &info, Value &) {
 	WarnDeprecatedSetting(info, ErrorOnDivisionByZeroSetting::Name);
 }
@@ -2008,4 +2027,40 @@ void TableFunctionIdentifierConversionSetting::OnSet(SettingCallbackInfo &info, 
 	EnumUtil::FromString<TableFunctionIdentifierConversion>(StringValue::Get(input));
 	WarnDeprecatedSetting(info, TableFunctionIdentifierConversionSetting::Name);
 }
+
+//===----------------------------------------------------------------------===//
+// Default Transaction Isolation
+//===----------------------------------------------------------------------===//
+void DefaultTransactionIsolationSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
+	auto level = EnumUtil::FromString<TransactionIsolationLevel>(StringValue::Get(parameter));
+	if (info.context && info.context->transaction.IsAutoCommit()) {
+		info.context->transaction.SetIsolationLevel(level);
+	}
+}
+
+//===----------------------------------------------------------------------===//
+// Transaction Isolation
+//===----------------------------------------------------------------------===//
+void TransactionIsolationSetting::SetLocal(ClientContext &context, const Value &input) {
+	if (context.transaction.IsAutoCommit()) {
+		// SET transaction_isolation outside a transaction has no effect;
+		// emit a PG-style warning if a handler is installed.
+		context.EmitWarning("SET TRANSACTION can only be used in transaction blocks");
+		return;
+	}
+	auto level = EnumUtil::FromString<TransactionIsolationLevel>(StringValue::Get(input));
+	context.transaction.SetIsolationLevel(level);
+}
+
+void TransactionIsolationSetting::ResetLocal(ClientContext &context) {
+	throw InvalidInputException("parameter \"transaction_isolation\" cannot be reset");
+}
+
+Value TransactionIsolationSetting::GetSetting(const ClientContext &context) {
+	return Value(EnumUtil::ToChars(context.transaction.GetIsolationLevel()));
+}
+
 } // namespace duckdb
