@@ -15,9 +15,9 @@ namespace duckdb {
 
 MetaTransaction::MetaTransaction(DatabaseInstance &db, shared_ptr<AttachedDatabase> temporary_objects_p,
                                  timestamp_t start_timestamp_p, transaction_t transaction_id_p)
-    : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p), transaction_validity(db),
-      modified_database(nullptr), is_read_only(false), temporary_objects(std::move(temporary_objects_p)),
-      finished(false) {
+    : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p),
+      transaction_validity(db, ValidChecker::Scope::TRANSACTION), modified_database(nullptr), is_read_only(false),
+      temporary_objects(std::move(temporary_objects_p)), finished(false) {
 }
 
 MetaTransaction::~MetaTransaction() = default;
@@ -52,6 +52,9 @@ static void VerifyAllTransactionsUnique(AttachedDatabase &db, vector<reference<A
 
 optional_ptr<Transaction> MetaTransaction::TryGetTransaction(AttachedDatabase &db) {
 	lock_guard<mutex> guard(lock);
+	if (scoped_override_txn && scoped_override_db && RefersToSameObject(*scoped_override_db, db)) {
+		return scoped_override_txn;
+	}
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
 		return nullptr;
@@ -65,6 +68,9 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 		throw IOException("%s", ValidChecker::InvalidatedMessage(db));
 	}
 	lock_guard<mutex> guard(lock);
+	if (scoped_override_txn && scoped_override_db && RefersToSameObject(*scoped_override_db, db)) {
+		return *scoped_override_txn;
+	}
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
 		auto &new_transaction = db.GetTransactionManager().StartTransaction(context.GetContext(), *this);
@@ -100,6 +106,24 @@ void MetaTransaction::RemoveTransaction(AttachedDatabase &db) {
 			break;
 		}
 	}
+}
+
+void MetaTransaction::PushTransactionOverride(AttachedDatabase &db, Transaction &transaction) {
+	lock_guard<mutex> guard(lock);
+	if (scoped_override_txn) {
+		throw InternalException("MetaTransaction::PushTransactionOverride called while an override is already active");
+	}
+	scoped_override_db = &db;
+	scoped_override_txn = &transaction;
+}
+
+void MetaTransaction::PopTransactionOverride(AttachedDatabase &db) {
+	lock_guard<mutex> guard(lock);
+	if (!scoped_override_db || !RefersToSameObject(*scoped_override_db, db)) {
+		throw InternalException("MetaTransaction::PopTransactionOverride called without a matching active override");
+	}
+	scoped_override_db = nullptr;
+	scoped_override_txn = nullptr;
 }
 
 void MetaTransaction::SetReadOnly() {

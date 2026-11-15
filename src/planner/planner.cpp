@@ -4,6 +4,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
@@ -343,6 +344,24 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 void Planner::CreateExecutePlan(ExecuteStatement &statement) {
 	RunPreBindExtensions(context, *binder, statement);
 	auto execution = binder->ResolveExecute(statement);
+	if (!execution.rebind && !execution.prepared->DataIsCurrent(context)) {
+		auto generic_plan = binder->BindGenericExecute(execution);
+		if (generic_plan) {
+			auto &replanned = *execution.prepared;
+			Optimizer::TrackDataVersions(*generic_plan, replanned);
+			plan = std::move(generic_plan);
+			Optimize();
+			if (binder->GetStatementProperties().always_require_rebind) {
+				replanned.properties.always_require_rebind = true;
+			}
+			PhysicalPlanGenerator physical_planner(context);
+			replanned.physical_plan = physical_planner.Plan(std::move(plan));
+			replanned.types = replanned.physical_plan->Root().types;
+			ClientData::Get(context).prepared_statements[statement.name] = execution.prepared;
+		} else {
+			execution.rebind = true;
+		}
+	}
 	if (!execution.rebind && execution.prepared->physical_plan) {
 		auto &prepared = *execution.prepared;
 		prepared.Bind(context, execution.bind_values);

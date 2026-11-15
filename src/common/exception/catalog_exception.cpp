@@ -54,13 +54,13 @@ CatalogException CatalogException::MissingEntry(const string &type, const Identi
 	extra_info["error_subtype"] = "MISSING_ENTRY";
 	extra_info["name"] = name.GetIdentifierName();
 	extra_info["type"] = type;
+	auto message = StringUtil::Format("unrecognized %s %s", type, name);
 	if (!suggestions.empty()) {
 		extra_info["candidates"] = StringUtil::Join(suggestions, ", ");
+		message += "\n" + StringUtil::CandidatesErrorMessage(IdentifiersToStrings(suggestions),
+		                                                     name.GetIdentifierName(), "Did you mean");
 	}
-	return CatalogException(
-	    extra_info, StringUtil::Format("unrecognized %s %s\n%s", type, name,
-	                                   StringUtil::CandidatesErrorMessage(IdentifiersToStrings(suggestions),
-	                                                                      name.GetIdentifierName(), "Did you mean")));
+	return CatalogException(extra_info, message);
 }
 
 CatalogException CatalogException::EntryAlreadyExists(CatalogType type, const Identifier &name,
@@ -70,6 +70,22 @@ CatalogException CatalogException::EntryAlreadyExists(CatalogType type, const Id
 	extra_info["type"] = CatalogTypeToString(type);
 	return CatalogException(extra_info, StringUtil::Format("%s with name \"%s\" already exists!",
 	                                                       CatalogTypeToString(type), name.GetIdentifierName()));
+}
+
+CatalogException CatalogException::MissingPreparedStatement(const Identifier &name) {
+	auto extra_info = Exception::InitializeExtraInfo("MISSING_ENTRY", QueryLocation());
+	extra_info["name"] = name.GetIdentifierName();
+	extra_info["type"] = "prepared statement";
+	return CatalogException(extra_info,
+	                        StringUtil::Format("prepared statement \"%s\" does not exist", name.GetIdentifierName()));
+}
+
+CatalogException CatalogException::DuplicatePreparedStatement(const Identifier &name) {
+	auto extra_info = Exception::InitializeExtraInfo("ENTRY_ALREADY_EXISTS", QueryLocation());
+	extra_info["name"] = name.GetIdentifierName();
+	extra_info["type"] = "prepared statement";
+	return CatalogException(extra_info,
+	                        StringUtil::Format("prepared statement \"%s\" already exists", name.GetIdentifierName()));
 }
 
 } // namespace duckdb

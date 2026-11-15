@@ -96,7 +96,8 @@ private:
 	//! The default of a setting with a constant default
 	template <class OP, class SOURCE>
 	static typename OP::RETURN_TYPE GetDefault(const SOURCE &, int64_t) {
-		return FromDefault<typename OP::RETURN_TYPE>(OP::DefaultValue);
+		static const auto default_value = FromDefault<typename OP::RETURN_TYPE>(OP::DefaultValue);
+		return default_value;
 	}
 
 	//! Converts the value of a setting to its return type

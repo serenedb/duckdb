@@ -190,6 +190,14 @@ bool FunctionData::IsIdentifiedByCall() const {
 	return false;
 }
 
+bool FunctionData::ReadsParametersAtExecution() const {
+	return false;
+}
+
+shared_ptr<PlanDataVersion> FunctionData::GetPlanDataVersion() const {
+	return nullptr;
+}
+
 Function::Function(Identifier name_p) : name(std::move(name_p)) {
 }
 Function::~Function() {

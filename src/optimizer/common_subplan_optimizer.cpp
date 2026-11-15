@@ -1875,6 +1875,16 @@ CommonSubplanOptimizer::CommonSubplanOptimizer(Optimizer &optimizer_p) : optimiz
 }
 
 unique_ptr<LogicalOperator> CommonSubplanOptimizer::Optimize(unique_ptr<LogicalOperator> op) {
+	// Find first operator with more than 1 child
+	reference<unique_ptr<LogicalOperator>> root(op);
+	while (root.get()->children.size() == 1) {
+		root = root.get()->children[0];
+	}
+	if (root.get()->children.empty()) {
+		// The plan is a single-child chain: identical disjoint subplans require
+		// a branching operator above them, so there is nothing to deduplicate
+		return op;
+	}
 	CommonJoinFilters join_filters(optimizer.context);
 	join_filters.Normalize(op);
 	// Bottom-up identification of identical subplans
