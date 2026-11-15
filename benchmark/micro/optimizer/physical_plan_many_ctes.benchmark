@@ -16,3 +16,6 @@ FROM query(array_to_string(
 	list_transform(range(8192), lambda i: format('SELECT sum(i) total FROM range({}) r(i)', 8 + i // 2)),
 	' UNION ALL '
 ));
+
+cleanup
+DEALLOCATE physical_plan_properties;

@@ -130,6 +130,12 @@ TEST_CASE("Test a connection that inherits the transaction of another connection
 		REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 		RequireValue(con, "SELECT SUM(i) FROM tbl", 1);
 	}
+	SECTION("the inheriting connection has the isolation level of the transaction") {
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED"));
+		auto child = Connection::CreateInTransaction(*con.context);
+		auto result = child.Query("SELECT current_setting('transaction_isolation')");
+		REQUIRE(CHECK_COLUMN(result, 0, {"read committed"}));
+	}
 	SECTION("the inheriting connection cannot start or end a transaction") {
 		for (auto &statement : {"COMMIT", "ROLLBACK", "BEGIN TRANSACTION", "JOIN TRANSACTION 'x'"}) {
 			REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));

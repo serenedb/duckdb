@@ -114,6 +114,9 @@ EXECUTE dictionary_selection('0032')
 ----
 8192	33550336
 
+statement ok
+DEALLOCATE dictionary_selection
+
 endloop
 
 # A throwing filter must not evaluate an unused dictionary entry.

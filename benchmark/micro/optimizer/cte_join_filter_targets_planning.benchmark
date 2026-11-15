@@ -30,3 +30,6 @@ SET VARIABLE cte_join_filter_sql = (
 
 run
 PREPARE cte_join_filter_targets AS FROM query(getvariable('cte_join_filter_sql'));
+
+cleanup
+DEALLOCATE cte_join_filter_targets;

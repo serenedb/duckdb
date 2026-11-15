@@ -86,6 +86,10 @@ public:
 	bool GetAutoRollback() {
 		return auto_rollback;
 	};
+	void SetIsolationLevel(TransactionIsolationLevel new_isolation_level);
+	TransactionIsolationLevel GetIsolationLevel() const {
+		return isolation_level;
+	};
 
 private:
 	ClientContext &context;
@@ -94,6 +98,7 @@ private:
 	bool auto_rollback = false;
 	//! Whether the current transaction was inherited from another connection
 	bool inherited = false;
+	TransactionIsolationLevel isolation_level = TransactionIsolationLevel::REPEATABLE_READ;
 
 	//! Guards replacing current_transaction against reads from other connections (GetSharedTransaction)
 	mutex current_transaction_lock;
@@ -105,6 +110,7 @@ private:
 	void SetCurrentTransaction(shared_ptr<MetaTransaction> transaction);
 	shared_ptr<MetaTransaction> TakeCurrentTransaction();
 	shared_ptr<MetaTransaction> GetCurrentTransaction();
+	void FinishRollback(optional_ptr<ErrorData> error);
 	void RollbackTransaction(const shared_ptr<MetaTransaction> &transaction, optional_ptr<ErrorData> error);
 	//! Joins `transaction` and continues in it, discarding the current transaction (if any)
 	void EnterTransaction(shared_ptr<MetaTransaction> transaction, bool inherit, const string &not_active_error,

@@ -1,7 +1,12 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/function/pragma/pragma_functions.hpp"
 #include "duckdb/function/table/system_functions.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -278,6 +283,18 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 	return Bind(*subquery);
 }
 
+static Identifier CanonicalSettingName(ClientContext &context, const Identifier &setting_name) {
+	if (auto option = DBConfig::GetOptionByName(setting_name)) {
+		return Identifier(option->name);
+	}
+	auto extension_settings = DBConfig::GetConfig(context).GetExtensionSettings();
+	auto entry = extension_settings.find(setting_name);
+	if (entry != extension_settings.end()) {
+		return entry->first;
+	}
+	return setting_name;
+}
+
 bool Binder::TryBindShowSetting(ShowRef &ref, BoundStatement &result) {
 	auto setting_name = ref.GetTableName();
 	Value setting_value;
@@ -292,24 +309,22 @@ bool Binder::TryBindShowSetting(ShowRef &ref, BoundStatement &result) {
 		Catalog::AutoloadExtensionByConfigName(context, setting_name);
 		context.TryGetCurrentSetting(setting_name, setting_value);
 	}
-
-	vector<LogicalType> types {setting_value.type()};
-	vector<Identifier> names {setting_name};
-
-	DataChunk output;
-	output.Initialize(Allocator::Get(context), types);
-	output.data[0].Append(setting_value);
-	output.CheckCardinality(1);
-
-	auto collection = make_uniq<ColumnDataCollection>(context, types);
-	collection->Append(output);
-
-	auto table_index = GenerateTableIndex();
-	result.names = names;
-	result.types = types;
-	result.plan = make_uniq<LogicalColumnDataGet>(table_index, types, std::move(collection));
-	bind_context.AddGenericBinding(table_index, "__show_setting", names, types);
+	result = BindShowSetting(setting_name);
 	return true;
+}
+
+BoundStatement Binder::BindShowSetting(const Identifier &setting_name) {
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(ConstantExpression::String(setting_name.GetIdentifierName()));
+	auto setting = make_uniq<FunctionExpression>("current_setting", std::move(children));
+	setting->SetAlias(CanonicalSettingName(context, setting_name));
+	auto node = make_uniq<SelectNode>();
+	node->select_list.push_back(std::move(setting));
+	node->from_table = make_uniq<EmptyTableRef>();
+	auto select = make_uniq<SelectStatement>();
+	select->node = std::move(node);
+	auto subquery = make_uniq<SubqueryRef>(std::move(select));
+	return Bind(*subquery);
 }
 
 //! Warn that using "SHOW name" to describe a table is deprecated in favor of DESCRIBE
@@ -347,10 +362,7 @@ BoundStatement Binder::BindShow(ShowRef &ref) {
 	switch (behavior) {
 	case ShowBehaviorType::SETTING:
 		// "SHOW name" only ever resolves a setting.
-		if (can_be_setting && TryBindShowSetting(ref, result)) {
-			return result;
-		}
-		throw CatalogException("Setting with name \"%s\" does not exist", name);
+		return BindShowSetting(Settings::PathName(ref.qualified_name.Path()));
 	case ShowBehaviorType::TABLE:
 		// "SHOW name" only ever describes a table (the historical behavior). Describing a table via SHOW is
 		// deprecated, so warn whenever one is shown.

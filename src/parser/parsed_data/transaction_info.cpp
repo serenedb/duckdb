@@ -55,6 +55,7 @@ unique_ptr<TransactionInfo> TransactionInfo::Copy() const {
 	result->invalidation_policy = invalidation_policy;
 	result->auto_rollback = auto_rollback;
 	result->share_id = share_id;
+	result->isolation_level = isolation_level;
 	return result;
 }
 
