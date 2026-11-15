@@ -76,6 +76,7 @@ SQLStatement:
     - CopyTable
     - CreateStatement
     - DeallocateStatement
+    - DiscardStatement
     - DeleteStatement
     - TruncateStatement
     - DetachStatement
@@ -147,6 +148,11 @@ SetStatement:
     - SetSchema
     - SetTimeZone
     - StandardAssignment
+    - SetTransactionIsolation
+    - SetSessionCharacteristics
+    - SetRole
+    - SetSessionAuthorization
+    - SetScopedSessionAuthorization
 
 QueryNode:
   type: "unique_ptr<QueryNode>"
@@ -156,6 +162,8 @@ QueryNode:
     - DescribeSelect
     - ShowTables
     - ShowAllTables
+    - ShowAliasedSetting
+    - ShowAllSettings
     - ShowByName
     - DescribeByName
 
@@ -508,6 +516,7 @@ Expression:
     - ZoneDefault
     - ZoneStringLiteral
     - ZoneIdentifier
+    - RoleSpec
     - DefArg
     - DefArgNull
     - DefArgKeyword
@@ -1024,6 +1033,9 @@ SettingInfo:
     - SetVariableOrSetting
     - SetSetting
     - SetVariable
+    - ResetTarget
+    - ResetAll
+    - ResetAliasedSetting
 
 PartitionSortedOptions:
   type: "PartitionSortedOptions"
@@ -1271,6 +1283,17 @@ TransactionModifierType:
     - ReadOrWrite
     - ReadOnlyOrReadWrite
 
+TransactionIsolationLevel:
+  type: "TransactionIsolationLevel"
+  by_value: false
+  rules:
+    - IsolationLevel
+    - IsolationLevelClause
+    - ReadCommitted
+    - ReadUncommitted
+    - RepeatableRead
+    - Serializable
+
 # ---------------------------------------------------------------------------
 # Structs passed by value (contain move-only members like unique_ptr<T>)
 # ---------------------------------------------------------------------------
@@ -1476,6 +1499,16 @@ SecretPersistType:
     - Persistent
     - TempPersistent
     - TemporaryPersistent
+
+DiscardTarget:
+  type: "DiscardTarget"
+  by_value: false
+  rules:
+    - DiscardTarget
+    - DiscardAll
+    - DiscardPlans
+    - DiscardSequences
+    - DiscardTemp
 
 InsertColumnOrder:
   type: "InsertColumnOrder"
@@ -1757,6 +1790,8 @@ IdentifierType:
     - AnalyzeKeyword
     - ColId
     - ColIdOrString
+    - DeallocateTarget
+    - DeallocateAll
     - UsingColumnName
     - ColLabelOrString
     - ColLabelIdentifier
@@ -1780,6 +1815,7 @@ IdentifierType:
     - UpdateAlias
     - TableAliasColon
     - SecretStorageSpecifier
+    - SettingPath
     - SecretName
     - TriggerName
     - DropSecretStorage
@@ -1964,6 +2000,12 @@ excluded_rules:
   # expression.gram rules kept manual during incremental transformer generation migration
   - OverClause
   - PrefixExpression
+  - ShowSettingAlias
+  - ChainClause
+  - NoChain
+  - DeferrableClause
+  - Deferrable
+  - NotDeferrable
 
 MatchRecognizeClauseEntry:
   type: "MatchRecognizeClause"

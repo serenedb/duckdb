@@ -80,6 +80,9 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"autoinstall_known_extensions", {false}},
 	    {"enable_profiling", {"json"}},
 	    {"explain_output", {{"all", "optimized_only", "physical_only"}}},
+	    {"explain_output_format", {"pg"}},
+	    {"default_transaction_isolation", {"serializable"}},
+	    {"force_dict_fsst_mode", {"AUTO"}},
 	    {"file_search_path", {"test"}},
 	    {"force_compression", {"uncompressed", "uncompressed"}},
 	    {"fsync_mode", {"NONE"}},
@@ -192,7 +195,6 @@ bool OptionIsExcludedFromTest(const string &name) {
 	    "disabled_filesystems",          // cant change this while db is running
 	    "duckdb_api",
 	    "enable_external_access", // cant change this while db is running
-	    "enable_object_cache",
 	    "enable_profiling",
 	    "enable_progress_bar",
 	    "enable_progress_bar_print",
@@ -207,7 +209,6 @@ bool OptionIsExcludedFromTest(const string &name) {
 	    "log_query_path",
 	    "max_execution_time",
 	    "max_streaming_buffer_size",
-	    "password",
 	    "profiling_mode",
 	    "profiling_output", // just an alias
 	    "profiling_renderer_settings",
@@ -219,8 +220,7 @@ bool OptionIsExcludedFromTest(const string &name) {
 	    "streaming_buffer_size", // alias of max_streaming_buffer_size
 	    "temp_file_encryption",
 	    "tracked_metrics",
-	    "user",
-	    "username",
+	    "transaction_isolation",
 	    "vacuum_rebuild_indexes", // cant change this while db is running
 	    "warnings_as_errors",     // requires logging to be enabled
 	    "worker_threads",
@@ -327,6 +327,22 @@ TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
 
 			// Get the reset value of the option
 			REQUIRE_VALUE_EQUAL(option.name, reset_value, original_value);
+		}
+	}
+}
+
+TEST_CASE("RESET restores a start value given under an alias or the option's own name", "[api]") {
+	for (auto start_name : {"null_order", "default_null_order"}) {
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName(start_name, Value("nulls_first"));
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		for (auto reset_name : {"null_order", "default_null_order"}) {
+			REQUIRE_NO_FAIL(con.Query("SET default_null_order = 'nulls_last'"));
+			REQUIRE_NO_FAIL(con.Query(StringUtil::Format("RESET %s", reset_name)));
+			auto result = con.Query("SELECT x FROM (VALUES (1), (NULL)) t(x) ORDER BY x");
+			REQUIRE(CHECK_COLUMN(result, 0, {Value(), 1}));
 		}
 	}
 }

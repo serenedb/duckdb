@@ -10,6 +10,7 @@
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -801,6 +802,13 @@ void Binder::BindCopyOptions(CopyInfo &info) {
 	}
 	if (info.is_format_auto_detected && info.format.empty()) {
 		info.format = ExtractFormat(info.file_path);
+	}
+	// Whether an unqualified CSV write gets a header line. Decided here because this is the first point
+	// where the format is known for every target shape -- a path that only resolves during binding (a
+	// parameter or getvariable()) included -- so all of them agree.
+	if (!info.is_from && info.format == "csv" && !info.options.contains("header") &&
+	    !Settings::Get<CopyCsvHeaderDefaultSetting>(context)) {
+		info.options["header"] = {Value::BOOLEAN(false)};
 	}
 	info.parsed_options.clear();
 	if (partition_path) {

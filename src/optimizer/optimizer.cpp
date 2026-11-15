@@ -61,6 +61,8 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/operator/logical_execute.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/remote_pushdown_optimizer.hpp"
@@ -69,7 +71,10 @@
 
 namespace duckdb {
 
-Optimizer::Optimizer(Binder &binder, ClientContext &context) : context(context), binder(binder), rewriter(context) {
+Optimizer::Optimizer(Binder &binder, ClientContext &context)
+    : context(context), binder(binder), rewriter(context),
+      enable_optimizer(Settings::Get<EnableOptimizerSetting>(context)),
+      optimizer_extensions(OptimizerExtension::Iterate(context)) {
 	rewriter.rules.push_back(make_uniq<ConstantOrderNormalizationRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<ConstantFoldingRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<StructExtractStructPackFoldingRule>(rewriter));
@@ -121,7 +126,11 @@ ClientContext &Optimizer::GetContext() {
 }
 
 bool Optimizer::OptimizerDisabled(OptimizerType type) {
-	return OptimizerDisabled(context, type);
+	if (!enable_optimizer) {
+		// all optimizers are disabled
+		return true;
+	}
+	return OptimizerDisabledInternal(context, type);
 }
 
 bool Optimizer::OptimizerDisabled(ClientContext &context_p, OptimizerType type) {
@@ -129,8 +138,16 @@ bool Optimizer::OptimizerDisabled(ClientContext &context_p, OptimizerType type) 
 		// all optimizes are disabled
 		return true;
 	}
+	return OptimizerDisabledInternal(context_p, type);
+}
+
+bool Optimizer::OptimizerDisabledInternal(ClientContext &context_p, OptimizerType type) {
+	auto &client_config = ClientConfig::GetConfig(context_p);
+	if (client_config.has_disabled_optimizers) {
+		return client_config.disabled_optimizers.contains(type);
+	}
 	auto &config = DBConfig::GetConfig(context_p);
-	return config.options.disabled_optimizers.find(type) != config.options.disabled_optimizers.end();
+	return config.options.disabled_optimizers.contains(type);
 }
 
 void Optimizer::RunOptimizer(OptimizerType type, const std::function<void()> &callback) {
@@ -144,7 +161,10 @@ void Optimizer::RunOptimizer(OptimizerType type, const std::function<void()> &ca
 	}
 	auto &profiler = QueryProfiler::Get(context);
 	{
-		auto optimizer_timer = profiler.StartTimerInternal("optimizer." + StringUtil::Lower(EnumUtil::ToString(type)));
+		MetricsTimer optimizer_timer;
+		if (profiler.IsEnabled()) {
+			optimizer_timer = profiler.StartTimerInternal("optimizer." + StringUtil::Lower(EnumUtil::ToString(type)));
+		}
 		callback();
 	}
 	if (plan) {
@@ -185,16 +205,53 @@ static bool ContainsDML(const LogicalOperator &op) {
 	return false;
 }
 
-static bool ContainsDataSource(const LogicalOperator &op) {
+static bool CollectDataVersions(const LogicalOperator &op, vector<shared_ptr<PlanDataVersion>> &versions) {
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
-		return true;
+		auto &get = op.Cast<LogicalGet>();
+		auto version = get.bind_data ? get.bind_data->GetPlanDataVersion() : nullptr;
+		if (!version) {
+			return false;
+		}
+		versions.push_back(std::move(version));
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_EXECUTE && op.children.empty()) {
+		auto &executed = *op.Cast<LogicalExecute>().prepared;
+		if (executed.properties.always_require_rebind) {
+			return false;
+		}
+		versions.insert(versions.end(), executed.data_versions.begin(), executed.data_versions.end());
 	}
 	for (auto &child : op.children) {
-		if (ContainsDataSource(*child)) {
-			return true;
+		if (!CollectDataVersions(*child, versions)) {
+			return false;
 		}
 	}
-	return false;
+	return true;
+}
+
+template <class VISIT>
+static void VisitPreparedStatements(LogicalOperator &plan, VISIT &&visit) {
+	for (optional_ptr<LogicalOperator> op = &plan; op; op = op->children.empty() ? nullptr : op->children[0].get()) {
+		if (op->type == LogicalOperatorType::LOGICAL_PREPARE) {
+			visit(plan, *op->Cast<LogicalPrepare>().prepared);
+		} else if (op->type == LogicalOperatorType::LOGICAL_EXECUTE && op->Cast<LogicalExecute>().replaces) {
+			visit(*op->children[0], *op->Cast<LogicalExecute>().prepared);
+		} else {
+			break;
+		}
+	}
+}
+
+static void TrackDataVersions(const LogicalOperator &plan, PreparedStatementData &prepared) {
+	if (prepared.properties.read_databases.empty()) {
+		return;
+	}
+	vector<shared_ptr<PlanDataVersion>> versions;
+	if (CollectDataVersions(plan, versions)) {
+		prepared.data_versions = std::move(versions);
+	} else {
+		prepared.properties.always_require_rebind = true;
+	}
 }
 
 // Returns true if the plan contains a DML statement inside a CTE body. A top-level
@@ -216,7 +273,7 @@ static bool CTEContainsDML(const LogicalOperator &op) {
 }
 
 void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
-	if (!Settings::Get<EnableOptimizerSetting>(context)) {
+	if (!enable_optimizer) {
 		return;
 	}
 	if (DatabaseManager::Get(context).GetRemoteCatalogCount() > 0) {
@@ -566,22 +623,18 @@ unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_pt
 
 unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan_p) {
 	plan_p = LowerMandatoryAggregateRewrites(std::move(plan_p));
-	if (!Settings::Get<EnableOptimizerSetting>(context)) {
+	if (!enable_optimizer) {
 		CTEFilterPusher::ClearDependencies(*plan_p);
 		return plan_p;
 	}
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = plan->Cast<LogicalPrepare>().prepared;
-		// Optimizers can embed the current database state in the executable plan.
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(*plan)) {
-			prepared->properties.always_require_rebind = true;
-		}
-	}
+	VisitPreparedStatements(*plan, [](const LogicalOperator &planned, PreparedStatementData &prepared) {
+		TrackDataVersions(planned, prepared);
+	});
 
-	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {
+	for (auto &pre_optimizer_extension : optimizer_extensions) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, pre_optimizer_extension.optimizer_info.get()};
 			if (pre_optimizer_extension.pre_optimize_function) {
@@ -593,12 +646,18 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 
 	RunBuiltInOptimizers();
 
-	for (auto &optimizer_extension : OptimizerExtension::Iterate(context)) {
+	for (auto &optimizer_extension : optimizer_extensions) {
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, optimizer_extension.optimizer_info.get()};
 			if (optimizer_extension.optimize_function) {
 				optimizer_extension.optimize_function(input, plan);
 			}
+		});
+	}
+
+	if (binder.GetStatementProperties().always_require_rebind) {
+		VisitPreparedStatements(*plan, [](const LogicalOperator &, PreparedStatementData &prepared) {
+			prepared.properties.always_require_rebind = true;
 		});
 	}
 

@@ -2,16 +2,76 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/default_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
-// ResetStatement <- 'RESET' SetVariableOrSetting
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformResetStatement(PEGTransformer &transformer,
-                                                                        const SettingInfo &set_variable_or_setting) {
-	if (set_variable_or_setting.scope == SetScope::LOCAL) {
-		throw NotImplementedException("RESET LOCAL is not implemented.");
+                                                                        const SettingInfo &reset_target) {
+	// PG-compat: RESET LOCAL is handled by PhysicalReset at execution time
+	// (rejected outside a transaction with the canonical PG error). The
+	// upstream PEG transformer's NotImplemented throw is removed to keep
+	// parity with the v2026.05.18 libpg_query path.
+	return make_uniq<ResetVariableStatement>(reset_target.name, reset_target.scope);
+}
+
+// ResetAliasedSetting <- ('TRANSACTION' 'ISOLATION' 'LEVEL') / ('SESSION' 'AUTHORIZATION') / ('TIME' 'ZONE')
+// PG-compat: RESET takes the same multi-word aliases as SHOW. Map each to
+// its underlying GUC name; the case-insensitive setting lookup picks up the
+// canonical-cased registration (TimeZone) on its own.
+SettingInfo PEGTransformerFactory::TransformResetAliasedSetting(PEGTransformer &transformer,
+                                                                ParseResult &choice_result) {
+	auto &first_kw = choice_result.Cast<ListParseResult>().Child<KeywordParseResult>(0).keyword;
+
+	SettingInfo info;
+	if (StringUtil::CIEquals(first_kw, "TRANSACTION")) {
+		info.name = "transaction_isolation";
+	} else if (StringUtil::CIEquals(first_kw, "SESSION")) {
+		info.name = "session_authorization";
+	} else {
+		info.name = "timezone";
 	}
-	return make_uniq<ResetVariableStatement>(set_variable_or_setting.name, set_variable_or_setting.scope);
+	return info;
+}
+
+// ResetAll <- ('LOCAL' 'ALL') / 'ALL'
+// PhysicalReset::GetDataInternal dispatches to ResetAll(...) when the
+// target name is empty, so emit a SettingInfo with an empty name. The
+// LOCAL variant flags scope=LOCAL so PhysicalReset can transaction-bound it.
+SettingInfo PEGTransformerFactory::TransformResetAll(PEGTransformer &transformer, ParseResult &parse_result) {
+	SettingInfo result;
+	result.name = "";
+	if (parse_result.type == ParseResultType::LIST) {
+		// First alternative: 'LOCAL' 'ALL' keywords.
+		result.scope = SetScope::LOCAL;
+	}
+	return result;
+}
+
+// SetTransactionIsolation <- 'TRANSACTION' 'ISOLATION' 'LEVEL' IsolationLevel
+// Maps to PG's SET TRANSACTION ISOLATION LEVEL ...; we forward the parsed level
+// into serenedb's existing "transaction_isolation" client setting, whose
+// SetLocal callback enforces "must be inside a transaction".
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetTransactionIsolation(PEGTransformer &transformer,
+                                                        const TransactionIsolationLevel &isolation_level) {
+	auto level = EnumUtil::ToChars(isolation_level);
+	return make_uniq<SetVariableStatement>("transaction_isolation", ConstantExpression::String(level),
+	                                       SetScope::AUTOMATIC);
+}
+
+// SetSessionCharacteristics <- 'SESSION' 'CHARACTERISTICS' 'AS' 'TRANSACTION' 'ISOLATION' 'LEVEL' IsolationLevel
+// Maps to PG's SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL ...;
+// forwarded into serenedb's "default_transaction_isolation" setting, which is
+// what BEGIN reads as the default for new transactions.
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetSessionCharacteristics(PEGTransformer &transformer,
+                                                          const TransactionIsolationLevel &isolation_level) {
+	auto level = EnumUtil::ToChars(isolation_level);
+	return make_uniq<SetVariableStatement>("default_transaction_isolation", ConstantExpression::String(level),
+	                                       SetScope::AUTOMATIC);
 }
 
 // SetAssignment <- VariableAssign VariableList
@@ -19,6 +79,20 @@ vector<unique_ptr<ParsedExpression>>
 PEGTransformerFactory::TransformSetAssignment(PEGTransformer &transformer,
                                               vector<unique_ptr<ParsedExpression>> variable_list) {
 	return variable_list;
+}
+
+Identifier PEGTransformerFactory::TransformSettingPath(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	string name = list_pr.Child<IdentifierParseResult>(0).identifier.GetIdentifierName();
+	auto &parts = list_pr.Child<OptionalParseResult>(1);
+	if (parts.HasResult()) {
+		for (auto &part : parts.GetResult().Cast<RepeatParseResult>().GetChildren()) {
+			name += ".";
+			name +=
+			    transformer.Transform<Identifier>(part.get().Cast<ListParseResult>().GetChild(1)).GetIdentifierName();
+		}
+	}
+	return Identifier(std::move(name));
 }
 
 // SetSetting <- SettingScope? SettingName
@@ -78,6 +152,36 @@ unique_ptr<SetStatement> PEGTransformerFactory::TransformSetTimeZone(PEGTransfor
 	return make_uniq<SetVariableStatement>("timezone", std::move(zone_value), SetScope::AUTOMATIC);
 }
 
+// SetRole <- 'ROLE' RoleSpec
+// Routes to the `role` extension setting (registered in serenedb's
+// server/query/config_variables.cpp with a NoOverwrite callback so the
+// value flows into session state but doesn't perform real role-switch).
+unique_ptr<SetStatement> PEGTransformerFactory::TransformSetRole(PEGTransformer &transformer,
+                                                                 unique_ptr<ParsedExpression> role_spec) {
+	if (role_spec->GetExpressionClass() == ExpressionClass::DEFAULT) {
+		return make_uniq<ResetVariableStatement>("role", SetScope::AUTOMATIC);
+	}
+	return make_uniq<SetVariableStatement>("role", std::move(role_spec), SetScope::AUTOMATIC);
+}
+
+// SetSessionAuthorization <- 'SESSION' 'AUTHORIZATION' RoleSpec
+// Routes to the `session_authorization` setting. Same NoOverwrite shape as
+// SET ROLE.
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetSessionAuthorization(PEGTransformer &transformer,
+                                                        unique_ptr<ParsedExpression> role_spec) {
+	return TransformSetScopedSessionAuthorization(transformer, SetScope::AUTOMATIC, std::move(role_spec));
+}
+
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetScopedSessionAuthorization(PEGTransformer &transformer, const SetScope &role_scope,
+                                                              unique_ptr<ParsedExpression> role_spec) {
+	if (role_spec->GetExpressionClass() == ExpressionClass::DEFAULT) {
+		return make_uniq<ResetVariableStatement>("session_authorization", role_scope);
+	}
+	return make_uniq<SetVariableStatement>("session_authorization", std::move(role_spec), role_scope);
+}
+
 // SetVariable <- VariableScope Identifier
 SettingInfo PEGTransformerFactory::TransformSetVariable(PEGTransformer &transformer, const SetScope &variable_scope,
                                                         const Identifier &identifier) {
@@ -92,11 +196,12 @@ unique_ptr<SetStatement>
 PEGTransformerFactory::TransformStandardAssignment(PEGTransformer &transformer,
                                                    const SettingInfo &set_variable_or_setting,
                                                    vector<unique_ptr<ParsedExpression>> set_assignment) {
-	if (set_variable_or_setting.scope == SetScope::LOCAL) {
-		throw NotImplementedException("SET LOCAL is not implemented.");
-	}
+	// PG-compat: SET LOCAL is enforced at PhysicalSet::SetVariable
+	// (transaction-bound). Don't reject at parse time -- that's a regression
+	// from the upstream PEG transformer; v2026.05.18's libpg_query path
+	// passed the scope through.
 	if (set_assignment.size() > 1) {
-		throw ParserException("SET can only contain a single value");
+		throw ParserException("SET %s takes only one argument", set_variable_or_setting.name.GetIdentifierName());
 	}
 	auto value = std::move(set_assignment[0]);
 	if (value->GetExpressionClass() == ExpressionClass::COLUMN_REF) {

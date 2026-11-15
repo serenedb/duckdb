@@ -493,13 +493,19 @@ static PreparedStatementInfo GetPreparedStatementInfo(PreparedStatementData &dat
 	return info;
 }
 
+static constexpr std::string_view PREPARED_STATEMENT_HANDLE_PREFIX = "duckdb_prepare_internal_";
+
+bool ClientContext::IsPreparedStatementHandle(const Identifier &name) {
+	return std::string_view(name.GetIdentifierName()).starts_with(PREPARED_STATEMENT_HANDLE_PREFIX);
+}
+
 unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &lock,
                                                              unique_ptr<SQLStatement> statement) {
 	auto statement_query = statement->query;
 	// prepare the statement under a generated name - the returned PreparedStatement only refers to that name
-	auto name = "duckdb_prepare_internal_" + UUID::ToString(UUID::GenerateRandomUUID());
+	Identifier handle(string(PREPARED_STATEMENT_HANDLE_PREFIX) + UUID::ToString(UUID::GenerateRandomUUID()));
 	auto prepare = make_uniq<PrepareStatement>();
-	prepare->name = Identifier(name);
+	prepare->name = handle;
 	prepare->query = statement_query;
 	prepare->stmt_location = statement->stmt_location;
 	prepare->statement = std::move(statement);
@@ -512,13 +518,30 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 	if (entry == client_data->prepared_statements.end()) {
 		throw InternalException("PREPARE succeeded but the prepared statement was not registered");
 	}
-	return make_uniq<PreparedStatement>(shared_from_this(), std::move(name), std::move(statement_query),
-	                                    GetPreparedStatementInfo(*entry->second));
+	auto prepared = entry->second;
+	if (name && !statements.try_emplace(*name, prepared).second) {
+		statements.erase(handle);
+		throw CatalogException::DuplicatePreparedStatement(*name);
+	}
+	return make_uniq<PreparedStatement>(shared_from_this(), handle.GetIdentifierName(), std::move(statement_query),
+	                                    GetPreparedStatementInfo(*prepared));
 }
 
 void ClientContext::RemovePreparedStatement(const string &name) {
 	auto lock = LockContext();
 	client_data->prepared_statements.erase(Identifier(name));
+}
+
+void ClientContext::RegisterPreparedStatement(const Identifier &name, unique_ptr<SQLStatement> statement) {
+	auto lock = LockContext();
+	auto prepared = make_shared_ptr<PreparedStatementData>(statement->type);
+	prepared->unbound_statement = std::move(statement);
+	prepared->properties.return_type = StatementReturnType::NOTHING;
+	prepared->properties.always_require_rebind = true;
+	prepared->prepare_time = timestamp_tz_t(Timestamp::GetCurrentTimestamp());
+	if (!client_data->prepared_statements.try_emplace(name, std::move(prepared)).second) {
+		throw CatalogException::DuplicatePreparedStatement(name);
+	}
 }
 
 unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> statement) {
@@ -1037,10 +1060,27 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 	switch (type) {
 	case TransactionType::BEGIN_TRANSACTION: {
 		if (!transaction.IsAutoCommit()) {
-			throw TransactionException("cannot start a transaction within a transaction");
+			const char *msg = "cannot start a transaction within a transaction";
+			if (EmitWarning(msg)) {
+				break;
+			}
+			throw TransactionException(msg);
 		}
-		transaction.SetAutoCommit(false);
+		// Resolve effective isolation level and read-only mode from defaults,
+		// then override with explicit BEGIN options if specified.
+		auto isolation = info.isolation_level != TransactionIsolationLevel::TRANSACTION_DEFAULT_ISOLATION
+		                     ? info.isolation_level
+		                     : Settings::Get<DefaultTransactionIsolationSetting>(*this);
+		bool read_only = Settings::Get<DefaultTransactionReadOnlySetting>(*this);
 		if (info.modifier == TransactionModifierType::TRANSACTION_READ_ONLY) {
+			read_only = true;
+		} else if (info.modifier == TransactionModifierType::TRANSACTION_READ_WRITE) {
+			read_only = false;
+		}
+		// Set isolation level before starting the transaction
+		transaction.SetIsolationLevel(isolation);
+		transaction.SetAutoCommit(false);
+		if (read_only) {
 			transaction.SetReadOnly();
 		}
 		transaction.SetInvalidationPolicy(info.invalidation_policy);
@@ -1058,7 +1098,11 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 	}
 	case TransactionType::COMMIT:
 		if (transaction.IsAutoCommit()) {
-			throw TransactionException("cannot commit - no transaction is active");
+			const char *msg = "cannot commit - no transaction is active";
+			if (EmitWarning(msg)) {
+				break;
+			}
+			throw TransactionException(msg);
 		}
 		transaction.Commit();
 		// The commit is irreversible, so ignore interrupts until the next query.
@@ -1066,7 +1110,11 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		break;
 	case TransactionType::ROLLBACK: {
 		if (transaction.IsAutoCommit()) {
-			throw TransactionException("cannot rollback - no transaction is active");
+			const char *msg = "cannot rollback - no transaction is active";
+			if (EmitWarning(msg)) {
+				break;
+			}
+			throw TransactionException(msg);
 		}
 		auto &valid_checker = ValidChecker::Get(transaction.ActiveTransaction());
 		if (valid_checker.IsInvalidated()) {
@@ -1317,6 +1365,13 @@ SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, V
 		// legacy callback
 		result = option->get_setting(*this);
 		return SettingLookupResult(SettingScope::LOCAL);
+	}
+	if (!option) {
+		auto entry = config.custom_settings.find(key.GetIdentifierName());
+		if (entry != config.custom_settings.end()) {
+			result = entry->second;
+			return SettingLookupResult(SettingScope::LOCAL);
+		}
 	}
 	// setting is not set - get the default value
 	return DBConfig::TryGetDefaultValue(option, result);

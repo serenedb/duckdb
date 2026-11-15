@@ -1,4 +1,6 @@
 #include "duckdb/execution/operator/schema/physical_drop.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/execution/operator/helper/physical_reset.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/database.hpp"
@@ -11,6 +13,67 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 
 namespace duckdb {
+
+static void DropTemporaryObjects(ClientContext &context) {
+	auto &catalog = Catalog::GetCatalog(context, TEMP_CATALOG);
+	vector<unique_ptr<DropInfo>> drops;
+	catalog.ScanSchemas(context, [&](SchemaCatalogEntry &schema) {
+		for (auto type : {CatalogType::TABLE_ENTRY, CatalogType::SEQUENCE_ENTRY, CatalogType::MACRO_ENTRY,
+		                  CatalogType::TABLE_MACRO_ENTRY, CatalogType::TYPE_ENTRY}) {
+			schema.Scan(context, type, [&](CatalogEntry &entry) {
+				if (entry.internal) {
+					return;
+				}
+				auto drop = make_uniq<DropInfo>();
+				drop->type = entry.type;
+				drop->SetQualifiedName(
+				    QualifiedName::FromCatalogSchema(catalog.GetName(), entry.ParentSchemaPath(), entry.name));
+				drop->cascade = true;
+				drop->if_not_found = OnEntryNotFound::RETURN_NULL;
+				drops.push_back(std::move(drop));
+			});
+		}
+	});
+	for (auto &drop : drops) {
+		catalog.DropEntry(context, *drop);
+	}
+}
+
+static void ResetSequences(ClientContext &context) {
+	auto &session = SequenceSession::Get(context);
+	lock_guard<mutex> guard(session.lock);
+	session.values.clear();
+}
+
+static void DeallocateAll(ClientContext &context) {
+	auto &statements = ClientData::Get(context).prepared_statements;
+	for (auto it = statements.begin(); it != statements.end();) {
+		if (ClientContext::IsPreparedStatementHandle(it->first)) {
+			++it;
+		} else {
+			statements.erase(it++);
+		}
+	}
+}
+
+static void Discard(ExecutionContext &context, DiscardTarget target) {
+	switch (target) {
+	case DiscardTarget::ALL:
+		DeallocateAll(context.client);
+		PhysicalReset::ResetAll(context.client, SetScope::AUTOMATIC, true);
+		DropTemporaryObjects(context.client);
+		ResetSequences(context.client);
+		break;
+	case DiscardTarget::PLANS:
+		break;
+	case DiscardTarget::SEQUENCES:
+		ResetSequences(context.client);
+		break;
+	case DiscardTarget::TEMP:
+		DropTemporaryObjects(context.client);
+		break;
+	}
+}
 
 //===--------------------------------------------------------------------===//
 // Source
