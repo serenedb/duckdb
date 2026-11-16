@@ -10,6 +10,7 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/planner/constraints/bound_unique_constraint.hpp"
 
 namespace duckdb {
@@ -18,6 +19,26 @@ class CommitDropState;
 
 struct AddConstraintInfo;
 struct CreateTriggerInfo;
+
+// Result of computing a nested-STRUCT field DDL (ADD/DROP/RENAME FIELD): the
+// column's new full type and the remap_struct USING expression that rewrites
+// existing data. Used by DuckTableEntry::AddField/RemoveField/RenameField; also
+// callable directly so an external catalog can produce the same ALTER COLUMN
+// TYPE USING form instead of reimplementing the (subtle, by-name) struct remap.
+struct StructFieldRemap {
+	LogicalType new_type;
+	unique_ptr<ParsedExpression> remap_expression;
+	ErrorData error;
+};
+
+//! Build the (new_type, remap_struct(...)) pair for ADD FIELD on column_path.
+StructFieldRemap BuildAddFieldRemap(const LogicalType &column_type, const Identifier &column_name,
+                                    const vector<Identifier> &column_path, const ColumnDefinition &new_field);
+//! Build the pair for DROP FIELD on column_path.
+StructFieldRemap BuildRemoveFieldRemap(const LogicalType &column_type, const vector<Identifier> &column_path);
+//! Build the pair for RENAME FIELD on column_path -> new_name.
+StructFieldRemap BuildRenameFieldRemap(const LogicalType &column_type, const vector<Identifier> &column_path,
+                                       const string &new_name);
 
 //! A table catalog entry
 class DuckTableEntry : public TableCatalogEntry {
@@ -47,13 +68,16 @@ public:
 
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
 
-	void SetAsRoot() override;
+	void SetAsRoot(optional_ptr<CatalogTransaction> transaction, optional_ptr<CatalogEntry> previous) override;
 
-	void CommitAlter(string &column_name, CommitDropState &drop_state);
+	void CommitAlter(const string &column_name, const AlterInfo &info, CommitDropState &drop_state);
+	void CommitDropConstraint(const AlterInfo &info, CommitDropState &drop_state);
 	void CommitDrop(CommitDropState &drop_state);
 
 	//! Returns the backing index OIDs of UNIQUE constraints that are not in prev_table.
 	vector<idx_t> GetAddedUniqueIndexOids(const DuckTableEntry &prev_table) const;
+
+	optional_ptr<const Constraint> FindConstraint(const string &constraint_name) const;
 
 	TableFunction GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) override;
 
@@ -97,14 +121,17 @@ private:
 	                                          AlterTableType alter_table_type);
 	unique_ptr<CatalogEntry> SetNotNull(ClientContext &context, SetNotNullInfo &info);
 	unique_ptr<CatalogEntry> DropNotNull(ClientContext &context, DropNotNullInfo &info);
-	unique_ptr<CatalogEntry> AddForeignKeyConstraint(AlterForeignKeyInfo &info);
+	unique_ptr<CatalogEntry> DropConstraint(ClientContext &context, DropConstraintInfo &info);
+	unique_ptr<CatalogEntry> RenameConstraint(ClientContext &context, RenameConstraintInfo &info);
+	unique_ptr<CatalogEntry> AddForeignKeyConstraint(CatalogTransaction transaction, AlterForeignKeyInfo &info);
 	unique_ptr<CatalogEntry> DropForeignKeyConstraint(ClientContext &context, AlterForeignKeyInfo &info);
 	unique_ptr<CatalogEntry> SetColumnComment(ClientContext &context, SetColumnCommentInfo &info);
 	unique_ptr<CatalogEntry> AddConstraint(ClientContext &context, AddConstraintInfo &info);
 
-	void UpdateConstraintsOnColumnDrop(const LogicalIndex &removed_index, const vector<LogicalIndex> &adjusted_indices,
-	                                   const RemoveColumnInfo &info, CreateTableInfo &create_info,
-	                                   const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool is_generated);
+	void UpdateConstraintsOnColumnDrop(const logical_index_set_t &removed_columns,
+	                                   const vector<LogicalIndex> &adjusted_indices, const RemoveColumnInfo &info,
+	                                   CreateTableInfo &create_info,
+	                                   const vector<unique_ptr<BoundConstraint>> &bound_constraints);
 
 protected:
 	//! A list of columns that are part of this table

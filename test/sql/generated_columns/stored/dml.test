@@ -1,0 +1,225 @@
+# name: test/sql/generated_columns/stored/dml.test
+# description: Stored generated columns are computed from the values the other columns store
+# group: [stored]
+
+# a volatile value is evaluated once
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+CREATE TABLE orders(id INTEGER DEFAULT nextval('seq'), code VARCHAR GENERATED ALWAYS AS ('ORD-' || id) STORED, x INTEGER);
+
+statement ok
+INSERT INTO orders(x) VALUES (1), (2);
+
+statement ok
+INSERT INTO orders(x) SELECT 3;
+
+statement ok
+INSERT INTO orders VALUES (DEFAULT, DEFAULT, 4);
+
+statement ok
+INSERT INTO orders(id, x) SELECT nextval('seq'), 5;
+
+query III
+SELECT * FROM orders ORDER BY x;
+----
+1	ORD-1	1
+2	ORD-2	2
+3	ORD-3	3
+4	ORD-4	4
+5	ORD-5	5
+
+statement error
+INSERT INTO orders VALUES (6, 'x', 6);
+----
+Cannot insert a non-DEFAULT value into generated column "code"
+
+statement error
+INSERT INTO orders(id, code) SELECT 6, 'x';
+----
+Cannot insert into a generated column "code"
+
+statement ok
+CREATE TABLE u(k INTEGER, a INTEGER DEFAULT 7, b INTEGER GENERATED ALWAYS AS (a * 10) STORED);
+
+statement ok
+INSERT INTO u(k, a) VALUES (1, 1), (2, 2);
+
+# the value the column stores, not the one the query wrote
+statement ok
+UPDATE u SET a = 1.7 WHERE k = 1;
+
+query III
+SELECT * FROM u ORDER BY k;
+----
+1	2	20
+2	2	20
+
+statement ok
+UPDATE u SET a = DEFAULT WHERE k = 1;
+
+statement ok
+UPDATE u SET k = k + 10;
+
+query III
+SELECT * FROM u ORDER BY k;
+----
+11	7	70
+12	2	20
+
+statement error
+UPDATE u SET b = 5;
+----
+Cant update column "b" because it is a generated column!
+
+query III
+UPDATE u SET a = a + 1 WHERE k = 11 RETURNING *;
+----
+11	8	80
+
+statement ok
+CREATE SEQUENCE useq;
+
+statement ok
+UPDATE u SET a = nextval('useq');
+
+query II
+SELECT count(*), bool_and(b = a * 10) FROM u;
+----
+2	true
+
+query I
+SELECT nextval('useq');
+----
+3
+
+# names of the FROM clause do not reach the generated expression
+statement ok
+CREATE TABLE src(k INTEGER, a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO src VALUES (11, 100, -1);
+
+statement ok
+UPDATE u SET a = src.a FROM src WHERE u.k = src.k;
+
+statement ok
+UPDATE u SET a = (SELECT max(a) + 1 FROM src) WHERE k = 12;
+
+query III
+SELECT * FROM u ORDER BY k;
+----
+11	100	1000
+12	101	1010
+
+# generated columns that read each other keep the types of the columns between them
+statement ok
+CREATE TABLE chain(a INTEGER, b INTEGER GENERATED ALWAYS AS (a / 2) STORED, c INTEGER GENERATED ALWAYS AS (b * 10) VIRTUAL, d INTEGER GENERATED ALWAYS AS (c + b) STORED);
+
+statement ok
+INSERT INTO chain(a) VALUES (3);
+
+query IIII
+SELECT * FROM chain;
+----
+3	2	20	22
+
+statement ok
+UPDATE chain SET a = 7;
+
+query IIII
+SELECT * FROM chain;
+----
+7	4	40	44
+
+statement ok
+CREATE TABLE m(k INTEGER PRIMARY KEY, a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 10) STORED);
+
+statement ok
+INSERT INTO m(k, a) VALUES (1, 1), (2, 2);
+
+statement ok
+MERGE INTO m USING (VALUES (1, 4.7), (3, 6.7)) s(k, a) ON m.k = s.k
+WHEN MATCHED THEN UPDATE SET a = s.a
+WHEN NOT MATCHED THEN INSERT (k, a) VALUES (s.k, s.a);
+
+statement ok
+MERGE INTO m USING (VALUES (4, 8)) s(k, a) ON m.k = s.k
+WHEN NOT MATCHED THEN INSERT (k, a, b) VALUES (s.k, s.a, DEFAULT);
+
+statement error
+MERGE INTO m USING (VALUES (5, 9)) s(k, a) ON m.k = s.k
+WHEN NOT MATCHED THEN INSERT (k, a, b) VALUES (s.k, s.a, 1);
+----
+Cannot insert a non-DEFAULT value into generated column "b"
+
+statement error
+MERGE INTO m USING (SELECT 5 AS k, 1 AS b) s ON m.k = s.k
+WHEN NOT MATCHED THEN INSERT BY NAME;
+----
+Cannot insert a non-DEFAULT value into generated column "b"
+
+query III
+SELECT * FROM m ORDER BY k;
+----
+1	5	50
+2	2	20
+3	7	70
+4	8	80
+
+statement ok
+INSERT INTO m(k, a) VALUES (1, 6), (5, 9) ON CONFLICT (k) DO UPDATE SET a = excluded.a + m.a;
+
+statement ok
+INSERT OR REPLACE INTO m VALUES (2, 3, DEFAULT);
+
+statement ok
+INSERT OR REPLACE INTO m(k, a, b) VALUES (3, 4, DEFAULT);
+
+statement error
+INSERT INTO m(k, b) SELECT 6, 1 ON CONFLICT DO NOTHING;
+----
+Cannot insert into a generated column "b"
+
+query III
+SELECT * FROM m ORDER BY k;
+----
+1	11	110
+2	3	30
+3	4	40
+4	8	80
+5	9	90
+
+statement ok
+CREATE SEQUENCE mseq;
+
+statement ok
+CREATE TABLE md(k INTEGER, a INTEGER DEFAULT nextval('mseq'), b INTEGER GENERATED ALWAYS AS (a * 10) STORED);
+
+statement ok
+MERGE INTO md USING (VALUES (1), (2)) s(k) ON md.k = s.k
+WHEN NOT MATCHED THEN INSERT (k) VALUES (s.k);
+
+query II
+SELECT count(*), bool_and(b = a * 10) FROM md;
+----
+2	true
+
+# the OLD image of a trigger holds the stored value
+statement ok
+CREATE TABLE md_log(old_b INTEGER, new_b INTEGER);
+
+statement ok
+CREATE TRIGGER trg AFTER UPDATE ON md
+REFERENCING OLD TABLE AS o NEW TABLE AS n
+FOR EACH STATEMENT
+    INSERT INTO md_log SELECT o.b, n.b FROM o JOIN n ON o.k = n.k;
+
+statement ok
+UPDATE md SET a = 100 WHERE k = 1;
+
+query II
+SELECT old_b IN (10, 20), new_b FROM md_log;
+----
+true	1000

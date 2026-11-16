@@ -86,6 +86,25 @@
         "serialize_condition": "qualified_name.Path().size() > 3",
         "deserialize_default": "QualifiedName()",
         "deserialize_skip_assign": true
+      },
+      {
+        "id": 16485,
+        "name": "oid",
+        "type": "idx_t",
+        "version": "sdb_v1"
+      },
+      {
+        "id": 16486,
+        "name": "schema_oid",
+        "type": "idx_t",
+        "version": "sdb_v1"
+      },
+      {
+        "id": 16487,
+        "name": "tablespace_oid",
+        "type": "idx_t",
+        "default": 0,
+        "version": "sdb_v1"
       }
     ],
     "methods": {
@@ -160,7 +179,28 @@
         "id": 210,
         "name": "where_clause",
         "type": "ParsedExpression*"
+      },
+      {
+        "id": 16585,
+        "name": "column_opclasses",
+        "type": "vector<string>",
+        "serialize_property": "GetOpclassesForSerialization()"
+      },
+      {
+        "id": 16586,
+        "name": "column_opclass_options",
+        "type": "vector<optional<case_insensitive_map_t<Value>>>",
+        "serialize_property": "GetOpclassOptionsForSerialization()"
+      },
+      {
+        "id": 16587,
+        "name": "table_oid",
+        "type": "idx_t",
+        "version": "sdb_v1"
       }
+    ],
+    "finalize_deserialization": [
+      "result->FinalizeDeserialization();"
     ],
     "methods": {
       "SetName": [
@@ -211,6 +251,13 @@
         "id": 206,
         "name": "options",
         "type": "case_insensitive_map_t<ParsedExpression*>"
+      },
+      {
+        "id": 16584,
+        "name": "row_type_oid",
+        "type": "idx_t",
+        "default": 0,
+        "version": "sdb_v1"
       }
     ],
     "methods": {
@@ -289,6 +336,20 @@
         "type": "ViewSecurityType",
         "default": "ViewSecurityType::REGULAR_VIEW",
         "version": "v2.0.0"
+      },
+      {
+        "id": 16585,
+        "name": "rule_oid",
+        "type": "idx_t",
+        "default": 0,
+        "version": "sdb_v1"
+      },
+      {
+        "id": 16586,
+        "name": "row_type_oid",
+        "type": "idx_t",
+        "default": 0,
+        "version": "sdb_v1"
       }
     ],
     "constructor": [
@@ -487,11 +548,147 @@
         "id": 210,
         "name": "referencing_old_table",
         "type": "Identifier"
+      },
+      {
+        "id": 16595,
+        "name": "firing",
+        "type": "TriggerFiring",
+        "default": "TriggerFiring::ORIGIN",
+        "version": "sdb_v1"
       }
     ],
     "methods": {
       "SetName": [
         "trigger_name"
+      ]
+    }
+  },
+  {
+    "class": "CreateDatabaseInfo",
+    "base": "CreateInfo",
+    "enum": "DATABASE_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_database_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "options",
+        "type": "case_insensitive_map_t<Value>"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
+      ]
+    }
+  },
+  {
+    "class": "CreateForeignServerInfo",
+    "base": "CreateInfo",
+    "enum": "FOREIGN_SERVER_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "server_type",
+        "type": "string"
+      },
+      {
+        "id": 202,
+        "name": "version",
+        "type": "string"
+      },
+      {
+        "id": 203,
+        "name": "fdw_name",
+        "type": "string"
+      },
+      {
+        "id": 204,
+        "name": "options",
+        "type": "case_insensitive_map_t<string>"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
+      ]
+    }
+  },
+  {
+    "class": "CreateTablespaceInfo",
+    "base": "CreateInfo",
+    "enum": "TABLESPACE_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_tablespace_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "location",
+        "type": "string"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
+      ]
+    }
+  },
+  {
+    "class": "CreateTokenizerInfo",
+    "base": "CreateInfo",
+    "enum": "TOKENIZER_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_tokenizer_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "features",
+        "type": "uint64_t"
+      },
+      {
+        "id": 202,
+        "name": "config",
+        "type": "string"
+      },
+      {
+        "id": 203,
+        "name": "definition",
+        "type": "string"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
       ]
     }
   }

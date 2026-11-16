@@ -100,9 +100,10 @@ CatalogReservedSchemaTableFunctionName <- CatalogQualification SchemaQualificati
 TableFunctionNameAsQualifiedName <- TableFunctionName
 TableFunctionArguments <- Parens(List(FunctionArgument)?)
 FunctionArgument <- NamedFunctionArgument / PositionalFunctionArgument
-NamedFunctionArgument <- TypeFuncName NamedParameterAssignment Expression
+NamedFunctionArgument <- NamedParameterName NamedParameterAssignment Expression
 PositionalFunctionArgument <- Expression
-NamedParameter <- TypeFuncName Type? NamedParameterAssignment Expression
+NamedParameter <- NamedParameterName Type? NamedParameterAssignment Expression
+NamedParameterName <- ReservedKeyword / UnreservedKeyword / ColumnNameKeyword / FuncNameKeyword / TypeNameKeyword / Identifier
 NamedParameterAssignment <- ':=' / '=>'
 
 TableAlias <- TableAliasAs / TableAliasWithoutAs

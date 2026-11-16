@@ -37,12 +37,204 @@ struct PostgresDialectStorageExtension : StorageExtension {
 
 } // namespace
 
-TEST_CASE("Row constructors and the default collation bind as in PostgreSQL", "[api][dialect]") {
+static unique_ptr<DuckDB> DialectDatabase() {
 	DBConfig config;
 	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
-	DuckDB db(nullptr, &config);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("ATTACH 'dialect' AS pg (TYPE postgres_dialect)"));
+	auto db = make_uniq<DuckDB>(nullptr, &config);
+	REQUIRE_NO_FAIL(Connection(*db).Query("ATTACH 'dialect' AS pg (TYPE postgres_dialect)"));
+	return db;
+}
+
+static void RequireError(Connection &con, const string &query, const string &message) {
+	INFO(query);
+	auto result = con.Query(query);
+	REQUIRE_FAIL(result);
+	INFO(result->GetError());
+	REQUIRE(StringUtil::Contains(result->GetError(), message));
+}
+
+static string Rows(Connection &con, const string &query) {
+	auto result = con.Query(query);
+	if (result->HasError()) {
+		return result->GetError();
+	}
+	string rows;
+	for (idx_t col = 0; col < result->ColumnCount(); col++) {
+		rows += (col > 0 ? "," : "") + result->ColumnName(col).GetIdentifierName();
+	}
+	for (idx_t row = 0; row < result->RowCount(); row++) {
+		for (idx_t col = 0; col < result->ColumnCount(); col++) {
+			rows += (col > 0 ? "," : " | ") + result->Collection().GetValue(col, row).ToString();
+		}
+	}
+	return rows;
+}
+
+TEST_CASE("Columns that differ only in case", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE t(a INT, "A" INT))"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1, 20), (2, 10)"));
+
+	SECTION("a subquery, CTE or view keeps both") {
+		REQUIRE(Rows(con, R"(SELECT * FROM (SELECT a, "A" FROM t) ORDER BY a)") == "a,A | 1,20 | 2,10");
+		REQUIRE(Rows(con, R"(SELECT "A" FROM (SELECT a, "A" FROM t) ORDER BY a)") == "A | 20 | 10");
+		REQUIRE(Rows(con, R"(SELECT x, "X" FROM (SELECT a, "A" FROM t) s("X", x) ORDER BY x)") == "x,X | 10,2 | 20,1");
+		REQUIRE(Rows(con, R"(WITH c AS (SELECT a, "A" FROM t) SELECT a - "A" AS d FROM c ORDER BY d)") ==
+		        "d | -19 | -8");
+		REQUIRE(Rows(con, R"(WITH c("X", x) AS (SELECT a, "A" FROM t) SELECT x, "X" FROM c ORDER BY x)") ==
+		        "x,X | 10,2 | 20,1");
+		REQUIRE(Rows(con, R"(WITH RECURSIVE r(n, "N") AS (SELECT 1, 10 UNION ALL SELECT n + 1, "N" * 2 FROM r
+		                     WHERE n < 3) SELECT * FROM r ORDER BY n)") == "n,N | 1,10 | 2,20 | 3,40");
+
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE copied AS FROM (SELECT a, "A" FROM t))"));
+		REQUIRE(Rows(con, "SELECT * FROM copied ORDER BY a") == "a,A | 1,20 | 2,10");
+
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW v AS SELECT a, "A" FROM t)"));
+		REQUIRE_NO_FAIL(con.Query(R"(COMMENT ON COLUMN v."A" IS 'upper')"));
+		for (auto &catalog : {"pg", "memory"}) {
+			REQUIRE_NO_FAIL(con.Query("USE " + string(catalog)));
+			REQUIRE(Rows(con, "SELECT * FROM pg.v ORDER BY a") == "a,A | 1,20 | 2,10");
+			REQUIRE(Rows(con, R"(SELECT "A" FROM pg.v ORDER BY a)") == "A | 20 | 10");
+			REQUIRE(Rows(con, "SELECT column_name, comment FROM duckdb_columns() WHERE table_name = 'v' "
+			                  "ORDER BY column_index") == "column_name,comment | a,NULL | A,upper");
+		}
+	}
+	SECTION("set operations keep both") {
+		const string children = R"(SELECT a, "A" FROM t UNION ALL SELECT 3, 5)";
+		REQUIRE(Rows(con, children + " ORDER BY a") == "a,A | 1,20 | 2,10 | 3,5");
+		REQUIRE(Rows(con, children + R"( ORDER BY "A")") == "a,A | 3,5 | 2,10 | 1,20");
+		const string by_name = R"(SELECT a, "A" FROM t UNION ALL BY NAME SELECT 5 AS "A", 3 AS a)";
+		REQUIRE(Rows(con, by_name + " ORDER BY a") == "a,A | 1,20 | 2,10 | 3,5");
+		REQUIRE(Rows(con, by_name + R"( ORDER BY "A")") == "a,A | 3,5 | 2,10 | 1,20");
+	}
+	SECTION("ORDER BY and GROUP BY tell them apart") {
+		REQUIRE(Rows(con, R"(SELECT a, "A" FROM t ORDER BY a)") == "a,A | 1,20 | 2,10");
+		REQUIRE(Rows(con, R"(SELECT a, "A" FROM t ORDER BY "A")") == "a,A | 2,10 | 1,20");
+		REQUIRE(Rows(con, R"(SELECT a, "A" FROM t ORDER BY -"A")") == "a,A | 1,20 | 2,10");
+		REQUIRE(Rows(con, R"(SELECT a AS x, "A" AS "X", x - "X" AS d FROM t ORDER BY "X")") ==
+		        "x,X,d | 2,10,-8 | 1,20,-19");
+
+		const string groups = R"((VALUES (1, 1), (1, 2), (1, 2)) s(a, "A") GROUP BY )";
+		REQUIRE(Rows(con, R"(SELECT a, "A", count(*) AS n FROM )" + groups + R"(a, "A" ORDER BY n)") ==
+		        "a,A,n | 1,1,1 | 1,2,2");
+		REQUIRE(Rows(con, "SELECT count(*) AS n FROM " + groups + R"(a, "A" ORDER BY n)") == "n | 1 | 2");
+		REQUIRE(Rows(con, R"(SELECT a, "A", count(*) AS n FROM )" + groups +
+		                      R"(GROUPING SETS ((a), ("A")) ORDER BY a, "A")") ==
+		        "a,A,n | 1,NULL,3 | NULL,1,1 | NULL,2,2");
+	}
+	SECTION("USING, NATURAL and lists of * tell them apart") {
+		REQUIRE(Rows(con, R"(SELECT * FROM t JOIN t u USING (a, "A") ORDER BY a)") == "a,A | 1,20 | 2,10");
+		REQUIRE(Rows(con, R"(SELECT * FROM t JOIN t u USING ("A") ORDER BY "A")") == "A,a,a | 10,2,2 | 20,1,1");
+		REQUIRE(Rows(con, "SELECT * FROM t NATURAL JOIN t u ORDER BY a") == "a,A | 1,20 | 2,10");
+		REQUIRE(Rows(con, R"(SELECT * FROM t NATURAL JOIN (SELECT 20 AS "A", 7 AS b) u)") == "A,a,b | 20,1,7");
+		REQUIRE(Rows(con, "SELECT * EXCLUDE (a) FROM t ORDER BY 1") == "A | 10 | 20");
+		REQUIRE(Rows(con, R"(SELECT * EXCLUDE ("A") FROM t ORDER BY 1)") == "a | 1 | 2");
+		REQUIRE(Rows(con, "SELECT * REPLACE (a + 5 AS a) FROM t ORDER BY a") == "a,A | 6,20 | 7,10");
+		REQUIRE(Rows(con, R"(SELECT * RENAME ("A" AS b) FROM t ORDER BY a)") == "a,b | 1,20 | 2,10");
+	}
+	SECTION("COPY writes both") {
+		const auto path = TestCreatePath("columns_that_differ_only_in_case");
+		REQUIRE_NO_FAIL(con.Query("COPY t TO '" + path + ".csv' (FORMAT csv, HEADER)"));
+		REQUIRE(Rows(con, "SELECT split_part(content, chr(10), 1) AS header FROM read_text('" + path + ".csv')") ==
+		        "header | a,A");
+		REQUIRE_NO_FAIL(con.Query("COPY t TO '" + path + "' (FORMAT csv, PARTITION_BY (a))"));
+		REQUIRE(Rows(con, "SELECT count(*) AS n FROM glob('" + path + "/a=*/*.csv')") == "n | 2");
+	}
+	SECTION("a name without such a pair is found in any case") {
+		REQUIRE(Rows(con, R"(SELECT name FROM (SELECT 1 AS "Name"))") == "Name | 1");
+		REQUIRE(
+		    Rows(con,
+		         R"(SELECT name, count(*) AS n FROM (SELECT 1 AS "Name") GROUP BY GROUPING SETS ((name), ("Name")))") ==
+		    "Name,n | 1,1 | 1,1");
+	}
+	SECTION("a DuckDB session doesn't tell them apart") {
+		REQUIRE_NO_FAIL(con.Query("USE memory"));
+		REQUIRE(Rows(con, "SELECT * FROM (SELECT 1 AS a, 2 AS A)") == "a,A:1 | 1,2");
+		REQUIRE(Rows(con, "SELECT a, count(*) AS n FROM (SELECT 1 AS a) GROUP BY GROUPING SETS ((a), (A))") ==
+		        "a,n | 1,1 | 1,1");
+	}
+}
+
+TEST_CASE("Foreign keys compare names as their catalog does", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE "T"(id INT PRIMARY KEY, parent INT REFERENCES t))"));
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_FAIL(con.Query(R"(CREATE TABLE "T"(id INT PRIMARY KEY, parent INT REFERENCES t))"));
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE "T"(id INT PRIMARY KEY, parent INT REFERENCES "T"))"));
+
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE referenced(a INT, "A" INT UNIQUE))"));
+	RequireError(con, "CREATE TABLE referencing(a INT REFERENCES referenced(a))",
+	             "does not have a primary key or unique constraint");
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE referencing(a INT REFERENCES referenced("A")))"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO referenced VALUES (1, 2)"));
+	REQUIRE_FAIL(con.Query("INSERT INTO referencing VALUES (1)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO referencing VALUES (2)"));
+}
+
+TEST_CASE("Dropping a type drops each column of it", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE mood AS ENUM ('ok')"));
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE t(a mood, "A" mood, b INT))"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES ('ok', 'ok', 1)"));
+	REQUIRE_NO_FAIL(con.Query("DROP TYPE mood CASCADE"));
+	REQUIRE(Rows(con, "SELECT * FROM t") == "b | 1");
+}
+
+TEST_CASE("Constraint names, comments and TRUNCATE follow PostgreSQL in its catalogs", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE named(a INT CONSTRAINT c CHECK (a > 0) CONSTRAINT "C" CHECK (a < 9)))"));
+	REQUIRE_NO_FAIL(con.Query(R"(ALTER TABLE named DROP CONSTRAINT "C")"));
+	RequireError(con, R"(ALTER TABLE named DROP CONSTRAINT "C")", R"(constraint "C" of table)");
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO named VALUES (10)"));
+	RequireError(con, "INSERT INTO named VALUES (0)", "CHECK constraint failed");
+
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE unnamed(a INT, "A" INT, CHECK (a > "A"), CHECK (a > 0 AND a < 9)))"));
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE unnamed DROP CONSTRAINT unnamed_check"));
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE unnamed DROP CONSTRAINT unnamed_a_check"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO unnamed VALUES (0, 1)"));
+
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW v AS FROM named"));
+	RequireError(con, "COMMENT ON VIEW named IS 'x'", R"("named" is not a view)");
+	RequireError(con, "COMMENT ON TABLE v IS 'x'", R"("v" is not a table)");
+	REQUIRE_NO_FAIL(con.Query("COMMENT ON TABLE named IS 'x'"));
+	REQUIRE_NO_FAIL(con.Query("COMMENT ON VIEW v IS 'x'"));
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE referenced(id INT PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE referencing(id INT REFERENCES referenced)"));
+	RequireError(con, "TRUNCATE referenced", "cannot truncate a table referenced in a foreign key constraint");
+	REQUIRE_NO_FAIL(con.Query("TRUNCATE referenced, referencing"));
+}
+
+TEST_CASE("Triggers compare names as their catalog does", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TABLE t(a INT, "A" INT))"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fired(i INT)"));
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TRIGGER tr AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO fired VALUES (1)"));
+	RequireError(con, R"(CREATE OR REPLACE TRIGGER "Tr" AFTER INSERT ON t FOR EACH ROW INSERT INTO fired VALUES (1))",
+	             "Mixing FOR EACH STATEMENT and FOR EACH ROW triggers");
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE OR REPLACE TRIGGER tr AFTER INSERT ON t FOR EACH ROW INSERT INTO fired VALUES (1)"));
+
+	REQUIRE_NO_FAIL(con.Query(R"(CREATE TRIGGER of_upper AFTER UPDATE OF "A" ON t INSERT INTO fired VALUES (1))"));
+	REQUIRE_NO_FAIL(con.Query("ALTER TABLE t RENAME a TO b"));
+	REQUIRE(Rows(con, "SELECT columns FROM duckdb_triggers() WHERE trigger_name = 'of_upper'") == "columns | [A]");
+}
+
+TEST_CASE("Row constructors and the default collation bind as in PostgreSQL", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
 	REQUIRE_NO_FAIL(con.Query("USE pg"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE points(id INTEGER, x INTEGER, y INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO points VALUES (1, 1, 1), (2, 1, NULL)"));
@@ -86,11 +278,8 @@ TEST_CASE("Row constructors and the default collation bind as in PostgreSQL", "[
 }
 
 TEST_CASE("Patterns and divisions in both SQL dialects", "[api][dialect]") {
-	DBConfig config;
-	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
-	DuckDB db(nullptr, &config);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("ATTACH 'dialect' AS pg (TYPE postgres_dialect)"));
+	auto db = DialectDatabase();
+	Connection con(*db);
 
 	string catalog = "memory";
 	auto division_error = ExceptionType::INVALID_INPUT;

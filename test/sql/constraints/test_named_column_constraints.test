@@ -1,5 +1,5 @@
 # name: test/sql/constraints/test_named_column_constraints.test
-# description: Named column constraints can be repeated and follow unnamed constraints
+# description: Every column constraint can carry its own name, also repeated and after unnamed constraints
 # group: [constraints]
 
 statement ok
@@ -11,13 +11,12 @@ INSERT INTO p VALUES (1), (2);
 statement ok
 CREATE TABLE t(
     a INT
-      CONSTRAINT name_that_is_not_stored_just_like_the_rest CHECK (a > 0)
-      CONSTRAINT c_not_null NOT NULL,
-    b INT DEFAULT 5 CONSTRAINT chk CHECK (b > 0) CONSTRAINT u UNIQUE,
-    c INT CONSTRAINT pk PRIMARY KEY CONSTRAINT fk REFERENCES p(id)
+      CONSTRAINT a_pos CHECK (a > 0)
+      CONSTRAINT a_nn NOT NULL,
+    b INT DEFAULT 5 CONSTRAINT b_pos CHECK (b > 0) CONSTRAINT b_key UNIQUE,
+    c INT CONSTRAINT c_pk PRIMARY KEY CONSTRAINT c_fk REFERENCES p(id)
 );
 
-# constraint names are not stored, every constraint is registered under a generated name
 query IIII
 SELECT constraint_type, constraint_name, constraint_column_names, constraint_text
 FROM duckdb_constraints() WHERE table_name = 't' ORDER BY constraint_name;
@@ -70,7 +69,52 @@ INSERT INTO t VALUES (1, 6, 3);
 ----
 Constraint Error: Violates foreign key constraint
 
+statement ok
+ALTER TABLE t DROP CONSTRAINT b_pos
+
+statement ok
+INSERT INTO t VALUES (1, -1, 2);
+
+statement ok
+ALTER TABLE t DROP CONSTRAINT a_pos
+
+statement ok
+INSERT INTO p VALUES (3);
+
+statement ok
+INSERT INTO t VALUES (-1, 7, 3);
+
+statement error
+INSERT INTO t VALUES (0, 8, 4);
+----
+Constraint Error: Violates foreign key constraint
+
 statement error
 CREATE TABLE t_err(a INT CONSTRAINT c CONSTRAINT d CHECK (a > 0));
 ----
 Parser Error: syntax error
+
+statement error
+ALTER TABLE p ADD COLUMN u INT CONSTRAINT u_key UNIQUE
+----
+Parser Error: Named constraints on a column added by ALTER TABLE are not supported yet
+
+statement ok
+ALTER TABLE p ADD COLUMN v INT CONSTRAINT v_default DEFAULT 1
+
+statement ok
+CREATE TABLE n(a INT, b INT CONSTRAINT b_nn NOT NULL);
+
+statement ok
+ALTER TABLE n DROP COLUMN a
+
+statement error
+INSERT INTO n VALUES (NULL);
+----
+Constraint Error: NOT NULL constraint failed
+
+statement ok
+ALTER TABLE n DROP CONSTRAINT b_nn
+
+statement ok
+INSERT INTO n VALUES (NULL);

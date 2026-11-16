@@ -100,7 +100,7 @@ vector<LogicalIndex> UniqueConstraint::GetLogicalIndexes(const ColumnList &colum
 	for (auto &col_name : GetColumnNames()) {
 		D_ASSERT(column_list.ColumnExists(col_name));
 		auto &col = column_list.GetColumn(col_name);
-		D_ASSERT(!col.Generated());
+		D_ASSERT(col.Category() != TableColumnType::GENERATED_VIRTUAL);
 		indexes.push_back(col.Logical());
 	}
 	return indexes;

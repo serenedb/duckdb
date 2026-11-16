@@ -326,10 +326,10 @@ PEGTransformerFactory::FinalizeSimpleSelectTrampoline(PEGTransformer &transforme
 }
 
 FunctionArgument PEGTransformerFactory::TransformNamedFunctionArgument(PEGTransformer &transformer,
-                                                                       const Identifier &type_func_name,
+                                                                       const Identifier &named_parameter_name,
                                                                        unique_ptr<ParsedExpression> expression) {
-	expression->SetAlias(type_func_name);
-	return FunctionArgument(type_func_name, std::move(expression));
+	expression->SetAlias(named_parameter_name);
+	return FunctionArgument(named_parameter_name, std::move(expression));
 }
 
 FunctionArgument PEGTransformerFactory::TransformPositionalFunctionArgument(PEGTransformer &transformer,
@@ -338,12 +338,12 @@ FunctionArgument PEGTransformerFactory::TransformPositionalFunctionArgument(PEGT
 }
 
 MacroParameter PEGTransformerFactory::TransformNamedParameter(PEGTransformer &transformer,
-                                                              const Identifier &type_func_name,
+                                                              const Identifier &named_parameter_name,
                                                               const optional<LogicalType> &type,
                                                               unique_ptr<ParsedExpression> expression) {
 	MacroParameter parameter;
 	parameter.expression = std::move(expression);
-	parameter.name = type_func_name;
+	parameter.name = named_parameter_name;
 	parameter.is_default = true;
 	if (type) {
 		parameter.type = *type;
@@ -865,8 +865,18 @@ LimitPercentResult PEGTransformerFactory::TransformLimitExpression(PEGTransforme
 	return result;
 }
 
+struct GroupingExpressionEquality {
+	using skip_absl_hash_eq_consistent = void;
+
+	bool operator()(const const_reference<ParsedExpression> &a, const const_reference<ParsedExpression> &b) const {
+		return a.get().Equals(b.get()) && a.get().ToString() == b.get().ToString();
+	}
+};
+
 struct GroupingExpressionMap {
-	parsed_expression_map_t<ProjectionIndex> map;
+	unordered_map<const_reference<ParsedExpression>, ProjectionIndex, ExpressionHashFunction<ParsedExpression>,
+	              GroupingExpressionEquality>
+	    map;
 };
 
 static void CheckGroupingSetMax(idx_t count) {

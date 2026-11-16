@@ -309,3 +309,27 @@ query I
 SELECT count(*) FROM t;
 ----
 0
+
+# Truncate on a referenced table looks at the referencing rows.
+statement ok
+CREATE TABLE truncated(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE references_truncated(i INTEGER REFERENCES truncated(i));
+
+statement ok
+INSERT INTO truncated VALUES (1);
+
+statement ok
+TRUNCATE truncated;
+
+statement ok
+INSERT INTO truncated VALUES (1);
+
+statement ok
+INSERT INTO references_truncated VALUES (1);
+
+statement error
+TRUNCATE truncated;
+----
+Violates foreign key constraint

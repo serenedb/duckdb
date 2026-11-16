@@ -30,7 +30,7 @@ TEST_CASE("Rounding preimages do not apply to same-named user functions", "[api]
 		con.Commit();
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(d " + type.ToString() + ")"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1.5), (2), (NULL)"));
-		REQUIRE_NO_FAIL(con.Query("SET search_path='custom,main'"));
+		REQUIRE_NO_FAIL(con.Query("SET search_path=custom, main"));
 		for (const auto &name : {"floor", "ceil", "ceiling", "trunc"}) {
 			CAPTURE(name);
 			for (const auto &prefix : {"custom.", ""}) {

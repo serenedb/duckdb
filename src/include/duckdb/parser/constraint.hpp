@@ -64,6 +64,9 @@ public:
 	DUCKDB_API virtual ~Constraint();
 
 	ConstraintType type;
+	//! User-specified constraint name (from CONSTRAINT name ...), or empty.
+	string constraint_name;
+	idx_t oid = 0;
 
 public:
 	DUCKDB_API virtual string ToString() const = 0;
@@ -75,6 +78,8 @@ public:
 	DUCKDB_API virtual void Serialize(Serializer &serializer) const;
 	DUCKDB_API static unique_ptr<Constraint> Deserialize(Deserializer &deserializer);
 
+	//! Whether the table enforces this constraint through an index it owns.
+	bool NeedsBackingIndex() const;
 	idx_t GetBackingIndexOid() const;
 	void SetBackingIndexOid(idx_t oid);
 
@@ -96,9 +101,6 @@ public:
 	}
 
 private:
-	//! Whether the table enforces this constraint through an index it owns.
-	bool NeedsBackingIndex() const;
-
 	//! The backing index identity is local to this database instance and is never persisted.
 	optional_idx backing_index_oid;
 };

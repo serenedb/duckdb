@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -9,6 +10,8 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+
+#include <absl/algorithm/container.h>
 
 namespace duckdb {
 
@@ -20,10 +23,20 @@ void CurrentQueryFunction(DataChunk &input, ExpressionState &state, Vector &resu
 	result.Reference(val, count_t(input.size()));
 }
 
-// current_schema
-void CurrentSchemaFunction(DataChunk &input, ExpressionState &state, Vector &result) {
-	Value val(ClientData::Get(state.GetClientContext()).catalog_search_path->GetDefault().GetSchemaName());
-	result.Reference(val, count_t(input.size()));
+template <class VISIT>
+bool VisitSearchPath(ClientContext &context, const CatalogSearchPath &search_path, VISIT &&visit) {
+	auto current_catalog = DatabaseManager::GetDefaultDatabase(context);
+	bool searched_current_catalog = false;
+	for (auto &entry : search_path.GetResolvedSetPaths()) {
+		if (!entry.GetCatalog().empty() && entry.GetCatalog() != current_catalog) {
+			continue;
+		}
+		searched_current_catalog = true;
+		if (search_path.GetSchema(entry) && !visit(entry.GetSchemaName())) {
+			break;
+		}
+	}
+	return searched_current_catalog;
 }
 
 // current_database
@@ -64,10 +77,42 @@ unique_ptr<FunctionData> CurrentSchemasBind(BindScalarFunctionInput &input) {
 	} else {
 		auto implicit_schemas = BooleanValue::Get(schema_value);
 		vector<Value> schema_list;
-		auto &catalog_search_path = ClientData::Get(context).catalog_search_path;
-		auto &search_path = implicit_schemas ? catalog_search_path->Get() : catalog_search_path->GetSetPaths();
-		std::transform(search_path.begin(), search_path.end(), std::back_inserter(schema_list),
-		               [](const CatalogSearchEntry &s) -> Value { return Value(s.GetSchemaName()); });
+		auto &search_path = *ClientData::Get(context).catalog_search_path;
+		// PG-compliant implicit prefix: pg_temp (if the session has any temp
+		// objects), then pg_catalog. Then user-set schemas in the current DB.
+		if (implicit_schemas) {
+			auto temp_db = DatabaseManager::Get(context).GetDatabase(context, TEMP_CATALOG);
+			if (temp_db) {
+				// Sentinel exception to abort Scan on the first hit. SchemaCatalogEntry::Scan
+				// has no early-exit callback, so throw/catch is the cheapest way to bail out.
+				struct FoundTempObject : std::exception {};
+				bool has_temp_objects = false;
+				try {
+					for (auto &schema_ref : temp_db->GetCatalog().GetSchemas(context)) {
+						schema_ref.get().Scan(context, CatalogType::TABLE_ENTRY, [](CatalogEntry &entry) {
+							if (!entry.internal) {
+								throw FoundTempObject {};
+							}
+						});
+					}
+				} catch (FoundTempObject &) {
+					has_temp_objects = true;
+				}
+				if (has_temp_objects) {
+					schema_list.emplace_back("pg_temp");
+				}
+			}
+			auto &set_paths = search_path.GetSetPaths();
+			if (absl::c_none_of(set_paths, [](const CatalogSearchEntry &entry) {
+				    return !entry.IsNested() && entry.GetSchema() == "pg_catalog";
+			    })) {
+				schema_list.emplace_back("pg_catalog");
+			}
+		}
+		VisitSearchPath(context, search_path, [&](string schema) {
+			schema_list.emplace_back(std::move(schema));
+			return true;
+		});
 		result_val = Value::LIST(LogicalType::VARCHAR, schema_list);
 	}
 	return make_uniq<CurrentSchemasBindData>(std::move(result_val));
@@ -78,6 +123,25 @@ void CurrentSchemasFunction(DataChunk &input, ExpressionState &state, Vector &re
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &info = func_expr.BindInfo()->Cast<CurrentSchemasBindData>();
 	result.Reference(info.result, count_t(input.size()));
+}
+
+unique_ptr<FunctionData> CurrentSchemaBind(BindScalarFunctionInput &input) {
+	auto &context = input.GetClientContext();
+	auto &search_path = *ClientData::Get(context).catalog_search_path;
+	Value schema(LogicalType::VARCHAR);
+	const bool searched_current_catalog = VisitSearchPath(context, search_path, [&](string name) {
+		schema = Value(std::move(name));
+		return false;
+	});
+	if (!searched_current_catalog) {
+		auto current_catalog = DatabaseManager::GetDefaultDatabase(context);
+		auto default_schema = search_path.GetDefaultSchema(context, current_catalog);
+		if (default_schema &&
+		    Catalog::GetSchema(context, current_catalog, *default_schema, OnEntryNotFound::RETURN_NULL)) {
+			schema = Value(*default_schema);
+		}
+	}
+	return make_uniq<CurrentSchemasBindData>(std::move(schema));
 }
 
 // in_search_path
@@ -113,7 +177,7 @@ ScalarFunction CurrentQueryFun::GetFunction() {
 }
 
 ScalarFunction CurrentSchemaFun::GetFunction() {
-	ScalarFunction current_schema({}, LogicalType::VARCHAR, CurrentSchemaFunction);
+	ScalarFunction current_schema({}, LogicalType::VARCHAR, CurrentSchemasFunction, CurrentSchemaBind);
 	current_schema.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 	return current_schema;
 }

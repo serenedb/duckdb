@@ -14,7 +14,7 @@ statement ok
 CREATE SCHEMA other.a.b;
 
 statement ok
-SET search_path = 'nested_search_path_catalog.main,other.a';
+SET search_path = nested_search_path_catalog.main, other.a;
 
 statement ok
 USE a.b;
@@ -36,7 +36,7 @@ SELECT * FROM other.a.b.t;
 42
 
 statement ok
-SET search_path = 'nested_search_path_catalog.main,other.a';
+SET search_path = nested_search_path_catalog.main, other.a;
 
 statement ok
 SET schema = 'a.b';
@@ -47,19 +47,19 @@ SELECT * FROM t;
 42
 
 statement ok
-SET search_path = 'nested_search_path_catalog.main,other.a';
+SET search_path = nested_search_path_catalog.main, other.a;
 
 statement ok
-SET search_path = 'a.b,nested_search_path_catalog.main';
+SET search_path = a.b, nested_search_path_catalog.main;
 
 query I
 SELECT current_setting('search_path');
 ----
-other.a.b,nested_search_path_catalog.main
+other.a.b, nested_search_path_catalog.main
 
 # Top-level schemas found in another catalog retain that catalog too.
 statement ok
-SET search_path = 'nested_search_path_catalog.main,other.a';
+SET search_path = nested_search_path_catalog.main, other.a;
 
 statement ok
 SET schema = 'a';
@@ -77,12 +77,12 @@ statement ok
 CREATE TABLE main.local_table AS SELECT 7 AS i;
 
 statement ok
-SET search_path = 'other.main,main';
+SET search_path = concat('other.main,main');
 
 query I
 SELECT current_setting('search_path');
 ----
-other.main,nested_search_path_catalog.main
+other.main, nested_search_path_catalog.main
 
 query I
 SELECT * FROM local_table;

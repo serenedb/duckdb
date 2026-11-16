@@ -1526,13 +1526,17 @@ void SchemaSetting::ResetLocal(ClientContext &context) {
 
 Value SchemaSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
-	return Value(client_data.catalog_search_path->GetDefault().SchemaToString());
+	auto entry = client_data.catalog_search_path->GetResolvedDefault();
+	return Value(entry.GetSchema().empty() ? string() : entry.SchemaToString());
 }
 
 //===----------------------------------------------------------------------===//
 // Search Path
 //===----------------------------------------------------------------------===//
 void SearchPathSetting::SetLocal(ClientContext &context, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
 	auto parameter = input.ToString();
 	auto &client_data = ClientData::Get(context);
 	client_data.catalog_search_path->Set(CatalogSearchEntry::ParseList(parameter), CatalogSetPathType::SET_SCHEMAS);

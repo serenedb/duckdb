@@ -27,6 +27,15 @@ SHOW SCHEMAS
 memory	main	false
 new_database	main	true
 
+# the system schemas are found from every database
+query I
+SHOW TABLES FROM information_schema
+----
+
+query I
+SHOW TABLES FROM pg_catalog
+----
+
 # check multiple dbs with multiple schemas
 statement ok
 CREATE SCHEMA new_s1;
@@ -55,7 +64,7 @@ new_database	main	false
 new_database	new_s1	false
 new_database	new_s2	true
 
-# drop active schema
+# drop active schema - the search_path keeps naming it, so no schema is current (as in PostgreSQL)
 statement ok
 DROP SCHEMA new_database.new_s2;
 
@@ -64,7 +73,7 @@ SHOW SCHEMAS
 ----
 memory	main	false
 memory	mem_s1	false
-new_database	main	true
+new_database	main	false
 new_database	new_s1	false
 
 # detach default db
@@ -74,12 +83,22 @@ DETACH memory;
 query III
 SHOW SCHEMAS
 ----
-new_database	main	true
+new_database	main	false
 new_database	new_s1	false
 
 # DESCRIBE is alias for SHOW
 query III
 DESCRIBE SCHEMAS
 ----
-new_database	main	true
+new_database	main	false
 new_database	new_s1	false
+
+# the first schema of the search_path that exists is current
+statement ok
+SET search_path = new_s2, new_s1;
+
+query III
+SHOW SCHEMAS
+----
+new_database	main	false
+new_database	new_s1	true

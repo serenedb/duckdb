@@ -32,6 +32,8 @@
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/planner/binder.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 BaseAppender::BaseAppender(Allocator &allocator, const AppenderType type_p)
@@ -537,6 +539,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			continue;
 		}
 		types.push_back(column.Type());
+		all_column_ids.push_back(column.Logical());
 		defaults.push_back(column.HasDefaultValue() ? &column.DefaultValue() : nullptr);
 	}
 	auto &context_ref = *con.context;
@@ -548,7 +551,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 
 			if (!expr) {
 				// The default value is NULL.
-				default_values[i] = Value(type);
+				default_values[all_column_ids[i].index] = Value(type);
 				continue;
 			}
 
@@ -569,7 +572,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			                                                            NumericLimits<idx_t>::Maximum());
 			// Insert the default Value.
 			if (eval_success) {
-				default_values[i] = result_value;
+				default_values[all_column_ids[i].index] = result_value;
 			}
 		}
 	});
@@ -610,13 +613,23 @@ string Appender::ConstructQuery(TableDescription &description_p, const Identifie
 		query += StringUtil::Format("%s.", SQLIdentifier(description_p.qualified_name.Schema()));
 	}
 	query += StringUtil::Format("%s", SQLIdentifier(description_p.qualified_name.Name()));
-	if (!expected_names.empty()) {
+	auto column_names = expected_names;
+	if (column_names.empty() && absl::c_any_of(description_p.columns, [](const ColumnDefinition &column) {
+		    return column.Category() == TableColumnType::GENERATED_STORED;
+	    })) {
+		for (auto &column : description_p.columns) {
+			if (!column.Generated()) {
+				column_names.push_back(column.Name());
+			}
+		}
+	}
+	if (!column_names.empty()) {
 		query += "(";
-		for (idx_t i = 0; i < expected_names.size(); i++) {
+		for (idx_t i = 0; i < column_names.size(); i++) {
 			if (i > 0) {
 				query += ", ";
 			}
-			query += StringUtil::Format("%s", SQLIdentifier(expected_names[i]));
+			query += StringUtil::Format("%s", SQLIdentifier(column_names[i]));
 		}
 		query += ")";
 	}
@@ -651,14 +664,11 @@ void duckdb::Appender::AppendDefault(DataChunk &chunk, idx_t col, idx_t row) {
 }
 
 Value Appender::GetDefaultValue(idx_t column) {
-	auto index = column;
-
-	if (!column_ids.empty()) {
-		if (column >= column_ids.size()) {
-			throw InvalidInputException("Column index out of bounds");
-		}
-		index = column_ids[column].index;
+	auto &provided_ids = column_ids.empty() ? all_column_ids : column_ids;
+	if (column >= provided_ids.size()) {
+		throw InvalidInputException("Column index out of bounds");
 	}
+	const auto index = provided_ids[column].index;
 
 	auto it = default_values.find(index);
 	if (it == default_values.end()) {

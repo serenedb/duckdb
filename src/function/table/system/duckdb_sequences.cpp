@@ -15,7 +15,7 @@ struct DuckDBSequencesData : public GlobalTableFunctionState {
 	DuckDBSequencesData() : offset(0) {
 	}
 
-	vector<reference<CatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
 };
@@ -73,7 +73,7 @@ static unique_ptr<FunctionData> DuckDBSequencesBind(ClientContext &context, Tabl
 	SystemCatalogIdentityColumns columns;
 	columns.entry_name = "sequence_name";
 	columns.entry_oid = "sequence_oid";
-	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types, columns);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBSequencesInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -128,13 +128,15 @@ void DuckDBSequencesFunction(ClientContext &context, TableFunctionInput &data_p,
 	auto &sql = output.data[15];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &seq = data.entries[data.offset++].get().Cast<SequenceCatalogEntry>();
+		auto &listed = data.entries[data.offset++];
+		auto &schema = listed.schema.get();
+		auto &seq = listed.entry.get().Cast<SequenceCatalogEntry>();
 		auto seq_data = seq.GetData();
 
-		database_name.Append(Value(seq.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(seq.catalog.GetOid())));
-		schema_name.Append(Value(seq.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(seq.schema.oid)));
+		database_name.Append(Value(schema.catalog.GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+		schema_name.Append(Value(schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 		sequence_name.Append(Value(seq.name));
 		sequence_oid.Append(Value::BIGINT(NumericCast<int64_t>(seq.oid)));
 		comment.Append(Value(seq.comment));
@@ -165,6 +167,7 @@ void DuckDBSequencesFun::RegisterFunction(BuiltinFunctions &set) {
 	    TableFunction("duckdb_sequences", {}, DuckDBSequencesFunction, DuckDBSequencesBind, DuckDBSequencesInit);
 	SystemCatalogScanner::RegisterPushdown(function);
 	function.get_metrics = DuckDBSequencesGetMetrics;
+	function.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	set.AddFunction(std::move(function));
 }
 

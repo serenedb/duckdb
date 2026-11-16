@@ -6,10 +6,10 @@
 namespace duckdb {
 
 IndexCatalogEntry::IndexCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &info)
-    : StandardEntry(CatalogType::INDEX_ENTRY, schema, catalog, info.GetIndexName()), sql(info.sql),
+    : StandardEntry(CatalogType::INDEX_ENTRY, schema, catalog, info.GetIndexName(), info.oid), sql(info.sql),
       options(info.options), index_type(info.index_type), index_constraint_type(info.constraint_type),
       column_ids(info.column_ids), column_opclasses(info.column_opclasses),
-      column_opclass_options(info.column_opclass_options) {
+      column_opclass_options(info.column_opclass_options), table_oid(info.table_oid) {
 	this->temporary = info.temporary;
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
@@ -29,8 +29,9 @@ IndexCatalogEntry::IndexCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schem
 
 unique_ptr<CreateInfo> IndexCatalogEntry::GetInfo() const {
 	auto result = make_uniq<CreateIndexInfo>();
-	result->SetQualifiedName(schema.GetQualifiedName(name));
+	result->SetQualifiedName(GetQualifiedName(name));
 	result->table = GetTableName();
+	result->table_oid = table_oid;
 
 	result->temporary = temporary;
 	result->sql = sql;
@@ -58,11 +59,14 @@ unique_ptr<CreateInfo> IndexCatalogEntry::GetInfo() const {
 	return std::move(result);
 }
 
-TableCatalogEntry &IndexCatalogEntry::GetTable(CatalogTransaction transaction) {
-	auto table_name = GetTableName();
-	auto table = schema.GetEntry(transaction, CatalogType::TABLE_ENTRY, table_name);
+optional_ptr<CatalogEntry> IndexCatalogEntry::GetRelation(CatalogTransaction transaction) const {
+	return ParentSchema(transaction).GetEntry(transaction, CatalogType::TABLE_ENTRY, GetTableName());
+}
+
+TableCatalogEntry &IndexCatalogEntry::GetTable(CatalogTransaction transaction) const {
+	auto table = GetRelation(transaction);
 	if (!table) {
-		throw InternalException("Index %s refers to table %s, which does not exist", name, table_name);
+		throw InternalException("Index %s refers to table %s, which does not exist", name, GetTableName());
 	}
 	return table->Cast<TableCatalogEntry>();
 }

@@ -170,6 +170,7 @@ private:
 	unique_ptr<TableDescription> description;
 	//! All table default values.
 	unordered_map<column_t, Value> default_values;
+	vector<LogicalIndex> all_column_ids;
 
 	//! If not empty, then this holds all logical column IDs of columns provided by the appender.
 	//! Any other columns default to NULL, or their default values.
