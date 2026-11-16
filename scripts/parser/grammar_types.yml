@@ -256,6 +256,7 @@ AlterInfo:
   rules:
     - AlterOptions
     - AlterSetSchemaStmt
+    - AlterRoutineSetSchemaStmt
     - AlterTableStmt
     - AlterDatabaseStmt
     - AlterDatabaseConfigStmt
@@ -1473,7 +1474,6 @@ CatalogType:
     - CommentOnType
     - CommentTable
     - CommentSequence
-    - CommentFunction
     - CommentMacroTable
     - CommentMacro
     - CommentView
@@ -1485,7 +1485,6 @@ CatalogType:
     - CommentRole
     - TableOrView
     - SetSchemaEntryType
-    - SetSchemaProcedure
     - SetSchemaDictionary
     - MaterializedViewEntry
 
