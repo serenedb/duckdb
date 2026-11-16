@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -12,31 +13,17 @@
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
-#include "duckdb/planner/binder.hpp"
-#include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
-
-struct ConstraintEntry {
-	ConstraintEntry(ClientContext &context, TableCatalogEntry &table) : table(table) {
-		if (!table.IsDuckTable()) {
-			return;
-		}
-		auto binder = Binder::CreateBinder(context);
-		bound_constraints = binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
-	}
-
-	TableCatalogEntry &table;
-	vector<unique_ptr<BoundConstraint>> bound_constraints;
-};
 
 struct DuckDBConstraintsData : public GlobalTableFunctionState {
 	DuckDBConstraintsData() : offset(0), constraint_offset(0), unique_constraint_offset(0) {
 	}
 
-	vector<ConstraintEntry> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	idx_t constraint_offset;
 	idx_t unique_constraint_offset;
@@ -95,19 +82,18 @@ static unique_ptr<FunctionData> DuckDBConstraintsBind(ClientContext &context, Ta
 	names.emplace_back("constraint_check_mode");
 	return_types.emplace_back(LogicalType::VARCHAR);
 
-	return nullptr;
+	return SystemCatalogScanner::CreateBindData(input, names, return_types);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBConstraintsInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBConstraintsData>();
 
 	// scan all the schemas for tables and collect them
-	auto schemas = Catalog::GetAllSchemas(context);
-
-	for (auto &schema : schemas) {
+	auto &bind_data = input.bind_data->Cast<SystemCatalogScannerData>();
+	for (auto &schema : Catalog::GetAllSchemas(context, bind_data.include_hidden)) {
 		vector<reference<CatalogEntry>> entries;
 
-		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+		Catalog::ScanListedEntries(context, schema, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
 			if (entry.type == CatalogType::TABLE_ENTRY) {
 				entries.push_back(entry);
 			}
@@ -115,7 +101,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBConstraintsInit(ClientContext &contex
 
 		sort(entries.begin(), entries.end(), [&](CatalogEntry &x, CatalogEntry &y) { return (x.name < y.name); });
 		for (auto &entry : entries) {
-			result->entries.emplace_back(context, entry.get().Cast<TableCatalogEntry>());
+			result->entries.push_back(ListedCatalogEntry {schema, entry});
 		}
 	};
 
@@ -280,9 +266,8 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 	auto &constraint_check_mode = output.data[15];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset];
-
-		auto &table = entry.table;
+		auto &schema = data.entries[data.offset].schema.get();
+		auto &table = data.entries[data.offset].entry.get().Cast<TableCatalogEntry>();
 		auto &constraints = table.GetConstraints();
 		for (; data.constraint_offset < constraints.size() && count < STANDARD_VECTOR_SIZE; data.constraint_offset++) {
 			auto &constraint = constraints[data.constraint_offset];
@@ -313,10 +298,10 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 				throw NotImplementedException("Unimplemented constraint for duckdb_constraints");
 			}
 
-			database_name.Append(Value(table.schema.catalog.GetName()));
-			database_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.catalog.GetOid())));
-			schema_name.Append(Value(table.schema.name));
-			schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.oid)));
+			database_name.Append(Value(schema.catalog.GetName()));
+			database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+			schema_name.Append(Value(schema.name));
+			schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 			table_name.Append(Value(table.name));
 			table_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.oid)));
 
@@ -374,8 +359,10 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 }
 
 void DuckDBConstraintsFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_constraints", {}, DuckDBConstraintsFunction, DuckDBConstraintsBind,
-	                              DuckDBConstraintsInit));
+	TableFunction constraints("duckdb_constraints", {}, DuckDBConstraintsFunction, DuckDBConstraintsBind,
+	                          DuckDBConstraintsInit);
+	constraints.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	set.AddFunction(constraints);
 }
 
 } // namespace duckdb

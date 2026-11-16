@@ -126,15 +126,15 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateIndex &op) {
 	// op.table is either a table or a view; for views, index_type->create_plan must be set.
 	// ALTER TABLE ADD PRIMARY KEY / UNIQUE creates a constraint index, which has no catalog entry.
 	if (!op.alter_table_info) {
-		auto &schema = op.table.Cast<StandardEntry>().schema;
-		auto entry =
-		    schema.GetEntry(schema.GetCatalogTransaction(context), CatalogType::INDEX_ENTRY, op.info->GetIndexName());
+		auto &schema = op.table.ParentSchema(context);
+		auto entry = schema.GetNameHolder(schema.GetCatalogTransaction(context), CatalogType::INDEX_ENTRY,
+		                                  op.info->GetIndexName());
 		if (entry) {
 			if (op.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 				return Make<PhysicalDummyScan>(op.types, op.estimated_cardinality);
 			}
 			if (op.info->on_conflict != OnCreateConflict::REPLACE_ON_CONFLICT) {
-				throw CatalogException("Index with name %s already exists!", op.info->GetIndexName());
+				throw CatalogException::EntryAlreadyExists(entry->type, op.info->GetIndexName());
 			}
 			if (entry->type != CatalogType::INDEX_ENTRY) {
 				throw CatalogException("Existing object %s is of type %s, trying to replace with type %s",

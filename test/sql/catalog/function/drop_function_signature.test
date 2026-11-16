@@ -544,7 +544,7 @@ statement ok
 USE cat_a;
 
 statement ok
-SET search_path = 'cat_a.main,cat_b.s';
+SET search_path = cat_a.main, cat_b.s;
 
 statement ok
 DROP MACRO s.m(mood);

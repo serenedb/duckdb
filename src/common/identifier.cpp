@@ -1,7 +1,8 @@
 #include "duckdb/common/identifier.hpp"
 
-#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/uuid.hpp"
+
+#include <absl/algorithm/container.h>
 
 #include <ostream>
 
@@ -11,40 +12,23 @@ Identifier GenerateInternalName(const char *prefix) {
 	return Identifier(prefix + UUID::ToString(UUID::GenerateRandomUUID()));
 }
 
-bool Identifier::StartsWith(const string &prefix) const {
-	return StringUtil::CIStartsWith(value, prefix);
-}
-
-bool Identifier::EndsWith(const string &suffix) const {
-	return StringUtil::CIEndsWith(value, suffix);
-}
-
-hash_t Identifier::Hash() const {
-	return StringUtil::CIHash(value);
-}
-
-bool operator==(const Identifier &a, const Identifier &b) {
-	return StringUtil::CIEquals(a.GetIdentifierName(), b.GetIdentifierName());
-}
-bool operator==(const Identifier &a, const string &b) {
-	return StringUtil::CIEquals(a.GetIdentifierName(), b);
-}
-bool operator==(const string &a, const Identifier &b) {
-	return StringUtil::CIEquals(a, b.GetIdentifierName());
-}
-bool operator==(const Identifier &a, const char *b) {
-	return StringUtil::CIEquals(a.GetIdentifierName(), b);
-}
-bool operator==(const char *a, const Identifier &b) {
-	return StringUtil::CIEquals(a, b.GetIdentifierName());
-}
-
-bool operator<(const Identifier &a, const Identifier &b) {
-	return StringUtil::CILessThan(a.GetIdentifierName(), b.GetIdentifierName());
-}
-
 std::ostream &operator<<(std::ostream &os, const Identifier &id) {
 	return os << id.GetIdentifierName();
+}
+
+bool DifferOnlyInCase(const vector<Identifier> &names) {
+	if (absl::c_all_of(names, [](const Identifier &name) { return StringUtil::IsLower(name.GetIdentifierName()); })) {
+		return false;
+	}
+	unordered_set<std::string_view, IdentifierHashFunction, IdentifierEquality> seen;
+	for (auto &name : names) {
+		const std::string_view spelling = name.GetIdentifierName();
+		auto entry = seen.insert(spelling);
+		if (!entry.second && *entry.first != spelling) {
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace duckdb

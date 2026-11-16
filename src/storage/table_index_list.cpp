@@ -323,6 +323,23 @@ void TableIndexList::RemoveIndexesOnColumn(column_t column_id, const unordered_s
 	}
 }
 
+void TableIndexList::RenameIndex(idx_t index_oid, const Identifier &new_name) {
+	shared_ptr<IndexEntry> renamed_entry;
+	{
+		annotated_lock_guard lock(index_entries_lock);
+		for (const auto &entry : index_entries) {
+			if (entry->GetIndexOid() == index_oid) {
+				renamed_entry = entry;
+				break;
+			}
+		}
+	}
+	if (renamed_entry && renamed_entry->GetName() != new_name) {
+		auto index = renamed_entry->GetWriteHandle<Index>();
+		index->SetIndexName(new_name);
+	}
+}
+
 bool TableIndexList::HasUniqueIndexes() const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
@@ -511,16 +528,22 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 
 void TableIndexList::Bind(ClientContext &context, TableCatalogEntry &table, const optional<string> &index_type,
                           bool skip_mismatched_keys) {
-	Bind(context, table.ParentSchema(), index_type, skip_mismatched_keys);
+	Bind(context, table.ParentSchema(context), index_type, skip_mismatched_keys);
 }
 
-static optional_ptr<IndexCatalogEntry> FindDefinition(SchemaCatalogEntry &schema, CatalogTransaction transaction,
-                                                      const IndexEntry &index_entry) {
+static optional_ptr<IndexCatalogEntry> FindDefinition(ClientContext &context, SchemaCatalogEntry &schema,
+                                                      CatalogTransaction transaction, const IndexEntry &index_entry) {
 	auto entry = schema.GetEntry(transaction, CatalogType::INDEX_ENTRY, index_entry.GetName());
-	if (!entry || entry->oid != index_entry.GetIndexOid()) {
-		return nullptr;
+	if (entry && entry->oid == index_entry.GetIndexOid()) {
+		return entry->Cast<IndexCatalogEntry>();
 	}
-	return entry->Cast<IndexCatalogEntry>();
+	optional_ptr<IndexCatalogEntry> definition;
+	schema.Scan(context, CatalogType::INDEX_ENTRY, [&](CatalogEntry &index) {
+		if (index.oid == index_entry.GetIndexOid()) {
+			definition = index.Cast<IndexCatalogEntry>();
+		}
+	});
+	return definition;
 }
 
 static unique_ptr<BoundIndex> BindDefinition(ClientContext &context, CatalogTransaction transaction,
@@ -592,7 +615,7 @@ void TableIndexList::Bind(ClientContext &context, SchemaCatalogEntry &schema, co
 		// Apply any outstanding buffered replays and replace the unbound index with a bound index.
 		unique_ptr<BoundIndex> bound_idx;
 		try {
-			auto definition = FindDefinition(schema, transaction, *index_entry);
+			auto definition = FindDefinition(context, schema, transaction, *index_entry);
 			if (definition) {
 				bound_idx = BindDefinition(context, transaction, *index_entry, *definition, skip_mismatched_keys);
 			}

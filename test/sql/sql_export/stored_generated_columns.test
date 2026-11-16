@@ -1,0 +1,39 @@
+# name: test/sql/sql_export/stored_generated_columns.test
+# description: Exported statements leave stored generated columns to the table, and TRUNCATE is not exported as DELETE
+# group: [sql_export]
+
+statement ok
+CREATE TABLE gen(a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 10) STORED, c INTEGER);
+
+statement ok
+CREATE TABLE src(a INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO src VALUES (1, 100), (2, 200), (3, 300);
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query III
+WITH ins AS (INSERT INTO gen(a, c) SELECT a, c FROM src WHERE a < 3 RETURNING a, b, c) SELECT * FROM ins ORDER BY a;
+----
+1	10	100
+2	20	200
+
+query III
+WITH upd AS (UPDATE gen SET a = a + 10 WHERE a = 2 RETURNING a, b, c) SELECT * FROM upd;
+----
+12	120	200
+
+statement ok
+RESET debug_verify_statement;
+
+query TT
+EXPLAIN (SQL) MERGE INTO gen USING src ON gen.a = src.a WHEN MATCHED THEN UPDATE SET a = src.c WHEN NOT MATCHED THEN INSERT (a, c) VALUES (src.a, src.c);
+----
+sql	<REGEX>:(?s)MERGE\s+INTO\s+\w+\.main\.gen\s+USING.*WHEN\s+MATCHED\s+THEN\s+UPDATE\s+SET\s+a\s+=\s+[^,]*\s+WHEN\s+NOT\s+MATCHED\s+THEN\s+INSERT\s+\(\s*a,\s*c\s*\)\s+VALUES\s+\([^,]*,[^,]*\)
+
+statement error
+EXPLAIN (SQL) TRUNCATE gen;
+----
+TRUNCATE cannot be exported

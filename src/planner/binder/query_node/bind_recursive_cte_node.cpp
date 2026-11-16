@@ -17,6 +17,8 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
@@ -49,15 +51,17 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 		result.names[i] = statement.aliases[i];
 	}
 	// the names become a binding, which requires them to be unique
-	QueryResult::DeduplicateColumns(result.names);
+	const bool case_sensitive = IsCaseSensitive(result.names);
+	QueryResult::DeduplicateColumns(result.names, nullptr, case_sensitive);
 
 	// This allows the right side to reference the CTE recursively
-	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
+	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types, case_sensitive);
 
 	// Create temporary binder to bind expressions
 	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
 	FunctionBinder function_binder(*aggregate_binder);
-	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
+	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types,
+	                                                 case_sensitive);
 	ExpressionBinder expression_binder(*aggregate_binder, context);
 
 	// Set contains column indices that are already bound
@@ -144,7 +148,9 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			// If user provided an alias, prioritize that.
 			// Otherwise, we try to infer the target column from the first argument
 			if (func_expr.HasAlias()) {
-				auto names_iter = find(result.names.begin(), result.names.end(), func_expr.GetAlias());
+				auto names_iter = absl::c_find_if(result.names, [&](const Identifier &name) {
+					return IdentifierEquality(case_sensitive)(name, func_expr.GetAlias());
+				});
 				if (names_iter == result.names.end()) {
 					throw BinderException(expr->GetQueryLocation(),
 					                      "Could not find column with name %s to bind aggregate to.",

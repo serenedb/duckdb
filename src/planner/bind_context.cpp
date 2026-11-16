@@ -17,6 +17,8 @@
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/binder.hpp"
 
+#include <absl/algorithm/container.h>
+
 #include <algorithm>
 
 namespace duckdb {
@@ -50,7 +52,7 @@ optional_ptr<Binding> BindContext::GetMatchingBinding(const Identifier &column_n
 	optional_ptr<Binding> result;
 	for (auto &binding_ptr : bindings_list) {
 		auto &binding = *binding_ptr;
-		auto is_using_binding = GetUsingBinding(column_name, binding.GetBindingAlias());
+		auto is_using_binding = GetUsingBinding(column_name, binding);
 		if (is_using_binding) {
 			continue;
 		}
@@ -98,6 +100,14 @@ void BindContext::AddUsingBinding(const Identifier &column_name, UsingColumnSet 
 	}
 }
 
+bool BindContext::IsUsingColumn(const UsingColumnSet &set, const Identifier &column_name) const {
+	return set.column_name.GetIdentifierName() == column_name.GetIdentifierName() ||
+	       absl::c_none_of(bindings_list, [&](const unique_ptr<Binding> &binding) {
+		       return binding->TellsApart(set.column_name, column_name) &&
+		              absl::c_linear_search(set.bindings, binding->GetBindingAlias());
+	       });
+}
+
 optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &column_name) {
 	auto entry = using_columns.find(column_name);
 	if (entry == using_columns.end()) {
@@ -108,10 +118,21 @@ optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &colu
 		throw InternalException("Using binding found but no entries");
 	}
 
-	if (using_bindings.size() > 1) {
+	optional_ptr<UsingColumnSet> result;
+	bool ambiguous = false;
+	for (auto &using_set_ref : using_bindings) {
+		if (IsUsingColumn(using_set_ref.get(), column_name)) {
+			ambiguous |= result.get() != nullptr;
+			result = using_set_ref.get();
+		}
+	}
+	if (ambiguous) {
 		string error = "Ambiguous column reference: column \"" + column_name + "\" can refer to either:\n";
 		for (auto &using_set_ref : using_bindings) {
 			auto &using_set = using_set_ref.get();
+			if (!IsUsingColumn(using_set, column_name)) {
+				continue;
+			}
 			string result_bindings;
 			for (auto &binding : using_set.bindings) {
 				if (result_bindings.empty()) {
@@ -127,11 +148,12 @@ optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &colu
 		}
 		throw BinderException(error);
 	}
-	return &using_bindings.begin()->get();
+	return result;
 }
 
-optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &column_name, const BindingAlias &binding) {
-	if (!binding.IsSet()) {
+optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &column_name, Binding &binding) {
+	auto &binding_alias = binding.GetBindingAlias();
+	if (!binding_alias.IsSet()) {
 		throw InternalException("GetUsingBinding: expected non-empty binding_name");
 	}
 	auto entry = using_columns.find(column_name);
@@ -141,9 +163,12 @@ optional_ptr<UsingColumnSet> BindContext::GetUsingBinding(const Identifier &colu
 	auto &using_bindings = entry->second;
 	for (auto &using_set_ref : using_bindings) {
 		auto &using_set = using_set_ref.get();
+		if (binding.TellsApart(using_set.column_name, column_name)) {
+			continue;
+		}
 		auto &bindings = using_set.bindings;
 		for (auto &using_binding : bindings) {
-			if (using_binding == binding) {
+			if (using_binding == binding_alias) {
 				return &using_set;
 			}
 		}
@@ -175,12 +200,11 @@ void BindContext::TransferUsingBinding(BindContext &current_context, optional_pt
 }
 
 string BindContext::GetActualColumnName(Binding &binding, const Identifier &column_name) {
-	column_t binding_index;
-	if (!binding.TryGetBindingIndex(column_name, binding_index)) { // LCOV_EXCL_START
+	if (!binding.HasMatchingBinding(column_name)) { // LCOV_EXCL_START
 		throw InternalException("Binding with name %s does not have a column named %s", binding.GetAlias(),
 		                        column_name);
 	} // LCOV_EXCL_STOP
-	return binding.GetColumnNames()[binding_index].GetIdentifierName();
+	return binding.GetRegisteredColumnName(column_name).GetIdentifierName();
 }
 
 string BindContext::GetActualColumnName(const BindingAlias &binding_alias, const Identifier &column_name) {
@@ -205,12 +229,12 @@ vector<reference<Binding>> BindContext::GetMatchingBindings(const Identifier &co
 
 unique_ptr<ParsedExpression> BindContext::ExpandGeneratedColumn(TableBinding &table_binding,
                                                                 const Identifier &column_name) {
-	auto result = table_binding.ExpandGeneratedColumn(column_name);
+	auto result = table_binding.ExpandGeneratedColumn(binder.context, column_name);
 	result->SetAlias(column_name);
 	return result;
 }
 
-static bool ColumnIsGenerated(Binding &binding, column_t index) {
+static bool ColumnIsVirtualGenerated(Binding &binding, column_t index) {
 	if (binding.GetBindingType() != BindingType::TABLE) {
 		return false;
 	}
@@ -224,7 +248,7 @@ static bool ColumnIsGenerated(Binding &binding, column_t index) {
 	}
 	D_ASSERT(catalog_entry->type == CatalogType::TABLE_ENTRY);
 	auto &table_entry = catalog_entry->Cast<TableCatalogEntry>();
-	return table_entry.GetColumn(LogicalIndex(index)).Generated();
+	return table_entry.GetColumn(LogicalIndex(index)).Category() == TableColumnType::GENERATED_VIRTUAL;
 }
 
 unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const BindingAlias &table_alias,
@@ -248,7 +272,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const BindingAli
 		return std::move(result);
 	}
 	auto column_index = binding->GetBindingIndex(column_name);
-	if (bind_type == ColumnBindType::EXPAND_GENERATED_COLUMNS && ColumnIsGenerated(*binding, column_index)) {
+	if (bind_type == ColumnBindType::EXPAND_GENERATED_COLUMNS && ColumnIsVirtualGenerated(*binding, column_index)) {
 		return ExpandGeneratedColumn(binding->Cast<TableBinding>(), column_name);
 	}
 	auto &registered_name = binding->GetRegisteredColumnName(column_name);
@@ -290,7 +314,7 @@ unique_ptr<ParsedExpression> BindContext::CreateColumnReference(const Identifier
 		return std::move(result);
 	}
 	auto column_index = binding->GetBindingIndex(column_name);
-	if (bind_type == ColumnBindType::EXPAND_GENERATED_COLUMNS && ColumnIsGenerated(*binding, column_index)) {
+	if (bind_type == ColumnBindType::EXPAND_GENERATED_COLUMNS && ColumnIsVirtualGenerated(*binding, column_index)) {
 		return ExpandGeneratedColumn(binding->Cast<TableBinding>(), column_name);
 	}
 	auto &registered_name = binding->GetRegisteredColumnName(column_name);
@@ -438,7 +462,7 @@ optional_ptr<Binding> BindContext::GetBinding(const Identifier &name, ErrorData 
 	return GetBinding(BindingAlias(name), out_error);
 }
 
-BindingAlias GetBindingAlias(ColumnRefExpression &colref) {
+BindingAlias GetBindingAlias(const ColumnRefExpression &colref) {
 	auto &names = colref.ColumnNames();
 	if (names.size() <= 1) {
 		throw InternalException("Cannot get binding alias from column ref unless it has 2 or more entries");
@@ -519,8 +543,10 @@ struct StarBindState {
 	vector<Identifier> candidate_columns;
 };
 
-bool CheckExclusionList(StarExpression &expr, const QualifiedColumnName &qualified_name, StarBindState &state) {
-	if (expr.ExcludeList().find(qualified_name) != expr.ExcludeList().end()) {
+bool CheckExclusionList(StarExpression &expr, const QualifiedColumnName &qualified_name, StarBindState &state,
+                        const auto &names_column) {
+	auto exclude_entry = expr.ExcludeList().find(qualified_name);
+	if (exclude_entry != expr.ExcludeList().end() && names_column(exclude_entry->column)) {
 		state.excluded_qualified_columns.insert(qualified_name);
 		return true;
 	}
@@ -528,9 +554,9 @@ bool CheckExclusionList(StarExpression &expr, const QualifiedColumnName &qualifi
 }
 
 bool HandleRename(StarExpression &expr, const QualifiedColumnName &qualified_name,
-                  unique_ptr<ParsedExpression> &new_expr, StarBindState &state) {
+                  unique_ptr<ParsedExpression> &new_expr, StarBindState &state, const auto &names_column) {
 	auto replace_entry = expr.ReplaceList().find(qualified_name.column);
-	if (replace_entry != expr.ReplaceList().end()) {
+	if (replace_entry != expr.ReplaceList().end() && names_column(replace_entry->first)) {
 		if (state.replaced_columns.find(replace_entry->first) == state.replaced_columns.end()) {
 			new_expr = replace_entry->second->Copy();
 			new_expr->SetAlias(replace_entry->first);
@@ -541,7 +567,7 @@ bool HandleRename(StarExpression &expr, const QualifiedColumnName &qualified_nam
 		}
 	}
 	auto rename_entry = expr.RenameList().find(qualified_name);
-	if (rename_entry != expr.RenameList().end()) {
+	if (rename_entry != expr.RenameList().end() && names_column(rename_entry->first.column)) {
 		new_expr->SetAlias(rename_entry->second);
 	}
 	return true;
@@ -573,7 +599,10 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			if (item.using_set) {
 				auto &using_set = *item.using_set;
 				QualifiedColumnName qualified_column(using_set.bindings.front(), item.using_column);
-				if (CheckExclusionList(expr, qualified_column, star_state)) {
+				auto names_column = [&](const Identifier &name) {
+					return IsUsingColumn(using_set, name);
+				};
+				if (CheckExclusionList(expr, qualified_column, star_state, names_column)) {
 					continue;
 				}
 				unique_ptr<ParsedExpression> new_expr;
@@ -590,7 +619,7 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 					coalesce->SetAlias(item.using_column);
 					new_expr = std::move(coalesce);
 				}
-				if (HandleRename(expr, qualified_column, new_expr, star_state)) {
+				if (HandleRename(expr, qualified_column, new_expr, star_state, names_column)) {
 					new_select_list.push_back(std::move(new_expr));
 				}
 				continue;
@@ -600,13 +629,16 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			for (auto &column_name : binding.GetColumnNames()) {
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_column(binding_alias, column_name);
-				if (CheckExclusionList(expr, qualified_column, star_state) ||
-				    GetUsingBinding(column_name, binding_alias)) {
+				auto names_column = [&](const Identifier &name) {
+					return !binding.TellsApart(name, column_name);
+				};
+				if (CheckExclusionList(expr, qualified_column, star_state, names_column) ||
+				    GetUsingBinding(column_name, binding)) {
 					continue;
 				}
 				auto new_expr =
 				    CreateColumnReference(binding_alias, column_name, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
-				if (HandleRename(expr, qualified_column, new_expr, star_state)) {
+				if (HandleRename(expr, qualified_column, new_expr, star_state, names_column)) {
 					new_select_list.push_back(std::move(new_expr));
 				}
 			}
@@ -657,12 +689,15 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			for (auto &child : struct_children) {
 				star_state.candidate_columns.push_back(child.first);
 				QualifiedColumnName qualified_name(child.first);
-				if (CheckExclusionList(expr, qualified_name, star_state)) {
+				auto names_column = [](const Identifier &) {
+					return true;
+				};
+				if (CheckExclusionList(expr, qualified_name, star_state, names_column)) {
 					continue;
 				}
 				column_names[2] = child.first;
 				unique_ptr<ParsedExpression> new_expr = make_uniq<ColumnRefExpression>(column_names);
-				if (HandleRename(expr, qualified_name, new_expr, star_state)) {
+				if (HandleRename(expr, qualified_name, new_expr, star_state, names_column)) {
 					new_select_list.push_back(std::move(new_expr));
 				}
 			}
@@ -670,12 +705,15 @@ void BindContext::GenerateAllColumnExpressions(StarExpression &expr,
 			for (auto &column_name : column_names) {
 				star_state.candidate_columns.push_back(column_name);
 				QualifiedColumnName qualified_name(binding_alias, column_name);
-				if (CheckExclusionList(expr, qualified_name, star_state)) {
+				auto names_column = [&](const Identifier &name) {
+					return !binding->TellsApart(name, column_name);
+				};
+				if (CheckExclusionList(expr, qualified_name, star_state, names_column)) {
 					continue;
 				}
 				auto new_expr =
 				    CreateColumnReference(binding_alias, column_name, ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
-				if (HandleRename(expr, qualified_name, new_expr, star_state)) {
+				if (HandleRename(expr, qualified_name, new_expr, star_state, names_column)) {
 					new_select_list.push_back(std::move(new_expr));
 				}
 			}
@@ -727,7 +765,7 @@ void BindContext::GetTypesAndNames(vector<Identifier> &result_names, vector<Logi
 
 vector<Identifier> BindContext::GetStarColumnNames() {
 	vector<Identifier> result;
-	identifier_set_t seen;
+	identifier_set_t seen(0, IdentifierHashFunction(true), IdentifierEquality(true));
 	auto add_column = [&](const Identifier &column_name) {
 		if (seen.insert(column_name).second) {
 			result.push_back(column_name);
@@ -745,16 +783,37 @@ vector<Identifier> BindContext::GetStarColumnNames() {
 	return result;
 }
 
+bool BindContext::TellsApart(const Identifier &left, const Identifier &right) const {
+	return absl::c_any_of(bindings_list,
+	                      [&](const unique_ptr<Binding> &binding) { return binding->TellsApart(left, right); });
+}
+
+bool BindContext::TellsApart(const ColumnRefExpression &colref, const Identifier &name) const {
+	return absl::c_any_of(bindings_list, [&](const unique_ptr<Binding> &binding) {
+		return binding->TellsApart(colref.GetColumnName(), name) &&
+		       binding->GetBindingAlias().Matches(GetBindingAlias(colref));
+	});
+}
+
 void BindContext::AddBinding(unique_ptr<Binding> binding) {
 	star_items.push_back({*binding, nullptr, Identifier()});
 	bindings_list.push_back(std::move(binding));
 }
 
+static BindingAlias GetEntryAlias(ClientContext &context, const Identifier &alias, optional_ptr<StandardEntry> entry) {
+	if (alias.empty() && entry && entry->schema_info->HasPendingVersion()) {
+		auto &catalog = entry->ParentCatalog();
+		auto transaction = catalog.GetCatalogTransaction(context);
+		return BindingAlias(catalog.GetName(), entry->schema_info->Path(transaction.view), entry->name);
+	}
+	return Binding::GetAlias(alias, entry);
+}
+
 void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
                                const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
                                TableCatalogEntry &entry, virtual_column_map_t virtual_columns) {
-	AddBinding(
-	    make_uniq<TableBinding>(alias, types, names, bound_column_ids, &entry, index, std::move(virtual_columns)));
+	AddBinding(make_uniq<TableBinding>(GetEntryAlias(binder.context, alias, &entry), types, names, bound_column_ids,
+	                                   &entry, index, std::move(virtual_columns)));
 }
 
 void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
@@ -771,15 +830,17 @@ void BindContext::AddBaseTable(TableIndex index, const Identifier &alias, const 
                                const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
                                const Identifier &table_name) {
 	virtual_column_map_t virtual_columns;
-	AddBinding(make_uniq<TableBinding>(alias.empty() ? table_name : alias, types, names, bound_column_ids, nullptr,
-	                                   index, std::move(virtual_columns)));
+	AddBinding(make_uniq<TableBinding>(BindingAlias(alias.empty() ? table_name : alias), types, names, bound_column_ids,
+	                                   nullptr, index, std::move(virtual_columns)));
 }
 
 void BindContext::AddTableFunction(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
                                    const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
-                                   optional_ptr<StandardEntry> entry, virtual_column_map_t virtual_columns) {
-	AddBinding(
-	    make_uniq<TableBinding>(alias, types, names, bound_column_ids, entry, index, std::move(virtual_columns)));
+                                   optional_ptr<StandardEntry> entry, virtual_column_map_t virtual_columns,
+                                   vector<column_t> row_id_columns) {
+	AddBinding(make_uniq<TableBinding>(GetEntryAlias(binder.context, alias, entry), types, names, bound_column_ids,
+	                                   entry, index, std::move(virtual_columns), std::move(row_id_columns),
+	                                   binder.IsCaseSensitive(names)));
 }
 
 static Identifier AddColumnNameToBinding(const Identifier &base_name, identifier_set_t &current_names) {
@@ -792,23 +853,37 @@ static Identifier AddColumnNameToBinding(const Identifier &base_name, identifier
 	return name;
 }
 
-vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
-                                                 const vector<Identifier> &column_aliases) {
-	vector<Identifier> result;
+static vector<Identifier> ApplyColumnAliases(const Identifier &table_name, const vector<Identifier> &names,
+                                             const vector<Identifier> &column_aliases) {
 	if (column_aliases.size() > names.size()) {
 		throw BinderException("table %s has %lld columns available but %lld columns specified", table_name,
 		                      names.size(), column_aliases.size());
 	}
-	identifier_set_t current_names;
 	// use any provided column aliases first
-	for (idx_t i = 0; i < column_aliases.size(); i++) {
-		result.push_back(AddColumnNameToBinding(column_aliases[i], current_names));
-	}
+	vector<Identifier> result(column_aliases);
 	// if not enough aliases were provided, use the default names for remaining columns
-	for (idx_t i = column_aliases.size(); i < names.size(); i++) {
-		result.push_back(AddColumnNameToBinding(names[i], current_names));
-	}
+	result.insert(result.end(), names.begin() + NumericCast<int64_t>(column_aliases.size()), names.end());
 	return result;
+}
+
+static vector<Identifier> MakeColumnNamesUnique(vector<Identifier> names, bool case_sensitive) {
+	identifier_set_t current_names(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
+	for (auto &name : names) {
+		name = AddColumnNameToBinding(name, current_names);
+	}
+	return names;
+}
+
+vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
+                                                 const vector<Identifier> &column_aliases) {
+	auto aliased = ApplyColumnAliases(table_name, names, column_aliases);
+	const bool case_sensitive = binder.IsCaseSensitive(aliased);
+	return MakeColumnNamesUnique(std::move(aliased), case_sensitive);
+}
+
+vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
+                                                 const vector<Identifier> &column_aliases, bool case_sensitive) {
+	return MakeColumnNamesUnique(ApplyColumnAliases(table_name, names, column_aliases), case_sensitive);
 }
 
 void BindContext::AddSubquery(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery) {
@@ -818,12 +893,12 @@ void BindContext::AddSubquery(TableIndex index, const Identifier &alias, Subquer
 
 void BindContext::AddEntryBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
                                   const vector<LogicalType> &types, StandardEntry &entry) {
-	AddBinding(make_uniq<EntryBinding>(alias, types, names, index, entry));
+	AddBinding(make_uniq<EntryBinding>(GetEntryAlias(binder.context, alias, &entry), types, names, index, entry));
 }
 
 void BindContext::AddView(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery,
                           ViewCatalogEntry &view) {
-	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias);
+	auto names = AliasColumnNames(alias, subquery.names, ref.column_name_alias, view.ParentCatalog().IsCaseSensitive());
 	AddEntryBinding(index, alias, names, subquery.types, view.Cast<StandardEntry>());
 }
 
@@ -834,8 +909,9 @@ void BindContext::AddSubquery(TableIndex index, const Identifier &alias, TableFu
 }
 
 void BindContext::AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-                                    const vector<LogicalType> &types) {
-	AddBinding(make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index));
+                                    const vector<LogicalType> &types, bool case_sensitive) {
+	AddBinding(make_uniq<Binding>(BindingType::BASE, BindingAlias(alias), types, names, index,
+	                              case_sensitive || binder.IsCaseSensitive(names)));
 }
 
 void BindContext::AddColumnAlias(TableIndex index, const Identifier &column_alias, column_t column_index) {
@@ -859,7 +935,8 @@ void BindContext::AddCTEBinding(unique_ptr<CTEBinding> binding) {
 
 void BindContext::AddCTEBinding(TableIndex index, BindingAlias alias_p, const vector<Identifier> &names,
                                 const vector<LogicalType> &types, CTEType cte_type) {
-	auto binding = make_uniq<CTEBinding>(std::move(alias_p), types, names, index, cte_type);
+	auto binding =
+	    make_uniq<CTEBinding>(std::move(alias_p), types, names, index, cte_type, binder.IsCaseSensitive(names));
 	AddCTEBinding(std::move(binding));
 }
 

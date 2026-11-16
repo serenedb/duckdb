@@ -28,3 +28,21 @@ query III
 SELECT non_generated + 42, price, amount_sold FROM read_duckdb('{TEST_DIR}/read_duckdb_generated.db')
 ----
 142	5	4
+
+# a stored generated column is read like any other
+statement ok
+ATTACH '{TEST_DIR}/read_duckdb_stored_generated.db' AS rs
+
+statement ok
+CREATE TABLE rs.tbl(price INTEGER, total INTEGER GENERATED ALWAYS AS (price * 2) STORED, other INTEGER);
+
+statement ok
+INSERT INTO rs.tbl(price, other) VALUES (5, 100);
+
+statement ok
+DETACH rs
+
+query III
+SELECT * FROM read_duckdb('{TEST_DIR}/read_duckdb_stored_generated.db')
+----
+5	10	100

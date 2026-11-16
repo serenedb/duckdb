@@ -200,8 +200,7 @@ string DuckDBFileReaderOptions::GetCandidates(const vector<reference<TableCatalo
 		auto &table = table_ref.get();
 		if (table_names[table.name] > 1) {
 			// name conflicts across schemas - add the schema name
-			auto &schema = table.ParentSchema();
-			candidate_list.push_back(schema.name + "." + table.name);
+			candidate_list.push_back(table.ParentSchemaName() + "." + table.name);
 		} else {
 			candidate_list.push_back(table.name.GetIdentifierName());
 		}
@@ -239,7 +238,7 @@ string DuckDBFileReaderOptions::PrintOptions() const {
 }
 
 bool DuckDBFileReaderOptions::Matches(TableCatalogEntry &table) const {
-	if (!schema_name.empty() && table.ParentSchema().name != schema_name) {
+	if (!schema_name.empty() && table.ParentSchemaName() != schema_name) {
 		return false;
 	}
 	if (!table_name.empty() && table.name != table_name) {
@@ -299,7 +298,7 @@ DuckDBReader::DuckDBReader(ClientContext &context_p, OpenFileInfo file_p, const 
 		columns.push_back(MultiFileColumnDefinition::CreateFromNameAndType(col.Name(), col.Type()));
 	}
 	column_count = columns.size();
-	schema_name = table.ParentSchema().name;
+	schema_name = table.ParentSchemaName();
 	table_name = table.name;
 	db_wrapper->table_entry = table;
 }
@@ -319,6 +318,7 @@ AttachedDatabase &DuckDBReader::GetAttachedDatabase() {
 		AttachOptions attach_options(context.GetContext(), attach_kv, AccessMode::READ_ONLY);
 		attach_options.visibility = AttachVisibility::HIDDEN;
 		attach_options.borrow_open_database = true;
+		attach_options.owner = context.GetConnectionId();
 
 		auto attached = db_manager.AttachDatabase(context, info, attach_options);
 		db_wrapper = make_shared_ptr<AttachedDatabaseWrapper>(context, info.name, std::move(attached));
@@ -353,7 +353,7 @@ bool DuckDBReader::TryInitializeScan(ClientContext &context, GlobalTableFunction
 				col = ColumnIndex(COLUMN_IDENTIFIER_ROW_ID);
 			} else {
 				auto &column = table_entry.GetColumn(LogicalIndex(col.GetPrimaryIndex()));
-				if (column.Generated()) {
+				if (column.Category() == TableColumnType::GENERATED_VIRTUAL) {
 					throw NotImplementedException("Unsupported: read_duckdb cannot read generated column %s",
 					                              column.Name());
 				}

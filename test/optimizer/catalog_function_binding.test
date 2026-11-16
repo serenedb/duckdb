@@ -144,7 +144,7 @@ statement ok
 CREATE MACRO shadow.combine_aggr(a) AS false
 
 statement ok
-SET search_path = 'shadow,main'
+SET search_path = shadow, main
 
 query I
 SELECT s LIKE 'abc%' FROM strings ORDER BY ALL

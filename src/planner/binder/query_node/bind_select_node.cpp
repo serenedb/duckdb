@@ -558,6 +558,32 @@ static void InlineLateralAliases(unique_ptr<Expression> &expr, const BoundSelect
 	                                      [&](unique_ptr<Expression> &child) { InlineLateralAliases(child, node); });
 }
 
+static void MergeEqualGroups(GroupByNode &groups, const SelectExpressionEquality &equality) {
+	const ExpressionHashFunction<ParsedExpression> hash {};
+	select_expression_map_t<ProjectionIndex> group_indexes(0, hash, equality);
+	vector<ProjectionIndex> new_indexes;
+	vector<unique_ptr<ParsedExpression>> new_groups;
+	for (auto &group : groups.group_expressions) {
+		auto entry = group_indexes.emplace(*group, ProjectionIndex(new_groups.size()));
+		new_indexes.push_back(entry.first->second);
+		if (entry.second) {
+			new_groups.push_back(std::move(group));
+		}
+	}
+	const bool merged = new_groups.size() < new_indexes.size();
+	groups.group_expressions = std::move(new_groups);
+	if (!merged) {
+		return;
+	}
+	for (auto &grouping_set : groups.grouping_sets) {
+		GroupingSet new_set;
+		for (auto index : grouping_set) {
+			new_set.insert(new_indexes[index]);
+		}
+		grouping_set = std::move(new_set);
+	}
+}
+
 BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {
 	D_ASSERT(from_table.plan);
 	D_ASSERT(!statement.from_table);
@@ -602,9 +628,15 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		result.names.emplace_back(expr->GetColumnName());
 		ExpressionBinder::QualifyColumnNames(*this, expr);
 		if (!expr->GetAlias().empty()) {
-			bind_state.alias_map[expr->GetAlias()] = i;
 			result.names[i] = expr->GetAlias();
 			has_alias[i] = true;
+		}
+	}
+	bind_state.Initialize(bind_context, IsCaseSensitive(result.names));
+	for (idx_t i = 0; i < statement.select_list.size(); i++) {
+		auto &expr = statement.select_list[i];
+		if (has_alias[i]) {
+			bind_state.alias_map[expr->GetAlias()] = i;
 		}
 		if (has_modifiers) {
 			bind_state.projection_map[*expr] = i;
@@ -620,6 +652,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	if (statement.where_clause) {
 		// bind any star expressions in the WHERE clause
 		BindWhereStarExpression(statement.where_clause);
+	}
+	if (statement.groups.group_expressions.size() > 1) {
+		MergeEqualGroups(statement.groups, bind_state.group_map.key_eq());
 	}
 	for (idx_t i = 0; i < statement.groups.group_expressions.size(); i++) {
 		auto &grp = statement.groups.group_expressions[i];

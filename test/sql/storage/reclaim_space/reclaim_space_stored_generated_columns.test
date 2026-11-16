@@ -1,0 +1,43 @@
+# name: test/sql/storage/reclaim_space/reclaim_space_stored_generated_columns.test
+# description: Stored generated columns that are dropped with the column they read give their blocks back
+# group: [reclaim_space]
+
+load {TEST_DIR}/reclaim_space_stored_generated_columns.db
+
+statement ok
+SET force_compression = 'uncompressed';
+
+foreach dropped a v
+
+statement ok
+CREATE TABLE t(k INTEGER, a INTEGER, v BIGINT GENERATED ALWAYS AS (a + 1) VIRTUAL, s HUGEINT GENERATED ALWAYS AS (v * 2) STORED);
+
+statement ok
+INSERT INTO t(k, a) SELECT range, range FROM range(300000);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE blocks AS
+SELECT used_blocks FROM pragma_database_size() WHERE database_name = current_database();
+
+statement ok
+ALTER TABLE t DROP COLUMN {dropped} CASCADE;
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT size.used_blocks < blocks.used_blocks / 2
+FROM pragma_database_size() AS size, blocks WHERE size.database_name = current_database();
+----
+true
+
+statement ok
+DROP TABLE t;
+
+statement ok
+CHECKPOINT;
+
+endloop

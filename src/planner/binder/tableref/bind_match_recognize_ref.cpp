@@ -1168,7 +1168,7 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	auto result = child_binder->Bind(*select_node);
 	MoveCorrelatedExpressions(*child_binder);
 	const auto alias = !ref.alias.empty() ? ref.alias : Identifier("__match_recognize_table");
-	auto output_names = BindContext::AliasColumnNames(alias, result.names, ref.column_name_alias);
+	auto output_names = bind_context.AliasColumnNames(alias, result.names, ref.column_name_alias);
 	bind_context.AddGenericBinding(result.plan->GetRootIndex(), alias, output_names, result.types);
 	return result;
 }

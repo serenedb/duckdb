@@ -49,9 +49,10 @@ static bool GetBooleanArg(ClientContext &context, const vector<Value> &arg) {
 	return arg.empty() || arg[0].CastAs(context, LogicalType::BOOLEAN).GetValue<bool>();
 }
 
-void IsFormatExtensionKnown(const string &format) {
+void IsFormatExtensionKnown(ClientContext &context, const string &format) {
 	for (auto &file_postfixes : EXTENSION_FILE_POSTFIXES) {
-		if (format == file_postfixes.name + 1) {
+		if (format == file_postfixes.name + 1 &&
+		    !DatabaseInstance::GetDatabase(context).ExtensionIsLoaded(file_postfixes.extension)) {
 			// It's a match, we must throw
 			throw CatalogException(
 			    "Copy Function with name \"%s\" is not in the catalog, but it exists in the %s extension.", format,
@@ -491,9 +492,10 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 			parsed_options.batches_per_file = batches_per_file;
 		} else if (option_name == "partition_by") {
 			auto converted = ConvertVectorToValue(std::move(option_values));
-			parsed_options.partition_cols = ParseColumnsOrdered(converted, select_node.names, option_name);
+			parsed_options.partition_cols =
+			    ParseColumnsOrdered(converted, select_node.names, option_name, IsCaseSensitive(select_node.names));
 		} else if (option_name == "order_by") {
-			parsed_options.order_columns = ParseOrderByColumns(*this, option_values, select_node, option_name);
+			parsed_options.order_columns = ParseOrderByColumns(*this, option_values, select_node);
 		} else if (option_name == "return_files") {
 			if (GetBooleanArg(context, option_values)) {
 				parsed_options.SetReturnType(CopyFunctionReturnType::CHANGED_ROWS_AND_FILE_LIST);
@@ -530,7 +532,7 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	vector<LogicalType> query_types;
 	if (CopyFunctionReturnsColumnTypes(resolved_options.return_type)) {
 		query_names = select_node.names;
-		QueryResult::DeduplicateColumns(query_names);
+		QueryResult::DeduplicateColumns(query_names, nullptr, IsCaseSensitive(query_names));
 		query_types = select_node.types;
 	}
 	// Allow the copy function to intercept the select list and types and push a new projection on top of the plan
@@ -567,7 +569,7 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	}
 
 	auto unique_column_names = select_node.names;
-	QueryResult::DeduplicateColumns(unique_column_names);
+	QueryResult::DeduplicateColumns(unique_column_names, nullptr, IsCaseSensitive(unique_column_names));
 	auto file_path = stmt.info->file_path;
 	if (!file_path.empty() && !FileSystem::IsRemoteFile(file_path) &&
 	    DatabaseManager::Get(context).IsAttachedDatabaseFile(context, file_path)) {
@@ -688,7 +690,15 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	vector<LogicalIndex> named_column_map;
 	vector<LogicalType> expected_types;
 	vector<Identifier> expected_names;
-	BindInsertColumnList(table, stmt.info->select_list, false, named_column_map, expected_types, column_index_map);
+	auto insert_columns = stmt.info->select_list;
+	if (insert_columns.empty() && table.GetColumns().HasStoredGeneratedColumns()) {
+		for (auto &column : table.GetColumns().Physical()) {
+			if (!column.Generated()) {
+				insert_columns.push_back(column.Name());
+			}
+		}
+	}
+	BindInsertColumnList(table, insert_columns, false, named_column_map, expected_types, column_index_map);
 	expected_names.reserve(named_column_map.size());
 	for (auto &column_index : named_column_map) {
 		expected_names.push_back(table.GetColumn(column_index).Name());
@@ -884,7 +894,7 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	    on_entry_do);
 
 	if (!entry) {
-		IsFormatExtensionKnown(stmt.info->format);
+		IsFormatExtensionKnown(context, stmt.info->format);
 		// If we did not find an entry, we default to a CSV
 		entry = catalog.GetEntry(
 		    entry_retriever,
