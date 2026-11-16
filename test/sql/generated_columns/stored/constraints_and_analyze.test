@@ -1,0 +1,61 @@
+# name: test/sql/generated_columns/stored/constraints_and_analyze.test
+# description: Stored generated columns take constraints, compression types and statistics like the other stored columns
+# group: [stored]
+
+# also beside a virtual one
+statement ok
+CREATE TABLE n(a INTEGER, v INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL, s INTEGER GENERATED ALWAYS AS (a * 2) STORED NOT NULL);
+
+statement ok
+INSERT INTO n(a) VALUES (1), (2);
+
+statement error
+INSERT INTO n(a) VALUES (NULL);
+----
+NOT NULL constraint failed: n.s
+
+statement error
+UPDATE n SET a = NULL;
+----
+NOT NULL constraint failed: n.s
+
+statement error
+CREATE TABLE e(a INTEGER, v INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL NOT NULL);
+----
+Constraints on virtual generated columns are not supported
+
+statement ok
+CREATE TABLE q(a INTEGER, s INTEGER GENERATED ALWAYS AS (a % 10) STORED UNIQUE);
+
+statement ok
+INSERT INTO q(a) VALUES (1), (2);
+
+statement error
+INSERT INTO q(a) VALUES (11);
+----
+violates unique constraint
+
+statement ok
+CREATE TABLE z(a INTEGER, s INTEGER GENERATED ALWAYS AS (a + 1) STORED USING COMPRESSION uncompressed);
+
+statement ok
+INSERT INTO z(a) VALUES (1);
+
+query II
+SELECT * FROM z;
+----
+1	2
+
+statement ok
+ANALYZE n;
+
+statement ok
+ANALYZE n(s);
+
+statement ok
+VACUUM ANALYZE z;
+
+statement error
+ANALYZE n(v);
+----
+cannot vacuum or analyze generated column "v"

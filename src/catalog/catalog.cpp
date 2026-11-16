@@ -45,6 +45,7 @@
 #include "duckdb/catalog/schema_scan_filters.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/database_size.hpp"
 #include "duckdb/main/settings.hpp"
@@ -1263,6 +1264,15 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 		}
 		if (result.schema) {
 			schemas.insert(*result.schema);
+			if (lookup_info.GetCatalogType() == CatalogType::TABLE_ENTRY &&
+			    lookup.catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+				auto index = result.schema->LookupEntry(
+				    transaction,
+				    EntryLookupInfo(CatalogType::INDEX_ENTRY, QualifiedName(lookup_info.GetEntryIdentifier())));
+				if (index) {
+					break;
+				}
+			}
 		}
 		if (!result.error.HasError()) {
 			all_errors = false;
@@ -1645,21 +1655,45 @@ vector<reference<SchemaCatalogEntry>> Catalog::GetSchemas(ClientContext &context
 	return GetSchemas(retriever, catalog_name);
 }
 
-vector<reference<SchemaCatalogEntry>> Catalog::GetAllSchemas(ClientContext &context) {
+bool Catalog::TryReadListed(ClientContext &context, absl::FunctionRef<string()> name, absl::FunctionRef<void()> read) {
+	try {
+		read();
+		return true;
+	} catch (const InterruptException &) {
+		throw;
+	} catch (const std::exception &ex) {
+		DUCKDB_LOG_DEBUG(context,
+		                 StringUtil::Format("catalog listing skipped %s: %s", name(), ErrorData(ex).Message()));
+		return false;
+	}
+}
+
+vector<reference<SchemaCatalogEntry>>
+Catalog::GetAllSchemas(ClientContext &context, bool include_hidden,
+                       const std::function<bool(AttachedDatabase &)> &needs_database,
+                       optional_ptr<const SchemaScanFilters> filters) {
 	vector<reference<SchemaCatalogEntry>> result;
 
-	auto &db_manager = DatabaseManager::Get(context);
 	auto &meta_transaction = MetaTransaction::Get(context);
-	auto databases = db_manager.GetDatabases(context);
-	for (auto &database : databases) {
-		if (database->GetVisibility() == AttachVisibility::HIDDEN) {
+	for (auto &database : context.transaction.GetStatementDatabases()) {
+		if (!include_hidden && database->GetVisibility() == AttachVisibility::HIDDEN) {
+			continue;
+		}
+		if (needs_database && !needs_database(*database)) {
 			continue;
 		}
 		// keep the database alive until the end of the transaction, the returned schemas reference it
-		meta_transaction.UseDatabase(database);
-		auto &catalog = database->GetCatalog();
-		auto new_schemas = catalog.GetSchemas(context);
-		result.insert(result.end(), new_schemas.begin(), new_schemas.end());
+		auto &catalog = meta_transaction.UseDatabase(database).GetCatalog();
+		vector<reference<SchemaCatalogEntry>> new_schemas;
+		auto name = [&] {
+			return StringUtil::Format("database %s", SQLIdentifier(database->GetName()));
+		};
+		const bool readable = TryReadListed(context, name, [&] {
+			new_schemas = filters ? catalog.GetSchemasForScan(context, *filters) : catalog.GetSchemas(context);
+		});
+		if (readable) {
+			result.insert(result.end(), new_schemas.begin(), new_schemas.end());
+		}
 	}
 	sort(result.begin(), result.end(),
 	     [&](reference<SchemaCatalogEntry> left_p, reference<SchemaCatalogEntry> right_p) {
@@ -1677,14 +1711,40 @@ vector<reference<SchemaCatalogEntry>> Catalog::GetAllSchemas(ClientContext &cont
 	return result;
 }
 
+void Catalog::ScanListedEntries(ClientContext &context, SchemaCatalogEntry &schema, CatalogType type,
+                                const std::function<void(CatalogEntry &)> &callback,
+                                optional_ptr<const EntryScanFilters> filters) {
+	auto schema_name = [&] {
+		return StringUtil::Format("schema %s.%s", SQLIdentifier(schema.catalog.GetName()), schema.GetSchemaName());
+	};
+	vector<reference<CatalogEntry>> entries;
+	const std::function<void(CatalogEntry &)> collect = [&](CatalogEntry &entry) {
+		entries.push_back(entry);
+	};
+	SchemaScanInfo info {type, collect, filters};
+	if (!TryReadListed(context, schema_name, [&] { schema.Scan(context, info); })) {
+		return;
+	}
+	for (auto &entry : entries) {
+		auto entry_name = [&] {
+			return "entry " + schema.GetQualifiedName(entry.get().name).ToString();
+		};
+		TryReadListed(context, entry_name, [&] { callback(entry.get()); });
+	}
+}
+
 vector<reference<CatalogEntry>> Catalog::GetAllEntries(ClientContext &context, CatalogType catalog_type) {
 	vector<reference<CatalogEntry>> result;
 	auto schemas = GetAllSchemas(context);
 	for (const auto &schema_ref : schemas) {
-		auto &schema = schema_ref.get();
-		schema.Scan(context, catalog_type, [&](CatalogEntry &entry) { result.push_back(entry); });
+		ScanListedEntries(context, schema_ref.get(), catalog_type,
+		                  [&](CatalogEntry &entry) { result.push_back(entry); });
 	}
 	return result;
+}
+
+void Catalog::AlterSchemaEntry(CatalogTransaction transaction, SchemaCatalogEntry &schema, AlterInfo &info) {
+	throw NotImplementedException("Altering schema %s is not supported by this catalog", schema.name);
 }
 
 void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
@@ -1695,6 +1755,15 @@ void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
 			return;
 		}
 		return AlterSchema(transaction, *schema, schema_info);
+	}
+	if (info.GetCatalogType() == CatalogType::SCHEMA_ENTRY) {
+		auto name = info.GetQualifiedName();
+		name.StripCatalog();
+		auto schema = GetSchema(transaction, name.Path(), info.if_not_found);
+		if (!schema) {
+			return;
+		}
+		return AlterSchemaEntry(transaction, *schema, info);
 	}
 	if (transaction.HasContext()) {
 		CatalogEntryRetriever retriever(transaction.GetContext());

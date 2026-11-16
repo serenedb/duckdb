@@ -45,7 +45,8 @@ void ViewCatalogEntry::Initialize(CreateViewInfo &info) {
 }
 
 ViewCatalogEntry::ViewCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateViewInfo &info)
-    : StandardEntry(CatalogType::VIEW_ENTRY, schema, catalog, info.GetViewName()), bind_state(ViewBindState::UNBOUND) {
+    : StandardEntry(CatalogType::VIEW_ENTRY, schema, catalog, info.GetViewName(), info.oid),
+      bind_state(ViewBindState::UNBOUND) {
 	Initialize(info);
 }
 
@@ -72,7 +73,7 @@ static bool CanStoreViewTypes(const Catalog &catalog, const vector<LogicalType> 
 
 unique_ptr<CreateInfo> ViewCatalogEntry::GetInfo() const {
 	auto result = make_uniq<CreateViewInfo>();
-	result->SetQualifiedName(schema.GetQualifiedName(name));
+	result->SetQualifiedName(GetQualifiedName(name));
 	result->sql = sql;
 	result->query = query ? unique_ptr_cast<SQLStatement, SelectStatement>(query->Copy()) : nullptr;
 	result->aliases = aliases;
@@ -104,32 +105,10 @@ unique_ptr<CatalogEntry> ViewCatalogEntry::AlterEntry(ClientContext &context, Al
 		return copied_view;
 	}
 
-	// PostgreSQL allows `ALTER TABLE ... RENAME TO` on views, so we convert it
-	// to the equivalent ALTER VIEW operation to support tools like dbt-postgres.
-	if (info.type == AlterType::ALTER_TABLE) {
-		auto &table_info = info.Cast<AlterTableInfo>();
-		if (table_info.alter_table_type == AlterTableType::RENAME_TABLE) {
-			auto &rename_info = table_info.Cast<RenameTableInfo>();
-			auto copied_view = Copy(context);
-			copied_view->name = rename_info.new_table_name;
-			return copied_view;
-		}
-	}
-
-	if (info.type != AlterType::ALTER_VIEW) {
+	if (info.type == AlterType::ALTER_TABLE && !info.GetNewName()) {
 		throw CatalogException("Can only modify view with ALTER VIEW statement");
 	}
-	auto &view_info = info.Cast<AlterViewInfo>();
-	switch (view_info.alter_view_type) {
-	case AlterViewType::RENAME_VIEW: {
-		auto &rename_info = view_info.Cast<RenameViewInfo>();
-		auto copied_view = Copy(context);
-		copied_view->name = rename_info.new_view_name;
-		return copied_view;
-	}
-	default:
-		throw InternalException("Unrecognized alter view type!");
-	}
+	return CatalogEntry::AlterEntry(context, info);
 }
 
 shared_ptr<ViewColumnInfo> ViewCatalogEntry::GetColumnInfo() const {
@@ -184,8 +163,9 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(), ParentSchema().GetSchemaPath(), nullptr,
-		                 aliases, columns->types, columns->names);
+		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(),
+		                 ParentSchemaPath(ParentCatalog().GetCatalogTransaction(context)), nullptr, aliases,
+		                 columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {
 		bind_state = prev_bind_state;
@@ -226,7 +206,7 @@ unique_ptr<CatalogEntry> ViewCatalogEntry::Copy(ClientContext &context) const {
 	D_ASSERT(!internal);
 	auto create_info = GetInfo();
 
-	return make_uniq<ViewCatalogEntry>(catalog, schema, create_info->Cast<CreateViewInfo>());
+	return make_uniq<ViewCatalogEntry>(catalog, ParentSchema(context), create_info->Cast<CreateViewInfo>());
 }
 
 } // namespace duckdb

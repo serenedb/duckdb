@@ -13,6 +13,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/enums/catalog_lookup_behavior.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
 #include "duckdb/common/map.hpp"
@@ -24,6 +25,8 @@
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/types/string.hpp"
+
+#include <absl/functional/function_ref.h>
 
 #include <functional>
 
@@ -46,6 +49,7 @@ struct CreateTypeInfo;
 struct CreateTableInfo;
 struct DatabaseSize;
 struct MetadataBlockInfo;
+class EntryScanFilters;
 class SchemaScanFilters;
 
 class AttachedDatabase;
@@ -137,6 +141,12 @@ public:
 
 	DUCKDB_API static SqlCompatibility DefaultCompatibility(ClientContext &context);
 	DUCKDB_API static SqlCompatibility DefaultCompatibility(Context &context);
+	virtual SqlCompatibility Compatibility() const {
+		return SqlCompatibility::DUCK;
+	}
+	bool IsCaseSensitive() const {
+		return Compatibility() == SqlCompatibility::POSTGRES;
+	}
 
 	virtual void Initialize(bool load_builtin) = 0;
 	virtual void Initialize(optional_ptr<ClientContext> context, bool load_builtin);
@@ -504,7 +514,14 @@ public:
 	                                                                   const string &catalog_name);
 	DUCKDB_API static vector<reference<SchemaCatalogEntry>> GetSchemas(CatalogEntryRetriever &retriever,
 	                                                                   const string &catalog_name);
-	DUCKDB_API static vector<reference<SchemaCatalogEntry>> GetAllSchemas(ClientContext &context);
+	DUCKDB_API static vector<reference<SchemaCatalogEntry>>
+	GetAllSchemas(ClientContext &context, bool include_hidden = false,
+	              const std::function<bool(AttachedDatabase &)> &needs_database = nullptr,
+	              optional_ptr<const SchemaScanFilters> filters = nullptr);
+	DUCKDB_API static void ScanListedEntries(ClientContext &context, SchemaCatalogEntry &schema, CatalogType type,
+	                                         const std::function<void(CatalogEntry &)> &callback,
+	                                         optional_ptr<const EntryScanFilters> filters = nullptr);
+	static bool TryReadListed(ClientContext &context, absl::FunctionRef<string()> name, absl::FunctionRef<void()> read);
 
 	static vector<reference<CatalogEntry>> GetAllEntries(ClientContext &context, CatalogType catalog_type);
 
@@ -586,6 +603,8 @@ private:
 	                                                           const reference_set_t<SchemaCatalogEntry> &schemas);
 
 	virtual void DropSchema(ClientContext &context, DropInfo &info) = 0;
+	DUCKDB_API virtual void AlterSchemaEntry(CatalogTransaction transaction, SchemaCatalogEntry &schema,
+	                                         AlterInfo &info);
 
 public:
 	template <class TARGET>

@@ -271,20 +271,22 @@ bool CatalogSet::AlterOwnership(CatalogTransaction transaction, ChangeOwnershipI
 	return true;
 }
 
-bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntry &old, const Identifier &new_name,
-                                     AlterInfo &alter_info, unique_lock<mutex> &read_lock) {
+bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntry &old, CatalogSet &target,
+                                     const Identifier &new_name, AlterInfo &alter_info, unique_lock<mutex> &read_lock,
+                                     unique_lock<mutex> &target_lock) {
 	auto &original_name = old.name;
 
 	auto &context = *transaction.context;
-	auto entry_value = map.GetEntry(new_name);
-	if (entry_value) {
-		auto &existing_entry = GetEntryForTransaction(transaction, *entry_value);
-		if (!existing_entry.deleted) {
-			// There exists an entry by this name that is not deleted
-			old.UndoAlter(context, alter_info);
-			throw CatalogException("Could not rename %s to %s: another entry with this name already exists!",
-			                       original_name, new_name);
+	auto entry_value = target.map.GetEntry(new_name);
+	const bool taken = entry_value ? !GetEntryForTransaction(transaction, *entry_value).deleted
+	                               : target.CreateDefaultEntry(transaction, new_name, target_lock);
+	if (taken) {
+		old.UndoAlter(context, alter_info);
+		if (&target != this) {
+			throw CatalogException::EntryAlreadyExists(old.type, new_name);
 		}
+		throw CatalogException("Could not rename %s to %s: another entry with this name already exists!", original_name,
+		                       new_name);
 	}
 
 	// Add a RENAMED_ENTRY before adding a DELETED_ENTRY, this makes it so that when this is committed
@@ -306,8 +308,8 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	auto renamed_node = make_uniq<InCatalogEntry>(CatalogType::RENAMED_ENTRY, catalog, new_name);
 	renamed_node->timestamp = transaction.GetTransactionId();
 	renamed_node->deleted = false;
-	renamed_node->set = this;
-	return CreateEntryInternal(transaction, new_name, std::move(renamed_node), read_lock);
+	renamed_node->set = &target;
+	return target.CreateEntryInternal(transaction, new_name, std::move(renamed_node), target_lock);
 }
 
 static unique_ptr<StorageLockKey> LockTableStorage(CatalogEntry &entry) {
@@ -330,42 +332,29 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	if (!alter_info.allow_internal && entry->internal) {
 		throw CatalogException("Cannot alter entry %s because it is an internal system entry", entry->name);
 	}
-
-	unique_ptr<CatalogEntry> value;
-	if (alter_info.type == AlterType::SET_COMMENT) {
-		// Copy the existing entry; we are only changing metadata here
-		if (!transaction.context) {
-			throw InternalException("Cannot AlterEntry::SET_COMMENT without client context");
-		}
-		value = entry->Copy(*transaction.context);
-		value->comment = alter_info.Cast<SetCommentInfo>().comment_value;
-	} else {
-		// Use the existing entry to create the altered entry
-		value = entry->AlterEntry(transaction, alter_info);
-		if (!value) {
-			// alter failed, but did not result in an error
-			return true;
-		}
-	}
 	auto table_lock = LockTableStorage(*entry);
 
-	// If this ALTER produced a new DuckTableEntry, refresh the LocalTableStorage's table_entry
-	// pointer so that commit-time Flush pushes an AppendInfo referencing the current DuckTableEntry.
-	if (transaction.context && value->type == CatalogType::TABLE_ENTRY) {
-		auto new_entry = value->Cast<TableCatalogEntry>().TryGetDuckTableEntry();
-		if (new_entry) {
-			auto &new_storage = new_entry->GetStorage();
-			auto lstorage = LocalStorage::Get(*transaction.context, new_storage.db).GetStorage(new_storage);
-			if (lstorage) {
-				lstorage->table_entry = new_entry;
-			}
-		}
+	// Use the existing entry to create the altered entry
+	auto value = entry->AlterEntry(transaction, alter_info);
+	if (!value) {
+		// alter failed, but did not result in an error
+		return true;
 	}
+	auto &target = alter_info.GetNewSchema()
+	                   ? value->ParentSchema(transaction).Cast<DuckSchemaEntry>().GetCatalogSet(value->type)
+	                   : *this;
 
 	// lock the catalog for writing
 	unique_lock<mutex> write_lock(catalog.GetWriteLock());
+	const bool renamed = &target != this || value->name != name;
 	// lock this catalog set to disallow reading
-	unique_lock<mutex> read_lock(catalog_lock);
+	unique_lock<mutex> read_lock(catalog_lock, std::defer_lock);
+	unique_lock<mutex> target_lock(target.catalog_lock, std::defer_lock);
+	if (&target != this) {
+		std::lock(read_lock, target_lock);
+	} else {
+		read_lock.lock();
+	}
 
 	// fetch the entry again before doing the modification
 	// this will catch any write-write conflicts between transactions
@@ -378,17 +367,18 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 
 	// Mark this entry as being created by this transaction
 	value->timestamp = transaction.GetTransactionId();
-	value->set = this;
+	value->set = &target;
 	// Preserve the oid across the alter: an altered entry is the same logical object as before
 	value->oid = entry->oid;
 
-	if (value->name != entry->name) {
-		if (!RenameEntryInternal(transaction, *entry, value->name, alter_info, read_lock)) {
+	if (renamed) {
+		if (!RenameEntryInternal(transaction, *entry, target, value->name, alter_info, read_lock,
+		                         &target != this ? target_lock : read_lock)) {
 			return false;
 		}
 	}
 	auto new_entry = value.get();
-	map.UpdateEntry(std::move(value));
+	target.map.UpdateEntry(std::move(value));
 
 	// push the old entry in the undo buffer for this transaction
 	unique_ptr<CatalogEntry> entry_to_destroy;
@@ -414,11 +404,12 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	}
 
 	// Update shared entry state only after the alter is installed and rollbackable.
-	if (new_entry->name != entry->name) {
-		new_entry->SetAsRoot();
-	}
+	new_entry->SetAsRoot(&transaction, entry);
 
 	read_lock.unlock();
+	if (target_lock.owns_lock()) {
+		target_lock.unlock();
+	}
 	write_lock.unlock();
 
 	// Check the dependency manager to verify that there are no conflicting dependencies with this alter
@@ -489,6 +480,9 @@ bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &nam
 		return false;
 	}
 	auto entry = GetEntry(transaction, name);
+	if (entry) {
+		entry->BeforeDrop(transaction);
+	}
 	{
 		auto table_lock = entry ? LockTableStorage(*entry) : nullptr;
 		lock_guard<mutex> write_lock(catalog.GetWriteLock());
@@ -500,8 +494,9 @@ bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &nam
 	if (entry) {
 		DropLocalStorage(transaction, *entry);
 		if (entry->type == CatalogType::TABLE_ENTRY) {
-			entry->ParentSchema().Cast<DuckSchemaEntry>().RemoveForeignKeyReferences(transaction,
-			                                                                         entry->Cast<TableCatalogEntry>());
+			entry->ParentSchema(transaction)
+			    .Cast<DuckSchemaEntry>()
+			    .RemoveForeignKeyReferences(transaction, entry->Cast<TableCatalogEntry>());
 		}
 	}
 	return true;
@@ -720,7 +715,7 @@ void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
 	entry.timestamp = timestamp;
 }
 
-void CatalogSet::Undo(CatalogEntry &entry) {
+void CatalogSet::Undo(CatalogTransaction transaction, CatalogEntry &entry) {
 	// entry has to be restored
 	// and entry->parent has to be removed ("rolled back")
 
@@ -733,7 +728,7 @@ void CatalogSet::Undo(CatalogEntry &entry) {
 
 	D_ASSERT(entry.name == to_be_removed_node.name);
 	if (!to_be_removed_node.HasParent()) {
-		to_be_removed_node.Child().SetAsRoot();
+		to_be_removed_node.Child().SetAsRoot(&transaction, nullptr);
 	}
 	map.DropEntry(to_be_removed_node);
 

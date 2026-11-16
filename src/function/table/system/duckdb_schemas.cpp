@@ -53,7 +53,7 @@ static unique_ptr<FunctionData> DuckDBSchemasBind(ClientContext &context, TableF
 	// the schema's own oid is in the column named oid
 	SystemCatalogIdentityColumns columns;
 	columns.schema_oid = "oid";
-	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types, columns);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBSchemasInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -107,9 +107,9 @@ void DuckDBSchemasFunction(ClientContext &context, TableFunctionInput &data_p, D
 		tags.Append(Value::MAP(entry.tags));
 		internal.Append(Value::BOOLEAN(entry.internal));
 		sql.Append(Value());
-		auto parent = entry.GetParentSchema();
+		auto &parent = entry.GetSchemaInfo()->parent;
 		if (parent) {
-			parent_schema.Append(Value(parent->name));
+			parent_schema.Append(Value(parent->Name()));
 			parent_schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(parent->oid)));
 		} else {
 			parent_schema.Append(Value());
@@ -129,6 +129,7 @@ void DuckDBSchemasFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction schemas("duckdb_schemas", {}, DuckDBSchemasFunction, DuckDBSchemasBind, DuckDBSchemasInit);
 	SystemCatalogScanner::RegisterPushdown(schemas);
 	schemas.get_metrics = DuckDBSchemasGetMetrics;
+	schemas.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	set.AddFunction(schemas);
 }
 

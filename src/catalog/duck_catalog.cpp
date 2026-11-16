@@ -95,6 +95,8 @@ void DuckCatalog::AlterSchema(CatalogTransaction transaction, SchemaCatalogEntry
 		throw NotImplementedException("SET (<options>) is not supported for DuckDB schemas");
 	case AlterSchemaType::RESET_SCHEMA_OPTIONS:
 		throw NotImplementedException("RESET (<options>) is not supported for DuckDB schemas");
+	case AlterSchemaType::RENAME_SCHEMA:
+		throw NotImplementedException("Altering schemas is not yet supported");
 	default:
 		throw InternalException("Unrecognized alter schema type!");
 	}

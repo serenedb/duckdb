@@ -1,13 +1,30 @@
 # name: test/sql/alter/drop_constraint.test
-# description: ALTER TABLE DROP CONSTRAINT reaches the unsupported transformer path
 # group: [alter]
 
 statement error
 ALTER TABLE t DROP CONSTRAINT pk;
 ----
-Not implemented Error: No support for that ALTER TABLE option yet!
+Catalog Error: Table with name t does not exist!
 
 statement error
 ALTER TABLE t DROP CONSTRAINT IF EXISTS pk CASCADE;
 ----
-Not implemented Error: No support for that ALTER TABLE option yet!
+Catalog Error: Table with name t does not exist!
+
+statement ok
+SET debug_verify_statement='reparse_statement';
+
+statement ok
+ALTER TABLE IF EXISTS t DROP CONSTRAINT pk;
+
+statement ok
+ALTER TABLE IF EXISTS t DROP CONSTRAINT IF EXISTS pk CASCADE;
+
+statement ok
+ALTER TABLE IF EXISTS t RENAME CONSTRAINT pk TO pk2;
+
+statement ok
+ALTER TABLE IF EXISTS t ENABLE REPLICA TRIGGER tr;
+
+statement ok
+ALTER TABLE IF EXISTS t DISABLE TRIGGER ALL;

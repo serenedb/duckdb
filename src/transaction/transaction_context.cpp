@@ -332,6 +332,7 @@ void TransactionContext::ClearTransaction() {
 	isolation_level = Settings::Get<DefaultTransactionIsolationSetting>(context);
 	SetCurrentTransaction(nullptr);
 	active_query_id = MAXIMUM_QUERY_ID;
+	ClearStatementDatabases();
 }
 
 idx_t TransactionContext::GetActiveQuery() {
@@ -352,6 +353,21 @@ void TransactionContext::SetActiveQuery(transaction_t query_number) {
 		throw InternalException("SetActiveQuery called without active transaction");
 	}
 	active_query_id = query_number;
+	ClearStatementDatabases();
+}
+
+vector<shared_ptr<AttachedDatabase>> &TransactionContext::GetStatementDatabases() {
+	lock_guard<mutex> guard(statement_databases_lock);
+	if (statement_databases.empty()) {
+		statement_databases = DatabaseManager::Get(context).GetDatabases(context);
+	}
+	return statement_databases;
+}
+
+void TransactionContext::ClearStatementDatabases() {
+	vector<shared_ptr<AttachedDatabase>> released;
+	lock_guard<mutex> guard(statement_databases_lock);
+	released.swap(statement_databases);
 }
 
 } // namespace duckdb
