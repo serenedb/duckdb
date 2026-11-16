@@ -350,7 +350,7 @@ TEST_CASE("Test that an inheriting connection starts with the search path of its
 	result = con.Query("SELECT current_database() || '.' || current_schema()");
 	REQUIRE(CHECK_COLUMN(result, 0, {"other_db.s"}));
 
-	REQUIRE_NO_FAIL(con.Query("SET search_path = 'memory.main'"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = memory.main"));
 	result = con.Query("SELECT * FROM sql_in_bind('SELECT current_setting(''search_path'')')");
 	REQUIRE(CHECK_COLUMN(result, 0, {"memory.main"}));
 	result = con.Query("SELECT * FROM sql_in_bind('SELECT i FROM tbl')");

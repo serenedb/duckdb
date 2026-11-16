@@ -1,0 +1,122 @@
+# name: test/sql/index/art/create_drop/test_art_partial_index_predicate.test
+# description: A partial index holds exactly the rows its predicate is true for
+# group: [create_drop]
+
+load {TEST_DIR}/test_art_partial_index_predicate.db
+
+statement ok
+CREATE TABLE t (a INTEGER, active BOOLEAN);
+
+statement ok
+INSERT INTO t VALUES (1, false), (1, false), (1, NULL), (1, true), (2, true);
+
+statement ok
+CREATE UNIQUE INDEX t_active ON t (a) WHERE active;
+
+statement ok
+INSERT INTO t VALUES (1, false), (2, NULL), (2, false);
+
+statement error
+INSERT INTO t VALUES (1, true);
+----
+<REGEX>:.*Constraint Error.*
+
+# updates move rows into and out of the index
+statement ok
+UPDATE t SET active = false WHERE a = 1 AND active;
+
+statement ok
+INSERT INTO t VALUES (1, true);
+
+statement error
+UPDATE t SET active = true WHERE a = 2;
+----
+<REGEX>:.*Constraint Error.*
+
+statement ok
+DELETE FROM t WHERE a = 1 AND active;
+
+statement ok
+INSERT INTO t VALUES (1, true);
+
+statement error
+CREATE UNIQUE INDEX t_all ON t (a);
+----
+<REGEX>:.*Constraint Error.*
+
+query I
+SELECT count(*) FROM t WHERE a = 1;
+----
+6
+
+query II
+SELECT a, count(*) FROM t WHERE active GROUP BY a ORDER BY a;
+----
+1	1
+2	1
+
+restart
+
+statement ok
+INSERT INTO t VALUES (1, false);
+
+statement error
+INSERT INTO t VALUES (1, true);
+----
+<REGEX>:.*Constraint Error.*
+
+statement ok
+ALTER TABLE t RENAME COLUMN active TO live;
+
+statement ok
+INSERT INTO t VALUES (2, false);
+
+statement error
+INSERT INTO t VALUES (2, true);
+----
+<REGEX>:.*Constraint Error.*
+
+restart
+
+statement ok
+INSERT INTO t VALUES (2, false);
+
+statement error
+INSERT INTO t VALUES (2, true);
+----
+<REGEX>:.*Constraint Error.*
+
+# the predicate is checked like a key
+statement error
+CREATE INDEX refused ON t (a) WHERE missing;
+----
+<REGEX>:.*Binder Error.*missing.*
+
+statement error
+CREATE INDEX refused ON t (a) WHERE a > random();
+----
+Index keys cannot contain expressions with side effects
+
+statement ok
+SET VARIABLE v = 5;
+
+statement error
+CREATE INDEX refused ON t (a) WHERE getvariable('v') = a;
+----
+Index keys cannot contain expressions with side effects
+
+statement ok
+CREATE MACRO above(x) AS x > 100;
+
+statement ok
+CREATE UNIQUE INDEX t_above ON t (a) WHERE above(a);
+
+statement error
+DROP MACRO above;
+----
+<REGEX>:.*Dependency Error.*
+
+statement error
+INSERT INTO t VALUES (101, false), (101, false);
+----
+<REGEX>:.*Constraint Error.*

@@ -1,0 +1,32 @@
+# name: test/sql/generated_columns/stored/copy.test
+# description: COPY FROM without a column list leaves stored generated columns out
+# group: [stored]
+
+statement ok
+CREATE TABLE t(s INTEGER GENERATED ALWAYS AS (a * 2) STORED, a INTEGER, v INTEGER GENERATED ALWAYS AS (b + 1) VIRTUAL, b INTEGER);
+
+statement ok
+COPY (SELECT * FROM (VALUES (1, 10), (2, 20)) t(a, b)) TO '{TEST_DIR}/stored_generated_columns.csv' (HEADER);
+
+query I
+COPY t FROM '{TEST_DIR}/stored_generated_columns.csv' (HEADER);
+----
+2
+
+query I
+COPY t(b, a) FROM '{TEST_DIR}/stored_generated_columns.csv' (HEADER);
+----
+2
+
+statement error
+COPY t(s, a) FROM '{TEST_DIR}/stored_generated_columns.csv' (HEADER);
+----
+Cannot insert into a generated column "s"
+
+query IIII
+SELECT * FROM t ORDER BY a;
+----
+2	1	11	10
+4	2	21	20
+20	10	2	1
+40	20	3	2

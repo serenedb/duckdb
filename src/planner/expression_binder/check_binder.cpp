@@ -64,7 +64,7 @@ BindResult CheckBinder::BindCheckColumn(ColumnRefExpression &colref) {
 		                      colref.ColumnNames()[0]);
 	}
 	auto &col = columns.GetColumn(colref.ColumnNames()[0]);
-	if (col.Generated()) {
+	if (col.Category() == TableColumnType::GENERATED_VIRTUAL) {
 		auto bound_expression = columns.SharedGeneratedExpression(col);
 		return BindExpression(bound_expression, 0, false);
 	}

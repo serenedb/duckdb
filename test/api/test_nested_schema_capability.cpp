@@ -161,7 +161,6 @@ TEST_CASE("Unsupported catalogs reject nested schemas", "[api][nested_schema]") 
 	    "DROP TABLE flat.a.b.t",
 	    "USE flat.a.b",
 	    "SET schema = 'flat.a.b'",
-	    "SET search_path = 'flat.a.b'",
 	    "SHOW TABLES FROM flat.a.b",
 	    "SELECT * FROM lakee.sales.t",
 	    "SELECT * FROM flat.a.b.c.t",

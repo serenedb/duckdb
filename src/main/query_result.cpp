@@ -205,13 +205,15 @@ void QueryResult::DeduplicateColumns(vector<string> &names) {
 }
 
 void QueryResult::DeduplicateColumns(vector<Identifier> &names,
-                                     const std::function<bool(const Identifier &)> &can_rename) {
+                                     const std::function<bool(const Identifier &)> &can_rename, bool case_sensitive) {
+	const IdentifierHashFunction hash(case_sensitive);
+	const IdentifierEquality same(case_sensitive);
 	// every original name is reserved up front, so a generated name never takes one a later column still needs
-	identifier_set_t taken_names;
+	identifier_set_t taken_names(0, hash, same);
 	for (auto &column_name : names) {
 		taken_names.insert(column_name);
 	}
-	identifier_set_t seen_names;
+	identifier_set_t seen_names(0, hash, same);
 	for (auto &column_name : names) {
 		if (seen_names.insert(column_name).second) {
 			// first occurrence - keeps its name

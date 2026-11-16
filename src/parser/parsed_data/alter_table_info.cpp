@@ -86,6 +86,54 @@ SetCommentInfo::SetCommentInfo() : AlterInfo(AlterType::SET_COMMENT) {
 }
 
 //===--------------------------------------------------------------------===//
+// SetSchemaInfo
+//===--------------------------------------------------------------------===//
+SetSchemaInfo::SetSchemaInfo(CatalogType entry_catalog_type, const AlterEntryData &data, Identifier new_schema_p)
+    : AlterInfo(AlterType::SET_SCHEMA, data.qualified_name, data.if_not_found), entry_catalog_type(entry_catalog_type),
+      new_schema(std::move(new_schema_p)) {
+}
+
+CatalogType SetSchemaInfo::GetCatalogType() const {
+	return entry_catalog_type;
+}
+
+vector<CatalogType> SetSchemaInfo::GetEntryLookupTypes() const {
+	switch (entry_catalog_type) {
+	case CatalogType::TABLE_ENTRY:
+		return {CatalogType::TABLE_ENTRY, CatalogType::SEQUENCE_ENTRY};
+	case CatalogType::MACRO_ENTRY:
+		return {CatalogType::MACRO_ENTRY, CatalogType::TABLE_MACRO_ENTRY};
+	default:
+		return {entry_catalog_type};
+	}
+}
+
+void SetSchemaInfo::SetResolvedEntryType(CatalogType type) {
+	entry_catalog_type = type;
+}
+
+unique_ptr<AlterInfo> SetSchemaInfo::Copy() const {
+	return make_uniq_base<AlterInfo, SetSchemaInfo>(entry_catalog_type, GetAlterEntryData(), new_schema);
+}
+
+string SetSchemaInfo::ToString() const {
+	string result = "ALTER ";
+	result += ParseInfo::TypeToString(entry_catalog_type);
+	result += " ";
+	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+		result += "IF EXISTS ";
+	}
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += " SET SCHEMA ";
+	result += SQLIdentifier(new_schema);
+	result += ";";
+	return result;
+}
+
+SetSchemaInfo::SetSchemaInfo() : AlterInfo(AlterType::SET_SCHEMA) {
+}
+
+//===--------------------------------------------------------------------===//
 // AlterTableInfo
 //===--------------------------------------------------------------------===//
 AlterTableInfo::AlterTableInfo(AlterTableType type) : AlterInfo(AlterType::ALTER_TABLE), alter_table_type(type) {
@@ -602,6 +650,98 @@ string RenameViewInfo::ToString() const {
 }
 
 //===--------------------------------------------------------------------===//
+// AlterIndexInfo
+//===--------------------------------------------------------------------===//
+AlterIndexInfo::AlterIndexInfo(AlterIndexType type) : AlterInfo(AlterType::ALTER_INDEX), alter_index_type(type) {
+}
+
+AlterIndexInfo::AlterIndexInfo(AlterIndexType type, const AlterEntryData &data)
+    : AlterInfo(AlterType::ALTER_INDEX, data.GetQualifiedName(), data.if_not_found), alter_index_type(type) {
+}
+AlterIndexInfo::~AlterIndexInfo() {
+}
+
+CatalogType AlterIndexInfo::GetCatalogType() const {
+	return CatalogType::INDEX_ENTRY;
+}
+
+//===--------------------------------------------------------------------===//
+// SetIndexOptionsInfo
+//===--------------------------------------------------------------------===//
+SetIndexOptionsInfo::SetIndexOptionsInfo() : AlterIndexInfo(AlterIndexType::SET_INDEX_OPTIONS) {
+}
+SetIndexOptionsInfo::SetIndexOptionsInfo(const AlterEntryData &data, case_insensitive_map_t<Value> options_p)
+    : AlterIndexInfo(AlterIndexType::SET_INDEX_OPTIONS, data), options(std::move(options_p)) {
+}
+SetIndexOptionsInfo::~SetIndexOptionsInfo() {
+}
+
+unique_ptr<AlterInfo> SetIndexOptionsInfo::Copy() const {
+	return make_uniq_base<AlterInfo, SetIndexOptionsInfo>(GetAlterEntryData(), options);
+}
+
+string SetIndexOptionsInfo::ToString() const {
+	string result = "";
+	result += "ALTER INDEX ";
+	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+		result += "IF EXISTS ";
+	}
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += " SET (";
+	idx_t i = 0;
+	for (auto &option : options) {
+		if (i > 0) {
+			result += ", ";
+		}
+		result += SQLString(option.first) + "=" + option.second.ToSQLString();
+		i++;
+	}
+	result += ");";
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// ResetIndexOptionsInfo
+//===--------------------------------------------------------------------===//
+ResetIndexOptionsInfo::ResetIndexOptionsInfo() : AlterIndexInfo(AlterIndexType::RESET_INDEX_OPTIONS) {
+}
+ResetIndexOptionsInfo::ResetIndexOptionsInfo(const AlterEntryData &data, identifier_set_t options_p)
+    : AlterIndexInfo(AlterIndexType::RESET_INDEX_OPTIONS, data), options(std::move(options_p)) {
+}
+ResetIndexOptionsInfo::~ResetIndexOptionsInfo() {
+}
+
+unique_ptr<AlterInfo> ResetIndexOptionsInfo::Copy() const {
+	identifier_set_t options_copy;
+	for (auto &option : options) {
+		options_copy.emplace(option);
+	}
+	auto result = make_uniq<ResetIndexOptionsInfo>(GetAlterEntryData(), options_copy);
+	result->values = values;
+	return std::move(result);
+}
+
+string ResetIndexOptionsInfo::ToString() const {
+	string result = "";
+	result += "ALTER INDEX ";
+	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+		result += "IF EXISTS ";
+	}
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += " RESET (";
+	idx_t i = 0;
+	for (auto &option : options) {
+		if (i > 0) {
+			result += ", ";
+		}
+		result += SQLString(option.GetIdentifierName());
+		i++;
+	}
+	result += ");";
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
 // AddConstraintInfo
 //===--------------------------------------------------------------------===//
 AddConstraintInfo::AddConstraintInfo() : AlterTableInfo(AlterTableType::ADD_CONSTRAINT) {
@@ -626,6 +766,125 @@ string AddConstraintInfo::ToString() const {
 	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	result += " ADD ";
 	result += constraint->ToString();
+	result += ";";
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// DropConstraintInfo
+//===--------------------------------------------------------------------===//
+DropConstraintInfo::DropConstraintInfo() : AlterTableInfo(AlterTableType::DROP_CONSTRAINT) {
+}
+
+DropConstraintInfo::DropConstraintInfo(AlterEntryData data, string constraint_name_p, bool if_constraint_not_found_p,
+                                       bool cascade_p)
+    : AlterTableInfo(AlterTableType::DROP_CONSTRAINT, std::move(data)), constraint_name(std::move(constraint_name_p)),
+      if_constraint_not_found(if_constraint_not_found_p), cascade(cascade_p) {
+}
+
+DropConstraintInfo::~DropConstraintInfo() {
+}
+
+unique_ptr<AlterInfo> DropConstraintInfo::Copy() const {
+	return make_uniq_base<AlterInfo, DropConstraintInfo>(GetAlterEntryData(), constraint_name, if_constraint_not_found,
+	                                                     cascade);
+}
+
+string DropConstraintInfo::ToString() const {
+	string result = "ALTER TABLE ";
+	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+		result += "IF EXISTS ";
+	}
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += " DROP CONSTRAINT ";
+	if (if_constraint_not_found) {
+		result += "IF EXISTS ";
+	}
+	result += SQLIdentifier(constraint_name);
+	if (cascade) {
+		result += " CASCADE";
+	}
+	result += ";";
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// RenameConstraintInfo
+//===--------------------------------------------------------------------===//
+RenameConstraintInfo::RenameConstraintInfo() : AlterTableInfo(AlterTableType::RENAME_CONSTRAINT) {
+}
+
+RenameConstraintInfo::RenameConstraintInfo(const AlterEntryData &data, string old_name_p, string new_name_p)
+    : AlterTableInfo(AlterTableType::RENAME_CONSTRAINT, data), old_name(std::move(old_name_p)),
+      new_name(std::move(new_name_p)) {
+}
+
+RenameConstraintInfo::~RenameConstraintInfo() {
+}
+
+unique_ptr<AlterInfo> RenameConstraintInfo::Copy() const {
+	return make_uniq_base<AlterInfo, RenameConstraintInfo>(GetAlterEntryData(), old_name, new_name);
+}
+
+string RenameConstraintInfo::ToString() const {
+	string result = "ALTER TABLE ";
+	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+		result += "IF EXISTS ";
+	}
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	result += " RENAME CONSTRAINT ";
+	result += SQLIdentifier(old_name);
+	result += " TO ";
+	result += SQLIdentifier(new_name);
+	result += ";";
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// SetTriggerFiringInfo
+//===--------------------------------------------------------------------===//
+SetTriggerFiringInfo::SetTriggerFiringInfo()
+    : AlterTableInfo(AlterTableType::SET_TRIGGER_FIRING), firing(TriggerFiring::ORIGIN) {
+}
+
+SetTriggerFiringInfo::SetTriggerFiringInfo(const AlterEntryData &data, Identifier trigger_name_p,
+                                           TriggerFiring firing_p)
+    : AlterTableInfo(AlterTableType::SET_TRIGGER_FIRING, data), trigger_name(std::move(trigger_name_p)),
+      firing(firing_p) {
+}
+
+SetTriggerFiringInfo::~SetTriggerFiringInfo() {
+}
+
+unique_ptr<AlterInfo> SetTriggerFiringInfo::Copy() const {
+	return make_uniq_base<AlterInfo, SetTriggerFiringInfo>(GetAlterEntryData(), trigger_name, firing);
+}
+
+string SetTriggerFiringInfo::ToString() const {
+	string result = "ALTER TABLE ";
+	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
+		result += "IF EXISTS ";
+	}
+	result += GetQualifiedName().ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
+	switch (firing) {
+	case TriggerFiring::ORIGIN:
+		result += " ENABLE TRIGGER ";
+		break;
+	case TriggerFiring::REPLICA:
+		result += " ENABLE REPLICA TRIGGER ";
+		break;
+	case TriggerFiring::ALWAYS:
+		result += " ENABLE ALWAYS TRIGGER ";
+		break;
+	case TriggerFiring::DISABLED:
+		result += " DISABLE TRIGGER ";
+		break;
+	}
+	if (trigger_name.empty()) {
+		result += "ALL";
+	} else {
+		result += SQLIdentifier(trigger_name);
+	}
 	result += ";";
 	return result;
 }
@@ -774,7 +1033,9 @@ unique_ptr<AlterInfo> ResetTableOptionsInfo::Copy() const {
 	for (auto &option : table_options) {
 		table_options_copy.emplace(option);
 	}
-	return make_uniq<ResetTableOptionsInfo>(GetAlterEntryData(), table_options_copy);
+	auto result = make_uniq<ResetTableOptionsInfo>(GetAlterEntryData(), table_options_copy);
+	result->values = values;
+	return std::move(result);
 }
 
 string ResetTableOptionsInfo::ToString() const {

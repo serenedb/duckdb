@@ -234,6 +234,37 @@ TEST_CASE("Test appender with generated column", "[appender]") {
 		REQUIRE(CHECK_COLUMN(result, 0, {Value("a")}));
 		REQUIRE(CHECK_COLUMN(result, 1, {Value("a")}));
 	}
+
+	SECTION("Insert into table with stored generated columns") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE seq"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl(s VARCHAR GENERATED ALWAYS AS (a || '!') STORED, a VARCHAR, "
+		                          "v VARCHAR GENERATED ALWAYS AS (b || '?') VIRTUAL, b VARCHAR DEFAULT 'b', "
+		                          "c INTEGER DEFAULT nextval('seq'))"));
+
+		Appender appender(con, "tbl");
+		appender.BeginRow();
+		appender.Append("x");
+		appender.AppendDefault();
+		string error;
+		try {
+			appender.AppendDefault();
+		} catch (std::exception &ex) {
+			error = ErrorData(ex).Message();
+		}
+		REQUIRE_THAT(error, Catch::Matchers::Contains("column \"c\""));
+		appender.Append(1);
+		appender.EndRow();
+		appender.AddColumn("b");
+		appender.AppendRow("y");
+		REQUIRE_NOTHROW(appender.Close());
+
+		auto result = con.Query("SELECT * FROM tbl ORDER BY a");
+		REQUIRE(CHECK_COLUMN(result, 0, {"x!", Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"x", Value()}));
+		REQUIRE(CHECK_COLUMN(result, 2, {"b?", "y?"}));
+		REQUIRE(CHECK_COLUMN(result, 3, {"b", "y"}));
+		REQUIRE(CHECK_COLUMN(result, 4, {1, 1}));
+	}
 }
 
 TEST_CASE("Test default value appender", "[appender]") {
@@ -990,7 +1021,7 @@ TEST_CASE("Test appender when the search path resolves into a read only database
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + dbdir + "' AS ro_attached (READ_ONLY)"));
 	// Keep memory.main as the default catalog so the name resolves into ro_attached via the search path.
-	REQUIRE_NO_FAIL(con.Query("SET search_path='memory.main,ro_attached.main'"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = memory.main, ro_attached.main"));
 
 	auto info = con.TableInfo("tbl");
 	REQUIRE(info);

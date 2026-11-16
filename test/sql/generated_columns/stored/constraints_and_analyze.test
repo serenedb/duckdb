@@ -1,0 +1,274 @@
+# name: test/sql/generated_columns/stored/constraints_and_analyze.test
+# description: Stored generated columns take constraints, compression types and statistics like the other stored columns
+# group: [stored]
+
+# also beside a virtual one
+statement ok
+CREATE TABLE n(a INTEGER, v INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL, s INTEGER GENERATED ALWAYS AS (a * 2) STORED NOT NULL);
+
+statement ok
+INSERT INTO n(a) VALUES (1), (2);
+
+statement error
+INSERT INTO n(a) VALUES (NULL);
+----
+NOT NULL constraint failed: n.s
+
+statement error
+UPDATE n SET a = NULL;
+----
+NOT NULL constraint failed: n.s
+
+statement error
+CREATE TABLE e(a INTEGER, v INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL NOT NULL);
+----
+Constraints on virtual generated columns are not supported
+
+statement ok
+CREATE TABLE q(a INTEGER, s INTEGER GENERATED ALWAYS AS (a % 10) STORED UNIQUE);
+
+statement ok
+INSERT INTO q(a) VALUES (1), (2);
+
+statement error
+INSERT INTO q(a) VALUES (11);
+----
+violates unique constraint
+
+statement ok
+CREATE TABLE z(a INTEGER, s INTEGER GENERATED ALWAYS AS (a + 1) STORED USING COMPRESSION uncompressed);
+
+statement ok
+INSERT INTO z(a) VALUES (1);
+
+query II
+SELECT * FROM z;
+----
+1	2
+
+statement ok
+ANALYZE n;
+
+statement ok
+ANALYZE n(s);
+
+statement ok
+VACUUM ANALYZE z;
+
+statement error
+ANALYZE n(v);
+----
+cannot vacuum or analyze generated column "v"
+
+# a CHECK reads the values the row stores
+statement ok
+CREATE TABLE k(a INTEGER, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, b INTEGER DEFAULT 1, CHECK (s < 100), CHECK (s + b > 0));
+
+statement ok
+INSERT INTO k(a) VALUES (1), (2);
+
+statement error
+INSERT INTO k(a) VALUES (50);
+----
+CHECK constraint failed
+
+statement error
+UPDATE k SET a = 50;
+----
+CHECK constraint failed
+
+statement error
+UPDATE k SET b = -3;
+----
+CHECK constraint failed
+
+statement ok
+UPDATE k SET b = -1;
+
+query III
+SELECT * FROM k ORDER BY a;
+----
+1	2	-1
+2	4	-1
+
+statement error
+ALTER TABLE k DROP COLUMN s;
+----
+Cannot drop column "s" because there is a CHECK constraint that depends on it
+
+statement ok
+CREATE TABLE kr(a INTEGER, r DOUBLE GENERATED ALWAYS AS (random()) STORED, c DOUBLE GENERATED ALWAYS AS (r) STORED, CHECK (r = c));
+
+statement ok
+INSERT INTO kr(a) SELECT i FROM range(3000) t(i);
+
+statement ok
+CREATE TABLE kd(a INTEGER, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, CHECK (s < 100));
+
+statement ok
+ALTER TABLE kd DROP COLUMN s;
+
+statement ok
+INSERT INTO kd VALUES (1000);
+
+# keys of several columns and keys added later
+statement ok
+CREATE TABLE p(a INTEGER, b INTEGER, s INTEGER GENERATED ALWAYS AS (a % 10) STORED, PRIMARY KEY (s, b));
+
+statement ok
+INSERT INTO p(a, b) VALUES (1, 1), (2, 1), (11, 2);
+
+statement error
+INSERT INTO p(a, b) VALUES (21, 1);
+----
+violates primary key constraint
+
+statement error
+UPDATE p SET a = 12 WHERE a = 1;
+----
+violates primary key constraint
+
+statement ok
+UPDATE p SET a = 13 WHERE a = 1;
+
+statement error
+ALTER TABLE p DROP COLUMN a CASCADE;
+----
+Cannot drop column "a" because it is referenced in primary key constraint
+
+statement ok
+CREATE TABLE added(a INTEGER, s INTEGER GENERATED ALWAYS AS (a % 10) STORED, t INTEGER GENERATED ALWAYS AS (a // 10) STORED);
+
+statement ok
+INSERT INTO added(a) VALUES (1), (12);
+
+statement ok
+ALTER TABLE added ADD PRIMARY KEY (s);
+
+statement ok
+ALTER TABLE added ADD UNIQUE (t);
+
+statement error
+INSERT INTO added(a) VALUES (22);
+----
+violates primary key constraint
+
+statement error
+INSERT INTO added(a) VALUES (13);
+----
+violates unique constraint
+
+# foreign keys from and to stored generated columns
+statement ok
+CREATE TABLE parent(a INTEGER, s INTEGER GENERATED ALWAYS AS (a * 10) STORED UNIQUE);
+
+statement ok
+CREATE TABLE child(b INTEGER, r INTEGER GENERATED ALWAYS AS (b + 5) STORED, FOREIGN KEY (r) REFERENCES parent(s));
+
+statement ok
+INSERT INTO parent(a) VALUES (1), (2);
+
+statement ok
+INSERT INTO child(b) VALUES (5);
+
+statement error
+INSERT INTO child(b) VALUES (6);
+----
+Violates foreign key constraint
+
+statement error
+UPDATE child SET b = 6;
+----
+Violates foreign key constraint
+
+statement ok
+UPDATE child SET b = 15;
+
+statement error
+DELETE FROM parent WHERE a = 2;
+----
+Violates foreign key constraint
+
+statement ok
+DELETE FROM parent WHERE a = 1;
+
+statement ok
+CREATE TABLE tree(id INTEGER PRIMARY KEY, b INTEGER, up INTEGER GENERATED ALWAYS AS (b) STORED, FOREIGN KEY (up) REFERENCES tree(id));
+
+statement error
+ALTER TABLE tree DROP COLUMN b CASCADE;
+----
+Cannot drop column "b" because there is a FOREIGN KEY constraint that depends on it
+
+# NOT NULL can be set and dropped
+statement ok
+CREATE TABLE nn(a INTEGER, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, v INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL);
+
+statement ok
+INSERT INTO nn(a) VALUES (1);
+
+statement ok
+ALTER TABLE nn ALTER s SET NOT NULL;
+
+statement error
+INSERT INTO nn(a) VALUES (NULL);
+----
+NOT NULL constraint failed: nn.s
+
+statement ok
+ALTER TABLE nn ALTER s DROP NOT NULL;
+
+statement ok
+INSERT INTO nn(a) VALUES (NULL);
+
+statement error
+ALTER TABLE nn ALTER s SET NOT NULL;
+----
+NOT NULL constraint failed: nn.s
+
+statement error
+ALTER TABLE nn ALTER v SET NOT NULL;
+----
+Unsupported constraint for generated column!
+
+# the new type of a column can be computed from them
+statement ok
+CREATE TABLE retyped(a INTEGER, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, v INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL, b INTEGER);
+
+statement ok
+INSERT INTO retyped(a, b) VALUES (1, 5);
+
+statement error
+ALTER TABLE retyped ALTER b TYPE VARCHAR USING 'v' || v;
+----
+Using generated columns in alter statement not supported
+
+statement ok
+ALTER TABLE retyped ALTER b TYPE VARCHAR USING 's' || s;
+
+query IIIT
+SELECT * FROM retyped;
+----
+1	2	2	s2
+
+# scans use their statistics and read only the fields a query needs
+statement ok
+CREATE TABLE scanned(a INTEGER, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, st STRUCT(x INTEGER, y INTEGER) GENERATED ALWAYS AS ({'x': a, 'y': a + 1}) STORED);
+
+statement ok
+INSERT INTO scanned(a) SELECT i FROM range(10) t(i);
+
+query II
+SELECT (stats(s)).min, (stats(s)).max FROM scanned LIMIT 1;
+----
+0	18
+
+query I
+SELECT sum(st.y) FROM scanned;
+----
+55
+
+query TT
+EXPLAIN SELECT st.y FROM scanned;
+----
+physical_plan	<REGEX>:.*SEQ_SCAN[^╰]*Projections:[^╰]*st[.]y.*

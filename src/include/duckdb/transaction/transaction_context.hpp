@@ -15,10 +15,13 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/parser/parsed_data/transaction_info.hpp"
 
 namespace duckdb {
 
+class AttachedDatabase;
 class ClientContext;
 class MetaTransaction;
 class Transaction;
@@ -75,6 +78,7 @@ public:
 	idx_t GetActiveQuery();
 	void ResetActiveQuery();
 	void SetActiveQuery(transaction_t query_number);
+	const vector<weak_ptr<AttachedDatabase>> &GetStatementDatabases();
 
 	void SetInvalidationPolicy(TransactionInvalidationPolicy new_invalidation_policy);
 	TransactionInvalidationPolicy GetInvalidationPolicy() {
@@ -105,8 +109,14 @@ private:
 	shared_ptr<MetaTransaction> current_transaction;
 	//! The query number of the query currently running on this connection (MAXIMUM_QUERY_ID if none)
 	atomic<transaction_t> active_query_id = MAXIMUM_QUERY_ID;
+	mutex statement_databases_lock;
+	//! Attached-database set frozen for the current statement, so repeated catalog
+	//! enumerations see one stable set even under concurrent ATTACH/DETACH.
+	//! Reset at each statement boundary in SetActiveQuery, lazy initialization.
+	vector<weak_ptr<AttachedDatabase>> statement_databases;
 	ErrorData autocheckpoint_error;
 
+	void ClearStatementDatabases();
 	void SetCurrentTransaction(shared_ptr<MetaTransaction> transaction);
 	shared_ptr<MetaTransaction> TakeCurrentTransaction();
 	shared_ptr<MetaTransaction> GetCurrentTransaction();

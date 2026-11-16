@@ -6,7 +6,7 @@ namespace duckdb {
 
 string SimilarCatalogEntry::GetQualifiedName(bool qualify_catalog, bool qualify_schema) const {
 	D_ASSERT(Found());
-	if (schema->GetParentSchema()) {
+	if (schema->GetSchemaInfo()->parent) {
 		return schema->GetQualifiedName(Identifier(name)).ToString();
 	}
 	string result;

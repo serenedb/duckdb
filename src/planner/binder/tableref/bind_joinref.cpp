@@ -20,6 +20,8 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 static unique_ptr<Expression> BindColumn(Binder &binder, ClientContext &context, const BindingAlias &alias,
@@ -123,12 +125,17 @@ BindingAlias Binder::RetrieveUsingBinding(Binder &current_binder, optional_ptr<U
 	return binding;
 }
 
-static vector<Identifier> RemoveDuplicateUsingColumns(const vector<Identifier> &using_columns) {
+static vector<Identifier> RemoveDuplicateUsingColumns(const vector<Identifier> &using_columns, const BindContext &left,
+                                                      const BindContext &right) {
 	vector<Identifier> result;
-	identifier_set_t handled_columns;
+	identifier_map_t<vector<reference<const Identifier>>> handled_columns;
 	for (auto &using_column : using_columns) {
-		if (handled_columns.find(using_column) == handled_columns.end()) {
-			handled_columns.insert(using_column);
+		auto &handled = handled_columns[using_column];
+		const bool different = absl::c_all_of(handled, [&](const Identifier &column) {
+			return left.TellsApart(column, using_column) || right.TellsApart(column, using_column);
+		});
+		if (different) {
+			handled.push_back(using_column);
 			result.push_back(using_column);
 		}
 	}
@@ -265,6 +272,12 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 					continue;
 				}
 			}
+			const Identifier right_name(
+			    right_using_binding ? right_using_binding->column_name.GetIdentifierName()
+			                        : right_binder.bind_context.GetActualColumnName(right_binding, column_name));
+			if (left_binder.bind_context.TellsApart(column_name, right_name)) {
+				continue;
+			}
 			extra_using_columns.push_back(column_name);
 		}
 		// no matching columns: PG treats NATURAL JOIN as cross join
@@ -286,7 +299,8 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	case JoinRefType::NEAREST:
 		throw InternalException("NEAREST BY should have been rewritten by BindNearestJoin");
 	}
-	extra_using_columns = RemoveDuplicateUsingColumns(extra_using_columns);
+	extra_using_columns =
+	    RemoveDuplicateUsingColumns(extra_using_columns, left_binder.bind_context, right_binder.bind_context);
 
 	if (!extra_using_columns.empty()) {
 		vector<optional_ptr<UsingColumnSet>> left_using_bindings;
@@ -314,6 +328,7 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 			BindingAlias right_binding;
 
 			auto set = make_uniq<UsingColumnSet>();
+			set->column_name = using_column;
 			auto &left_using_binding = left_using_bindings[i];
 			auto &right_using_binding = right_using_bindings[i];
 			left_binding = RetrieveUsingBinding(left_binder, left_using_binding, using_column, "left");

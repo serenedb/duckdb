@@ -6,6 +6,7 @@
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 
@@ -15,7 +16,7 @@ struct DuckDBCoordinateSystemsData : public GlobalTableFunctionState {
 	DuckDBCoordinateSystemsData() : offset(0) {
 	}
 
-	vector<reference<CoordinateSystemCatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	unordered_set<int64_t> oids;
 };
@@ -59,10 +60,9 @@ static unique_ptr<FunctionData> DuckDBCoordinateSystemsBind(ClientContext &conte
 static unique_ptr<GlobalTableFunctionState> DuckDBCoordinateSystemsInit(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBCoordinateSystemsData>();
-	auto schemas = Catalog::GetAllSchemas(context);
-	for (auto &schema : schemas) {
-		schema.get().Scan(context, CatalogType::COORDINATE_SYSTEM_ENTRY, [&](CatalogEntry &entry) {
-			result->entries.push_back(entry.Cast<CoordinateSystemCatalogEntry>());
+	for (auto &schema : Catalog::GetAllSchemas(context)) {
+		Catalog::ScanListedEntries(context, schema, CatalogType::COORDINATE_SYSTEM_ENTRY, [&](CatalogEntry &entry) {
+			result->entries.push_back(ListedCatalogEntry {schema, entry});
 		});
 	};
 	return std::move(result);
@@ -100,12 +100,14 @@ static void DuckDBCoordinateSystemsFunction(ClientContext &context, TableFunctio
 	auto &wkt2_2019 = output.data[9];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &crs_entry = data.entries[data.offset++].get();
+		auto &listed = data.entries[data.offset++];
+		auto &schema = listed.schema.get();
+		auto &crs_entry = listed.entry.get().Cast<CoordinateSystemCatalogEntry>();
 
-		database_name.Append(Value(crs_entry.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(crs_entry.catalog.GetOid())));
-		schema_name.Append(Value(crs_entry.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(crs_entry.schema.oid)));
+		database_name.Append(Value(schema.catalog.GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+		schema_name.Append(Value(schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 		int64_t oid = NumericCast<int64_t>(crs_entry.oid);
 		Value oid_val;
 		if (data.oids.find(oid) == data.oids.end()) {

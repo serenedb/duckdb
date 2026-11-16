@@ -170,7 +170,7 @@ SELECT * FROM lake.s3tablescatalog.salesdemo.parent_table;
 11
 
 statement ok
-SET search_path = 'lake.s3tablescatalog.salesdemo.retail,lake.retail';
+SET search_path = lake.s3tablescatalog.salesdemo.retail, lake.retail;
 
 query I
 SELECT * FROM widget_sales;
@@ -178,7 +178,7 @@ SELECT * FROM widget_sales;
 43
 
 statement ok
-SET search_path = 'lake.retail,lake.s3tablescatalog.salesdemo.retail';
+SET search_path = lake.retail, lake.s3tablescatalog.salesdemo.retail;
 
 query I
 SELECT * FROM widget_sales;
@@ -195,15 +195,19 @@ SET schema = 'lake.s3tablescatalog.missing.retail';
 ----
 No catalog + schema named
 
-statement error
-SET search_path = 'lake.retail,lake.s3tablescatalog.missing.retail';
-----
-No catalog + schema named
-
 query I
 SELECT current_setting('search_path');
 ----
-lake.retail,lake.s3tablescatalog.salesdemo.retail
+lake.retail, lake.s3tablescatalog.salesdemo.retail
+
+# an entry without a schema is skipped
+statement ok
+SET search_path = lake.s3tablescatalog.missing.retail, lake.s3tablescatalog.salesdemo.retail;
+
+query II
+SELECT id, current_schema() FROM widget_sales;
+----
+43	s3tablescatalog.salesdemo.retail
 
 # Quoted dots, commas and quotes remain part of a single identifier.
 statement ok
@@ -240,7 +244,7 @@ SELECT * FROM quoted_table;
 5
 
 statement ok
-SET search_path = 'lake."a.b"."c,d"."e""f",lake.retail';
+SET search_path = concat('lake."a.b"."c,d"."e""f",lake.retail');
 
 query I
 SELECT * FROM widget_sales;
@@ -290,7 +294,7 @@ DROP SCHEMA lake.s3tablescatalog.salesdemo CASCADE;
 query I
 SELECT current_schema();
 ----
-main
+NULL
 
 statement ok
 CREATE SCHEMA lake.s3tablescatalog.main;
@@ -304,7 +308,7 @@ DROP SCHEMA lake.s3tablescatalog.main;
 query I
 SELECT current_schema();
 ----
-main
+NULL
 
 statement ok
 RESET search_path;

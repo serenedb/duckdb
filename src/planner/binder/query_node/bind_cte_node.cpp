@@ -169,7 +169,8 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	}
 
 	// Rename columns if duplicate names are detected
-	QueryResult::DeduplicateColumns(names);
+	case_sensitive = parent_binder.IsCaseSensitive(names);
+	QueryResult::DeduplicateColumns(names, nullptr, case_sensitive);
 }
 
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement, bool continues_chain) {

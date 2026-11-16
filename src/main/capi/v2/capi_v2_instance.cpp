@@ -68,7 +68,7 @@ void CV2Instance::Attach(const string &path, const Identifier &name,
 			DBPathAndType::ExtractExtensionPrefix(info.path, options.db_type);
 		}
 		if (info.name.empty()) {
-			info.name = AttachedDatabase::ExtractDatabaseName(info.path, FileSystem::GetFileSystem(instance));
+			info.name = AttachedDatabase::ExtractDatabaseName(instance, info.path);
 		}
 		// The host opening a file is not external access: allow it the way the main database path is allowed.
 		if (options.db_type.empty() && !DBConfig::IsInMemoryDatabase(info.path.c_str()) &&

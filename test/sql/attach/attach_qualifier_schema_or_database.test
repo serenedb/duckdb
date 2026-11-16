@@ -93,7 +93,7 @@ statement ok
 CREATE TABLE x.s.t AS SELECT 2 AS k;
 
 statement ok
-SET search_path = 'x.s';
+SET search_path = x.s;
 
 query I
 SELECT * FROM x.t;

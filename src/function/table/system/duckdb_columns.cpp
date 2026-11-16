@@ -21,7 +21,7 @@ struct DuckDBColumnsData : public GlobalTableFunctionState {
 	DuckDBColumnsData() : offset(0), column_offset(0) {
 	}
 
-	vector<reference<CatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	atomic<idx_t> offset;
 	idx_t column_offset;
 	SystemCatalogScannerStats stats;
@@ -95,7 +95,7 @@ static unique_ptr<FunctionData> DuckDBColumnsBind(ClientContext &context, TableF
 	SystemCatalogIdentityColumns columns;
 	columns.entry_name = "table_name";
 	columns.entry_oid = "table_oid";
-	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types, columns);
 }
 
 static unique_ptr<GlobalTableFunctionState> DuckDBColumnsInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -124,7 +124,7 @@ public:
 	virtual bool IsGenerated(idx_t col) = 0;
 	virtual const Value GenerationExpression(idx_t col) = 0;
 
-	void WriteColumns(idx_t start_col, idx_t end_col, DataChunk &output);
+	void WriteColumns(const SchemaCatalogEntry &schema, idx_t start_col, idx_t end_col, DataChunk &output);
 };
 
 class TableColumnHelper : public ColumnHelper {
@@ -196,7 +196,11 @@ public:
 		if (view_columns) {
 			column_names = view_columns->names;
 			types = view_columns->types;
-			QueryResult::DeduplicateColumns(column_names);
+			// an explicit alias list names the view's columns, and it is not required to be unique
+			for (idx_t i = 0; i < column_names.size() && i < entry.aliases.size(); i++) {
+				column_names[i] = entry.aliases[i];
+			}
+			QueryResult::DeduplicateColumns(column_names, nullptr, entry.ParentCatalog().IsCaseSensitive());
 			bound_view = true;
 		} else {
 			// view is not bound - emit a single placeholder column
@@ -214,7 +218,7 @@ public:
 		if (types[0].id() == LogicalTypeId::INVALID) {
 			return Value();
 		}
-		return Value(col < entry.aliases.size() ? entry.aliases[col] : column_names[col]);
+		return Value(column_names[col]);
 	}
 	const LogicalType &ColumnType(idx_t col) override {
 		return types[col];
@@ -258,7 +262,7 @@ unique_ptr<ColumnHelper> ColumnHelper::Create(ClientContext &context, CatalogEnt
 	}
 }
 
-void ColumnHelper::WriteColumns(idx_t start_col, idx_t end_col, DataChunk &output) {
+void ColumnHelper::WriteColumns(const SchemaCatalogEntry &schema, idx_t start_col, idx_t end_col, DataChunk &output) {
 	// database_name, VARCHAR
 	auto &database_name = output.data[0];
 	// database_oid, BIGINT
@@ -305,10 +309,10 @@ void ColumnHelper::WriteColumns(idx_t start_col, idx_t end_col, DataChunk &outpu
 	for (idx_t i = start_col; i < end_col; i++) {
 		auto &entry = Entry();
 
-		database_name.Append(Value(entry.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(entry.catalog.GetOid())));
-		schema_name.Append(Value(entry.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(entry.schema.oid)));
+		database_name.Append(Value(schema.catalog.GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+		schema_name.Append(Value(schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 		table_name.Append(Value(entry.name));
 		table_oid.Append(Value::BIGINT(NumericCast<int64_t>(entry.oid)));
 		column_name.Append(ColumnName(i));
@@ -396,13 +400,14 @@ static void DuckDBColumnsFunction(ClientContext &context, TableFunctionInput &da
 	idx_t column_offset = data.column_offset;
 	idx_t index = 0;
 	while (next < data.entries.size() && index < STANDARD_VECTOR_SIZE) {
-		auto column_helper = ColumnHelper::Create(context, data.entries[next].get());
+		auto &listed = data.entries[next];
+		auto column_helper = ColumnHelper::Create(context, listed.entry);
 		idx_t columns = column_helper->NumColumns();
 
 		// Check to see if we are going to exceed the maximum index for a DataChunk
 		if (index + (columns - column_offset) > STANDARD_VECTOR_SIZE) {
 			idx_t column_limit = column_offset + (STANDARD_VECTOR_SIZE - index);
-			column_helper->WriteColumns(column_offset, column_limit, output);
+			column_helper->WriteColumns(listed.schema, column_offset, column_limit, output);
 
 			// Make the current column limit the column offset when we process the next chunk
 			column_offset = column_limit;
@@ -410,7 +415,7 @@ static void DuckDBColumnsFunction(ClientContext &context, TableFunctionInput &da
 		} else {
 			// Otherwise, write all of the columns from the current relation and
 			// then move on to the next one.
-			column_helper->WriteColumns(column_offset, columns, output);
+			column_helper->WriteColumns(listed.schema, column_offset, columns, output);
 			index += columns - column_offset;
 			next++;
 			column_offset = 0;
@@ -439,6 +444,7 @@ void DuckDBColumnsFun::RegisterFunction(BuiltinFunctions &set) {
 	SystemCatalogScanner::RegisterPushdown(columns);
 	columns.get_metrics = DuckDBColumnsGetMetrics;
 	columns.table_scan_progress = DuckDBColumnsProgress;
+	columns.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	set.AddFunction(columns);
 }
 

@@ -116,6 +116,27 @@ ALTER VIEW test_view RENAME TO test_view_2
 statement ok
 ALTER VIEW test_view_2 RENAME TO test_view
 
+# Tables and views can be commented on by each other's name
+statement ok
+COMMENT ON VIEW test_table IS 'a table'
+
+statement ok
+COMMENT ON TABLE test_view IS 'a view'
+
+query I
+select comment from duckdb_tables() where table_name='test_table'
+union all select comment from duckdb_views() where view_name='test_view'
+order by all;
+----
+a table
+a view
+
+statement ok
+COMMENT ON TABLE test_table IS NULL
+
+statement ok
+COMMENT ON VIEW test_view IS 'very gezellige view'
+
 restart
 
 query I

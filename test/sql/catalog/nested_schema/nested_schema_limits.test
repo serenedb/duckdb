@@ -19,7 +19,7 @@ statement ok
 USE s1.s2;
 
 statement ok
-SET search_path='s1.s2';
+SET search_path=s1.s2;
 
 query I
 SELECT * FROM t;

@@ -148,7 +148,7 @@ statement ok
 USE db2;
 
 statement ok
-SET search_path='s1,s2';
+SET search_path=s1, s2;
 
 statement ok
 CREATE TABLE u AS SELECT 42 AS n;

@@ -12,6 +12,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -2521,8 +2522,55 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 }
 
 void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
-                                             const BoundConstraint &constraint) {
+                                             const BoundConstraint &constraint,
+                                             optional_ptr<ExpressionExecutor> check_executor) {
 	if (total_rows == 0) {
+		return;
+	}
+
+	if (constraint.type == ConstraintType::CHECK) {
+		// Scan every column so the bound CHECK expression's column references line up with the
+		// chunk, then evaluate it over the existing rows -- the validation SET NOT NULL performs,
+		// generalized to CHECK so ALTER TABLE ... ADD CHECK rejects pre-existing violators.
+		auto &check = constraint.Cast<BoundCheckConstraint>();
+		D_ASSERT(check_executor);
+
+		vector<StorageIndex> column_ids;
+		for (idx_t i = 0; i < types.size(); i++) {
+			column_ids.emplace_back(i);
+		}
+		DataChunk scan_chunk;
+		scan_chunk.Initialize(GetAllocator(), types);
+
+		CreateIndexScanState state;
+		state.Initialize(column_ids, nullptr);
+		InitializeScan(context, state.table_state, column_ids, nullptr);
+		InitializeCreateIndexScan(state);
+
+		auto &transaction_manager = DuckTransactionManager::Get(parent.db);
+		TransactionData constraint_visibility(transaction.GetTransactionId(),
+		                                      VisibilityBound::Through(transaction_manager.GetLastCommit()));
+		ScanOptions scan_options(constraint_visibility);
+		scan_options.insert_type = InsertedScanType::ALL_ROWS;
+		scan_options.update_type = UpdateScanType::ALLOW_OWN_UPDATES;
+		DataChunk result_chunk;
+		result_chunk.Initialize(GetAllocator(), {LogicalType::INTEGER});
+		auto &result = result_chunk.data[0];
+		while (true) {
+			scan_chunk.Reset();
+			state.table_state.Scan(scan_options, scan_chunk, state.segment_lock);
+			if (scan_chunk.size() == 0) {
+				break;
+			}
+			result_chunk.Reset();
+			check_executor->ExecuteExpression(scan_chunk, result);
+			for (auto entry : result.Values<int32_t>()) {
+				if (entry.IsValid() && entry.GetValue() == 0) {
+					throw ConstraintException("CHECK constraint failed on table %s with expression %s",
+					                          info->GetTableName(), check.source.ToString());
+				}
+			}
+		}
 		return;
 	}
 
@@ -2550,7 +2598,7 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 	                                      VisibilityBound::Through(transaction_manager.GetLastCommit()));
 	ScanOptions scan_options(constraint_visibility);
 	scan_options.insert_type = InsertedScanType::ALL_ROWS;
-	scan_options.update_type = UpdateScanType::DISALLOW_UPDATES;
+	scan_options.update_type = UpdateScanType::ALLOW_OWN_UPDATES;
 	while (true) {
 		scan_chunk.Reset();
 		state.table_state.Scan(scan_options, scan_chunk, state.segment_lock);

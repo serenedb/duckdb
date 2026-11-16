@@ -18,6 +18,8 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/common/enum_util.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 struct SetOpAliasGatherer {
@@ -83,8 +85,10 @@ void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const v
 	// create new reorder index
 	if (setop_type == SetOperationType::UNION_BY_NAME) {
 		auto &setop_names = stmt_names;
+		const bool case_sensitive = DifferOnlyInCase(setop_names);
 		// for UNION BY NAME - create a new re-order index
-		identifier_map_t<idx_t> reorder_map;
+		identifier_map_t<idx_t> reorder_map(0, IdentifierHashFunction(case_sensitive),
+		                                    IdentifierEquality(case_sensitive));
 		for (idx_t col_idx = 0; col_idx < setop_names.size(); ++col_idx) {
 			reorder_map[setop_names[col_idx]] = reorder_idx[col_idx];
 		}
@@ -120,10 +124,17 @@ static void GatherAliases(BoundSetOperationNode &root, vector<BoundStatement> &c
 	gatherer.GatherSetOpAliases(root.setop_type, root.names, child_statements, reorder_idx);
 }
 
+static bool ChildIsCaseSensitive(Binder &binder, const vector<BoundStatement> &children) {
+	return absl::c_any_of(children, [&](const BoundStatement &child) { return binder.IsCaseSensitive(child.names); });
+}
+
 void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 	D_ASSERT(result.setop_type == SetOperationType::UNION_BY_NAME);
+	const bool case_sensitive = ChildIsCaseSensitive(*this, result.bound_children);
+	const IdentifierHashFunction name_hash(case_sensitive);
+	const IdentifierEquality same_name(case_sensitive);
 	vector<identifier_map_t<ProjectionIndex>> node_name_maps;
-	identifier_set_t global_name_set;
+	identifier_set_t global_name_set(0, name_hash, same_name);
 
 	// Build a name_map to use to check if a name exists
 	// We throw a binder exception if two same name in the SELECT list
@@ -132,10 +143,11 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 		auto &child_names = child.names;
 		// `?column?` is the placeholder for a column the user did not name, so several of them are not a
 		// duplicate-name conflict: they only need distinct keys to line up positionally
-		QueryResult::DeduplicateColumns(child_names, [](const Identifier &name) {
-			return name.GetIdentifierName() == BaseExpression::ANONYMOUS_COLUMN_NAME;
-		});
-		identifier_map_t<ProjectionIndex> node_name_map;
+		QueryResult::DeduplicateColumns(
+		    child_names,
+		    [](const Identifier &name) { return name.GetIdentifierName() == BaseExpression::ANONYMOUS_COLUMN_NAME; },
+		    case_sensitive);
+		identifier_map_t<ProjectionIndex> node_name_map(0, name_hash, same_name);
 		for (idx_t i = 0; i < child_names.size(); ++i) {
 			auto &col_name = child_names[i];
 			if (node_name_map.find(col_name) != node_name_map.end()) {
@@ -426,6 +438,7 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		vector<reference<Binder>> binders;
 		if (ModifiersReferenceColumns(statement)) {
 			GatherSetOpBinders(result.bound_children, result.child_binders, binders);
+			bind_state.SetCaseSensitiveAliases(ChildIsCaseSensitive(*this, result.bound_children));
 			GatherAliases(result, result.bound_children, bind_state);
 		} else {
 			binders.push_back(*result.child_binders[0]);

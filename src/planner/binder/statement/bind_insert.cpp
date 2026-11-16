@@ -27,6 +27,8 @@
 #include "duckdb/planner/expression_binder/update_binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/planner/expression/bound_default_expression.hpp"
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
@@ -41,6 +43,8 @@
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 void Binder::CheckInsertColumnCountMismatch(idx_t expected_columns, idx_t result_columns, bool columns_provided,
@@ -54,19 +58,12 @@ void Binder::CheckInsertColumnCountMismatch(idx_t expected_columns, idx_t result
 	}
 }
 
-unique_ptr<ParsedExpression> ExpandDefaultExpression(const ColumnDefinition &column) {
-	if (column.HasDefaultValue()) {
-		return column.DefaultValue().Copy();
-	} else {
-		return ConstantExpression::FromValue(Value(column.Type()));
-	}
-}
-
-void Binder::TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const ColumnDefinition &column) {
+void Binder::TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const TableCatalogEntry &table,
+                                         const ColumnDefinition &column) {
 	if (expr->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
 		return;
 	}
-	expr = ExpandDefaultExpression(column);
+	expr = Binder::QualifiedDefaultValue(context, table, column);
 }
 
 void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
@@ -81,6 +78,7 @@ void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry 
 	auto &expr_list = values_list->Cast<ExpressionListRef>();
 	expr_list.expected_types.resize(expected_columns);
 	expr_list.expected_names.resize(expected_columns);
+	expr_list.case_sensitive_names = table.GetColumns().IsCaseSensitive();
 
 	D_ASSERT(!expr_list.values.empty());
 	CheckInsertColumnCountMismatch(expected_columns, expr_list.values[0].size(), !node.columns.empty(), table.name);
@@ -95,11 +93,78 @@ void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry 
 		expr_list.expected_types[col_idx] = table.GetExpectedTypeForInsert(column);
 		expr_list.expected_names[col_idx] = column.Name();
 
-		// now replace any DEFAULT values with the corresponding default expression
+		// A generated column only accepts DEFAULT (its value is computed, not stored); anything else is an error,
+		// matching PostgreSQL. Otherwise, replace any DEFAULT with the column's default expression.
+		unique_ptr<ParsedExpression> default_value;
 		for (idx_t list_idx = 0; list_idx < expr_list.values.size(); list_idx++) {
-			TryReplaceDefaultExpression(expr_list.values[list_idx][col_idx], column);
+			auto &value = expr_list.values[list_idx][col_idx];
+			if (value->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
+				if (column.Generated()) {
+					throw BinderException("Cannot insert a non-DEFAULT value into generated column \"%s\"",
+					                      column.Name().GetIdentifierName());
+				}
+				continue;
+			}
+			if (!default_value) {
+				default_value = QualifiedDefaultValue(context, table, column);
+			}
+			value = default_value->Copy();
 		}
 	}
+}
+
+void Binder::BindStoredGeneratedColumns(
+    TableCatalogEntry &table, optional_ptr<const logical_index_set_t> changed,
+    absl::FunctionRef<unique_ptr<Expression>(const ColumnDefinition &)> read,
+    absl::FunctionRef<void(const ColumnDefinition &, unique_ptr<Expression>)> assign, bool inline_stored) {
+	auto &columns = table.GetColumns();
+	if (!columns.HasStoredGeneratedColumns()) {
+		return;
+	}
+	auto generated = columns.GeneratedColumns(changed);
+	std::erase_if(generated, [&](LogicalIndex index) {
+		return columns.GetColumn(index).Category() != TableColumnType::GENERATED_STORED;
+	});
+	if (generated.empty()) {
+		return;
+	}
+	vector<Identifier> names;
+	names.reserve(columns.LogicalColumnCount());
+	for (auto &col : columns.Logical()) {
+		names.push_back(col.Name());
+	}
+	vector<ColumnIndex> read_columns;
+	const auto column_index = GenerateTableIndex();
+	auto generated_binder = CreateTableBinder(context, table.ParentSchema(context), this);
+	generated_binder->bind_context.AddBaseTable(column_index, table.name, names, columns.GetColumnTypes(), read_columns,
+	                                            table, false);
+	ExpressionBinder generated_expr_binder(*generated_binder, context);
+	for (auto index : generated) {
+		auto &col = columns.GetColumn(index);
+		auto generated_expr =
+		    QualifyTableExpression(context, table, columns.SharedGeneratedExpression(col, inline_stored));
+		if (inline_stored) {
+			ExpandStoredGeneratedExpression(generated_expr, table);
+		}
+		auto bound = generated_expr_binder.Bind(generated_expr);
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    bound, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &child) {
+			    if (colref.Binding().table_index == column_index) {
+				    auto &read_column = read_columns[colref.Binding().column_index];
+				    child = read(columns.GetColumn(LogicalIndex(read_column.GetPrimaryIndex())));
+			    }
+		    });
+		assign(col, BoundCastExpression::AddCastToType(context, std::move(bound), col.Type()));
+	}
+}
+
+void Binder::ComputeStoredGeneratedColumns(TableCatalogEntry &table, vector<unique_ptr<Expression>> &column_values) {
+	BindStoredGeneratedColumns(
+	    table, nullptr, [&](const ColumnDefinition &column) { return column_values[column.StorageOid()]->Copy(); },
+	    [&](const ColumnDefinition &column, unique_ptr<Expression> value) {
+		    column_values[column.StorageOid()] = std::move(value);
+	    },
+	    true);
 }
 
 unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert,
@@ -108,14 +173,14 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
                                                            const vector<LogicalType> &source_types) {
 	auto &table = insert.table;
 	auto source_bindings = root->GetColumnBindings();
-	vector<unique_ptr<Expression>> select_list;
-	for (auto &col : table.GetColumns().Physical()) {
+
+	// Compute one non-generated physical column: the user value (reordered from the source) or, when unmapped,
+	// its DEFAULT expression. Both are logical-safe (column refs / constants).
+	auto bind_base_column = [&](const ColumnDefinition &col) -> unique_ptr<Expression> {
 		auto storage_idx = col.StorageOid();
 		auto mapped_index = column_index_map.empty() ? storage_idx : column_index_map[col.Physical()];
 		if (mapped_index == DConstants::INVALID_INDEX) {
-			// Push default value
-			select_list.push_back(std::move(insert.bound_defaults[storage_idx]));
-			continue;
+			return std::move(insert.bound_defaults[storage_idx]);
 		}
 		auto &original_type = source_types[mapped_index];
 		auto source_binding = source_bindings[mapped_index];
@@ -124,8 +189,29 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
 		if (!expression->HasQueryLocation() && root->type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			expression->SetQueryLocation(root->expressions[mapped_index]->GetQueryLocation());
 		}
-		select_list.push_back(std::move(expression));
+		return expression;
+	};
+
+	// Fill each non-generated physical column's value; stored generated columns are computed from those.
+	const auto projection_index = GenerateTableIndex();
+	vector<unique_ptr<Expression>> select_list(table.GetColumns().PhysicalColumnCount());
+	idx_t idx = 0;
+	for (auto &col : table.GetColumns().Physical()) {
+		if (col.Category() != TableColumnType::GENERATED_STORED) {
+			select_list[idx] = bind_base_column(col);
+		}
+		idx++;
 	}
+	BindStoredGeneratedColumns(
+	    table, nullptr,
+	    [&](const ColumnDefinition &column) -> unique_ptr<Expression> {
+		    const auto position = column.StorageOid();
+		    return make_uniq<BoundColumnRefExpression>(select_list[position]->GetReturnType(),
+		                                               ColumnBinding(projection_index, ProjectionIndex(position)));
+	    },
+	    [&](const ColumnDefinition &column, unique_ptr<Expression> value) {
+		    select_list[column.StorageOid()] = std::move(value);
+	    });
 
 	bool can_inline_projection = root->type == LogicalOperatorType::LOGICAL_PROJECTION;
 	if (can_inline_projection) {
@@ -153,9 +239,9 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
 		root = std::move(child_projection.children[0]);
 	}
 
-	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(select_list));
+	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(select_list));
 	projection->AddChild(std::move(root));
-	return std::move(projection);
+	return StageProjection(std::move(projection));
 }
 
 void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name,
@@ -261,7 +347,7 @@ unique_ptr<UpdateSetInfo> CreateSetInfoForReplace(TableCatalogEntry &table, Inse
 	if (insert.columns.empty()) {
 		for (auto &column : column_list.Physical()) {
 			// FIXME: can these column names be aliased somehow?
-			if (conflict_columns.count(column.Physical().index)) {
+			if (column.Generated() || conflict_columns.count(column.Physical().index)) {
 				continue;
 			}
 			columns.emplace_back(column.Name());
@@ -270,7 +356,7 @@ unique_ptr<UpdateSetInfo> CreateSetInfoForReplace(TableCatalogEntry &table, Inse
 		// a list of columns was explicitly supplied, only update those
 		for (auto &name : insert.columns) {
 			auto &column = column_list.GetColumn(name);
-			if (conflict_columns.count(column.Physical().index)) {
+			if (column.Generated() || conflict_columns.count(column.Physical().index)) {
 				continue;
 			}
 			columns.push_back(name);
@@ -292,7 +378,9 @@ void Binder::BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &
 		// insertion statement specifies column list
 
 		// create a mapping of (list index) -> (column index)
-		identifier_map_t<idx_t> column_name_map;
+		const auto case_sensitive = table.GetColumns().IsCaseSensitive();
+		identifier_map_t<idx_t> column_name_map(0, IdentifierHashFunction(case_sensitive),
+		                                        IdentifierEquality(case_sensitive));
 		for (idx_t i = 0; i < columns.size(); i++) {
 			auto entry = column_name_map.insert(make_pair(columns[i], i));
 			if (!entry.second) {
@@ -303,9 +391,10 @@ void Binder::BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &
 				throw BinderException("Cannot explicitly insert values into rowid column");
 			}
 			auto &col = table.GetColumn(column_index);
-			if (col.Generated()) {
-				throw BinderException("Cannot insert into a generated column");
-			}
+			// A generated column may be named (PostgreSQL allows it, but only with
+			// DEFAULT). The VALUES binder enforces DEFAULT-only, and an INSERT ...
+			// SELECT that names a generated column is rejected by the caller. The
+			// value is then computed by the defaults/generated projection.
 			expected_types.push_back(col.Type());
 			named_column_map.push_back(column_index);
 		}
@@ -325,6 +414,23 @@ void Binder::BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &
 		for (auto &col : table.GetColumns().Physical()) {
 			named_column_map.push_back(col.Logical());
 			expected_types.push_back(col.Type());
+		}
+	}
+}
+
+static void CheckSelectTargets(const InsertQueryNode &node, optional_ptr<ExpressionListRef> values_list,
+                               const TableCatalogEntry &table, const vector<LogicalIndex> &named_column_map) {
+	// An INSERT ... SELECT supplies a value for every targeted column, so naming a
+	// generated column there is not allowed -- a generated column only accepts
+	// DEFAULT (handled by the VALUES binder). Matches PostgreSQL. A VALUES insert
+	// is also carried on select_statement, so exclude it via values_list.
+	if (!node.select_statement || values_list) {
+		return;
+	}
+	for (auto &col_idx : named_column_map) {
+		auto &col = table.GetColumn(col_idx);
+		if (col.Generated()) {
+			throw BinderException("Cannot insert into a generated column \"%s\"", col.Name().GetIdentifierName());
 		}
 	}
 }
@@ -496,6 +602,7 @@ unique_ptr<MergeIntoStatement> Binder::GenerateMergeInto(InsertQueryNode &node, 
 		physical_index_vector_t<idx_t> column_index_map;
 		BindInsertColumnList(table, node.columns, node.default_values, named_column_map, expected_types,
 		                     column_index_map);
+		CheckSelectTargets(node, values_list, table, named_column_map);
 	}
 	// expand any default values
 	if (values_list) {
@@ -546,11 +653,7 @@ unique_ptr<MergeIntoStatement> Binder::GenerateMergeInto(InsertQueryNode &node, 
 				unique_ptr<ParsedExpression> expr;
 				if (set_columns.find(name) == set_columns.end()) {
 					// column is not specified - at the default value
-					if (column.HasDefaultValue()) {
-						expr = column.DefaultValue().Copy();
-					} else {
-						expr = ConstantExpression::FromValue(Value(column.Type()));
-					}
+					expr = Binder::QualifiedDefaultValue(context, table, column);
 				} else {
 					// column is specified - add a reference to it
 					expr = make_uniq<ColumnRefExpression>(name);
@@ -702,6 +805,12 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		                      table.ParentCatalog().GetName());
 	}
 
+	// SereneDB fork: a zero-physical-column table (CREATE TABLE t();) has no columns to
+	// materialize a row into, so INSERT ... DEFAULT VALUES is rejected here (PostgreSQL allows it).
+	if (node.default_values && table.GetColumns().PhysicalColumnCount() == 0) {
+		throw NotImplementedException("cannot insert into table %s with no columns", table.name);
+	}
+
 	if (auto expanded = TryExpandTriggers(node, table, TriggerEventType::INSERT_EVENT)) {
 		return std::move(*expanded);
 	}
@@ -749,10 +858,10 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	BindInsertColumnList(table, node.columns, node.default_values, named_column_map, insert->expected_types,
 	                     column_index_map);
 
+	CheckSelectTargets(node, values_list, table, named_column_map);
+
 	// bind the default values
-	auto &catalog_name = table.ParentCatalog().GetName();
-	BindDefaultValues(table.GetColumns(), insert->bound_defaults, catalog_name.GetIdentifierName(),
-	                  table.ParentSchema().GetSchemaPath());
+	BindDefaultValues(table.GetColumns(), insert->bound_defaults, table.ParentSchema(context));
 	insert->bound_constraints = BindConstraints(table);
 	if (!node.select_statement && !node.default_values) {
 		result.plan = std::move(insert);

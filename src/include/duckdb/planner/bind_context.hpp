@@ -32,6 +32,7 @@ class TableCatalogEntry;
 class TableFunctionCatalogEntry;
 
 struct UsingColumnSet {
+	Identifier column_name;
 	BindingAlias primary_binding;
 	vector<BindingAlias> bindings;
 };
@@ -97,6 +98,8 @@ public:
 
 	void GetTypesAndNames(vector<Identifier> &result_names, vector<LogicalType> &result_types);
 	vector<Identifier> GetStarColumnNames();
+	bool TellsApart(const Identifier &left, const Identifier &right) const;
+	bool TellsApart(const ColumnRefExpression &colref, const Identifier &name) const;
 
 	//! Adds a base table with the given alias to the BindContext.
 	void AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
@@ -111,7 +114,8 @@ public:
 	//! Adds a call to a table function with the given alias to the BindContext.
 	void AddTableFunction(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
 	                      const vector<LogicalType> &types, vector<ColumnIndex> &bound_column_ids,
-	                      optional_ptr<StandardEntry> entry, virtual_column_map_t virtual_columns);
+	                      optional_ptr<StandardEntry> entry, virtual_column_map_t virtual_columns,
+	                      vector<column_t> row_id_columns = {});
 	//! Adds a table view with a given alias to the BindContext.
 	void AddView(TableIndex index, const Identifier &alias, SubqueryRef &ref, BoundStatement &subquery,
 	             ViewCatalogEntry &view);
@@ -124,7 +128,7 @@ public:
 	                     const vector<LogicalType> &types, StandardEntry &entry);
 	//! Adds a base table with the given alias to the BindContext.
 	void AddGenericBinding(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
-	                       const vector<LogicalType> &types);
+	                       const vector<LogicalType> &types, bool case_sensitive = false);
 
 	//! Registers an alternative name for a column of the binding with the given index
 	//! The alias can be bound like a regular column, but is not emitted by *
@@ -145,7 +149,7 @@ public:
 	//! column sets with the same name) throw an exception.
 	optional_ptr<UsingColumnSet> GetUsingBinding(const Identifier &column_name);
 	//! Returns any using column set for the given column name, or nullptr if there is none
-	optional_ptr<UsingColumnSet> GetUsingBinding(const Identifier &column_name, const BindingAlias &binding);
+	optional_ptr<UsingColumnSet> GetUsingBinding(const Identifier &column_name, Binding &binding);
 	//! Erase a using binding from the set of using bindings
 	void RemoveUsingBinding(const Identifier &column_name, UsingColumnSet &set);
 	//! Transfer a using binding from one bind context to this bind context
@@ -160,8 +164,10 @@ public:
 
 	//! Alias a set of column names for the specified table, using the original names if there are not enough aliases
 	//! specified.
+	vector<Identifier> AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
+	                                    const vector<Identifier> &column_aliases);
 	static vector<Identifier> AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
-	                                           const vector<Identifier> &column_aliases);
+	                                           const vector<Identifier> &column_aliases, bool case_sensitive);
 
 	//! Add all the bindings from a BindContext to this BindContext. The other BindContext is destroyed in the process.
 	void AddContext(BindContext other);
@@ -180,6 +186,7 @@ public:
 	vector<reference<Binding>> GetBindings(const BindingAlias &alias, ErrorData &out_error);
 
 private:
+	bool IsUsingColumn(const UsingColumnSet &set, const Identifier &column_name) const;
 	void AddBinding(unique_ptr<Binding> binding);
 	static string AmbiguityException(const BindingAlias &alias, const vector<reference<Binding>> &bindings);
 
