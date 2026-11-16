@@ -15,6 +15,7 @@ add_library_unity(
   transform_external_resource.cpp
   transform_external_resource_source.cpp
   transform_copy.cpp
+  transform_create_database.cpp
   transform_create_index.cpp
   transform_create_macro.cpp
   transform_create_schema.cpp
@@ -22,6 +23,7 @@ add_library_unity(
   transform_create_secret.cpp
   transform_create_table.cpp
   transform_notify.cpp
+  transform_create_text_search_dictionary.cpp
   transform_create_trigger.cpp
   transform_create_view.cpp
   transform_create_type.cpp
@@ -44,6 +46,7 @@ add_library_unity(
   transform_prepare.cpp
   transform_select.cpp
   transform_set.cpp
+  transform_tablespace.cpp
   transform_transaction.cpp
   transform_update.cpp
   transform_use.cpp

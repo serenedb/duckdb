@@ -1,6 +1,7 @@
 #include "duckdb/storage/checkpoint_manager.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/catalog/standard_entry.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -25,7 +27,10 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/parsed_data/create_database_info.hpp"
+#include "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_tokenizer_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/block_manager.hpp"
@@ -39,6 +44,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/storage/table_storage_load.hpp"
 
 namespace duckdb {
 
@@ -124,12 +130,40 @@ unique_ptr<TableDataWriter> SingleFileCheckpointWriter::GetTableDataWriter(Table
 	return make_uniq<SingleFileTableDataWriter>(*this, table, *table_metadata_writer);
 }
 
-static catalog_entry_vector_t GetCatalogEntries(vector<reference<SchemaCatalogEntry>> &schemas) {
+static catalog_entry_vector_t GetTableEntries(vector<reference<SchemaCatalogEntry>> &schemas) {
 	catalog_entry_vector_t entries;
+	for (auto &schema : schemas) {
+		schema.get().Scan(CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+			if (!entry.internal && entry.type == CatalogType::TABLE_ENTRY &&
+			    entry.Cast<TableCatalogEntry>().IsDuckTable()) {
+				entries.push_back(entry);
+			}
+		});
+	}
+	return entries;
+}
+
+static catalog_entry_vector_t GetCatalogEntries(DuckCatalog &catalog, vector<reference<SchemaCatalogEntry>> &schemas) {
+	catalog_entry_vector_t entries;
+	for (auto type : {CatalogType::DATABASE_ENTRY, CatalogType::FOREIGN_SERVER_ENTRY}) {
+		catalog.GetCatalogSet(type).Scan([&](CatalogEntry &entry) {
+			if (entry.internal) {
+				return;
+			}
+			entries.push_back(entry);
+		});
+	}
 	for (auto &schema_p : schemas) {
 		auto &schema = schema_p.get();
 		entries.push_back(schema);
 		schema.Scan(CatalogType::TYPE_ENTRY, [&](CatalogEntry &entry) {
+			if (entry.internal) {
+				return;
+			}
+			entries.push_back(entry);
+		});
+
+		schema.Scan(CatalogType::TOKENIZER_ENTRY, [&](CatalogEntry &entry) {
 			if (entry.internal) {
 				return;
 			}
@@ -283,8 +317,12 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	D_ASSERT(catalog.IsDuckCatalog());
 
 	auto &dependency_manager = *catalog.GetDependencyManager();
-	catalog_entries = GetCatalogEntries(schemas);
-	dependency_manager.ReorderEntries(catalog_entries);
+	if (catalog.UsesCatalogLog()) {
+		catalog_entries = GetTableEntries(schemas);
+	} else {
+		catalog_entries = GetCatalogEntries(catalog, schemas);
+		dependency_manager.ReorderEntries(catalog_entries);
+	}
 
 	// write the actual data into the database
 
@@ -414,6 +452,60 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	active_checkpoint.Commit();
 }
 
+void WriteCatalogEntries(WriteAheadLog &log, DuckCatalog &catalog) {
+	vector<reference<SchemaCatalogEntry>> schemas;
+	catalog.ScanSchemas([&](SchemaCatalogEntry &entry) { schemas.push_back(entry); });
+	auto entries = GetCatalogEntries(catalog, schemas);
+	catalog.GetDependencyManager()->ReorderEntries(entries);
+	log.WriteUseCatalog(catalog.GetAttached().oid);
+	for (auto &entry_ref : entries) {
+		auto &entry = entry_ref.get();
+		switch (entry.type) {
+		case CatalogType::SCHEMA_ENTRY:
+			log.WriteCreateSchema(entry.Cast<SchemaCatalogEntry>());
+			break;
+		case CatalogType::TYPE_ENTRY:
+			log.WriteCreateType(entry.Cast<TypeCatalogEntry>());
+			break;
+		case CatalogType::SEQUENCE_ENTRY:
+			log.WriteCreateSequence(entry.Cast<SequenceCatalogEntry>());
+			break;
+		case CatalogType::TABLE_ENTRY:
+			log.WriteCreateTable(entry.Cast<TableCatalogEntry>());
+			break;
+		case CatalogType::VIEW_ENTRY:
+			log.WriteCreateView(entry.Cast<ViewCatalogEntry>());
+			break;
+		case CatalogType::MACRO_ENTRY:
+			log.WriteCreateMacro(entry.Cast<ScalarMacroCatalogEntry>());
+			break;
+		case CatalogType::TABLE_MACRO_ENTRY:
+			log.WriteCreateTableMacro(entry.Cast<TableMacroCatalogEntry>());
+			break;
+		case CatalogType::INDEX_ENTRY:
+			log.WriteCreateIndex(entry.Cast<IndexCatalogEntry>(), false);
+			break;
+		case CatalogType::TRIGGER_ENTRY:
+			log.WriteCreateTrigger(entry.Cast<TriggerCatalogEntry>());
+			break;
+		case CatalogType::TOKENIZER_ENTRY:
+			log.WriteCreateTokenizer(entry.Cast<StandardEntry>());
+			break;
+		case CatalogType::ROLE_ENTRY:
+			log.WriteCreateRole(entry.Cast<InCatalogEntry>());
+			break;
+		case CatalogType::DATABASE_ENTRY:
+			log.WriteCreateDatabase(entry.Cast<InCatalogEntry>());
+			break;
+		case CatalogType::FOREIGN_SERVER_ENTRY:
+			log.WriteCreateForeignServer(entry.Cast<InCatalogEntry>());
+			break;
+		default:
+			throw InternalException("Unrecognized catalog type in WriteCatalogEntries");
+		}
+	}
+}
+
 void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataReader &reader) {
 	BinaryDeserializer deserializer(reader);
 	deserializer.Set<Catalog &>(catalog);
@@ -500,6 +592,21 @@ void CheckpointWriter::WriteEntry(CatalogEntry &entry, Serializer &serializer) {
 		WriteTrigger(trigger, serializer);
 		break;
 	}
+	case CatalogType::TOKENIZER_ENTRY: {
+		auto &tokenizer = entry.Cast<StandardEntry>();
+		WriteTokenizer(tokenizer, serializer);
+		break;
+	}
+	case CatalogType::DATABASE_ENTRY: {
+		auto &database = entry.Cast<InCatalogEntry>();
+		WriteDatabase(database, serializer);
+		break;
+	}
+	case CatalogType::FOREIGN_SERVER_ENTRY: {
+		auto &server = entry.Cast<InCatalogEntry>();
+		WriteForeignServer(server, serializer);
+		break;
+	}
 	default:
 		throw InternalException("Unrecognized catalog type in CheckpointWriter::WriteEntry");
 	}
@@ -566,6 +673,18 @@ void CheckpointReader::ReadEntry(CatalogTransaction transaction, Deserializer &d
 		ReadTrigger(transaction, deserializer);
 		break;
 	}
+	case CatalogType::TOKENIZER_ENTRY: {
+		ReadTokenizer(transaction, deserializer);
+		break;
+	}
+	case CatalogType::DATABASE_ENTRY: {
+		ReadDatabase(transaction, deserializer);
+		break;
+	}
+	case CatalogType::FOREIGN_SERVER_ENTRY: {
+		ReadForeignServer(transaction, deserializer);
+		break;
+	}
 	default:
 		throw DataCorruptionException("corrupt database file - unrecognized catalog type in checkpoint");
 	}
@@ -618,7 +737,7 @@ void CheckpointReader::ReadTrigger(CatalogTransaction transaction, Deserializer 
 // Sequences
 //===--------------------------------------------------------------------===//
 void CheckpointWriter::WriteSequence(SequenceCatalogEntry &seq, Serializer &serializer) {
-	auto info = seq.GetInfo();
+	auto info = seq.GetSerializedInfo();
 	serializer.WriteProperty(100, "sequence", info.get());
 }
 
@@ -626,6 +745,37 @@ void CheckpointReader::ReadSequence(CatalogTransaction transaction, Deserializer
 	auto info = ReadCreateInfo(deserializer, CatalogType::SEQUENCE_ENTRY, "sequence");
 	auto &sequence_info = info->Cast<CreateSequenceInfo>();
 	catalog.CreateSequence(transaction, sequence_info);
+}
+
+void CheckpointWriter::WriteTokenizer(StandardEntry &tokenizer, Serializer &serializer) {
+	serializer.WriteProperty(100, "tokenizer", &tokenizer);
+}
+
+void CheckpointReader::ReadTokenizer(CatalogTransaction transaction, Deserializer &deserializer) {
+	auto info = deserializer.ReadProperty<unique_ptr<CreateInfo>>(100, "tokenizer");
+	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	auto &schema = catalog.GetEntrySchema(transaction, info->GetQualifiedName());
+	schema.Cast<DuckSchemaEntry>().CreateTokenizer(transaction, info->Cast<CreateTokenizerInfo>());
+}
+
+void CheckpointWriter::WriteDatabase(InCatalogEntry &database, Serializer &serializer) {
+	serializer.WriteProperty(100, "database", &database);
+}
+
+void CheckpointReader::ReadDatabase(CatalogTransaction transaction, Deserializer &deserializer) {
+	auto info = deserializer.ReadProperty<unique_ptr<CreateInfo>>(100, "database");
+	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	catalog.Cast<DuckCatalog>().CreateDatabase(transaction, info->Cast<CreateDatabaseInfo>());
+}
+
+void CheckpointWriter::WriteForeignServer(InCatalogEntry &server, Serializer &serializer) {
+	serializer.WriteProperty(100, "server", &server);
+}
+
+void CheckpointReader::ReadForeignServer(CatalogTransaction transaction, Deserializer &deserializer) {
+	auto info = deserializer.ReadProperty<unique_ptr<CreateInfo>>(100, "server");
+	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	catalog.Cast<DuckCatalog>().CreateForeignServer(transaction, info->Cast<CreateForeignServerInfo>());
 }
 
 //===--------------------------------------------------------------------===//
@@ -733,7 +883,20 @@ void CheckpointReader::ReadTableMacro(CatalogTransaction transaction, Deserializ
 //===--------------------------------------------------------------------===//
 void SingleFileCheckpointWriter::WriteTable(TableCatalogEntry &table, Serializer &serializer) {
 	// Write the table metadata
-	serializer.WriteProperty(100, "table", &table);
+	if (table.ParentCatalog().UsesCatalogLog()) {
+		CreateTableInfo layout(table.GetQualifiedName(table.name));
+		layout.oid = table.oid;
+		layout.columns = ColumnList(false, table.GetColumns().IsCaseSensitive());
+		for (auto &column : table.GetColumns().Physical()) {
+			ColumnDefinition physical(column.Name(), column.Type());
+			physical.SetCatalogOid(column.CatalogOid());
+			layout.columns.AddColumn(std::move(physical));
+		}
+		const CreateInfo *layout_info = &layout;
+		serializer.WriteProperty(100, "table", layout_info);
+	} else {
+		serializer.WriteProperty(100, "table", &table);
+	}
 
 	// Explicit checkpoints bind indexes before serialization, so that buffered index operations are replayed
 	// and not lost on a restart. During a commit-time checkpoint the caller has no active transaction.
@@ -757,15 +920,25 @@ void SingleFileCheckpointWriter::WriteTable(TableCatalogEntry &table, Serializer
 void CheckpointReader::ReadTable(CatalogTransaction transaction, Deserializer &deserializer) {
 	// deserialize the table meta data
 	auto info = ReadCreateInfo(deserializer, CatalogType::TABLE_ENTRY, "table");
-	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
-	auto &path = info->GetQualifiedName().Path();
-	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
-	auto &schema = *catalog.GetSchema(transaction, schema_path, OnEntryNotFound::THROW_EXCEPTION);
-	auto bound_info = Binder::BindCreateTableCheckpoint(std::move(info), schema);
+	auto table_storage = catalog.GetAttached().GetStorageManager().GetTableStorageLoad();
+	optional_ptr<SchemaCatalogEntry> schema;
+	if (table_storage) {
+		schema = table_storage->GetSchema(transaction, info->oid);
+	} else {
+		// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
+		auto &path = info->GetQualifiedName().Path();
+		vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
+		schema = catalog.GetSchema(transaction, schema_path, OnEntryNotFound::THROW_EXCEPTION);
+	}
+	auto bound_info = Binder::BindCreateTableCheckpoint(std::move(info), *schema);
 
 	// now read the actual table data and place it into the CreateTableInfo
 	ReadTableData(transaction, deserializer, *bound_info);
 
+	if (table_storage) {
+		table_storage->LoadCheckpoint(*bound_info);
+		return;
+	}
 	// finally create the table in the catalog
 	catalog.CreateTable(transaction, *bound_info);
 }
@@ -785,6 +958,10 @@ void CheckpointReader::ReadTableData(CatalogTransaction transaction, Deserialize
 	// row_id numbering, in which case next_row_id = total_rows.
 	auto next_row_id = deserializer.ReadPropertyWithExplicitDefault<idx_t>(105, "next_row_id", total_rows);
 	D_ASSERT(next_row_id >= total_rows);
+	auto index_oids = deserializer.ReadPropertyWithExplicitDefault<vector<idx_t>>(16484, "index_oids", {});
+	for (idx_t i = 0; i < index_oids.size() && i < index_storage_infos.size(); i++) {
+		index_storage_infos[i].options["catalog_oid"] = Value::UBIGINT(index_oids[i]);
+	}
 
 	if (!index_storage_infos.empty()) {
 		bound_info.indexes = std::move(index_storage_infos);

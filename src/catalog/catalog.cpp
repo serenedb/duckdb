@@ -438,6 +438,44 @@ Catalog &Catalog::ReplayUseCatalog(ClientContext &context, idx_t catalog_oid) {
 	throw InternalException("Catalog %s has no catalog log to replay catalog %llu from", GetName(), catalog_oid);
 }
 
+bool Catalog::InRelationNamespace(CatalogType type) {
+	switch (type) {
+	case CatalogType::TABLE_ENTRY:
+	case CatalogType::VIEW_ENTRY:
+	case CatalogType::INDEX_ENTRY:
+	case CatalogType::SEQUENCE_ENTRY:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static string RelationKind(CatalogType type) {
+	switch (type) {
+	case CatalogType::VIEW_ENTRY:
+		return "view";
+	case CatalogType::INDEX_ENTRY:
+		return "index";
+	case CatalogType::SEQUENCE_ENTRY:
+		return "sequence";
+	default:
+		return "table";
+	}
+}
+
+static string WithArticle(const string &kind) {
+	return (kind == "index" ? "an " : "a ") + kind;
+}
+
+[[noreturn]] static void ThrowWrongRelationKind(const Identifier &name, CatalogType requested, CatalogType actual) {
+	auto extra_info = Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", optional_idx());
+	auto actual_kind = RelationKind(actual);
+	extra_info["hint"] =
+	    StringUtil::Format("Use DROP %s to remove %s.", StringUtil::Upper(actual_kind), WithArticle(actual_kind));
+	throw CatalogException(extra_info, StringUtil::Format("\"%s\" is not %s", name.GetIdentifierName(),
+	                                                      WithArticle(RelationKind(requested))));
+}
+
 void Catalog::DropEntry(ClientContext &context, DropInfo &info) {
 	if (info.type == CatalogType::SCHEMA_ENTRY) {
 		// DROP SCHEMA
@@ -447,12 +485,38 @@ void Catalog::DropEntry(ClientContext &context, DropInfo &info) {
 
 	CatalogEntryRetriever retriever(context);
 	EntryLookupInfo lookup_info(info.type, info.GetQualifiedName());
-	auto lookup = LookupEntry(retriever, lookup_info, info.if_not_found);
-	if (!lookup.Found()) {
+	if (Compatibility() != SqlCompatibility::POSTGRES || !InRelationNamespace(info.type)) {
+		auto lookup = LookupEntry(retriever, lookup_info, info.if_not_found);
+		if (!lookup.Found()) {
+			return;
+		}
+		lookup.schema->DropEntry(context, info);
 		return;
 	}
-
-	lookup.schema->DropEntry(context, info);
+	auto &name = info.GetQualifiedName().Name();
+	auto lookup = LookupEntry(retriever, lookup_info, OnEntryNotFound::RETURN_NULL);
+	if (lookup.Found()) {
+		if (lookup.entry->type != info.type) {
+			ThrowWrongRelationKind(name, info.type, lookup.entry->type);
+		}
+		lookup.schema->DropEntry(context, info);
+		return;
+	}
+	for (auto other : {CatalogType::TABLE_ENTRY, CatalogType::INDEX_ENTRY, CatalogType::SEQUENCE_ENTRY}) {
+		const bool same_set =
+		    other == info.type || (other == CatalogType::TABLE_ENTRY && info.type == CatalogType::VIEW_ENTRY);
+		if (same_set) {
+			continue;
+		}
+		auto holder =
+		    LookupEntry(retriever, EntryLookupInfo(other, info.GetQualifiedName()), OnEntryNotFound::RETURN_NULL);
+		if (holder.Found()) {
+			ThrowWrongRelationKind(name, info.type, holder.entry->type);
+		}
+	}
+	if (info.if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
+		LookupEntry(retriever, lookup_info, OnEntryNotFound::THROW_EXCEPTION);
+	}
 }
 
 SchemaCatalogEntry &Catalog::GetSchema(ClientContext &context, const Identifier &schema) {
@@ -699,8 +763,15 @@ vector<CatalogSearchEntry> GetCatalogEntries(CatalogEntryRetriever &retriever, c
 			entries = search_path.GetWithPrecedenceSchemas(context);
 		}
 	} else if (IsInvalidCatalog(catalog)) {
+		const bool builtins_in_system_main =
+		    (schema == "pg_catalog" || (schema == "information_schema" && lookup_type == CatalogType::TYPE_ENTRY)) &&
+		    Catalog::GetCatalog(context, DatabaseManager::GetDefaultDatabase(context)).Compatibility() ==
+		        SqlCompatibility::POSTGRES;
 		auto catalogs = search_path.GetCatalogsForSchema(schema);
 		for (auto &catalog_name : catalogs) {
+			if (builtins_in_system_main && catalog_name == SYSTEM_CATALOG) {
+				entries.emplace_back(catalog_name, DEFAULT_SCHEMA);
+			}
 			entries.emplace_back(catalog_name, schema);
 		}
 		if (entries.empty()) {
@@ -1198,6 +1269,13 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 		}
 		if (result.schema) {
 			schemas.insert(*result.schema);
+			if (lookup_info.GetCatalogType() == CatalogType::TABLE_ENTRY &&
+			    lookup.catalog.Compatibility() == SqlCompatibility::POSTGRES &&
+			    result.schema->LookupEntry(
+			        transaction,
+			        EntryLookupInfo(CatalogType::INDEX_ENTRY, QualifiedName(lookup_info.GetEntryIdentifier())))) {
+				break;
+			}
 		}
 		if (!result.error.HasError()) {
 			all_errors = false;
@@ -1584,6 +1662,10 @@ vector<reference<CatalogEntry>> Catalog::GetAllEntries(ClientContext &context, C
 	return result;
 }
 
+void Catalog::AlterSchemaEntry(CatalogTransaction transaction, SchemaCatalogEntry &schema, AlterInfo &info) {
+	throw NotImplementedException("Altering schema %s is not supported by this catalog", schema.name);
+}
+
 void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
 	if (info.type == AlterType::ALTER_SCHEMA) {
 		auto &schema_info = info.Cast<AlterSchemaInfo>();
@@ -1592,6 +1674,13 @@ void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
 			return;
 		}
 		return AlterSchema(transaction, *schema, schema_info);
+	}
+	if (info.GetCatalogType() == CatalogType::SCHEMA_ENTRY) {
+		auto schema = GetSchema(transaction, info.GetQualifiedName().Name(), info.if_not_found);
+		if (!schema) {
+			return;
+		}
+		return AlterSchemaEntry(transaction, *schema, info);
 	}
 	// ALTER FUNCTION ... RENAME TO ... cannot disambiguate scalar vs table
 	// macro at parse time (mirrors the binder skip in Binder::Bind(AlterStatement)).
@@ -1610,6 +1699,11 @@ void Catalog::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		return lookup.schema->Alter(transaction, info);
 	}
 	D_ASSERT(is_rename_function || info.if_not_found == OnEntryNotFound::THROW_EXCEPTION);
+	if (is_rename_function && info.GetQualifiedName().Schema().empty()) {
+		auto default_schema = GetDefaultSchema();
+		return GetSchema(transaction, default_schema ? *default_schema : Identifier(DEFAULT_SCHEMA))
+		    .Alter(transaction, info);
+	}
 	auto &schema = GetEntrySchema(transaction, info.GetQualifiedName());
 	return schema.Alter(transaction, info);
 }

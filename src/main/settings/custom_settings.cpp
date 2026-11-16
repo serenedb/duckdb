@@ -587,7 +587,7 @@ Value DisabledFilesystemsSetting::GetSetting(const ClientContext &context) {
 //===----------------------------------------------------------------------===//
 // Disabled Optimizers
 //===----------------------------------------------------------------------===//
-void DisabledOptimizersSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+static set<OptimizerType> ParseDisabledOptimizers(const Value &input) {
 	auto list = StringUtil::Split(input.ToString(), ",");
 	set<OptimizerType> disabled_optimizers;
 	for (auto &entry : list) {
@@ -598,17 +598,36 @@ void DisabledOptimizersSetting::SetGlobal(DatabaseInstance *db, DBConfig &config
 		}
 		disabled_optimizers.insert(OptimizerTypeFromString(param));
 	}
-	config.options.disabled_optimizers = std::move(disabled_optimizers);
+	return disabled_optimizers;
+}
+
+void DisabledOptimizersSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	config.options.disabled_optimizers = ParseDisabledOptimizers(input);
 }
 
 void DisabledOptimizersSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
 	config.options.disabled_optimizers = DBConfigOptions().disabled_optimizers;
 }
 
+void DisabledOptimizersSetting::SetLocal(ClientContext &context, const Value &input) {
+	auto &config = ClientConfig::GetConfig(context);
+	config.disabled_optimizers = ParseDisabledOptimizers(input);
+	config.has_disabled_optimizers = true;
+}
+
+void DisabledOptimizersSetting::ResetLocal(ClientContext &context) {
+	auto &config = ClientConfig::GetConfig(context);
+	config.disabled_optimizers.clear();
+	config.has_disabled_optimizers = false;
+}
+
 Value DisabledOptimizersSetting::GetSetting(const ClientContext &context) {
+	auto &client_config = ClientConfig::GetConfig(context);
 	auto &config = DBConfig::GetConfig(context);
+	auto &disabled =
+	    client_config.has_disabled_optimizers ? client_config.disabled_optimizers : config.options.disabled_optimizers;
 	string result;
-	for (auto &optimizer : config.options.disabled_optimizers) {
+	for (auto &optimizer : disabled) {
 		if (!result.empty()) {
 			result += ",";
 		}
@@ -1504,13 +1523,16 @@ void SchemaSetting::ResetLocal(ClientContext &context) {
 
 Value SchemaSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
-	return client_data.catalog_search_path->GetDefault().GetSchema();
+	return client_data.catalog_search_path->GetResolvedDefault().GetSchema();
 }
 
 //===----------------------------------------------------------------------===//
 // Search Path
 //===----------------------------------------------------------------------===//
 void SearchPathSetting::SetLocal(ClientContext &context, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
 	auto parameter = input.ToString();
 	auto &client_data = ClientData::Get(context);
 	client_data.catalog_search_path->Set(CatalogSearchEntry::ParseList(parameter), CatalogSetPathType::SET_SCHEMAS);
@@ -1525,7 +1547,18 @@ void SearchPathSetting::ResetLocal(ClientContext &context) {
 Value SearchPathSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
 	auto &set_paths = client_data.catalog_search_path->GetSetPaths();
-	return Value(CatalogSearchEntry::ListToString(set_paths));
+	// PG-compliant: only show schemas from the current database, without catalog prefix.
+	auto current_catalog = DatabaseManager::TryGetDefaultDatabase(const_cast<ClientContext &>(context));
+	vector<CatalogSearchEntry> filtered;
+	filtered.reserve(set_paths.size());
+	for (auto &entry : set_paths) {
+		// an entry set without a catalog qualifier belongs to whichever database is current
+		if (!entry.GetCatalog().empty() && entry.GetCatalog() != current_catalog) {
+			continue;
+		}
+		filtered.emplace_back(Identifier(), entry.GetSchema());
+	}
+	return Value(CatalogSearchEntry::ListToString(filtered));
 }
 
 //===----------------------------------------------------------------------===//
