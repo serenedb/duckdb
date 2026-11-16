@@ -19,6 +19,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/parser/column_definition.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"
 #include "duckdb/parser/query_node.hpp"
@@ -374,8 +375,24 @@ public:
 	vector<unique_ptr<BoundConstraint>> BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
 	                                                    const Identifier &table_name, const ColumnList &columns);
 	vector<unique_ptr<BoundConstraint>> BindConstraints(const TableCatalogEntry &table);
-	vector<unique_ptr<BoundConstraint>> BindNewConstraints(vector<unique_ptr<Constraint>> &constraints,
-	                                                       const Identifier &table_name, const ColumnList &columns);
+	vector<unique_ptr<BoundConstraint>> BindNewConstraints(BoundCreateTableInfo &info);
+	//! A binder that binds the expressions of a table in this schema
+	static shared_ptr<Binder> CreateTableBinder(ClientContext &context, const SchemaCatalogEntry &schema,
+	                                            optional_ptr<Binder> parent = nullptr);
+	//! A copy of a table's expression to bind inside another statement: its names mean there what they mean in
+	//! the table
+	static unique_ptr<ParsedExpression> QualifiedGeneratedExpression(ClientContext &context,
+	                                                                 const TableCatalogEntry &table,
+	                                                                 const ColumnDefinition &column);
+	static unique_ptr<ParsedExpression> QualifiedDefaultValue(ClientContext &context, const TableCatalogEntry &table,
+	                                                          const ColumnDefinition &column);
+	//! Fails when a name in the table's expressions would resolve differently once the table is in the target schema
+	static void VerifyMovedTableExpressions(ClientContext &context, TableCatalogEntry &table,
+	                                        const SchemaCatalogEntry &target);
+	void QualifyUserFunctions(const Catalog &home, ParsedExpression &expression);
+	void QualifyUserFunctions(const SchemaCatalogEntry &home, ParsedExpression &expression);
+	void QualifyUserFunctions(const SchemaCatalogEntry &home, ColumnDefinition &column);
+	void QualifyUserFunctions(const SchemaCatalogEntry &home, CreateTableInfo &info);
 	unique_ptr<BoundConstraint> BindConstraint(const Constraint &constraint, const Identifier &table,
 	                                           const ColumnList &columns);
 	unique_ptr<BoundConstraint> BindUniqueConstraint(const Constraint &constraint, const Identifier &table,
@@ -472,6 +489,7 @@ public:
 
 	static void BindSchemaOrCatalog(ClientContext &context, Identifier &catalog, Identifier &schema);
 	static void BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualified_name);
+	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name);
 
 	void BindLogicalType(LogicalType &type);
 	//! Resolve a type expression into a concrete type
@@ -536,7 +554,7 @@ public:
 	void SetSearchPath(Catalog &catalog, const Identifier &schema);
 
 	void BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
-	                      const string &catalog = "", const vector<Identifier> &schema_path = {});
+	                      const SchemaCatalogEntry &schema);
 	unique_ptr<ParsedExpression> GetSQLValueFunction(const Identifier &column_name);
 
 private:
@@ -590,7 +608,7 @@ private:
 	void BindGeneratedColumns(BoundCreateTableInfo &info);
 	//! Bind the default values of the columns of a table
 	void BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expression>> &bound_defaults,
-	                       const string &catalog = "", const vector<Identifier> &schema_path = {});
+	                       const SchemaCatalogEntry &schema);
 	//! Bind a limit value (LIMIT or OFFSET)
 	BoundLimitNode BindLimitValue(OrderBinder &order_binder, unique_ptr<ParsedExpression> limit_val,
 	                              LimitValueType value_type, bool is_offset);
@@ -677,6 +695,8 @@ private:
 	BoundStatement BindNode(QueryNode &node);
 	BoundStatement BindNode(StatementNode &node);
 	BoundStatement BindNode(InsertQueryNode &node);
+	vector<const_reference<TriggerCatalogEntry>> FiringTriggers(TableCatalogEntry &table, TriggerTiming timing,
+	                                                            TriggerEventType event_type, TriggerForEach for_each);
 	unique_ptr<BoundStatement> TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	                                             TriggerEventType event_type);
 	BoundStatement ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
@@ -693,9 +713,11 @@ private:
 	//! NEW.col / OLD.col at depth=1. The returned binder is pushed as an enclosing scope.
 	//! The caller must keep it alive until the matching pop_back().
 	unique_ptr<ExpressionBinder> SetupRowScope(TableIndex table_index, const vector<Identifier> &col_names,
-	                                           const vector<LogicalType> &col_types, const string &scope_name);
+	                                           const vector<LogicalType> &col_types, const string &scope_name,
+	                                           bool case_sensitive);
 	BoundStatement BindNode(UpdateQueryNode &node);
 	BoundStatement BindNode(DeleteQueryNode &node);
+	vector<idx_t> BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry &table);
 	BoundStatement BindNode(MergeQueryNode &node);
 	BoundStatement BindNode(CopyQueryNode &node);
 
@@ -801,7 +823,6 @@ private:
 	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema);
 	//! Resolve the (optional) schema/catalog of a qualified name in-place, overwriting it with the resolved name
 	void BindSchemaOrCatalog(QualifiedName &qualified_name);
-	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name);
 	Identifier BindCatalog(const Identifier &catalog_name);
 	SchemaCatalogEntry &BindCreateSchema(CreateInfo &info);
 
@@ -827,7 +848,8 @@ private:
 	void BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &columns, bool default_values,
 	                          vector<LogicalIndex> &named_column_map, vector<LogicalType> &expected_types,
 	                          IndexVector<idx_t, PhysicalIndex> &column_index_map);
-	void TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const ColumnDefinition &column);
+	void TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const TableCatalogEntry &table,
+	                                 const ColumnDefinition &column);
 	void ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
 	                               optional_ptr<ExpressionListRef> values_list,
 	                               const vector<LogicalIndex> &named_column_map);
@@ -836,6 +858,18 @@ private:
 	                                                   const IndexVector<idx_t, PhysicalIndex> &column_index_map,
 	                                                   unique_ptr<LogicalOperator> root,
 	                                                   const vector<LogicalType> &source_types);
+	//! Expand a stored generated column's expression into a self-contained parsed expression by inlining every
+	//! reference to another generated column, so chains resolve without an ordering pass.
+	void ExpandStoredGeneratedExpression(unique_ptr<ParsedExpression> &expr, TableCatalogEntry &table);
+	vector<unique_ptr<Expression>> BindStoredGeneratedColumns(TableCatalogEntry &table, TableIndex column_index);
+	//! Fill the stored-generated slots of `column_values` (indexed by physical position; non-generated slots
+	//! already filled) by expanding each generated expression and inlining the surrounding value expressions.
+	void ComputeStoredGeneratedColumns(TableCatalogEntry &table, vector<unique_ptr<Expression>> &column_values);
+	void AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEntry &table, LogicalGet &get,
+	                                  vector<PhysicalIndex> &columns,
+	                                  vector<unique_ptr<Expression>> &update_expressions,
+	                                  vector<unique_ptr<Expression>> &projection_expressions);
+	unique_ptr<LogicalProjection> StageProjection(unique_ptr<LogicalProjection> proj);
 
 	unique_ptr<BoundMergeIntoAction>
 	BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, LogicalGet &get, TableIndex proj_index,
@@ -852,6 +886,8 @@ private:
 
 	shared_ptr<Binder> CreateBinderWithSearchPath(const Identifier &catalog_name,
 	                                              const vector<Identifier> &schema_path);
+	static unique_ptr<ParsedExpression> QualifyTableExpression(ClientContext &context, const TableCatalogEntry &table,
+	                                                           unique_ptr<ParsedExpression> expression);
 
 	bool DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_ptr<LogicalOperator> &root);
 

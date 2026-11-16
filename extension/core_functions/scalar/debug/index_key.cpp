@@ -119,7 +119,7 @@ IndexKeyPath EvaluateIndexKeyPath(const Value &input_struct) {
 //! User-defined indexes are catalog entries and constraint indexes are not, so their names cannot clash.
 idx_t FindUserIndexOid(ClientContext &context, TableCatalogEntry &table_entry, const Identifier &index_name,
                        const string &qualified_table) {
-	auto &schema = table_entry.schema;
+	auto &schema = table_entry.ParentSchema(context);
 	auto entry = schema.GetEntry(schema.GetCatalogTransaction(context), CatalogType::INDEX_ENTRY, index_name);
 	if (!entry || entry->Cast<IndexCatalogEntry>().GetTableName() != table_entry.name) {
 		throw CatalogException("index_key: index %s was not found on table %s", index_name, qualified_table);

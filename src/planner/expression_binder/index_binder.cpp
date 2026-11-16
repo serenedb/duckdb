@@ -4,7 +4,7 @@
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/common/error_data.hpp"
 
-#include "duckdb/planner/binder.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -22,6 +22,7 @@
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_create_index.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -437,6 +438,24 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, bool 
 	return true;
 }
 
+unique_ptr<Expression> IndexBinder::BindPredicate(const ParsedExpression &predicate, const Identifier &table_name,
+                                                  ErrorData &error) {
+	auto copy = predicate.Copy();
+	binder.GetStatementProperties().always_require_rebind = false;
+	const auto shared_macro_arguments = SharedMacroArguments();
+	target_type = LogicalType::BOOLEAN;
+	auto condition = Bind(copy);
+	target_type = LogicalType();
+	if (!IsValidIndexExpression(binder, *condition, SharedMacroArguments() != shared_macro_arguments, error)) {
+		return condition;
+	}
+	auto key =
+	    make_uniq<BoundCaseExpression>(std::move(condition), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+	                                   make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN)));
+	key->SetAlias(CreateIndexInfo::ExpressionName(predicate, table_name));
+	return std::move(key);
+}
+
 unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index, const IndexCatalogEntry &definition,
                                               bool skip_mismatched_keys) {
 	auto &index_type_name = unbound_index.GetIndexType();
@@ -459,7 +478,7 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 	auto &properties = binder.GetStatementProperties();
 	const auto statement_requires_rebind = properties.always_require_rebind;
 	vector<unique_ptr<Expression>> unbound_expressions;
-	unbound_expressions.reserve(parsed_expressions.size());
+	unbound_expressions.reserve(parsed_expressions.size() + 1);
 	{
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, binding.version);
@@ -476,6 +495,13 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
 			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), shares_macro_arguments, error)) {
+				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
+			}
+		}
+		if (definition.where_clause) {
+			ErrorData error;
+			unbound_expressions.push_back(BindPredicate(*definition.where_clause, definition.GetTableName(), error));
+			if (error.HasError()) {
 				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
 			}
 		}
@@ -525,7 +551,7 @@ void IndexBinder::InitCreateIndexInfo(LogicalGet &get, CreateIndexInfo &info) {
 	info.scan_types.emplace_back(LogicalType::ROW_TYPE);
 	info.names = get.names;
 	// the index lives in the same (possibly nested) schema as the table it is created on
-	info.SetQualifiedName(get.GetTable()->schema.GetQualifiedName(info.GetQualifiedName().Name()));
+	info.SetQualifiedName(get.GetTable()->GetQualifiedName(info.GetQualifiedName().Name()));
 	get.AddColumnId(COLUMN_IDENTIFIER_ROW_ID);
 }
 
@@ -565,6 +591,9 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		for (auto &expr : create_index_info->expressions) {
 			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
 		}
+		if (create_index_info->where_clause) {
+			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*create_index_info->where_clause);
+		}
 	}
 	D_ASSERT(create_index_info->expressions.size() == create_index_info->parsed_expressions.size());
 	vector<unique_ptr<Expression>> expressions;
@@ -586,12 +615,29 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 				error.Throw();
 			}
 		}
+		if (create_index_info->where_clause) {
+			ErrorData error;
+			expressions.push_back(BindPredicate(*create_index_info->where_clause, create_index_info->table, error));
+			if (error.HasError()) {
+				error.Throw();
+			}
+		}
 	}
 	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);
 
 	auto &get = plan->Cast<LogicalGet>();
 	InitCreateIndexInfo(get, *create_index_info);
+	const bool indexes_depend_on_columns = catalog.Compatibility() == SqlCompatibility::POSTGRES;
+	if (indexes_depend_on_columns) {
+		LogicalDependency table_dependency(table_entry);
+		table_dependency.flags = DependencyDependentFlags();
+		for (auto &column_id : create_index_info->column_ids) {
+			table_dependency.subdependencies.insert(
+			    SubDependency {AlterTableType::REMOVE_COLUMN, table_entry.GetColumn(LogicalIndex(column_id)).Name()});
+		}
+		dependencies.AddDependency(table_dependency);
+	}
 	get.bind_data.write().Cast<TableScanBindData>().is_create_index = true;
 
 	auto result = make_uniq<LogicalCreateIndex>(std::move(create_index_info), std::move(expressions), table_entry,

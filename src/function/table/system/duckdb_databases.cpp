@@ -1,6 +1,7 @@
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/main/database_manager.hpp"
+#include "duckdb/common/fault_points.hpp"
+#include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
@@ -49,7 +50,7 @@ static unique_ptr<FunctionData> DuckDBDatabasesBind(ClientContext &context, Tabl
 
 	names.emplace_back("options");
 	return_types.emplace_back(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
-	return nullptr;
+	return SystemCatalogScanner::CreateBindData(input, names, return_types);
 }
 
 static vector<Value> DuckDBDatabasesRow(AttachedDatabase &attached) {
@@ -99,11 +100,10 @@ static vector<Value> DuckDBDatabasesRow(AttachedDatabase &attached) {
 unique_ptr<GlobalTableFunctionState> DuckDBDatabasesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBDatabasesData>();
 
-	auto &db_manager = DatabaseManager::Get(context);
-	for (auto &entry : db_manager.GetDatabases(context)) {
-		if (entry->GetVisibility() != AttachVisibility::HIDDEN) {
-			result->rows.push_back(DuckDBDatabasesRow(*entry));
-		}
+	auto databases = SystemCatalogScanner::GetDatabases(context, input);
+	SDB_PARK_ONCE_ON_FAILURE("duckdb_databases_listed");
+	for (auto &entry : databases) {
+		result->rows.push_back(DuckDBDatabasesRow(*entry));
 		// a concurrent DETACH can have left this as the last reference
 		AttachedDatabase::InvokeCloseIfLastReference(entry, context);
 	}
@@ -123,8 +123,10 @@ void DuckDBDatabasesFunction(ClientContext &context, TableFunctionInput &data_p,
 }
 
 void DuckDBDatabasesFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(
-	    TableFunction("duckdb_databases", {}, DuckDBDatabasesFunction, DuckDBDatabasesBind, DuckDBDatabasesInit));
+	TableFunction databases("duckdb_databases", {}, DuckDBDatabasesFunction, DuckDBDatabasesBind, DuckDBDatabasesInit);
+	SystemCatalogScanner::RegisterPushdown(databases);
+	databases.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	set.AddFunction(databases);
 }
 
 } // namespace duckdb

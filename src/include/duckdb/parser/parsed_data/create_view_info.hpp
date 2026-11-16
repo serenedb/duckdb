@@ -47,6 +47,8 @@ public:
 	CreateViewBindingMode binding_mode = CreateViewBindingMode::BIND_ON_CREATE;
 	//! Whether this is a secure view - secure views act as an optimization barrier
 	ViewSecurityType security_type = ViewSecurityType::REGULAR_VIEW;
+	idx_t rule_oid = 0;
+	idx_t row_type_oid = 0;
 
 public:
 	unique_ptr<CreateInfo> Copy() const override;

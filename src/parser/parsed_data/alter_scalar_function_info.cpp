@@ -7,6 +7,10 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // AlterScalarFunctionInfo
 //===--------------------------------------------------------------------===//
+AlterScalarFunctionInfo::AlterScalarFunctionInfo(AlterScalarFunctionType type)
+    : AlterInfo(AlterType::ALTER_SCALAR_FUNCTION), alter_scalar_function_type(type) {
+}
+
 AlterScalarFunctionInfo::AlterScalarFunctionInfo(AlterScalarFunctionType type, const AlterEntryData &data)
     : AlterInfo(AlterType::ALTER_SCALAR_FUNCTION, data.GetQualifiedName(), data.if_not_found),
       alter_scalar_function_type(type) {
@@ -43,17 +47,6 @@ string AddScalarFunctionOverloadInfo::ToString() const {
 //===--------------------------------------------------------------------===//
 // RenameScalarFunctionInfo
 //===--------------------------------------------------------------------===//
-RenameScalarFunctionInfo::RenameScalarFunctionInfo()
-    : AlterScalarFunctionInfo(AlterScalarFunctionType::RENAME_SCALAR_FUNCTION, AlterEntryData()) {
-}
-
-RenameScalarFunctionInfo::RenameScalarFunctionInfo(const AlterEntryData &data, Identifier new_name_p)
-    : AlterScalarFunctionInfo(AlterScalarFunctionType::RENAME_SCALAR_FUNCTION, data), new_name(std::move(new_name_p)) {
-}
-
-RenameScalarFunctionInfo::~RenameScalarFunctionInfo() {
-}
-
 CatalogType RenameScalarFunctionInfo::GetCatalogType() const {
 	return entry_catalog_type;
 }

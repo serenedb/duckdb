@@ -75,8 +75,36 @@ static LogicalPlanVerificationResult<ExportedRowId> ExportedRowIdName(const Tabl
 
 static unique_ptr<TableRef> ModifiedTableRef(const TableCatalogEntry &table) {
 	auto reference = make_uniq<BaseTableRef>();
-	reference->SetQualifiedName(table.schema.GetQualifiedName(table.name));
+	reference->SetQualifiedName(table.GetQualifiedName(table.name));
 	return std::move(reference);
+}
+
+static vector<Identifier> InsertedColumns(const TableCatalogEntry &table) {
+	vector<Identifier> result;
+	for (auto &column : table.GetColumns().Physical()) {
+		if (!column.Generated()) {
+			result.push_back(column.Name());
+		}
+	}
+	return result;
+}
+
+static unique_ptr<QueryNode> InsertedValues(const TableCatalogEntry &table, LogicalPlanSQLExportRelation source,
+                                            LogicalPlanSQLExportContext &context) {
+	if (!table.GetColumns().HasStoredGeneratedColumns()) {
+		return std::move(source.query);
+	}
+	LogicalPlanSQLExportedChild child {std::move(source), context.NextRelationAlias()};
+	auto plain = LogicalPlanSQLExportHelpers::PlainScope(*child.relation.query);
+	auto select = make_uniq<SelectNode>();
+	for (auto &column : table.GetColumns().Physical()) {
+		if (!column.Generated()) {
+			select->select_list.push_back(
+			    LogicalPlanSQLExportHelpers::ChildColumn(child, column.Physical().index, plain));
+		}
+	}
+	LogicalPlanSQLExportHelpers::SetChildScope(*select, std::move(child), plain);
+	return std::move(select);
 }
 
 static LogicalPlanSQLExportResult ExportInsertNode(LogicalInsert &op, LogicalPlanSQLExportContext &context,
@@ -98,24 +126,24 @@ static LogicalPlanSQLExportResult ExportInsertNode(LogicalInsert &op, LogicalPla
 		return child;
 	}
 	// The bound source produces every physical column in declaration order, with defaults filled in.
-	vector<Identifier> target_columns;
-	for (auto &column : op.table.GetColumns().Physical()) {
-		target_columns.push_back(column.Name());
-	}
-	if (child.GetValue().fields.size() != target_columns.size()) {
+	auto target_columns = InsertedColumns(op.table);
+	if (target_columns.empty() || child.GetValue().fields.size() != op.table.GetColumns().PhysicalColumnCount()) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "insert_source", "The INSERT source does not cover the table's physical columns")});
 	}
 	auto node = make_uniq<InsertQueryNode>();
-	node->qualified_name = op.table.schema.GetQualifiedName(op.table.name);
+	node->qualified_name = op.table.GetQualifiedName(op.table.name);
 	node->columns = std::move(target_columns);
 	node->select_statement = make_uniq<SelectStatement>();
-	node->select_statement->node = std::move(child.GetValue().query);
+	node->select_statement->node = InsertedValues(op.table, std::move(child.GetValue()), context);
 	return LogicalPlanSQLExportResult::Success({std::move(node), std::move(fields.GetValue())});
 }
 
 static LogicalPlanSQLExportResult ExportDeleteNode(LogicalDelete &op, LogicalPlanSQLExportContext &context,
                                                    const LogicalPlanVerificationPath &path) {
+	if (op.is_truncate) {
+		return LogicalPlanSQLExportResult::Failure({UnsupportedDML(path, "truncate", "TRUNCATE cannot be exported")});
+	}
 	if (op.children.size() != 1) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "dml_source", "DELETE without a source relation cannot be exported")});
@@ -213,11 +241,15 @@ static LogicalPlanSQLExportResult ExportUpdateNode(LogicalUpdate &op, LogicalPla
 	}
 	auto set_info = make_uniq<UpdateSetInfo>();
 	for (idx_t i = 0; i < op.columns.size(); i++) {
+		auto &column = op.table.GetColumns().GetColumn(op.columns[i]);
+		if (column.Generated()) {
+			continue;
+		}
 		auto exported = context.ExportExpression(op, set_expressions, i, expression_context, path);
 		if (exported.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(exported);
 		}
-		set_info->columns.push_back(op.table.GetColumns().GetColumn(op.columns[i]).Name());
+		set_info->columns.push_back(column.Name());
 		set_info->expressions.push_back(std::move(exported.GetValue()));
 	}
 	set_info->condition = make_uniq<ComparisonExpression>(
@@ -311,7 +343,11 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 					if (value.HasError()) {
 						return LogicalPlanSQLExportResult::Failure(value);
 					}
-					set_info->columns.push_back(op.table.GetColumns().GetColumn(bound_action->columns[i]).Name());
+					auto &column = op.table.GetColumns().GetColumn(bound_action->columns[i]);
+					if (column.Generated()) {
+						continue;
+					}
+					set_info->columns.push_back(column.Name());
 					set_info->expressions.push_back(std::move(value.GetValue()));
 				}
 				if (set_info->columns.empty()) {
@@ -324,19 +360,21 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 			}
 			case MergeActionType::MERGE_INSERT: {
 				// the bound action provides every physical column in declaration order, with defaults filled in
-				for (auto &column : op.table.GetColumns().Physical()) {
-					action->insert_columns.push_back(column.Name());
-				}
-				if (bound_action->expressions.size() != action->insert_columns.size()) {
+				auto &columns = op.table.GetColumns();
+				action->insert_columns = InsertedColumns(op.table);
+				if (action->insert_columns.empty() ||
+				    bound_action->expressions.size() != columns.PhysicalColumnCount()) {
 					return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
 					    path, "merge_insert", "The MERGE insert action does not cover the table's physical columns")});
 				}
-				for (idx_t i = 0; i < bound_action->expressions.size(); i++) {
+				for (auto &column : columns.Physical()) {
 					auto value = export_input();
 					if (value.HasError()) {
 						return LogicalPlanSQLExportResult::Failure(value);
 					}
-					action->expressions.push_back(std::move(value.GetValue()));
+					if (!column.Generated()) {
+						action->expressions.push_back(std::move(value.GetValue()));
+					}
 				}
 				break;
 			}

@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binding_alias.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -14,18 +15,20 @@ namespace duckdb {
 IndexDataTableInfo::IndexDataTableInfo(shared_ptr<DataTableInfo> info_p) : info(std::move(info_p)) {
 }
 
+void DuckIndexEntry::SetAsRoot(optional_ptr<CatalogTransaction> transaction, optional_ptr<CatalogEntry> previous) {
+	if (!info || !info->info) {
+		return;
+	}
+	info->info->GetIndexes().RenameIndex(oid, name);
+}
+
 void DuckIndexEntry::Rollback(CatalogEntry &prev_entry) {
-	if (prev_entry.oid == oid) {
-		// an altered copy, e.g. by COMMENT ON INDEX, keeps the index of the entry it replaces
+	if (!info || !info->info) {
 		return;
 	}
-	if (!info) {
-		return;
+	if (CreatedObject(prev_entry)) {
+		info->info->GetIndexes().RemoveIndex(oid);
 	}
-	if (!info->info) {
-		return;
-	}
-	info->info->GetIndexes().RemoveIndex(oid);
 }
 
 DuckIndexEntry::DuckIndexEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateIndexInfo &create_info,
@@ -46,7 +49,7 @@ unique_ptr<CatalogEntry> DuckIndexEntry::Copy(ClientContext &context) const {
 	auto info_copy = GetInfo();
 	auto &cast_info = info_copy->Cast<CreateIndexInfo>();
 
-	auto result = make_uniq<DuckIndexEntry>(catalog, schema, cast_info, info);
+	auto result = make_uniq<DuckIndexEntry>(catalog, ParentSchema(context), cast_info, info);
 	result->initial_index_size = initial_index_size;
 
 	return std::move(result);
@@ -176,7 +179,7 @@ unique_ptr<CatalogEntry> DuckIndexEntry::AlterEntry(CatalogTransaction transacti
 		}
 	}
 	index_info.sql = index_info.ToString();
-	return make_uniq<DuckIndexEntry>(catalog, schema, index_info, info);
+	return make_uniq<DuckIndexEntry>(catalog, ParentSchema(transaction), index_info, info);
 }
 
 Identifier DuckIndexEntry::GetSchemaName() const {

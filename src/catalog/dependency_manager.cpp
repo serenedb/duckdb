@@ -16,6 +16,7 @@
 #include "duckdb/common/queue.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/catalog/dependency_catalog_set.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -76,15 +77,10 @@ DependencyManager::DependencyManager(DuckCatalog &catalog) : catalog(catalog), s
 }
 
 vector<Identifier> DependencyManager::GetSchemaPath(const CatalogEntry &entry) {
-	// the path of (nested) schemas that contain this entry, outermost first - the parent chain for a schema entry, or
-	// the containing schema's full path for any other entry. This is uniform across entry types: no special-casing.
-	optional_ptr<const SchemaCatalogEntry> schema;
 	if (entry.type == CatalogType::SCHEMA_ENTRY) {
-		schema = entry.Cast<SchemaCatalogEntry>().GetParentSchema().get();
-	} else {
-		schema = entry.ParentSchema();
+		return entry.Cast<SchemaCatalogEntry>().GetParentSchemaPath();
 	}
-	return schema ? schema->GetSchemaPath() : vector<Identifier>();
+	return entry.ParentSchemaPath();
 }
 
 MangledEntryName DependencyManager::MangleName(const CatalogEntryInfo &info) {
@@ -256,6 +252,9 @@ static string CatalogEntryInfoToString(const CatalogEntryInfo &entry) {
 
 void DependencyManager::CreateDependency(CatalogTransaction transaction, DependencyInfo &info) {
 	auto subject_entry = LookupEntry(transaction, info.subject.entry);
+	if (subject_entry && subject_entry->internal) {
+		return;
+	}
 	info.subject.oid = subject_entry ? subject_entry->oid : optional_idx();
 	if (!subject_entry) {
 		// a connection that shares the transaction dropped or renamed the entry in the meantime
@@ -290,6 +289,8 @@ void DependencyManager::CreateDependency(CatalogTransaction transaction, Depende
 		if (existing_flags != dependent_flags) {
 			dependent_flags.Apply(existing_flags);
 		}
+		auto &existing_subdependencies = existing.Dependent().subdependencies;
+		info.dependent.subdependencies.insert(existing_subdependencies.begin(), existing_subdependencies.end());
 		dependents.DropEntry(transaction, dependent_mangled, false, false);
 	}
 
@@ -318,13 +319,16 @@ void DependencyManager::CreateDependencies(CatalogTransaction transaction, const
 	// serializing flags
 	const auto legacy_marker = DependencyDependentFlags().SetBlocking();
 	for (auto &dependency : dependencies.Set()) {
+		if (dependency.entry == object_info) {
+			continue;
+		}
 		auto flags = dependency.flags;
 		if (object.type == CatalogType::INDEX_ENTRY && flags == legacy_marker) {
 			// the legacy flags used to be for INDEX_ENTRY before we started serializing flags into the storage
 			flags = DependencyDependentFlags();
 		}
 		DependencyInfo info {
-		    /*dependent = */ DependencyDependent {object_info, flags},
+		    /*dependent = */ DependencyDependent {object_info, flags, dependency.subdependencies},
 		    /*subject = */ DependencySubject {dependency.entry, DependencySubjectFlags(), optional_idx()}};
 		CreateDependency(transaction, info);
 	}
@@ -511,6 +515,12 @@ static string EntryToString(const CatalogEntryInfo &info) {
 	case CatalogType::TRIGGER_ENTRY: {
 		return StringUtil::Format("trigger %s on table %s", info.name, info.table);
 	}
+	case CatalogType::TOKENIZER_ENTRY: {
+		return StringUtil::Format("tokenizer %s", info.name);
+	}
+	case CatalogType::FOREIGN_SERVER_ENTRY: {
+		return StringUtil::Format("server %s", info.name);
+	}
 	default:
 		throw InternalException("CatalogType not handled in EntryToString (DependencyManager) for %s",
 		                        CatalogTypeToString(type));
@@ -538,10 +548,13 @@ string DependencyManager::FormatDropError(const CatalogEntry &object,
 }
 
 string DependencyManager::CollectDependents(CatalogTransaction transaction, catalog_entry_set_t &entries,
-                                            CatalogEntryInfo &info) {
+                                            CatalogEntryInfo &info, catalog_entry_set_t &listed) {
 	string result;
 	for (auto &entry : entries) {
 		D_ASSERT(!IsSystemEntry(entry.get()));
+		if (!listed.insert(entry).second) {
+			continue;
+		}
 		auto other_info = GetLookupProperties(entry);
 		result += DependencyToString(info, other_info);
 		catalog_entry_set_t entry_dependents;
@@ -555,7 +568,7 @@ string DependencyManager::CollectDependents(CatalogTransaction transaction, cata
 			}
 		});
 		if (!entry_dependents.empty()) {
-			result += CollectDependents(transaction, entry_dependents, other_info);
+			result += CollectDependents(transaction, entry_dependents, other_info, listed);
 		}
 	}
 	return result;
@@ -609,8 +622,7 @@ void DependencyManager::VerifyExistence(CatalogTransaction transaction, CatalogT
 	}
 
 	if (lookup_result.reason == CatalogSet::EntryLookup::FailureReason::DELETED) {
-		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted",
-		                          object.SourceInfo().name);
+		throw DependencyException("Could not commit creation of dependency, subject %s has been deleted", name);
 	}
 	// The subject still exists by name - check if it is the same object the dependency was created against
 	if (!subject.flags.IsOwnership() && subject.oid.IsValid() && lookup_result.result &&
@@ -664,7 +676,8 @@ void DependencyManager::VerifyCommitAlter(CatalogTransaction transaction, Visibi
 }
 
 void DependencyManager::VerifyCommitDrop(CatalogTransaction transaction, VisibilityBound visibility_bound,
-                                         CatalogEntry &object) {
+                                         CatalogEntry &object_p) {
+	auto &object = object_p.type == CatalogType::RENAMED_ENTRY && object_p.HasChild() ? object_p.Child() : object_p;
 	if (IsSystemEntry(object)) {
 		return;
 	}
@@ -700,14 +713,14 @@ void DependencyManager::VerifyCommitDrop(CatalogTransaction transaction, Visibil
 	});
 }
 
-catalog_entry_set_t DependencyManager::CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object,
-                                                             bool cascade) {
+catalog_entry_map_t<subdependency_set_t> DependencyManager::CheckDropDependencies(CatalogTransaction transaction,
+                                                                                  CatalogEntry &object, bool cascade) {
+	catalog_entry_map_t<subdependency_set_t> to_drop;
 	if (IsSystemEntry(object)) {
 		// Don't do anything for this
-		return catalog_entry_set_t();
+		return to_drop;
 	}
 
-	catalog_entry_set_t to_drop;
 	catalog_entry_set_t blocking_dependents;
 
 	auto info = GetLookupProperties(object);
@@ -723,12 +736,13 @@ catalog_entry_set_t DependencyManager::CheckDropDependencies(CatalogTransaction 
 			// no cascade and there are objects that depend on this object: throw error
 			blocking_dependents.insert(*entry);
 		} else {
-			to_drop.insert(*entry);
+			to_drop[*entry] = dep.Dependent().subdependencies;
 		}
 	});
 	if (!blocking_dependents.empty()) {
+		catalog_entry_set_t listed {object};
 		throw DependencyException(
-		    DropErrorToString(object.name, CollectDependents(transaction, blocking_dependents, info)));
+		    DropErrorToString(object.name, CollectDependents(transaction, blocking_dependents, info, listed)));
 	}
 
 	// Look through all the entries that 'object' depends on
@@ -737,10 +751,38 @@ catalog_entry_set_t DependencyManager::CheckDropDependencies(CatalogTransaction 
 		if (flags.IsOwnership()) {
 			// We own this object, it should be dropped along with the table
 			auto entry = LookupEntry(transaction, dep);
-			to_drop.insert(*entry);
+			to_drop[*entry];
 		}
 	});
 	return to_drop;
+}
+
+void DependencyManager::DropSubDependencies(CatalogTransaction transaction, CatalogEntry &table,
+                                            const subdependency_set_t &subdependencies) {
+	AlterEntryData data(
+	    QualifiedName::FromCatalogSchema(catalog.GetName(), table.ParentSchemaPath(transaction), table.name),
+	    OnEntryNotFound::THROW_EXCEPTION);
+	for (auto &subdependency : subdependencies) {
+		switch (subdependency.alter) {
+		case AlterTableType::REMOVE_COLUMN: {
+			RemoveColumnInfo info(data, subdependency.name.GetIdentifierName(), true, true);
+			catalog.Alter(transaction, info);
+			break;
+		}
+		case AlterTableType::SET_DEFAULT: {
+			SetDefaultInfo info(data, vector<Identifier> {subdependency.name}, nullptr);
+			catalog.Alter(transaction, info);
+			break;
+		}
+		case AlterTableType::DROP_CONSTRAINT: {
+			DropConstraintInfo info(data, subdependency.name.GetIdentifierName(), true, false);
+			catalog.Alter(transaction, info);
+			break;
+		}
+		default:
+			throw InternalException("Unexpected subdependency alter type");
+		}
+	}
 }
 
 void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade) {
@@ -753,14 +795,43 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 	auto to_drop = CheckDropDependencies(transaction, object, cascade);
 	CleanupDependencies(transaction, object);
 
+	catalog_entry_set_t visited;
+	catalog_entry_vector_t order;
 	for (auto &entry : to_drop) {
-		auto set = entry.get().set;
-		D_ASSERT(set);
-		set->DropEntry(transaction, entry.get().name, cascade);
+		OrderDrop(transaction, entry.first, to_drop, visited, order);
+	}
+	for (auto &entry : order) {
+		auto &dependent = entry.get();
+		auto &subdependencies = to_drop.find(dependent)->second;
+		if (dependent.type == CatalogType::TABLE_ENTRY && !subdependencies.empty()) {
+			DropSubDependencies(transaction, dependent, subdependencies);
+			continue;
+		}
+		D_ASSERT(dependent.set);
+		dependent.set->DropEntry(transaction, dependent.name, cascade);
 	}
 	if (!to_drop.empty()) {
 		CleanupDependencies(transaction, object);
 	}
+}
+
+void DependencyManager::OrderDrop(CatalogTransaction transaction, CatalogEntry &entry,
+                                  const catalog_entry_map_t<subdependency_set_t> &to_drop, catalog_entry_set_t &visited,
+                                  catalog_entry_vector_t &order) {
+	if (!visited.insert(entry).second) {
+		return;
+	}
+	catalog_entry_vector_t dependents;
+	ScanDependents(transaction, GetLookupProperties(transaction, entry), [&](DependencyEntry &dep) {
+		auto dependent = LookupEntry(transaction, dep);
+		if (dependent && to_drop.find(*dependent) != to_drop.end()) {
+			dependents.push_back(*dependent);
+		}
+	});
+	for (auto &dependent : dependents) {
+		OrderDrop(transaction, dependent, to_drop, visited, order);
+	}
+	order.push_back(entry);
 }
 
 void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context) {
@@ -782,6 +853,7 @@ void DependencyManager::ReorderEntry(CatalogTransaction transaction, CatalogEntr
 		// Already seen and ordered appropriately
 		return;
 	}
+	visited.insert(catalog_entry);
 
 	// Check if there are any entries that this entry depends on, those are written first
 	catalog_entry_vector_t dependents;
@@ -792,7 +864,6 @@ void DependencyManager::ReorderEntry(CatalogTransaction transaction, CatalogEntr
 	}
 
 	// Then write the entry
-	visited.insert(catalog_entry);
 	order.push_back(catalog_entry);
 }
 
@@ -817,11 +888,11 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 		// Don't do anything for this
 		return;
 	}
-
 	const auto old_info = GetLookupProperties(old_obj);
 	const auto new_info = GetLookupProperties(new_obj);
 
 	vector<DependencyInfo> dependencies;
+	string blockers;
 	// Other entries that depend on us
 	ScanDependents(transaction, old_info, [&](DependencyEntry &dep) {
 		// It makes no sense to have a schema depend on anything
@@ -862,6 +933,14 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 				}
 				break;
 			}
+			case AlterTableType::RENAME_CONSTRAINT:
+			case AlterTableType::SET_TRIGGER_FIRING:
+			case AlterTableType::DROP_CONSTRAINT:
+			case AlterTableType::SET_TABLE_OPTIONS:
+			case AlterTableType::RESET_TABLE_OPTIONS: {
+				disallow_alter = false;
+				break;
+			}
 			default:
 				break;
 			}
@@ -885,15 +964,20 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 			disallow_alter = false;
 		}
 		if (disallow_alter) {
-			throw DependencyException("Cannot alter entry %s because there are entries that "
-			                          "depend on it.",
-			                          old_obj.name);
+			blockers += DependencyToString(old_info, dep.EntryInfo());
+			return;
 		}
 
 		auto dep_info = DependencyInfo::FromDependent(dep);
 		dep_info.subject.entry = new_info;
 		dependencies.emplace_back(dep_info);
 	});
+	if (!blockers.empty()) {
+		throw DependencyException(StringUtil::Format(
+		    "Cannot alter entry \"%s\" because there are entries that depend on it.\n%sDrop the dependent entries "
+		    "first and recreate them after the change.",
+		    old_obj.name.GetIdentifierName(), blockers));
+	}
 
 	// Keep old dependencies
 	bool has_new_dependencies = alter_info.new_dependencies.get();
@@ -910,6 +994,10 @@ void DependencyManager::AlterObject(CatalogTransaction transaction, CatalogEntry
 
 		auto dep_info = DependencyInfo::FromSubject(dep);
 		dep_info.dependent.entry = new_info;
+		if (has_new_dependencies) {
+			dep_info.dependent.flags = DependencyDependentFlags().SetOwnedBy();
+			dep_info.dependent.subdependencies.clear();
+		}
 		dependencies.emplace_back(dep_info);
 	});
 
@@ -940,6 +1028,9 @@ void DependencyManager::Scan(
 	catalog_entry_set_t entries;
 	dependents.Scan(transaction, [&](CatalogEntry &set) {
 		auto entry = LookupEntry(transaction, set);
+		if (!entry) {
+			return;
+		}
 		entries.insert(*entry);
 	});
 
@@ -956,6 +1047,20 @@ void DependencyManager::Scan(
 			callback(entry, dependent_entry, dependent.Dependent().flags);
 		});
 	}
+}
+
+optional_ptr<CatalogEntry> DependencyManager::OwnerOf(CatalogTransaction transaction, CatalogEntry &entry) {
+	optional_ptr<CatalogEntry> owner;
+	if (IsSystemEntry(entry)) {
+		return owner;
+	}
+	lock_guard<mutex> write_lock(catalog.GetWriteLock());
+	ScanDependents(transaction, GetLookupProperties(transaction, entry), [&](DependencyEntry &dep) {
+		if (dep.Dependent().flags.IsOwnedBy()) {
+			owner = LookupEntry(transaction, dep);
+		}
+	});
+	return owner;
 }
 
 void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry) {

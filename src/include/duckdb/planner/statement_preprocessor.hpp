@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/pragma_statement.hpp"
 
 namespace duckdb {
@@ -40,6 +41,7 @@ private:
 	//! Handles a pragma statement, determines whether the statement needs reparsing, if it does, it returns the
 	//! statement(s) to replace the current one. Otherwise, it just returns back the original statement in a vector.
 	vector<unique_ptr<SQLStatement>> TryReparsePragma(unique_ptr<SQLStatement> statement) const;
+	void ExpandTruncate(MultiStatement &multi_statement) const;
 	void ResolveAddColumn(MultiStatement &multi_statement) const;
 };
 

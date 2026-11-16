@@ -1,4 +1,5 @@
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/planner/constraints/bound_unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -52,10 +53,10 @@
 namespace duckdb {
 
 DataTableInfo::DataTableInfo(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p,
-                             vector<Identifier> schema_path, Identifier table)
-    : db(db), table_io_manager(std::move(table_io_manager_p)), schema_path(std::move(schema_path)),
+                             shared_ptr<SchemaInfo> schema_info, Identifier table)
+    : db(db), table_io_manager(std::move(table_io_manager_p)), schema_info(std::move(schema_info)),
       table(std::move(table)) {
-	D_ASSERT(!this->schema_path.empty());
+	D_ASSERT(this->schema_info);
 }
 
 void DataTableInfo::BindIndexes(ClientContext &context, const optional<string> &index_type, bool skip_mismatched_keys) {
@@ -79,10 +80,10 @@ IndexStorageInfo DataTableInfo::ExtractIndexStorageInfo(const Identifier &name) 
 }
 
 DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p,
-                     vector<Identifier> schema_path, Identifier table, vector<ColumnDefinition> column_definitions_p,
-                     unique_ptr<PersistentTableData> data)
+                     shared_ptr<SchemaInfo> schema_info, Identifier table,
+                     vector<ColumnDefinition> column_definitions_p, unique_ptr<PersistentTableData> data)
     : db(db),
-      info(make_shared_ptr<DataTableInfo>(db, std::move(table_io_manager_p), std::move(schema_path), std::move(table))),
+      info(make_shared_ptr<DataTableInfo>(db, std::move(table_io_manager_p), std::move(schema_info), std::move(table))),
       column_definitions(std::move(column_definitions_p)), version(DataTableVersion::MAIN_TABLE) {
 	// initialize the table with the existing data from disk, if any
 	auto types = GetTypes();
@@ -165,7 +166,7 @@ static vector<IndexDependency> GetIndexDependencies(ClientContext &context, Data
 		auto &table = definition.GetTable(transaction);
 		for (auto &column : definition.GetReadColumns(table)) {
 			auto &read_column = table.GetColumn(column);
-			if (!read_column.Generated()) {
+			if (read_column.Category() != TableColumnType::GENERATED_VIRTUAL) {
 				index.column_ids.insert(read_column.Physical().index);
 			}
 		}
@@ -173,8 +174,8 @@ static vector<IndexDependency> GetIndexDependencies(ClientContext &context, Data
 	return indexes;
 }
 
-DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column,
-                     const unordered_set<idx_t> &dropped_with_column)
+DataTable::DataTable(ClientContext &context, DataTable &parent, const vector<idx_t> &removed_columns,
+                     const unordered_set<idx_t> &dropped_with_columns)
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	auto &local_storage = LocalStorage::Get(context, db);
 
@@ -188,21 +189,29 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 		column_definitions.emplace_back(column_def.Copy());
 	}
 
-	// first check if there are any indexes that exist that point to the removed column
-	for (auto &index : GetIndexDependencies(context, *info, local_storage.DroppedIndexes(), dropped_with_column)) {
+	// first check if there are any indexes that exist that point to the removed columns
+	for (auto &index : GetIndexDependencies(context, *info, local_storage.DroppedIndexes(), dropped_with_columns)) {
 		for (auto column_id : index.column_ids) {
-			if (column_id == removed_column) {
-				throw CatalogException("Cannot drop this column: an index depends on it!");
-			} else if (column_id > removed_column) {
-				throw CatalogException(Exception::InitializeExtraInfo("UNSUPPORTED", optional_idx()),
-				                       "Cannot drop this column: an index depends on a column after it!");
+			for (auto removed_column : removed_columns) {
+				if (column_id == removed_column) {
+					throw CatalogException("Cannot drop this column: an index depends on it!");
+				} else if (column_id > removed_column) {
+					throw CatalogException(Exception::InitializeExtraInfo("UNSUPPORTED", optional_idx()),
+					                       "Cannot drop this column: an index depends on a column after it!");
+				}
 			}
 		}
 	}
 
-	// erase the column definitions from this DataTable
-	D_ASSERT(removed_column < column_definitions.size());
-	column_definitions.erase_at(removed_column);
+	row_groups = parent.row_groups;
+	for (auto removed_column : removed_columns) {
+		// erase the column definitions from this DataTable
+		D_ASSERT(removed_column < column_definitions.size());
+		column_definitions.erase_at(removed_column);
+
+		// alter the row_groups and remove the column from each of them
+		row_groups = row_groups->RemoveColumn(removed_column);
+	}
 
 	storage_t storage_idx = 0;
 	for (idx_t i = 0; i < column_definitions.size(); i++) {
@@ -214,11 +223,8 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 		col.SetStorageOid(storage_idx++);
 	}
 
-	// alter the row_groups and remove the column from each of them
-	this->row_groups = parent.row_groups->RemoveColumn(removed_column);
-
-	// scan the original table, and fill the new column with the transformed value
-	local_storage.DropColumn(context, parent, *this, removed_column, dropped_with_column);
+	// also remove the columns from the client local storage
+	local_storage.DropColumns(context, parent, *this, removed_columns, dropped_with_columns);
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
 	parent.version = DataTableVersion::ALTERED;
@@ -758,11 +764,18 @@ void DataTable::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t sta
 }
 
 Identifier DataTableInfo::GetSchemaName() {
-	return schema_path.back();
+	lock_guard<mutex> l(name_lock);
+	return schema_info->Name();
 }
 
-const vector<Identifier> &DataTableInfo::GetSchemaPath() const {
-	return schema_path;
+vector<Identifier> DataTableInfo::GetSchemaPath() const {
+	lock_guard<mutex> l(name_lock);
+	return schema_info->Path();
+}
+
+void DataTableInfo::SetSchemaInfo(shared_ptr<SchemaInfo> info) {
+	lock_guard<mutex> l(name_lock);
+	schema_info = std::move(info);
 }
 
 Identifier DataTableInfo::GetTableName() {
@@ -781,6 +794,10 @@ Identifier DataTable::GetTableName() const {
 
 void DataTable::SetTableName(Identifier new_name) {
 	info->SetTableName(std::move(new_name));
+}
+
+void DataTable::SetColumnName(PhysicalIndex index, const Identifier &new_name) {
+	column_definitions[index.index].SetName(new_name);
 }
 
 TableStorageInfo DataTable::GetStorageInfo(ClientContext &context) const {
@@ -1120,7 +1137,7 @@ void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage>
 
 void DataTable::VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
                                     const BoundConstraint &constraint) {
-	if (constraint.type != ConstraintType::NOT_NULL) {
+	if (constraint.type != ConstraintType::NOT_NULL && constraint.type != ConstraintType::CHECK) {
 		throw NotImplementedException("FIXME: ALTER COLUMN with such constraint is not supported yet");
 	}
 
@@ -1178,7 +1195,8 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			if (bound_foreign_key.info.IsAppendConstraint()) {
+			if (bound_foreign_key.info.IsAppendConstraint() &&
+			    GetReplicationRole(context) != ReplicationRole::REPLICA) {
 				VerifyAppendForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
 			}
 			break;
@@ -1629,7 +1647,8 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 			break;
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			if (bound_foreign_key.info.IsDeleteConstraint()) {
+			if (bound_foreign_key.info.IsDeleteConstraint() &&
+			    GetReplicationRole(context) != ReplicationRole::REPLICA) {
 				VerifyDeleteForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
 			}
 			break;
