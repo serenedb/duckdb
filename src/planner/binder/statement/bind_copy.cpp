@@ -48,9 +48,10 @@ static bool GetBooleanArg(ClientContext &context, const vector<Value> &arg) {
 	return arg.empty() || arg[0].CastAs(context, LogicalType::BOOLEAN).GetValue<bool>();
 }
 
-void IsFormatExtensionKnown(const string &format) {
+void IsFormatExtensionKnown(ClientContext &context, const string &format) {
 	for (auto &file_postfixes : EXTENSION_FILE_POSTFIXES) {
-		if (format == file_postfixes.name + 1) {
+		if (format == file_postfixes.name + 1 &&
+		    !DatabaseInstance::GetDatabase(context).ExtensionIsLoaded(file_postfixes.extension)) {
 			// It's a match, we must throw
 			throw CatalogException(
 			    "Copy Function with name \"%s\" is not in the catalog, but it exists in the %s extension.", format,
@@ -882,7 +883,7 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	    on_entry_do);
 
 	if (!entry) {
-		IsFormatExtensionKnown(stmt.info->format);
+		IsFormatExtensionKnown(context, stmt.info->format);
 		// If we did not find an entry, we default to a CSV
 		entry = catalog.GetEntry(
 		    entry_retriever,

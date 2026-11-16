@@ -37,10 +37,10 @@ PhysicalOperator &DuckCatalog::PlanCreateTableAs(ClientContext &context, Physica
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalCreateTable &op) {
 	const auto &create_info = op.info->base->Cast<CreateTableInfo>();
-	auto &catalog = op.info->schema.catalog;
+	auto &schema = op.info->schema;
 	// probe the bound schema entry directly: re-resolving by name can hit a sibling schema with the same leaf name
-	auto existing_entry = op.info->schema.GetEntry(catalog.GetCatalogTransaction(context), CatalogType::TABLE_ENTRY,
-	                                               create_info.GetTableName());
+	auto existing_entry = schema.GetNameHolder(schema.GetCatalogTransaction(context), CatalogType::TABLE_ENTRY,
+	                                           create_info.GetTableName());
 	bool replace = op.info->Base().on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
 	if ((!existing_entry || replace) && !op.children.empty()) {
 		auto &plan = CreatePlanRecursive(*op.children[0]);

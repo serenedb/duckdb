@@ -70,17 +70,21 @@ LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data
 }
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
-                                     const idx_t drop_column_index, const unordered_set<idx_t> &dropped_with_column)
+                                     const vector<idx_t> &removed_columns,
+                                     const unordered_set<idx_t> &dropped_with_columns)
     : table_ref(new_data_table), allocator(Allocator::Get(new_data_table.db)), deleted_rows(parent.deleted_rows.load()),
       optimistic_writer(new_data_table), indexes(parent.indexes) {
 	PrepareParentForAlter(context, parent);
-	// Remove the column from the previous table storage.
-	auto &parent_collection = *parent.row_groups->collection;
-	auto new_collection = parent_collection.RemoveColumn(drop_column_index);
-	parent_collection.CommitDropColumn(drop_column_index);
-	row_groups = CreateAlteredCollection(std::move(new_collection));
-	GetAppendIndexes().RemoveIndexesOnColumn(drop_column_index, dropped_with_column);
-	GetDeleteIndexes().RemoveIndexesOnColumn(drop_column_index, dropped_with_column);
+	// Remove the columns from the previous table storage.
+	auto collection = parent.row_groups->collection;
+	for (auto removed_column : removed_columns) {
+		auto new_collection = collection->RemoveColumn(removed_column);
+		collection->CommitDropColumn(removed_column);
+		collection = std::move(new_collection);
+		GetAppendIndexes().RemoveIndexesOnColumn(removed_column, dropped_with_columns);
+		GetDeleteIndexes().RemoveIndexesOnColumn(removed_column, dropped_with_columns);
+	}
+	row_groups = CreateAlteredCollection(std::move(collection));
 }
 
 LocalTableStorage::LocalTableStorage(ClientContext &context, DataTable &new_dt, LocalTableStorage &parent,
@@ -968,8 +972,8 @@ void LocalStorage::AddColumn(ClientContext &context, DataTable &old_dt, DataTabl
 	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, new_column, default_executor));
 }
 
-void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt,
-                              const idx_t drop_column_index, const unordered_set<idx_t> &dropped_with_column) {
+void LocalStorage::DropColumns(ClientContext &context, DataTable &old_dt, DataTable &new_dt,
+                               const vector<idx_t> &removed_columns, const unordered_set<idx_t> &dropped_with_columns) {
 	// check if there are any pending appends for the old version of the table
 	LocalStorageAlterLocks locks;
 	auto storage = BeginAlter(old_dt, locks);
@@ -977,7 +981,7 @@ void LocalStorage::DropColumn(ClientContext &context, DataTable &old_dt, DataTab
 		return;
 	}
 	FinishAlter(old_dt, new_dt,
-	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, drop_column_index, dropped_with_column));
+	            make_shared_ptr<LocalTableStorage>(context, new_dt, *storage, removed_columns, dropped_with_columns));
 }
 
 void LocalStorage::ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,

@@ -13,7 +13,7 @@ struct DuckDBIndexesData : public GlobalTableFunctionState {
 	DuckDBIndexesData() : offset(0) {
 	}
 
-	vector<reference<CatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
 };
@@ -66,7 +66,7 @@ static unique_ptr<FunctionData> DuckDBIndexesBind(ClientContext &context, TableF
 	SystemCatalogIdentityColumns columns;
 	columns.entry_name = "index_name";
 	columns.entry_oid = "index_oid";
-	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types, columns);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBIndexesInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -131,33 +131,37 @@ void DuckDBIndexesFunction(ClientContext &context, TableFunctionInput &data_p, D
 	auto &sql_vec = output.data[13];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset++].get();
+		auto &listed = data.entries[data.offset++];
+		auto &schema = listed.schema.get();
+		auto &index = listed.entry.get().Cast<IndexCatalogEntry>();
+		optional_ptr<CatalogEntry> relation;
+		string index_expressions;
+		string index_sql;
+		const bool readable = SystemCatalogScanner::TryRead(context, listed, [&] {
+			relation = index.GetRelation(index.catalog.GetCatalogTransaction(context));
+			index_expressions = GetIndexExpressions(index).ToString();
+			index_sql = index.ToSQL();
+		});
+		if (!readable) {
+			continue;
+		}
 
-		auto &index = entry.Cast<IndexCatalogEntry>();
-
-		database_name.Append(Value(index.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(index.catalog.GetOid())));
-		schema_name.Append(Value(index.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(index.schema.oid)));
+		database_name.Append(Value(schema.catalog.GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+		schema_name.Append(Value(schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 		index_name.Append(Value(index.name));
 		index_oid.Append(Value::BIGINT(NumericCast<int64_t>(index.oid)));
-		table_name.Append(Value(index.GetTableName()));
-		// the index lives in the same (possibly nested) schema as its table
-		auto table_entry = Catalog::GetEntry(
-		    context, EntryLookupInfo(CatalogType::TABLE_ENTRY, index.schema.GetQualifiedName(index.GetTableName())),
-		    OnEntryNotFound::RETURN_NULL);
-		if (table_entry && table_entry->type == CatalogType::TABLE_ENTRY) {
-			table_oid.Append(Value::BIGINT(NumericCast<int64_t>(table_entry->oid)));
-		} else {
-			table_oid.Append(Value());
-		}
+		table_name.Append(Value(relation ? relation->name : index.GetTableName()));
+		table_oid.Append(relation && relation->type == CatalogType::TABLE_ENTRY
+		                     ? Value::BIGINT(NumericCast<int64_t>(relation->oid))
+		                     : Value());
 		comment.Append(Value(index.comment));
 		tags.Append(Value::MAP(index.tags));
 		is_unique.Append(Value::BOOLEAN(index.IsUnique()));
 		is_primary.Append(Value::BOOLEAN(index.IsPrimary()));
-		expressions.Append(Value(GetIndexExpressions(index).ToString()));
-		auto sql = index.ToSQL();
-		sql_vec.Append(sql.empty() ? Value() : Value(std::move(sql)));
+		expressions.Append(Value(std::move(index_expressions)));
+		sql_vec.Append(index_sql.empty() ? Value() : Value(std::move(index_sql)));
 
 		count++;
 	}
@@ -171,6 +175,7 @@ void DuckDBIndexesFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction indexes("duckdb_indexes", {}, DuckDBIndexesFunction, DuckDBIndexesBind, DuckDBIndexesInit);
 	SystemCatalogScanner::RegisterPushdown(indexes);
 	indexes.get_metrics = DuckDBIndexesGetMetrics;
+	indexes.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	set.AddFunction(indexes);
 }
 

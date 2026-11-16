@@ -1,9 +1,16 @@
 DeleteStatement <- WithClause? 'DELETE' 'FROM' TargetOptAlias DeleteUsingClause? WhereClause? ReturningClause?
-TruncateStatement <- 'TRUNCATE' 'TABLE'? BaseTableName TruncateOptions?
-# DropBehavior first, so CASCADE/RESTRICT are not consumed as an alias
-TruncateOptions <- TruncateDropBehavior / TruncateAliasOptions
-TruncateAliasOptions <- TargetAlias TruncateDropBehavior?
+TruncateStatement <- 'TRUNCATE' 'TABLE'? List(TruncateTarget) TruncateOptions?
+TruncateTarget <- TruncateOnly? BaseTableName TruncateStar?
+TruncateOnly <- 'ONLY'
+TruncateStar <- '*'
+# the alias last, so RESTART/CONTINUE IDENTITY and CASCADE/RESTRICT are not consumed as one
+TruncateOptions <- TruncateIdentityOptions / TruncateDropBehavior / TruncateAliasOptions
+TruncateIdentityOptions <- TruncateIdentityClause DropBehavior?
 TruncateDropBehavior <- DropBehavior
+TruncateAliasOptions <- TargetAlias TruncateIdentityClause? DropBehavior?
+TruncateIdentityClause <- TruncateRestart / TruncateContinue
+TruncateRestart <- 'RESTART' 'IDENTITY'
+TruncateContinue <- 'CONTINUE' 'IDENTITY'
 TargetOptAlias <- BaseTableName TargetAlias?
 TargetAlias <- 'AS'? ColId
 DeleteUsingClause <- 'USING' List(TableRef)

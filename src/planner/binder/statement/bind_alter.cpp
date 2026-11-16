@@ -4,10 +4,12 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/parser/constraints/check_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_schema_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/parser/statement/alter_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -115,6 +117,72 @@ static void BindAlterTypes(Binder &binder, AlterStatement &stmt) {
 	}
 }
 
+static void QualifyAlterUserFunctions(Binder &binder, const SchemaCatalogEntry &schema, AlterInfo &info) {
+	if (info.type != AlterType::ALTER_TABLE) {
+		return;
+	}
+	auto &table_info = info.Cast<AlterTableInfo>();
+	switch (table_info.alter_table_type) {
+	case AlterTableType::ADD_COLUMN:
+		binder.QualifyUserFunctions(schema, table_info.Cast<AddColumnInfo>().new_column);
+		break;
+	case AlterTableType::ADD_FIELD:
+		binder.QualifyUserFunctions(schema, table_info.Cast<AddFieldInfo>().new_field);
+		break;
+	case AlterTableType::SET_DEFAULT: {
+		auto &expression = table_info.Cast<SetDefaultInfo>().expression;
+		if (expression) {
+			binder.QualifyUserFunctions(schema, *expression);
+		}
+		break;
+	}
+	case AlterTableType::ADD_CONSTRAINT: {
+		auto &constraint = *table_info.Cast<AddConstraintInfo>().constraint;
+		if (constraint.type == ConstraintType::CHECK) {
+			binder.QualifyUserFunctions(schema, *constraint.Cast<CheckConstraint>().expression);
+		}
+		break;
+	}
+	case AlterTableType::ALTER_COLUMN_TYPE:
+		binder.QualifyUserFunctions(schema, *table_info.Cast<ChangeColumnTypeInfo>().expression);
+		break;
+	default:
+		break;
+	}
+}
+
+[[noreturn]] static void ThrowWrongKindForSetSchema(const string &message, const string &hint = string()) {
+	auto extra_info = Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", QueryLocation());
+	if (!hint.empty()) {
+		extra_info["hint"] = hint;
+	}
+	throw CatalogException(extra_info, message);
+}
+
+template <class LOOKUP>
+static optional_ptr<CatalogEntry> BindSetSchemaEntry(SetSchemaInfo &info, const LOOKUP &lookup) {
+	const auto declared = info.entry_catalog_type;
+	for (auto kind : info.GetEntryLookupTypes()) {
+		auto entry = lookup(kind, OnEntryNotFound::RETURN_NULL);
+		if (!entry) {
+			continue;
+		}
+		if (declared == CatalogType::VIEW_ENTRY && entry->type != CatalogType::VIEW_ENTRY) {
+			ThrowWrongKindForSetSchema(StringUtil::Format("\"%s\" is not a view", entry->name.GetIdentifierName()));
+		}
+		info.SetResolvedEntryType(entry->type);
+		return entry;
+	}
+	if (declared == CatalogType::TABLE_ENTRY) {
+		if (auto index = lookup(CatalogType::INDEX_ENTRY, OnEntryNotFound::RETURN_NULL)) {
+			ThrowWrongKindForSetSchema(
+			    StringUtil::Format("cannot change schema of index \"%s\"", index->name.GetIdentifierName()),
+			    "Change the schema of the table instead.");
+		}
+	}
+	return lookup(declared, info.if_not_found);
+}
+
 BoundStatement Binder::Bind(AlterStatement &stmt) {
 	BoundStatement result;
 	result.names = {"Success"};
@@ -145,6 +213,10 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
 
 	optional_ptr<CatalogEntry> entry;
+	auto lookup = [&](CatalogType type, OnEntryNotFound if_not_found) {
+		EntryLookupInfo lookup_info(type, stmt.info->GetQualifiedName());
+		return entry_retriever.GetEntry(lookup_info, if_not_found);
+	};
 	if (stmt.info->type == AlterType::SET_COLUMN_COMMENT) {
 		// Extra step for column comments: They can alter a table or a view, and we resolve that here.
 		auto &info = stmt.info->Cast<SetColumnCommentInfo>();
@@ -154,23 +226,47 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 			auto &view = entry->Cast<ViewCatalogEntry>();
 			view.BindView(context);
 		}
+	} else if (stmt.info->GetNewName() && (stmt.info->GetCatalogType() == CatalogType::TABLE_ENTRY ||
+	                                       stmt.info->GetCatalogType() == CatalogType::INDEX_ENTRY)) {
+		auto &target_catalog = Catalog::GetCatalog(context, stmt.info->GetQualifiedName().Catalog());
+		const bool rename_spans_tables_and_indexes = target_catalog.Compatibility() == SqlCompatibility::POSTGRES;
+		const auto declared = stmt.info->GetCatalogType();
+		const auto other = declared == CatalogType::TABLE_ENTRY ? CatalogType::INDEX_ENTRY : CatalogType::TABLE_ENTRY;
+		entry = lookup(declared, OnEntryNotFound::RETURN_NULL);
+		if (!entry && rename_spans_tables_and_indexes) {
+			entry = lookup(other, OnEntryNotFound::RETURN_NULL);
+			if (entry) {
+				auto data = stmt.info->GetAlterEntryData();
+				auto new_name = *stmt.info->GetNewName();
+				const auto allow_internal = stmt.info->allow_internal;
+				if (other == CatalogType::INDEX_ENTRY) {
+					stmt.info = make_uniq<RenameIndexInfo>(data, std::move(new_name));
+				} else {
+					stmt.info = make_uniq<RenameTableInfo>(data, std::move(new_name));
+				}
+				stmt.info->allow_internal = allow_internal;
+			}
+		}
+		if (!entry) {
+			entry = lookup(declared, stmt.info->if_not_found);
+		}
+	} else if (stmt.info->type == AlterType::SET_SCHEMA) {
+		entry = BindSetSchemaEntry(stmt.info->Cast<SetSchemaInfo>(), lookup);
 	} else {
 		// For any other ALTER, we retrieve the catalog entry directly, trying each type the alter accepts
 		auto lookup_types = stmt.info->GetEntryLookupTypes();
-		EntryLookupInfo lookup_info(lookup_types[0], stmt.info->GetQualifiedName());
 		if (lookup_types.size() == 1) {
-			entry = entry_retriever.GetEntry(lookup_info, stmt.info->if_not_found);
+			entry = lookup(lookup_types[0], stmt.info->if_not_found);
 		} else {
 			for (auto &lookup_type : lookup_types) {
-				EntryLookupInfo type_lookup(lookup_type, stmt.info->GetQualifiedName());
-				entry = entry_retriever.GetEntry(type_lookup, OnEntryNotFound::RETURN_NULL);
+				entry = lookup(lookup_type, OnEntryNotFound::RETURN_NULL);
 				if (entry) {
 					break;
 				}
 			}
 			if (!entry) {
 				// a missing entry is reported for the first type
-				entry = entry_retriever.GetEntry(lookup_info, stmt.info->if_not_found);
+				entry = lookup(lookup_types[0], stmt.info->if_not_found);
 			}
 		}
 		if (entry) {
@@ -196,12 +292,18 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	type_binder->SetSearchPath(catalog, stmt.info->GetQualifiedName().SchemaPath());
 
 	BindAlterTypes(*type_binder, stmt);
+	if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+		auto &schema = entry->ParentSchema(context);
+		QualifyAlterUserFunctions(*this, schema, *stmt.info);
+	}
 
 	if (catalog.IsSystemCatalog()) {
 		throw BinderException("Can not comment on System Catalog entries");
 	}
 	properties.RegisterDBModify(catalog, context, stmt.info->GetModifications());
-	stmt.info->SetQualifiedName(entry->ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+	stmt.info->SetQualifiedName(QualifiedName::FromCatalogSchema(
+	    catalog.GetName(), entry->ParentSchemaPath(catalog.GetCatalogTransaction(context)),
+	    stmt.info->GetQualifiedName().Name()));
 
 	if (!stmt.info->IsAddUniqueConstraint()) {
 		result.plan = make_uniq<LogicalAlter>(std::move(stmt.info));

@@ -62,9 +62,16 @@ SQLStatement:
     - AlterStatement
     - AnalyzeStatement
     - AttachStatement
+    - CreateDatabaseStatement
+    - DropDatabaseStatement
+    - CreateTSDictionaryStatement
+    - DropTSDictionaryStatement
     - ListenStatement
     - NotifyStatement
     - UnlistenStatement
+    - CreateTablespaceStatement
+    - DropTablespaceStatement
+    - AlterTablespaceStatement
     - CallStatement
     - CheckpointStatement
     - CommentStatement
@@ -226,6 +233,7 @@ AlterInfo:
   by_value: true
   rules:
     - AlterOptions
+    - AlterSetSchemaStmt
     - AlterTableStmt
     - AlterDatabaseStmt
     - AlterViewStmt
@@ -259,6 +267,9 @@ AlterTableInfo:
     - RenameColumn
     - RenameAlter
     - AddConstraint
+    - RenameConstraint
+    - EnableTrigger
+    - DisableTrigger
     - SetSortedBy
     - ResetSortedBy
     - SetTablespace
@@ -672,6 +683,7 @@ BaseTableRef:
     - QualifiedTableName
     - TargetOptAlias
     - InsertTarget
+    - TruncateTarget
     - SelectIntoClause
 
 # ---------------------------------------------------------------------------
@@ -1132,6 +1144,9 @@ String:
     - ExternalResourceTypeName
     - ShowExternalResourcesType
     - DropOrSet
+    - TriggerFireMode
+    - ReplicaFireMode
+    - AlwaysFireMode
     - SequenceName
     - DottedColLabel
     - DotColLabel
@@ -1272,11 +1287,13 @@ Bool:
     - BetweenAsymmetric
     - SampleUnit
     - DropBehavior
-    - TruncateOptions
-    - TruncateAliasOptions
-    - TruncateDropBehavior
     - CascadeDropBehavior
     - RestrictDropBehavior
+    - TruncateOnly
+    - TruncateStar
+    - TruncateIdentityClause
+    - TruncateRestart
+    - TruncateContinue
     - AnyOrAll
     - SubqueryAny
     - SubqueryAll
@@ -1318,6 +1335,7 @@ Bool:
     - ForceNotNull
     - WithRule
     - WithoutRule
+    - DropDatabaseForce
 
 
 Int64:
@@ -1420,6 +1438,8 @@ CatalogType:
     - CommentType
     - CommentColumn
     - TableOrView
+    - SetSchemaEntryType
+    - SetSchemaDictionary
     - MaterializedViewEntry
 
 
@@ -1794,6 +1814,11 @@ overrides:
   IdentifierList:
     type: "ColumnList"
     by_value: true
+  # delete.gram
+  TruncateOptions: "TruncateOptions"
+  TruncateIdentityOptions: "TruncateOptions"
+  TruncateDropBehavior: "TruncateOptions"
+  TruncateAliasOptions: "TruncateOptions"
   # expression.gram
   NotExpression:
     type: "vector<bool>"
@@ -1926,6 +1951,9 @@ IdentifierType:
     - ExtensionRepositoryHostName
     - FromSourceName
     - BareName
+    - TriggerTarget
+    - AllTriggers
+    - UserTriggers
     - DeallocateTarget
     - DeallocateAll
     - UsingColumnName
@@ -1933,6 +1961,7 @@ IdentifierType:
     - ColLabelIdentifier
     - StringLiteralIdentifier
     - TypeFuncName
+    - NamedParameterName
     - IdentifierColId
     - CopyFileNameSuffix
     - ReservedIdentifierOrStringLiteral
@@ -1956,10 +1985,13 @@ IdentifierType:
     - TriggerName
     - DropSecretStorage
     - ConstraintName
+    - ConstraintNameClause
     - ExplainOptionName
     - DotIdentifier
     - IdentifierDot
     - ExtensionAlias
+    - TablespaceClause
+    - DatabaseTablespace
 
 matcher_rule_overrides:
   Identifier:
@@ -2138,6 +2170,12 @@ excluded_rules:
   - ShowSpecialForm
   - PivotStatement
   - UnpivotStatement
+  - TSDictionaryDefinition
+  - TSDictionaryDefElement
+  - TSDictionaryDefArg
+  - TSDictionaryExpression
+  - TSDictionaryWith
+  - TablespaceOwner
   - Program
   - TopLevelStatement
   - Statement
@@ -2173,7 +2211,6 @@ excluded_rules:
   - CharacterType
   - IntervalNumber
   - AtTimeZoneOperator
-  - ConstraintNameClause
   - UsingSample
   - TableSample
   - NamedParameterAssignment

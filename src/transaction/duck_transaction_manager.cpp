@@ -11,10 +11,12 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -449,6 +451,26 @@ void DuckTransactionManager::CleanupTransactions() {
 	// after the cleanups, so that none of them reads a reused block, and outside the lock: it can trim the file
 	c_lock.unlock();
 	ReuseFreedBlocks(lowest_start);
+}
+
+void DuckTransactionManager::CheckTruncate(DuckTransaction &transaction, DataTable &table) {
+	auto &info = *table.GetDataTableInfo();
+	auto alter_lock = info.alter_lock.GetExclusiveLock();
+	bool concurrent = info.last_append_commit.load() >= transaction.view.visibility_bound;
+	if (!concurrent) {
+		lock_guard<mutex> guard(transaction_lock);
+		for (auto &active : active_transactions) {
+			if (active.get() != &transaction && active->GetLocalStorage().Find(table)) {
+				concurrent = true;
+				break;
+			}
+		}
+	}
+	if (concurrent) {
+		throw TransactionException(
+		    "Attempting to truncate table %s but another transaction has added rows to this table",
+		    info.GetTableName());
+	}
 }
 
 ErrorData DuckTransactionManager::PrepareTransaction(ClientContext &context, Transaction &transaction_p,

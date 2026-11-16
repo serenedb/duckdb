@@ -88,6 +88,7 @@ public:
 	void RemoveIndexesOnColumn(column_t column_id, const unordered_set<idx_t> &dropped_with_column);
 	void SyncColumnLayout(IndexTypeSet &index_types, const vector<idx_t> &old_column_oids,
 	                      const vector<idx_t> &new_column_oids);
+	void RenameIndex(idx_t index_oid, const Identifier &new_name);
 	//! Returns the entry matching the index OID.
 	shared_ptr<IndexEntry> FindEntry(const IndexEntry &index) const;
 	shared_ptr<IndexEntry> FindEntry(idx_t index_oid) const;

@@ -56,6 +56,8 @@ protected:
 	string UnsupportedAggregateMessage() override;
 
 private:
+	unique_ptr<Expression> BindPredicate(const ParsedExpression &predicate, const Identifier &table_name,
+	                                     ErrorData &error);
 	//! Binds a literal of a stored key as the engines before wide decimals bound it
 	BindResult BindLegacyConstant(ConstantExpression &expr);
 	//! Binds the casts between BIGNUM and DECIMAL of a bound key node as the engines before wide decimals bound them

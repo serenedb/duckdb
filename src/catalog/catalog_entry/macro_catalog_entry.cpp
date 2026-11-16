@@ -37,7 +37,7 @@ ScalarMacroCatalogEntry::ScalarMacroCatalogEntry(Catalog &catalog, SchemaCatalog
 unique_ptr<CatalogEntry> ScalarMacroCatalogEntry::Copy(ClientContext &context) const {
 	auto info_copy = GetInfo();
 	auto &cast_info = info_copy->Cast<CreateMacroInfo>();
-	auto result = make_uniq<ScalarMacroCatalogEntry>(catalog, schema, cast_info);
+	auto result = make_uniq<ScalarMacroCatalogEntry>(catalog, ParentSchema(context), cast_info);
 	return std::move(result);
 }
 
@@ -48,13 +48,13 @@ TableMacroCatalogEntry::TableMacroCatalogEntry(Catalog &catalog, SchemaCatalogEn
 unique_ptr<CatalogEntry> TableMacroCatalogEntry::Copy(ClientContext &context) const {
 	auto info_copy = GetInfo();
 	auto &cast_info = info_copy->Cast<CreateMacroInfo>();
-	auto result = make_uniq<TableMacroCatalogEntry>(catalog, schema, cast_info);
+	auto result = make_uniq<TableMacroCatalogEntry>(catalog, ParentSchema(context), cast_info);
 	return std::move(result);
 }
 
 unique_ptr<CreateInfo> MacroCatalogEntry::GetInfo() const {
 	auto info = make_uniq<CreateMacroInfo>(type);
-	info->SetQualifiedName(schema.GetQualifiedName(name));
+	info->SetQualifiedName(GetQualifiedName(name));
 	for (auto &function : macros) {
 		info->macros.push_back(function->Copy());
 	}
@@ -132,7 +132,7 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transa
 	new_info.macros.erase(new_info.macros.begin() + NumericCast<int64_t>(member_idx.GetIndex()));
 	new_info.temporary = temporary;
 	// the entry keeps its registered dependencies: AlterObject carries them over when the alter brings no new list
-	auto function = MacroCatalogEntry::Create(ParentCatalog(), schema, new_info);
+	auto function = MacroCatalogEntry::Create(ParentCatalog(), ParentSchema(transaction), new_info);
 	function->internal = internal;
 	return std::move(function);
 }

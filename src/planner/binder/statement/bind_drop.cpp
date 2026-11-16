@@ -28,7 +28,7 @@ void Binder::BindDropTrigger(DropStatement &stmt, StatementProperties &propertie
 	// IF EXISTS only guards the trigger, not the table (PostgreSQL-compatible behavior).
 	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(context, base_table_ref.GetQualifiedName());
 	// the trigger lives in the same (possibly nested) schema as its base table
-	stmt.info->SetQualifiedName(table_entry.ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+	stmt.info->SetQualifiedName(table_entry.GetQualifiedName(stmt.info->GetQualifiedName().Name()));
 	properties.RegisterDBModify(table_entry.ParentCatalog(), context, stmt.info->GetModifications());
 }
 
@@ -58,7 +58,8 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 	case CatalogType::TABLE_MACRO_ENTRY:
 	case CatalogType::INDEX_ENTRY:
 	case CatalogType::TABLE_ENTRY:
-	case CatalogType::TYPE_ENTRY: {
+	case CatalogType::TYPE_ENTRY:
+	case CatalogType::TOKENIZER_ENTRY: {
 		// Resolve the catalog + (possibly nested) schema path. A leading component is the catalog when it names an
 		// attached database, and otherwise the outermost schema of a nested schema path. The entry lookup below
 		// navigates whatever qualification comes out of this.
@@ -99,7 +100,10 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 			throw CatalogException("Cannot drop internal catalog entry %s!", entry->name);
 		}
 		// keep the entry's full (possibly nested) schema path so execution navigates the same schema
-		stmt.info->SetQualifiedName(entry->ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+		stmt.info->SetQualifiedName(QualifiedName::FromCatalogSchema(
+		    entry->ParentCatalog().GetName(),
+		    entry->ParentSchemaPath(entry->ParentCatalog().GetCatalogTransaction(context)),
+		    stmt.info->GetQualifiedName().Name()));
 		if (stmt.info->has_func_args) {
 			auto type_binder = Binder::CreateBinder(context, *this);
 			type_binder->SetSearchPath(entry->ParentCatalog(), stmt.info->GetQualifiedName().SchemaPath());

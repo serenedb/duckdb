@@ -667,7 +667,7 @@ CatalogPushdownResult RemotePushdownOptimizer::ResolveDDLTarget(const QualifiedN
 	if (target == DDLTarget::NEW_ENTRY) {
 		// the entry does not exist yet - it is created in the catalog Binder::SearchSchema would pick
 		auto &search_path = *ClientData::Get(binder.context).catalog_search_path;
-		auto resolved = schema_path.empty() ? search_path.GetDefault().GetCatalog()
+		auto resolved = schema_path.empty() ? search_path.GetResolvedDefault().GetCatalog()
 		                                    : search_path.GetDefaultCatalog(schema_path.front());
 		if (resolved != remote_catalog.GetName()) {
 			return CatalogPushdownResult::Unknown();

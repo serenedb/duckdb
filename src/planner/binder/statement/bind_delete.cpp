@@ -8,12 +8,35 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/storage/data_table.hpp"
 
 namespace duckdb {
 
 BoundStatement Binder::Bind(DeleteStatement &stmt) {
 	return Bind(*stmt.node);
+}
+
+vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry &table) {
+	vector<idx_t> group {table.oid};
+	for (auto &target : node.truncate_group) {
+		auto name = BindTableName(entry_retriever, target->Cast<BaseTableRef>().GetQualifiedName());
+		group.push_back(Catalog::GetEntry<TableCatalogEntry>(context, name).oid);
+	}
+	for (auto &entry : table.ReferencingTables(context)) {
+		auto &referencing = entry.get();
+		if (std::find(group.begin(), group.end(), referencing.oid) != group.end()) {
+			continue;
+		}
+		auto extra_info = Exception::InitializeExtraInfo("UNSUPPORTED", QueryLocation());
+		extra_info["detail"] = StringUtil::Format("Table \"%s\" references \"%s\".",
+		                                          referencing.name.GetIdentifierName(), table.name.GetIdentifierName());
+		extra_info["hint"] = StringUtil::Format("Truncate table \"%s\" at the same time, or use TRUNCATE ... CASCADE.",
+		                                        referencing.name.GetIdentifierName());
+		throw CatalogException(extra_info, "cannot truncate a table referenced in a foreign key constraint");
+	}
+	return group;
 }
 
 BoundStatement Binder::BindNode(DeleteQueryNode &node) {
@@ -74,6 +97,10 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	// create the delete node
 	auto del = make_uniq<LogicalDelete>(table, GenerateTableIndex());
 	del->bound_constraints = BindConstraints(table);
+	del->is_truncate = node.is_truncate;
+	if (node.is_truncate) {
+		del->truncate_group = BindTruncateGroup(node, table);
+	}
 
 	auto is_duck_table = table.IsDuckTable();
 	if (is_duck_table) {

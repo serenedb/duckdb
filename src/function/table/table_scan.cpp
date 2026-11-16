@@ -4,9 +4,11 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -27,6 +29,10 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -1324,8 +1330,10 @@ InsertionOrderPreservingMap<string> TableScanToString(TableFunctionToStringInput
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	if (!bind_data.display_name.empty()) {
 		result["Table"] = bind_data.display_name;
+	} else if (bind_data.table.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES) {
+		result["Table"] = bind_data.table.name.GetIdentifierName();
 	} else {
-		result["Table"] = bind_data.table.schema.GetQualifiedName(bind_data.table.name)
+		result["Table"] = bind_data.table.GetQualifiedName(bind_data.table.name)
 		                      .ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
 	}
 	result["Type"] = bind_data.is_index_scan ? "Index Scan" : "Sequential Scan";
@@ -1337,14 +1345,14 @@ static void TableScanSerialize(Serializer &serializer, const optional_ptr<const 
 	auto &bind_data = bind_data_p->Cast<TableScanBindData>();
 	// the catalog/schema/name are only the innermost qualification - "qualified_name" carries the full (possibly
 	// nested) schema path
-	serializer.WriteProperty(100, "catalog", bind_data.table.schema.catalog.GetName());
-	serializer.WriteProperty(101, "schema", bind_data.table.schema.name);
+	serializer.WriteProperty(100, "catalog", bind_data.table.ParentCatalog().GetName());
+	serializer.WriteProperty(101, "schema", bind_data.table.ParentSchemaName());
 	serializer.WriteProperty(102, "table", bind_data.table.name);
 	serializer.WriteProperty(103, "is_index_scan", bind_data.is_index_scan);
 	serializer.WriteProperty(104, "is_create_index", bind_data.is_create_index);
 	serializer.WritePropertyWithDefault(105, "result_ids", unsafe_vector<row_t>());
 	serializer.WritePropertyWithDefault<QualifiedName>(
-	    106, "qualified_name", bind_data.table.schema.GetQualifiedName(bind_data.table.name), QualifiedName());
+	    106, "qualified_name", bind_data.table.GetQualifiedName(bind_data.table.name), QualifiedName());
 }
 
 static unique_ptr<FunctionData> TableScanDeserialize(Deserializer &deserializer, BoundTableFunction &function) {
@@ -1559,7 +1567,7 @@ static TableFunctionToSQLResult TableScanToSQL(ClientContext &, const LogicalGet
 	}
 	auto table = make_uniq<BaseTableRef>();
 	auto entry = get.GetTable();
-	table->SetQualifiedName(entry->schema.GetQualifiedName(entry->name));
+	table->SetQualifiedName(entry->GetQualifiedName(entry->name));
 	return {std::move(table), {}};
 }
 
@@ -1598,14 +1606,71 @@ TableFunction TableScanFunction::GetFunction() {
 	return scan_function;
 }
 
+static unique_ptr<FunctionData> IndexScanBind(ClientContext &context, TableFunctionBindInput &input,
+                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
+	vector<Identifier> path;
+	for (auto &part : ListValue::GetChildren(input.inputs[0])) {
+		path.emplace_back(StringValue::Get(part));
+	}
+	auto &index = Catalog::GetEntry<IndexCatalogEntry>(context, QualifiedName::FromPath(std::move(path)));
+	if (index.index_type != ART::TYPE_NAME) {
+		throw NotImplementedException("seq_scan scans the table of an ART index; index %s is of type %s", index.name,
+		                              index.index_type);
+	}
+	auto relation = index.GetRelation(index.catalog.GetCatalogTransaction(context));
+	auto &table = relation && relation->type == CatalogType::TABLE_ENTRY
+	                  ? relation->Cast<TableCatalogEntry>()
+	                  : Catalog::GetEntry<TableCatalogEntry>(context, index.GetQualifiedName(index.GetTableName()));
+	Binder::RegisterEntryRead(input.binder, context, index);
+	Binder::RegisterEntryRead(input.binder, context, table);
+	auto result = make_uniq<TableScanBindData>(table);
+	result->display_name = index.name.GetIdentifierName();
+	for (auto &column : table.GetColumns().Logical()) {
+		return_types.push_back(column.Type());
+		names.push_back(column.Name());
+	}
+	return std::move(result);
+}
+
+unique_ptr<TableRef> TableScanFunction::IndexReplacementScan(ClientContext &context, ReplacementScanInput &input,
+                                                             optional_ptr<ReplacementScanData>) {
+	auto entry = input.retriever.GetEntry(
+	    EntryLookupInfo(CatalogType::INDEX_ENTRY, Binder::BindTableName(input.retriever, input.name)),
+	    OnEntryNotFound::RETURN_NULL);
+	if (!entry || entry->type != CatalogType::INDEX_ENTRY) {
+		return nullptr;
+	}
+	auto &index = entry->Cast<IndexCatalogEntry>();
+	if (index.index_type != ART::TYPE_NAME || index.ParentCatalog().Compatibility() != SqlCompatibility::POSTGRES) {
+		return nullptr;
+	}
+	vector<unique_ptr<ParsedExpression>> path;
+	path.push_back(ConstantExpression::String(index.ParentCatalog().GetName().GetIdentifierName()));
+	for (auto &schema : index.ParentSchemaPath(index.catalog.GetCatalogTransaction(context))) {
+		path.push_back(ConstantExpression::String(schema.GetIdentifierName()));
+	}
+	path.push_back(ConstantExpression::String(index.name.GetIdentifierName()));
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(make_uniq<FunctionExpression>("list_value", std::move(path)));
+	auto ref = make_uniq<TableFunctionRef>();
+	ref->function = make_uniq<FunctionExpression>("seq_scan", std::move(arguments));
+	return std::move(ref);
+}
+
 void TableScanFunction::RegisterFunction(BuiltinFunctions &set) {
 	TableFunctionSet table_scan_set("seq_scan");
 	table_scan_set.AddFunction(GetFunction());
+	auto index_scan = GetFunction();
+	index_scan.GetSignature() = FunctionSignature({LogicalType::LIST(LogicalType::VARCHAR)}, LogicalType::INVALID);
+	index_scan.bind = IndexScanBind;
+	table_scan_set.AddFunction(std::move(index_scan));
 	set.AddFunction(std::move(table_scan_set));
 }
 
 void BuiltinFunctions::RegisterTableScanFunctions() {
 	TableScanFunction::RegisterFunction(*this);
+	auto &config = DBConfig::GetConfig(*transaction.db);
+	config.replacement_scans.emplace_back(TableScanFunction::IndexReplacementScan);
 }
 
 } // namespace duckdb

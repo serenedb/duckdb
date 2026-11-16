@@ -37,6 +37,7 @@
 #include "duckdb/parser/peg/ast/expression_chain.hpp"
 #include "duckdb/parser/peg/ast/method_arguments.hpp"
 #include "duckdb/parser/peg/ast/trim_arguments.hpp"
+#include "duckdb/parser/peg/ast/truncate_options.hpp"
 #include "duckdb/parser/peg/ast/trigger_event_info.hpp"
 #include "duckdb/parser/peg/ast/trigger_table_referencing_info.hpp"
 #include "duckdb/parser/peg/ast/window_frame.hpp"

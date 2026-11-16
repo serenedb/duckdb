@@ -42,6 +42,21 @@ namespace duckdb {
 // Defined in binder.cpp — rejects 'excluded'-qualified columns in RETURNING, matching the no-trigger path.
 void VerifyNotExcluded(const ParsedExpression &root_expr);
 
+vector<const_reference<TriggerCatalogEntry>> Binder::FiringTriggers(TableCatalogEntry &table, TriggerTiming timing,
+                                                                    TriggerEventType event_type,
+                                                                    TriggerForEach for_each) {
+	auto triggers =
+	    table.GetTriggersForEvent(table.ParentCatalog().GetCatalogTransaction(context), timing, event_type, for_each);
+	const auto role = GetReplicationRole(context);
+	vector<const_reference<TriggerCatalogEntry>> result;
+	for (auto &trigger : triggers) {
+		if (trigger.get().Fires(role)) {
+			result.push_back(trigger);
+		}
+	}
+	return result;
+}
+
 unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatalogEntry &table,
                                                      TriggerEventType event_type) {
 	D_ASSERT(node.type == QueryNodeType::INSERT_QUERY_NODE || node.type == QueryNodeType::UPDATE_QUERY_NODE ||
@@ -55,16 +70,16 @@ unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatal
 		}
 		return nullptr;
 	}
-	auto txn = table.ParentCatalog().GetCatalogTransaction(context);
 	// FOR EACH ROW triggers are expanded separately via TryExpandRowTriggers; this path only fires statement triggers.
-	auto before_triggers = table.GetTriggersForEvent(txn, TriggerTiming::BEFORE, event_type, TriggerForEach::STATEMENT);
-	auto after_triggers = table.GetTriggersForEvent(txn, TriggerTiming::AFTER, event_type, TriggerForEach::STATEMENT);
+	auto before_triggers = FiringTriggers(table, TriggerTiming::BEFORE, event_type, TriggerForEach::STATEMENT);
+	auto after_triggers = FiringTriggers(table, TriggerTiming::AFTER, event_type, TriggerForEach::STATEMENT);
 
 	// UPDATE OF <cols>: drop triggers whose OF list is disjoint from the SET list.
 	// Triggers without an OF list are unrestricted and always fire.
 	if (event_type == TriggerEventType::UPDATE_EVENT && node.type == QueryNodeType::UPDATE_QUERY_NODE) {
 		auto &update_node = node.Cast<UpdateQueryNode>();
-		identifier_set_t updated_columns;
+		const bool case_sensitive = table.GetColumns().IsCaseSensitive();
+		identifier_set_t updated_columns(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
 		if (update_node.set_info) {
 			updated_columns.insert(update_node.set_info->columns.begin(), update_node.set_info->columns.end());
 		}
@@ -158,26 +173,28 @@ static vector<Identifier> OldCaptureColumnNames(const TableCatalogEntry &table) 
 // Recursively replace references to generated columns with a copy of their generated expression, so the result
 // references only physical columns. This makes the recomputation independent of generated-column declaration
 // order (a generated column may reference another generated column declared later).
-static void InlineGeneratedColumnRefs(unique_ptr<ParsedExpression> &expr, const TableCatalogEntry &table) {
+static void InlineGeneratedColumnRefs(ClientContext &context, unique_ptr<ParsedExpression> &expr,
+                                      const TableCatalogEntry &table) {
 	if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr->Cast<ColumnRefExpression>();
 		if (!colref.IsQualified() && table.GetColumns().ColumnExists(colref.GetColumnName())) {
 			auto &column = table.GetColumns().GetColumn(colref.GetColumnName());
-			if (column.Generated()) {
-				expr = table.GetColumns().SharedGeneratedExpression(column);
-				InlineGeneratedColumnRefs(expr, table);
+			if (column.Category() == TableColumnType::GENERATED_VIRTUAL) {
+				expr = Binder::QualifiedGeneratedExpression(context, table, column);
+				InlineGeneratedColumnRefs(context, expr, table);
 				return;
 			}
 		}
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { InlineGeneratedColumnRefs(child, table); });
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { InlineGeneratedColumnRefs(context, child, table); });
 }
 
 // OLD transition alias for UPDATE: the base CTE exposes the pre-update physical columns under internal names.
 // Rename them back to the real column names and (re)compute generated columns over those OLD values. The result
 // exposes exactly the logical table columns, in table order — no rowid, physical-only, or capture columns.
-static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(const TableCatalogEntry &table,
+static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(ClientContext &context,
+                                                                   const TableCatalogEntry &table,
                                                                    const Identifier &base_cte_name,
                                                                    const vector<Identifier> &old_capture_names) {
 	// Inner select: rename each captured OLD physical column (exposed under its reserved name) to its real name.
@@ -209,9 +226,9 @@ static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(const TableCa
 
 	auto outer = make_uniq<SelectNode>();
 	for (auto &column : table.GetColumns().Logical()) {
-		if (column.Generated()) {
-			auto expr = table.GetColumns().SharedGeneratedExpression(column);
-			InlineGeneratedColumnRefs(expr, table);
+		if (column.Category() == TableColumnType::GENERATED_VIRTUAL) {
+			auto expr = Binder::QualifiedGeneratedExpression(context, table, column);
+			InlineGeneratedColumnRefs(context, expr, table);
 			expr->SetAlias(column.Name());
 			outer->select_list.push_back(std::move(expr));
 		} else {
@@ -324,7 +341,8 @@ static vector<pair<column_t, Identifier>> ReferencedVirtualColumns(vector<unique
 	return result;
 }
 
-static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
+static void AddAfterTriggerCTEs(ClientContext &context, SelectNode &outer,
+                                const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                 const Identifier &base_cte_name, const string &uuid_suffix,
                                 const identifier_set_t &injected_names, const TableCatalogEntry &table,
                                 const vector<Identifier> &old_capture_names) {
@@ -350,7 +368,7 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 		if (!trigger.referencing_old_table.empty() && body_map.find(trigger.referencing_old_table) == body_map.end()) {
 			// UPDATE captures OLD as reserved columns that must be renamed; INSERT/DELETE expose it as-is.
 			body_map[trigger.referencing_old_table] =
-			    update_old_capture ? MakeUpdateOldAliasCTE(table, base_cte_name, old_capture_names)
+			    update_old_capture ? MakeUpdateOldAliasCTE(context, table, base_cte_name, old_capture_names)
 			                       : MakeTransitionTableAliasCTE(base_cte_name, injected_names);
 		}
 
@@ -360,14 +378,13 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 
 // Build the trigger CTE chain as a SelectNode: BEFORE bodies → base DML → AFTER bodies.
 // For RETURNING the outer projection is a plain SELECT *, rebound through ReturningBinder later.
-static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const TableCatalogEntry &table,
-                                                const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
-                                                const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
-                                                const string &uuid_suffix, const Identifier &base_cte_name,
-                                                bool has_returning,
-                                                const vector<pair<column_t, Identifier>> &injected_virtuals,
-                                                const vector<Identifier> &old_capture_names,
-                                                optional_ptr<QueryNode> &out_capture_base) {
+static unique_ptr<SelectNode>
+BuildTriggerChain(ClientContext &context, const QueryNode &node, const TableCatalogEntry &table,
+                  const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
+                  const vector<const_reference<TriggerCatalogEntry>> &after_triggers, const string &uuid_suffix,
+                  const Identifier &base_cte_name, bool has_returning,
+                  const vector<pair<column_t, Identifier>> &injected_virtuals,
+                  const vector<Identifier> &old_capture_names, optional_ptr<QueryNode> &out_capture_base) {
 	auto outer = make_uniq<SelectNode>();
 	if (has_returning) {
 		outer->select_list.push_back(make_uniq<StarExpression>());
@@ -411,7 +428,8 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 	}
 	outer->cte_map.map[base_cte_name] = std::move(base_cte);
 
-	AddAfterTriggerCTEs(*outer, after_triggers, base_cte_name, uuid_suffix, injected_names, table, old_capture_names);
+	AddAfterTriggerCTEs(context, *outer, after_triggers, base_cte_name, uuid_suffix, injected_names, table,
+	                    old_capture_names);
 	return outer;
 }
 
@@ -443,7 +461,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	}
 
 	optional_ptr<QueryNode> capture_base;
-	auto outer = BuildTriggerChain(node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
+	auto outer = BuildTriggerChain(context, node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
 	                               has_returning, injected_virtuals, old_capture_names, capture_base);
 	// Request OLD capture on the generated base UPDATE in scoped binder state, active only while binding this
 	// chain. BindNode(UpdateQueryNode) reads the request by node identity, so it never touches the parsed AST.
@@ -580,8 +598,7 @@ unique_ptr<BoundStatement> Binder::TryExpandRowTriggers(QueryNode &node,
 	if (expanded_tables.find(table) != expanded_tables.end()) {
 		return nullptr;
 	}
-	auto triggers = table.GetTriggersForEvent(table.ParentCatalog().GetCatalogTransaction(context),
-	                                          TriggerTiming::AFTER, event_type, TriggerForEach::ROW);
+	auto triggers = FiringTriggers(table, TriggerTiming::AFTER, event_type, TriggerForEach::ROW);
 	if (triggers.empty()) {
 		return nullptr;
 	}
@@ -609,8 +626,9 @@ string Binder::RowScopeName(TriggerEventType event_type) {
 }
 
 unique_ptr<ExpressionBinder> Binder::SetupRowScope(TableIndex table_index, const vector<Identifier> &col_names,
-                                                   const vector<LogicalType> &col_types, const string &scope_name) {
-	bind_context.AddGenericBinding(table_index, Identifier(scope_name), col_names, col_types);
+                                                   const vector<LogicalType> &col_types, const string &scope_name,
+                                                   bool case_sensitive) {
+	bind_context.AddGenericBinding(table_index, Identifier(scope_name), col_names, col_types, case_sensitive);
 	auto scope_binder = make_uniq<ExpressionBinder>(*this, context);
 	PushScope(*scope_binder);
 	return scope_binder;
@@ -666,7 +684,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 	new_rows_proj->ResolveOperatorTypes();
 
 	auto row_scope_name = RowScopeName(event_type);
-	auto new_scope_binder = SetupRowScope(proj_idx, col_names, col_types, row_scope_name);
+	auto new_scope_binder =
+	    SetupRowScope(proj_idx, col_names, col_types, row_scope_name, table.GetColumns().IsCaseSensitive());
 
 	unique_ptr<LogicalOperator> trigger_plan = std::move(new_rows_proj);
 	for (idx_t i = 0; i < triggers.size(); i++) {
