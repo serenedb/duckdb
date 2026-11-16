@@ -35,7 +35,7 @@ enum class BindingType { BASE, TABLE, DUMMY, CATALOG_ENTRY, CTE };
 //! A Binding represents a binding to a table, table-producing function or subquery with a specified table index.
 struct Binding {
 	Binding(BindingType binding_type, BindingAlias alias, vector<LogicalType> types, vector<Identifier> names,
-	        TableIndex index);
+	        TableIndex index, bool case_sensitive = false);
 	virtual ~Binding() = default;
 
 public:
@@ -47,6 +47,7 @@ public:
 	//! Returns the name under which a column is registered in this binding (this can differ from the provided name
 	//! because of case insensitivity, or because the column is referenced through a column alias)
 	const Identifier &GetRegisteredColumnName(const Identifier &column_name);
+	bool TellsApart(const Identifier &left, const Identifier &right);
 	virtual ErrorData ColumnNotFoundError(const Identifier &column_name) const;
 	virtual BindResult Bind(ColumnRefExpression &colref, idx_t depth);
 	virtual optional_ptr<StandardEntry> GetStandardEntry();
@@ -110,7 +111,7 @@ public:
 	static constexpr const BindingType TYPE = BindingType::CATALOG_ENTRY;
 
 public:
-	EntryBinding(const Identifier &alias, vector<LogicalType> types, vector<Identifier> names, TableIndex index,
+	EntryBinding(BindingAlias alias, vector<LogicalType> types, vector<Identifier> names, TableIndex index,
 	             StandardEntry &entry);
 	StandardEntry &entry;
 
@@ -125,9 +126,10 @@ public:
 	static constexpr const BindingType TYPE = BindingType::TABLE;
 
 public:
-	TableBinding(const Identifier &alias, vector<LogicalType> types, vector<Identifier> names,
+	TableBinding(BindingAlias alias, vector<LogicalType> types, vector<Identifier> names,
 	             vector<ColumnIndex> &bound_column_ids, optional_ptr<StandardEntry> entry, TableIndex index,
-	             virtual_column_map_t virtual_columns);
+	             virtual_column_map_t virtual_columns, vector<column_t> row_id_columns = {},
+	             bool case_sensitive = false);
 
 	//! A reference to the set of bound column ids
 	vector<ColumnIndex> &bound_column_ids;
@@ -135,9 +137,10 @@ public:
 	optional_ptr<StandardEntry> entry;
 	//! Virtual columns
 	virtual_column_map_t virtual_columns;
+	vector<column_t> row_id_columns;
 
 public:
-	unique_ptr<ParsedExpression> ExpandGeneratedColumn(const Identifier &column_name);
+	unique_ptr<ParsedExpression> ExpandGeneratedColumn(ClientContext &context, const Identifier &column_name);
 	BindResult Bind(ColumnRefExpression &colref, idx_t depth) override;
 	optional_ptr<StandardEntry> GetStandardEntry() override;
 	ErrorData ColumnNotFoundError(const Identifier &column_name) const override;
@@ -198,6 +201,7 @@ struct CTEBindState {
 	BoundStatement query;
 	vector<Identifier> names;
 	vector<LogicalType> types;
+	bool case_sensitive = false;
 
 public:
 	bool IsBound() const;
@@ -209,7 +213,8 @@ public:
 	static constexpr const BindingType TYPE = BindingType::CTE;
 
 public:
-	CTEBinding(BindingAlias alias, vector<LogicalType> types, vector<Identifier> names, TableIndex index, CTEType type);
+	CTEBinding(BindingAlias alias, vector<LogicalType> types, vector<Identifier> names, TableIndex index, CTEType type,
+	           bool case_sensitive = false);
 	CTEBinding(BindingAlias alias, shared_ptr<CTEBindState> bind_state, TableIndex index);
 
 public:

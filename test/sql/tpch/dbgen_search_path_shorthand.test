@@ -15,7 +15,7 @@ statement ok
 CREATE SCHEMA b
 
 statement ok
-SET search_path='a.b'
+SET search_path=a.b
 
 query I
 SELECT current_setting('search_path')

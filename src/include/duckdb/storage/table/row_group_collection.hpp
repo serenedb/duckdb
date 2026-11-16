@@ -222,7 +222,7 @@ public:
 	                                         vector<StorageIndex> bound_columns, ExpressionExecutor &cast_executor,
 	                                         TransactionData transaction);
 	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
-	                         const BoundConstraint &constraint);
+	                         const BoundConstraint &constraint, optional_ptr<ExpressionExecutor> check_executor);
 
 	void CopyStats(TableStatistics &stats);
 	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &column_id);

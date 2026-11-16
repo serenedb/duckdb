@@ -30,7 +30,7 @@ static void WarnIfDuckLakeMetadata(ClientContext &context, AttachedDatabase &att
 	// scan the committed entries, a catalog lookup would open a transaction on the database
 	bool has_metadata_table = false;
 	catalog.Cast<DuckCatalog>().ScanSchemas(VisibilityBound::AllCommitted(), [&](DuckSchemaEntry &schema) {
-		if (schema.GetParentSchema() || schema.name != *default_schema) {
+		if (schema.GetSchemaInfo()->parent || schema.name != *default_schema) {
 			return;
 		}
 		schema.Scan(CatalogType::TABLE_ENTRY, VisibilityBound::AllCommitted(), [&](CatalogEntry &entry) {
@@ -122,8 +122,7 @@ SourceResultType PhysicalAttach::GetDataInternal(ExecutionContext &context, Data
 			DBPathAndType::ExtractExtensionPrefix(path, options.db_type);
 		}
 		if (name.empty()) {
-			auto &fs = FileSystem::GetFileSystem(context.client);
-			name = Identifier(AttachedDatabase::ExtractDatabaseName(path, fs));
+			name = AttachedDatabase::ExtractDatabaseName(DatabaseInstance::GetDatabase(context.client), path);
 		}
 
 		// an explicit TYPE duckdb or a hidden attach (e.g. by DuckLake itself) opens the metadata on purpose

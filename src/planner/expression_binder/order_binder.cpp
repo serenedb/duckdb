@@ -95,7 +95,8 @@ optional_idx OrderBinder::TryGetProjectionReference(ParsedExpression &expr) cons
 			if (colref.HasAlias()) {
 				continue;
 			}
-			if (colref.GetColumnName() == alias_name) {
+			if (colref.GetColumnName() == alias_name &&
+			    !bind_state.projection_map.key_eq().TellsApart(colref, alias_name)) {
 				matching_columns.push_back(i);
 			}
 		}

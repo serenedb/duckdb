@@ -643,6 +643,9 @@ const MacroBodyUse &ExpressionBinder::GetMacroBodyUse(const ScalarMacroFunction 
 }
 
 void ExpressionBinder::ShareAliasReferences(unique_ptr<ParsedExpression> &expr, SelectBindState &bind_state) {
+	if (bind_state.alias_map.key_eq().case_sensitive) {
+		return;
+	}
 	vector<Identifier> names;
 	ParsedExpressionIterator::VisitExpressionClass(
 	    *expr, ExpressionClass::COLUMN_REF, [&](const ParsedExpression &child) {

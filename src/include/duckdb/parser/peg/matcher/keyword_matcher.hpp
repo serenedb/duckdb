@@ -33,10 +33,12 @@ public:
 		if (!MatchKeyword(state)) {
 			return MatcherResult::Failure();
 		}
-		auto result = state.AllocateParseResult<KeywordParseResult>(token_text, start_offset, token_length);
-		if (result.HasParseResult()) {
-			result.GetParseResult()->SetNameFrom(*this);
+		if (!state.BuildParseResult()) {
+			return MatcherResult::Success();
 		}
+		auto result =
+		    state.AllocateParseResult<KeywordParseResult>(state.FoldIdentifier(token_text), start_offset, token_length);
+		result.GetParseResult()->SetNameFrom(*this);
 		return result;
 	}
 

@@ -4,6 +4,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/time.hpp"
 
@@ -13,12 +14,68 @@ static SetScope GetSettingScope(const optional<SetScope> &setting_scope) {
 	return setting_scope ? *setting_scope : SetScope::AUTOMATIC;
 }
 
+namespace {
+
+// PG-compat for serenedb: SET search_path = a, "b,c", cat.s  -> normalize to
+// one comma-joined PG-quoted string so ParseList(...) treats each entry as one
+// atomic name. Mirrors the original libpg_query path.
+unique_ptr<SetStatement> TransformSetSearchPath(const Identifier &name, SetScope scope,
+                                                vector<unique_ptr<ParsedExpression>> values) {
+	auto make_set = [&](string value) {
+		return make_uniq<SetVariableStatement>(name, ConstantExpression::String(std::move(value)), scope);
+	};
+	auto serialize = [&](ParsedExpression &expr) -> string {
+		if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
+			// ColumnRefExpression::ToString applies PG quoting so names with
+			// commas/dots survive ParseList as one atomic entry.
+			return expr.ToString();
+		}
+		if (expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
+			auto &literal = expr.Cast<ConstantExpression>().GetLiteral();
+			if (literal.kind == LiteralKind::STRING && !literal.text.empty()) {
+				return "\"" + StringUtil::Replace(literal.text, "\"", "\"\"") + "\"";
+			}
+			return literal.ToValue().ToString();
+		}
+		throw ParserException("SET search_path: expected identifier or string literal");
+	};
+	if (values.empty()) {
+		return make_set("");
+	}
+	if (values.size() == 1) {
+		auto &expr = *values[0];
+		if (expr.GetExpressionType() == ExpressionType::VALUE_DEFAULT) {
+			return make_uniq<ResetVariableStatement>(name, scope);
+		}
+		if (expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT &&
+		    expr.Cast<ConstantExpression>().GetLiteral().kind == LiteralKind::STRING) {
+			return make_set(serialize(expr));
+		}
+		if (expr.GetExpressionType() != ExpressionType::COLUMN_REF) {
+			// on top of PG's grammar, DuckDB allows any expression here and evaluates it: pass it on,
+			// it produces the same comma-joined form current_setting('search_path') renders
+			return make_uniq<SetVariableStatement>(name, std::move(values[0]), scope);
+		}
+		return make_set(serialize(expr));
+	}
+	// Multi-arg: comma-join each PG-quoted element.
+	string joined;
+	for (auto &value : values) {
+		if (!joined.empty()) {
+			joined += ",";
+		}
+		joined += serialize(*value);
+	}
+	return make_set(std::move(joined));
+}
+
+} // namespace
+
 // ResetStatement <- 'RESET' ResetTarget
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformResetStatement(PEGTransformer &transformer,
                                                                         const SettingInfo &reset_target) {
-	if (reset_target.scope == SetScope::LOCAL) {
-		throw NotImplementedException("RESET LOCAL is not implemented.");
-	}
+	// PG-compat: RESET LOCAL is handled by PhysicalReset at execution time
+	// (rejected outside a transaction with the canonical PG error).
 	return make_uniq<ResetVariableStatement>(reset_target.name, reset_target.scope);
 }
 
@@ -28,6 +85,32 @@ SettingInfo PEGTransformerFactory::TransformResetTimeZone(PEGTransformer &transf
 	SettingInfo result;
 	result.name = "timezone";
 	result.scope = GetSettingScope(setting_scope);
+	return result;
+}
+
+// ResetAliasedSetting <- ('TRANSACTION' 'ISOLATION' 'LEVEL') / ('SESSION' 'AUTHORIZATION')
+// PG-compat: RESET takes the same multi-word aliases as SHOW. Map each to
+// its underlying GUC name.
+SettingInfo PEGTransformerFactory::TransformResetAliasedSetting(PEGTransformer &transformer,
+                                                                ParseResult &choice_result) {
+	auto &first_kw = choice_result.Cast<ListParseResult>().Child<KeywordParseResult>(0).keyword;
+
+	SettingInfo info;
+	info.name = StringUtil::CIEquals(first_kw, "TRANSACTION") ? "transaction_isolation" : "session_authorization";
+	return info;
+}
+
+// ResetAll <- ('LOCAL' 'ALL') / 'ALL'
+// PhysicalReset::GetDataInternal dispatches to ResetAll(...) when the
+// target name is empty, so emit a SettingInfo with an empty name. The
+// LOCAL variant flags scope=LOCAL so PhysicalReset can transaction-bound it.
+SettingInfo PEGTransformerFactory::TransformResetAll(PEGTransformer &transformer, ParseResult &parse_result) {
+	SettingInfo result;
+	result.name = "";
+	if (parse_result.type == ParseResultType::LIST) {
+		// First alternative: 'LOCAL' 'ALL' keywords.
+		result.scope = SetScope::LOCAL;
+	}
 	return result;
 }
 
@@ -106,9 +189,6 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformVariableAssignment(PEGT
 unique_ptr<SetStatement> PEGTransformerFactory::TransformSetSchema(PEGTransformer &transformer,
                                                                    const optional<SetScope> &setting_scope,
                                                                    const string &string_literal) {
-	if (setting_scope && *setting_scope == SetScope::LOCAL) {
-		throw NotImplementedException("SET LOCAL is not implemented.");
-	}
 	auto value = ConstantExpression::String(string_literal);
 	return make_uniq<SetVariableStatement>("schema", std::move(value), GetSettingScope(setting_scope));
 }
@@ -139,14 +219,28 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformZoneIdentifier(PEGT
 unique_ptr<SetStatement> PEGTransformerFactory::TransformSetTimeZone(PEGTransformer &transformer,
                                                                      const optional<SetScope> &setting_scope,
                                                                      unique_ptr<ParsedExpression> zone_value) {
-	if (setting_scope && *setting_scope == SetScope::LOCAL) {
-		throw NotImplementedException("SET LOCAL is not implemented.");
-	}
 	auto scope = GetSettingScope(setting_scope);
 	if (zone_value->GetExpressionClass() == ExpressionClass::DEFAULT) {
 		return make_uniq<ResetVariableStatement>("timezone", scope);
 	}
 	return make_uniq<SetVariableStatement>("timezone", std::move(zone_value), scope);
+}
+
+// SetSessionAuthorization <- 'SESSION' 'AUTHORIZATION' RoleSpec
+// Routes to the `session_authorization` setting.
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetSessionAuthorization(PEGTransformer &transformer,
+                                                        unique_ptr<ParsedExpression> role_spec) {
+	return TransformSetScopedSessionAuthorization(transformer, SetScope::AUTOMATIC, std::move(role_spec));
+}
+
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetScopedSessionAuthorization(PEGTransformer &transformer, const SetScope &role_scope,
+                                                              unique_ptr<ParsedExpression> role_spec) {
+	if (role_spec->GetExpressionClass() == ExpressionClass::DEFAULT) {
+		return make_uniq<ResetVariableStatement>("session_authorization", role_scope);
+	}
+	return make_uniq<SetVariableStatement>("session_authorization", std::move(role_spec), role_scope);
 }
 
 // SetVariable <- VariableScope Identifier
@@ -163,8 +257,14 @@ unique_ptr<SetStatement>
 PEGTransformerFactory::TransformStandardAssignment(PEGTransformer &transformer,
                                                    const SettingInfo &set_variable_or_setting,
                                                    vector<unique_ptr<ParsedExpression>> set_assignment) {
-	if (set_variable_or_setting.scope == SetScope::LOCAL) {
-		throw NotImplementedException("SET LOCAL is not implemented.");
+	// PG-compat: SET LOCAL is enforced at PhysicalSet::SetVariable
+	// (transaction-bound).
+	// PG-compat for serenedb: SET search_path accepts comma-separated lists
+	// and unquoted/string-literal/DEFAULT shapes. Normalize into a single
+	// already-PG-quoted string before producing the SetVariableStatement.
+	if (set_variable_or_setting.scope != SetScope::VARIABLE && set_variable_or_setting.name == "search_path") {
+		return TransformSetSearchPath(set_variable_or_setting.name, set_variable_or_setting.scope,
+		                              std::move(set_assignment));
 	}
 	if (set_assignment.size() > 1) {
 		throw ParserException("SET %s takes only one argument", set_variable_or_setting.name.GetIdentifierName());

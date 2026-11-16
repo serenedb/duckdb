@@ -928,6 +928,16 @@
         "id": 204,
         "name": "return_columns",
         "type": "vector<idx_t>"
+      },
+      {
+        "id": 16584,
+        "name": "is_truncate",
+        "type": "bool"
+      },
+      {
+        "id": 16585,
+        "name": "truncate_group",
+        "type": "vector<idx_t>"
       }
     ],
     "constructor": [

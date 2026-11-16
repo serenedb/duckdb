@@ -60,7 +60,7 @@ public:
 	                  TransactionData transaction);
 	//! Create the LocalTableStorage of the new version of a table from a DROP COLUMN.
 	LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent,
-	                  const idx_t drop_column_index, const unordered_set<idx_t> &dropped_with_column);
+	                  const vector<idx_t> &removed_columns, const unordered_set<idx_t> &dropped_with_columns);
 	//! Create the LocalTableStorage of the new version of a table from an ADD CONSTRAINT (the row groups are shared)
 	LocalTableStorage(ClientContext &context, DataTable &new_data_table, LocalTableStorage &parent);
 	//! Create the LocalTableStorage of the new version of a table from an ADD COLUMN
@@ -262,8 +262,8 @@ public:
 
 	void AddColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, ColumnDefinition &new_column,
 	               ExpressionExecutor &default_executor);
-	void DropColumn(ClientContext &context, DataTable &old_dt, DataTable &new_dt, const idx_t drop_column_index,
-	                const unordered_set<idx_t> &dropped_with_column);
+	void DropColumns(ClientContext &context, DataTable &old_dt, DataTable &new_dt, const vector<idx_t> &removed_columns,
+	                 const unordered_set<idx_t> &dropped_with_columns);
 	void ChangeType(ClientContext &context, DataTable &old_dt, DataTable &new_dt, idx_t changed_idx,
 	                const LogicalType &target_type, const vector<StorageIndex> &bound_columns,
 	                ExpressionExecutor &cast_executor);
@@ -276,7 +276,8 @@ public:
 	TableIndexList &GetIndexes(Context &context, DataTable &table);
 	shared_ptr<LocalTableStorage> GetStorage(const DataTable &table);
 
-	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint);
+	void VerifyNewConstraint(Context &context, DataTable &parent, const BoundConstraint &constraint,
+	                         optional_ptr<ExpressionExecutor> check_executor = nullptr);
 
 	DuckTransaction &GetTransaction() const {
 		return transaction;

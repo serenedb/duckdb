@@ -16,7 +16,7 @@ struct CreateScalarFunctionInfo;
 //===--------------------------------------------------------------------===//
 // Alter Scalar Function
 //===--------------------------------------------------------------------===//
-enum class AlterScalarFunctionType : uint8_t { INVALID = 0, ADD_FUNCTION_OVERLOADS = 1, RENAME_SCALAR_FUNCTION = 2 };
+enum class AlterScalarFunctionType : uint8_t { INVALID = 0, ADD_FUNCTION_OVERLOADS = 1, RENAME_SCALAR_FUNCTION = 200 };
 
 struct AlterScalarFunctionInfo : public AlterInfo {
 	AlterScalarFunctionInfo(AlterScalarFunctionType type, const AlterEntryData &data);
@@ -26,16 +26,20 @@ struct AlterScalarFunctionInfo : public AlterInfo {
 
 public:
 	CatalogType GetCatalogType() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+
+protected:
+	explicit AlterScalarFunctionInfo(AlterScalarFunctionType type);
 };
 
 //===--------------------------------------------------------------------===//
 // RenameScalarFunctionInfo
 //===--------------------------------------------------------------------===//
-struct RenameScalarFunctionInfo : public AlterScalarFunctionInfo {
-	RenameScalarFunctionInfo(const AlterEntryData &data, Identifier new_name);
-	~RenameScalarFunctionInfo() override;
+struct RenameScalarFunctionInfo : public RenameEntryInfo<RenameScalarFunctionInfo, AlterScalarFunctionInfo,
+                                                         AlterScalarFunctionType::RENAME_SCALAR_FUNCTION> {
+	using RenameEntryInfo::RenameEntryInfo;
 
-	Identifier new_name;
 	CatalogType entry_catalog_type = CatalogType::MACRO_ENTRY;
 
 public:
@@ -44,9 +48,11 @@ public:
 	void SetResolvedEntryType(CatalogType type) override;
 	unique_ptr<AlterInfo> Copy() const override;
 	string ToString() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterScalarFunctionInfo> Deserialize(Deserializer &deserializer);
 
 private:
-	RenameScalarFunctionInfo();
+	RenameScalarFunctionInfo() = default;
 };
 
 //===--------------------------------------------------------------------===//

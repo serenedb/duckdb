@@ -1,8 +1,56 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/planner/bind_context.hpp"
 
 namespace duckdb {
+
+bool SelectExpressionEquality::TellsApart(const ColumnRefExpression &colref, const Identifier &name) const {
+	auto &column_name = colref.GetColumnName();
+	if (column_name.GetIdentifierName() == name.GetIdentifierName() || column_name != name) {
+		return false;
+	}
+	if (colref.IsQualified()) {
+		return bind_context && bind_context->TellsApart(colref, name);
+	}
+	return case_sensitive || (bind_context && bind_context->TellsApart(column_name, name));
+}
+
+bool SelectExpressionEquality::TellsApart(const ParsedExpression &a, const ParsedExpression &b) const {
+	if (a.GetExpressionClass() != b.GetExpressionClass()) {
+		return false;
+	}
+	if (a.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		return TellsApart(a.Cast<ColumnRefExpression>(), b.Cast<ColumnRefExpression>().GetColumnName());
+	}
+	auto a_children = a.Children();
+	auto b_children = b.Children();
+	auto a_child = a_children.begin();
+	auto b_child = b_children.begin();
+	for (; a_child != a_children.end() && b_child != b_children.end(); ++a_child, ++b_child) {
+		if (TellsApart(*a_child, *b_child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void SelectBindState::Initialize(const BindContext &bind_context, bool case_sensitive) {
+	SetCaseSensitiveAliases(case_sensitive);
+	const ExpressionHashFunction<ParsedExpression> hash {};
+	const SelectExpressionEquality equality(bind_context, case_sensitive);
+	projection_map = select_expression_map_t<idx_t>(0, hash, equality);
+	group_map = select_expression_map_t<ProjectionIndex>(0, hash, equality);
+	searched_case_groups = select_expression_map_t<ProjectionIndex>(0, hash, equality);
+}
+
+void SelectBindState::SetCaseSensitiveAliases(bool case_sensitive) {
+	const IdentifierHashFunction hash(case_sensitive);
+	const IdentifierEquality equality(case_sensitive);
+	alias_map = identifier_map_t<idx_t>(0, hash, equality);
+	group_alias_map = identifier_map_t<ProjectionIndex>(0, hash, equality);
+}
 
 static bool ContainsCase(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::CASE) {

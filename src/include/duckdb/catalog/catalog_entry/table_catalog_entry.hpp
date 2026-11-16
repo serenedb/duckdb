@@ -70,7 +70,12 @@ public:
 	DUCKDB_API TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info);
 
 public:
+	using StandardEntry::AlterEntry;
+	DUCKDB_API unique_ptr<CatalogEntry> AlterEntry(ClientContext &context, AlterInfo &info) override;
+
 	DUCKDB_API unique_ptr<CreateInfo> GetInfo() const override;
+	DUCKDB_API static void RenameColumn(ColumnList &columns, vector<unique_ptr<Constraint>> &constraints,
+	                                    const RenameColumnInfo &info);
 
 	DUCKDB_API virtual bool HasGeneratedColumns() const;
 
@@ -86,6 +91,9 @@ public:
 	DUCKDB_API virtual vector<LogicalType> GetTypes() const;
 	//! Returns a list of the columns of the table
 	DUCKDB_API virtual const ColumnList &GetColumns() const = 0;
+
+	idx_t row_type_oid = 0;
+
 	//! Returns the underlying storage of the table
 	virtual DataTable &GetStorage();
 
@@ -160,6 +168,7 @@ public:
 
 	//! Returns the virtual columns for this table
 	virtual virtual_column_map_t GetVirtualColumns() const;
+	DUCKDB_API static void AddPostgresSystemColumns(virtual_column_map_t &virtual_columns);
 
 	virtual vector<column_t> GetRowIdColumns() const;
 
@@ -172,6 +181,8 @@ public:
 	virtual optional_ptr<CatalogEntry> GetTrigger(CatalogTransaction transaction, const Identifier &name) const;
 	//! Drop a trigger from this table (throws for table types that don't support triggers)
 	virtual bool DropTrigger(CatalogTransaction transaction, const Identifier &name, bool cascade);
+	//! The other tables whose foreign keys reference this table
+	virtual vector<reference<TableCatalogEntry>> ReferencingTables(ClientContext &context);
 	//! Collect triggers matching the given event type and for_each granularity, regardless of timing
 	vector<const_reference<TriggerCatalogEntry>>
 	GetTriggersForEvent(CatalogTransaction transaction, TriggerEventType event_type, TriggerForEach for_each) const;

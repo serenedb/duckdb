@@ -18,7 +18,7 @@ struct DuckDBTablesData : public GlobalTableFunctionState {
 	DuckDBTablesData() : offset(0) {
 	}
 
-	vector<reference<CatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
 };
@@ -76,7 +76,7 @@ static unique_ptr<FunctionData> DuckDBTablesBind(ClientContext &context, TableFu
 	SystemCatalogIdentityColumns columns;
 	columns.entry_name = "table_name";
 	columns.entry_oid = "table_oid";
-	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types, columns);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBTablesInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -141,18 +141,29 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 	auto &sql = output.data[15];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset++].get();
+		auto &listed = data.entries[data.offset++];
 
-		if (entry.type != CatalogType::TABLE_ENTRY) {
+		if (listed.entry.get().type != CatalogType::TABLE_ENTRY) {
 			continue;
 		}
-		auto &table = entry.Cast<TableCatalogEntry>();
-		auto storage_info = table.GetStorageInfo(context);
+		auto &schema = listed.schema.get();
+		auto &table = listed.entry.get().Cast<TableCatalogEntry>();
+		TableStorageInfo storage_info;
+		string table_sql;
+		const bool readable = SystemCatalogScanner::TryRead(context, listed, [&] {
+			storage_info = table.GetStorageInfo(context);
+			auto table_info = table.GetInfo();
+			table_info->StripCatalogQualification();
+			table_sql = table_info->ToString();
+		});
+		if (!readable) {
+			continue;
+		}
 
-		database_name.Append(Value(table.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.catalog.GetOid())));
-		schema_name.Append(Value(table.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.oid)));
+		database_name.Append(Value(schema.catalog.GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+		schema_name.Append(Value(schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 		table_name.Append(Value(table.name));
 		table_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.oid)));
 		comment.Append(Value(table.comment));
@@ -168,9 +179,7 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 		column_count.Append(Value::BIGINT(NumericCast<int64_t>(table.GetColumns().LogicalColumnCount())));
 		index_count.Append(Value::BIGINT(NumericCast<int64_t>(storage_info.index_info.size())));
 		check_constraint_count.Append(Value::BIGINT(NumericCast<int64_t>(CheckConstraintCount(table))));
-		auto table_info = table.GetInfo();
-		table_info->StripCatalogQualification();
-		sql.Append(Value(table_info->ToString()));
+		sql.Append(Value(std::move(table_sql)));
 		count++;
 	}
 }
@@ -183,6 +192,7 @@ void DuckDBTablesFun::RegisterFunction(BuiltinFunctions &set) {
 	auto function = TableFunction("duckdb_tables", {}, DuckDBTablesFunction, DuckDBTablesBind, DuckDBTablesInit);
 	SystemCatalogScanner::RegisterPushdown(function);
 	function.get_metrics = DuckDBTablesGetMetrics;
+	function.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	set.AddFunction(std::move(function));
 }
 

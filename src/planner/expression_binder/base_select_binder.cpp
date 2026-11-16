@@ -115,8 +115,8 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 #ifdef D_ASSERT_IS_ENABLED
 	if (DUCKDB_DEBUG_VERIFY_ENABLED()) {
 		for (auto map_entry : group_map) {
-			D_ASSERT(!map_entry.first.get().Equals(expr));
-			D_ASSERT(!expr.Equals(map_entry.first.get()));
+			D_ASSERT(!group_map.key_eq()(map_entry.first, expr));
+			D_ASSERT(!group_map.key_eq()(expr, map_entry.first));
 		}
 	}
 #endif

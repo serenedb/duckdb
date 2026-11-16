@@ -74,14 +74,14 @@ enum class DataTableVersion {
 class DataTable : public enable_shared_from_this<DataTable> {
 public:
 	//! Constructs a new data table from an (optional) set of persistent segments
-	DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager, vector<Identifier> schema_path,
+	DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager, shared_ptr<SchemaInfo> schema_info,
 	          Identifier table, vector<ColumnDefinition> column_definitions_p,
 	          unique_ptr<PersistentTableData> data = nullptr);
 	//! Constructs a DataTable as a delta on an existing data table with a newly added column
 	DataTable(ClientContext &context, DataTable &parent, ColumnDefinition &new_column, Expression &default_value);
-	//! Constructs a DataTable as a delta on an existing data table but with one column removed
-	DataTable(ClientContext &context, DataTable &parent, idx_t removed_column,
-	          const unordered_set<idx_t> &dropped_with_column);
+	//! Constructs a DataTable as a delta on an existing data table but with columns removed, from the last to the first
+	DataTable(ClientContext &context, DataTable &parent, const vector<idx_t> &removed_columns,
+	          const unordered_set<idx_t> &dropped_with_columns);
 	//! Constructs a DataTable as a delta on an existing data table but with one column changed type
 	DataTable(ClientContext &context, DataTable &parent, idx_t changed_idx, const LogicalType &target_type,
 	          const vector<StorageIndex> &bound_columns, Expression &cast_expr,
@@ -322,6 +322,7 @@ public:
 
 	Identifier GetTableName() const;
 	void SetTableName(Identifier new_name);
+	void SetColumnName(PhysicalIndex index, const Identifier &new_name);
 
 	TableStorageInfo GetStorageInfo(ClientContext &context) const;
 
@@ -349,7 +350,8 @@ private:
 	                                      optional_ptr<TableScanAssignment> assignment);
 	//! Verify the new added constraints against current persistent&local data
 	void VerifyNewConstraint(ClientContext &context, LocalStorage &local_storage, DataTable &parent,
-	                         const BoundConstraint &constraint);
+	                         const BoundConstraint &constraint,
+	                         optional_ptr<ExpressionExecutor> check_executor = nullptr);
 
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,

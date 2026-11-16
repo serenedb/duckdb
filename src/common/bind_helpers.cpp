@@ -3,13 +3,13 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_binder/relation_binder.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/main/config.hpp"
 
@@ -105,7 +105,7 @@ vector<bool> ParseColumnList(const Value &value, const vector<Identifier> &names
 }
 
 vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identifier> &names,
-                                  const Identifier &option_name) {
+                                  const Identifier &option_name, bool case_sensitive) {
 	vector<idx_t> result;
 
 	if (set.empty()) {
@@ -113,7 +113,8 @@ vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identif
 	}
 
 	// Maps option to bool indicating if its found and the index in the original set
-	identifier_map_t<pair<bool, idx_t>> option_map;
+	identifier_map_t<pair<bool, idx_t>> option_map(0, IdentifierHashFunction(case_sensitive),
+	                                               IdentifierEquality(case_sensitive));
 	for (idx_t i = 0; i < set.size(); i++) {
 		const auto [it, inserted] = option_map.emplace(make_pair(set[i].ToString(), make_pair(false, i)));
 		if (!inserted) {
@@ -138,7 +139,8 @@ vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identif
 	return result;
 }
 
-vector<idx_t> ParseColumnsOrdered(const Value &value, const vector<Identifier> &names, const Identifier &option_name) {
+vector<idx_t> ParseColumnsOrdered(const Value &value, const vector<Identifier> &names, const Identifier &option_name,
+                                  bool case_sensitive) {
 	vector<idx_t> result;
 
 	// Only accept a list of arguments
@@ -159,7 +161,7 @@ vector<idx_t> ParseColumnsOrdered(const Value &value, const vector<Identifier> &
 		std::iota(std::begin(result), std::end(result), 0);
 		return result;
 	}
-	return ParseColumnsOrdered(children, names, option_name);
+	return ParseColumnsOrdered(children, names, option_name, case_sensitive);
 }
 
 vector<BoundOrderByNode> BindOrderByNodes(Binder &binder, TableIndex table_index, const Identifier &alias,
@@ -178,7 +180,7 @@ vector<BoundOrderByNode> BindOrderByNodes(Binder &binder, TableIndex table_index
 }
 
 vector<BoundOrderByNode> ParseOrderByColumns(Binder &binder, const vector<Value> &set,
-                                             const BoundStatement &bound_statement, const Identifier &option_name) {
+                                             const BoundStatement &bound_statement) {
 	// Parse
 	vector<string> order_by_strings;
 	for (auto &value : set) {
@@ -197,31 +199,14 @@ vector<BoundOrderByNode> ParseOrderByColumns(Binder &binder, const vector<Value>
 	                                     bound_statement.types, parsed_orders);
 
 	// Convert BoundColumnRefExpression to BoundReferenceExpression
-	vector<Value> name_set;
-	case_insensitive_map_t<pair<idx_t, vector<reference<unique_ptr<Expression>>>>> name_map;
 	for (auto &bound_order : bound_orders) {
 		ExpressionIterator::VisitExpressionClassMutable(
 		    bound_order.expression, ExpressionClass::BOUND_COLUMN_REF, [&](unique_ptr<Expression> &child) {
-			    auto [it, inserted] = name_map.emplace(make_pair(
-			        child->ToString(), make_pair(name_set.size(), vector<reference<unique_ptr<Expression>>>())));
-			    it->second.second.push_back(child);
-			    if (inserted) {
-				    // Ensure we only add unique values
-				    name_set.emplace_back(child->ToString());
-			    }
+			    auto &colref = child->Cast<BoundColumnRefExpression>();
+			    child = make_uniq<BoundReferenceExpression>(Identifier(colref.ToString()), colref.GetReturnType(),
+			                                                colref.Binding().column_index.GetIndex());
 		    });
 	}
-	const auto indices = ParseColumnsOrdered(name_set, bound_statement.names, option_name);
-	D_ASSERT(name_set.size() == indices.size());
-	for (const auto &name_value : name_set) {
-		auto name = name_value.ToString();
-		const auto &[idx, expressions] = name_map[name];
-		for (auto &expr : expressions) {
-			expr.get() =
-			    make_uniq<BoundReferenceExpression>(Identifier(name), expr.get()->GetReturnType(), indices[idx]);
-		}
-	}
-
 	return bound_orders;
 }
 

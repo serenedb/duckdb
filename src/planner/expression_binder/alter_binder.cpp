@@ -45,7 +45,7 @@ BindResult AlterBinder::BindColumnReference(ColumnRefExpression &col_ref) {
 		throw BinderException("Table does not contain column %s referenced in alter statement!",
 		                      col_ref.ColumnNames()[0]);
 	}
-	if (table.GetColumn(idx).Generated()) {
+	if (table.GetColumn(idx).Category() == TableColumnType::GENERATED_VIRTUAL) {
 		throw BinderException("Using generated columns in alter statement not supported");
 	}
 	bound_columns.push_back(idx);

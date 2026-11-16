@@ -62,6 +62,32 @@ TEST_CASE("Releasing a reference that outlives a DETACH honors checkpoint_on_det
 	DeleteDatabase(path);
 }
 
+TEST_CASE("A statement keeps only the databases its listings read open", "[api]") {
+	auto &fs = TestLocalFileSystem();
+	auto path = TestCreatePath("detach_during_listing.db");
+	auto wal_path = path + ".wal";
+	DeleteDatabase(path);
+
+	DuckDB db(nullptr);
+	Connection con1(db), con2(db);
+	AttachAndHold(con1, path).reset();
+	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE listed(i INTEGER)"));
+	for (const string listed : {"oa", "memory"}) {
+		auto stream = OpenStream(con1, "SELECT * FROM duckdb_tables() WHERE database_name = '" + listed + "'");
+		REQUIRE(stream->Fetch());
+		REQUIRE(fs.FileExists(wal_path));
+		REQUIRE_NO_FAIL(con2.Query("DETACH oa"));
+		REQUIRE(fs.FileExists(wal_path) == (listed == "oa"));
+		stream->Close();
+		REQUIRE(!fs.FileExists(wal_path));
+
+		REQUIRE_NO_FAIL(con2.Query("ATTACH '" + path + "' AS oa"));
+		REQUIRE_NO_FAIL(con2.Query("INSERT INTO oa.t VALUES (1)"));
+	}
+	REQUIRE_NO_FAIL(con2.Query("DETACH oa"));
+	DeleteDatabase(path);
+}
+
 TEST_CASE("Releasing a reference that outlives an ATTACH OR REPLACE closes the database", "[api]") {
 	auto &fs = TestLocalFileSystem();
 	auto path = TestCreatePath("replace_held_reference.db");

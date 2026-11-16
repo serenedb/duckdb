@@ -28,10 +28,11 @@ idx_t ParseBytesArg(Context &context, const Identifier &name, const Value &arg);
 vector<bool> ParseColumnList(const vector<Value> &set, const vector<Identifier> &names, const Identifier &option_name);
 vector<bool> ParseColumnList(const Value &value, const vector<Identifier> &names, const Identifier &option_name);
 vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identifier> &names,
-                                  const Identifier &option_name);
-vector<idx_t> ParseColumnsOrdered(const Value &value, const vector<Identifier> &names, const Identifier &option_name);
+                                  const Identifier &option_name, bool case_sensitive = false);
+vector<idx_t> ParseColumnsOrdered(const Value &value, const vector<Identifier> &names, const Identifier &option_name,
+                                  bool case_sensitive = false);
 vector<BoundOrderByNode> ParseOrderByColumns(Binder &binder, const vector<Value> &set,
-                                             const BoundStatement &bound_statement, const Identifier &option_name);
+                                             const BoundStatement &bound_statement);
 DUCKDB_API vector<BoundOrderByNode> BindOrderByNodes(Binder &binder, TableIndex table_index, const Identifier &alias,
                                                      const vector<Identifier> &names, const vector<LogicalType> &types,
                                                      vector<OrderByNode> &orders);
