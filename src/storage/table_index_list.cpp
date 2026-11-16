@@ -4,6 +4,7 @@
 
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -305,6 +306,23 @@ void TableIndexList::SyncColumnLayout(IndexTypeSet &index_types, const vector<id
 	detached_entries = std::move(detached);
 }
 
+void TableIndexList::RenameIndex(idx_t index_oid, const Identifier &new_name) {
+	shared_ptr<IndexEntry> renamed_entry;
+	{
+		annotated_lock_guard lock(index_entries_lock);
+		for (const auto &entry : index_entries) {
+			if (entry->GetIndexOid() == index_oid) {
+				renamed_entry = entry;
+				break;
+			}
+		}
+	}
+	if (renamed_entry && renamed_entry->GetName() != new_name) {
+		auto index = renamed_entry->GetWriteHandle<Index>();
+		index->SetIndexName(new_name);
+	}
+}
+
 bool TableIndexList::HasUniqueIndexes() const {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
@@ -490,6 +508,12 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 
 	// Get the table from the catalog, so we can add it to the binder.
 	auto &catalog = table_info.GetDB().GetCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto visible = catalog.Cast<DuckCatalog>().GetOidIndex().GetVisible(table_info.GetTableOid(), transaction.view);
+	if (visible) {
+		Bind(context, visible->Cast<TableCatalogEntry>(), index_type);
+		return;
+	}
 	auto &table_entry = catalog.GetEntry<TableCatalogEntry>(
 	    context,
 	    QualifiedName::FromCatalogSchema(catalog.GetName(), table_info.GetSchemaPath(), table_info.GetTableName()));

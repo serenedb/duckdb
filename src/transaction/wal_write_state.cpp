@@ -9,6 +9,7 @@
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -46,7 +47,7 @@ WriteAheadLog &WALWriteState::Log() {
 void WALWriteState::SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op) {
 	if (current_table_entry.get() != &table_entry) {
 		// write the current table to the log
-		log.WriteSetTable(QualifiedName(table_entry.schema.GetSchemaPath(), table_entry.name));
+		Log().WriteSetTable(table_entry);
 		current_table_entry = table_entry;
 	}
 }
@@ -137,8 +138,20 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 		auto column_name = deserializer.ReadProperty<string>(100, "column_name");
 		parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "alter_info");
 		deserializer.End();
+		parse_info->Cast<AlterInfo>().oid = parent.oid;
+		SDB_IF_FAILURE("alter_log_without_dependencies") {
+			parse_info->Cast<AlterInfo>().new_dependencies.reset();
+		}
 	}
 	auto alter_info = parse_info ? &parse_info->Cast<AlterInfo>() : nullptr;
+	const bool moved_with_owner =
+	    alter_info && alter_info->GetNewSchema() && alter_info->GetCatalogType() != parent.type;
+	if (parent.type == CatalogType::INDEX_ENTRY && alter_info && alter_info->type == AlterType::REPLACE_DEFINITION) {
+		return;
+	}
+	if (moved_with_owner) {
+		return;
+	}
 	if (!catalog_log) {
 		WriteCatalogEntry(Log(), entry, alter_info);
 		return;
@@ -188,6 +201,10 @@ void WALWriteState::WriteCatalogEntry(WriteAheadLog &target, CatalogEntry &entry
 	case CatalogType::TYPE_ENTRY:
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
+	case CatalogType::TOKENIZER_ENTRY:
+	case CatalogType::DATABASE_ENTRY:
+	case CatalogType::FOREIGN_SERVER_ENTRY:
+	case CatalogType::SCHEMA_ENTRY:
 		if (alter_info) {
 			target.WriteAlter(entry, *alter_info, with_index_storage);
 		} else {
@@ -218,17 +235,22 @@ void WALWriteState::WriteCatalogEntry(WriteAheadLog &target, CatalogEntry &entry
 			case CatalogType::TABLE_MACRO_ENTRY:
 				target.WriteCreateTableMacro(parent.Cast<TableMacroCatalogEntry>());
 				break;
+			case CatalogType::TOKENIZER_ENTRY:
+				target.WriteCreateTokenizer(parent.Cast<StandardEntry>());
+				break;
+			case CatalogType::DATABASE_ENTRY:
+				target.WriteCreateDatabase(parent.Cast<InCatalogEntry>());
+				break;
+			case CatalogType::FOREIGN_SERVER_ENTRY:
+				target.WriteCreateForeignServer(parent.Cast<InCatalogEntry>());
+				break;
+			case CatalogType::SCHEMA_ENTRY:
+				target.WriteCreateSchema(parent.Cast<SchemaCatalogEntry>());
+				break;
 			default:
 				throw InternalException("Don't know how to create this type!");
 			}
 		}
-		break;
-	case CatalogType::SCHEMA_ENTRY:
-		if (entry.type == CatalogType::RENAMED_ENTRY || entry.type == CatalogType::SCHEMA_ENTRY) {
-			// ALTER TABLE statement, skip it
-			return;
-		}
-		log.WriteCreateSchema(parent.Cast<SchemaCatalogEntry>());
 		break;
 	case CatalogType::RENAMED_ENTRY:
 		// This is a rename, nothing needs to be done for this
@@ -265,6 +287,15 @@ void WALWriteState::WriteCatalogEntry(WriteAheadLog &target, CatalogEntry &entry
 		}
 		case CatalogType::TRIGGER_ENTRY:
 			target.WriteDropTrigger(entry.Cast<TriggerCatalogEntry>());
+			break;
+		case CatalogType::TOKENIZER_ENTRY:
+			target.WriteDropTokenizer(entry.Cast<StandardEntry>());
+			break;
+		case CatalogType::DATABASE_ENTRY:
+			target.WriteDropDatabase(entry.Cast<InCatalogEntry>());
+			break;
+		case CatalogType::FOREIGN_SERVER_ENTRY:
+			target.WriteDropForeignServer(entry.Cast<InCatalogEntry>());
 			break;
 		case CatalogType::RENAMED_ENTRY:
 		case CatalogType::PREPARED_STATEMENT:

@@ -18,6 +18,7 @@
 namespace duckdb {
 
 class ClientContext;
+class SchemaCatalogEntry;
 
 struct CatalogSearchEntry {
 	CatalogSearchEntry(Identifier catalog, Identifier schema, bool default_schema_precedence = false);
@@ -65,17 +66,31 @@ public:
 	DUCKDB_API CatalogSearchPath(ClientContext &client_p, vector<CatalogSearchEntry> entries);
 	CatalogSearchPath(const CatalogSearchPath &other) = delete;
 
+	//! The path the expressions of a table in this schema of a PostgreSQL-compatible catalog are bound with
+	DUCKDB_API static shared_ptr<CatalogSearchPath> ForTable(ClientContext &context, const SchemaCatalogEntry &schema);
+
 	DUCKDB_API void Set(CatalogSearchEntry new_value, CatalogSetPathType set_type);
 	DUCKDB_API void Set(vector<CatalogSearchEntry> new_paths, CatalogSetPathType set_type);
 	DUCKDB_API void Reset();
 	DUCKDB_API void RefreshSetPaths();
 	DUCKDB_API void RestoreSetPaths(vector<CatalogSearchEntry> paths);
+	//! Record a connection-level default restored on Reset() (RESET search_path,
+	//! RESET ALL).
+	DUCKDB_API void SetDefaultPaths(vector<CatalogSearchEntry> new_defaults);
 
 	DUCKDB_API vector<CatalogSearchEntry> Get() const;
 	const vector<CatalogSearchEntry> &GetSetPaths() const {
 		return set_paths;
 	}
+	//! Like GetSetPaths() but with the "$user" placeholder resolved via the
+	//! session_user. Entries that fail to resolve are dropped.
+	DUCKDB_API vector<CatalogSearchEntry> GetResolvedSetPaths() const;
+	//! Cheap: returns the first user-set entry as stored (schema may be the
+	//! literal "$user"). Use when only `.catalog` is needed.
 	DUCKDB_API const CatalogSearchEntry &GetDefault() const;
+	//! Returns the first user-set entry whose schema resolves (skips "$user"
+	//! if no session user); falls back to GetDefault() if none resolve.
+	DUCKDB_API CatalogSearchEntry GetResolvedDefault() const;
 	//! FIXME: this method is deprecated
 	DUCKDB_API Identifier GetDefaultSchema(const Identifier &catalog) const;
 	//! Returns nullopt if the catalog exists but has no default schema
@@ -104,6 +119,8 @@ private:
 	vector<CatalogSearchEntry> paths;
 	//! Only the paths that were explicitly set (minus the always included paths)
 	vector<CatalogSearchEntry> set_paths;
+	//! Connection-level defaults restored by Reset() (RESET search_path / RESET ALL).
+	vector<CatalogSearchEntry> default_paths;
 };
 
 } // namespace duckdb

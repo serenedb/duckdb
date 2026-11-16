@@ -833,6 +833,16 @@
         "type": "vector<idx_t>"
       },
       {
+        "id": 205,
+        "name": "is_truncate",
+        "type": "bool"
+      },
+      {
+        "id": 16585,
+        "name": "truncate_group",
+        "type": "vector<idx_t>"
+      },
+      {
         "id": 16586,
         "name": "row_id_handling",
         "type": "RowIdHandling",

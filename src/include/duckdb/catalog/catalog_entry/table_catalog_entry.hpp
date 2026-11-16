@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/standard_entry.hpp"
@@ -33,6 +34,7 @@ class TableLogStorage;
 struct CreateTriggerInfo;
 
 struct RenameColumnInfo;
+struct SetTriggerFiringInfo;
 struct RenameFieldInfo;
 struct AddColumnInfo;
 struct AddFieldInfo;
@@ -73,6 +75,8 @@ public:
 
 public:
 	DUCKDB_API unique_ptr<CreateInfo> GetInfo() const override;
+	DUCKDB_API static void RenameColumn(ColumnList &columns, vector<unique_ptr<Constraint>> &constraints,
+	                                    const RenameColumnInfo &info);
 
 	DUCKDB_API virtual bool HasGeneratedColumns() const;
 
@@ -88,6 +92,11 @@ public:
 	DUCKDB_API virtual vector<LogicalType> GetTypes() const;
 	//! Returns a list of the columns of the table
 	DUCKDB_API virtual const ColumnList &GetColumns() const = 0;
+
+	vector<idx_t> GetSubObjectOids() const;
+
+	idx_t row_type_oid = 0;
+
 	//! Returns the underlying storage of the table
 	virtual DataTable &GetStorage();
 	//! Returns the DuckTableEntry whose storage backs this table. A catalog that
@@ -169,6 +178,7 @@ public:
 
 	//! Returns the virtual columns for this table
 	virtual virtual_column_map_t GetVirtualColumns() const;
+	DUCKDB_API static void AddPostgresSystemColumns(virtual_column_map_t &virtual_columns);
 
 	virtual vector<column_t> GetRowIdColumns() const;
 
@@ -192,7 +202,10 @@ public:
 	                                                                 TriggerTiming timing, TriggerEventType event_type,
 	                                                                 TriggerForEach for_each) const;
 
+	void AlterDependentIndexes(CatalogTransaction transaction, TableCatalogEntry &previous);
+
 protected:
+	virtual bool OwnsIndex(const IndexCatalogEntry &index) const;
 	//! A list of constraints that are part of this table
 	vector<unique_ptr<Constraint>> constraints;
 };

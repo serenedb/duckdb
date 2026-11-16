@@ -63,6 +63,13 @@ SQLStatement:
     - AlterStatement
     - AnalyzeStatement
     - AttachStatement
+    - CreateDatabaseStatement
+    - DropDatabaseStatement
+    - CreateTSDictionaryStatement
+    - DropTSDictionaryStatement
+    - CreateTablespaceStatement
+    - DropTablespaceStatement
+    - AlterTablespaceStatement
     - CallStatement
     - CheckpointStatement
     - CommentStatement
@@ -220,6 +227,7 @@ AlterInfo:
   by_value: true
   rules:
     - AlterOptions
+    - AlterSetSchemaStmt
     - AlterTableStmt
     - AlterDatabaseStmt
     - AlterViewStmt
@@ -255,6 +263,9 @@ AlterTableInfo:
     - RenameColumn
     - RenameAlter
     - AddConstraint
+    - RenameConstraint
+    - EnableTrigger
+    - DisableTrigger
     - SetSortedBy
     - ResetSortedBy
     - SetOptions
@@ -654,6 +665,7 @@ BaseTableRef:
     - QualifiedTableName
     - TargetOptAlias
     - InsertTarget
+    - TruncateTarget
 
 # ---------------------------------------------------------------------------
 # vector<T> categories
@@ -1102,6 +1114,9 @@ String:
   rules:
     - StringLiteral
     - DropOrSet
+    - TriggerFireMode
+    - ReplicaFireMode
+    - AlwaysFireMode
     - SequenceName
     - DottedColLabel
     - DotColLabel
@@ -1239,6 +1254,11 @@ Bool:
     - DropBehavior
     - CascadeDropBehavior
     - RestrictDropBehavior
+    - TruncateOnly
+    - TruncateStar
+    - TruncateIdentityClause
+    - TruncateRestart
+    - TruncateContinue
     - OverridingClause
     - OverridingKind
     - OverridingSystem
@@ -1285,6 +1305,7 @@ Bool:
     - ForceNotNull
     - WithRule
     - WithoutRule
+    - DropDatabaseForce
 
 
 Int64:
@@ -1344,6 +1365,8 @@ ColumnConstraintEntry:
   by_value: true
   rules:
     - ColumnConstraint
+    - NamedColumnConstraint
+    - ColumnConstraintElement
     - NotNullConstraint
     - UniqueConstraint
     - PrimaryKeyConstraint
@@ -1382,6 +1405,9 @@ CatalogType:
     - CommentType
     - CommentColumn
     - TableOrView
+    - SetSchemaEntryType
+    - SetSchemaProcedure
+    - SetSchemaDictionary
     - MaterializedViewEntry
 
 
@@ -1848,6 +1874,9 @@ IdentifierType:
     - AnalyzeKeyword
     - ColId
     - ColIdOrString
+    - TriggerTarget
+    - AllTriggers
+    - UserTriggers
     - DeallocateTarget
     - DeallocateAll
     - UsingColumnName
@@ -1855,6 +1884,7 @@ IdentifierType:
     - ColLabelIdentifier
     - StringLiteralIdentifier
     - TypeFuncName
+    - NamedParameterName
     - IdentifierColId
     - CopyFileNameSuffix
     - ReservedIdentifierOrStringLiteral
@@ -1878,10 +1908,13 @@ IdentifierType:
     - TriggerName
     - DropSecretStorage
     - ConstraintName
+    - ConstraintNameClause
     - ExplainOptionName
     - DotIdentifier
     - IdentifierDot
     - ExtensionAlias
+    - TablespaceClause
+    - DatabaseTablespace
 
 matcher_rule_overrides:
   Identifier:
@@ -2015,6 +2048,12 @@ excluded_rules:
   - ShowSpecialForm
   - PivotStatement
   - UnpivotStatement
+  - TSDictionaryDefinition
+  - TSDictionaryDefElement
+  - TSDictionaryDefArg
+  - TSDictionaryExpression
+  - TSDictionaryWith
+  - TablespaceOwner
   - Program
   - TopLevelStatement
   - Statement
@@ -2050,7 +2089,6 @@ excluded_rules:
   - CharacterType
   - IntervalNumber
   - AtTimeZoneOperator
-  - ConstraintNameClause
   - UsingSample
   - TableSample
   - NamedParameterAssignment

@@ -100,9 +100,9 @@ const CatalogSearchPath &CatalogEntryRetriever::GetSearchPath() const {
 
 void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
 	vector<CatalogSearchEntry> new_path;
+	auto &db_manager = DatabaseManager::Get(context);
 	for (auto &entry : entries) {
-		if (IsInvalidCatalog(entry.GetCatalog()) || entry.GetCatalog() == SYSTEM_CATALOG ||
-		    entry.GetCatalog() == TEMP_CATALOG) {
+		if (IsInvalidCatalog(entry.GetCatalog()) || db_manager.IsReservedName(entry.GetCatalog())) {
 			continue;
 		}
 		new_path.push_back(std::move(entry));
@@ -125,6 +125,16 @@ void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
 	}
 
 	this->search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(new_path));
+}
+
+void CatalogEntryRetriever::SetTableSearchPath(const SchemaCatalogEntry &schema) {
+	auto &catalog = schema.ParentCatalog();
+	if (catalog.Compatibility() != SqlCompatibility::POSTGRES || catalog.IsTemporaryCatalog()) {
+		SetSearchPath({CatalogSearchEntry(catalog.GetName(), schema.name)});
+		return;
+	}
+	D_ASSERT(!catalog.IsSystemCatalog());
+	this->search_path = CatalogSearchPath::ForTable(context, schema);
 }
 
 optional_ptr<BoundAtClause> CatalogEntryRetriever::GetAtClause() const {

@@ -98,6 +98,7 @@ struct AttachOptions {
 	unique_ptr<StoredDatabasePath> stored_database_path;
 	shared_ptr<AttachedDatabase> reused_database;
 	bool borrow_open_database = false;
+	optional_idx owner;
 	bool defer_storage_load = false;
 	//! Per-database override of vacuum_rebuild_indexes. If not set, the global setting value is used.
 	optional_idx vacuum_rebuild_indexes_threshold;
@@ -184,6 +185,9 @@ public:
 	AttachVisibility GetVisibility() const {
 		return visibility;
 	}
+	optional_idx Owner() const {
+		return owner;
+	}
 	//! True for attachments created implicitly by `CONNECT '<uri>'`; DISCONNECT detaches them.
 	bool IsEphemeral() const {
 		return ephemeral;
@@ -211,7 +215,7 @@ public:
 		return original_path;
 	}
 	static bool NameIsReserved(const Identifier &name);
-	static Identifier ExtractDatabaseName(const string &dbpath, FileSystem &fs);
+	static Identifier ExtractDatabaseName(DatabaseInstance &db, const string &dbpath);
 	// Invoke Close() on an attached database, if its use count is 1.
 	// Only call this in places where you know that the (last) shared pointer is about to go out of scope.
 	static void InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &attached_database, ClientContext &context);
@@ -235,6 +239,7 @@ private:
 	optional_ptr<StorageExtension> storage_extension;
 	RecoveryMode recovery_mode = RecoveryMode::DEFAULT;
 	AttachVisibility visibility = AttachVisibility::SHOWN;
+	optional_idx owner;
 	bool ephemeral = false;
 	bool is_initial_database = false;
 	bool is_closed = false;

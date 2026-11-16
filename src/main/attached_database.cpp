@@ -139,12 +139,13 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType ty
 
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Identifier name_p, string file_path_p,
                                    AttachOptions &options)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db),
+    : CatalogEntry(CatalogType::DATABASE_ENTRY, std::move(name_p), DatabaseManager::Get(db).NextOid()), db(db),
       validity(db, ValidChecker::Scope::DATABASE), opened_read_only(options.access_mode == AccessMode::READ_ONLY),
       parent_catalog(&catalog_p), close_lock(make_shared_ptr<mutex>()) {
 	SetAccessMode(options.access_mode);
 	recovery_mode = options.recovery_mode;
 	visibility = options.visibility;
+	owner = options.owner;
 	ephemeral = options.ephemeral;
 	vacuum_rebuild_threshold = options.vacuum_rebuild_indexes_threshold;
 	original_path = options.original_path;
@@ -165,12 +166,13 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Ide
 
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, StorageExtension &storage_extension_p,
                                    ClientContext &context, Identifier name_p, AttachInfo &info, AttachOptions &options)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db),
+    : CatalogEntry(CatalogType::DATABASE_ENTRY, std::move(name_p), DatabaseManager::Get(db).NextOid()), db(db),
       validity(db, ValidChecker::Scope::DATABASE), opened_read_only(options.access_mode == AccessMode::READ_ONLY),
       parent_catalog(&catalog_p), storage_extension(&storage_extension_p), close_lock(make_shared_ptr<mutex>()) {
 	SetAccessMode(options.access_mode);
 	recovery_mode = options.recovery_mode;
 	visibility = options.visibility;
+	owner = options.owner;
 	ephemeral = options.ephemeral;
 	vacuum_rebuild_threshold = options.vacuum_rebuild_indexes_threshold;
 	original_path = options.original_path;
@@ -249,12 +251,12 @@ static string RemoveQueryParams(const string &name) {
 	return vec[0];
 }
 
-Identifier AttachedDatabase::ExtractDatabaseName(const string &dbpath, FileSystem &fs) {
+Identifier AttachedDatabase::ExtractDatabaseName(DatabaseInstance &db, const string &dbpath) {
 	if (dbpath.empty() || dbpath == IN_MEMORY_PATH) {
 		return Identifier("memory");
 	}
-	auto name = RemoveQueryParams(fs.ExtractBaseName(dbpath));
-	if (NameIsReserved(Identifier(name))) {
+	auto name = RemoveQueryParams(FileSystem::GetFileSystem(db).ExtractBaseName(dbpath));
+	if (DatabaseManager::Get(db).IsReservedName(Identifier(name))) {
 		name += "_db";
 	}
 	return Identifier(name);

@@ -1,5 +1,6 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/catalog/standard_entry.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/common/string.hpp"
@@ -21,12 +23,15 @@
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/common/type_visitor.hpp"
 
 #include <absl/algorithm/container.h>
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -95,7 +100,8 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
-	return BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	auto binder = CreateTableBinder(context, table.ParentSchema(context), this);
+	return binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
@@ -107,10 +113,355 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_
 	return bound_constraints;
 }
 
-vector<unique_ptr<BoundConstraint>> Binder::BindNewConstraints(vector<unique_ptr<Constraint>> &constraints,
-                                                               const Identifier &table_name,
-                                                               const ColumnList &columns) {
-	auto bound_constraints = BindConstraints(constraints, table_name, columns);
+namespace {
+
+string SequenceText(const QualifiedName &name) {
+	string result;
+	for (auto &component : name.Path()) {
+		if (component.empty()) {
+			continue;
+		}
+		if (!result.empty()) {
+			result += '.';
+		}
+		result += KeywordHelper::WriteOptionallyQuoted(component.GetIdentifierName(), '"', false);
+	}
+	return result;
+}
+
+//! A function, a sequence or a type that a table expression names, as one scope resolves it
+struct TableExpressionName {
+	optional_ptr<FunctionExpression> function;
+	//! The string constant naming the sequence, as in nextval('seq'); null for a function
+	optional_ptr<unique_ptr<ParsedExpression>> sequence_name;
+	optional_ptr<TypeExpression> type;
+	QualifiedName name;
+	CatalogEntry &entry;
+
+	const char *Kind() const {
+		return sequence_name ? "sequence" : type ? "type" : "function";
+	}
+
+	void Rename(const QualifiedName &qualified) {
+		if (sequence_name) {
+			*sequence_name = ConstantExpression::String(SequenceText(qualified));
+		} else if (type) {
+			type->GetQualifiedNameMutable() = qualified;
+		} else {
+			function->SetQualifiedName(qualified);
+		}
+	}
+};
+
+} // namespace
+
+static optional_ptr<CatalogEntry> LookupName(CatalogEntryRetriever &scope, CatalogType type, QualifiedName name) {
+	Binder::BindSchemaOrCatalog(scope, name);
+	return scope.GetEntry(EntryLookupInfo(type, Binder::BindTableName(scope, name)), OnEntryNotFound::RETURN_NULL);
+}
+
+static optional_ptr<CatalogEntry> LookupName(CatalogEntryRetriever &scope, const TableExpressionName &use) {
+	return LookupName(scope,
+	                  use.entry.type == CatalogType::SEQUENCE_ENTRY || use.entry.type == CatalogType::TYPE_ENTRY
+	                      ? use.entry.type
+	                      : CatalogType::SCALAR_FUNCTION_ENTRY,
+	                  use.name);
+}
+
+static optional_ptr<unique_ptr<ParsedExpression>> SequenceName(FunctionExpression &function) {
+	auto &arguments = function.GetArgumentsMutable();
+	if (arguments.empty()) {
+		return nullptr;
+	}
+	reference<unique_ptr<ParsedExpression>> argument = arguments[0].GetExpressionMutable();
+	while (argument.get()->GetExpressionClass() == ExpressionClass::CAST) {
+		argument = argument.get()->Cast<CastExpression>().ChildMutable();
+	}
+	if (argument.get()->GetExpressionClass() != ExpressionClass::CONSTANT ||
+	    argument.get()->Cast<ConstantExpression>().GetLiteral().IsNull()) {
+		return nullptr;
+	}
+	return &argument.get();
+}
+
+static string SequenceNameText(const unique_ptr<ParsedExpression> &sequence_name) {
+	return sequence_name->Cast<ConstantExpression>().GetLiteral().ToValue().ToString();
+}
+
+static bool TakesSequenceName(const FunctionExpression &function) {
+	auto &name = function.GetQualifiedName().Name();
+	return name == Identifier("nextval") || name == Identifier("currval") || name == Identifier("setval");
+}
+
+//! Resolves the function a call names in the scope; x.f() that names no function f of a schema x is a call of f on
+//! the column x and is rewritten to f(x), the form it binds as
+static optional_ptr<CatalogEntry> ResolveFunction(CatalogEntryRetriever &scope, FunctionExpression &function,
+                                                  bool copy) {
+	auto name = function.GetQualifiedName();
+	Binder::BindSchemaOrCatalog(scope, name);
+	auto entry = LookupName(scope, CatalogType::SCALAR_FUNCTION_ENTRY, name);
+	if (entry || name.Schema().empty() || !name.Catalog().empty()) {
+		return entry;
+	}
+	entry = LookupName(scope, CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(name.Name()));
+	if (!entry || (entry->internal && !copy)) {
+		return nullptr;
+	}
+	unique_ptr<ParsedExpression> column = make_uniq<ColumnRefExpression>(name.Schema());
+	function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(column));
+	function.SetQualifiedName(QualifiedName(name.Name()));
+	return entry;
+}
+
+//! Calls the callback for every function and sequence the expression names that the scope resolves; a copy also gets
+//! the built-ins it calls as methods and the user types it names
+template <class CALLBACK>
+static void ForEachName(CatalogEntryRetriever &scope, ParsedExpression &expression, CALLBACK &&callback,
+                        bool copy = false) {
+	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expression.Cast<FunctionExpression>();
+		if (!function.IsOperator()) {
+			if (auto entry = ResolveFunction(scope, function, copy)) {
+				callback(TableExpressionName {&function, nullptr, nullptr, function.GetQualifiedName(), *entry});
+			}
+			auto sequence_name = TakesSequenceName(function) ? SequenceName(function) : nullptr;
+			if (sequence_name) {
+				auto name = QualifiedName::Parse(SequenceNameText(*sequence_name),
+				                                 Settings::Get<PreserveIdentifierCaseSetting>(scope.GetContext()));
+				if (auto entry = LookupName(scope, CatalogType::SEQUENCE_ENTRY, name)) {
+					callback(TableExpressionName {&function, sequence_name, nullptr, std::move(name), *entry});
+				}
+			}
+		}
+	}
+	if (copy && expression.GetExpressionClass() == ExpressionClass::TYPE) {
+		auto &type = expression.Cast<TypeExpression>();
+		auto entry = LookupName(scope, CatalogType::TYPE_ENTRY, type.GetQualifiedName());
+		if (entry && !entry->internal) {
+			callback(TableExpressionName {nullptr, nullptr, &type, type.GetQualifiedName(), *entry});
+		}
+	}
+	if (copy && expression.GetExpressionClass() == ExpressionClass::CAST) {
+		ForEachName(scope, expression.Cast<CastExpression>().TargetTypeMutable(), callback, copy);
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expression, [&](ParsedExpression &child) { ForEachName(scope, child, callback, copy); });
+}
+
+static void VerifyNotTemporary(const TableExpressionName &use, const Catalog &home) {
+	if (use.entry.ParentCatalog().IsTemporaryCatalog() && !home.IsTemporaryCatalog()) {
+		throw BinderException("Cannot use temporary %s %s in a non-temporary relation", use.Kind(), use.entry.name);
+	}
+}
+
+static QualifiedName FullName(CatalogEntry &entry, const Catalog &home) {
+	auto &catalog = entry.ParentCatalog();
+	if (catalog.IsSystemCatalog()) {
+		D_ASSERT(!catalog.IsDuckCatalog());
+		// the system catalog serves its entries as a schema of every database
+		return QualifiedName(home.GetName(), *catalog.GetDefaultSchema(), entry.name);
+	}
+	return entry.Cast<StandardEntry>().GetQualifiedName(entry.name);
+}
+
+//! The name stored for an entry: without the database when it is the table's, unless the entry's schema is nested
+static QualifiedName StoredName(CatalogEntry &entry, const Catalog &home) {
+	auto qualified = FullName(entry, home);
+	if (&entry.ParentCatalog() == &home && entry.ParentSchemaPath().size() == 1) {
+		qualified.StripCatalog();
+	}
+	return qualified;
+}
+
+void Binder::QualifyUserFunctions(const Catalog &home, ParsedExpression &expression) {
+	ForEachName(entry_retriever, expression, [&](TableExpressionName use) {
+		if (use.entry.internal) {
+			return;
+		}
+		VerifyNotTemporary(use, home);
+		use.Rename(StoredName(use.entry, home));
+	});
+}
+
+void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, ParsedExpression &expression) {
+	auto &catalog = home.ParentCatalog();
+	CatalogEntryRetriever table_scope(context);
+	table_scope.SetTableSearchPath(home);
+	ForEachName(entry_retriever, expression, [&](TableExpressionName use) {
+		if (use.entry.internal) {
+			return;
+		}
+		VerifyNotTemporary(use, catalog);
+		// a nested schema's path is read positionally, so without its database a replay takes its head for one
+		if (use.entry.ParentSchemaOid() != home.oid || use.entry.ParentSchemaPath().size() > 1 ||
+		    LookupName(table_scope, use).get() != &use.entry) {
+			use.Rename(StoredName(use.entry, catalog));
+		}
+	});
+}
+
+unique_ptr<ParsedExpression> Binder::QualifyTableExpression(ClientContext &context, const TableCatalogEntry &table,
+                                                            unique_ptr<ParsedExpression> expression) {
+	if (table.ParentCatalog().Compatibility() != SqlCompatibility::POSTGRES ||
+	    table.ParentCatalog().IsTemporaryCatalog()) {
+		return expression;
+	}
+	CatalogEntryRetriever table_scope(context);
+	table_scope.SetTableSearchPath(table.ParentSchema(context));
+	ForEachName(
+	    table_scope, *expression,
+	    [&](TableExpressionName use) { use.Rename(FullName(use.entry, table.ParentCatalog())); }, true);
+	return expression;
+}
+
+unique_ptr<ParsedExpression> Binder::QualifiedGeneratedExpression(ClientContext &context,
+                                                                  const TableCatalogEntry &table,
+                                                                  const ColumnDefinition &column) {
+	return QualifyTableExpression(context, table, table.GetColumns().SharedGeneratedExpression(column));
+}
+
+unique_ptr<ParsedExpression> Binder::QualifiedDefaultValue(ClientContext &context, const TableCatalogEntry &table,
+                                                           const ColumnDefinition &column) {
+	if (!column.HasDefaultValue()) {
+		return ConstantExpression::FromValue(Value(column.Type()));
+	}
+	return QualifyTableExpression(context, table, column.DefaultValue().Copy());
+}
+
+void Binder::VerifyMovedTableExpressions(ClientContext &context, TableCatalogEntry &table,
+                                         const SchemaCatalogEntry &target) {
+	CatalogEntryRetriever current(context);
+	current.SetTableSearchPath(table.ParentSchema(context));
+	CatalogEntryRetriever moved(context);
+	moved.SetTableSearchPath(target);
+	auto &catalog = table.ParentCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto verify = [&](const ParsedExpression &expression) {
+		ForEachName(current, *expression.Copy(), [&](TableExpressionName use) {
+			if (LookupName(moved, use).get() == &use.entry) {
+				return;
+			}
+			if (use.sequence_name && catalog.OwnerOf(transaction, use.entry).get() == &table) {
+				return;
+			}
+			throw BinderException("Cannot move table %s to schema %s: its expressions %s %s %s, which would resolve "
+			                      "to a different %s there",
+			                      table.name, target.name, use.sequence_name ? "use" : "call", use.Kind(),
+			                      use.entry.name, use.Kind());
+		});
+	};
+	for (auto &column : table.GetColumns().Logical()) {
+		if (column.Generated()) {
+			verify(column.GeneratedExpression());
+		} else if (column.HasDefaultValue()) {
+			verify(column.DefaultValue());
+		}
+	}
+	for (auto &constraint : table.GetConstraints()) {
+		if (constraint->type == ConstraintType::CHECK) {
+			verify(*constraint->Cast<CheckConstraint>().expression);
+		}
+	}
+}
+
+void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, ColumnDefinition &column) {
+	if (column.Generated()) {
+		QualifyUserFunctions(home, column.GeneratedExpressionMutable());
+	} else if (column.HasDefaultValue()) {
+		QualifyUserFunctions(home, column.DefaultValueMutable());
+	}
+}
+
+void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, CreateTableInfo &info) {
+	for (idx_t i = 0; i < info.columns.LogicalColumnCount(); i++) {
+		QualifyUserFunctions(home, info.columns.GetColumnMutable(LogicalIndex(i)));
+	}
+	for (auto &constraint : info.constraints) {
+		if (constraint->type == ConstraintType::CHECK) {
+			QualifyUserFunctions(home, *constraint->Cast<CheckConstraint>().expression);
+		}
+	}
+}
+
+void BoundCreateTableInfo::AddSubDependency(AlterTableType alter, const Identifier &name) {
+	if (schema.ParentCatalog().Compatibility() != SqlCompatibility::POSTGRES) {
+		return;
+	}
+	subdependency = SubDependency {alter, name};
+}
+
+static void CollectColumnNames(const ParsedExpression &expr, case_insensitive_set_t &names) {
+	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
+		names.insert(expr.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName());
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { CollectColumnNames(child, names); });
+}
+
+static string DefaultConstraintName(const CreateTableInfo &base, const Constraint &constraint) {
+	auto &table = base.GetTableName();
+	switch (constraint.type) {
+	case ConstraintType::UNIQUE: {
+		auto &unique = constraint.Cast<UniqueConstraint>();
+		if (unique.IsPrimaryKey()) {
+			return table + "_pkey";
+		}
+		if (unique.HasIndex()) {
+			return table + "_" + base.columns.GetColumn(unique.GetIndex()).Name() + "_key";
+		}
+		return table + "_" + StringUtil::Join(unique.GetColumnNames(), "_") + "_key";
+	}
+	case ConstraintType::CHECK: {
+		case_insensitive_set_t columns;
+		CollectColumnNames(*constraint.Cast<CheckConstraint>().expression, columns);
+		return columns.size() == 1 ? table + "_" + *columns.begin() + "_check" : table + "_check";
+	}
+	case ConstraintType::FOREIGN_KEY:
+		return table + "_" + StringUtil::Join(constraint.Cast<ForeignKeyConstraint>().fk_columns, "_") + "_fkey";
+	case ConstraintType::NOT_NULL:
+		return table + "_" + base.columns.GetColumn(constraint.Cast<NotNullConstraint>().index).Name() + "_not_null";
+	default:
+		throw InternalException("Unrecognized constraint type in DefaultConstraintName");
+	}
+}
+
+static void NameConstraints(CreateTableInfo &base) {
+	unordered_set<string> names;
+	for (auto &constraint : base.constraints) {
+		const auto &name = constraint->constraint_name;
+		if (!name.empty() && !names.insert(name).second) {
+			auto extra_info = Exception::InitializeExtraInfo("ENTRY_ALREADY_EXISTS", optional_idx());
+			extra_info["type"] = "Constraint";
+			throw CatalogException(extra_info,
+			                       StringUtil::Format("constraint \"%s\" for relation \"%s\" already exists", name,
+			                                          base.GetTableName().GetIdentifierName()));
+		}
+	}
+	for (auto &constraint : base.constraints) {
+		if (!constraint->constraint_name.empty()) {
+			continue;
+		}
+		auto name = DefaultConstraintName(base, *constraint);
+		auto candidate = name;
+		for (idx_t attempt = 1; names.contains(candidate); attempt++) {
+			candidate = name + to_string(attempt);
+		}
+		names.insert(candidate);
+		constraint->constraint_name = candidate;
+	}
+}
+
+vector<unique_ptr<BoundConstraint>> Binder::BindNewConstraints(BoundCreateTableInfo &info) {
+	auto &base = info.Base();
+	auto &constraints = base.constraints;
+	const auto &table_name = base.GetTableName();
+	auto &columns = base.columns;
+	vector<unique_ptr<BoundConstraint>> bound_constraints;
+	for (const auto &constr : constraints) {
+		info.AddSubDependency(AlterTableType::DROP_CONSTRAINT, Identifier(constr->constraint_name));
+		bound_constraints.push_back(BindConstraint(*constr, table_name, columns));
+	}
 
 	// Handle PK and NOT NULL constraints.
 	bool has_primary_key = false;
@@ -151,6 +502,9 @@ vector<unique_ptr<BoundConstraint>> Binder::BindNewConstraints(vector<unique_ptr
 			constraints.push_back(make_uniq<NotNullConstraint>(logical_index));
 			bound_constraints.push_back(make_uniq<BoundNotNullConstraint>(column_index));
 		}
+		if (info.schema.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES) {
+			NameConstraints(base);
+		}
 	}
 
 	return bound_constraints;
@@ -158,12 +512,12 @@ vector<unique_ptr<BoundConstraint>> Binder::BindNewConstraints(vector<unique_ptr
 
 unique_ptr<BoundConstraint> BindCheckConstraint(Binder &binder, const Constraint &constraint, const Identifier &table,
                                                 const ColumnList &columns) {
-	auto bound_constraint = make_uniq<BoundCheckConstraint>();
+	auto &check = constraint.Cast<CheckConstraint>();
+	auto bound_constraint = make_uniq<BoundCheckConstraint>(check);
 	auto &bound_check = bound_constraint->Cast<BoundCheckConstraint>();
 
 	// Bind the CHECK expression.
 	CheckBinder check_binder(binder, binder.context, table, columns, bound_check.bound_columns);
-	auto &check = constraint.Cast<CheckConstraint>();
 
 	// Create a copy of the unbound expression because binding can invalidate it.
 	auto check_copy = check.expression->Copy();
@@ -289,9 +643,10 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 	auto table_index = GenerateTableIndex();
 
 	// Create a new binder because we dont need (or want) these bindings in this scope
-	auto binder = Binder::CreateBinder(context);
+	auto binder = Binder::CreateTableBinder(context, info.schema);
 	binder->SetCatalogLookupCallback(entry_retriever.GetCallback());
-	binder->bind_context.AddGenericBinding(table_index, base.GetTableName(), names, types);
+	binder->bind_context.AddGenericBinding(table_index, base.GetTableName(), names, types,
+	                                       base.columns.IsCaseSensitive());
 	auto expr_binder = ExpressionBinder(*binder, context);
 	ErrorData ignore;
 	auto table_binding = binder->bind_context.GetBinding(base.GetTableName(), ignore);
@@ -316,6 +671,7 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 
 		auto expression = col.GeneratedExpression().Copy();
 
+		info.AddSubDependency(AlterTableType::REMOVE_COLUMN, col.Name());
 		auto bound_expression = expr_binder.Bind(expression);
 		D_ASSERT(bound_expression);
 		if (bound_expression->HasSubquery()) {
@@ -340,20 +696,15 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 }
 
 void Binder::BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
-                              const string &catalog, const string &schema) {
+                              const SchemaCatalogEntry &schema) {
 	ColumnList col_list;
 	col_list.AddColumn(column.Copy());
-	BindDefaultValues(col_list, bound_defaults, catalog, schema);
+	BindDefaultValues(col_list, bound_defaults, schema);
 }
 
 void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expression>> &bound_defaults,
-                               const string &catalog_name, const string &schema_p) {
-	string schema_name = schema_p;
-	if (schema_p.empty()) {
-		schema_name = DEFAULT_SCHEMA;
-	}
-
-	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), Identifier(schema_name));
+                               const SchemaCatalogEntry &schema) {
+	auto default_binder = CreateTableBinder(context, schema, this);
 
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
@@ -403,7 +754,7 @@ static void ExpressionContainsGeneratedColumn(const ParsedExpression &root_expr,
 static bool AnyConstraintReferencesGeneratedColumn(CreateTableInfo &table_info) {
 	identifier_set_t generated_columns;
 	for (auto &col : table_info.columns.Logical()) {
-		if (!col.Generated()) {
+		if (col.Category() != TableColumnType::GENERATED_VIRTUAL) {
 			continue;
 		}
 		generated_columns.insert(col.Name());
@@ -571,8 +922,23 @@ static void CheckForeignKeyTypes(const ColumnList &pk_columns, const ColumnList 
 	}
 }
 
-static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntryRetriever &entry_retriever,
+static EntryLookupInfo ReferencedTableLookup(SchemaCatalogEntry &schema, const ForeignKeyConstraint &fk) {
+	// Resolve the table reference in the same catalog/schema as the table being
+	// created, so FK references work for external catalogs (not just the default).
+	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(fk.info.table));
+	QualifiedName fk_name;
+	if (fk.info.schema.empty() || fk.info.schema == schema.name) {
+		// a foreign key can only reference a table in the same (possibly nested) schema
+		fk_name = schema.GetQualifiedName(fk.info.table);
+	} else {
+		fk_name = QualifiedName(Identifier::InvalidCatalog(), fk.info.schema, fk.info.table);
+	}
+	return EntryLookupInfo(table_lookup, fk_name);
+}
+
+static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryRetriever &entry_retriever,
                                        SchemaCatalogEntry &schema) {
+	auto &create_info = info.Base();
 	// If there is a foreign key constraint, resolve primary key column's index from primary key column's name
 	reference_set_t<SchemaCatalogEntry> fk_schemas;
 	for (idx_t i = 0; i < create_info.constraints.size(); i++) {
@@ -584,8 +950,10 @@ static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntr
 		if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
 			continue;
 		}
+		info.AddSubDependency(AlterTableType::DROP_CONSTRAINT, Identifier(cond->constraint_name));
 		if (!fk.info.pk_keys.empty() && !fk.info.fk_keys.empty()) {
-			return;
+			entry_retriever.GetEntry(ReferencedTableLookup(schema, fk));
+			continue;
 		}
 		D_ASSERT(fk.info.pk_keys.empty());
 		D_ASSERT(fk.info.fk_keys.empty());
@@ -600,24 +968,14 @@ static void BindCreateTableConstraints(CreateTableInfo &create_info, CatalogEntr
 			continue;
 		}
 
-		// Resolve the table reference in the same catalog/schema as the table being
-		// created, so FK references work for external catalogs (not just the default).
-		EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(fk.info.table));
-		QualifiedName fk_name;
-		if (fk.info.schema.empty() || fk.info.schema == schema.name) {
-			// a foreign key can only reference a table in the same (possibly nested) schema
-			fk_name = schema.GetQualifiedName(fk.info.table);
-		} else {
-			fk_name = QualifiedName(Identifier::InvalidCatalog(), fk.info.schema, fk.info.table);
-		}
-		auto table_entry = entry_retriever.GetEntry(EntryLookupInfo(table_lookup, fk_name));
+		auto table_entry = entry_retriever.GetEntry(ReferencedTableLookup(schema, fk));
 		if (table_entry->type == CatalogType::VIEW_ENTRY) {
 			throw BinderException("cannot reference a VIEW with a FOREIGN KEY");
 		}
 
 		auto &pk_table_entry_ptr = table_entry->Cast<TableCatalogEntry>();
-		fk.info.schema = pk_table_entry_ptr.schema.name;
-		if (&pk_table_entry_ptr.schema != &schema) {
+		fk.info.schema = pk_table_entry_ptr.ParentSchema(entry_retriever.GetContext()).name;
+		if (pk_table_entry_ptr.schema_info != schema.GetSchemaInfo()) {
 			throw BinderException("Creating foreign keys across different schemas or catalogs is not supported");
 		}
 		FindMatchingPrimaryKeyColumns(pk_table_entry_ptr.GetColumns(), pk_table_entry_ptr.GetConstraints(), fk);
@@ -645,18 +1003,16 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
                                                              AlterBindMode bind_mode) {
 	auto result = make_uniq<BoundCreateTableInfo>(schema, std::move(info));
 	auto &base = result->Base();
+	const auto previous_dependencies = std::move(base.dependencies);
 	base.dependencies = LogicalDependencyList();
 	auto &dependencies = base.dependencies;
 	dependencies.AddDependency(schema);
 	auto &catalog = schema.ParentCatalog();
+	base.columns.SetCaseSensitive(catalog.IsCaseSensitive());
 	optional_ptr<StorageManager> storage_manager;
 	if (catalog.IsDuckCatalog() && !catalog.InMemory()) {
 		storage_manager = StorageManager::Get(catalog);
 	}
-
-	// Bind all types by first looking into the same catalog/schema as the table
-	auto type_binder = Binder::CreateBinder(context, *this);
-	type_binder->SetSearchPath(result->schema.catalog, result->schema.name);
 
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	if (base.query) {
@@ -683,7 +1039,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 					target_col_names.emplace_back(names[i]);
 				}
 			}
-			ColumnList new_columns;
+			ColumnList new_columns(false, base.columns.IsCaseSensitive());
 			for (idx_t i = 0; i < target_col_names.size(); i++) {
 				new_columns.AddColumn(ColumnDefinition(Identifier(target_col_names[i]), sql_types[i]));
 			}
@@ -695,13 +1051,15 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		}
 
 		// Bind all types
+		auto type_binder = Binder::CreateBinder(context, *this);
+		type_binder->SetSearchPath(result->schema.catalog, result->schema.name);
 		for (idx_t i = 0; i < base.columns.PhysicalColumnCount(); i++) {
 			auto &column = base.columns.GetColumnMutable(PhysicalIndex(i));
 			type_binder->BindLogicalType(column.TypeMutable());
 		}
 
 	} else {
-		SetCatalogLookupCallback([&dependencies, &schema](CatalogEntry &entry) {
+		SetCatalogLookupCallback([&dependencies, &subdependency = result->subdependency, &schema](CatalogEntry &entry) {
 			if (&schema.ParentCatalog() != &entry.ParentCatalog()) {
 				// Don't register dependencies between catalogs
 				return;
@@ -712,37 +1070,66 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 				return;
 			}
 
-			dependencies.AddDependency(entry);
+			LogicalDependency dependency(entry);
+			if (subdependency.alter != AlterTableType::INVALID) {
+				dependency.subdependencies.insert(subdependency);
+			}
+			dependencies.AddDependency(dependency);
 		});
 
 		// Bind all physical column types
+		auto type_binder = Binder::CreateBinder(context, *this);
+		type_binder->SetSearchPath(result->schema.catalog, result->schema.name);
+		const bool column_types_are_dependencies = catalog.Compatibility() == SqlCompatibility::POSTGRES;
 		for (idx_t i = 0; i < base.columns.PhysicalColumnCount(); i++) {
 			auto &column = base.columns.GetColumnMutable(PhysicalIndex(i));
+			result->AddSubDependency(AlterTableType::REMOVE_COLUMN, column.Name());
 			type_binder->BindLogicalType(column.TypeMutable());
+			if (!column_types_are_dependencies || !column.Type().HasAlias()) {
+				continue;
+			}
+			for (auto &previous : previous_dependencies.Set()) {
+				if (previous.entry.type != CatalogType::TYPE_ENTRY ||
+				    previous.entry.name != Identifier(column.Type().GetAlias())) {
+					continue;
+				}
+				EntryLookupInfo lookup(CatalogType::TYPE_ENTRY,
+				                       QualifiedName::FromCatalogSchema(previous.catalog, previous.entry.schema_path,
+				                                                        previous.entry.name));
+				auto entry = type_binder->EntryRetriever().GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+				if (entry && entry->Cast<TypeCatalogEntry>().user_type == column.Type()) {
+					break;
+				}
+			}
 		}
 
 		auto &config = DBConfig::Get(catalog.GetAttached());
 		VerifyCompressionType(context, storage_manager, config, *result);
 		CreateColumnDependencyManager(*result);
-		// bind the generated column expressions
-		BindGeneratedColumns(*result);
+		if (bind_mode != AlterBindMode::SKIP_BINDING) {
+			// bind the generated column expressions
+			BindGeneratedColumns(*result);
+		}
 		// bind any constraints
-
-		BindCreateTableConstraints(base, entry_retriever, schema);
+		if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+			NameConstraints(base);
+		}
+		BindCreateTableConstraints(*result, entry_retriever, schema);
 
 		if (AnyConstraintReferencesGeneratedColumn(base)) {
-			throw BinderException("Constraints on generated columns are not supported yet");
+			throw BinderException("Constraints on virtual generated columns are not supported");
 		}
-		bound_constraints = BindNewConstraints(base.constraints, base.GetTableName(), base.columns);
+		auto constraint_binder = CreateTableBinder(context, schema, this);
+		bound_constraints = constraint_binder->BindNewConstraints(*result);
 		for (auto &constraint : base.constraints) {
 			VerifyConstraintCheckModeStorageVersion(*constraint, catalog, base.temporary);
 		}
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
 			// bind the default values
-			auto &catalog_name = schema.ParentCatalog().GetName();
-			auto &schema_name = schema.name;
-			BindDefaultValues(base.columns, bound_defaults, catalog_name.GetIdentifierName(),
-			                  schema_name.GetIdentifierName());
+			for (auto &column : base.columns.Physical()) {
+				result->AddSubDependency(AlterTableType::SET_DEFAULT, column.Name());
+				BindDefaultValue(column, bound_defaults, schema);
+			}
 		}
 	}
 
@@ -752,7 +1139,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		}
 	}
 
-	if (base.columns.PhysicalColumnCount() == 0) {
+	if (base.columns.PhysicalColumnCount() == 0 && schema.catalog.IsDuckCatalog()) {
 		throw BinderException("Creating a table without physical (non-generated) columns is not supported");
 	}
 

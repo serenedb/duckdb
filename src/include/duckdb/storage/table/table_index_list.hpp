@@ -79,6 +79,7 @@ public:
 	void RemoveIndexesOnColumn(column_t column_id);
 	void SyncColumnLayout(IndexTypeSet &index_types, const vector<idx_t> &old_column_oids,
 	                      const vector<idx_t> &new_column_oids);
+	void RenameIndex(idx_t index_oid, const Identifier &new_name);
 	//! Returns true, if no index has the name other than the dropped ones and the replaced one.
 	bool NameIsUnique(const string &name, optional_ptr<const unordered_set<idx_t>> dropped,
 	                  optional_idx replaced) const;

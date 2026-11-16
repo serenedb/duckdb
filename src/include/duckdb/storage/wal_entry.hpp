@@ -43,9 +43,11 @@ struct WALCreateTable {
 struct WALDropTable {
 	// the table as a QualifiedName (the containing schema path + the table name)
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	WALDropTable() = default;
-	explicit WALDropTable(QualifiedName qualified_name_p) : qualified_name(std::move(qualified_name_p)) {
+	WALDropTable(QualifiedName qualified_name_p, idx_t oid_p)
+	    : qualified_name(std::move(qualified_name_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -65,6 +67,7 @@ struct WALCreateSchema {
 	Identifier schema;
 	// the schema as a QualifiedName (parent schemas form the path, the schema name is the name); v2.0.0 onwards
 	QualifiedName qualified_name;
+	unique_ptr<CreateInfo> info;
 
 	void Serialize(Serializer &serializer) const;
 	static WALCreateSchema Deserialize(Deserializer &deserializer);
@@ -75,6 +78,7 @@ struct WALDropSchema {
 	Identifier schema;
 	// the schema as a QualifiedName (parent schemas form the path, the schema name is the name); v2.0.0 onwards
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	void Serialize(Serializer &serializer) const;
 	static WALDropSchema Deserialize(Deserializer &deserializer);
@@ -90,9 +94,10 @@ struct WALCreateView {
 struct WALDropView {
 	// the entry as a QualifiedName (the containing schema path + the entry name)
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	WALDropView() = default;
-	explicit WALDropView(QualifiedName qualified_name_p) : qualified_name(std::move(qualified_name_p)) {
+	WALDropView(QualifiedName qualified_name_p, idx_t oid_p) : qualified_name(std::move(qualified_name_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -117,9 +122,11 @@ struct WALCreateSequence {
 struct WALDropSequence {
 	// the entry as a QualifiedName (the containing schema path + the entry name)
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	WALDropSequence() = default;
-	explicit WALDropSequence(QualifiedName qualified_name_p) : qualified_name(std::move(qualified_name_p)) {
+	WALDropSequence(QualifiedName qualified_name_p, idx_t oid_p)
+	    : qualified_name(std::move(qualified_name_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -172,9 +179,11 @@ struct WALCreateMacro {
 struct WALDropMacro {
 	// the entry as a QualifiedName (the containing schema path + the entry name)
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	WALDropMacro() = default;
-	explicit WALDropMacro(QualifiedName qualified_name_p) : qualified_name(std::move(qualified_name_p)) {
+	WALDropMacro(QualifiedName qualified_name_p, idx_t oid_p)
+	    : qualified_name(std::move(qualified_name_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -199,9 +208,11 @@ struct WALCreateTableMacro {
 struct WALDropTableMacro {
 	// the entry as a QualifiedName (the containing schema path + the entry name)
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	WALDropTableMacro() = default;
-	explicit WALDropTableMacro(QualifiedName qualified_name_p) : qualified_name(std::move(qualified_name_p)) {
+	WALDropTableMacro(QualifiedName qualified_name_p, idx_t oid_p)
+	    : qualified_name(std::move(qualified_name_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -226,9 +237,10 @@ struct WALCreateType {
 struct WALDropType {
 	// the entry as a QualifiedName (the containing schema path + the entry name)
 	QualifiedName qualified_name;
+	idx_t oid = 0;
 
 	WALDropType() = default;
-	explicit WALDropType(QualifiedName qualified_name_p) : qualified_name(std::move(qualified_name_p)) {
+	WALDropType(QualifiedName qualified_name_p, idx_t oid_p) : qualified_name(std::move(qualified_name_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -254,10 +266,11 @@ struct WALDropTrigger {
 	// the entry as a QualifiedName (the containing schema path + the entry name)
 	QualifiedName qualified_name;
 	Identifier table;
+	idx_t oid = 0;
 
 	WALDropTrigger() = default;
-	WALDropTrigger(QualifiedName qualified_name_p, Identifier table_p)
-	    : qualified_name(std::move(qualified_name_p)), table(std::move(table_p)) {
+	WALDropTrigger(QualifiedName qualified_name_p, Identifier table_p, idx_t oid_p)
+	    : qualified_name(std::move(qualified_name_p)), table(std::move(table_p)), oid(oid_p) {
 	}
 
 	// legacy fields serialized for storage versions older than v2.0.0 (derived from the qualified name)
@@ -314,6 +327,49 @@ struct WALUseTable {
 
 	void Serialize(Serializer &serializer) const;
 	static WALUseTable Deserialize(Deserializer &deserializer);
+};
+
+struct WALCreateTokenizer {
+	unique_ptr<CreateInfo> tokenizer;
+
+	void Serialize(Serializer &serializer) const;
+	static WALCreateTokenizer Deserialize(Deserializer &deserializer);
+};
+
+struct WALDropTokenizer {
+	QualifiedName qualified_name;
+	idx_t oid = 0;
+
+	void Serialize(Serializer &serializer) const;
+	static WALDropTokenizer Deserialize(Deserializer &deserializer);
+};
+
+struct WALCreateDatabase {
+	unique_ptr<CreateInfo> database;
+
+	void Serialize(Serializer &serializer) const;
+	static WALCreateDatabase Deserialize(Deserializer &deserializer);
+};
+
+struct WALDropDatabase {
+	Identifier name;
+
+	void Serialize(Serializer &serializer) const;
+	static WALDropDatabase Deserialize(Deserializer &deserializer);
+};
+
+struct WALCreateForeignServer {
+	unique_ptr<CreateInfo> server;
+
+	void Serialize(Serializer &serializer) const;
+	static WALCreateForeignServer Deserialize(Deserializer &deserializer);
+};
+
+struct WALDropForeignServer {
+	Identifier name;
+
+	void Serialize(Serializer &serializer) const;
+	static WALDropForeignServer Deserialize(Deserializer &deserializer);
 };
 
 struct WALUseCatalog {

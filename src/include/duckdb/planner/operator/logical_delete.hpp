@@ -29,6 +29,12 @@ public:
 	vector<idx_t> return_columns;
 	vector<column_t> returning_virtual_columns;
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
+	//! True iff this LogicalDelete originated from a TRUNCATE TABLE statement.
+	//! Catalogs may dispatch to a fast-path truncate operator instead of the
+	//! per-row delete path. TRUNCATE has different transactional semantics
+	//! than DELETE and must remain distinguishable through planning.
+	bool is_truncate = false;
+	vector<idx_t> truncate_group;
 	RowIdHandling row_id_handling = RowIdHandling::ASSUME_UNIQUE;
 
 public:

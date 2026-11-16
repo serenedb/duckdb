@@ -24,6 +24,9 @@
     "finalize_deserialization": [
       "if (!qualified_name.Path().empty()) {",
       "\tresult->SetQualifiedName(std::move(qualified_name));",
+      "}",
+      "if (new_dependencies) {",
+      "\tresult->new_dependencies = std::move(new_dependencies);",
       "}"
     ],
     "members": [
@@ -69,6 +72,19 @@
         "version": "v2.0.0",
         "serialize_condition": "qualified_name.Path().size() > 3",
         "deserialize_default": "QualifiedName()",
+        "deserialize_skip_assign": true
+      },
+      {
+        "id": 16484,
+        "name": "oid",
+        "type": "idx_t",
+        "version": "serenedb_v1"
+      },
+      {
+        "id": 16591,
+        "name": "new_dependencies",
+        "type": "unique_ptr<LogicalDependencyList>",
+        "version": "serenedb_v1",
         "deserialize_skip_assign": true
       }
     ],
@@ -440,6 +456,23 @@
     ]
   },
   {
+    "class": "SetSchemaInfo",
+    "base": "AlterInfo",
+    "enum": "SET_SCHEMA",
+    "members": [
+      {
+        "id": 300,
+        "name": "entry_catalog_type",
+        "type": "CatalogType"
+      },
+      {
+        "id": 301,
+        "name": "new_schema",
+        "type": "Identifier"
+      }
+    ]
+  },
+  {
     "class": "ChangeOwnershipInfo",
     "base": "AlterInfo",
     "enum": "CHANGE_OWNERSHIP",
@@ -512,6 +545,83 @@
     ]
   },
   {
+    "class": "AlterScalarFunctionInfo",
+    "base": "AlterInfo",
+    "enum": "ALTER_SCALAR_FUNCTION",
+    "class_type": "alter_scalar_function_type",
+    "includes": [
+      "duckdb/parser/parsed_data/alter_scalar_function_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 300,
+        "name": "alter_scalar_function_type",
+        "type": "AlterScalarFunctionType"
+      }
+    ]
+  },
+  {
+    "class": "RenameScalarFunctionInfo",
+    "base": "AlterScalarFunctionInfo",
+    "enum": "RENAME_SCALAR_FUNCTION",
+    "members": [
+      {
+        "id": 400,
+        "name": "new_name",
+        "type": "Identifier"
+      }
+    ]
+  },
+  {
+    "class": "AlterIndexInfo",
+    "base": "AlterInfo",
+    "enum": "ALTER_INDEX",
+    "class_type": "alter_index_type",
+    "members": [
+      {
+        "id": 300,
+        "name": "alter_index_type",
+        "type": "AlterIndexType"
+      }
+    ]
+  },
+  {
+    "class": "SetIndexOptionsInfo",
+    "base": "AlterIndexInfo",
+    "enum": "SET_INDEX_OPTIONS",
+    "members": [
+      {
+        "id": 400,
+        "name": "options",
+        "type": "case_insensitive_map_t<Value>"
+      }
+    ]
+  },
+  {
+    "class": "ResetIndexOptionsInfo",
+    "base": "AlterIndexInfo",
+    "enum": "RESET_INDEX_OPTIONS",
+    "members": [
+      {
+        "id": 400,
+        "name": "options",
+        "type": "identifier_set_t"
+      }
+    ]
+  },
+  {
+    "class": "RenameIndexInfo",
+    "base": "AlterIndexInfo",
+    "enum": "RENAME_INDEX",
+    "members": [
+      {
+        "id": 400,
+        "name": "new_name",
+        "type": "Identifier"
+      }
+    ]
+  },
+  {
     "class": "AlterDatabaseInfo",
     "base": "AlterInfo",
     "enum": "ALTER_DATABASE",
@@ -576,6 +686,46 @@
         "id": 400,
         "name": "options",
         "type": "identifier_set_t"
+      }
+    ]
+  },
+  {
+    "class": "RenameSchemaInfo",
+    "base": "AlterSchemaInfo",
+    "enum": "RENAME_SCHEMA",
+    "members": [
+      {
+        "id": 400,
+        "name": "new_name",
+        "type": "Identifier"
+      }
+    ]
+  },
+  {
+    "class": "AlterSequenceInfo",
+    "base": "AlterInfo",
+    "enum": "ALTER_SEQUENCE",
+    "class_type": "alter_sequence_type",
+    "includes": [
+      "duckdb/parser/parsed_data/alter_sequence_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 300,
+        "name": "alter_sequence_type",
+        "type": "AlterSequenceType"
+      }
+    ]
+  },
+  {
+    "class": "RenameSequenceInfo",
+    "base": "AlterSequenceInfo",
+    "enum": "RENAME_SEQUENCE",
+    "members": [
+      {
+        "id": 400,
+        "name": "new_name",
+        "type": "Identifier"
       }
     ]
   },
@@ -1071,6 +1221,62 @@
     ]
   },
   {
+    "class": "DropConstraintInfo",
+    "base": "AlterTableInfo",
+    "enum": "DROP_CONSTRAINT",
+    "members": [
+      {
+        "id": 400,
+        "name": "constraint_name",
+        "type": "string"
+      },
+      {
+        "id": 401,
+        "name": "if_constraint_not_found",
+        "type": "bool"
+      },
+      {
+        "id": 402,
+        "name": "cascade",
+        "type": "bool"
+      }
+    ]
+  },
+  {
+    "class": "RenameConstraintInfo",
+    "base": "AlterTableInfo",
+    "enum": "RENAME_CONSTRAINT",
+    "members": [
+      {
+        "id": 400,
+        "name": "old_name",
+        "type": "string"
+      },
+      {
+        "id": 401,
+        "name": "new_name",
+        "type": "string"
+      }
+    ]
+  },
+  {
+    "class": "SetTriggerFiringInfo",
+    "base": "AlterTableInfo",
+    "enum": "SET_TRIGGER_FIRING",
+    "members": [
+      {
+        "id": 400,
+        "name": "trigger_name",
+        "type": "Identifier"
+      },
+      {
+        "id": 401,
+        "name": "firing",
+        "type": "TriggerFiring"
+      }
+    ]
+  },
+  {
     "class": "SetPartitionedByInfo",
     "base": "AlterTableInfo",
     "enum": "SET_PARTITIONED_BY",
@@ -1116,6 +1322,21 @@
         "name": "table_options",
         "type": "identifier_set_t",
         "required_until": "v2.0.0"
+      }
+    ]
+  },
+  {
+    "class": "AlterTablespaceInfo",
+    "base": "AlterInfo",
+    "enum": "ALTER_TABLESPACE",
+    "includes": [
+      "duckdb/parser/parsed_data/alter_tablespace_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 300,
+        "name": "new_name",
+        "type": "Identifier"
       }
     ]
   }

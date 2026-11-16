@@ -53,6 +53,7 @@ LogicalDependency::LogicalDependency(CatalogEntry &entry) {
 		this->entry.name = entry.name;
 		this->entry.type = entry.type;
 		catalog = entry.ParentCatalog().GetName();
+		oid = entry.oid;
 	}
 }
 
@@ -61,6 +62,10 @@ LogicalDependency::LogicalDependency(optional_ptr<Catalog> catalog_p, CatalogEnt
 	if (catalog_p) {
 		catalog = catalog_p->GetName();
 	}
+}
+
+bool LogicalDependency::Refers(const CatalogEntry &target) const {
+	return entry.type == target.type && entry.name == target.name && entry.schema_path == target.ParentSchemaPath();
 }
 
 bool LogicalDependency::operator==(const LogicalDependency &other) const {
@@ -73,6 +78,9 @@ void LogicalDependencyList::AddDependency(CatalogEntry &entry) {
 }
 
 void LogicalDependencyList::AddDependency(CatalogEntry &entry, DependencyDependentFlags flags) {
+	if (entry.internal) {
+		return;
+	}
 	LogicalDependency dependency(entry);
 	dependency.flags = std::move(flags);
 	AddDependency(dependency);
@@ -87,6 +95,7 @@ void LogicalDependencyList::AddDependency(const LogicalDependency &entry) {
 	// Merge flags instead of discarding the new ones - the same subject can be depended on for multiple reasons
 	auto merged = *it;
 	merged.flags.Apply(entry.flags);
+	merged.subdependencies.insert(entry.subdependencies.begin(), entry.subdependencies.end());
 	set.erase(it);
 	set.insert(std::move(merged));
 }

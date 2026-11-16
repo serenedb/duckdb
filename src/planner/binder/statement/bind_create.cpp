@@ -48,6 +48,7 @@
 #include "duckdb/planner/expression_binder/select_binder.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
@@ -66,7 +67,7 @@ static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const Tabl
 	auto alias_select = make_uniq<SelectNode>();
 	alias_select->select_list.push_back(make_uniq<StarExpression>());
 	auto alias_table_ref = make_uniq<BaseTableRef>();
-	alias_table_ref->SetQualifiedName(table.schema.GetQualifiedName(table.name));
+	alias_table_ref->SetQualifiedName(table.GetQualifiedName(table.name));
 	alias_select->from_table = std::move(alias_table_ref);
 	auto alias_cte = make_uniq<CommonTableExpressionInfo>();
 	alias_cte->query_node = std::move(alias_select);
@@ -106,6 +107,9 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 			continue;
 		}
 		if (catalog_ptr->CheckAmbiguousCatalogOrSchema(context, schema)) {
+			if (catalog_ptr->Compatibility() == SqlCompatibility::POSTGRES) {
+				return;
+			}
 			throw BinderException(
 			    "Ambiguous reference to catalog or schema %s - use a fully qualified path like '%s.%s'", schema,
 			    SQLIdentifier(catalog_name), SQLIdentifier(schema));
@@ -179,7 +183,7 @@ void Binder::SearchSchema(CreateInfo &info) {
 	}
 	if (IsInvalidCatalog(catalog) && schema_path.empty()) {
 		// no catalog and no schema given: use the search path default for both
-		auto &default_entry = search_path->GetDefault();
+		auto default_entry = search_path->GetResolvedDefault();
 		catalog = default_entry.GetCatalog();
 		schema_path.push_back(default_entry.GetSchema());
 	} else if (schema_path.empty()) {
@@ -195,6 +199,10 @@ void Binder::SearchSchema(CreateInfo &info) {
 	}
 	if (IsInvalidCatalog(catalog)) {
 		catalog = DatabaseManager::GetDefaultDatabase(context);
+	}
+	if (IsInvalidSchema(schema_path.back())) {
+		// Empty search_path / no resolvable entry -> PG-style error.
+		throw CatalogException("no schema has been selected to create in");
 	}
 	if (!info.temporary) {
 		if (catalog == TEMP_CATALOG) {
@@ -351,6 +359,36 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 	entry_retriever.SetCallback(std::move(callback));
 }
 
+class ViewColumnDependencies : public LogicalOperatorVisitor {
+public:
+	ViewColumnDependencies(Catalog &catalog, LogicalDependencyList &dependencies)
+	    : catalog(catalog), dependencies(dependencies) {
+	}
+
+	void VisitOperator(LogicalOperator &op) override {
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = op.Cast<LogicalGet>();
+			auto table = get.GetTable();
+			if (table && &table->ParentCatalog() == &catalog) {
+				LogicalDependency dependency(*table);
+				for (auto &column : get.GetColumnIds()) {
+					if (column.IsVirtualColumn()) {
+						continue;
+					}
+					dependency.subdependencies.insert(
+					    SubDependency {AlterTableType::REMOVE_COLUMN, table->GetColumn(column.ToLogical()).Name()});
+				}
+				dependencies.AddDependency(dependency);
+			}
+		}
+		VisitOperatorChildren(op);
+	}
+
+private:
+	Catalog &catalog;
+	LogicalDependencyList &dependencies;
+};
+
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const Identifier &schema_name, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
@@ -374,6 +412,10 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 
 	auto copy = stmt.Copy();
 	auto query_node = view_binder->Bind(*copy);
+	const bool views_depend_on_columns = catalog.Compatibility() == SqlCompatibility::POSTGRES;
+	if (dependencies && views_depend_on_columns) {
+		ViewColumnDependencies(catalog, *dependencies).VisitOperator(*query_node.plan);
+	}
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");
 	}
@@ -524,6 +566,20 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			default_values[param_name] = std::move(default_val);
 		}
 
+		auto &dependencies = base.dependencies;
+		const auto should_create_dependencies = Settings::Get<EnableMacroDependenciesSetting>(context);
+		const auto binder_callback = [&dependencies, &catalog](CatalogEntry &entry) {
+			if (&catalog != &entry.ParentCatalog()) {
+				// Don't register any cross-catalog dependencies
+				return;
+			}
+			// Register any catalog entry required to bind the macro function
+			dependencies.AddDependency(entry);
+		};
+		if (should_create_dependencies) {
+			SetCatalogLookupCallback(binder_callback);
+		}
+
 		// Resolve any user type arguments
 		for (idx_t param_idx = 0; param_idx < function->types.size(); param_idx++) {
 			auto &type = function->types[param_idx];
@@ -579,17 +635,6 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		auto reference_parameters = [&](unique_ptr<ParsedExpression> &expr, bool in_query) {
 			vector<identifier_set_t> lambda_params;
 			parameter_binder.ReplaceMacroParameters(expr, lambda_params, call, in_query);
-		};
-
-		auto &dependencies = base.dependencies;
-		const auto should_create_dependencies = Settings::Get<EnableMacroDependenciesSetting>(context);
-		const auto binder_callback = [&dependencies, &catalog](CatalogEntry &entry) {
-			if (&catalog != &entry.ParentCatalog()) {
-				// Don't register any cross-catalog dependencies
-				return;
-			}
-			// Register any catalog entry required to bind the macro function
-			dependencies.AddDependency(entry);
 		};
 
 		// bind it to verify the function was defined correctly
@@ -736,6 +781,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			try {
 				auto &declared = function->return_types;
 				auto bound = dummy_binder->Bind(*query_node);
+				if (should_create_dependencies && catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+					ViewColumnDependencies(catalog, dependencies).VisitOperator(*bound.plan);
+				}
 
 				// Validate declared return types against actual query output.
 				if (!declared.empty() && bound.types.size() > 0) {
@@ -889,7 +937,7 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	create_trigger_info.dependencies.AddDependency(table, DependencyDependentFlags());
 
 	// Trigger inherits the catalog and the (possibly nested) schema from the base table
-	create_trigger_info.SetQualifiedName(table.schema.GetQualifiedName(create_trigger_info.GetQualifiedName().Name()));
+	create_trigger_info.SetQualifiedName(table.GetQualifiedName(create_trigger_info.GetQualifiedName().Name()));
 	// ... and its temporariness, so that a trigger on a temporary table lands in the temp catalog
 	create_trigger_info.temporary = table.temporary;
 
@@ -1086,9 +1134,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		}
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
-			auto existing_entry = schema.GetEntry(transaction, CatalogType::VIEW_ENTRY, base.GetViewName());
-			if (existing_entry && existing_entry->type == CatalogType::VIEW_ENTRY) {
-				// IF EXISTS and the view already exists - avoid binding
+			if (schema.GetNameHolder(transaction, CatalogType::VIEW_ENTRY, base.GetViewName())) {
+				// IF NOT EXISTS and the name is taken - avoid binding
 				base.binding_mode = CreateViewBindingMode::SKIP_BINDING;
 			}
 		}
@@ -1180,7 +1227,13 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			}
 			break;
 		}
-		auto bound_info = BindCreateTableInfo(std::move(stmt.info));
+		auto &create_info = stmt.info->Cast<CreateTableInfo>();
+		auto &table_schema = BindCreateSchema(create_info);
+		auto &table_catalog = table_schema.ParentCatalog();
+		if (table_catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+			QualifyUserFunctions(table_schema, create_info);
+		}
+		auto bound_info = BindCreateTableInfo(std::move(stmt.info), table_schema);
 		auto root = std::move(bound_info->query);
 
 		// create the logical operator

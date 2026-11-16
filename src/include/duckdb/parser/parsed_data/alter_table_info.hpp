@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/constraint.hpp"
@@ -22,9 +23,8 @@ enum class AlterForeignKeyType : uint8_t { AFT_ADD = 0, AFT_DELETE = 1 };
 // Change Ownership
 //===--------------------------------------------------------------------===//
 struct ChangeOwnershipInfo : public AlterInfo {
-	ChangeOwnershipInfo(CatalogType entry_catalog_type, Identifier entry_catalog, Identifier entry_schema,
-	                    Identifier entry_name, Identifier owner_schema, Identifier owner_name,
-	                    OnEntryNotFound if_not_found);
+	ChangeOwnershipInfo(CatalogType entry_catalog_type, AlterEntryData data, Identifier owner_schema,
+	                    Identifier owner_name);
 
 	// Catalog type refers to the entry type, since this struct is usually built from an
 	// ALTER <TYPE> <schema>.<name> OWNED BY <owner_schema>.<owner_name> statement
@@ -67,6 +67,29 @@ public:
 };
 
 //===--------------------------------------------------------------------===//
+// Set Schema
+//===--------------------------------------------------------------------===//
+struct SetSchemaInfo : public AlterInfo {
+	SetSchemaInfo(CatalogType entry_catalog_type, const AlterEntryData &data, Identifier new_schema);
+
+	CatalogType entry_catalog_type;
+	Identifier new_schema;
+
+public:
+	CatalogType GetCatalogType() const override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+	optional_ptr<const Identifier> GetNewSchema() const override {
+		return &new_schema;
+	}
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+
+	explicit SetSchemaInfo();
+};
+
+//===--------------------------------------------------------------------===//
 // Alter Table
 //===--------------------------------------------------------------------===//
 enum class AlterTableType : uint8_t {
@@ -89,6 +112,9 @@ enum class AlterTableType : uint8_t {
 	RENAME_FIELD = 16,
 	SET_TABLE_OPTIONS = 17,
 	RESET_TABLE_OPTIONS = 18,
+	DROP_CONSTRAINT = 19,
+	RENAME_CONSTRAINT = 20,
+	SET_TRIGGER_FIRING = 202,
 	SET_COLUMN_COMPRESSION = 203,
 };
 
@@ -170,6 +196,9 @@ struct RenameTableInfo : public AlterTableInfo {
 public:
 	unique_ptr<AlterInfo> Copy() const override;
 	string ToString() const override;
+	optional_ptr<const Identifier> GetNewName() const override {
+		return &new_table_name;
+	}
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<AlterTableInfo> Deserialize(Deserializer &deserializer);
@@ -465,11 +494,83 @@ struct RenameViewInfo : public AlterViewInfo {
 public:
 	unique_ptr<AlterInfo> Copy() const override;
 	string ToString() const override;
+	optional_ptr<const Identifier> GetNewName() const override {
+		return &new_view_name;
+	}
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<AlterViewInfo> Deserialize(Deserializer &deserializer);
 
 private:
 	RenameViewInfo();
+};
+
+//===--------------------------------------------------------------------===//
+// AlterIndexInfo
+//===--------------------------------------------------------------------===//
+enum class AlterIndexType : uint8_t { INVALID = 0, SET_INDEX_OPTIONS = 1, RESET_INDEX_OPTIONS = 2, RENAME_INDEX = 3 };
+
+struct AlterIndexInfo : public AlterInfo {
+	AlterIndexInfo(AlterIndexType type, const AlterEntryData &data);
+	~AlterIndexInfo() override;
+
+	AlterIndexType alter_index_type;
+
+public:
+	CatalogType GetCatalogType() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+
+protected:
+	explicit AlterIndexInfo(AlterIndexType type);
+};
+
+//===--------------------------------------------------------------------===//
+// SetIndexOptionsInfo
+//===--------------------------------------------------------------------===//
+struct SetIndexOptionsInfo : public AlterIndexInfo {
+	SetIndexOptionsInfo(const AlterEntryData &data, case_insensitive_map_t<Value> options);
+	~SetIndexOptionsInfo() override;
+
+	case_insensitive_map_t<Value> options;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterIndexInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	SetIndexOptionsInfo();
+};
+
+//===--------------------------------------------------------------------===//
+// ResetIndexOptionsInfo
+//===--------------------------------------------------------------------===//
+struct ResetIndexOptionsInfo : public AlterIndexInfo {
+	ResetIndexOptionsInfo(const AlterEntryData &data, identifier_set_t options);
+	~ResetIndexOptionsInfo() override;
+
+	identifier_set_t options;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterIndexInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	ResetIndexOptionsInfo();
+};
+
+struct RenameIndexInfo : public RenameEntryInfo<RenameIndexInfo, AlterIndexInfo, AlterIndexType::RENAME_INDEX> {
+	using RenameEntryInfo::RenameEntryInfo;
+
+public:
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterIndexInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	RenameIndexInfo() = default;
 };
 
 //===--------------------------------------------------------------------===//
@@ -490,6 +591,75 @@ public:
 
 private:
 	AddConstraintInfo();
+};
+
+//===--------------------------------------------------------------------===//
+// DropConstraintInfo
+//===--------------------------------------------------------------------===//
+struct DropConstraintInfo : public AlterTableInfo {
+	DropConstraintInfo(AlterEntryData data, string constraint_name, bool if_constraint_not_found, bool cascade);
+	~DropConstraintInfo() override;
+
+	//! The constraint to drop
+	string constraint_name;
+	//! Whether or not an error should be thrown if the constraint does not exist
+	bool if_constraint_not_found;
+	//! Whether or not to cascade
+	bool cascade;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterTableInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	DropConstraintInfo();
+};
+
+//===--------------------------------------------------------------------===//
+// RenameConstraintInfo
+//===--------------------------------------------------------------------===//
+struct RenameConstraintInfo : public AlterTableInfo {
+	RenameConstraintInfo(const AlterEntryData &data, string old_name, string new_name);
+	~RenameConstraintInfo() override;
+
+	//! Constraint old name
+	string old_name;
+	//! Constraint new name
+	string new_name;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterTableInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	RenameConstraintInfo();
+};
+
+//===--------------------------------------------------------------------===//
+// SetTriggerFiringInfo
+//===--------------------------------------------------------------------===//
+struct SetTriggerFiringInfo : public AlterTableInfo {
+	SetTriggerFiringInfo(const AlterEntryData &data, Identifier trigger_name, TriggerFiring firing);
+	~SetTriggerFiringInfo() override;
+
+	//! The trigger to change, or every trigger of the table when empty
+	Identifier trigger_name;
+	TriggerFiring firing;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterTableInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	SetTriggerFiringInfo();
 };
 
 //===--------------------------------------------------------------------===//

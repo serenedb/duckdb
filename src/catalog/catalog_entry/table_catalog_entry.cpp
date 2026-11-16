@@ -2,16 +2,21 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -28,8 +33,31 @@ namespace duckdb {
 
 constexpr const char *TableCatalogEntry::Name;
 
+static void AssignConstraintOids(Catalog &catalog, vector<unique_ptr<Constraint>> &constraints) {
+	auto &manager = catalog.GetDatabase().GetDatabaseManager();
+	const bool assign = catalog.Compatibility() == SqlCompatibility::POSTGRES;
+	auto assign_oid = [&](idx_t &oid) {
+		if (oid) {
+			manager.ClaimOid(oid);
+		} else if (assign) {
+			oid = manager.NextOid();
+		}
+	};
+	for (auto &constraint : constraints) {
+		assign_oid(constraint->oid);
+		if (constraint->type == ConstraintType::UNIQUE) {
+			assign_oid(constraint->Cast<UniqueConstraint>().index_oid);
+		}
+	}
+}
+
+bool TableCatalogEntry::OwnsIndex(const IndexCatalogEntry &index) const {
+	return index.table_oid == oid;
+}
+
 TableCatalogEntry::TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info)
-    : StandardEntry(CatalogType::TABLE_ENTRY, schema, catalog, info.GetTableName()),
+    : StandardEntry(CatalogType::TABLE_ENTRY, schema, catalog, info.GetTableName(), info.oid),
+      row_type_oid(AssignPostgresOid(catalog, info.internal, info.row_type_oid, 2)),
       constraints(std::move(info.constraints)) {
 	this->temporary = info.temporary;
 	this->dependencies = info.dependencies;
@@ -100,7 +128,7 @@ vector<LogicalType> TableCatalogEntry::GetTypes() const {
 unique_ptr<CreateInfo> TableCatalogEntry::GetInfo() const {
 	auto result = make_uniq<CreateTableInfo>();
 	// carry the full (possibly nested) schema path: [catalog, schema_path..., name]
-	result->SetQualifiedName(schema.GetQualifiedName(name));
+	result->SetQualifiedName(GetQualifiedName(name));
 	result->columns = GetColumns().Copy();
 	result->constraints.reserve(constraints.size());
 	result->dependencies = dependencies;
@@ -110,6 +138,7 @@ unique_ptr<CreateInfo> TableCatalogEntry::GetInfo() const {
 	result->internal = internal;
 	result->comment = comment;
 	result->tags = tags;
+	result->row_type_oid = row_type_oid;
 	return std::move(result);
 }
 
@@ -390,7 +419,7 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	// suppose we have a constraint CHECK(i + j < 10); now we need both i and j to check the constraint
 	// if we are only updating one of the two columns we add the other one to the UPDATE set
 	// with a "useless" update (i.e. i=i) so we can verify that the CHECK constraint is not violated
-	auto bound_constraints = binder.BindConstraints(constraints, name, GetColumns());
+	auto bound_constraints = binder.BindConstraints(*this);
 	for (auto &constraint : bound_constraints) {
 		if (constraint->type == ConstraintType::CHECK) {
 			auto &check = constraint->Cast<BoundCheckConstraint>();
@@ -500,6 +529,41 @@ virtual_column_map_t TableCatalogEntry::GetVirtualColumns() const {
 	return virtual_columns;
 }
 
+void TableCatalogEntry::AddPostgresSystemColumns(virtual_column_map_t &virtual_columns) {
+	static const auto tid = LogicalType(LogicalTypeId::BIGINT).WithAlias("tid");
+	static const auto xid = LogicalType(LogicalTypeId::BIGINT).WithAlias("xid");
+	static const auto cid = LogicalType(LogicalTypeId::BIGINT).WithAlias("cid");
+	virtual_columns.emplace(COLUMN_IDENTIFIER_CTID, TableColumn("ctid", tid));
+	virtual_columns.emplace(COLUMN_IDENTIFIER_XMIN, TableColumn("xmin", xid));
+	virtual_columns.emplace(COLUMN_IDENTIFIER_XMAX, TableColumn("xmax", xid));
+	virtual_columns.emplace(COLUMN_IDENTIFIER_CMIN, TableColumn("cmin", cid));
+	virtual_columns.emplace(COLUMN_IDENTIFIER_CMAX, TableColumn("cmax", cid));
+}
+
+vector<idx_t> TableCatalogEntry::GetSubObjectOids() const {
+	vector<idx_t> oids;
+	if (row_type_oid) {
+		oids.push_back(row_type_oid);
+	}
+	for (auto &column : GetColumns().Logical()) {
+		if (column.CatalogOid()) {
+			oids.push_back(column.CatalogOid());
+		}
+	}
+	for (auto &constraint : constraints) {
+		if (constraint->oid) {
+			oids.push_back(constraint->oid);
+		}
+		if (constraint->type == ConstraintType::UNIQUE) {
+			auto index_oid = constraint->Cast<UniqueConstraint>().index_oid;
+			if (index_oid) {
+				oids.push_back(index_oid);
+			}
+		}
+	}
+	return oids;
+}
+
 vector<column_t> TableCatalogEntry::GetRowIdColumns() const {
 	vector<column_t> result;
 	result.push_back(COLUMN_IDENTIFIER_ROW_ID);
@@ -529,6 +593,25 @@ bool TableCatalogEntry::DropTrigger(CatalogTransaction transaction, const Identi
 	throw NotImplementedException("Triggers are not supported for this table type");
 }
 
+void TableCatalogEntry::SetTriggerFiring(ClientContext &context, const SetTriggerFiringInfo &info) {
+	if (!triggers) {
+		throw NotImplementedException("Triggers are not supported for this table type");
+	}
+	auto txn = catalog.GetCatalogTransaction(context);
+	vector<Identifier> names;
+	if (info.trigger_name.empty()) {
+		triggers->Scan(txn, [&](CatalogEntry &entry) { names.push_back(entry.name); });
+	} else if (triggers->GetEntry(txn, info.trigger_name)) {
+		names.push_back(info.trigger_name);
+	} else {
+		throw CatalogException("trigger %s for table %s does not exist", info.trigger_name, name);
+	}
+	auto alter_info = info.Copy();
+	for (const auto &trigger_name : names) {
+		triggers->AlterEntry(txn, trigger_name, *alter_info);
+	}
+}
+
 vector<const_reference<TriggerCatalogEntry>> TableCatalogEntry::GetTriggersForEvent(CatalogTransaction transaction,
                                                                                     TriggerEventType event_type,
                                                                                     TriggerForEach for_each) const {
@@ -556,6 +639,69 @@ vector<const_reference<TriggerCatalogEntry>> TableCatalogEntry::GetTriggersForEv
 		}
 	});
 	return result;
+}
+
+static void RenameExpression(ParsedExpression &root_expr, const RenameColumnInfo &info,
+                             const IdentifierEquality &same) {
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(root_expr, [&](ColumnRefExpression &colref) {
+		if (same(colref.ColumnNames().back(), info.old_name)) {
+			colref.ColumnNamesMutable().back() = info.new_name;
+		}
+	});
+}
+
+void TableCatalogEntry::RenameColumn(ColumnList &columns, vector<unique_ptr<Constraint>> &constraints,
+                                     const RenameColumnInfo &info) {
+	IdentifierEquality same(columns.IsCaseSensitive());
+	ColumnList renamed(false, columns.IsCaseSensitive());
+	for (auto &col : columns.Logical()) {
+		auto copy = col.Copy();
+		if (same(col.Name(), info.old_name)) {
+			copy.SetName(info.new_name);
+		}
+		if (col.Generated()) {
+			RenameExpression(copy.GeneratedExpressionMutable(), info, same);
+		}
+		renamed.AddColumn(std::move(copy));
+	}
+	for (auto &constraint : constraints) {
+		switch (constraint->type) {
+		case ConstraintType::NOT_NULL:
+			break;
+		case ConstraintType::CHECK:
+			RenameExpression(*constraint->Cast<CheckConstraint>().expression, info, same);
+			break;
+		case ConstraintType::UNIQUE:
+			for (auto &column_name : constraint->Cast<UniqueConstraint>().GetColumnNamesMutable()) {
+				if (same(column_name, info.old_name)) {
+					column_name = info.new_name;
+				}
+			}
+			break;
+		case ConstraintType::FOREIGN_KEY: {
+			auto &fk = constraint->Cast<ForeignKeyConstraint>();
+			vector<Identifier> fk_columns = fk.pk_columns;
+			if (fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
+				fk_columns = fk.fk_columns;
+			} else if (fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+				for (idx_t i = 0; i < fk.fk_columns.size(); i++) {
+					fk_columns.push_back(fk.fk_columns[i]);
+				}
+			}
+			for (idx_t i = 0; i < fk_columns.size(); i++) {
+				if (same(fk_columns[i], info.old_name)) {
+					throw CatalogException(
+					    "Cannot rename column \"%s\" because this is involved in the foreign key constraint",
+					    info.old_name);
+				}
+			}
+			break;
+		}
+		default:
+			throw InternalException("Unsupported constraint for entry!");
+		}
+	}
+	columns = std::move(renamed);
 }
 
 } // namespace duckdb

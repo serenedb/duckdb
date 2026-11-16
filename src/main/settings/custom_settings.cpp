@@ -1540,13 +1540,16 @@ void SchemaSetting::ResetLocal(ClientContext &context) {
 
 Value SchemaSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
-	return client_data.catalog_search_path->GetDefault().GetSchema();
+	return client_data.catalog_search_path->GetResolvedDefault().GetSchema();
 }
 
 //===----------------------------------------------------------------------===//
 // Search Path
 //===----------------------------------------------------------------------===//
 void SearchPathSetting::SetLocal(ClientContext &context, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
 	auto parameter = input.ToString();
 	auto &client_data = ClientData::Get(context);
 	client_data.catalog_search_path->Set(CatalogSearchEntry::ParseList(parameter), CatalogSetPathType::SET_SCHEMAS);
@@ -1561,7 +1564,18 @@ void SearchPathSetting::ResetLocal(ClientContext &context) {
 Value SearchPathSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
 	auto &set_paths = client_data.catalog_search_path->GetSetPaths();
-	return Value(CatalogSearchEntry::ListToString(set_paths));
+	// PG-compliant: only show schemas from the current database, without catalog prefix.
+	auto current_catalog = DatabaseManager::TryGetDefaultDatabase(const_cast<ClientContext &>(context));
+	vector<CatalogSearchEntry> filtered;
+	filtered.reserve(set_paths.size());
+	for (auto &entry : set_paths) {
+		// an entry set without a catalog qualifier belongs to whichever database is current
+		if (!entry.GetCatalog().empty() && entry.GetCatalog() != current_catalog) {
+			continue;
+		}
+		filtered.emplace_back(Identifier(), entry.GetSchema());
+	}
+	return Value(CatalogSearchEntry::ListToString(filtered));
 }
 
 //===----------------------------------------------------------------------===//

@@ -161,25 +161,46 @@ inline std::string_view IdentifierView(const std::convertible_to<std::string_vie
 struct IdentifierHashFunction {
 	using is_transparent = void;
 
-	uint64_t operator()(const Identifier &id) const {
-		return id.Hash();
+	IdentifierHashFunction() = default;
+	explicit IdentifierHashFunction(bool case_sensitive_p) : case_sensitive(case_sensitive_p) {
 	}
+
+	uint64_t operator()(const auto &id) const {
+		const auto name = IdentifierView(id);
+		return case_sensitive ? absl::Hash<std::string_view>()(name) : StringUtil::CIHash(name);
+	}
+
+	bool case_sensitive = false;
 };
 
 struct IdentifierEquality {
 	using is_transparent = void;
 
-	bool operator()(const Identifier &a, const Identifier &b) const {
-		return a == b;
+	IdentifierEquality() = default;
+	explicit IdentifierEquality(bool case_sensitive_p) : case_sensitive(case_sensitive_p) {
 	}
+
+	bool operator()(const auto &a, const auto &b) const {
+		return case_sensitive ? IdentifierView(a) == IdentifierView(b)
+		                      : StringUtil::CIEquals(IdentifierView(a), IdentifierView(b));
+	}
+
+	bool case_sensitive = false;
 };
 
 struct IdentifierCompare {
 	using is_transparent = void;
 
-	bool operator()(const Identifier &a, const Identifier &b) const {
-		return a < b;
+	IdentifierCompare() = default;
+	explicit IdentifierCompare(bool case_sensitive_p) : case_sensitive(case_sensitive_p) {
 	}
+
+	bool operator()(const auto &a, const auto &b) const {
+		return case_sensitive ? IdentifierView(a) < IdentifierView(b)
+		                      : StringUtil::CILessThan(IdentifierView(a), IdentifierView(b));
+	}
+
+	bool case_sensitive = false;
 };
 
 template <typename T>

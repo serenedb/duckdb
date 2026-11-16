@@ -1,9 +1,12 @@
 #include "duckdb/storage/data_table.hpp"
+
+#include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
@@ -47,10 +50,10 @@
 namespace duckdb {
 
 DataTableInfo::DataTableInfo(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p,
-                             vector<Identifier> schema_path, Identifier table)
-    : db(db), table_io_manager(std::move(table_io_manager_p)), schema_path(std::move(schema_path)),
+                             shared_ptr<SchemaInfo> schema_info, Identifier table)
+    : db(db), table_io_manager(std::move(table_io_manager_p)), schema_info(std::move(schema_info)),
       table(std::move(table)) {
-	D_ASSERT(!this->schema_path.empty());
+	D_ASSERT(this->schema_info);
 }
 
 void DataTableInfo::BindIndexes(ClientContext &context, const optional<string> &index_type) {
@@ -73,10 +76,10 @@ IndexStorageInfo DataTableInfo::ExtractIndexStorageInfo(const Identifier &name) 
 }
 
 DataTable::DataTable(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p,
-                     vector<Identifier> schema_path, Identifier table, vector<ColumnDefinition> column_definitions_p,
-                     unique_ptr<PersistentTableData> data)
+                     shared_ptr<SchemaInfo> schema_info, Identifier table,
+                     vector<ColumnDefinition> column_definitions_p, unique_ptr<PersistentTableData> data)
     : db(db),
-      info(make_shared_ptr<DataTableInfo>(db, std::move(table_io_manager_p), std::move(schema_path), std::move(table))),
+      info(make_shared_ptr<DataTableInfo>(db, std::move(table_io_manager_p), std::move(schema_info), std::move(table))),
       column_definitions(std::move(column_definitions_p)), version(DataTableVersion::MAIN_TABLE) {
 	// initialize the table with the existing data from disk, if any
 	auto types = GetTypes();
@@ -640,15 +643,39 @@ bool DataTable::IndexNameIsUnique(const string &name, optional_ptr<const unorder
 	return info->indexes.NameIsUnique(name, dropped, replaced);
 }
 
-Identifier DataTableInfo::GetSchemaName() {
-	return schema_path.back();
+optional_ptr<CatalogEntry> DataTableInfo::CommittedEntry() const {
+	auto &catalog = db.GetCatalog();
+	if (!catalog.UsesCatalogLog()) {
+		return nullptr;
+	}
+	return catalog.Cast<DuckCatalog>().GetOidIndex().GetCommitted(GetTableOid());
 }
 
-const vector<Identifier> &DataTableInfo::GetSchemaPath() const {
-	return schema_path;
+shared_ptr<SchemaInfo> DataTableInfo::CurrentSchemaInfo() const {
+	if (auto entry = CommittedEntry()) {
+		return entry->Cast<StandardEntry>().schema_info;
+	}
+	lock_guard<mutex> l(name_lock);
+	return schema_info;
+}
+
+Identifier DataTableInfo::GetSchemaName() {
+	return CurrentSchemaInfo()->Name();
+}
+
+vector<Identifier> DataTableInfo::GetSchemaPath() const {
+	return CurrentSchemaInfo()->Path();
+}
+
+void DataTableInfo::SetSchemaInfo(shared_ptr<SchemaInfo> info) {
+	lock_guard<mutex> l(name_lock);
+	schema_info = std::move(info);
 }
 
 Identifier DataTableInfo::GetTableName() {
+	if (auto entry = CommittedEntry()) {
+		return entry->name;
+	}
 	lock_guard<mutex> l(name_lock);
 	return table;
 }
@@ -685,6 +712,10 @@ Identifier DataTable::GetTableName() const {
 
 void DataTable::SetTableName(Identifier new_name) {
 	info->SetTableName(std::move(new_name));
+}
+
+void DataTable::SetColumnName(PhysicalIndex index, const Identifier &new_name) {
+	column_definitions[index.index].SetName(new_name);
 }
 
 TableStorageInfo DataTable::GetStorageInfo() const {
@@ -1022,7 +1053,7 @@ void DataTable::VerifyDeleteForeignKeyConstraint(optional_ptr<LocalTableStorage>
 }
 
 void DataTable::VerifyNewConstraint(LocalStorage &local_storage, DataTable &parent, const BoundConstraint &constraint) {
-	if (constraint.type != ConstraintType::NOT_NULL) {
+	if (constraint.type != ConstraintType::NOT_NULL && constraint.type != ConstraintType::CHECK) {
 		throw NotImplementedException("FIXME: ALTER COLUMN with such constraint is not supported yet");
 	}
 
@@ -1089,7 +1120,8 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		}
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			if (bound_foreign_key.info.IsAppendConstraint()) {
+			if (bound_foreign_key.info.IsAppendConstraint() &&
+			    GetReplicationRole(context) != ReplicationRole::REPLICA) {
 				VerifyAppendForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
 			}
 			break;
@@ -1530,7 +1562,8 @@ void DataTable::VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage,
 			break;
 		case ConstraintType::FOREIGN_KEY: {
 			auto &bound_foreign_key = constraint->Cast<BoundForeignKeyConstraint>();
-			if (bound_foreign_key.info.IsDeleteConstraint()) {
+			if (bound_foreign_key.info.IsDeleteConstraint() &&
+			    GetReplicationRole(context) != ReplicationRole::REPLICA) {
 				VerifyDeleteForeignKeyConstraint(storage, bound_foreign_key, context, chunk);
 			}
 			break;

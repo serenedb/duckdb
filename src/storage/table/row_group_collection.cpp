@@ -1,4 +1,6 @@
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
@@ -12,6 +14,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -34,6 +37,15 @@
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
+
+static optional_ptr<TableCatalogEntry> VisibleTable(ClientContext &context, DataTableInfo &info) {
+	auto &catalog = info.GetDB().GetCatalog().Cast<DuckCatalog>();
+	auto entry = catalog.GetOidIndex().GetVisible(info.GetTableOid(), catalog.GetCatalogTransaction(context).view);
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		return nullptr;
+	}
+	return &entry->Cast<TableCatalogEntry>();
+}
 
 static bool CanRebuildExistingIndexesAfterVacuum(DataTableInfo &info, AttachedDatabase &attached, idx_t total_rows) {
 	auto vacuum_rebuild_threshold = attached.GetVacuumRebuildIndexThreshold();
@@ -2421,6 +2433,51 @@ void RowGroupCollection::VerifyNewConstraint(const QueryContext &context, DuckTr
 		return;
 	}
 
+	if (constraint.type == ConstraintType::CHECK) {
+		// Scan every column so the bound CHECK expression's column references line up with the
+		// chunk, then evaluate it over the existing rows -- the validation SET NOT NULL performs,
+		// generalized to CHECK so ALTER TABLE ... ADD CHECK rejects pre-existing violators.
+		auto &check = constraint.Cast<BoundCheckConstraint>();
+		auto &client = *context.GetClientContext();
+
+		vector<StorageIndex> column_ids;
+		for (idx_t i = 0; i < types.size(); i++) {
+			column_ids.emplace_back(i);
+		}
+		DataChunk scan_chunk;
+		scan_chunk.Initialize(GetAllocator(), types);
+
+		CreateIndexScanState state;
+		state.Initialize(column_ids, nullptr);
+		InitializeScan(context, state.table_state, column_ids, nullptr);
+		InitializeCreateIndexScan(state);
+
+		auto &transaction_manager = DuckTransactionManager::Get(parent.db);
+		TransactionData constraint_visibility(transaction.GetTransactionId(),
+		                                      VisibilityBound::Through(transaction_manager.GetLastCommit()));
+		ScanOptions scan_options(constraint_visibility);
+		scan_options.insert_type = InsertedScanType::ALL_ROWS;
+		scan_options.update_type = UpdateScanType::ALLOW_OWN_UPDATES;
+		ExpressionExecutor executor(client, *check.expression);
+		Vector result(LogicalType::INTEGER);
+		while (true) {
+			scan_chunk.Reset();
+			state.table_state.Scan(scan_options, scan_chunk, state.segment_lock);
+			if (scan_chunk.size() == 0) {
+				break;
+			}
+			executor.ExecuteExpression(scan_chunk, result);
+			for (auto entry : result.Values<int32_t>()) {
+				if (entry.IsValid() && entry.GetValue() == 0) {
+					auto table = VisibleTable(client, *info);
+					throw ConstraintException("CHECK constraint failed on table %s with expression %s",
+					                          table ? table->name : info->GetTableName(), check.source.ToString());
+				}
+			}
+		}
+		return;
+	}
+
 	// Scan the original table for NULL values.
 	auto &not_null_constraint = constraint.Cast<BoundNotNullConstraint>();
 	vector<LogicalType> scan_types;
@@ -2445,7 +2502,7 @@ void RowGroupCollection::VerifyNewConstraint(const QueryContext &context, DuckTr
 	                                      VisibilityBound::Through(transaction_manager.GetLastCommit()));
 	ScanOptions scan_options(constraint_visibility);
 	scan_options.insert_type = InsertedScanType::ALL_ROWS;
-	scan_options.update_type = UpdateScanType::DISALLOW_UPDATES;
+	scan_options.update_type = UpdateScanType::ALLOW_OWN_UPDATES;
 	while (true) {
 		scan_chunk.Reset();
 		state.table_state.Scan(scan_options, scan_chunk, state.segment_lock);
@@ -2455,9 +2512,12 @@ void RowGroupCollection::VerifyNewConstraint(const QueryContext &context, DuckTr
 
 		// Verify the NOT NULL constraint.
 		if (VectorOperations::HasNull(scan_chunk.data[0])) {
-			auto name = parent.Columns()[physical_index].GetName();
-			throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(info->GetTableName()),
-			                          SQLIdentifier(name));
+			auto table = VisibleTable(*context.GetClientContext(), *info);
+			auto table_name = table ? table->name : info->GetTableName();
+			auto column_name = table ? table->GetColumns().GetColumn(PhysicalIndex(physical_index)).GetName()
+			                         : parent.Columns()[physical_index].GetName();
+			throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(table_name),
+			                          SQLIdentifier(column_name));
 		}
 	}
 }

@@ -1,3 +1,4 @@
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -24,7 +25,10 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_database_info.hpp"
+#include "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_tokenizer_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
@@ -380,6 +384,15 @@ protected:
 	void ReplayCreateTrigger();
 	void ReplayDropTrigger();
 
+	void ReplayCreateTokenizer();
+	void ReplayDropTokenizer();
+
+	void ReplayCreateDatabase();
+	void ReplayDropDatabase();
+
+	void ReplayCreateForeignServer();
+	void ReplayDropForeignServer();
+
 	void ReplayUseCatalog();
 	void ReplayCommitPrepared();
 	void ReplayUseTable();
@@ -394,8 +407,8 @@ protected:
 	void ReplayCheckpoint();
 
 private:
-	void ReplayIndexData(IndexStorageInfo &info);
 	optional_ptr<TableLogStorage> LogTable(const char *what) const;
+	void ReplayIndexData(IndexStorageInfo &info, bool keep);
 	std::span<const data_t> ReadBitmap(field_id_t size_field, field_id_t bitmap_field, const char *tag);
 
 private:
@@ -1006,6 +1019,24 @@ void WriteAheadLogDeserializer::ReplayEntry(WALType entry_type) {
 	case WALType::DROP_TRIGGER:
 		ReplayDropTrigger();
 		break;
+	case WALType::CREATE_TOKENIZER:
+		ReplayCreateTokenizer();
+		break;
+	case WALType::DROP_TOKENIZER:
+		ReplayDropTokenizer();
+		break;
+	case WALType::CREATE_DATABASE:
+		ReplayCreateDatabase();
+		break;
+	case WALType::DROP_DATABASE:
+		ReplayDropDatabase();
+		break;
+	case WALType::CREATE_FOREIGN_SERVER:
+		ReplayCreateForeignServer();
+		break;
+	case WALType::DROP_FOREIGN_SERVER:
+		ReplayDropForeignServer();
+		break;
 	case WALType::USE_CATALOG:
 		ReplayUseCatalog();
 		break;
@@ -1110,6 +1141,83 @@ static QualifiedName ReplayQualifiedName(Catalog &catalog, const QualifiedName &
 	return entry_name.WithCatalog(catalog.GetName()).WithName(name);
 }
 
+static optional_ptr<CatalogEntry> ReplayEntryByOid(Catalog &catalog, const CatalogTransaction &transaction, idx_t oid) {
+	if (!oid || !catalog.UsesCatalogLog()) {
+		return nullptr;
+	}
+	return catalog.Cast<DuckCatalog>().GetOidIndex().GetVisible(oid, transaction.view);
+}
+
+static bool ReplayHasSchemaPath(const CatalogEntry &entry) {
+	switch (entry.type) {
+	case CatalogType::ROLE_ENTRY:
+	case CatalogType::DATABASE_ENTRY:
+	case CatalogType::FOREIGN_SERVER_ENTRY:
+		return false;
+	default:
+		return true;
+	}
+}
+
+static optional_ptr<const SchemaInfo> ReplayContainingSchema(const CatalogEntry &entry) {
+	if (entry.type == CatalogType::SCHEMA_ENTRY) {
+		return entry.Cast<SchemaCatalogEntry>().GetSchemaInfo()->parent.get();
+	}
+	return entry.Cast<StandardEntry>().schema_info.get();
+}
+
+static vector<Identifier> ReplaySchemaPath(const CatalogTransaction &transaction,
+                                           optional_ptr<const SchemaInfo> schema) {
+	return schema ? schema->Path(transaction.view) : vector<Identifier>();
+}
+
+static void ReplayParentSchema(Catalog &catalog, ClientContext &context, CreateInfo &info) {
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto schema = ReplayEntryByOid(catalog, transaction, info.schema_oid);
+	if (!schema || schema->type != CatalogType::SCHEMA_ENTRY) {
+		return;
+	}
+	auto path = ReplaySchemaPath(transaction, schema->Cast<SchemaCatalogEntry>().GetSchemaInfo().get());
+	if (info.type == CatalogType::SCHEMA_ENTRY) {
+		path.push_back(info.Cast<CreateSchemaInfo>().SchemaName());
+		info.SetQualifiedName(QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(path), Identifier()));
+		return;
+	}
+	info.SetQualifiedName(
+	    QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(path), info.GetQualifiedName().Name()));
+}
+
+static void ReplayDropTarget(Catalog &catalog, ClientContext &context, idx_t oid, DropInfo &info) {
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto target = ReplayEntryByOid(catalog, transaction, oid);
+	if (!target || !ReplayHasSchemaPath(*target)) {
+		return;
+	}
+	auto path = ReplaySchemaPath(transaction, ReplayContainingSchema(*target));
+	if (target->type != CatalogType::SCHEMA_ENTRY) {
+		info.SetQualifiedName(QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(path), target->name));
+		return;
+	}
+	path.push_back(target->name);
+	path.insert(path.begin(), catalog.GetName());
+	info.SetQualifiedName(QualifiedName::FromPath(std::move(path)));
+}
+
+static void ReplayAlterTarget(Catalog &catalog, ClientContext &context, AlterInfo &info) {
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto target = ReplayEntryByOid(catalog, transaction, info.oid);
+	if (!target || !ReplayHasSchemaPath(*target)) {
+		return;
+	}
+	auto path = ReplaySchemaPath(transaction, ReplayContainingSchema(*target));
+	if (info.type == AlterType::ALTER_SCHEMA) {
+		path.push_back(target->name);
+		info.SetQualifiedName(QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(path), Identifier()));
+		return;
+	}
+	info.SetQualifiedName(QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(path), target->name));
+}
+
 //===--------------------------------------------------------------------===//
 // Replay Table
 //===--------------------------------------------------------------------===//
@@ -1123,6 +1231,7 @@ void WriteAheadLogDeserializer::ReplayCreateTable() {
 		state.table_storage->Create(context, std::move(info));
 		return;
 	}
+	ReplayParentSchema(catalog, context, *info);
 	// bind the constraints to the table again
 	auto binder = Binder::CreateBinder(context);
 	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
@@ -1138,8 +1247,9 @@ void WriteAheadLogDeserializer::ReplayCreateTable() {
 void WriteAheadLogDeserializer::ReplayDropTable() {
 	auto entry = WALDropTable::Deserialize(deserializer);
 	DropInfo info;
-
 	info.type = CatalogType::TABLE_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
@@ -1149,12 +1259,17 @@ void WriteAheadLogDeserializer::ReplayDropTable() {
 		state.current_table = nullptr;
 		return;
 	}
+	ReplayDropTarget(catalog, context, entry.oid, info);
 
 	// Remove any replay indexes of this table.
-	auto &table_entry = catalog.GetEntry<TableCatalogEntry>(context, info.GetQualifiedName());
+	auto table_entry =
+	    Catalog::GetEntry<TableCatalogEntry>(context, info.GetQualifiedName(), OnEntryNotFound::RETURN_NULL);
+	if (!table_entry) {
+		return;
+	}
 	state.replay_index_infos.erase(std::remove_if(state.replay_index_infos.begin(), state.replay_index_infos.end(),
 	                                              [&table_entry](const ReplayState::ReplayIndexInfo &replay_info) {
-		                                              return replay_info.table_oid == table_entry.oid;
+		                                              return replay_info.table_oid == table_entry->oid;
 	                                              }),
 	                               state.replay_index_infos.end());
 
@@ -1171,7 +1286,7 @@ void ReplayWithoutIndex(ClientContext &context, Catalog &catalog, AlterInfo &inf
 	catalog.Alter(context, info);
 }
 
-void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
+void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info, bool keep) {
 	D_ASSERT(info.IsValid() && !info.name.empty());
 
 	auto &single_file_sm = db.GetStorageManager().Cast<SingleFileStorageManager>();
@@ -1191,6 +1306,9 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 
 			list.ReadElement<bool>(data_ptr, allocation_size);
 			memset(data_ptr + allocation_size, 0, buffer_handle.GetFileBuffer().Size() - allocation_size);
+			if (!keep) {
+				continue;
+			}
 
 			// For read-only mode, retain the transient block handle and release the pin held by the buffer handle. The
 			// buffer can then be evicted to temporary storage until the index is bound.
@@ -1203,12 +1321,9 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 			}
 
 			// Convert the buffer handle to a persistent block and store the block id.
-			if (!deserialize_only) {
-				auto block_id = block_manager->GetFreeBlockIdForCheckpoint();
-				block_manager->ConvertToPersistent(context, block_id, std::move(block_handle),
-				                                   std::move(buffer_handle));
-				data_info.block_pointers[j].block_id = block_id;
-			}
+			auto block_id = block_manager->GetFreeBlockIdForCheckpoint();
+			block_manager->ConvertToPersistent(context, block_id, std::move(block_handle), std::move(buffer_handle));
+			data_info.block_pointers[j].block_id = block_id;
 		}
 	});
 }
@@ -1227,15 +1342,18 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 		return;
 	}
 	if (!alter_info.IsAddUniqueConstraint() || catalog.UsesCatalogLog()) {
-		if (!DeserializeOnly() && alter_info.IsAddUniqueConstraint()) {
-			alter_info.Cast<AddConstraintInfo>().constraint->SetBackingIndexOid(
-			    DatabaseManager::Get(context).NextOid());
+		if (!DeserializeOnly()) {
+			ReplayAlterTarget(catalog, context, alter_info);
+			if (alter_info.IsAddUniqueConstraint()) {
+				alter_info.Cast<AddConstraintInfo>().constraint->SetBackingIndexOid(
+				    DatabaseManager::Get(context).NextOid());
+			}
 		}
 		return ReplayWithoutIndex(context, catalog, alter_info, DeserializeOnly());
 	}
 
 	auto index_storage_info = deserializer.ReadProperty<IndexStorageInfo>(102, "index_storage_info");
-	ReplayIndexData(index_storage_info);
+	ReplayIndexData(index_storage_info, !DeserializeOnly());
 	if (DeserializeOnly()) {
 		return;
 	}
@@ -1304,6 +1422,7 @@ void WriteAheadLogDeserializer::ReplayCreateView() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	ReplayParentSchema(catalog, context, *entry);
 	catalog.CreateView(context, entry->Cast<CreateViewInfo>());
 }
 
@@ -1311,10 +1430,13 @@ void WriteAheadLogDeserializer::ReplayDropView() {
 	auto entry = WALDropView::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::VIEW_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
 	}
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	catalog.DropEntry(context, info);
 }
 
@@ -1323,24 +1445,43 @@ void WriteAheadLogDeserializer::ReplayDropView() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateSchema() {
 	auto entry = WALCreateSchema::Deserialize(deserializer);
-	CreateSchemaInfo info;
-	auto schema_path = entry.qualified_name.Path();
-	if (schema_path.empty()) {
-		// Legacy WALs only store a top-level schema name.
-		schema_path.push_back(std::move(entry.schema));
+	if (!entry.info) {
+		auto info = make_uniq<CreateSchemaInfo>();
+		auto schema_path = entry.qualified_name.Path();
+		if (schema_path.empty()) {
+			// Legacy WALs only store a top-level schema name.
+			schema_path.push_back(std::move(entry.schema));
+		}
+		info->SetQualifiedName(
+		    QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(schema_path), Identifier()));
+		entry.info = std::move(info);
 	}
-	info.SetQualifiedName(QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(schema_path), Identifier()));
 	if (DeserializeOnly()) {
 		return;
 	}
-
-	catalog.CreateSchema(context, info);
+	ReplayParentSchema(catalog, context, *entry.info);
+	auto &schema_info = entry.info->Cast<CreateSchemaInfo>();
+	if (catalog.UsesCatalogLog()) {
+		auto schema_path = schema_info.ParentSchemas();
+		schema_path.push_back(schema_info.SchemaName());
+		auto existing =
+		    catalog.GetSchema(catalog.GetCatalogTransaction(context), schema_path, OnEntryNotFound::RETURN_NULL);
+		if (existing) {
+			existing->permissions = schema_info.permissions;
+			existing->comment = schema_info.comment;
+			existing->tags = schema_info.tags;
+			return;
+		}
+	}
+	catalog.CreateSchema(context, schema_info);
 }
 
 void WriteAheadLogDeserializer::ReplayDropSchema() {
 	auto entry = WALDropSchema::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::SCHEMA_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	auto schema_name =
 	    entry.qualified_name.Path().empty() ? QualifiedName(std::move(entry.schema)) : std::move(entry.qualified_name);
 	auto path = schema_name.Path();
@@ -1349,7 +1490,7 @@ void WriteAheadLogDeserializer::ReplayDropSchema() {
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	catalog.DropEntry(context, info);
 }
 
@@ -1363,19 +1504,21 @@ void WriteAheadLogDeserializer::ReplayCreateType() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	ReplayParentSchema(catalog, context, *info);
 	catalog.CreateType(context, info->Cast<CreateTypeInfo>());
 }
 
 void WriteAheadLogDeserializer::ReplayDropType() {
 	auto entry = WALDropType::Deserialize(deserializer);
 	DropInfo info;
-
 	info.type = CatalogType::TYPE_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	catalog.DropEntry(context, info);
 }
 
@@ -1389,6 +1532,7 @@ void WriteAheadLogDeserializer::ReplayCreateTrigger() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	ReplayParentSchema(catalog, context, *info);
 	auto &trigger_info = info->Cast<CreateTriggerInfo>();
 	// the trigger lives in the same (possibly nested) schema as its base table
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(
@@ -1402,6 +1546,8 @@ void WriteAheadLogDeserializer::ReplayDropTrigger() {
 	auto entry = WALDropTrigger::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::TRIGGER_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	auto table_name = std::move(entry.table);
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
@@ -1411,12 +1557,87 @@ void WriteAheadLogDeserializer::ReplayDropTrigger() {
 		throw InternalException("WAL replay: DROP TRIGGER entry has an empty table name for trigger \"%s\"",
 		                        info.GetQualifiedName().Name());
 	}
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	// the trigger lives in the same (possibly nested) schema as its base table
-	auto &table =
-	    Catalog::GetEntry<TableCatalogEntry>(context, info.GetQualifiedName().WithName(std::move(table_name)));
+	auto table = Catalog::GetEntry<TableCatalogEntry>(context, info.GetQualifiedName().WithName(std::move(table_name)),
+	                                                  info.if_not_found);
+	if (!table) {
+		return;
+	}
 	auto &duck_table = table.Cast<DuckTableEntry>();
 	auto transaction = catalog.GetCatalogTransaction(context);
 	duck_table.DropTrigger(transaction, info.GetQualifiedName().Name(), info.cascade);
+}
+
+void WriteAheadLogDeserializer::ReplayCreateTokenizer() {
+	auto wal_entry = WALCreateTokenizer::Deserialize(deserializer);
+	auto &info = wal_entry.tokenizer;
+	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	if (DeserializeOnly()) {
+		return;
+	}
+	ReplayParentSchema(catalog, context, *info);
+	auto transaction = catalog.GetCatalogTransaction(context);
+	auto &schema = catalog.GetEntrySchema(transaction, info->GetQualifiedName());
+	schema.Cast<DuckSchemaEntry>().CreateTokenizer(transaction, info->Cast<CreateTokenizerInfo>());
+}
+
+void WriteAheadLogDeserializer::ReplayDropTokenizer() {
+	auto entry = WALDropTokenizer::Deserialize(deserializer);
+	DropInfo info;
+	info.type = CatalogType::TOKENIZER_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
+	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
+	if (DeserializeOnly()) {
+		return;
+	}
+	ReplayDropTarget(catalog, context, entry.oid, info);
+	catalog.DropEntry(context, info);
+}
+
+void WriteAheadLogDeserializer::ReplayCreateDatabase() {
+	auto wal_entry = WALCreateDatabase::Deserialize(deserializer);
+	auto &info = wal_entry.database;
+	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	if (DeserializeOnly()) {
+		return;
+	}
+	catalog.Cast<DuckCatalog>().CreateDatabase(catalog.GetCatalogTransaction(context),
+	                                           info->Cast<CreateDatabaseInfo>());
+}
+
+void WriteAheadLogDeserializer::ReplayDropDatabase() {
+	auto entry = WALDropDatabase::Deserialize(deserializer);
+	DropInfo info;
+	info.type = CatalogType::DATABASE_ENTRY;
+	info.SetName(std::move(entry.name));
+	if (DeserializeOnly()) {
+		return;
+	}
+	catalog.Cast<DuckCatalog>().DropDatabase(catalog.GetCatalogTransaction(context), info);
+}
+
+void WriteAheadLogDeserializer::ReplayCreateForeignServer() {
+	auto wal_entry = WALCreateForeignServer::Deserialize(deserializer);
+	auto &info = wal_entry.server;
+	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	if (DeserializeOnly()) {
+		return;
+	}
+	catalog.Cast<DuckCatalog>().CreateForeignServer(catalog.GetCatalogTransaction(context),
+	                                                info->Cast<CreateForeignServerInfo>());
+}
+
+void WriteAheadLogDeserializer::ReplayDropForeignServer() {
+	auto entry = WALDropForeignServer::Deserialize(deserializer);
+	DropInfo info;
+	info.type = CatalogType::FOREIGN_SERVER_ENTRY;
+	info.SetName(std::move(entry.name));
+	if (DeserializeOnly()) {
+		return;
+	}
+	catalog.Cast<DuckCatalog>().DropForeignServer(catalog.GetCatalogTransaction(context), info);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1428,7 +1649,7 @@ void WriteAheadLogDeserializer::ReplayCreateSequence() {
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayParentSchema(catalog, context, *entry);
 	catalog.CreateSequence(context, entry->Cast<CreateSequenceInfo>());
 }
 
@@ -1436,11 +1657,13 @@ void WriteAheadLogDeserializer::ReplayDropSequence() {
 	auto entry = WALDropSequence::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::SEQUENCE_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	catalog.DropEntry(context, info);
 }
 
@@ -1451,6 +1674,11 @@ void WriteAheadLogDeserializer::ReplaySequenceValue() {
 		return;
 	}
 
+	auto target = ReplayEntryByOid(catalog, catalog.GetCatalogTransaction(context), entry.oid);
+	if (target && target->type == CatalogType::SEQUENCE_ENTRY) {
+		target->Cast<SequenceCatalogEntry>().ReplayValue(entry.usage_count, entry.counter, entry.last_value);
+		return;
+	}
 	// fetch the sequence from the catalog
 	auto seq = catalog.GetEntry<SequenceCatalogEntry>(context, ReplayEntryName(catalog, entry.qualified_name),
 	                                                  catalog.UsesCatalogLog() ? OnEntryNotFound::RETURN_NULL
@@ -1469,7 +1697,7 @@ void WriteAheadLogDeserializer::ReplayCreateMacro() {
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayParentSchema(catalog, context, *entry);
 	catalog.CreateFunction(context, entry->Cast<CreateMacroInfo>());
 }
 
@@ -1477,11 +1705,13 @@ void WriteAheadLogDeserializer::ReplayDropMacro() {
 	auto entry = WALDropMacro::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::MACRO_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	catalog.DropEntry(context, info);
 }
 
@@ -1494,6 +1724,7 @@ void WriteAheadLogDeserializer::ReplayCreateTableMacro() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	ReplayParentSchema(catalog, context, *entry);
 	catalog.CreateFunction(context, entry->Cast<CreateMacroInfo>());
 }
 
@@ -1501,11 +1732,13 @@ void WriteAheadLogDeserializer::ReplayDropTableMacro() {
 	auto entry = WALDropTableMacro::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::TABLE_MACRO_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
 	}
-
+	ReplayDropTarget(catalog, context, entry.oid, info);
 	catalog.DropEntry(context, info);
 }
 
@@ -1516,7 +1749,10 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 	auto create_info = deserializer.ReadProperty<unique_ptr<CreateInfo>>(101, "index_catalog_entry");
 	auto index_info = deserializer.ReadProperty<IndexStorageInfo>(102, "index_storage_info");
 
-	ReplayIndexData(index_info);
+	auto keep = !DeserializeOnly() &&
+	            (state.table_storage ? state.table_storage->KeepsIndex(state.current_table_oid, create_info->oid)
+	                                 : !catalog.UsesCatalogLog());
+	ReplayIndexData(index_info, keep);
 	if (DeserializeOnly()) {
 		return;
 	}
@@ -1527,7 +1763,9 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 		info.index_type = ART::TYPE_NAME;
 	}
 	if (state.table_storage) {
-		state.table_storage->CreateIndex(state.current_table_oid, std::move(create_info), std::move(index_info));
+		if (keep) {
+			state.table_storage->CreateIndex(state.current_table_oid, std::move(create_info), std::move(index_info));
+		}
 		return;
 	}
 
@@ -1539,7 +1777,7 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 	auto &io_manager = TableIOManager::Get(storage);
 
 	// Create the index in the catalog.
-	auto index_entry = table.schema.CreateIndex(context, info, table);
+	auto index_entry = table.ParentSchema(context).CreateIndex(context, info, table);
 	if (catalog.UsesCatalogLog()) {
 		return;
 	}
@@ -1556,6 +1794,8 @@ void WriteAheadLogDeserializer::ReplayDropIndex() {
 	auto entry = WALDropIndex::Deserialize(deserializer);
 	DropInfo info;
 	info.type = CatalogType::INDEX_ENTRY;
+	info.cascade = true;
+	info.if_not_found = OnEntryNotFound::RETURN_NULL;
 	info.SetQualifiedName(ReplayEntryName(catalog, entry.qualified_name));
 	if (DeserializeOnly()) {
 		return;
@@ -1564,12 +1804,17 @@ void WriteAheadLogDeserializer::ReplayDropIndex() {
 		state.table_storage->DropIndex(state.current_table_oid, entry.oid);
 		return;
 	}
+	ReplayDropTarget(catalog, context, entry.oid, info);
 
 	// Remove the replay index, if any. Match on the index entry's oid.
-	auto &index_entry = catalog.GetEntry<IndexCatalogEntry>(context, info.GetQualifiedName());
+	auto index_entry =
+	    Catalog::GetEntry<IndexCatalogEntry>(context, info.GetQualifiedName(), OnEntryNotFound::RETURN_NULL);
+	if (!index_entry) {
+		return;
+	}
 	state.replay_index_infos.erase(std::remove_if(state.replay_index_infos.begin(), state.replay_index_infos.end(),
 	                                              [&index_entry](const ReplayState::ReplayIndexInfo &replay_info) {
-		                                              return replay_info.index_oid == index_entry.oid;
+		                                              return replay_info.index_oid == index_entry->oid;
 	                                              }),
 	                               state.replay_index_infos.end());
 
