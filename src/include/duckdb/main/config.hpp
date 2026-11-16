@@ -97,12 +97,10 @@ typedef unique_ptr<ValueDecoder> (*create_postgres_decoder_t)(ClientContext &con
 
 struct ForeignDataWrapper {
 	idx_t oid = 0;
-	idx_t owner = 0;
 };
 
 struct Language {
 	idx_t oid = 0;
-	idx_t owner = 0;
 	bool trusted = false;
 };
 
