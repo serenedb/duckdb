@@ -32,6 +32,9 @@ public:
 	               shared_ptr<IndexDataTableInfo> storage_info);
 
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
+	using IndexCatalogEntry::AlterEntry;
+	unique_ptr<CatalogEntry> AlterEntry(CatalogTransaction transaction, AlterInfo &info) override;
+	void SetAsRoot(optional_ptr<CatalogTransaction> transaction, optional_ptr<CatalogEntry> previous) override;
 	void Rollback(CatalogEntry &prev_entry) override;
 
 	//! The indexed table information
@@ -43,6 +46,7 @@ public:
 public:
 	Identifier GetSchemaName() const override;
 	Identifier GetTableName() const override;
+	optional_ptr<CatalogEntry> GetRelation(CatalogTransaction transaction) const override;
 
 	DataTableInfo &GetDataTableInfo() const;
 

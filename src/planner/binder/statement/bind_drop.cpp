@@ -27,7 +27,7 @@ void Binder::BindDropTrigger(DropStatement &stmt, StatementProperties &propertie
 	// IF EXISTS only guards the trigger, not the table (PostgreSQL-compatible behavior).
 	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(context, base_table_ref.GetQualifiedName());
 	// the trigger lives in the same (possibly nested) schema as its base table
-	stmt.info->SetQualifiedName(table_entry.ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+	stmt.info->SetQualifiedName(table_entry.GetQualifiedName(stmt.info->GetQualifiedName().Name()));
 	properties.RegisterDBModify(table_entry.ParentCatalog(), context, DatabaseModificationType::DROP_CATALOG_ENTRY);
 }
 
@@ -57,7 +57,8 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 	case CatalogType::TABLE_MACRO_ENTRY:
 	case CatalogType::INDEX_ENTRY:
 	case CatalogType::TABLE_ENTRY:
-	case CatalogType::TYPE_ENTRY: {
+	case CatalogType::TYPE_ENTRY:
+	case CatalogType::TOKENIZER_ENTRY: {
 		// Resolve the catalog + (possibly nested) schema path. A leading component is the catalog when it names an
 		// attached database, and otherwise the outermost schema of a nested schema path. The entry lookup below
 		// navigates whatever qualification comes out of this.
@@ -89,7 +90,12 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 			}
 		} else {
 			EntryLookupInfo entry_lookup(stmt.info->type, stmt.info->GetQualifiedName());
-			entry = Catalog::GetEntry(context, entry_lookup, stmt.info->if_not_found);
+			auto if_not_found = stmt.info->if_not_found;
+			if (catalog && catalog->Compatibility() == SqlCompatibility::POSTGRES &&
+			    Catalog::InRelationNamespace(stmt.info->type)) {
+				if_not_found = OnEntryNotFound::RETURN_NULL;
+			}
+			entry = Catalog::GetEntry(context, entry_lookup, if_not_found);
 		}
 		if (!entry) {
 			break;
@@ -98,7 +104,10 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 			throw CatalogException("Cannot drop internal catalog entry %s!", entry->name);
 		}
 		// keep the entry's full (possibly nested) schema path so execution navigates the same schema
-		stmt.info->SetQualifiedName(entry->ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+		stmt.info->SetQualifiedName(QualifiedName::FromCatalogSchema(
+		    entry->ParentCatalog().GetName(),
+		    entry->ParentSchemaPath(entry->ParentCatalog().GetCatalogTransaction(context)),
+		    stmt.info->GetQualifiedName().Name()));
 		if (!entry->temporary) {
 			// we can only drop temporary schema entries in read-only mode
 			properties.RegisterDBModify(entry->ParentCatalog(), context, DatabaseModificationType::DROP_CATALOG_ENTRY);

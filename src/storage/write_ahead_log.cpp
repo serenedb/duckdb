@@ -297,7 +297,7 @@ void WriteAheadLog::WriteCheckpoint(MetaBlockPointer meta_block) {
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteCreateTable(const TableCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_TABLE);
-	serializer.WriteEntry(WALCreateTable {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateTable {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
@@ -308,7 +308,7 @@ void WriteAheadLog::WriteDropTable(const TableCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_TABLE);
 	// the qualified name carries the (possibly nested) containing schema path + the table name; the legacy immediate
 	// schema name is derived from it when serializing for storage versions older than v2.0.0
-	serializer.WriteEntry(WALDropTable(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropTable(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid));
 	serializer.End();
 }
 
@@ -319,7 +319,8 @@ void WriteAheadLog::WriteCreateSchema(const SchemaCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_SCHEMA);
 	// serialize the schema as a QualifiedName: parent schemas form the path, the schema name is the name. For storage
 	// versions older than v2.0.0 (which only support top-level schemas) the legacy "schema" name field is written.
-	serializer.WriteEntry(WALCreateSchema {entry.name, QualifiedName::FromPath(entry.GetSchemaPath())});
+	serializer.WriteEntry(
+	    WALCreateSchema {entry.name, QualifiedName::FromPath(entry.GetSchemaPath()), entry.GetSerializedInfo()});
 	serializer.End();
 }
 
@@ -328,13 +329,13 @@ void WriteAheadLog::WriteCreateSchema(const SchemaCatalogEntry &entry) {
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteCreateSequence(const SequenceCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_SEQUENCE);
-	serializer.WriteEntry(WALCreateSequence {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateSequence {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
 void WriteAheadLog::WriteDropSequence(const SequenceCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_SEQUENCE);
-	serializer.WriteEntry(WALDropSequence(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropSequence(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid));
 	serializer.End();
 }
 
@@ -342,8 +343,8 @@ void WriteAheadLog::WriteSequenceValue(SequenceValue val) {
 	auto &sequence = *val.entry;
 	WriteAheadLogSerializer serializer(*this, WALType::SEQUENCE_VALUE);
 	// last_value (id 105) is only serialized from storage version v2.0.0 onwards, and is omitted when unset
-	serializer.WriteEntry(WALSequenceValue(QualifiedName(sequence.schema.GetSchemaPath(), sequence.name),
-	                                       val.usage_count, val.counter, val.entry->GetData().last_value));
+	serializer.WriteEntry(WALSequenceValue(QualifiedName(sequence.ParentSchemaPath(), sequence.name), val.usage_count,
+	                                       val.counter, val.entry->GetData().last_value));
 	serializer.End();
 }
 
@@ -352,25 +353,25 @@ void WriteAheadLog::WriteSequenceValue(SequenceValue val) {
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteCreateMacro(const ScalarMacroCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_MACRO);
-	serializer.WriteEntry(WALCreateMacro {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateMacro {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
 void WriteAheadLog::WriteDropMacro(const ScalarMacroCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_MACRO);
-	serializer.WriteEntry(WALDropMacro(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropMacro(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid));
 	serializer.End();
 }
 
 void WriteAheadLog::WriteCreateTableMacro(const TableMacroCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_TABLE_MACRO);
-	serializer.WriteEntry(WALCreateTableMacro {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateTableMacro {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
 void WriteAheadLog::WriteDropTableMacro(const TableMacroCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_TABLE_MACRO);
-	serializer.WriteEntry(WALDropTableMacro(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropTableMacro(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid));
 	serializer.End();
 }
 
@@ -421,7 +422,7 @@ void WriteAheadLog::WriteCreateIndex(const IndexCatalogEntry &entry) {
 
 void WriteAheadLog::WriteDropIndex(const IndexCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_INDEX);
-	serializer.WriteEntry(WALDropIndex(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropIndex(QualifiedName(entry.ParentSchemaPath(), entry.name)));
 	serializer.End();
 }
 
@@ -430,13 +431,13 @@ void WriteAheadLog::WriteDropIndex(const IndexCatalogEntry &entry) {
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteCreateType(const TypeCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_TYPE);
-	serializer.WriteEntry(WALCreateType {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateType {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
 void WriteAheadLog::WriteDropType(const TypeCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_TYPE);
-	serializer.WriteEntry(WALDropType(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropType(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid));
 	serializer.End();
 }
 
@@ -445,14 +446,50 @@ void WriteAheadLog::WriteDropType(const TypeCatalogEntry &entry) {
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteCreateTrigger(const TriggerCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_TRIGGER);
-	serializer.WriteEntry(WALCreateTrigger {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateTrigger {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
 void WriteAheadLog::WriteDropTrigger(const TriggerCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_TRIGGER);
 	serializer.WriteEntry(
-	    WALDropTrigger(QualifiedName(entry.schema.GetSchemaPath(), entry.name), entry.base_table->Table()));
+	    WALDropTrigger(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.base_table->Table(), entry.oid));
+	serializer.End();
+}
+
+void WriteAheadLog::WriteCreateTokenizer(const StandardEntry &entry) {
+	WriteAheadLogSerializer serializer(*this, WALType::CREATE_TOKENIZER);
+	serializer.WriteEntry(WALCreateTokenizer {entry.GetSerializedInfo()});
+	serializer.End();
+}
+
+void WriteAheadLog::WriteDropTokenizer(const StandardEntry &entry) {
+	WriteAheadLogSerializer serializer(*this, WALType::DROP_TOKENIZER);
+	serializer.WriteEntry(WALDropTokenizer {QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid});
+	serializer.End();
+}
+
+void WriteAheadLog::WriteCreateDatabase(const InCatalogEntry &entry) {
+	WriteAheadLogSerializer serializer(*this, WALType::CREATE_DATABASE);
+	serializer.WriteEntry(WALCreateDatabase {entry.GetSerializedInfo()});
+	serializer.End();
+}
+
+void WriteAheadLog::WriteDropDatabase(const InCatalogEntry &entry) {
+	WriteAheadLogSerializer serializer(*this, WALType::DROP_DATABASE);
+	serializer.WriteEntry(WALDropDatabase {entry.name});
+	serializer.End();
+}
+
+void WriteAheadLog::WriteCreateForeignServer(const InCatalogEntry &entry) {
+	WriteAheadLogSerializer serializer(*this, WALType::CREATE_FOREIGN_SERVER);
+	serializer.WriteEntry(WALCreateForeignServer {entry.GetSerializedInfo()});
+	serializer.End();
+}
+
+void WriteAheadLog::WriteDropForeignServer(const InCatalogEntry &entry) {
+	WriteAheadLogSerializer serializer(*this, WALType::DROP_FOREIGN_SERVER);
+	serializer.WriteEntry(WALDropForeignServer {entry.name});
 	serializer.End();
 }
 
@@ -461,13 +498,13 @@ void WriteAheadLog::WriteDropTrigger(const TriggerCatalogEntry &entry) {
 //===--------------------------------------------------------------------===//
 void WriteAheadLog::WriteCreateView(const ViewCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::CREATE_VIEW);
-	serializer.WriteEntry(WALCreateView {entry.GetInfo()});
+	serializer.WriteEntry(WALCreateView {entry.GetSerializedInfo()});
 	serializer.End();
 }
 
 void WriteAheadLog::WriteDropView(const ViewCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_VIEW);
-	serializer.WriteEntry(WALDropView(QualifiedName(entry.schema.GetSchemaPath(), entry.name)));
+	serializer.WriteEntry(WALDropView(QualifiedName(entry.ParentSchemaPath(), entry.name), entry.oid));
 	serializer.End();
 }
 
@@ -478,7 +515,7 @@ void WriteAheadLog::WriteDropSchema(const SchemaCatalogEntry &entry) {
 	WriteAheadLogSerializer serializer(*this, WALType::DROP_SCHEMA);
 	// serialize the schema as a QualifiedName: parent schemas form the path, the schema name is the name. For storage
 	// versions older than v2.0.0 (which only support top-level schemas) the legacy "schema" name field is written.
-	serializer.WriteEntry(WALDropSchema {entry.name, QualifiedName::FromPath(entry.GetSchemaPath())});
+	serializer.WriteEntry(WALDropSchema {entry.name, QualifiedName::FromPath(entry.GetSchemaPath()), entry.oid});
 	serializer.End();
 }
 

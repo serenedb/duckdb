@@ -14,6 +14,8 @@
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
+#include "duckdb/common/enums/trigger_type.hpp"
+#include "duckdb/common/optional.hpp"
 
 namespace duckdb {
 
@@ -115,6 +117,7 @@ struct StatementProperties {
 	idx_t parameter_count;
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
+	optional<ReplicationRole> replication_role;
 
 	bool IsReadOnly() {
 		return modified_databases.empty();
