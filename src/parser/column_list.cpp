@@ -1,4 +1,5 @@
 #include "duckdb/parser/column_list.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
@@ -8,21 +9,39 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
-ColumnList::ColumnList(bool allow_duplicate_names) : allow_duplicate_names(allow_duplicate_names) {
+ColumnList::ColumnList(bool allow_duplicate_names, bool case_sensitive)
+    : name_map(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive)),
+      allow_duplicate_names(allow_duplicate_names), case_sensitive(case_sensitive) {
 }
 
-ColumnList::ColumnList(vector<ColumnDefinition> columns, bool allow_duplicate_names)
-    : allow_duplicate_names(allow_duplicate_names) {
+ColumnList::ColumnList(vector<ColumnDefinition> columns, bool allow_duplicate_names, bool case_sensitive)
+    : ColumnList(allow_duplicate_names, case_sensitive) {
 	for (auto &col : columns) {
 		AddColumn(std::move(col));
 	}
 }
 
+void ColumnList::SetCaseSensitive(bool case_sensitive_p) {
+	if (case_sensitive == case_sensitive_p) {
+		return;
+	}
+	case_sensitive = case_sensitive_p;
+	identifier_map_t<column_t> rekeyed(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
+	for (auto &entry : name_map) {
+		if (!rekeyed.emplace(entry.first, entry.second).second && !allow_duplicate_names) {
+			throw CatalogException("Column with name %s already exists!", entry.first);
+		}
+	}
+	name_map = std::move(rekeyed);
+}
+
 void ColumnList::AddColumn(ColumnDefinition column) {
 	auto oid = columns.size();
-	if (!column.Generated()) {
+	if (column.Category() != TableColumnType::GENERATED_VIRTUAL) {
 		column.SetStorageOid(physical_columns.size());
 		physical_columns.push_back(oid);
 	} else {
@@ -130,24 +149,26 @@ bool ColumnList::ColumnExists(const Identifier &name) const {
 	return entry != name_map.end();
 }
 
-unique_ptr<ParsedExpression> ColumnList::SharedGeneratedExpression(const ColumnDefinition &column) const {
+unique_ptr<ParsedExpression> ColumnList::SharedGeneratedExpression(const ColumnDefinition &column,
+                                                                   bool inline_stored) const {
 	auto expression = column.GeneratedExpression().Copy();
 	vector<idx_t> uses(columns.size(), 0);
 	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(*expression, [&](const ColumnRefExpression &colref) {
 		auto &referenced = GetColumn(colref.GetColumnName());
-		if (referenced.Generated()) {
+		if (referenced.Category() == TableColumnType::GENERATED_VIRTUAL || (inline_stored && referenced.Generated())) {
 			uses[referenced.Logical().index]++;
 		}
 	});
 	vector<string> parameters;
 	vector<unique_ptr<ParsedExpression>> arguments;
 	arguments.emplace_back();
-	identifier_map_t<Identifier> renamed;
+	identifier_map_t<Identifier> renamed(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
 	for (auto &referenced : Logical()) {
 		if (uses[referenced.Logical().index] < 2) {
 			continue;
 		}
-		Identifier parameter(SHARED_GENERATED_PREFIX + referenced.Name().GetIdentifierName());
+		Identifier parameter(SHARED_GENERATED_PREFIX + to_string(referenced.Oid()) + "_" +
+		                     referenced.Name().GetIdentifierName());
 		parameters.push_back(parameter.GetIdentifierName());
 		renamed.emplace(referenced.Name(), std::move(parameter));
 		arguments.push_back(make_uniq<ColumnRefExpression>(referenced.Name()));
@@ -166,6 +187,35 @@ unique_ptr<ParsedExpression> ColumnList::SharedGeneratedExpression(const ColumnD
 	return make_uniq<FunctionExpression>(
 	    QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), Identifier("invoke")),
 	    std::move(arguments));
+}
+
+vector<LogicalIndex> ColumnList::GeneratedColumns(optional_ptr<const logical_index_set_t> changed) const {
+	vector<LogicalIndex> result;
+	vector<bool> visited(columns.size(), false);
+	auto changing = changed ? *changed : logical_index_set_t();
+	const std::function<void(const ColumnDefinition &)> visit = [&](const ColumnDefinition &column) {
+		const auto index = column.Logical();
+		if (!column.Generated() || visited[index.index]) {
+			return;
+		}
+		StackDepth::Check();
+		visited[index.index] = true;
+		bool reads_changed = !changed;
+		ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+		    column.GeneratedExpression(), [&](const ColumnRefExpression &colref) {
+			    auto &referenced = GetColumn(colref.GetColumnName());
+			    visit(referenced);
+			    reads_changed = reads_changed || changing.count(referenced.Logical()) > 0;
+		    });
+		if (reads_changed) {
+			changing.insert(index);
+			result.push_back(index);
+		}
+	};
+	for (auto &column : columns) {
+		visit(column);
+	}
+	return result;
 }
 
 PhysicalIndex ColumnList::LogicalToPhysical(LogicalIndex logical) const {
@@ -194,8 +244,12 @@ LogicalIndex ColumnList::GetColumnIndex(Identifier &column_name) const {
 	return LogicalIndex(entry->second);
 }
 
+bool ColumnList::HasStoredGeneratedColumns() const {
+	return absl::c_any_of(Physical(), [](const ColumnDefinition &column) { return column.Generated(); });
+}
+
 ColumnList ColumnList::Copy() const {
-	ColumnList result(allow_duplicate_names);
+	ColumnList result(allow_duplicate_names, case_sensitive);
 	for (auto &col : columns) {
 		result.AddColumn(col.Copy());
 	}

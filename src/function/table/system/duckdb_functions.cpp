@@ -27,7 +27,7 @@ struct DuckDBFunctionsData : public GlobalTableFunctionState {
 	DuckDBFunctionsData() : offset(0), offset_in_entry(0) {
 	}
 
-	vector<reference<CatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	idx_t offset_in_entry;
 	//! The offset, published once per chunk (for progress)
@@ -104,7 +104,7 @@ static unique_ptr<FunctionData> DuckDBFunctionsBind(ClientContext &context, Tabl
 	SystemCatalogIdentityColumns columns;
 	columns.entry_name = "function_name";
 	columns.entry_oid = "function_oid";
-	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types, columns);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBFunctionsInit(ClientContext &context, TableFunctionInitInput &input) {
@@ -117,15 +117,17 @@ unique_ptr<GlobalTableFunctionState> DuckDBFunctionsInit(ClientContext &context,
 	for (auto &schema : schemas) {
 		for (auto type : {CatalogType::SCALAR_FUNCTION_ENTRY, CatalogType::TABLE_FUNCTION_ENTRY,
 		                  CatalogType::PRAGMA_FUNCTION_ENTRY}) {
-			auto entries = SystemCatalogScanner::GetSchemaEntries(context, schema.get(), type, filters, result->stats);
-			result->entries.insert(result->entries.end(), entries.begin(), entries.end());
+			for (auto &entry :
+			     SystemCatalogScanner::GetSchemaEntries(context, schema.get(), type, filters, result->stats)) {
+				result->entries.push_back(ListedCatalogEntry {schema, entry});
+			}
 		}
 	}
 
 	// stable so that a filtered result is a subsequence of the unfiltered one
 	std::stable_sort(result->entries.begin(), result->entries.end(),
-	                 [&](reference<CatalogEntry> a, reference<CatalogEntry> b) {
-		                 return (int32_t)a.get().type < (int32_t)b.get().type;
+	                 [&](const ListedCatalogEntry &a, const ListedCatalogEntry &b) {
+		                 return (int32_t)a.entry.get().type < (int32_t)b.entry.get().type;
 	                 });
 	return std::move(result);
 }
@@ -700,7 +702,7 @@ static optional_idx GetFunctionDescriptionIndex(vector<FunctionDescription> &fun
 }
 
 template <class T, class OP>
-bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
+bool ExtractFunctionData(const SchemaCatalogEntry &schema, CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
 	auto &function = entry.Cast<T>();
 	vector<LogicalType> parameter_types_vector = OP::GetParameterLogicalTypes(function, function_idx);
 	Value parameter_types_value = OP::GetParameterTypes(function, function_idx);
@@ -711,13 +713,13 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 	idx_t col = 0;
 
 	// database_name, LogicalType::VARCHAR
-	output.data[col++].Append(Value(function.schema.catalog.GetName()));
+	output.data[col++].Append(Value(schema.catalog.GetName()));
 
 	// database_oid, BIGINT
-	output.data[col++].Append(Value::BIGINT(NumericCast<int64_t>(function.schema.catalog.GetOid())));
+	output.data[col++].Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
 
 	// schema_name, LogicalType::VARCHAR
-	output.data[col++].Append(Value(function.schema.name));
+	output.data[col++].Append(Value(schema.name));
 
 	// function_name, LogicalType::VARCHAR
 	output.data[col++].Append(Value(function.name));
@@ -796,37 +798,38 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 	// either fill up the chunk or return all the remaining columns
 	idx_t count = 0;
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset].get().Cast<FunctionEntry>();
+		auto &schema = data.entries[data.offset].schema.get();
+		auto &entry = data.entries[data.offset].entry.get().Cast<FunctionEntry>();
 		bool finished;
 
 		switch (entry.type) {
 		case CatalogType::SCALAR_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<ScalarFunctionCatalogEntry, ScalarFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    schema, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::AGGREGATE_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<AggregateFunctionCatalogEntry, AggregateFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    schema, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::TABLE_MACRO_ENTRY:
-			finished =
-			    ExtractFunctionData<TableMacroCatalogEntry, TableMacroExtractor>(entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<TableMacroCatalogEntry, TableMacroExtractor>(schema, entry,
+			                                                                            data.offset_in_entry, output);
 			break;
 		case CatalogType::MACRO_ENTRY:
-			finished =
-			    ExtractFunctionData<ScalarMacroCatalogEntry, MacroExtractor>(entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<ScalarMacroCatalogEntry, MacroExtractor>(schema, entry, data.offset_in_entry,
+			                                                                        output);
 			break;
 		case CatalogType::TABLE_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<TableFunctionCatalogEntry, TableFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    schema, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::PRAGMA_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<PragmaFunctionCatalogEntry, PragmaFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    schema, entry, data.offset_in_entry, output);
 			break;
 		case CatalogType::WINDOW_FUNCTION_ENTRY:
 			finished = ExtractFunctionData<WindowFunctionCatalogEntry, WindowFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			    schema, entry, data.offset_in_entry, output);
 			break;
 		default:
 			throw InternalException("FIXME: unrecognized function type in duckdb_functions");
@@ -862,6 +865,7 @@ void DuckDBFunctionsFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction functions("duckdb_functions", {}, DuckDBFunctionsFunction, DuckDBFunctionsBind, DuckDBFunctionsInit);
 	SystemCatalogScanner::RegisterPushdown(functions);
 	functions.get_metrics = DuckDBFunctionsGetMetrics;
+	functions.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	functions.table_scan_progress = DuckDBFunctionsProgress;
 	set.AddFunction(functions);
 }

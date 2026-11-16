@@ -51,7 +51,7 @@ bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const 
                               catalog_entry_vector_t &ordered) {
 	for (auto &entry : ordered) {
 		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		if (&table_entry.ParentSchema() == &referencing_table.ParentSchema() && table_entry.name == referenced_table) {
+		if (table_entry.schema_info == referencing_table.schema_info && table_entry.name == referenced_table) {
 			// The referenced table is already ordered
 			return true;
 		}
@@ -112,10 +112,10 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 
 string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const string &extension) {
 	auto name = SanitizeExportIdentifier(table.name);
-	if (table.schema.name == DEFAULT_SCHEMA) {
+	if (table.ParentSchemaName() == DEFAULT_SCHEMA) {
 		return StringUtil::Format("%s%s.%s", name, id_suffix, extension);
 	}
-	auto schema = SanitizeExportIdentifier(table.schema.name);
+	auto schema = SanitizeExportIdentifier(table.ParentSchemaName());
 	return StringUtil::Format("%s_%s%s.%s", schema, name, id_suffix, extension);
 }
 
@@ -245,7 +245,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		}
 		info->is_from = false;
 		// carry the full (possibly nested) schema path of the exported table
-		info->SetQualifiedName(table.schema.GetQualifiedName(table.name));
+		info->SetQualifiedName(table.GetQualifiedName(table.name));
 
 		// We can not export generated columns
 		child_list_t<LogicalType> select_list;

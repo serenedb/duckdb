@@ -1,0 +1,107 @@
+# name: test/sql/alter/add_check.test
+# description: ALTER TABLE ... ADD CHECK binds in the table's schema and stores only what the storage version can read
+# group: [alter]
+
+load {TEST_DIR}/add_check.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE SCHEMA s;
+
+statement ok
+CREATE MACRO s.in_range(x) AS x > 0;
+
+statement ok
+CREATE MACRO in_range(x) AS x < 0;
+
+statement ok
+CREATE TABLE s.t (i INTEGER);
+
+statement ok
+INSERT INTO s.t VALUES (1), (2);
+
+statement ok
+ALTER TABLE s.t ADD CHECK (in_range(i));
+
+statement error
+ALTER TABLE s.t ADD CHECK (NOT in_range(i));
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO s.t VALUES (-1);
+----
+CHECK constraint failed
+
+restart
+
+statement error
+INSERT INTO s.t VALUES (-1);
+----
+CHECK constraint failed
+
+statement ok
+INSERT INTO s.t VALUES (3);
+
+query I
+SELECT i FROM s.t ORDER BY i;
+----
+1
+2
+3
+
+# the function's state is created once, for the committed rows and the rows of the transaction
+statement ok
+CREATE SEQUENCE seq;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO s.t VALUES (4);
+
+statement ok
+ALTER TABLE s.t ADD CHECK (nextval('main.seq') > 0);
+
+query I
+SELECT currval('seq');
+----
+4
+
+statement ok
+ROLLBACK;
+
+# a NULL in one vector doesn't hide a violation in the same row of the next one
+statement ok
+CREATE TABLE vectors AS
+SELECT CASE i WHEN 5 THEN NULL WHEN 2048 + 5 THEN -1 ELSE i END AS i FROM range(5000) r(i);
+
+statement error
+ALTER TABLE vectors ADD CHECK (i >= 0);
+----
+CHECK constraint failed
+
+statement ok
+UPDATE vectors SET i = 0 WHERE i < 0;
+
+statement ok
+ALTER TABLE vectors ADD CHECK (i >= 0);
+
+statement ok
+ATTACH '{TEST_DIR}/add_check_old.db' AS old (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE old.t (i INTEGER);
+
+statement error
+ALTER TABLE old.t ADD CHECK (struct_extract({'': i}, '') > 0);
+----
+Empty STRUCT member names in stored expressions are not supported in storage versions prior to v2.1.0
+
+statement ok
+ALTER TABLE old.t ADD CHECK (i > 0);

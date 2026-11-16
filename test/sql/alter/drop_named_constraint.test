@@ -1,0 +1,185 @@
+# name: test/sql/alter/drop_named_constraint.test
+# description: ALTER TABLE ... DROP CONSTRAINT in a DuckDB catalog: names without case, transactions and foreign keys
+# group: [alter]
+
+load {TEST_DIR}/drop_named_constraint.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE TABLE t(i INTEGER CONSTRAINT "MyCheck" CHECK (i > 0), j INTEGER CONSTRAINT "MyKey" UNIQUE);
+
+statement ok
+ALTER TABLE t RENAME CONSTRAINT mycheck TO "Positive";
+
+statement ok
+ALTER TABLE t DROP CONSTRAINT positive;
+
+statement ok
+INSERT INTO t VALUES (-1, 1);
+
+# the transaction that drops a key no longer checks it
+statement error
+INSERT INTO t VALUES (2, 1);
+----
+Duplicate key "j: 1"
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE t DROP CONSTRAINT mykey;
+
+statement ok
+INSERT INTO t VALUES (2, 1);
+
+statement ok
+ROLLBACK;
+
+statement error
+INSERT INTO t VALUES (2, 1);
+----
+Duplicate key "j: 1"
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t VALUES (2, 2);
+
+statement ok
+ALTER TABLE t DROP CONSTRAINT mykey;
+
+statement ok
+INSERT INTO t VALUES (3, 1), (4, 2);
+
+statement ok
+UPDATE t SET j = 1 WHERE i = 2;
+
+statement ok
+COMMIT;
+
+# a key that a foreign key references stays
+statement ok
+CREATE TABLE parent(
+    id INTEGER CONSTRAINT parent_id PRIMARY KEY,
+    k INTEGER CONSTRAINT first_k UNIQUE CONSTRAINT second_k UNIQUE,
+    free INTEGER CONSTRAINT parent_free UNIQUE
+);
+
+statement ok
+CREATE TABLE child(id INTEGER CONSTRAINT child_id REFERENCES parent(id), k INTEGER CONSTRAINT child_k REFERENCES parent(k));
+
+statement ok
+INSERT INTO parent VALUES (1, 2, 3);
+
+statement ok
+INSERT INTO child VALUES (1, 2);
+
+foreach cascade RESTRICT CASCADE
+
+statement error
+ALTER TABLE parent DROP CONSTRAINT parent_id {cascade};
+----
+Dependency Error: Cannot drop constraint "parent_id" of table "parent" because a foreign key of table "child" references it
+
+endloop
+
+statement ok
+ALTER TABLE parent DROP CONSTRAINT parent_free;
+
+statement ok
+ALTER TABLE parent DROP CONSTRAINT first_k;
+
+statement error
+ALTER TABLE parent DROP CONSTRAINT second_k;
+----
+because a foreign key of table "child" references it
+
+statement error
+INSERT INTO child VALUES (1, 4);
+----
+Violates foreign key constraint
+
+statement ok
+CREATE TABLE tree(id INTEGER CONSTRAINT tree_id PRIMARY KEY, parent INTEGER CONSTRAINT tree_parent REFERENCES tree(id));
+
+statement error
+ALTER TABLE tree DROP CONSTRAINT tree_id;
+----
+because a foreign key of table "tree" references it
+
+statement ok
+ALTER TABLE tree DROP CONSTRAINT tree_parent;
+
+statement ok
+ALTER TABLE tree DROP CONSTRAINT tree_id;
+
+# the child depends on the parent until its last foreign key is gone
+statement ok
+ALTER TABLE child DROP CONSTRAINT child_k;
+
+statement ok
+ALTER TABLE parent DROP CONSTRAINT second_k;
+
+statement error
+ALTER TABLE parent RENAME TO renamed;
+----
+there are entries that depend on it
+
+statement ok
+ALTER TABLE child DROP CONSTRAINT child_id;
+
+statement ok
+ALTER TABLE parent RENAME TO renamed;
+
+# two foreign keys over the same columns
+statement ok
+CREATE TABLE referenced(i INTEGER PRIMARY KEY);
+
+statement ok
+CREATE TABLE referencing(
+    i INTEGER CONSTRAINT first_reference REFERENCES referenced(i) CONSTRAINT second_reference REFERENCES referenced(i)
+);
+
+statement ok
+INSERT INTO referenced VALUES (1);
+
+statement ok
+INSERT INTO referencing VALUES (1);
+
+statement ok
+ALTER TABLE referencing DROP CONSTRAINT first_reference;
+
+loop i 0 2
+
+statement error
+DELETE FROM referenced;
+----
+Violates foreign key constraint
+
+query II
+SELECT j, count(*) FROM t GROUP BY j ORDER BY j;
+----
+1	3
+2	1
+
+restart
+
+endloop
+
+statement ok
+INSERT INTO t VALUES (5, 1);
+
+statement ok
+DROP TABLE renamed;
+
+statement ok
+ALTER TABLE referencing DROP CONSTRAINT second_reference;
+
+statement ok
+DELETE FROM referenced;

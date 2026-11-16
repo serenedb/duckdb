@@ -7,6 +7,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
+#include "duckdb/main/attached_database.hpp"
 
 namespace duckdb {
 
@@ -14,7 +15,7 @@ struct DuckDBTriggersData : public GlobalTableFunctionState {
 	DuckDBTriggersData() : offset(0) {
 	}
 
-	vector<reference<TriggerCatalogEntry>> entries;
+	vector<ListedCatalogEntry> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
 };
@@ -67,28 +68,28 @@ static unique_ptr<FunctionData> DuckDBTriggersBind(ClientContext &context, Table
 	return_types.emplace_back(LogicalType::VARCHAR);
 
 	// triggers are found through their tables, so only the catalog and schema columns are identity columns
-	return SystemCatalogScanner::CreateBindData(names, return_types);
+	return SystemCatalogScanner::CreateBindData(input, names, return_types);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBTriggersInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBTriggersData>();
 
 	// scan the tables of the schemas that survive the pushed-down filters
-	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats);
-	vector<reference<TableCatalogEntry>> tables;
-	for (auto &schema : schemas) {
-		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+	auto holds_triggers = [](AttachedDatabase &database) {
+		auto &catalog = database.GetCatalog();
+		return catalog.IsDuckCatalog() || catalog.Compatibility() == SqlCompatibility::POSTGRES;
+	};
+	for (auto &schema : SystemCatalogScanner::GetSchemas(context, input, result->stats, holds_triggers)) {
+		Catalog::ScanListedEntries(context, schema, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
 			if (entry.type != CatalogType::TABLE_ENTRY) {
 				return;
 			}
-			tables.push_back(entry.Cast<TableCatalogEntry>());
-		});
-	}
-	for (auto &table : tables) {
-		auto &table_entry = table.get();
-		auto transaction = table_entry.ParentCatalog().GetCatalogTransaction(context);
-		table_entry.ScanTriggers(transaction, [&](CatalogEntry &trigger) {
-			result->entries.push_back(trigger.Cast<TriggerCatalogEntry>());
+			auto &table = entry.Cast<TableCatalogEntry>();
+			vector<ListedCatalogEntry> triggers;
+			table.ScanTriggers(table.ParentCatalog().GetCatalogTransaction(context), [&](CatalogEntry &trigger) {
+				triggers.push_back(ListedCatalogEntry {schema, trigger});
+			});
+			result->entries.insert(result->entries.end(), triggers.begin(), triggers.end());
 		});
 	}
 	return std::move(result);
@@ -119,12 +120,14 @@ void DuckDBTriggersFunction(ClientContext &context, TableFunctionInput &data_p, 
 	auto &sql = output.data[14];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &trigger = data.entries[data.offset++].get();
+		auto &listed = data.entries[data.offset++];
+		auto &schema = listed.schema.get();
+		auto &trigger = listed.entry.get().Cast<TriggerCatalogEntry>();
 
-		database_name.Append(Value(trigger.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(trigger.catalog.GetOid())));
-		schema_name.Append(Value(trigger.schema.name));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(trigger.schema.oid)));
+		database_name.Append(Value(schema.catalog.GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.catalog.GetOid())));
+		schema_name.Append(Value(schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(schema.oid)));
 		trigger_name.Append(Value(trigger.name));
 		trigger_oid.Append(Value::BIGINT(NumericCast<int64_t>(trigger.oid)));
 		table_name.Append(Value(trigger.base_table->Table()));

@@ -13,9 +13,14 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
+#include <absl/algorithm/container.h>
+
+#include <algorithm>
+
 namespace duckdb {
 
 void ViewCatalogEntry::Initialize(CreateViewInfo &info) {
+	const bool case_sensitive = ParentCatalog().IsCaseSensitive();
 	query = std::move(info.query);
 	this->aliases = info.aliases;
 	this->security_type = info.security_type;
@@ -28,7 +33,7 @@ void ViewCatalogEntry::Initialize(CreateViewInfo &info) {
 			// DuckDB v0.9.2 and below store their names in the "aliases" field
 			view_columns->names = info.aliases;
 		}
-		QueryResult::DeduplicateColumns(view_columns->names);
+		QueryResult::DeduplicateColumns(view_columns->names, nullptr, case_sensitive);
 		if (view_columns->types.size() != view_columns->names.size()) {
 			throw InvalidInputException(
 			    "Error creating view %s - view types / names size mismatch (%d types, %d names)", name,
@@ -41,11 +46,14 @@ void ViewCatalogEntry::Initialize(CreateViewInfo &info) {
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
 	this->tags = info.tags;
-	this->column_comments = info.column_comments_map;
+	this->column_comments = identifier_map_t<Value>(
+	    info.column_comments_map.begin(), info.column_comments_map.end(), info.column_comments_map.size(),
+	    IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
 }
 
 ViewCatalogEntry::ViewCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateViewInfo &info)
-    : StandardEntry(CatalogType::VIEW_ENTRY, schema, catalog, info.GetViewName()), bind_state(ViewBindState::UNBOUND) {
+    : StandardEntry(CatalogType::VIEW_ENTRY, schema, catalog, info.GetViewName(), info.oid),
+      bind_state(ViewBindState::UNBOUND) {
 	Initialize(info);
 }
 
@@ -72,7 +80,7 @@ static bool CanStoreViewTypes(const Catalog &catalog, const vector<LogicalType> 
 
 unique_ptr<CreateInfo> ViewCatalogEntry::GetInfo() const {
 	auto result = make_uniq<CreateViewInfo>();
-	result->SetQualifiedName(schema.GetQualifiedName(name));
+	result->SetQualifiedName(GetQualifiedName(name));
 	result->sql = sql;
 	result->query = query ? unique_ptr_cast<SQLStatement, SelectStatement>(query->Copy()) : nullptr;
 	result->aliases = aliases;
@@ -104,32 +112,10 @@ unique_ptr<CatalogEntry> ViewCatalogEntry::AlterEntry(ClientContext &context, Al
 		return copied_view;
 	}
 
-	// PostgreSQL allows `ALTER TABLE ... RENAME TO` on views, so we convert it
-	// to the equivalent ALTER VIEW operation to support tools like dbt-postgres.
-	if (info.type == AlterType::ALTER_TABLE) {
-		auto &table_info = info.Cast<AlterTableInfo>();
-		if (table_info.alter_table_type == AlterTableType::RENAME_TABLE) {
-			auto &rename_info = table_info.Cast<RenameTableInfo>();
-			auto copied_view = Copy(context);
-			copied_view->name = rename_info.new_table_name;
-			return copied_view;
-		}
-	}
-
-	if (info.type != AlterType::ALTER_VIEW) {
+	if (info.type == AlterType::ALTER_TABLE && !info.GetNewName()) {
 		throw CatalogException("Can only modify view with ALTER VIEW statement");
 	}
-	auto &view_info = info.Cast<AlterViewInfo>();
-	switch (view_info.alter_view_type) {
-	case AlterViewType::RENAME_VIEW: {
-		auto &rename_info = view_info.Cast<RenameViewInfo>();
-		auto copied_view = Copy(context);
-		copied_view->name = rename_info.new_view_name;
-		return copied_view;
-	}
-	default:
-		throw InternalException("Unrecognized alter view type!");
-	}
+	return CatalogEntry::AlterEntry(context, info);
 }
 
 shared_ptr<ViewColumnInfo> ViewCatalogEntry::GetColumnInfo() const {
@@ -159,9 +145,11 @@ Identifier ViewCatalogEntry::ResolveColumnName(const Identifier &column_name) co
 		return column_name;
 	}
 	auto &names = view_columns->names;
+	auto visible_names = names;
+	std::copy_n(aliases.begin(), MinValue(aliases.size(), names.size()), visible_names.begin());
+	const IdentifierEquality same(ParentCatalog().IsCaseSensitive() && DifferOnlyInCase(visible_names));
 	for (idx_t i = 0; i < names.size(); i++) {
-		auto &visible_name = i < aliases.size() ? aliases[i] : names[i];
-		if (visible_name == column_name) {
+		if (same(visible_names[i], column_name)) {
 			return names[i];
 		}
 	}
@@ -184,8 +172,9 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(), ParentSchema().GetSchemaPath(), nullptr,
-		                 aliases, columns->types, columns->names);
+		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(),
+		                 ParentSchemaPath(ParentCatalog().GetCatalogTransaction(context)), nullptr, aliases,
+		                 columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {
 		bind_state = prev_bind_state;
@@ -196,17 +185,25 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = thread_id {};
 }
 
+static bool IsBoundWith(const shared_ptr<ViewColumnInfo> &columns, const vector<LogicalType> &types,
+                        const vector<Identifier> &names) {
+	return columns && columns->types == types && absl::c_equal(columns->names, names, IdentifierEquality(true));
+}
+
 void ViewCatalogEntry::UpdateBinding(const vector<LogicalType> &types_p, const vector<Identifier> &names_p) {
 	auto columns = view_columns.atomic_load();
-	if (columns && columns->types == types_p && columns->names == names_p) {
+	if (IsBoundWith(columns, types_p, names_p)) {
 		// already bound with the current info
 		return;
 	}
-	lock_guard<mutex> guard(bind_lock);
 	auto new_columns = make_shared_ptr<ViewColumnInfo>();
 	new_columns->types = types_p;
 	new_columns->names = names_p;
-	QueryResult::DeduplicateColumns(new_columns->names);
+	QueryResult::DeduplicateColumns(new_columns->names, nullptr, ParentCatalog().IsCaseSensitive());
+	if (IsBoundWith(columns, new_columns->types, new_columns->names)) {
+		return;
+	}
+	lock_guard<mutex> guard(bind_lock);
 	view_columns.atomic_store(new_columns);
 	bind_state = ViewBindState::BOUND;
 }
@@ -226,7 +223,7 @@ unique_ptr<CatalogEntry> ViewCatalogEntry::Copy(ClientContext &context) const {
 	D_ASSERT(!internal);
 	auto create_info = GetInfo();
 
-	return make_uniq<ViewCatalogEntry>(catalog, schema, create_info->Cast<CreateViewInfo>());
+	return make_uniq<ViewCatalogEntry>(catalog, ParentSchema(context), create_info->Cast<CreateViewInfo>());
 }
 
 } // namespace duckdb

@@ -1,0 +1,46 @@
+# name: test/sql/trigger/trigger_update_of_generated_columns.test
+# description: A trigger on UPDATE OF a generated column fires when the update sets a column it is generated from
+# group: [trigger]
+
+require noforcestorage
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER, s INTEGER GENERATED ALWAYS AS (a * 2) STORED, v INTEGER GENERATED ALWAYS AS (s + 1) VIRTUAL);
+
+statement ok
+INSERT INTO t(a, b) VALUES (1, 1);
+
+statement ok
+CREATE TABLE fired(of_column VARCHAR);
+
+statement ok
+CREATE TRIGGER of_s AFTER UPDATE OF s ON t FOR EACH STATEMENT INSERT INTO fired VALUES ('s');
+
+statement ok
+CREATE TRIGGER of_v AFTER UPDATE OF v ON t FOR EACH STATEMENT INSERT INTO fired VALUES ('v');
+
+statement ok
+CREATE TRIGGER of_b AFTER UPDATE OF b ON t FOR EACH STATEMENT INSERT INTO fired VALUES ('b');
+
+statement ok
+UPDATE t SET b = 2;
+
+query I
+SELECT of_column FROM fired;
+----
+b
+
+statement ok
+UPDATE t SET a = 2;
+
+query I
+SELECT of_column FROM fired ORDER BY of_column;
+----
+b
+s
+v
+
+query IIII
+SELECT * FROM t;
+----
+2	2	4	5

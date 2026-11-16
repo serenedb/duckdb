@@ -196,13 +196,16 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 	if (lname == "\"databases\"") {
 		sql = PragmaShowDatabases();
 	} else if (lname == "\"schemas\"") {
-		auto &default_entry = ClientData::Get(context).catalog_search_path->GetDefault();
+		auto default_entry = ClientData::Get(context).catalog_search_path->GetResolvedDefault();
 		auto catalog_name = default_entry.GetCatalog();
 		if (catalog_name.empty()) {
 			catalog_name = DatabaseManager::GetDefaultDatabase(context);
 		}
-		auto schema =
-		    Catalog::GetSchema(context, catalog_name, default_entry.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
+		optional_ptr<SchemaCatalogEntry> schema;
+		if (!default_entry.GetSchema().empty()) {
+			schema =
+			    Catalog::GetSchema(context, catalog_name, default_entry.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
+		}
 		auto current = schema ? StringUtil::Format("(schema.oid = %llu AND schema.database_oid = %llu)", schema->oid,
 		                                           schema->ParentCatalog().GetOid())
 		                      : "false";

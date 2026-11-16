@@ -17,7 +17,7 @@ statement ok
 CREATE TYPE s.JSON AS INTEGER;
 
 statement ok
-SET search_path = 's,main';
+SET search_path = s, main;
 
 statement ok
 INSERT INTO t9 SELECT '1.4' ON CONFLICT DO NOTHING;

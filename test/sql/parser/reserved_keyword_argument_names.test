@@ -1,0 +1,71 @@
+# name: test/sql/parser/reserved_keyword_argument_names.test
+# description: Any keyword can name an argument in a call, reserved ones included
+# group: [parser]
+
+statement ok
+PRAGMA enable_verification
+
+# scalar functions
+query I
+SELECT struct_pack(case := 1, group := 2, select => 3, "any" := 4, between => 5);
+----
+{'case': 1, 'group': 2, 'select': 3, 'any': 4, 'between': 5}
+
+query I
+SELECT ({'a': 1}).struct_insert(case := 2, group := 3, select => 4);
+----
+{'a': 1, 'case': 2, 'group': 3, 'select': 4}
+
+# aggregate functions
+query II
+SELECT approx_count_distinct(any := i), approx_count_distinct(any => i) FROM (VALUES (1), (1)) t(i);
+----
+1	1
+
+statement ok
+CREATE MACRO total("case", "group" := 1, "select" := 1) AS sum("case" * "group" * "select");
+
+query II
+SELECT total(case := i), total(case := i, group := 2, select => 3) FROM range(4) t(i);
+----
+6	36
+
+# scalar macros, whose parameters are named the same way
+statement ok
+CREATE MACRO digits(case := 1, group INT := 2, select => 3) AS "case" * 100 + "group" * 10 + "select";
+
+query III
+SELECT digits(), digits(group := 5), digits(case := 4, group := 5, select => 6);
+----
+123	153	456
+
+# table functions and table macros
+statement error
+SELECT * FROM range(group := 1);
+----
+Invalid named parameter "group" for function range
+
+statement ok
+CREATE MACRO digits_table(case := 1, group := 2, select := 3) AS TABLE SELECT "case", "group", "select";
+
+query III
+SELECT * FROM digits_table(case := 4, select => 6);
+----
+4	2	6
+
+query III
+CALL digits_table(group => 5);
+----
+1	5	3
+
+# an argument that starts with the keyword stays an expression
+query II
+SELECT abs(CASE WHEN true THEN -1 END), struct_pack(case := CASE WHEN true THEN 'a' END, b := (SELECT 2));
+----
+1	{'case': a, 'b': 2}
+
+# named arguments of a call have no type
+statement error
+SELECT abs(x INT := 1);
+----
+Parser Error: syntax error at or near "INT"

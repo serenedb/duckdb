@@ -85,6 +85,7 @@ public:
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
 	void RemoveIndexesOnColumn(column_t column_id, const unordered_set<idx_t> &dropped_with_column);
+	void RenameIndex(idx_t index_oid, const Identifier &new_name);
 	//! Returns the entry matching the index OID.
 	shared_ptr<IndexEntry> FindEntry(const IndexEntry &index) const;
 	shared_ptr<IndexEntry> FindEntry(idx_t index_oid) const;

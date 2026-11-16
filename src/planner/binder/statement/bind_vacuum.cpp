@@ -38,7 +38,8 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 		}
 	}
 
-	identifier_set_t column_name_set;
+	const bool case_sensitive = table.GetColumns().IsCaseSensitive();
+	identifier_set_t column_name_set(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
 	vector<Identifier> non_generated_column_names;
 	for (auto &col_name : columns) {
 		if (column_name_set.count(col_name) > 0) {
@@ -51,7 +52,7 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 		}
 		auto &col = table.GetColumn(col_name);
 		// ignore generated column
-		if (col.Generated()) {
+		if (col.Category() == TableColumnType::GENERATED_VIRTUAL) {
 			throw BinderException(
 			    "cannot vacuum or analyze generated column %s - specify non-generated columns to vacuum or analyze",
 			    col.GetName());

@@ -1,13 +1,16 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/tableref.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/tableref/bound_joinref.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_default_expression.hpp"
 #include "duckdb/planner/expression_binder/update_binder.hpp"
 #include "duckdb/planner/expression_binder/where_binder.hpp"
@@ -17,9 +20,130 @@
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/storage/data_table.hpp"
 
+#include <absl/algorithm/container.h>
+
 #include <algorithm>
 
 namespace duckdb {
+
+void Binder::ExpandStoredGeneratedExpression(unique_ptr<ParsedExpression> &expr, TableCatalogEntry &table) {
+	if (expr->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		ParsedExpressionIterator::EnumerateChildren(
+		    *expr, [&](unique_ptr<ParsedExpression> &child) { ExpandStoredGeneratedExpression(child, table); });
+		return;
+	}
+	const auto &name = expr->Cast<ColumnRefExpression>().GetColumnName();
+	// A reference to another generated column is inlined and expanded, so chains resolve here.
+	if (table.ColumnExists(name) && table.GetColumn(name).Generated()) {
+		expr = QualifyTableExpression(context, table,
+		                              table.GetColumns().SharedGeneratedExpression(table.GetColumn(name), true));
+		ExpandStoredGeneratedExpression(expr, table);
+	}
+}
+
+static ColumnBinding ScanColumn(LogicalGet &get, column_t column) {
+	auto &column_ids = get.GetColumnIds();
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		if (column_ids[i].GetPrimaryIndex() == column) {
+			return ColumnBinding(get.table_index, ProjectionIndex(i));
+		}
+	}
+	return ColumnBinding(get.table_index, get.AddColumnId(column));
+}
+
+void Binder::AssignStoredGeneratedColumns(TableIndex proj_index, TableCatalogEntry &table, LogicalGet &get,
+                                          vector<PhysicalIndex> &columns,
+                                          vector<unique_ptr<Expression>> &update_expressions,
+                                          vector<unique_ptr<Expression>> &projection_expressions) {
+	auto &all_columns = table.GetColumns();
+	if (!all_columns.HasStoredGeneratedColumns()) {
+		return;
+	}
+	logical_index_set_t changed;
+	physical_index_map_t<idx_t> assigned;
+	for (idx_t i = 0; i < columns.size(); i++) {
+		changed.insert(all_columns.PhysicalToLogical(columns[i]));
+		assigned.emplace(columns[i], i);
+	}
+	BindStoredGeneratedColumns(
+	    table, changed,
+	    [&](const ColumnDefinition &column) -> unique_ptr<Expression> {
+		    auto entry = assigned.find(column.Physical());
+		    if (entry != assigned.end()) {
+			    return update_expressions[entry->second]->Copy();
+		    }
+		    return make_uniq<BoundColumnRefExpression>(column.Name(), column.Type(),
+		                                               ScanColumn(get, column.Logical().index));
+	    },
+	    [&](const ColumnDefinition &column, unique_ptr<Expression> value) {
+		    assigned.emplace(column.Physical(), columns.size());
+		    columns.push_back(column.Physical());
+		    auto expr_index = ColumnBinding::PushExpression(projection_expressions, std::move(value));
+		    update_expressions.push_back(
+		        make_uniq<BoundColumnRefExpression>(column.Type(), ColumnBinding(proj_index, expr_index)));
+	    });
+}
+
+unique_ptr<LogicalProjection> Binder::StageProjection(unique_ptr<LogicalProjection> proj) {
+	const auto output_index = proj->table_index;
+	const auto output_count = proj->expressions.size();
+	const auto is_output = [&](const BoundColumnRefExpression &colref) {
+		return colref.Binding().table_index == output_index;
+	};
+	while (true) {
+		auto &values = proj->expressions;
+		bool complete = true;
+		for (auto &value : values) {
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    value, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &child) {
+				    if (!is_output(colref)) {
+					    return;
+				    }
+				    auto &read = *values[colref.Binding().column_index];
+				    if (read.IsFoldable() || (read.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+				                              !is_output(read.Cast<BoundColumnRefExpression>()))) {
+					    child = read.Copy();
+				    } else {
+					    complete = false;
+				    }
+			    });
+		}
+		if (complete) {
+			return proj;
+		}
+		const auto values_index = GenerateTableIndex();
+		proj->table_index = values_index;
+		column_binding_map_t<ProjectionIndex> passed;
+		vector<unique_ptr<Expression>> output;
+		output.reserve(output_count);
+		for (idx_t i = 0; i < output_count; i++) {
+			auto type = values[i]->GetReturnType();
+			if (!ExpressionIterator::AnyExpression<BoundColumnRefExpression>(*values[i], is_output)) {
+				output.push_back(make_uniq<BoundColumnRefExpression>(std::move(type),
+				                                                     ColumnBinding(values_index, ProjectionIndex(i))));
+				continue;
+			}
+			auto expression = std::move(values[i]);
+			values[i] = make_uniq<BoundConstantExpression>(Value(std::move(type)));
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    expression, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &child) {
+				    if (is_output(colref)) {
+					    return;
+				    }
+				    auto entry = passed.find(colref.Binding());
+				    if (entry == passed.end()) {
+					    auto expr_index = ColumnBinding::PushExpression(values, colref.Copy());
+					    entry = passed.emplace(colref.Binding(), expr_index).first;
+				    }
+				    child = colref.WithBinding(ColumnBinding(values_index, entry->second));
+			    });
+			output.push_back(std::move(expression));
+		}
+		auto result = make_uniq<LogicalProjection>(output_index, std::move(output));
+		result->AddChild(std::move(proj));
+		proj = std::move(result);
+	}
+}
 
 void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &root, UpdateSetInfo &set_info,
                            TableCatalogEntry &table, vector<PhysicalIndex> &columns,
@@ -33,7 +157,7 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 
 	if (prioritize_table_when_binding) {
 		binder_with_search_path =
-		    CreateBinderWithSearchPath(table.ParentCatalog().GetName(), table.ParentSchema().GetSchemaPath());
+		    CreateBinderWithSearchPath(table.ParentCatalog().GetName(), table.ParentSchema(context).GetSchemaPath());
 		expr_binder_ptr = binder_with_search_path.get();
 	}
 
@@ -54,7 +178,7 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 		if (column.Generated()) {
 			throw BinderException("Cant update column %s because it is a generated column!", column.Name());
 		}
-		if (std::find(columns.begin(), columns.end(), column.Physical()) != columns.end()) {
+		if (absl::c_contains(columns, column.Physical())) {
 			throw BinderException("Multiple assignments to same column %s", colname);
 		}
 		columns.push_back(column.Physical());
@@ -104,28 +228,14 @@ unique_ptr<LogicalOperator> Binder::BindUpdateSet(LogicalOperator &op, unique_pt
 void Binder::BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<unique_ptr<Expression>> &expressions) {
 	auto row_id_columns = table.GetRowIdColumns();
 	auto virtual_columns = table.GetVirtualColumns();
-	auto &column_ids = get.GetColumnIds();
 	for (auto &row_id_column : row_id_columns) {
 		auto row_id_entry = virtual_columns.find(row_id_column);
 		if (row_id_entry == virtual_columns.end()) {
 			throw InternalException(
 			    "BindRowIdColumns could not find the row id column in the virtual columns list of the table");
 		}
-		// check if this column has already been projected
-		idx_t column_idx;
-		for (column_idx = 0; column_idx < column_ids.size(); ++column_idx) {
-			if (column_ids[column_idx].GetPrimaryIndex() == row_id_column) {
-				// it has! avoid projecting it again
-				break;
-			}
-		}
-		auto row_id_expr =
-		    make_uniq<BoundColumnRefExpression>(row_id_entry->second.name, row_id_entry->second.type,
-		                                        ColumnBinding(get.table_index, ProjectionIndex(column_idx)));
-		expressions.push_back(std::move(row_id_expr));
-		if (column_idx == column_ids.size()) {
-			get.AddColumnId(row_id_column);
-		}
+		expressions.push_back(make_uniq<BoundColumnRefExpression>(row_id_entry->second.name, row_id_entry->second.type,
+		                                                          ScanColumn(get, row_id_column)));
 	}
 }
 
@@ -135,23 +245,10 @@ void Binder::BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, Logica
 	// input-chunk index of each so the operator can locate the OLD image without assuming a contiguous layout.
 	// rowid is appended afterwards, so it stays the last input column. A column that is SET to a constant is not
 	// otherwise scanned, so we add it to the scan here.
-	auto &column_ids = get.GetColumnIds();
 	for (auto &column : table.GetColumns().Physical()) {
-		auto logical_index = column.Logical().index;
-		optional_idx get_pos;
-		for (idx_t i = 0; i < column_ids.size(); i++) {
-			if (column_ids[i].GetPrimaryIndex() == logical_index) {
-				get_pos = i;
-				break;
-			}
-		}
-		if (!get_pos.IsValid()) {
-			get_pos = column_ids.size();
-			get.AddColumnId(logical_index);
-		}
 		update.old_row_columns.push_back(proj.expressions.size());
-		proj.expressions.push_back(make_uniq<BoundColumnRefExpression>(
-		    column.Type(), ColumnBinding(get.table_index, ProjectionIndex(get_pos.GetIndex()))));
+		proj.expressions.push_back(
+		    make_uniq<BoundColumnRefExpression>(column.Type(), ScanColumn(get, column.Logical().index)));
 	}
 }
 
@@ -184,8 +281,10 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	}
 	auto &table = *table_ptr;
 
-	if (auto expanded = TryExpandTriggers(node, table, TriggerEventType::UPDATE_EVENT)) {
-		return std::move(*expanded);
+	if (!node.prioritize_table_when_binding) {
+		if (auto expanded = TryExpandTriggers(node, table, TriggerEventType::UPDATE_EVENT)) {
+			return std::move(*expanded);
+		}
 	}
 
 	optional_ptr<LogicalGet> get;
@@ -216,9 +315,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	}
 	update->capture_old_rows = capture_old_rows;
 	// bind the default values
-	auto &catalog_name = table.ParentCatalog().GetName();
-	BindDefaultValues(table.GetColumns(), update->bound_defaults, catalog_name.GetIdentifierName(),
-	                  table.ParentSchema().GetSchemaPath());
+	BindDefaultValues(table.GetColumns(), update->bound_defaults, table.ParentSchema(context));
 	update->bound_constraints = BindConstraints(table);
 
 	// project any additional columns required for the condition/expressions
@@ -239,6 +336,8 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	                              update->columns, node.prioritize_table_when_binding);
 	D_ASSERT(proj_tmp->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto proj = unique_ptr_cast<LogicalOperator, LogicalProjection>(std::move(proj_tmp));
+	AssignStoredGeneratedColumns(proj->table_index, table, *get, update->columns, update->expressions,
+	                             proj->expressions);
 
 	// bind any extra columns necessary for CHECK constraints or indexes;
 	// storage-derived decisions (index updates force delete+insert) come
@@ -259,7 +358,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	BindRowIdColumns(table, *get, proj->expressions);
 
 	// set the projection as child of the update node and finalize the result
-	update->AddChild(std::move(proj));
+	update->AddChild(StageProjection(std::move(proj)));
 
 	auto update_table_index = GenerateTableIndex();
 	update->table_index = update_table_index;

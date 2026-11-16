@@ -14,6 +14,11 @@ CREATE INDEX i3 ON t1 USING random_index_method (foo) WITH (my_option = getenv('
 ----
 <REGEX>:.*Invalid Input Error.*Create index option must be a constant value.*
 
+statement error
+ALTER INDEX i1 SET (my_option = getenv('some_env_variable'));
+----
+<REGEX>:.*Invalid Input Error.*Alter index option must be a constant value.*
+
 # reserved keywords as option names
 statement ok
 CREATE INDEX i1 ON t1(foo) WITH (deferrable);
