@@ -1,0 +1,113 @@
+# name: test/sql/catalog/function/test_macro_volatile_argument.test
+# description: A volatile argument is evaluated once per call, however often the body uses the parameter
+# group: [function]
+
+require noforcestorage
+
+statement ok
+CREATE SEQUENCE in_sql_function
+
+statement ok
+CREATE FUNCTION count_above(x BIGINT) RETURNS BIGINT LANGUAGE sql AS 'SELECT count(*) FROM generate_series(1, 3) g(i) WHERE i > x'
+
+query I
+SELECT count_above(nextval('in_sql_function'))
+----
+2
+
+statement ok
+CREATE SEQUENCE in_subquery
+
+statement ok
+CREATE MACRO count_greater(x) AS (SELECT count(*) FROM generate_series(1, 3) g(i) WHERE i > x)
+
+query I
+SELECT count_greater(nextval('in_subquery'))
+----
+2
+
+statement ok
+CREATE SEQUENCE in_lambda
+
+statement ok
+CREATE MACRO add_to_each(l, x) AS list_transform(l, lambda y: y + x)
+
+query I
+SELECT add_to_each([1, 2, 3], nextval('in_lambda'))
+----
+[2, 3, 4]
+
+query I
+SELECT add_to_each([1, 2, 3], (SELECT 10))
+----
+[11, 12, 13]
+
+statement ok
+CREATE SEQUENCE in_aggregate
+
+statement ok
+CREATE MACRO sum_of_squares(x) AS sum(x * x)
+
+query I
+SELECT sum_of_squares(nextval('in_aggregate')) FROM range(3)
+----
+14
+
+statement ok
+CREATE SEQUENCE in_window
+
+query I
+SELECT sum_of_squares(nextval('in_window')) OVER () FROM range(3)
+----
+14
+14
+14
+
+statement ok
+CREATE SEQUENCE in_inner_macro
+
+statement ok
+CREATE MACRO twice(a) AS a + a
+
+statement ok
+CREATE MACRO twice_in_query(x) AS (SELECT twice(x) WHERE true)
+
+query I
+SELECT twice_in_query(nextval('in_inner_macro'))
+----
+2
+
+statement ok
+CREATE SEQUENCE in_from
+
+query I
+SELECT * FROM twice(nextval('in_from'))
+----
+2
+
+statement ok
+CREATE SEQUENCE in_table_macro
+
+statement ok
+CREATE MACRO repeated(x) AS TABLE SELECT x AS a FROM range(3)
+
+query I
+SELECT * FROM repeated(nextval('in_table_macro'))
+----
+1
+1
+1
+
+statement ok
+CREATE SEQUENCE in_inner_table_macro
+
+statement ok
+CREATE MACRO pair(x) AS TABLE SELECT x AS a, x AS b
+
+statement ok
+CREATE MACRO outer_pair(y) AS TABLE SELECT * FROM pair(y)
+
+query II
+SELECT * FROM outer_pair(nextval('in_inner_table_macro'))
+----
+1	1

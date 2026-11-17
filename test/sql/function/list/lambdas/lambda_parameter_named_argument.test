@@ -55,29 +55,45 @@ SELECT x, l FROM up
 ----
 10	[{'a': 1}, {'a': 2}]
 
-statement error
+statement ok
 CREATE TABLE ck (x INTEGER, CHECK (list_transform([x], lambda x: struct_pack(a := x)) IS NOT NULL));
-----
-Lambda functions are currently not supported in CHECK constraints
 
 # the argument has the name of the lambda parameter, the value is the column
-statement error
+statement ok
 CREATE TABLE ck_column (y INTEGER, CHECK (list_transform([1], lambda x: struct_pack(x := y)) = [{'x': 5}]));
-----
-Lambda functions are currently not supported in CHECK constraints
 
-# a column captured by a lambda is not supported either
+statement ok
+INSERT INTO ck_column VALUES (5);
+
 statement error
+INSERT INTO ck_column VALUES (1);
+----
+CHECK constraint failed
+
+# a column captured by a lambda
+statement ok
 CREATE TABLE ck_capture (y INTEGER, CHECK (list_transform([7], lambda x: y) = [7]));
-----
-Lambda functions are currently not supported in CHECK constraints
+
+statement ok
+INSERT INTO ck_capture VALUES (7);
 
 statement error
-CREATE TABLE ck_qualified (z INTEGER, y INTEGER, CHECK (list_transform([7], lambda x: ck_qualified.y) = [5]));
+INSERT INTO ck_capture VALUES (5);
 ----
-Lambda functions are currently not supported in CHECK constraints
+CHECK constraint failed
 
-# a lambda that references neither stays supported
+statement ok
+CREATE TABLE ck_qualified (z INTEGER, y INTEGER, CHECK (list_transform([7], lambda x: ck_qualified.y) = [5]));
+
+statement ok
+INSERT INTO ck_qualified VALUES (7, 5);
+
+statement error
+INSERT INTO ck_qualified VALUES (5, 7);
+----
+CHECK constraint failed
+
+# a lambda that references neither
 statement ok
 CREATE TABLE ck_constant (y INTEGER, CHECK (list_transform([y], lambda x: 7) = [7]), CHECK (y > 0));
 

@@ -44,6 +44,12 @@ public:
 	static unique_ptr<ParsedExpression> Deserialize(Deserializer &deserializer);
 
 public:
+	static bool IsRowConstructor(const ParsedExpression &expression);
+	static unique_ptr<ParsedExpression> ValueComparison(ExpressionType type, unique_ptr<ParsedExpression> left,
+	                                                    unique_ptr<ParsedExpression> right);
+	static unique_ptr<ParsedExpression> FunctionCall(ExpressionType type, unique_ptr<ParsedExpression> left,
+	                                                 unique_ptr<ParsedExpression> right);
+
 	template <class T>
 	static string ToString(ExpressionType type, const T &left, const T &right) {
 		return StringUtil::Format("(%s %s %s)", left.ToString(), ExpressionTypeToOperator(type), right.ToString());

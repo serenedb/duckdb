@@ -34,12 +34,18 @@ struct SelectBindState {
 	bool has_compound_groups = false;
 	unordered_map<ProjectionIndex, ProjectionIndex> collated_groups;
 	unordered_set<idx_t> used_group_aliases;
+	unordered_map<idx_t, unique_ptr<Expression>> constant_aliases;
 
 public:
 	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);
 	static unique_ptr<ParsedExpression> SearchedCaseGroupKey(const ParsedExpression &expr);
 
 	unique_ptr<ParsedExpression> BindAlias(idx_t index);
+	void ReferenceAlias(idx_t index);
+	bool IsExpandedColumn(idx_t index) const {
+		return index + 1 < expanded_column_indices.size() &&
+		       expanded_column_indices[index + 1].GetIndex() - expanded_column_indices[index].GetIndex() != 1;
+	}
 
 	void SetExpressionIsVolatile(idx_t index);
 	void SetExpressionHasSubquery(idx_t index);

@@ -526,12 +526,6 @@
         "type": "vector<Identifier>"
       },
       {
-        "id": 204,
-        "name": "materialized_cte",
-        "type": "CTEMaterialize",
-        "status": "deleted"
-      },
-      {
         "id": 205,
         "name": "is_recurring",
         "type": "bool"
@@ -593,23 +587,11 @@
         "name": "delim_flipped",
         "type": "bool",
         "default": "false"
-      },
-      {
-        "id": 208,
-        "name": "predicate",
-        "type": "Expression*",
-        "status": "read_only",
-        "deserialize_skip_assign": true
       }
     ],
     "constructor": [
       "join_type",
       "type"
-    ],
-    "finalize_deserialization": [
-      "if (predicate) {",
-      "\tresult->conditions.emplace_back(std::move(predicate));",
-      "}"
     ]
   },
   {
@@ -816,13 +798,6 @@
         "id": 201,
         "name": "insert_values",
         "type": "vector<vector<Expression*>>"
-      },
-      {
-        "id": 202,
-        "name": "column_index_map",
-        "type": "IndexVector<idx_t, PhysicalIndex>",
-        "default": "IndexVector<idx_t, PhysicalIndex>()",
-        "required_until": "v2.0.0"
       },
       {
         "id": 203,
@@ -1092,13 +1067,6 @@
         "id": 203,
         "name": "expressions",
         "type": "vector<Expression*>"
-      },
-      {
-        "id": 204,
-        "name": "column_index_map",
-        "type": "IndexVector<idx_t, PhysicalIndex>",
-        "default": "IndexVector<idx_t, PhysicalIndex>()",
-        "required_until": "v2.0.0"
       },
       {
         "id": 205,

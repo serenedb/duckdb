@@ -116,3 +116,11 @@ aa
 aA
 aB
 aã
+
+query IIT
+SELECT unnest({'a': 1, 'b': 2}), s FROM collate_test ORDER BY 3 COLLATE NOCASE;
+----
+1	2	a
+1	2	A
+1	2	B
+1	2	ã

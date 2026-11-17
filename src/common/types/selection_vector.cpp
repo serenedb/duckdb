@@ -3,6 +3,7 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/bswap.hpp"
 
 #include <bit>
@@ -26,11 +27,10 @@ struct BooleanSelectionTable {
 
 	constexpr BooleanSelectionTable() {
 		for (idx_t mask = 0; mask < 256; mask++) {
-			for (idx_t bit = 0; bit < 8; bit++) {
-				if (mask & (1U << bit)) {
-					positions[mask][counts[mask]++] = static_cast<sel_t>(bit);
-				}
+			for (idx_t j = 0; j < 8; j++) {
+				positions[mask][j] = SET_BIT_POSITIONS[mask][j];
 			}
+			counts[mask] = static_cast<uint8_t>(std::popcount(mask));
 		}
 	}
 };
@@ -67,11 +67,20 @@ uint8_t BooleanSelectionMask(T matches) {
 	return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
 }
 
-void WriteBooleanSelection(sel_t *result, sel_t base, uint8_t mask) {
+sel_t SelectedRow(sel_t base, sel_t position) {
+	return base + position;
+}
+
+sel_t SelectedRow(const sel_t *rows, sel_t position) {
+	return rows[position];
+}
+
+template <class T>
+void WriteBooleanSelection(sel_t *result, T base, uint8_t mask) {
 	// Stage the positions so the compiler can vectorize the writes.
 	sel_t positions[8];
 	for (idx_t j = 0; j < 8; j++) {
-		positions[j] = base + BOOLEAN_SELECTION_TABLE.positions[mask][j];
+		positions[j] = SelectedRow(base, BOOLEAN_SELECTION_TABLE.positions[mask][j]);
 	}
 	memcpy(result, positions, sizeof(positions));
 }
@@ -123,6 +132,28 @@ idx_t SelectFromBooleanInternal(T matches, idx_t count, sel_t *true_result, sel_
 	}
 	return PartitionFromBooleanLoop(matches, count, true_result, false_result, offset);
 }
+
+template <class T>
+idx_t SelectFromMaskLoop(const uint64_t *mask, idx_t count, T input, sel_t *result, bool match) {
+	const auto flip = match ? uint64_t(0) : ~uint64_t(0);
+	idx_t result_count = 0;
+	for (idx_t first = 0; first < count; first += 64) {
+		const auto rows = MinValue<idx_t>(64, count - first);
+		auto bits = (mask[first / 64] ^ flip) & (~uint64_t(0) >> (64 - rows));
+		auto base = input + UnsafeNumericCast<sel_t>(first);
+		if (UnsafeNumericCast<idx_t>(std::popcount(bits)) > SPARSE_WORD_ROWS) {
+			for (idx_t byte = 0; byte < rows / 8 && bits != 0; byte++, bits >>= 8, base += 8) {
+				const auto byte_mask = static_cast<uint8_t>(bits);
+				WriteBooleanSelection(result + result_count, base, byte_mask);
+				result_count += BOOLEAN_SELECTION_TABLE.counts[byte_mask];
+			}
+		}
+		for (; bits != 0; bits &= bits - 1) {
+			result[result_count++] = SelectedRow(base, UnsafeNumericCast<sel_t>(std::countr_zero(bits)));
+		}
+	}
+	return result_count;
+}
 } // namespace
 
 idx_t SelectionVector::SelectFromBoolean(const bool *matches, optional_ptr<const SelectionVector> match_sel,
@@ -158,25 +189,21 @@ idx_t SelectionVector::SelectFromMask(const uint64_t *mask, idx_t count, array_p
 	if (DUCKDB_UNLIKELY(count > result_sel.size())) {
 		ThrowArrayPtrSubArrayOutOfBounds(0, count, result_sel.size());
 	}
-	const auto flip = match ? uint64_t(0) : ~uint64_t(0);
-	auto result = result_sel.data();
-	idx_t result_count = 0;
-	for (idx_t first = 0; first < count; first += 64) {
-		const auto rows = MinValue<idx_t>(64, count - first);
-		auto bits = (mask[first / 64] ^ flip) & (~uint64_t(0) >> (64 - rows));
-		auto base = UnsafeNumericCast<sel_t>(offset + first);
-		if (UnsafeNumericCast<idx_t>(std::popcount(bits)) > SPARSE_WORD_ROWS) {
-			for (idx_t byte = 0; byte < rows / 8 && bits != 0; byte++, bits >>= 8, base += 8) {
-				const auto byte_mask = static_cast<uint8_t>(bits);
-				WriteBooleanSelection(result + result_count, base, byte_mask);
-				result_count += BOOLEAN_SELECTION_TABLE.counts[byte_mask];
-			}
-		}
-		for (; bits != 0; bits &= bits - 1) {
-			result[result_count++] = base + UnsafeNumericCast<sel_t>(std::countr_zero(bits));
-		}
+	return SelectFromMaskLoop(mask, count, UnsafeNumericCast<sel_t>(offset), result_sel.data(), match);
+}
+
+idx_t SelectionVector::SelectFromMask(const uint64_t *mask, idx_t count, optional_ptr<const SelectionVector> sel,
+                                      array_ptr<sel_t> result_sel, bool match) {
+	if (!sel || !sel->IsSet()) {
+		return SelectFromMask(mask, count, result_sel, match);
 	}
-	return result_count;
+	if (DUCKDB_UNLIKELY(count > result_sel.size())) {
+		ThrowArrayPtrSubArrayOutOfBounds(0, count, result_sel.size());
+	}
+	if (DUCKDB_UNLIKELY(count > sel->Capacity())) {
+		ThrowArrayPtrSubArrayOutOfBounds(0, count, sel->Capacity());
+	}
+	return SelectFromMaskLoop(mask, count, sel->data(), result_sel.data(), match);
 }
 
 // LCOV_EXCL_START

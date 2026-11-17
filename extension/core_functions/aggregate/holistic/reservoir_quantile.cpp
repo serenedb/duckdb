@@ -547,10 +547,6 @@ static void SetDecimalImplementation(BoundAggregateFunction &function, const Log
 			    AggregateFunction::UnaryAggregate<ReservoirQuantileState<bignum_t>, bignum_t, bignum_t,
 			                                      ReservoirQuantileScalarOperation>(decimal_type, decimal_type));
 			break;
-		case PhysicalType::DOUBLE:
-			// plans serialized before the bignum_t tier had a reservoir quantile aggregated wide decimals as DOUBLE
-			function.ReplaceImplementation(GetReservoirQuantileAggregateFunction(PhysicalType::DOUBLE));
-			break;
 		default:
 			throw NotImplementedException("Invalid physical type for decimal reservoir quantile");
 		}

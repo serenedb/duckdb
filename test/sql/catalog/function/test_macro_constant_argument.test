@@ -1,0 +1,103 @@
+# name: test/sql/catalog/function/test_macro_constant_argument.test
+# description: A constant argument keeps its type, and a place that needs a constant gets one
+# group: [function]
+
+require noforcestorage
+
+statement ok
+CREATE MACRO add_twice(t, x) AS t + x + x
+
+query I
+SELECT add_twice(100::TINYINT, 50 + 50)
+----
+300
+
+statement ok
+CREATE FUNCTION add_to_base(x INTEGER) RETURNS INTEGER LANGUAGE sql AS 'SELECT 30000::SMALLINT + x'
+
+query II
+SELECT add_to_base(5000 + 5000), add_to_base(10000)
+----
+40000	40000
+
+statement ok
+CREATE MACRO typed_same(x BIGINT) AS x
+
+query IT
+SELECT typed_same(40 + 2), typeof(typed_same(40 + 2))
+----
+42	BIGINT
+
+statement ok
+CREATE MACRO fill_list(l, x) AS list_transform(l, lambda y: x)
+
+query I
+SELECT fill_list([1, 2], 1 + 1)
+----
+[2, 2]
+
+statement ok
+CREATE MACRO format_twice(d, f) AS strftime(d, f) || strftime(d, f)
+
+query T
+SELECT format_twice(DATE '2024-03-05', '%Y' || '-%m')
+----
+2024-032024-03
+
+statement ok
+CREATE MACRO first_total(n) AS (SELECT sum(i) FROM (SELECT i FROM range(10) t(i) ORDER BY i LIMIT n))
+
+query II
+SELECT first_total(1 + 2), first_total((SELECT 3))
+----
+3	3
+
+statement ok
+CREATE MACRO first_rows(n) AS TABLE SELECT i FROM range(10) t(i) ORDER BY i LIMIT n
+
+query I
+SELECT * FROM first_rows(1 + 1)
+----
+0
+1
+
+query I
+SELECT * FROM first_rows((SELECT 2))
+----
+0
+1
+
+statement ok
+CREATE MACRO count_generated(n) AS (SELECT count(*) FROM range(n))
+
+query II
+SELECT count_generated(2 + 2), count_generated((SELECT 4))
+----
+4	4
+
+statement ok
+CREATE MACRO count_repeated(n) AS (SELECT count(*) FROM repeat(0, n))
+
+query I
+SELECT count_repeated(1 + 2)
+----
+3
+
+statement ok
+CREATE MACRO rows_below(n) AS TABLE SELECT i FROM range(n) t(i) WHERE i < n
+
+query I
+SELECT * FROM rows_below(1 + 1)
+----
+0
+1
+
+require json
+
+statement ok
+CREATE MACRO describe_variant(v) AS CASE WHEN v IS NULL THEN 'none' ELSE v::VARCHAR END
+
+query T
+SELECT describe_variant('{"": 1, "b": 2}'::JSON::VARIANT)
+----
+{'': 1, 'b': 2}

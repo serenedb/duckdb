@@ -152,12 +152,19 @@ Value VariadicTypeValue(const FunctionSignature &signature) {
 	return variadic ? Value(variadic->GetType().ToString()) : Value();
 }
 
+static Value MacroReturnTypeValue(const MacroFunction &macro) {
+	if (macro.type != MacroType::SCALAR_MACRO || macro.return_types.empty()) {
+		return Value();
+	}
+	return Value(macro.ResultType().ToString());
+}
+
 struct ScalarFunctionExtractor {
 	static idx_t FunctionCount(ScalarFunctionCatalogEntry &entry) {
 		return entry.functions.Size();
 	}
 
-	static Value GetFunctionType() {
+	static Value GetFunctionType(ScalarFunctionCatalogEntry &entry, idx_t offset) {
 		return Value("scalar");
 	}
 
@@ -220,7 +227,7 @@ struct WindowFunctionExtractor {
 		return entry.functions.Size();
 	}
 
-	static Value GetFunctionType() {
+	static Value GetFunctionType(WindowFunctionCatalogEntry &entry, idx_t offset) {
 		return Value("window");
 	}
 
@@ -282,7 +289,7 @@ struct AggregateFunctionExtractor {
 		return entry.functions.Size();
 	}
 
-	static Value GetFunctionType() {
+	static Value GetFunctionType(AggregateFunctionCatalogEntry &entry, idx_t offset) {
 		return Value("aggregate");
 	}
 
@@ -345,16 +352,12 @@ struct MacroExtractor {
 		return entry.macros.size();
 	}
 
-	static Value GetFunctionType() {
-		return Value("macro");
+	static Value GetFunctionType(ScalarMacroCatalogEntry &entry, idx_t offset) {
+		return Value(entry.macros[offset]->type == MacroType::TABLE_MACRO ? "table_macro" : "macro");
 	}
 
 	static Value GetReturnType(ScalarMacroCatalogEntry &entry, idx_t offset) {
-		auto &macro_entry = *entry.macros[offset];
-		if (macro_entry.return_type.id() != LogicalTypeId::UNKNOWN) {
-			return Value(macro_entry.return_type.ToString());
-		}
-		return Value();
+		return MacroReturnTypeValue(*entry.macros[offset]);
 	}
 
 	static vector<Value> GetParameters(ScalarMacroCatalogEntry &entry, idx_t offset) {
@@ -393,9 +396,10 @@ struct MacroExtractor {
 
 	static Value GetMacroDefinition(ScalarMacroCatalogEntry &entry, idx_t offset) {
 		auto &macro_entry = *entry.macros[offset];
-		D_ASSERT(macro_entry.type == MacroType::SCALAR_MACRO);
-		auto &func = macro_entry.Cast<ScalarMacroFunction>();
-		return func.expression->ToString();
+		if (macro_entry.type == MacroType::TABLE_MACRO) {
+			return macro_entry.Cast<TableMacroFunction>().query_node->ToString();
+		}
+		return macro_entry.Cast<ScalarMacroFunction>().expression->ToString();
 	}
 
 	static Value IsVolatile(ScalarMacroCatalogEntry &entry, idx_t offset) {
@@ -412,12 +416,12 @@ struct TableMacroExtractor {
 		return entry.macros.size();
 	}
 
-	static Value GetFunctionType() {
-		return Value("table_macro");
+	static Value GetFunctionType(TableMacroCatalogEntry &entry, idx_t offset) {
+		return Value(entry.macros[offset]->type == MacroType::TABLE_MACRO ? "table_macro" : "macro");
 	}
 
 	static Value GetReturnType(TableMacroCatalogEntry &entry, idx_t offset) {
-		return Value();
+		return MacroReturnTypeValue(*entry.macros[offset]);
 	}
 
 	static vector<Value> GetParameters(TableMacroCatalogEntry &entry, idx_t offset) {
@@ -457,10 +461,9 @@ struct TableMacroExtractor {
 	static Value GetMacroDefinition(TableMacroCatalogEntry &entry, idx_t offset) {
 		auto &macro_entry = *entry.macros[offset];
 		if (macro_entry.type == MacroType::TABLE_MACRO) {
-			auto &func = macro_entry.Cast<TableMacroFunction>();
-			return func.query_node->ToString();
+			return macro_entry.Cast<TableMacroFunction>().query_node->ToString();
 		}
-		return Value();
+		return macro_entry.Cast<ScalarMacroFunction>().expression->ToString();
 	}
 
 	static Value IsVolatile(TableMacroCatalogEntry &entry, idx_t offset) {
@@ -488,7 +491,7 @@ struct TableFunctionExtractor {
 		return entry.functions.Size();
 	}
 
-	static Value GetFunctionType() {
+	static Value GetFunctionType(TableFunctionCatalogEntry &entry, idx_t offset) {
 		return Value("table");
 	}
 
@@ -555,7 +558,7 @@ struct PragmaFunctionExtractor {
 		return entry.functions.Size();
 	}
 
-	static Value GetFunctionType() {
+	static Value GetFunctionType(PragmaFunctionCatalogEntry &entry, idx_t offset) {
 		return Value("pragma");
 	}
 
@@ -640,7 +643,7 @@ static Value GetParameterNames(CatalogEntry &entry, idx_t function_idx, Function
 			if (param_idx < function_description.parameter_names.size()) {
 				parameter_names.emplace_back(function_description.parameter_names[param_idx]);
 			} else {
-				parameter_names.emplace_back("col" + to_string(param_idx));
+				parameter_names.emplace_back("column" + to_string(param_idx + 1));
 			}
 		}
 	}
@@ -724,7 +727,7 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 	    function.alias_of.empty() || function.alias_of == function.name ? Value() : Value(function.alias_of));
 
 	// function_type, LogicalType::VARCHAR
-	output.data[col++].Append(Value(OP::GetFunctionType()));
+	output.data[col++].Append(Value(OP::GetFunctionType(function, function_idx)));
 
 	// function_description, LogicalType::VARCHAR
 	output.data[col++].Append(function_description.description.empty() ? Value()

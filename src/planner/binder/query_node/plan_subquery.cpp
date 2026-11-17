@@ -47,10 +47,12 @@ static bool PlanReturnsExactlyOneRow(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		auto &aggr = op.Cast<LogicalAggregate>();
-		return aggr.groups.empty() && aggr.grouping_sets.empty() && aggr.grouping_functions.empty();
+		return aggr.groups.empty() && aggr.grouping_sets.size() <= 1 && aggr.grouping_functions.empty();
 	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 		return true;
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		return op.Cast<LogicalExpressionGet>().expressions.size() == 1 && PlanReturnsExactlyOneRow(*op.children[0]);
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		auto &limit = op.Cast<LogicalLimit>();
 		if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE || limit.limit_val.GetConstantValue() != 1) {
@@ -404,8 +406,11 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 			JoinCondition cond(std::move(expr.GetChildrenMutable()[0]), std::move(struct_expr), expr.ComparisonType());
 
 			// push collations
-			ExpressionBinder::PushCollation(binder.context, cond.LeftReference(), cond.GetLHS().GetReturnType());
-			ExpressionBinder::PushCollation(binder.context, cond.RightReference(), cond.GetRHS().GetReturnType());
+			const auto collation_type = ExpressionBinder::ComparisonCollationType(cond.GetComparisonType());
+			ExpressionBinder::PushCollation(binder.context, cond.LeftReference(), cond.GetLHS().GetReturnType(),
+			                                collation_type);
+			ExpressionBinder::PushCollation(binder.context, cond.RightReference(), cond.GetRHS().GetReturnType(),
+			                                collation_type);
 
 			join->conditions.push_back(std::move(cond));
 		} else {
@@ -420,8 +425,9 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 				                   expr.ComparisonType());
 
 				// push collations
-				ExpressionBinder::PushCollation(binder.context, cond.LeftReference(), compare_type);
-				ExpressionBinder::PushCollation(binder.context, cond.RightReference(), compare_type);
+				const auto collation_type = ExpressionBinder::ComparisonCollationType(cond.GetComparisonType());
+				ExpressionBinder::PushCollation(binder.context, cond.LeftReference(), compare_type, collation_type);
+				ExpressionBinder::PushCollation(binder.context, cond.RightReference(), compare_type, collation_type);
 
 				join->conditions.push_back(std::move(cond));
 			}
@@ -495,7 +501,7 @@ static unique_ptr<Expression> PlanCorrelatedSubquery(Binder &binder, BoundSubque
 	// Preserve the existing duplicate-elimination path for deterministic ANY queries. Volatile ANY queries require
 	// row identity for the same reason as other correlated subqueries: sharing one result between equal outer values
 	// changes their evaluation cardinality.
-	const bool plan_is_volatile = HasVolatileExpressionsIgnoringError(*plan);
+	const bool plan_is_volatile = !expr.IsCorrelated() || HasVolatileExpressionsIgnoringError(*plan);
 	bool perform_delim = expr.GetSubqueryType() == SubqueryType::ANY && !plan_is_volatile
 	                         ? true
 	                         : PerformDuplicateElimination(binder, correlated_columns, plan_is_volatile);
@@ -591,8 +597,9 @@ static unique_ptr<Expression> PlanCorrelatedSubquery(Binder &binder, BoundSubque
 		auto &compare_type = expr.GetChildTargets()[0];
 		auto right_expr = BoundCastExpression::AddCastToType(
 		    binder.context, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[0]), compare_type);
-		ExpressionBinder::PushCollation(binder.context, left_expr, compare_type);
-		ExpressionBinder::PushCollation(binder.context, right_expr, compare_type);
+		const auto collation_type = ExpressionBinder::ComparisonCollationType(expr.ComparisonType());
+		ExpressionBinder::PushCollation(binder.context, left_expr, compare_type, collation_type);
+		ExpressionBinder::PushCollation(binder.context, right_expr, compare_type, collation_type);
 		delim_join->condition =
 		    BoundComparisonExpression::Create(expr.ComparisonType(), std::move(left_expr), std::move(right_expr));
 
@@ -1281,9 +1288,12 @@ unique_ptr<Expression> Binder::PlanSubquery(BoundSubqueryExpression &expr, uniqu
 
 	// now we actually flatten the subquery
 	auto plan = std::move(subquery_root);
+	if (plan->HasSideEffects() && (expr.IsCorrelated() || !PlanReturnsExactlyOneRow(*root))) {
+		throw BinderException("A function whose body modifies data cannot be called for each row of a query");
+	}
 
 	unique_ptr<Expression> result_expression;
-	if (!expr.IsCorrelated()) {
+	if (!expr.IsCorrelated() && !(expr.IsPerCall() && plan->HasVolatileExpressions())) {
 		result_expression = PlanUncorrelatedSubquery(*this, expr, root, std::move(plan));
 	} else {
 		result_expression = PlanCorrelatedSubquery(*this, expr, root, std::move(plan));
@@ -1319,6 +1329,9 @@ unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> 
 		if (condition->HasSubquery()) {
 			throw BinderException(*condition, "Subqueries are not supported in LATERAL join conditions");
 		}
+	}
+	if (right->HasSideEffects()) {
+		throw BinderException("A function whose body modifies data cannot be called for each row of a query");
 	}
 
 	auto perform_delim = PerformDuplicateElimination(*this, correlated, HasVolatileExpressionsIgnoringError(*right));

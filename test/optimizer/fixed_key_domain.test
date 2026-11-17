@@ -36,7 +36,7 @@ NULL	11	2
 query II rowsort
 SELECT d.k, a.s
 FROM (SELECT k AS renamed, sum(v) s FROM fact GROUP BY k) a
-JOIN (SELECT col0 AS k FROM (VALUES (1), (2), (2), (NULL))) d
+JOIN (SELECT column1 AS k FROM (VALUES (1), (2), (2), (NULL))) d
 ON a.renamed=d.k;
 ----
 1	45010

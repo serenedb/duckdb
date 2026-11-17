@@ -1,5 +1,5 @@
 # name: test/sql/catalog/function/test_macro_parameter_in_table_ref.test
-# description: Macro parameters are substituted in the expressions of NEAREST joins, PIVOT and MATCH_RECOGNIZE inputs
+# description: Macro parameters are substituted in NEAREST joins, PIVOT, UNPIVOT, MATCH_RECOGNIZE and star patterns
 # group: [function]
 
 # temporary macros, since NEAREST BY cannot be written to storage versions before v2.0.0
@@ -51,3 +51,64 @@ query I
 FROM tm_mr(4);
 ----
 4
+
+statement ok
+CREATE TEMP TABLE sales AS SELECT * FROM (VALUES (1, 'u', 10), (1, 'v', 20), (2, 'u', 30)) s(a, b, v);
+
+statement ok
+CREATE TEMP MACRO tm_pivot_value(tbl, x) AS TABLE SELECT * FROM query_table(tbl) PIVOT (sum(v) FOR (a, b) IN ((x, 'u')));
+
+query I
+FROM tm_pivot_value('sales', 2);
+----
+30
+
+statement ok
+CREATE TEMP MACRO m_pivot_value(tbl, x) AS (SELECT * FROM query_table(tbl) PIVOT (sum(v) FOR (a, b) IN ((x, 'u'))));
+
+query II
+SELECT m_pivot_value('sales', 2), m_pivot_value('sales', 1 + 1);
+----
+30	30
+
+statement ok
+CREATE TEMP MACRO tm_unpivot(tbl, c) AS TABLE SELECT name, value FROM query_table(tbl) UNPIVOT (value FOR name IN (c));
+
+query TI
+FROM tm_unpivot('sales', v) ORDER BY value;
+----
+v	10
+v	20
+v	30
+
+statement ok
+CREATE TEMP MACRO tm_rising(tbl, n) AS TABLE SELECT c FROM query_table(tbl) MATCH_RECOGNIZE(ORDER BY v MEASURES count(*) AS c PATTERN (A+) DEFINE A AS v > PREV(v, n));
+
+query I
+FROM tm_rising('sales', 1);
+----
+2
+
+query I
+FROM tm_rising('sales', 2);
+----
+1
+
+statement ok
+CREATE TEMP TABLE measurements AS SELECT 1 AS a1, 2 AS a2, 3 AS b1;
+
+statement ok
+CREATE TEMP MACRO tm_like(tbl, p) AS TABLE SELECT * LIKE p FROM query_table(tbl);
+
+query II
+FROM tm_like('measurements', 'a%');
+----
+1	2
+
+statement ok
+CREATE TEMP MACRO tm_similar_to(tbl, p) AS TABLE SELECT * SIMILAR TO p FROM query_table(tbl);
+
+query II
+FROM tm_similar_to('measurements', 'a[0-9]');
+----
+1	2

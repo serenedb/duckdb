@@ -431,6 +431,19 @@ static unique_ptr<WindowExpression> BuildWindowTemplate(const MatchRecognizeConf
 	return window_template;
 }
 
+static void MaterializeNavigationOffsets(ExpressionBinder &binder, unique_ptr<ParsedExpression> &expr) {
+	if (expr->GetExpressionType() == ExpressionType::FUNCTION) {
+		auto &function = expr->Cast<FunctionExpression>();
+		const auto name = StringUtil::Upper(function.FunctionName().GetIdentifierName());
+		if (function.GetArguments().size() == 2 &&
+		    (name == "FIRST" || name == "LAST" || name == "PREV" || name == "NEXT")) {
+			binder.MaterializeMacroParameters(function.GetArgumentsMutable()[1].GetExpressionMutable());
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<ParsedExpression> &child) { MaterializeNavigationOffsets(binder, child); });
+}
+
 //! Rewrite every reference that means something to the input into one of the projection over it
 static void HoistClauseReferences(MatchRecognizeConfig &config, const MatchRecognizeSymbols &symbols,
                                   HoistedInputRefs &input_refs) {
@@ -962,6 +975,13 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 	ValidateClauses(*ref.config, symbols, has_exclusion);
 
 	const auto reported = CollectReportedNames(*ref.config, input_column_names);
+	ExpressionBinder parameter_binder(*this, context);
+	for (auto &expr : ref.config->defines_expression_list) {
+		MaterializeNavigationOffsets(parameter_binder, expr);
+	}
+	for (auto &expr : ref.config->measures_expression_list) {
+		MaterializeNavigationOffsets(parameter_binder, expr);
+	}
 	HoistClauseReferences(*ref.config, symbols, input_refs);
 
 	// The hoisted references sit in a projection of their own, so the navigation windows a DEFINE turns
