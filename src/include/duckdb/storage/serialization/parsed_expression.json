@@ -179,6 +179,12 @@
         "id": 200,
         "name": "column_names",
         "type": "vector<Identifier>"
+      },
+      {
+        "name": "macro_parameter",
+        "type": "optional_idx",
+        "serialize_skip": true,
+        "hash_skip": true
       }
     ]
   },
@@ -322,6 +328,15 @@
         "equals_skip": true,
         "accessor_mut": "IsOperatorMutable()",
         "accessor": "IsOperator()"
+      },
+      {
+        "id": 16584,
+        "name": "from_operator",
+        "type": "bool",
+        "version": "serenedb_v1",
+        "equals_skip": true,
+        "accessor_mut": "FromOperatorMutable()",
+        "accessor": "IsFromOperator()"
       },
       {
         "id": 207,
@@ -512,6 +527,12 @@
         "id": 203,
         "name": "comparison_type",
         "type": "ExpressionType"
+      },
+      {
+        "name": "per_call",
+        "type": "bool",
+        "serialize_skip": true,
+        "hash_skip": true
       }
     ]
   },
@@ -678,6 +699,14 @@
         "serialize_condition": "qualified_name.Path().size() > 3",
         "deserialize_default": "QualifiedName()",
         "deserialize_skip_assign": true
+      },
+      {
+        "id": 16584,
+        "name": "bound_type",
+        "type": "LogicalType",
+        "version": "serenedb_v1",
+        "default": "LogicalType::INVALID",
+        "hash_skip": true
       }
     ],
     "finalize_deserialization": [

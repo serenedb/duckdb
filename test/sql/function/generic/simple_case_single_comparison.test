@@ -1,0 +1,144 @@
+# name: test/sql/function/generic/simple_case_single_comparison.test
+# description: A simple CASE with a single comparison keeps its operand and compares it as a value
+# group: [generic]
+
+load {TEST_DIR}/case_single_v21.db readwrite v2.1.0
+
+statement ok
+CREATE MACRO pick_row(p) AS CASE p WHEN ROW(1, NULL::INTEGER) THEN 'eq' ELSE 'ne' END
+
+statement ok
+CREATE VIEW single AS SELECT CASE i WHEN 1 THEN 'one' ELSE 'other' END AS v FROM range(3) t(i)
+
+statement ok
+CREATE TABLE defaulted(i INTEGER, v VARCHAR DEFAULT CASE 1 WHEN 1 THEN 'one' END)
+
+statement ok
+CREATE SEQUENCE calls
+
+query T
+SELECT CASE nextval('calls') WHEN 1 THEN 'one' ELSE 'other' END
+----
+one
+
+query T
+SELECT CASE (SELECT nextval('calls')) WHEN 2 THEN 'two' ELSE 'other' END
+----
+two
+
+query I
+SELECT currval('calls')
+----
+2
+
+query T
+SELECT CASE WHEN i = 0 THEN 'zero' ELSE CASE i WHEN 1 THEN 'one' ELSE 'other' END END FROM range(3) t(i) ORDER BY i
+----
+zero
+one
+other
+
+statement ok
+PREPARE pick AS SELECT CASE $1 WHEN 1 THEN 'one' ELSE 'other' END
+
+query T
+EXECUTE pick(1)
+----
+one
+
+query TI
+SELECT CASE i WHEN 1 THEN 'one' ELSE 'other' END AS k, count(*) FROM range(3) t(i)
+GROUP BY CASE i WHEN 1 THEN 'one' ELSE 'other' END ORDER BY k
+----
+one	1
+other	2
+
+query TI
+SELECT CASE WHEN i = 1 THEN 'one' ELSE 'other' END AS k, count(*) FROM range(3) t(i)
+GROUP BY CASE i WHEN 1 THEN 'one' ELSE 'other' END ORDER BY k
+----
+one	1
+other	2
+
+query TI
+SELECT CASE i WHEN 1 THEN 'one' ELSE 'other' END AS k, count(*) FROM range(3) t(i) GROUP BY i = 1 ORDER BY k
+----
+one	1
+other	2
+
+query TI
+SELECT CASE i WHEN 1 THEN 'one' ELSE 'other' END AS k, count(*) FROM range(3) t(i) GROUP BY i ORDER BY k
+----
+one	1
+other	1
+other	1
+
+statement error
+SELECT CASE i WHEN 1 THEN 'one' ELSE 'other' END FROM range(3) t(i), range(3) u(j) GROUP BY CASE j WHEN 1 THEN 'one' ELSE 'other' END
+----
+must appear in the GROUP BY clause
+
+query TT
+SELECT pick_row(ROW(1, NULL::INTEGER)), pick_row(ROW(1, 2))
+----
+eq	ne
+
+restart
+
+query TT
+SELECT pick_row(ROW(1, NULL::INTEGER)), pick_row(ROW(1, 2))
+----
+eq	ne
+
+query T
+SELECT v FROM single ORDER BY v
+----
+one
+other
+other
+
+statement ok
+INSERT INTO defaulted(i) VALUES (1)
+
+query IT
+SELECT * FROM defaulted
+----
+1	one
+
+query I
+SELECT macro_definition LIKE 'CASE (p) WHEN (%) THEN (''eq'') ELSE ''ne'' END' FROM duckdb_functions()
+WHERE function_name = 'pick_row'
+----
+true
+
+query I
+SELECT sql LIKE '%CASE (i) WHEN (1) THEN (''one'') ELSE ''other'' END%' FROM duckdb_views() WHERE view_name = 'single'
+----
+true
+
+statement ok
+ATTACH '{TEST_DIR}/case_single_v20.db' AS legacy (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE MACRO legacy.pick_row(p) AS CASE p WHEN ROW(1, NULL::INTEGER) THEN 'eq' ELSE 'ne' END
+
+statement ok
+CREATE MACRO legacy.pick(p) AS CASE p WHEN 1 THEN 'one' ELSE 'other' END
+
+statement ok
+DETACH legacy
+
+statement ok
+ATTACH '{TEST_DIR}/case_single_v20.db' AS legacy
+
+query TTTT
+SELECT legacy.pick_row(ROW(1, NULL::INTEGER)), legacy.pick_row(ROW(1, 2)), legacy.pick(1), legacy.pick(2)
+----
+eq	ne	one	other
+
+query TI
+SELECT function_name, macro_definition LIKE '%(p IS NOT DISTINCT FROM %' FROM duckdb_functions()
+WHERE database_name = 'legacy' AND function_name LIKE 'pick%' ORDER BY function_name
+----
+pick	false
+pick_row	true

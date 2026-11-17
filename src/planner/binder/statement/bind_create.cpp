@@ -257,7 +257,7 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 	auto resolved = ResolveCatalog(retriever, name, false);
 	auto &path = resolved.Path();
 	if (path.size() < 2) {
-		throw InternalException("Binder::BindTableName called with an empty name");
+		throw ParserException("invalid name syntax");
 	}
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 	if (schema_path.size() <= 1) {
@@ -301,8 +301,15 @@ void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 		throw BinderException("Temporary schemas are not supported");
 	}
 	// the qualified name carries the dotted path with the new schema as the last component; resolve its leading
-	// component into a catalog (prepending the default catalog when it is a schema)
-	info.SetQualifiedName(ResolveCatalog(context, info.GetQualifiedName()));
+	// component into a catalog (prepending the default catalog when it is a schema). A lone name is the new schema
+	// itself, never a catalog.
+	auto &path = info.GetQualifiedName().Path();
+	if (path.size() == 2) {
+		info.SetQualifiedName(
+		    QualifiedName(vector<Identifier> {DatabaseManager::GetDefaultDatabase(context), path[0]}, Identifier()));
+	} else {
+		info.SetQualifiedName(ResolveCatalog(context, info.GetQualifiedName()));
+	}
 
 	auto &resolved_catalog = Catalog::GetCatalog(context, info.SchemaCatalog());
 	resolved_catalog.CheckNestedSchemaSupport(info.GetQualifiedName(), CatalogType::SCHEMA_ENTRY);
@@ -416,7 +423,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {
 	bool uses_returns = false;
 	for (auto &member : info.macros) {
-		if (member->return_type.id() != LogicalTypeId::UNKNOWN) {
+		if (!member->return_types.empty()) {
 			uses_returns = true;
 			break;
 		}
@@ -430,7 +437,7 @@ void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &i
 	}
 	auto &storage_manager = attached.GetStorageManager();
 	if (!info.temporary && !attached.IsTemporary() && !storage_manager.InMemory() &&
-	    storage_manager.GetStorageVersion() < StorageVersion::V2_1_0) {
+	    storage_manager.GetStorageVersion() < StorageVersion::SDB_V1) {
 		string msg = "Macros with a declared RETURNS type are only supported for storage versions v2.1.0 and higher.\n";
 		msg += "Use an in-memory database, ATTACH with (STORAGE_VERSION v2.1.0), or create a TEMP macro";
 		throw BinderException(msg);
@@ -545,11 +552,6 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			default_values[param_name] = std::move(default_val);
 		}
 
-		// Resolve a user type in the declared return type
-		if (function->return_type.id() == LogicalTypeId::UNBOUND) {
-			BindLogicalType(function->return_type);
-		}
-
 		// Resolve any user type arguments
 		for (idx_t param_idx = 0; param_idx < function->types.size(); param_idx++) {
 			auto &type = function->types[param_idx];
@@ -576,6 +578,11 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 		}
 
+		// Resolve the declared return types
+		for (auto &return_type : function->return_types) {
+			BindLogicalType(return_type);
+		}
+
 		if (!info.temporary && attached.HasStorageManager()) {
 			// the parameter, default and return types are written to the catalog, and the stored expressions may cast
 			auto &storage_manager = attached.GetStorageManager();
@@ -585,7 +592,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			for (const auto &default_value : default_values) {
 				storage_manager.CheckDecimalWidthIsSupported(default_value.second.type());
 			}
-			storage_manager.CheckDecimalWidthIsSupported(function->return_type);
+			for (const auto &type : function->return_types) {
+				storage_manager.CheckDecimalWidthIsSupported(type);
+			}
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionDecimalsAreSupported(*default_parameter.second);
 			}
@@ -597,7 +606,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			for (const auto &type : function->types) {
 				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro parameters");
 			}
-			storage_manager.CheckEmptyMemberNamesAreSupported(function->return_type, "macro return types");
+			for (const auto &type : function->return_types) {
+				storage_manager.CheckEmptyMemberNamesAreSupported(type, "macro return types");
+			}
 			for (auto &default_parameter : function->default_parameters) {
 				storage_manager.CheckExpressionEmptyMemberNamesAreSupported(*default_parameter.second);
 			}
@@ -641,6 +652,13 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		// bind it to verify the function was defined correctly
 		ErrorData error;
+		auto types_compatible = [&](const LogicalType &actual, const LogicalType &expected) -> bool {
+			if (actual.id() == LogicalTypeId::UNKNOWN || !MacroFunction::ResultNeedsCast(actual, expected)) {
+				return true;
+			}
+			GetCastFunctionInput input(context);
+			return !CastFunctionSet::Get(context).GetCastFunction(actual, expected, input).IsNullCast();
+		};
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;
 			SelectBinder binder(*this, context, sel_node);
@@ -652,10 +670,73 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
 			ExpressionBinder::QualifyColumnNames(*this, expression);
 			try {
+				auto &ret_types = function->return_types;
+				// PG-compat: RETURNS VOID functions evaluate to a single NULL row
+				// regardless of body. Replace the stored body with a NULL constant
+				// so downstream macro expansion can't trip over the body's actual
+				// shape (e.g. multiple-column SELECTs).
+				if (ret_types.size() == 1 && ret_types[0].id() == LogicalTypeId::SQLNULL &&
+				    ret_types[0].GetAlias() == "void") {
+					function->Cast<ScalarMacroFunction>().expression = ConstantExpression::Null();
+					expression = function->Cast<ScalarMacroFunction>().expression->Copy();
+				}
+				// Scalar RETURNS with BEGIN ATOMIC/AS $$ SELECT $$ body was
+				// converted to ScalarMacroFunction wrapping a SubqueryExpression.
+				// Validate the inner SELECT against the declared RETURNS type by
+				// binding it as a query node first (yields clean PG-style errors
+				// instead of DuckDB's generic subquery errors).
+				if (!ret_types.empty() && expression->GetExpressionClass() == ExpressionClass::SUBQUERY) {
+					auto &sub_expr = expression->Cast<SubqueryExpression>();
+					if (sub_expr.Subquery() && sub_expr.Subquery()->node) {
+						auto dummy_binder = CreateBinder(context, this);
+						if (should_create_dependencies) {
+							dummy_binder->SetCatalogLookupCallback(binder_callback);
+						}
+						auto query_node = sub_expr.Subquery()->node->Copy();
+						ParsedExpressionIterator::EnumerateQueryNodeChildren(
+						    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
+							    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
+						    });
+						auto bound = dummy_binder->Bind(*query_node);
+						auto &resolved = ret_types[0];
+						const bool is_void_return =
+						    resolved.id() == LogicalTypeId::SQLNULL && resolved.GetAlias() == "void";
+						if (!is_void_return) {
+							if (!bound.types.empty() && !types_compatible(bound.types[0], resolved)) {
+								throw BinderException("return type mismatch in function declared to return %s\n"
+								                      "DETAIL: Actual return type is %s.",
+								                      StringUtil::Lower(resolved.ToString()),
+								                      StringUtil::Lower(bound.types[0].ToString()));
+							}
+							if (bound.types.size() != 1) {
+								throw BinderException("return type mismatch in function declared to return %s\n"
+								                      "DETAIL: Final statement must return exactly one column.",
+								                      StringUtil::Lower(resolved.ToString()));
+							}
+						}
+					}
+				}
+
 				auto bind_result = binder.Bind(expression, 0, false);
 				if (bind_result.HasError()) {
 					error = std::move(bind_result.error);
 					error.Throw();
+				}
+				// Validate scalar RETURN expr (non-subquery body).
+				if (!ret_types.empty() && bind_result.expression) {
+					auto &resolved = ret_types[0];
+					auto &actual = bind_result.expression->GetReturnType();
+					if (!types_compatible(actual, resolved)) {
+						throw BinderException("return type mismatch in function declared to return %s\n"
+						                      "DETAIL: Actual return type is %s.",
+						                      StringUtil::Lower(resolved.ToString()),
+						                      StringUtil::Lower(actual.ToString()));
+					}
+					if (ret_types.size() != 1) {
+						throw BinderException("return type mismatch in function declared to return %s\n"
+						                      "DETAIL: Final statement must return exactly one column.",
+						                      StringUtil::Lower(resolved.ToString()));
+					}
 				}
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
@@ -674,7 +755,53 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 				    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
 			    });
 			try {
-				dummy_binder->Bind(*query_node);
+				auto bound = dummy_binder->Bind(*query_node);
+
+				// Validate declared return types against actual query output.
+				auto &declared = function->return_types;
+				if (!declared.empty() && bound.types.size() > 0) {
+					// is_scalar: RETURNS <type> (single scalar return, stored as TABLE_MACRO)
+					bool is_scalar = declared.size() == 1 && info.type == CatalogType::TABLE_MACRO_ENTRY;
+					bool is_table = declared.size() > 1 || (declared.size() == 1 && !is_scalar);
+
+					// PG-compat: RETURNS VOID accepts any body shape (PG discards the
+					// result and emits a single NULL row).
+					const bool is_void_return =
+					    is_scalar && declared[0].id() == LogicalTypeId::SQLNULL && declared[0].GetAlias() == "void";
+					// PG checks per-column types first (up to min columns),
+					// then reports column count mismatch.
+					const auto check_count = MinValue(bound.types.size(), declared.size());
+					if (is_scalar && !is_void_return) {
+						if (check_count >= 1 && !types_compatible(bound.types[0], declared[0])) {
+							throw BinderException("return type mismatch in function declared to return %s\n"
+							                      "DETAIL: Actual return type is %s.",
+							                      StringUtil::Lower(declared[0].ToString()),
+							                      StringUtil::Lower(bound.types[0].ToString()));
+						}
+						if (bound.types.size() != 1) {
+							throw BinderException("return type mismatch in function declared to return %s\n"
+							                      "DETAIL: Final statement must return exactly one column.",
+							                      StringUtil::Lower(declared[0].ToString()));
+						}
+					} else if (is_table) {
+						for (idx_t i = 0; i < check_count; i++) {
+							if (!types_compatible(bound.types[i], declared[i])) {
+								throw BinderException("return type mismatch in function declared to return record\n"
+								                      "DETAIL: Final statement returns %s instead of %s at column %d.",
+								                      StringUtil::Lower(bound.types[i].ToString()),
+								                      StringUtil::Lower(declared[i].ToString()), i + 1);
+							}
+						}
+						if (bound.types.size() > declared.size()) {
+							throw BinderException("return type mismatch in function declared to return record\n"
+							                      "DETAIL: Final statement returns too many columns.");
+						}
+						if (bound.types.size() < declared.size()) {
+							throw BinderException("return type mismatch in function declared to return record\n"
+							                      "DETAIL: Final statement returns too few columns.");
+						}
+					}
+				}
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
 			}

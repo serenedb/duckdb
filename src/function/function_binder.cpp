@@ -12,6 +12,7 @@
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast_rules.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/type_constructor.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -115,8 +116,8 @@ vector<pair<Identifier, LogicalType>> FunctionCallArguments::GetNamedTypes() con
 	return result;
 }
 
-static int64_t ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
-                                const LogicalType &target) {
+int64_t FunctionBinder::ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
+                                         const LogicalType &target) {
 	if (context) {
 		return CastFunctionSet::ImplicitCastCost(*context, source, target);
 	}
@@ -527,9 +528,151 @@ FunctionBinder::MatchOverload(optional_ptr<ClientContext> context, idx_t overloa
 	return binding;
 }
 
+//! A list of an aliased type, at any depth
+static bool IsAliasedList(const LogicalType &type) {
+	if (type.id() != LogicalTypeId::LIST || !type.HasParameters()) {
+		return false;
+	}
+	auto &element = ListType::GetChildType(type);
+	return element.HasAlias() || IsAliasedList(element);
+}
+
+static bool IsAliasedArgument(const LogicalType &argument) {
+	return argument.HasAlias() || IsAliasedList(argument);
+}
+
+//! An argument prices a type-scoped signature when it is of one of the signature's types, or when it is a list of an
+//! aliased type that casts to one implicitly
+static bool IsParameterType(optional_ptr<ClientContext> context, const FunctionSignature &signature,
+                            const LogicalType &argument) {
+	if (!IsAliasedArgument(argument)) {
+		return false;
+	}
+	const bool list = !argument.HasAlias();
+	for (auto &parameter : signature.GetParameters()) {
+		auto &type = parameter.GetType();
+		if (type == argument) {
+			return true;
+		}
+		if (list && type.HasAlias() && FunctionBinder::ImplicitCastCost(context, argument, type) >= 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool HasAliasedArgument(const FunctionCallArguments &call) {
+	for (idx_t i = 0; i < call.GetArgumentCount(); i++) {
+		if (IsAliasedArgument(call.GetArgument(i).type)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool IsPriced(optional_ptr<ClientContext> context, const FunctionSignature &signature, bool aliased_argument,
+                     const FunctionCallArguments &call) {
+	if (!signature.IsTypeScoped()) {
+		return true;
+	}
+	if (!aliased_argument) {
+		return false;
+	}
+	for (idx_t i = 0; i < call.GetArgumentCount(); i++) {
+		if (IsParameterType(context, signature, call.GetArgument(i).type)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+optional_idx FunctionBinder::CheapestCandidate(optional_ptr<ClientContext> context,
+                                               const vector<FunctionBinding> &candidates,
+                                               const FunctionCallArguments &call,
+                                               optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+	optional_idx cheapest;
+	idx_t lowest_cost = NumericLimits<idx_t>::Maximum();
+	bool tied = false;
+	for (idx_t i = 0; i < candidates.size(); i++) {
+		auto match =
+		    MatchOverload(context, candidates[i].overload, candidates[i].function, call, false, decimal_width_limit);
+		auto binding = std::get_if<FunctionBinding>(&match);
+		if (!binding || binding->cost > lowest_cost) {
+			continue;
+		}
+		tied = binding->cost == lowest_cost;
+		if (!tied) {
+			lowest_cost = binding->cost;
+			cheapest = i;
+		}
+	}
+	return tied ? optional_idx() : cheapest;
+}
+
+optional_idx FunctionBinder::SelectForUnknownArguments(optional_ptr<ClientContext> context,
+                                                       const vector<FunctionBinding> &candidates,
+                                                       const FunctionCallArguments &call,
+                                                       optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+	const auto arguments = call.GetPositionalTypes();
+	const auto named_arguments = call.GetNamedTypes();
+	LogicalType known;
+	bool shared = true;
+	for (auto &argument : arguments) {
+		if (argument.IsUnknown()) {
+			continue;
+		}
+		auto type = LogicalType::NormalizeType(argument);
+		if (!known.IsValid()) {
+			known = std::move(type);
+		} else if (known != type) {
+			shared = false;
+		}
+	}
+	auto assumed = arguments;
+	if (known.IsValid() && shared) {
+		for (auto &argument : assumed) {
+			if (argument.IsUnknown()) {
+				argument = known;
+			}
+		}
+		auto selected = CheapestCandidate(context, candidates, {assumed, named_arguments}, decimal_width_limit);
+		if (selected.IsValid()) {
+			return selected;
+		}
+		assumed = arguments;
+	}
+	for (idx_t i = 0; i < assumed.size(); i++) {
+		if (!assumed[i].IsUnknown()) {
+			continue;
+		}
+		optional_ptr<const LogicalType> expected;
+		bool agreed = true;
+		bool takes_varchar = false;
+		for (auto &candidate : candidates) {
+			auto &signature = candidate.GetFunction().GetSignature();
+			auto &type = signature.GetParameter(candidate.argument_to_parameters[i]).GetType();
+			takes_varchar |= type == LogicalType::VARCHAR;
+			if (!expected) {
+				expected = &type;
+			} else if (*expected != type) {
+				agreed = false;
+			}
+		}
+		if (takes_varchar) {
+			assumed[i] = LogicalType::VARCHAR;
+		} else if (agreed && expected && expected->id() != LogicalTypeId::ANY && !expected->IsTemplated()) {
+			assumed[i] = *expected;
+		} else {
+			return optional_idx();
+		}
+	}
+	return CheapestCandidate(context, candidates, {assumed, named_arguments}, decimal_width_limit);
+}
+
 FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
                                                   const FunctionCallArguments &call, bool explicit_casts,
-                                                  optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+                                                  optional_ptr<const DecimalWidthLimit> decimal_width_limit,
+                                                  bool infer_parameters) {
 	// Look for duplicate names
 	identifier_set_t seen_names;
 	for (idx_t i = call.GetPositionalCount(); i < call.GetArgumentCount(); i++) {
@@ -543,7 +686,15 @@ FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> co
 	// Try to match each overload, keeping the ones that match at the lowest cost
 	vector<FunctionBinding> cheapest;
 	vector<FunctionMismatch> mismatches;
+	const bool aliased_argument = HasAliasedArgument(call);
 	for (idx_t overload = 0; overload < functions.GetOverloadCount(); overload++) {
+		if (!explicit_casts &&
+		    !IsPriced(context, functions.GetOverload(overload).GetSignature(), aliased_argument, call)) {
+			if (!aliased_argument) {
+				break;
+			}
+			continue;
+		}
 		auto match = MatchOverload(context, overload, functions.GetSharedOverload(overload), call, explicit_casts,
 		                           decimal_width_limit);
 		auto binding = std::get_if<FunctionBinding>(&match);
@@ -566,6 +717,9 @@ FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> co
 	}
 
 	if (cheapest.empty()) {
+		if (functions.no_match_error) {
+			functions.no_match_error(context, functions, call.GetPositionalTypes(), call.GetNamedTypes());
+		}
 		// Sort mismatches by closest distance
 		std::stable_sort(mismatches.begin(), mismatches.end());
 		return FunctionBindError::CreateNoMatch(functions.GetName(), call, std::move(mismatches));
@@ -576,6 +730,12 @@ FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> co
 	// several overloads match at the lowest cost
 	for (idx_t i = 0; i < call.GetPositionalCount(); i++) {
 		if (call.GetArgument(i).type.IsUnknown()) {
+			if (infer_parameters) {
+				auto selected = SelectForUnknownArguments(context, cheapest, call, decimal_width_limit);
+				if (selected.IsValid()) {
+					return std::move(cheapest[selected.GetIndex()]);
+				}
+			}
 			// the types of the prepared statement parameters may decide between them
 			throw ParameterNotResolvedException();
 		}
@@ -594,6 +754,16 @@ FunctionBinding FunctionBinder::MatchFunction(const shared_ptr<const T> &functio
 		selection.GetError().Throw();
 	}
 	return selection.GetBinding();
+}
+
+static bool UnknownArgumentsAreParameters(const vector<pair<Identifier, unique_ptr<Expression>>> &arguments) {
+	for (auto &argument : arguments) {
+		if (ExpressionBinder::GetExpressionReturnType(*argument.second).IsUnknown() &&
+		    argument.second->GetExpressionClass() != ExpressionClass::BOUND_PARAMETER) {
+			return false;
+		}
+	}
+	return true;
 }
 
 static bool AnyOverloadSupportsImplicitArgumentNames(const BaseFunctionSet &functions) {
@@ -627,12 +797,14 @@ FunctionBinder::SelectFunctionFromArguments(const BaseFunctionSet &functions,
                                             vector<pair<Identifier, unique_ptr<Expression>>> arguments,
                                             vector<unique_ptr<Expression>> &positional,
                                             vector<pair<Identifier, unique_ptr<Expression>>> &named, ErrorData &error) {
+	const auto infer_parameters = UnknownArgumentsAreParameters(arguments);
 	// Does this call have a valid positional -> named argument shape?
 	const auto is_valid_call = TrySplitArguments(arguments, positional, named);
 	const auto implicit_names = AnyOverloadSupportsImplicitArgumentNames(functions);
 	if (is_valid_call) {
 		// Yes. Let's try to bind
-		auto result = SelectFunction(context, functions, {positional, named}, false, FixedDecimalWidthLimit());
+		auto result =
+		    SelectFunction(context, functions, {positional, named}, false, FixedDecimalWidthLimit(), infer_parameters);
 		if (result) {
 			return result.GetBinding();
 		}
@@ -663,8 +835,8 @@ FunctionBinder::SelectFunctionFromArguments(const BaseFunctionSet &functions,
 			}
 		}
 		if (TrySplitArguments(arguments, positional, named)) {
-			auto retry_result =
-			    SelectFunction(context, functions, {positional, named}, false, FixedDecimalWidthLimit());
+			auto retry_result = SelectFunction(context, functions, {positional, named}, false, FixedDecimalWidthLimit(),
+			                                   infer_parameters);
 			if (retry_result) {
 				return retry_result.GetBinding();
 			}
@@ -707,11 +879,15 @@ static void VerifyNamedArgumentsAccepted(const BaseFunctionSet &functions,
 			}
 		}
 		string candidate_list;
+		vector<string> candidate_names;
 		for (auto &candidate : candidates) {
 			candidate_list += "    " + candidate.first + " " + candidate.second + "\n";
+			candidate_names.push_back(candidate.first);
 		}
-		throw BinderException("Invalid named parameter %s for function %s\n%s", named_argument.first,
-		                      functions.GetName().GetIdentifierName(),
+		const auto closest = StringUtil::TopNJaroWinkler(candidate_names, named_argument.first, 1);
+		const auto suggestion = closest.empty() ? string() : StringUtil::Format("Did you mean \"%s\"?\n", closest[0]);
+		throw BinderException("Invalid named parameter %s for function %s\n%s%s", named_argument.first,
+		                      functions.GetName().GetIdentifierName(), suggestion,
 		                      candidate_list.empty() ? "Function does not accept any named parameters."
 		                                             : "Candidates:\n" + candidate_list);
 	}
@@ -1499,6 +1675,15 @@ FunctionBinder::ResolveScalarFunctionTypes(const FunctionBinding &binding, vecto
 	bound_function.GetArguments() = std::move(resolved.types);
 	bound_function.SetReturnType(binding.return_type);
 	arguments = std::move(resolved.arguments);
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		auto &declared = bound_function.GetArguments()[i];
+		if (declared.id() == LogicalTypeId::DECIMAL &&
+		    arguments[i]->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER &&
+		    arguments[i]->GetReturnType().IsUnknown()) {
+			arguments[i] = BoundCastExpression::AddCastToType(context, std::move(arguments[i]),
+			                                                  MacroFunction::WithoutTypmod(declared, context));
+		}
+	}
 
 	bound_function.SetLogicalArguments(CaptureLogicalArguments(bound_function, arguments));
 	ResolveIncompleteArgumentTypes(bound_function, arguments);
@@ -1698,10 +1883,11 @@ FunctionBinder::BindAggregateFunction(FunctionBinding binding, vector<unique_ptr
 	if (aggr_type == AggregateType::DISTINCT &&
 	    function->GetCollationHandling() == FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
 		for (auto &child : children) {
-			ExpressionBinder::PushCollation(context, child, child->GetReturnType());
+			ExpressionBinder::PushCollation(context, child, child->GetReturnType(), CollationType::EQUALITY_COLLATIONS);
 		}
 		for (auto &argument : keyword_args) {
-			ExpressionBinder::PushCollation(context, argument.second, argument.second->GetReturnType());
+			ExpressionBinder::PushCollation(context, argument.second, argument.second->GetReturnType(),
+			                                CollationType::EQUALITY_COLLATIONS);
 		}
 		// the arguments are replaced by their comparison keys, which may be of other types
 		binding = MatchFunction(function, children, keyword_args);

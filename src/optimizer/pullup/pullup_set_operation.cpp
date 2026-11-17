@@ -87,7 +87,8 @@ unique_ptr<LogicalOperator> FilterPullup::PullupUnion(unique_ptr<LogicalOperator
 			auto key = make_uniq<BoundColumnRefExpression>(child->types[i], bindings[i]);
 			key_expressions.push_back(std::move(key));
 			if (!setop.setop_all && context) {
-				ExpressionBinder::PushCollation(*context, key_expressions.back(), child->types[i]);
+				ExpressionBinder::PushCollation(*context, key_expressions.back(), child->types[i],
+				                                CollationType::EQUALITY_COLLATIONS);
 			}
 			keys.push_back(*key_expressions.back());
 		}

@@ -9,6 +9,7 @@ os.chdir(os.path.dirname(__file__))
 # Dont generate serialization for these enums
 blacklist = [
     "CMExpressionType",
+    "MacroFunctionKind",
     "RegexOptions",
     "Flags",
     "FlushState",
@@ -93,6 +94,7 @@ blacklist = [
     # PEGRuleId is generated from the grammar and ships its own PEGRuleIdToString/PEGRuleIdFromString
     "PEGRuleId",
     "SyncState",
+    "FoldResult",
     "SchedulerClass",
     "ExternalFileCachePrefetch",
     "MappedFileAccess",

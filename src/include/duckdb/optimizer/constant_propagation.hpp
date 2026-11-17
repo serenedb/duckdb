@@ -29,6 +29,7 @@ private:
 	struct RewriteResult {
 		bool changed = false;
 		bool can_fold = true;
+		bool throws = false;
 	};
 
 	ConstantMap Propagate(LogicalOperator &op);

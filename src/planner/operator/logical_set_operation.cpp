@@ -70,8 +70,10 @@ vector<JoinCondition> LogicalSetOperation::GetComparisons(ClientContext &context
 		                        make_uniq<BoundColumnRefExpression>(comparison_types[i], right_bindings[i]),
 		                        ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 		if (i + correlated_column_count < column_count) {
-			ExpressionBinder::PushCollation(context, condition.LeftReference(), comparison_types[i]);
-			ExpressionBinder::PushCollation(context, condition.RightReference(), comparison_types[i]);
+			ExpressionBinder::PushCollation(context, condition.LeftReference(), comparison_types[i],
+			                                CollationType::EQUALITY_COLLATIONS);
+			ExpressionBinder::PushCollation(context, condition.RightReference(), comparison_types[i],
+			                                CollationType::EQUALITY_COLLATIONS);
 		}
 		result.push_back(std::move(condition));
 	}
@@ -89,7 +91,7 @@ static unique_ptr<LogicalOperator> AddRowNumber(Binder &binder, const vector<Log
 	for (idx_t i = 0; i < types.size(); i++) {
 		unique_ptr<Expression> partition = make_uniq<BoundColumnRefExpression>(types[i], bindings[i]);
 		if (i + correlated_column_count < types.size()) {
-			ExpressionBinder::PushCollation(context, partition, types[i]);
+			ExpressionBinder::PushCollation(context, partition, types[i], CollationType::EQUALITY_COLLATIONS);
 		}
 		row_number->PartitionsMutable().push_back(std::move(partition));
 	}
@@ -126,8 +128,10 @@ unique_ptr<LogicalOperator> LogicalSetOperation::CreateJoin(Binder &binder, cons
 		                        make_uniq<BoundColumnRefExpression>(compared_type, right_bindings[i]),
 		                        ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 		if (i + correlated_column_count < types.size()) {
-			ExpressionBinder::PushCollation(binder.context, condition.LeftReference(), compared_type);
-			ExpressionBinder::PushCollation(binder.context, condition.RightReference(), compared_type);
+			ExpressionBinder::PushCollation(binder.context, condition.LeftReference(), compared_type,
+			                                CollationType::EQUALITY_COLLATIONS);
+			ExpressionBinder::PushCollation(binder.context, condition.RightReference(), compared_type,
+			                                CollationType::EQUALITY_COLLATIONS);
 		}
 		join->conditions.push_back(std::move(condition));
 	}

@@ -11,6 +11,7 @@
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -24,6 +25,17 @@ struct SQLExportHelpers {
 		return make_uniq<FunctionExpression>(
 		    QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), std::move(name)),
 		    std::move(arguments));
+	}
+
+	static unique_ptr<ParsedExpression> Compare(ExpressionType type, unique_ptr<ParsedExpression> left,
+	                                            unique_ptr<ParsedExpression> right, bool mark_join = false) {
+		if (!ComparisonExpression::IsRowConstructor(*left) || !ComparisonExpression::IsRowConstructor(*right)) {
+			return make_uniq<ComparisonExpression>(type, std::move(left), std::move(right));
+		}
+		if (mark_join) {
+			return ComparisonExpression::FunctionCall(type, std::move(left), std::move(right));
+		}
+		return ComparisonExpression::ValueComparison(type, std::move(left), std::move(right));
 	}
 
 	static unique_ptr<ParsedExpression> Conjoin(unique_ptr<ParsedExpression> left, unique_ptr<ParsedExpression> right) {

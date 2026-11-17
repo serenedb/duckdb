@@ -766,7 +766,8 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 		for (auto &child : aggregate.GetChildren()) {
 			auto key = child->Copy();
 			if (aggregate.Function().GetCollationHandling() != FunctionCollationHandling::PUSH_DISTINCT_COLLATIONS) {
-				ExpressionBinder::PushCollation(optimizer.GetContext(), key, key->GetReturnType());
+				ExpressionBinder::PushCollation(optimizer.GetContext(), key, key->GetReturnType(),
+				                                CollationType::EQUALITY_COLLATIONS);
 			}
 			keys.push_back(std::move(key));
 		}

@@ -183,6 +183,8 @@ public:
 	                                          optional<array_ptr<sel_t>> false_sel = {}, idx_t offset = 0);
 	DUCKDB_API static idx_t SelectFromMask(const uint64_t *mask, idx_t count, array_ptr<sel_t> result_sel,
 	                                       bool match = true, idx_t offset = 0);
+	DUCKDB_API static idx_t SelectFromMask(const uint64_t *mask, idx_t count, optional_ptr<const SelectionVector> sel,
+	                                       array_ptr<sel_t> result_sel, bool match = true);
 
 private:
 	sel_t *sel_vector;

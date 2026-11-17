@@ -1,6 +1,11 @@
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
 #include "duckdb/parser/expression/between_expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/conjunction_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -94,7 +99,32 @@ static unique_ptr<Expression> InvokeSymmetricBetween(ClientContext &context, uni
 	return function_binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(arguments));
 }
 
+bool ExpressionBinder::ComparesRowBounds(const BetweenExpression &expr) const {
+	return Catalog::DefaultCompatibility(context) == SqlCompatibility::POSTGRES &&
+	       expr.Input().GetExpressionClass() == ExpressionClass::FUNCTION &&
+	       expr.Input().Cast<FunctionExpression>().FunctionName() == "row";
+}
+
 BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth) {
+	if (ComparesRowBounds(expr)) {
+		const auto compare = [&](ExpressionType type, const ParsedExpression &bound) {
+			auto comparison = make_uniq<ComparisonExpression>(type, expr.Input().Copy(), bound.Copy());
+			comparison->SetQueryLocation(expr.GetQueryLocation());
+			return comparison;
+		};
+		const auto compare_bounds = [&](const ParsedExpression &lower, const ParsedExpression &upper) {
+			return make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
+			                                        compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, lower),
+			                                        compare(ExpressionType::COMPARE_LESSTHANOREQUALTO, upper));
+		};
+		unique_ptr<ParsedExpression> bounds = compare_bounds(expr.LowerBound(), expr.UpperBound());
+		if (expr.IsSymmetric()) {
+			bounds = make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(bounds),
+			                                          compare_bounds(expr.UpperBound(), expr.LowerBound()));
+		}
+		return Bind(bounds, depth);
+	}
+
 	// first try to bind the children of the case expression
 	ErrorData error;
 	auto input = BindChild(expr.InputMutable(), depth, error);
