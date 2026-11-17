@@ -103,6 +103,12 @@ void CaseExpression::ConvertToSearched() {
 	for (auto &arm : simple_checks) {
 		vector<unique_ptr<ParsedExpression>> conditions;
 		for (auto &alternative : arm.when) {
+			if (ComparisonExpression::IsRowConstructor(*case_operand) ||
+			    ComparisonExpression::IsRowConstructor(*alternative.expression)) {
+				conditions.push_back(ComparisonExpression::ValueComparison(
+				    alternative.comparison_type, case_operand->Copy(), std::move(alternative.expression)));
+				continue;
+			}
 			conditions.push_back(make_uniq<ComparisonExpression>(alternative.comparison_type, case_operand->Copy(),
 			                                                     std::move(alternative.expression)));
 		}
@@ -132,8 +138,7 @@ void CaseExpression::VerifyShape() const {
 		}
 		return;
 	}
-	if (!case_checks.empty() || simple_checks.empty() ||
-	    (simple_checks.size() == 1 && simple_checks[0].when.size() == 1)) {
+	if (!case_checks.empty() || simple_checks.empty()) {
 		throw SerializationException("Invalid simple CASE checks");
 	}
 	for (auto &check : simple_checks) {

@@ -98,7 +98,7 @@ static unique_ptr<FunctionData> ComparisonBind(BindScalarFunctionInput &input) {
 	for (auto &argument : arguments) {
 		argument = BoundCastExpression::AddCastToType(context, std::move(argument), input_type,
 		                                              input_type.id() == LogicalTypeId::ENUM);
-		ExpressionBinder::PushCollation(context, argument, input_type);
+		ExpressionBinder::PushCollation(context, argument, input_type, ExpressionBinder::ComparisonCollationType(TYPE));
 	}
 	return nullptr;
 }

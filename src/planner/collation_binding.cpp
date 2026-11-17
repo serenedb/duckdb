@@ -21,6 +21,21 @@ Identifier CollationFunctions::GetSchema() {
 	return Identifier(SCHEMA);
 }
 
+string CollationFunctions::NormalizeName(const string &collation) {
+	auto result = StringUtil::Lower(collation);
+
+	// PG-compat: collations can be schema-qualified ("pg_catalog.default",
+	// "pg_catalog.C", ...).
+	static constexpr std::string_view kPgCatalogPrefix = "pg_catalog.";
+	if (result.starts_with(kPgCatalogPrefix)) {
+		result = result.substr(kPgCatalogPrefix.size());
+	}
+	if (result == "binary" || result == "c" || result == "posix" || result == "default") {
+		return string();
+	}
+	return result;
+}
+
 void CollationFunctions::SetCombinable(ScalarFunction &function) {
 	function.GetProperties().SetProperty(COMBINABLE_PROPERTY, Value::BOOLEAN(true));
 }
@@ -80,9 +95,9 @@ static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext 
 	} else {
 		collation = str_collation;
 	}
-	collation = StringUtil::Lower(collation);
 	// bind the collation
-	if (collation.empty() || collation == "binary" || collation == "c" || collation == "posix") {
+	collation = CollationFunctions::NormalizeName(collation);
+	if (collation.empty()) {
 		// no collation or binary collation: skip
 		return vector<CollationFunctionName>();
 	}

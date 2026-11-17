@@ -29,10 +29,12 @@ ConstantPropagation::RewriteResult ConstantPropagation::RewriteExpression(unique
 		return {true, true};
 	}
 	RewriteResult result;
+	RewriteState state;
 	ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) {
 		const auto child_result = RewriteExpression(child, constants);
 		result.changed |= child_result.changed;
 		result.can_fold &= child_result.can_fold;
+		state.child_throws |= child_result.throws;
 	});
 	if (!result.changed || !result.can_fold) {
 		return result;
@@ -41,7 +43,8 @@ ConstantPropagation::RewriteResult ConstantPropagation::RewriteExpression(unique
 		result.can_fold = false;
 		return result;
 	}
-	auto replacement = ConstantFoldingRule::Fold(context, *expr);
+	auto replacement = ConstantFoldingRule::Fold(context, *expr, state);
+	result.throws = state.throws;
 	if (replacement) {
 		replacement->SetAlias(expr->GetAlias());
 		expr = std::move(replacement);

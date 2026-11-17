@@ -412,7 +412,10 @@ public:
 	DUCKDB_API static FunctionBindResult
 	SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
 	               const FunctionCallArguments &call, bool explicit_casts = false,
-	               optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr);
+	               optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr, bool infer_parameters = false);
+	//! Cost of an implicit cast from source to target as overload selection prices it, -1 if there is none
+	DUCKDB_API static int64_t ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
+	                                           const LogicalType &target);
 	//! The fixed limit of the DECIMAL widths the binder constructs, if any: set while the keys of an index are bound,
 	//! and while a function is deserialized
 	optional_ptr<const DecimalWidthLimit> FixedDecimalWidthLimit() const;
@@ -603,6 +606,13 @@ private:
 	MatchOverload(optional_ptr<ClientContext> context, idx_t overload, shared_ptr<const SimpleFunction> function,
 	              const FunctionCallArguments &call, bool explicit_casts,
 	              optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr);
+	static optional_idx CheapestCandidate(optional_ptr<ClientContext> context,
+	                                      const vector<FunctionBinding> &candidates, const FunctionCallArguments &call,
+	                                      optional_ptr<const DecimalWidthLimit> decimal_width_limit);
+	static optional_idx SelectForUnknownArguments(optional_ptr<ClientContext> context,
+	                                              const vector<FunctionBinding> &candidates,
+	                                              const FunctionCallArguments &call,
+	                                              optional_ptr<const DecimalWidthLimit> decimal_width_limit);
 	//! How a call binds to a function it is known to call - the arguments are cast explicitly. Throws if the call does
 	//! not fit the signature of the function
 	template <class T>

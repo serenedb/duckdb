@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/common/enums/table_function_identifier_conversion.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -78,9 +79,9 @@ BindResult TableFunctionBinder::BindColumnReference(unique_ptr<ParsedExpression>
 		                      result_name);
 	}
 
-	auto setting = identifier_conversion_policy == IdentifierConversionPolicy::ALLOW
-	                   ? TableFunctionIdentifierConversion::ENABLE_IMPLICIT_STRING
-	                   : Settings::Get<TableFunctionIdentifierConversionSetting>(context);
+	auto setting = identifier_conversion_policy == IdentifierConversionPolicy::FOLLOW_SETTING
+	                   ? Settings::Get<TableFunctionIdentifierConversionSetting>(context)
+	                   : TableFunctionIdentifierConversion::ENABLE_IMPLICIT_STRING;
 	auto implicit_conversion_disabled = setting == TableFunctionIdentifierConversion::DISABLE_IMPLICIT_STRING;
 	auto warn_implicit_conversion = setting == TableFunctionIdentifierConversion::DEFAULT;
 	const auto msg =
@@ -112,6 +113,19 @@ BindResult TableFunctionBinder::BindExpression(unique_ptr<ParsedExpression> &exp
 		return BindResult(clause + " cannot contain DEFAULT clause");
 	case ExpressionClass::WINDOW:
 		return BindResult(clause + " cannot contain window functions!");
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (function.FunctionName() == "struct_pack" &&
+		    identifier_conversion_policy == IdentifierConversionPolicy::FOLLOW_SETTING) {
+			// bare identifiers in struct-literal values are documented string values
+			// (e.g. hive_types={'release': DATE}, columns={id: UBIGINT})
+			identifier_conversion_policy = IdentifierConversionPolicy::STRING_VALUE;
+			auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+			identifier_conversion_policy = IdentifierConversionPolicy::FOLLOW_SETTING;
+			return result;
+		}
+		return ExpressionBinder::BindExpression(expr_ptr, depth);
+	}
 	default:
 		return ExpressionBinder::BindExpression(expr_ptr, depth);
 	}

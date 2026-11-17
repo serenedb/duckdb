@@ -1,13 +1,20 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -19,6 +26,8 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+
+#include <absl/algorithm/container.h>
 
 namespace duckdb {
 
@@ -194,8 +203,10 @@ bool Binder::BindTableFunctionParameters(TableFunctionCatalogEntry &table_functi
 			throw ParameterNotResolvedException();
 		}
 		if (!expr->IsScalar()) {
-			// should have been eliminated before
-			throw InternalException("Table function requires a constant parameter");
+			throw BinderException(expr->GetQueryLocation(),
+			                      "Table function \"%s\" does not support lateral join column parameters - cannot use "
+			                      "column \"%s\" in this context.\nThe function only supports literals as parameters.",
+			                      table_function.name.GetIdentifierName(), expr->GetName().GetIdentifierName());
 		}
 		// The argument is folded to a constant only after the overload has been chosen, so that the bound
 		// expression's STRING_LITERAL / INTEGER_LITERAL type reaches overload selection - which is what lets
@@ -242,6 +253,19 @@ static Identifier ApplyPostgresSetofAliasCompatibility(const BaseTableFunction &
 	}
 	auto original_name = return_names[0];
 	return_names[0] = ref.alias;
+	return original_name;
+}
+
+static Identifier ApplyPostgresBaseResultAlias(const MacroFunction &definition, const TableFunctionRef &ref,
+                                               vector<Identifier> &names) {
+	if (definition.return_types.size() != 1 || ref.alias.empty() || !ref.column_name_alias.empty() || names.empty()) {
+		return Identifier();
+	}
+	if (!definition.return_names.empty()) {
+		return ref.alias;
+	}
+	auto original_name = names[0];
+	names[0] = ref.alias;
 	return original_name;
 }
 
@@ -457,6 +481,30 @@ BoundStatement Binder::BindTableFunction(TableFunction &function, vector<Value> 
 	                                 std::move(input_table_types), std::move(input_table_names), nullptr);
 }
 
+static vector<LogicalType> ReturnTypesOf(const BoundStatement &query, const vector<LogicalType> &return_types) {
+	auto targets = query.types;
+	if (return_types.size() <= targets.size()) {
+		for (idx_t i = 0; i < return_types.size(); i++) {
+			if (MacroFunction::ResultNeedsCast(targets[i], return_types[i])) {
+				targets[i] = return_types[i];
+			}
+		}
+	}
+	return targets;
+}
+
+static unique_ptr<QueryNode> WithOrdinality(unique_ptr<QueryNode> node) {
+	auto subquery = make_uniq<SelectStatement>();
+	subquery->node = std::move(node);
+	auto result = make_uniq<SelectNode>();
+	result->select_list.push_back(make_uniq<StarExpression>());
+	auto row_number = make_uniq<WindowExpression>("", "", RowNumberFun::Name);
+	row_number->SetAlias(Identifier("ordinality"));
+	result->select_list.push_back(std::move(row_number));
+	result->from_table = make_uniq<SubqueryRef>(std::move(subquery));
+	return std::move(result);
+}
+
 BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	QueryErrorContext error_context(ref.query_location);
 
@@ -468,39 +516,99 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(fexpr.FunctionName()),
 	                                      error_context);
 	auto bound_name = BindTableName(entry_retriever, fexpr.GetQualifiedName());
-	auto &func_catalog =
-	    *GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
+	auto func_catalog_ptr =
+	    GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
 
-	if (func_catalog.type == CatalogType::TABLE_MACRO_ENTRY) {
-		auto &macro_func = func_catalog.Cast<TableMacroCatalogEntry>();
+	// DuckDB's typed catalog lookup can return a MACRO_ENTRY even when asked
+	// for TABLE_FUNCTION_ENTRY (internal fallback). If we found a MACRO_ENTRY
+	// or SCALAR_FUNCTION_ENTRY here, or need to find a scalar macro, normalize
+	// dispatch:
+	// - SCALAR_FUNCTION_ENTRY: wrap as `(SELECT f())` scalar subquery.
+	// - MACRO_ENTRY (scalar macro, possibly mixed with table overloads):
+	//   dispatch via BindTableMacro which resolves the right overload and
+	//   synthesizes a query node from either a SCALAR_MACRO or TABLE_MACRO
+	//   (see bind_table_macro_node.cpp).
+	const bool need_scalar_wrap = !func_catalog_ptr || (func_catalog_ptr->type != CatalogType::TABLE_FUNCTION_ENTRY &&
+	                                                    func_catalog_ptr->type != CatalogType::TABLE_MACRO_ENTRY &&
+	                                                    func_catalog_ptr->type != CatalogType::MACRO_ENTRY);
+	if (need_scalar_wrap) {
+		if (!func_catalog_ptr) {
+			EntryLookupInfo scalar_function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
+			func_catalog_ptr = GetCatalogEntry(scalar_function_lookup, OnEntryNotFound::RETURN_NULL);
+			if (!func_catalog_ptr) {
+				EntryLookupInfo scalar_macro_lookup(CatalogType::MACRO_ENTRY, bound_name, error_context);
+				func_catalog_ptr = GetCatalogEntry(scalar_macro_lookup, OnEntryNotFound::RETURN_NULL);
+			}
+		}
+		if (func_catalog_ptr && func_catalog_ptr->type != CatalogType::MACRO_ENTRY) {
+			auto select = make_uniq<SelectNode>();
+			auto column = ref.function->Copy();
+			if (!ref.alias.empty() && ref.column_name_alias.empty()) {
+				column->SetAlias(ref.alias);
+			}
+			select->select_list.push_back(std::move(column));
+			select->from_table = make_uniq<EmptyTableRef>();
+			if (func_catalog_ptr->type == CatalogType::SCALAR_FUNCTION_ENTRY &&
+			    absl::c_any_of(func_catalog_ptr->Cast<ScalarFunctionCatalogEntry>().functions.functions,
+			                   [](const shared_ptr<const ScalarFunction> &function) {
+				                   return function->GetSignature().IsRecordResult();
+			                   })) {
+				auto fields = make_uniq<StarExpression>();
+				fields->ExpressionMutable() = std::move(select->select_list[0]);
+				select->select_list[0] = std::move(fields);
+			}
+			auto subquery = make_uniq<SelectStatement>();
+			subquery->node = std::move(select);
+			SubqueryRef subquery_ref(std::move(subquery), ref.alias.empty() ? fexpr.FunctionName() : ref.alias);
+			subquery_ref.column_name_alias = ref.column_name_alias;
+			subquery_ref.query_location = ref.query_location;
+			return Bind(subquery_ref);
+		}
+		if (!func_catalog_ptr) {
+			func_catalog_ptr =
+			    GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
+		}
+	}
+	auto &func_catalog = *func_catalog_ptr;
+	if (func_catalog.type == CatalogType::MACRO_ENTRY || func_catalog.type == CatalogType::TABLE_MACRO_ENTRY) {
+		auto &macro_func = func_catalog.Cast<MacroCatalogEntry>();
+		if (macro_func.is_procedure && !allow_procedure_call) {
+			throw BinderException("%s() is a procedure\nHINT: To call a procedure, use CALL.",
+			                      fexpr.FunctionName().GetIdentifierName());
+		}
 		if (!func_catalog.ParentCatalog().IsSystemCatalog()) {
 			GetStatementProperties().RegisterDBRead(func_catalog.ParentCatalog(), context);
 		}
-		auto query_node = BindTableMacro(fexpr, macro_func, 0);
+		optional_ptr<MacroFunction> definition;
+		auto query_node = BindTableMacro(fexpr, macro_func, 0, definition);
 		D_ASSERT(query_node);
+		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
+			query_node = WithOrdinality(std::move(query_node));
+		}
 
-		auto binder = Binder::CreateBinder(context, this);
-		binder->SetCanContainNulls(true);
-		binder->AddBoundTableMacro(macro_func);
-
-		binder->alias = ref.alias.empty() ? "unnamed_query" : ref.alias;
+		auto binder_child = Binder::CreateBinder(context, this);
+		binder_child->SetCanContainNulls(true);
+		binder_child->AddBoundTableMacro(macro_func.name, *definition);
+		binder_child->alias = ref.alias.empty() ? "unnamed_query" : ref.alias;
 		BoundStatement query;
 		try {
-			query = binder->BindNode(*query_node);
+			query = binder_child->BindNode(*query_node);
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			error.AddQueryLocation(ref);
 			error.Throw();
 		}
-
+		auto targets = ReturnTypesOf(query, definition->return_types);
+		query.plan = CastLogicalOperatorToTypes(query.types, targets, std::move(query.plan));
+		query.types = std::move(targets);
+		auto base_column_name = ApplyPostgresBaseResultAlias(*definition, ref, query.names);
 		auto bind_index = query.plan->GetRootIndex();
-		// string alias;
 		string alias =
 		    (ref.alias.empty() ? "unnamed_query" + to_string(bind_index.index) : ref.alias.GetIdentifierName());
-
 		// remember ref here is TableFunctionRef and NOT base class
 		bind_context.AddSubquery(bind_index, Identifier(alias), ref, query);
-		MoveCorrelatedExpressions(*binder);
+		AddPostgresSetofColumnAlias(bind_context, bind_index, base_column_name);
+		MoveCorrelatedExpressions(*binder_child);
 		return query;
 	}
 	D_ASSERT(func_catalog.type == CatalogType::TABLE_FUNCTION_ENTRY);

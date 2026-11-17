@@ -18,6 +18,8 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_create_index.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -391,24 +393,30 @@ IndexBinder::IndexBinder(Binder &binder, ClientContext &context, optional_ptr<Ta
     : ExpressionBinder(binder, context), table(table), info(info) {
 }
 
-//! Returns a lambda function of the key, if any
-static optional_ptr<const BoundFunctionExpression> FindLambdaFunction(const Expression &expr) {
+//! Returns a lambda function of the key, if any, apart from the invoke calls that share the arguments of a macro
+static optional_ptr<const BoundFunctionExpression> FindLambdaFunction(const Expression &expr,
+                                                                      bool shares_macro_arguments) {
+	optional_ptr<const BoundFunctionExpression> result;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 		auto &function = expr.Cast<BoundFunctionExpression>();
 		if (function.Function().HasBindLambdaCallback()) {
-			return &function;
+			if (!shares_macro_arguments || function.Function().GetName() != InvokeFun::Name) {
+				return &function;
+			}
+			result = FindLambdaFunction(*function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression(),
+			                            shares_macro_arguments);
 		}
 	}
-	optional_ptr<const BoundFunctionExpression> result;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
 		if (!result) {
-			result = FindLambdaFunction(child);
+			result = FindLambdaFunction(child, shares_macro_arguments);
 		}
 	});
 	return result;
 }
 
-static bool IsValidIndexExpression(Binder &binder, const Expression &expr, ErrorData &error) {
+static bool IsValidIndexExpression(Binder &binder, const Expression &expr, bool shares_macro_arguments,
+                                   ErrorData &error) {
 	// casts are bound without the binder, so a cast that reads settings such as TimeZone is found in the key
 	if (binder.GetStatementProperties().always_require_rebind || expr.RequiresRebind()) {
 		error = BinderException("Index keys cannot contain expressions with side effects. They also cannot depend on "
@@ -416,7 +424,7 @@ static bool IsValidIndexExpression(Binder &binder, const Expression &expr, Error
 		return false;
 	}
 	// Lambda functions require a ClientContext, but the index's expression executor has none, so reject.
-	auto lambda_function = FindLambdaFunction(expr);
+	auto lambda_function = FindLambdaFunction(expr, shares_macro_arguments);
 	if (lambda_function) {
 		error = BinderException(*lambda_function, "Index keys cannot contain lambda functions such as %s.",
 		                        lambda_function->Function().GetName());
@@ -458,10 +466,16 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		for (auto &expr : parsed_expressions) {
 			auto copy = expr->Copy();
 			properties.always_require_rebind = false;
-			unbound_expressions.push_back(Bind(copy));
+			const auto shared_macro_arguments = SharedMacroArguments();
+			auto key = Bind(copy);
+			const bool shares_macro_arguments = SharedMacroArguments() != shared_macro_arguments;
+			if (shares_macro_arguments) {
+				key->SetAlias(CreateIndexInfo::ExpressionName(*expr, definition.GetTableName()));
+			}
+			unbound_expressions.push_back(std::move(key));
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
-			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
+			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), shares_macro_arguments, error)) {
 				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
 			}
 		}
@@ -552,15 +566,23 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
 		}
 	}
+	D_ASSERT(create_index_info->expressions.size() == create_index_info->parsed_expressions.size());
 	vector<unique_ptr<Expression>> expressions;
 	{
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, key_version);
-		for (auto &expr : create_index_info->expressions) {
+		for (idx_t i = 0; i < create_index_info->expressions.size(); i++) {
 			properties.always_require_rebind = false;
-			expressions.push_back(Bind(expr));
+			const auto shared_macro_arguments = SharedMacroArguments();
+			auto key = Bind(create_index_info->expressions[i]);
+			const bool shares_macro_arguments = SharedMacroArguments() != shared_macro_arguments;
+			if (shares_macro_arguments) {
+				key->SetAlias(CreateIndexInfo::ExpressionName(*create_index_info->parsed_expressions[i],
+				                                              create_index_info->table));
+			}
+			expressions.push_back(std::move(key));
 			ErrorData error;
-			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
+			if (!IsValidIndexExpression(binder, *expressions.back(), shares_macro_arguments, error)) {
 				error.Throw();
 			}
 		}

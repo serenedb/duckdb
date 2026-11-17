@@ -878,6 +878,24 @@
         "serialize_condition": "qualified_name.Path().size() > 3",
         "deserialize_default": "QualifiedName()",
         "deserialize_skip_assign": true
+      },
+      {
+        "id": 16593,
+        "name": "func_parameters",
+        "type": "vector<LogicalType>",
+        "version": "serenedb_v1"
+      },
+      {
+        "id": 16594,
+        "name": "has_func_args",
+        "type": "bool",
+        "version": "serenedb_v1"
+      },
+      {
+        "id": 16595,
+        "name": "is_procedure",
+        "type": "bool",
+        "version": "serenedb_v1"
       }
     ],
     "methods": {

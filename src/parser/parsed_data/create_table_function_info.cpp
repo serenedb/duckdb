@@ -23,6 +23,7 @@ CreateTableFunctionInfo::CreateTableFunctionInfo(TableFunctionSet set)
 unique_ptr<CreateInfo> CreateTableFunctionInfo::Copy() const {
 	TableFunctionSet set {GetFunctionName()};
 	set.functions = functions.functions;
+	set.no_match_error = functions.no_match_error;
 	auto result = make_uniq<CreateTableFunctionInfo>(std::move(set));
 	CopyFunctionProperties(*result);
 	return std::move(result);

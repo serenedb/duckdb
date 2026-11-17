@@ -34,7 +34,7 @@ INSERT INTO test VALUES (2, NULL)
 statement error
 ALTER TABLE test ADD PRIMARY KEY (i)
 ----
-<REGEX>:Constraint Error.*contains duplicates on indexed column.*
+<REGEX>:Catalog Error.*table "test" can have only one primary key.*
 
 statement error
 ALTER TABLE test ADD PRIMARY KEY (j)

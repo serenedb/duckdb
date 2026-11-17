@@ -57,6 +57,7 @@ add_library_unity(
   test_reservoir_sample.cpp
   test_scan_affinity.cpp
   test_scalar_executor.cpp
+  test_selection_vector_select_mask.cpp
   test_shared_ptr.cpp
   test_string_stats.cpp
   test_string_comparison.cpp

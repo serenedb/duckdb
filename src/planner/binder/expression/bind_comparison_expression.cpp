@@ -1,3 +1,6 @@
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
+#include "duckdb/function/scalar/row_comparison.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -18,6 +21,18 @@ bool ExpressionBinder::PushCollation(ClientContext &context, unique_ptr<Expressi
                                      const LogicalType &sql_type, CollationType type) {
 	auto &collation_binding = CollationBinding::Get(context);
 	return collation_binding.PushCollation(context, source, sql_type, type);
+}
+
+CollationType ExpressionBinder::ComparisonCollationType(ExpressionType comparison_type) {
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_DISTINCT_FROM:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+		return CollationType::EQUALITY_COLLATIONS;
+	default:
+		return CollationType::ALL_COLLATIONS;
+	}
 }
 
 void ExpressionBinder::TestCollation(ClientContext &context, const string &collation) {
@@ -166,9 +181,66 @@ LogicalType ExpressionBinder::GetExpressionReturnType(const Expression &expr) {
 	return expr.GetReturnType();
 }
 
+namespace {
+
+bool ComparesAsRow(ClientContext &context, const Expression &expr) {
+	return expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	       expr.Cast<BoundFunctionExpression>().Function().GetName() == "row" &&
+	       Catalog::DefaultCompatibility(context) == SqlCompatibility::POSTGRES;
+}
+
+bool IsRowComparison(ExpressionType type) {
+	switch (type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return true;
+	default:
+		return false;
+	}
+}
+
+unique_ptr<Expression> CreateRowComparison(ExpressionBinder &binder, ExpressionType type,
+                                           vector<unique_ptr<Expression>> &left, vector<unique_ptr<Expression>> &right,
+                                           ErrorData &error) {
+	if (left.size() != right.size()) {
+		error = ErrorData(ExceptionType::BINDER, "unequal number of entries in row expressions");
+		return nullptr;
+	}
+	if (left.empty()) {
+		error = ErrorData(ExceptionType::BINDER, "cannot compare rows of zero length");
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> pairs;
+	pairs.reserve(left.size());
+	for (idx_t i = 0; i < left.size(); i++) {
+		auto pair = binder.CreateValueComparison(type, std::move(left[i]), std::move(right[i]), error);
+		if (!pair) {
+			return nullptr;
+		}
+		pairs.push_back(std::move(pair));
+	}
+	return RowComparison::Create(type, std::move(pairs));
+}
+
+} // namespace
+
 //! Unify the types of two bound operands and build the bound comparison over them. Returns nullptr and
 //! sets the error if the two types cannot be compared.
 unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType comparison_type,
+                                                               unique_ptr<Expression> left,
+                                                               unique_ptr<Expression> right, ErrorData &error) {
+	if (IsRowComparison(comparison_type) && ComparesAsRow(context, *left) && ComparesAsRow(context, *right)) {
+		return CreateRowComparison(*this, comparison_type, left->Cast<BoundFunctionExpression>().GetChildrenMutable(),
+		                           right->Cast<BoundFunctionExpression>().GetChildrenMutable(), error);
+	}
+	return CreateValueComparison(comparison_type, std::move(left), std::move(right), error);
+}
+
+unique_ptr<Expression> ExpressionBinder::CreateValueComparison(ExpressionType comparison_type,
                                                                unique_ptr<Expression> left,
                                                                unique_ptr<Expression> right, ErrorData &error) {
 	try {

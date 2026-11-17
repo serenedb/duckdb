@@ -31,9 +31,18 @@ string FunctionMismatch::TooManyArguments::ToString(const SimpleFunction &, cons
 	return StringUtil::Format("Takes at most %llu %sargument%s", accepted, kind, accepted == 1 ? "" : "s");
 }
 
-string FunctionMismatch::UnknownNamedArgument::ToString(const SimpleFunction &, const FunctionBindError &error) const {
-	return StringUtil::Format("Has no parameter named \"%s\"",
-	                          error.GetCall().GetArgument(argument).name.GetIdentifierName());
+string FunctionMismatch::UnknownNamedArgument::ToString(const SimpleFunction &function,
+                                                        const FunctionBindError &error) const {
+	auto &name = error.GetCall().GetArgument(argument).name;
+	auto message = StringUtil::Format("Has no parameter named \"%s\"", name.GetIdentifierName());
+	vector<string> options;
+	for (auto &param : function.GetSignature().GetParameters()) {
+		if (!param.IsVariadic() && param.HasDefaultValue()) {
+			options.push_back(param.GetName().GetIdentifierName());
+		}
+	}
+	const auto closest = StringUtil::TopNJaroWinkler(options, name, 1);
+	return closest.empty() ? message : message + StringUtil::Format("\nDid you mean \"%s\"?", closest[0]);
 }
 
 string FunctionMismatch::AlreadyPassedByPosition::ToString(const SimpleFunction &,
@@ -133,8 +142,7 @@ static string TypeParametersToString(const FunctionCallArguments &call) {
 	for (idx_t i = 0; i < call.GetArgumentCount(); i++) {
 		auto &argument = call.GetArgument(i);
 		// a modifier matches as a literal, but reads as the type of its value
-		auto &type = argument.type;
-		auto part = (type.id() == LogicalTypeId::INTEGER_LITERAL ? IntegerLiteral::GetType(type) : type).ToString();
+		auto part = LogicalType::NormalizeType(argument.type).ToString();
 		if (!argument.name.empty()) {
 			part = argument.name.GetIdentifierName() + " := " + part;
 		}
@@ -179,7 +187,9 @@ ErrorData FunctionBindError::NoMatch::ToError(const FunctionBindError &error) co
 		    "No function matches the given name and argument types '%s'. You might need to add explicit type casts.",
 		    CallToString(error, first));
 	}
-	message += "\nCandidates:";
+	if (!groups.empty()) {
+		message += "\nCandidates:";
+	}
 	for (auto &group : groups) {
 		message += CandidatesToString(group.second);
 		for (auto &line : StringUtil::Split(group.first, '\n')) {

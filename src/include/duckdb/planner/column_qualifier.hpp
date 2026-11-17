@@ -24,6 +24,8 @@ public:
 	//! The function a bare SQL value function name (e.g. current_timestamp) converts to, or empty
 	static Identifier SQLValueFunctionName(const Identifier &column_name);
 
+	bool report_errors = true;
+
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
 	//! Returns a STRUCT_PACK function expression
@@ -64,6 +66,7 @@ private:
 	bool IsActiveLambdaParameter(const Identifier &name);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(ColumnRefExpression &col_ref, ErrorData &error);
+	unique_ptr<ParsedExpression> QualifyFunctionParameter(const ColumnRefExpression &col_ref);
 };
 
 } // namespace duckdb

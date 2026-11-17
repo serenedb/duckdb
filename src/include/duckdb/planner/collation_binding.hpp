@@ -60,6 +60,7 @@ struct CollationFunctions {
 
 	//! The schema that holds the collation functions
 	DUCKDB_API static Identifier GetSchema();
+	DUCKDB_API static string NormalizeName(const string &collation);
 	//! Marks the function as a collation function that can be combined with other collations
 	DUCKDB_API static void SetCombinable(ScalarFunction &function);
 	//! Looks up the function of a collation (autoloading its extension), throws if the collation does not exist
