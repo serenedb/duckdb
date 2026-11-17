@@ -19,8 +19,12 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -32,6 +36,7 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -246,6 +251,9 @@ QualifiedName Binder::ResolveCatalog(CatalogEntryRetriever &retriever, const Qua
 }
 
 QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const QualifiedName &name) {
+	if (name.Path().empty()) {
+		throw ParserException("invalid name syntax");
+	}
 	auto resolved = ResolveCatalog(retriever, name, false);
 	auto &path = resolved.Path();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
@@ -288,8 +296,15 @@ void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 		throw BinderException("Temporary schemas are not supported");
 	}
 	// the qualified name carries the dotted path with the new schema as the last component; resolve its leading
-	// component into a catalog (prepending the default catalog when it is a schema)
-	info.SetQualifiedName(ResolveCatalog(context, info.GetQualifiedName()));
+	// component into a catalog (prepending the default catalog when it is a schema). A lone name is the new schema
+	// itself, never a catalog.
+	auto &path = info.GetQualifiedName().Path();
+	if (path.size() == 2) {
+		info.SetQualifiedName(
+		    QualifiedName(vector<Identifier> {DatabaseManager::GetDefaultDatabase(context), path[0]}, Identifier()));
+	} else {
+		info.SetQualifiedName(ResolveCatalog(context, info.GetQualifiedName()));
+	}
 
 	auto &resolved_catalog = Catalog::GetCatalog(context, info.SchemaCatalog());
 	auto supports_create_schema = resolved_catalog.SupportsCreateSchema(info);
@@ -501,9 +516,11 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			auto default_val = ExpressionExecutor::EvaluateScalar(context, *bound_default);
 
 			// Save this back as a constant expression
-			auto const_expr = ConstantExpression::FromValue(default_val);
-			const_expr->SetAlias(param_name);
-			it.second = std::move(const_expr);
+			if (!TypeVisitor::Contains(default_val.type(), [](const LogicalType &type) { return type.HasAlias(); })) {
+				auto const_expr = ConstantExpression::FromValue(default_val);
+				const_expr->SetAlias(param_name);
+				it.second = std::move(const_expr);
+			}
 			default_values[param_name] = std::move(default_val);
 		}
 
@@ -550,6 +567,19 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		auto this_macro_binding =
 		    make_uniq<DummyBinding>(dummy_types, dummy_names, base.GetFunctionName().GetIdentifierName());
 		macro_binding = this_macro_binding.get();
+		vector<unique_ptr<ParsedExpression>> parameter_references;
+		for (auto &name : dummy_names) {
+			parameter_references.push_back(
+			    bind_context.CreateColumnReference(this_macro_binding->GetBindingAlias(), name));
+		}
+		this_macro_binding->arguments = &parameter_references;
+		ExpressionBinder parameter_binder(*this, context);
+		parameter_binder.macro_binding = this_macro_binding.get();
+		MacroCall call {nullptr, {}};
+		auto reference_parameters = [&](unique_ptr<ParsedExpression> &expr, bool in_query) {
+			vector<identifier_set_t> lambda_params;
+			parameter_binder.ReplaceMacroParameters(expr, lambda_params, call, in_query);
+		};
 
 		auto &dependencies = base.dependencies;
 		const auto should_create_dependencies = Settings::Get<EnableMacroDependenciesSetting>(context);
@@ -564,6 +594,15 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		// bind it to verify the function was defined correctly
 		ErrorData error;
+		auto types_compatible = [&](const LogicalType &actual, const LogicalType &expected) -> bool {
+			GetCastFunctionInput input(context);
+			return !MacroFunction::ResultNeedsCast(actual, expected) ||
+			       !CastFunctionSet::Get(context).GetCastFunction(actual, expected, input).IsNullCast();
+		};
+		for (auto &return_type : function->return_types) {
+			BindLogicalType(return_type);
+			return_type = MacroFunction::WithoutTypmod(return_type);
+		}
 		if (info.type == CatalogType::MACRO_ENTRY) {
 			BoundSelectNode sel_node;
 			SelectBinder binder(*this, context, sel_node);
@@ -573,12 +612,109 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 			// create a copy of the expression because we do not want to alter the original
 			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
+			reference_parameters(expression, false);
 			ExpressionBinder::QualifyColumnNames(*this, expression);
 			try {
-				auto bind_result = binder.Bind(expression, 0, false);
-				if (bind_result.HasError()) {
-					error = std::move(bind_result.error);
-					error.Throw();
+				auto &ret_types = function->return_types;
+				if (ret_types.size() == 1 && MacroFunction::IsVoid(ret_types[0])) {
+					auto &void_function = function->Cast<ScalarMacroFunction>();
+					if (void_function.query_body) {
+						auto &statement = void_function.expression->Cast<SubqueryExpression>().SubqueryMutable();
+						auto body = make_uniq<SelectStatement>();
+						body->node = std::move(statement->node);
+						const Identifier body_alias("0_void_body");
+						vector<unique_ptr<ParsedExpression>> row;
+						row.push_back(make_uniq<ColumnRefExpression>(body_alias));
+						vector<unique_ptr<ParsedExpression>> row_hash;
+						row_hash.push_back(make_uniq<FunctionExpression>(Identifier("hash"), std::move(row)));
+						auto no_rows = make_uniq<OperatorExpression>(
+						    ExpressionType::OPERATOR_IS_NULL,
+						    make_uniq<FunctionExpression>(Identifier("max"), std::move(row_hash)));
+						auto rows_read = make_uniq<CaseExpression>();
+						rows_read->CaseChecksMutable().push_back(CaseCheck {
+						    std::move(no_rows), make_uniq<CastExpression>(ret_types[0], ConstantExpression::Null())});
+						rows_read->ElseMutable() = make_uniq<CastExpression>(ret_types[0], ConstantExpression::Null());
+						auto result = make_uniq<SelectNode>();
+						result->select_list.push_back(std::move(rows_read));
+						result->from_table = make_uniq<SubqueryRef>(std::move(body), body_alias);
+						statement->node = std::move(result);
+					} else {
+						void_function.expression = make_uniq<CastExpression>(ret_types[0], ConstantExpression::Null());
+					}
+					expression = void_function.expression->Copy();
+					reference_parameters(expression, false);
+				}
+				auto &scalar_function = function->Cast<ScalarMacroFunction>();
+				if (binder.InlineSqlFunctionBody(scalar_function)) {
+					expression = scalar_function.expression->Copy();
+					reference_parameters(expression, false);
+					ExpressionBinder::QualifyColumnNames(*this, expression);
+				}
+				bool query_validated = false;
+				// Scalar RETURNS with BEGIN ATOMIC/AS $$ SELECT $$ body was
+				// converted to ScalarMacroFunction wrapping a SubqueryExpression.
+				// Validate the inner SELECT against the declared RETURNS type by
+				// binding it as a query node first (yields clean PG-style errors
+				// instead of DuckDB's generic subquery errors).
+				if (!ret_types.empty() && expression->GetExpressionClass() == ExpressionClass::SUBQUERY) {
+					auto &sub_expr = expression->Cast<SubqueryExpression>();
+					if (sub_expr.Subquery() && sub_expr.Subquery()->node) {
+						query_validated = true;
+						auto dummy_binder = CreateBinder(context, this);
+						if (should_create_dependencies) {
+							dummy_binder->SetCatalogLookupCallback(binder_callback);
+						}
+						auto query_node = sub_expr.Subquery()->node->Copy();
+						ParsedExpressionIterator::EnumerateQueryNodeChildren(
+						    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
+							    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
+						    });
+						if (ret_types.size() > 1 && function->Cast<ScalarMacroFunction>().query_body) {
+							auto &record = query_node->Cast<SelectNode>().from_table->Cast<SubqueryRef>();
+							auto body = record.subquery->node->Copy();
+							const auto columns = CreateBinder(context, this)->Bind(*body).types.size();
+							if (columns != ret_types.size()) {
+								throw BinderException("return type mismatch in function declared to return record\n"
+								                      "DETAIL: Final statement returns too %s columns.",
+								                      columns > ret_types.size() ? "many" : "few");
+							}
+						}
+						auto bound = dummy_binder->Bind(*query_node);
+						const auto resolved = function->ResultType();
+						const bool is_void_return = MacroFunction::IsVoid(resolved);
+						if (!is_void_return) {
+							if (!bound.types.empty() && !types_compatible(bound.types[0], resolved)) {
+								throw BinderException("return type mismatch in function declared to return %s\n"
+								                      "DETAIL: Actual return type is %s.",
+								                      StringUtil::Lower(resolved.ToString()),
+								                      StringUtil::Lower(bound.types[0].ToString()));
+							}
+							if (bound.types.size() != 1) {
+								throw BinderException("return type mismatch in function declared to return %s\n"
+								                      "DETAIL: Final statement must return exactly one column.",
+								                      StringUtil::Lower(resolved.ToString()));
+							}
+						}
+					}
+				}
+
+				if (!query_validated) {
+					auto bind_result = binder.Bind(expression, 0, false);
+					if (bind_result.HasError()) {
+						error = std::move(bind_result.error);
+						error.Throw();
+					}
+					// Validate scalar RETURN expr (non-subquery body).
+					if (!ret_types.empty()) {
+						const auto resolved = function->ResultType();
+						auto &actual = bind_result.expression->GetReturnType();
+						if (!types_compatible(actual, resolved)) {
+							throw BinderException("return type mismatch in function declared to return %s\n"
+							                      "DETAIL: Actual return type is %s.",
+							                      StringUtil::Lower(resolved.ToString()),
+							                      StringUtil::Lower(actual.ToString()));
+						}
+					}
 				}
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
@@ -593,11 +729,57 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			// create a copy of the query node because we do not want to alter the original
 			auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
 			ParsedExpressionIterator::EnumerateQueryNodeChildren(
-			    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
+			    *query_node, [&dummy_binder, &reference_parameters](unique_ptr<ParsedExpression> &child) {
+				    reference_parameters(child, true);
 				    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
 			    });
 			try {
-				dummy_binder->Bind(*query_node);
+				auto &declared = function->return_types;
+				auto bound = dummy_binder->Bind(*query_node);
+
+				// Validate declared return types against actual query output.
+				if (!declared.empty() && bound.types.size() > 0) {
+					// is_scalar: RETURNS <type> (single scalar return, stored as TABLE_MACRO)
+					bool is_scalar = declared.size() == 1 && info.type == CatalogType::TABLE_MACRO_ENTRY;
+					bool is_table = declared.size() > 1 || (declared.size() == 1 && !is_scalar);
+
+					// PG-compat: RETURNS VOID accepts any body shape (PG discards the
+					// result and emits a single NULL row).
+					const bool is_void_return = is_scalar && MacroFunction::IsVoid(declared[0]);
+					// PG checks per-column types first (up to min columns),
+					// then reports column count mismatch.
+					const auto check_count = MinValue(bound.types.size(), declared.size());
+					if (is_scalar && !is_void_return) {
+						if (check_count >= 1 && !types_compatible(bound.types[0], declared[0])) {
+							throw BinderException("return type mismatch in function declared to return %s\n"
+							                      "DETAIL: Actual return type is %s.",
+							                      StringUtil::Lower(declared[0].ToString()),
+							                      StringUtil::Lower(bound.types[0].ToString()));
+						}
+						if (bound.types.size() != 1) {
+							throw BinderException("return type mismatch in function declared to return %s\n"
+							                      "DETAIL: Final statement must return exactly one column.",
+							                      StringUtil::Lower(declared[0].ToString()));
+						}
+					} else if (is_table) {
+						for (idx_t i = 0; i < check_count; i++) {
+							if (!types_compatible(bound.types[i], declared[i])) {
+								throw BinderException("return type mismatch in function declared to return record\n"
+								                      "DETAIL: Final statement returns %s instead of %s at column %d.",
+								                      StringUtil::Lower(bound.types[i].ToString()),
+								                      StringUtil::Lower(declared[i].ToString()), i + 1);
+							}
+						}
+						if (bound.types.size() > declared.size()) {
+							throw BinderException("return type mismatch in function declared to return record\n"
+							                      "DETAIL: Final statement returns too many columns.");
+						}
+						if (bound.types.size() < declared.size()) {
+							throw BinderException("return type mismatch in function declared to return record\n"
+							                      "DETAIL: Final statement returns too few columns.");
+						}
+					}
+				}
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
 			}
@@ -606,6 +788,31 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		// if we cannot resolve parameters we postpone binding until the macro function is used
 		if (error.HasError() && error.Type() != ExceptionType::PARAMETER_NOT_RESOLVED) {
 			error.Throw();
+		}
+		if (error.HasError() && should_create_dependencies) {
+			for (idx_t param_idx = 0; param_idx < parameter_references.size(); param_idx++) {
+				if (dummy_types[param_idx].id() == LogicalTypeId::UNKNOWN) {
+					parameter_references[param_idx] = ConstantExpression::Null();
+				}
+			}
+			auto call_binder = CreateBinder(context, this);
+			call_binder->SetCatalogLookupCallback(binder_callback);
+			global_binder_state->ignore_expression_errors = true;
+			try {
+				if (info.type == CatalogType::MACRO_ENTRY) {
+					auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
+					reference_parameters(expression, false);
+					BoundSelectNode sel_node;
+					SelectBinder(*call_binder, context, sel_node).Bind(expression, 0, false);
+				} else {
+					auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
+					ParsedExpressionIterator::EnumerateQueryNodeChildren(
+					    *query_node, [&](unique_ptr<ParsedExpression> &child) { reference_parameters(child, false); });
+					call_binder->Bind(*query_node);
+				}
+			} catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
+			}
+			global_binder_state->ignore_expression_errors = false;
 		}
 	}
 

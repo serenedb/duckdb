@@ -24,6 +24,8 @@ struct RewriteFrame {
 	bool is_root;
 	bool children_visited;
 	optional_ptr<Expression> parent;
+	optional_idx parent_frame;
+	bool child_throws = false;
 	bool child_not_foldable = false;
 };
 
@@ -115,12 +117,14 @@ unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, uniqu
 		D_ASSERT(current_expr);
 		if (!frame.children_visited) {
 			frame.children_visited = true;
+			frame.child_throws = false;
 			frame.child_not_foldable = false;
 			// Rewrite the subtree bottom-up so parent rules see already-simplified children.
 			CollectChildren(*current_expr, children);
 			const auto parent = current_expr.get();
+			const optional_idx parent_frame(stack.size() - 1);
 			for (idx_t i = children.size(); i > 0; i--) {
-				stack.push_back({children[i - 1], false, false, children_frozen, parent});
+				stack.push_back({children[i - 1], false, false, parent, parent_frame});
 			}
 			continue;
 		}
@@ -128,11 +132,19 @@ unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, uniqu
 			changes_made = true;
 		}
 		current_parent = frame.parent;
+		child_throws = frame.child_throws;
+		child_not_foldable = frame.child_not_foldable;
+		throws = false;
 		not_foldable = false;
 		if (ApplyRule(op, RulesFor(*current_expr), current_expr, frame.is_root)) {
 			changes_made = true;
 			frame.children_visited = false;
 			continue;
+		}
+		if (frame.parent_frame.IsValid()) {
+			auto &parent_frame = stack[frame.parent_frame.GetIndex()];
+			parent_frame.child_throws |= throws;
+			parent_frame.child_not_foldable |= not_foldable;
 		}
 		stack.pop_back();
 	}

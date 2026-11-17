@@ -10,6 +10,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -384,7 +385,18 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SelectNode &node) {
 	// Merge from_table result with all expressions to determine if the whole node can be pushed
 	CatalogPushdownResult result = from_result;
 	for (auto &expr : node.select_list) {
-		result = Merge(result, Rewrite(expr));
+		// UNNEST and set-returning functions at the top level of a SELECT list
+		// expand to rows through the select binder; folding them here would bind
+		// them as scalars and collapse the rows into a single LIST value.
+		auto mode = ExpressionFoldingMode::FOLD_EXPRESSION;
+		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
+			auto &function_name = expr->Cast<FunctionExpression>().FunctionName();
+			if (ExpressionBinder::IsUnnestFunction(function_name) ||
+			    ExpressionBinder::IsSelectListSetReturningFunction(function_name)) {
+				mode = ExpressionFoldingMode::FOLD_CHILDREN_ONLY;
+			}
+		}
+		result = Merge(result, Rewrite(expr, mode));
 	}
 	if (node.where_clause) {
 		result = Merge(result, Rewrite(node.where_clause));
@@ -1189,8 +1201,10 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 		return ConstantFoldResult::FOLD_ERROR;
 	}
 	auto folded = ConstantExpression::FromValue(fold_result);
-	// preserve the name DuckDB would generate for the original expression
-	folded->SetAlias(expr->GetAlias().empty() ? Identifier(expr->ToString()) : expr->GetAlias());
+	// preserve the result column name of the original expression (GetColumnName,
+	// the PG-style target-list name -- not ToString, which would rename e.g.
+	// "SELECT f(x)" from "f" to the full expression text)
+	folded->SetAlias(expr->GetAlias().empty() ? Identifier(expr->GetColumnName()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
 	auto original = std::exchange(expr, std::move(folded));
 	[[maybe_unused]] const bool emplaced = pushdown_state.fold_undos.emplace(&expr, std::move(original)).second;

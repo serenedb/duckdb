@@ -19,6 +19,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
+#include "duckdb/parser/qualified_name_set.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/result_modifier.hpp"
@@ -54,6 +55,9 @@ class OrderBinder;
 class TableCatalogEntry;
 class ViewCatalogEntry;
 class TableMacroCatalogEntry;
+class MacroCatalogEntry;
+class MacroFunction;
+class ScalarMacroCatalogEntry;
 class UpdateSetInfo;
 class LogicalProjection;
 class LogicalGet;
@@ -183,13 +187,78 @@ private:
 };
 
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
+struct MacroParameterUse {
+	idx_t references = 0;
+	bool shareable = true;
+	bool aggregated = false;
+	bool caller_aggregated = false;
+	identifier_set_t lambda_names;
+};
+
+struct MacroArgumentScan {
+	bool blocked = false;
+	bool constant = true;
+	bool has_parameter = false;
+	bool lambda_body = true;
+	bool subquery = false;
+	bool set_returning = false;
+	identifier_set_t names;
+};
+
+struct MacroBodyUse {
+	identifier_map_t<MacroParameterUse> parameters;
+	bool is_volatile = false;
+	bool lambda_body = true;
+	bool level_independent = true;
+	bool subquery = false;
+	optional_ptr<const ParsedExpression> select_item;
+};
+
+struct BoundMacroArgument {
+	unique_ptr<Expression> expression;
+	optional_ptr<const ExpressionBinder> owner;
+};
+
+struct MacroParameterReference {
+	unique_ptr<ParsedExpression> argument;
+	optional_ptr<const ExpressionBinder> caller;
+	idx_t names;
+};
+
+struct MacroCall {
+	optional_ptr<const ExpressionBinder> caller;
+	vector<optional_idx> references;
+};
+
+enum class MacroFunctionKind : uint8_t {
+	FUNCTION,
+	VOLATILE_FUNCTION,
+	MACRO,
+	AGGREGATE,
+	SET_RETURNING,
+	OTHER,
+};
+
+struct MacroFunctionLookup {
+	MacroFunctionKind kind = MacroFunctionKind::OTHER;
+	optional_ptr<ScalarMacroCatalogEntry> macro;
+};
+
 struct GlobalBinderState {
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
+	unordered_map<const MacroFunction *, MacroBodyUse> macro_body_uses;
+	unordered_map<const ScalarMacroCatalogEntry *, Value> constant_macros;
+	qualified_name_map_t<MacroFunctionLookup> macro_functions;
+	idx_t shared_macro_arguments = 0;
+	identifier_map_t<BoundMacroArgument> bound_macro_arguments;
+	vector<MacroParameterReference> macro_parameters;
+	idx_t macro_type_probing = 0;
 	//! Statement properties
 	StatementProperties prop;
 	//! Binding mode
 	BindingMode mode = BindingMode::STANDARD_BINDING;
+	bool ignore_expression_errors = false;
 	//! Table names extracted for BindingMode::EXTRACT_NAMES or BindingMode::EXTRACT_QUALIFIED_NAMES.
 	unordered_set<string> table_names;
 	//! Replacement Scans extracted for BindingMode::EXTRACT_REPLACEMENT_SCANS
@@ -227,6 +296,8 @@ class Binder : public enable_shared_from_this<Binder> {
 public:
 	DUCKDB_API static shared_ptr<Binder> CreateBinder(ClientContext &context, optional_ptr<Binder> parent = nullptr,
 	                                                  BinderType binder_type = BinderType::REGULAR_BINDER);
+	//! Returns the correlated-column scope name for a given event type ("new" for INSERT, "old" for DELETE).
+	static string RowScopeName(TriggerEventType event_type);
 
 	//! The client context
 	ClientContext &context;
@@ -239,8 +310,6 @@ public:
 	Identifier alias;
 	//! Macro parameter bindings (if any)
 	optional_ptr<DummyBinding> macro_binding;
-	//! The intermediate lambda bindings to bind nested lambdas (if any)
-	optional_ptr<vector<DummyBinding>> lambda_bindings;
 
 	unordered_map<TableIndex, LogicalOperator *> recursive_ctes;
 
@@ -434,6 +503,8 @@ private:
 	bool legacy_can_contain_nulls = false;
 	//! Whether this binder is inside a subquery boundary
 	bool inside_subquery = false;
+	//! Whether procedure calls are allowed (set by CALL statement binding)
+	bool allow_procedure_call = false;
 	//! The set of bound views
 	reference_set_t<ViewCatalogEntry> bound_views;
 	//! Used to retrieve CatalogEntry's
@@ -541,7 +612,8 @@ private:
 	                             virtual_column_map_t virtual_columns = virtual_column_map_t(),
 	                             optional_ptr<vector<column_t>> bound_virtual_columns = nullptr);
 
-	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, TableMacroCatalogEntry &macro_func, idx_t depth);
+	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, MacroCatalogEntry &macro_func, idx_t depth,
+	                                     optional_ptr<MacroFunction> &definition);
 
 	BoundStatement BindCTE(const Identifier &ctename, CommonTableExpressionInfo &info);
 
@@ -568,8 +640,6 @@ private:
 	//! The caller must keep it alive until the matching pop_back().
 	unique_ptr<ExpressionBinder> SetupRowScope(TableIndex table_index, const vector<Identifier> &col_names,
 	                                           const vector<LogicalType> &col_types, const string &scope_name);
-	//! Returns the correlated-column scope name for a given event type ("new" for INSERT, "old" for DELETE).
-	static string RowScopeName(TriggerEventType event_type);
 	BoundStatement BindNode(UpdateQueryNode &node);
 	BoundStatement BindNode(DeleteQueryNode &node);
 	BoundStatement BindNode(MergeQueryNode &node);
@@ -577,6 +647,7 @@ private:
 
 	unique_ptr<LogicalOperator> VisitQueryNode(BoundQueryNode &node, unique_ptr<LogicalOperator> root);
 	unique_ptr<LogicalOperator> CreatePlan(BoundSelectNode &statement);
+	unique_ptr<LogicalOperator> PlanLateralAliases(BoundSelectNode &statement, unique_ptr<LogicalOperator> root);
 	unique_ptr<LogicalOperator> CreatePlan(BoundSetOperationNode &node);
 	unique_ptr<LogicalOperator> CreatePlan(BoundQueryNode &node);
 

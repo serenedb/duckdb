@@ -45,6 +45,12 @@ public:
 	optional_ptr<Expression> CurrentParent() const {
 		return current_parent;
 	}
+	bool ChildThrows() const {
+		return child_throws;
+	}
+	void MarkThrows() {
+		throws = true;
+	}
 	bool ChildNotFoldable() const {
 		return child_not_foldable;
 	}
@@ -68,6 +74,8 @@ private:
 
 	optional_ptr<LogicalOperator> op;
 	optional_ptr<Expression> current_parent;
+	bool child_throws = false;
+	bool throws = false;
 	bool child_not_foldable = false;
 	bool not_foldable = false;
 	bool derives_filters = true;

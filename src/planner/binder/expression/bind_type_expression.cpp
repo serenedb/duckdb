@@ -24,6 +24,9 @@ BindResult ExpressionBinder::BindExpression(TypeExpression &type_expr, idx_t dep
 }
 
 LogicalType ExpressionBinder::BindTypeExpression(TypeExpression &type_expr) {
+	if (type_expr.GetBoundType().id() != LogicalTypeId::INVALID) {
+		return type_expr.GetBoundType();
+	}
 	auto &type_name = type_expr.GetTypeName();
 
 	QueryErrorContext error_context(type_expr);

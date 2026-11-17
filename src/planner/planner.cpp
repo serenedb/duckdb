@@ -188,6 +188,22 @@ static void RunPostBindExtensions(ClientContext &context, Binder &binder, BoundS
 	}
 }
 
+static void CheckParameterGaps(const SQLStatement &statement) {
+	const auto &parameters = statement.named_param_map;
+	idx_t highest = 0;
+	for (auto &entry : parameters) {
+		highest = MaxValue(highest, entry.second);
+	}
+	if (highest == parameters.size()) {
+		return;
+	}
+	idx_t unused = 1;
+	while (parameters.contains(to_string(unused))) {
+		unused++;
+	}
+	throw ParameterNotAllowedException("could not determine data type of parameter $%d", unused);
+}
+
 void Planner::CreatePlan(SQLStatement &statement) {
 	auto &profiler = QueryProfiler::Get(context);
 	auto parameter_count = statement.named_param_map.size();
@@ -236,6 +252,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 			throw;
 		}
 	}
+	CheckParameterGaps(statement);
 	if (this->plan) {
 		auto max_tree_depth = Settings::Get<MaxExpressionDepthSetting>(context);
 		CheckTreeDepth(*plan, max_tree_depth);
@@ -350,7 +367,6 @@ void Planner::VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op
 		return;
 	}
 
-	auto &config = DBConfig::GetConfig(context);
 	// format (de)serialization of this operator
 	try {
 		MemoryStream stream(Allocator::Get(context));

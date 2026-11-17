@@ -1,26 +1,7 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "duckdb/planner/filter/conjunction_filter.hpp"
-#include "duckdb/planner/filter/constant_filter.hpp"
-#include "duckdb/planner/filter/dynamic_filter.hpp"
-#include "duckdb/planner/filter/in_filter.hpp"
-#include "duckdb/planner/filter/null_filter.hpp"
-#include "duckdb/planner/filter/optional_filter.hpp"
-#include "duckdb/planner/filter/struct_filter.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/string_util.hpp"
-#include "duckdb/common/serializer/serializer.hpp"
-#include "duckdb/common/serializer/deserializer.hpp"
-#include "duckdb/function/scalar/struct_utils.hpp"
 
 #include <ranges>
 
@@ -517,28 +498,6 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 		return nullptr;
 	}
 	return result;
-}
-
-map<ProjectionIndex, unique_ptr<TableFilter>>
-TableFilterSet::GetTableFiltersForSerialization(Serializer &serializer) const {
-	map<ProjectionIndex, unique_ptr<TableFilter>> result;
-	for (auto &entry : filters) {
-		auto &expr_filter =
-		    ExpressionFilter::GetExpressionFilter(*entry.second, "TableFilterSet::GetTableFiltersForSerialization");
-		auto serialized_filter = SerializeExpressionToLegacyFilter(*expr_filter.expr);
-		if (!serialized_filter) {
-			throw SerializationException(
-			    "Could not serialize table filter for projection index %llu to the legacy format",
-			    entry.first.GetIndex());
-		}
-		result.emplace(entry.first, std::move(serialized_filter));
-	}
-	return result;
-}
-
-map<ProjectionIndex, unique_ptr<TableFilter>> &
-TableFilterSet::GetTableFiltersForDeserialization(Deserializer &deserializer) {
-	return filters;
 }
 
 } // namespace duckdb

@@ -1,3 +1,6 @@
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
@@ -20,9 +23,20 @@ BindResult ExpressionBinder::BindExpression(CollateExpression &expr, idx_t depth
 	}
 	// Validate the collation, but don't use it
 	auto collation_test = make_uniq_base<Expression, BoundConstantExpression>(Value(child->GetReturnType()));
-	auto collation_type = LogicalType::VARCHAR_COLLATION(expr.Collation());
+	auto &collation = expr.Collation();
+	auto collation_type = LogicalType::VARCHAR_COLLATION(collation);
 	PushCollation(context, collation_test, collation_type);
-	child->SetReturnType(collation_type);
+	const bool apply_default_collation =
+	    (StringUtil::CIEquals(collation, "default") || StringUtil::CIEquals(collation, "pg_catalog.default")) &&
+	    Catalog::GetCatalog(context, DatabaseManager::GetDefaultDatabase(context)).Compatibility() ==
+	        SqlCompatibility::POSTGRES;
+	if (apply_default_collation) {
+		if (!StringType::GetCollation(child->GetReturnType()).empty()) {
+			child->SetReturnType(LogicalType::VARCHAR_COLLATION(child->GetReturnType(), {}));
+		}
+		return BindResult(std::move(child));
+	}
+	child->SetReturnType(LogicalType::VARCHAR_COLLATION(child->GetReturnType(), collation));
 	return BindResult(std::move(child));
 }
 

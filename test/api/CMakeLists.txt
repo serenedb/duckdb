@@ -22,6 +22,9 @@ set(TEST_API_OBJECTS
     test_aggregate_state_bind_data.cpp
     test_aggregate_interrupt.cpp
     test_cast_lookup.cpp
+    test_type_scoped_overload.cpp
+    test_function_set_no_match_error.cpp
+    test_record_result_function.cpp
     test_config.cpp
     test_connection_secrets.cpp
     test_copy_output_lifecycle.cpp
@@ -89,10 +92,8 @@ endif()
 
 if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
   include_directories(../../extension/tpch/include)
-  set(TEST_API_OBJECTS
-      ${TEST_API_OBJECTS} test_tpch_with_relations.cpp
-      test_tpch_with_streaming.cpp
-      serialized_plans/test_plan_serialization_bwc.cpp)
+  set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_relations.cpp
+                       test_tpch_with_streaming.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)

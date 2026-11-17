@@ -103,6 +103,26 @@ void UnpackMultiStatement(MultiStatement &multi_statement, const CurrentTransact
 	AddStatements(multi_statement.statements, handling, new_statements);
 }
 
+void StatementPreprocessor::ResolveAddColumn(MultiStatement &multi_statement) const {
+	auto &statements = multi_statement.statements;
+	if (statements.size() < 2 || statements[0]->type != StatementType::ALTER_STATEMENT) {
+		return;
+	}
+	auto &alter = *statements[0]->Cast<AlterStatement>().info;
+	if (alter.type != AlterType::ALTER_TABLE ||
+	    alter.Cast<AlterTableInfo>().alter_table_type != AlterTableType::ADD_COLUMN) {
+		return;
+	}
+	auto &add_column = alter.Cast<AddColumnInfo>();
+	if (add_column.if_not_found != OnEntryNotFound::RETURN_NULL) {
+		return;
+	}
+	if (!Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, add_column.GetQualifiedName()),
+	                       OnEntryNotFound::RETURN_NULL)) {
+		statements.resize(1);
+	}
+}
+
 vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStatement> statement) const {
 	// Try reparsing
 	const auto info = statement->Cast<PragmaStatement>().info->Copy();
