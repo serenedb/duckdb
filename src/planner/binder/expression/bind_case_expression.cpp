@@ -12,6 +12,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 	ErrorData error;
 	unique_ptr<Expression> operand;
 	bool share_operand = false;
+	const bool single_comparison = expr.HasSingleComparison();
 	vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>> checks;
 	// A grouped predicate can be NULL when the operand is present in a different grouping set.
 	// Try the complete WHEN condition first, then its individual alternatives.
@@ -48,7 +49,7 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 					return BindResult(std::move(error));
 				}
 				// A subquery can sample or choose an unordered row even without a volatile scalar call.
-				share_operand = operand->IsVolatile() || operand->HasSubquery();
+				share_operand = !single_comparison && (operand->IsVolatile() || operand->HasSubquery());
 			}
 			auto &test = arm.when[i];
 			auto rhs = BindChild(test.expression, depth, error);
@@ -58,6 +59,8 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 			unique_ptr<Expression> lhs;
 			if (share_operand) {
 				lhs = make_uniq<BoundCaseOperandExpression>(operand->GetReturnType());
+			} else if (single_comparison) {
+				lhs = std::move(operand);
 			} else {
 				lhs = operand->Copy();
 			}

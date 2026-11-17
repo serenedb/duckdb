@@ -94,23 +94,6 @@ unique_ptr<MergeIntoOperator> PlanMergeIntoAction(ClientContext &context, Logica
 		unordered_set<column_t> on_conflict_filter;
 		vector<column_t> columns_to_fetch;
 
-		// transform expressions if required
-		if (!action.column_index_map.empty()) {
-			//! Deprecated: plan expressions for default expressions, now set at bind time
-			vector<unique_ptr<Expression>> new_expressions;
-			for (auto &col : op.table.GetColumns().Physical()) {
-				auto storage_idx = col.StorageOid();
-				auto mapped_index = action.column_index_map[col.Physical()];
-				if (mapped_index == DConstants::INVALID_INDEX) {
-					// push default value
-					new_expressions.push_back(op.bound_defaults[storage_idx]->Copy());
-				} else {
-					// push reference
-					new_expressions.push_back(std::move(action.expressions[mapped_index]));
-				}
-			}
-			action.expressions = std::move(new_expressions);
-		}
 		result->expressions = std::move(action.expressions);
 		auto &action_input = PlanMergeActionSource(planner, plan, condition, *result);
 
@@ -219,15 +202,6 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 		// that layout so that we can plan the update exactly like a regular update
 		vector<unique_ptr<Expression>> select_list;
 		vector<unique_ptr<Expression>> update_expressions;
-		//! Deprecated: plans serialized before v2.0 keep SET col = DEFAULT as a placeholder that the update operator
-		//! resolved, now the binder resolves it - resolve it here, as it cannot be evaluated in the projection
-		for (idx_t i = 0; i < action.expressions.size(); i++) {
-			if (action.expressions[i]->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
-				continue;
-			}
-			auto storage_idx = op.table.GetColumns().GetColumn(action.columns[i]).StorageOid();
-			action.expressions[i] = op.bound_defaults[storage_idx]->Copy();
-		}
 		CastActionExpressionsToColumnTypes(context, op.table, action.expressions, action.columns);
 		for (auto &expr : action.expressions) {
 			update_expressions.push_back(
@@ -268,20 +242,6 @@ static unique_ptr<MergeIntoOperator> PlanGenericMergeIntoAction(ClientContext &c
 	case MergeActionType::MERGE_INSERT: {
 		// the expressions of the action generate the values to insert - the projection on top of the action source
 		// emits exactly the rows that a regular INSERT reads
-		if (!action.column_index_map.empty()) {
-			//! Deprecated: plan expressions for default expressions, now set at bind time
-			vector<unique_ptr<Expression>> new_expressions;
-			for (auto &col : op.table.GetColumns().Physical()) {
-				auto storage_idx = col.StorageOid();
-				auto mapped_index = action.column_index_map[col.Physical()];
-				if (mapped_index == DConstants::INVALID_INDEX) {
-					new_expressions.push_back(op.bound_defaults[storage_idx]->Copy());
-				} else {
-					new_expressions.push_back(std::move(action.expressions[mapped_index]));
-				}
-			}
-			action.expressions = std::move(new_expressions);
-		}
 		CastActionExpressionsToColumnTypes(context, op.table, action.expressions, vector<PhysicalIndex>());
 		result->expressions = std::move(action.expressions);
 		auto &action_input = PlanMergeActionSource(planner, plan, condition, *result);

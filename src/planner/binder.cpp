@@ -10,6 +10,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/stack_depth.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -50,10 +51,7 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 	if (parent) {
 		entry_retriever.Inherit(parent->entry_retriever);
 		inside_subquery = parent->inside_subquery;
-
-		// We have to inherit macro and lambda parameter bindings and from the parent binder, if there is a parent.
 		macro_binding = parent->macro_binding;
-		lambda_bindings = parent->lambda_bindings;
 		if (binder_type != BinderType::VIEW_BINDER) {
 			// inherit expression binders from parent
 			active_binders = parent->active_binders;
@@ -268,17 +266,16 @@ void Binder::AddBoundView(ViewCatalogEntry &view) {
 	bound_views.insert(view);
 }
 
-void Binder::AddBoundTableMacro(CatalogEntry &table_macro) {
+void Binder::AddBoundTableMacro(const Identifier &name, const MacroFunction &definition) {
 	// check if the table macro is already being expanded
 	auto current = this;
 	while (current) {
-		if (current->bound_table_macros.find(table_macro) != current->bound_table_macros.end()) {
-			throw BinderException("infinite recursion detected: attempting to recursively expand table macro %s",
-			                      table_macro.name);
+		if (current->bound_table_macros.find(definition) != current->bound_table_macros.end()) {
+			throw BinderException("infinite recursion detected: attempting to recursively expand table macro %s", name);
 		}
 		current = current->parent.get();
 	}
-	bound_table_macros.insert(table_macro);
+	bound_table_macros.insert(definition);
 }
 
 TableIndex Binder::GenerateTableIndex() {

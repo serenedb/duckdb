@@ -599,6 +599,10 @@ static void BindPivotInList(unique_ptr<ParsedExpression> &expr, vector<Value> &v
 		if (colref.IsQualified()) {
 			throw BinderException(expr->GetQueryLocation(), "PIVOT IN list cannot contain qualified column references");
 		}
+		if (ExpressionBinder(binder, binder.context).IsArgumentReference(colref)) {
+			BindPivotConstantInList(expr, values, binder);
+			break;
+		}
 		values.emplace_back(colref.GetColumnName());
 	} break;
 	case ExpressionType::FUNCTION: {
@@ -645,6 +649,7 @@ unique_ptr<SelectNode> Binder::BindPivot(PivotRef &ref, vector<unique_ptr<Parsed
 	}
 
 	// process the in-lists
+	ExpressionBinder parameter_binder(*this, context);
 	for (auto &pivot_column : ref.pivots) {
 		D_ASSERT(pivot_column.unpivot_names.empty());
 
@@ -657,6 +662,7 @@ unique_ptr<SelectNode> Binder::BindPivot(PivotRef &ref, vector<unique_ptr<Parsed
 				throw BinderException("PIVOT IN list - expected an expression or value");
 			}
 
+			parameter_binder.MaterializeMacroParameters(pivot_entry.expr);
 			BindPivotInList(pivot_entry.expr, pivot_entry.values, *this);
 
 			// check that we have the expected number of values
@@ -784,6 +790,7 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 	// references and constants (a column list). Entries that contain other expressions are
 	// unpivoted as expressions instead of being folded into column names.
 	if (entry.expr) {
+		ExpressionBinder(child_binder, context).MaterializeMacroParameters(entry.expr);
 		vector<Identifier> column_list;
 		if (TryExtractUnpivotList(*entry.expr, column_list)) {
 			try {
@@ -846,7 +853,9 @@ void Binder::ExtractUnpivotEntries(Binder &child_binder, PivotColumnEntry &entry
 void Binder::ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier> &result) {
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
-		result.push_back(colref.GetColumnName());
+		if (!global_binder_state->bound_macro_arguments.count(colref.GetColumnName())) {
+			result.push_back(colref.GetColumnName());
+		}
 		return;
 	}
 	if (expr.GetExpressionType() == ExpressionType::SUBQUERY) {

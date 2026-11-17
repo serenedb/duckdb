@@ -18,8 +18,7 @@ string StarExpression::ToString() const {
 	StackDepth::Check();
 	string result;
 	if (expr) {
-		D_ASSERT(columns);
-		result += "COLUMNS(" + expr->ToString() + ")";
+		result += columns ? "COLUMNS(" + expr->ToString() + ")" : "(" + expr->ToString() + ").*";
 		return result;
 	}
 	if (columns) {

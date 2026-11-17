@@ -286,6 +286,11 @@ unique_ptr<DummyBinding> MacroFunction::CreateDummyBinding(
 	return res;
 }
 
+const LogicalType &MacroFunction::ResultCastType(const LogicalType &result, const LogicalType &declared) const {
+	const bool exact = exact_return_type && declared.id() != LogicalTypeId::ANY && !IsVoid(declared);
+	return exact || ResultNeedsCast(result, declared) ? declared : result;
+}
+
 void MacroFunction::CopyProperties(MacroFunction &other) const {
 	other.type = type;
 	for (auto &param : parameters) {
@@ -295,19 +300,24 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 		other.default_parameters[kv.first] = kv.second->Copy();
 	}
 	other.types = types;
-	other.return_type = return_type;
+	other.return_types = return_types;
+	other.return_names = return_names;
+	other.exact_return_type = exact_return_type;
+	other.is_procedure = is_procedure;
 }
 
 vector<unique_ptr<ParsedExpression>>
 MacroFunction::GetPositionalParametersForSerialization(Serializer &serializer) const {
 	// this runs at the start of member serialization: reject a definition the target storage
 	// version cannot represent instead of silently dropping its fields
-	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		if (return_type.id() != LogicalTypeId::UNKNOWN) {
-			throw SerializationException(
-			    "Cannot write a macro with a declared RETURNS type for a storage version below v2.1.0. Re-attach "
-			    "with (STORAGE_VERSION 'v2.1.0') or drop the macro");
-		}
+	if (exact_return_type && !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		throw SerializationException(
+		    "Cannot write a macro with a declared RETURNS type for a storage version below v2.1.0. Re-attach "
+		    "with (STORAGE_VERSION 'v2.1.0') or drop the macro");
+	}
+	if (!exact_return_type && !return_types.empty() && !serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		throw SerializationException("Cannot write a SQL function with a declared RETURNS type to a DuckDB database "
+		                             "file. Drop the function");
 	}
 	vector<unique_ptr<ParsedExpression>> result;
 	if (serializer.ShouldSerialize(StorageVersion::V1_4_0)) {
@@ -329,7 +339,15 @@ MacroFunction::GetPositionalParametersForSerialization(Serializer &serializer) c
 	return result;
 }
 
-void MacroFunction::FinalizeDeserialization() {
+LogicalType MacroFunction::GetReturnTypeForSerialization() const {
+	return exact_return_type ? return_types[0] : LogicalType(LogicalTypeId::UNKNOWN);
+}
+
+void MacroFunction::FinalizeDeserialization(LogicalType return_type) {
+	if (return_type.id() != LogicalTypeId::UNKNOWN) {
+		return_types = {std::move(return_type)};
+		exact_return_type = true;
+	}
 	// In older versions of DuckDB, parameters with defaults were not stored in "parameters", this adds them
 	for (auto &kv : default_parameters) {
 		bool found = false;
@@ -369,6 +387,24 @@ bool MacroFunction::MatchesSignature(const vector<LogicalType> &signature) const
 	return true;
 }
 
+static string ReturnsToSQL(const MacroFunction &function) {
+	auto &types = function.return_types;
+	if (types.empty() || (function.type == MacroType::SCALAR_MACRO && types.size() > 1)) {
+		return string();
+	}
+	if (function.type == MacroType::SCALAR_MACRO) {
+		return " RETURNS " + types[0].ToString();
+	}
+	if (function.return_names.empty()) {
+		return " RETURNS SETOF " + types[0].ToString();
+	}
+	vector<string> columns;
+	for (idx_t i = 0; i < types.size(); i++) {
+		columns.push_back(SQLIdentifier::ToString(function.return_names[i]) + " " + types[i].ToString());
+	}
+	return StringUtil::Format(" RETURNS TABLE(%s)", StringUtil::Join(columns, ", "));
+}
+
 string MacroFunction::ToSQL() const {
 	vector<string> param_strings;
 	for (idx_t param_idx = 0; param_idx < parameters.size(); param_idx++) {
@@ -383,11 +419,11 @@ string MacroFunction::ToSQL() const {
 		}
 		param_strings.emplace_back(std::move(param_string));
 	}
-	string returns;
-	if (return_type.id() != LogicalTypeId::UNKNOWN) {
-		returns = " RETURNS " + return_type.ToString();
-	}
-	return StringUtil::Format("(%s)%s AS ", StringUtil::Join(param_strings, ", "), returns);
+	return StringUtil::Format("(%s)%s ", StringUtil::Join(param_strings, ", "), ReturnsToSQL(*this));
+}
+
+string MacroFunction::StatementBodyToSQL(const string &statement) {
+	return StringUtil::Format("LANGUAGE sql AS %s", SQLString(statement));
 }
 
 } // namespace duckdb

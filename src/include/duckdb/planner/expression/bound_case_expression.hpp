@@ -60,10 +60,6 @@ public:
 	                    unique_ptr<Expression> else_expr);
 
 public:
-	bool UseLegacySerialization() const {
-		return operand != nullptr;
-	}
-	void LegacySerialize(Serializer &serializer) const;
 	const unique_ptr<Expression> &Operand() const {
 		return operand;
 	}

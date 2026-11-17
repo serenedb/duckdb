@@ -2,7 +2,6 @@
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
-#include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
@@ -113,8 +112,8 @@ ExportJoinCondition(LogicalJoin &op, LogicalPlanSQLExportContext &context,
 				if (rhs.HasError()) {
 					return Result::Failure(rhs);
 				}
-				conjunct = make_uniq<ComparisonExpression>(condition.GetComparisonType(), std::move(conjunct),
-				                                           std::move(rhs.GetValue()));
+				conjunct = SQLExportHelpers::Compare(condition.GetComparisonType(), std::move(conjunct),
+				                                     std::move(rhs.GetValue()), comparison.join_type == JoinType::MARK);
 			}
 			predicate = SQLExportHelpers::Conjoin(std::move(predicate), std::move(conjunct));
 		}

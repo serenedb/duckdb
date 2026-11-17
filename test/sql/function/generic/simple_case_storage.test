@@ -20,7 +20,7 @@ statement ok
 CREATE VIEW multi_named AS SELECT CASE i WHEN 1 THEN 2 WHEN 2 THEN 4 END FROM range(3) t(i)
 
 statement ok
-CREATE VIEW dependent AS SELECT "CASE  WHEN ((i = 1)) THEN (2) ELSE 0 END" AS result FROM named
+CREATE VIEW dependent AS SELECT "case" AS result FROM named
 
 # The ELSE arm of the CHECK constraint reads the table column named __case_operand.
 statement ok
@@ -62,7 +62,7 @@ SELECT result FROM dependent
 2
 
 query I
-SELECT sql LIKE '%CASE  WHEN ((i = 1)) THEN (2) ELSE 0 END%' FROM duckdb_views() WHERE view_name='named'
+SELECT sql LIKE '%CASE (i) WHEN (1) THEN (2) ELSE 0 END%' FROM duckdb_views() WHERE view_name='named'
 ----
 true
 
@@ -78,7 +78,7 @@ statement ok
 CREATE VIEW legacy.single AS SELECT CASE 1 WHEN > 0 THEN 42 END
 
 statement ok
-CREATE VIEW legacy.dependent AS SELECT "CASE  WHEN ((1 > 0)) THEN (42) ELSE NULL END" AS result FROM legacy.single
+CREATE VIEW legacy.dependent AS SELECT "case" AS result FROM legacy.single
 
 statement ok
 CREATE VIEW legacy.multi AS SELECT CASE i WHEN 0 THEN 'a' WHEN 1 THEN 'b' END AS x FROM range(3) t(i)
@@ -223,4 +223,4 @@ SELECT * FROM legacy.m(nextval('legacy.calls'))
 query I
 SELECT currval('legacy.calls')
 ----
-14
+13

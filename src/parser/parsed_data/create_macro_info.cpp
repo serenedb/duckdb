@@ -17,7 +17,7 @@ CreateMacroInfo::CreateMacroInfo(CatalogType type, unique_ptr<MacroFunction> fun
 }
 
 string CreateMacroInfo::ToString() const {
-	auto prefix = GetCreatePrefix("MACRO");
+	auto prefix = GetCreatePrefix(is_procedure ? "PROCEDURE" : "MACRO");
 	prefix += QualifiedNameToString() + " ";
 	string definitions;
 	for (auto &function : macros) {
@@ -35,6 +35,7 @@ unique_ptr<CreateInfo> CreateMacroInfo::Copy() const {
 		result->macros.push_back(macro->Copy());
 	}
 	result->SetFunctionName(GetFunctionName());
+	result->is_procedure = is_procedure;
 	CopyFunctionProperties(*result);
 	return std::move(result);
 }

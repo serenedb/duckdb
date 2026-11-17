@@ -22,6 +22,9 @@ struct SelectBindState;
 //! The ORDER binder is responsible for binding an expression within the ORDER BY clause of a SQL statement
 class OrderBinder {
 public:
+	static constexpr const char *POSITION = "position";
+
+public:
 	OrderBinder(vector<reference<Binder>> binders, SelectBindState &bind_state);
 	OrderBinder(vector<reference<Binder>> binders, SelectNode &node, SelectBindState &bind_state);
 

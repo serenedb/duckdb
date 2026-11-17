@@ -85,6 +85,17 @@ string CommonTableExpressionMap::ToString() const {
 	return result + " ";
 }
 
+bool QueryNode::ModifiesData() const {
+	switch (type) {
+	case QueryNodeType::SELECT_NODE:
+	case QueryNodeType::SET_OPERATION_NODE:
+	case QueryNodeType::RECURSIVE_CTE_NODE:
+		return false;
+	default:
+		return true;
+	}
+}
+
 string QueryNode::ResultModifiersToString() const {
 	string result;
 	for (idx_t modifier_idx = 0; modifier_idx < modifiers.size(); modifier_idx++) {

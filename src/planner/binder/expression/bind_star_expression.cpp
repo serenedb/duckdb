@@ -77,6 +77,9 @@ StarExpressionType Binder::FindStarExpression(unique_ptr<ParsedExpression> &expr
 	}
 	if (expr->GetExpressionClass() == ExpressionClass::STAR) {
 		auto &current_star = expr->Cast<StarExpression>();
+		if (current_star.Expression() && !current_star.IsColumns()) {
+			return StarExpressionType::NONE;
+		}
 		if (StarExpression::IsStar(*expr)) {
 			if (is_root) {
 				D_ASSERT(!in_columns);
@@ -213,7 +216,7 @@ string Binder::ReplaceColumnsAlias(const string &alias, const string &column_nam
 	return result;
 }
 
-void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
+void TryTransformStarLike(Binder &binder, unique_ptr<ParsedExpression> &root) {
 	// detect "* LIKE [literal]" and similar expressions
 	bool inverse = root->GetExpressionType() == ExpressionType::OPERATOR_NOT;
 	auto &expr = inverse ? root->Cast<OperatorExpression>().GetChildrenMutable()[0] : root;
@@ -254,6 +257,17 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		throw BinderException(*root, "Function %s cannot be applied to a star expression", function.FunctionName());
 	}
 	auto &right = function.GetArgumentsMutable()[1];
+	ExpressionBinder(binder, binder.context).MaterializeMacroParameters(right.GetExpressionMutable());
+	// `* SIMILAR TO '[regex]'` filters column names by regex (it becomes COLUMNS('^(?:[regex])$') below), so it
+	// is not the SQL SIMILAR TO predicate the parser translates through similar_to_escape. Undo that
+	// translation here to keep the pattern a regex -- and a constant.
+	if (right.GetExpression().GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &pattern_function = right.GetExpressionMutable()->Cast<FunctionExpression>();
+		if (pattern_function.FunctionName() == "similar_to_escape" && pattern_function.GetArguments().size() == 1 &&
+		    pattern_function.GetArguments()[0].GetExpression().GetExpressionClass() == ExpressionClass::CONSTANT) {
+			right = std::move(pattern_function.GetArgumentsMutable()[0]);
+		}
+	}
 	if (right.GetExpression().GetExpressionClass() != ExpressionClass::CONSTANT) {
 		throw BinderException(*root, "Pattern applied to a star expression must be a constant");
 	}
@@ -491,7 +505,7 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 
 void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
                                   vector<unique_ptr<ParsedExpression>> &new_select_list) {
-	TryTransformStarLike(expr);
+	TryTransformStarLike(*this, expr);
 
 	StarExpression *star = nullptr;
 

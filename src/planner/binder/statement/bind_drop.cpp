@@ -100,6 +100,13 @@ BoundStatement Binder::Bind(DropStatement &stmt) {
 		}
 		// keep the entry's full (possibly nested) schema path so execution navigates the same schema
 		stmt.info->SetQualifiedName(entry->ParentSchema().GetQualifiedName(stmt.info->GetQualifiedName().Name()));
+		if (stmt.info->has_func_args) {
+			auto type_binder = Binder::CreateBinder(context, *this);
+			type_binder->SetSearchPath(entry->ParentCatalog(), stmt.info->GetQualifiedName().SchemaPath());
+			for (auto &type : stmt.info->func_parameters) {
+				type_binder->BindLogicalType(type);
+			}
+		}
 		auto modifications = stmt.info->GetModifications();
 		// FIXME: temporary, until the drops that involve indexes run alongside checkpoints as well
 		if (entry->type == CatalogType::TABLE_ENTRY && !stmt.info->cascade) {

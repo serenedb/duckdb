@@ -72,6 +72,8 @@ public:
 	//! Create a copy of this QueryNode
 	virtual unique_ptr<QueryNode> Copy() const = 0;
 
+	bool ModifiesData() const;
+
 	string ResultModifiersToString() const;
 
 	virtual void Serialize(Serializer &serializer) const;

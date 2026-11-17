@@ -36,7 +36,6 @@
         "type": "uint32_t",
         "property": "query_location.length",
         "default": "0",
-        "version": "v2.0.0",
         "equals_skip": true,
         "hash_skip": true
       },
@@ -51,47 +50,9 @@
     ]
   },
   {
-    "class": "LegacyBoundBetweenExpression",
-    "base": "Expression",
-    "enum": "LEGACY_BOUND_BETWEEN",
-    "includes": [
-      "duckdb/planner/expression/legacy_bound_between_expression.hpp"
-    ],
-    "members": [
-      {
-        "id": 200,
-        "name": "input",
-        "type": "Expression*"
-      },
-      {
-        "id": 201,
-        "name": "lower",
-        "type": "Expression*"
-      },
-      {
-        "id": 202,
-        "name": "upper",
-        "type": "Expression*"
-      },
-      {
-        "id": 203,
-        "name": "lower_inclusive",
-        "type": "bool"
-      },
-      {
-        "id": 204,
-        "name": "upper_inclusive",
-        "type": "bool"
-      }
-    ],
-    "constructor": ["$ClientContext", "input", "lower", "upper", "lower_inclusive", "upper_inclusive"],
-    "constructor_method": "LegacyBoundBetweenExpression::DeserializeLegacyExpression"
-  },
-  {
     "class": "BoundCaseExpression",
     "base": "Expression",
     "enum": "BOUND_CASE",
-    "use_legacy_serialization": "v2.1.0",
     "members": [
       {
         "id": 200,
@@ -111,8 +72,7 @@
       {
         "id": 203,
         "name": "operand",
-        "type": "Expression*",
-        "version": "v2.1.0"
+        "type": "Expression*"
       }
     ],
     "constructor": ["return_type"]
@@ -129,33 +89,6 @@
       }
     ],
     "constructor": ["return_type"]
-  },
-  {
-    "class": "LegacyBoundCastExpression",
-    "base": "Expression",
-    "enum": "LEGACY_BOUND_CAST",
-    "includes": [
-      "duckdb/planner/expression/legacy_bound_cast_expression.hpp"
-    ],
-    "members": [
-      {
-        "id": 200,
-        "name": "child",
-        "type": "Expression*"
-      },
-      {
-        "id": 201,
-        "name": "return_type",
-        "type": "LogicalType"
-      },
-      {
-        "id": 202,
-        "name": "try_cast",
-        "type": "bool"
-      }
-    ],
-    "constructor": ["$ClientContext", "child", "return_type&", "try_cast"],
-    "constructor_method": "LegacyBoundCastExpression::DeserializeLegacyExpression"
   },
   {
     "class": "BoundColumnRefExpression",
@@ -179,28 +112,6 @@
       }
     ],
     "constructor": ["return_type", "binding", "depth"]
-  },
-  {
-    "class": "LegacyBoundComparisonExpression",
-    "base": "Expression",
-    "enum": "LEGACY_BOUND_COMPARISON",
-    "includes": [
-      "duckdb/planner/expression/legacy_bound_comparison_expression.hpp"
-     ],
-    "members": [
-      {
-        "id": 200,
-        "name": "left",
-        "type": "Expression*"
-      },
-      {
-        "id": 201,
-        "name": "right",
-        "type": "Expression*"
-      }
-    ],
-    "constructor": ["type", "left", "right"],
-    "constructor_method": "LegacyBoundComparisonExpression::DeserializeLegacyExpression"
   },
   {
     "class": "BoundConjunctionExpression",

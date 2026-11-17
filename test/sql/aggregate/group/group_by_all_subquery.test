@@ -1,0 +1,36 @@
+# name: test/sql/aggregate/group/group_by_all_subquery.test
+# description: GROUP BY ALL groups by an item that holds a subquery and has no alias
+# group: [group]
+
+query II rowsort
+SELECT (SELECT i % 3), count(*) FROM range(7) t(i) GROUP BY ALL
+----
+0	3
+1	2
+2	2
+
+query II
+SELECT (SELECT i % 3) + 1, count(*) FROM range(7) t(i) GROUP BY ALL HAVING count(*) > 2
+----
+1	3
+
+statement ok
+CREATE TABLE collated (s VARCHAR COLLATE NOCASE)
+
+statement ok
+INSERT INTO collated VALUES ('a'), ('A'), ('b')
+
+query I
+SELECT count(*) FROM (SELECT (SELECT s), count(*) FROM collated GROUP BY ALL)
+----
+2
+
+statement ok
+SET dialect_compatibility_mode='spark'
+
+query II rowsort
+SELECT (SELECT i % 3), count(*) FROM range(7) t(i) GROUP BY "all"
+----
+0	3
+1	2
+2	2

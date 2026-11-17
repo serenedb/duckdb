@@ -349,6 +349,9 @@ protected:
 		case ExpressionClass::SUBQUERY:
 			return BindResult(BinderException::Unsupported(expr, "cannot use subquery in PARTITION_PATH"));
 		case ExpressionClass::COLUMN_REF:
+			if (IsArgumentReference(expr.Cast<ColumnRefExpression>())) {
+				return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
+			}
 			return BindColumnReference(expr.Cast<ColumnRefExpression>());
 		default:
 			return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
@@ -371,7 +374,7 @@ private:
 			for (idx_t i = 0; i < partition_columns.size(); i++) {
 				auto column_idx = partition_columns[i];
 				if (names[column_idx] == column_name) {
-					return BindResult(make_uniq<BoundReferenceExpression>(types[column_idx], i));
+					return BindChunkColumn(column_name, types[column_idx], i);
 				}
 			}
 		}
@@ -782,7 +785,7 @@ string ExtractFormat(const string &file_path) {
 }
 
 void Binder::BindCopyFormat(CopyInfo &info) {
-	const auto conversion_policy = TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING;
+	const auto conversion_policy = TableFunctionBinder::IdentifierConversionPolicy::STRING_VALUE;
 	if (info.file_path_expression) {
 		auto inputs = BindCopyOption(context, *this, "filename", info.file_path_expression, conversion_policy);
 		if (inputs.size() != 1 || inputs[0].type().id() != LogicalTypeId::VARCHAR) {
@@ -828,7 +831,7 @@ void Binder::BindCopyOptions(CopyInfo &info, const CopyFunction &function) {
 		const bool is_column_list =
 		    copy_option != copy_options.end() && copy_option->second.type == LogicalType::LIST(LogicalType::VARCHAR);
 		auto conversion_policy = is_column_list ? TableFunctionBinder::IdentifierConversionPolicy::ALLOW
-		                                        : TableFunctionBinder::IdentifierConversionPolicy::FOLLOW_SETTING;
+		                                        : TableFunctionBinder::IdentifierConversionPolicy::STRING_VALUE;
 		info.options[option_name] = BindCopyOption(context, *this, option_name, option_expr, conversion_policy);
 	}
 	// Whether an unqualified CSV write gets a header line. Decided here because this is the first point

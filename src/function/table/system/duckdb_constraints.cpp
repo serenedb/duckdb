@@ -132,21 +132,36 @@ struct ExtraConstraintInfo {
 //! The columns a CHECK reads, named as the CHECK binder resolves them. That is the first name, or the second when the
 //! first is the name of the table, while the names after it are struct fields
 void ExtractReferencedColumns(const TableCatalogEntry &table, const ParsedExpression &expr,
-                              vector<Identifier> &result) {
-	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA &&
-	    expr.Cast<LambdaExpression>().GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
-		// the CHECK binder refuses columns in lambdas, so a lambda only names its own parameters. The arrow form is
-		// also the JSON operator, whose operands are read
-		return;
+                              vector<identifier_set_t> &lambda_params, vector<Identifier> &result) {
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
+		// a lambda reads the columns it captures. The arrow form is also the JSON operator, whose operands are read
+		auto &lambda = expr.Cast<LambdaExpression>();
+		string error_message;
+		identifier_set_t parameters;
+		bool is_lambda = lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD;
+		for (auto &parameter : lambda.ExtractColumnRefExpressions(error_message)) {
+			auto &column = parameter.get().Cast<ColumnRefExpression>();
+			is_lambda = is_lambda || (!column.IsQualified() && !table.ColumnExists(column.GetColumnName()));
+			parameters.insert(column.GetName());
+		}
+		if (is_lambda && error_message.empty()) {
+			lambda_params.push_back(std::move(parameters));
+			ExtractReferencedColumns(table, lambda.Right(), lambda_params, result);
+			lambda_params.pop_back();
+			return;
+		}
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &names = expr.Cast<ColumnRefExpression>().ColumnNames();
 		const idx_t column_position = names.size() > 1 && names[0] == table.name ? 1 : 0;
+		if (column_position == 0 && LambdaExpression::IsLambdaParameter(lambda_params, names[0])) {
+			return;
+		}
 		result.emplace_back(names[column_position]);
 		return;
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](const ParsedExpression &child) { ExtractReferencedColumns(table, child, result); });
+	    expr, [&](const ParsedExpression &child) { ExtractReferencedColumns(table, child, lambda_params, result); });
 }
 
 ExtraConstraintInfo GetExtraConstraintInfo(const TableCatalogEntry &table, const Constraint &constraint) {
@@ -154,7 +169,8 @@ ExtraConstraintInfo GetExtraConstraintInfo(const TableCatalogEntry &table, const
 	switch (constraint.type) {
 	case ConstraintType::CHECK: {
 		auto &check_constraint = constraint.Cast<CheckConstraint>();
-		ExtractReferencedColumns(table, *check_constraint.expression, result.column_names);
+		vector<identifier_set_t> lambda_params;
+		ExtractReferencedColumns(table, *check_constraint.expression, lambda_params, result.column_names);
 		break;
 	}
 	case ConstraintType::NOT_NULL: {

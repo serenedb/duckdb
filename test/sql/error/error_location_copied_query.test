@@ -5,30 +5,27 @@
 statement ok
 CREATE TABLE t (a INTEGER, b INTEGER)
 
-statement ok
-CREATE TABLE x (q INTEGER)
-
 # the query as parsed is the reference for each caret of a join below
 statement error
-SELECT * FROM t NATURAL JOIN x
+SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true
 ----
-LINE 1: SELECT * FROM t NATURAL JOIN x
-                        ^^^^^^^^^^^^^^
+LINE 1: SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 # COPY TO binds a copy of its query
 statement error
-COPY (SELECT * FROM t NATURAL JOIN x)
+COPY (SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true)
 TO '{TEST_DIR}/error_location_copied_query.csv'
 ----
-LINE 1: COPY (SELECT * FROM t NATURAL JOIN x)
-                              ^^^^^^^^^^^^^^
+LINE 1: COPY (SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 # CREATE VIEW binds a copy of its query
 statement error
-CREATE VIEW v AS SELECT * FROM t NATURAL JOIN x
+CREATE VIEW v AS SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true
 ----
-LINE 1: CREATE VIEW v AS SELECT * FROM t NATURAL JOIN x
-                                         ^^^^^^^^^^^^^^
+LINE 1: CREATE VIEW v AS SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 # a base table reference in a copied query is the reference case
 statement error
@@ -71,17 +68,18 @@ LINE 1: CREATE VIEW v AS SELECT * FROM t UNPIVOT (val FOR n IN (missing_column))
 
 # a PIVOT statement without an IN list binds a copy of its source to find the pivot values
 statement error
-PIVOT (SELECT * FROM t NATURAL JOIN x) ON a USING sum(b)
+PIVOT (SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true) ON a USING sum(b)
 ----
-LINE 1: PIVOT (SELECT * FROM t NATURAL JOIN x) ON a USING sum(b)
-                               ^^^^^^^^^^^^^^
+LINE 1: PIVOT (SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true) ON a USING sum(b)
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 # an ORDER BY on an expression over a set operation binds a copy of the set operation
 statement error
-(SELECT * FROM t NATURAL JOIN x UNION SELECT 1, 2) ORDER BY a + 1
+(SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true
+UNION SELECT 1, 2, 3) ORDER BY a + 1
 ----
-LINE 1: (SELECT * FROM t NATURAL JOIN x UNION SELECT 1, 2) ORDER BY a + 1
-                         ^^^^^^^^^^^^^^
+LINE 1: (SELECT * FROM t RIGHT JOIN LATERAL (SELECT a) x ON true
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 statement error
 FROM v

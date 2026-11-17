@@ -111,8 +111,8 @@ TEST_CASE("V2 statement collection: INSERT and SELECT over a bound collection", 
 	REQUIRE(RunSql(fx.conn, "CREATE TABLE t (v BIGINT, tag VARCHAR DEFAULT 'seen')") == DUCKDB_V2_ERROR_NONE);
 	auto cdc = CollMake(fx.factory, {3, 1, 2});
 
-	// The columns are named col1..colN by default.
-	auto insert = CollParse(fx.conn, "INSERT INTO t (v) SELECT col1 FROM buf");
+	// The columns are named column1..columnN by default.
+	auto insert = CollParse(fx.conn, "INSERT INTO t (v) SELECT column1 FROM buf");
 	REQUIRE(CollBind(insert, "buf", cdc) == DUCKDB_V2_ERROR_NONE);
 	CollExecute(fx.conn, insert);
 	REQUIRE(CollQuery(fx.conn, "SELECT v FROM t ORDER BY v") == std::vector<int64_t> {1, 2, 3});
@@ -126,16 +126,16 @@ TEST_CASE("V2 statement collection: INSERT and SELECT over a bound collection", 
 	REQUIRE(CollExecute(fx.conn, join) == std::vector<int64_t> {2, 3});
 
 	// The collection drives UPDATE, DELETE and MERGE INTO too.
-	auto del = CollParse(fx.conn, "DELETE FROM t WHERE v IN (SELECT col1 FROM gone)");
+	auto del = CollParse(fx.conn, "DELETE FROM t WHERE v IN (SELECT column1 FROM gone)");
 	auto gone = CollMake(fx.factory, {1});
 	REQUIRE(CollBind(del, "gone", gone) == DUCKDB_V2_ERROR_NONE);
 	CollExecute(fx.conn, del);
-	auto update = CollParse(fx.conn, "UPDATE t SET tag = 'updated' FROM upd WHERE t.v = upd.col1");
+	auto update = CollParse(fx.conn, "UPDATE t SET tag = 'updated' FROM upd WHERE t.v = upd.column1");
 	auto upd = CollMake(fx.factory, {2});
 	REQUIRE(CollBind(update, "upd", upd) == DUCKDB_V2_ERROR_NONE);
 	CollExecute(fx.conn, update);
-	auto merge = CollParse(fx.conn, "MERGE INTO t USING src ON t.v = src.col1 WHEN NOT MATCHED THEN INSERT (v) "
-	                                "VALUES (src.col1)");
+	auto merge = CollParse(fx.conn, "MERGE INTO t USING src ON t.v = src.column1 WHEN NOT MATCHED THEN INSERT (v) "
+	                                "VALUES (src.column1)");
 	auto src = CollMake(fx.factory, {3, 9});
 	REQUIRE(CollBind(merge, "src", src) == DUCKDB_V2_ERROR_NONE);
 	CollExecute(fx.conn, merge);

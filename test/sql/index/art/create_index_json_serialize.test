@@ -15,12 +15,12 @@ foreach expression json_serialize_sql(q) json_serialize_sql(q,skip_null:=true) j
 statement error
 CREATE INDEX i ON s (({expression}));
 ----
-Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+Index keys cannot contain expressions with side effects. Function "json_serialize_
 
 statement error
 CREATE UNIQUE INDEX i ON s (({expression}));
 ----
-Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+Index keys cannot contain expressions with side effects. Function "json_serialize_
 
 endloop
 
