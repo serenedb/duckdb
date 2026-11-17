@@ -20,6 +20,18 @@ bool ExpressionBinder::PushCollation(ClientContext &context, unique_ptr<Expressi
 	return collation_binding.PushCollation(context, source, sql_type, type);
 }
 
+CollationType ExpressionBinder::ComparisonCollationType(ExpressionType comparison_type) {
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_DISTINCT_FROM:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+		return CollationType::EQUALITY_COLLATIONS;
+	default:
+		return CollationType::ALL_COLLATIONS;
+	}
+}
+
 void ExpressionBinder::TestCollation(ClientContext &context, const string &collation) {
 	auto expr = make_uniq_base<Expression, BoundConstantExpression>(Value(""));
 	PushCollation(context, expr, LogicalType::VARCHAR_COLLATION(collation));

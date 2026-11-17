@@ -4,6 +4,8 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
 CheckBinder::CheckBinder(Binder &binder, ClientContext &context, Identifier table_p, const ColumnList &columns,
@@ -22,6 +24,9 @@ BindResult CheckBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, i
 	case ExpressionClass::POSITIONAL_REFERENCE:
 		return BindResult("positional references are not allowed in check constraints");
 	case ExpressionClass::COLUMN_REF:
+		if (IsArgumentReference(expr.Cast<ColumnRefExpression>())) {
+			return ExpressionBinder::BindExpression(expr_ptr, depth);
+		}
 		return BindCheckColumn(expr.Cast<ColumnRefExpression>());
 	default:
 		return ExpressionBinder::BindExpression(expr_ptr, depth);
@@ -34,8 +39,13 @@ string CheckBinder::UnsupportedAggregateMessage() {
 
 BindResult ExpressionBinder::BindQualifiedColumnName(ColumnRefExpression &colref, const Identifier &table_name) {
 	idx_t struct_start = 0;
+	auto outer_lambda_bindings = lambda_bindings;
+	absl::Cleanup restore_lambda_bindings = [&] {
+		lambda_bindings = outer_lambda_bindings;
+	};
 	if (colref.ColumnNames()[0] == table_name) {
 		struct_start++;
+		lambda_bindings = nullptr;
 	}
 	// the first name (after the table name) is the column, the remaining names are struct fields
 	auto result = make_uniq_base<ParsedExpression, ColumnRefExpression>(colref.ColumnNames()[struct_start]);
@@ -46,11 +56,6 @@ BindResult ExpressionBinder::BindQualifiedColumnName(ColumnRefExpression &colref
 }
 
 BindResult CheckBinder::BindCheckColumn(ColumnRefExpression &colref) {
-	if (lambda_bindings && !lambda_bindings->empty()) {
-		// FIXME: support lambda parameters and captured columns in CHECK constraints
-		throw NotImplementedException("Lambda functions are currently not supported in CHECK constraints.");
-	}
-
 	if (colref.ColumnNames().size() > 1) {
 		return BindQualifiedColumnName(colref, table);
 	}
@@ -60,12 +65,12 @@ BindResult CheckBinder::BindCheckColumn(ColumnRefExpression &colref) {
 	}
 	auto &col = columns.GetColumn(colref.ColumnNames()[0]);
 	if (col.Generated()) {
-		auto bound_expression = col.GeneratedExpression().Copy();
+		auto bound_expression = columns.SharedGeneratedExpression(col);
 		return BindExpression(bound_expression, 0, false);
 	}
 	bound_columns.insert(col.Physical());
 	D_ASSERT(col.StorageOid() != DConstants::INVALID_INDEX);
-	return BindResult(make_uniq<BoundReferenceExpression>(col.Type(), col.StorageOid()));
+	return BindChunkColumn(col.Name(), col.Type(), col.StorageOid());
 }
 
 } // namespace duckdb

@@ -16,10 +16,11 @@ namespace duckdb {
 class TableFunctionBinder : public ExpressionBinder {
 public:
 	//! How an identifier that is not a lambda parameter or lateral column is bound. FOLLOW_SETTING: resolve SQL value
-	//! functions (e.g. user), then convert to a string as table_function_identifier_conversion allows. ALLOW: the
-	//! identifier is a name (e.g. a COPY column list): bind it as the string it spells, without warning and without
-	//! resolving SQL value functions.
-	enum class IdentifierConversionPolicy : uint8_t { FOLLOW_SETTING, ALLOW };
+	//! functions (e.g. user), then convert to a string as table_function_identifier_conversion allows. STRING_VALUE:
+	//! the identifier is a documented string value (e.g. a COPY or ATTACH option, a type name in a struct literal): the
+	//! same, without the deprecated-conversion warning or error. ALLOW: the identifier is a name (e.g. a COPY column
+	//! list): bind it as the string it spells, without warning and without resolving SQL value functions.
+	enum class IdentifierConversionPolicy : uint8_t { FOLLOW_SETTING, STRING_VALUE, ALLOW };
 
 	TableFunctionBinder(
 	    Binder &binder, ClientContext &context, string table_function_name = string(), string clause = "Table function",

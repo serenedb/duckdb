@@ -124,7 +124,9 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	result.types = {LogicalType::BIGINT};
 
 	auto &properties = GetStatementProperties();
-	properties.return_type = StatementReturnType::CHANGED_ROWS;
+	if (!IsInsideSubquery()) {
+		properties.return_type = StatementReturnType::CHANGED_ROWS;
+	}
 
 	return result;
 }

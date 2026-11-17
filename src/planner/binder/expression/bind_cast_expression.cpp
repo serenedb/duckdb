@@ -1,3 +1,5 @@
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/function.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
@@ -6,7 +8,30 @@
 
 namespace duckdb {
 
+namespace {
+
+//! Whether a lambda source converts to the type implicitly, through a cast registered for it
+bool TakesLambdaSource(ClientContext &context, const LogicalType &type) {
+	auto &casts = CastFunctionSet::Get(context);
+	const auto source = FunctionSignature::LambdaSourceType();
+	return casts.HasExactRegisteredCast(source, type) && casts.ImplicitCastCost(&context, source, type) >= 0;
+}
+
+} // namespace
+
 BindResult ExpressionBinder::BindExpression(CastExpression &expr, idx_t depth) {
+	if (HoldsLambda(expr.Child())) {
+		auto target_type = binder.BindLogicalType(expr.TargetType());
+		if (TakesLambdaSource(context, target_type)) {
+			ErrorData error;
+			auto child = BindLambdaSource(expr.ChildMutable(), depth, error);
+			if (!child) {
+				return BindResult(std::move(error));
+			}
+			return BindResult(
+			    BoundCastExpression::AddCastToType(context, std::move(child), target_type, expr.IsTryCast()));
+		}
+	}
 	// first try to bind the child of the cast expression
 	auto result = Bind(expr.ChildMutable(), depth);
 	if (result.HasError()) {

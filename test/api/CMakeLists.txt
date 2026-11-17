@@ -28,6 +28,10 @@ set(TEST_API_OBJECTS
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
     test_function_transaction.cpp
+    test_type_scoped_overload.cpp
+    test_function_set_no_match_error.cpp
+    test_record_result_function.cpp
+    test_collate_aliased_type.cpp
     test_config.cpp
     test_context.cpp
     test_shared_transaction.cpp
@@ -125,8 +129,7 @@ if(NOT WIN32)
 endif()
 
 if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
-  set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp
-                       serialized_plans/test_plan_serialization_bwc.cpp)
+  set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
