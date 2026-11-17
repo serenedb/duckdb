@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -392,16 +393,27 @@ void Binder::RecordCalls(optional_ptr<vector<FunctionCall>> calls) {
 	global_binder_state->recorded_calls = calls;
 }
 
-void Binder::RecordCall(const CatalogEntry &function, idx_t overload) {
-	if (global_binder_state->recorded_calls) {
-		global_binder_state->recorded_calls->push_back(FunctionCallOf(context, function, overload));
+void Binder::Execute(const CatalogEntry &function, optional_ptr<const MacroFunction> overload) {
+	auto &role = CurrentRole();
+	const bool owned_overload = overload && !IsUnowned(function);
+	if (!owned_overload) {
+		CheckBuiltinCall(context, role, function);
+	} else if (!role.Can(function.type, function.Cast<MacroCatalogEntry>().OverloadPermissions(*overload),
+	                     AclMode::Execute)) {
+		ThrowPermissionDenied(function, overload);
 	}
-}
-
-void Binder::RecordCall(MacroCatalogEntry &macro, const MacroFunction &overload, idx_t overload_index) {
-	if (global_binder_state->recorded_calls) {
-		global_binder_state->recorded_calls->push_back(MacroCallOf(context, macro, overload, overload_index));
+	auto calls = global_binder_state->recorded_calls;
+	if (!calls) {
+		return;
 	}
+	FunctionCall call {function.type, function.name.GetIdentifierName()};
+	if (owned_overload) {
+		call.catalog = function.ParentCatalog().GetName();
+		call.macro_overload = function.Cast<MacroCatalogEntry>().OverloadOid(*overload);
+	} else {
+		call.capability = function.Cast<FunctionEntry>().required_capability;
+	}
+	calls->push_back(std::move(call));
 }
 
 void Binder::RequireIndexCalls(TableCatalogEntry &table, optional_ptr<const vector<LogicalIndex>> changed) {
@@ -471,12 +483,11 @@ void Binder::CheckTableRead(TableBinding &binding, TableCatalogEntry &table) {
 	if (table_ref_use == TableRefUse::UTILITY_TARGET || IsUnowned(table)) {
 		return;
 	}
-	auto &permissions = EffectivePermissions(context, table);
-	if (role.Can(CatalogType::TABLE_ENTRY, permissions, AclMode::Select)) {
+	if (role.Can(CatalogType::TABLE_ENTRY, table.permissions, AclMode::Select)) {
 		return;
 	}
-	binding.column_read = make_shared_ptr<ColumnReadCheck>(
-	    table, permissions, role, table_ref_use != TableRefUse::DML_TARGET, EffectiveColumnAcls(context, table));
+	binding.column_read =
+	    make_shared_ptr<ColumnReadCheck>(table, table.permissions, role, table_ref_use != TableRefUse::DML_TARGET);
 	global_binder_state->column_reads.push_back(binding.column_read);
 }
 
