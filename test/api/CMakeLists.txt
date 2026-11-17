@@ -18,6 +18,7 @@ set(TEST_API_OBJECTS
     test_task_error_out_of_memory.cpp
     test_bind_statement.cpp
     test_function_binding.cpp
+    test_index_key_binder.cpp
     test_monotone_preimage.cpp
     test_client_context_register_function.cpp
     test_type_info_identity.cpp
@@ -32,6 +33,10 @@ set(TEST_API_OBJECTS
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
     test_function_transaction.cpp
+    test_type_scoped_overload.cpp
+    test_function_set_no_match_error.cpp
+    test_record_result_function.cpp
+    test_collate_aliased_type.cpp
     test_config.cpp
     test_context.cpp
     test_shared_transaction.cpp
@@ -40,6 +45,7 @@ set(TEST_API_OBJECTS
     test_shared_transaction_concurrency.cpp
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
+    test_postgres_dialect.cpp
     test_remote_pushdown_macro_arguments.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp
@@ -132,8 +138,7 @@ if(NOT WIN32)
 endif()
 
 if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
-  set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp
-                       serialized_plans/test_plan_serialization_bwc.cpp)
+  set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)

@@ -24,7 +24,6 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
-#include "duckdb/planner/filter/constant_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -156,36 +155,6 @@ TEST_CASE("Mapped optional predicates prune but do not filter rows", "[optimizer
 	auto reused_copy = roundtrip(reused_filter);
 	REQUIRE(reused_filter.Equals(reused_copy));
 	REQUIRE(ExpressionFilter::IsRootNonSelectivityOptionalFilter(*copy.GetMultiColumnFilters()[0]));
-
-	// The old property stores raw predicates; normalize those to optional filters on read.
-	struct LegacyMappedFilters {
-		vector<unique_ptr<TableFilter>> filters;
-		void Serialize(Serializer &serializer) const {
-			serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", {});
-			serializer.WritePropertyWithDefault(101, "multi_column_filters", filters);
-		}
-	};
-	LegacyMappedFilters legacy;
-	legacy.filters.push_back(make_uniq<ExpressionFilter>(
-	    comparison->Copy(), vector<ProjectionIndex> {ProjectionIndex(1), ProjectionIndex(0)}));
-	auto legacy_copy = roundtrip(legacy);
-	REQUIRE(legacy_copy.GetMultiColumnFilters().size() == 1);
-	REQUIRE(legacy_copy.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().Equals(
-	    filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>()));
-
-	LegacyMappedFilters invalid;
-	invalid.filters.push_back(nullptr);
-	REQUIRE_THROWS_MATCHES(
-	    roundtrip(invalid), std::exception,
-	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Expected an expression filter")));
-	invalid.filters[0] = make_uniq<LegacyConstantFilter>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1));
-	REQUIRE_THROWS_MATCHES(
-	    roundtrip(invalid), std::exception,
-	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Expected an expression filter")));
-	invalid.filters[0] =
-	    make_uniq<ExpressionFilter>(nullptr, vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
-	REQUIRE_THROWS_MATCHES(roundtrip(invalid), std::exception,
-	                       ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("Missing expression")));
 
 	for (bool has_input : {false, true}) {
 		TableFilterSet empty_filters;
@@ -403,9 +372,7 @@ TEST_CASE("Optional STRUCT filters retain the unary column contract", "[optimize
 	deserializer.Begin();
 	auto copy = TableFilterSet::Deserialize(deserializer);
 	deserializer.End();
-	auto copied_filter =
-	    ExpressionFilter::FromTableFilter(copy.GetFilterByColumnIndex(ProjectionIndex(0)), column_type);
-	check_predicates(*copied_filter);
+	check_predicates(copy.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>());
 	con.Rollback();
 }
 

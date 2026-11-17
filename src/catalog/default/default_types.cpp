@@ -112,6 +112,9 @@ void RegisterTimestampConstructors(TypeConstructorSet &set) {
 // VARCHAR Type
 //----------------------------------------------------------------------------------------------------------------------
 LogicalType BindVarcharType(BindLogicalTypeInput &input) {
+	if (!input.modifiers.empty() && input.modifiers[0].GetValue().GetValue<int64_t>() < 1) {
+		throw BinderException(input.GetLocation(0), "length for type varchar must be at least 1");
+	}
 	return LogicalType::VARCHAR;
 }
 
@@ -123,6 +126,7 @@ LogicalType BindCollatedVarcharType(BindLogicalTypeInput &input) {
 	if (input.context) {
 		// Ensure this is a valid collation
 		ExpressionBinder::TestCollation(*input.context, collation);
+		return ExpressionBinder::CollatedType(*input.context, LogicalType::VARCHAR, collation);
 	}
 
 	return LogicalType::VARCHAR_COLLATION(collation);
@@ -145,6 +149,9 @@ void RegisterVarcharConstructors(TypeConstructorSet &set) {
 // BIT Type
 //----------------------------------------------------------------------------------------------------------------------
 LogicalType BindBitType(BindLogicalTypeInput &input) {
+	if (!input.modifiers.empty() && input.modifiers[0].GetValue().GetValue<int64_t>() < 1) {
+		throw BinderException(input.GetLocation(0), "length for type bit must be at least 1");
+	}
 	return LogicalType::BIT;
 }
 

@@ -1,4 +1,10 @@
+#include <absl/cleanup/cleanup.h>
+
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -59,6 +65,29 @@ static void ExtractSubqueryChildren(unique_ptr<Expression> &child, vector<unique
 	}
 }
 
+static optional_ptr<unique_ptr<ParsedExpression>> UnnestedParameter(SubqueryExpression &expr) {
+	if (expr.GetSubqueryType() != SubqueryType::ANY || !expr.GetChild()) {
+		return nullptr;
+	}
+	auto &node = *expr.SubqueryMutable()->node;
+	if (node.type != QueryNodeType::SELECT_NODE) {
+		return nullptr;
+	}
+	auto &select = node.Cast<SelectNode>();
+	if (select.select_list.size() != 1 || select.select_list[0]->GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return nullptr;
+	}
+	auto &unnest = select.select_list[0]->Cast<FunctionExpression>();
+	if (unnest.FunctionName() != "unnest" || unnest.GetArguments().size() != 1) {
+		return nullptr;
+	}
+	auto &argument = unnest.GetArgumentsMutable()[0];
+	if (argument.HasName() || argument.GetExpression().GetExpressionClass() != ExpressionClass::PARAMETER) {
+		return nullptr;
+	}
+	return &argument.GetExpressionMutable();
+}
+
 BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t depth) {
 	// consume the one-shot marker BindTrySubquery sets for the subquery it is about to bind
 	const bool try_subquery = bind_try_subquery;
@@ -80,6 +109,36 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 		// shapes the lowering cannot cover fall back to the plain subquery, whose errors propagate
 		rethrow_try_errors = true;
 		tolerant_lowering = true;
+	}
+	// the child expression the subquery is compared against, if any, ends up in the join condition of the flattened
+	// subquery, where a transported error flag has no consumer
+	const auto bind_child = [&]() {
+		const auto save_transport_try_errors = transport_try_errors;
+		const auto save_binding_argument = binding_subquery_argument;
+		absl::Cleanup restore = [&] {
+			transport_try_errors = save_transport_try_errors;
+			binding_subquery_argument = save_binding_argument;
+		};
+		transport_try_errors = false;
+		binding_subquery_argument = true;
+		return Bind(expr.GetChildMutable(), depth);
+	};
+	unique_ptr<Expression> bound_child;
+	if (auto parameter = UnnestedParameter(expr)) {
+		auto child_result = bind_child();
+		if (child_result.HasError()) {
+			return child_result;
+		}
+		bound_child = std::move(child_result.expression);
+		auto element_type = LogicalType::NormalizeType(ExpressionBinder::GetExpressionReturnType(*bound_child));
+		auto parameters = binder.GetParameters();
+		if (parameters && element_type.IsValid() && !element_type.IsUnknown() &&
+		    element_type.id() != LogicalTypeId::SQLNULL) {
+			auto parameter_type = parameters->GetReturnType((*parameter)->Cast<ParameterExpression>().Identifier());
+			if (parameter_type.IsUnknown() || parameter_type.id() == LogicalTypeId::STRING_LITERAL) {
+				*parameter = make_uniq<CastExpression>(LogicalType::LIST(element_type), std::move(*parameter));
+			}
+		}
 	}
 	// bind the subquery in its own binder
 	auto subquery_binder = Binder::CreateBinder(context, binder);
@@ -104,14 +163,8 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 			binder.AddCorrelatedColumn(corr);
 		}
 	}
-	// bind the child expression the subquery is compared against, if any; the child ends up in the
-	// join condition of the flattened subquery, where a transported error flag has no consumer
-	unique_ptr<Expression> bound_child;
-	if (expr.GetChild()) {
-		const auto save_transport_try_errors = transport_try_errors;
-		transport_try_errors = false;
-		auto child_result = Bind(expr.GetChildMutable(), depth);
-		transport_try_errors = save_transport_try_errors;
+	if (expr.GetChild() && !bound_child) {
+		auto child_result = bind_child();
 		if (child_result.HasError()) {
 			return child_result;
 		}
@@ -226,6 +279,9 @@ BindResult ExpressionBinder::BindExpression(SubqueryExpression &expr, idx_t dept
 			// lowering can consume, so that lowering must not fall back to the plain subquery
 			binder.GetTrySubqueryPlanIndexesMutable().nested_transport = true;
 		}
+	}
+	if (expr.IsPerCall()) {
+		result->SetPerCall();
 	}
 
 	return BindResult(std::move(result));

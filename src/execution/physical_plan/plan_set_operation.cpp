@@ -27,7 +27,8 @@ static vector<unique_ptr<Expression>> CreatePartitionedRowNumExpression(ClientCo
 	for (idx_t i = 0; i < types.size(); i++) {
 		expr->PartitionsMutable().push_back(make_uniq<BoundReferenceExpression>(types[i], i));
 		if (i + correlated_column_count < types.size()) {
-			ExpressionBinder::PushCollation(client, expr->PartitionsMutable().back(), types[i]);
+			ExpressionBinder::PushCollation(client, expr->PartitionsMutable().back(), types[i],
+			                                CollationType::EQUALITY_COLLATIONS);
 		}
 	}
 	res.push_back(std::move(expr));
@@ -40,8 +41,8 @@ static JoinCondition CreateNotDistinctComparison(ClientContext &context, const L
 	auto right = make_uniq<BoundReferenceExpression>(type, i);
 	JoinCondition cond(std::move(left), std::move(right), ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 	if (push_collation) {
-		ExpressionBinder::PushCollation(context, cond.LeftReference(), type);
-		ExpressionBinder::PushCollation(context, cond.RightReference(), type);
+		ExpressionBinder::PushCollation(context, cond.LeftReference(), type, CollationType::EQUALITY_COLLATIONS);
+		ExpressionBinder::PushCollation(context, cond.RightReference(), type, CollationType::EQUALITY_COLLATIONS);
 	}
 
 	return cond;

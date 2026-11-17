@@ -61,6 +61,22 @@ CREATE INDEX i ON t ((id + epoch_us(TIMESTAMPTZ '2026-01-01 00:00:00')));
 ----
 Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
 
+statement ok
+CREATE MACRO day_start() AS TIMESTAMPTZ '2026-01-01 00:00:00';
+
+statement error
+CREATE INDEX i ON t ((ts > day_start()));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
+statement ok
+CREATE MACRO up_to(t, latest) AS t < latest OR t = latest;
+
+statement error
+CREATE INDEX i ON t ((up_to(ts, TIMESTAMPTZ '2026-01-01 00:00:00' + INTERVAL 1 DAY)));
+----
+Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
+
 # nor is a lambda body skipped
 statement error
 CREATE INDEX i ON t ((list_transform([ts], lambda x: hour(x))[1]));
@@ -166,15 +182,26 @@ Index keys cannot contain expressions with side effects. They also cannot depend
 statement ok
 CREATE INDEX i_make_timestamptz ON t ((make_timestamptz(epoch_us(ts))));
 
-# the age of one timestamp and the local time also depend on the start of the transaction
-foreach expression epoch(age(ts,ts)) epoch(age(ts)) naive<current_localtimestamp() current_localtime()::VARCHAR||s
-
 statement error
-CREATE INDEX i ON t (({expression}));
+CREATE INDEX i ON t ((epoch(age(ts, ts))));
 ----
 Index keys cannot contain expressions with side effects. They also cannot depend on settings such as TimeZone
 
-endloop
+# the age of one timestamp and the local time also depend on the start of the transaction
+statement error
+CREATE INDEX i ON t ((epoch(age(ts))));
+----
+Index keys cannot contain expressions with side effects. Function "age" is not immutable.
+
+statement error
+CREATE INDEX i ON t ((naive < current_localtimestamp()));
+----
+Index keys cannot contain expressions with side effects. Function "current_localtimestamp" is not immutable.
+
+statement error
+CREATE INDEX i ON t ((current_localtime()::VARCHAR || s));
+----
+Index keys cannot contain expressions with side effects. Function "current_localtime" is not immutable.
 
 statement ok
 SET TimeZone = 'Europe/Amsterdam';

@@ -1,7 +1,5 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
-#include "duckdb/parser/parsed_data/alter_macro_info.hpp"
 #include "duckdb/parser/parsed_data/extra_drop_info.hpp"
-#include "duckdb/parser/statement/alter_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 
 namespace duckdb {
@@ -40,79 +38,58 @@ CatalogType PEGTransformerFactory::TransformMaterializedViewEntry(PEGTransformer
 }
 
 bool PEGTransformerFactory::TransformFunctionTypeMacroKeyword(PEGTransformer &transformer) {
-	return true;
+	return false;
 }
 
 bool PEGTransformerFactory::TransformFunctionTypeFunction(PEGTransformer &transformer) {
 	return false;
 }
 
-unique_ptr<DropStatement>
-PEGTransformerFactory::TransformDropTableFunction(PEGTransformer &transformer, const CatalogType &comment_macro_table,
-                                                  const optional<bool> &if_exists,
-                                                  const vector<QualifiedName> &table_function_name) {
-	auto result = make_uniq<DropStatement>();
-	auto info = make_uniq<DropInfo>();
-	if (table_function_name.size() > 1) {
+bool PEGTransformerFactory::TransformFunctionTypeProcedure(PEGTransformer &transformer) {
+	return true;
+}
+
+static void SetDroppedFunction(PEGTransformer &transformer, ParseResult &functions, DropInfo &info) {
+	auto function_list = PEGTransformerFactory::ExtractParseResultsFromList(functions);
+	if (function_list.size() > 1) {
 		throw NotImplementedException("Can only drop one object at a time");
 	}
-	info->SetQualifiedName(table_function_name[0]);
-	info->type = comment_macro_table;
+	auto &item_pr = function_list[0].get().Cast<ListParseResult>();
+	info.SetQualifiedName(transformer.Transform<QualifiedName>(item_pr.GetChild(0)));
+	auto &signature = item_pr.Child<OptionalParseResult>(1);
+	if (signature.HasResult()) {
+		info.has_func_args = true;
+		info.func_parameters = transformer.Transform<vector<LogicalType>>(signature.GetResult());
+	}
+}
+
+unique_ptr<DropStatement> PEGTransformerFactory::TransformDropTableFunction(PEGTransformer &transformer,
+                                                                            ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto result = make_uniq<DropStatement>();
+	auto info = make_uniq<DropInfo>();
+	info->type = transformer.Transform<CatalogType>(list_pr.GetChild(0));
+	bool if_exists = list_pr.Child<OptionalParseResult>(1).HasResult();
 	info->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
+	SetDroppedFunction(transformer, list_pr.GetChild(2), *info);
 	result->info = std::move(info);
 	return result;
 }
 
-unique_ptr<DropStatement>
-PEGTransformerFactory::TransformDropFunction(PEGTransformer &transformer, const bool &function_type_macro,
-                                             const optional<bool> &if_exists,
-                                             const vector<QualifiedName> &function_identifier) {
+// DropFunction <- FunctionTypeMacro IfExists? List(DropFunctionItem)
+unique_ptr<DropStatement> PEGTransformerFactory::TransformDropFunction(PEGTransformer &transformer,
+                                                                       ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
 	auto result = make_uniq<DropStatement>();
 	auto info = make_uniq<DropInfo>();
-	auto catalog_type = CatalogType::MACRO_ENTRY;
-	if (function_identifier.size() > 1) {
-		throw NotImplementedException("Can only drop one object at a time");
-	}
-	const auto &function = function_identifier[0];
-	info->SetQualifiedName(function);
+	info->type = CatalogType::MACRO_ENTRY;
+	// FunctionTypeMacro forwards a bool meaning is_procedure (PROCEDURE vs FUNCTION/MACRO).
+	info->is_procedure = transformer.Transform<bool>(list_pr.GetChild(0));
+	bool if_exists = list_pr.Child<OptionalParseResult>(1).HasResult();
 	info->if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
-	info->type = catalog_type;
+	SetDroppedFunction(transformer, list_pr.GetChild(2), *info);
 	result->info = std::move(info);
 	return result;
-}
-
-unique_ptr<SQLStatement> PEGTransformerFactory::TransformDropMemberStatement(PEGTransformer &transformer,
-                                                                             unique_ptr<AlterInfo> drop_member,
-                                                                             const optional<bool> &drop_behavior) {
-	if (drop_behavior && *drop_behavior) {
-		// removing an overload is an alter: dependents block it, and only dropping the macro can cascade
-		throw ParserException("Cannot drop an overload of %s with CASCADE: drop the dependent entries first, or "
-		                      "drop the whole macro",
-		                      drop_member->GetQualifiedName().Name());
-	}
-	auto result = make_uniq<AlterStatement>();
-	result->info = std::move(drop_member);
-	return std::move(result);
-}
-
-//! A parameter type list on DROP names one overload member: removing it alters the macro entry
-static unique_ptr<AlterInfo> MakeRemoveOverloadInfo(const QualifiedName &name, CatalogType type,
-                                                    const optional<bool> &if_exists, vector<LogicalType> signature) {
-	auto if_not_found = if_exists ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
-	AlterEntryData data(name, if_not_found);
-	return make_uniq<RemoveMacroOverloadInfo>(data, type, std::move(signature));
-}
-
-unique_ptr<AlterInfo> PEGTransformerFactory::TransformDropTableFunctionMember(
-    PEGTransformer &transformer, const CatalogType &comment_macro_table, const optional<bool> &if_exists,
-    const QualifiedName &qualified_table_function, const vector<LogicalType> &drop_function_signature) {
-	return MakeRemoveOverloadInfo(qualified_table_function, comment_macro_table, if_exists, drop_function_signature);
-}
-
-unique_ptr<AlterInfo> PEGTransformerFactory::TransformDropFunctionMember(
-    PEGTransformer &transformer, const bool &function_type_macro, const optional<bool> &if_exists,
-    const QualifiedName &function_identifier, const vector<LogicalType> &drop_function_signature) {
-	return MakeRemoveOverloadInfo(function_identifier, CatalogType::MACRO_ENTRY, if_exists, drop_function_signature);
 }
 
 vector<LogicalType> PEGTransformerFactory::TransformDropFunctionSignature(PEGTransformer &transformer,

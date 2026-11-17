@@ -82,6 +82,7 @@ namespace {
 struct QueryExpressionIterator {
 	const std::function<void(unique_ptr<ParsedExpression> &)> &expr_callback;
 	const std::function<void(TableRef &)> &ref_callback;
+	const std::function<void(QueryNode &)> &node_callback;
 	bool all_expressions;
 
 	void Visit(TableRef &ref);
@@ -200,6 +201,7 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 
 void QueryExpressionIterator::Visit(QueryNode &node) {
 	StackDepth::Check();
+	node_callback(node);
 	switch (node.type) {
 	case QueryNodeType::RECURSIVE_CTE_NODE: {
 		auto &rcte_node = node.Cast<RecursiveCTENode>();
@@ -386,18 +388,18 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 void ParsedExpressionIterator::EnumerateTableRefChildren(
     TableRef &ref, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
     const std::function<void(TableRef &ref)> &ref_callback) {
-	QueryExpressionIterator {expr_callback, ref_callback, false}.Visit(ref);
+	QueryExpressionIterator {expr_callback, ref_callback, DefaultNodeCallback, false}.Visit(ref);
 }
 
 void ParsedExpressionIterator::EnumerateQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
-    const std::function<void(TableRef &ref)> &ref_callback) {
-	QueryExpressionIterator {expr_callback, ref_callback, false}.Visit(node);
+    const std::function<void(TableRef &ref)> &ref_callback, const std::function<void(QueryNode &node)> &node_callback) {
+	QueryExpressionIterator {expr_callback, ref_callback, node_callback, false}.Visit(node);
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true}.Visit(node);
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, DefaultNodeCallback, true}.Visit(node);
 }
 
 void ParsedExpressionIterator::VisitExpressionClass(

@@ -70,6 +70,9 @@ public:
 	vector<SimpleCaseCheck> &SimpleChecksMutable() {
 		return simple_checks;
 	}
+	bool HasSingleComparison() const {
+		return simple_checks.size() == 1 && simple_checks[0].when.size() == 1;
+	}
 	void VerifyShape() const;
 	const ParsedExpression &Else() const {
 		return *else_expr;

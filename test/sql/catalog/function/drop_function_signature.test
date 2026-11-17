@@ -51,19 +51,8 @@ SELECT f(1);
 ----
 2
 
-# a signature drop is an alter of the entry, so it cannot remove the last overload: the macro is dropped instead
-statement error
-DROP MACRO f(INTEGER);
-----
-<REGEX>:.*Cannot drop the last overload of "f": drop the macro itself instead.*
-
-query T
-SELECT f(1);
-----
-2
-
 statement ok
-DROP MACRO f;
+DROP MACRO f(INTEGER);
 
 statement error
 SELECT f(1);
@@ -105,13 +94,8 @@ SELECT g(1, 2);
 3
 
 # ANY, ANY names the remaining two-parameter overload, which is the last one
-statement error
-DROP MACRO g(ANY, ANY);
-----
-<REGEX>:.*Cannot drop the last overload of "g": drop the macro itself instead.*
-
 statement ok
-DROP MACRO g;
+DROP MACRO g(ANY, ANY);
 
 # a typed drop only ever names the typed member: repeating it cannot reach the untyped sibling
 statement ok
@@ -133,13 +117,8 @@ SELECT r(1);
 ----
 1
 
-statement error
-DROP MACRO r(ANY);
-----
-<REGEX>:.*Cannot drop the last overload of "r": drop the macro itself instead.*
-
 statement ok
-DROP MACRO r;
+DROP MACRO r(ANY);
 
 # empty parentheses name the zero-parameter overload
 statement ok
@@ -243,13 +222,8 @@ SELECT m(1);
 ----
 true
 
-statement error
-DROP MACRO m(INTEGER);
-----
-<REGEX>:.*Cannot drop the last overload of "m": drop the macro itself instead.*
-
 statement ok
-DROP MACRO m;
+DROP MACRO m(INTEGER);
 
 # a DROP without a type list keeps dropping the whole entry
 statement ok
@@ -263,11 +237,10 @@ SELECT whole(1);
 ----
 <REGEX>:.*Scalar Function with name whole does not exist!.*
 
-# built-in macros live in the system catalog, which the generic alter path refuses to alter
 statement error
 DROP MACRO current_role(VARCHAR);
 ----
-<REGEX>:.*Can not comment on System Catalog entries.*
+<REGEX>:.*Cannot drop internal catalog entry "current_role"!.*
 
 # only macros and functions take a signature, DROP TABLE does not parse one
 statement error
@@ -311,13 +284,8 @@ DROP MACRO pt(INTEGER, DATE);
 ----
 <REGEX>:.*has no overload with signature \(INTEGER, DATE\).*
 
-statement error
-DROP MACRO pt(INTEGER, ANY);
-----
-<REGEX>:.*Cannot drop the last overload of "pt": drop the macro itself instead.*
-
 statement ok
-DROP MACRO pt;
+DROP MACRO pt(INTEGER, ANY);
 
 # ANY does not match a typed slot, so same-arity members stay apart
 statement ok
@@ -336,24 +304,21 @@ SELECT amb(1, 'x');
 ----
 2
 
-statement error
-DROP MACRO amb(INTEGER, ANY);
-----
-<REGEX>:.*Cannot drop the last overload of "amb": drop the macro itself instead.*
-
 statement ok
-DROP MACRO amb;
+DROP MACRO amb(INTEGER, ANY);
 
 # a member drop alters the entry in place and keeps its oid, so EXPORT's creation order is unaffected
 
-# CASCADE never applies to a signature drop: dependents block it, and only dropping the macro cascades
 statement ok
 CREATE MACRO casc(x INTEGER) AS x, (x VARCHAR) AS x;
 
-statement error
+statement ok
 DROP MACRO casc(INTEGER) CASCADE;
+
+query T
+SELECT casc('x');
 ----
-<REGEX>:.*Cannot drop an overload of "casc" with CASCADE: drop the dependent entries first, or drop the whole macro.*
+x
 
 statement ok
 DROP MACRO casc;
@@ -406,13 +371,8 @@ SELECT v FROM shared(7);
 ----
 7
 
-statement error
-DROP MACRO TABLE shared(INTEGER);
-----
-<REGEX>:.*Cannot drop the last overload of "shared": drop the macro itself instead.*
-
 statement ok
-DROP MACRO TABLE shared;
+DROP MACRO TABLE shared(INTEGER);
 
 statement error
 SELECT v FROM shared(7);

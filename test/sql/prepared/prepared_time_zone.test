@@ -19,6 +19,18 @@ PREPARE folded_cast AS SELECT epoch_us(TIMESTAMPTZ '2026-01-01 00:00:00');
 statement ok
 PREPARE evaluated_cast AS SELECT switch(to_timestamp(1767225600), MAP {TIMESTAMP '2026-01-01 00:00:00': 'hit'}, 'miss');
 
+statement ok
+CREATE MACRO day_start() AS TIMESTAMPTZ '2026-01-01 00:00:00';
+
+statement ok
+PREPARE folded_macro AS SELECT epoch_us(day_start()), epoch_us(day_start());
+
+statement ok
+CREATE MACRO epoch_twice(ts) AS epoch_us(ts) + epoch_us(ts);
+
+statement ok
+PREPARE folded_argument AS SELECT epoch_twice(TIMESTAMPTZ '2026-01-01 00:00:00' + INTERVAL 0 DAY);
+
 query I
 EXECUTE function_bind;
 ----
@@ -33,6 +45,16 @@ query I
 EXECUTE evaluated_cast;
 ----
 hit
+
+query II
+EXECUTE folded_macro;
+----
+1767225600000000	1767225600000000
+
+query I
+EXECUTE folded_argument;
+----
+3534451200000000
 
 statement ok
 SET TimeZone = 'Europe/Amsterdam';
@@ -51,6 +73,16 @@ query I
 EXECUTE evaluated_cast;
 ----
 miss
+
+query II
+EXECUTE folded_macro;
+----
+1767222000000000	1767222000000000
+
+query I
+EXECUTE folded_argument;
+----
+3534444000000000
 
 query III
 SELECT hour(to_timestamp(1767225600)), epoch_us(TIMESTAMPTZ '2026-01-01 00:00:00'), switch(to_timestamp(1767225600), MAP {TIMESTAMP '2026-01-01 00:00:00': 'hit'}, 'miss');

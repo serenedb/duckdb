@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/scalar/comparison_functions.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -42,12 +43,13 @@ static bool IsTryErrorRethrow(const Expression &expr) {
 
 //! Collect the error flags of re-raises in unconditionally evaluated positions that no TRY or
 //! HAS_ERROR inside the expression consumes. A flag from a conditionally evaluated position (a CASE
-//! branch, a later COALESCE argument, the short-circuited operand of a selection conjunction) must
-//! not join the gate: the gate fires eagerly, while evaluation may never reach that re-raise. The
-//! split follows the executor: value evaluation computes every operand of conjunctions and IN lists,
-//! while selection evaluation (a CASE WHEN condition) short-circuits conjunctions. Function arguments
-//! count as unconditional even though the executor can skip later arguments after a constant NULL:
-//! that eager reading of a nested subquery error is accepted and pinned in tests.
+//! branch, a later COALESCE argument, a later pair of a row comparison, the short-circuited operand of
+//! a selection conjunction) must not join the gate: the gate fires eagerly, while evaluation may never
+//! reach that re-raise. The split follows the executor: value evaluation computes every operand of
+//! conjunctions and IN lists, while selection evaluation (a CASE WHEN condition) short-circuits
+//! conjunctions. Other function arguments count as unconditional even though the executor can skip later
+//! arguments after a constant NULL: that eager reading of a nested subquery error is accepted and pinned
+//! in tests.
 static void CollectTryErrorRethrowFlags(const Expression &expr, bool select_context,
                                         vector<unique_ptr<Expression>> &flags) {
 	if (IsTryErrorRethrow(expr)) {
@@ -71,6 +73,16 @@ static void CollectTryErrorRethrowFlags(const Expression &expr, bool select_cont
 			return;
 		}
 		break;
+	case ExpressionClass::BOUND_FUNCTION: {
+		auto &function = expr.Cast<BoundFunctionExpression>();
+		if (function.Function().GetName() == RowCompareFun::Name) {
+			auto &children = function.GetChildren();
+			CollectTryErrorRethrowFlags(*children[0], false, flags);
+			CollectTryErrorRethrowFlags(*children[children.size() / 2], false, flags);
+			return;
+		}
+		break;
+	}
 	case ExpressionClass::BOUND_OPERATOR:
 		switch (expr.GetExpressionType()) {
 		case ExpressionType::OPERATOR_TRY:
