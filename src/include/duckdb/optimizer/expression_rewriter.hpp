@@ -46,6 +46,12 @@ public:
 	optional_ptr<Expression> CurrentParent() const {
 		return current_parent;
 	}
+	bool ChildThrows() const {
+		return child_throws;
+	}
+	void MarkThrows() {
+		throws = true;
+	}
 
 private:
 	struct RuleSet {
@@ -62,6 +68,8 @@ private:
 
 	optional_ptr<LogicalOperator> op;
 	optional_ptr<Expression> current_parent;
+	bool child_throws = false;
+	bool throws = false;
 	vector<rewrite_barrier_t> to_apply_barriers;
 	bool derives_filters = true;
 	unordered_map<uint16_t, RuleSet> rule_sets;

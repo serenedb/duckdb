@@ -9,6 +9,7 @@ os.chdir(os.path.dirname(__file__))
 # Dont generate serialization for these enums
 blacklist = [
     "CMExpressionType",
+    "MacroFunctionKind",
     "RegexOptions",
     "Flags",
     "Family",
@@ -80,6 +81,7 @@ blacklist = [
     "VariantBasicType",
     "VariantPrimitiveType",
     "SyncState",
+    "FoldResult",
     "ExternalFileCachePrefetch",
     "MappedFileAccess",
     "ReadAheadSteps",

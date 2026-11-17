@@ -70,6 +70,7 @@ public:
 
 	vector<string> ExpressionsToList() const;
 	string ExpressionsToString() const;
+	Identifier ExpressionName(idx_t index) const;
 };
 
 } // namespace duckdb

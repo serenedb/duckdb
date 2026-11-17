@@ -10,6 +10,8 @@
 
 #include "duckdb/function/function.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 template <class T>
@@ -28,14 +30,23 @@ public:
 	//! The set of functions. The overloads are immutable and shared with every function bound from them - use
 	//! ApplyToFunctions() to change them.
 	vector<shared_ptr<const T>> functions;
+	//! Raises the error of a call that no overload accepts, in place of the generic one; returning leaves the
+	//! generic one
+	void (*no_match_error)(optional_ptr<ClientContext> context, const FunctionSet<T> &functions,
+	                       const vector<LogicalType> &arguments,
+	                       const vector<pair<Identifier, LogicalType>> &named_arguments) = nullptr;
 
 public:
 	auto AddFunction(T function) & -> FunctionSet<T> & {
-		functions.push_back(make_shared_ptr<T>(std::move(function)));
+		AddFunction(make_shared_ptr<T>(std::move(function)));
 		return *this;
 	}
 	void AddFunction(shared_ptr<const T> function) {
-		functions.push_back(std::move(function));
+		if (IsTypeScoped(function) || functions.empty() || !IsTypeScoped(functions.back())) {
+			functions.push_back(std::move(function));
+			return;
+		}
+		functions.insert(absl::c_find_if(functions, IsTypeScoped), std::move(function));
 	}
 	idx_t Size() const {
 		return functions.size();
@@ -55,6 +66,7 @@ public:
 			callback(*modified);
 			function = std::move(modified);
 		}
+		TypeScopedLast();
 	}
 
 	bool MergeFunctionSet(const FunctionSet<T> &new_functions, bool override = false) {
@@ -80,7 +92,17 @@ public:
 				functions.push_back(new_func);
 			}
 		}
+		TypeScopedLast();
 		return true;
+	}
+
+private:
+	static bool IsTypeScoped(const shared_ptr<const T> &function) {
+		return function->GetSignature().IsTypeScoped();
+	}
+	void TypeScopedLast() {
+		absl::c_stable_partition(functions,
+		                         [](const shared_ptr<const T> &function) { return !IsTypeScoped(function); });
 	}
 };
 
