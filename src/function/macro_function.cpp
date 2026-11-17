@@ -299,15 +299,17 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 		other.default_parameters[kv.first] = kv.second->Copy();
 	}
 	other.types = types;
-	other.return_type = return_type;
+	other.return_types = return_types;
+	other.return_names = return_names;
+	other.is_procedure = is_procedure;
 }
 
 vector<unique_ptr<ParsedExpression>>
 MacroFunction::GetPositionalParametersForSerialization(Serializer &serializer) const {
 	// this runs at the start of member serialization: reject a definition the target storage
 	// version cannot represent instead of silently dropping its fields
-	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		if (return_type.id() != LogicalTypeId::UNKNOWN) {
+	if (!serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		if (!return_types.empty()) {
 			throw SerializationException(
 			    "Cannot write a macro with a declared RETURNS type for a storage version below v2.1.0. Re-attach "
 			    "with (STORAGE_VERSION 'v2.1.0') or drop the macro");
@@ -373,6 +375,24 @@ bool MacroFunction::MatchesSignature(const vector<LogicalType> &signature) const
 	return true;
 }
 
+static string ReturnsToSQL(const MacroFunction &function) {
+	auto &types = function.return_types;
+	if (types.empty() || (function.type == MacroType::SCALAR_MACRO && types.size() > 1)) {
+		return string();
+	}
+	if (function.type == MacroType::SCALAR_MACRO) {
+		return " RETURNS " + types[0].ToString();
+	}
+	if (function.return_names.empty()) {
+		return " RETURNS SETOF " + types[0].ToString();
+	}
+	vector<string> columns;
+	for (idx_t i = 0; i < types.size(); i++) {
+		columns.push_back(SQLIdentifier::ToString(function.return_names[i]) + " " + types[i].ToString());
+	}
+	return StringUtil::Format(" RETURNS TABLE(%s)", StringUtil::Join(columns, ", "));
+}
+
 string MacroFunction::ToSQL() const {
 	vector<string> param_strings;
 	for (idx_t param_idx = 0; param_idx < parameters.size(); param_idx++) {
@@ -387,11 +407,7 @@ string MacroFunction::ToSQL() const {
 		}
 		param_strings.emplace_back(std::move(param_string));
 	}
-	string returns;
-	if (return_type.id() != LogicalTypeId::UNKNOWN) {
-		returns = " RETURNS " + return_type.ToString();
-	}
-	return StringUtil::Format("(%s)%s AS ", StringUtil::Join(param_strings, ", "), returns);
+	return StringUtil::Format("(%s)%s AS ", StringUtil::Join(param_strings, ", "), ReturnsToSQL(*this));
 }
 
 } // namespace duckdb

@@ -1,0 +1,92 @@
+# name: test/sql/sql_export/row_value_comparison.test
+# description: SQL export keeps comparisons of two row constructors by value
+# group: [sql_export]
+
+statement ok
+CREATE TABLE points(id INTEGER, x INTEGER, y INTEGER);
+
+statement ok
+INSERT INTO points VALUES (1, 1, 1), (2, 1, NULL), (3, 2, 1), (4, NULL, 1);
+
+query TT
+EXPLAIN (SQL) SELECT ROW(x, y) = ROW(y, x) AS v FROM points;
+----
+sql	<REGEX>:(?s).*IS\s+NOT\s+DISTINCT\s+FROM.*
+
+query TT
+EXPLAIN (SQL) SELECT ROW(x, y) <> ROW(y, x) AS v FROM points;
+----
+sql	<REGEX>:(?s).*IS\s+DISTINCT\s+FROM.*
+
+query TT
+EXPLAIN (SQL) SELECT ROW(x, y) < ROW(y, x) AS v FROM points;
+----
+sql	<REGEX>:(?s).*main[.]"<"[(].*
+
+query TT
+EXPLAIN (SQL) SELECT ROW(x, y) = r AS v FROM (SELECT x, y, CASE WHEN x = 1 THEN ROW(1, 1) END AS r FROM points);
+----
+sql	<!REGEX>:(?s).*DISTINCT.*
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query IIIIIII
+SELECT id, ROW(x, y) = ROW(1, NULL::INTEGER), ROW(x, y) <> ROW(1, NULL::INTEGER),
+       ROW(x, y) < ROW(1, NULL::INTEGER), ROW(x, y) <= ROW(1, NULL::INTEGER),
+       ROW(x, y) > ROW(1, NULL::INTEGER), ROW(x, y) >= ROW(1, NULL::INTEGER)
+FROM points ORDER BY id;
+----
+1	false	true	true	true	false	false
+2	true	false	false	true	false	true
+3	false	true	false	false	true	true
+4	false	true	false	false	true	true
+
+query II
+SELECT id, ROW(x, y) BETWEEN ROW(1, 1) AND ROW(1, NULL::INTEGER) FROM points ORDER BY id;
+----
+1	true
+2	true
+3	false
+4	false
+
+query IT
+SELECT id, CASE ROW(x, y) WHEN ROW(1, NULL::INTEGER) THEN 'null' WHEN ROW(1, 1), ROW(2, 1) THEN 'value' END
+FROM points ORDER BY id;
+----
+1	value
+2	null
+3	value
+4	NULL
+
+query II
+SELECT l.id, r.id FROM points l JOIN points r ON ROW(l.x, l.y) = ROW(r.y, r.x) ORDER BY l.id;
+----
+1	1
+2	4
+4	2
+
+query I
+SELECT count(*) FROM points l JOIN points r ON ROW(l.x, l.y) < ROW(r.x, r.y);
+----
+6
+
+query II
+SELECT id, ROW(x, y) <> ANY (SELECT * FROM (VALUES (1, 1), (1, NULL::INTEGER)) t(a, b)) FROM points ORDER BY id;
+----
+1	NULL
+2	NULL
+3	true
+4	NULL
+
+query II
+SELECT id, ROW(x, y) > ANY (SELECT * FROM (VALUES (1, NULL::INTEGER), (2, 2)) t(a, b)) FROM points ORDER BY id;
+----
+1	false
+2	false
+3	true
+4	true
+
+endloop

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -58,5 +59,18 @@ struct CountZeros<uhugeint_t> {
 		return static_cast<idx_t>(std::countr_zero(static_cast<unsigned __int128>(value.ToUint128())));
 	}
 };
+
+static constexpr auto SET_BIT_POSITIONS = [] {
+	array<array<uint8_t, 8>, 256> positions {};
+	for (idx_t byte = 0; byte < 256; byte++) {
+		idx_t count = 0;
+		for (uint8_t bit = 0; bit < 8; bit++) {
+			if ((byte >> bit) & 1) {
+				positions[byte][count++] = bit;
+			}
+		}
+	}
+	return positions;
+}();
 
 } // namespace duckdb

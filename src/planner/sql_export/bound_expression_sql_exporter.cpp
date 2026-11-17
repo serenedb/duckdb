@@ -180,9 +180,6 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportInternal(con
 	case ExpressionClass::BOUND_LAMBDA:
 	case ExpressionClass::BOUND_CASE_OPERAND:
 	case ExpressionClass::BOUND_LAMBDA_REF:
-	case ExpressionClass::LEGACY_BOUND_CAST:
-	case ExpressionClass::LEGACY_BOUND_COMPARISON:
-	case ExpressionClass::LEGACY_BOUND_BETWEEN:
 		return BoundExpressionSQLExportResult::Failure({UnsupportedExpression(path, expression.GetExpressionClass())});
 	case ExpressionClass::BOUND_EXPANDED:
 	case ExpressionClass::AGGREGATE:
@@ -437,8 +434,8 @@ BoundExpressionSQLExportState::ExportComparison(const BoundFunctionExpression &e
 		arguments.push_back(std::move(varchar_child));
 		varchar_child = SQLExportHelpers::SystemFunction("encode", std::move(arguments));
 	}
-	return BoundExpressionSQLExportResult::Success(make_uniq<ComparisonExpression>(
-	    expression.GetExpressionType(), std::move(children[0]), std::move(children[1])));
+	return BoundExpressionSQLExportResult::Success(
+	    SQLExportHelpers::Compare(expression.GetExpressionType(), std::move(children[0]), std::move(children[1])));
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(const BoundFunctionExpression &expression,
@@ -460,19 +457,20 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(cons
 	}
 	auto lower_inclusive = BoundBetweenExpression::LowerInclusive(expression);
 	auto upper_inclusive = BoundBetweenExpression::UpperInclusive(expression);
-	if (lower_inclusive && upper_inclusive) {
+	if (lower_inclusive && upper_inclusive && !ComparisonExpression::IsRowConstructor(*children[0])) {
 		return BoundExpressionSQLExportResult::Success(
 		    make_uniq<BetweenExpression>(std::move(children[0]), std::move(children[1]), std::move(children[2])));
 	}
 	if (expression.GetChildren()[0]->IsVolatile()) {
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 		    path, "exclusive_between_input_evaluation",
-		    "An exclusive BETWEEN cannot duplicate a volatile input while preserving evaluation semantics")});
+		    "A BETWEEN written as two comparisons cannot duplicate a volatile input while preserving evaluation "
+		    "semantics")});
 	}
-	auto lower = make_uniq<ComparisonExpression>(BoundBetweenExpression::LowerComparisonType(expression),
-	                                             children[0]->Copy(), std::move(children[1]));
-	auto upper = make_uniq<ComparisonExpression>(BoundBetweenExpression::UpperComparisonType(expression),
-	                                             std::move(children[0]), std::move(children[2]));
+	auto lower = SQLExportHelpers::Compare(BoundBetweenExpression::LowerComparisonType(expression), children[0]->Copy(),
+	                                       std::move(children[1]));
+	auto upper = SQLExportHelpers::Compare(BoundBetweenExpression::UpperComparisonType(expression),
+	                                       std::move(children[0]), std::move(children[2]));
 	return BoundExpressionSQLExportResult::Success(
 	    make_uniq<ConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(lower), std::move(upper)));
 }

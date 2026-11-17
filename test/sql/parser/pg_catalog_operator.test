@@ -1,0 +1,35 @@
+# name: test/sql/parser/pg_catalog_operator.test
+# description: OPERATOR(pg_catalog.op) is the built-in operator, also once its text is parsed again
+# group: [parser]
+
+foreach mode none reparse_statement
+
+statement ok
+SET debug_verify_statement='{mode}'
+
+query IIII
+SELECT 'Abc' OPERATOR(pg_catalog.~) 'b', 'Abc' OPERATOR(pg_catalog.~*) 'B',
+       'Abc' OPERATOR(pg_catalog.!~) 'b', 'Abc' OPERATOR(pg_catalog.!~*) 'B'
+----
+true	true	false	false
+
+query IIIIII
+SELECT 1 OPERATOR(pg_catalog.=) 2, 1 OPERATOR(pg_catalog.<>) 2, 1 OPERATOR(pg_catalog.<) 2,
+       1 OPERATOR(pg_catalog.<=) 2, 1 OPERATOR(pg_catalog.>) 2, 1 OPERATOR(pg_catalog.>=) 2
+----
+false	true	true	true	false	false
+
+statement ok
+CREATE OR REPLACE MACRO starts_with_digit(s) AS s OPERATOR(pg_catalog.~) '^[0-9]'
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE function_name = 'starts_with_digit'
+----
+regexp_matches(s, '^[0-9]')
+
+query II
+SELECT starts_with_digit('1a'), starts_with_digit('a1')
+----
+true	false
+
+endloop

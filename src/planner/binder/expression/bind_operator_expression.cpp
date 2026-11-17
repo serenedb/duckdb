@@ -59,7 +59,7 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 		child = BoundCastExpression::AddCastToType(context, std::move(child), max_type);
 		if (is_in_operator) {
 			// If it's IN/NOT_IN operator, push collation functions.
-			ExpressionBinder::PushCollation(context, child, max_type);
+			ExpressionBinder::PushCollation(context, child, max_type, CollationType::EQUALITY_COLLATIONS);
 		}
 	}
 	return max_type;
@@ -198,7 +198,15 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 		children.push_back(BindChild(op.GetChildrenMutable()[0], depth, error));
 		inside_try = was_inside_try;
 	} else {
-		for (idx_t i = 0; i < op.GetChildren().size(); i++) {
+		idx_t first = 0;
+		if (operator_type == ExpressionType::STRUCT_EXTRACT &&
+		    op.GetChildren()[0]->GetExpressionClass() == ExpressionClass::FUNCTION) {
+			whole_row_call = true;
+			children.push_back(BindChild(op.GetChildrenMutable()[0], depth, error));
+			whole_row_call = false;
+			first = 1;
+		}
+		for (idx_t i = first; i < op.GetChildren().size(); i++) {
 			children.push_back(BindChild(op.GetChildrenMutable()[i], depth, error));
 		}
 	}

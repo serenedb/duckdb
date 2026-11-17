@@ -263,8 +263,8 @@ void ClientContext::StatementVerification(ClientContextLock &lock, unique_ptr<SQ
 		// i.e. PREPARE p AS SELECT ?, ?
 		auto prepare_base = make_uniq<SelectStatement>();
 		prepare_base->node = std::move(node);
-		for (auto &kv : prep_verifier.values) {
-			prepare_base->named_param_map[kv.first] = 0;
+		for (idx_t i = 1; i <= prep_verifier.values.size(); i++) {
+			prepare_base->named_param_map[Identifier(to_string(i))] = i;
 		}
 
 		// create the PREPARE and EXECUTE statements

@@ -297,7 +297,9 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	result.plan = std::move(update);
 
 	auto &properties = GetStatementProperties();
-	properties.return_type = StatementReturnType::CHANGED_ROWS;
+	if (!IsInsideSubquery()) {
+		properties.return_type = StatementReturnType::CHANGED_ROWS;
+	}
 	return result;
 }
 

@@ -81,7 +81,6 @@ SQLStatement:
     - DetachStatement
     - DisconnectStatement
     - DropStatement
-    - DropMemberStatement
     - ExecuteStatement
     - ExplainStatement
     - ExplainableStatements
@@ -227,14 +226,13 @@ AlterInfo:
     - AlterTableStmt
     - AlterDatabaseStmt
     - AlterViewStmt
+    - AlterIndexStmt
+    - AlterFunctionStmt
     - AlterSchemaStmt
     - AlterSequenceStmt
     - AlterSequenceOptions
     - RenameAlterSequenceOptions
     - SetSequenceOption
-    - DropMember
-    - DropTableFunctionMember
-    - DropFunctionMember
 
 AlterTableInfo:
   type: "unique_ptr<AlterTableInfo>"
@@ -287,6 +285,9 @@ MacroFunction:
   rules:
     - MacroDefinition
     - MacroDefinitionBody
+    - AsMacroBody
+    - AtomicMacroBody
+    - ReturnMacroBody
     - TableMacroDefinition
     - ScalarMacroDefinition
 
@@ -472,6 +473,7 @@ Expression:
     - MethodExpression
     - DotMethodOperator
     - DotColumnOperator
+    - DotStarOperator
     - SliceExpression
     - EndSliceBound
     - StepSliceBound
@@ -562,7 +564,6 @@ Expression:
     - IntervalWithSimpleSpecifier
     - IntervalWithoutSpecifier
     - IntervalNumber
-    - SetofType
     - DecType
     - NumericModType
     - CopyFileName
@@ -1021,6 +1022,19 @@ MacroParameter:
     - MacroParameter
     - SimpleParameter
     - NamedParameter
+    - ModeParameter
+    - DefaultParameter
+    - ParameterSignature
+
+ParameterMode:
+  type: "char"
+  by_value: true
+  rules:
+    - FuncArgMode
+    - InArgMode
+    - OutArgMode
+    - InoutArgMode
+    - VariadicArgMode
 
 TriggerEventInfo:
   type: "TriggerEventInfo"
@@ -1268,6 +1282,8 @@ Bool:
     - MacroOrFunction
     - MacroKeyword
     - FunctionKeyword
+    - ProcedureKeyword
+    - FunctionTypeProcedure
     - DeallocatePrepare
     - CreateRecursive
     - CreateSecure
@@ -1299,9 +1315,9 @@ LogicalType:
   by_value: false
   rules:
     - Type
-    - ReturnsType
     - DropSignatureType
     - DropSignatureAnyType
+    - SetofType
 
 LogicalTypeList:
   type: "vector<LogicalType>"
@@ -2140,6 +2156,20 @@ excluded_rules:
   - "%whitespace"
   - List
   - Parens
+  - DropFunctionItem
+  - DropTableFunctionItem
+  - FunctionDecorator
+  - ReturnsClause
+  - ReturnsTable
+  - ReturnsNull
+  - VolatilityKeyword
+  - StrictClause
+  - LanguageClause
+  - SecurityClause
+  - CostClause
+  - RowsClause
+  - ParallelClause
+  - LeakproofClause
   - Database
   - AbortOrRollback
   - CommitOrEnd
@@ -2159,6 +2189,7 @@ excluded_rules:
   - UsingSample
   - TableSample
   - NamedParameterAssignment
+  - ParameterDefault
   - ByName
   - CollateOperator
   - ExportClause

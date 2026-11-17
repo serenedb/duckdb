@@ -482,8 +482,6 @@ AggregateFunction GetApproximateQuantileDecimalAggregateFunction(const LogicalTy
 	case PhysicalType::INT64:
 	case PhysicalType::INT128:
 	case PhysicalType::VARCHAR:
-	// plans serialized before the bignum_t tier had an approximate quantile aggregated wide decimals as DOUBLE
-	case PhysicalType::DOUBLE:
 		// keep the DECIMAL type as the input and return type so that the width and scale survive the bind
 		return GetApproximateQuantileAggregateFunction(type);
 	default:

@@ -42,10 +42,6 @@ string BoundCaseExpression::ToString() const {
 	return checks;
 }
 
-void BoundCaseExpression::LegacySerialize(Serializer &) const {
-	throw SerializationException("A bound plan with a shared CASE operand requires storage version v2.1.0 or newer");
-}
-
 bool BoundCaseExpression::Equals(const BaseExpression &other_p) const {
 	if (!Expression::Equals(other_p)) {
 		return false;

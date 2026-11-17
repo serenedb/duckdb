@@ -206,6 +206,11 @@ PEGTransformerFactory::TransformBaseExpression(PEGTransformer &transformer,
 			    make_uniq<OperatorExpression>(ExpressionType::STRUCT_EXTRACT, std::move(struct_children));
 			expr = std::move(struct_expr);
 			prev_indirection_was_cast = false;
+		} else if (indirection_expr->GetExpressionClass() == ExpressionClass::STAR) {
+			auto star_expr = unique_ptr_cast<ParsedExpression, StarExpression>(std::move(indirection_expr));
+			star_expr->ExpressionMutable() = std::move(expr);
+			expr = std::move(star_expr);
+			prev_indirection_was_cast = false;
 		} else {
 			throw NotImplementedException("Unhandled case for Base Expression with indirection");
 		}
@@ -1299,6 +1304,11 @@ PEGTransformerFactory::TransformLikeClause(PEGTransformer &transformer, const st
 		like_children.push_back(ConstantExpression::String("i"));
 	}
 	auto result = make_uniq<FunctionExpression>(Identifier(like_variation), std::move(like_children));
+	// Whole family (LIKE/ILIKE/GLOB/SIMILAR TO/~/~*) came from operator syntax, so it names as
+	// "?column?" like PG. is_operator additionally drives operator rendering, but only for the ones
+	// whose name is a real infix symbol (~~/~~*/~~~) -- regexp_full_match/regexp_matches must render
+	// as function calls, so they stay is_operator=false but are still from_operator.
+	result->FromOperatorMutable() = true;
 	if (!is_regex_operator) {
 		result->IsOperatorMutable() = true;
 	}
@@ -1372,6 +1382,47 @@ static unique_ptr<ParsedExpression> TransformOperatorFunction(const string &oper
 	return std::move(result);
 }
 
+static string BuiltinOperatorName(const string &operator_name) {
+	auto split_operator = StringUtil::Split(operator_name, ".");
+	if (split_operator.size() == 1) {
+		return operator_name;
+	}
+	if (split_operator.size() == 2 && StringUtil::CIEquals(split_operator.front(), "pg_catalog")) {
+		return split_operator.back();
+	}
+	return string();
+}
+
+static unique_ptr<ParsedExpression> TransformBinaryOperator(PEGTransformer &transformer, const string &operator_name,
+                                                            vector<unique_ptr<ParsedExpression>> children) {
+	const auto op = BuiltinOperatorName(operator_name);
+	if (op == "#>" || op == "#>>") {
+		auto json = make_uniq<FunctionExpression>(
+		    Identifier(op == "#>" ? "pg_json_extract_path" : "pg_json_extract_path_text"), std::move(children));
+		json->FromOperatorMutable() = true;
+		return std::move(json);
+	}
+	string regex_function_name;
+	bool regex_negated;
+	bool regex_case_insensitive;
+	if (!op.empty() &&
+	    TryGetRegexMatchOperator(op, transformer, regex_function_name, regex_negated, regex_case_insensitive)) {
+		if (regex_case_insensitive) {
+			children.push_back(ConstantExpression::String("i"));
+		}
+		auto regex = make_uniq<FunctionExpression>(Identifier(regex_function_name), std::move(children));
+		regex->FromOperatorMutable() = true;
+		if (!regex_negated) {
+			return std::move(regex);
+		}
+		return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(regex));
+	}
+	if (const auto comparison = OperatorToExpressionType(op); comparison != ExpressionType::INVALID) {
+		return make_uniq<ComparisonExpression>(comparison, std::move(children[0]), std::move(children[1]));
+	}
+	return TransformOperatorFunction(operator_name, std::move(children));
+}
+
 static unique_ptr<ParsedExpression> TransformArrowChainLink(unique_ptr<ParsedExpression> expr, ArrowChainLink link) {
 	if (!link.is_double_arrow) {
 		return make_uniq<LambdaExpression>(std::move(expr), std::move(link.expression));
@@ -1400,7 +1451,10 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 			continue;
 		}
 		if (other_operator_expr.op.is_any_all) {
-			auto op_string = other_operator_expr.op.name;
+			auto op_string = BuiltinOperatorName(other_operator_expr.op.name);
+			if (op_string.empty()) {
+				op_string = other_operator_expr.op.name;
+			}
 			auto is_any = other_operator_expr.op.is_any;
 
 			// Map operator string to ExpressionType (INVALID if not a comparison operator)
@@ -1463,11 +1517,10 @@ PEGTransformerFactory::TransformInfixOtherOperatorExpression(PEGTransformer &tra
 				return std::move(subquery_expr);
 			}
 		} else {
-			auto other_operator = std::move(other_operator_expr.op.name);
 			vector<unique_ptr<ParsedExpression>> children_function;
 			children_function.push_back(std::move(expr));
 			children_function.push_back(std::move(right_expr));
-			expr = TransformOperatorFunction(other_operator, std::move(children_function));
+			expr = TransformBinaryOperator(transformer, other_operator_expr.op.name, std::move(children_function));
 		}
 	}
 	return expr;
@@ -2044,6 +2097,10 @@ PEGTransformerFactory::TransformDotMethodOperator(PEGTransformer &transformer,
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformDotColumnOperator(PEGTransformer &transformer,
                                                                                const string &col_label) {
 	return ConstantExpression::String(col_label);
+}
+
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformDotStarOperator(PEGTransformer &transformer) {
+	return make_uniq<StarExpression>();
 }
 
 unique_ptr<ParsedExpression>
@@ -2850,16 +2907,8 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformSimpleCaseExpressio
     PEGTransformer &transformer, unique_ptr<ParsedExpression> expression, vector<SimpleCaseCheck> simple_case_when_then,
     optional<unique_ptr<ParsedExpression>> case_else) {
 	auto result = make_uniq<CaseExpression>();
-	if (simple_case_when_then.size() == 1 && simple_case_when_then[0].when.size() == 1) {
-		auto &arm = simple_case_when_then[0];
-		CaseCheck check;
-		check.when_expr = ApplyComparisonTail(std::move(expression), std::move(arm.when[0]));
-		check.then_expr = std::move(arm.then_expr);
-		result->CaseChecksMutable().push_back(std::move(check));
-	} else {
-		result->CaseOperandMutable() = std::move(expression);
-		result->SimpleChecksMutable() = std::move(simple_case_when_then);
-	}
+	result->CaseOperandMutable() = std::move(expression);
+	result->SimpleChecksMutable() = std::move(simple_case_when_then);
 	SetCaseElse(*result, std::move(case_else));
 	return std::move(result);
 }

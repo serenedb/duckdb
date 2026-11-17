@@ -26,15 +26,22 @@ static void RemoveTableQualification(ParsedExpression &expr, const Identifier &t
 	}
 }
 
+static unique_ptr<ParsedExpression> UnqualifiedExpression(const ParsedExpression &expr, const Identifier &table_name) {
+	auto copy = expr.Copy();
+	// column references are qualified with the table name, remove it to reproduce the original query
+	RemoveTableQualification(*copy, table_name);
+	return copy;
+}
+
+Identifier CreateIndexInfo::ExpressionName(const ParsedExpression &expr, const Identifier &table_name) {
+	return Identifier(UnqualifiedExpression(expr, table_name)->ToString());
+}
+
 vector<string> CreateIndexInfo::ExpressionsToList() const {
 	vector<string> list;
 
 	for (idx_t i = 0; i < parsed_expressions.size(); i++) {
-		auto &expr = parsed_expressions[i];
-		auto copy = expr->Copy();
-
-		// column references are qualified with the table name, remove it to reproduce the original query
-		RemoveTableQualification(*copy, table);
+		auto copy = UnqualifiedExpression(*parsed_expressions[i], table);
 		bool add_parenthesis = true;
 		if (copy->GetExpressionType() == ExpressionType::COLUMN_REF) {
 			auto &column_ref = copy->Cast<ColumnRefExpression>();
