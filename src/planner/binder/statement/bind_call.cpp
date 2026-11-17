@@ -16,6 +16,7 @@ BoundStatement Binder::Bind(CallStatement &stmt) {
 	select_statement.node = std::move(select_node);
 
 	// CALL is `SELECT * FROM func()`, which already propagates call_return_type
+	allow_procedure_call = true;
 	return Bind(select_statement);
 }
 

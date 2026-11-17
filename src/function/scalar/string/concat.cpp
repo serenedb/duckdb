@@ -11,6 +11,7 @@
 #include "duckdb/function/scalar/string_functions.hpp"
 
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 
 namespace duckdb {
 
@@ -325,16 +326,27 @@ void ResolveConcatTypesInternal(ResolveScalarFunctionTypesInput &input, bool is_
 	auto &bound_function = input.GetBoundFunction();
 	bool list_concat = false;
 	bool all_null = true;
+	bool has_unknown = false;
+	bool has_blob = false;
 	// blob concat is only supported for the concat operator - regular concat converts to varchar
 	bool all_blob = is_operator ? true : false;
-	for (auto &arg_type : input.GetArgumentTypes()) {
+	for (idx_t i = 0; i < input.GetArgumentCount(); i++) {
+		auto &arg_type = input.GetArgumentType(i);
 		if (arg_type.id() == LogicalTypeId::UNKNOWN) {
-			throw ParameterNotResolvedException();
+			has_unknown = true;
+			all_null = false;
+			continue;
+		}
+		if (ExpressionBinder::GetExpressionReturnType(input.GetArgument(i)).id() == LogicalTypeId::STRING_LITERAL) {
+			all_null = false;
+			continue;
 		}
 		if (arg_type.id() == LogicalTypeId::LIST || arg_type.id() == LogicalTypeId::ARRAY) {
 			list_concat = true;
 		}
-		if (arg_type.id() != LogicalTypeId::BLOB) {
+		if (arg_type.id() == LogicalTypeId::BLOB) {
+			has_blob = true;
+		} else {
 			all_blob = false;
 		}
 		if (arg_type.id() != LogicalTypeId::SQLNULL) {
@@ -342,6 +354,9 @@ void ResolveConcatTypesInternal(ResolveScalarFunctionTypesInput &input, bool is_
 		}
 	}
 	if (list_concat) {
+		if (has_unknown) {
+			throw ParameterNotResolvedException();
+		}
 		ResolveListConcatTypes(input, is_operator);
 		return;
 	}
@@ -361,7 +376,7 @@ void ResolveConcatTypesInternal(ResolveScalarFunctionTypesInput &input, bool is_
 		SetArgumentType(bound_function, LogicalTypeId::VARCHAR, is_operator);
 		return;
 	}
-	auto return_type = all_blob ? LogicalType::BLOB : LogicalType::VARCHAR;
+	auto return_type = all_blob && has_blob ? LogicalType::BLOB : LogicalType::VARCHAR;
 
 	// we can now assume that the input is a string or castable to a string
 	SetArgumentType(bound_function, return_type, is_operator);

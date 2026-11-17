@@ -129,12 +129,12 @@ bool QualifiedName::TryParse(std::string_view input, QualifiedName &result, stri
 		return false;
 	}
 	if (components.empty()) {
-		error = StringUtil::Format("Zero-length identifier in qualified name! (input: %s)", input);
+		error = "invalid name syntax";
 		return false;
 	}
 	for (auto &component : components) {
 		if (component.empty()) {
-			error = StringUtil::Format("Zero-length identifier in qualified name! (input: %s)", input);
+			error = "invalid name syntax";
 			return false;
 		}
 	}

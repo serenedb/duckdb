@@ -25,6 +25,12 @@ public:
 	bool IsCorrelated() const {
 		return !binder->correlated_columns.empty();
 	}
+	bool IsPerCall() const {
+		return per_call;
+	}
+	void SetPerCall() {
+		per_call = true;
+	}
 
 public:
 	const shared_ptr<Binder> &GetBinder() const {
@@ -117,5 +123,6 @@ private:
 	vector<LogicalType> child_targets;
 	//! Whether this is a TRY subquery whose captured errors are re-raised at the use site
 	bool rethrow_try_errors = false;
+	bool per_call = false;
 };
 } // namespace duckdb

@@ -14,7 +14,6 @@ ExplainableStatements <-
     CreateStatement /
     DeallocateStatement /
     DeleteStatement /
-    DropMemberStatement /
     DropStatement /
     ExecuteStatement /
     InsertStatement /

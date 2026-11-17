@@ -1,7 +1,6 @@
 #include "duckdb/function/scalar/operator_functions.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/planner/expression/legacy_bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -119,11 +118,6 @@ static ExpressionType CastGetExpressionType(FunctionToStringInput &input) {
 	return ExpressionType::OPERATOR_CAST;
 }
 
-static unique_ptr<Expression> CastLegacySerializeCallback(FunctionToStringInput &input) {
-	auto &cast_data = input.bind_data->Cast<CastFunctionData>();
-	return make_uniq<LegacyBoundCastExpression>(input.GetChild(0).Copy(), cast_data.target_type, cast_data.try_cast);
-}
-
 static void CastFunctionSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
                                   const BoundScalarFunction &function) {
 	auto &bind_data = bind_data_p->Cast<CastFunctionData>();
@@ -132,7 +126,6 @@ static void CastFunctionSerialize(Serializer &serializer, const optional_ptr<con
 
 static unique_ptr<FunctionData> CastFunctionDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
 	auto try_cast = deserializer.ReadProperty<bool>(100, "try_cast");
-	deserializer.ReadDeletedProperty<bool>(101, "is_default_cast");
 	auto &context = deserializer.Get<ClientContext &>();
 	// the target type is the return type of the function (set by the function serializer)
 	auto target_type = deserializer.Get<const LogicalType &>();
@@ -151,7 +144,6 @@ ScalarFunction CastFun::GetFunction() {
 	cast_fun.GetSignature().AddParameter("value", LogicalType::ANY);
 	cast_fun.SetToStringCallback(CastToString);
 	cast_fun.SetGetExpressionTypeCallback(CastGetExpressionType);
-	cast_fun.SetLegacySerializeCallback(CastLegacySerializeCallback);
 	cast_fun.SetSerializeCallback(CastFunctionSerialize);
 	cast_fun.SetDeserializeCallback(CastFunctionDeserialize);
 	cast_fun.SetInitStateCallback(CastInitLocalState);

@@ -26,6 +26,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
+#include "duckdb/parser/parsed_data/alter_macro_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_copy_function_info.hpp"
@@ -403,6 +404,17 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		throw CatalogException("Existing object %s is of type %s, trying to drop type %s",
 		                       info.GetQualifiedName().Name(), CatalogTypeToString(existing_entry->type),
 		                       CatalogTypeToString(info.type));
+	}
+
+	if (info.has_func_args) {
+		auto &macro = existing_entry->Cast<MacroCatalogEntry>();
+		if (macro.macros.size() > 1 || !macro.FindMember(info.func_parameters).IsValid()) {
+			RemoveMacroOverloadInfo remove_info(AlterEntryData(info.GetQualifiedName(), info.if_not_found), info.type,
+			                                    info.func_parameters);
+			remove_info.allow_internal = info.allow_drop_internal;
+			Alter(transaction, remove_info);
+			return;
+		}
 	}
 
 	if (!DropEntryInternal(transaction, *existing_entry, info.GetQualifiedName().Name(), info.cascade,

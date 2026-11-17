@@ -36,6 +36,12 @@ struct UsingColumnSet {
 	vector<BindingAlias> bindings;
 };
 
+struct StarItem {
+	optional_ptr<Binding> binding;
+	optional_ptr<UsingColumnSet> using_set;
+	Identifier using_column;
+};
+
 enum class ColumnBindType { EXPAND_GENERATED_COLUMNS, DO_NOT_EXPAND_GENERATED_COLUMNS };
 
 //! The BindContext object keeps track of all the tables and columns that are
@@ -90,6 +96,7 @@ public:
 	vector<BindingAlias> GetBindingAliases();
 
 	void GetTypesAndNames(vector<Identifier> &result_names, vector<LogicalType> &result_types);
+	vector<Identifier> GetStarColumnNames();
 
 	//! Adds a base table with the given alias to the BindContext.
 	void AddBaseTable(TableIndex index, const Identifier &alias, const vector<Identifier> &names,
@@ -180,6 +187,9 @@ private:
 	Binder &binder;
 	//! The list of bindings in insertion order
 	vector<unique_ptr<Binding>> bindings_list;
+	//! What SELECT * expands to, in PostgreSQL's order: the columns a join merges, then the remaining columns of its
+	//! left side, then those of its right side
+	vector<StarItem> star_items;
 	//! The set of columns used in USING join conditions
 	identifier_map_t<reference_set_t<UsingColumnSet>> using_columns;
 	//! The set of CTE bindings
