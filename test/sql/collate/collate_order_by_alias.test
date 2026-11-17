@@ -35,3 +35,20 @@ order by #1 COLLATE NOCASE;
 ----
 A	100
 z	0
+
+statement ok
+CREATE TABLE people(name VARCHAR);
+
+statement ok
+INSERT INTO people VALUES ('b'), ('A'), ('C');
+
+foreach column name #2
+
+query IIT
+SELECT unnest({'a': 1, 'b': 2}), name FROM people ORDER BY {column} COLLATE NOCASE;
+----
+1	2	A
+1	2	b
+1	2	C
+
+endloop

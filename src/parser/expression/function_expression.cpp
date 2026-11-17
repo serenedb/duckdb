@@ -194,6 +194,9 @@ void FunctionExpression::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 		serializer.WritePropertyWithDefault<bool>(211, "is_legacy_function_call", is_legacy_function_call);
 	}
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<bool>(16584, "from_operator", from_operator);
+	}
 }
 
 unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deserializer) {
@@ -248,6 +251,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Deserialize(Deserializer &deser
 	if (is_legacy_function_call) {
 		result->is_legacy_function_call = true;
 	}
+	deserializer.ReadPropertyWithDefault<bool>(16584, "from_operator", result->from_operator);
 
 	return std::move(result);
 }

@@ -27,6 +27,20 @@ unique_ptr<Expression> DynamicFilterData::ToExpression(const Expression &column)
 	                                         make_uniq<BoundConstantExpression>(constant));
 }
 
+void DynamicFilterData::SetValue(Value val) {
+	if (val.IsNull()) {
+		return;
+	}
+	annotated_lock_guard<annotated_shared_mutex> l(lock);
+	constant = std::move(val);
+	version.store(version.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+}
+
+void DynamicFilterData::Reset() {
+	annotated_lock_guard<annotated_shared_mutex> l(lock);
+	version.store(0, std::memory_order_release);
+}
+
 DynamicFilterFunctionData::DynamicFilterFunctionData(shared_ptr<DynamicFilterData> filter_data_p)
     : filter_data(std::move(filter_data_p)) {
 }

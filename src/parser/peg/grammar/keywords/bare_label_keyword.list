@@ -12,6 +12,7 @@ always
 approx
 assertion
 assignment
+atomic
 attach
 attribute
 backward
@@ -243,6 +244,7 @@ resource
 resources
 restart
 restrict
+return
 returns
 revoke
 role

@@ -450,7 +450,7 @@ DROP MACRO blocked_f(VARCHAR);
 statement error
 DROP MACRO blocked_f(VARCHAR) CASCADE;
 ----
-<REGEX>:.*Cannot drop an overload of "blocked_f" with CASCADE: drop the dependent entries first, or drop the whole macro.*
+<REGEX>:.*Cannot alter entry "blocked_f" because there are entries that depend on it.*
 
 statement ok
 DROP MACRO blocked_g;

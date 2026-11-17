@@ -28,7 +28,9 @@ unique_ptr<MacroFunction> TableMacroFunction::Copy() const {
 }
 
 string TableMacroFunction::ToSQL() const {
-	return MacroFunction::ToSQL() + StringUtil::Format("TABLE (%s)", query_node->ToString());
+	const auto query = query_node->ToString();
+	return MacroFunction::ToSQL() +
+	       (query_node->ModifiesData() ? StatementBodyToSQL(query) : StringUtil::Format("AS TABLE (%s)", query));
 }
 
 } // namespace duckdb

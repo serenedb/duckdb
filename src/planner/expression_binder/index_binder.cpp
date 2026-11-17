@@ -1,3 +1,5 @@
+#include <absl/cleanup/cleanup.h>
+
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -18,6 +20,8 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/planner/operator/logical_create_index.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -391,42 +395,90 @@ IndexBinder::IndexBinder(Binder &binder, ClientContext &context, optional_ptr<Ta
     : ExpressionBinder(binder, context), table(table), info(info) {
 }
 
-//! Returns a lambda function of the key, if any
-static optional_ptr<const BoundFunctionExpression> FindLambdaFunction(const Expression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
-		auto &function = expr.Cast<BoundFunctionExpression>();
-		if (function.Function().HasBindLambdaCallback()) {
-			return &function;
-		}
-	}
+template <class MATCHES>
+static optional_ptr<const BoundFunctionExpression> FindFunction(const Expression &expr, const MATCHES &matches) {
 	optional_ptr<const BoundFunctionExpression> result;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
 		if (!result) {
-			result = FindLambdaFunction(child);
+			result = FindFunction(child, matches);
 		}
 	});
+	if (result || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return result;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (function.Function().HasBindLambdaCallback()) {
+		auto lambda = function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+		if (lambda) {
+			result = FindFunction(*lambda, matches);
+		}
+	}
+	if (!result && matches(function)) {
+		return &function;
+	}
 	return result;
 }
 
-static bool IsValidIndexExpression(Binder &binder, const Expression &expr, ErrorData &error) {
-	// casts are bound without the binder, so a cast that reads settings such as TimeZone is found in the key
-	if (binder.GetStatementProperties().always_require_rebind || expr.RequiresRebind()) {
+unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key, ErrorData &error) {
+	auto &properties = binder.GetStatementProperties();
+	const auto statement_requires_rebind = properties.always_require_rebind;
+	const absl::Cleanup restore = [&] {
+		properties.always_require_rebind = statement_requires_rebind;
+	};
+	properties.always_require_rebind = false;
+	auto result = Bind(key);
+	auto inconsistent = FindFunction(*result, [](const BoundFunctionExpression &function) {
+		return function.Function().GetStability() != FunctionStability::CONSISTENT &&
+		       !BoundCastExpression::IsCast(function);
+	});
+	if (inconsistent) {
+		error = BinderException(*inconsistent,
+		                        "Index keys cannot contain expressions with side effects. Function %s is not "
+		                        "immutable.",
+		                        inconsistent->Function().GetName());
+	} else if (properties.always_require_rebind || result->RequiresRebind()) {
+		// casts are bound without the binder, so a cast that reads settings such as TimeZone is found in the key
 		error = BinderException("Index keys cannot contain expressions with side effects. They also cannot depend on "
 		                        "settings such as TimeZone.");
-		return false;
+	} else if (!result->IsConsistent()) {
+		error = BinderException("Index keys cannot contain expressions with side effects.");
+	}
+	return result;
+}
+
+unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key) {
+	IndexKeyBinding binding {StorageVersion::LATEST, false, string()};
+	IndexKeyBindingScope scope(keys, binding);
+	KeyDecimalWidthScope key_width(binder, binding.version);
+	ErrorData error;
+	auto result = BindKey(key, error);
+	if (error.HasError()) {
+		error.Throw();
+	}
+	return result;
+}
+
+unique_ptr<Expression> IndexBinder::BindStoredKey(unique_ptr<ParsedExpression> &key, const ParsedExpression &definition,
+                                                  const Identifier &table_name, ErrorData &error) {
+	const auto shared_macro_arguments = SharedMacroArguments();
+	auto result = BindKey(key, error);
+	const bool shares_macro_arguments = SharedMacroArguments() != shared_macro_arguments;
+	if (shares_macro_arguments) {
+		result->SetAlias(CreateIndexInfo::ExpressionName(definition, table_name));
+	}
+	if (error.HasError()) {
+		return result;
 	}
 	// Lambda functions require a ClientContext, but the index's expression executor has none, so reject.
-	auto lambda_function = FindLambdaFunction(expr);
+	auto lambda_function = FindFunction(*result, [&](const BoundFunctionExpression &function) {
+		return function.Function().HasBindLambdaCallback() &&
+		       (!shares_macro_arguments || function.Function().GetName() != InvokeFun::Name);
+	});
 	if (lambda_function) {
 		error = BinderException(*lambda_function, "Index keys cannot contain lambda functions such as %s.",
 		                        lambda_function->Function().GetName());
-		return false;
 	}
-	if (!expr.IsConsistent()) {
-		error = BinderException("Index keys cannot contain expressions with side effects.");
-		return false;
-	}
-	return true;
+	return result;
 }
 
 unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index, const IndexCatalogEntry &definition,
@@ -448,8 +500,6 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 	// bind the parsed expressions to create unbound expressions, within the decimal width of their storage version
 	// and as the engines of that version bound them
 	IndexKeyBinding binding {IndexKeyStorageVersion(unbound_index.db, storage_info), true, string()};
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
 	vector<unique_ptr<Expression>> unbound_expressions;
 	unbound_expressions.reserve(parsed_expressions.size());
 	{
@@ -457,16 +507,14 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index,
 		KeyDecimalWidthScope key_width(binder, binding.version);
 		for (auto &expr : parsed_expressions) {
 			auto copy = expr->Copy();
-			properties.always_require_rebind = false;
-			unbound_expressions.push_back(Bind(copy));
 			// Stored keys must satisfy the same requirements as newly created keys.
 			ErrorData error;
-			if (!IsValidIndexExpression(binder, *unbound_expressions.back(), error)) {
+			unbound_expressions.push_back(BindStoredKey(copy, *expr, definition.GetTableName(), error));
+			if (error.HasError()) {
 				throw DataCorruptionException("Invalid index %s: %s", create_info.GetIndexName(), error.RawMessage());
 			}
 		}
 	}
-	properties.always_require_rebind = statement_requires_rebind;
 	if (KeysPredateWideDecimals(binding.version)) {
 		auto difference = DescribeLegacyKeyDifference(unbound_expressions, binding);
 		if (!difference.empty()) {
@@ -544,28 +592,27 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	auto &db = table_entry.ParentCatalog().GetAttached();
 	const auto key_version = db.HasStorageManager() ? IndexKeyStorageVersion(db, nullptr) : StorageVersion::LATEST;
 	IndexKeyBinding binding {key_version, false, string()};
-	auto &properties = binder.GetStatementProperties();
-	const auto statement_requires_rebind = properties.always_require_rebind;
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index
 		for (auto &expr : create_index_info->expressions) {
 			db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(*expr);
 		}
 	}
+	D_ASSERT(create_index_info->expressions.size() == create_index_info->parsed_expressions.size());
 	vector<unique_ptr<Expression>> expressions;
 	{
 		IndexKeyBindingScope scope(keys, binding);
 		KeyDecimalWidthScope key_width(binder, key_version);
-		for (auto &expr : create_index_info->expressions) {
-			properties.always_require_rebind = false;
-			expressions.push_back(Bind(expr));
+		for (idx_t i = 0; i < create_index_info->expressions.size(); i++) {
 			ErrorData error;
-			if (!IsValidIndexExpression(binder, *expressions.back(), error)) {
+			expressions.push_back(BindStoredKey(create_index_info->expressions[i],
+			                                    *create_index_info->parsed_expressions[i], create_index_info->table,
+			                                    error));
+			if (error.HasError()) {
 				error.Throw();
 			}
 		}
 	}
-	properties.always_require_rebind = statement_requires_rebind;
 	CheckNewKeys(db, expressions, binding);
 
 	auto &get = plan->Cast<LogicalGet>();

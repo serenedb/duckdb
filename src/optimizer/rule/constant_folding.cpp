@@ -5,6 +5,8 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -32,10 +34,34 @@ ConstantFoldingRule::ConstantFoldingRule(ExpressionRewriter &rewriter) : Rule(re
 	folds_constants = true;
 }
 
-unique_ptr<Expression> ConstantFoldingRule::Fold(ClientContext &context, const Expression &expr) {
+static bool EvaluatesEveryChild(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_FUNCTION:
+		return !expr.Cast<BoundFunctionExpression>().Function().GetLazyArguments() &&
+		       !ExpressionIterator::AnyChild(expr, [](const Expression &child) {
+			       return child.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA ||
+			              (child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			               child.Cast<BoundConstantExpression>().GetValue().IsNull());
+		       });
+	case ExpressionClass::BOUND_OPERATOR:
+		return expr.GetExpressionType() != ExpressionType::OPERATOR_COALESCE &&
+		       expr.GetExpressionType() != ExpressionType::OPERATOR_TRY &&
+		       expr.GetExpressionType() != ExpressionType::OPERATOR_HAS_ERROR;
+	default:
+		return false;
+	}
+}
+
+unique_ptr<Expression> ConstantFoldingRule::Fold(ClientContext &context, const Expression &expr, RewriteState &state) {
+	if (state.child_throws && EvaluatesEveryChild(expr)) {
+		state.throws = true;
+		return nullptr;
+	}
 	// use an ExpressionExecutor to execute the expression
 	Value result_value;
-	if (!ExpressionExecutor::TryEvaluateFoldable(context, expr, result_value)) {
+	const auto fold_result = ExpressionExecutor::EvaluateFoldable(context, expr, result_value);
+	state.throws = fold_result == ExpressionExecutor::FoldResult::THROWS;
+	if (fold_result != ExpressionExecutor::FoldResult::FOLDED) {
 		return nullptr;
 	}
 	D_ASSERT(result_value.type().InternalType() == expr.GetReturnType().InternalType());
@@ -49,7 +75,8 @@ unique_ptr<Expression> ConstantFoldingRule::TryFold(ClientContext &context, Expr
 	if (!matcher.Match(expr, bindings) || !expr.IsFoldable()) {
 		return nullptr;
 	}
-	return Fold(context, expr);
+	RewriteState state;
+	return Fold(context, expr, state);
 }
 
 unique_ptr<Expression> ConstantFoldingRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
@@ -59,7 +86,7 @@ unique_ptr<Expression> ConstantFoldingRule::Apply(LogicalOperator &op, vector<re
 
 unique_ptr<Expression> ConstantFoldingRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                   bool &changes_made, bool is_root, RewriteState &state) {
-	return Fold(GetContext(), bindings[0].get());
+	return Fold(GetContext(), bindings[0].get(), state);
 }
 
 } // namespace duckdb

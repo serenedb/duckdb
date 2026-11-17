@@ -29,7 +29,7 @@ OrderBinder::OrderBinder(vector<reference<Binder>> binders, SelectNode &node, Se
 unique_ptr<Expression> OrderBinder::CreateProjectionReference(ParsedExpression &expr, const idx_t index) {
 	Identifier alias;
 	if (extra_list && index < extra_list->size()) {
-		alias = Identifier(extra_list->at(index)->ToString());
+		alias = extra_list->at(index)->GetAlias();
 	} else {
 		if (!expr.GetAlias().empty()) {
 			alias = expr.GetAlias();
@@ -128,7 +128,7 @@ unique_ptr<Expression> OrderBinder::BindConstant(ParsedExpression &expr) {
 		return nullptr;
 	}
 	child_list_t<Value> values;
-	values.emplace_back(make_pair("index", Value::UBIGINT(index.GetIndex())));
+	values.emplace_back(make_pair(POSITION, Value::UBIGINT(index.GetIndex())));
 	auto result =
 	    make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(values)), expr.GetAlias(), expr.GetQueryLocation());
 	return std::move(result);
@@ -163,8 +163,10 @@ unique_ptr<Expression> OrderBinder::Bind(unique_ptr<ParsedExpression> expr) {
 		auto &collation = expr->Cast<CollateExpression>();
 		auto collation_index = TryGetProjectionReference(*collation.ChildMutable());
 		if (collation_index.IsValid()) {
+			const bool is_position = collation.Child().GetExpressionClass() == ExpressionClass::CONSTANT;
 			child_list_t<Value> values;
-			values.emplace_back(make_pair("index", Value::UBIGINT(collation_index.GetIndex())));
+			values.emplace_back(
+			    make_pair(is_position ? POSITION : "index", Value::UBIGINT(collation_index.GetIndex())));
 			values.emplace_back(make_pair("collation", Value(collation.Collation())));
 			return make_uniq<BoundConstantExpression>(Value::STRUCT(std::move(values)));
 		}

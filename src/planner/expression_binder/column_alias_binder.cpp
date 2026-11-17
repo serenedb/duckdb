@@ -48,10 +48,12 @@ bool ColumnAliasBinder::BindAlias(ExpressionBinder &enclosing_binder, unique_ptr
 
 	// We found an alias, so we copy the alias expression into this expression.
 	auto original_expr = bind_state.BindAlias(alias_entry->second);
+	enclosing_binder.ShareAliasReferences(original_expr, bind_state);
 	expr_ptr = std::move(original_expr);
+	expr_ptr->ClearAlias();
 	visited_select_indexes.insert(alias_entry->second);
 
-	result = enclosing_binder.BindExpression(expr_ptr, depth, root_expression);
+	result = enclosing_binder.Bind(expr_ptr, depth, root_expression);
 	visited_select_indexes.erase(alias_entry->second);
 	return true;
 }

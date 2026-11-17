@@ -38,7 +38,7 @@ SELECT constraint_column_indexes, constraint_column_names, constraint_name FROM 
 ----
 [1, 0]	[b, a]	t6_b_a_check
 
-# a lambda only names its own parameters, as columns in the lambdas of a CHECK are refused
+# a lambda names the columns it captures, not its own parameters
 statement ok
 CREATE TABLE t7 (a INTEGER[], x INTEGER, CHECK (list_transform(a, lambda x: 1) = [1]));
 
@@ -47,10 +47,13 @@ SELECT constraint_column_indexes, constraint_column_names, constraint_name FROM 
 ----
 [0]	[a]	t7_a_check
 
-statement error
+statement ok
 CREATE TABLE t8 (a INTEGER[], x INTEGER, CHECK (list_transform(a, lambda y: x) = [1]));
+
+query III
+SELECT constraint_column_indexes, constraint_column_names, constraint_name FROM duckdb_constraints() WHERE table_name = 't8' AND constraint_type = 'CHECK';
 ----
-Lambda functions are currently not supported in CHECK constraints
+[0, 1]	[a, x]	t8_a_x_check
 
 query II
 SELECT DISTINCT constraint_name, check_clause FROM information_schema.check_constraints WHERE constraint_name IN ('t_b_check', 't5_b_check', 't6_b_a_check') ORDER BY ALL;

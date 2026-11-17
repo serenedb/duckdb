@@ -43,8 +43,17 @@ public:
 	InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> default_parameters;
 	//! The types of the parameters
 	vector<LogicalType> types;
-	//! The declared return type, UNKNOWN when none was declared: the member's result is cast to it
-	LogicalType return_type = LogicalType::UNKNOWN;
+	//! Declared return type(s) from RETURNS clause.
+	//! For scalar RETURNS <type>: single entry.
+	//! For RETURNS TABLE(col type, ...): one entry per column.
+	//! Empty when no RETURNS was specified.
+	vector<LogicalType> return_types;
+	//! Declared column names for RETURNS TABLE(name type, ...). Parallel to
+	//! return_types (one entry per column). Empty for scalar RETURNS.
+	vector<string> return_names;
+	bool exact_return_type = false;
+	//! Whether this overload is a procedure (CALL only, not usable in SELECT/FROM)
+	bool is_procedure = false;
 
 public:
 	virtual ~MacroFunction() {
@@ -54,8 +63,11 @@ public:
 
 	virtual unique_ptr<MacroFunction> Copy() const = 0;
 
+	const LogicalType &ResultCastType(const LogicalType &result, const LogicalType &declared) const;
+
 	vector<unique_ptr<ParsedExpression>> GetPositionalParametersForSerialization(Serializer &serializer) const;
-	void FinalizeDeserialization();
+	LogicalType GetReturnTypeForSerialization() const;
+	void FinalizeDeserialization(LogicalType return_type);
 
 	static MacroBindResult BindMacroFunction(
 	    Binder &binder, const vector<unique_ptr<MacroFunction>> &macro_functions, const Identifier &name,
@@ -72,6 +84,7 @@ public:
 	bool MatchesSignature(const vector<LogicalType> &signature) const;
 
 	virtual string ToSQL() const;
+	static string StatementBodyToSQL(const string &statement);
 
 	virtual void Serialize(Serializer &serializer) const;
 	static unique_ptr<MacroFunction> Deserialize(Deserializer &deserializer);

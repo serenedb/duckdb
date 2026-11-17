@@ -118,10 +118,6 @@ void WindowRangeCast::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(100, "source_type", source_type);
 	serializer.WriteProperty(101, "target_type", target_type);
 	serializer.WriteProperty(102, "try_cast", try_cast);
-	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
-		// readers before v2.1.0 require the removed default-cast flag
-		serializer.WriteProperty(103, "default_cast", false);
-	}
 }
 
 WindowRangeCast WindowRangeCast::Deserialize(Deserializer &deserializer) {
@@ -129,7 +125,6 @@ WindowRangeCast WindowRangeCast::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadProperty(100, "source_type", result.source_type);
 	deserializer.ReadProperty(101, "target_type", result.target_type);
 	deserializer.ReadProperty(102, "try_cast", result.try_cast);
-	deserializer.ReadDeletedProperty<bool>(103, "default_cast");
 	return result;
 }
 

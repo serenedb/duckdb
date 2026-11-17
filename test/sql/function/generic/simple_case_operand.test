@@ -166,7 +166,7 @@ FROM (VALUES (10)) t(i)
 ----
 [12, 13]
 
-# Single comparisons retain their searched grouping and historical output names.
+# Single comparisons retain their searched grouping, and the column of the ELSE names the output.
 query TI
 SELECT CASE i WHEN > 0 THEN 'a' ELSE 'b' END k, count(*) FROM range(3) t(i)
 GROUP BY CASE WHEN i > 0 THEN 'a' ELSE 'b' END ORDER BY k
@@ -175,19 +175,19 @@ a	2
 b	1
 
 query I
-SELECT "CASE  WHEN ((i = j)) THEN (k) ELSE z END"
+SELECT z
 FROM (SELECT CASE i WHEN j THEN k ELSE z END FROM (VALUES (1,1,2,0)) t(i,j,k,z))
 ----
 2
 
 query I
-SELECT "sum(CASE  WHEN ((i = j)) THEN (k) ELSE z END)"
+SELECT sum
 FROM (SELECT sum(CASE i WHEN j THEN k ELSE z END) FROM (VALUES (1,1,2,0)) t(i,j,k,z))
 ----
 2
 
 query I
-SELECT "CASE  WHEN ((i = a)) THEN (x) WHEN ((i = b)) THEN (y) ELSE z END"
+SELECT z
 FROM (SELECT CASE i WHEN a THEN x WHEN b THEN y ELSE z END
       FROM range(3) t(i), (VALUES (1,2,2,4,NULL::INTEGER)) v(a,b,x,y,z) ORDER BY i)
 ----
@@ -196,7 +196,7 @@ NULL
 4
 
 query I
-SELECT "sum(CASE  WHEN (((i < a) OR (i = b))) THEN (x) ELSE z END)"
+SELECT sum
 FROM (SELECT sum(CASE i WHEN < a, b THEN x ELSE z END) FROM range(3) t(i), (VALUES (1,2,2,0)) v(a,b,x,z))
 ----
 4
