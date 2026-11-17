@@ -23,8 +23,10 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_expanded_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression_binder/column_alias_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/expression_binder/group_binder.hpp"
@@ -319,7 +321,7 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
 				throw BinderException(*result, "COLLATE can only be applied to varchar columns");
 			}
-			result->SetReturnType(LogicalType::VARCHAR_COLLATION(std::move(collation)));
+			result->SetReturnType(LogicalType::VARCHAR_COLLATION(sql_types[index], collation));
 		}
 		return result;
 	}
@@ -369,7 +371,8 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 				}
 			}
 			for (auto &expr : distinct.target_distincts) {
-				ExpressionBinder::PushCollation(context, expr, expr->GetReturnType());
+				ExpressionBinder::PushCollation(context, expr, expr->GetReturnType(),
+				                                CollationType::EQUALITY_COLLATIONS);
 			}
 			break;
 		}
@@ -528,11 +531,31 @@ void Binder::NormalizeFilterStarExpressions(SelectNode &statement) {
 	}
 }
 
-Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
-	if (!expr.GetAlias().empty()) {
-		return expr.GetAlias();
+static void InlineLateralAliases(unique_ptr<Expression> &expr, const BoundSelectNode &node) {
+	if (!node.lateral_index.IsValid()) {
+		return;
 	}
-	return expr.GetName();
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &colref = expr->Cast<BoundColumnRefExpression>();
+		if (colref.Depth() == 0 && colref.Binding().table_index == node.lateral_index) {
+			auto &source = *node.select_list[colref.Binding().column_index.GetIndex()];
+			if (source.IsVolatile()) {
+				throw BinderException("Alias %s referenced - but the expression has side effects. This is not yet "
+				                      "supported.",
+				                      source.GetAlias());
+			}
+			if (source.HasSubquery()) {
+				throw BinderException("Alias %s referenced in a SELECT clause - but the expression has a subquery. "
+				                      "This is not yet supported.",
+				                      source.GetAlias());
+			}
+			expr = source.Copy();
+			InlineLateralAliases(expr, node);
+			return;
+		}
+	}
+	ExpressionIterator::EnumerateChildren(*expr,
+	                                      [&](unique_ptr<Expression> &child) { InlineLateralAliases(child, node); });
 }
 
 BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {
@@ -569,10 +592,14 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 	auto &bind_state = result.bind_state;
 	const bool has_modifiers = !statement.modifiers.empty();
+	const bool may_group_by_all =
+	    statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES ||
+	    (statement.groups.group_expressions.size() == 1 &&
+	     Settings::Get<DialectCompatibilityModeSetting>(context) == DialectCompatibilityMode::SPARK);
 	vector<bool> has_alias(statement.select_list.size(), false);
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
 		auto &expr = statement.select_list[i];
-		result.names.emplace_back(GetExpressionName(*expr));
+		result.names.emplace_back(expr->GetColumnName());
 		ExpressionBinder::QualifyColumnNames(*this, expr);
 		if (!expr->GetAlias().empty()) {
 			bind_state.alias_map[expr->GetAlias()] = i;
@@ -582,7 +609,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		if (has_modifiers) {
 			bind_state.projection_map[*expr] = i;
 		}
-		if (has_modifiers || has_alias[i] || !expr->HasSubquery()) {
+		if (has_modifiers || has_alias[i] || may_group_by_all || !expr->HasSubquery()) {
 			bind_state.original_expressions.push_back(expr->Copy());
 		} else {
 			bind_state.original_expressions.push_back(nullptr);
@@ -671,7 +698,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			unique_ptr<Expression> uncollated_expr = contains_subquery ? nullptr : bound_expr->Copy();
 
 			// push a potential collation, if necessary
-			bool requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
+			bool requires_collation =
+			    ExpressionBinder::PushCollation(context, bound_expr, group_type, CollationType::EQUALITY_COLLATIONS);
 			if (requires_collation && contains_subquery) {
 				uncollated_expr = group_binder.Bind(parsed_copy);
 			}
@@ -705,6 +733,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	}
 
 	// after that, we bind to the SELECT list
+	result.lateral_aliases_by_value = !IsBindingTrySubquery();
 	SelectBinder select_binder(*this, context, result);
 
 	// if we expand select-list expressions, e.g., via UNNEST, then we need to possibly
@@ -774,6 +803,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			}
 			// we are forcing aggregates, and the node has columns bound
 			// this entry becomes a group
+			InlineLateralAliases(expr, result);
 			group_by_all_indexes.push_back(i);
 		}
 
@@ -788,6 +818,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			select_binder.ResetBindings();
 		}
 	}
+	result.lateral_aliases_by_value = false;
 
 	// push the GROUP BY ALL expressions into the group set
 	vector<std::pair<idx_t, ProjectionIndex>> group_by_all_groups;
@@ -801,7 +832,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// copy before pushing the collation, which can replace the expression
 			bool contains_subquery = expr->HasSubquery();
 			auto uncollated_expr = contains_subquery ? nullptr : expr->Copy();
-			if (ExpressionBinder::PushCollation(context, expr, return_type)) {
+			if (ExpressionBinder::PushCollation(context, expr, return_type, CollationType::EQUALITY_COLLATIONS)) {
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto parsed_copy = bind_state.original_expressions[group_by_all_index]->Copy();

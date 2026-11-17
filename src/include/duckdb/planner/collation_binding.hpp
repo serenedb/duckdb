@@ -60,6 +60,8 @@ struct CollationFunctions {
 
 	//! The schema that holds the collation functions
 	DUCKDB_API static Identifier GetSchema();
+	//! The lower-case name of a collation without the pg_catalog schema, empty if it compares strings as they are
+	DUCKDB_API static string NormalizeName(const string &collation);
 	//! Marks the function as a collation function that can be combined with other collations
 	DUCKDB_API static void SetCombinable(ScalarFunction &function);
 	//! Looks up the function of a collation (autoloading its extension), throws if the collation does not exist

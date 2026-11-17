@@ -268,8 +268,9 @@ private:
 	//! resolves the names as GetVarcharCollationFunctions in collation_binding.cpp does, and loads the extension of
 	//! one that is missing. A default collation set when the database was opened has not been resolved yet.
 	bool IsResolvable(const string &collation) {
-		auto name = StringUtil::Lower(collation.empty() ? Settings::Get<DefaultCollationSetting>(context) : collation);
-		if (name.empty() || name == "binary" || name == "c" || name == "posix") {
+		auto name = CollationFunctions::NormalizeName(
+		    collation.empty() ? Settings::Get<DefaultCollationSetting>(context) : collation);
+		if (name.empty()) {
 			// no function is looked up
 			return true;
 		}

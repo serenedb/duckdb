@@ -1,6 +1,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
@@ -47,6 +48,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 		}
 		result.names[i] = statement.aliases[i];
 	}
+	// the names become a binding, which requires them to be unique
+	QueryResult::DeduplicateColumns(result.names);
 
 	// This allows the right side to reference the CTE recursively
 	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
@@ -288,7 +291,8 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			const auto column_index = group.Binding().column_index;
 			const auto group_type = group.GetReturnType();
 			auto uncollated_group = key_targets[group_idx]->Copy();
-			if (ExpressionBinder::PushCollation(context, key_targets[group_idx], group_type)) {
+			if (ExpressionBinder::PushCollation(context, key_targets[group_idx], group_type,
+			                                    CollationType::EQUALITY_COLLATIONS)) {
 				vector<unique_ptr<Expression>> first_children;
 				first_children.push_back(std::move(uncollated_group));
 				FunctionBinder function_binder(*this);

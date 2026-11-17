@@ -16,7 +16,7 @@ struct CreateScalarFunctionInfo;
 //===--------------------------------------------------------------------===//
 // Alter Scalar Function
 //===--------------------------------------------------------------------===//
-enum class AlterScalarFunctionType : uint8_t { INVALID = 0, ADD_FUNCTION_OVERLOADS = 1 };
+enum class AlterScalarFunctionType : uint8_t { INVALID = 0, ADD_FUNCTION_OVERLOADS = 1, RENAME_SCALAR_FUNCTION = 2 };
 
 struct AlterScalarFunctionInfo : public AlterInfo {
 	AlterScalarFunctionInfo(AlterScalarFunctionType type, const AlterEntryData &data);
@@ -26,6 +26,28 @@ struct AlterScalarFunctionInfo : public AlterInfo {
 
 public:
 	CatalogType GetCatalogType() const override;
+};
+
+//===--------------------------------------------------------------------===//
+// RenameScalarFunctionInfo
+//===--------------------------------------------------------------------===//
+struct RenameScalarFunctionInfo : public AlterScalarFunctionInfo {
+	RenameScalarFunctionInfo(const AlterEntryData &data, Identifier new_name);
+	~RenameScalarFunctionInfo() override;
+
+	Identifier new_name;
+	//! MACRO_ENTRY or TABLE_MACRO_ENTRY
+	CatalogType entry_catalog_type = CatalogType::MACRO_ENTRY;
+
+public:
+	CatalogType GetCatalogType() const override;
+	vector<CatalogType> GetEntryLookupTypes() const override;
+	void SetResolvedEntryType(CatalogType type) override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+private:
+	RenameScalarFunctionInfo();
 };
 
 //===--------------------------------------------------------------------===//

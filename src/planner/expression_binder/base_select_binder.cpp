@@ -67,7 +67,7 @@ bool BaseSelectBinder::HasCompoundGroups() {
 }
 
 ProjectionIndex BaseSelectBinder::FindGroup(ParsedExpression &expr) {
-	if (node.bind_state.group_map.empty() && node.bind_state.group_alias_map.empty()) {
+	if (inside_aggregate || (node.bind_state.group_map.empty() && node.bind_state.group_alias_map.empty())) {
 		return ProjectionIndex();
 	}
 	// the groups are keyed by the qualified form, so qualify against this scope before matching
@@ -97,7 +97,7 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 	auto &alias_map = node.bind_state.group_alias_map;
 	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
-		if (!colref.IsQualified()) {
+		if (!colref.IsQualified() && !colref.MacroParameter().IsValid()) {
 			auto alias_entry = alias_map.find(colref.ColumnNames()[0]);
 			if (alias_entry != alias_map.end()) {
 				// found entry!

@@ -804,7 +804,9 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	result.plan = std::move(insert);
 
 	auto &properties = GetStatementProperties();
-	properties.return_type = StatementReturnType::CHANGED_ROWS;
+	if (!IsInsideSubquery()) {
+		properties.return_type = StatementReturnType::CHANGED_ROWS;
+	}
 	return result;
 }
 
