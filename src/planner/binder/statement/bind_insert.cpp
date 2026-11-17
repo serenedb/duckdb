@@ -759,15 +759,16 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		return std::move(*expanded);
 	}
 
+	auto need = NeedOf(table);
+	if (need) {
+		need->modes |= AclMode::Insert;
+	}
 	if (node.on_conflict_info) {
-		if (node.default_values) {
-			RequirePrivilege(table, AclMode::Insert, {}, true);
-		} else {
+		if (need && !node.default_values) {
 			auto values_list = node.GetValuesList();
-			RequireColumnPrivilege(table, AclMode::Insert, node.columns,
-			                       values_list && !values_list->values.empty()
-			                           ? values_list->values[0].size()
-			                           : table.GetColumns().LogicalColumnCount());
+			AddColumns(need->inserted, table, node.columns,
+			           values_list && !values_list->values.empty() ? values_list->values[0].size()
+			                                                       : table.GetColumns().LogicalColumnCount());
 		}
 	}
 
@@ -803,6 +804,13 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 			auto arbiters = ConflictArbiters(on_conflict_info, table, table.GetStorageInfo(context));
 			if (on_conflict_info.action_type == OnConflictAction::NOTHING) {
 				merge = false;
+				if (need) {
+					for (auto &name : on_conflict_info.indexed_columns) {
+						if (table.ColumnExists(name)) {
+							need->Select(table.GetColumn(name).Logical().index);
+						}
+					}
+				}
 				if (!arbiters.empty()) {
 					action_type = OnConflictAction::NOTHING;
 					if (!on_conflict_info.indexed_columns.empty()) {
@@ -826,11 +834,18 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 				    absl::c_all_of(node.returning_list, [&](const unique_ptr<ParsedExpression> &expr) {
 					    return ReadsOnly(*expr, table, stored);
 				    })) {
-					vector<LogicalIndex> updated;
-					for (auto &column : replaced.columns) {
-						updated.push_back(table.GetColumns().GetColumn(column).Logical());
+					if (need) {
+						for (auto index : key) {
+							need->Select(table.GetColumns().GetColumn(PhysicalIndex(index)).Logical().index);
+						}
+						need->modes |= AclMode::Update;
+						for (auto &index : replaced.columns) {
+							auto &column = table.GetColumns().GetColumn(index);
+							if (column.Category() != TableColumnType::GENERATED_STORED) {
+								need->updated.push_back(column.Logical().index);
+							}
+						}
 					}
-					RequirePrivilege(table, AclMode::Update, std::move(updated), false);
 					merge = false;
 					action_type = OnConflictAction::REPLACE;
 					on_conflict_filter = std::move(key);
@@ -869,12 +884,9 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	BindInsertColumnList(table, node.columns, node.default_values, named_column_map, insert->expected_types,
 	                     column_index_map);
 	const auto check_insert = [&](idx_t source_columns) {
-		vector<LogicalIndex> inserted;
-		for (idx_t i = 0; i < source_columns && i < named_column_map.size(); i++) {
-			inserted.push_back(named_column_map[i]);
+		for (idx_t i = 0; need && i < source_columns && i < named_column_map.size(); i++) {
+			need->inserted.push_back(named_column_map[i].index);
 		}
-		const bool any_column = inserted.empty();
-		RequirePrivilege(table, AclMode::Insert, std::move(inserted), any_column);
 	};
 
 	// An INSERT ... SELECT supplies a value for every targeted column, so naming a
