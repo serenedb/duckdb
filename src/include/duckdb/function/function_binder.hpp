@@ -32,6 +32,10 @@ struct SortedAggregateStateOrder {
 //! call. Free-standing so that callers without a ClientContext - which only limits the set of implicit casts
 //! considered, can select overloads too.
 struct FunctionOverloads {
+	//! Cost of an implicit cast from source to target as overload selection prices it, -1 if there is none
+	DUCKDB_API static int64_t ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
+	                                           const LogicalType &target);
+
 	//! Cost of calling this overload with the given arguments, or an invalid index if it does not match
 	DUCKDB_API static optional_idx Cost(optional_ptr<ClientContext> context, const SimpleFunction &func,
 	                                    const vector<LogicalType> &arguments,
@@ -47,7 +51,8 @@ struct FunctionOverloads {
 	template <class T>
 	static optional_idx Select(optional_ptr<ClientContext> context, const Identifier &name,
 	                           const FunctionSet<T> &functions, const vector<LogicalType> &arguments,
-	                           const vector<pair<Identifier, LogicalType>> &named_arguments, ErrorData &error);
+	                           const vector<pair<Identifier, LogicalType>> &named_arguments, ErrorData &error,
+	                           bool infer_parameters = false);
 };
 
 //! The FunctionBinder class is responsible for binding functions
@@ -345,7 +350,7 @@ private:
 	optional_idx BindFunctionFromArguments(const Identifier &name, const FunctionSet<T> &functions,
 	                                       const vector<LogicalType> &arguments,
 	                                       const vector<pair<Identifier, LogicalType>> &named_arguments,
-	                                       ErrorData &error);
+	                                       ErrorData &error, bool infer_parameters = false);
 
 	//! Select the best matching overload for the given full (maybe-named) argument list.
 	template <class T>

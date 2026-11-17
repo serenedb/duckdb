@@ -10,6 +10,7 @@
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast_rules.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/type_constructor.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -72,8 +73,8 @@ static auto SplitArguments(vector<pair<Identifier, unique_ptr<Expression>>> argu
 	return {std::move(regular_args), std::move(keyword_args)};
 }
 
-static int64_t ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
-                                const LogicalType &target) {
+int64_t FunctionOverloads::ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
+                                            const LogicalType &target) {
 	if (context) {
 		return CastFunctionSet::ImplicitCastCost(*context, source, target);
 	}
@@ -205,6 +206,106 @@ optional_idx FunctionOverloads::Cost(optional_ptr<ClientContext> context, const 
 	return cost;
 }
 
+//! A list of an aliased type, at any depth
+static bool IsAliasedList(const LogicalType &type) {
+	if (type.id() != LogicalTypeId::LIST) {
+		return false;
+	}
+	auto &element = ListType::GetChildType(type);
+	return element.HasAlias() || IsAliasedList(element);
+}
+
+static bool IsAliasedArgument(const LogicalType &argument) {
+	return argument.HasAlias() || IsAliasedList(argument);
+}
+
+//! An argument prices a type-scoped signature when it is of one of the signature's types, or when it is a list of an
+//! aliased type that casts to one implicitly
+static bool IsParameterType(optional_ptr<ClientContext> context, const FunctionSignature &signature,
+                            const LogicalType &argument) {
+	if (!IsAliasedArgument(argument)) {
+		return false;
+	}
+	const bool list = !argument.HasAlias();
+	for (auto &parameter : signature.GetParameters()) {
+		auto &type = parameter.GetType();
+		if (type == argument) {
+			return true;
+		}
+		if (list && type.HasAlias() && FunctionOverloads::ImplicitCastCost(context, argument, type) >= 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool HasAliasedArgument(const vector<LogicalType> &arguments,
+                               const vector<pair<Identifier, LogicalType>> &named_arguments) {
+	for (auto &argument : arguments) {
+		if (IsAliasedArgument(argument)) {
+			return true;
+		}
+	}
+	for (auto &named_argument : named_arguments) {
+		if (IsAliasedArgument(named_argument.second)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool IsPriced(optional_ptr<ClientContext> context, const FunctionSignature &signature, bool aliased_argument,
+                     const vector<LogicalType> &arguments,
+                     const vector<pair<Identifier, LogicalType>> &named_arguments) {
+	if (!signature.IsTypeScoped()) {
+		return true;
+	}
+	if (!aliased_argument) {
+		return false;
+	}
+	for (auto &argument : arguments) {
+		if (IsParameterType(context, signature, argument)) {
+			return true;
+		}
+	}
+	for (auto &named_argument : named_arguments) {
+		if (IsParameterType(context, signature, named_argument.second)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Suggests the closest parameter name for the first named argument that no overload accepts
+template <class T>
+static string UnknownNamedArgumentHint(const FunctionSet<T> &functions,
+                                       const vector<pair<Identifier, LogicalType>> &named_arguments) {
+	for (auto &named_argument : named_arguments) {
+		bool accepted = false;
+		vector<string> names;
+		for (auto &function : functions.functions) {
+			auto &signature = function->GetSignature();
+			if (signature.GetKwargs() || signature.GetParameterIndexByName(named_argument.first).IsValid()) {
+				accepted = true;
+				break;
+			}
+			for (auto &param : signature.GetParameters()) {
+				if (!param.IsVariadic() && param.HasDefaultValue()) {
+					names.push_back(param.GetName().GetIdentifierName());
+				}
+			}
+		}
+		if (accepted) {
+			continue;
+		}
+		const auto closest = StringUtil::TopNJaroWinkler(names, named_argument.first, 1);
+		if (!closest.empty()) {
+			return StringUtil::Format("\nDid you mean \"%s\"?", closest[0]);
+		}
+	}
+	return string();
+}
+
 template <class T>
 vector<idx_t> FunctionOverloads::Candidates(optional_ptr<ClientContext> context, const Identifier &name,
                                             const FunctionSet<T> &functions, const vector<LogicalType> &arguments,
@@ -213,8 +314,15 @@ vector<idx_t> FunctionOverloads::Candidates(optional_ptr<ClientContext> context,
 	optional_idx best_function;
 	idx_t lowest_cost = NumericLimits<idx_t>::Maximum();
 	vector<idx_t> candidate_functions;
+	const bool aliased_argument = HasAliasedArgument(arguments, named_arguments);
 	for (idx_t f_idx = 0; f_idx < functions.functions.size(); f_idx++) {
 		auto &func = *functions.functions[f_idx];
+		if (!IsPriced(context, func.GetSignature(), aliased_argument, arguments, named_arguments)) {
+			if (!aliased_argument) {
+				break;
+			}
+			continue;
+		}
 		// check the arguments of the function
 		auto bind_cost = Cost(context, func, arguments, named_arguments);
 		if (!bind_cost.IsValid()) {
@@ -234,6 +342,9 @@ vector<idx_t> FunctionOverloads::Candidates(optional_ptr<ClientContext> context,
 		best_function = f_idx;
 	}
 	if (!best_function.IsValid()) {
+		if (functions.no_match_error) {
+			functions.no_match_error(context, functions, arguments, named_arguments);
+		}
 		// no matching function was found, throw an error
 		vector<string> candidates;
 		Identifier catalog_name;
@@ -245,10 +356,16 @@ vector<idx_t> FunctionOverloads::Candidates(optional_ptr<ClientContext> context,
 			if (schema_name.empty() && !f->GetSchemaName().empty()) {
 				schema_name = f->GetSchemaName();
 			}
-			candidates.push_back(f->ToString());
+			if (IsPriced(context, f->GetSignature(), aliased_argument, arguments, named_arguments)) {
+				candidates.push_back(f->ToString());
+			}
 		}
 		error = ErrorData(BinderException::NoMatchingFunction(catalog_name, schema_name, name, arguments,
 		                                                      named_arguments, candidates));
+		const auto hint = UnknownNamedArgumentHint(functions, named_arguments);
+		if (!hint.empty()) {
+			error = ErrorData(error.Type(), error.RawMessage() + hint);
+		}
 		return candidate_functions;
 	}
 	candidate_functions.push_back(best_function.GetIndex());
@@ -279,9 +396,91 @@ MultipleCandidateException(const Identifier &catalog_name, const Identifier &sch
 }
 
 template <class T>
+static optional_idx CheapestCandidate(optional_ptr<ClientContext> context, const FunctionSet<T> &functions,
+                                      const vector<idx_t> &candidate_functions, const vector<LogicalType> &arguments,
+                                      const vector<pair<Identifier, LogicalType>> &named_arguments) {
+	optional_idx best_function;
+	idx_t lowest_cost = NumericLimits<idx_t>::Maximum();
+	bool tied = false;
+	for (auto f_idx : candidate_functions) {
+		auto cost = FunctionOverloads::Cost(context, *functions.functions[f_idx], arguments, named_arguments);
+		if (!cost.IsValid() || cost.GetIndex() > lowest_cost) {
+			continue;
+		}
+		tied = cost.GetIndex() == lowest_cost;
+		if (!tied) {
+			lowest_cost = cost.GetIndex();
+			best_function = f_idx;
+		}
+	}
+	return tied ? optional_idx() : best_function;
+}
+
+template <class T>
+static optional_idx SelectForUnknownArguments(optional_ptr<ClientContext> context, const FunctionSet<T> &functions,
+                                              const vector<idx_t> &candidate_functions,
+                                              const vector<LogicalType> &arguments,
+                                              const vector<pair<Identifier, LogicalType>> &named_arguments) {
+	LogicalType known;
+	bool shared = true;
+	for (auto &argument : arguments) {
+		if (argument.IsUnknown()) {
+			continue;
+		}
+		auto type = LogicalType::NormalizeType(argument);
+		if (!known.IsValid()) {
+			known = std::move(type);
+		} else if (known != type) {
+			shared = false;
+		}
+	}
+	auto assumed = arguments;
+	if (known.IsValid() && shared) {
+		for (auto &argument : assumed) {
+			if (argument.IsUnknown()) {
+				argument = known;
+			}
+		}
+		auto selected = CheapestCandidate(context, functions, candidate_functions, assumed, named_arguments);
+		if (selected.IsValid()) {
+			return selected;
+		}
+		assumed = arguments;
+	}
+	for (idx_t i = 0; i < assumed.size(); i++) {
+		if (!assumed[i].IsUnknown()) {
+			continue;
+		}
+		optional_ptr<const LogicalType> expected;
+		bool agreed = true;
+		bool takes_varchar = false;
+		for (auto f_idx : candidate_functions) {
+			auto &signature = functions.functions[f_idx]->GetSignature();
+			auto &type = i < signature.GetPositionalParameterCount() ? signature.GetParameter(i).GetType()
+			                                                         : signature.GetArgs()->GetType();
+			takes_varchar |= type == LogicalType::VARCHAR;
+			if (!expected) {
+				expected = &type;
+			} else if (*expected != type) {
+				agreed = false;
+			}
+		}
+		if (takes_varchar) {
+			assumed[i] = LogicalType::VARCHAR;
+		} else if (agreed && expected && expected->id() != LogicalTypeId::ANY && !expected->IsTemplated()) {
+			assumed[i] = *expected;
+		} else {
+			return optional_idx();
+		}
+	}
+	return CheapestCandidate(context, functions, candidate_functions, assumed, named_arguments);
+}
+
+template <class T>
 optional_idx FunctionOverloads::Select(optional_ptr<ClientContext> context, const Identifier &name,
                                        const FunctionSet<T> &functions, const vector<LogicalType> &arguments,
-                                       const vector<pair<Identifier, LogicalType>> &named_arguments, ErrorData &error) {
+                                       const vector<pair<Identifier, LogicalType>> &named_arguments, ErrorData &error,
+                                       bool infer_parameters) {
 	auto candidate_functions = Candidates(context, name, functions, arguments, named_arguments, error);
 	if (candidate_functions.empty()) {
 		// No candidates, return an invalid index.
@@ -291,6 +490,13 @@ optional_idx FunctionOverloads::Select(optional_ptr<ClientContext> context, cons
 		// Multiple candidates, check if there are any unknown arguments.
 		for (auto &arg_type : arguments) {
 			if (arg_type.IsUnknown()) {
+				if (infer_parameters) {
+					auto selected =
+					    SelectForUnknownArguments(context, functions, candidate_functions, arguments, named_arguments);
+					if (selected.IsValid()) {
+						return selected;
+					}
+				}
 				// We cannot resolve the parameters to a function.
 				throw ParameterNotResolvedException();
 			}
@@ -307,8 +513,8 @@ template <class T>
 optional_idx FunctionBinder::BindFunctionFromArguments(const Identifier &name, const FunctionSet<T> &functions,
                                                        const vector<LogicalType> &arguments,
                                                        const vector<pair<Identifier, LogicalType>> &named_arguments,
-                                                       ErrorData &error) {
-	return FunctionOverloads::Select(context, name, functions, arguments, named_arguments, error);
+                                                       ErrorData &error, bool infer_parameters) {
+	return FunctionOverloads::Select(context, name, functions, arguments, named_arguments, error, infer_parameters);
 }
 
 //! Type constructors select overloads outside of FunctionBinder, as they can be bound without a ClientContext
@@ -316,7 +522,17 @@ template optional_idx FunctionOverloads::Select<TypeConstructor>(optional_ptr<Cl
                                                                  const FunctionSet<TypeConstructor> &,
                                                                  const vector<LogicalType> &,
                                                                  const vector<pair<Identifier, LogicalType>> &,
-                                                                 ErrorData &);
+                                                                 ErrorData &, bool);
+
+static bool UnknownArgumentsAreParameters(const vector<pair<Identifier, unique_ptr<Expression>>> &arguments) {
+	for (auto &argument : arguments) {
+		if (ExpressionBinder::GetExpressionReturnType(*argument.second).IsUnknown() &&
+		    argument.second->GetExpressionClass() != ExpressionClass::BOUND_PARAMETER) {
+			return false;
+		}
+	}
+	return true;
+}
 
 template <class T>
 static bool AnyOverloadSupportsImplicitArgumentNames(const FunctionSet<T> &functions) {
@@ -356,9 +572,10 @@ optional_idx FunctionBinder::BindFunctionFromArguments(const Identifier &name, c
 
 	// Does this call have a valid positional -> named argument shape?
 	const auto is_valid_call = TrySplitArgumentTypes(arguments, positional, named);
+	const auto infer_parameters = UnknownArgumentsAreParameters(arguments);
 	if (is_valid_call) {
 		// Yes. Let's try to bind
-		const auto result = BindFunctionFromArguments(name, functions, positional, named, error);
+		const auto result = BindFunctionFromArguments(name, functions, positional, named, error, infer_parameters);
 
 		// We failed binding - does any other overload support implicit argument names?
 		// If not, this is a hard failure.
@@ -382,7 +599,7 @@ optional_idx FunctionBinder::BindFunctionFromArguments(const Identifier &name, c
 
 		if (TrySplitArgumentTypes(arguments, positional, named)) {
 			ErrorData retry_error;
-			auto result = BindFunctionFromArguments(name, functions, positional, named, retry_error);
+			auto result = BindFunctionFromArguments(name, functions, positional, named, retry_error, infer_parameters);
 			if (result.IsValid() || !is_valid_call) {
 				error = std::move(retry_error);
 				return result;
@@ -448,11 +665,15 @@ static void VerifyNamedArgumentsAccepted(const Identifier &name, const FunctionS
 			}
 		}
 		string candidate_list;
+		vector<string> candidate_names;
 		for (auto &candidate : candidates) {
 			candidate_list += "    " + candidate.first + " " + candidate.second + "\n";
+			candidate_names.push_back(candidate.first);
 		}
-		throw BinderException("Invalid named parameter %s for function %s\n%s", named_argument.first,
-		                      name.GetIdentifierName(),
+		const auto closest = StringUtil::TopNJaroWinkler(candidate_names, named_argument.first, 1);
+		const auto suggestion = closest.empty() ? string() : StringUtil::Format("Did you mean \"%s\"?\n", closest[0]);
+		throw BinderException("Invalid named parameter %s for function %s\n%s%s", named_argument.first,
+		                      name.GetIdentifierName(), suggestion,
 		                      candidate_list.empty() ? "Function does not accept any named parameters."
 		                                             : "Candidates:\n" + candidate_list);
 	}
@@ -771,7 +992,7 @@ static bool FoldConstantInputs(ClientContext &context, Expression &expr, bool fo
 		}
 		Value value;
 		if (!(foldable || input->IsFoldable()) || !FoldConstantInputs(context, *input, true) ||
-		    !ExpressionExecutor::TryEvaluateScalar(context, *input, value)) {
+		    !ExpressionExecutor::TryEvaluateFoldable(context, *input, value)) {
 			folded = false;
 			return;
 		}
@@ -800,8 +1021,8 @@ static bool FoldsToNull(ClientContext &context, Expression &child, bool keep_arg
 	}
 	auto &probe = copy ? *copy : child;
 	Value result;
-	return FoldConstantInputs(context, probe, true) && ExpressionExecutor::TryEvaluateScalar(context, probe, result) &&
-	       result.IsNull();
+	return FoldConstantInputs(context, probe, true) &&
+	       ExpressionExecutor::TryEvaluateFoldable(context, probe, result) && result.IsNull();
 }
 
 unique_ptr<Expression> FunctionBinder::BindScalarFunction(const Identifier &schema, const Identifier &name,
@@ -1440,6 +1661,15 @@ FunctionBinder::ResolveFunction(shared_ptr<const ScalarFunction> function_p, vec
 
 	// Reorder named args and expand the variadic arguments
 	auto argument_names = ResolveArguments(function, bound_function, arguments, named_arguments);
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		auto &declared = bound_function.GetArguments()[i];
+		if (declared.id() == LogicalTypeId::DECIMAL &&
+		    arguments[i]->GetExpressionClass() == ExpressionClass::BOUND_PARAMETER &&
+		    arguments[i]->GetReturnType().IsUnknown()) {
+			arguments[i] = BoundCastExpression::AddCastToType(context, std::move(arguments[i]),
+			                                                  MacroFunction::WithoutTypmod(declared, context));
+		}
+	}
 
 	// Attempt to resolve template types, before we call the "Bind" callback.
 	ResolveTemplateTypes(bound_function, arguments);

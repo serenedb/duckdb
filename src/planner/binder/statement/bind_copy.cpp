@@ -353,6 +353,9 @@ protected:
 		case ExpressionClass::SUBQUERY:
 			return BindResult(BinderException::Unsupported(expr, "cannot use subquery in PARTITION_PATH"));
 		case ExpressionClass::COLUMN_REF:
+			if (IsArgumentReference(expr.Cast<ColumnRefExpression>())) {
+				return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
+			}
 			return BindColumnReference(expr.Cast<ColumnRefExpression>());
 		default:
 			return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
@@ -375,7 +378,7 @@ private:
 			for (idx_t i = 0; i < partition_columns.size(); i++) {
 				auto column_idx = partition_columns[i];
 				if (names[column_idx] == column_name) {
-					return BindResult(make_uniq<BoundReferenceExpression>(types[column_idx], i));
+					return BindChunkColumn(column_name, types[column_idx], i);
 				}
 			}
 		}
@@ -765,7 +768,7 @@ string ExtractFormat(const string &file_path) {
 }
 
 void Binder::BindCopyOptions(CopyInfo &info) {
-	TableFunctionBinder option_binder(*this, context, "Copy", "Copy options");
+	TableFunctionBinder option_binder(*this, context, "Copy", "Copy options", true);
 	if (info.file_path_expression) {
 		auto inputs = BindCopyOption(context, option_binder, "filename", info.file_path_expression);
 		if (inputs.size() != 1 || inputs[0].type().id() != LogicalTypeId::VARCHAR) {

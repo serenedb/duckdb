@@ -39,9 +39,14 @@ unique_ptr<BoundIndex> IndexBinder::BindIndex(const UnboundIndex &unbound_index)
 	// bind the parsed expressions to create unbound expressions
 	vector<unique_ptr<Expression>> unbound_expressions;
 	unbound_expressions.reserve(parsed_expressions.size());
-	for (auto &expr : parsed_expressions) {
-		auto copy = expr->Copy();
-		unbound_expressions.push_back(Bind(copy));
+	for (idx_t i = 0; i < parsed_expressions.size(); i++) {
+		auto copy = parsed_expressions[i]->Copy();
+		const auto shared_macro_arguments = SharedMacroArguments();
+		auto key = Bind(copy);
+		if (SharedMacroArguments() != shared_macro_arguments) {
+			key->SetAlias(create_info.ExpressionName(i));
+		}
+		unbound_expressions.push_back(std::move(key));
 	}
 
 	CreateIndexInput input(context, unbound_index.table_io_manager, unbound_index.db, create_info.constraint_type,
@@ -131,9 +136,15 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 		dependencies.AddDependency(entry, DependencyDependentFlags());
 	});
 
+	D_ASSERT(create_index_info->expressions.size() == create_index_info->parsed_expressions.size());
 	vector<unique_ptr<Expression>> expressions;
-	for (auto &expr : create_index_info->expressions) {
-		expressions.push_back(BindKey(expr));
+	for (idx_t i = 0; i < create_index_info->expressions.size(); i++) {
+		const auto shared_macro_arguments = SharedMacroArguments();
+		auto key = BindKey(create_index_info->expressions[i]);
+		if (SharedMacroArguments() != shared_macro_arguments) {
+			key->SetAlias(create_index_info->ExpressionName(i));
+		}
+		expressions.push_back(std::move(key));
 	}
 
 	auto &get = plan->Cast<LogicalGet>();

@@ -74,11 +74,17 @@ MacroBindResult MacroFunction::BindMacroFunction(
 		auto arg_copy = arg.GetExpression().Copy();
 		LogicalType arg_type = LogicalType::UNKNOWN;
 		if (requires_bind) {
+			const auto correlated_columns = binder.correlated_columns;
 			const auto arg_bind_result = expr_binder.BindExpression(arg_copy, depth + 1);
+			binder.correlated_columns = correlated_columns;
 			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();
 		}
-		if (!arg.GetExpression().GetAlias().empty()) {
-			// Default argument
+		if (arg.GetExpression().IsNamedParameter()) {
+			// User-written `name := value` (or `name => value`) named argument.
+			// Check IsNamedParameter() instead of !GetAlias().empty(): aliases
+			// are also set on expressions for display/output-column purposes
+			// (e.g. ARRAY(subquery) sets alias="array"), and using GetAlias()
+			// here misclassifies such positional args as named.
 			if (named_arguments.find(arg.GetExpression().GetAlias()) != named_arguments.end()) {
 				return MacroBindResult(StringUtil::Format("Macro %s() has named argument repeated '%s'", name,
 				                                          arg.GetExpression().GetAlias()));
@@ -289,6 +295,9 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 		other.default_parameters[kv.first] = kv.second->Copy();
 	}
 	other.types = types;
+	other.return_types = return_types;
+	other.return_names = return_names;
+	other.is_procedure = is_procedure;
 }
 
 vector<unique_ptr<ParsedExpression>>

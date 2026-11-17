@@ -410,7 +410,11 @@ pair<Identifier, LogicalType> PEGTransformerFactory::TransformColIdType(PEGTrans
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformBitType(
     PEGTransformer &transformer, const bool &has_result,
     optional<vector<unique_ptr<ParsedExpression>>> expression) { // NOLINT(performance-unnecessary-value-param)
-	return make_uniq<TypeExpression>(Identifier("BIT"), vector<unique_ptr<ParsedExpression>> {});
+	vector<unique_ptr<ParsedExpression>> modifiers;
+	if (expression) {
+		modifiers = std::move(*expression);
+	}
+	return make_uniq<TypeExpression>(Identifier("BIT"), std::move(modifiers));
 }
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformIntervalWithoutSpecifier(PEGTransformer &transformer) {
@@ -540,9 +544,8 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformNumberLiteral(PEGTr
 	return ConstantExpression::Number(string(literal_pr.number));
 }
 
-unique_ptr<ParsedExpression> PEGTransformerFactory::TransformSetofType(PEGTransformer &transformer,
-                                                                       const LogicalType &type) {
-	return UnboundType::GetTypeExpression(type)->Copy();
+LogicalType PEGTransformerFactory::TransformSetofType(PEGTransformer &transformer, const LogicalType &type) {
+	return type;
 }
 
 // StringLiteral <- '\'' [^\']* '\''

@@ -274,6 +274,10 @@ void BuiltinFunctions::Initialize() {
 	RegisterExtensionOverloads();
 }
 
+LogicalType FunctionSignature::LambdaSourceType() {
+	return LogicalType(LogicalTypeId::VARCHAR).WithAlias("lambda");
+}
+
 hash_t FunctionSignature::Hash() const {
 	hash_t hash = return_type.Hash();
 	for (auto &param : parameters) {
