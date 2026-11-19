@@ -49,6 +49,28 @@ void StatisticsPropagator::SetNumericMax(BaseStatistics &stats, const Value &val
 	}
 }
 
+static void ClampNumericMin(BaseStatistics &stats, const BaseStatistics &other) {
+	if (stats.GetStatsType() != StatisticsType::BIGNUM_STATS) {
+		NumericStats::ClampMin(stats, other);
+		return;
+	}
+	const auto min = BignumStats::Min(other);
+	if (BignumStats::Min(stats) < min) {
+		BignumStats::SetMin(stats, min);
+	}
+}
+
+static void ClampNumericMax(BaseStatistics &stats, const BaseStatistics &other) {
+	if (stats.GetStatsType() != StatisticsType::BIGNUM_STATS) {
+		NumericStats::ClampMax(stats, other);
+		return;
+	}
+	const auto max = BignumStats::Max(other);
+	if (BignumStats::Max(stats) > max) {
+		BignumStats::SetMax(stats, max);
+	}
+}
+
 bool StatisticsPropagator::ExpressionIsConstant(Expression &expr, const Value &val) {
 	Value expr_value;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
@@ -143,15 +165,11 @@ void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &lstats, BaseSt
 
 		// we know that left.max is AT MOST equal to right.max
 		// because any value in left that is BIGGER than right.max will not pass the filter
-		if (NumericMax(lstats) > NumericMax(rstats)) {
-			SetNumericMax(lstats, NumericMax(rstats));
-		}
+		ClampNumericMax(lstats, rstats);
 
 		// we also know that right.min is AT MOST equal to left.min
 		// because any value in right that is SMALLER than left.min will not pass the filter
-		if (NumericMin(rstats) < NumericMin(lstats)) {
-			SetNumericMin(rstats, NumericMin(lstats));
-		}
+		ClampNumericMin(rstats, lstats);
 		// so in our example, the bounds get updated as follows:
 		// left: [-50, 100], right: [-50, 100]
 		break;
@@ -160,12 +178,8 @@ void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &lstats, BaseSt
 		// LEFT > RIGHT OR LEFT >= RIGHT
 		// we know that every value of left is bigger (or equal to) every value in right
 		// this is essentially the inverse of the less than (or equal to) scenario
-		if (NumericMax(rstats) > NumericMax(lstats)) {
-			SetNumericMax(rstats, NumericMax(lstats));
-		}
-		if (NumericMin(lstats) < NumericMin(rstats)) {
-			SetNumericMin(lstats, NumericMin(rstats));
-		}
+		ClampNumericMax(rstats, lstats);
+		ClampNumericMin(lstats, rstats);
 		break;
 	case ExpressionType::COMPARE_EQUAL:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
@@ -174,17 +188,11 @@ void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &lstats, BaseSt
 		// so if we have e.g. left = [-50, 250] and right = [-100, 100]
 		// the tighest bounds are [-50, 100]
 		// select the highest min
-		if (NumericMin(lstats) > NumericMin(rstats)) {
-			SetNumericMin(rstats, NumericMin(lstats));
-		} else {
-			SetNumericMin(lstats, NumericMin(rstats));
-		}
+		ClampNumericMin(rstats, lstats);
+		ClampNumericMin(lstats, rstats);
 		// select the lowest max
-		if (NumericMax(lstats) < NumericMax(rstats)) {
-			SetNumericMax(rstats, NumericMax(lstats));
-		} else {
-			SetNumericMax(lstats, NumericMax(rstats));
-		}
+		ClampNumericMax(rstats, lstats);
+		ClampNumericMax(lstats, rstats);
 		break;
 	default:
 		break;

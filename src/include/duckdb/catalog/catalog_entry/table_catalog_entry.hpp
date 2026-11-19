@@ -134,6 +134,9 @@ public:
 	virtual optional_ptr<DuckTableEntry> TryGetDuckTableEntry() {
 		return nullptr;
 	}
+	virtual bool EnforcesUniqueConstraints() const {
+		return IsDuckTable();
+	}
 
 	DUCKDB_API static string ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints);
 

@@ -14,6 +14,8 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
 
+#include <absl/base/attributes.h>
+
 namespace duckdb {
 class BaseStatistics;
 struct SelectionVector;
@@ -58,6 +60,8 @@ struct BignumStats {
 	//! The min/max bound as a complete BIGNUM blob (a cut bound is padded) - only valid if HasMinMax
 	DUCKDB_API static string MinBlob(const BaseStatistics &stats);
 	DUCKDB_API static string MaxBlob(const BaseStatistics &stats);
+	DUCKDB_API static string_t GetMinUnsafe(const BaseStatistics &stats ABSL_ATTRIBUTE_LIFETIME_BOUND);
+	DUCKDB_API static string_t GetMaxUnsafe(const BaseStatistics &stats ABSL_ATTRIBUTE_LIFETIME_BOUND);
 	//! Sets the min/max to a value of the type of the statistics (a NULL value makes the bound unknown)
 	DUCKDB_API static void SetMin(BaseStatistics &stats, const Value &val);
 	DUCKDB_API static void SetMax(BaseStatistics &stats, const Value &val);

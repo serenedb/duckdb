@@ -13,6 +13,7 @@
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/common/swar.hpp"
+#include "duckdb/common/type_util.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -103,19 +104,15 @@ struct SortKeyVectorData {
 	static constexpr data_t LIST_DELIMITER = 0;
 	static constexpr data_t BLOB_ESCAPE_CHARACTER = 1;
 
-	SortKeyVectorData(const Vector &input, idx_t size, OrderModifiers modifiers) : vec(input) {
+	SortKeyVectorData(const Vector &input, idx_t size, OrderModifiers modifiers)
+	    : vec(input), null_byte(CreateSortKeyHelpers::NullByte(modifiers.null_type)),
+	      valid_byte(CreateSortKeyHelpers::ValidByte(modifiers.null_type)) {
 		if (size != 0) {
 			input.ToUnifiedFormat(format);
 		} else {
 			format.physical_type = input.GetType().InternalType();
 		}
 		this->size = size;
-
-		null_byte = NULL_FIRST_BYTE;
-		valid_byte = NULL_LAST_BYTE;
-		if (modifiers.null_type == OrderByNullType::NULLS_LAST) {
-			std::swap(null_byte, valid_byte);
-		}
 
 		// NULLS FIRST/NULLS LAST passed in by the user are only respected at the top level
 		// within nested types NULLS LAST/NULLS FIRST is dependent on ASC/DESC order instead
@@ -958,6 +955,28 @@ static void AssertSortKeyRoundTrip(vector<unique_ptr<SortKeyVectorData>> &sort_k
 
 } // namespace
 
+template <class OP>
+static idx_t EncodeSortKeyValue(const_data_ptr_t value, bool flip_bytes, data_ptr_t result) {
+	const auto input = Load<typename OP::TYPE>(value);
+	return flip_bytes ? OP::template Encode<true>(result, input) : OP::template Encode<false>(result, input);
+}
+
+idx_t CreateSortKeyHelpers::CreateSortKey(const LogicalType &type, const_data_ptr_t value, OrderModifiers modifiers,
+                                          data_ptr_t result) {
+	result[0] = ValidByte(modifiers.null_type);
+	const auto flip = modifiers.order_type == OrderType::DESCENDING;
+	const auto out = result + 1;
+	return 1 + VisitPhysicalType<true>(type.InternalType(), [&]<class T>() {
+		       if constexpr (!std::is_same_v<T, string_t>) {
+			       return EncodeSortKeyValue<SortKeyConstantOperator<T>>(value, flip, out);
+		       } else if (type.id() == LogicalTypeId::VARCHAR) {
+			       return EncodeSortKeyValue<SortKeyVarcharOperator>(value, flip, out);
+		       } else {
+			       return EncodeSortKeyValue<SortKeyBlobOperator>(value, flip, out);
+		       }
+	       });
+}
+
 void CreateSortKeyHelpers::CreateSortKey(DataChunk &input, const vector<OrderModifiers> &modifiers, data_ptr_t *targets,
                                          idx_t target_size, CreateSortKeyState &state) {
 	D_ASSERT(modifiers.size() == input.ColumnCount());
@@ -1138,13 +1157,9 @@ unique_ptr<FunctionData> DecodeSortKeyBind(BindScalarFunctionInput &input) {
 
 struct DecodeSortKeyVectorData {
 	DecodeSortKeyVectorData(const LogicalType &type, OrderModifiers modifiers)
-	    : flip_bytes(modifiers.order_type == OrderType::DESCENDING) {
-		null_byte = SortKeyVectorData::NULL_FIRST_BYTE;
-		valid_byte = SortKeyVectorData::NULL_LAST_BYTE;
-		if (modifiers.null_type == OrderByNullType::NULLS_LAST) {
-			std::swap(null_byte, valid_byte);
-		}
-
+	    : null_byte(CreateSortKeyHelpers::NullByte(modifiers.null_type)),
+	      valid_byte(CreateSortKeyHelpers::ValidByte(modifiers.null_type)),
+	      flip_bytes(modifiers.order_type == OrderType::DESCENDING) {
 		// NULLS FIRST/NULLS LAST passed in by the user are only respected at the top level
 		// within nested types NULLS LAST/NULLS FIRST is dependent on ASC/DESC order instead
 		// don't blame me this is what Postgres does
@@ -1469,11 +1484,17 @@ void DecodeSortKeyRecursive(DecodeSortKeyData decode_data[], DecodeSortKeyVector
 } // namespace
 
 bool CreateSortKeyHelpers::IsNullSortKey(const_data_ptr_t data, OrderByNullType null_order) {
-	auto null_byte = SortKeyVectorData::NULL_FIRST_BYTE;
-	if (null_order == OrderByNullType::NULLS_LAST) {
-		null_byte = SortKeyVectorData::NULL_LAST_BYTE;
-	}
-	return data[0] == null_byte;
+	return data[0] == NullByte(null_order);
+}
+
+data_t CreateSortKeyHelpers::NullByte(OrderByNullType null_order) {
+	return null_order == OrderByNullType::NULLS_LAST ? SortKeyVectorData::NULL_LAST_BYTE
+	                                                 : SortKeyVectorData::NULL_FIRST_BYTE;
+}
+
+data_t CreateSortKeyHelpers::ValidByte(OrderByNullType null_order) {
+	return null_order == OrderByNullType::NULLS_LAST ? SortKeyVectorData::NULL_FIRST_BYTE
+	                                                 : SortKeyVectorData::NULL_LAST_BYTE;
 }
 
 idx_t CreateSortKeyHelpers::DecodeSortKey(string_t sort_key, Vector &result, idx_t result_idx,

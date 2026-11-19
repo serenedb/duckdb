@@ -34,8 +34,8 @@ void ListStats::Construct(BaseStatistics &stats) {
 }
 
 BaseStatistics ListStats::CreateUnknown(LogicalType type) {
-	auto &child_type = ListType::GetChildType(type);
-	BaseStatistics result(std::move(type));
+	auto child_stats = BaseStatistics::CreateUnknown(ListType::GetChildType(type));
+	auto result = BaseStatistics::FromChildStats(std::move(type), {&child_stats, 1});
 	result.InitializeUnknown();
 	auto &list_data = GetDataUnsafe(result);
 	list_data.has_min_list_length = false;
@@ -44,16 +44,14 @@ BaseStatistics ListStats::CreateUnknown(LogicalType type) {
 	list_data.min_list_length = 0;
 	list_data.max_list_length = 0;
 	list_data.total_list_length = 0;
-	result.child_stats[0].Copy(BaseStatistics::CreateUnknown(child_type));
 	return result;
 }
 
 BaseStatistics ListStats::CreateEmpty(LogicalType type) {
-	auto &child_type = ListType::GetChildType(type);
-	BaseStatistics result(std::move(type));
+	auto child_stats = BaseStatistics::CreateEmpty(ListType::GetChildType(type));
+	auto result = BaseStatistics::FromChildStats(std::move(type), {&child_stats, 1});
 	result.InitializeEmpty();
 	ResetLengthData(result);
-	result.child_stats[0].Copy(BaseStatistics::CreateEmpty(child_type));
 	return result;
 }
 
@@ -150,7 +148,7 @@ BaseStatistics &ListStats::GetChildStats(BaseStatistics &stats) {
 
 void ListStats::SetChildStats(BaseStatistics &stats, unique_ptr<BaseStatistics> new_stats) {
 	if (!new_stats) {
-		stats.child_stats[0].Copy(BaseStatistics::CreateUnknown(ListType::GetChildType(stats.GetType())));
+		stats.child_stats[0] = BaseStatistics::CreateUnknown(ListType::GetChildType(stats.GetType()));
 	} else {
 		stats.child_stats[0].Copy(*new_stats);
 	}

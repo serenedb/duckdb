@@ -1680,11 +1680,6 @@
         "type": "OrderByNullType"
       },
       {
-        "id": 104,
-        "name": "column_type",
-        "type": "OrderByColumnType"
-      },
-      {
         "id": 105,
         "name": "row_limit",
         "type": "optional_idx"
@@ -1698,6 +1693,12 @@
         "id": 107,
         "name": "leading_null_group_offset",
         "type": "idx_t"
+      },
+      {
+        "id": 16484,
+        "name": "has_secondary_order",
+        "type": "bool",
+        "default": "false"
       }
     ],
     "constructor": [
@@ -1705,10 +1706,10 @@
       "order_by",
       "order_type",
       "null_order",
-      "column_type",
       "row_limit",
       "row_group_offset",
-      "leading_null_group_offset"
+      "leading_null_group_offset",
+      "has_secondary_order"
     ]
   },
   {

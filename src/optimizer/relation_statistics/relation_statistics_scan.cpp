@@ -1,7 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
 
-#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/subtract.hpp"
@@ -24,7 +23,6 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
-#include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
@@ -105,9 +103,7 @@ public:
 			return false;
 		}
 		if (!has_bounds) {
-			lower = NumericStats::Min(statistics).GetValue<hugeint_t>();
-			upper = NumericStats::Max(statistics).GetValue<hugeint_t>();
-			if (lower > upper) {
+			if (!NumericStats::TryCastRange(statistics, lower, upper)) {
 				return false;
 			}
 			// Widen before endpoint arithmetic: a complete 64-bit interval has 2^64 values.
@@ -520,7 +516,7 @@ static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &exp
 //===--------------------------------------------------------------------===//
 // Zonemap bound
 //===--------------------------------------------------------------------===//
-//! An upper bound on the rows that a scan of a DuckDB table returns: the rows of the row groups whose zonemaps
+//! An upper bound on the rows that a scan of a table returns: the rows of the row groups whose zonemaps
 //! can satisfy every table filter of the scan. A row group that cannot be skipped counts whole.
 //! Returns an invalid index if the bound is not below the estimate that the scan already has.
 static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, CardinalityValue estimate) {
@@ -530,7 +526,10 @@ static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, 
 	static constexpr idx_t ZONEMAP_MAX_ROW_GROUPS = 16384;
 
 	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable() || !get.function.get_partition_stats) {
+	if (!table || !get.function.get_partition_stats) {
+		return optional_idx();
+	}
+	if (!table->IsDuckTable() && !get.function.set_partitions_to_scan) {
 		return optional_idx();
 	}
 	vector<PartitionFilterStatistics> filters;
@@ -543,14 +542,9 @@ static optional_idx ZonemapFilterBound(LogicalGet &get, ClientContext &context, 
 	if (filters.empty()) {
 		return optional_idx();
 	}
-	// the limit is checked before any row group is loaded or collected, and covers the row groups of the table
-	// and the ones that the transaction has added
-	auto &storage = table->Cast<DuckTableEntry>().GetStorage();
-	if (storage.GetRowGroupCountWithoutLoading(context) > ZONEMAP_MAX_ROW_GROUPS) {
-		return optional_idx();
-	}
-
 	GetPartitionStatsInput input(get.function, get.bind_data.get());
+	input.row_groups = true;
+	input.max_row_groups = ZONEMAP_MAX_ROW_GROUPS;
 	auto partitions = get.function.get_partition_stats(context, input);
 	if (partitions.empty() || partitions.size() > ZONEMAP_MAX_ROW_GROUPS) {
 		return optional_idx();

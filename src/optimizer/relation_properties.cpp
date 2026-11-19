@@ -226,7 +226,7 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 	vector<column_binding_set_t> result;
 	// Table-in/out functions need not preserve the multiplicity of their input keys.
 	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable() || !get.children.empty() || get.GetColumnIds().empty()) {
+	if (!table || !table->EnforcesUniqueConstraints() || !get.children.empty() || get.GetColumnIds().empty()) {
 		return result;
 	}
 	unordered_map<idx_t, ColumnBinding> column_bindings;

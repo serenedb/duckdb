@@ -12,6 +12,7 @@
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/operator/aggregate_operators.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/type_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/storage/statistics/numeric_stats_union.hpp"
 #include "duckdb/common/array_ptr.hpp"
@@ -55,6 +56,8 @@ struct NumericStats {
 	DUCKDB_API static Value Min(const BaseStatistics &stats);
 	//! Returns the max value - throws an exception if there is no max value
 	DUCKDB_API static Value Max(const BaseStatistics &stats);
+	DUCKDB_API static bool TryCastRange(const BaseStatistics &stats, double &min, double &max);
+	DUCKDB_API static bool TryCastRange(const BaseStatistics &stats, hugeint_t &min, hugeint_t &max);
 	//! Sets the min value of the statistics
 	DUCKDB_API static void SetMin(BaseStatistics &stats, const Value &val);
 	//! Sets the max value of the statistics
@@ -132,6 +135,8 @@ struct NumericStats {
 	static bool ConstantsCoverRange(const BaseStatistics &stats, array_ptr<const Value> constants);
 
 	DUCKDB_API static void Merge(BaseStatistics &stats, const BaseStatistics &other_p);
+	DUCKDB_API static void ClampMin(BaseStatistics &stats, const BaseStatistics &other);
+	DUCKDB_API static void ClampMax(BaseStatistics &stats, const BaseStatistics &other);
 
 	DUCKDB_API static void Serialize(const BaseStatistics &stats, Serializer &serializer);
 	DUCKDB_API static void Deserialize(Deserializer &deserializer, BaseStatistics &stats);
@@ -164,56 +169,32 @@ struct NumericStats {
 
 	template <class T>
 	static T GetMin(const BaseStatistics &stats) {
-		return NumericStats::Min(stats).GetValueUnsafe<T>();
+		if (!HasMin(stats)) {
+			throw InternalException("GetMin() called on statistics that does not have min");
+		}
+		return GetMinUnsafe<T>(stats);
 	}
 	template <class T>
 	static T GetMax(const BaseStatistics &stats) {
-		return NumericStats::Max(stats).GetValueUnsafe<T>();
+		if (!HasMax(stats)) {
+			throw InternalException("GetMax() called on statistics that does not have max");
+		}
+		return GetMaxUnsafe<T>(stats);
 	}
 	template <class T>
-	static T GetMinUnsafe(const BaseStatistics &stats);
+	static T GetMinUnsafe(const BaseStatistics &stats) {
+		return Load<T>(const_data_ptr_cast(&GetBoundUnsafe(stats, true, GetTypeId<T>(), sizeof(T)).value_));
+	}
 	template <class T>
-	static T GetMaxUnsafe(const BaseStatistics &stats);
-
-	template <class OP>
-	static auto Visit(PhysicalType type, OP &&op) {
-		switch (type) {
-		case PhysicalType::BOOL:
-			return op.template operator()<bool>();
-		case PhysicalType::INT8:
-			return op.template operator()<int8_t>();
-		case PhysicalType::INT16:
-			return op.template operator()<int16_t>();
-		case PhysicalType::INT32:
-			return op.template operator()<int32_t>();
-		case PhysicalType::INT64:
-			return op.template operator()<int64_t>();
-		case PhysicalType::UINT8:
-			return op.template operator()<uint8_t>();
-		case PhysicalType::UINT16:
-			return op.template operator()<uint16_t>();
-		case PhysicalType::UINT32:
-			return op.template operator()<uint32_t>();
-		case PhysicalType::UINT64:
-			return op.template operator()<uint64_t>();
-		case PhysicalType::INT128:
-			return op.template operator()<hugeint_t>();
-		case PhysicalType::UINT128:
-			return op.template operator()<uhugeint_t>();
-		case PhysicalType::FLOAT:
-			return op.template operator()<float>();
-		case PhysicalType::DOUBLE:
-			return op.template operator()<double>();
-		case PhysicalType::INTERVAL:
-			return op.template operator()<interval_t>();
-		default:
-			throw InternalException("Unsupported type %s for numeric statistics", TypeIdToString(type));
-		}
+	static T GetMaxUnsafe(const BaseStatistics &stats) {
+		return Load<T>(const_data_ptr_cast(&GetBoundUnsafe(stats, false, GetTypeId<T>(), sizeof(T)).value_));
 	}
 
 private:
 	static NumericStatsData &GetDataUnsafe(BaseStatistics &stats);
 	static const NumericStatsData &GetDataUnsafe(const BaseStatistics &stats);
+	static const NumericValueUnion &GetBoundUnsafe(const BaseStatistics &stats, bool min, PhysicalType type,
+	                                               idx_t size);
 	static Value MinOrNull(const BaseStatistics &stats);
 	static Value MaxOrNull(const BaseStatistics &stats);
 	template <class T>

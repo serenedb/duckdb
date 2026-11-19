@@ -53,7 +53,6 @@ struct MultiFileReader;
 struct OperatorPartitionData;
 struct OperatorPartitionInfo;
 struct OperatorMetrics;
-enum class OrderByColumnType : uint8_t;
 enum class OrderType : uint8_t;
 enum class OrderByStatistics : uint8_t;
 struct RowGroupOrderOptions;
@@ -297,6 +296,8 @@ struct GetPartitionStatsInput {
 
 	const BoundTableFunction &table_function;
 	optional_ptr<const FunctionData> bind_data;
+	bool row_groups = false;
+	optional_idx max_row_groups;
 };
 
 struct TableFunctionGetBindInfoInput {

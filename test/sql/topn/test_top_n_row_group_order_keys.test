@@ -1,0 +1,185 @@
+# name: test/sql/topn/test_top_n_row_group_order_keys.test
+# description: Limit and offset pruning of row groups whose order keys are NaN or the same for different values
+# group: [topn]
+
+load {TEST_DIR}/top_n_row_group_order_keys_main.duckdb
+
+statement ok
+SET threads TO 1
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_row_group_order_keys_data.duckdb' AS db (STORAGE_VERSION 'latest', ROW_GROUP_SIZE 2048)
+
+foreach dtype FLOAT DOUBLE
+
+# NULLs and a single NaN guarantee one row
+statement ok
+CREATE OR REPLACE TABLE db.nan_group AS
+SELECT (CASE WHEN i = 0 THEN 'nan' WHEN i >= 2048 THEN (i - 2048)::VARCHAR END)::{dtype} AS x FROM range(4096) t(i)
+
+query I
+SELECT x::VARCHAR FROM db.nan_group ORDER BY x DESC NULLS LAST LIMIT 3
+----
+nan
+2047.0
+2046.0
+
+query I
+SELECT x::VARCHAR FROM db.nan_group ORDER BY x LIMIT 2 OFFSET 2047
+----
+2047.0
+nan
+
+# Both zeros are the same value
+statement ok
+CREATE OR REPLACE TABLE db.zero_group AS
+SELECT (CASE WHEN i = 0 THEN '-0.0' WHEN i >= 2048 THEN (i - 2048)::VARCHAR END)::{dtype} AS x FROM range(4096) t(i)
+
+query I
+SELECT abs(x) FROM db.zero_group ORDER BY x LIMIT 3
+----
+0.0
+0.0
+1.0
+
+endloop
+
+# One string per row group and NULLs
+statement ok
+CREATE TABLE db.sparse_strings AS
+SELECT CASE WHEN i % 2048 = 7 THEN chr(97 + (i // 2048)::INTEGER) END AS s FROM range(8192) t(i)
+
+query I
+SELECT s FROM db.sparse_strings ORDER BY s LIMIT 3
+----
+a
+b
+c
+
+query I
+SELECT s FROM db.sparse_strings ORDER BY s DESC NULLS LAST LIMIT 3
+----
+d
+c
+b
+
+# The statistics of all row groups hold the same beginning of the strings, the smallest ones are in the last row group
+statement ok
+CREATE TABLE db.long_strings AS
+SELECT 'the same beginning ' || lpad((8191 - i)::VARCHAR, 4, '0') AS s FROM range(8192) t(i)
+
+query I
+SELECT s FROM db.long_strings ORDER BY s LIMIT 2
+----
+the same beginning 0000
+the same beginning 0001
+
+query I
+SELECT s FROM db.long_strings ORDER BY s LIMIT 2 OFFSET 2047
+----
+the same beginning 2047
+the same beginning 2048
+
+query I
+SELECT s FROM db.long_strings ORDER BY s DESC LIMIT 2 OFFSET 6143
+----
+the same beginning 2048
+the same beginning 2047
+
+statement ok
+UPDATE db.long_strings SET s = NULL WHERE rowid % 2048 >= 2
+
+query I
+SELECT s FROM db.long_strings ORDER BY s LIMIT 3
+----
+the same beginning 2046
+the same beginning 2047
+the same beginning 4094
+
+# Decimals of 60 digits that differ in the last four, the smallest ones are in the last row group
+statement ok
+CREATE TABLE db.wide AS
+SELECT ('1' || repeat('0', 55) || lpad((8191 - i)::VARCHAR, 4, '0'))::DECIMAL(60,0) AS d FROM range(8192) t(i)
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide ORDER BY d LIMIT 2
+----
+0000
+0001
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide ORDER BY d LIMIT 2 OFFSET 4095
+----
+4095
+4096
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide ORDER BY d DESC LIMIT 2 OFFSET 2047
+----
+6144
+6143
+
+# The same with negative values, the smallest ones are in the last row group
+statement ok
+CREATE TABLE db.wide_negative AS
+SELECT ('-1' || repeat('0', 55) || lpad(i::VARCHAR, 4, '0'))::DECIMAL(60,0) AS d FROM range(8192) t(i)
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide_negative ORDER BY d LIMIT 2
+----
+8191
+8190
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide_negative ORDER BY d DESC LIMIT 2 OFFSET 2047
+----
+2047
+2048
+
+# One decimal per row group and NULLs
+statement ok
+CREATE TABLE db.wide_sparse AS
+SELECT CASE WHEN i % 2048 = 7 THEN ('1' || repeat('0', 55) || lpad((i // 2048)::VARCHAR, 4, '0'))::DECIMAL(60,0) END AS d
+FROM range(8192) t(i)
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide_sparse ORDER BY d LIMIT 3
+----
+0000
+0001
+0002
+
+query I
+SELECT right(d::VARCHAR, 4) FROM db.wide_sparse ORDER BY d DESC NULLS LAST LIMIT 3
+----
+0003
+0002
+0001
+
+# Row groups with decimals of one size each, every other one negative
+statement ok
+CREATE TABLE db.sizes AS
+SELECT (CASE WHEN g % 2 = 1 THEN '-' ELSE '' END || '1' || repeat('0', g * 7) || lpad((i % 2048)::VARCHAR, 4, '0'))::DECIMAL(60,0) AS d
+FROM (SELECT i, (i // 2048)::INTEGER AS g FROM range(16384) t(i))
+
+query I
+SELECT d FROM db.sizes ORDER BY d LIMIT 1
+----
+-100000000000000000000000000000000000000000000000002047
+
+query I
+SELECT d FROM db.sizes ORDER BY d DESC LIMIT 1
+----
+10000000000000000000000000000000000000000002047
+
+query I
+SELECT d FROM db.sizes ORDER BY d LIMIT 2 OFFSET 8191
+----
+-100000000000
+10000
+
+query I
+SELECT d FROM db.sizes ORDER BY d DESC LIMIT 2 OFFSET 8191
+----
+10000
+-100000000000

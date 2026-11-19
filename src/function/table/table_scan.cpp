@@ -1294,6 +1294,10 @@ vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, G
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 	auto &storage = duck_table.GetStorage();
+	if (input.max_row_groups.IsValid() &&
+	    storage.GetRowGroupCountWithoutLoading(context) > input.max_row_groups.GetIndex()) {
+		return {};
+	}
 	return storage.GetPartitionStats(context);
 }
 
@@ -1601,7 +1605,8 @@ TableFunction TableScanFunction::GetFunction() {
 	scan_function.supports_lookup = TableScanSupportsLookup;
 	scan_function.get_lookup_function = TableScanGetLookupFunction;
 	scan_function.set_scan_order = SetScanOrder;
-	scan_function.set_partitions_to_scan = SetPartitionsToScan;
+	// no set_partitions_to_scan: the row groups of a table can change between planning and execution (concurrent
+	// appends, checkpoints), and a partition precomputed from its statistics would then be scanned again
 	scan_function.supports_pushdown_extract = TableSupportsPushdownExtract;
 	return scan_function;
 }
