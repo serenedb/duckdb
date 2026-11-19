@@ -21,6 +21,16 @@ BaseStatistics::BaseStatistics(LogicalType type) {
 	Construct(*this, std::move(type));
 }
 
+BaseStatistics BaseStatistics::FromChildStats(LogicalType type, std::span<BaseStatistics> child_stats) {
+	BaseStatistics result;
+	result.type = std::move(type);
+	result.child_stats = unsafe_unique_array<BaseStatistics>(new BaseStatistics[child_stats.size()]);
+	for (idx_t i = 0; i < child_stats.size(); i++) {
+		result.child_stats[i] = std::move(child_stats[i]);
+	}
+	return result;
+}
+
 void BaseStatistics::Construct(BaseStatistics &stats, LogicalType type) {
 	stats.has_null = false;
 	stats.has_no_null = false;
@@ -197,6 +207,40 @@ void BaseStatistics::ResetAdditiveStatistics() {
 		break;
 	case StatisticsType::VARIANT_STATS:
 		child_stats[0].ResetAdditiveStatistics();
+		if (child_stats[1].GetType().id() != LogicalTypeId::INVALID) {
+			child_stats[1].ResetAdditiveStatistics();
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+void BaseStatistics::SubtractAdditiveStatistics(const BaseStatistics &part) {
+	switch (GetStatsType()) {
+	case StatisticsType::STRING_STATS: {
+		auto &data = stats_union.string_data;
+		const auto &removed = part.stats_union.string_data;
+		if (data.has_total_string_length) {
+			D_ASSERT(removed.has_total_string_length && removed.total_string_length <= data.total_string_length);
+			data.total_string_length -= removed.total_string_length;
+		}
+		break;
+	}
+	case StatisticsType::LIST_STATS:
+	case StatisticsType::ARRAY_STATS:
+		child_stats[0].SubtractAdditiveStatistics(part.child_stats[0]);
+		break;
+	case StatisticsType::STRUCT_STATS:
+		for (idx_t child_idx = 0; child_idx < StructType::GetChildCount(type); child_idx++) {
+			child_stats[child_idx].SubtractAdditiveStatistics(part.child_stats[child_idx]);
+		}
+		break;
+	case StatisticsType::VARIANT_STATS:
+		if (part.GetType().id() == LogicalTypeId::VALIDITY) {
+			break;
+		}
+		child_stats[0].SubtractAdditiveStatistics(part.child_stats[0]);
 		if (child_stats[1].GetType().id() != LogicalTypeId::INVALID) {
 			child_stats[1].ResetAdditiveStatistics();
 		}
@@ -592,18 +636,21 @@ BaseStatistics BaseStatistics::FromConstantType(const Value &input) {
 		return result;
 	}
 	case StatisticsType::STRUCT_STATS: {
-		auto result = StructStats::CreateEmpty(input.type());
 		auto &child_types = StructType::GetChildTypes(input.type());
+		vector<BaseStatistics> child_stats;
+		child_stats.reserve(child_types.size());
 		if (input.IsNull()) {
 			for (idx_t i = 0; i < child_types.size(); i++) {
-				StructStats::SetChildStats(result, i, FromConstant(Value(child_types[i].second)));
+				child_stats.push_back(FromConstant(Value(child_types[i].second)));
 			}
 		} else {
 			auto &struct_children = StructValue::GetChildren(input);
 			for (idx_t i = 0; i < child_types.size(); i++) {
-				StructStats::SetChildStats(result, i, FromConstant(struct_children[i]));
+				child_stats.push_back(FromConstant(struct_children[i]));
 			}
 		}
+		auto result = FromChildStats(input.type(), child_stats);
+		result.InitializeEmpty();
 		return result;
 	}
 	case StatisticsType::ARRAY_STATS: {

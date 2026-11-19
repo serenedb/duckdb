@@ -40,7 +40,7 @@ struct MinMaxColumnInfo {
 struct ValueComparator {
 	virtual ~ValueComparator() = default;
 	virtual bool Compare(Value &lhs, Value &rhs) const = 0;
-	virtual Value GetVal(BaseStatistics &stats) const = 0;
+	virtual Value GetVal(const BaseStatistics &stats) const = 0;
 };
 
 template <typename StatsType>
@@ -48,7 +48,7 @@ struct MinValueComp : public ValueComparator {
 	bool Compare(Value &lhs, Value &rhs) const override {
 		return lhs < rhs;
 	}
-	Value GetVal(BaseStatistics &stats) const override {
+	Value GetVal(const BaseStatistics &stats) const override {
 		return StatsType::Min(stats);
 	}
 };
@@ -58,7 +58,7 @@ struct MaxValueComp : public ValueComparator {
 	bool Compare(Value &lhs, Value &rhs) const override {
 		return lhs > rhs;
 	}
-	Value GetVal(BaseStatistics &stats) const override {
+	Value GetVal(const BaseStatistics &stats) const override {
 		return StatsType::Max(stats);
 	}
 };
@@ -118,44 +118,48 @@ bool TryGetMinMaxColumnInfo(const Expression &expr, MinMaxColumnInfo &info) {
 	return true;
 }
 
-bool TryGetValueFromStats(const PartitionStatistics &stats, const StorageIndex &storage_index,
-                          const ValueComparator &comparator, const LogicalType &result_type, Value &result) {
+enum class StatsValue : uint8_t { UNKNOWN, ALL_NULL, FOUND };
+
+StatsValue TryGetValueFromStats(const PartitionStatistics &stats, const StorageIndex &storage_index,
+                                const ValueComparator &comparator, const LogicalType &result_type, Value &result) {
 	if (!stats.partition_row_group) {
-		return false;
+		return StatsValue::UNKNOWN;
 	}
 	auto column_stats = stats.partition_row_group->GetColumnStatistics(storage_index);
 	if (!column_stats) {
-		return false;
+		return StatsValue::UNKNOWN;
 	}
 	if (!stats.partition_row_group->MinMaxIsExact(storage_index) || stats.partition_row_group->HasPendingWrites()) {
-		return false;
+		return StatsValue::UNKNOWN;
+	}
+	if (!column_stats->CanHaveNoNull()) {
+		return StatsValue::ALL_NULL;
 	}
 	if (column_stats->GetStatsType() == StatisticsType::NUMERIC_STATS) {
 		if (!NumericStats::HasMinMax(*column_stats)) {
-			// TODO: This also returns if an entire row group is null. In that case, we could skip/compare null
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 	} else {
 		D_ASSERT(column_stats->GetStatsType() == StatisticsType::STRING_STATS);
 		if (!StringStats::HasMinMax(*column_stats)) {
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 		if (StringStats::GetMinType(*column_stats) != StringStatsType::EXACT_STATS ||
 		    StringStats::GetMaxType(*column_stats) != StringStatsType::EXACT_STATS) {
 			// string stats are not exact - we cannot use the value from the stats
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 	}
 	result = comparator.GetVal(*column_stats);
 	if (result.type() == result_type) {
-		return true;
+		return StatsValue::FOUND;
 	}
 	auto cast = result.DefaultTryCastAs(result_type);
 	if (!cast) {
-		return false;
+		return StatsValue::UNKNOWN;
 	}
 	result = std::move(*cast);
-	return true;
+	return StatsValue::FOUND;
 }
 
 bool GroupingSetCanIntroduceNull(const LogicalAggregate &aggr, idx_t group_idx) {
@@ -255,8 +259,10 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 		return;
 	}
 
-	// we can do the rewrite! get the stats
+	// we can do the rewrite! get the stats - with filters, per row group, which a partial precomputation scans or
+	// skips; without, whatever partitions the scan answers fastest with
 	GetPartitionStatsInput input(get.function, get.bind_data.get());
+	input.row_groups = get.table_filters.HasFilters() && get.function.set_partitions_to_scan;
 	auto partition_stats = get.function.get_partition_stats(context, input);
 	if (partition_stats.empty()) {
 		// no partition stats found
@@ -306,10 +312,8 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 					return;
 				}
 				auto column_stats = prg->GetColumnStatistics(storage_index);
-				if (!column_stats) {
-					return;
-				}
-				if (!prg->MinMaxIsExact(storage_index) || prg->HasPendingWrites()) {
+				if (!column_stats || !prg->MinMaxIsExact(storage_index) || prg->HasPendingWrites()) {
+					// a partition the statistics cannot settle is scanned
 					filter_result = FilterPropagateResult::NO_PRUNING_POSSIBLE;
 					break;
 				}
@@ -356,18 +360,19 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 			const auto &result_type = min_max_columns[agg_idx].result_type;
 			auto &comparator = comparators[agg_idx];
 
-			Value agg_result;
-			if (!TryGetValueFromStats(partition_stats[0], storage_index, *comparator, result_type, agg_result)) {
-				return;
-			}
-			for (idx_t partition_idx = 1; partition_idx < partition_stats.size(); partition_idx++) {
+			Value agg_result(result_type);
+			for (auto &partition : partition_stats) {
 				Value rhs;
-				if (!TryGetValueFromStats(partition_stats[partition_idx], storage_index, *comparator, result_type,
-				                          rhs)) {
+				switch (TryGetValueFromStats(partition, storage_index, *comparator, result_type, rhs)) {
+				case StatsValue::UNKNOWN:
 					return;
-				}
-				if (!comparator->Compare(agg_result, rhs)) {
-					agg_result = rhs;
+				case StatsValue::ALL_NULL:
+					break;
+				case StatsValue::FOUND:
+					if (agg_result.IsNull() || !comparator->Compare(agg_result, rhs)) {
+						agg_result = std::move(rhs);
+					}
+					break;
 				}
 			}
 			types.push_back(agg_result.type());
@@ -393,17 +398,11 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 	}
 
 	if (need_to_scan) {
-		// Partial precomputation combines plan-time partition statistics with an execution-time scan that
-		// skips partitions by their index in the row-group list. That list can change in between
-		// (concurrent appends, checkpoints), in which case a skipped partition is scanned again and its
-		// rows are counted twice. Only the full precomputation (no scan) is safe.
-		return;
-	}
-	if (need_to_scan) {
 		// Partial precomputation: some partitions need scanning
 		// Insert a LogicalProjection above the aggregate that combines pre-computed constants with scan results
 		if (!get.function.set_partitions_to_scan) {
-			// scan does not support partition filtering - bail out
+			// scan does not support partition filtering - or cannot promise that the partitions it scans at execution
+			// are those it listed here, so that a skipped partition would be scanned (and counted) again
 			return;
 		}
 
