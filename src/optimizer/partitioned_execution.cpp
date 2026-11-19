@@ -156,7 +156,7 @@ static optional_ptr<LogicalGet> PartitionedExecutionTraceColumns(LogicalOperator
 	return get;
 }
 
-static bool PartitionedExecutionCanUseStats(const unique_ptr<BaseStatistics> &stats) {
+static bool PartitionedExecutionCanUseStats(optional_ptr<const BaseStatistics> stats) {
 	if (!stats || stats->CanHaveNull()) {
 		return false; // No stats or contains NULL
 	}
@@ -180,22 +180,15 @@ static bool PartitionedExecutionCanUseStats(const unique_ptr<BaseStatistics> &st
 }
 
 static bool PartitionedExecutionMinMaxEqual(const BaseStatistics &stats) {
-	Value min;
-	Value max;
 	switch (stats.GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS:
-		min = NumericStats::Min(stats);
-		max = NumericStats::Max(stats);
-		break;
+		return NumericStats::IsConstant(stats);
 	case StatisticsType::STRING_STATS:
-		min = Value::BLOB_RAW(StringStats::Min(stats));
-		max = Value::BLOB_RAW(StringStats::Max(stats));
-		break;
+		return StringStats::Min(stats) == StringStats::Max(stats);
 	default:
 		throw NotImplementedException("PartitionedExecutionMinMaxEqual for %s",
 		                              EnumUtil::ToString(stats.GetStatsType()));
 	}
-	return min == max;
 }
 
 static void PartitionedExecutionHandleGlobalStats(Optimizer &optimizer, LogicalOperator &op, LogicalGet &get,
@@ -208,7 +201,7 @@ static void PartitionedExecutionHandleGlobalStats(Optimizer &optimizer, LogicalO
 		} else {
 			stats = get.function.statistics(optimizer.context, get.bind_data.get(), it->column_index.GetPrimaryIndex());
 		}
-		if (!PartitionedExecutionCanUseStats(stats)) {
+		if (!PartitionedExecutionCanUseStats(stats.get())) {
 			it = PartitionedExecutionHandleColumnRemoval(op.type, columns, it);
 		} else if (PartitionedExecutionMinMaxEqual(*stats)) {
 			it = columns.erase(it); // This column will never matter
@@ -272,7 +265,7 @@ PartitionedExecutionCollectStatsNodes(LogicalOperator &op, vector<PartitionedExe
 				break;
 			}
 			const auto stats = ps.partition_row_group->GetColumnStatistics(it->storage_index);
-			if (PartitionedExecutionCanUseStats(stats)) {
+			if (PartitionedExecutionCanUseStats(stats.get())) {
 				PartitionedExecutionAddStatsNodes(*stats, ps.count, stats_nodes);
 			} else {
 				success = false; // Unable to use these stats
@@ -323,15 +316,22 @@ struct PartitionedExecutionRange {
 static pair<idx_t, vector<PartitionedExecutionRange>>
 PartitionedExecutionComputeRanges(LogicalOperator &op, vector<PartitionedExecutionColumn> &columns,
                                   const vector<PartitionStatistics> &partition_stats, const idx_t num_threads) {
-	auto column_stats_nodes = PartitionedExecutionCollectStatsNodes(op, columns, partition_stats);
-	if (columns.empty()) {
-		return {}; // None of the columns ended up being eligible
-	}
-
 	// Tuned constants for finding reasonable partitions
 	const auto min_row_groups_per_partition =
 	    num_threads * PartitionedExecutionConfig::MIN_ROW_GROUPS_PER_THREAD_PER_PARTITION;
 	const auto min_partition_count = min_row_groups_per_partition * DEFAULT_ROW_GROUP_SIZE;
+	idx_t total_count = 0;
+	for (auto &ps : partition_stats) {
+		total_count += ps.count;
+	}
+	if (total_count < min_partition_count) {
+		return {};
+	}
+
+	auto column_stats_nodes = PartitionedExecutionCollectStatsNodes(op, columns, partition_stats);
+	if (columns.empty()) {
+		return {}; // None of the columns ended up being eligible
+	}
 
 	// Sort indices based on the values in the stats nodes
 	idx_t max_col_idx = 0;
@@ -565,6 +565,7 @@ void PartitionedExecution::Optimize(unique_ptr<LogicalOperator> &op) {
 	}
 
 	GetPartitionStatsInput input(get->function, get->bind_data.get());
+	input.row_groups = true;
 	const auto partition_stats = get->function.get_partition_stats(optimizer.context, input);
 	if (partition_stats.size() <= 1) {
 		return; // Can't split 0 or 1 partitions

@@ -92,6 +92,9 @@ public:
 	string_t(const string &value) // NOLINT: Allow implicit conversion from `const char*`
 	    : string_t(value.c_str(), UnsafeNumericCast<uint32_t>(value.size())) {
 	}
+	string_t(std::string_view value) // NOLINT: Allow implicit conversion from `std::string_view`
+	    : string_t(value.data(), UnsafeNumericCast<uint32_t>(value.size())) {
+	}
 
 	[[gnu::always_inline]] void SetInlined(const char *readable, uint32_t len) {
 		D_ASSERT(len <= INLINE_LENGTH);
