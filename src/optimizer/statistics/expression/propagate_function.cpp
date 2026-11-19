@@ -48,7 +48,7 @@ bool HoldsNegativeInfinity(const Value &lo, const Value &hi) {
 // Equal bounds need not imply identical inputs for certain types, so we skip this optimization for those values.
 // Floating-point bounds lose information for the sign of zero and for the sign of NaN.
 bool CanInferConstantFromNumericBounds(const BaseStatistics &stats) {
-	return NumericStats::Visit(stats.GetType().InternalType(), [&]<class T>() {
+	return VisitPhysicalType(stats.GetType().InternalType(), [&]<class T>() {
 		if constexpr (std::is_floating_point_v<T>) {
 			auto min = NumericStats::GetMinUnsafe<T>(stats);
 			return min != 0 && !Value::IsNan(min);

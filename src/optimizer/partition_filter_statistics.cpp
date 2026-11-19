@@ -38,15 +38,15 @@ PartitionFilterStatistics::PartitionFilterStatistics(const Expression &expressio
 	    });
 }
 
-unique_ptr<BaseStatistics> PartitionFilterStatistics::GetStatistics(PartitionRowGroup &partition, const Input &input,
-                                                                    MinMaxPolicy policy) const {
+optionally_owned_ptr<const BaseStatistics>
+PartitionFilterStatistics::GetStatistics(PartitionRowGroup &partition, const Input &input, MinMaxPolicy policy) const {
 	if (!input.storage_column ||
 	    (policy == MinMaxPolicy::REQUIRE_EXACT && !partition.MinMaxIsExact(*input.storage_column))) {
-		return nullptr;
+		return {};
 	}
 	auto stats = partition.GetColumnStatistics(*input.storage_column);
 	if (!stats || stats->GetType() != input.type) {
-		return nullptr;
+		return {};
 	}
 	return stats;
 }
@@ -60,14 +60,11 @@ FilterPropagateResult PartitionFilterStatistics::CheckRows(ClientContext &contex
 		}
 		return ExpressionFilter::CheckRowStatistics(context, expression, vector<optional_ptr<const BaseStatistics>>(1));
 	}
-	vector<unique_ptr<BaseStatistics>> owned_stats;
-	vector<optional_ptr<const BaseStatistics>> input_stats(inputs.size());
-	for (idx_t index = 0; index < inputs.size(); index++) {
-		auto stats = GetStatistics(partition, inputs[index], policy);
-		if (stats) {
-			input_stats[index] = *stats;
-			owned_stats.push_back(std::move(stats));
-		}
+	vector<optionally_owned_ptr<const BaseStatistics>> partition_stats;
+	vector<optional_ptr<const BaseStatistics>> input_stats;
+	for (auto &input : inputs) {
+		partition_stats.push_back(GetStatistics(partition, input, policy));
+		input_stats.push_back(partition_stats.back().get());
 	}
 	return ExpressionFilter::CheckRowStatistics(context, expression, input_stats);
 }

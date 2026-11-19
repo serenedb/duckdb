@@ -29,9 +29,12 @@ struct FilterTestPartition : PartitionRowGroup {
 	bool exact = true;
 	bool available = true;
 
-	unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &column) override {
+	optionally_owned_ptr<const BaseStatistics> GetColumnStatistics(const StorageIndex &column) override {
 		requested.push_back(column.GetPrimaryIndex());
-		return available ? statistics[column.GetPrimaryIndex()].ToUnique() : nullptr;
+		if (!available) {
+			return {};
+		}
+		return statistics[column.GetPrimaryIndex()];
 	}
 	bool MinMaxIsExact(const StorageIndex &) override {
 		return exact;

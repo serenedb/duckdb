@@ -122,7 +122,7 @@ TEST_CASE("SQL export retains unpruned offsets through LIMIT and TopN copies",
 			auto &plan = copy ? *copy : *original;
 			auto &get = FindLogicalPlanExportOperator(plan, LogicalOperatorType::LOGICAL_GET)->Cast<LogicalGet>();
 			REQUIRE(get.row_group_order_options);
-			REQUIRE(get.row_group_order_options->row_group_offset > 0);
+			REQUIRE(!get.row_group_order_options->skipped_partitions.empty());
 			auto top_n = FindLogicalPlanExportOperator(plan, LogicalOperatorType::LOGICAL_TOP_N);
 			auto limit = FindLogicalPlanExportOperator(plan, LogicalOperatorType::LOGICAL_LIMIT);
 			REQUIRE((top_n || limit));

@@ -10,6 +10,7 @@
 
 #include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optionally_owned_ptr.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/storage_index.hpp"
@@ -35,8 +36,8 @@ private:
 		LogicalType type;
 	};
 
-	unique_ptr<BaseStatistics> GetStatistics(PartitionRowGroup &partition, const Input &input,
-	                                         MinMaxPolicy policy) const;
+	optionally_owned_ptr<const BaseStatistics> GetStatistics(PartitionRowGroup &partition, const Input &input,
+	                                                         MinMaxPolicy policy) const;
 
 	const Expression &expression;
 	vector<Input> inputs;

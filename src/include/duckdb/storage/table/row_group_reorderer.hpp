@@ -8,33 +8,59 @@
 
 #pragma once
 
+#include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_order_options.hpp"
 #include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/storage/table/segment_tree.hpp"
 
+#include <functional>
+
 namespace duckdb {
+
+using RowGroupOrderKey = SortKey<SortKeyType::NO_PAYLOAD_FIXED_24>;
+
+struct RowGroupOrderKeys {
+	static RowGroupOrderKey Get(const BaseStatistics &stats, OrderByStatistics order_by, OrderType order_type,
+	                            OrderByNullType null_order);
+	static RowGroupOrderKey Get(const Value &value, OrderType order_type, OrderByNullType null_order);
+	static RowGroupOrderKey Null(OrderByNullType null_order);
+	static bool IsNull(const RowGroupOrderKey &key, OrderByNullType null_order);
+	static bool AreExact(const LogicalType &type);
+};
 
 struct OffsetPruningResult {
 	idx_t offset_remainder;
-	idx_t pruned_row_group_count;
-	idx_t leading_null_group_offset;
+	vector<idx_t> skipped_partitions;
 };
 
 class RowGroupReorderer {
 public:
+	//! The number of rows a scan reads from one of its partitions - asked only for some of them, as it can be costly
+	using PartitionRowCount = std::function<idx_t(idx_t partition)>;
+	struct PartitionOrderStatistics {
+		optionally_owned_ptr<const BaseStatistics> stats;
+		bool min_max_is_exact = false;
+		idx_t row_start = 0;
+	};
+
 	RowGroupReorderer(const RowGroupOrderOptions &options_p, TransactionData transaction_p);
+	//! The partitions (row groups) of a scan in the order the options ask for, without those OFFSET pruning skipped
+	//! and those the row limit makes unnecessary. statistics[i] holds the statistics of the order column in partition
+	//! i, nullptr when they are unknown
+	static vector<idx_t> OrderPartitions(const RowGroupOrderOptions &options,
+	                                     const vector<PartitionOrderStatistics> &statistics,
+	                                     const PartitionRowCount &row_count);
 	optional_ptr<SegmentNode<RowGroup>> GetRootSegment(RowGroupSegmentTree &row_groups);
 	optional_ptr<SegmentNode<RowGroup>> GetNextRowGroup(SegmentNode<RowGroup> &row_group);
 	//! The number of rows in the row groups that will be scanned (after pruning)
 	idx_t ScanRowCount() const;
 
-	static Value RetrieveStat(const BaseStatistics &stats, OrderByStatistics order_by, OrderByColumnType column_type);
-	static OffsetPruningResult GetOffsetAfterPruning(OrderByStatistics order_by, OrderByColumnType column_type,
-	                                                 OrderType order_type, OrderByNullType null_order,
-	                                                 const StorageIndex &column_idx, idx_t row_offset,
-	                                                 vector<PartitionStatistics> &stats, bool has_secondary_order);
+	static OffsetPruningResult GetOffsetAfterPruning(OrderByStatistics order_by, OrderType order_type,
+	                                                 OrderByNullType null_order, const StorageIndex &column_idx,
+	                                                 idx_t row_offset, const vector<PartitionStatistics> &stats,
+	                                                 bool has_secondary_order);
 
 private:
 	const RowGroupOrderOptions options;

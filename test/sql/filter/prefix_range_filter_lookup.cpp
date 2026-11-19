@@ -412,11 +412,18 @@ TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "
 	filter->MergeBuildState(std::move(state));
 	const auto contained =
 	    missing_bucket ? FilterPropagateResult::NO_PRUNING_POSSIBLE : FilterPropagateResult::FILTER_ALWAYS_TRUE;
-	REQUIRE(filter->LookupRange(min_value, max_value) == contained);
-	REQUIRE(filter->LookupRange(before, max_value) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	REQUIRE(filter->LookupRange(min_value, after) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
-	REQUIRE(filter->LookupRange(before, before) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
-	REQUIRE(filter->LookupRange(after, after) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	const auto lookup_range = [&](const Value &lower_bound, const Value &upper_bound) {
+		auto range = BaseStatistics::CreateEmpty(type);
+		range.SetHasNoNull();
+		NumericStats::SetMin(range, lower_bound);
+		NumericStats::SetMax(range, upper_bound);
+		return filter->LookupRange(range);
+	};
+	REQUIRE(lookup_range(min_value, max_value) == contained);
+	REQUIRE(lookup_range(before, max_value) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(lookup_range(min_value, after) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(lookup_range(before, before) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	REQUIRE(lookup_range(after, after) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
 	vector<unique_ptr<Expression>> children;
 	children.push_back(make_uniq<BoundReferenceExpression>(type, idx_t(0)));

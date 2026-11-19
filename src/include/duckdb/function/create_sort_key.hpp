@@ -63,9 +63,13 @@ struct CreateSortKeyHelpers {
 	                          CreateSortKeyState &state);
 	static void CreateSortKey(DataChunk &input, const vector<OrderModifiers> &modifiers, data_ptr_t *targets,
 	                          idx_t target_size, CreateSortKeyState &state);
+	static idx_t CreateSortKey(const LogicalType &type, const_data_ptr_t value, OrderModifiers modifiers,
+	                           data_ptr_t result);
 	static void CreateSortKey(const Vector &input, OrderModifiers modifiers, Vector &result);
 	static void CreateSortKey(const Vector &input, idx_t count, OrderModifiers modifiers, Vector &result);
 	static bool IsNullSortKey(const_data_ptr_t data, OrderByNullType null_order);
+	static data_t NullByte(OrderByNullType null_order);
+	static data_t ValidByte(OrderByNullType null_order);
 	static idx_t DecodeSortKey(string_t sort_key, Vector &result, idx_t result_idx, OrderModifiers modifiers);
 	static void DecodeSortKey(string_t sort_key, DataChunk &result, idx_t result_idx,
 	                          const vector<OrderModifiers> &modifiers);

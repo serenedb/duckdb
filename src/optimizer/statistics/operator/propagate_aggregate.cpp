@@ -48,7 +48,7 @@ struct MinMaxColumnInfo {
 struct ValueComparator {
 	virtual ~ValueComparator() = default;
 	virtual bool Compare(Value &lhs, Value &rhs) const = 0;
-	virtual Value GetVal(BaseStatistics &stats) const = 0;
+	virtual Value GetVal(const BaseStatistics &stats) const = 0;
 };
 
 template <typename StatsType>
@@ -56,7 +56,7 @@ struct MinValueComp : public ValueComparator {
 	bool Compare(Value &lhs, Value &rhs) const override {
 		return lhs < rhs;
 	}
-	Value GetVal(BaseStatistics &stats) const override {
+	Value GetVal(const BaseStatistics &stats) const override {
 		return StatsType::Min(stats);
 	}
 };
@@ -66,7 +66,7 @@ struct MaxValueComp : public ValueComparator {
 	bool Compare(Value &lhs, Value &rhs) const override {
 		return lhs > rhs;
 	}
-	Value GetVal(BaseStatistics &stats) const override {
+	Value GetVal(const BaseStatistics &stats) const override {
 		return StatsType::Max(stats);
 	}
 };
@@ -128,49 +128,53 @@ bool TryGetMinMaxColumnInfo(const Expression &expr, MinMaxColumnInfo &info) {
 	return true;
 }
 
-bool TryGetValueFromStats(Context &context, const PartitionStatistics &stats, const StorageIndex &storage_index,
-                          const ValueComparator &comparator, const LogicalType &result_type, Value &result) {
+enum class StatsValue : uint8_t { UNKNOWN, ALL_NULL, FOUND };
+
+StatsValue TryGetValueFromStats(Context &context, const PartitionStatistics &stats, const StorageIndex &storage_index,
+                                const ValueComparator &comparator, const LogicalType &result_type, Value &result) {
 	if (!stats.partition_row_group) {
-		return false;
+		return StatsValue::UNKNOWN;
 	}
 	auto column_stats = stats.partition_row_group->GetColumnStatistics(storage_index);
 	if (!column_stats) {
-		return false;
+		return StatsValue::UNKNOWN;
 	}
 	if (!stats.partition_row_group->MinMaxIsExact(storage_index) || stats.partition_row_group->HasPendingWrites()) {
-		return false;
+		return StatsValue::UNKNOWN;
+	}
+	if (!column_stats->CanHaveNoNull()) {
+		return StatsValue::ALL_NULL;
 	}
 	if (column_stats->GetStatsType() == StatisticsType::NUMERIC_STATS) {
 		if (!NumericStats::HasMinMax(*column_stats)) {
-			// TODO: This also returns if an entire row group is null. In that case, we could skip/compare null
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 	} else if (column_stats->GetStatsType() == StatisticsType::BIGNUM_STATS) {
 		if (!BignumStats::MinIsExact(*column_stats) || !BignumStats::MaxIsExact(*column_stats)) {
 			// a cut bound is not attained by a value
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 	} else {
 		D_ASSERT(column_stats->GetStatsType() == StatisticsType::STRING_STATS);
 		if (!StringStats::HasMinMax(*column_stats)) {
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 		if (StringStats::GetMinType(*column_stats) != StringStatsType::EXACT_STATS ||
 		    StringStats::GetMaxType(*column_stats) != StringStatsType::EXACT_STATS) {
 			// string stats are not exact - we cannot use the value from the stats
-			return false;
+			return StatsValue::UNKNOWN;
 		}
 	}
 	result = comparator.GetVal(*column_stats);
 	if (result.type() == result_type) {
-		return true;
+		return StatsValue::FOUND;
 	}
 	auto cast = result.TryCastAs(context, result_type);
 	if (!cast) {
-		return false;
+		return StatsValue::UNKNOWN;
 	}
 	result = std::move(*cast);
-	return true;
+	return StatsValue::FOUND;
 }
 
 bool GroupingSetCanIntroduceNull(const LogicalAggregate &aggr, idx_t group_idx) {
@@ -324,8 +328,8 @@ void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_
 
 } // namespace
 
-static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
-                                     vector<PartitionStatistics> &partition_stats) {
+static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context, bool can_scan_partitions,
+                                     vector<PartitionStatistics> &partition_stats, vector<idx_t> &scan_partitions) {
 	vector<PartitionFilterStatistics> filters;
 	bool can_skip_evaluation = true;
 	get.table_filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
@@ -343,28 +347,31 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 		return true;
 	}
 	vector<PartitionStatistics> retained;
-	for (auto &partition : partition_stats) {
-		auto group = partition.partition_row_group;
-		if (!group || group->HasPendingWrites()) {
-			return false;
-		}
+	for (idx_t partition_idx = 0; partition_idx < partition_stats.size(); partition_idx++) {
+		auto &partition = partition_stats[partition_idx];
+		auto &group = partition.partition_row_group;
 		bool rejected = false;
-		bool all_true = true;
-		for (const auto &filter : filters) {
-			auto result = filter.CheckRows(context, *group, PartitionFilterStatistics::MinMaxPolicy::REQUIRE_EXACT);
-			if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-			    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
-				rejected = true;
-				break;
+		bool all_true = group && !group->HasPendingWrites();
+		if (all_true) {
+			for (const auto &filter : filters) {
+				auto result = filter.CheckRows(context, *group, PartitionFilterStatistics::MinMaxPolicy::REQUIRE_EXACT);
+				if (result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+				    result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+					rejected = true;
+					break;
+				}
+				all_true &= result == FilterPropagateResult::FILTER_ALWAYS_TRUE;
 			}
-			all_true &= result == FilterPropagateResult::FILTER_ALWAYS_TRUE;
 		}
 		if (rejected) {
 			continue;
 		}
 		if (!all_true) {
-			// Partial precomputation is disabled: execution-time row-group indexes can change (PR #24962).
-			return false;
+			if (!can_scan_partitions) {
+				return false;
+			}
+			scan_partitions.push_back(partition_idx);
+			continue;
 		}
 		retained.push_back(std::move(partition));
 	}
@@ -452,13 +459,17 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 		// GET does not support getting the partition stats
 		return;
 	}
-	if (get.extra_info.sample_options) {
+	if (get.extra_info.sample_options || !get.scan_partition_indices.empty()) {
 		// only use row group statistics if we query the whole table
 		return;
 	}
 
-	// we can do the rewrite! get the stats
+	// we can do the rewrite! get the stats - with filters, per row group, which a partial precomputation scans or
+	// skips; without, whatever partitions the scan answers fastest with
+	const bool can_scan_partitions =
+	    mode == StatisticsPropagationMode::FULL && get.function.set_partitions_to_scan != nullptr;
 	GetPartitionStatsInput input(get.function, get.bind_data.get());
+	input.row_groups = can_scan_partitions && get.table_filters.HasFilters();
 	auto partition_stats = get.function.get_partition_stats(context, input);
 	if (partition_stats.empty()) {
 		// no partition stats found
@@ -478,11 +489,12 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 
 	vector<LogicalType> types;
 	vector<unique_ptr<Expression>> agg_results;
-	if (!PruneAggregatePartitions(get, context, partition_stats)) {
+	vector<idx_t> scan_partitions;
+	if (!PruneAggregatePartitions(get, context, can_scan_partitions, partition_stats, scan_partitions)) {
 		return;
 	}
 
-	if (partition_stats.empty()) {
+	if (partition_stats.empty() && !scan_partitions.empty()) {
 		// no partitions can be pre-computed
 		return;
 	}
@@ -494,19 +506,20 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 			const auto &result_type = min_max_columns[agg_idx].result_type;
 			auto &comparator = comparators[agg_idx];
 
-			Value agg_result;
-			if (!TryGetValueFromStats(context.GetContext(), partition_stats[0], storage_index, *comparator, result_type,
-			                          agg_result)) {
-				return;
-			}
-			for (idx_t partition_idx = 1; partition_idx < partition_stats.size(); partition_idx++) {
+			Value agg_result(result_type);
+			for (auto &partition : partition_stats) {
 				Value rhs;
-				if (!TryGetValueFromStats(context.GetContext(), partition_stats[partition_idx], storage_index,
-				                          *comparator, result_type, rhs)) {
+				switch (TryGetValueFromStats(context.GetContext(), partition, storage_index, *comparator, result_type,
+				                             rhs)) {
+				case StatsValue::UNKNOWN:
 					return;
-				}
-				if (!comparator->Compare(agg_result, rhs)) {
-					agg_result = rhs;
+				case StatsValue::ALL_NULL:
+					break;
+				case StatsValue::FOUND:
+					if (agg_result.IsNull() || !comparator->Compare(agg_result, rhs)) {
+						agg_result = std::move(rhs);
+					}
+					break;
 				}
 			}
 			types.push_back(agg_result.type());
@@ -533,6 +546,30 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 			agg_results.emplace(agg_results.begin() + NumericCast<int64_t>(count_star_idx), std::move(count_result));
 			types.insert(types.begin() + NumericCast<int64_t>(count_star_idx), LogicalType::BIGINT);
 		}
+	}
+
+	if (!scan_partitions.empty()) {
+		const auto result_index = aggr.aggregate_index;
+		aggr.aggregate_index = optimizer.binder.GenerateTableIndex();
+		vector<unique_ptr<Expression>> merged_results;
+		for (idx_t i = 0; i < aggr.expressions.size(); i++) {
+			auto &aggr_expr = aggr.expressions[i]->Cast<BoundAggregateExpression>();
+			auto &fun_name = aggr_expr.Function().GetName();
+			Identifier merge_function(fun_name == "count_star" ? "+" : fun_name == "min" ? "least" : "greatest");
+			auto scan_result = make_uniq<BoundColumnRefExpression>(
+			    aggr_expr.GetReturnType(), ColumnBinding(aggr.aggregate_index, ProjectionIndex(i)));
+			auto merged =
+			    optimizer.BindScalarFunction(merge_function, std::move(agg_results[i]), std::move(scan_result));
+			merged->SetAlias(aggr_expr.GetAlias());
+			merged_results.push_back(std::move(merged));
+		}
+		get.SetPartitionsToScan(std::move(scan_partitions));
+
+		auto projection = make_uniq<LogicalProjection>(result_index, std::move(merged_results));
+		projection->children.push_back(std::move(node_ptr));
+		projection->ResolveOperatorTypes();
+		node_ptr = std::move(projection);
+		return;
 	}
 
 	// Set column names

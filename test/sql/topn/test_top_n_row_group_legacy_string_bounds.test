@@ -1,0 +1,46 @@
+# name: test/sql/topn/test_top_n_row_group_legacy_string_bounds.test
+# description: Limit and offset pruning of row groups whose string bounds an old storage version cut to 8 bytes
+# group: [topn]
+
+require skip_reload
+
+statement ok
+SET threads TO 1
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_legacy_string_bounds.db' AS d (STORAGE_VERSION 'v1.0.0', ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TABLE d.t AS SELECT 'abcdefghzzz' AS s FROM range(2048)
+
+statement ok
+DETACH d
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_legacy_string_bounds.db' AS d (ROW_GROUP_SIZE 2048)
+
+statement ok
+INSERT INTO d.t SELECT 'abcdefghb' FROM range(2048)
+
+query I
+SELECT s FROM d.t ORDER BY s LIMIT 1
+----
+abcdefghb
+
+query I
+SELECT s FROM d.t ORDER BY s DESC LIMIT 1
+----
+abcdefghzzz
+
+query I
+SELECT s FROM d.t ORDER BY s DESC LIMIT 1 OFFSET 2048
+----
+abcdefghb
+
+query I
+SELECT s FROM d.t ORDER BY s LIMIT 1 OFFSET 2048
+----
+abcdefghzzz

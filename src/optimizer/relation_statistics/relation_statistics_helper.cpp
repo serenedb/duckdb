@@ -76,8 +76,8 @@ idx_t RelationStatisticsHelper::CardinalityFromDouble(double cardinality) {
 
 template <class T>
 static optional_idx SignedRangeCount(const BaseStatistics &stats) {
-	auto min_value = NumericStats::Min(stats).GetValueUnsafe<T>();
-	auto max_value = NumericStats::Max(stats).GetValueUnsafe<T>();
+	auto min_value = NumericStats::GetMinUnsafe<T>(stats);
+	auto max_value = NumericStats::GetMaxUnsafe<T>(stats);
 	if (max_value < min_value) {
 		return optional_idx();
 	}
@@ -92,8 +92,8 @@ static optional_idx SignedRangeCount(const BaseStatistics &stats) {
 
 template <class T>
 static optional_idx UnsignedRangeCount(const BaseStatistics &stats) {
-	auto min_value = NumericStats::Min(stats).GetValueUnsafe<T>();
-	auto max_value = NumericStats::Max(stats).GetValueUnsafe<T>();
+	auto min_value = NumericStats::GetMinUnsafe<T>(stats);
+	auto max_value = NumericStats::GetMaxUnsafe<T>(stats);
 	if (max_value < min_value) {
 		return optional_idx();
 	}
@@ -110,8 +110,7 @@ optional_idx RelationStatisticsHelper::NumericStatsDistinctCount(const BaseStati
 	}
 	switch (stats.GetType().InternalType()) {
 	case PhysicalType::BOOL:
-		return optional_idx(
-		    NumericStats::Min(stats).GetValueUnsafe<bool>() == NumericStats::Max(stats).GetValueUnsafe<bool>() ? 1 : 2);
+		return optional_idx(NumericStats::GetMinUnsafe<bool>(stats) == NumericStats::GetMaxUnsafe<bool>(stats) ? 1 : 2);
 	case PhysicalType::INT8:
 		return SignedRangeCount<int8_t>(stats);
 	case PhysicalType::INT16:

@@ -123,7 +123,8 @@ SELECT count(*) FROM big
 ----
 100999
 
-# Loaded deletes make min/max inexact, so offset pruning must not use stale row group ordering stats.
+# The bounds of a row group with deleted rows still hold its visible rows, and the count is the one of the visible
+# rows, so offset pruning skips it.
 statement ok
 CREATE TABLE rg_order AS
 SELECT i AS id FROM range(0, 122_880) t(i)
@@ -136,9 +137,87 @@ DELETE FROM rg_order WHERE id < 122_000;
 query II
 EXPLAIN ANALYZE SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 1_000
 ----
-analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 2.*
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
 
 query I
 SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 1_000
 ----
 1000120
+
+query I
+SELECT id FROM rg_order ORDER BY id LIMIT 2 OFFSET 879
+----
+122879
+1000000
+
+query I
+SELECT id FROM rg_order ORDER BY id DESC LIMIT 2 OFFSET 122_879
+----
+1000000
+122879
+
+# The rows of the running transaction are scanned beside the table's, so an offset skips neither of them
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO rg_order SELECT 200_000 + i FROM range(0, 400_000) t(i)
+
+query I
+SELECT id FROM rg_order ORDER BY id LIMIT 2 OFFSET 879
+----
+122879
+200000
+
+query I
+SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 880
+----
+200000
+
+query I
+SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 400_880
+----
+1000000
+
+query I
+SELECT id FROM rg_order ORDER BY id DESC LIMIT 1 OFFSET 122_880
+----
+599999
+
+statement ok
+ROLLBACK
+
+statement ok
+CREATE TABLE null_rg (v BIGINT);
+
+statement ok
+INSERT INTO null_rg SELECT NULL FROM range(0, 122_880);
+
+statement ok
+INSERT INTO null_rg SELECT i FROM range(0, 122_880) t(i);
+
+query II
+EXPLAIN SELECT min(v), max(v) FROM null_rg
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query II
+SELECT min(v), max(v) FROM null_rg
+----
+0	122879
+
+statement ok
+CREATE TABLE all_null (v BIGINT);
+
+statement ok
+INSERT INTO all_null SELECT NULL FROM range(0, 122_880);
+
+query II
+EXPLAIN SELECT min(v), max(v) FROM all_null
+----
+physical_plan	<!REGEX>:.*Sequential Scan.*
+
+query II
+SELECT min(v), max(v) FROM all_null
+----
+NULL	NULL

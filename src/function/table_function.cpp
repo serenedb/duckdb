@@ -12,7 +12,7 @@ GlobalTableFunctionState::~GlobalTableFunctionState() {
 LocalTableFunctionState::~LocalTableFunctionState() {
 }
 
-PartitionStatistics::PartitionStatistics() : row_start(0), count(0), count_type(CountType::COUNT_APPROXIMATE) {
+PartitionStatistics::PartitionStatistics() : count(0), count_type(CountType::COUNT_APPROXIMATE) {
 }
 
 TableFunctionInfo::~TableFunctionInfo() {

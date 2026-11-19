@@ -21,6 +21,8 @@
 #include "duckdb/storage/statistics/bignum_stats.hpp"
 #include "duckdb/storage/statistics/stats_merge_type.hpp"
 
+#include <span>
+
 namespace duckdb {
 struct SelectionVector;
 
@@ -128,6 +130,7 @@ public:
 
 	void Copy(const BaseStatistics &other);
 	void ResetAdditiveStatistics();
+	void SubtractAdditiveStatistics(const BaseStatistics &part);
 
 	unique_ptr<BaseStatistics> PushdownExtract(const StorageIndex &index) const;
 	BaseStatistics Copy() const;
@@ -171,6 +174,8 @@ private:
 	static BaseStatistics CreateUnknownType(LogicalType type);
 	static BaseStatistics CreateEmptyType(LogicalType type);
 	static BaseStatistics FromConstantType(const Value &input);
+	//! Statistics of a nested type, taking over the statistics already built for its children
+	static BaseStatistics FromChildStats(LogicalType type, std::span<BaseStatistics> child_stats);
 
 private:
 	//! The type of the logical segment

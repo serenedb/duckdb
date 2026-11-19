@@ -29,24 +29,24 @@ optional<SumAccumulatorBounds> SumAccumulatorBounds::TryGet(const AggregateStati
 	hugeint_t max_value;
 	switch (numeric_stats.GetType().InternalType()) {
 	case PhysicalType::BOOL:
-		min_value = NumericStats::Min(numeric_stats).GetValueUnsafe<bool>() ? 1 : 0;
-		max_value = NumericStats::Max(numeric_stats).GetValueUnsafe<bool>() ? 1 : 0;
+		min_value = NumericStats::GetMinUnsafe<bool>(numeric_stats) ? 1 : 0;
+		max_value = NumericStats::GetMaxUnsafe<bool>(numeric_stats) ? 1 : 0;
 		break;
 	case PhysicalType::INT16:
-		min_value = NumericStats::Min(numeric_stats).GetValueUnsafe<int16_t>();
-		max_value = NumericStats::Max(numeric_stats).GetValueUnsafe<int16_t>();
+		min_value = NumericStats::GetMinUnsafe<int16_t>(numeric_stats);
+		max_value = NumericStats::GetMaxUnsafe<int16_t>(numeric_stats);
 		break;
 	case PhysicalType::INT32:
-		min_value = NumericStats::Min(numeric_stats).GetValueUnsafe<int32_t>();
-		max_value = NumericStats::Max(numeric_stats).GetValueUnsafe<int32_t>();
+		min_value = NumericStats::GetMinUnsafe<int32_t>(numeric_stats);
+		max_value = NumericStats::GetMaxUnsafe<int32_t>(numeric_stats);
 		break;
 	case PhysicalType::INT64:
-		min_value = NumericStats::Min(numeric_stats).GetValueUnsafe<int64_t>();
-		max_value = NumericStats::Max(numeric_stats).GetValueUnsafe<int64_t>();
+		min_value = NumericStats::GetMinUnsafe<int64_t>(numeric_stats);
+		max_value = NumericStats::GetMaxUnsafe<int64_t>(numeric_stats);
 		break;
 	case PhysicalType::INT128:
-		min_value = NumericStats::Min(numeric_stats).GetValueUnsafe<hugeint_t>();
-		max_value = NumericStats::Max(numeric_stats).GetValueUnsafe<hugeint_t>();
+		min_value = NumericStats::GetMinUnsafe<hugeint_t>(numeric_stats);
+		max_value = NumericStats::GetMaxUnsafe<hugeint_t>(numeric_stats);
 		break;
 	default:
 		return {};

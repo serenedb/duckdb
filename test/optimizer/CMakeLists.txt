@@ -27,6 +27,7 @@ add_library_unity(
   physical_plan_properties.cpp
   relation_statistics.cpp
   remove_unused_columns.cpp
+  row_group_offset_pruning.cpp
   runtime_filter_schedule.cpp
   source_cardinality_bounds.cpp
   unchecked_cast.cpp

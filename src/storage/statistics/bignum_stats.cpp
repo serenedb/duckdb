@@ -146,6 +146,16 @@ string BignumStats::MaxBlob(const BaseStatistics &stats) {
 	return PadBound(GetDataUnsafe(stats).max, false);
 }
 
+string_t BignumStats::GetMinUnsafe(const BaseStatistics &stats) {
+	D_ASSERT(HasMinMax(stats));
+	return GetDataUnsafe(stats).min;
+}
+
+string_t BignumStats::GetMaxUnsafe(const BaseStatistics &stats) {
+	D_ASSERT(HasMinMax(stats));
+	return GetDataUnsafe(stats).max;
+}
+
 //! The largest magnitude of a DECIMAL of the width, 10^width - 1, as a BIGNUM blob with the given sign
 static string WidthLimitBlob(uint32_t width, bool negative) {
 	const auto power = DecimalHelper<bignum_t>::PowerOfTen(width);
