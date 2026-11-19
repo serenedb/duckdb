@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/array_ptr.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -53,7 +54,18 @@ public:
 	                                                        ExpressionType expression_type);
 	//! Build a single-column filter comparing against a constant.
 	static unique_ptr<ExpressionFilter> CreateComparisonFilter(ExpressionType comparison_type, Value constant);
+	static optional_ptr<const Expression> GetCharacterLengthInput(const Expression &expr);
+	static bool IsEmptinessType(const LogicalType &type);
+	struct LengthComparison {
+		optional_ptr<const Expression> input;
+		ExpressionType comparison;
+		int64_t constant;
+		bool characters;
+	};
+	static optional<LengthComparison> GetLengthComparison(const Expression &expr);
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
+	static bool IsCharacterLength(const Identifier &name);
+	static optional_ptr<const Expression> GetByteLengthInput(const Expression &expr);
 	//! Flips comparison_type for a constant on the left
 	static optional_ptr<const BoundConstantExpression>
 	TryGetColumnConstantComparison(const BoundFunctionExpression &comparison, ExpressionType &comparison_type);

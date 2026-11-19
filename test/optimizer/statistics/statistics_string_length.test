@@ -2,6 +2,8 @@
 # description: Statistics propagation for the length function based on string length statistics
 # group: [statistics]
 
+require parquet
+
 statement ok
 CREATE TABLE strings AS
 SELECT 'user_' || lpad(i::VARCHAR, 10, '0') AS v
@@ -137,3 +139,42 @@ query I
 SELECT count(*) FROM null_only WHERE length(v) > 5;
 ----
 0
+
+statement ok
+COPY (SELECT '' AS v FROM range(3)) TO '{TEST_DIR}/length_statistics_empty.parquet';
+
+query II
+SELECT (stats(length(v))).min, (stats(length(v))).max FROM '{TEST_DIR}/length_statistics_empty.parquet' LIMIT 1;
+----
+0	0
+
+statement ok
+COPY (SELECT repeat('ab', 3 + i::INT) AS v FROM range(3) t(i)) TO '{TEST_DIR}/length_statistics_filled.parquet';
+
+query I
+SELECT (stats(length(v))).min::BIGINT >= 1 FROM '{TEST_DIR}/length_statistics_filled.parquet' LIMIT 1;
+----
+true
+
+statement ok
+ATTACH '{TEST_DIR}/length_statistics_legacy.db' AS legacy (STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE legacy.zeros AS
+SELECT '\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'::BLOB AS b FROM range(10);
+
+statement ok
+DETACH legacy;
+
+statement ok
+ATTACH '{TEST_DIR}/length_statistics_legacy.db' AS legacy;
+
+query I
+SELECT count(*) FROM legacy.zeros WHERE octet_length(b) = 16;
+----
+10
+
+query I
+SELECT count(*) FROM legacy.zeros WHERE b <> ''::BLOB;
+----
+10
