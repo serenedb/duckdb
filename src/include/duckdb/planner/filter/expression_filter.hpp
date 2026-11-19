@@ -66,6 +66,11 @@ public:
 	static bool IsSimpleFilterColumnRef(const Expression &expr);
 	static bool IsCharacterLength(const Identifier &name);
 	static optional_ptr<const Expression> GetByteLengthInput(const Expression &expr);
+	struct Emptiness {
+		optional_ptr<const Expression> input;
+		bool empty;
+	};
+	static optional<Emptiness> GetEmptiness(const Expression &expr);
 	//! Flips comparison_type for a constant on the left
 	static optional_ptr<const BoundConstantExpression>
 	TryGetColumnConstantComparison(const BoundFunctionExpression &comparison, ExpressionType &comparison_type);

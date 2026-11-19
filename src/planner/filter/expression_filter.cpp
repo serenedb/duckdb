@@ -187,6 +187,31 @@ optional_ptr<const Expression> ExpressionFilter::GetByteLengthInput(const Expres
 	return &input;
 }
 
+optional<ExpressionFilter::Emptiness> ExpressionFilter::GetEmptiness(const Expression &expr) {
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return nullopt;
+	}
+	const auto sides = ConstantOnTheRight(expr.Cast<BoundFunctionExpression>());
+	if (sides.constant->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return nullopt;
+	}
+	auto &type = sides.input->GetReturnType();
+	auto &value = sides.constant->Cast<BoundConstantExpression>().GetValue();
+	if (!IsEmptinessType(type) || value.IsNull() || value.type() != type || !StringValue::Get(value).empty()) {
+		return nullopt;
+	}
+	switch (sides.comparison) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		return Emptiness {sides.input, true};
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_GREATERTHAN:
+		return Emptiness {sides.input, false};
+	default:
+		return nullopt;
+	}
+}
+
 optional_ptr<const BoundConstantExpression>
 ExpressionFilter::TryGetColumnConstantComparison(const BoundFunctionExpression &comparison,
                                                  ExpressionType &comparison_type) {
