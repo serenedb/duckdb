@@ -1,0 +1,59 @@
+# name: test/sql/export/import_into_schema.test
+# description: IMPORT DATABASE into another schema than main creates the entries of main there, with their state and comments
+# group: [export]
+
+statement ok
+CREATE SEQUENCE seq START 5
+
+statement ok
+SELECT nextval('seq') FROM range(2)
+
+statement ok
+CREATE TABLE t(id INTEGER DEFAULT nextval('seq'), v VARCHAR)
+
+statement ok
+INSERT INTO t(v) VALUES ('a')
+
+statement ok
+COMMENT ON SEQUENCE seq IS 'a sequence'
+
+statement ok
+COMMENT ON TABLE t IS 'a table'
+
+statement ok
+COMMENT ON COLUMN t.v IS 'a column'
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/import_into_schema'
+
+statement ok
+ATTACH ':memory:' AS dst
+
+statement ok
+CREATE SCHEMA dst.s
+
+statement ok
+USE dst.s
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/import_into_schema'
+
+query II
+SELECT schema_name, comment FROM duckdb_sequences() WHERE database_name = 'dst'
+----
+s	a sequence
+
+query III
+SELECT t.schema_name, t.comment, c.comment FROM duckdb_tables() t JOIN duckdb_columns() c USING (database_name, schema_name, table_name) WHERE database_name = 'dst' AND c.column_name = 'v'
+----
+s	a table	a column
+
+query II
+SELECT id, v FROM dst.s.t
+----
+7	a
+
+query I
+SELECT nextval('dst.s.seq')
+----
+8

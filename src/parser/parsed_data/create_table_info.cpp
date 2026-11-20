@@ -89,7 +89,7 @@ string CreateTableInfo::ToString() const {
 		ret += ExtraOptionsToString();
 		ret += " AS " + query->ToString();
 	} else {
-		ret += TableCatalogEntry::ColumnsToSQL(columns, constraints);
+		ret += TableCatalogEntry::ColumnsToSQL(columns, constraints, GetTableName());
 		ret += ExtraOptionsToString();
 		ret += ";";
 	}

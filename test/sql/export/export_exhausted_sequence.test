@@ -1,5 +1,5 @@
 # name: test/sql/export/export_exhausted_sequence.test
-# description: EXPORT DATABASE writes an exhausted sequence with an out-of-range START, which IMPORT DATABASE accepts
+# description: IMPORT DATABASE restores the START and the state of a sequence, also of an exhausted one
 # group: [export]
 
 # a non-cycling sequence can be created past its range, which leaves it exhausted, as after it returned its last value
@@ -74,11 +74,11 @@ SELECT nextval('live') FROM range(3)
 statement ok
 EXPORT DATABASE '{TEST_DIR}/export_exhausted_sequence'
 
-# the exhausted ascending sequence is written with a START past its maximum
-query I
-SELECT contains(content, 'CREATE SEQUENCE up INCREMENT BY 1 MINVALUE 1 MAXVALUE 3 START 4 NO CYCLE;') FROM read_text('{TEST_DIR}/export_exhausted_sequence/schema.sql')
+# an exhausted sequence keeps its START, and is set to its last value
+query II
+SELECT contains(content, 'CREATE SEQUENCE up INCREMENT BY 1 MINVALUE 1 MAXVALUE 3 START 1 NO CYCLE;'), contains(content, 'SELECT setval(''up'', 3, true);') FROM read_text('{TEST_DIR}/export_exhausted_sequence/schema.sql')
 ----
-true
+true	true
 
 statement ok
 ROLLBACK

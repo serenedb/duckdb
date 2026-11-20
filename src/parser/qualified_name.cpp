@@ -19,20 +19,29 @@ QualifiedName QualifiedName::Deserialize(Deserializer &deserializer) {
 	return result;
 }
 
+bool QualifiedName::HidesComponent(idx_t index, QualifiedNameToStringMode mode) const {
+	if (path[index].empty()) {
+		return true;
+	}
+	if (mode != QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA || !main_is_default || index + 2 != path.size() ||
+	    !(path[index] == DEFAULT_SCHEMA)) {
+		return false;
+	}
+	for (idx_t i = 0; i < index; i++) {
+		if (!path[i].empty()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 string QualifiedName::QualificationToString(QualifiedNameToStringMode mode) const {
 	string result;
 	// render every qualification component (the path can hold a nested schema chain)
 	for (idx_t i = 0; i + 1 < path.size(); i++) {
-		auto &component = path[i];
-		if (component.empty()) {
-			continue;
+		if (!HidesComponent(i, mode)) {
+			result += SQLIdentifier(path[i]) + ".";
 		}
-		if (mode == QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA && result.empty() && i + 2 == path.size() &&
-		    component == DEFAULT_SCHEMA) {
-			// the only qualification is the default schema - hide it
-			continue;
-		}
-		result += SQLIdentifier(component) + ".";
 	}
 	return result;
 }

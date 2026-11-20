@@ -1,0 +1,50 @@
+# name: test/sql/export/export_file_names.test
+# description: EXPORT DATABASE names a table's file after the table with its digits, numbers a repeated name and keeps a long one within the length of a file name
+# group: [export]
+
+statement ok
+CREATE TABLE t1 AS SELECT 1 AS v
+
+statement ok
+CREATE TABLE t2 AS SELECT 2 AS v
+
+statement ok
+CREATE TABLE t_1 AS SELECT 3 AS v
+
+statement ok
+CREATE TABLE "t-1" AS SELECT 4 AS v
+
+statement ok
+CREATE TABLE abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx AS SELECT 5 AS v
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_file_names'
+
+query I
+SELECT name FROM (SELECT regexp_replace(file, '^.*/', '') AS name FROM glob('{TEST_DIR}/export_file_names/*')) WHERE length(name) < 100 ORDER BY name
+----
+load.sql
+schema.sql
+t1.csv
+t2.csv
+t_1.csv
+t_1_1.csv
+
+query I
+SELECT max(length(regexp_replace(file, '^.*/', ''))) FROM glob('{TEST_DIR}/export_file_names/*')
+----
+204
+
+statement ok
+ATTACH ':memory:' AS dst
+
+statement ok
+USE dst
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_file_names'
+
+query IIIII
+SELECT (SELECT v FROM t1), (SELECT v FROM t2), (SELECT v FROM t_1), (SELECT v FROM "t-1"), (SELECT v FROM abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx)
+----
+1	2	3	4	5

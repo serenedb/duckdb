@@ -8,6 +8,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/execution/operator/persistent/physical_export.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/parser/parsed_data/exported_table_data.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
@@ -23,15 +24,14 @@
 
 namespace duckdb {
 
-//! Sanitizes a string to have only low case chars and underscores
+//! Sanitizes a string to have only low case chars, digits and underscores
 string SanitizeExportIdentifier(const Identifier &str) {
 	// Copy the original string to result
 	string result(str.GetIdentifierName());
 
 	for (idx_t i = 0; i < result.length(); ++i) {
 		auto c = result[i];
-		if (c >= 'a' && c <= 'z') {
-			// If it is lower case just continue
+		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
 			continue;
 		}
 
@@ -47,76 +47,17 @@ string SanitizeExportIdentifier(const Identifier &str) {
 	return result;
 }
 
-bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const Identifier &referenced_table,
-                              catalog_entry_vector_t &ordered) {
-	for (auto &entry : ordered) {
-		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		if (table_entry.schema_info == referencing_table.schema_info && table_entry.name == referenced_table) {
-			// The referenced table is already ordered
-			return true;
-		}
+static constexpr idx_t MAX_EXPORT_FILE_STEM = 200;
+
+static string ExportFileStem(TableCatalogEntry &table) {
+	auto stem = SanitizeExportIdentifier(table.name);
+	if (table.ParentSchemaName() != DEFAULT_SCHEMA) {
+		stem = SanitizeExportIdentifier(table.ParentSchemaName()) + "_" + stem;
 	}
-	return false;
-}
-
-void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t &unordered,
-                         bool move_primary_keys_only) {
-	catalog_entry_vector_t remaining;
-
-	for (auto &entry : unordered) {
-		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		bool move_to_ordered = true;
-		auto &constraints = table_entry.GetConstraints();
-
-		for (auto &cond : constraints) {
-			if (cond->type != ConstraintType::FOREIGN_KEY) {
-				continue;
-			}
-			auto &fk = cond->Cast<ForeignKeyConstraint>();
-			if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
-				continue;
-			}
-
-			if (move_primary_keys_only) {
-				// This table references a table, don't move it yet
-				move_to_ordered = false;
-				break;
-			} else if (!ReferencedTableIsOrdered(table_entry, fk.info.table, ordered)) {
-				// The table that it references isn't ordered yet
-				move_to_ordered = false;
-				break;
-			}
-		}
-
-		if (move_to_ordered) {
-			ordered.push_back(table_entry);
-		} else {
-			remaining.push_back(table_entry);
-		}
+	if (stem.size() > MAX_EXPORT_FILE_STEM) {
+		stem.resize(MAX_EXPORT_FILE_STEM);
 	}
-	unordered = remaining;
-}
-
-void ReorderTableEntries(catalog_entry_vector_t &tables) {
-	catalog_entry_vector_t ordered;
-	catalog_entry_vector_t unordered = tables;
-	// First only move the tables that don't have any dependencies
-	ScanForeignKeyTable(ordered, unordered, true);
-	while (!unordered.empty()) {
-		// Now we will start moving tables that have foreign key constraints
-		// if the tables they reference are already moved
-		ScanForeignKeyTable(ordered, unordered, false);
-	}
-	tables = ordered;
-}
-
-string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const string &extension) {
-	auto name = SanitizeExportIdentifier(table.name);
-	if (table.ParentSchemaName() == DEFAULT_SCHEMA) {
-		return StringUtil::Format("%s%s.%s", name, id_suffix, extension);
-	}
-	auto schema = SanitizeExportIdentifier(table.ParentSchemaName());
-	return StringUtil::Format("%s_%s%s.%s", schema, name, id_suffix, extension);
+	return stem;
 }
 
 static unique_ptr<QueryNode> CreateSelectStatement(CopyStatement &stmt, child_list_t<LogicalType> &select_list) {
@@ -159,6 +100,10 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 	BindCopyFormat(*stmt.info);
 	stmt.info->format = StringUtil::Lower(stmt.info->format);
+	if (stmt.info->format == "csv" && !stmt.info->parsed_options.contains("header") &&
+	    !stmt.info->options.contains("header")) {
+		stmt.info->options["header"] = {Value::INTEGER(1)};
+	}
 
 	// lookup the format in the catalog
 	auto &copy_function = Catalog::GetEntry<CopyFunctionCatalogEntry>(
@@ -170,27 +115,13 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);
 	}
 
-	// gather a list of all the tables
-	string catalog = stmt.database;
-	catalog_entry_vector_t tables;
-	auto schemas = Catalog::GetSchemas(context, catalog);
-	for (auto &schema : schemas) {
-		auto &schema_entry = schema.get();
-		if (schema_entry.ParentCatalog().IsTemporaryCatalog()) {
-			continue;
-		}
-		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
-			if (entry.type == CatalogType::TABLE_ENTRY) {
-				tables.push_back(entry.Cast<TableCatalogEntry>());
-			}
-		});
-	}
+	// gather a list of all the tables, a table after the ones it references
+	auto &catalog = Catalog::GetCatalog(context, Identifier(stmt.database));
+	auto tables = PhysicalExport::GetExportOrder(context, catalog);
+	std::erase_if(tables, [](CatalogEntry &entry) { return entry.type != CatalogType::TABLE_ENTRY; });
+	PhysicalExport::VerifyNoForeignKeyCycle(catalog, catalog.GetCatalogTransaction(context), tables);
 
-	// reorder tables because of foreign key constraint
-	ReorderTableEntries(tables);
-
-	// check for self-referencing foreign keys, which cannot be exported currently, until ALTER TABLE constraints
-	// is supported, and we can export additional ALTER TABLEs for the self-references.
+	// check for self-referencing foreign keys of DuckDB tables, which check them before all rows are loaded
 	for (auto &t : tables) {
 		auto &table = t.get().Cast<TableCatalogEntry>();
 		for (auto &column : table.GetColumns().Logical()) {
@@ -206,7 +137,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 				continue;
 			}
 			auto &fk = constraint->Cast<ForeignKeyConstraint>();
-			if (fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+			if (fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE && table.IsDuckTable()) {
 				throw BinderException("Failed to export database: table %s has a self-referencing foreign key "
 				                      "constraint which is currently not supported for exporting",
 				                      table.name);
@@ -220,6 +151,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	auto exported_tables = make_uniq<BoundExportData>();
 
 	unordered_set<string> table_name_index;
+	unordered_map<string, idx_t> next_file_id;
 	vector<unique_ptr<LogicalOperator>> export_nodes;
 	for (auto &t : tables) {
 		auto &table = t.get().Cast<TableCatalogEntry>();
@@ -229,19 +161,17 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		info->options = stmt.info->options;
 		// set up the file name for the COPY TO
 
-		idx_t id = 0;
+		auto stem = ExportFileStem(table);
+		auto &id = next_file_id[stem];
 		while (true) {
 			string id_suffix = id == 0 ? string() : "_" + to_string(id);
-			auto name = CreateFileName(id_suffix, table, copy_function.function.extension);
-			auto directory = stmt.info->file_path;
-			auto full_path = fs.JoinPath(directory, name);
-			info->file_path = full_path;
-			auto insert_result = table_name_index.insert(info->file_path);
-			if (insert_result.second) {
+			id++;
+			auto name = StringUtil::Format("%s%s.%s", stem, id_suffix, copy_function.function.extension);
+			info->file_path = fs.JoinPath(stmt.info->file_path, name);
+			if (table_name_index.insert(info->file_path).second) {
 				// this name was not yet taken: take it
 				break;
 			}
-			id++;
 		}
 		info->is_from = false;
 		// carry the full (possibly nested) schema path of the exported table
@@ -258,7 +188,9 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			}
 		}
 		for (auto &col : table.GetColumns().Physical()) {
-			select_list.emplace_back(std::make_pair(col.Name(), col.Type()));
+			if (!col.Generated()) {
+				select_list.emplace_back(std::make_pair(col.Name(), col.Type()));
+			}
 		}
 
 		ExportedTableData exported_data;
@@ -290,16 +222,13 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		fs.CreateDirectory(stmt.info->file_path);
 	}
 
-	stmt.info->SetQualifiedName(QualifiedName(Identifier(catalog), stmt.info->GetQualifiedName().Schema(),
-	                                          stmt.info->GetQualifiedName().Name()));
+	stmt.info->SetQualifiedName(
+	    QualifiedName(catalog.GetName(), stmt.info->GetQualifiedName().Schema(), stmt.info->GetQualifiedName().Name()));
 	// prepare the options for export
 	auto &format = stmt.info->format;
 	auto &options = stmt.info->options;
 	if (format == "csv") {
 		// insert default csv options, if not specified
-		if (options.find("header") == options.end()) {
-			options["header"].push_back(Value::INTEGER(1));
-		}
 		if (options.find("delimiter") == options.end() && options.find("sep") == options.end() &&
 		    options.find("delim") == options.end()) {
 			options["delimiter"].push_back(Value(","));

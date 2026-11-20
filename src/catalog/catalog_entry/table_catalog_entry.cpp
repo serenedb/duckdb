@@ -116,29 +116,84 @@ unique_ptr<CreateInfo> TableCatalogEntry::GetInfo() const {
 	return std::move(result);
 }
 
-string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints) {
+static void CollectColumnNames(const ParsedExpression &expr, unordered_set<string> &names) {
+	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
+		names.insert(expr.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName());
+		return;
+	}
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { CollectColumnNames(child, names); });
+}
+
+string TableCatalogEntry::DefaultConstraintName(const Identifier &table, const ColumnList &columns,
+                                                const Constraint &constraint) {
+	switch (constraint.type) {
+	case ConstraintType::UNIQUE: {
+		auto &unique = constraint.Cast<UniqueConstraint>();
+		if (unique.IsPrimaryKey()) {
+			return table + "_pkey";
+		}
+		if (unique.HasIndex()) {
+			return table + "_" + columns.GetColumn(unique.GetIndex()).Name() + "_key";
+		}
+		return table + "_" + StringUtil::Join(unique.GetColumnNames(), "_") + "_key";
+	}
+	case ConstraintType::CHECK: {
+		unordered_set<string> names;
+		CollectColumnNames(*constraint.Cast<CheckConstraint>().expression, names);
+		return names.size() == 1 ? table + "_" + *names.begin() + "_check" : table + "_check";
+	}
+	case ConstraintType::FOREIGN_KEY:
+		return table + "_" + StringUtil::Join(constraint.Cast<ForeignKeyConstraint>().fk_columns, "_") + "_fkey";
+	case ConstraintType::NOT_NULL:
+		return table + "_" + columns.GetColumn(constraint.Cast<NotNullConstraint>().index).Name() + "_not_null";
+	default:
+		throw InternalException("Unrecognized constraint type in DefaultConstraintName");
+	}
+}
+
+namespace {
+
+struct InlineConstraint {
+	string name;
+	ConstraintCheckMode check_mode;
+};
+
+} // namespace
+
+string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints,
+                                       const Identifier &table) {
 	duckdb::stringstream ss;
 
 	ss << "(";
 
+	const auto written_name = [&](const Constraint &constraint) {
+		auto &name = constraint.constraint_name;
+		if (name.empty() || name == DefaultConstraintName(table, columns, constraint)) {
+			return string();
+		}
+		return "CONSTRAINT " + SQLIdentifier::ToString(name) + " ";
+	};
+
 	// find all columns that have NOT NULL specified, but are NOT primary key columns
-	logical_index_set_t not_null_columns;
-	logical_index_map_t<vector<ConstraintCheckMode>> unique_columns;
-	logical_index_map_t<vector<ConstraintCheckMode>> pk_columns;
+	logical_index_map_t<string> not_null_columns;
+	logical_index_map_t<vector<InlineConstraint>> unique_columns;
+	logical_index_map_t<vector<InlineConstraint>> pk_columns;
 	identifier_set_t multi_key_pks;
 	vector<string> extra_constraints;
 	for (auto &constraint : constraints) {
 		if (constraint->type == ConstraintType::NOT_NULL) {
 			auto &not_null = constraint->Cast<NotNullConstraint>();
-			not_null_columns.insert(not_null.index);
+			not_null_columns[not_null.index] = written_name(*constraint);
 		} else if (constraint->type == ConstraintType::UNIQUE) {
 			auto &pk = constraint->Cast<UniqueConstraint>();
 			if (pk.HasIndex()) {
 				// no columns specified: single column constraint
+				InlineConstraint single {written_name(*constraint), pk.check_mode};
 				if (pk.IsPrimaryKey()) {
-					pk_columns[pk.GetIndex()].push_back(pk.check_mode);
+					pk_columns[pk.GetIndex()].push_back(std::move(single));
 				} else {
-					unique_columns[pk.GetIndex()].push_back(pk.check_mode);
+					unique_columns[pk.GetIndex()].push_back(std::move(single));
 				}
 			} else {
 				// multi-column constraint, this constraint needs to go at the end after all columns
@@ -148,16 +203,16 @@ string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<u
 						multi_key_pks.insert(col);
 					}
 				}
-				extra_constraints.push_back(constraint->ToString());
+				extra_constraints.push_back(written_name(*constraint) + constraint->ToString());
 			}
 		} else if (constraint->type == ConstraintType::FOREIGN_KEY) {
 			auto &fk = constraint->Cast<ForeignKeyConstraint>();
 			if (fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE ||
 			    fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
-				extra_constraints.push_back(constraint->ToString());
+				extra_constraints.push_back(written_name(*constraint) + constraint->ToString());
 			}
 		} else {
-			extra_constraints.push_back(constraint->ToString());
+			extra_constraints.push_back(written_name(*constraint) + constraint->ToString());
 		}
 	}
 
@@ -166,29 +221,30 @@ string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<u
 			ss << ", ";
 		}
 		ss << column.ToSQLString();
-		bool not_null = not_null_columns.find(column.Logical()) != not_null_columns.end();
+		auto not_null = not_null_columns.find(column.Logical());
 		bool is_single_key_pk = pk_columns.find(column.Logical()) != pk_columns.end();
 		bool is_multi_key_pk = multi_key_pks.find(column.Name()) != multi_key_pks.end();
 		bool is_unique = unique_columns.find(column.Logical()) != unique_columns.end();
-		if (not_null && !is_single_key_pk && !is_multi_key_pk) {
-			// NOT NULL but not a primary key column
-			ss << " NOT NULL";
+		if (not_null != not_null_columns.end() &&
+		    (!not_null->second.empty() || (!is_single_key_pk && !is_multi_key_pk))) {
+			// NOT NULL but not a primary key column, or one with its own name
+			ss << " " << not_null->second << "NOT NULL";
 		}
 		if (is_single_key_pk) {
 			// single column pk: insert constraint here
-			for (auto check_mode : pk_columns.at(column.Logical())) {
-				ss << " PRIMARY KEY";
-				if (check_mode != ConstraintCheckMode::DEFAULT) {
-					ss << " " << EnumUtil::ToString(check_mode);
+			for (auto &pk : pk_columns.at(column.Logical())) {
+				ss << " " << pk.name << "PRIMARY KEY";
+				if (pk.check_mode != ConstraintCheckMode::DEFAULT) {
+					ss << " " << EnumUtil::ToString(pk.check_mode);
 				}
 			}
 		}
 		if (is_unique) {
 			// single column unique: insert constraint here
-			for (auto check_mode : unique_columns.at(column.Logical())) {
-				ss << " UNIQUE";
-				if (check_mode != ConstraintCheckMode::DEFAULT) {
-					ss << " " << EnumUtil::ToString(check_mode);
+			for (auto &unique : unique_columns.at(column.Logical())) {
+				ss << " " << unique.name << "UNIQUE";
+				if (unique.check_mode != ConstraintCheckMode::DEFAULT) {
+					ss << " " << EnumUtil::ToString(unique.check_mode);
 				}
 			}
 		}

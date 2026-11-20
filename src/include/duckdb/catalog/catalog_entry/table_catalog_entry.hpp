@@ -135,7 +135,10 @@ public:
 		return nullptr;
 	}
 
-	DUCKDB_API static string ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints);
+	DUCKDB_API static string ColumnsToSQL(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints,
+	                                      const Identifier &table);
+	static string DefaultConstraintName(const Identifier &table, const ColumnList &columns,
+	                                    const Constraint &constraint);
 
 	//! Returns the expression string list of the column names e.g. (col1, col2, col3)
 	static string ColumnNamesToSQL(const ColumnList &columns);
