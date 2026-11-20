@@ -29,6 +29,9 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	for (auto &entry : catalog_entries) {
+		if (entry.get().type == CatalogType::JOB_ENTRY || entry.get().type == CatalogType::INDEX_ENTRY) {
+			continue;
+		}
 		auto create_info = entry.get().GetInfo();
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
@@ -53,9 +56,9 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
                                                          const Identifier &target_database_name) {
 	auto source_schemas = source_catalog.GetSchemas(context);
 
-	// We can just use ExtractEntries here because the order doesn't matter
 	ExportEntries entries;
 	PhysicalExport::ExtractEntries(context, source_schemas, entries);
+	ReorderTableEntries(entries.tables);
 
 	vector<unique_ptr<LogicalOperator>> insert_nodes;
 	for (auto &table_ref : entries.tables) {
@@ -73,7 +76,11 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 		auto select_node = make_uniq<SelectNode>();
 		auto &select_list = select_node->select_list;
 		for (auto &col : table.GetColumns().Physical()) {
+			if (col.Generated()) {
+				continue;
+			}
 			select_list.push_back(make_uniq<ColumnRefExpression>(col.Name(), table.name));
+			insert_node.columns.push_back(col.Name());
 		}
 
 		select_node->from_table = std::move(from_tbl);
