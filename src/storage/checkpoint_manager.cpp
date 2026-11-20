@@ -25,6 +25,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -103,7 +104,73 @@ CheckpointWriter::CheckpointWriter(AttachedDatabase &db_p, Context &context_p,
 CheckpointWriter::~CheckpointWriter() {
 }
 
-void ReorderTableEntries(catalog_entry_vector_t &tables);
+static bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const Identifier &referenced_table,
+                                     catalog_entry_vector_t &ordered) {
+	for (auto &entry : ordered) {
+		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
+		if (table_entry.schema_info == referencing_table.schema_info && table_entry.name == referenced_table) {
+			// The referenced table is already ordered
+			return true;
+		}
+	}
+	return false;
+}
+
+static void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t &unordered,
+                                bool move_primary_keys_only) {
+	catalog_entry_vector_t remaining;
+
+	for (auto &entry : unordered) {
+		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
+		bool move_to_ordered = true;
+		auto &constraints = table_entry.GetConstraints();
+
+		for (auto &cond : constraints) {
+			if (cond->type != ConstraintType::FOREIGN_KEY) {
+				continue;
+			}
+			auto &fk = cond->Cast<ForeignKeyConstraint>();
+			if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
+				continue;
+			}
+
+			if (move_primary_keys_only) {
+				// This table references a table, don't move it yet
+				move_to_ordered = false;
+				break;
+			} else if (!ReferencedTableIsOrdered(table_entry, fk.info.table, ordered)) {
+				// The table that it references isn't ordered yet
+				move_to_ordered = false;
+				break;
+			}
+		}
+
+		if (move_to_ordered) {
+			ordered.push_back(table_entry);
+		} else {
+			remaining.push_back(table_entry);
+		}
+	}
+	unordered = remaining;
+}
+
+static void ReorderTableEntries(catalog_entry_vector_t &tables) {
+	catalog_entry_vector_t ordered;
+	catalog_entry_vector_t unordered = tables;
+	// First only move the tables that don't have any dependencies
+	ScanForeignKeyTable(ordered, unordered, true);
+	while (!unordered.empty()) {
+		// Now we will start moving tables that have foreign key constraints
+		// if the tables they reference are already moved
+		const auto remaining = unordered.size();
+		ScanForeignKeyTable(ordered, unordered, false);
+		if (unordered.size() == remaining) {
+			ordered.insert(ordered.end(), unordered.begin(), unordered.end());
+			break;
+		}
+	}
+	tables = ordered;
+}
 
 SingleFileCheckpointWriter::SingleFileCheckpointWriter(Context &context, AttachedDatabase &db,
                                                        BlockManager &block_manager, CheckpointOptions options_p,

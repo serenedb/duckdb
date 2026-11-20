@@ -91,6 +91,8 @@ public:
 	//! Scans all dependencies, returning pairs of (object, dependent)
 	void Scan(ClientContext &context,
 	          const std::function<void(CatalogEntry &, CatalogEntry &, const DependencyDependentFlags &)> &callback);
+	void ScanEdges(CatalogTransaction transaction, CatalogEntry &entry, bool subjects,
+	               const std::function<void(CatalogEntry &, const DependencyDependentFlags &)> &callback);
 
 	void AddOwnership(CatalogTransaction transaction, CatalogEntry &owner, CatalogEntry &entry);
 	void RemoveOwnership(CatalogTransaction transaction, CatalogEntry &entry);
@@ -98,9 +100,8 @@ public:
 	catalog_entry_vector_t FollowingDependents(CatalogTransaction transaction, const CatalogEntry &object);
 	optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &entry);
 
-	//! Get the order of entries needed by EXPORT, the objects with no dependencies are exported first
+	//! Get the order in which a checkpoint writes the entries, the objects with no dependencies are written first
 	void ReorderEntries(catalog_entry_vector_t &entries, VisibilityBound bound);
-	void ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context);
 
 private:
 	DuckCatalog &catalog;

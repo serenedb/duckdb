@@ -38,10 +38,9 @@ TypeCatalogEntry::TypeCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema,
 		user_type = user_type.WithAlias(name.GetIdentifierName());
 	}
 	if (postgres && !internal) {
-		auto extension_info = user_type.HasExtensionInfo() ? make_uniq<ExtensionTypeInfo>(*user_type.GetExtensionInfo())
-		                                                   : make_uniq<ExtensionTypeInfo>();
-		extension_info->properties[ExtensionTypeInfo::CATALOG_OID_PROPERTY] = Value::UBIGINT(oid);
-		user_type = user_type.WithExtensionInfo(std::move(extension_info));
+		user_type = ExtensionTypeInfo::WithCatalogOid(user_type, oid);
+	} else if (ExtensionTypeInfo::CatalogOid(user_type).IsValid()) {
+		user_type = ExtensionTypeInfo::WithCatalogOid(user_type, optional_idx());
 	}
 }
 

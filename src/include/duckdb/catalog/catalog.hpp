@@ -479,6 +479,8 @@ public:
 
 	//! Returns the dependency manager of this catalog - if the catalog has any
 	virtual optional_ptr<DependencyManager> GetDependencyManager();
+	virtual void ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
+	                          absl::FunctionRef<void(CatalogEntry &)> callback);
 	virtual catalog_entry_vector_t OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner);
 	virtual optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &owned);
 

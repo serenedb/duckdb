@@ -8,6 +8,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/execution/operator/persistent/physical_export.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/parser/parsed_data/exported_table_data.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
@@ -45,69 +46,6 @@ string SanitizeExportIdentifier(const Identifier &str) {
 	}
 
 	return result;
-}
-
-bool ReferencedTableIsOrdered(const TableCatalogEntry &referencing_table, const Identifier &referenced_table,
-                              catalog_entry_vector_t &ordered) {
-	for (auto &entry : ordered) {
-		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		if (table_entry.schema_info == referencing_table.schema_info && table_entry.name == referenced_table) {
-			// The referenced table is already ordered
-			return true;
-		}
-	}
-	return false;
-}
-
-void ScanForeignKeyTable(catalog_entry_vector_t &ordered, catalog_entry_vector_t &unordered,
-                         bool move_primary_keys_only) {
-	catalog_entry_vector_t remaining;
-
-	for (auto &entry : unordered) {
-		auto &table_entry = entry.get().Cast<TableCatalogEntry>();
-		bool move_to_ordered = true;
-		auto &constraints = table_entry.GetConstraints();
-
-		for (auto &cond : constraints) {
-			if (cond->type != ConstraintType::FOREIGN_KEY) {
-				continue;
-			}
-			auto &fk = cond->Cast<ForeignKeyConstraint>();
-			if (fk.info.type != ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
-				continue;
-			}
-
-			if (move_primary_keys_only) {
-				// This table references a table, don't move it yet
-				move_to_ordered = false;
-				break;
-			} else if (!ReferencedTableIsOrdered(table_entry, fk.info.table, ordered)) {
-				// The table that it references isn't ordered yet
-				move_to_ordered = false;
-				break;
-			}
-		}
-
-		if (move_to_ordered) {
-			ordered.push_back(table_entry);
-		} else {
-			remaining.push_back(table_entry);
-		}
-	}
-	unordered = remaining;
-}
-
-void ReorderTableEntries(catalog_entry_vector_t &tables) {
-	catalog_entry_vector_t ordered;
-	catalog_entry_vector_t unordered = tables;
-	// First only move the tables that don't have any dependencies
-	ScanForeignKeyTable(ordered, unordered, true);
-	while (!unordered.empty()) {
-		// Now we will start moving tables that have foreign key constraints
-		// if the tables they reference are already moved
-		ScanForeignKeyTable(ordered, unordered, false);
-	}
-	tables = ordered;
 }
 
 string CreateFileName(const string &id_suffix, TableCatalogEntry &table, const string &extension) {
@@ -159,6 +97,10 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 
 	BindCopyFormat(*stmt.info);
 	stmt.info->format = StringUtil::Lower(stmt.info->format);
+	if (stmt.info->format == "csv" && !stmt.info->parsed_options.contains("header") &&
+	    !stmt.info->options.contains("header")) {
+		stmt.info->options["header"] = {Value::INTEGER(1)};
+	}
 
 	// lookup the format in the catalog
 	auto &copy_function = Catalog::GetEntry<CopyFunctionCatalogEntry>(
@@ -170,27 +112,13 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);
 	}
 
-	// gather a list of all the tables
-	string catalog = stmt.database;
-	catalog_entry_vector_t tables;
-	auto schemas = Catalog::GetSchemas(context, catalog);
-	for (auto &schema : schemas) {
-		auto &schema_entry = schema.get();
-		if (schema_entry.ParentCatalog().IsTemporaryCatalog()) {
-			continue;
-		}
-		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
-			if (entry.type == CatalogType::TABLE_ENTRY) {
-				tables.push_back(entry.Cast<TableCatalogEntry>());
-			}
-		});
-	}
+	// gather a list of all the tables, a table after the ones it references
+	auto &catalog = Catalog::GetCatalog(context, Identifier(stmt.database));
+	auto tables = PhysicalExport::GetExportOrder(context, catalog);
+	std::erase_if(tables, [](CatalogEntry &entry) { return entry.type != CatalogType::TABLE_ENTRY; });
+	PhysicalExport::VerifyNoForeignKeyCycle(catalog, catalog.GetCatalogTransaction(context), tables);
 
-	// reorder tables because of foreign key constraint
-	ReorderTableEntries(tables);
-
-	// check for self-referencing foreign keys, which cannot be exported currently, until ALTER TABLE constraints
-	// is supported, and we can export additional ALTER TABLEs for the self-references.
+	// check for self-referencing foreign keys of DuckDB tables, which check them before all rows are loaded
 	for (auto &t : tables) {
 		auto &table = t.get().Cast<TableCatalogEntry>();
 		for (auto &column : table.GetColumns().Logical()) {
@@ -206,7 +134,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 				continue;
 			}
 			auto &fk = constraint->Cast<ForeignKeyConstraint>();
-			if (fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
+			if (fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE && table.IsDuckTable()) {
 				throw BinderException("Failed to export database: table %s has a self-referencing foreign key "
 				                      "constraint which is currently not supported for exporting",
 				                      table.name);
@@ -258,7 +186,9 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			}
 		}
 		for (auto &col : table.GetColumns().Physical()) {
-			select_list.emplace_back(std::make_pair(col.Name(), col.Type()));
+			if (!col.Generated()) {
+				select_list.emplace_back(std::make_pair(col.Name(), col.Type()));
+			}
 		}
 
 		ExportedTableData exported_data;
@@ -290,16 +220,13 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		fs.CreateDirectory(stmt.info->file_path);
 	}
 
-	stmt.info->SetQualifiedName(QualifiedName(Identifier(catalog), stmt.info->GetQualifiedName().Schema(),
-	                                          stmt.info->GetQualifiedName().Name()));
+	stmt.info->SetQualifiedName(
+	    QualifiedName(catalog.GetName(), stmt.info->GetQualifiedName().Schema(), stmt.info->GetQualifiedName().Name()));
 	// prepare the options for export
 	auto &format = stmt.info->format;
 	auto &options = stmt.info->options;
 	if (format == "csv") {
 		// insert default csv options, if not specified
-		if (options.find("header") == options.end()) {
-			options["header"].push_back(Value::INTEGER(1));
-		}
 		if (options.find("delimiter") == options.end() && options.find("sep") == options.end() &&
 		    options.find("delim") == options.end()) {
 			options["delimiter"].push_back(Value(","));

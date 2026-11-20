@@ -16,6 +16,26 @@ namespace duckdb {
 // Extension Type Info
 //===--------------------------------------------------------------------===//
 
+optional_idx ExtensionTypeInfo::CatalogOid(const LogicalType &type) {
+	if (!type.HasExtensionInfo()) {
+		return optional_idx();
+	}
+	auto &properties = type.GetExtensionInfo()->properties;
+	auto entry = properties.find(CATALOG_OID_PROPERTY);
+	return entry == properties.end() ? optional_idx() : optional_idx(entry->second.GetValue<idx_t>());
+}
+
+LogicalType ExtensionTypeInfo::WithCatalogOid(const LogicalType &type, optional_idx oid) {
+	auto info = type.HasExtensionInfo() ? make_uniq<ExtensionTypeInfo>(*type.GetExtensionInfo())
+	                                    : make_uniq<ExtensionTypeInfo>();
+	if (oid.IsValid()) {
+		info->properties[CATALOG_OID_PROPERTY] = Value::UBIGINT(oid.GetIndex());
+	} else {
+		info->properties.erase(CATALOG_OID_PROPERTY);
+	}
+	return type.WithExtensionInfo(std::move(info));
+}
+
 bool ExtensionTypeInfo::Equals(optional_ptr<ExtensionTypeInfo> lhs, optional_ptr<ExtensionTypeInfo> rhs) {
 	// Either both are null, or both are the same, so they are equal
 	if (lhs.get() == rhs.get()) {
