@@ -58,6 +58,12 @@ optional_ptr<DependencyManager> DuckCatalog::GetDependencyManager() {
 	return dependency_manager.get();
 }
 
+void DuckCatalog::ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
+                               absl::FunctionRef<void(CatalogEntry &)> callback) {
+	dependency_manager->ScanEdges(transaction, entry, true,
+	                              [&](CatalogEntry &subject, const DependencyDependentFlags &) { callback(subject); });
+}
+
 catalog_entry_vector_t DuckCatalog::OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner) {
 	return dependency_manager->OwnedEntries(transaction, owner);
 }

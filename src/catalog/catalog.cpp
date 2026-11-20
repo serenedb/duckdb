@@ -1791,6 +1791,10 @@ optional_ptr<DependencyManager> Catalog::GetDependencyManager() {
 	return nullptr;
 }
 
+void Catalog::ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
+                           absl::FunctionRef<void(CatalogEntry &)> callback) {
+}
+
 catalog_entry_vector_t Catalog::OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner) {
 	return catalog_entry_vector_t();
 }

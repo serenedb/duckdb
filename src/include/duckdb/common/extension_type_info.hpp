@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -34,6 +35,8 @@ public:
 	void Serialize(Serializer &serializer) const;
 	static unique_ptr<ExtensionTypeInfo> Deserialize(Deserializer &source);
 	static bool Equals(optional_ptr<ExtensionTypeInfo> rhs, optional_ptr<ExtensionTypeInfo> lhs);
+	static optional_idx CatalogOid(const LogicalType &type);
+	static LogicalType WithCatalogOid(const LogicalType &type, optional_idx oid);
 };
 
 } // namespace duckdb

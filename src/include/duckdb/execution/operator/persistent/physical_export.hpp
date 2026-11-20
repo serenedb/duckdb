@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <absl/functional/function_ref.h>
+
 #include <utility>
 
 #include "duckdb/execution/physical_operator.hpp"
@@ -16,8 +18,11 @@
 #include "duckdb/parser/parsed_data/exported_table_data.hpp"
 #include "duckdb/catalog/catalog_entry_map.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 
 namespace duckdb {
+
+struct CreateInfo;
 
 struct ExportEntries {
 	vector<reference<CatalogEntry>> schemas;
@@ -27,6 +32,8 @@ struct ExportEntries {
 	vector<reference<CatalogEntry>> views;
 	vector<reference<CatalogEntry>> indexes;
 	vector<reference<CatalogEntry>> macros;
+	vector<reference<CatalogEntry>> tokenizers;
+	vector<reference<CatalogEntry>> jobs;
 };
 
 //! Parse a file from disk using a specified copy function and return the set of chunks retrieved from the file
@@ -58,6 +65,15 @@ public:
 	static void ExtractEntries(ClientContext &context, vector<reference<SchemaCatalogEntry>> &schemas,
 	                           ExportEntries &result);
 	static catalog_entry_vector_t GetNaiveExportOrder(ClientContext &context, Catalog &catalog);
+	static catalog_entry_vector_t GetExportOrder(ClientContext &context, Catalog &catalog);
+	static void VerifyNoForeignKeyCycle(Catalog &catalog, CatalogTransaction transaction,
+	                                    const catalog_entry_vector_t &ordered);
+	static unordered_map<idx_t, QualifiedName> GetUserTypes(const catalog_entry_vector_t &entries,
+	                                                        const Identifier &database);
+	static void QualifyUserTypes(CreateInfo &info, const unordered_map<idx_t, QualifiedName> &user_types);
+	static void ForEachType(CreateInfo &info, absl::FunctionRef<void(LogicalType &)> callback);
+	static optional_ptr<const ColumnDefinition> OwningColumn(CatalogTransaction transaction,
+	                                                         const TableCatalogEntry &table, const CatalogEntry &owned);
 
 public:
 	// Sink interface

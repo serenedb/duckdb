@@ -81,6 +81,10 @@ unique_ptr<CreateInfo> CatalogEntry::GetInfo() const {
 	throw InternalException("Unsupported type for CatalogEntry::GetInfo!");
 }
 
+unique_ptr<CreateInfo> CatalogEntry::GetInfo(CatalogTransaction transaction) const {
+	return GetInfo();
+}
+
 string CatalogEntry::ToSQL() const {
 	throw InternalException({{"catalog_type", CatalogTypeToString(type)}}, "Unsupported catalog type for ToSQL()");
 }
@@ -209,4 +213,13 @@ InCatalogEntry::~InCatalogEntry() {
 void InCatalogEntry::Verify(Catalog &catalog_p) {
 	D_ASSERT(&catalog_p == &catalog);
 }
+
+QualifiedName InCatalogEntry::Qualify(vector<Identifier> schema_path, const Identifier &entry_name) const {
+	auto result = QualifiedName::FromCatalogSchema(catalog.GetName(), std::move(schema_path), entry_name);
+	if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+		result.ShowMainSchema();
+	}
+	return result;
+}
+
 } // namespace duckdb
