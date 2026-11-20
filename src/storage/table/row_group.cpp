@@ -716,7 +716,8 @@ static BaseStatistics CreateRowIdStats(idx_t beg_row, idx_t end_row) {
 	return result;
 }
 
-FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_t beg_row, idx_t end_row) {
+FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, TableFilterState &filter_state,
+                                                 idx_t beg_row, idx_t end_row) {
 	if (end_row <= beg_row) {
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	}
@@ -724,7 +725,7 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	auto rowid_stats = CreateRowIdStats(beg_row, end_row);
 
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RowGroup::CheckRowIdFilter");
-	return expr_filter.CheckStatistics(rowid_stats);
+	return expr_filter.CheckStatistics(rowid_stats, filter_state);
 }
 
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
@@ -769,9 +770,9 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 		FilterPropagateResult prune_result;
 		if (base_column_index.IsRowIdColumn()) {
 			// the row ids in this row group span exactly [row_start, row_start + count)
-			prune_result = CheckRowIdFilter(filter, row_start, row_start + count);
+			prune_result = CheckRowIdFilter(filter, *entry.filter_state, row_start, row_start + count);
 		} else {
-			prune_result = GetColumn(base_column_index).CheckZonemap(context, base_column_index, filter);
+			prune_result = GetColumn(base_column_index).CheckZonemap(base_column_index, filter, *entry.filter_state);
 		}
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {

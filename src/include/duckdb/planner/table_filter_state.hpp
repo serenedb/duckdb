@@ -12,11 +12,12 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/types/selection_vector.hpp"
 
 namespace duckdb {
 
-struct SelectionVector;
 class Vector;
+class ZonemapChecker;
 struct TableFilterState;
 
 struct TableFilterCacheIdentity {
@@ -129,7 +130,12 @@ public:
 
 	unique_ptr<ExpressionExecutor> executor;
 	unique_ptr<ExpressionFilterExecutor> fast_executor;
+	//! The expression's statistics check compiled once with the state: every scan-time
+	//! CheckStatistics probe routes through it instead of re-walking the expression
+	unique_ptr<ZonemapChecker> zonemap_checker;
 	bool can_cache_result = false;
+	SelectionVector result_scratch;
+	SelectionVector chunk_scratch;
 
 private:
 	string dictionary_id;
