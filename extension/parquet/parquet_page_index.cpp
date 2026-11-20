@@ -116,10 +116,10 @@ idx_t ParquetPageIndexUtils::PageRowCount(const duckdb_parquet::OffsetIndex &off
 	return end - begin;
 }
 
-void ParquetPageIndexUtils::FilterPages(ClientContext &context, const ParquetColumnSchema &schema,
+void ParquetPageIndexUtils::FilterPages(const ParquetColumnSchema &schema,
                                         const duckdb_parquet::ColumnIndex &column_index, const TableFilter &filter,
-                                        const ParquetOptions &parquet_options, bool can_have_nan,
-                                        vector<bool> &result) {
+                                        TableFilterState &filter_state, const ParquetOptions &parquet_options,
+                                        bool can_have_nan, vector<bool> &result) {
 	const auto page_count = column_index.null_pages.size();
 	D_ASSERT(ColumnIndexIsValid(column_index, page_count));
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ParquetPageIndexUtils::FilterPages");
@@ -151,7 +151,7 @@ void ParquetPageIndexUtils::FilterPages(ClientContext &context, const ParquetCol
 				stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 			}
 		}
-		auto prune_result = expr_filter.CheckStatistics(context, *stats);
+		auto prune_result = expr_filter.CheckStatistics(*stats, filter_state);
 		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 			result[page_idx] = false;

@@ -19,6 +19,7 @@ namespace duckdb {
 class ExpressionExecutor;
 class LogicalGet;
 struct DynamicFilterData;
+struct TableFilterState;
 
 class BoundFunctionExpression;
 class ClientContext;
@@ -44,6 +45,9 @@ public:
 
 	static const ExpressionFilter &GetExpressionFilter(const TableFilter &filter, const char *context);
 	static ExpressionFilter &GetExpressionFilter(TableFilter &filter, const char *context);
+	//! The shared runtime bound of an optional-wrapped dynamic filter expression, null when the
+	//! expression is not one.
+	static shared_ptr<DynamicFilterData> GetOptionalDynamicFilterData(const Expression &expr);
 	//! Build a COMPARE_IN expression over a single-column filter subject.
 	static unique_ptr<Expression> CreateInExpression(unique_ptr<Expression> column, vector<Value> values);
 	//! Build an IS NULL/IS NOT NULL expression over a single-column filter subject.
@@ -119,8 +123,13 @@ public:
 	//! Dynamic filter data under optional wrappers or ANDs
 	static shared_ptr<DynamicFilterData> GetOptionalDynamicFilterData(const TableFilter &filter);
 
+	//! Statistics checks without a filter state: walk the expression on every call
 	FilterPropagateResult CheckStatistics(const BaseStatistics &stats) const;
 	FilterPropagateResult CheckStatistics(ClientContext &context, const BaseStatistics &stats) const;
+	//! Statistics check through the ZonemapChecker the state compiled: the one for scans, which probe per row group,
+	//! segment and page
+	FilterPropagateResult CheckStatistics(const BaseStatistics &stats, TableFilterState &state) const;
+
 	string ToString(const string &column_name) const;
 	string DebugToString() const;
 	bool Equals(const ExpressionFilter &other) const;

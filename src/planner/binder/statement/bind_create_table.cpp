@@ -47,6 +47,7 @@ static void CreateColumnDependencyManager(BoundCreateTableInfo &info) {
 static void VerifyCompressionType(ClientContext &context, optional_ptr<StorageManager> storage_manager,
                                   DBConfig &config, BoundCreateTableInfo &info) {
 	auto &base = info.base->Cast<CreateTableInfo>();
+	auto &catalog = info.schema.ParentCatalog();
 	for (auto &col : base.columns.Logical()) {
 		auto compression_type = col.CompressionType();
 		if (col.Category() == TableColumnType::GENERATED_VIRTUAL &&
@@ -54,6 +55,9 @@ static void VerifyCompressionType(ClientContext &context, optional_ptr<StorageMa
 			throw BinderException("Can't set a compression type on generated column %s, virtual generated columns are "
 			                      "not stored",
 			                      col.Name());
+		}
+		if (catalog.VerifyColumnCompression(context, storage_manager, base, col, col.GetType())) {
+			continue;
 		}
 		auto compression_availability_result = CompressionTypeIsAvailable(compression_type, storage_manager);
 		if (!compression_availability_result.IsAvailable()) {

@@ -22,7 +22,6 @@
 
 namespace duckdb {
 class ColumnData;
-class ExpressionFilter;
 class ColumnSegment;
 class DatabaseInstance;
 class PartialBlockManager;
@@ -238,8 +237,8 @@ public:
 	                                  vector<ColumnSegmentInfo> &result, const ColumnSegmentInfoScanOptions &options);
 	virtual void Verify(RowGroup &parent);
 
-	FilterPropagateResult CheckZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,
-	                                   TableFilter &filter);
+	FilterPropagateResult CheckZonemap(const StorageIndex &index, const TableFilter &filter,
+	                                   TableFilterState &filter_state);
 
 	static shared_ptr<ColumnData> CreateColumn(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,
 	                                           const LogicalType &type,
@@ -284,8 +283,7 @@ protected:
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
-	FilterPropagateResult CheckSegmentStatistics(optional_ptr<ClientContext> context,
-	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
+	FilterPropagateResult CheckSegmentStatistics(SegmentNode<ColumnSegment> &segment, const ScanFilter &filter);
 	FilterPropagateResult CheckValidityZonemap(ColumnScanState &state, const ScanFilter &filter,
 	                                           optional_idx &checked_end, ColumnData &validity_column);
 

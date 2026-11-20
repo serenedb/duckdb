@@ -535,7 +535,7 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 	        : *state.current;
 	// segment rows are relative to the row group
 	checked_end = checked_segment.GetRowStart() + checked_segment.GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), checked_segment, expr_filter);
+	return CheckSegmentStatistics(checked_segment, filter);
 }
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
@@ -545,21 +545,18 @@ FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const S
 		// on the validity child
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
 	auto segment = data.GetSegment(row);
 	checked_end = segment->GetRowStart() + segment->GetNode().count;
-	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
+	return CheckSegmentStatistics(*segment, filter);
 }
 
-FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientContext> context,
-                                                         SegmentNode<ColumnSegment> &segment,
-                                                         ExpressionFilter &expr_filter) {
+FilterPropagateResult ColumnData::CheckSegmentStatistics(SegmentNode<ColumnSegment> &segment,
+                                                         const ScanFilter &filter) {
+	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckSegmentStatistics");
 	FilterPropagateResult prune_result;
 	{
 		lock_guard<mutex> l(stats_lock);
-		auto &segment_stats = segment.GetNode().GetStatsMutable();
-		prune_result =
-		    context ? expr_filter.CheckStatistics(*context, segment_stats) : expr_filter.CheckStatistics(segment_stats);
+		prune_result = expr_filter.CheckStatistics(segment.GetNode().GetStatsMutable(), *filter.filter_state);
 	}
 	if (prune_result == FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
@@ -570,32 +567,28 @@ FilterPropagateResult ColumnData::CheckSegmentStatistics(optional_ptr<ClientCont
 		return prune_result;
 	}
 	// combine the update and original prune result
-	FilterPropagateResult update_result =
-	    context ? expr_filter.CheckStatistics(*context, *update_stats) : expr_filter.CheckStatistics(*update_stats);
+	const auto update_result = expr_filter.CheckStatistics(*update_stats, *filter.filter_state);
 	if (prune_result == update_result) {
 		return prune_result;
 	}
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
-FilterPropagateResult ColumnData::CheckZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,
-                                               TableFilter &filter) {
+FilterPropagateResult ColumnData::CheckZonemap(const StorageIndex &index, const TableFilter &filter,
+                                               TableFilterState &filter_state) {
 	if (!stats) {
 		throw InternalException("ColumnData::CheckZonemap called on a column without stats");
 	}
+	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ColumnData::CheckZonemap");
 	lock_guard<mutex> l(stats_lock);
 	if (index.IsPushdownExtract()) {
 		auto child_stats = stats->statistics.PushdownExtract(index.GetChildIndex(0));
 		if (!child_stats) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ColumnData::CheckZonemap");
-		return context ? expr_filter.CheckStatistics(*context, *child_stats)
-		               : expr_filter.CheckStatistics(*child_stats);
+		return expr_filter.CheckStatistics(*child_stats, filter_state);
 	}
-	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ColumnData::CheckZonemap");
-	return context ? expr_filter.CheckStatistics(*context, stats->statistics)
-	               : expr_filter.CheckStatistics(stats->statistics);
+	return expr_filter.CheckStatistics(stats->statistics, filter_state);
 }
 
 const BaseStatistics &ColumnData::GetStatisticsRef() const {
@@ -1510,6 +1503,7 @@ void ColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, v
 		column_info.segment_type = type.ToString();
 		column_info.segment_start = segment_node.GetRowStart();
 		column_info.segment_count = segment.count;
+		column_info.segment_size = segment.SegmentSize();
 		column_info.compression_type = CompressionTypeToString(segment.GetCompressionFunction().type);
 		{
 			lock_guard<mutex> l(stats_lock);
