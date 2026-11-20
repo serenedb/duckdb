@@ -47,6 +47,8 @@ enum class VectorAppendMode { ALLOW_RESIZE, ERROR_ON_NO_SPACE };
 //! Identifies the holders that are looked up again in the auxiliary data of a buffer
 enum class AuxiliaryDataType : uint8_t { GENERIC, VARIANT_WRITER_STATE };
 
+struct AuxiliaryDataSet;
+
 struct AuxiliaryDataHolder {
 	AuxiliaryDataHolder() = default;
 	explicit AuxiliaryDataHolder(AuxiliaryDataType type) : type(type) {
@@ -57,6 +59,9 @@ struct AuxiliaryDataHolder {
 		return 0;
 	}
 	virtual bool CertifiesImmutablePayloads() const {
+		return false;
+	}
+	virtual bool References(const AuxiliaryDataSet &set) const {
 		return false;
 	}
 
@@ -79,6 +84,10 @@ private:
 class AuxiliaryDataSetHolder : public AuxiliaryDataHolder {
 public:
 	explicit AuxiliaryDataSetHolder(buffer_ptr<AuxiliaryDataSet> buffer) : auxiliary_data(std::move(buffer)) {
+	}
+
+	bool References(const AuxiliaryDataSet &set) const override {
+		return auxiliary_data.get() == &set;
 	}
 
 private:

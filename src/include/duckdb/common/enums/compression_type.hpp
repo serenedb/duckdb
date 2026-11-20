@@ -33,8 +33,28 @@ enum class CompressionType : uint8_t {
 	COMPRESSION_ROARING = 13,
 	COMPRESSION_EMPTY = 14, // internal only
 	COMPRESSION_DICT_FSST = 15,
-	ENUM_SIZE // This has to stay the last entry of the type!
+	ENUM_SIZE, // This has to stay the last entry of the type!
+	COMPRESSION_DICT_LZ4 = 100,
+	COMPRESSION_DICT_ZSTD,
+	COMPRESSION_LZ4,
+	COMPRESSION_COL_DICT_FSST_PLUS,
+	COMPRESSION_COL_FSST_PLUS,
+	COMPRESSION_COL_DICT_ONPAIR,
+	COMPRESSION_COL_ONPAIR,
+	COMPRESSION_COL_DICT_FSST12,
+	COMPRESSION_COL_FSST12,
+	COMPRESSION_COL_DELTA,
+	COMPRESSION_COL_DICT,
+	COMPRESSION_COL_DELTA_LZ4,
+	COMPRESSION_COL_RLE_LZ4,
+	COMPRESSION_COL_DELTA_ZSTD,
+	COMPRESSION_COL_RLE_ZSTD,
+	COMPRESSION_SERENEDB_COUNT // This has to stay the last SereneDB entry!
 };
+
+inline bool IsSereneDBCompressionType(CompressionType type) {
+	return type >= CompressionType::COMPRESSION_DICT_LZ4 && type < CompressionType::COMPRESSION_SERENEDB_COUNT;
+}
 
 struct CompressionAvailabilityResult {
 private:
@@ -80,5 +100,6 @@ CompressionAvailabilityResult CompressionTypeIsAvailable(CompressionType compres
                                                          optional_ptr<StorageManager> storage_manager = nullptr);
 vector<string> ListCompressionTypes(void);
 string CompressionTypeToString(CompressionType type);
+string CompressionTypeToString(CompressionType type, uint8_t compression_level);
 
 } // namespace duckdb
