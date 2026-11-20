@@ -41,8 +41,12 @@ static void CreateColumnDependencyManager(BoundCreateTableInfo &info) {
 static void VerifyCompressionType(ClientContext &context, optional_ptr<StorageManager> storage_manager,
                                   DBConfig &config, BoundCreateTableInfo &info) {
 	auto &base = info.base->Cast<CreateTableInfo>();
+	auto &catalog = info.schema.ParentCatalog();
 	for (auto &col : base.columns.Logical()) {
 		auto compression_type = col.CompressionType();
+		if (catalog.VerifyColumnCompression(context, storage_manager, base, col, col.GetType())) {
+			continue;
+		}
 		auto compression_availability_result = CompressionTypeIsAvailable(compression_type, storage_manager);
 		if (!compression_availability_result.IsAvailable()) {
 			if (compression_availability_result.IsDeprecated()) {

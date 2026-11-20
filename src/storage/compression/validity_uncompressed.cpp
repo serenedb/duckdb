@@ -183,8 +183,8 @@ struct ValidityAnalyzeState : public AnalyzeState {
 	idx_t count;
 };
 
-unique_ptr<AnalyzeState> ValidityInitAnalyze(ColumnData &col_data, PhysicalType type) {
-	return make_uniq<ValidityAnalyzeState>(col_data.GetBlockManager());
+unique_ptr<AnalyzeState> ValidityInitAnalyze(CompressionAnalyzeContext &ctx, PhysicalType type) {
+	return make_uniq<ValidityAnalyzeState>(ctx.block_manager);
 }
 
 bool ValidityAnalyze(AnalyzeState &state_p, const Vector &input) {
@@ -556,8 +556,12 @@ void ValidityFetchRow(ColumnSegment &segment, ColumnFetchState &state, row_t row
 	auto entry_offset = row_index / ValidityMask::BITS_PER_VALUE * sizeof(validity_t);
 	auto entry = reader.Get<validity_t>(entry_offset);
 	auto &result_mask = FlatVector::ValidityMutable(result);
-	if (!ValidityMask::RowIsValid(entry, row_index % ValidityMask::BITS_PER_VALUE)) {
-		result_mask.SetInvalid(result_idx);
+	for (idx_t i = 0; i < count; i++) {
+		const auto row_index = rows[i];
+		auto entry = LoadValidityEntry(reader, row_index);
+		if (!ValidityMask::RowIsValid(entry, row_index % ValidityMask::BITS_PER_VALUE)) {
+			result_mask.SetInvalid(result_offset + result_sel.get_index(i));
+		}
 	}
 }
 
@@ -641,7 +645,7 @@ CompressionFunction ValidityUncompressed::GetFunction(PhysicalType data_type) {
 	return CompressionFunction(CompressionType::COMPRESSION_UNCOMPRESSED, data_type, ValidityInitAnalyze,
 	                           ValidityAnalyze, ValidityFinalAnalyze, UncompressedFunctions::InitCompression,
 	                           UncompressedFunctions::Compress, UncompressedFunctions::FinalizeCompress,
-	                           ValidityInitScan, ValidityScan, ValidityScanPartial, ValidityFetchRow,
+	                           ValidityInitScan, ValidityScan, ValidityScanPartial, ValidityFetchRows,
 	                           UncompressedFunctions::EmptySkip, ValidityInitSegment, ValidityInitAppend,
 	                           ValidityAppend, ValidityFinalizeAppend, ValidityRevertAppend);
 }

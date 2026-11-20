@@ -8,9 +8,11 @@ add_library_unity(
   test_checked_integer.cpp
   test_checksum.cpp
   test_column_data_allocator.cpp
+  test_compression_type.cpp
   test_expression_filter_selection.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
+  test_fsst.cpp
   test_gzip_file_system.cpp
   test_caching_file_system_wrapper.cpp
   test_external_file_cache.cpp
@@ -44,7 +46,14 @@ add_library_unity(
   test_value_to_sql_string.cpp
   test_value_to_expression.cpp
   test_musl_stack_size.cpp)
+target_include_directories(
+  test_common PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/fsst)
+
+add_library(test_libfsst OBJECT test_libfsst.cpp test_libfsst12.cpp)
+target_include_directories(
+  test_libfsst PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/fsst)
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_common>
+    $<TARGET_OBJECTS:test_libfsst>
     PARENT_SCOPE)
