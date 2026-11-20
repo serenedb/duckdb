@@ -21,8 +21,8 @@ static bool PrunesVectors(const ScanFilter &filter) {
 	return !filter.IsAlwaysTrue() || ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter.filter);
 }
 
-static bool RejectsRowIds(const TableFilter &filter, idx_t start_row_id, idx_t end_row_id) {
-	const auto prune_result = RowGroup::CheckRowIdFilter(filter, start_row_id, end_row_id);
+static bool RejectsRowIds(const ScanFilter &filter, idx_t start_row_id, idx_t end_row_id) {
+	const auto prune_result = RowGroup::CheckRowIdFilter(filter.filter, *filter.filter_state, start_row_id, end_row_id);
 	return prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 	       prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
 }
@@ -43,7 +43,7 @@ FilterPropagateResult RowIdColumnData::CheckZonemapAt(ColumnScanState &state, co
 	idx_t vector_start = row;
 	while (vector_start < scan_end) {
 		const idx_t vector_end = MinValue<idx_t>(AlignValue<idx_t, STANDARD_VECTOR_SIZE>(vector_start + 1), scan_end);
-		if (!RejectsRowIds(filter.filter, row_group_start + vector_start, row_group_start + vector_end)) {
+		if (!RejectsRowIds(filter, row_group_start + vector_start, row_group_start + vector_end)) {
 			break;
 		}
 		vector_start = vector_end;
@@ -113,7 +113,7 @@ void RowIdColumnData::Filter(TransactionData transaction, idx_t vector_index, Co
 	// We do another quick statistics scan for row ids here
 	const auto rowid_start = current_row;
 	const auto rowid_end = current_row + max_count;
-	const auto prune_result = RowGroup::CheckRowIdFilter(filter, rowid_start, rowid_end);
+	const auto prune_result = RowGroup::CheckRowIdFilter(filter, filter_state, rowid_start, rowid_end);
 	if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
 		// We can just break out of the loop here.
 		count = 0;
