@@ -1,8 +1,11 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/enums/sql_compatibility.hpp"
+#include "duckdb/common/extension_type_info.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
@@ -204,4 +207,100 @@ TEST_CASE("Sequences keep values per session and log them ahead in a PostgreSQL 
 		REQUIRE_FAIL(con.Query("CREATE SEQUENCE s START 0"));
 		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE memory.s START 11 MAXVALUE 10"));
 	}
+}
+
+TEST_CASE("An exported and a copied PostgreSQL catalog keep their definitions", "[api][dialect]") {
+	DBConfig config;
+	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto run = [&](const string &query) {
+		INFO(query);
+		REQUIRE_NO_FAIL(con.Query(query));
+	};
+	auto directory_of = [](const string &database) {
+		return TestCreatePath("postgres_dialect_export_" + database);
+	};
+	auto exported_schema = [&](const string &database) {
+		run("EXPORT DATABASE " + database + " TO '" + directory_of(database) + "'");
+		auto result = con.Query("SELECT content FROM read_text('" + directory_of(database) + "/schema.sql')");
+		REQUIRE_NO_FAIL(*result);
+		return result->Collection().GetValue(0, 0).ToString();
+	};
+	for (auto &database : {"src", "imported", "copied"}) {
+		run("ATTACH '" + string(database) + "' AS " + database + " (TYPE postgres_dialect)");
+	}
+	run("USE src");
+	for (auto &statement : {
+	         "CREATE SCHEMA s1",
+	         "CREATE SCHEMA s2",
+	         "CREATE TYPE s1.mood AS ENUM ('a', 'b')",
+	         "CREATE TYPE s2.mood AS ENUM ('x', 'y')",
+	         "CREATE TYPE s2.pair AS STRUCT(m s1.mood, n INTEGER)",
+	         "CREATE TYPE s1.choice AS UNION(m s2.mood, p s2.pair)",
+	         "CREATE MACRO s1.text_of(m s2.mood) AS m::VARCHAR",
+	         "CREATE TABLE s1.typed(id SERIAL, m s2.mood, p s2.pair, c s1.choice, u UNION(m s2.mood, n INTEGER), "
+	         "l s2.mood[], a s2.mood[2], mp MAP(s1.mood, s2.mood), s STRUCT(m s2.mood))",
+	         "CREATE VIEW s1.moods(kind) AS SELECT m FROM s1.typed",
+	         "COMMENT ON COLUMN s1.moods.kind IS 'a view column'",
+	         "INSERT INTO s1.typed(m, p, l, a, mp, s) VALUES ('y', {'m': 'b', 'n': 1}, ['x', 'y'], ['y', 'x'], "
+	         "MAP {'a': 'x'}, {'m': 'y'})",
+	         "CREATE TYPE main.level AS ENUM ('low', 'high')",
+	         "CREATE TABLE main.ranked(id SERIAL PRIMARY KEY, l main.level)",
+	         "CREATE TABLE main.ranks(r INTEGER REFERENCES main.ranked (id))",
+	         "INSERT INTO main.ranked(l) VALUES ('high')",
+	         "INSERT INTO main.ranks VALUES (1)",
+	     }) {
+		run(statement);
+	}
+	const auto schema = exported_schema("src");
+	for (auto &definition : {
+	         "CREATE TYPE s2.pair AS STRUCT(m s1.mood, n INTEGER);",
+	         "CREATE TYPE s1.choice AS UNION(m s2.mood, p s2.pair);",
+	         "m s2.mood, p s2.pair, c s1.choice, u UNION(m s2.mood, n INTEGER), l s2.mood[], a s2.mood[2], "
+	         "mp MAP(s1.mood, s2.mood), s STRUCT(m s2.mood)",
+	         "COMMENT ON COLUMN s1.moods.kind IS 'a view column';",
+	         "CREATE TYPE main.level AS ENUM",
+	         "CREATE SEQUENCE main.ranked_id_seq",
+	         "ALTER SEQUENCE main.ranked_id_seq OWNED BY ranked.id;",
+	         "CREATE TABLE main.ranked(",
+	         "CREATE TABLE main.ranks(r INTEGER, FOREIGN KEY (r) REFERENCES main.ranked(id));",
+	     }) {
+		INFO(definition);
+		REQUIRE(StringUtil::Contains(schema, definition));
+	}
+	run("COPY FROM DATABASE src TO copied");
+	run("COPY FROM DATABASE src TO memory");
+	run("USE imported");
+	run("IMPORT DATABASE '" + directory_of("src") + "'");
+	run("DETACH src");
+	for (auto &database : {"imported", "copied"}) {
+		INFO(database);
+		REQUIRE(exported_schema(database) == schema);
+		run("USE " + string(database));
+		run("INSERT INTO s1.typed(m, c) VALUES ('x', union_value(m := 'y'::s2.mood))");
+		auto result = con.Query("SELECT id, s1.text_of(m), p.m::VARCHAR, l[1]::VARCHAR, s.m::VARCHAR, c.m::VARCHAR "
+		                        "FROM s1.typed ORDER BY id");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"y", "x"}));
+		REQUIRE(CHECK_COLUMN(result, 2, {"b", Value()}));
+		REQUIRE(CHECK_COLUMN(result, 3, {"x", Value()}));
+		REQUIRE(CHECK_COLUMN(result, 4, {"y", Value()}));
+		REQUIRE(CHECK_COLUMN(result, 5, {Value(), "y"}));
+		result = con.Query("SELECT l::VARCHAR FROM main.ranks JOIN main.ranked ON r = id");
+		REQUIRE(CHECK_COLUMN(result, 0, {"high"}));
+		for (auto &type : {"s1.mood", "s2.mood", "s2.pair", "s1.choice"}) {
+			INFO(type);
+			REQUIRE_FAIL(con.Query("DROP TYPE " + string(type)));
+		}
+	}
+	run("USE memory");
+	con.context->RunFunctionInTransaction([&]() {
+		for (auto &type : {QualifiedName("memory", "s1", "mood"), QualifiedName("memory", "s1", "choice")}) {
+			auto &entry = Catalog::GetEntry<TypeCatalogEntry>(*con.context, type);
+			REQUIRE(!TypeVisitor::Contains(entry.user_type, [](const LogicalType &current) {
+				return ExtensionTypeInfo::CatalogOid(current).IsValid();
+			}));
+		}
+	});
 }

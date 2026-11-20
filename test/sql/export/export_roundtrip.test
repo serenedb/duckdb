@@ -1,0 +1,270 @@
+# name: test/sql/export/export_roundtrip.test
+# description: A database that is imported into an empty one, or copied to one, is exported with the same definitions
+# group: [export]
+
+statement ok
+ATTACH ':memory:' AS src
+
+statement ok
+ATTACH ':memory:' AS imported
+
+statement ok
+ATTACH ':memory:' AS copied
+
+statement ok
+USE src
+
+statement ok
+CREATE SCHEMA s1
+
+# a nested schema with the name of the default one
+statement ok
+CREATE SCHEMA s1.main
+
+statement ok
+CREATE SCHEMA s1.main.deep
+
+statement ok
+CREATE SCHEMA "Odd S"
+
+statement ok
+CREATE TYPE mood AS ENUM ('happy', 'it''s')
+
+statement ok
+CREATE TYPE "Odd S"."My T" AS STRUCT(a mood, b INTEGER)
+
+statement ok
+CREATE SEQUENCE used START 5 INCREMENT 2
+
+statement ok
+SELECT nextval('used') FROM range(2)
+
+statement ok
+CREATE SEQUENCE unused START 9
+
+# created past its range, which leaves it exhausted
+statement ok
+CREATE SEQUENCE past MAXVALUE 3 START 5
+
+statement ok
+CREATE SEQUENCE "Odd S"."q s" INCREMENT -1 MINVALUE 1 MAXVALUE 2 START 2 CYCLE
+
+statement ok
+SELECT nextval('"Odd S"."q s"') FROM range(2)
+
+statement ok
+CREATE SEQUENCE s1.main.deep.back START 7
+
+statement ok
+SELECT setval('s1.main.deep.back', 3, false)
+
+statement ok
+CREATE MACRO positive(x) AS x > 0
+
+# a macro that uses another macro, with a name before it
+statement ok
+CREATE MACRO nice(x) AS positive(x) AND x < 100
+
+statement ok
+CREATE MACRO s1.twice(x) AS x * 2
+
+statement ok
+CREATE MACRO listed(n) AS TABLE SELECT i FROM range(n) t(i)
+
+statement ok
+CREATE TABLE parent(id INTEGER PRIMARY KEY, name VARCHAR NOT NULL DEFAULT 'none')
+
+# a table that references another one, with a name before it
+statement ok
+CREATE TABLE child(id BIGINT DEFAULT nextval('used'), parent INTEGER REFERENCES parent(id), n INTEGER CHECK (nice(n)), twice_n INTEGER GENERATED ALWAYS AS (s1.twice(n)))
+
+statement ok
+CREATE TABLE s1.main.typed(m mood, p "Odd S"."My T", u UNION(m mood, n INTEGER), mp MAP(VARCHAR, mood), l mood[], a mood[2])
+
+statement ok
+CREATE TABLE s1.main.deep.t(a INTEGER)
+
+statement ok
+CREATE UNIQUE INDEX by_name ON parent(name, (id + 1))
+
+statement ok
+CREATE VIEW zz AS SELECT id, name FROM parent
+
+# a view that uses another view, with a name before it
+statement ok
+CREATE VIEW aa(x, y) AS SELECT id, upper(name) FROM zz
+
+statement ok
+INSERT INTO parent VALUES (1, 'one'), (2, '')
+
+statement ok
+INSERT INTO parent(id) VALUES (3)
+
+statement ok
+INSERT INTO child(parent, n) VALUES (3, 10), (1, 20)
+
+statement ok
+INSERT INTO s1.main.typed VALUES ('happy', {'a': 'happy', 'b': 1}, NULL, MAP {'k': 'happy'}, ['happy', NULL], ['happy', 'happy'])
+
+statement ok
+INSERT INTO s1.main.deep.t VALUES (42)
+
+statement ok
+COMMENT ON TYPE mood IS 'a type'
+
+statement ok
+COMMENT ON SEQUENCE used IS 'a sequence'
+
+statement ok
+COMMENT ON MACRO positive IS 'a macro'
+
+statement ok
+COMMENT ON MACRO TABLE listed IS 'a table macro'
+
+statement ok
+COMMENT ON TABLE parent IS 'a ''quoted'' comment'
+
+statement ok
+COMMENT ON COLUMN parent.name IS 'a column'
+
+statement ok
+COMMENT ON COLUMN child.twice_n IS 'a generated column'
+
+statement ok
+COMMENT ON INDEX by_name IS 'an index'
+
+statement ok
+COMMENT ON VIEW aa IS 'a view'
+
+statement ok
+COMMENT ON COLUMN aa.y IS 'an aliased view column'
+
+statement ok
+COMMENT ON COLUMN zz.id IS 'a view column'
+
+statement ok
+COMMENT ON TABLE s1.main.deep.t IS 'a nested table'
+
+statement ok
+COMMENT ON COLUMN s1.main.deep.t.a IS 'a nested column'
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_roundtrip_src'
+
+statement ok
+COPY FROM DATABASE src TO copied
+
+statement ok
+USE imported
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/export_roundtrip_src'
+
+statement ok
+DETACH src
+
+foreach db imported copied
+
+statement ok
+USE {db}
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/export_roundtrip_{db}'
+
+query I
+SELECT source.content = result.content
+FROM read_text('{TEST_DIR}/export_roundtrip_src/schema.sql') source, read_text('{TEST_DIR}/export_roundtrip_{db}/schema.sql') result
+----
+true
+
+query II
+SELECT name, comment
+FROM (
+	SELECT table_name AS name, comment FROM duckdb_tables() WHERE database_name = '{db}'
+	UNION ALL SELECT table_name || '.' || column_name, comment FROM duckdb_columns() WHERE database_name = '{db}'
+	UNION ALL SELECT view_name, comment FROM duckdb_views() WHERE database_name = '{db}'
+	UNION ALL SELECT index_name, comment FROM duckdb_indexes() WHERE database_name = '{db}'
+	UNION ALL SELECT sequence_name, comment FROM duckdb_sequences() WHERE database_name = '{db}'
+	UNION ALL SELECT type_name, comment FROM duckdb_types() WHERE database_name = '{db}'
+	UNION ALL SELECT function_name, comment FROM duckdb_functions() WHERE database_name = '{db}'
+)
+WHERE comment IS NOT NULL
+ORDER BY name
+----
+aa	a view
+aa.y	an aliased view column
+by_name	an index
+child.twice_n	a generated column
+listed	a table macro
+mood	a type
+parent	a 'quoted' comment
+parent.name	a column
+positive	a macro
+t	a nested table
+t.a	a nested column
+used	a sequence
+zz.id	a view column
+
+query II
+SELECT x, y FROM aa ORDER BY x
+----
+1	ONE
+2	(empty)
+3	NONE
+
+query IIII
+SELECT id, parent, n, twice_n FROM child ORDER BY id
+----
+9	3	10	20
+11	1	20	40
+
+query IIIIII
+SELECT m, p, u, mp, l, a FROM s1.main.typed
+----
+happy	{'a': happy, 'b': 1}	NULL	{k=happy}	[happy, NULL]	[happy, happy]
+
+query I
+SELECT a FROM s1.main.deep.t
+----
+42
+
+query I
+SELECT count(*) FROM listed(3)
+----
+3
+
+# every sequence goes on where it was
+statement ok
+INSERT INTO child(parent, n) VALUES (2, 30)
+
+query I
+SELECT max(id) FROM child
+----
+13
+
+query III
+SELECT nextval('unused'), nextval('"Odd S"."q s"'), nextval('s1.main.deep.back')
+----
+9	2	3
+
+statement error
+SELECT nextval('past')
+----
+reached maximum value of sequence "past" (3)
+
+statement error
+INSERT INTO child(parent, n) VALUES (1, -1)
+----
+CHECK constraint failed
+
+statement error
+INSERT INTO child(parent, n) VALUES (4, 1)
+----
+Violates foreign key constraint
+
+statement error
+INSERT INTO parent VALUES (1, 'again')
+----
+Duplicate key
+
+endloop

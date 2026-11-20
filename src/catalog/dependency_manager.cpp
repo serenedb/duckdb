@@ -834,12 +834,6 @@ void DependencyManager::OrderDrop(CatalogTransaction transaction, CatalogEntry &
 	order.push_back(entry);
 }
 
-void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context) {
-	auto transaction = catalog.GetCatalogTransaction(context);
-	// Read all the entries visible to this snapshot. Internal entries are not exported
-	ReorderEntries(entries, transaction, false);
-}
-
 void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, VisibilityBound bound) {
 	// Read the entries committed below the checkpoint's bound. A checkpoint writes internal entries too
 	CatalogTransaction transaction(catalog.GetDatabase(), MAX_TRANSACTION_ID, bound);
@@ -1046,6 +1040,22 @@ void DependencyManager::Scan(
 			auto &dependent_entry = *dep;
 			callback(entry, dependent_entry, dependent.Dependent().flags);
 		});
+	}
+}
+
+void DependencyManager::ScanEdges(
+    CatalogTransaction transaction, CatalogEntry &entry, bool subjects,
+    const std::function<void(CatalogEntry &, const DependencyDependentFlags &)> &callback) {
+	if (IsSystemEntry(entry)) {
+		return;
+	}
+	vector<reference<DependencyEntry>> edges;
+	ScanSetInternal(transaction, GetLookupProperties(transaction, entry), subjects,
+	                [&](DependencyEntry &edge) { edges.push_back(edge); });
+	for (auto &edge : edges) {
+		if (auto other = LookupEntry(transaction, edge.get())) {
+			callback(*other, edge.get().Dependent().flags);
+		}
 	}
 }
 
