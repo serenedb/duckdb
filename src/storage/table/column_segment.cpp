@@ -431,19 +431,26 @@ static idx_t TemplatedNullSelection(UnifiedVectorFormat &vdata, SelectionVector 
 	}
 }
 
+static SelectionVector &PrepareScratchSelection(SelectionVector &scratch, idx_t count) {
+	if (scratch.Capacity() < count || scratch.sel_data().use_count() > 1) {
+		scratch.Initialize(MaxValue<idx_t>(count, STANDARD_VECTOR_SIZE));
+	}
+	return scratch;
+}
+
 static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vector, ExpressionFilterState &state,
                                               idx_t scan_count, idx_t &approved_tuple_count) {
 	if (approved_tuple_count == 0) {
 		return 0;
 	}
 	D_ASSERT(state.executor);
-	SelectionVector result_sel(approved_tuple_count);
+	auto &result_sel = PrepareScratchSelection(state.result_scratch, approved_tuple_count);
 	if (scan_count > STANDARD_VECTOR_SIZE) {
 		// scan count is > vector size - split up the vector into multiple chunks
 		idx_t offset = 0;
 		idx_t result_offset = 0;
 		idx_t current_sel_offset = 0;
-		SelectionVector current_sel(approved_tuple_count);
+		auto &current_sel = PrepareScratchSelection(state.chunk_scratch, approved_tuple_count);
 		while (offset < scan_count) {
 			idx_t chunk_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, scan_count - offset);
 			idx_t chunk_end = offset + chunk_count;

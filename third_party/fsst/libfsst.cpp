@@ -17,7 +17,7 @@
 // You can contact the authors via the FSST source repository : https://github.com/cwida/fsst
 #include "libfsst.hpp"
 #include "duckdb/common/unique_ptr.hpp"
-#include "duckdb/common/unordered_set.hpp"
+#include <absl/container/flat_hash_set.h>
 
 namespace libfsst {
 Symbol concat(Symbol a, Symbol b) {
@@ -30,30 +30,21 @@ Symbol concat(Symbol a, Symbol b) {
 }
 }  // namespace libfsst
 
-namespace std {
-template <>
-class hash<libfsst::QSymbol> {
-	public:
-	size_t operator()(const libfsst::QSymbol& q) const {
-		uint64_t k = q.symbol.load_num();
-		const uint64_t m = 0xc6a4a7935bd1e995;
-		const int r = 47;
-		uint64_t h = 0x8445d61a4e774912 ^ (8*m);
-		k *= m;
-		k ^= k >> r;
-		k *= m;
-		h ^= k;
-		h *= m;
-		h ^= h >> r;
-		h *= m;
-		h ^= h >> r;
-		return h;
-	}
-};
-}
-
 namespace libfsst {
 bool isEscapeCode(u16 pos) { return pos < FSST_CODE_BASE; }
+
+bool fsst_hasAVX512() {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+	static const bool has = fsst_avx512Compiled() && [] {
+		__builtin_cpu_init();
+		return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+		       __builtin_cpu_supports("avx512dq");
+	}();
+	return has;
+#else
+	return false;
+#endif
+}
 
 std::ostream& operator<<(std::ostream& out, const Symbol& s) {
 	for (u32 i=0; i<s.length(); i++)
@@ -62,7 +53,7 @@ std::ostream& operator<<(std::ostream& out, const Symbol& s) {
 }
 
 SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, const size_t len[], bool zeroTerminated=false) {
-	SymbolTable *st = new SymbolTable(), *bestTable = new SymbolTable();
+	SymbolTable *st = new SymbolTable();
 	int bestGain = (int) -FSST_SAMPLEMAXSZ; // worst case (everything exception)
 	size_t sampleFrac = 128;
 
@@ -162,23 +153,21 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 
 	auto makeTable = [&](SymbolTable *st, Counters &counters) {
 		// hashmap of c (needed because we can generate duplicate candidates)
-		duckdb::unordered_set<QSymbol> cands;
+		absl::flat_hash_set<QSymbol> cands;
 
 		// artificially make terminater the most frequent symbol so it gets included
 		u16 terminator = st->nSymbols?FSST_CODE_BASE:st->terminator;
 		counters.count1Set(terminator,65535);
 
-		auto addOrInc = [&](duckdb::unordered_set<QSymbol> &cands, Symbol s, u64 count) {
+		auto addOrInc = [&](absl::flat_hash_set<QSymbol> &cands, Symbol s, u64 count) {
 			if (count < (5*sampleFrac)/128) return; // improves both compression speed (less candidates), but also quality!!
 			QSymbol q;
 			q.symbol = s;
 			q.gain = count * s.length();
-			auto it = cands.find(q);
-			if (it != cands.end()) {
-				q.gain += (*it).gain;
-				cands.erase(*it);
+			auto it = cands.insert(q);
+			if (!it.second) {
+				it.first->gain += q.gain;
 			}
-			cands.insert(q);
 		};
 
 		// add candidate symbols based on counted frequency
@@ -192,7 +181,7 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 
 			if (sampleFrac >= 128 || // last round we do not create new (combined) symbols
 				s1.length() == Symbol::maxLength || // symbol cannot be extended
-				s1.val.str[0] == st->terminator) { // multi-byte symbols cannot contain the terminator byte
+				(u8) s1.val.str[0] == st->terminator) { // multi-byte symbols cannot contain the terminator byte
 				continue;
 			}
 
@@ -203,16 +192,19 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 				// create a new symbol
 				Symbol s2 = st->symbols[pos2];
 				Symbol s3 = concat(s1, s2);
-				if (s2.val.str[0] != st->terminator) // multi-byte symbols cannot contain the terminator byte
+				if ((u8) s2.val.str[0] != st->terminator) // multi-byte symbols cannot contain the terminator byte
 					addOrInc(cands, s3, cnt2);
 			}
 		}
 
 		// insert candidates into priority queue (by gain)
-		auto cmpGn = [](const QSymbol& q1, const QSymbol& q2) { return (q1.gain < q2.gain) || (q1.gain == q2.gain && q1.symbol.load_num() > q2.symbol.load_num()); };
-		std::priority_queue<QSymbol,std::vector<QSymbol>,decltype(cmpGn)> pq(cmpGn);
-		for (auto& q : cands)
-			pq.push(q);
+		auto cmpGn = [](const QSymbol& q1, const QSymbol& q2) {
+			if (q1.gain != q2.gain) return q1.gain < q2.gain;
+			if (q1.symbol.load_num() != q2.symbol.load_num()) return q1.symbol.load_num() > q2.symbol.load_num();
+			return q1.symbol.length() < q2.symbol.length();
+		};
+		std::priority_queue<QSymbol,std::vector<QSymbol>,decltype(cmpGn)> pq(
+		    cmpGn, std::vector<QSymbol>(cands.begin(), cands.end()));
 
 		// Create new symbol map using best candidates
 		st->clear();
@@ -224,21 +216,34 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 	};
 
 	u8 bestCounters[512*sizeof(u16)];
+	Symbol bestSymbols[FSST_CODE_MAX-FSST_CODE_BASE];
+	u16 bestNSymbols = 0;
 #ifdef NONOPT_FSST
 	for(size_t frac : {127, 127, 127, 127, 127, 127, 127, 127, 127, 128}) {
 		sampleFrac = frac;
 #else
 	for(sampleFrac=8; true; sampleFrac += 30) {
 #endif
-		memset(&counters, 0, sizeof(Counters));
+		if (sampleFrac < 128) {
+			memset(&counters, 0, sizeof(Counters));
+		} else {
+			counters.clear1();
+		}
 		long gain = compressCount(st, counters);
 		if (gain >= bestGain) { // a new best solution!
 			counters.backup1(bestCounters);
-			*bestTable = *st; bestGain = gain;
+			bestNSymbols = st->nSymbols;
+			memcpy(bestSymbols, st->symbols+FSST_CODE_BASE, bestNSymbols*sizeof(Symbol));
+			bestGain = gain;
 		}
 		if (sampleFrac >= 128) break; // we do 5 rounds (sampleFrac=8,38,68,98,128)
 		makeTable(st, counters);
 	}
+	SymbolTable *bestTable = new SymbolTable();
+	bestTable->zeroTerminated = st->zeroTerminated;
+	bestTable->terminator = st->terminator;
+	bestTable->nSymbols = bestNSymbols;
+	memcpy(bestTable->symbols+FSST_CODE_BASE, bestSymbols, bestNSymbols*sizeof(Symbol));
 	delete st;
 	counters.restore1(bestCounters);
 	makeTable(bestTable, counters);
@@ -489,8 +494,36 @@ extern "C" u32 duckdb_fsst_import(duckdb_fsst_decoder_t *decoder, const u8 *buf,
 }
 
 // runtime check for simd
-inline size_t _compressImpl(Encoder *e, size_t nlines, size_t lenIn[], u8 *strIn[], size_t size, u8 *output, size_t *lenOut, u8 *strOut[], bool noSuffixOpt, bool avoidBranch, int) {
-	return compressBulk(*e->symbolTable, nlines, lenIn, strIn, size, output, lenOut, strOut, noSuffixOpt, avoidBranch);
+static constexpr size_t FSST_SIMD_MAX_LINE = 511;
+
+inline size_t _compressImpl(Encoder *e, size_t nlines, size_t lenIn[], u8 *strIn[], size_t size, u8 *output, size_t *lenOut, u8 *strOut[], bool noSuffixOpt, bool avoidBranch, int simd) {
+	if (!simd || !fsst_hasAVX512()) {
+		return compressBulk(*e->symbolTable, nlines, lenIn, strIn, size, output, lenOut, strOut, noSuffixOpt, avoidBranch);
+	}
+	size_t done = 0;
+	u8 *out = output;
+	while (done < nlines) {
+		const bool fits = lenIn[done] <= FSST_SIMD_MAX_LINE;
+		size_t end = done + 1;
+		while (end < nlines && (lenIn[end] <= FSST_SIMD_MAX_LINE) == fits) {
+			end++;
+		}
+		const size_t count = end - done;
+		const size_t budget = size - (size_t) (out - output);
+		const size_t compressed =
+		    fits ? compressSIMD(*e->symbolTable, e->simdbuf, count, lenIn + done, strIn + done, budget, out,
+		                        lenOut + done, strOut + done, simd)
+		         : compressBulk(*e->symbolTable, count, lenIn + done, strIn + done, budget, out, lenOut + done,
+		                        strOut + done, noSuffixOpt, avoidBranch);
+		if (compressed > 0) {
+			out = strOut[done + compressed - 1] + lenOut[done + compressed - 1];
+		}
+		done += compressed;
+		if (compressed < count) {
+			break;
+		}
+	}
+	return done;
 }
 size_t compressImpl(Encoder *e, size_t nlines, size_t lenIn[], u8 *strIn[], size_t size, u8 *output, size_t *lenOut, u8 *strOut[], bool noSuffixOpt, bool avoidBranch, int simd) {
 	return _compressImpl(e, nlines, lenIn, strIn, size, output, lenOut, strOut, noSuffixOpt, avoidBranch, simd);
@@ -517,7 +550,7 @@ using namespace libfsst;
 // the main compression function (everything automatic)
 extern "C" size_t duckdb_fsst_compress(duckdb_fsst_encoder_t *encoder, size_t nlines, size_t lenIn[], u8 *strIn[], size_t size, u8 *output, size_t *lenOut, u8 *strOut[]) {
 	// to be faster than scalar, simd needs 64 lines or more of length >=12; or fewer lines, but big ones (totLen > 32KB)
-	size_t totLen = std::accumulate(lenIn, lenIn+nlines, 0);
+	size_t totLen = std::accumulate(lenIn, lenIn+nlines, (size_t) 0);
 	int simd = totLen > nlines*12 && (nlines > 64 || totLen > (size_t) 1<<15);
 	return _compressAuto((Encoder*) encoder, nlines, lenIn, strIn, size, output, lenOut, strOut, 3*simd);
 }

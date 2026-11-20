@@ -18,6 +18,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/planner/filter/zonemap_checker.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
@@ -234,6 +235,7 @@ static void InitializeExecutor(Context &context, const Expression &expression, E
 
 ExpressionFilterState::ExpressionFilterState(Context &context, const Expression &expression) {
 	fast_executor = ExpressionFilterExecutor::TryCreate(expression);
+	zonemap_checker = ZonemapChecker::Compile(expression);
 	InitializeExecutor(context, expression, *this);
 	can_throw = expression.CanThrow();
 	const auto properties = GetCacheProperties(expression);
