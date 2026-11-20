@@ -55,7 +55,9 @@ class SchemaScanFilters;
 
 class AttachedDatabase;
 class ClientContext;
+class ColumnDefinition;
 class Context;
+class StorageManager;
 class Transaction;
 
 class AggregateFunctionCatalogEntry;
@@ -156,6 +158,9 @@ public:
 	}
 	virtual void LogSequenceValue(const SequenceValue &value) {
 	}
+	virtual bool VerifyColumnCompression(ClientContext &context, optional_ptr<StorageManager> storage_manager,
+	                                     const CreateTableInfo &info, const ColumnDefinition &column,
+	                                     const LogicalType &type) const;
 
 	virtual void Initialize(bool load_builtin) = 0;
 	virtual void Initialize(optional_ptr<ClientContext> context, bool load_builtin);

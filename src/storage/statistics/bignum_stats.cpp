@@ -363,6 +363,15 @@ FilterPropagateResult BignumStats::CheckZonemap(const BaseStatistics &stats, Exp
 	return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 }
 
+FilterPropagateResult BignumStats::CheckZonemap(const BaseStatistics &stats, ExpressionType comparison_type,
+                                                string_t constant) {
+	if (!HasMinMax(stats)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	auto &data = GetDataUnsafe(stats);
+	return CheckZonemapBound(data.min, data.max, comparison_type, constant);
+}
+
 void BignumStats::Serialize(const BaseStatistics &stats, Serializer &serializer) {
 	auto &data = GetDataUnsafe(stats);
 	serializer.WriteProperty(200, "has_min", data.has_min);

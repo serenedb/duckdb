@@ -171,8 +171,10 @@ public:
 	}
 	void AlignCurrentOffset() {
 		auto &offset = GetCurrentOffset();
-		offset = UnsafeNumericCast<page_offset_t>(
+		auto aligned = UnsafeNumericCast<page_offset_t>(
 		    AlignValue<idx_t, sizeof(string_length_t)>(UnsafeNumericCast<idx_t>(offset)));
+		memset(BufferHandleMutable().GetDataMutable() + offset, 0, aligned - offset);
+		offset = aligned;
 	}
 	BufferHandle &BufferHandleMutable() {
 		if (!buffer_index.IsValid()) {

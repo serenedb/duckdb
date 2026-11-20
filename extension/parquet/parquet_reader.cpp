@@ -2334,11 +2334,15 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		idx_t column_chunk_idx;
 		reference<ColumnReader> reader;
 		reference<const TableFilter> filter;
+		reference<TableFilterState> filter_state;
 	};
 	vector<PageIndexFilterColumn> filter_columns;
 	idx_t column_index_begin = NumericLimits<idx_t>::Maximum();
 	idx_t column_index_end = 0;
 	for (auto &scan_filter : state.scan_filters) {
+		if (!scan_filter.filter_state) {
+			continue;
+		}
 		auto &column_reader = state.GetColumnReader(MultiFileLocalIndex(scan_filter.filter_idx));
 		if (column_reader.IsSkipped() || column_reader.Schema().schema_type != ParquetColumnSchemaType::COLUMN ||
 		    column_reader.Type().IsNested() || column_reader.MaxRepeat() != 0 ||
@@ -2357,7 +2361,7 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		const auto begin = NumericCast<idx_t>(column_chunk.column_index_offset);
 		column_index_begin = MinValue(column_index_begin, begin);
 		column_index_end = MaxValue(column_index_end, begin + NumericCast<idx_t>(column_chunk.column_index_length));
-		filter_columns.push_back({column_chunk_idx, column_reader, scan_filter.filter});
+		filter_columns.push_back({column_chunk_idx, column_reader, scan_filter.filter, *scan_filter.filter_state});
 	}
 	if (filter_columns.empty() && lookup_ranges.empty()) {
 		return;
@@ -2420,8 +2424,9 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 		if (column_chunk.__isset.meta_data && column_chunk.meta_data.__isset.statistics) {
 			can_have_nan = ParquetStatisticsUtils::CanHaveNaN(column_chunk.meta_data.statistics, can_have_nan);
 		}
-		ParquetPageIndexUtils::FilterPages(context, column_reader.Schema(), column_index, filter_column.filter.get(),
-		                                   parquet_options, can_have_nan, page_may_match[i]);
+		ParquetPageIndexUtils::FilterPages(column_reader.Schema(), column_index, filter_column.filter,
+		                                   filter_column.filter_state, parquet_options, can_have_nan,
+		                                   page_may_match[i]);
 		for (auto may_match : page_may_match[i]) {
 			any_page_pruned = any_page_pruned || !may_match;
 		}

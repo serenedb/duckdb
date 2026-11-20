@@ -269,6 +269,8 @@ AlterTableInfo:
     - AlterType
     - AddOrDropDefault
     - AddDefault
+    - SetCompressionDefault
+    - SetCompressionCodec
     - RenameColumn
     - RenameAlter
     - AddConstraint

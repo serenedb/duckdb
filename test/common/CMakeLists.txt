@@ -23,7 +23,9 @@ add_library_unity(
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
   test_shared_child_vector.cpp
+  test_compression_type.cpp
   test_expression_filter_selection.cpp
+  test_zonemap_checker.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
@@ -104,6 +106,7 @@ add_library_unity(
 
 # Keep platform semaphore headers separate from DuckDB using-directives.
 target_sources(test_common PRIVATE test_concurrentqueue.cpp)
+target_sources(test_common PRIVATE test_libfsst.cpp test_libfsst12.cpp)
 
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_common>
