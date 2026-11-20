@@ -1,6 +1,7 @@
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
@@ -12,8 +13,10 @@
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/statement/alter_statement.hpp"
+#include "duckdb/parser/statement/copy_database_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/execution/operator/persistent/physical_export.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
@@ -31,6 +34,12 @@
 #include "duckdb/common/enums/current_transaction_state.hpp"
 
 namespace duckdb {
+
+static Parser RenderedSQLParser(ClientContext &context) {
+	auto options = ParserOptions::Builtin();
+	options.grammar = CompiledGrammar::Get(context);
+	return Parser(options);
+}
 
 enum class PreprocessingTransactionHandling : uint8_t {
 	// Not in a transaction and should wrap in an implicit BEGIN/COMMIT
@@ -196,7 +205,7 @@ void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) cons
 
 static unique_ptr<ParsedExpression> NextvalOf(const Identifier &sequence) {
 	vector<unique_ptr<ParsedExpression>> arguments;
-	arguments.push_back(ConstantExpression::String(QualifiedName(sequence).ToString()));
+	arguments.push_back(ConstantExpression::String(Binder::SequenceText(QualifiedName(sequence))));
 	return make_uniq<FunctionExpression>(Identifier("nextval"), std::move(arguments));
 }
 
@@ -264,6 +273,59 @@ void StatementPreprocessor::ResolveAddColumn(MultiStatement &multi_statement) co
 	}
 }
 
+void StatementPreprocessor::ExpandCopyDatabase(vector<unique_ptr<SQLStatement>> &statements) const {
+	vector<unique_ptr<SQLStatement>> expanded;
+	for (auto &statement : statements) {
+		expanded.push_back(std::move(statement));
+		if (expanded.back()->type != StatementType::COPY_DATABASE_STATEMENT) {
+			continue;
+		}
+		auto &copy = expanded.back()->Cast<CopyDatabaseStatement>();
+		if (copy.copy_type != CopyDatabaseType::COPY_SCHEMA) {
+			continue;
+		}
+		auto &source = Catalog::GetCatalog(context, copy.from_database);
+		auto &target = Catalog::GetCatalog(context, copy.to_database).GetName();
+		auto transaction = source.GetCatalogTransaction(context);
+		for (auto &entry : PhysicalExport::GetNaiveExportOrder(context, source)) {
+			if (entry.get().type == CatalogType::SEQUENCE_ENTRY) {
+				auto owner = source.OwnerOf(transaction, entry);
+				if (!owner || owner->type != CatalogType::TABLE_ENTRY) {
+					continue;
+				}
+				auto &table = owner->Cast<TableCatalogEntry>();
+				auto column = PhysicalExport::OwningColumn(transaction, table, entry);
+				if (!column) {
+					continue;
+				}
+				auto ownership = make_uniq<ChangeOwnershipInfo>(
+				    CatalogType::SEQUENCE_ENTRY,
+				    AlterEntryData(
+				        QualifiedName::FromCatalogSchema(target, entry.get().ParentSchemaPath(), entry.get().name),
+				        OnEntryNotFound::THROW_EXCEPTION),
+				    Identifier(), Identifier());
+				ownership->owner_path = {table.name, column->Name()};
+				auto alter = make_uniq<AlterStatement>();
+				alter->info = std::move(ownership);
+				alter->query = alter->ToString();
+				expanded.push_back(std::move(alter));
+				continue;
+			}
+			if (entry.get().type != CatalogType::INDEX_ENTRY) {
+				continue;
+			}
+			auto info = entry.get().GetInfo(transaction);
+			info->SetQualifiedName(info->GetQualifiedName().WithCatalog(target));
+			auto parser = RenderedSQLParser(context);
+			parser.ParseQuery(info->ToString());
+			for (auto &index : parser.statements) {
+				expanded.push_back(std::move(index));
+			}
+		}
+	}
+	statements = std::move(expanded);
+}
+
 vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_ptr<SQLStatement> statement) const {
 	// Try reparsing
 	const auto info = statement->Cast<PragmaStatement>().info->Copy();
@@ -274,7 +336,7 @@ vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_
 		// Needs reparsing
 		FunctionParameters parameters {bound_info->parameters, bound_info->named_parameters};
 		const auto query_to_reparse = bound_info->function.query(context, parameters);
-		Parser parser(context);
+		auto parser = RenderedSQLParser(context);
 		parser.ParseQuery(query_to_reparse);
 		return std::move(parser.statements);
 	}
@@ -288,7 +350,8 @@ void StatementPreprocessor::Preprocess(ClientContextLock &lock, vector<unique_pt
 	// Quick check: do we need preprocessing at all?
 	bool needs_preprocessing = false;
 	for (auto &stmt : statements) {
-		if (stmt->type == StatementType::PRAGMA_STATEMENT || stmt->type == StatementType::MULTI_STATEMENT) {
+		if (stmt->type == StatementType::PRAGMA_STATEMENT || stmt->type == StatementType::MULTI_STATEMENT ||
+		    stmt->type == StatementType::COPY_DATABASE_STATEMENT) {
 			needs_preprocessing = true;
 			break;
 		}
@@ -315,8 +378,17 @@ void StatementPreprocessor::PreprocessInternal(ClientContextLock &lock, vector<u
 		switch (statements[i]->type) {
 		case StatementType::PRAGMA_STATEMENT: {
 			auto reparsed_statements = TryReparsePragma(std::move(statements[i]));
+			ExpandCopyDatabase(reparsed_statements);
 			const auto handling = GetTransactionHandling(reparsed_statements, full_transaction_state);
 			AddStatements(reparsed_statements, handling, new_statements);
+			break;
+		}
+		case StatementType::COPY_DATABASE_STATEMENT: {
+			vector<unique_ptr<SQLStatement>> expanded;
+			expanded.push_back(std::move(statements[i]));
+			ExpandCopyDatabase(expanded);
+			const auto handling = GetTransactionHandling(expanded, full_transaction_state, !wrap_multi);
+			AddStatements(expanded, handling, new_statements);
 			break;
 		}
 		case StatementType::MULTI_STATEMENT: {

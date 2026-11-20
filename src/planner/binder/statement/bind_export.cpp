@@ -103,7 +103,12 @@ void ReorderTableEntries(catalog_entry_vector_t &tables) {
 	while (!unordered.empty()) {
 		// Now we will start moving tables that have foreign key constraints
 		// if the tables they reference are already moved
+		const auto remaining = unordered.size();
 		ScanForeignKeyTable(ordered, unordered, false);
+		if (unordered.size() == remaining) {
+			ordered.insert(ordered.end(), unordered.begin(), unordered.end());
+			break;
+		}
 	}
 	tables = ordered;
 }
@@ -156,7 +161,11 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	result.names = {"Success"};
 
 	// bind copy options
+	const bool header_given = stmt.info->parsed_options.contains("header") || stmt.info->options.contains("header");
 	BindCopyOptions(*stmt.info);
+	if (!header_given && stmt.info->format == "csv") {
+		stmt.info->options["header"] = {Value::INTEGER(1)};
+	}
 
 	// lookup the format in the catalog
 	auto &copy_function = Catalog::GetEntry<CopyFunctionCatalogEntry>(
@@ -171,12 +180,12 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	catalog_entry_vector_t tables;
 	auto schemas = Catalog::GetSchemas(context, catalog);
 	for (auto &schema : schemas) {
-		auto &schema_entry = schema.get();
-		if (schema_entry.ParentCatalog().IsTemporaryCatalog()) {
+		auto &schema_catalog = schema.get().ParentCatalog();
+		if (schema_catalog.IsSystemCatalog() || schema_catalog.IsTemporaryCatalog()) {
 			continue;
 		}
 		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
-			if (entry.type == CatalogType::TABLE_ENTRY) {
+			if (entry.type == CatalogType::TABLE_ENTRY && !entry.internal) {
 				tables.push_back(entry.Cast<TableCatalogEntry>());
 			}
 		});
@@ -246,7 +255,9 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			}
 		}
 		for (auto &col : table.GetColumns().Physical()) {
-			select_list.emplace_back(std::make_pair(col.Name(), col.Type()));
+			if (!col.Generated()) {
+				select_list.emplace_back(std::make_pair(col.Name(), col.Type()));
+			}
 		}
 
 		ExportedTableData exported_data;

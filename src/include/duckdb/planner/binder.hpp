@@ -305,6 +305,7 @@ public:
 	                                 const IdentifierEquality &equals);
 	static Identifier FreeSequenceName(CatalogTransaction transaction, SchemaCatalogEntry &schema,
 	                                   const Identifier &table, const Identifier &column);
+	static string SequenceText(const QualifiedName &name);
 	//! Returns the correlated-column scope name for a given event type ("new" for INSERT, "old" for DELETE).
 	static string RowScopeName(TriggerEventType event_type);
 
@@ -835,6 +836,8 @@ private:
 	shared_ptr<Binder> CreateBinderWithSearchPath(const Identifier &catalog_name, const Identifier &schema_name);
 	static unique_ptr<ParsedExpression> QualifyTableExpression(ClientContext &context, const TableCatalogEntry &table,
 	                                                           unique_ptr<ParsedExpression> expression);
+	static void RerootTableExpressions(ClientContext &context, CreateTableInfo &info, const Identifier &source,
+	                                   const Identifier &target);
 
 	bool DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_ptr<LogicalOperator> &root);
 

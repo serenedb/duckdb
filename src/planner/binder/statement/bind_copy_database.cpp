@@ -3,6 +3,7 @@
 #include "duckdb/parser/statement/copy_database_statement.hpp"
 #include "duckdb/catalog/catalog_entry/list.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_sequence_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/operator/logical_copy_database.hpp"
 #include "duckdb/execution/operator/persistent/physical_export.hpp"
@@ -24,12 +25,13 @@ namespace duckdb {
 
 unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_database,
                                                            const Identifier &target_database_name) {
-	catalog_entry_vector_t catalog_entries;
-	catalog_entries = PhysicalExport::GetNaiveExportOrder(context, from_database);
-
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	for (auto &entry : catalog_entries) {
+		if (entry.get().type == CatalogType::JOB_ENTRY || entry.get().type == CatalogType::INDEX_ENTRY) {
+			continue;
+		}
 		auto create_info = entry.get().GetInfo();
+		create_info->permissions = entry.get().permissions;
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
@@ -37,12 +39,18 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		// Update all the dependencies of the entry to point to the newly created entries on the target database
 		LogicalDependencyList altered_dependencies;
 		for (auto &dep : create_info->dependencies.Set()) {
+			if (dep.owned_by) {
+				continue;
+			}
 			auto altered_dep = dep;
 			altered_dep.catalog = target_database_name;
 			altered_dependencies.AddDependency(altered_dep);
 		}
 		create_info->dependencies = altered_dependencies;
 		create_info->on_conflict = on_conflict;
+		if (create_info->type == CatalogType::SEQUENCE_ENTRY) {
+			create_info->Cast<CreateSequenceInfo>().owner_column.SetInvalid();
+		}
 		info->entries.push_back(std::move(create_info));
 	}
 
@@ -53,9 +61,9 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
                                                          const Identifier &target_database_name) {
 	auto source_schemas = source_catalog.GetSchemas(context);
 
-	// We can just use ExtractEntries here because the order doesn't matter
 	ExportEntries entries;
 	PhysicalExport::ExtractEntries(context, source_schemas, entries);
+	ReorderTableEntries(entries.tables);
 
 	vector<unique_ptr<LogicalOperator>> insert_nodes;
 	for (auto &table_ref : entries.tables) {
@@ -73,7 +81,11 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 		auto select_node = make_uniq<SelectNode>();
 		auto &select_list = select_node->select_list;
 		for (auto &col : table.GetColumns().Physical()) {
+			if (col.Generated()) {
+				continue;
+			}
 			select_list.push_back(make_uniq<ColumnRefExpression>(col.Name(), table.name));
+			insert_node.columns.push_back(col.Name());
 		}
 
 		select_node->from_table = std::move(from_tbl);

@@ -128,7 +128,7 @@ DependencyInfo DependencyInfo::FromDependent(DependencyEntry &dep) {
 
 // ----------- DEPENDENCY_MANAGER -----------
 
-bool DependencyManager::IsSystemEntry(CatalogEntry &entry) const {
+bool DependencyManager::IsSystemEntry(const CatalogEntry &entry) const {
 	if (entry.internal) {
 		return true;
 	}
@@ -972,33 +972,40 @@ void DependencyManager::OrderDrop(CatalogTransaction transaction, CatalogEntry &
 	order.push_back(entry);
 }
 
-void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context) {
+void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context,
+                                       const created_by_owner_t &created_by_owner) {
 	auto transaction = catalog.GetCatalogTransaction(context);
 	// Read all the entries visible to this snapshot. Internal entries are not exported
-	ReorderEntries(entries, transaction, false);
+	ReorderEntries(entries, transaction, false, created_by_owner);
 }
 
 void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries) {
 	// Read all committed entries. A checkpoint writes internal entries too
 	CatalogTransaction transaction(catalog.GetDatabase(), MAX_COMMIT_ID, VisibilityBound::Before(MAX_COMMIT_ID));
-	ReorderEntries(entries, transaction, true);
+	ReorderEntries(entries, transaction, true, nullptr);
 }
 
 void DependencyManager::ReorderEntry(CatalogTransaction transaction, CatalogEntry &entry, catalog_entry_set_t &visited,
-                                     catalog_entry_vector_t &order, bool allow_internal) {
+                                     catalog_entry_vector_t &order, bool allow_internal,
+                                     const created_by_owner_t &created_by_owner) {
 	auto &catalog_entry = *LookupEntry(transaction, entry);
 	if (visited.count(catalog_entry) || (!allow_internal && catalog_entry.internal)) {
 		// Already seen and ordered appropriately
 		return;
 	}
 	visited.insert(catalog_entry);
+	if (created_by_owner && created_by_owner(catalog_entry)) {
+		if (auto owner = OwnerOf(transaction, catalog_entry)) {
+			ReorderEntry(transaction, *owner, visited, order, allow_internal, created_by_owner);
+		}
+	}
 
 	// Check if there are any entries that this entry depends on, those are written first
 	catalog_entry_vector_t dependents;
 	auto info = GetLookupProperties(transaction, entry);
 	ScanSubjects(transaction, info, [&](DependencyEntry &dep) { dependents.push_back(dep); });
 	for (auto &dep : dependents) {
-		ReorderEntry(transaction, dep, visited, order, allow_internal);
+		ReorderEntry(transaction, dep, visited, order, allow_internal, created_by_owner);
 	}
 
 	// Then write the entry
@@ -1006,11 +1013,11 @@ void DependencyManager::ReorderEntry(CatalogTransaction transaction, CatalogEntr
 }
 
 void DependencyManager::ReorderEntries(catalog_entry_vector_t &entries, CatalogTransaction transaction,
-                                       bool allow_internal) {
+                                       bool allow_internal, const created_by_owner_t &created_by_owner) {
 	catalog_entry_vector_t reordered;
 	catalog_entry_set_t visited;
 	for (auto &entry : entries) {
-		ReorderEntry(transaction, entry, visited, reordered, allow_internal);
+		ReorderEntry(transaction, entry, visited, reordered, allow_internal, created_by_owner);
 	}
 	// If this would fail, that means there are more entries that we somehow reached through the dependency manager
 	// but those entries should not actually be visible to this transaction
@@ -1247,7 +1254,7 @@ void DependencyManager::Scan(
 	}
 }
 
-catalog_entry_vector_t DependencyManager::OwnedEntries(CatalogTransaction transaction, CatalogEntry &owner) {
+catalog_entry_vector_t DependencyManager::OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner) {
 	catalog_entry_vector_t result;
 	if (IsSystemEntry(owner)) {
 		return result;
