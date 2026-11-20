@@ -1,5 +1,5 @@
 # name: test/sql/export/export_exhausted_sequence.test
-# description: EXPORT DATABASE writes an exhausted sequence with an out-of-range START, which IMPORT DATABASE accepts
+# description: IMPORT DATABASE restores the START and the state of a sequence, also of an exhausted one
 # group: [export]
 
 # a non-cycling sequence can be created past its range, which leaves it exhausted, as after it returned its last value
@@ -71,14 +71,23 @@ CREATE SEQUENCE live MAXVALUE 100
 statement ok
 SELECT nextval('live') FROM range(3)
 
+# a sequence that was created past its range and never returned a value
+statement ok
+CREATE SEQUENCE past MAXVALUE 3 START 5
+
 statement ok
 EXPORT DATABASE '{TEST_DIR}/export_exhausted_sequence'
 
-# the exhausted ascending sequence is written with a START past its maximum
-query I
-SELECT contains(content, 'CREATE SEQUENCE up INCREMENT BY 1 MINVALUE 1 MAXVALUE 3 START 4 NO CYCLE;') FROM read_text('{TEST_DIR}/export_exhausted_sequence/schema.sql')
+# an exhausted sequence keeps its START, and is set to its last value
+query II
+SELECT contains(content, 'CREATE SEQUENCE up INCREMENT BY 1 MINVALUE 1 MAXVALUE 3 START 1 NO CYCLE;'), contains(content, 'SELECT setval(''main.up'', 3, true);') FROM read_text('{TEST_DIR}/export_exhausted_sequence/schema.sql')
 ----
-true
+true	true
+
+query II
+SELECT contains(content, 'CREATE SEQUENCE past INCREMENT BY 1 MINVALUE 1 MAXVALUE 3 START 3 NO CYCLE;'), contains(content, 'SELECT setval(''main.past'', 3, true);') FROM read_text('{TEST_DIR}/export_exhausted_sequence/schema.sql')
+----
+true	true
 
 statement ok
 ROLLBACK
@@ -101,6 +110,11 @@ statement error
 SELECT nextval('s2."my seq"')
 ----
 reached maximum value of sequence "my seq" (2)
+
+statement error
+SELECT nextval('past')
+----
+reached maximum value of sequence "past" (3)
 
 # the sequence that still had values continues where it was
 query I
