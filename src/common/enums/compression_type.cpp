@@ -28,6 +28,15 @@ struct CompressionMethodRequirements {
 
 CompressionAvailabilityResult CompressionTypeIsAvailable(CompressionType compression_type,
                                                          optional_ptr<StorageManager> storage_manager) {
+	StorageVersion current_storage_version = StorageVersion::INVALID;
+	if (storage_manager && storage_manager->HasStorageVersion()) {
+		current_storage_version = storage_manager->GetStorageVersion();
+	}
+	return CompressionTypeIsAvailable(compression_type, current_storage_version);
+}
+
+CompressionAvailabilityResult CompressionTypeIsAvailable(CompressionType compression_type,
+                                                         StorageVersion current_storage_version) {
 	//! Max storage compatibility
 	// if minimum version is StorageVersion::INVALID, this is an indication that the
 	// compression method is deprecated (e.g. chimp and patas)
@@ -43,10 +52,6 @@ CompressionAvailabilityResult CompressionTypeIsAvailable(CompressionType compres
 	     {CompressionType::COMPRESSION_PFOR_DELTA, NextDuckDBStorageVersion(StorageVersion::DUCKDB_LATEST),
 	      StorageVersion::INVALID}});
 
-	StorageVersion current_storage_version = StorageVersion::INVALID;
-	if (storage_manager && storage_manager->HasStorageVersion()) {
-		current_storage_version = storage_manager->GetStorageVersion();
-	}
 	for (auto &candidate : candidates) {
 		auto &type = candidate.type;
 		if (type != compression_type) {
@@ -116,6 +121,40 @@ string CompressionTypeToString(CompressionType type) {
 		return "DICT_FSST";
 	case CompressionType::COMPRESSION_EMPTY:
 		return "Empty Validity";
+	case CompressionType::COMPRESSION_DICT_LZ4:
+		return "DICT_LZ4";
+	case CompressionType::COMPRESSION_DICT_ZSTD:
+		return "DICT_ZSTD";
+	case CompressionType::COMPRESSION_LZ4:
+		return "LZ4";
+	case CompressionType::COMPRESSION_DICT_ZXC:
+		return "DICT_ZXC";
+	case CompressionType::COMPRESSION_ZXC:
+		return "ZXC";
+	case CompressionType::COMPRESSION_COL_DICT_FSST_PLUS:
+		return "DICT_FSST_PLUS";
+	case CompressionType::COMPRESSION_COL_FSST_PLUS:
+		return "FSST_PLUS";
+	case CompressionType::COMPRESSION_COL_DICT_ONPAIR:
+		return "DICT_ONPAIR";
+	case CompressionType::COMPRESSION_COL_ONPAIR:
+		return "ONPAIR";
+	case CompressionType::COMPRESSION_COL_DICT_FSST12:
+		return "DICT_FSST12";
+	case CompressionType::COMPRESSION_COL_FSST12:
+		return "FSST12";
+	case CompressionType::COMPRESSION_COL_DELTA:
+		return "DELTA";
+	case CompressionType::COMPRESSION_COL_DICT:
+		return "DICT";
+	case CompressionType::COMPRESSION_COL_DELTA_LZ4:
+		return "DELTA_LZ4";
+	case CompressionType::COMPRESSION_COL_RLE_LZ4:
+		return "RLE_LZ4";
+	case CompressionType::COMPRESSION_COL_DELTA_ZSTD:
+		return "DELTA_ZSTD";
+	case CompressionType::COMPRESSION_COL_RLE_ZSTD:
+		return "RLE_ZSTD";
 	default:
 		throw InternalException("Unrecognized compression type!");
 	}
