@@ -55,6 +55,7 @@ DatabaseModificationType AlterInfo::GetModifications() const {
 	case AlterTableType::RENAME_COLUMN:
 	case AlterTableType::RENAME_TABLE:
 	case AlterTableType::SET_DEFAULT:
+	case AlterTableType::SET_COLUMN_COMPRESSION:
 	case AlterTableType::DROP_NOT_NULL:
 	case AlterTableType::SET_COLUMN_COMMENT:
 	case AlterTableType::RENAME_CONSTRAINT:
