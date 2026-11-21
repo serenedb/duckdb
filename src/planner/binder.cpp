@@ -356,6 +356,14 @@ const RoleAccess &Binder::AccessOf(idx_t role) {
 	return entry.first->second;
 }
 
+vector<pair<idx_t, uint64_t>> Binder::CheckedRoleFingerprints() const {
+	vector<pair<idx_t, uint64_t>> result;
+	for (auto &entry : global_binder_state->role_access) {
+		result.emplace_back(entry.first, entry.second.fingerprint);
+	}
+	return result;
+}
+
 const RoleAccess &Binder::FunctionBodyRole(optional_idx owner) {
 	return owner.IsValid() ? AccessOf(owner.GetIndex()) : CurrentRole();
 }
@@ -547,7 +555,9 @@ void Binder::RequireResolvedTypeUsage(optional_ptr<const LogicalDependencyList> 
 		if (entry.type != CatalogType::TYPE_ENTRY || IsUnowned(entry) || !checked.insert(entry).second) {
 			return;
 		}
-		RequireEntryPrivilege(role, entry, AclMode::Usage);
+		if (!Allowed(role, entry, AclMode::Usage)) {
+			ThrowPermissionDenied(entry);
+		}
 	};
 	if (dependencies) {
 		for (auto &dependency : dependencies->Set()) {
