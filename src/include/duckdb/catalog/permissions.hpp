@@ -81,8 +81,8 @@ DUCKDB_API void Require(const RelationNeed &need);
 DUCKDB_API void RequireSuperuser(const RoleAccess &role);
 DUCKDB_API void RequireDatabasePrivilege(ClientContext &context, const RoleAccess &role, const Identifier &database,
                                          AclMode need);
-DUCKDB_API void RequireForeignDataWrapperUsage(ClientContext &context, const RoleAccess &role,
-                                               const Identifier &database, std::string_view wrapper);
+DUCKDB_API void RequireForeignDataWrapperUsage(ClientContext &context, const RoleAccess &role, Catalog &catalog,
+                                               std::string_view wrapper);
 DUCKDB_API void RequireUserSchema(const SchemaCatalogEntry &schema, const Identifier &name);
 DUCKDB_API void RequireTypeUsage(ClientContext &context, const RoleAccess &role, const LogicalType &type,
                                  Catalog &catalog);
