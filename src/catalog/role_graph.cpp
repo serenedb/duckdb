@@ -2,8 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/role_entry.hpp"
-#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+#include "duckdb/catalog/column_acls.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/config.hpp"
@@ -88,8 +87,8 @@ static AclMode CapabilityModes(const RoleAccess &access, CatalogType type) {
 	return modes;
 }
 
-static bool Allows(const RoleAccess &access, std::span<const AclItem> stored, CatalogType type, AclMode need,
-                   bool any) {
+static bool Allows(const RoleAccess &access, std::span<const AclItem> stored, bool uses_default, AclMode defaults,
+                   CatalogType type, AclMode need, bool any) {
 	if (need == AclMode::NoRights) {
 		return false;
 	}
@@ -97,8 +96,8 @@ static bool Allows(const RoleAccess &access, std::span<const AclItem> stored, Ca
 		return any ? (have & need) != AclMode::NoRights : (have & need) == need;
 	};
 	AclMode have = CapabilityModes(access, type);
-	if (stored.empty()) {
-		return done(have | ObjectKindOf(type).public_privileges);
+	if (uses_default) {
+		return done(have | defaults);
 	}
 	if (done(have)) {
 		return true;
@@ -115,15 +114,23 @@ static bool Allows(const RoleAccess &access, std::span<const AclItem> stored, Ca
 }
 
 bool RoleAccess::Can(CatalogType type, std::span<const AclItem> acl, AclMode need) const {
-	return Allows(*this, acl, type, need, false);
+	return Allows(*this, acl, acl.empty(), ObjectKindOf(type).public_privileges, type, need, false);
+}
+
+static AclMode DefaultModes(const RoleAccess &access, CatalogType type, const Permissions &permissions) {
+	auto &kind = ObjectKindOf(type);
+	return permissions.UsesDefaultAcl() && access.Owns(permissions.owner) ? kind.privileges | kind.public_privileges
+	                                                                      : kind.public_privileges;
 }
 
 bool RoleAccess::Can(CatalogType type, const Permissions &permissions, AclMode need) const {
-	return Owns(permissions.owner) || Can(type, permissions.acl, need);
+	return is_superuser || Allows(*this, permissions.acl, permissions.UsesDefaultAcl(),
+	                              DefaultModes(*this, type, permissions), type, need, false);
 }
 
 bool RoleAccess::CanAny(CatalogType type, const Permissions &permissions, AclMode need) const {
-	return Owns(permissions.owner) || Allows(*this, permissions.acl, type, need, true);
+	return is_superuser || Allows(*this, permissions.acl, permissions.UsesDefaultAcl(),
+	                              DefaultModes(*this, type, permissions), type, need, true);
 }
 
 bool RoleAccess::CanColumns(const StandardEntry &relation, AclMode need, std::span<const idx_t> columns) const {
@@ -133,26 +140,11 @@ bool RoleAccess::CanColumns(const StandardEntry &relation, AclMode need, std::sp
 	const auto granted = [&](std::span<const AclItem> acl) {
 		return Can(CatalogType::TABLE_ENTRY, acl, need);
 	};
-	if (relation.type == CatalogType::VIEW_ENTRY) {
-		auto &view = relation.Cast<ViewCatalogEntry>();
-		if (columns.empty()) {
-			return std::any_of(view.column_acls.begin(), view.column_acls.end(),
-			                   [&](const ColumnAcl &column) { return granted(column.acl); });
-		}
-		return std::all_of(columns.begin(), columns.end(),
-		                   [&](idx_t column) { return granted(view.ColumnAcl(column)); });
-	}
-	auto &table_columns = relation.Cast<TableCatalogEntry>().GetColumns();
 	if (columns.empty()) {
-		for (auto &column : table_columns.Logical()) {
-			if (granted(column.Acl())) {
-				return true;
-			}
-		}
-		return false;
+		return AnyColumnAcl(relation, granted);
 	}
 	return std::all_of(columns.begin(), columns.end(),
-	                   [&](idx_t column) { return granted(table_columns.GetColumn(LogicalIndex(column)).Acl()); });
+	                   [&](idx_t column) { return granted(ColumnAclOf(relation, column)); });
 }
 
 AclMode RoleAccess::HeldModes(std::span<const AclItem> acl) const {
@@ -212,11 +204,10 @@ SecuritySnapshot::SecuritySnapshot(unordered_map<idx_t, Node> nodes_p, unordered
 	idx_t total = 0;
 	for (auto &role : roles_p) {
 		role.closure.erase(std::remove(role.closure.begin(), role.closure.end(), role.role), role.closure.end());
-		for (auto list : {&role.closure, &role.settable, &role.administered}) {
-			std::sort(list->begin(), list->end());
-			list->erase(std::unique(list->begin(), list->end()), list->end());
-			total += list->size();
-		}
+		std::sort(role.administered.begin(), role.administered.end());
+		role.administered.erase(std::unique(role.administered.begin(), role.administered.end()),
+		                        role.administered.end());
+		total += role.closure.size() + role.settable.size() + role.administered.size();
 		if (!role.closure.empty()) {
 			total += FilterWords(role.closure.size());
 		}
