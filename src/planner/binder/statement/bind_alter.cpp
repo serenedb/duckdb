@@ -313,7 +313,7 @@ static void ExpandAllInSchema(Binder &binder, unique_ptr<AlterInfo> info, vector
 	const auto kind = grant.entry_catalog_type;
 	const auto scan = [&](CatalogType type) {
 		schema.Scan(binder.context, type, [&](CatalogEntry &entry) {
-			if (entry.internal) {
+			if (entry.internal || !LookupVisible(binder.context, binder.CheckAs(), entry)) {
 				return;
 			}
 			if (kind != CatalogType::MACRO_ENTRY) {
@@ -352,14 +352,18 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 			infos.push_back(std::move(info));
 		}
 	}
+	vector<unique_ptr<AlterInfo>> altered;
 	for (auto &info : infos) {
 		if (auto plan = BindAlter(info)) {
 			D_ASSERT(infos.size() == 1);
 			result.plan = std::move(plan);
 			return result;
 		}
+		if (ActsOnVisibleTarget(info->GetCatalogType(), info->GetQualifiedName(), info->if_not_found)) {
+			altered.push_back(std::move(info));
+		}
 	}
-	result.plan = make_uniq<LogicalAlter>(std::move(infos));
+	result.plan = make_uniq<LogicalAlter>(std::move(altered));
 	return result;
 }
 
