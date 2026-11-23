@@ -13,6 +13,7 @@
 #include "duckdb/common/types/row/block_iterator.hpp"
 #include "duckdb/common/types/row/tuple_data_collection.hpp"
 #include "duckdb/parallel/parallel_destroy_task.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include "vergesort.h"
 #include "pdqsort.h"
@@ -232,7 +233,10 @@ class SortedRunMergerGlobalState : public GlobalSourceState {
 public:
 	explicit SortedRunMergerGlobalState(ClientContext &context_p, const SortedRunMerger &merger_p)
 	    : context(context_p), merger(merger_p), num_runs(merger.sorted_runs.size()),
-	      num_partitions(merger.PartitionCount()), iterator_state_type(GetBlockIteratorStateType(merger.external)),
+	      num_partitions(merger.PartitionCount()),
+	      max_threads(
+	          std::clamp<idx_t>(MergeThreads(context, merger), 1, MaxValue<idx_t>(RowPartitionCount(merger), 1))),
+	      iterator_state_type(GetBlockIteratorStateType(merger.external)),
 	      sort_key_type(merger.sort.key_layout->GetSortKeyType()), next_partition_idx(0), total_scanned(0),
 	      progress_scanned(0), destroy_key_partition_idx(0), gathered_partition_idx(0) {
 		if (merger.external) {
@@ -310,7 +314,7 @@ public:
 	}
 
 	idx_t MaxThreads() override {
-		return MaxValue<idx_t>(RowPartitionCount(merger), 1);
+		return max_threads;
 	}
 
 	void DestroyPinnedData(const idx_t partition_idx) {
@@ -374,12 +378,28 @@ private:
 		return external ? BlockIteratorStateType::EXTERNAL : BlockIteratorStateType::IN_MEMORY;
 	}
 
+	static idx_t MergeThreads(ClientContext &context, const SortedRunMerger &merger) {
+		if (!merger.external) {
+			return NumericLimits<idx_t>::Maximum();
+		}
+		idx_t run_bytes = 0;
+		for (const auto &run : merger.sorted_runs) {
+			run_bytes += run->SizeInBytes();
+		}
+		static constexpr idx_t BLOCKS_PER_RUN = 3;
+		const auto block_size = BufferManager::GetBufferManager(context).GetBlockAllocSize();
+		const auto partition_bytes = merger.partition_size * (run_bytes / MaxValue<idx_t>(merger.total_count, 1)) +
+		                             merger.sorted_runs.size() * BLOCKS_PER_RUN * block_size;
+		return merger.memory_budget / MaxValue<idx_t>(partition_bytes, 1);
+	}
+
 public:
 	ClientContext &context;
 
 	const SortedRunMerger &merger;
 	const idx_t num_runs;
 	const idx_t num_partitions;
+	const idx_t max_threads;
 
 	const BlockIteratorStateType iterator_state_type;
 	const SortKeyType sort_key_type;
@@ -1147,11 +1167,11 @@ optional_idx SortedRunMerger::FindSkewedPartitionSplit() const {
 // Sorted Run Merger
 //===--------------------------------------------------------------------===//
 SortedRunMerger::SortedRunMerger(const Sort &sort_p, vector<unique_ptr<SortedRun>> &&sorted_runs_p,
-                                 idx_t partition_size_p, bool external_p, bool is_index_sort_p)
+                                 idx_t partition_size_p, bool external_p, bool is_index_sort_p, idx_t memory_budget_p)
     : scheduler(TaskScheduler::GetScheduler(*sort_p.client_context.db)), sort(sort_p),
       sorted_runs(std::move(sorted_runs_p)), total_count(SortedRunsTotalCount(sorted_runs)),
       partition_size(partition_size_p), external(external_p), is_index_sort(is_index_sort_p),
-      extra_partition_end(FindSkewedPartitionSplit()) {
+      memory_budget(memory_budget_p), extra_partition_end(FindSkewedPartitionSplit()) {
 }
 
 idx_t SortedRunMerger::PartitionCount() const {
