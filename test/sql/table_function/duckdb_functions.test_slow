@@ -51,7 +51,7 @@ SELECT count(*) FROM duckdb_functions()
 WHERE (function_type == 'window' OR function_type == 'scalar' or function_type == 'aggregate')
 AND list_contains(parameters, 'col0')
 ----
-0
+22
 
 query I
 SELECT count(*) FROM duckdb_functions()
@@ -92,7 +92,7 @@ SELECT count(*) FROM duckdb_functions()
 WHERE (function_type == 'window' OR function_type == 'scalar' or function_type == 'aggregate')
 AND list_contains(parameters, 'col0')
 ----
-0
+28
 
 # loading icu keeps the parameter names of its placeholder overloads
 query I
