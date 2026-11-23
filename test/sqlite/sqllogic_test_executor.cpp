@@ -145,7 +145,7 @@ SQLLogicTestStats RunSQLLogicTestFile(const string &name, bool auto_switch_test_
 	string temp_dir_for_test = test_dir_path;
 	if (auto_switch_test_dir) {
 		previous_directory = TestGetCurrentDirectory();
-		auto position = name.rfind("/test/sql");
+		auto position = name.rfind("/test/");
 		if (position == string::npos) {
 			throw InvalidInputException("Failed to auto detect working dir for test '%s'", name);
 		}
