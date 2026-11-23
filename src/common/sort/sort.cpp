@@ -308,6 +308,9 @@ SinkResultType Sort::Sink(ExecutionContext &context, DataChunk &chunk, OperatorS
 
 	// Try to finish this call to Sink
 	unique_lock<mutex> guard;
+	if (lstate.external) {
+		lstate.maximum_run_size = gstate.temporary_memory_state->GetReservation() / gstate.num_threads;
+	}
 	if (TryFinishSink(gstate, lstate, guard)) {
 		return SinkResultType::NEED_MORE_INPUT;
 	}
@@ -357,11 +360,11 @@ static bool CanUseLargerPartitions(const SortGlobalSinkState &gstate, idx_t part
 	// Leave half the worker's reservation share for block rounding, iterator pins and output.
 	const auto budget = gstate.temporary_memory_state->GetReservation() / gstate.num_threads / 2;
 	const auto key_size = gstate.sorted_runs[0]->key_data->GetLayout().GetRowWidth();
-	const auto buffer_keys = partition_size + SortMergeBuffer::MaximumKeyCount(partition_size);
+	const auto buffer_keys = SortedRunMerger::PartitionMergeKeyCount(partition_size);
 	if (key_size > budget / buffer_keys) {
 		return false;
 	}
-	const auto buffer_size = partition_size * key_size + SortMergeBuffer::MaximumSize(partition_size, key_size);
+	const auto buffer_size = buffer_keys * key_size;
 	const auto row_size_limit = (budget - buffer_size) / partition_size;
 
 	for (const auto &run : gstate.sorted_runs) {
@@ -443,7 +446,8 @@ ProgressData Sort::GetSinkProgress(const ProgressData &source_progress, idx_t so
 class SortGlobalSourceState : public GlobalSourceState {
 public:
 	SortGlobalSourceState(const Sort &sort, ClientContext &context, SortGlobalSinkState &sink_p)
-	    : sink(sink_p), merger(sort, std::move(sink.sorted_runs), sink.partition_size, sink.external, false),
+	    : sink(sink_p), merger(sort, std::move(sink.sorted_runs), sink.partition_size, sink.external, false,
+	                           sink.temporary_memory_state->GetReservation()),
 	      merger_global_state(merger.total_count == 0 ? nullptr : merger.GetGlobalSourceState(context)), registered(0) {
 	}
 

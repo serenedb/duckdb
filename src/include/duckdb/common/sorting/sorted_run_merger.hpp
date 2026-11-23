@@ -27,12 +27,13 @@ class SortedRunMerger {
 
 public:
 	SortedRunMerger(const Sort &sort, vector<unique_ptr<SortedRun>> &&sorted_runs, idx_t partition_size, bool external,
-	                bool is_index_sort);
+	                bool is_index_sort, idx_t memory_budget);
 	~SortedRunMerger();
 
 public:
 	idx_t PartitionCount() const;
 	idx_t PartitionRowCount(idx_t partition_count) const;
+	static idx_t PartitionMergeKeyCount(idx_t partition_size);
 
 	//===--------------------------------------------------------------------===//
 	// Source Interface
@@ -69,6 +70,7 @@ public:
 	const idx_t partition_size;
 	const bool external;
 	const bool is_index_sort;
+	const idx_t memory_budget;
 
 private:
 	const optional_idx extra_partition_end;

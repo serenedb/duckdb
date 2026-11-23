@@ -6,6 +6,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/checkpoint_on_detach.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -329,6 +330,7 @@ void AttachedDatabase::InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &
 			close_action = attached_db->detach_close_action;
 		}
 	}
+	SDB_PARK_ONCE_ON_FAILURE("attached_database_close");
 	// use_count() is a relaxed load, so it doesn't order accesses through references dropped without close_lock.
 	// Dropping a copy does (acq_rel decrement, never reaching zero); a fence would too, but TSan ignores fences.
 	auto synchronizing_reference = attached_db;
