@@ -1,6 +1,5 @@
 #include "duckdb/parser/parsed_data/create_role_info.hpp"
 
-#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 
 namespace duckdb {
@@ -35,10 +34,9 @@ string CreateRoleInfo::ToString() const {
 	if (!password.empty()) {
 		result += " PASSWORD " + SQLString::ToString(password);
 	}
-	auto members = [&](const char *clause, const vector<Identifier> &roles) {
+	auto members = [&](const char *clause, const vector<RoleSpec> &roles) {
 		if (!roles.empty()) {
-			result += clause + StringUtil::Join(roles, ", ",
-			                                    [](const Identifier &role) { return SQLIdentifier::ToString(role); });
+			result += clause + RoleSpec::ToString(roles);
 		}
 	};
 	members(" IN ROLE ", in_roles);
