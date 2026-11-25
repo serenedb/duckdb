@@ -62,7 +62,8 @@ private:
 struct ExpressionFilterExecutor {
 	virtual ~ExpressionFilterExecutor() = default;
 
-	static unique_ptr<ExpressionFilterExecutor> TryCreate(const Expression &expression);
+	static unique_ptr<ExpressionFilterExecutor> TryCreate(const Expression &expression,
+	                                                      bool inside_selectivity_optional = false);
 
 	virtual idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                              idx_t &approved_tuple_count) = 0;
@@ -73,6 +74,12 @@ struct ExpressionFilterExecutor {
 	virtual bool FiltersMasks() const {
 		return false;
 	}
+	virtual void FilterMask(Vector &vector, idx_t count, uint64_t *mask);
+
+	virtual bool FiltersValues() const {
+		return false;
+	}
+	virtual bool FilterValue(const_data_ptr_t value, bool valid);
 };
 
 //! Thread-local state for executing a table filter
@@ -87,6 +94,7 @@ public:
 	static unique_ptr<TableFilterState> Initialize(ClientContext &context, const TableFilter &filter);
 	unique_ptr<TableFilterCache> CreateCache(Vector &values, idx_t count);
 
+	bool can_throw = false;
 	//! Whether a pure cache plan is available for this filter.
 	bool can_cache = false;
 

@@ -82,6 +82,8 @@ public:
 
 	FilterPushdownResult TryPushdownGenericExpression(LogicalGet &get, Expression &expr);
 	FilterPushdownResult TryPushdownOrClause(LogicalGet &get, Expression &expr);
+	FilterPushdownResult TryPushdownTemporalCastFilter(TableFilterSet &table_filters,
+	                                                   const vector<ColumnIndex> &column_ids, Expression &expr);
 
 private:
 	struct WrittenConstants {
@@ -113,11 +115,6 @@ private:
 	                                           Expression &expr);
 	FilterPushdownResult TryPushdownInFilter(TableFilterSet &table_filters, const vector<ColumnIndex> &column_ids,
 	                                         Expression &expr);
-	FilterPushdownResult TryPushdownTemporalCastFilter(TableFilterSet &table_filters,
-	                                                   const vector<ColumnIndex> &column_ids, Expression &expr);
-	void TryPushdownRelaxedFilter(TableFilterSet &table_filters, const vector<ColumnIndex> &column_ids,
-	                              vector<FilterPushdownResult> &pushdown_results, column_t expr_id,
-	                              vector<ExpressionValueInformation> &info_list);
 
 private:
 	vector<unique_ptr<Expression>> remaining_filters;
