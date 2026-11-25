@@ -1510,7 +1510,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 		throw BinderException(function, "%s() is a procedure\nHINT: To call a procedure, use CALL.",
 		                      function.FunctionName().GetIdentifierName());
 	}
-	const bool owned = !IsUnowned(macro_func);
+	const bool owned = PermissionsOf(macro_func).owner != 0;
 	binder.Execute(macro_func, macro_def);
 	const auto owner = owned && macro_def.security_definer
 	                       ? optional_idx(macro_func.OverloadPermissions(macro_def).owner)
@@ -1588,7 +1588,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 		throw modifiers_error();
 	}
 	optional_ptr<const RoleAccess> role;
-	if (owned && use && !call_modifiers && !binder.CheckAs().IsSystem()) {
+	if (owned && use && !call_modifiers && !duckdb::Role(context).IsSystem()) {
 		role = &binder.FunctionBodyRole(owner);
 		if (role.get() == &binder.CheckAs() && role.get() == &binder.CurrentRole() &&
 		    !(owner.IsValid() && use->is_volatile)) {

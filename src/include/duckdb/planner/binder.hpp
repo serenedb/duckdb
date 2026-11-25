@@ -59,6 +59,7 @@ namespace duckdb {
 class BoundResultModifier;
 class BoundSelectNode;
 class ClientContext;
+struct CreateIndexInfo;
 class ExpressionBinder;
 struct ExternalResourceOptions;
 class LimitModifier;
@@ -295,7 +296,6 @@ struct GlobalBinderState {
 	optional_ptr<const StandardEntry> denied_relation;
 	idx_t denied_reference = 0;
 	optional_ptr<const CatalogEntry> denied_function;
-	optional_ptr<const MacroFunction> denied_overload;
 	//! Statement properties
 	StatementProperties prop;
 	//! Binding mode
@@ -476,7 +476,10 @@ public:
 	void BindStoredDefinition();
 	void BindSharedDefinition();
 	void RecordCalls(optional_ptr<RecordedCalls> calls);
-	void Execute(const CatalogEntry &function, optional_ptr<const MacroFunction> overload = nullptr);
+	void Execute(const CatalogEntry &function);
+	void Execute(const MacroCatalogEntry &function, const MacroFunction &overload);
+	static bool MayRun(const RoleAccess &role, const SQLStatement &statement);
+	void RequireStatement(const SQLStatement &statement);
 	void RequireIndexCalls(TableCatalogEntry &table, optional_ptr<const vector<PhysicalIndex>> changed);
 	void RequirePlacement(Catalog &catalog, const CreateInfo &info, optional_ptr<const CatalogEntry> indexed);
 	bool ActsOnVisibleTarget(CatalogType type, const QualifiedName &name, OnEntryNotFound if_not_found);
@@ -502,6 +505,11 @@ public:
 	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION);
 	string RoleName(idx_t role);
 	static void RequireUserSchema(const SchemaCatalogEntry &schema, const Identifier &name);
+	idx_t CreationOwner(const CreateInfo &info);
+	void RequireReplacedOwner(SchemaCatalogEntry &schema, const CreateInfo &info, const Identifier &name);
+	void RequireIndexCreate(StandardEntry &relation, const CreateIndexInfo &info);
+	static void OwnDefinedOverloads(CreateInfo &info, idx_t defined);
+	void RequireStoredTypes(const CreateInfo &info, Catalog &catalog, idx_t defined = 0);
 	void BindCreateRole(CreateRoleInfo &info);
 	void BindAlterRole(AlterRoleInfo &info);
 	void BindDropRole(const Identifier &name);
