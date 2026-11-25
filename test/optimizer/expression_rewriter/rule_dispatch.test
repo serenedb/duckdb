@@ -69,7 +69,7 @@ SELECT count(*) FROM t WHERE i + 2 >= 10 AND j - 1 = 3 AND i + 1 BETWEEN 2 AND 5
 query II
 EXPLAIN SELECT i FROM t WHERE left(s, 1) = '9' AND instr(s, '9') = 1 AND list_contains([1, 2, 99], i) AND date_trunc('day', d) = DATE '2020-03-01'
 ----
-logical_opt	<REGEX>:(?s).*\(i = 1\) OR \(i = 2\) OR \(i = 99\).*s >= '9'.*d = '2020-03-01'::DATE.*
+logical_opt	<REGEX>:(?s).*s >= '9'.*i IN \(1, 2, 99\).*d = '2020-03-01'::DATE.*
 
 query II
 EXPLAIN SELECT i FROM t WHERE left(s, 1) = '9' AND instr(s, '9') = 1 AND list_contains([1, 2, 99], i) AND date_trunc('day', d) = DATE '2020-03-01'
@@ -163,7 +163,7 @@ SELECT count(*) FROM t WHERE ts::DATE = DATE '2020-01-02'
 query II
 EXPLAIN SELECT i FROM t WHERE e::VARCHAR = 'ok' AND e::VARCHAR IN ('sad', 'ok')
 ----
-logical_opt	<REGEX>:(?s).*\(e = 'sad'\) OR \(e = 'ok'\).*e = 'ok'.*
+logical_opt	<REGEX>:(?s).*Column Filter:.*e = 'ok'.*e IN \('sad', 'ok'\).*
 
 query I
 SELECT count(*) FROM t WHERE e::VARCHAR = 'ok' AND e::VARCHAR IN ('sad', 'ok')
