@@ -1,5 +1,6 @@
 #include "duckdb/main/client_context.hpp"
 
+#include <absl/algorithm/container.h>
 #include <absl/cleanup/cleanup.h>
 
 #include "duckdb/catalog/catalog.hpp"
@@ -1150,14 +1151,13 @@ void ClientContext::CheckFileAccess(const string &requested, RoleCapability suff
 		return (grant.capability & sufficient) != RoleCapability::None && covers(grant.path);
 	};
 	const auto stored = [&](const StatementProperties &properties) {
-		return std::any_of(properties.storage_locations.begin(), properties.storage_locations.end(), covers);
+		return absl::c_any_of(properties.storage_locations, covers);
 	};
 	bool allowed;
 	if (access_scope) {
 		auto properties = access_scope->properties.get_mutable();
 		auto &role = access_scope->role ? *access_scope->role : CurrentRole();
-		allowed = access_scope->catalog ||
-		          std::any_of(access_scope->storage_locations.begin(), access_scope->storage_locations.end(), covers);
+		allowed = access_scope->catalog || absl::c_any_of(access_scope->storage_locations, covers);
 		if (!allowed && holds(role)) {
 			allowed = true;
 			if (properties) {
@@ -1165,15 +1165,14 @@ void ClientContext::CheckFileAccess(const string &requested, RoleCapability suff
 				if (!role.is_superuser && !properties->hide_secrets) {
 					properties->hide_secrets = true;
 				}
-				if (std::none_of(properties->file_grants.begin(), properties->file_grants.end(), granted)) {
+				if (absl::c_none_of(properties->file_grants, granted)) {
 					properties->file_grants.push_back(FileGrant {path, sufficient});
 				}
 			}
 		}
 	} else {
 		auto properties = ActiveStatementProperties();
-		allowed = properties && (stored(*properties) ||
-		                         std::any_of(properties->file_grants.begin(), properties->file_grants.end(), granted));
+		allowed = properties && (stored(*properties) || absl::c_any_of(properties->file_grants, granted));
 	}
 	if (!allowed) {
 		throw PermissionException(
