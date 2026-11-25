@@ -927,13 +927,15 @@ struct ComparisonCondition {
 };
 
 static bool CollectValuesAndComparisonsFromExpression(const Expression &expr, value_set_t &in_values,
-                                                      vector<ComparisonCondition> &comparisons) {
+                                                      vector<ComparisonCondition> &comparisons,
+                                                      vector<value_set_t> &in_lists) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
 	    expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
 		auto &op = expr.Cast<BoundOperatorExpression>();
 		if (op.GetChildren().empty() || op.GetChildren()[0]->GetExpressionClass() != ExpressionClass::BOUND_REF) {
 			return false;
 		}
+		value_set_t in_list;
 		for (idx_t i = 1; i < op.GetChildren().size(); i++) {
 			if (op.GetChildren()[i]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
 				return false;
@@ -941,8 +943,10 @@ static bool CollectValuesAndComparisonsFromExpression(const Expression &expr, va
 			auto &value = op.GetChildren()[i]->Cast<BoundConstantExpression>().GetValue();
 			if (!value.IsNull()) {
 				in_values.insert(value);
+				in_list.insert(value);
 			}
 		}
+		in_lists.push_back(std::move(in_list));
 		return true;
 	}
 	if (BoundComparisonExpression::IsComparison(expr)) {
@@ -972,7 +976,7 @@ static bool CollectValuesAndComparisonsFromExpression(const Expression &expr, va
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conj = expr.Cast<BoundConjunctionExpression>();
 		for (auto &child : conj.GetChildren()) {
-			if (!CollectValuesAndComparisonsFromExpression(*child, in_values, comparisons)) {
+			if (!CollectValuesAndComparisonsFromExpression(*child, in_values, comparisons, in_lists)) {
 				return false;
 			}
 		}
@@ -983,7 +987,7 @@ static bool CollectValuesAndComparisonsFromExpression(const Expression &expr, va
 		if (ExpressionFilter::IsRootOptionalExpression(func)) {
 			auto optional_child = ExpressionFilter::GetOptionalFilterChild(func);
 			return !optional_child ||
-			       CollectValuesAndComparisonsFromExpression(*optional_child, in_values, comparisons);
+			       CollectValuesAndComparisonsFromExpression(*optional_child, in_values, comparisons, in_lists);
 		}
 		if (TableFilterFunctions::IsTableFilterFunction(func.Function())) {
 			return true;
@@ -992,8 +996,14 @@ static bool CollectValuesAndComparisonsFromExpression(const Expression &expr, va
 	return false;
 }
 
-//! Check if a value qualifies against all extracted comparison conditions.
-static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons) {
+//! Check if a value qualifies against all extracted comparison conditions and IN lists.
+static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons,
+                           const vector<value_set_t> &in_lists) {
+	for (auto &in_list : in_lists) {
+		if (in_list.find(value) == in_list.end()) {
+			return false;
+		}
+	}
 	for (auto &comp : comparisons) {
 		bool passes;
 		switch (comp.type) {
@@ -1034,12 +1044,13 @@ static bool ValueQualifies(const Value &value, const vector<ComparisonCondition>
 static bool ExtractValuesFromExpression(const Expression &expr, const LogicalType &key_type, DataChunk &key_columns) {
 	value_set_t in_values;
 	vector<ComparisonCondition> comparisons;
-	if (!CollectValuesAndComparisonsFromExpression(expr, in_values, comparisons) || in_values.empty()) {
+	vector<value_set_t> in_lists;
+	if (!CollectValuesAndComparisonsFromExpression(expr, in_values, comparisons, in_lists) || in_values.empty()) {
 		return false;
 	}
 	key_columns.Initialize(Allocator::DefaultAllocator(), {key_type}, in_values.size());
 	for (const auto &value : in_values) {
-		if (!ValueQualifies(value, comparisons)) {
+		if (!ValueQualifies(value, comparisons, in_lists)) {
 			continue;
 		}
 		if (value.type() != key_type) {
