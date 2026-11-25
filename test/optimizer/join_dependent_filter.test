@@ -256,7 +256,8 @@ ON ((n1.n_name = 'FRANCE'
 ----
 physical_plan	<REGEX>:.*Column Filter.*Column Filter.*
 
-# there should be 2 filter operators instead of just one, because we derived one
+# the filters derived from the join condition reach both sides: part's spans several columns and stays a filter above
+# its scan, lineitem's become column filters of its scan
 query II
 EXPLAIN SELECT
     sum(l_extendedprice * (1 - l_discount)) AS revenue
@@ -288,7 +289,7 @@ WHERE (p_partkey = l_partkey
         AND l_shipmode IN ('AIR', 'AIR REG')
         AND l_shipinstruct = 'DELIVER IN PERSON');
 ----
-physical_plan	<REGEX>:.*FILTER.*FILTER.*
+physical_plan	<REGEX>:.*FILTER.*p_size <= 5.*Column Filter:.*\(l_quantity <= 11\.00\) OR \(\(l_quantity >= 10\.00\).*
 
 # results should still be the same
 query IIII
