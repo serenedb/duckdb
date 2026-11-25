@@ -21,6 +21,7 @@ add_library_unity(
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
   test_shared_child_vector.cpp
+  test_expression_filter_selection.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
@@ -34,6 +35,7 @@ add_library_unity(
   test_hyperlog.cpp
   test_hugeint_constexpr.cpp
   test_http_body.cpp
+  test_in_filter_executor.cpp
   test_http_transport_manager.cpp
   test_http_retry_budget.cpp
   test_list_stats.cpp
