@@ -9,9 +9,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/config.hpp"
 #include "duckdb/main/database_manager.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -38,19 +36,6 @@ static void WarnUngranted(ClientContext &context, const AlterPermissionsInfo &in
 		context.WarnUser(StringUtil::Format("%s privileges were granted for %s", amount, object),
 		                 "PRIVILEGE_NOT_GRANTED");
 	}
-}
-
-static void RequireGrantableAcl(ClientContext &context, const AlterPermissionsInfo &info, const RoleAccess &role,
-                                idx_t owner, std::span<const AclItem> acl, CatalogType type, std::string_view name) {
-	if (role.MemberOf(owner)) {
-		return;
-	}
-	const auto options = BestGrantor(info.grantors, owner, info.privileges, acl).options;
-	if (options == AclMode::NoRights && role.HeldModes(acl) == AclMode::NoRights) {
-		ThrowPermissionDenied(type, name);
-	}
-	WarnUngranted(context, info, info.privileges, options, info.privileges == ObjectKindOf(type).privileges,
-	              StringUtil::Format("\"%s\"", name));
 }
 
 static const Permissions &TargetPermissions(idx_t overload_oid, CatalogEntry &target) {
@@ -219,7 +204,7 @@ static const RoleAccess &GrantingRole(Binder &binder, const AlterPermissionsInfo
 	}
 	auto granted_by = binder.BindRole(info.granted_by)->oid;
 	if (!role.MemberOf(granted_by)) {
-		throw PermissionException("must be member of role \"%s\"", RoleName(binder.context, granted_by));
+		throw PermissionException("must be member of role \"%s\"", binder.RoleName(granted_by));
 	}
 	return binder.AccessOf(granted_by);
 }
@@ -244,27 +229,6 @@ static const RoleAccess &ResolveGrantors(Binder &binder, AlterPermissionsInfo &i
 
 static void ResolveGrant(Binder &binder, const AlterPermissionsInfo &info, const RoleAccess &role,
                          ObjectReference &object) {
-	auto &context = binder.context;
-	if (info.entry_catalog_type == CatalogType::PARAMETER_ENTRY) {
-		const auto setting = object.name.Name();
-		if (!Settings::GetAccess(context, setting)) {
-			Catalog::AutoloadExtensionByConfigName(context, setting);
-		}
-		const auto &name = setting.GetIdentifierName();
-		if (Catalog::GetSystemCatalog(context).IsDuckCatalog()) {
-			throw NotImplementedException("parameter privileges are not supported by this catalog");
-		}
-		const auto owner = DBConfig::GetConfig(context).bootstrap_role;
-		std::span<const AclItem> acl;
-		if (auto parameter = binder.EntryRetriever().GetEntry(
-		        EntryLookupInfo(CatalogType::PARAMETER_ENTRY, QualifiedName(setting)), OnEntryNotFound::RETURN_NULL)) {
-			acl = parameter->permissions.acl;
-		}
-		RequireGrantableAcl(context, info, role, owner, acl, CatalogType::PARAMETER_ENTRY, name);
-		object.name = QualifiedName(Identifier(StringUtil::Lower(name)));
-		object.type = CatalogType::PARAMETER_ENTRY;
-		return;
-	}
 	auto &target = ResolvePermissionsTarget(binder, info, object);
 	RefuseSystemTablespace(target);
 	if (target.internal) {
@@ -301,7 +265,7 @@ static void ResolveOwner(Binder &binder, AlterPermissionsInfo &info, ObjectRefer
 		                            : nullptr);
 	}
 	if (!role.CanSet(info.new_owner_id)) {
-		throw PermissionException("must be able to SET ROLE \"%s\"", RoleName(context, info.new_owner_id));
+		throw PermissionException("must be able to SET ROLE \"%s\"", binder.RoleName(info.new_owner_id));
 	}
 	if (entry.type == CatalogType::DATABASE_ENTRY) {
 		if (!role.Has(RoleOption::CreateDb)) {
@@ -359,17 +323,14 @@ static void ResolveDefaultPrivileges(Binder &binder, AlterPermissionsInfo &info)
 }
 
 static vector<idx_t> ResolveOwnedRoles(Binder &binder, const vector<RoleSpec> &names, const string &action) {
-	auto &context = binder.context;
 	vector<idx_t> result;
 	for (auto &name : names) {
 		auto role = binder.BindRole(name)->oid;
 		if (!binder.CheckAs().MemberOf(role)) {
-			throw PermissionException(
-			    unordered_map<string, string> {
-			        {"detail",
-			         StringUtil::Format("Only roles with privileges of role \"%s\" may %s objects owned by it.",
-			                            RoleName(context, role), action)}},
-			    StringUtil::Format("permission denied to %s objects", action));
+			throw PermissionException::WithDetail(
+			    StringUtil::Format("Only roles with privileges of role \"%s\" may %s objects owned by it.",
+			                       binder.RoleName(role), action),
+			    "permission denied to %s objects", action);
 		}
 		result.push_back(role);
 	}
@@ -377,29 +338,25 @@ static vector<idx_t> ResolveOwnedRoles(Binder &binder, const vector<RoleSpec> &n
 }
 
 static void RefuseBootstrapRole(Binder &binder, const vector<idx_t> &roles, const string &action) {
-	const auto bootstrap = DBConfig::GetConfig(binder.context).bootstrap_role;
-	if (bootstrap != 0 && absl::c_linear_search(roles, bootstrap)) {
+	if (absl::c_linear_search(roles, BOOTSTRAP_ROLE_OID)) {
 		throw DependencyException("cannot %s owned by role %s because they are required by the database system", action,
-		                          RoleName(binder.context, bootstrap));
+		                          binder.RoleName(BOOTSTRAP_ROLE_OID));
 	}
 }
 
-void Binder::ResolveOwned(AlterInfo &info) {
-	if (info.type == AlterType::DROP_OWNED) {
-		auto &drop = info.Cast<DropOwnedInfo>();
-		drop.role_ids = ResolveOwnedRoles(*this, drop.roles, "drop");
-		drop.grantors = GrantorRoles(context, CheckAs());
-		RefuseBootstrapRole(*this, drop.role_ids, "drop objects");
+void Binder::ResolveOwned(AlterOwnedInfo &info) {
+	const bool drop = info.new_owner.empty();
+	info.role_ids = ResolveOwnedRoles(*this, info.roles, drop ? "drop" : "reassign");
+	if (drop) {
+		info.grantors = GrantorRoles(context, CheckAs());
+		RefuseBootstrapRole(*this, info.role_ids, "drop objects");
 		return;
 	}
-	auto &reassign = info.Cast<ReassignOwnedInfo>();
-	reassign.role_ids = ResolveOwnedRoles(*this, reassign.roles, "reassign");
-	reassign.new_owner_id = BindRole(reassign.new_owner)->oid;
-	auto &role = CheckAs();
-	if (!role.CanSet(reassign.new_owner_id)) {
-		throw PermissionException("must be able to SET ROLE \"%s\"", RoleName(context, reassign.new_owner_id));
+	info.new_owner_id = BindRole(info.new_owner)->oid;
+	if (!CheckAs().CanSet(info.new_owner_id)) {
+		throw PermissionException("must be able to SET ROLE \"%s\"", RoleName(info.new_owner_id));
 	}
-	RefuseBootstrapRole(*this, reassign.role_ids, "reassign ownership of objects");
+	RefuseBootstrapRole(*this, info.role_ids, "reassign ownership of objects");
 }
 
 static void ExpandAllInSchema(Binder &binder, AlterPermissionsInfo &grant) {
@@ -460,8 +417,7 @@ void Binder::BindAlterPermissions(AlterPermissionsInfo &info, StatementPropertie
 			                            DatabaseModificationType::ALTER_TABLE);
 		} else if (catalog_type != CatalogType::DATABASE_ENTRY && catalog_type != CatalogType::ROLE_ENTRY &&
 		           catalog_type != CatalogType::TABLESPACE_ENTRY &&
-		           catalog_type != CatalogType::FOREIGN_DATA_WRAPPER_ENTRY &&
-		           catalog_type != CatalogType::PARAMETER_ENTRY && catalog_type != CatalogType::LANGUAGE_ENTRY) {
+		           catalog_type != CatalogType::FOREIGN_DATA_WRAPPER_ENTRY) {
 			object.name = BindTableName(object.name);
 			properties.RegisterDBModify(Catalog::GetCatalog(context, object.name.Catalog()), context,
 			                            DatabaseModificationType::ALTER_TABLE);

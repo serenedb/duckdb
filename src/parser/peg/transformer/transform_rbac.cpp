@@ -216,9 +216,6 @@ CatalogType GrantObjectType(const string &keyword) {
 	if (keyword == "FOREIGN DATA WRAPPER") {
 		return CatalogType::FOREIGN_DATA_WRAPPER_ENTRY;
 	}
-	if (keyword == "LANGUAGE") {
-		return CatalogType::LANGUAGE_ENTRY;
-	}
 	if (keyword == "TEXT SEARCH DICTIONARY") {
 		return CatalogType::TOKENIZER_ENTRY;
 	}
@@ -548,7 +545,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterOwnerStatement(PEG
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformReassignOwnedStatement(PEGTransformer &transformer,
                                                                                 ParseResult &parse_result) {
 	auto &list_pr = parse_result.Cast<ListParseResult>();
-	auto info = make_uniq<ReassignOwnedInfo>();
+	auto info = make_uniq<AlterOwnedInfo>();
 	for (auto &role : ExtractParseResultsFromList(list_pr.GetChild(3))) {
 		info->roles.push_back(TransformOwnerRoleSpec(transformer, role.get()));
 	}
@@ -559,7 +556,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformReassignOwnedStatement(
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformDropOwnedStatement(PEGTransformer &transformer,
                                                                             ParseResult &parse_result) {
 	auto &list_pr = parse_result.Cast<ListParseResult>();
-	auto info = make_uniq<DropOwnedInfo>();
+	auto info = make_uniq<AlterOwnedInfo>();
 	for (auto &role : ExtractParseResultsFromList(list_pr.GetChild(3))) {
 		info->roles.push_back(TransformOwnerRoleSpec(transformer, role.get()));
 	}
@@ -648,13 +645,6 @@ static vector<ObjectReference> TransformGrantTarget(PEGTransformer &transformer,
 			name.has_func_args = PEGTransformerFactory::TransformFunctionArgumentTypes(
 			    transformer, signature.Child<OptionalParseResult>(1), name.func_parameters);
 			names.push_back(std::move(name));
-		}
-		return names;
-	}
-	if (chosen.Name() == "GrantParameterTarget") {
-		info.entry_catalog_type = CatalogType::PARAMETER_ENTRY;
-		for (auto &setting : PEGTransformerFactory::ExtractParseResultsFromList(target.GetChild(1))) {
-			names.push_back(ObjectReference {QualifiedName(transformer.Transform<Identifier>(setting.get()))});
 		}
 		return names;
 	}
