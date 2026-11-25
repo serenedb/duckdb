@@ -181,6 +181,8 @@ public:
 	DUCKDB_API static idx_t SelectFromBoolean(const bool *matches, optional_ptr<const SelectionVector> match_sel,
 	                                          idx_t count, optional<array_ptr<sel_t>> true_sel,
 	                                          optional<array_ptr<sel_t>> false_sel = {}, idx_t offset = 0);
+	DUCKDB_API static idx_t SelectFromMask(const uint64_t *mask, idx_t count, array_ptr<sel_t> result_sel,
+	                                       bool match = true, idx_t offset = 0);
 
 private:
 	sel_t *sel_vector;
