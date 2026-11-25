@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
+#include "duckdb/execution/constant_in_list.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -1060,9 +1061,14 @@ FilterPushdownResult FilterCombiner::TryPushdownInFilter(TableFilterSet &table_f
 	if (TryPushdownDenseInFilter(table_filters, column_ref, in_list)) {
 		return FilterPushdownResult::PUSHED_DOWN_FULLY;
 	}
-	// Keep the residual filter so scans can skip row filtering when it is not selective.
+	const bool exact = in_list.size() <= ConstantInList::MAX_CONSTANTS && ConstantInList::Supports(type);
 	auto in_expr =
 	    ExpressionFilter::CreateInExpression(CreateFilterTargetExpression(*func.GetChildren()[0]), std::move(in_list));
+	if (exact) {
+		table_filters.PushFilter(proj_index, make_uniq<ExpressionFilter>(std::move(in_expr)));
+		return FilterPushdownResult::PUSHED_DOWN_FULLY;
+	}
+	// Keep the residual filter so scans can skip row filtering when it is not selective.
 	table_filters.PushFilter(proj_index, CreateAdaptiveInFilter(std::move(in_expr), type));
 	return FilterPushdownResult::PUSHED_DOWN_PARTIALLY;
 }

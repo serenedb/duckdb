@@ -28,6 +28,7 @@ struct BoundBetweenExpression {
 	static const Expression &Input(const BoundFunctionExpression &between_expr);
 	static const Expression &LowerBound(const BoundFunctionExpression &between_expr);
 	static const Expression &UpperBound(const BoundFunctionExpression &between_expr);
+	static const Expression &Comparison(const BoundFunctionExpression &between_expr);
 
 	static unique_ptr<Expression> &InputMutable(BoundFunctionExpression &between_expr);
 	static unique_ptr<Expression> &LowerBoundMutable(BoundFunctionExpression &between_expr);

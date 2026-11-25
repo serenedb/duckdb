@@ -380,6 +380,10 @@ const Expression &BoundBetweenExpression::UpperBound(const BoundFunctionExpressi
 	return *between_expr.GetChildren()[2];
 }
 
+const Expression &BoundBetweenExpression::Comparison(const BoundFunctionExpression &between_expr) {
+	return *between_expr.BindInfo()->Cast<BetweenFunctionData>().comparison;
+}
+
 unique_ptr<Expression> &BoundBetweenExpression::InputMutable(BoundFunctionExpression &between_expr) {
 	return between_expr.GetChildrenMutable()[0];
 }
