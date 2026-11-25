@@ -202,6 +202,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			continue;
 		}
 		pushdown_result = combiner.TryPushdownOrClause(get, expr);
+		if (pushdown_result == FilterPushdownResult::NO_PUSHDOWN) {
+			pushdown_result = combiner.TryPushdownTemporalCastFilter(get.table_filters, column_ids, expr);
+		}
 		// An existing scan filter may guard a throwing expression that arrived in this later pass.
 		if (pushdown_result == FilterPushdownResult::NO_PUSHDOWN &&
 		    (!expr.CanThrow() || (filters.size() == 1 && !has_existing_filters))) {
