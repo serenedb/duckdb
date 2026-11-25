@@ -148,7 +148,7 @@ static CatalogEntry &ResolvePermissionsTarget(Binder &binder, const AlterPermiss
 		    {name, object.func_parameters, object.has_func_args, info.include_functions, info.include_procedures},
 		    AclMode::NoRights, OnEntryNotFound::THROW_EXCEPTION);
 		entry = routine.entry;
-		if (routine.overload && !IsUnowned(*entry)) {
+		if (routine.overload && PermissionsOf(*entry).owner != 0) {
 			object.overload_oid = entry->Cast<MacroCatalogEntry>().OverloadOid(*routine.overload);
 		}
 	} else {
@@ -260,9 +260,7 @@ static void ResolveOwner(Binder &binder, AlterPermissionsInfo &info, ObjectRefer
 		return;
 	}
 	if (!relation) {
-		Require(context, role, entry, AclMode::Own,
-		        object.overload_oid ? entry.Cast<MacroCatalogEntry>().FindOverload(object.overload_oid).get()
-		                            : nullptr);
+		Require(context, role, {entry, permissions}, AclMode::Own);
 	}
 	if (!role.CanSet(info.new_owner_id)) {
 		throw PermissionException("must be able to SET ROLE \"%s\"", binder.RoleName(info.new_owner_id));

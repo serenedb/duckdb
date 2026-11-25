@@ -48,13 +48,13 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Macro
 		throw BinderException(function, "%s() is not a procedure\nHINT: To call a function, use SELECT.",
 		                      function.FunctionName().GetIdentifierName());
 	}
-	const bool owned = !IsUnowned(macro_func);
+	const bool owned = PermissionsOf(macro_func).owner != 0;
 	Execute(macro_func, macro_def);
 	const auto owner = owned && macro_def.security_definer
 	                       ? optional_idx(macro_func.OverloadPermissions(macro_def).owner)
 	                       : optional_idx();
 	bool other_role = false;
-	if (owned && !CheckAs().IsSystem()) {
+	if (owned && !duckdb::Role(context).IsSystem()) {
 		auto &role = FunctionBodyRole(owner);
 		other_role = &role != &CheckAs() || &role != &CurrentRole();
 	}
