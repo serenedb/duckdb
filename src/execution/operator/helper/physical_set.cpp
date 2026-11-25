@@ -90,7 +90,7 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 		}
 		const auto variable_scope = GetSettingScope(extension_option, scope);
 		if (check_access) {
-			Settings::CheckChange(context, checked_as, name, extension_option.access, variable_scope);
+			Settings::CheckChange(checked_as, name, extension_option.access, variable_scope);
 		}
 		if (value.IsNull() && extension_option.refuses_null) {
 			throw InvalidInputException("%s setting cannot be NULL", name.GetIdentifierName());
@@ -108,7 +108,7 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 	}
 	SetScope variable_scope = GetSettingScope(*option, scope);
 	if (check_access) {
-		Settings::CheckChange(context, checked_as, name, option->access, variable_scope);
+		Settings::CheckChange(checked_as, name, option->access, variable_scope);
 	}
 	Value input_val = value.CastAs(context, DBConfig::ParseLogicalType(option->parameter_type));
 	context.OnSettingChange(

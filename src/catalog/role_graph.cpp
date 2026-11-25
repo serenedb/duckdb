@@ -14,6 +14,20 @@
 
 namespace duckdb {
 
+string RoleOptionsToSQL(RoleOption set_options, RoleOption clear_options) {
+	string result;
+	for (auto &named : ROLE_OPTIONS) {
+		if (HasOption(set_options, named.option)) {
+			result += " ";
+			result += named.keyword;
+		} else if (HasOption(clear_options, named.option)) {
+			result += " NO";
+			result += named.keyword;
+		}
+	}
+	return result;
+}
+
 static bool FilterMayContain(std::span<const uint64_t> filter, idx_t member) {
 	const auto hash = Hash(uint64_t(member));
 	const auto mask = filter.size() * 64 - 1;
@@ -182,10 +196,8 @@ static idx_t NextSnapshotVersion() {
 	return ++versions;
 }
 
-SecuritySnapshot::SecuritySnapshot(unordered_map<idx_t, Node> nodes_p, unordered_map<string, idx_t> database_owners_p,
-                                   idx_t database_owner_role_p, idx_t bootstrap_role_p)
-    : version(NextSnapshotVersion()), nodes(std::move(nodes_p)), database_owners(std::move(database_owners_p)),
-      database_owner_role(database_owner_role_p), bootstrap_role(bootstrap_role_p) {
+SecuritySnapshot::SecuritySnapshot(unordered_map<idx_t, Node> nodes_p, unordered_map<string, idx_t> database_owners_p)
+    : version(NextSnapshotVersion()), nodes(std::move(nodes_p)), database_owners(std::move(database_owners_p)) {
 	vector<Role> roles_p;
 	roles_p.reserve(nodes.size());
 	for (auto &[oid, node] : nodes) {
@@ -226,7 +238,8 @@ SecuritySnapshot::SecuritySnapshot(unordered_map<idx_t, Node> nodes_p, unordered
 		access.options = role.options;
 		access.capabilities = role.capabilities;
 		access.is_superuser = HasOption(role.options, RoleOption::Superuser);
-		access.owns_builtins = role.role == bootstrap_role || absl::c_binary_search(role.closure, bootstrap_role);
+		access.owns_builtins =
+		    role.role == BOOTSTRAP_ROLE_OID || absl::c_binary_search(role.closure, BOOTSTRAP_ROLE_OID);
 		if (!role.closure.empty()) {
 			const auto words = FilterWords(role.closure.size());
 			const auto filter_begin = arena.size();
@@ -252,7 +265,8 @@ SecuritySnapshot::SecuritySnapshot(unordered_map<idx_t, Node> nodes_p, unordered
 		access.administered = std::span<const idx_t>(arena.data() + administered_begin, role.administered.size());
 		roles.push_back(access);
 	}
-	if (!nodes.count(database_owner_role)) {
+	const auto database_owner = PredefinedRoleOid(RoleCapability::DatabaseOwner);
+	if (!nodes.count(database_owner)) {
 		return;
 	}
 	for (auto &database : database_owners) {
@@ -261,9 +275,9 @@ SecuritySnapshot::SecuritySnapshot(unordered_map<idx_t, Node> nodes_p, unordered
 			continue;
 		}
 		auto implied = nodes;
-		implied[owner].member_of.push_back(Membership {database_owner_role, database_owner_role, false, true, true});
-		derived.emplace(owner, make_shared_ptr<const SecuritySnapshot>(
-		                           std::move(implied), unordered_map<string, idx_t>(), 0, bootstrap_role));
+		implied[owner].member_of.push_back(Membership {database_owner, database_owner, false, true, true});
+		derived.emplace(owner,
+		                make_shared_ptr<const SecuritySnapshot>(std::move(implied), unordered_map<string, idx_t>()));
 	}
 }
 
@@ -285,9 +299,7 @@ shared_ptr<const SecuritySnapshot> SecuritySnapshot::Build(Catalog &catalog, Cat
 	catalog.Scan(transaction, CatalogType::DATABASE_ENTRY, [&](CatalogEntry &entry) {
 		database_owners.emplace(entry.name.GetIdentifierName(), entry.permissions.owner);
 	});
-	auto &config = DBConfig::GetConfig(catalog.GetDatabase());
-	return make_shared_ptr<const SecuritySnapshot>(std::move(nodes), std::move(database_owners),
-	                                               config.database_owner_role, config.bootstrap_role);
+	return make_shared_ptr<const SecuritySnapshot>(std::move(nodes), std::move(database_owners));
 }
 
 shared_ptr<const SecuritySnapshot> SecuritySnapshot::ForDatabase(const Identifier &database) const {
