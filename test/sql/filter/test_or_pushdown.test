@@ -52,7 +52,7 @@ physical_plan	<REGEX>:.*optional.*a <= 5.*a.*>.*=.*10.*
 query II
 explain select * from t1 where a in (1, 5, 10);
 ----
-physical_plan	<REGEX>:.*optional.*
+physical_plan	<REGEX>:.*Column Filter: a IN \(1, 5, 10\).*
 
 query II
 explain select * from t1 where a = 1 or a = 5 or a = 10;

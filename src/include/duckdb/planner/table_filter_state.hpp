@@ -21,6 +21,12 @@ struct ExpressionFilterExecutor {
 
 	virtual idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                              idx_t &approved_tuple_count) = 0;
+	virtual void FilterMask(Vector &vector, idx_t count, uint64_t *mask);
+
+	virtual bool FiltersValues() const {
+		return false;
+	}
+	virtual bool FilterValue(const_data_ptr_t value, bool valid);
 };
 
 //! Thread-local state for executing a table filter
