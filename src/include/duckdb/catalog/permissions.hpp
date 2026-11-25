@@ -55,7 +55,6 @@ DUCKDB_API void CheckReference(ClientContext &context, const RoleAccess &role, C
 DUCKDB_API bool ReferencesRole(const CatalogEntry &entry, idx_t role);
 DUCKDB_API void ForEachRoleReference(const CatalogEntry &entry, const std::function<void(idx_t role)> &callback);
 DUCKDB_API string RoleOptionsToSQL(RoleOption set_options, RoleOption clear_options);
-DUCKDB_API string ValidUntilToSQL(int64_t valid_until);
 [[noreturn]] DUCKDB_API void ThrowPermissionDenied(CatalogType type, std::string_view name,
                                                    optional_ptr<const MacroFunction> overload = nullptr);
 [[noreturn]] DUCKDB_API void ThrowPermissionDenied(const CatalogEntry &entry,
@@ -70,10 +69,6 @@ DUCKDB_API void RequireTypeUsage(ClientContext &context, const RoleAccess &role,
                                  Catalog &catalog);
 DUCKDB_API void AssignOwner(ClientContext &context, Permissions &permissions, Catalog &catalog, CatalogType objtype,
                             optional_ptr<SchemaCatalogEntry> schema, idx_t owner);
-DUCKDB_API idx_t RoleId(ClientContext &context, const Identifier &name);
-DUCKDB_API idx_t RoleSpecId(ClientContext &context, const RoleSpec &role);
-DUCKDB_API optional_ptr<RoleEntry> RoleSpecEntry(ClientContext &context, const RoleSpec &role,
-                                                 OnEntryNotFound if_not_found);
 DUCKDB_API string RoleName(ClientContext &context, idx_t role);
 
 } // namespace duckdb
