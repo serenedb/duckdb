@@ -35,6 +35,8 @@ public:
 	static shared_ptr<DynamicFilterData> PushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child,
 	                                                                ColumnBinding binding, const LogicalType &type,
 	                                                                bool nulls_first, ExpressionType comparison_type);
+	static bool CanPushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child, ColumnBinding binding,
+	                                          const LogicalType &type);
 
 private:
 	void PushdownDynamicFilters(LogicalTopN &op);

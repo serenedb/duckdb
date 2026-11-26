@@ -3,7 +3,6 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/sorting/sorted_run.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
@@ -23,8 +22,7 @@ public:
 	//! System and query state
 	ClientContext &client;
 	mutable mutex lock;
-	TopNHeap heap;
-	shared_ptr<DynamicFilterData> dynamic_filter;
+	unique_ptr<TopNHeap> heap;
 	TopNBoundaryValue boundary_value;
 
 	// Threading
@@ -35,8 +33,8 @@ public:
 
 TopNSortGlobalSinkState::TopNSortGlobalSinkState(ClientContext &client, const TopNSort &topn)
     : client(client),
-      heap(client, topn.payload_types, topn.orders, topn.not_distinct_from, topn.partition_limit.GetIndex(), 0),
-      boundary_value(topn.orders[0], dynamic_filter), count(0) {
+      heap(TopNHeap::Create(client, topn.payload_types, topn.orders, {}, topn.partition_limit.GetIndex(), 0)),
+      boundary_value(topn.orders[0], nullptr), count(0) {
 }
 
 //===--------------------------------------------------------------------===//
@@ -51,7 +49,7 @@ public:
 	//! Global state
 	const TopNSort &topn;
 
-	TopNHeap heap;
+	unique_ptr<TopNHeap> heap;
 
 	//! Shared expression evaluation
 	ExpressionExecutor sort_exec;
@@ -62,7 +60,7 @@ public:
 
 TopNSortLocalSinkState::TopNSortLocalSinkState(ExecutionContext &context, const TopNSort &topn)
     : topn(topn),
-      heap(context, topn.payload_types, topn.orders, topn.not_distinct_from, topn.partition_limit.GetIndex(), 0),
+      heap(TopNHeap::Create(context.client, topn.payload_types, topn.orders, {}, topn.partition_limit.GetIndex(), 0)),
       sort_exec(context.client) {
 	vector<LogicalType> sort_types;
 	for (const auto &expr : topn.sort_exprs) {
@@ -102,8 +100,8 @@ SinkResultType TopNSort::Sink(ExecutionContext &context, DataChunk &input_chunk,
 	}
 
 	//	OVER(ORDER BY...)
-	lstate.heap.Sink(payload_chunk, &gstate.boundary_value);
-	lstate.heap.Reduce();
+	lstate.heap->Sink(payload_chunk, &gstate.boundary_value);
+	lstate.heap->Reduce();
 
 	return SinkResultType::NEED_MORE_INPUT;
 }
@@ -117,9 +115,9 @@ SinkCombineResultType TopNSort::Combine(ExecutionContext &context, OperatorSinkC
 
 	//	OVER(ORDER BY...)
 	// scan the local top N and append it to the global heap
-	lstate.heap.Finalize();
+	lstate.heap->Finalize();
 	lock_guard<mutex> guard(gstate.lock);
-	gstate.heap.Combine(lstate.heap);
+	gstate.heap->Combine(*lstate.heap);
 
 	return SinkCombineResultType::FINISHED;
 }
@@ -136,7 +134,7 @@ SinkFinalizeType TopNSort::Finalize(ClientContext &client, OperatorSinkFinalizeI
 	}
 
 	//	OVER(ORDER BY...)
-	gsink.heap.Finalize();
+	gsink.heap->Finalize();
 
 	return SinkFinalizeType::READY;
 }
@@ -179,7 +177,7 @@ TopNSortGlobalSourceState::TopNSortGlobalSourceState(ClientContext &client, TopN
 		return;
 	}
 
-	gsink.heap.InitializeScan(scan, true);
+	gsink.heap->InitializeScan(scan, true);
 	total_rows = scan.scan_order.size();
 
 	//	One sorted group
@@ -227,13 +225,6 @@ TopNSort::TopNSort(ClientContext &client, const vector<BoundOrderByNode> &order_
 		payload_types.emplace_back(type);
 		sort_exprs.emplace_back(std::move(saved));
 	}
-
-	const auto order_count = orders.size();
-	for (idx_t order_idx = 0; order_idx < order_count; order_idx++) {
-		auto &type = orders[order_idx].expression->GetReturnType();
-		not_distinct_from.push_back(BoundComparisonExpression::CreateOnColumns(
-		    client, ExpressionType::COMPARE_NOT_DISTINCT_FROM, type, order_idx, type, order_count + order_idx));
-	}
 }
 
 unique_ptr<GlobalSinkState> TopNSort::GetGlobalSinkState(ClientContext &client) const {
@@ -280,7 +271,7 @@ SourceResultType TopNSort::MaterializeColumnData(ExecutionContext &execution, id
 		}
 
 		chunk.Reset();
-		gsink.heap.Scan(gsource.scan, chunk, pos);
+		gsink.heap->Scan(gsource.scan, chunk, pos);
 		if (chunk.size() == 0) {
 			break;
 		}

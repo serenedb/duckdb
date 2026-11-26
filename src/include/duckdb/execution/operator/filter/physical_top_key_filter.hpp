@@ -10,9 +10,11 @@
 
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
 
 namespace duckdb {
 struct DynamicFilterData;
+class TopNBoundaryValue;
 
 //! PhysicalTopKeyFilter is a streaming filter below a grouped aggregate whose Top-N orders by a prefix of the group
 //! keys. Every thread keeps the smallest "limit" distinct key tuples that it has seen. The largest of them is not
@@ -32,25 +34,36 @@ struct DynamicFilterData;
 //! The rows that pass keep their order, so that aggregates that depend on the order of their input see the rows in the
 //! order in which they would see them without the filter. That is why this is not a caching operator: in a pipeline
 //! that ends in a hash aggregate the cache holds back a small chunk while a later full chunk passes.
+//! That is the BOUND mode. In the CHECK mode the operator sits directly above that aggregate and shares the bound of
+//! the BOUND filter, which is final once the aggregate has its input: it removes the groups that sort after it, every
+//! incomplete group among them. In the ADMIT mode it sits below an aggregate under a LIMIT without an ORDER BY: the
+//! first "limit" distinct key tuples that reach any thread are admitted, once each, and only their rows pass, so that
+//! the aggregate receives every row of at most "limit" groups. In the ORDERED_ADMIT mode it sits below the aggregate of
+//! a Top-N whose aggregate functions can throw: a key tuple is admitted while fewer than "limit" are, or if it sorts
+//! before the "limit"-th smallest admitted one, and is rejected for good otherwise. That smallest key only falls, so a
+//! rejected tuple has "limit" admitted ones before it, and every group that reaches the aggregate is complete. Once
+//! "limit" tuples are admitted in the ADMIT mode, or a tuple is rejected in the ORDERED_ADMIT mode, the largest
+//! admitted first key no longer rises: it is the bound of the dynamic filter, if any. Until then no tuple has been
+//! rejected: once a thread has seen many rows per key of the limit, every row passes, which keeps the groups complete.
 class PhysicalTopKeyFilter : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::TOP_KEY_FILTER;
 
 public:
-	PhysicalTopKeyFilter(PhysicalPlan &physical_plan, ClientContext &context, vector<LogicalType> types,
-	                     vector<BoundOrderByNode> orders, idx_t limit, shared_ptr<DynamicFilterData> dynamic_filter,
+	PhysicalTopKeyFilter(PhysicalPlan &physical_plan, vector<LogicalType> types, vector<BoundOrderByNode> orders,
+	                     idx_t limit, TopKeyFilterMode mode, shared_ptr<DynamicFilterData> dynamic_filter,
 	                     idx_t estimated_cardinality);
 	~PhysicalTopKeyFilter() override;
 
 	//! The keys and their order
 	vector<BoundOrderByNode> orders;
-	//! NOT DISTINCT FROM comparison of the boundary value for every key
-	vector<unique_ptr<Expression>> not_distinct_from;
 	//! The number of smallest distinct key tuples whose rows are guaranteed to pass. Not an upper bound of the number
 	//! of distinct key tuples in the output.
 	idx_t limit;
+	TopKeyFilterMode mode;
 	//! Dynamic table filter on the first key (if any)
 	shared_ptr<DynamicFilterData> dynamic_filter;
+	shared_ptr<TopNBoundaryValue> boundary;
 
 public:
 	void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const override;
@@ -61,7 +74,8 @@ public:
 		return true;
 	}
 	PipelineExternalInputSupport GetExternalInputSupport() const override {
-		return PipelineExternalInputSupport::SUPPORTED;
+		return mode == TopKeyFilterMode::CHECK ? PipelineExternalInputSupport::UNSUPPORTED
+		                                       : PipelineExternalInputSupport::SUPPORTED;
 	}
 
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
