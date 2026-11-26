@@ -755,7 +755,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		return std::move(*expanded);
 	}
 
-	const auto target = ChecksOf(table);
+	const auto target = NewRelationChecks();
 
 	auto values_list = node.GetValuesList();
 	BoundStatement root_select;
