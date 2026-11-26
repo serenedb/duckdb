@@ -250,29 +250,20 @@ public:
 
 	void Construct(const string_t &val, data_ptr_t &heap_ptr) {
 		auto &sort_key = static_cast<SORT_KEY &>(*this);
-		// Initialize to 0's (including size by doing + 1)
-		for (idx_t i = 0; i < SORT_KEY::PARTS + 1; i++) {
-			(&sort_key.part0)[i] = 0;
-		}
-
-		// Deal with inlined part first
-		memcpy(&sort_key.part0, val.GetData(), MinValue(val.GetSize(), SORT_KEY::INLINE_LENGTH));
-		// Same as FixedSortKey, we do not store the data in byte-comparable order
-		ByteSwap();
-
+		ConstructInlined(val);
 		// Deal with non-inlined part (if necessary)
-		if (val.GetSize() > SORT_KEY::INLINE_CAPACITY) {
-			sort_key.size = val.GetSize();
+		if (!IsInlined()) {
 			sort_key.data.u.ptr = heap_ptr;
 			memcpy(sort_key.data.u.ptr, val.GetData(), sort_key.size);
 			heap_ptr += sort_key.size;
-		} else {
-			// The unused heap pointer holds a zero-padded tail. Keep the heap size at zero.
-			sort_key.data.u.pad = 0;
-			if (val.GetSize() > SORT_KEY::INLINE_LENGTH) {
-				memcpy(&sort_key.data.u.pad, val.GetData() + SORT_KEY::INLINE_LENGTH,
-				       val.GetSize() - SORT_KEY::INLINE_LENGTH);
-			}
+		}
+	}
+
+	void Construct(string_t &val) {
+		auto &sort_key = static_cast<SORT_KEY &>(*this);
+		ConstructInlined(val);
+		if (!IsInlined()) {
+			sort_key.data.u.ptr = data_ptr_cast(val.GetDataWriteable());
 		}
 	}
 
@@ -396,6 +387,28 @@ public:
 		const auto lhs_word = BSwapIfLE(Load<uint64_t>(lhs.data.u.ptr + size - sizeof(uint64_t)));
 		const auto rhs_word = BSwapIfLE(Load<uint64_t>(rhs.data.u.ptr + size - sizeof(uint64_t)));
 		return lhs_word < rhs_word || (lhs_word == rhs_word && lhs.size < rhs.size);
+	}
+
+private:
+	void ConstructInlined(const string_t &val) {
+		auto &sort_key = static_cast<SORT_KEY &>(*this);
+		// Initialize to 0's (including size by doing + 1)
+		for (idx_t i = 0; i < SORT_KEY::PARTS + 1; i++) {
+			(&sort_key.part0)[i] = 0;
+		}
+		memcpy(&sort_key.part0, val.GetData(), MinValue(val.GetSize(), SORT_KEY::INLINE_LENGTH));
+		// Same as FixedSortKey, we do not store the data in byte-comparable order
+		ByteSwap();
+		if (val.GetSize() > SORT_KEY::INLINE_CAPACITY) {
+			sort_key.size = val.GetSize();
+			return;
+		}
+		// The unused heap pointer holds a zero-padded tail. Keep the heap size at zero.
+		sort_key.data.u.pad = 0;
+		if (val.GetSize() > SORT_KEY::INLINE_LENGTH) {
+			memcpy(&sort_key.data.u.pad, val.GetData() + SORT_KEY::INLINE_LENGTH,
+			       val.GetSize() - SORT_KEY::INLINE_LENGTH);
+		}
 	}
 };
 

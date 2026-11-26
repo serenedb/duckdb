@@ -70,6 +70,9 @@ struct ExpressionFilterExecutor {
 		return false;
 	}
 	virtual unique_ptr<TableFilterCache> CreateCache(Vector &values, idx_t count);
+	virtual bool FiltersMasks() const {
+		return false;
+	}
 };
 
 //! Thread-local state for executing a table filter

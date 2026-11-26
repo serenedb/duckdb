@@ -14,6 +14,8 @@
 namespace duckdb {
 struct DynamicFilterData;
 
+enum class TopKeyFilterMode : uint8_t { BOUND = 0, CHECK = 1, ADMIT = 2, ORDERED_ADMIT = 3 };
+
 //! LogicalTopKeyFilter is a streaming filter below a grouped aggregate whose Top-N orders by a prefix of the group
 //! keys. It removes rows whose key tuple sorts after a bound that is known to be at or after the "limit"-th smallest
 //! distinct key tuple of its input, so that the aggregate does not have to aggregate most of the groups that the
@@ -29,19 +31,30 @@ struct DynamicFilterData;
 //! not part of the result, with a part of their rows only. Only the Top-N above the aggregate decides the result: the
 //! groups it returns are complete, and a group that is incomplete sorts after "limit" complete ones.
 //! An optimizer that moves or copies this operator has to keep the Top-N on the same keys above it.
+//! That is the BOUND mode. In the CHECK mode the operator sits directly above the aggregate and removes the groups
+//! whose key tuple sorts after the final bound of the BOUND filter below it: every incomplete group, before the
+//! projections and the Top-N evaluate it. In the ADMIT mode it sits below an aggregate under a LIMIT without an ORDER
+//! BY and admits the first "limit" distinct key tuples that reach it: only their rows pass, so that every group of the
+//! aggregate is complete. In the ORDERED_ADMIT mode it sits below the aggregate of a Top-N whose aggregate functions
+//! can throw: a key tuple is admitted while fewer than "limit" are, or if it sorts before the "limit"-th smallest
+//! admitted one, and is rejected for good otherwise, so that every group is complete and none of the "limit" smallest
+//! is rejected. Once "limit" tuples are admitted in the ADMIT mode, or a tuple is rejected in the ORDERED_ADMIT mode,
+//! the largest admitted first key is the bound of the dynamic filter, if any. Until then no tuple has been rejected:
+//! once a thread has seen many rows per key of the limit, every row passes.
 class LogicalTopKeyFilter : public LogicalOperator {
 public:
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_TOP_KEY_FILTER;
 
 public:
-	LogicalTopKeyFilter(vector<BoundOrderByNode> orders, idx_t limit);
+	LogicalTopKeyFilter(vector<BoundOrderByNode> orders, idx_t limit, TopKeyFilterMode mode = TopKeyFilterMode::BOUND);
 	~LogicalTopKeyFilter() override;
 
 	//! The keys (expressions over the child) and their order
 	vector<BoundOrderByNode> orders;
-	//! The number of smallest distinct key tuples whose rows are guaranteed to pass (LIMIT + OFFSET of the Top-N). Not
-	//! an upper bound of the number of distinct key tuples in the output.
+	//! The number of smallest distinct key tuples whose rows are guaranteed to pass (LIMIT + OFFSET). Not an upper
+	//! bound of the number of distinct key tuples in the output.
 	idx_t limit;
+	TopKeyFilterMode mode;
 	//! Dynamic table filter on the first key (if any)
 	shared_ptr<DynamicFilterData> dynamic_filter;
 
