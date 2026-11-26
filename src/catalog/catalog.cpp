@@ -2148,7 +2148,7 @@ void Catalog::RequireSubscription(ClientContext &context, const RoleAccess &role
 }
 
 void Catalog::RequireSubscription(ClientContext &context, const RoleAccess &role, CatalogEntry &subscription,
-                                  const AlterSubscriptionInfo &info) {
+                                  optional_ptr<const AlterSubscriptionInfo> alter) {
 }
 
 catalog_entry_vector_t Catalog::OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner) {
@@ -2157,6 +2157,9 @@ catalog_entry_vector_t Catalog::OwnedEntries(CatalogTransaction transaction, con
 
 optional_ptr<CatalogEntry> Catalog::OwnerOf(CatalogTransaction transaction, CatalogEntry &owned) {
 	return nullptr;
+}
+
+void Catalog::ScanOwned(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback) {
 }
 
 catalog_entry_vector_t Catalog::DropOrder(CatalogTransaction transaction, const catalog_entry_vector_t &entries) {
