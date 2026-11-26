@@ -261,7 +261,7 @@ struct FilterColumnEquality {
 using filter_column_set_t = unordered_set<JoinFilterPushdownColumn, FilterColumnHash, FilterColumnEquality>;
 using filter_equality_graph_t = column_binding_map_t<vector<ColumnBinding>>;
 
-enum class FilterTargetMode : uint8_t { SCANS, SCANS_AND_CTE_REFERENCES };
+enum class FilterTargetMode : uint8_t { SCANS, SCANS_AND_CTE_REFERENCES, ORDERED_SCANS };
 
 class FilterTargetCacheState {
 public:
@@ -302,8 +302,8 @@ private:
 	                                   FilterTargets &targets);
 	void FindWindowFilterTargets(LogicalWindow &window, const vector<JoinFilterPushdownColumn> &columns,
 	                             FilterTargets &targets);
-	static void FindScanFilterTargets(LogicalGet &get, const vector<JoinFilterPushdownColumn> &columns,
-	                                  FilterTargets &targets);
+	void FindScanFilterTargets(LogicalGet &get, const vector<JoinFilterPushdownColumn> &columns,
+	                           FilterTargets &targets);
 	static void PushdownProjectionColumns(LogicalProjection &proj, const vector<JoinFilterPushdownColumn> &columns,
 	                                      vector<JoinFilterPushdownColumn> &projected_columns);
 	static void PushdownAggregateColumns(LogicalAggregate &aggr, const vector<JoinFilterPushdownColumn> &columns,
@@ -394,7 +394,9 @@ void FilterTargetFinder::CollectJoinFilterEqualities(const LogicalComparisonJoin
 
 void FilterTargetFinder::FindScanFilterTargets(LogicalGet &get, const vector<JoinFilterPushdownColumn> &columns,
                                                FilterTargets &targets) {
-	if (!get.function.filter_pushdown || get.ordinality_idx.IsValid() || get.extra_info.sample_options) {
+	const auto accepts_target =
+	    mode == FilterTargetMode::ORDERED_SCANS ? get.function.set_scan_order != nullptr : get.function.filter_pushdown;
+	if (!accepts_target || get.ordinality_idx.IsValid() || get.extra_info.sample_options) {
 		return;
 	}
 	const auto bindings = get.GetColumnBindings();
@@ -849,17 +851,29 @@ void JoinFilterTargetCache::Invalidate(const LogicalOperator &op) {
 	state->skippable_subtrees.erase(op);
 }
 
+static void FindScanTargets(FilterTargetFinder &finder, LogicalOperator &op,
+                            const vector<JoinFilterPushdownColumn> &columns, vector<PushdownFilterTarget> &targets) {
+	FilterTargets result(true);
+	finder.Find(op, columns, result);
+	for (auto &target : result.targets) {
+		targets.emplace_back(target.op.Cast<LogicalGet>(), std::move(target.columns));
+	}
+}
+
 void JoinFilterPushdownOptimizer::GetPushdownFilterTargets(LogicalOperator &op,
                                                            const vector<JoinFilterPushdownColumn> &columns,
                                                            vector<PushdownFilterTarget> &targets,
                                                            EqualityPropagation equality_propagation,
                                                            bool cross_secure_views) {
 	FilterTargetFinder finder(FilterTargetMode::SCANS, equality_propagation, cross_secure_views);
-	FilterTargets result(true);
-	finder.Find(op, columns, result);
-	for (auto &target : result.targets) {
-		targets.emplace_back(target.op.Cast<LogicalGet>(), std::move(target.columns));
-	}
+	FindScanTargets(finder, op, columns, targets);
+}
+
+void JoinFilterPushdownOptimizer::GetScanOrderTargets(LogicalOperator &op,
+                                                      const vector<JoinFilterPushdownColumn> &columns,
+                                                      vector<PushdownFilterTarget> &targets) {
+	FilterTargetFinder finder(FilterTargetMode::ORDERED_SCANS);
+	FindScanTargets(finder, op, columns, targets);
 }
 
 void JoinFilterPushdownOptimizer::GetCTEFilterTargets(
