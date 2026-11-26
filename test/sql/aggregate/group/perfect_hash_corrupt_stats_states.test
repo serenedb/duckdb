@@ -1,0 +1,52 @@
+# name: test/sql/aggregate/group/perfect_hash_corrupt_stats_states.test
+# description: An error about corrupt statistics leaves no aggregate state half set up
+# group: [group]
+
+require parquet
+
+require vector_size 2048
+
+statement ok
+SET threads=1;
+
+statement ok
+COPY (
+	SELECT (CASE WHEN i % 2048 = 2000 THEN 120 ELSE i % 50 + 1 END)::TINYINT AS g, 'value ' || i AS s, i AS n
+	FROM range(20000) t(i)
+) TO '{TEST_DIR}/perfect_hash_states.parquet' (PARQUET_VERSION v2, DICTIONARY_SIZE_LIMIT 1, COMPRESSION uncompressed);
+
+# The statistics of g claim [1, 50], but every batch of rows has a 120 after its first 2000 rows.
+statement ok
+COPY (
+	SELECT unhex(replace(hex(content), '78000000', '32000000'))
+	FROM read_blob('{TEST_DIR}/perfect_hash_states.parquet')
+) TO '{TEST_DIR}/perfect_hash_corrupt_states.parquet' (FORMAT BLOB);
+
+query II
+SELECT stats_min_value, stats_max_value FROM parquet_metadata('{TEST_DIR}/perfect_hash_corrupt_states.parquet')
+WHERE path_in_schema = 'g';
+----
+1	50
+
+query II
+SELECT count(*), max(length(s)) FROM (
+	SELECT string_agg(s, ',') AS s, median(n), mode(s), histogram(s)
+	FROM '{TEST_DIR}/perfect_hash_states.parquet' GROUP BY g
+);
+----
+51	4577
+
+loop i 0 3
+
+statement error
+SELECT g, string_agg(s, ','), median(n), mode(s), histogram(s)
+FROM '{TEST_DIR}/perfect_hash_corrupt_states.parquet' GROUP BY g;
+----
+Data Corruption Error: Perfect hash aggregate: aggregate group 120 exceeded total groups 64.
+
+statement error
+SELECT g, count(*), sum(n) FROM '{TEST_DIR}/perfect_hash_corrupt_states.parquet' GROUP BY g;
+----
+Data Corruption Error: Perfect hash aggregate: aggregate group 120 exceeded total groups 64.
+
+endloop
