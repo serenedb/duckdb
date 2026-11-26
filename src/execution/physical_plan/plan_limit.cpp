@@ -178,9 +178,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {
 	if (op.offset_val.Type() != LimitNodeType::UNSET && !zero_offset && !PreserveInsertionOrder(plan)) {
 		LogicalLimit::WarnUnorderedOffset(context);
 	}
-	// Unpartitioned hash tables become expensive to Combine at large sizes
-	static constexpr idx_t LIMITED_DISTINCT_THRESHOLD = 100000;
-	if (total_limit.IsValid() && total_limit.GetIndex() <= LIMITED_DISTINCT_THRESHOLD) {
+	if (total_limit.IsValid() && total_limit.GetIndex() <= PhysicalLimitedDistinct::MAX_LIMIT) {
 		// Create the child plan first, then rewrite safe DISTINCT/GROUP BY hash aggregates into LIMITED_DISTINCT.
 		// The LIMIT node still stays on top to enforce the actual LIMIT/OFFSET semantics.
 		if (auto *limited_plan = TryCreateLimitedDistinct(*this, plan, total_limit.GetIndex())) {

@@ -297,15 +297,12 @@ public:
 	mutable annotated_shared_mutex lock;
 	ExpressionType comparison_type;
 	Value constant DUCKDB_GUARDED_BY(lock);
-	atomic<bool> initialized = {false};
+	atomic<idx_t> version = {0};
 
 	unique_ptr<Expression> ToExpression(const Expression &column) const;
 
 	void SetValue(Value val);
 	void Reset();
-	static bool CompareValue(ExpressionType comparison_type, const Value &constant, const Value &value);
-	static FilterPropagateResult CheckStatistics(const BaseStatistics &stats, ExpressionType comparison_type,
-	                                             const Value &constant);
 };
 
 //! FunctionData for dynamic filter internal function

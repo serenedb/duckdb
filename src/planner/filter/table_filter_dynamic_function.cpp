@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/filter/zonemap_checker.hpp"
 
 namespace duckdb {
 
@@ -24,59 +25,6 @@ unique_ptr<Expression> DynamicFilterData::ToExpression(const Expression &column)
 	annotated_shared_lock<annotated_shared_mutex> guard(lock);
 	return BoundComparisonExpression::Create(comparison_type, column.Copy(),
 	                                         make_uniq<BoundConstantExpression>(constant));
-}
-
-bool DynamicFilterData::CompareValue(ExpressionType comparison_type, const Value &constant, const Value &value) {
-	switch (comparison_type) {
-	case ExpressionType::COMPARE_EQUAL:
-		return ValueOperations::Equals(value, constant);
-	case ExpressionType::COMPARE_NOTEQUAL:
-		return ValueOperations::NotEquals(value, constant);
-	case ExpressionType::COMPARE_GREATERTHAN:
-		return ValueOperations::GreaterThan(value, constant);
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		return ValueOperations::GreaterThanEquals(value, constant);
-	case ExpressionType::COMPARE_LESSTHAN:
-		return ValueOperations::LessThan(value, constant);
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		return ValueOperations::LessThanEquals(value, constant);
-	default:
-		throw InternalException("Unknown comparison type for DynamicFilter: " + EnumUtil::ToString(comparison_type));
-	}
-}
-
-FilterPropagateResult DynamicFilterData::CheckStatistics(const BaseStatistics &stats, ExpressionType comparison_type,
-                                                         const Value &constant) {
-	if (!stats.CanHaveNoNull()) {
-		return comparison_type == ExpressionType::COMPARE_DISTINCT_FROM ? FilterPropagateResult::FILTER_ALWAYS_TRUE
-		                                                                : FilterPropagateResult::FILTER_ALWAYS_FALSE;
-	}
-
-	switch (constant.type().InternalType()) {
-	case PhysicalType::UINT8:
-	case PhysicalType::UINT16:
-	case PhysicalType::UINT32:
-	case PhysicalType::UINT64:
-	case PhysicalType::UINT128:
-	case PhysicalType::INT8:
-	case PhysicalType::INT16:
-	case PhysicalType::INT32:
-	case PhysicalType::INT64:
-	case PhysicalType::INT128:
-	case PhysicalType::FLOAT:
-	case PhysicalType::DOUBLE:
-		return NumericStats::CheckZonemap(stats, comparison_type, array_ptr<const Value>(constant));
-	case PhysicalType::VARCHAR:
-		if (stats.GetStatsType() == StatisticsType::STRING_STATS) {
-			return StringStats::CheckZonemap(stats, comparison_type, array_ptr<const Value>(constant));
-		}
-		if (stats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
-			return BignumStats::CheckZonemap(stats, comparison_type, array_ptr<const Value>(constant));
-		}
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	default:
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
 }
 
 DynamicFilterFunctionData::DynamicFilterFunctionData(shared_ptr<DynamicFilterData> filter_data_p)
@@ -92,24 +40,35 @@ bool DynamicFilterFunctionData::Equals(const FunctionData &other_p) const {
 	return filter_data.get() == other.filter_data.get();
 }
 
-static idx_t SelectDynamicFilter(Vector &input, ExpressionType comparison_type, const Value &constant,
-                                 SelectionVector &result_sel, idx_t count) {
-	UnifiedVectorFormat input_data;
-	input.ToUnifiedFormat(input_data);
+struct DynamicFilterLocalState : public FunctionLocalState {
+	idx_t version = 0;
+	unique_ptr<Vector> constant;
+};
 
-	idx_t approved_count = 0;
-	for (idx_t i = 0; i < count; i++) {
-		auto idx = input_data.sel->get_index(i);
-		if (!input_data.validity.RowIsValid(idx)) {
-			continue;
-		}
-		auto value = input.GetValue(idx);
-		if (!DynamicFilterData::CompareValue(comparison_type, constant, value)) {
-			continue;
-		}
-		result_sel.set_index(approved_count++, i);
+static unique_ptr<FunctionLocalState> DynamicFilterInitLocalState(ExpressionState &state,
+                                                                  const BoundFunctionExpression &expr,
+                                                                  optional_ptr<const FunctionData> bind_data) {
+	return make_uniq<DynamicFilterLocalState>();
+}
+
+static idx_t SelectDynamicFilter(const Vector &input, ExpressionType comparison_type, const Vector &constant,
+                                 SelectionVector &result_sel, idx_t count) {
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+		return VectorOperations::Equals(input, constant, nullptr, count, &result_sel, nullptr);
+	case ExpressionType::COMPARE_NOTEQUAL:
+		return VectorOperations::NotEquals(input, constant, nullptr, count, &result_sel, nullptr);
+	case ExpressionType::COMPARE_GREATERTHAN:
+		return VectorOperations::GreaterThan(input, constant, nullptr, count, &result_sel, nullptr);
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return VectorOperations::GreaterThanEquals(input, constant, nullptr, count, &result_sel, nullptr);
+	case ExpressionType::COMPARE_LESSTHAN:
+		return VectorOperations::LessThan(input, constant, nullptr, count, &result_sel, nullptr);
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		return VectorOperations::LessThanEquals(input, constant, nullptr, count, &result_sel, nullptr);
+	default:
+		throw InternalException("Unknown comparison type for DynamicFilter: " + EnumUtil::ToString(comparison_type));
 	}
-	return approved_count;
 }
 
 static idx_t DynamicFilterSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,
@@ -117,27 +76,43 @@ static idx_t DynamicFilterSelect(DataChunk &args, ExpressionState &state, option
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &func_data = func_expr.BindInfo()->Cast<DynamicFilterFunctionData>();
 	auto count = args.size();
-	if (!func_data.filter_data || !func_data.filter_data->initialized.load()) {
+	if (!func_data.filter_data) {
 		return SetAllTrueSelection(count, sel, true_sel, false_sel);
 	}
 
-	ExpressionType comparison_type;
-	Value constant;
-	{
-		annotated_shared_lock<annotated_shared_mutex> lock(func_data.filter_data->lock);
-		comparison_type = func_data.filter_data->comparison_type;
-		constant = func_data.filter_data->constant;
+	auto &filter_data = *func_data.filter_data;
+	auto &input = args.data[0];
+	DynamicFilterLocalState call_state;
+	auto local_state_ptr = ExecuteFunctionState::GetFunctionState(state);
+	auto &local = local_state_ptr ? local_state_ptr->Cast<DynamicFilterLocalState>() : call_state;
+	if (filter_data.version.load(std::memory_order_acquire) != local.version) {
+		Value constant;
+		{
+			annotated_shared_lock<annotated_shared_mutex> lock(filter_data.lock);
+			constant = filter_data.constant;
+			local.version = filter_data.version.load(std::memory_order_relaxed);
+		}
+		local.constant.reset();
+		if (local.version != 0 && constant.type() == input.GetType()) {
+			local.constant = make_uniq<Vector>(constant, count_t(count));
+		}
 	}
+	if (!local.constant) {
+		return SetAllTrueSelection(count, sel, true_sel, false_sel);
+	}
+	FlatVector::SetSize(*local.constant, count);
 
 	SelectionVector temp_true;
 	auto &result_true_sel = GetFilterResultSelection(count, sel, true_sel, temp_true);
-	auto approved_count = SelectDynamicFilter(args.data[0], comparison_type, constant, result_true_sel, count);
+	const auto approved_count =
+	    SelectDynamicFilter(input, filter_data.comparison_type, *local.constant, result_true_sel, count);
 	return TranslateSelection(count, sel, result_true_sel, approved_count, true_sel, false_sel);
 }
 
 ScalarFunction DynamicFilterScalarFun::GetFunction(const LogicalType &input_type) {
 	ScalarFunction func(NAME, {input_type}, LogicalType::BOOLEAN, nullptr, TableFilterFunctions::Bind);
 	func.GetSignature().GetParameter(0).SetName("col");
+	func.SetInitStateCallback(DynamicFilterInitLocalState);
 	func.SetSelectCallback(DynamicFilterSelect);
 	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	func.SetFilterPruneCallback(DynamicFilterScalarFun::FilterPrune);
@@ -155,15 +130,15 @@ FilterPropagateResult DynamicFilterScalarFun::FilterPrune(const FunctionStatisti
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	annotated_shared_lock<annotated_shared_mutex> lock(data.filter_data->lock);
-	if (!data.filter_data->initialized) {
+	if (data.filter_data->version.load(std::memory_order_relaxed) == 0) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
+	if (!column_stats || column_stats->GetType() != data.filter_data->constant.type()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	return DynamicFilterData::CheckStatistics(*column_stats, data.filter_data->comparison_type,
-	                                          data.filter_data->constant);
+	return ZonemapChecker::CompileComparison(data.filter_data->comparison_type, data.filter_data->constant)
+	    ->Check(*column_stats, nullptr);
 }
 
 string DynamicFilterScalarFun::ToString(const string &column_name, bool has_filter_data) {

@@ -1371,7 +1371,8 @@ vector<column_t> TableScanGetRowIdColumns(ClientContext &context, optional_ptr<c
 	return result;
 }
 
-void SetScanOrder(unique_ptr<RowGroupOrderOptions> order_options, cow_ptr<FunctionData> &bind_data_p) {
+void SetScanOrder(ClientContext &context, unique_ptr<RowGroupOrderOptions> order_options,
+                  cow_ptr<FunctionData> &bind_data_p) {
 	auto &bind_data = bind_data_p.write().Cast<TableScanBindData>();
 	bind_data.order_options = std::move(order_options);
 }

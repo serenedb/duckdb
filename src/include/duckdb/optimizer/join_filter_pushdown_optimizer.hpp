@@ -51,6 +51,8 @@ public:
 	                                     vector<PushdownFilterTarget> &targets,
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
+	static void GetScanOrderTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
+	                                vector<PushdownFilterTarget> &targets);
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
 
