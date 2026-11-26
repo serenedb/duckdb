@@ -499,7 +499,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	returning_binder_owner->bind_context
 	    .AddBaseTable(base_index, GetReturningAlias(node), col_names, col_types, bound_columns, table,
 	                  std::move(virtual_columns))
-	    .checks = ReadChecks(table, ChecksOf(table));
+	    .checks = ReadChecks(table, NewRelationChecks());
 	ReturningBinder returning_binder(*returning_binder_owner, context);
 
 	vector<unique_ptr<ParsedExpression>> expanded_returning;
