@@ -24,12 +24,13 @@ bool CompareValues(const Value &v1, const Value &v2, const OrderByStatistics ord
 
 idx_t GetMinimumQualifyingTupleCount(RowGroup &row_group, BaseStatistics &stats, const OrderByColumnType type,
                                      TransactionData transaction) {
+	auto &stats = *statistics.stats;
 	if (!stats.CanHaveNull()) {
 		return row_group.GetVisibleRowCount(transaction);
 	}
 
 	if (type == OrderByColumnType::NUMERIC) {
-		if (!NumericStats::HasMinMax(stats)) {
+		if (!NumericStats::HasMinMax(stats) || !statistics.min_max_is_exact) {
 			return 0;
 		}
 		if (NumericStats::IsConstant(stats)) {
@@ -65,12 +66,14 @@ bool AddRowGroups(multimap<Value, RowGroupSegmentNodeEntry> &row_group_map, It i
 
 		while (last_unresolved_entry != it) {
 			if (!CompareValues(current_key, last_unresolved_boundary, stat_type)) {
-				if (current_key != std::prev(it)->first) {
+				const auto previous = std::prev(it);
+				const bool holds_boundary_row = previous->second.second.get().min_max_is_exact;
+				if (current_key != previous->first) {
 					// Row groups overlap: we can only guarantee one additional qualifying tuple
 					qualifying_tuples += qualify_later;
 					qualify_later = 0;
-					qualifying_tuples++;
-				} else {
+					qualifying_tuples += holds_boundary_row;
+				} else if (holds_boundary_row) {
 					// Row groups have the same order value, we can only guarantee a qualifying tuple later
 					qualify_later++;
 				}

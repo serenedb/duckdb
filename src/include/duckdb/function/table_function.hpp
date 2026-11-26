@@ -423,8 +423,11 @@ typedef vector<column_t> (*table_function_get_row_id_columns)(ClientContext &con
 
 typedef void (*table_function_verify_dml_target_t)(ClientContext &context, optional_ptr<FunctionData> bind_data);
 
-typedef void (*table_function_set_scan_order)(unique_ptr<RowGroupOrderOptions> order_options,
+typedef void (*table_function_set_scan_order)(ClientContext &context, unique_ptr<RowGroupOrderOptions> order_options,
                                               optional_ptr<FunctionData> bind_data);
+
+typedef bool (*table_function_consume_top_n_t)(ClientContext &context, FunctionData &bind_data, idx_t limit,
+                                               idx_t offset);
 
 typedef void (*table_function_set_partitions_to_scan_t)(vector<idx_t> partition_indices,
                                                         optional_ptr<FunctionData> bind_data);
@@ -567,6 +570,7 @@ public:
 	table_function_verify_dml_target_t verify_dml_target = nullptr;
 	//! (Optional) sets the order to scan the row groups in
 	table_function_set_scan_order set_scan_order;
+	table_function_consume_top_n_t consume_top_n = nullptr;
 	//! (Optional) restricts the scan to a specific subset of partitions (by index in get_partition_stats order)
 	table_function_set_partitions_to_scan_t set_partitions_to_scan = nullptr;
 	table_function_supports_lookup_t supports_lookup = nullptr;

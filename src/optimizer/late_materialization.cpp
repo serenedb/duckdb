@@ -99,6 +99,16 @@ vector<ColumnBinding> LateMaterialization::ConstructRHS(unique_ptr<LogicalOperat
 			throw InternalException("Unsupported logical operator in LateMaterialization::ConstructRHS");
 		}
 	}
+	// The stack starts below the root, so the root's own projection map has not been
+	// touched yet. A top-n carries one when the topn optimizer lifted its child
+	// projection above it; the columns we just pushed are not in that map, so they
+	// would be projected away again before the join can read them.
+	if (op->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		auto &top_n = op->Cast<LogicalTopN>();
+		if (top_n.HasProjectionMap()) {
+			MapThroughProjectionMap(top_n.projection_map, *top_n.children[0], bindings);
+		}
+	}
 	return bindings;
 }
 

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 
@@ -22,7 +23,8 @@ public:
 
 public:
 	PhysicalTopN(PhysicalPlan &physical_plan, vector<LogicalType> types, vector<BoundOrderByNode> orders, idx_t limit,
-	             idx_t offset, shared_ptr<DynamicFilterData> dynamic_filter, idx_t estimated_cardinality);
+	             idx_t offset, shared_ptr<DynamicFilterData> dynamic_filter, idx_t estimated_cardinality,
+	             vector<idx_t> projections);
 	~PhysicalTopN() override;
 
 	vector<BoundOrderByNode> orders;
@@ -30,6 +32,8 @@ public:
 	idx_t offset;
 	//! Dynamic table filter (if any)
 	shared_ptr<DynamicFilterData> dynamic_filter;
+	vector<idx_t> projections;
+	SortKeyType sort_key_type;
 
 public:
 	// Source interface
