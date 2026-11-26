@@ -46,10 +46,13 @@ public:
 
 	//! Registers a transient memory buffer.
 	shared_ptr<BlockHandle> RegisterTransientMemory(const idx_t size, BlockManager &block_manager) final;
+	shared_ptr<BlockHandle> RegisterTransientMemory(QueryContext context, const idx_t size,
+	                                                BlockManager &block_manager) final;
 	//! Registers an in-memory buffer that cannot be unloaded until it is destroyed.
 	//! This buffer can be small (smaller than the block size of the temporary block manager).
 	//! Unpin and Pin are NOPs on this block of memory.
 	shared_ptr<BlockHandle> RegisterSmallMemory(MemoryTag tag, const idx_t size) final;
+	shared_ptr<BlockHandle> RegisterSmallMemory(QueryContext context, MemoryTag tag, const idx_t size) final;
 
 	idx_t GetUsedMemory() const final;
 	idx_t GetMaxMemory() const final;
@@ -65,7 +68,11 @@ public:
 	//! The allocated memory is released when the buffer handle is destroyed.
 	DUCKDB_API shared_ptr<BlockHandle> AllocateTemporaryMemory(MemoryTag tag, idx_t block_size,
 	                                                           bool can_destroy = true) final;
+	DUCKDB_API shared_ptr<BlockHandle> AllocateTemporaryMemory(QueryContext context, MemoryTag tag, idx_t block_size,
+	                                                           bool can_destroy = true) final;
 	DUCKDB_API shared_ptr<BlockHandle> AllocateMemory(MemoryTag tag, BlockManager *block_manager,
+	                                                  bool can_destroy = true) final;
+	DUCKDB_API shared_ptr<BlockHandle> AllocateMemory(QueryContext context, MemoryTag tag, BlockManager *block_manager,
 	                                                  bool can_destroy = true) final;
 	DUCKDB_API BufferHandle Allocate(MemoryTag tag, idx_t block_size, bool can_destroy = true) final;
 	DUCKDB_API BufferHandle Allocate(MemoryTag tag, BlockManager *block_manager, bool can_destroy = true) final;
@@ -121,11 +128,21 @@ public:
 	                                              FileBufferType type = FileBufferType::MANAGED_BUFFER) override;
 
 	DUCKDB_API TempBufferPoolReservation ReserveMemory(MemoryTag tag, idx_t size) final;
+	DUCKDB_API TempBufferPoolReservation ReserveMemory(QueryContext context, MemoryTag tag, idx_t size) final;
 	DUCKDB_API void FreeReservedMemory(MemoryTag tag, idx_t size) final;
 	bool HasTemporaryDirectory() const final;
 	bool HasFilesInTemporaryDirectory() const final;
 
 protected:
+	struct Eviction {
+		bool success;
+		//! On failure, whether the context's memory account rather than the pool had no room
+		bool account_refused;
+		TempBufferPoolReservation reservation;
+	};
+	//! Evicts until memory_delta fits the context's memory account and the pool; the reservation carries the account.
+	//! On failure nothing is charged.
+	Eviction TryEvictBlocks(QueryContext context, MemoryTag tag, idx_t memory_delta, unique_ptr<FileBuffer> *buffer);
 	//! Helper
 	TempBufferPoolReservation EvictBlocksOrThrow(QueryContext context, MemoryTag tag, idx_t memory_delta,
 	                                             unique_ptr<FileBuffer> *buffer, const char *error_message);

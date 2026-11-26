@@ -42,8 +42,23 @@ idx_t BufferManager::GetAllocSize(const idx_t alloc_size) {
 
 // Virtual functions.
 
+shared_ptr<BlockHandle> BufferManager::AllocateTemporaryMemory(QueryContext context, MemoryTag tag, idx_t block_size,
+                                                               bool can_destroy) {
+	return AllocateTemporaryMemory(tag, block_size, can_destroy);
+}
+
+shared_ptr<BlockHandle> BufferManager::AllocateMemory(QueryContext context, MemoryTag tag, BlockManager *block_manager,
+                                                      bool can_destroy) {
+	return AllocateMemory(tag, block_manager, can_destroy);
+}
+
 shared_ptr<BlockHandle> BufferManager::RegisterTransientMemory(const idx_t size, BlockManager &block_manager) {
 	throw NotImplementedException("This type of BufferManager can not create 'transient-memory' blocks");
+}
+
+shared_ptr<BlockHandle> BufferManager::RegisterTransientMemory(QueryContext context, const idx_t size,
+                                                               BlockManager &block_manager) {
+	return RegisterTransientMemory(size, block_manager);
 }
 
 shared_ptr<BlockHandle> BufferManager::RegisterSmallMemory(const idx_t size) {
@@ -54,12 +69,20 @@ shared_ptr<BlockHandle> BufferManager::RegisterSmallMemory(MemoryTag tag, const 
 	throw NotImplementedException("This type of BufferManager can not create 'small-memory' blocks");
 }
 
+shared_ptr<BlockHandle> BufferManager::RegisterSmallMemory(QueryContext context, MemoryTag tag, const idx_t size) {
+	return RegisterSmallMemory(tag, size);
+}
+
 Allocator &BufferManager::GetBufferAllocator() {
 	throw NotImplementedException("This type of BufferManager does not have an Allocator");
 }
 
 TempBufferPoolReservation BufferManager::ReserveMemory(MemoryTag tag, idx_t size) {
 	throw NotImplementedException("This type of BufferManager can not reserve memory");
+}
+
+TempBufferPoolReservation BufferManager::ReserveMemory(QueryContext context, MemoryTag tag, idx_t size) {
+	return ReserveMemory(tag, size);
 }
 
 void BufferManager::FreeReservedMemory(MemoryTag tag, idx_t size) {
