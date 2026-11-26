@@ -1,8 +1,13 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
 
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/sorting/topn_heap.hpp"
+#include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/row_group_pruner.hpp"
 #include "duckdb/optimizer/topn_optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -20,9 +25,6 @@ namespace duckdb {
 
 namespace {
 
-//! The largest LIMIT + OFFSET of the rewrite: every thread keeps that many distinct keys
-constexpr idx_t MAX_TOP_KEYS = 10000;
-
 //! The largest cost of a key that is an expression over the group keys (ORDER BY k + 1): the filter evaluates it for
 //! every input row, whereas the query evaluates it once per group. A key that is a group key costs nothing extra.
 constexpr idx_t MAX_DERIVED_KEY_COST = 50;
@@ -37,6 +39,10 @@ bool LimitIsSelective(const LogicalAggregate &aggregate, idx_t limit) {
 		return true;
 	}
 	return limit <= aggregate.estimated_cardinality / MIN_GROUPS_PER_KEY;
+}
+
+bool LimitExcludesGroups(const LogicalAggregate &aggregate, idx_t limit) {
+	return !aggregate.has_estimated_cardinality || limit < aggregate.estimated_cardinality;
 }
 
 bool IsInputColumn(const Expression &expr) {
@@ -77,8 +83,8 @@ bool AggregateFunctionCanThrow(const LogicalAggregate &aggregate) {
 }
 
 //! Whether the aggregate evaluates a volatile expression: an aggregate function, one of its arguments, a FILTER or a
-//! group expression. The filter below the aggregate evaluates them for fewer rows, which a side effect (a sequence)
-//! would show.
+//! group expression. A side effect (a sequence) would show that they are evaluated for fewer rows: they are computed
+//! below the filter, and the scans get no dynamic filter.
 bool AggregateIsVolatile(const LogicalAggregate &aggregate) {
 	for (auto &expr : aggregate.expressions) {
 		if (expr->IsVolatile()) {
@@ -91,6 +97,14 @@ bool AggregateIsVolatile(const LogicalAggregate &aggregate) {
 		}
 	}
 	return false;
+}
+
+bool IsPerfectHashAggregate(ClientContext &context, LogicalAggregate &aggregate) {
+	if (aggregate.group_stats.empty()) {
+		aggregate.group_stats.resize(aggregate.groups.size());
+	}
+	vector<idx_t> bits_per_group;
+	return PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, aggregate, bits_per_group);
 }
 
 //! Whether the filter can compare keys of this type. It keeps the distinct keys of a thread as sort keys and compares
@@ -167,6 +181,61 @@ bool TryGetForwardedColumn(const Expression &expr, ColumnBinding &result) {
 		return false;
 	}
 	result = function.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding();
+	return true;
+}
+
+bool IsCompressedColumn(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	return StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_compress_") &&
+	       !function.GetChildren().empty() && IsInputColumn(*function.GetChildren()[0]);
+}
+
+optional_ptr<const Expression> ProjectedExpression(const LogicalOperator &input, const Expression &key) {
+	if (input.type != LogicalOperatorType::LOGICAL_PROJECTION || !IsInputColumn(key)) {
+		return nullptr;
+	}
+	auto &projection = input.Cast<LogicalProjection>();
+	auto &binding = key.Cast<BoundColumnRefExpression>().Binding();
+	if (binding.table_index != projection.table_index ||
+	    binding.column_index.GetIndex() >= projection.expressions.size()) {
+		return nullptr;
+	}
+	return projection.expressions[binding.column_index.GetIndex()].get();
+}
+
+bool UncompressKeys(const LogicalOperator &input, vector<BoundOrderByNode> &keys) {
+	if (input.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return false;
+	}
+	for (auto &expr : input.expressions) {
+		if (!IsInputColumn(*expr) && !IsCompressedColumn(*expr)) {
+			return false;
+		}
+	}
+	vector<unique_ptr<Expression>> columns;
+	bool compressed = false;
+	for (auto &key : keys) {
+		auto projected = ProjectedExpression(input, *key.expression);
+		if (!projected) {
+			return false;
+		}
+		auto &expr = *projected;
+		auto &column = IsInputColumn(expr) ? expr : *expr.Cast<BoundFunctionExpression>().GetChildren()[0];
+		if (!IsSupportedKeyType(column.GetReturnType(), false)) {
+			return false;
+		}
+		compressed = compressed || &column != &expr;
+		columns.push_back(column.Copy());
+	}
+	if (!compressed) {
+		return false;
+	}
+	for (idx_t i = 0; i < keys.size(); i++) {
+		keys[i].expression = std::move(columns[i]);
+	}
 	return true;
 }
 
@@ -250,6 +319,49 @@ unique_ptr<Expression> Substitute(const Expression &expr, idx_t level,
 	return resolved ? std::move(result) : nullptr;
 }
 
+unique_ptr<Expression> ToAggregateOutput(const LogicalAggregate &aggregate, const Expression &expr) {
+	for (idx_t i = 0; i < aggregate.groups.size(); i++) {
+		if (aggregate.groups[i]->Equals(expr)) {
+			return make_uniq<BoundColumnRefExpression>(expr.GetReturnType(),
+			                                           ColumnBinding(aggregate.group_index, ProjectionIndex(i)));
+		}
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		return nullptr;
+	}
+	auto result = expr.Copy();
+	bool resolved = true;
+	ExpressionIterator::EnumerateChildren(*result, [&](unique_ptr<Expression> &child) {
+		if (!resolved) {
+			return;
+		}
+		auto output = ToAggregateOutput(aggregate, *child);
+		if (!output) {
+			resolved = false;
+			return;
+		}
+		child = std::move(output);
+	});
+	return resolved ? std::move(result) : nullptr;
+}
+
+unique_ptr<Expression> FindDecompression(const LogicalOperator &above, const Expression &column) {
+	if (above.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return nullptr;
+	}
+	for (auto &expr : above.expressions) {
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			continue;
+		}
+		auto &function = expr->Cast<BoundFunctionExpression>();
+		if (StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_decompress_") &&
+		    !function.GetChildren().empty() && function.GetChildren()[0]->Equals(column)) {
+			return expr->Copy();
+		}
+	}
+	return nullptr;
+}
+
 } // namespace
 
 GroupByTopKey::GroupByTopKey(Optimizer &optimizer) : optimizer(optimizer) {
@@ -258,7 +370,7 @@ GroupByTopKey::GroupByTopKey(Optimizer &optimizer) : optimizer(optimizer) {
 //===--------------------------------------------------------------------===//
 // LIMIT over a grouped aggregate
 //===--------------------------------------------------------------------===//
-unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperator> op) {
+unique_ptr<LogicalOperator> GroupByTopKey::BoundLimit(unique_ptr<LogicalOperator> op) {
 	auto &limit = op->Cast<LogicalLimit>();
 	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE) {
 		return op;
@@ -270,30 +382,33 @@ unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperato
 		return op;
 	}
 	const auto limit_value = limit.limit_val.GetConstantValue();
-	if (limit_value == 0 || limit_value > MAX_TOP_KEYS || offset_value > MAX_TOP_KEYS - limit_value) {
+	idx_t total;
+	if (limit_value == 0 || !TryAddOperator::Operation(limit_value, offset_value, total)) {
 		return op;
 	}
 	// the projections down to the aggregate: a filter (HAVING) or anything else ends the match
 	// The projections move above the Top-N, where they only see the rows that are returned: an expression that is
 	// volatile (a sequence has to advance for the rows that the OFFSET skips, as in the limit pushdown) or that can
-	// throw has to stay below the LIMIT.
-	reference<LogicalOperator> child = *op->children[0];
-	while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		for (auto &expr : child.get().expressions) {
-			if (expr->IsVolatile() || expr->CanThrow()) {
-				return op;
-			}
+	// throw keeps them and the LIMIT above a Top-N of limit + offset groups.
+	bool movable = true;
+	reference<LogicalOperator> parent = *op;
+	while (parent.get().children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		parent = *parent.get().children[0];
+		for (auto &expr : parent.get().expressions) {
+			movable = movable && !expr->IsVolatile() && !expr->CanThrow();
 		}
-		child = *child.get().children[0];
 	}
-	if (child.get().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+	auto &child = *parent.get().children[0];
+	if (child.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		return op;
 	}
-	auto &aggregate = child.get().Cast<LogicalAggregate>();
+	auto &aggregate = child.Cast<LogicalAggregate>();
+	if (!IsPlainGroupedAggregate(aggregate) ||
+	    aggregate.children[0]->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
+		return op;
+	}
 	// an aggregate without aggregate functions is a DISTINCT: the LIMIT stops it early
-	if (!IsPlainGroupedAggregate(aggregate) || aggregate.expressions.empty() ||
-	    aggregate.children[0]->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-	    AggregateFunctionCanThrow(aggregate) || AggregateIsVolatile(aggregate)) {
+	if (aggregate.expressions.empty() && total <= PhysicalLimitedDistinct::MAX_LIMIT) {
 		return op;
 	}
 	// order by the first group key that is a column, preferring one that the scans can filter on
@@ -315,7 +430,35 @@ unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperato
 			key_idx = group_idx;
 		}
 	}
-	if (!key_idx.IsValid()) {
+	const auto selective = LimitIsSelective(aggregate, total);
+	auto end = OrderType::ASCENDING;
+	bool scan_filter = false;
+	if (key_idx.IsValid()) {
+		vector<BoundOrderByNode> scan_key;
+		scan_key.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+		                      aggregate.groups[key_idx.GetIndex()]->Copy());
+		auto &scan_input = UncompressKeys(*aggregate.children[0], scan_key) ? *aggregate.children[0]->children[0]
+		                                                                    : *aggregate.children[0];
+		auto &column = scan_key[0].expression->Cast<BoundColumnRefExpression>();
+		auto &type = column.GetReturnType();
+		end = RowGroupPruner::GroupLimitEnd(optimizer.context, scan_input, column);
+		scan_filter = !AggregateIsVolatile(aggregate) && selective &&
+		              (TypeIsNumeric(type.InternalType()) || type.id() == LogicalTypeId::VARCHAR) &&
+		              TopN::CanPushDynamicFilterIntoScans(optimizer.context, scan_input, column.Binding(), type);
+	}
+	// an aggregate function that can throw must not see incomplete groups: their rows are admitted whole
+	const auto can_throw = AggregateFunctionCanThrow(aggregate);
+	const auto top_n =
+	    key_idx.IsValid() && !can_throw &&
+	    (!aggregate.has_estimated_cardinality || TopNHeap::CanOptimize(total, aggregate.estimated_cardinality));
+	const auto admit = scan_filter ? !top_n
+	                               : (can_throw || selective) && LimitExcludesGroups(aggregate, total) &&
+	                                     !IsPerfectHashAggregate(optimizer.context, aggregate);
+	if (admit) {
+		AdmitGroups(aggregate, total, scan_filter ? key_idx : optional_idx(), end);
+		return op;
+	}
+	if (!top_n) {
 		return op;
 	}
 	if (offset_value > 0) {
@@ -324,48 +467,80 @@ unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperato
 		LogicalLimit::WarnUnorderedOffset(optimizer.context);
 	}
 
-	// detach the projections and the aggregate
-	vector<unique_ptr<LogicalOperator>> projections;
-	auto node = std::move(op->children[0]);
-	while (node->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		auto next = std::move(node->children[0]);
-		projections.push_back(std::move(node));
-		node = std::move(next);
-	}
 	vector<BoundOrderByNode> orders;
 	orders.emplace_back(
-	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+	    end, OrderByNullType::NULLS_LAST,
 	    make_uniq<BoundColumnRefExpression>(aggregate.groups[key_idx.GetIndex()]->GetReturnType(),
 	                                        ColumnBinding(aggregate.group_index, ProjectionIndex(key_idx.GetIndex()))));
-	auto topn = make_uniq<LogicalTopN>(std::move(orders), limit_value, offset_value);
-	topn->unpruned_offset = limit.unpruned_offset;
-	auto cardinality = limit_value;
-	if (node->has_estimated_cardinality && node->estimated_cardinality < limit_value) {
-		cardinality = node->estimated_cardinality;
+	auto topn = movable ? make_uniq<LogicalTopN>(std::move(orders), limit_value, offset_value)
+	                    : make_uniq<LogicalTopN>(std::move(orders), total, 0);
+	if (movable) {
+		topn->unpruned_offset = limit.unpruned_offset;
 	}
-	topn->AddChild(std::move(node));
+	auto cardinality = topn->limit;
+	if (aggregate.has_estimated_cardinality && aggregate.estimated_cardinality < cardinality) {
+		cardinality = aggregate.estimated_cardinality;
+	}
 	topn->SetEstimatedCardinality(cardinality);
-	unique_ptr<LogicalOperator> result = std::move(topn);
-	// the projections are one row in, one row out: they move above the Top-N
-	while (!projections.empty()) {
-		auto projection = std::move(projections.back());
-		projections.pop_back();
-		projection->children[0] = std::move(result);
-		result = std::move(projection);
+	auto &slot = parent.get().children[0];
+	topn->AddChild(std::move(slot));
+	slot = std::move(topn);
+	BoundTopN(*slot, true);
+	if (!movable) {
+		return op;
 	}
-	return result;
+	// the projections are one row in, one row out: they stay above the Top-N, which replaces the LIMIT
+	return std::move(op->children[0]);
+}
+
+void GroupByTopKey::AdmitGroups(LogicalAggregate &aggregate, idx_t limit, optional_idx key_idx, OrderType end) {
+	vector<BoundOrderByNode> keys;
+	if (key_idx.IsValid()) {
+		keys.emplace_back(end, OrderByNullType::NULLS_LAST, aggregate.groups[key_idx.GetIndex()]->Copy());
+	}
+	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
+		if (!key_idx.IsValid() || group_idx != key_idx.GetIndex()) {
+			keys.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, aggregate.groups[group_idx]->Copy());
+		}
+	}
+	auto &filter = PlaceBelow(aggregate, std::move(keys), limit, TopKeyFilterMode::ADMIT, key_idx.IsValid());
+	if (key_idx.IsValid()) {
+		PushScanFilter(filter, true);
+	}
 }
 
 //===--------------------------------------------------------------------===//
 // Top-N over a grouped aggregate
 //===--------------------------------------------------------------------===//
+void GroupByTopKey::BoundTopN(LogicalOperator &op, bool order_scan) {
+	TopKeyMatch match;
+	if (!TryMatch(op, match)) {
+		return;
+	}
+	reference<LogicalOperator> above = op;
+	for (idx_t i = 0; i < match.depth; i++) {
+		above = *above.get().children[0];
+	}
+	auto &aggregate_slot = above.get().children[0];
+	auto &aggregate = aggregate_slot->Cast<LogicalAggregate>();
+	auto check = std::move(match.check);
+	const auto scan_filter = !AggregateIsVolatile(aggregate) && LimitIsSelective(aggregate, match.limit);
+	auto &filter =
+	    PlaceBelow(aggregate, std::move(match.prefix), match.limit,
+	               match.admit ? TopKeyFilterMode::ORDERED_ADMIT : TopKeyFilterMode::BOUND, match.uncompress);
+	if (scan_filter) {
+		PushScanFilter(filter, order_scan || match.admit);
+	}
+	if (!check.empty()) {
+		PlaceFilter(aggregate_slot, std::move(check), match.limit, TopKeyFilterMode::CHECK);
+	}
+}
+
 bool GroupByTopKey::TryMatch(LogicalOperator &op, TopKeyMatch &match) {
 	auto &topn = op.Cast<LogicalTopN>();
-	if (topn.orders.empty() || topn.limit == 0 || topn.limit > MAX_TOP_KEYS ||
-	    topn.offset > MAX_TOP_KEYS - topn.limit) {
+	if (topn.orders.empty() || topn.limit == 0 || !TryAddOperator::Operation(topn.limit, topn.offset, match.limit)) {
 		return false;
 	}
-	match.limit = topn.limit + topn.offset;
 	// the projections down to the aggregate: a filter (HAVING) or anything else ends the match
 	vector<reference<LogicalOperator>> projections;
 	reference<LogicalOperator> child = *op.children[0];
@@ -378,24 +553,26 @@ bool GroupByTopKey::TryMatch(LogicalOperator &op, TopKeyMatch &match) {
 	}
 	auto &aggregate = child.get().Cast<LogicalAggregate>();
 	if (!IsPlainGroupedAggregate(aggregate) ||
-	    aggregate.children[0]->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER ||
-	    AggregateFunctionCanThrow(aggregate) || AggregateIsVolatile(aggregate)) {
+	    aggregate.children[0]->type == LogicalOperatorType::LOGICAL_TOP_KEY_FILTER) {
 		return false;
 	}
-	// the groups after the bound are incomplete until the Top-N drops them, and the projections and the ORDER BY are
-	// evaluated on them first: an expression that can throw (sum(v)::TINYINT) must not see their partial aggregates
+	match.admit = AggregateFunctionCanThrow(aggregate);
+	if (match.admit && !LimitExcludesGroups(aggregate, match.limit)) {
+		return false;
+	}
+	// the groups after the bound are incomplete until the Top-N drops them, unless they are admitted whole, and the
+	// projections and the ORDER BY are evaluated on them first: an expression that can throw (sum(v)::TINYINT) must
+	// not see their partial aggregates
+	bool check = false;
 	for (auto &projection : projections) {
 		for (auto &expr : projection.get().expressions) {
-			if (expr->CanThrow()) {
-				return false;
-			}
+			check = check || expr->CanThrow();
 		}
 	}
 	for (auto &order : topn.orders) {
-		if (order.expression->CanThrow()) {
-			return false;
-		}
+		check = check || order.expression->CanThrow();
 	}
+	check = check && !match.admit;
 	// the longest prefix of the ORDER BY that consists of keys over the group keys
 	for (auto &order : topn.orders) {
 		unique_ptr<Expression> key;
@@ -430,7 +607,69 @@ bool GroupByTopKey::TryMatch(LogicalOperator &op, TopKeyMatch &match) {
 		match.prefix.emplace_back(order_type, null_order, std::move(key));
 	}
 	match.depth = projections.size();
-	return !match.prefix.empty();
+	if (match.prefix.empty()) {
+		return false;
+	}
+	vector<BoundOrderByNode> tie_breakers;
+	if (match.prefix.size() == topn.orders.size()) {
+		auto &child_op = *op.children[0];
+		child_op.ResolveOperatorTypes();
+		const auto bindings = child_op.GetColumnBindings();
+		for (auto &group : aggregate.groups) {
+			if (!IsInputColumn(*group) || !IsSupportedKeyType(group->GetReturnType(), false)) {
+				continue;
+			}
+			bool is_key = false;
+			for (auto &key : match.prefix) {
+				is_key = is_key || key.expression->Equals(*group);
+			}
+			for (idx_t i = 0; !is_key && i < bindings.size(); i++) {
+				auto key = ResolveColumn(bindings[i], 0, projections, aggregate);
+				if (key && key->Equals(*group)) {
+					tie_breakers.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+					                          make_uniq<BoundColumnRefExpression>(child_op.types[i], bindings[i]));
+					match.prefix.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, std::move(key));
+					is_key = true;
+				}
+			}
+		}
+	}
+	if (check && !CheckKeys(aggregate, projections.empty() ? op : projections.back().get(), match)) {
+		return false;
+	}
+	for (auto &order : tie_breakers) {
+		topn.orders.push_back(std::move(order));
+	}
+	return true;
+}
+
+bool GroupByTopKey::CheckKeys(const LogicalAggregate &aggregate, const LogicalOperator &above, TopKeyMatch &match) {
+	auto &input = *aggregate.children[0];
+	bool columns = true;
+	vector<BoundOrderByNode> uncompressed;
+	for (auto &key : match.prefix) {
+		columns = columns && IsInputColumn(*key.expression);
+		uncompressed.emplace_back(key.type, key.null_order, key.expression->Copy());
+	}
+	match.uncompress = columns && !AggregateIsVolatile(aggregate) && UncompressKeys(input, uncompressed);
+	vector<unique_ptr<Expression>> outputs;
+	vector<unique_ptr<Expression>> decompressions;
+	for (auto &key : match.prefix) {
+		auto output = ToAggregateOutput(aggregate, *key.expression);
+		if (!output) {
+			return false;
+		}
+		auto projected = ProjectedExpression(input, *key.expression);
+		const auto compressed = projected && IsCompressedColumn(*projected);
+		decompressions.push_back(compressed ? FindDecompression(above, *output) : nullptr);
+		match.uncompress = match.uncompress && (!compressed || decompressions.back());
+		outputs.push_back(std::move(output));
+	}
+	for (idx_t i = 0; i < outputs.size(); i++) {
+		auto &key = match.uncompress && decompressions[i] ? decompressions[i] : outputs[i];
+		match.check.emplace_back(match.prefix[i].type, match.prefix[i].null_order, std::move(key));
+	}
+	return true;
 }
 
 unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &aggregate,
@@ -465,6 +704,21 @@ unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &agg
 		expressions.push_back(std::move(key.expression));
 		key.expression = std::move(key_ref);
 	}
+	auto materialize = [&](unique_ptr<Expression> &expr) {
+		if (!expr->IsVolatile()) {
+			return;
+		}
+		auto ref = make_uniq<BoundColumnRefExpression>(
+		    expr->GetReturnType(), ColumnBinding(projection_index, ProjectionIndex(expressions.size())));
+		expressions.push_back(std::move(expr));
+		expr = std::move(ref);
+	};
+	for (auto &group : aggregate.groups) {
+		materialize(group);
+	}
+	for (auto &expr : aggregate.expressions) {
+		ExpressionIterator::EnumerateChildren(*expr, materialize);
+	}
 	// the aggregate reads the columns of the projection
 	replacer.VisitOperatorBindings(aggregate);
 	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(expressions));
@@ -476,55 +730,64 @@ unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &agg
 	return std::move(projection);
 }
 
-void GroupByTopKey::Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match) {
-	auto input = std::move(aggregate.children[0]);
-	bool needs_projection = false;
-	for (auto &key : match.prefix) {
+LogicalTopKeyFilter &GroupByTopKey::PlaceBelow(LogicalAggregate &aggregate, vector<BoundOrderByNode> keys, idx_t limit,
+                                               TopKeyFilterMode mode, bool uncompress) {
+	bool needs_projection = AggregateIsVolatile(aggregate);
+	for (auto &key : keys) {
 		needs_projection = needs_projection || !IsInputColumn(*key.expression);
 	}
+	auto *input = &aggregate.children[0];
 	if (needs_projection) {
-		input = MaterializeKeys(aggregate, std::move(input), match.prefix);
+		*input = MaterializeKeys(aggregate, std::move(*input), keys);
+	} else if (uncompress && UncompressKeys(**input, keys)) {
+		input = &(*input)->children[0];
 	}
+	return PlaceFilter(*input, std::move(keys), limit, mode);
+}
+
+void GroupByTopKey::PushScanFilter(LogicalTopKeyFilter &filter, bool order_scan) {
+	// the dynamic filter on the first key: for the types that the Top-N supports
+	auto &first = filter.orders[0];
+	auto &type = first.expression->GetReturnType();
+	if (!TypeIsNumeric(type.InternalType()) && type.id() != LogicalTypeId::VARCHAR) {
+		return;
+	}
+	// the bound is a key whose group passes: always <= (>= if descending)
+	const auto comparison_type = first.type == OrderType::ASCENDING ? ExpressionType::COMPARE_LESSTHANOREQUALTO
+	                                                                : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	auto &column = first.expression->Cast<BoundColumnRefExpression>();
+	filter.dynamic_filter =
+	    TopN::PushDynamicFilterIntoScans(optimizer.context, *filter.children[0], column.Binding(), type,
+	                                     first.null_order == OrderByNullType::NULLS_FIRST, comparison_type);
+	if (order_scan && filter.dynamic_filter) {
+		RowGroupPruner::OrderScan(optimizer.context, *filter.children[0], column, first.type, first.null_order);
+	}
+}
+
+LogicalTopKeyFilter &GroupByTopKey::PlaceFilter(unique_ptr<LogicalOperator> &input, vector<BoundOrderByNode> keys,
+                                                idx_t limit, TopKeyFilterMode mode) {
 	input->ResolveOperatorTypes();
 
-	auto filter = make_uniq<LogicalTopKeyFilter>(std::move(match.prefix), match.limit);
+	auto filter = make_uniq<LogicalTopKeyFilter>(std::move(keys), limit, mode);
 	if (input->has_estimated_cardinality) {
 		filter->SetEstimatedCardinality(input->estimated_cardinality);
 	}
 	filter->children.push_back(std::move(input));
 	filter->ResolveOperatorTypes();
-
-	// the dynamic filter on the first key: for the types that the Top-N supports
-	auto &first = filter->orders[0];
-	auto &type = first.expression->GetReturnType();
-	if (LimitIsSelective(aggregate, filter->limit) &&
-	    (TypeIsNumeric(type.InternalType()) || type.id() == LogicalTypeId::VARCHAR)) {
-		// the bound is the n-th key itself and the rows of its group pass: always <= (>= if descending)
-		const auto comparison_type = first.type == OrderType::ASCENDING ? ExpressionType::COMPARE_LESSTHANOREQUALTO
-		                                                                : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-		filter->dynamic_filter = TopN::PushDynamicFilterIntoScans(
-		    optimizer.context, *filter->children[0], first.expression->Cast<BoundColumnRefExpression>().Binding(), type,
-		    first.null_order == OrderByNullType::NULLS_FIRST, comparison_type);
-	}
-	aggregate.children[0] = std::move(filter);
+	auto &result = *filter;
+	input = std::move(filter);
+	return result;
 }
 
 unique_ptr<LogicalOperator> GroupByTopKey::Optimize(unique_ptr<LogicalOperator> op) {
-	if (op->type == LogicalOperatorType::LOGICAL_LIMIT) {
-		op = LimitToTopN(std::move(op));
-	}
-	if (op->type == LogicalOperatorType::LOGICAL_TOP_N) {
-		TopKeyMatch match;
-		if (TryMatch(*op, match)) {
-			reference<LogicalOperator> aggregate = *op->children[0];
-			for (idx_t i = 0; i < match.depth; i++) {
-				aggregate = *aggregate.get().children[0];
-			}
-			Rewrite(aggregate.get().Cast<LogicalAggregate>(), match);
-		}
-	}
 	for (auto &child : op->children) {
 		child = Optimize(std::move(child));
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_LIMIT) {
+		return BoundLimit(std::move(op));
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		BoundTopN(*op, false);
 	}
 	return op;
 }
