@@ -37,7 +37,6 @@ enum class CatalogType : uint8_t {
 	JOB_ENTRY = 233,
 	TABLESPACE_ENTRY = 234,
 	FOREIGN_DATA_WRAPPER_ENTRY = 235,
-	DB_ROLE_SETTING_ENTRY = 237,
 
 	// functions
 	TABLE_FUNCTION_ENTRY = 25,
