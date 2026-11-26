@@ -332,7 +332,12 @@ BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use) {
 		// for the view and for the current query
 		auto view_binder = Binder::CreateBinder(context, this, BinderType::VIEW_BINDER);
 		view_binder->SetCanContainNulls(true);
-		if (!role.IsSystem() && view_catalog_entry.security_invoker) {
+		if (!role.IsSystem() && owner != 0 && use == TableRefUse::UTILITY_TARGET) {
+			view_binder->BindAsFunctionBody(duckdb::Role(context, owner));
+			view_binder->BindStoredDefinition();
+			view_binder->acting.security_definer = true;
+			view_binder->acting.restricted = true;
+		} else if (!role.IsSystem() && view_catalog_entry.security_invoker) {
 			view_binder->acting.privileges = &CurrentRole();
 		} else if (!role.IsSystem() && owner != 0) {
 			view_binder->acting.privileges = &AccessOf(owner);
