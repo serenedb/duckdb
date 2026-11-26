@@ -10,6 +10,7 @@
 
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
 
 namespace duckdb {
 
@@ -29,21 +30,37 @@ class Optimizer;
 //! the Top-N can return still receives all of its rows and its aggregates are exact. The filter is conservative: it
 //! may pass rows of other groups (see LogicalTopKeyFilter), so the aggregate can still produce more than n groups,
 //! some of them incomplete, and the Top-N stays in the plan to pick the result. A prefix of the ORDER BY suffices
-//! because the order is lexicographic.
+//! because the order is lexicographic. An ORDER BY of keys only gets the other group keys as tie-breakers, in the
+//! Top-N and in the filter, so that the filter keeps the n smallest groups instead of every group of the n smallest
+//! keys.
 //!
 //! The filter computes a key for every input row, the Top-N for one row of a group. A key therefore has to be a group
 //! key (through projections that preserve the order), or an expression over group keys that has the same value for all
 //! rows of a group: one that cannot throw and only reads group keys whose equal values cannot be told apart (not
 //! FLOAT / DOUBLE, where -0.0 = 0.0). Key types whose sort keys do not agree with their comparison are declined.
 //!
-//! A LIMIT without an ORDER BY over a grouped aggregate may return any n groups. It is turned into a Top-N on a group
-//! key first, so that the aggregate only has to aggregate the n groups that are returned:
+//! The groups after the bound can be incomplete until the Top-N drops them. If a projection between the Top-N and the
+//! aggregate or an expression of the ORDER BY can throw, a second filter in the CHECK mode sits directly above the
+//! aggregate: it shares the bound, which is final once the aggregate has its input, and drops the groups after it, so
+//! that only complete groups reach the projections. An aggregate function that can throw is declined: it finalizes
+//! the incomplete groups before any filter above it can drop them.
+//!
+//! A LIMIT without an ORDER BY over a grouped aggregate may return any n groups, so that the aggregate only has to
+//! aggregate n of them. If the scans can take a dynamic filter on a group key, the LIMIT is turned into a Top-N on that
+//! key, ordered towards its end that fewer row groups reach, and the scans read the row groups in that order:
 //!
 //!   LIMIT(n)                                 PROJECTION*
-//!     PROJECTION*                   ==>        TOP_N(n, ORDER BY k)
+//!     PROJECTION*                   ==>        TOP_N(n, ORDER BY k [DESC])
 //!       AGGREGATE(k1 .. km; aggs)                AGGREGATE(k1 .. km; aggs)
 //!
-//! The projections must not be volatile or able to throw: above the Top-N they only see the rows that are returned.
+//! Projections that are volatile or can throw stay below the LIMIT, over a Top-N of n + offset groups: above a Top-N
+//! that replaces the LIMIT they would only see the rows that are returned. Where the scans cannot take a dynamic
+//! filter, and for an aggregate function that can throw (it must not see incomplete groups), a filter in the ADMIT mode
+//! below the aggregate admits the first n distinct key tuples, once each, and passes all of their rows only, so the
+//! aggregate builds n complete groups. With an aggregate function that can throw the scans still read the row groups
+//! in the order of the key, and once n tuples are admitted their largest key is the dynamic filter. A DISTINCT that the
+//! LIMIT stops early (LIMITED_DISTINCT) is left to the LIMIT. A perfect hash aggregate updates a group for less than
+//! the lookup that admits it: without a dynamic filter it gets the Top-N, or no bound.
 class GroupByTopKey {
 public:
 	explicit GroupByTopKey(Optimizer &optimizer);
@@ -59,14 +76,24 @@ private:
 		idx_t depth = 0;
 		//! The keys of the ORDER BY prefix as expressions over the input of the aggregate
 		vector<BoundOrderByNode> prefix;
+		bool uncompress = true;
+		vector<BoundOrderByNode> check;
 	};
 
 private:
-	//! LIMIT over a grouped aggregate -> Top-N over the aggregate
-	unique_ptr<LogicalOperator> LimitToTopN(unique_ptr<LogicalOperator> op);
+	//! LIMIT over a grouped aggregate -> Top-N over the aggregate, or whole groups admitted below it
+	unique_ptr<LogicalOperator> BoundLimit(unique_ptr<LogicalOperator> op);
+	void AdmitGroups(LogicalAggregate &aggregate, idx_t limit, optional_idx key_idx, OrderType end);
+	void BoundTopN(LogicalOperator &op, bool order_scan);
 	bool TryMatch(LogicalOperator &op, TopKeyMatch &match);
-	void Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match);
-	//! Computes the keys that are not columns of the input in a projection below the aggregate
+	static bool CheckKeys(const LogicalAggregate &aggregate, const LogicalOperator &above, TopKeyMatch &match);
+	LogicalTopKeyFilter &PlaceBelow(LogicalAggregate &aggregate, vector<BoundOrderByNode> keys, idx_t limit,
+	                                TopKeyFilterMode mode, bool uncompress);
+	void PushScanFilter(LogicalTopKeyFilter &filter, bool order_scan);
+	static LogicalTopKeyFilter &PlaceFilter(unique_ptr<LogicalOperator> &input, vector<BoundOrderByNode> keys,
+	                                        idx_t limit, TopKeyFilterMode mode);
+	//! Computes the keys that are not columns of the input and the volatile expressions of the aggregate in a
+	//! projection below the aggregate
 	unique_ptr<LogicalOperator> MaterializeKeys(LogicalAggregate &aggregate, unique_ptr<LogicalOperator> input,
 	                                            vector<BoundOrderByNode> &keys);
 
