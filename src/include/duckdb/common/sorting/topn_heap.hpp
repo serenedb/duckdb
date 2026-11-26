@@ -8,9 +8,13 @@
 
 #pragma once
 
-#include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/string_type.hpp"
+#include "duckdb/common/types/vector_cache.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -20,17 +24,6 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // Heaps
 //===--------------------------------------------------------------------===//
-class TopNHeap;
-
-struct TopNEntry {
-	string_t sort_key;
-	idx_t index;
-
-	bool operator<(const TopNEntry &other) const {
-		return sort_key < other.sort_key;
-	}
-};
-
 struct TopNScanState {
 	TopNScanState() : pos(0), sel(STANDARD_VECTOR_SIZE) {
 	}
@@ -40,41 +33,46 @@ struct TopNScanState {
 	SelectionVector sel;
 };
 
-struct TopNBoundaryValue {
-	TopNBoundaryValue(const BoundOrderByNode &order, const shared_ptr<DynamicFilterData> &dynamic_filter)
-	    : dynamic_filter(dynamic_filter), boundary_vector(order.expression->GetReturnType()),
-	      boundary_modifiers(order.type, order.null_order) {
+class TopNBoundaryValue {
+public:
+	TopNBoundaryValue(const BoundOrderByNode &order, shared_ptr<DynamicFilterData> dynamic_filter);
+
+	idx_t Version() const {
+		return version.load(std::memory_order_acquire);
+	}
+	bool TryGetBoundaryValue(string &result, idx_t &result_version) const;
+	void UpdateValue(string_t new_boundary);
+
+	struct Quantile {
+		string key;
+		idx_t rows;
+	};
+	void Contribute(idx_t producer, vector<Quantile> quantiles, idx_t limit);
+	idx_t NewProducer() {
+		return producers.fetch_add(1, std::memory_order_relaxed);
 	}
 
-	const shared_ptr<DynamicFilterData> &dynamic_filter;
-	mutex lock;
-	string boundary_value;
-	bool is_set = false;
-	Vector boundary_vector;
-	OrderModifiers boundary_modifiers;
-
-	bool TryGetBoundaryValue(string &current_boundary) {
-		unique_lock<mutex> l(lock, std::try_to_lock);
-		if (!l.owns_lock() || boundary_value == current_boundary) {
-			return false;
-		}
-		current_boundary = boundary_value;
-		return true;
+	bool HasDynamicFilter() const {
+		return dynamic_filter != nullptr;
 	}
 
-	void UpdateValue(string_t boundary_val) {
-		unique_lock<mutex> l(lock);
-		if (!is_set || boundary_val < string_t(boundary_value)) {
-			boundary_value = boundary_val.GetString();
-			is_set = true;
-			if (dynamic_filter) {
-				CreateSortKeyHelpers::DecodeSortKey(boundary_val, boundary_vector, 0, boundary_modifiers);
-				auto new_dynamic_value = boundary_vector.GetValue(0);
-				l.unlock();
-				dynamic_filter->SetValue(std::move(new_dynamic_value));
-			}
-		}
-	}
+private:
+	struct Point {
+		const string *key;
+		idx_t rows;
+	};
+
+	const shared_ptr<DynamicFilterData> dynamic_filter;
+	const OrderModifiers boundary_modifiers;
+	mutable annotated_mutex lock;
+	string boundary_value DUCKDB_GUARDED_BY(lock);
+	bool is_set DUCKDB_GUARDED_BY(lock) = false;
+	vector<vector<Quantile>> reports DUCKDB_GUARDED_BY(lock);
+	vector<Point> points DUCKDB_GUARDED_BY(lock);
+	atomic<idx_t> producers {0};
+	atomic<idx_t> version {0};
+	Vector boundary_vector DUCKDB_GUARDED_BY(lock);
+	Value dynamic_value DUCKDB_GUARDED_BY(lock);
 };
 
 //! What the selection does with the rows whose keys are equal to the boundary
@@ -100,13 +98,10 @@ enum class TopNBoundaryRowOrder : uint8_t {
 //! keys that sort before a boundary in the lexicographic order of the keys
 class TopNBoundarySelector {
 public:
-	//! not_distinct_from: the NOT DISTINCT FROM comparison of every key with its boundary value (created at plan time),
-	//! over the input [keys..., boundary values...]
-	TopNBoundarySelector(ClientContext &context, Allocator &allocator, const vector<BoundOrderByNode> &orders,
-	                     const vector<unique_ptr<Expression>> &not_distinct_from);
+	TopNBoundarySelector(Allocator &allocator, const vector<BoundOrderByNode> &orders);
 
 	//! Refreshes the local copy of the shared boundary. Returns whether there is a boundary.
-	bool Refresh(TopNBoundaryValue &global_boundary);
+	bool Refresh(const TopNBoundaryValue &global_boundary);
 	//! The local copy of the shared boundary as constant vectors (only valid if there is a boundary)
 	DataChunk &BoundaryValues() {
 		return boundary_values;
@@ -120,21 +115,27 @@ public:
 	             TopNBoundaryTies ties, TopNBoundaryRowOrder row_order, SelectionVector &result);
 
 private:
-	const vector<BoundOrderByNode> &orders;
+	void Compare(const Vector &input, const Vector &bound, idx_t col, Vector &result, idx_t count);
+	const int8_t *DictionaryOrders(const Vector &input, idx_t count);
+	void GatherOrders(const int8_t *dictionary, const Vector &input, idx_t count);
+	void Orders(const Vector &input, const Vector &bound, idx_t col, idx_t count, bool cached);
+
+private:
 	vector<OrderModifiers> modifiers;
-	//! NOT DISTINCT FROM comparison of every key column with its boundary value
-	vector<unique_ptr<ExpressionExecutor>> not_distinct_from;
 	//! The shared boundary as this thread last saw it: in sort-key format and as constant vectors
 	string boundary_val;
+	idx_t version = 0;
 	DataChunk boundary_values;
 	DataChunk compare_chunk;
-	//! The input of not_distinct_from: [keys..., boundary values...]
-	DataChunk boundary_compare_chunk;
-	SelectionVector true_sel;
-	SelectionVector false_sel;
-	SelectionVector new_remaining_sel;
+	VectorCache comparison_cache;
+	Vector comparison;
+	SelectionVector ties;
 	//! Marks the selected rows to restore the order of the input (allocated on first use)
 	unsafe_unique_array<bool> selected_rows;
+	unique_ptr<Vector> dictionary_orders;
+	idx_t dictionary_capacity = 0;
+	string dictionary_id;
+	idx_t dictionary_version = 0;
 };
 
 struct TopOneFunc {
@@ -150,22 +151,18 @@ struct TopOneFunc {
 class TopNHeap {
 public:
 	static bool CanOptimize(idx_t limit, idx_t cardinality);
+	static unique_ptr<TopNHeap> Create(ClientContext &context, const vector<LogicalType> &payload_types,
+	                                   const vector<BoundOrderByNode> &orders, const vector<idx_t> &projections,
+	                                   idx_t limit, idx_t offset);
 
 	TopNHeap(ClientContext &context, const vector<LogicalType> &payload_types, const vector<BoundOrderByNode> &orders,
-	         const vector<unique_ptr<Expression>> &not_distinct_from, idx_t limit, idx_t offset);
-	TopNHeap(ExecutionContext &context, const vector<LogicalType> &payload_types,
-	         const vector<BoundOrderByNode> &orders, const vector<unique_ptr<Expression>> &not_distinct_from,
-	         idx_t limit, idx_t offset);
-	TopNHeap(ClientContext &context, Allocator &allocator, const vector<LogicalType> &payload_types,
-	         const vector<BoundOrderByNode> &orders, const vector<unique_ptr<Expression>> &not_distinct_from,
-	         idx_t limit, idx_t offset);
+	         const vector<idx_t> &projections, idx_t limit, idx_t offset);
+	virtual ~TopNHeap() = default;
 
 	Allocator &allocator;
-	BufferManager &buffer_manager;
-	ArenaAllocator arena_allocator;
-	unsafe_arena_vector<TopNEntry> heap;
 	const vector<LogicalType> &payload_types;
 	const vector<BoundOrderByNode> &orders;
+	const vector<idx_t> projections;
 	vector<OrderModifiers> modifiers;
 	idx_t limit;
 	idx_t offset;
@@ -175,30 +172,30 @@ public:
 	DataChunk heap_data;
 	DataChunk sort_keys;
 	CreateSortKeyState sort_key_state;
-	StringHeap sort_key_heap;
 
 	SelectionVector matching_sel;
 
-	//! The local copy of the global boundary value and the selection of the rows before it (heap only)
+	//! The local copy of the global boundary value and the selection of the rows before it (key heaps only)
 	unique_ptr<TopNBoundarySelector> boundary_selector;
 	SelectionVector final_sel;
 
-	unique_ptr<TopOneFunc> topone;
-	vector<data_t> topone_state;
-
 public:
-	void Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> boundary_value = nullptr);
-	void Combine(TopNHeap &other);
-	void Reduce();
-	void Finalize();
+	void Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> global_boundary = nullptr);
+	virtual void Combine(TopNHeap &other) = 0;
+	virtual void Reduce() = 0;
+	virtual void Finalize() = 0;
+	virtual idx_t Count() const = 0;
 
-	void InitializeScan(TopNScanState &state, bool exclude_offset);
+	virtual void InitializeScan(TopNScanState &state, bool exclude_offset) = 0;
 	void Scan(TopNScanState &state, DataChunk &chunk, idx_t &pos);
 
-	bool CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, TopNBoundaryValue &boundary_val);
-	void AddSingleHeap(DataChunk &input, optional_ptr<TopNBoundaryValue> global_boundary);
-	void AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec);
-	void AddLargeHeap(DataChunk &input, const Vector &sort_keys_vec);
+	bool CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, const TopNBoundaryValue &global_boundary);
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
 
 public:
 	idx_t ReduceThreshold() const {
@@ -209,34 +206,8 @@ public:
 		return MinValue<idx_t>(STANDARD_VECTOR_SIZE * 100ULL, ReduceThreshold()) + STANDARD_VECTOR_SIZE;
 	}
 
-private:
-	inline bool EntryShouldBeAdded(const string_t &sort_key) {
-		if (heap_size == 0) {
-			// the heap has no capacity (LIMIT 0) - no entry can ever be added
-			return false;
-		}
-		if (heap.size() < heap_size) {
-			// heap is not full yet - the entry can be added
-			return true;
-		}
-		if (sort_key < heap.front().sort_key) {
-			// sort key is smaller than current max value
-			return true;
-		}
-		// heap is full and there is no room for the entry
-		return false;
-	}
-
-	inline void AddEntryToHeap(const TopNEntry &entry) {
-		D_ASSERT(heap_size > 0);
-		if (heap.size() >= heap_size) {
-			D_ASSERT(!heap.empty());
-			std::pop_heap(heap.begin(), heap.end());
-			heap.pop_back();
-		}
-		heap.push_back(entry);
-		std::push_heap(heap.begin(), heap.end());
-	}
+protected:
+	virtual void AddRows(DataChunk &input, optional_ptr<TopNBoundaryValue> global_boundary) = 0;
 };
 
 } // namespace duckdb

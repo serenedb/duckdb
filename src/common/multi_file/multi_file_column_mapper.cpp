@@ -1252,7 +1252,7 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
                                                              const shared_ptr<DynamicFilterData> &filter_data,
                                                              const MultiFileIndexMapping &mapping,
                                                              const LogicalType &target_type) {
-	if (!filter_data || !filter_data->initialized) {
+	if (!filter_data || filter_data->version.load(std::memory_order_acquire) == 0) {
 		return nullptr;
 	}
 	annotated_shared_lock<annotated_shared_mutex> lock(filter_data->lock);

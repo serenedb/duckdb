@@ -243,6 +243,12 @@
         "name": "unpruned_offset",
         "type": "optional_idx",
         "default": "optional_idx()"
+      },
+      {
+        "id": 204,
+        "name": "projections",
+        "type": "vector<ProjectionIndex>",
+        "property": "projection_map"
       }
     ],
     "constructor": [

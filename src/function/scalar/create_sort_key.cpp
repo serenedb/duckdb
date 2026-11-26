@@ -11,6 +11,7 @@
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/radix.hpp"
+#include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/common/swar.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
@@ -955,6 +956,36 @@ static void AssertSortKeyRoundTrip(vector<unique_ptr<SortKeyVectorData>> &sort_k
 #endif
 
 } // namespace
+
+void CreateSortKeyHelpers::CreateSortKey(DataChunk &input, const vector<OrderModifiers> &modifiers, data_ptr_t *targets,
+                                         idx_t target_size, CreateSortKeyState &state) {
+	D_ASSERT(modifiers.size() == input.ColumnCount());
+	const auto row_count = input.size();
+	bool all_constant = true;
+	for (auto &column : input.data) {
+		all_constant = all_constant && TypeIsConstantSize(column.GetType().InternalType());
+	}
+	if (!all_constant) {
+		SortKeyLengthInfo key_lengths(state.lengths, row_count);
+		for (idx_t c = 0; c < modifiers.size(); c++) {
+			SortKeyVectorData vector_data(input.data[c], row_count, modifiers[c]);
+			GetSortKeyLength(vector_data, key_lengths);
+		}
+		for (idx_t r = 0; r < row_count; r++) {
+			const auto key_size = key_lengths.constant_length + key_lengths.variable_lengths[r];
+			if (DUCKDB_UNLIKELY(key_size > target_size)) {
+				ThrowSortKeyExceedsFixedSize(key_size, target_size);
+			}
+		}
+	}
+	auto &offsets = state.offsets;
+	offsets.assign(row_count, 0);
+	for (idx_t c = 0; c < modifiers.size(); c++) {
+		SortKeyVectorData vector_data(input.data[c], row_count, modifiers[c]);
+		SortKeyConstructInfo info(modifiers[c], offsets, targets);
+		ConstructSortKey(vector_data, info);
+	}
+}
 
 void CreateSortKeyHelpers::CreateSortKey(const Vector &input, OrderModifiers order_modifier, Vector &result) {
 	CreateSortKeyState state;

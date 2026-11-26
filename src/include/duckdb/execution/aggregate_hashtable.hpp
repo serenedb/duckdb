@@ -183,6 +183,10 @@ public:
 	void Combine(GroupedAggregateHashTable &other);
 	//! Combines the data into this HT - combined_chunks (if set) is incremented for every combined chunk
 	void Combine(TupleDataCollection &other_data, optional_ptr<atomic<idx_t>> combined_chunks = nullptr);
+	idx_t CombineInPlace(TupleDataCollection &data, ValidityMask &alive, idx_t alive_offset,
+	                     optional_ptr<atomic<idx_t>> combined_chunks);
+	idx_t CombineSliced(unique_ptr<TupleDataCollection> &data, ValidityMask &alive, idx_t radix_bits, idx_t slice_bits,
+	                    optional_ptr<atomic<idx_t>> combined_chunks);
 	//! Reset the HT for a new execution while reusing internal allocations where possible
 	void ResetForNewIteration(idx_t radix_bits);
 
@@ -252,6 +256,7 @@ private:
 	hash_t bitmask;
 
 	AggregateHTAdaptivityState adaptivity;
+	bool adopted_rows;
 
 	//! The active arena allocator used by the aggregates for their internal state
 	shared_ptr<ArenaAllocator> aggregate_allocator;
@@ -267,6 +272,11 @@ private:
 
 		SelectionVector new_groups;
 		AggregateDictionaryState dict_state;
+
+		bool run_repeats[STANDARD_VECTOR_SIZE];
+		SelectionVector run_starts {STANDARD_VECTOR_SIZE};
+		sel_t row_runs[STANDARD_VECTOR_SIZE];
+		DataChunk run_groups;
 
 		RowOperationsState row_state;
 	} state;
@@ -288,6 +298,7 @@ private:
 	inline idx_t ApplyBitMask(hash_t hash) const;
 	//! Reinserts tuples (triggered by Resize)
 	void ReinsertTuples(PartitionedTupleData &data);
+	void ReinsertEntries(const ht_entry_t *old_entries, idx_t old_capacity);
 
 	void UpdateAggregates(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
 	                      bool ht_offsets_valid = true);
@@ -297,7 +308,8 @@ private:
 	//! Does the actual group matching / creation
 	idx_t FindOrCreateGroupsInternal(DataChunk &groups, Vector &group_hashes, Vector &addresses,
 	                                 SelectionVector &new_groups,
-	                                 optional_ptr<TupleDataChunkState> source_rows = nullptr);
+	                                 optional_ptr<TupleDataChunkState> source_rows = nullptr,
+	                                 const data_ptr_t *adopt_rows = nullptr);
 	void InitializeLookupState(AggregateHTLookupState &lookup_state) const;
 
 	//! Verify the whole pointer table of the HT: a scan of every entry, so only run where the table is rebuilt

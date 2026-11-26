@@ -14,6 +14,7 @@
 namespace duckdb {
 
 class LogicalAggregate;
+class LogicalTopKeyFilter;
 class Optimizer;
 
 //! Bounds the input of a grouped aggregate whose Top-N orders by a prefix of the group keys:
@@ -29,7 +30,9 @@ class Optimizer;
 //! the Top-N can return still receives all of its rows and its aggregates are exact. The filter is conservative: it
 //! may pass rows of other groups (see LogicalTopKeyFilter), so the aggregate can still produce more than n groups,
 //! some of them incomplete, and the Top-N stays in the plan to pick the result. A prefix of the ORDER BY suffices
-//! because the order is lexicographic.
+//! because the order is lexicographic. An ORDER BY of keys only gets the other group keys as tie-breakers, in the
+//! Top-N and in the filter, so that the filter keeps the n smallest groups instead of every group of the n smallest
+//! keys.
 //!
 //! The filter computes a key for every input row, the Top-N for one row of a group. A key therefore has to be a group
 //! key (through projections that preserve the order), or an expression over group keys that has the same value for all
@@ -37,10 +40,11 @@ class Optimizer;
 //! FLOAT / DOUBLE, where -0.0 = 0.0). Key types whose sort keys do not agree with their comparison are declined.
 //!
 //! A LIMIT without an ORDER BY over a grouped aggregate may return any n groups. It is turned into a Top-N on a group
-//! key first, so that the aggregate only has to aggregate the n groups that are returned:
+//! key first, so that the aggregate only has to aggregate the n groups that are returned. The key is ordered towards
+//! its end that fewer row groups reach, and the scans read the row groups in that order:
 //!
 //!   LIMIT(n)                                 PROJECTION*
-//!     PROJECTION*                   ==>        TOP_N(n, ORDER BY k)
+//!     PROJECTION*                   ==>        TOP_N(n, ORDER BY k [DESC])
 //!       AGGREGATE(k1 .. km; aggs)                AGGREGATE(k1 .. km; aggs)
 //!
 //! The projections must not be volatile or able to throw: above the Top-N they only see the rows that are returned.
@@ -65,7 +69,9 @@ private:
 	//! LIMIT over a grouped aggregate -> Top-N over the aggregate
 	unique_ptr<LogicalOperator> LimitToTopN(unique_ptr<LogicalOperator> op);
 	bool TryMatch(LogicalOperator &op, TopKeyMatch &match);
-	void Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match);
+	LogicalTopKeyFilter &Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match);
+	LogicalTopKeyFilter &PlaceFilter(const LogicalAggregate &aggregate, unique_ptr<LogicalOperator> &input,
+	                                 vector<BoundOrderByNode> keys, idx_t limit);
 	//! Computes the keys that are not columns of the input in a projection below the aggregate
 	unique_ptr<LogicalOperator> MaterializeKeys(LogicalAggregate &aggregate, unique_ptr<LogicalOperator> input,
 	                                            vector<BoundOrderByNode> &keys);
