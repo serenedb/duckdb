@@ -28,6 +28,13 @@ class CatalogEntry;
 
 using catalog_entry_callback_t = std::function<void(CatalogEntry &)>;
 
+struct ActingRoles {
+	optional_ptr<const RoleAccess> lookups;
+	optional_ptr<const RoleAccess> privileges;
+	optional_ptr<const RoleAccess> current_user;
+	bool security_definer = false;
+};
+
 // Wraps the Catalog::GetEntry method
 class CatalogEntryRetriever {
 public:
@@ -117,11 +124,7 @@ private:
 	optional_ptr<CatalogEntry> ReturnAndCallback(optional_ptr<CatalogEntry> result);
 	optional_ptr<CatalogEntry> GetBoundEntry(const EntryLookupInfo &lookup_info);
 	void RecordBinding(const EntryLookupInfo &lookup_info, CatalogEntry &entry);
-	void CheckUse(CatalogEntry &entry, AclMode use) {
-		if (use != AclMode::NoRights) {
-			Require(context, CheckAs(), entry, use);
-		}
-	}
+	void CheckUse(CatalogEntry &entry, AclMode use);
 
 private:
 	//! (optional) callback, called on every successful entry retrieval
