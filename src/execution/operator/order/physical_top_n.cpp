@@ -4,6 +4,8 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/sorting/sort_key_boundary.hpp"
+#include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -13,9 +15,11 @@ namespace duckdb {
 
 PhysicalTopN::PhysicalTopN(PhysicalPlan &physical_plan, vector<LogicalType> types, vector<BoundOrderByNode> orders,
                            idx_t limit, idx_t offset, shared_ptr<DynamicFilterData> dynamic_filter_p,
-                           idx_t estimated_cardinality)
+                           idx_t estimated_cardinality, vector<idx_t> projections_p)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::TOP_N, std::move(types), estimated_cardinality),
-      orders(std::move(orders)), limit(limit), offset(offset), dynamic_filter(std::move(dynamic_filter_p)) {
+      orders(std::move(orders)), limit(limit), offset(offset), dynamic_filter(std::move(dynamic_filter_p)),
+      projections(std::move(projections_p)),
+      sort_key_type(TupleDataLayout::GetSortKeyType(this->orders, LogicalType::BLOB, true)) {
 }
 
 PhysicalTopN::~PhysicalTopN() {
@@ -24,17 +28,6 @@ PhysicalTopN::~PhysicalTopN() {
 //===--------------------------------------------------------------------===//
 // Heaps
 //===--------------------------------------------------------------------===//
-class TopNHeap;
-
-struct TopNEntry {
-	string_t sort_key;
-	idx_t index;
-
-	bool operator<(const TopNEntry &other) const {
-		return sort_key < other.sort_key;
-	}
-};
-
 struct TopNScanState {
 	TopNScanState() : pos(0), sel(STANDARD_VECTOR_SIZE) {
 	}
@@ -44,54 +37,15 @@ struct TopNScanState {
 	SelectionVector sel;
 };
 
-struct TopNBoundaryValue {
-	explicit TopNBoundaryValue(const PhysicalTopN &op)
-	    : op(op), boundary_vector(op.orders[0].expression->GetReturnType()),
-	      boundary_modifiers(op.orders[0].type, op.orders[0].null_order) {
-	}
-
-	const PhysicalTopN &op;
-	mutex lock;
-	string boundary_value;
-	bool is_set = false;
-	Vector boundary_vector;
-	OrderModifiers boundary_modifiers;
-
-	string GetBoundaryValue() {
-		lock_guard<mutex> l(lock);
-		return boundary_value;
-	}
-
-	void UpdateValue(string_t boundary_val) {
-		unique_lock<mutex> l(lock);
-		if (!is_set || boundary_val < string_t(boundary_value)) {
-			boundary_value = boundary_val.GetString();
-			is_set = true;
-			if (op.dynamic_filter) {
-				CreateSortKeyHelpers::DecodeSortKey(boundary_val, boundary_vector, 0, boundary_modifiers);
-				auto new_dynamic_value = boundary_vector.GetValue(0);
-				l.unlock();
-				op.dynamic_filter->SetValue(std::move(new_dynamic_value));
-			}
-		}
-	}
-};
-
 class TopNHeap {
 public:
-	TopNHeap(ClientContext &context, const vector<LogicalType> &payload_types, const vector<BoundOrderByNode> &orders,
-	         idx_t limit, idx_t offset);
-	TopNHeap(ExecutionContext &context, const vector<LogicalType> &payload_types,
-	         const vector<BoundOrderByNode> &orders, idx_t limit, idx_t offset);
-	TopNHeap(ClientContext &context, Allocator &allocator, const vector<LogicalType> &payload_types,
-	         const vector<BoundOrderByNode> &orders, idx_t limit, idx_t offset);
+	TopNHeap(ClientContext &context, const PhysicalTopN &op);
+	virtual ~TopNHeap() = default;
 
 	Allocator &allocator;
-	BufferManager &buffer_manager;
-	ArenaAllocator arena_allocator;
-	unsafe_arena_vector<TopNEntry> heap;
 	const vector<LogicalType> &payload_types;
 	const vector<BoundOrderByNode> &orders;
+	const vector<idx_t> &projections;
 	vector<OrderModifiers> modifiers;
 	idx_t limit;
 	idx_t offset;
@@ -99,34 +53,33 @@ public:
 	ExpressionExecutor executor;
 	DataChunk sort_chunk;
 	DataChunk heap_data;
-	DataChunk payload_chunk;
 	DataChunk sort_keys;
-	StringHeap sort_key_heap;
 
 	SelectionVector matching_sel;
 
-	DataChunk compare_chunk;
-	//! Cached global boundary value as a set of constant vectors
-	DataChunk boundary_values;
-	//! Cached global boundary value in sort-key format
-	string boundary_val;
-	SelectionVector final_sel;
-	SelectionVector true_sel;
-	SelectionVector false_sel;
-	SelectionVector new_remaining_sel;
+	unique_ptr<SortKeyBoundaryFilter> boundary_filter;
+	SelectionVector boundary_sel;
+	//! This heap's slot among the shared boundary's producers, and the size at which it next reports there
+	idx_t producer = DConstants::INVALID_INDEX;
+	idx_t next_contribution;
 
 public:
-	void Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> boundary_value = nullptr);
-	void Combine(TopNHeap &other);
-	void Reduce();
-	void Finalize();
+	void Sink(DataChunk &input, optional_ptr<SortKeyBoundary> boundary = nullptr);
+	virtual void Combine(TopNHeap &other) = 0;
+	virtual void Reduce() = 0;
+	virtual void Finalize() = 0;
+	virtual idx_t Count() const = 0;
 
-	void InitializeScan(TopNScanState &state, bool exclude_offset);
+	virtual void InitializeScan(TopNScanState &state, bool exclude_offset) = 0;
 	void Scan(TopNScanState &state, DataChunk &chunk, idx_t &pos);
 
-	bool CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, TopNBoundaryValue &boundary_val);
-	void AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec);
-	void AddLargeHeap(DataChunk &input, const Vector &sort_keys_vec);
+	bool CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, const SortKeyBoundary &boundary);
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
 
 public:
 	idx_t ReduceThreshold() const {
@@ -137,8 +90,102 @@ public:
 		return MinValue<idx_t>(STANDARD_VECTOR_SIZE * 100ULL, ReduceThreshold()) + STANDARD_VECTOR_SIZE;
 	}
 
+protected:
+	virtual void AddRows(DataChunk &input) = 0;
+	virtual void PublishBoundary(SortKeyBoundary &boundary) = 0;
+};
+
+template <SortKeyType SORT_KEY_TYPE>
+class TopNKeyHeap final : public TopNHeap {
+	using SORT_KEY = SortKey<SORT_KEY_TYPE>;
+	static_assert(SORT_KEY::HAS_PAYLOAD, "Top-N keys carry their row as payload");
+
+public:
+	TopNKeyHeap(ClientContext &context, const PhysicalTopN &op)
+	    : TopNHeap(context, op), arena_allocator(allocator), heap(arena_allocator), sort_key_heap(allocator) {
+		heap.reserve(InitialHeapAllocSize());
+		if (SORT_KEY::CONSTANT_SIZE) {
+			row_keys = make_unsafe_uniq_array_uninitialized<SORT_KEY>(STANDARD_VECTOR_SIZE);
+			row_targets = make_unsafe_uniq_array_uninitialized<data_ptr_t>(STANDARD_VECTOR_SIZE);
+		}
+	}
+
+	void Combine(TopNHeap &other_p) override;
+	void Reduce() override;
+	void Finalize() override;
+	void InitializeScan(TopNScanState &state, bool exclude_offset) override;
+
+	idx_t Count() const override {
+		return heap.size();
+	}
+
 private:
-	inline bool EntryShouldBeAdded(const string_t &sort_key) {
+	void AddRows(DataChunk &input) override;
+	void PublishBoundary(SortKeyBoundary &boundary) override;
+
+	void AddSmallHeap(DataChunk &input);
+	void AddLargeHeap(DataChunk &input);
+
+	static idx_t GetRow(const SORT_KEY &entry) {
+		return entry.payload.u.pad;
+	}
+
+	static void SetRow(SORT_KEY &entry, idx_t row) {
+		entry.payload.u.pad = row;
+	}
+
+	void EncodeRows() {
+		if constexpr (SORT_KEY::CONSTANT_SIZE) {
+			const auto count = sort_chunk.size();
+			for (idx_t r = 0; r < count; r++) {
+				row_keys[r] = SORT_KEY();
+				row_targets[r] = data_ptr_cast(&row_keys[r].part0);
+			}
+			CreateSortKeyHelpers::CreateSortKey(sort_chunk, modifiers, row_targets.get());
+			for (idx_t r = 0; r < count; r++) {
+				row_keys[r].ByteSwap();
+			}
+		} else {
+			sort_keys.Reset();
+			CreateSortKeyHelpers::CreateSortKey(sort_chunk, modifiers, sort_keys.data[0]);
+		}
+	}
+
+	SORT_KEY RowKey(idx_t r) {
+		if constexpr (SORT_KEY::CONSTANT_SIZE) {
+			return row_keys[r];
+		} else {
+			SORT_KEY key;
+			key.Construct(FlatVector::GetDataMutable<string_t>(sort_keys.data[0])[r]);
+			return key;
+		}
+	}
+
+	static void CopyKey(SORT_KEY &entry, StringHeap &target) {
+		if constexpr (!SORT_KEY::CONSTANT_SIZE) {
+			const auto size = entry.GetHeapSize();
+			if (size == 0) {
+				return;
+			}
+			auto copy = target.GetAllocator().Allocate(size);
+			memcpy(copy, entry.GetData(), size);
+			entry.SetData(copy);
+		}
+	}
+
+	string_t KeyBytes(const SORT_KEY &entry) {
+		if constexpr (!SORT_KEY::CONSTANT_SIZE) {
+			if (entry.GetHeapSize() != 0) {
+				return string_t(const_char_ptr_cast(entry.GetData()), UnsafeNumericCast<uint32_t>(entry.GetHeapSize()));
+			}
+		}
+		for (idx_t i = 0; i < SORT_KEY::PARTS; i++) {
+			Store<uint64_t>(BSwapIfLE((&entry.part0)[i]), key_bytes + i * sizeof(uint64_t));
+		}
+		return string_t(const_char_ptr_cast(key_bytes), UnsafeNumericCast<uint32_t>(SORT_KEY::INLINE_LENGTH));
+	}
+
+	inline bool EntryShouldBeAdded(const SORT_KEY &sort_key) {
 		if (heap_size == 0) {
 			// the heap has no capacity (LIMIT 0) - no entry can ever be added
 			return false;
@@ -147,7 +194,7 @@ private:
 			// heap is not full yet - the entry can be added
 			return true;
 		}
-		if (sort_key < heap.front().sort_key) {
+		if (sort_key < heap.front()) {
 			// sort key is smaller than current max value
 			return true;
 		}
@@ -155,7 +202,7 @@ private:
 		return false;
 	}
 
-	inline void AddEntryToHeap(const TopNEntry &entry) {
+	inline void AddEntryToHeap(const SORT_KEY &entry) {
 		D_ASSERT(heap_size > 0);
 		if (heap.size() >= heap_size) {
 			D_ASSERT(!heap.empty());
@@ -165,18 +212,24 @@ private:
 		heap.push_back(entry);
 		std::push_heap(heap.begin(), heap.end());
 	}
+
+private:
+	ArenaAllocator arena_allocator;
+	unsafe_arena_vector<SORT_KEY> heap;
+	StringHeap sort_key_heap;
+	unsafe_unique_array<SORT_KEY> row_keys;
+	unsafe_unique_array<data_ptr_t> row_targets;
+	data_t key_bytes[SORT_KEY::PARTS * sizeof(uint64_t)];
 };
 
 //===--------------------------------------------------------------------===//
 // TopNHeap
 //===--------------------------------------------------------------------===//
-TopNHeap::TopNHeap(ClientContext &context, Allocator &allocator, const vector<LogicalType> &payload_types_p,
-                   const vector<BoundOrderByNode> &orders_p, idx_t limit, idx_t offset)
-    : allocator(allocator), buffer_manager(BufferManager::GetBufferManager(context)), arena_allocator(allocator),
-      heap(arena_allocator), payload_types(payload_types_p), orders(orders_p), limit(limit), offset(offset),
-      heap_size(limit + offset), executor(context), sort_key_heap(allocator), matching_sel(STANDARD_VECTOR_SIZE),
-      final_sel(STANDARD_VECTOR_SIZE), true_sel(STANDARD_VECTOR_SIZE), false_sel(STANDARD_VECTOR_SIZE),
-      new_remaining_sel(STANDARD_VECTOR_SIZE) {
+TopNHeap::TopNHeap(ClientContext &context, const PhysicalTopN &op)
+    : allocator(BufferAllocator::Get(context)), payload_types(op.children[0].get().types), orders(op.orders),
+      projections(op.projections), limit(op.limit), offset(op.offset), heap_size(op.limit + op.offset),
+      executor(context), matching_sel(STANDARD_VECTOR_SIZE), boundary_sel(STANDARD_VECTOR_SIZE),
+      next_contribution(MaxValue<idx_t>(heap_size / 16, 1)) {
 	// initialize the executor and the sort_chunk
 	vector<LogicalType> sort_types;
 	for (auto &order : orders) {
@@ -185,41 +238,77 @@ TopNHeap::TopNHeap(ClientContext &context, Allocator &allocator, const vector<Lo
 		executor.AddExpression(*expr);
 		modifiers.emplace_back(order.type, order.null_order);
 	}
-	heap.reserve(InitialHeapAllocSize());
 	vector<LogicalType> sort_keys_type {LogicalType::BLOB};
 	sort_keys.Initialize(allocator, sort_keys_type);
 	heap_data.Initialize(allocator, payload_types, InitialHeapAllocSize());
-	payload_chunk.Initialize(allocator, payload_types);
 	sort_chunk.Initialize(allocator, sort_types);
-	compare_chunk.Initialize(allocator, sort_types);
-	boundary_values.Initialize(allocator, sort_types);
+	boundary_filter = make_uniq<SortKeyBoundaryFilter>(allocator, sort_types, modifiers);
 }
 
-TopNHeap::TopNHeap(ClientContext &context, const vector<LogicalType> &payload_types,
-                   const vector<BoundOrderByNode> &orders, idx_t limit, idx_t offset)
-    : TopNHeap(context, BufferAllocator::Get(context), payload_types, orders, limit, offset) {
+static unique_ptr<TopNHeap> CreateTopNHeap(ClientContext &context, const PhysicalTopN &op) {
+	switch (op.sort_key_type) {
+#define DUCKDB_SORT_KEY_CASE(SORT_KEY_TYPE)                                                                            \
+	case SortKeyType::SORT_KEY_TYPE:                                                                                   \
+		return make_uniq<TopNKeyHeap<SortKeyType::SORT_KEY_TYPE>>(context, op);
+		DUCKDB_FOR_EACH_PAYLOAD_SORT_KEY_TYPE(DUCKDB_SORT_KEY_CASE)
+#undef DUCKDB_SORT_KEY_CASE
+	default:
+		throw NotImplementedException("Top-N heap for %s", EnumUtil::ToString(op.sort_key_type));
+	}
 }
 
-TopNHeap::TopNHeap(ExecutionContext &context, const vector<LogicalType> &payload_types,
-                   const vector<BoundOrderByNode> &orders, idx_t limit, idx_t offset)
-    : TopNHeap(context.client, BufferAllocator::Get(context.client), payload_types, orders, limit, offset) {
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::AddRows(DataChunk &input) {
+	static constexpr idx_t SMALL_HEAP_THRESHOLD = 100;
+	EncodeRows();
+	if (heap_size <= SMALL_HEAP_THRESHOLD) {
+		AddSmallHeap(input);
+	} else {
+		AddLargeHeap(input);
+	}
 }
 
-void TopNHeap::AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec) {
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::PublishBoundary(SortKeyBoundary &boundary) {
+	D_ASSERT(!heap.empty());
+	if (heap.size() >= heap_size) {
+		boundary.Update(KeyBytes(heap.front()));
+	} else if (heap_size > 8 * STANDARD_VECTOR_SIZE && heap.size() >= next_contribution) {
+		if (producer == DConstants::INVALID_INDEX) {
+			producer = boundary.NewProducer();
+		}
+		static constexpr idx_t QUANTILES = 8;
+		vector<SortKeyBoundary::Quantile> quantiles;
+		quantiles.reserve(QUANTILES);
+		D_ASSERT(heap.size() >= QUANTILES);
+		auto rest = heap.begin();
+		for (idx_t q = 1; q <= QUANTILES; q++) {
+			const auto rows = (heap.size() * q + QUANTILES - 1) / QUANTILES;
+			const auto nth = heap.begin() + NumericCast<int64_t>(rows - 1);
+			std::nth_element(rest, nth, heap.end());
+			const auto bytes = KeyBytes(*nth);
+			quantiles.push_back({string(bytes.GetData(), bytes.GetSize()), rows});
+			rest = nth + 1;
+		}
+		std::make_heap(heap.begin(), heap.end());
+		boundary.Contribute(producer, std::move(quantiles), heap_size);
+		next_contribution = heap.size() * 2;
+	}
+}
+
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::AddSmallHeap(DataChunk &input) {
 	// insert the sort keys into the priority queue
 	constexpr idx_t BASE_INDEX = NumericLimits<uint32_t>::Maximum();
 
 	bool any_added = false;
-	auto sort_key_values = FlatVector::GetData<string_t>(sort_keys_vec);
 	for (idx_t r = 0; r < input.size(); r++) {
-		auto &sort_key = sort_key_values[r];
-		if (!EntryShouldBeAdded(sort_key)) {
+		auto entry = RowKey(r);
+		if (!EntryShouldBeAdded(entry)) {
 			continue;
 		}
 		// replace the previous top entry with the new entry
-		TopNEntry entry;
-		entry.sort_key = sort_key;
-		entry.index = BASE_INDEX + r;
+		SetRow(entry, BASE_INDEX + r);
 		AddEntryToHeap(entry);
 		any_added = true;
 	}
@@ -231,15 +320,14 @@ void TopNHeap::AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec) {
 	// for all matching entries we need to copy over the corresponding payload values
 	idx_t match_count = 0;
 	for (auto &entry : heap) {
-		if (entry.index < BASE_INDEX) {
+		if (GetRow(entry) < BASE_INDEX) {
 			continue;
 		}
 		// this entry was added in this chunk
-		// copy over the string to the string heap
-		entry.sort_key = sort_key_heap.AddBlob(entry.sort_key);
+		CopyKey(entry, sort_key_heap);
 		// to finalize the addition of this entry we need to move over the payload data
-		matching_sel.set_index(match_count, entry.index - BASE_INDEX);
-		entry.index = heap_data.size() + match_count;
+		matching_sel.set_index(match_count, GetRow(entry) - BASE_INDEX);
+		SetRow(entry, heap_data.size() + match_count);
 		match_count++;
 	}
 
@@ -247,19 +335,18 @@ void TopNHeap::AddSmallHeap(DataChunk &input, const Vector &sort_keys_vec) {
 	heap_data.Append(input, matching_sel, match_count, VectorAppendMode::ALLOW_RESIZE);
 }
 
-void TopNHeap::AddLargeHeap(DataChunk &input, const Vector &sort_keys_vec) {
-	auto sort_key_values = FlatVector::GetData<string_t>(sort_keys_vec);
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::AddLargeHeap(DataChunk &input) {
 	idx_t base_index = heap_data.size();
 	idx_t match_count = 0;
 	for (idx_t r = 0; r < input.size(); r++) {
-		auto &sort_key = sort_key_values[r];
-		if (!EntryShouldBeAdded(sort_key)) {
+		auto entry = RowKey(r);
+		if (!EntryShouldBeAdded(entry)) {
 			continue;
 		}
 		// replace the previous top entry with the new entry
-		TopNEntry entry;
-		entry.sort_key = sort_key_heap.AddBlob(sort_key);
-		entry.index = base_index + match_count;
+		CopyKey(entry, sort_key_heap);
+		SetRow(entry, base_index + match_count);
 		AddEntryToHeap(entry);
 		matching_sel.set_index(match_count++, r);
 	}
@@ -272,88 +359,23 @@ void TopNHeap::AddLargeHeap(DataChunk &input, const Vector &sort_keys_vec) {
 	heap_data.Append(input, matching_sel, match_count, VectorAppendMode::ALLOW_RESIZE);
 }
 
-bool TopNHeap::CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, TopNBoundaryValue &global_boundary) {
-	// get the global boundary value
-	auto current_boundary_val = global_boundary.GetBoundaryValue();
-	if (current_boundary_val.empty()) {
-		// no boundary value (yet) - don't do anything
+bool TopNHeap::CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, const SortKeyBoundary &boundary) {
+	if (!boundary_filter->Refresh(boundary)) {
 		return true;
 	}
-	if (current_boundary_val != boundary_val) {
-		// new boundary value - decode
-		boundary_val = std::move(current_boundary_val);
-		boundary_values.Reset();
-		CreateSortKeyHelpers::DecodeSortKey(string_t(boundary_val), boundary_values, 0, modifiers);
-		for (auto &col : boundary_values.data) {
-			col.SetVectorType(VectorType::CONSTANT_VECTOR);
-		}
-	}
-	boundary_values.SetChildCardinality(sort_chunk.size());
-
-	// we have boundary values
-	// from these boundary values, determine which values we should insert (if any)
-	idx_t final_count = 0;
-
-	SelectionVector remaining_sel(nullptr);
-	idx_t remaining_count = sort_chunk.size();
-	for (idx_t i = 0; i < orders.size() && remaining_count > 0; i++) {
-		if (remaining_sel.data()) {
-			compare_chunk.data[i].Slice(sort_chunk.data[i], remaining_sel, remaining_count);
-		} else {
-			compare_chunk.data[i].Reference(sort_chunk.data[i]);
-		}
-		bool is_last = i + 1 == orders.size();
-		idx_t true_count;
-		if (orders[i].null_order == OrderByNullType::NULLS_LAST) {
-			if (orders[i].type == OrderType::ASCENDING) {
-				true_count = VectorOperations::DistinctLessThan(compare_chunk.data[i], boundary_values.data[i],
-				                                                &remaining_sel, remaining_count, &true_sel, &false_sel);
-			} else {
-				true_count = VectorOperations::DistinctGreaterThanNullsFirst(compare_chunk.data[i],
-				                                                             boundary_values.data[i], &remaining_sel,
-				                                                             remaining_count, &true_sel, &false_sel);
-			}
-		} else {
-			D_ASSERT(orders[i].null_order == OrderByNullType::NULLS_FIRST);
-			if (orders[i].type == OrderType::ASCENDING) {
-				true_count = VectorOperations::DistinctLessThanNullsFirst(compare_chunk.data[i],
-				                                                          boundary_values.data[i], &remaining_sel,
-				                                                          remaining_count, &true_sel, &false_sel);
-			} else {
-				true_count =
-				    VectorOperations::DistinctGreaterThan(compare_chunk.data[i], boundary_values.data[i],
-				                                          &remaining_sel, remaining_count, &true_sel, &false_sel);
-			}
-		}
-
-		if (true_count > 0) {
-			memcpy(final_sel.data() + final_count, true_sel.data(), true_count * sizeof(sel_t));
-			final_count += true_count;
-		}
-		idx_t false_count = remaining_count - true_count;
-		if (!is_last && false_count > 0) {
-			// check what we should continue to check
-			compare_chunk.data[i].Slice(sort_chunk.data[i], false_sel, false_count);
-			remaining_count = VectorOperations::NotDistinctFrom(compare_chunk.data[i], boundary_values.data[i],
-			                                                    &false_sel, false_count, &new_remaining_sel, nullptr);
-			remaining_sel.Initialize(new_remaining_sel);
-		} else {
-			break;
-		}
-	}
-	if (final_count == 0) {
+	idx_t before;
+	const auto count = boundary_filter->Select(sort_chunk, false, boundary_sel, before);
+	if (count == 0) {
 		return false;
 	}
-	if (final_count < sort_chunk.size()) {
-		sort_chunk.Slice(final_sel, final_count);
-		payload.Slice(final_sel, final_count);
+	if (count < sort_chunk.size()) {
+		sort_chunk.Slice(boundary_sel, count);
+		payload.Slice(boundary_sel, count);
 	}
 	return true;
 }
 
-void TopNHeap::Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> global_boundary) {
-	static constexpr idx_t SMALL_HEAP_THRESHOLD = 100;
-
+void TopNHeap::Sink(DataChunk &input, optional_ptr<SortKeyBoundary> global_boundary) {
 	if (heap_size == 0) {
 		// LIMIT 0 without OFFSET - the heap can never hold any entry, so there is nothing to do
 		return;
@@ -371,42 +393,33 @@ void TopNHeap::Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> global_bou
 		}
 	}
 
-	// construct the sort key from the sort chunk
-	sort_keys.Reset();
-	auto &sort_keys_vec = sort_keys.data[0];
-	CreateSortKeyHelpers::CreateSortKey(sort_chunk, modifiers, sort_keys_vec);
-
-	if (heap_size <= SMALL_HEAP_THRESHOLD) {
-		AddSmallHeap(input, sort_keys_vec);
-	} else {
-		AddLargeHeap(input, sort_keys_vec);
-	}
+	AddRows(input);
 
 	// if we modified the heap we might be able to update the global boundary
-	// note that the global boundary only applies to FULL heaps
-	if (!heap.empty() && heap.size() >= heap_size && global_boundary) {
-		global_boundary->UpdateValue(heap.front().sort_key);
+	if (global_boundary) {
+		PublishBoundary(*global_boundary);
 	}
 }
 
-void TopNHeap::Combine(TopNHeap &other) {
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::Combine(TopNHeap &other_p) {
+	auto &other = other_p.Cast<TopNKeyHeap>();
 	// "other" is sorted at this point
 	idx_t match_count = 0;
 	// merge the heap of other into this
 	for (idx_t i = 0; i < other.heap.size(); i++) {
 		// heap is full - check the latest entry
-		auto &other_entry = other.heap[i];
-		auto &sort_key = other_entry.sort_key;
-		if (!EntryShouldBeAdded(sort_key)) {
+		auto new_entry = other.heap[i];
+		if (!EntryShouldBeAdded(new_entry)) {
 			break; // We can break out of the loop here since we sorted the heap
 		}
 		// add this entry
-		TopNEntry new_entry;
-		new_entry.sort_key = sort_key_heap.AddBlob(sort_key);
-		new_entry.index = heap_data.size() + match_count;
+		CopyKey(new_entry, sort_key_heap);
+		matching_sel.set_index(match_count, GetRow(new_entry));
+		SetRow(new_entry, heap_data.size() + match_count);
 		AddEntryToHeap(new_entry);
 
-		matching_sel.set_index(match_count++, other_entry.index);
+		match_count++;
 		if (match_count >= STANDARD_VECTOR_SIZE) {
 			// flush
 			heap_data.Append(other.heap_data, matching_sel, match_count, VectorAppendMode::ALLOW_RESIZE);
@@ -421,17 +434,19 @@ void TopNHeap::Combine(TopNHeap &other) {
 	Reduce();
 }
 
-void TopNHeap::Finalize() {
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::Finalize() {
 	std::sort(heap.begin(), heap.end());
 }
 
-void TopNHeap::Reduce() {
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::Reduce() {
 	if (heap_data.size() < ReduceThreshold()) {
 		// only reduce when we pass the reduce threshold
 		return;
 	}
 	// we have too many values in the heap - reduce them
-	StringHeap new_sort_heap;
+	StringHeap new_sort_heap(allocator);
 	DataChunk new_heap_data;
 	new_heap_data.Initialize(allocator, payload_types, heap.size());
 
@@ -439,10 +454,10 @@ void TopNHeap::Reduce() {
 	for (idx_t i = 0; i < heap.size(); i++) {
 		auto &entry = heap[i];
 		// move the sort key to the new sort heap
-		entry.sort_key = new_sort_heap.AddBlob(entry.sort_key);
+		CopyKey(entry, new_sort_heap);
 		// move this heap entry to position X in the payload chunk
-		new_payload_sel.set_index(i, entry.index);
-		entry.index = i;
+		new_payload_sel.set_index(i, GetRow(entry));
+		SetRow(entry, i);
 	}
 
 	// copy over the data from the current payload chunk to the new payload chunk
@@ -454,14 +469,13 @@ void TopNHeap::Reduce() {
 	heap_data.Reference(new_heap_data);
 }
 
-void TopNHeap::InitializeScan(TopNScanState &state, bool exclude_offset) {
-	auto heap_copy = heap;
-	state.scan_order.resize(heap_copy.size());
-
+template <SortKeyType SORT_KEY_TYPE>
+void TopNKeyHeap<SORT_KEY_TYPE>::InitializeScan(TopNScanState &state, bool exclude_offset) {
 	// we sorted the heap in Finalize(), so we can sequentially here
 	// we do this because sorting the heap is much more efficient than popping one by one
-	for (idx_t i = 0; i < heap_copy.size(); i++) {
-		state.scan_order[i] = UnsafeNumericCast<sel_t>(heap_copy[i].index);
+	state.scan_order.resize(heap.size());
+	for (idx_t i = 0; i < heap.size(); i++) {
+		state.scan_order[i] = UnsafeNumericCast<sel_t>(GetRow(heap[i]));
 	}
 
 	state.pos = exclude_offset ? offset : 0;
@@ -476,32 +490,37 @@ void TopNHeap::Scan(TopNScanState &state, DataChunk &chunk, idx_t &pos) {
 	pos += STANDARD_VECTOR_SIZE;
 
 	chunk.Reset();
-	chunk.Slice(heap_data, sel, count);
+	D_ASSERT(projections.size() == chunk.ColumnCount());
+	for (idx_t i = 0; i < projections.size(); ++i) {
+		D_ASSERT(projections[i] < heap_data.ColumnCount());
+		chunk.data[i].Slice(heap_data.data[projections[i]], sel, count);
+	}
+	chunk.SetCardinality(count);
 }
 
 class TopNGlobalSinkState : public GlobalSinkState {
 public:
 	TopNGlobalSinkState(ClientContext &context, const PhysicalTopN &op)
-	    : heap(context, op.types, op.orders, op.limit, op.offset), boundary_value(op) {
+	    : heap(CreateTopNHeap(context, op)),
+	      boundary_value(op.orders[0].expression->GetReturnType(),
+	                     OrderModifiers(op.orders[0].type, op.orders[0].null_order), op.dynamic_filter) {
 	}
 
 	mutex lock;
-	TopNHeap heap;
-	TopNBoundaryValue boundary_value;
+	unique_ptr<TopNHeap> heap;
+	SortKeyBoundary boundary_value;
 };
 
 class TopNLocalSinkState : public LocalSinkState {
 public:
-	TopNLocalSinkState(ExecutionContext &context, const vector<LogicalType> &payload_types,
-	                   const vector<BoundOrderByNode> &orders, idx_t limit, idx_t offset)
-	    : heap(context, payload_types, orders, limit, offset) {
+	TopNLocalSinkState(ExecutionContext &context, const PhysicalTopN &op) : heap(CreateTopNHeap(context.client, op)) {
 	}
 
-	TopNHeap heap;
+	unique_ptr<TopNHeap> heap;
 };
 
 unique_ptr<LocalSinkState> PhysicalTopN::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<TopNLocalSinkState>(context, types, orders, limit, offset);
+	return make_uniq<TopNLocalSinkState>(context, *this);
 }
 
 unique_ptr<GlobalSinkState> PhysicalTopN::GetGlobalSinkState(ClientContext &context) const {
@@ -518,8 +537,8 @@ SinkResultType PhysicalTopN::Sink(ExecutionContext &context, DataChunk &chunk, O
 	// append to the local sink state
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	auto &sink = input.local_state.Cast<TopNLocalSinkState>();
-	sink.heap.Sink(chunk, &gstate.boundary_value);
-	sink.heap.Reduce();
+	sink.heap->Sink(chunk, &gstate.boundary_value);
+	sink.heap->Reduce();
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
@@ -531,9 +550,9 @@ SinkCombineResultType PhysicalTopN::Combine(ExecutionContext &context, OperatorS
 	auto &lstate = input.local_state.Cast<TopNLocalSinkState>();
 
 	// scan the local top N and append it to the global heap
-	lstate.heap.Finalize();
+	lstate.heap->Finalize();
 	lock_guard<mutex> guard(gstate.lock);
-	gstate.heap.Combine(lstate.heap);
+	gstate.heap->Combine(*lstate.heap);
 
 	return SinkCombineResultType::FINISHED;
 }
@@ -545,7 +564,7 @@ SinkFinalizeType PhysicalTopN::Finalize(Pipeline &pipeline, Event &event, Client
                                         OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<TopNGlobalSinkState>();
 	// global finalize: compute the final top N
-	gstate.heap.Finalize();
+	gstate.heap->Finalize();
 	return SinkFinalizeType::READY;
 }
 
@@ -562,12 +581,12 @@ public:
 class TopNGlobalSourceState : public GlobalSourceState {
 public:
 	explicit TopNGlobalSourceState(TopNGlobalSinkState &sink_p) : sink(sink_p), batch_index(0) {
-		sink.heap.InitializeScan(state, true);
-		total_rows = state.scan_order.size() - MinValue<idx_t>(sink.heap.offset, state.scan_order.size());
+		sink.heap->InitializeScan(state, true);
+		total_rows = state.scan_order.size() - MinValue<idx_t>(sink.heap->offset, state.scan_order.size());
 	}
 
 	idx_t MaxThreads() override {
-		return MaxValue<idx_t>(sink.heap.heap.size() / TUPLES_PER_BATCH, 1);
+		return MaxValue<idx_t>(sink.heap->Count() / TUPLES_PER_BATCH, 1);
 	}
 
 public:
@@ -616,7 +635,7 @@ SourceResultType PhysicalTopN::GetDataInternal(ExecutionContext &context, DataCh
 		lstate.batch_index = gstate.batch_index++;
 	}
 
-	sink.heap.Scan(gstate.state, chunk, lstate.pos);
+	sink.heap->Scan(gstate.state, chunk, lstate.pos);
 	gstate.rows_scanned.fetch_add(chunk.size(), std::memory_order_relaxed);
 
 	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;

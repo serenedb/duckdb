@@ -1,6 +1,11 @@
 #include "duckdb/optimizer/topn_optimizer.hpp"
 
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/operator/add.hpp"
+#include "duckdb/execution/operator/aggregate/grouped_aggregate_data.hpp"
+#include "duckdb/optimizer/row_group_pruner.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -13,6 +18,9 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
 
 namespace duckdb {
 
@@ -80,28 +88,6 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 		return;
 	}
 	auto &colref = op.orders[0].expression->Cast<BoundColumnRefExpression>();
-	vector<JoinFilterPushdownColumn> columns;
-	JoinFilterPushdownColumn column;
-	column.probe_column_index = colref.Binding();
-	columns.emplace_back(column);
-	vector<PushdownFilterTarget> pushdown_targets;
-	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*op.children[0], std::move(columns), pushdown_targets);
-	if (pushdown_targets.empty()) {
-		// no pushdown targets
-		return;
-	}
-	for (auto &target : pushdown_targets) {
-		auto &pushed_column = target.columns[0];
-		if (pushed_column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
-		    RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(pushed_column) ||
-		    RuntimeFilterCastUtil::GetRuntimeFilterInputType(pushed_column, type) != type) {
-			// the pushed expression cannot be reconstructed on top of the raw scan value in the sort
-			// key's type (e.g. a non-integral cast or a VARIANT in between), or the cast chain is not
-			// order-preserving (an explicit TRY_CAST, or a cast that can throw) - bail out
-			return;
-		}
-	}
-	// found pushdown targets! generate dynamic filters
 	ExpressionType comparison_type;
 	if (op.orders[0].type == OrderType::ASCENDING) {
 		// for ascending order, we want the lowest N elements, so we filter on C <= [boundary]
@@ -114,11 +100,194 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 		comparison_type =
 		    op.orders.size() == 1 ? ExpressionType::COMPARE_GREATERTHAN : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 	}
+	// put the filter into the Top-N clause
+	op.dynamic_filter =
+	    PushDynamicFilterIntoScans(context, *op.children[0], colref.Binding(), type, nulls_first, comparison_type);
+}
+
+static optional_ptr<LogicalAggregate> GroupLimitAggregate(LogicalOperator &op,
+                                                          optional_ptr<LogicalProjection> &projection) {
+	auto child = op.children[0].get();
+	if (child->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		projection = &child->Cast<LogicalProjection>();
+		child = child->children[0].get();
+	}
+	if (child->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		return nullptr;
+	}
+	auto &aggregate = child->Cast<LogicalAggregate>();
+	if (aggregate.group_limit.limit.IsValid() ||
+	    !GroupedAggregateData::CanLimitGroups(aggregate.groups, aggregate.expressions, aggregate.grouping_sets,
+	                                          !aggregate.grouping_functions.empty()) ||
+	    aggregate.grouping_sets[0].size() != aggregate.groups.size()) {
+		return nullptr;
+	}
+	return aggregate;
+}
+
+static ExpressionType BoundComparison(OrderType order_type) {
+	return order_type == OrderType::DESCENDING ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
+	                                           : ExpressionType::COMPARE_LESSTHANOREQUALTO;
+}
+
+static BoundColumnRefExpression GroupReference(const LogicalAggregate &aggregate, idx_t group) {
+	return BoundColumnRefExpression(aggregate.groups[group]->GetReturnType(),
+	                                ColumnBinding(aggregate.group_index, ProjectionIndex(group)));
+}
+
+static shared_ptr<DynamicFilterData> PushGroupFilter(ClientContext &context, LogicalOperator &op, ColumnBinding binding,
+                                                     const LogicalType &type, ExpressionType comparison_type,
+                                                     bool nulls_first) {
+	if (!TypeIsNumeric(type.InternalType()) && type.id() != LogicalTypeId::VARCHAR) {
+		return nullptr;
+	}
+	return TopN::PushDynamicFilterIntoScans(context, op, binding, type, nulls_first, comparison_type);
+}
+
+static shared_ptr<DynamicFilterData> PushGroupFilter(ClientContext &context, LogicalAggregate &aggregate, idx_t group,
+                                                     ExpressionType comparison_type, bool nulls_first) {
+	return PushGroupFilter(context, aggregate, ColumnBinding(aggregate.group_index, ProjectionIndex(group)),
+	                       aggregate.groups[group]->GetReturnType(), comparison_type, nulls_first);
+}
+
+void TopN::PushdownGroupLimitFilter(LogicalLimit &limit) {
+	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+	    (limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE && limit.offset_val.Type() != LimitNodeType::UNSET)) {
+		return;
+	}
+	idx_t total = limit.limit_val.GetConstantValue();
+	if (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+	    !TryAddOperator::Operation(total, limit.offset_val.GetConstantValue(), total)) {
+		return;
+	}
+	optional_ptr<LogicalProjection> projection;
+	auto aggregate = GroupLimitAggregate(limit, projection);
+	if (total == 0 || !aggregate || aggregate->expressions.empty()) {
+		return;
+	}
+	auto &group_limit = aggregate->group_limit;
+	group_limit.limit = total;
+	const auto key = GroupReference(*aggregate, 0);
+	const auto end = RowGroupPruner::GroupLimitEnd(context, *aggregate, key);
+	group_limit.order = {OrderModifiers(end, OrderByNullType::NULLS_LAST)};
+	group_limit.filter = PushGroupFilter(context, *aggregate, 0, BoundComparison(end), false);
+	if (group_limit.filter) {
+		RowGroupPruner::OrderScan(context, *aggregate, key, end, OrderByNullType::NULLS_LAST);
+	}
+}
+
+bool TopN::PushdownDistinctOrderBound(LogicalTopN &op, idx_t total) {
+	if (op.children[0]->type != LogicalOperatorType::LOGICAL_DISTINCT) {
+		return false;
+	}
+	auto &distinct = op.children[0]->Cast<LogicalDistinct>();
+	if (distinct.distinct_type != DistinctType::DISTINCT || distinct.order_by || distinct.group_limit.limit.IsValid()) {
+		return false;
+	}
+	auto &targets = distinct.distinct_targets;
+	vector<idx_t> columns;
+	vector<OrderModifiers> order;
+	for (auto &node : op.orders) {
+		if (node.expression->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			return false;
+		}
+		const auto binding = node.expression->Cast<BoundColumnRefExpression>().Binding();
+		const auto target = std::find_if(targets.begin(), targets.end(), [&](const unique_ptr<Expression> &expr) {
+			return expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
+			       expr->Cast<BoundColumnRefExpression>().Binding() == binding;
+		});
+		if (target == targets.end()) {
+			return false;
+		}
+		const auto column = NumericCast<idx_t>(target - targets.begin());
+		if (std::find(columns.begin(), columns.end(), column) == columns.end()) {
+			columns.push_back(column);
+			order.emplace_back(node.type, node.null_order);
+		}
+	}
+	auto &key = *targets[columns[0]];
+	auto &group_limit = distinct.group_limit;
+	group_limit.limit = total;
+	group_limit.filter =
+	    PushGroupFilter(context, distinct, key.Cast<BoundColumnRefExpression>().Binding(), key.GetReturnType(),
+	                    BoundComparison(order[0].order_type), order[0].null_type == OrderByNullType::NULLS_FIRST);
+	group_limit.columns = std::move(columns);
+	group_limit.order = std::move(order);
+	return true;
+}
+
+bool TopN::PushdownGroupOrderBound(LogicalTopN &op) {
+	idx_t total;
+	if (!TryAddOperator::Operation(op.limit, op.offset, total) || total == 0) {
+		return false;
+	}
+	optional_ptr<LogicalProjection> projection;
+	auto aggregate = GroupLimitAggregate(op, projection);
+	if (!aggregate) {
+		return PushdownDistinctOrderBound(op, total);
+	}
+	vector<idx_t> columns;
+	vector<OrderModifiers> order;
+	for (auto &node : op.orders) {
+		if (node.expression->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			return false;
+		}
+		auto binding = node.expression->Cast<BoundColumnRefExpression>().Binding();
+		if (projection) {
+			if (binding.table_index != projection->table_index) {
+				return false;
+			}
+			auto &expr = *projection->expressions[binding.column_index];
+			if (expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				return false;
+			}
+			binding = expr.Cast<BoundColumnRefExpression>().Binding();
+		}
+		if (binding.table_index != aggregate->group_index) {
+			return false;
+		}
+		const idx_t column = binding.column_index;
+		if (std::find(columns.begin(), columns.end(), column) == columns.end()) {
+			columns.push_back(column);
+			order.emplace_back(node.type, node.null_order);
+		}
+	}
+	auto &group_limit = aggregate->group_limit;
+	group_limit.limit = total;
+	group_limit.filter = PushGroupFilter(context, *aggregate, columns[0], BoundComparison(order[0].order_type),
+	                                     order[0].null_type == OrderByNullType::NULLS_FIRST);
+	group_limit.columns = std::move(columns);
+	group_limit.order = std::move(order);
+	return true;
+}
+
+shared_ptr<DynamicFilterData> TopN::PushDynamicFilterIntoScans(ClientContext &context, LogicalOperator &child,
+                                                               ColumnBinding binding, const LogicalType &type,
+                                                               bool nulls_first, ExpressionType comparison_type) {
+	vector<JoinFilterPushdownColumn> columns;
+	JoinFilterPushdownColumn column;
+	column.probe_column_index = binding;
+	columns.emplace_back(column);
+	vector<PushdownFilterTarget> pushdown_targets;
+	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(child, std::move(columns), pushdown_targets);
+	if (pushdown_targets.empty()) {
+		// no pushdown targets
+		return nullptr;
+	}
+	for (auto &target : pushdown_targets) {
+		auto &pushed_column = target.columns[0];
+		if (pushed_column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
+		    RuntimeFilterCastUtil::RuntimeFilterUsesTryCast(pushed_column) ||
+		    RuntimeFilterCastUtil::GetRuntimeFilterInputType(pushed_column, type) != type) {
+			// the pushed expression cannot be reconstructed on top of the raw scan value in the sort
+			// key's type (e.g. a non-integral cast or a VARIANT in between), or the cast chain is not
+			// order-preserving (an explicit TRY_CAST, or a cast that can throw) - bail out
+			return nullptr;
+		}
+	}
+	// found pushdown targets! generate dynamic filters
 	Value minimum_value = type.InternalType() == PhysicalType::VARCHAR ? Value("") : Value::MinimumValue(type);
 	auto filter_data = make_shared_ptr<DynamicFilterData>(comparison_type, std::move(minimum_value));
-
-	// put the filter into the Top-N clause
-	op.dynamic_filter = filter_data;
 
 	for (auto &target : pushdown_targets) {
 		auto &get = target.get;
@@ -154,6 +323,83 @@ void TopN::PushdownDynamicFilters(LogicalTopN &op) {
 		                             make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(
 		                                 std::move(pushed_expr), pushed_column.storage_type)));
 	}
+	return filter_data;
+}
+
+// Lift the TopN's child projection above the TopN so its computed expressions run
+// on the K survivors instead of every input row. Only fires when every sort key is
+// a plain passthrough (col-ref) output of the projection, so the TopN can sort the
+// projection's child directly. The projection is handed to `projections` so the
+// reconstruction loop rebuilds it above the TopN, alongside the ones it collected
+// from between LIMIT and ORDER BY. Returns true if it lifted.
+static bool LiftProjectionThroughTopN(LogicalTopN &topn, vector<unique_ptr<LogicalOperator>> &projections) {
+	auto &proj = topn.children[0]->Cast<LogicalProjection>();
+
+	for (auto &order : topn.orders) {
+		if (order.expression->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			return false; // compound sort key -- cannot rebind onto the child
+		}
+		auto col = order.expression->Cast<BoundColumnRefExpression>().Binding();
+		if (col.table_index != proj.table_index ||
+		    proj.expressions[col.column_index]->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+			return false; // computed sort-key output -- would need to split the projection (#910)
+		}
+	}
+
+	bool has_computed = false;
+	for (auto &expr : proj.expressions) {
+		if (expr->IsVolatile()) {
+			return false; // a volatile expr must not be evaluated fewer times
+		}
+		has_computed |= expr->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF;
+	}
+	if (!has_computed) {
+		return false; // nothing to defer past the limit
+	}
+
+	// Sort on the projection's inputs directly (the col-refs the keys passed through).
+	for (auto &order : topn.orders) {
+		auto col = order.expression->Cast<BoundColumnRefExpression>().Binding().column_index;
+		order.expression = proj.expressions[col]->Copy();
+	}
+
+	// The TopN's incoming projection_map (from the ORDER BY) lists the outputs actually
+	// needed above it; trailing outputs it omits are the sort-only passthroughs the
+	// binder appended for the ORDER BY (e.g. the raw score), vestigial now that the
+	// sort reads the child directly. Drop them so no dead column is materialized.
+	if (!topn.projection_map.empty()) {
+		idx_t keep = 0;
+		for (auto &pi : topn.projection_map) {
+			if (pi.GetIndex() + 1 > keep) {
+				keep = pi.GetIndex() + 1;
+			}
+		}
+		while (proj.expressions.size() > keep) {
+			proj.expressions.pop_back();
+		}
+	}
+
+	// projection_map forwards exactly the child columns the projection still reads
+	// (the raw score stays here -- pos = score > 0 needs it as an input).
+	auto child_bindings = proj.children[0]->GetColumnBindings();
+	column_binding_set_t needed;
+	for (auto &e : proj.expressions) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    *e, [&](const BoundColumnRefExpression &r) { needed.insert(r.Binding()); });
+	}
+	vector<ProjectionIndex> projection_map;
+	for (idx_t i = 0; i < child_bindings.size(); i++) {
+		if (needed.contains(child_bindings[i])) {
+			projection_map.emplace_back(i);
+		}
+	}
+	topn.projection_map = std::move(projection_map);
+
+	// Detach the projection and let the reconstruction loop lift it above the TopN.
+	auto projection = std::move(topn.children[0]);
+	topn.children[0] = std::move(projection->children[0]); // TopN now reads the scan directly
+	projections.push_back(std::move(projection));
+	return true;
 }
 
 unique_ptr<LogicalOperator> TopN::Optimize(unique_ptr<LogicalOperator> op) {
@@ -185,6 +431,7 @@ unique_ptr<LogicalOperator> TopN::Optimize(unique_ptr<LogicalOperator> op) {
 		}
 		auto topn = make_uniq<LogicalTopN>(std::move(order_by.orders), limit_val, offset_val);
 		topn->unpruned_offset = limit.unpruned_offset;
+		topn->projection_map = std::move(order_by.projection_map);
 		topn->AddChild(std::move(order_by.children[0]));
 		auto cardinality = limit_val;
 		if (topn->children[0]->has_estimated_cardinality && topn->children[0]->estimated_cardinality < limit_val) {
@@ -192,6 +439,14 @@ unique_ptr<LogicalOperator> TopN::Optimize(unique_ptr<LogicalOperator> op) {
 		}
 		topn->SetEstimatedCardinality(cardinality);
 		op = std::move(topn);
+
+		// Lift the TopN's child projection above it so its computed expressions
+		// run on the K survivors, not every input row (the ORDER BY + LIMIT case
+		// of what LimitPushdown already does for a bare LIMIT). It joins the
+		// collected projections and is rebuilt above the TopN by the loop below.
+		if (op->children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			LiftProjectionThroughTopN(op->Cast<LogicalTopN>(), projections);
+		}
 
 		// reconstruct all projection nodes above limit operator
 		while (!projections.empty()) {
@@ -201,8 +456,11 @@ unique_ptr<LogicalOperator> TopN::Optimize(unique_ptr<LogicalOperator> op) {
 			projections.pop_back();
 		}
 	}
-	if (op->type == LogicalOperatorType::LOGICAL_TOP_N) {
+	if (op->type == LogicalOperatorType::LOGICAL_TOP_N && !PushdownGroupOrderBound(op->Cast<LogicalTopN>())) {
 		PushdownDynamicFilters(op->Cast<LogicalTopN>());
+	}
+	if (op->type == LogicalOperatorType::LOGICAL_LIMIT) {
+		PushdownGroupLimitFilter(op->Cast<LogicalLimit>());
 	}
 
 	for (auto &child : op->children) {

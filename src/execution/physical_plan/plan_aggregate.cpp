@@ -1,3 +1,5 @@
+#include <absl/algorithm/container.h>
+
 #include "duckdb/main/settings.hpp"
 #include "duckdb/execution/perfect_hash_budget.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -299,6 +301,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	auto &group_by = Make<PhysicalHashAggregate>(context, op.types, std::move(op.expressions), std::move(op.groups),
 	                                             std::move(op.grouping_sets), std::move(op.grouping_functions),
 	                                             op.estimated_cardinality, group_validity, op.distinct_validity);
+	group_by.Cast<PhysicalHashAggregate>().grouped_aggregate_data.group_limit = std::move(op.group_limit);
 	group_by.children.push_back(plan);
 	return group_by;
 }
@@ -342,6 +345,20 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 	}
 	if (expressions.empty()) {
 		return child;
+	}
+	// Skip the projection when it is an identity over the child's output: every
+	// expression is a positional reference to its own column and all columns are
+	// covered. The aggregate then reads the child directly instead of copying it
+	// through a no-op projection (e.g. min(x) over a scan that already emits x).
+	if (expressions.size() == child.types.size()) {
+		idx_t pos = 0;
+		const bool identity = absl::c_all_of(expressions, [&](const unique_ptr<Expression> &expr) {
+			return expr->GetExpressionType() == ExpressionType::BOUND_REF &&
+			       expr->Cast<BoundReferenceExpression>().Index() == pos++;
+		});
+		if (identity) {
+			return child;
+		}
 	}
 	auto &proj = Make<PhysicalProjection>(std::move(types), std::move(expressions), child.estimated_cardinality);
 	proj.children.push_back(child);
