@@ -1,0 +1,47 @@
+# name: test/sql/aggregate/group/group_by_limit_memory.test
+# description: the key sets of the filters below a grouped Top-N count against the memory limit, and a set that cannot reserve its memory stops collecting: a large LIMIT under a small memory limit returns the right rows
+# group: [group]
+
+statement ok
+SET threads = 1
+
+statement ok
+SET memory_limit = '32MB'
+
+statement ok
+CREATE TABLE cyclic AS SELECT CASE WHEN i < 600000 THEN 1 + i % 3000 ELSE i * 1000003 END AS k FROM range(650000) r(i)
+
+statement ok
+CREATE TABLE late AS SELECT CASE WHEN i < 1500 THEN i + 1501 WHEN i < 3000 THEN 3000 - i ELSE i * 1000003 END AS k FROM range(100000) r(i)
+
+foreach external false true
+
+statement ok
+SET debug_force_external = {external}
+
+query IIIII
+SELECT count(*), sum(c), min(k), max(k), sum(k) FROM (SELECT k, count(*) AS c FROM cyclic GROUP BY k ORDER BY k LIMIT 1500)
+----
+1500	300000	1	1500	1125750
+
+query IIII
+SELECT count(*), sum(c), ltrim(min(s), '0'), ltrim(max(s), '0') FROM (SELECT s, count(*) AS c FROM (SELECT lpad(k::VARCHAR, 20, '0') AS s FROM cyclic) GROUP BY s ORDER BY s LIMIT 1000)
+----
+1000	200000	1	1000
+
+query IIII
+SELECT count(*), sum(c), ltrim(min(s), '0'), ltrim(max(s), '0') FROM (SELECT s, count(*) AS c FROM (SELECT lpad(k::VARCHAR, 40, '0') AS s FROM cyclic) GROUP BY s ORDER BY s LIMIT 1000)
+----
+1000	200000	1	1000
+
+query IIIIII
+SELECT count(*), sum(c), bool_and(sm = k), min(k), max(k), sum(k) FROM (SELECT k, count(*) AS c, sum(k::DECIMAL(38,0)) AS sm FROM late GROUP BY k ORDER BY k LIMIT 1500)
+----
+1500	1500	true	1	1500	1125750
+
+query IIIIII
+SELECT count(*), sum(c), bool_and(sm = k), min(k), max(k), sum(k) FROM (SELECT k, count(*) AS c, sum(k::DECIMAL(38,0)) AS sm FROM late GROUP BY k ORDER BY k LIMIT 5000)
+----
+5000	5000	true	1	4999014997	7999028498500
+
+endloop

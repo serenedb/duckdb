@@ -17,6 +17,8 @@ namespace duckdb {
 class PhysicalLimitedDistinct : public PhysicalOperator {
 public:
 	static constexpr const PhysicalOperatorType TYPE = PhysicalOperatorType::LIMITED_DISTINCT;
+	//! Unpartitioned hash tables become expensive to Combine at large sizes
+	static constexpr idx_t MAX_LIMIT = 100000;
 
 public:
 	PhysicalLimitedDistinct(PhysicalPlan &physical_plan, vector<LogicalType> types,
