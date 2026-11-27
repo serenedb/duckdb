@@ -7,6 +7,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/process_util.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -29,13 +31,17 @@
 #include <type_traits>
 
 #ifndef _WIN32
+#include <climits>
 #include <dirent.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <linux/mman.h>
+#include <sys/syscall.h>
 #include <sys/vfs.h>
 #elif defined(__APPLE__)
 #include <sys/param.h>
@@ -69,29 +75,50 @@ extern "C" WINBASEAPI BOOL QueryFullProcessImageNameW(HANDLE, DWORD, LPWSTR, PDW
 
 namespace duckdb {
 
-#ifndef _WIN32
-bool LocalFileSystem::FileExists(Context &context, const string &filename) {
-	if (!filename.empty()) {
-		auto normalized_file = FileSystem::ExpandPath(context, filename);
-		struct stat status;
-		if (stat(normalized_file.c_str(), &status) == 0 && S_ISREG(status.st_mode)) {
-			return true;
-		}
+static FileExistence StatFailure(const string &path, int error_code, optional_ptr<ErrorData> error) {
+	if (error_code == ENOENT || error_code == ENOTDIR) {
+		return FileExistence::MISSING;
 	}
-	// if any condition fails
-	return false;
+	if (error) {
+		*error = ErrorData(IOException({{"errno", std::to_string(error_code)}},
+		                               "Cannot check whether \"%s\" exists: %s", path, strerror(error_code)));
+	}
+	return error_code == EACCES || error_code == EPERM ? FileExistence::FORBIDDEN : FileExistence::UNKNOWN;
+}
+
+static bool IsPipeOrThrow(const string &path, bool stat_ok, bool is_pipe, int error_code) {
+	if (stat_ok) {
+		return is_pipe;
+	}
+	ErrorData error;
+	if (StatFailure(path, error_code, &error) == FileExistence::MISSING) {
+		return false;
+	}
+	error.Throw();
+}
+
+#ifndef _WIN32
+FileExistence LocalFileSystem::TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) {
+	if (filename.empty()) {
+		return FileExistence::MISSING;
+	}
+	auto normalized_file = FileSystem::ExpandPath(context, filename);
+	struct stat status;
+	if (stat(normalized_file.c_str(), &status) != 0) {
+		return StatFailure(normalized_file, errno, error);
+	}
+	return S_ISREG(status.st_mode) ? FileExistence::EXISTS : FileExistence::MISSING;
 }
 
 bool LocalFileSystem::IsPipe(Context &context, const string &filename) {
-	if (!filename.empty()) {
-		auto normalized_file = FileSystem::ExpandPath(context, filename);
-		struct stat status;
-		if (stat(normalized_file.c_str(), &status) == 0 && (S_ISFIFO(status.st_mode) || S_ISCHR(status.st_mode))) {
-			return true;
-		}
+	if (filename.empty()) {
+		return false;
 	}
-	// if any condition fails
-	return false;
+	auto normalized_file = FileSystem::ExpandPath(context, filename);
+	struct stat status;
+	const bool stat_ok = stat(normalized_file.c_str(), &status) == 0;
+	return IsPipeOrThrow(normalized_file, stat_ok, stat_ok && (S_ISFIFO(status.st_mode) || S_ISCHR(status.st_mode)),
+	                     errno);
 }
 
 #else
@@ -174,23 +201,21 @@ static void RemoveExpandedFile(const string &expanded_path) {
 	}
 }
 
-bool LocalFileSystem::FileExists(Context &context, const string &filename) {
+FileExistence LocalFileSystem::TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) {
 	auto unicode_path = NormalizePathAndConvertToUnicode(*this, filename, context);
 	const wchar_t *wpath = unicode_path.c_str();
 	struct _stati64 status; // typos:ignore
-	if (_wstati64(wpath, &status) == 0 && (status.st_mode & S_IFREG)) {
-		return true;
+	if (_wstati64(wpath, &status) != 0) {
+		return StatFailure(filename, errno, error);
 	}
-	return false;
+	return (status.st_mode & S_IFREG) ? FileExistence::EXISTS : FileExistence::MISSING;
 }
 bool LocalFileSystem::IsPipe(Context &context, const string &filename) {
 	auto unicode_path = NormalizePathAndConvertToUnicode(*this, filename, context);
 	const wchar_t *wpath = unicode_path.c_str();
 	struct _stati64 status; // typos:ignore
-	if (_wstati64(wpath, &status) == 0 && (status.st_mode & _S_IFCHR)) {
-		return true;
-	}
-	return false;
+	const bool stat_ok = _wstati64(wpath, &status) == 0;
+	return IsPipeOrThrow(filename, stat_ok, stat_ok && (status.st_mode & _S_IFCHR), errno);
 }
 #endif
 
@@ -321,6 +346,14 @@ static FileMetadata StatsInternal(int fd, const string &path) {
 	return StatsFromStruct(s);
 }
 
+#ifdef F_OFD_SETLK
+static constexpr int SET_FILE_LOCK = F_OFD_SETLK;
+static constexpr int GET_FILE_LOCK = F_OFD_GETLK;
+#else
+static constexpr int SET_FILE_LOCK = F_SETLK;
+static constexpr int GET_FILE_LOCK = F_GETLK;
+#endif
+
 // Apply a fcntl advisory lock per flags.Lock(); throws (and closes fd) on failure. Shared
 // by OpenFile and MemoryMapFile.
 static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, FileOpenFlags flags) {
@@ -338,7 +371,7 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 	fl.l_whence = SEEK_SET;
 	fl.l_start = 0;
 	fl.l_len = 0;
-	int rc = fcntl(fd, F_SETLK, &fl);
+	int rc = fcntl(fd, SET_FILE_LOCK, &fl);
 	int retained_errno = errno;
 	bool has_error = rc == -1;
 	string extended_error;
@@ -357,9 +390,11 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 	}
 	if (extended_error.empty()) {
 		// who is holding the lock?
-		rc = fcntl(fd, F_GETLK, &fl);
+		rc = fcntl(fd, GET_FILE_LOCK, &fl);
 		if (rc == -1) {
 			extended_error = strerror(errno);
+		} else if (fl.l_type == F_UNLCK || fl.l_pid <= 0) {
+			extended_error = "Conflicting lock is held by another open of this file";
 		} else if (fl.l_pid == ProcessUtil::CurrentProcessId()) {
 			extended_error = "Lock is already held in current process, likely another DuckDB instance";
 		} else {
@@ -371,8 +406,11 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 		if (flags.Lock() == FileLockType::WRITE_LOCK) {
 			// could we get a read lock?
 			fl.l_type = F_RDLCK;
-			rc = fcntl(fd, F_SETLK, &fl);
-			if (rc != -1) {
+			fl.l_start = 0;
+			fl.l_len = 0;
+			fl.l_pid = 0;
+			rc = fcntl(fd, GET_FILE_LOCK, &fl);
+			if (rc != -1 && fl.l_type == F_UNLCK) {
 				extended_error += ". However, you would be able to open this database in read-only mode, e.g. by "
 				                  "using the -readonly parameter in the CLI";
 			}
@@ -423,10 +461,10 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 	} else {
 		throw InternalException("READ, WRITE or both should be specified when opening a file");
 	}
+	open_flags |= O_CLOEXEC;
 	if (open_write) {
 		// need Read or Write
 		D_ASSERT(flags.OpenForWriting());
-		open_flags |= O_CLOEXEC;
 		if (flags.CreateFileIfNotExists() || flags.OverwriteExistingFile()) {
 			open_flags |= O_CREAT;
 		}
@@ -460,7 +498,13 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 
 	// Open the file
 	ApplyLocalFileSystemDelay(context);
-	int fd = open(path.c_str(), open_flags, filesec);
+	const bool shared = flags.CreateSharedFile() && (open_flags & O_CREAT);
+	int fd = open(path.c_str(), shared ? open_flags | O_EXCL : open_flags, filesec);
+	if (shared && fd != -1) {
+		fchmod(fd, 0644);
+	} else if (shared && errno == EEXIST && !(open_flags & O_EXCL)) {
+		fd = open(path.c_str(), open_flags & ~O_CREAT, filesec);
+	}
 
 	if (fd == -1) {
 		if (flags.ReturnNullIfNotExists() && errno == ENOENT) {
@@ -542,6 +586,47 @@ void LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, i
 	}
 
 	DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_to_read, location - UnsafeNumericCast<idx_t>(bytes_to_read));
+}
+
+void LocalFileSystem::ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) {
+	auto &unix_handle = handle.Cast<UnixFileHandle>();
+	ApplyLocalFileSystemDelay(unix_handle.db);
+	iovec vectors[IOV_MAX];
+	for (idx_t next = 0; next < targets.size();) {
+		if (!targets[next].data || targets[next].size == 0) {
+			location += targets[next].size;
+			next++;
+			continue;
+		}
+		int count = 0;
+		idx_t run_bytes = 0;
+		for (; next < targets.size() && targets[next].data && targets[next].size > 0 && count < IOV_MAX; next++) {
+			vectors[count++] = {targets[next].data, targets[next].size};
+			run_bytes += targets[next].size;
+		}
+		const auto run_start = location;
+		for (auto *vector = vectors; location < run_start + run_bytes;) {
+			auto bytes_read = preadv(unix_handle.fd, vector, count, UnsafeNumericCast<off_t>(location));
+			if (bytes_read == -1) {
+				throw IOException({{"errno", std::to_string(errno)}}, "Could not read from file \"%s\": %s",
+				                  handle.path, strerror(errno));
+			}
+			if (bytes_read == 0) {
+				throw IOException(
+				    "Could not read enough bytes from file \"%s\": attempted to read %llu bytes from location %llu",
+				    handle.path, run_start + run_bytes - location, location);
+			}
+			location += UnsafeNumericCast<idx_t>(bytes_read);
+			for (; count > 0 && UnsafeNumericCast<size_t>(bytes_read) >= vector->iov_len; vector++, count--) {
+				bytes_read -= UnsafeNumericCast<ssize_t>(vector->iov_len);
+			}
+			if (bytes_read > 0) {
+				vector->iov_base = static_cast<data_ptr_t>(vector->iov_base) + bytes_read;
+				vector->iov_len -= UnsafeNumericCast<size_t>(bytes_read);
+			}
+		}
+		DUCKDB_LOG_FILE_SYSTEM_READ(handle, run_bytes, run_start);
+	}
 }
 
 int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -684,18 +769,19 @@ void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	}
 }
 
-bool LocalFileSystem::DirectoryExists(Context &context, const string &directory) {
+FileExistence LocalFileSystem::TryDirectoryExists(Context &context, const string &directory,
+                                                  optional_ptr<ErrorData> error) {
 	ApplyLocalFileSystemDelay(context);
 
-	if (!directory.empty()) {
-		auto normalized_dir = FileSystem::ExpandPath(context, directory);
-		struct stat status;
-		if (stat(normalized_dir.c_str(), &status) == 0 && S_ISDIR(status.st_mode)) {
-			return true;
-		}
+	if (directory.empty()) {
+		return FileExistence::MISSING;
 	}
-	// if any condition fails
-	return false;
+	auto normalized_dir = FileSystem::ExpandPath(context, directory);
+	struct stat status;
+	if (stat(normalized_dir.c_str(), &status) != 0) {
+		return StatFailure(normalized_dir, errno, error);
+	}
+	return S_ISDIR(status.st_mode) ? FileExistence::EXISTS : FileExistence::MISSING;
 }
 
 void LocalFileSystem::CreateDirectory(Context &context, const string &directory) {
@@ -717,6 +803,16 @@ bool LocalFileSystem::CreateDirectoryExtended(Context &context, const string &di
 	ApplyLocalFileSystemDelay(context);
 	auto normalized_dir = FileSystem::ExpandPath(context, directory);
 	if (mkdir(normalized_dir.c_str(), 0755) == 0) {
+		if (options.shared) {
+			int fd = open(normalized_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (fd != -1) {
+				fchmod(fd, 0755);
+				close(fd);
+			}
+		}
+		if (options.sync) {
+			SyncDirectory(context, Path::FromString(normalized_dir).Parent().ToString());
+		}
 		return true;
 	}
 	auto error = errno;
@@ -751,18 +847,22 @@ int RemoveDirectoryRecursive(const char *path) {
 			if (buf) {
 				struct stat statbuf;
 				snprintf(buf, len, "%s/%s", path, p->d_name);
-				if (!stat(buf, &statbuf)) {
+				if (!lstat(buf, &statbuf)) {
 					if (S_ISDIR(statbuf.st_mode)) {
 						r2 = RemoveDirectoryRecursive(buf);
 					} else {
 						r2 = unlink(buf);
 					}
 				}
+				const int error = errno;
 				delete[] buf;
+				errno = error;
 			}
 			r = r2;
 		}
+		const int error = errno;
 		closedir(d);
+		errno = error;
 	}
 	if (!r) {
 		r = rmdir(path);
@@ -778,7 +878,15 @@ bool LocalFileSystem::RemoveDirectoryExtended(Context &context, const string &di
                                               const RemoveDirectoryOptions &options) {
 	if (options.mode == RemoveDirectoryMode::RECURSIVE) {
 		auto normalized_dir = FileSystem::ExpandPath(context, directory);
-		return RemoveDirectoryRecursive(normalized_dir.c_str()) == 0;
+		if (RemoveDirectoryRecursive(normalized_dir.c_str()) == 0) {
+			return true;
+		}
+		const int error = errno;
+		if (options.strict && error != ENOENT) {
+			throw IOException({{"errno", std::to_string(error)}}, "Could not remove directory \"%s\": %s", directory,
+			                  strerror(error));
+		}
+		return false;
 	}
 	if (options.mode != RemoveDirectoryMode::SINGLE) {
 		throw InternalException("Unknown RemoveDirectoryMode");
@@ -802,11 +910,33 @@ void LocalFileSystem::RemoveFile(Context &context, const string &filename) {
 	}
 }
 
+bool LocalFileSystem::TryRemoveFile(Context &context, const string &filename) {
+	auto normalized_file = FileSystem::ExpandPath(context, filename);
+	if (::unlink(normalized_file.c_str()) == 0) {
+		return true;
+	}
+	const int error = errno;
+	if (error == ENOENT || error == ENOTDIR || error == EISDIR) {
+		return false;
+	}
+	throw IOException({{"errno", std::to_string(error)}}, "Could not remove file \"%s\": %s", filename,
+	                  strerror(error));
+}
+
 bool LocalFileSystem::ListFilesExtended(Context &context, const string &directory,
-                                        const std::function<void(OpenFileInfo &info)> &callback) {
+                                        const std::function<void(OpenFileInfo &info)> &callback,
+                                        const ListFilesOptions &options) {
+	if (options.recursive) {
+		return WalkFiles(context, directory, callback, options);
+	}
 	auto normalized_dir = FileSystem::ExpandPath(context, directory);
 	auto dir = opendir(normalized_dir.c_str());
 	if (!dir) {
+		const int error = errno;
+		if (options.strict && error != ENOENT && error != ENOTDIR) {
+			throw IOException({{"errno", std::to_string(error)}}, "Could not list directory \"%s\": %s", directory,
+			                  strerror(error));
+		}
 		return false;
 	}
 
@@ -815,7 +945,17 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 
 	struct dirent *ent;
 	// loop over all files in the directory
-	while ((ent = readdir(dir)) != nullptr) {
+	while (true) {
+		errno = 0;
+		ent = readdir(dir);
+		if (!ent) {
+			const int error = errno;
+			if (options.strict && error != 0) {
+				throw IOException({{"errno", std::to_string(error)}}, "Could not list directory \"%s\": %s", directory,
+				                  strerror(error));
+			}
+			break;
+		}
 		OpenFileInfo info(ent->d_name);
 		auto &name = info.path;
 		// skip . .. and empty files
@@ -827,6 +967,11 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 		struct stat status;
 		auto res = stat(full_path.c_str(), &status);
 		if (res != 0) {
+			const int error = errno;
+			if (options.strict && error != ENOENT) {
+				throw IOException({{"errno", std::to_string(error)}}, "Could not stat \"%s\": %s", full_path,
+				                  strerror(error));
+			}
 			continue;
 		}
 		if (!S_ISREG(status.st_mode) && !S_ISDIR(status.st_mode)) {
@@ -847,6 +992,16 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 		callback(info);
 	}
 	return true;
+}
+
+[[noreturn]] static void ThrowSyncFailure(const char *kind, const string &path, int error) {
+	// Use fatal exception to handle fsyncgate issue: `fsync` only reports EIO for once, which makes it unretriable and
+	// data loss unrecoverable.
+	if (error == EIO) {
+		throw FatalException("fsync of %s \"%s\" failed", kind, path);
+	}
+	// For other types of errors, throw normal IO exception.
+	throw IOException({{"errno", std::to_string(error)}}, "Could not fsync %s \"%s\": %s", kind, path, strerror(error));
 }
 
 void LocalFileSystem::FileSync(FileHandle &handle) {
@@ -874,15 +1029,35 @@ void LocalFileSystem::FileSync(FileHandle &handle) {
 	if (sync_success) {
 		return;
 	}
+	const int error = errno;
+	ThrowSyncFailure("file", handle.GetPath(), error);
+}
 
-	// Use fatal exception to handle fsyncgate issue: `fsync` only reports EIO for once, which makes it unretriable and
-	// data loss unrecoverable.
-	if (errno == EIO) {
-		throw FatalException("fsync failed!");
+void LocalFileSystem::HintWriteback(FileHandle &handle, idx_t location, idx_t nr_bytes) {
+#ifdef __linux__
+	::sync_file_range(handle.Cast<UnixFileHandle>().fd, NumericCast<off64_t>(location), NumericCast<off64_t>(nr_bytes),
+	                  SYNC_FILE_RANGE_WRITE);
+#endif
+}
+
+void LocalFileSystem::SyncDirectory(Context &context, const string &directory) {
+	if (Settings::Get<FsyncModeSetting>(context.GetDatabase()) == FileSyncMode::NONE) {
+		return;
 	}
-
-	// For other types of errors, throw normal IO exception.
-	throw IOException("Could not fsync file \"%s\": %s", handle.GetPath(), strerror(errno));
+	auto path = FileSystem::ExpandPath(context, directory);
+	TaskScheduler::BlockingScope blocking;
+	int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd == -1) {
+		throw IOException({{"errno", std::to_string(errno)}}, "Could not open directory \"%s\" to sync it: %s", path,
+		                  strerror(errno));
+	}
+	const bool synced = ::fsync(fd) == 0;
+	const int sync_errno = errno;
+	::close(fd);
+	if (synced) {
+		return;
+	}
+	ThrowSyncFailure("directory", path, sync_errno);
 }
 
 FileSyncParallelism LocalFileSystem::SyncParallelism(FileHandle &handle) {
@@ -1034,20 +1209,34 @@ string LocalFileSystem::MakePathAbsolute(const string &path_p, const string &hom
 //===----------------------------------------------------------------------===//
 class UnixMemoryMappedFile : public MemoryMappedFile {
 public:
-	UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p, idx_t size_p);
+	UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p, idx_t size_p, idx_t tail_p);
 	~UnixMemoryMappedFile() override;
 
 	void Sync() override;
 	bool Trim(idx_t offset, idx_t length) override;
 	void Close() override;
+	void Advise(MappedFileAccess access) override;
+	void Prefetch(idx_t location, idx_t nr_bytes) override;
+	void Evict(idx_t location, idx_t nr_bytes) override;
+	void Release(idx_t location, idx_t nr_bytes) override;
+	bool IsCached(idx_t location, idx_t nr_bytes) override;
 
 private:
+	pair<idx_t, idx_t> DropPages(idx_t location, idx_t nr_bytes);
+
 	int fd;
 };
 
+namespace {
+
+constexpr idx_t WILL_NEED_CHUNK = 128 * 1024;
+
+} // namespace
+
 UnixMemoryMappedFile::UnixMemoryMappedFile(string path_p, FileOpenFlags flags_p, int fd_p, data_ptr_t data_p,
-                                           idx_t size_p)
+                                           idx_t size_p, idx_t tail_p)
     : MemoryMappedFile(std::move(path_p), flags_p, data_p, size_p), fd(fd_p) {
+	tail = tail_p;
 }
 
 UnixMemoryMappedFile::~UnixMemoryMappedFile() {
@@ -1081,14 +1270,92 @@ bool UnixMemoryMappedFile::Trim(idx_t offset, idx_t length) {
 
 void UnixMemoryMappedFile::Close() {
 	if (data != nullptr) {
-		munmap(data, size);
+		munmap(data, size + tail);
 		data = nullptr;
 		size = 0;
+		tail = 0;
 	}
 	if (fd != -1) {
 		close(fd);
 		fd = -1;
 	}
+}
+
+void UnixMemoryMappedFile::Advise(MappedFileAccess access) {
+	if (data == nullptr || size == 0) {
+		return;
+	}
+	int advice = MADV_NORMAL;
+	if (access == MappedFileAccess::SEQUENTIAL) {
+		advice = MADV_SEQUENTIAL;
+	} else if (access == MappedFileAccess::RANDOM) {
+		advice = MADV_RANDOM;
+	}
+	::madvise(data, size, advice);
+}
+
+void UnixMemoryMappedFile::Prefetch(idx_t location, idx_t nr_bytes) {
+	if (location >= size) {
+		return;
+	}
+	nr_bytes = MinValue(nr_bytes, size - location);
+	for (idx_t at = 0; at < nr_bytes; at += WILL_NEED_CHUNK) {
+		const auto chunk = MinValue(WILL_NEED_CHUNK, nr_bytes - at);
+#ifdef __APPLE__
+		radvisory advice;
+		advice.ra_offset = NumericCast<off_t>(location + at);
+		advice.ra_count = NumericCast<int>(chunk);
+		::fcntl(fd, F_RDADVISE, &advice);
+#else
+		::posix_fadvise(fd, NumericCast<off_t>(location + at), NumericCast<off_t>(chunk), POSIX_FADV_WILLNEED);
+#endif
+	}
+}
+
+pair<idx_t, idx_t> UnixMemoryMappedFile::DropPages(idx_t location, idx_t nr_bytes) {
+	if (location >= size) {
+		return {0, 0};
+	}
+	nr_bytes = MinValue(nr_bytes, size - location);
+	static const auto page = NumericCast<idx_t>(sysconf(_SC_PAGESIZE));
+	const auto begin = AlignValue(location, page);
+	const auto end = (location + nr_bytes) / page * page;
+	if (begin >= end) {
+		return {0, 0};
+	}
+	::madvise(data + begin, end - begin, MADV_DONTNEED);
+	return {begin, end};
+}
+
+void UnixMemoryMappedFile::Evict(idx_t location, idx_t nr_bytes) {
+	[[maybe_unused]] const auto pages = DropPages(location, nr_bytes);
+#ifndef __APPLE__
+	if (pages.first < pages.second) {
+		::posix_fadvise(fd, NumericCast<off_t>(pages.first), NumericCast<off_t>(pages.second - pages.first),
+		                POSIX_FADV_DONTNEED);
+	}
+#endif
+}
+
+void UnixMemoryMappedFile::Release(idx_t location, idx_t nr_bytes) {
+	DropPages(location, nr_bytes);
+}
+
+bool UnixMemoryMappedFile::IsCached(idx_t location, idx_t nr_bytes) {
+#if defined(__linux__) && defined(__NR_cachestat)
+	if (location >= size) {
+		return true;
+	}
+	nr_bytes = MinValue(nr_bytes, size - location);
+	static const auto page = NumericCast<idx_t>(sysconf(_SC_PAGESIZE));
+	const auto begin = location / page * page;
+	const auto end = AlignValue(location + nr_bytes, page);
+	struct cachestat_range range = {begin, end - begin};
+	struct cachestat stats = {};
+	return ::syscall(__NR_cachestat, fd, &range, &stats, 0) == 0 && stats.nr_cache == (end - begin) / page;
+#else
+	return false;
+#endif
 }
 
 unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, const OpenFileInfo &path_info,
@@ -1106,6 +1373,7 @@ unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, co
 	} else {
 		throw InternalException("READ or READ+WRITE must be specified when memory-mapping a file");
 	}
+	open_flags |= O_CLOEXEC;
 	if (open_write && flags.CreateFileIfNotExists()) {
 		open_flags |= O_CREAT;
 	}
@@ -1149,19 +1417,35 @@ unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(Context &context, co
 	}
 
 	data_ptr_t data = nullptr;
-	if (mapping_size > 0) {
-		int prot = PROT_READ | (open_write ? PROT_WRITE : 0);
-		void *mapped = mmap(nullptr, mapping_size, prot, MAP_SHARED, fd, 0);
-		if (mapped == MAP_FAILED) {
-			int saved_errno = errno;
-			close(fd);
-			throw IOException({{"errno", std::to_string(saved_errno)}}, "Could not mmap file \"%s\" (size=%llu): %s",
-			                  path, mapping_size, strerror(saved_errno));
+	idx_t tail = 0;
+	static const auto page = NumericCast<idx_t>(sysconf(_SC_PAGESIZE));
+	const idx_t spare = AlignValue(mapping_size, page) - mapping_size;
+	void *mapped = nullptr;
+	if (!open_write && options.tail > spare) {
+		const idx_t reserved = AlignValue(mapping_size + options.tail, page);
+		mapped = mmap(nullptr, reserved, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (mapped != MAP_FAILED && mapping_size > 0 &&
+		    mmap(mapped, mapping_size, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED) {
+			const int saved_errno = errno;
+			munmap(mapped, reserved);
+			errno = saved_errno;
+			mapped = MAP_FAILED;
 		}
-		data = data_ptr_cast(mapped);
+		tail = reserved - mapping_size;
+	} else if (mapping_size > 0) {
+		int prot = PROT_READ | (open_write ? PROT_WRITE : 0);
+		mapped = mmap(nullptr, mapping_size, prot, MAP_SHARED, fd, 0);
+		tail = open_write || options.tail == 0 ? 0 : spare;
 	}
+	if (mapped == MAP_FAILED) {
+		int saved_errno = errno;
+		close(fd);
+		throw IOException({{"errno", std::to_string(saved_errno)}}, "Could not mmap file \"%s\" (size=%llu): %s", path,
+		                  mapping_size, strerror(saved_errno));
+	}
+	data = data_ptr_cast(mapped);
 
-	return make_uniq<UnixMemoryMappedFile>(path, flags, fd, data, mapping_size);
+	return make_uniq<UnixMemoryMappedFile>(path, flags, fd, data, mapping_size, tail);
 }
 
 #else
@@ -1494,6 +1778,10 @@ void LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, i
 	DUCKDB_LOG_FILE_SYSTEM_READ(handle, bytes_read, location);
 }
 
+void LocalFileSystem::ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) {
+	BaseFileSystem::ReadScattered(handle, targets, location);
+}
+
 int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
 	auto &pos = handle.Cast<WindowsFileHandle>().position;
@@ -1593,9 +1881,21 @@ static DWORD WindowsGetFileAttributes(const std::wstring &filename) {
 	return GetFileAttributesW(filename.c_str());
 }
 
-bool LocalFileSystem::DirectoryExists(Context &context, const string &directory) {
+FileExistence LocalFileSystem::TryDirectoryExists(Context &context, const string &directory,
+                                                  optional_ptr<ErrorData> error) {
 	DWORD attrs = WindowsGetFileAttributes(*this, directory, context);
-	return (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
+	if (attrs != INVALID_FILE_ATTRIBUTES) {
+		return (attrs & FILE_ATTRIBUTE_DIRECTORY) ? FileExistence::EXISTS : FileExistence::MISSING;
+	}
+	auto error_code = GetLastError();
+	if (error_code == ERROR_FILE_NOT_FOUND || error_code == ERROR_PATH_NOT_FOUND) {
+		return FileExistence::MISSING;
+	}
+	if (error) {
+		auto message = LocalFileSystem::GetLastErrorAsString();
+		*error = ErrorData(IOException("Cannot check whether \"%s\" exists: %s", directory, message));
+	}
+	return error_code == ERROR_ACCESS_DENIED ? FileExistence::FORBIDDEN : FileExistence::UNKNOWN;
 }
 
 void LocalFileSystem::CreateDirectory(Context &context, const string &directory) {
@@ -1688,8 +1988,25 @@ void LocalFileSystem::RemoveFile(Context &context, const string &filename) {
 	}
 }
 
+bool LocalFileSystem::TryRemoveFile(Context &context, const string &filename) {
+	auto unicode_path = NormalizePathAndConvertToUnicode(*this, filename, context);
+	if (DeleteFileW(unicode_path.c_str())) {
+		return true;
+	}
+	auto error = GetLastError();
+	if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+		return false;
+	}
+	auto abs_path = WindowsUtil::UnicodeToUTF8(unicode_path.c_str());
+	throw IOException("Failed to delete file \"%s\": %s", abs_path, GetLastErrorAsString());
+}
+
 bool LocalFileSystem::ListFilesExtended(Context &context, const string &directory,
-                                        const std::function<void(OpenFileInfo &info)> &callback) {
+                                        const std::function<void(OpenFileInfo &info)> &callback,
+                                        const ListFilesOptions &options) {
+	if (options.recursive) {
+		return WalkFiles(context, directory, callback, options);
+	}
 	auto unicode_path = NormalizePathAndConvertToUnicode(*this, directory, context);
 
 	// Open a handle to the directory itself so we can use GetFileInformationByHandleEx,
@@ -1765,6 +2082,12 @@ void LocalFileSystem::FileSync(FileHandle &handle) {
 	if (FlushFileBuffers(hFile) == 0) {
 		throw IOException("Could not flush file handle to disk!");
 	}
+}
+
+void LocalFileSystem::HintWriteback(FileHandle &handle, idx_t location, idx_t nr_bytes) {
+}
+
+void LocalFileSystem::SyncDirectory(Context &context, const string &directory) {
 }
 
 FileSyncParallelism LocalFileSystem::SyncParallelism(FileHandle &handle) {
@@ -2133,6 +2456,21 @@ FileWriteMode LocalFileSystem::GetWriteMode(FileHandle &handle) {
 
 bool LocalFileSystem::OnDiskFile(FileHandle &handle) {
 	return true;
+}
+
+void LocalFileSystem::SyncFiles(Context &context, const vector<string> &paths) {
+	vector<unique_ptr<FileHandle>> handles;
+	handles.reserve(paths.size());
+	for (auto &path : paths) {
+		handles.push_back(OpenFile(context, path, FileFlags::FILE_FLAGS_READ));
+	}
+	TaskScheduler::BlockingScope blocking;
+	for (auto &handle : handles) {
+		HintWriteback(*handle, 0, 0);
+	}
+	for (auto &handle : handles) {
+		FileSync(*handle);
+	}
 }
 
 string LocalFileSystem::CanonicalizePath(Context &context, const string &input) {

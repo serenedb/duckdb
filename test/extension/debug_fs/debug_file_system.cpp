@@ -147,6 +147,11 @@ int64_t DebugFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes
 	return inner.file_system.Read(inner, buffer, nr_bytes);
 }
 
+void DebugFileSystem::ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) {
+	auto &inner = *handle.Cast<DebugFileHandle>().inner;
+	inner.file_system.ReadInPlace(inner, nr_bytes, location);
+}
+
 void DebugFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
 	ApplyDelay();
 	auto &inner = *handle.Cast<DebugFileHandle>().inner;
@@ -254,8 +259,9 @@ unique_ptr<FileHandle> DebugFileSystem::OpenCompressedFile(Context &context, uni
 	return make_uniq<DebugFileHandle>(*this, std::move(path), std::move(compressed));
 }
 
-bool DebugFileSystem::DirectoryExists(Context &context, const string &directory) {
-	return inner_fs->DirectoryExists(context, ToInner(directory));
+FileExistence DebugFileSystem::TryDirectoryExists(Context &context, const string &directory,
+                                                  optional_ptr<ErrorData> error) {
+	return inner_fs->TryDirectoryExists(context, ToInner(directory), error);
 }
 
 void DebugFileSystem::CreateDirectory(Context &context, const string &directory) {
@@ -284,8 +290,8 @@ void DebugFileSystem::MoveFile(Context &context, const string &source, const str
 	inner_fs->MoveFile(context, ToInner(source), ToInner(target));
 }
 
-bool DebugFileSystem::FileExists(Context &context, const string &filename) {
-	return inner_fs->FileExists(context, ToInner(filename));
+FileExistence DebugFileSystem::TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) {
+	return inner_fs->TryFileExists(context, ToInner(filename), error);
 }
 
 bool DebugFileSystem::IsPipe(Context &context, const string &filename) {
@@ -339,8 +345,9 @@ bool DebugFileSystem::SupportsOpenFileExtended() const {
 }
 
 bool DebugFileSystem::ListFilesExtended(Context &context, const string &directory,
-                                        const std::function<void(OpenFileInfo &info)> &callback) {
-	return inner_fs->ListFiles(context, ToInner(directory), callback);
+                                        const std::function<void(OpenFileInfo &info)> &callback,
+                                        const ListFilesOptions &options) {
+	return inner_fs->ListFiles(context, ToInner(directory), callback, options);
 }
 
 bool DebugFileSystem::SupportsListFilesExtended() const {

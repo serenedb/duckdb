@@ -7,6 +7,7 @@ add_library_unity(
   test_managed_async_task_queue.cpp
   test_bloom_filter.cpp
   test_bit_utils.cpp
+  test_memory_file_system.cpp
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
@@ -31,6 +32,7 @@ add_library_unity(
   test_expression_executor.cpp
   test_hyperlog.cpp
   test_hugeint_constexpr.cpp
+  test_http_body.cpp
   test_http_transport_manager.cpp
   test_http_retry_budget.cpp
   test_list_stats.cpp
@@ -39,6 +41,7 @@ add_library_unity(
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
+  test_page_residency.cpp
   test_time_point.cpp
   test_test_runner.cpp
   test_parse_expression.cpp

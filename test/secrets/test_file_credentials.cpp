@@ -165,8 +165,8 @@ public:
 	idx_t SeekPosition(FileHandle &handle) override {
 		return handle.Cast<MemoryFileHandle>().position;
 	}
-	bool FileExists(Context &context, const string &filename) override {
-		return files.count(filename) > 0;
+	FileExistence TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) override {
+		return files.count(filename) > 0 ? FileExistence::EXISTS : FileExistence::MISSING;
 	}
 
 protected:
