@@ -16,7 +16,6 @@
 #include "reader/callback_column_reader.hpp"
 #include "reader/interval_column_reader.hpp"
 #include "lz4.h"
-#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "reader/null_column_reader.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_timestamp.hpp"
@@ -33,6 +32,7 @@
 #include "parquet_crypto.hpp"
 #include "decode_utils.hpp"
 #include "duckdb/common/enums/vector_type.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -832,12 +832,17 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 	case CompressionCodec::UNCOMPRESSED:
 		throw InternalException("Parquet data unexpectedly uncompressed");
 	case CompressionCodec::GZIP: {
-		GZipStream s;
-		auto remaining_size = s.Decompress(const_char_ptr_cast(src), src_size, char_ptr_cast(dst), dst_size);
-		if (remaining_size != 0) {
+		BlockDecompressor decompressor;
+		string error;
+		idx_t size;
+		if (!decompressor.TryDecompress(BlockCodec::GZIP, src, src_size, dst, dst_size, size, error)) {
+			throw InvalidInputException("Failed to read file \"%s\": GZIP decompression failure: %s",
+			                            Reader().GetFileName(), error);
+		}
+		if (size != dst_size) {
 			throw DataCorruptionException(
 			    "Failed to read file \"%s\": GZIP uncompressed data size mismatch (expected %d, actual: %d)",
-			    Reader().GetFileName(), dst_size, dst_size - remaining_size);
+			    Reader().GetFileName(), dst_size, size);
 		}
 		break;
 	}

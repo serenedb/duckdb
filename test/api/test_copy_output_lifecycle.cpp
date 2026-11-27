@@ -79,14 +79,14 @@ public:
 	unique_ptr<FileHandle> OpenFile(Context &, const string &path, FileOpenFlags flags) override {
 		return make_uniq<Handle>(*this, path, flags);
 	}
-	bool FileExists(Context &, const string &) override {
-		return false;
+	FileExistence TryFileExists(Context &, const string &, optional_ptr<ErrorData>) override {
+		return FileExistence::MISSING;
 	}
 	bool IsPipe(Context &, const string &) override {
 		return false;
 	}
-	bool DirectoryExists(Context &, const string &) override {
-		return false;
+	FileExistence TryDirectoryExists(Context &, const string &, optional_ptr<ErrorData>) override {
+		return FileExistence::MISSING;
 	}
 	bool CreateDirectoryExtended(Context &, const string &, const CreateDirectoryOptions &) override {
 		return false;
@@ -145,15 +145,15 @@ public:
 	}
 	void FileSync(FileHandle &) override {
 	}
-	bool FileExists(Context &, const string &) override {
+	FileExistence TryFileExists(Context &, const string &, optional_ptr<ErrorData>) override {
 		existence_checks++;
-		return false;
+		return FileExistence::MISSING;
 	}
 	bool IsPipe(Context &, const string &) override {
 		return false;
 	}
-	bool DirectoryExists(Context &, const string &) override {
-		return false;
+	FileExistence TryDirectoryExists(Context &, const string &, optional_ptr<ErrorData>) override {
+		return FileExistence::MISSING;
 	}
 	bool CreateDirectoryExtended(Context &, const string &, const CreateDirectoryOptions &) override {
 		return false;
@@ -166,6 +166,42 @@ public:
 	atomic<idx_t> opened_files {0};
 	atomic<idx_t> exclusive_opens {0};
 	atomic<idx_t> removed_files {0};
+};
+
+class RefusedExistenceFileSystem : public BaseFileSystem {
+public:
+	explicit RefusedExistenceFileSystem(shared_ptr<vector<string>> removed_p) : removed(std::move(removed_p)) {
+	}
+
+	string GetName() const override {
+		return "RefusedExistenceFileSystem";
+	}
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, "refused-existence-test://");
+	}
+	bool IsManuallySet() override {
+		return true;
+	}
+	FileExistence TryFileExists(Context &, const string &path, optional_ptr<ErrorData> error) override {
+		return Refuse(path, error);
+	}
+	FileExistence TryDirectoryExists(Context &, const string &path, optional_ptr<ErrorData> error) override {
+		return Refuse(path, error);
+	}
+	static FileExistence Refuse(const string &path, optional_ptr<ErrorData> error) {
+		if (error) {
+			*error = ErrorData(PermissionException("checking \"%s\" is refused", path));
+		}
+		return FileExistence::FORBIDDEN;
+	}
+	void RemoveFile(Context &, const string &path) override {
+		removed->push_back(path);
+	}
+	void RemoveFiles(Context &, const vector<string> &paths) override {
+		removed->insert(removed->end(), paths.begin(), paths.end());
+	}
+
+	shared_ptr<vector<string>> removed;
 };
 
 struct LifecycleCopyGlobalData : GlobalFunctionData {
@@ -650,6 +686,19 @@ TEST_CASE("COPY output lifecycle removes owned files after failure", "[api][copy
 	}
 	REQUIRE(fs.FileExists(successful_path));
 	fs.RemoveFile(successful_path);
+}
+
+TEST_CASE("COPY output lifecycle keeps an output whose existence it cannot check", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto removed = make_shared_ptr<vector<string>>();
+	fs.RegisterSubSystem(make_uniq<RefusedExistenceFileSystem>(removed));
+	{
+		CopyOutputLifecycle lifecycle(*connection.context);
+		lifecycle.RegisterFile("refused-existence-test://bucket/out.csv");
+	}
+	REQUIRE(removed->empty());
 }
 
 TEST_CASE("COPY output lifecycle removes only empty query-created directories", "[api][copy]") {
