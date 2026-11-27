@@ -20,7 +20,8 @@ CopyOutputLifecycle::~CopyOutputLifecycle() {
 CopyOutputOwnership CopyOutputLifecycle::GetOwnership(const string &path) const {
 	auto &fs = FileSystem::GetFileSystem(context);
 	// checking a remote path costs a request for every output file, so a remote output is kept like an existing one
-	if (fs.IsRemoteFile(path) || fs.FileExists(path) || fs.DirectoryExists(path) || fs.IsPipe(path)) {
+	if (fs.IsRemoteFile(path) || fs.TryFileExists(path) != FileExistence::MISSING ||
+	    fs.TryDirectoryExists(path) != FileExistence::MISSING || fs.IsPipe(path)) {
 		return CopyOutputOwnership::PRESERVE;
 	}
 	return CopyOutputOwnership::REMOVE_ON_FAILURE;

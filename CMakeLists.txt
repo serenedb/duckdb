@@ -1163,6 +1163,7 @@ link_libraries(
   ada::ada
   roaring::roaring
   absl::strings
+  absl::crc32c
   absl::node_hash_set
   absl::node_hash_map
   absl::synchronization)
