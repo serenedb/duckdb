@@ -528,7 +528,10 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterOwnerStatement(PEG
 		                QualifiedName(Identifier(TransformColIdName(transformer, target.GetChild(1)))));
 	} else {
 		SetObjectTarget(*info, GrantObjectType(ObjectTypeKeyword(target.GetChild(0))),
-		                transformer.Transform<QualifiedName>(target.GetChild(1)));
+		                transformer.Transform<QualifiedName>(target.GetChild(2)));
+		if (target.Child<OptionalParseResult>(1).HasResult()) {
+			info->if_not_found = OnEntryNotFound::RETURN_NULL;
+		}
 	}
 
 	info->new_owner = TransformOwnerRoleSpec(transformer, list_pr.GetChild(4));
