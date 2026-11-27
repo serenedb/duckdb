@@ -294,7 +294,7 @@ struct GlobalBinderState {
 	idx_t macro_type_probing = 0;
 	unordered_map<idx_t, RoleAccess> role_access;
 	idx_t relation_references = 0;
-	optional_ptr<const StandardEntry> denied_relation;
+	PrivilegeCheck relation_check;
 	idx_t denied_reference = 0;
 	vector<IndexKeyCheck> index_key_checks;
 	//! Statement properties
@@ -483,7 +483,7 @@ public:
 	RelationChecks NewRelationChecks();
 	RelationChecks ReadChecks(const StandardEntry &relation, RelationChecks checks);
 	RelationChecks ReadChecks(const StandardEntry &relation, TableRefUse use, AclMode target);
-	void Deny(const StandardEntry &relation, const RelationChecks &checks);
+	void Deny(const PrivilegeCheck &check, const RelationChecks &checks);
 	void RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use,
 	                    std::span<const LogicalIndex> columns);
 	void RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use,
@@ -494,7 +494,8 @@ public:
 	BoundRoutine BindRoutine(const RoutineReference &routine, AclMode use, OnEntryNotFound if_not_found,
 	                         bool named_by_statement = false);
 	optional_ptr<RoleEntry> BindRole(const RoleSpec &role,
-	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION);
+	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION,
+	                                 AclMode use = AclMode::NoRights);
 	string RoleName(idx_t role);
 	static void RequireUserSchema(const SchemaCatalogEntry &schema, const Identifier &name);
 	static void RefuseSystemTablespace(const CatalogEntry &entry);
@@ -503,6 +504,7 @@ public:
 	void RequireIndexCreate(StandardEntry &relation, const CreateIndexInfo &info);
 	static void OwnDefinedOverloads(CreateInfo &info, idx_t defined);
 	void RequireStoredTypes(const CreateInfo &info, Catalog &catalog, idx_t defined = 0);
+	void RequireTypeUsage(const LogicalType &type, Catalog &catalog);
 	void BindCreateRole(CreateRoleInfo &info);
 	void BindAlterRole(AlterRoleInfo &info);
 	void BindDropRole(const Identifier &name);
@@ -694,7 +696,7 @@ private:
 	//! and registers the catalog modification. IF EXISTS only guards the trigger, not the table.
 	void BindDropTrigger(DropInfo &info, StatementProperties &properties);
 	void BindDrop(const DropInfo &info, ObjectReference &object, StatementProperties &properties);
-	void BindAlterPermissions(AlterPermissionsInfo &info, StatementProperties &properties);
+	bool BindAlterPermissions(AlterPermissionsInfo &info, StatementProperties &properties);
 	void ResolveOwned(AlterOwnedInfo &info);
 	void BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<unique_ptr<Expression>> &expressions);
 	//! Append references to the scanned pre-update (OLD) value of every physical column, in table order, to the

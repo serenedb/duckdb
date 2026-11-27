@@ -1188,15 +1188,17 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		BindCreateSchema(info);
 		auto &role = CheckAs();
 		const auto owner = authorization && !role.IsSystem() ? authorization->oid : role.role;
-		if (auto database = Catalog::GetEntry(
-		        context, EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(info.SchemaCatalog())),
-		        OnEntryNotFound::RETURN_NULL)) {
-			Check(context, role, *database, AclMode::Create).Require();
+		auto database = entry_retriever.GetEntry(
+		    EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(info.SchemaCatalog()), AclMode::Create),
+		    OnEntryNotFound::RETURN_NULL);
+		if (!database && !role.IsSystem()) {
+			const StatementNaming naming {"database", {&info.SchemaCatalog(), 1}};
+			Check<AclMode::Create>(context, role, PrivilegeTarget(CatalogType::DATABASE_ENTRY, Permissions()))
+			    .Require(&naming);
 		}
 		if (!role.IsSystem()) {
-			if (!role.CanSet(owner)) {
-				throw PermissionException("must be able to SET ROLE \"%s\"",
-				                          info.authorization.name.GetIdentifierName());
+			if (authorization) {
+				Check(context, role, *authorization, AclMode::SetRole).Require();
 			}
 			Catalog::GetCatalog(context, info.SchemaCatalog())
 			    .AssignOwner(context, info.permissions, CatalogType::SCHEMA_ENTRY, nullptr, owner);
@@ -1505,10 +1507,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		auto &info = stmt.info->Cast<CreateDatabaseInfo>();
 		auto &role = CheckAs();
 		if (!info.owner.empty()) {
-			info.permissions.owner = BindRole(RoleSpec(info.owner))->oid;
-			if (!role.CanSet(info.permissions.owner)) {
-				throw PermissionException("must be able to SET ROLE \"%s\"", RoleName(info.permissions.owner));
-			}
+			info.permissions.owner =
+			    BindRole(RoleSpec(info.owner), OnEntryNotFound::THROW_EXCEPTION, AclMode::SetRole)->oid;
 		} else if (!role.IsSystem()) {
 			info.permissions.owner = role.role;
 		}
