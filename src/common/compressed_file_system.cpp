@@ -67,10 +67,10 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 	this->write = write;
 	stream_data.in_buf_size = compressed_fs.InBufferSize();
 	stream_data.out_buf_size = compressed_fs.OutBufferSize();
-	stream_data.in_buff = make_unsafe_uniq_array<data_t>(stream_data.in_buf_size);
+	stream_data.in_buff = make_unsafe_uniq_array_uninitialized<data_t>(stream_data.in_buf_size);
 	stream_data.in_buff_start = stream_data.in_buff.get();
 	stream_data.in_buff_end = stream_data.in_buff.get();
-	stream_data.out_buff = make_unsafe_uniq_array<data_t>(stream_data.out_buf_size);
+	stream_data.out_buff = make_unsafe_uniq_array_uninitialized<data_t>(stream_data.out_buf_size);
 	stream_data.out_buff_start = stream_data.out_buff.get();
 	stream_data.out_buff_end = stream_data.out_buff.get();
 
@@ -84,6 +84,10 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 
 idx_t CompressedFile::GetProgress() {
 	return compressed_bytes_consumed.load(std::memory_order_relaxed);
+}
+
+bool CompressedFile::IsPipe() {
+	return child_handle->IsPipe();
 }
 
 int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {

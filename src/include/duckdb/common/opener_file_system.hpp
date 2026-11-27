@@ -18,6 +18,10 @@ class OpenerFileSystem : public FileSystem {
 public:
 	virtual FileSystem &GetFileSystem() const = 0;
 	virtual optional_ptr<FileOpener> GetOpener() const = 0;
+	//! Whether a path must pass enable_external_access and the allowed paths and directories
+	virtual bool ChecksAccess() const {
+		return true;
+	}
 
 	void VerifyNoOpener(optional_ptr<FileOpener> opener);
 	void VerifyCanAccessDirectory(const string &path);
@@ -44,6 +48,13 @@ public:
 
 	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
 		GetFileSystem().Read(handle, buffer, nr_bytes, location);
+	}
+	void ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) override {
+		GetFileSystem().ReadScattered(handle, targets, location);
+	}
+	void ReadStreamed(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location,
+	                  FileReadProgress &progress) override {
+		GetFileSystem().ReadStreamed(handle, targets, location, progress);
 	}
 
 	void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
@@ -82,10 +93,32 @@ public:
 		GetFileSystem().FileSync(handle);
 	}
 
-	bool DirectoryExists(const string &directory, optional_ptr<FileOpener> opener) override {
+	void HintWriteback(FileHandle &handle, idx_t location, idx_t nr_bytes) override {
+		GetFileSystem().HintWriteback(handle, location, nr_bytes);
+	}
+
+	void SyncDirectory(const string &directory, optional_ptr<FileOpener> opener) override {
 		VerifyNoOpener(opener);
 		VerifyCanAccessDirectory(directory);
-		return GetFileSystem().DirectoryExists(directory, GetOpener());
+		GetFileSystem().SyncDirectory(directory, GetOpener());
+	}
+	void SyncFiles(const vector<string> &paths, optional_ptr<FileOpener> opener) override {
+		VerifyNoOpener(opener);
+		for (auto &path : paths) {
+			VerifyCanAccessFile(path);
+		}
+		GetFileSystem().SyncFiles(paths, GetOpener());
+	}
+
+	FileExistence TryDirectoryExists(const string &directory, optional_ptr<FileOpener> opener,
+	                                 optional_ptr<ErrorData> error) override {
+		VerifyNoOpener(opener);
+		try {
+			VerifyCanAccessDirectory(directory);
+		} catch (std::exception &ex) {
+			return ClassifyExistenceFailure(ex, error);
+		}
+		return GetFileSystem().TryDirectoryExists(directory, GetOpener(), error);
 	}
 	void CreateDirectory(const string &directory, optional_ptr<FileOpener> opener) override {
 		CreateDirectoryExtended(directory, {CreateDirectoryMode::SINGLE}, opener);
@@ -127,8 +160,18 @@ public:
 		GetFileSystem().MoveFile(source, target, GetOpener());
 	}
 
+	void CopyFile(const string &source, const string &target, optional_ptr<FileOpener> opener) override {
+		VerifyNoOpener(opener);
+		VerifyCanAccessFile(source);
+		VerifyCanAccessFile(target);
+		if (IsDuckDBExtensionName(target)) {
+			VerifyCanAccessExtension(target, FileFlags::FILE_FLAGS_WRITE);
+		}
+		GetFileSystem().CopyFile(source, target, GetOpener());
+	}
+
 	bool DirectoryExists(const string &directory) {
-		return DirectoryExists(directory, nullptr);
+		return FileSystem::DirectoryExists(directory, nullptr);
 	}
 	void CreateDirectory(const string &directory) {
 		CreateDirectory(directory, nullptr);
@@ -149,7 +192,7 @@ public:
 		return GetStatsIfExists(file, nullptr);
 	}
 	bool FileExists(const string &filename) {
-		return FileExists(filename, nullptr);
+		return FileSystem::FileExists(filename, nullptr);
 	}
 	bool IsPipe(const string &filename) {
 		return IsPipe(filename, nullptr);
@@ -172,10 +215,15 @@ public:
 		return FileSystem::ExpandPath(path, GetOpener());
 	}
 
-	bool FileExists(const string &filename, optional_ptr<FileOpener> opener) override {
+	FileExistence TryFileExists(const string &filename, optional_ptr<FileOpener> opener,
+	                            optional_ptr<ErrorData> error) override {
 		VerifyNoOpener(opener);
-		VerifyCanAccessFile(filename);
-		return GetFileSystem().FileExists(filename, GetOpener());
+		try {
+			VerifyCanAccessFile(filename);
+		} catch (std::exception &ex) {
+			return ClassifyExistenceFailure(ex, error);
+		}
+		return GetFileSystem().TryFileExists(filename, GetOpener(), error);
 	}
 
 	optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) override {
@@ -271,13 +319,16 @@ public:
 	unique_ptr<MemoryMappedFile> MemoryMapFile(const OpenFileInfo &path, FileOpenFlags flags,
 	                                           const MMapOptions &options,
 	                                           optional_ptr<FileOpener> opener = nullptr) override;
+	shared_ptr<InputFile> OpenBlockFile(const string &path) override;
+	unique_ptr<FileWriter> OpenFileWriter(const string &path, optional_ptr<FileOpener> opener = nullptr) override;
+	void Compact(const vector<string> &paths) override;
 
 protected:
 	bool ListFilesExtended(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
-	                       optional_ptr<FileOpener> opener) override {
+	                       optional_ptr<FileOpener> opener, const ListFilesOptions &options) override {
 		VerifyNoOpener(opener);
 		VerifyCanAccessDirectory(directory);
-		return GetFileSystem().ListFiles(directory, callback, GetOpener().get());
+		return GetFileSystem().ListFiles(directory, callback, GetOpener().get(), options);
 	}
 
 	bool SupportsListFilesExtended() const override {
