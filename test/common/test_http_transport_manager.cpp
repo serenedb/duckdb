@@ -306,6 +306,9 @@ public:
 	unique_ptr<HTTPResponse> Options(OptionsRequestInfo &) override {
 		return nullptr;
 	}
+	unique_ptr<HTTPResponse> Patch(PatchRequestInfo &) override {
+		return nullptr;
+	}
 
 private:
 	shared_ptr<MockTransportState> state;
@@ -779,6 +782,41 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		CHECK(provider->state->created == 1);
 		CHECK(provider->state->high_water == 1);
 		CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 1);
+	}
+
+	SECTION("the client whose request started last is reused first") {
+		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+		auto manager = HTTPTransportManagerTestHelper::Create(provider, 2);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto second_params = make_uniq<HTTPParams>(session.Parameters());
+		BlockMockRequests(*provider->state);
+		std::thread::id first_thread;
+		// the client of the first request comes back after the client of the second one
+		provider->state->cleanup_callback = [&]() {
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+			while (std::this_thread::get_id() == first_thread &&
+			       HTTPTransportManagerTestHelper::IdleClients(*manager) != 1 &&
+			       std::chrono::steady_clock::now() < deadline) {
+				std::this_thread::yield();
+			}
+		};
+
+		auto first = std::async(std::launch::async, [&]() {
+			first_thread = std::this_thread::get_id();
+			return RunManagedRequest(session, session.Parameters(), "https://example.com/");
+		});
+		REQUIRE(WaitForMockRequests(*provider->state, 1));
+		auto second = std::async(std::launch::async,
+		                         [&]() { return RunManagedRequest(session, *second_params, "https://example.com/"); });
+		REQUIRE(WaitForMockRequests(*provider->state, 2));
+		AllowMockRequests(*provider->state, 3);
+		REQUIRE(second.get());
+		REQUIRE(first.get());
+		CHECK(HTTPTransportManagerTestHelper::IdleClients(*manager) == 2);
+
+		// a slow connection is busy with its request while the others come back, so it is not the one to reuse
+		REQUIRE(RunManagedRequest(session, session.Parameters(), "https://example.com/"));
+		CHECK(provider->state->request_client_ids == vector<idx_t> {1, 2, 2});
 	}
 
 	SECTION("FIFO admission prevents a later exact-key request from barging") {
@@ -1585,6 +1623,47 @@ TEST_CASE("Extension downloads respect enable_external_access", "[http_transport
 		}
 	}
 	TestDeleteDirectory(extension_directory);
+}
+
+TEST_CASE("HTTP retries a request of any method that never reached the server", "[http_transport_manager]") {
+	MockHTTPUtil http_util(HTTPTransportReusePolicy::EPHEMERAL);
+	MockHTTPParams params(http_util);
+	params.retries = 3;
+	params.retry_wait_ms = 0;
+	HTTPHeaders headers;
+	PostRequestInfo request("https://example.com/upload", headers, params, nullptr, 0);
+	request.try_request = true;
+
+	auto failure = [](bool unsent) {
+		auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+		response->request_error = HTTPRequestError(HTTPRequestErrorType::TIMEOUT, "Timeout was reached");
+		response->unsent = unsent;
+		return response;
+	};
+
+	idx_t attempts = 0;
+	auto response = HTTPUtil::RunRequestWithRetry(
+	    [&]() -> unique_ptr<HTTPResponse> {
+		    if (attempts++ < 2) {
+			    return failure(true);
+		    }
+		    return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+	    },
+	    request, [] {});
+	REQUIRE(response);
+	CHECK(response->status == HTTPStatusCode::OK_200);
+	CHECK(attempts == 3);
+
+	attempts = 0;
+	response = HTTPUtil::RunRequestWithRetry(
+	    [&]() -> unique_ptr<HTTPResponse> {
+		    attempts++;
+		    return failure(false);
+	    },
+	    request, [] {});
+	REQUIRE(response);
+	CHECK(response->HasRequestError());
+	CHECK(attempts == 1);
 }
 
 } // namespace duckdb

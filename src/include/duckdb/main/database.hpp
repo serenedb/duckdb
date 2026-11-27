@@ -43,6 +43,7 @@ class OSUtil;
 class MetricsManager;
 class Context;
 class ExternalFileCache;
+class MemoryFileSystem;
 class ResultSetManager;
 struct ParserCache;
 class DeleteFilter;
@@ -68,6 +69,8 @@ public:
 	DUCKDB_API ExternalResourceTypeRegistry &GetExternalResourceTypeRegistry();
 	DUCKDB_API ExternalResourcesManager &GetExternalResourcesManager();
 	DUCKDB_API FileSystem &GetFileSystem();
+	//! The filesystem of the files the database keeps itself, which enable_external_access does not restrict
+	DUCKDB_API FileSystem &GetInternalFileSystem();
 	DUCKDB_API FileSystem &GetLocalFileSystem();
 	DUCKDB_API ExternalFileCache &GetExternalFileCache();
 	DUCKDB_API ResultSetManager &GetResultSetManager();
@@ -136,6 +139,7 @@ private:
 	//! Declared before the file systems: their contexts reference it
 	unique_ptr<Context> services;
 	unique_ptr<DatabaseFileSystem> db_file_system;
+	unique_ptr<DatabaseFileSystem> internal_file_system;
 	unique_ptr<LocalDatabaseFileSystem> local_db_file_system;
 	unique_ptr<LogManager> log_manager;
 	unique_ptr<MetricsManager> metrics_manager;

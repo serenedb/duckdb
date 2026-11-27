@@ -84,7 +84,7 @@ class AsyncWriteQueue {
 	friend class AsyncWriteQueueTaskGuard;
 
 public:
-	DUCKDB_API AsyncWriteQueue(Context &context, AsyncWriteTarget &target, bool async = true);
+	DUCKDB_API AsyncWriteQueue(Context &context, AsyncWriteTarget &target, bool async = true, bool concurrent = true);
 	DUCKDB_API ~AsyncWriteQueue();
 
 	AsyncWriteQueue(const AsyncWriteQueue &) = delete;
@@ -217,7 +217,8 @@ public:
 	enum class SchedulePolicy : uint8_t { THRESHOLD, FORCE };
 
 public:
-	DUCKDB_API ManagedAsyncWriteQueue(Context &context, AsyncWriteTarget &target, bool async = true);
+	DUCKDB_API ManagedAsyncWriteQueue(Context &context, AsyncWriteTarget &target, bool async = true,
+	                                  bool concurrent = true);
 	DUCKDB_API ~ManagedAsyncWriteQueue() override;
 
 	ManagedAsyncWriteQueue(const ManagedAsyncWriteQueue &) = delete;

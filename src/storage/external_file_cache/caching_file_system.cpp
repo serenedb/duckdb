@@ -415,6 +415,7 @@ shared_ptr<FileHandle> CachingFileHandle::TryOpenFileHandle(shared_ptr<CachedFil
 	// Request parallel access on the underlying filesystem handle to avoid races in implementations that
 	// require explicit opt-in for concurrent pread-style access (e.g., HTTPFS).
 	auto internal_flags = flags | FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
+	internal_flags.SetCachingMode(CachingMode::NO_CACHING);
 	auto handle = file_system.OpenFile(path, internal_flags);
 	if (!handle) {
 		return nullptr;

@@ -18,6 +18,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include <functional>
+#include <span>
 
 namespace duckdb {
 class DatabaseInstance;
@@ -35,6 +36,7 @@ struct HTTPParams {
 	virtual ~HTTPParams();
 
 	static constexpr uint64_t DEFAULT_TIMEOUT_SECONDS = 30; // 30 sec
+	static constexpr uint64_t DEFAULT_CONNECT_TIMEOUT_MS = 2000;
 	static constexpr uint64_t DEFAULT_RETRIES = 3;
 	static constexpr uint64_t DEFAULT_RETRY_WAIT_MS = 100;
 	static constexpr float DEFAULT_RETRY_BACKOFF = 4;
@@ -42,6 +44,8 @@ struct HTTPParams {
 
 	uint64_t timeout = DEFAULT_TIMEOUT_SECONDS; // seconds component of a timeout
 	uint64_t timeout_usec = 0;                  // usec component of a timeout
+	//! How long connecting, TLS included, may take before the request fails as never sent and is retried
+	uint64_t connect_timeout_ms = DEFAULT_CONNECT_TIMEOUT_MS;
 	uint64_t retries = DEFAULT_RETRIES;
 	uint64_t retry_wait_ms = DEFAULT_RETRY_WAIT_MS;
 	float retry_backoff = DEFAULT_RETRY_BACKOFF;
@@ -74,6 +78,9 @@ public:
 	//! Require server certificate verification for the requests made with these parameters, whatever the settings and
 	//! secrets they were initialized from said. The provider recaptures its connection-reuse domain from the new values
 	DUCKDB_API void RequireServerCertificateVerification();
+	//! The milliseconds a response body of [bytes] bytes may take before its request fails as stalled: the timeout
+	//! plus the time the bytes take at the slowest rate a healthy transfer has
+	DUCKDB_API uint64_t BodyDeadlineMs(idx_t bytes) const;
 
 	template <class TARGET>
 	TARGET &Cast() {
@@ -124,7 +131,8 @@ enum class RequestType : uint8_t {
 	HEAD_REQUEST,
 	DELETE_REQUEST,
 	POST_REQUEST,
-	OPTIONS_REQUEST
+	OPTIONS_REQUEST,
+	PATCH_REQUEST
 };
 
 enum class HTTPClientCachePolicy : uint8_t { DEFAULT, BYPASS_CACHE };
@@ -224,6 +232,8 @@ struct HTTPResponse {
 	string url;
 	string body;
 	HTTPRequestError request_error;
+	//! Whether the request failed before any of it reached the server, so retrying it repeats nothing
+	bool unsent = false;
 	string reason;
 	HTTPHeaders headers;
 	bool success = true;
@@ -266,7 +276,7 @@ struct BaseRequest {
 	// Monotonic clock start and end timestamp
 	TimePoint request_monotonic_start;
 	TimePoint request_monotonic_end;
-	//! Request body size in bytes (the Content-Length we send). Only set for PUT/POST.
+	//! Request body size in bytes (the Content-Length we send). Only set for PUT/PATCH/POST.
 	idx_t request_body_length = 0;
 
 	//! Optional per-request network measurements, populated by clients that measure them.
@@ -304,20 +314,65 @@ struct GetRequestInfo : public BaseRequest {
 
 	std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler;
 	std::function<bool(const HTTPResponse &response)> response_handler;
+	//! The bytes the response body has when the request asks for a range, which bounds how long it may take (see
+	//! HTTPParams::BodyDeadlineMs); 0 leaves the request without a deadline
+	idx_t expected_bytes = 0;
 };
 
-struct PutRequestInfo : public BaseRequest {
-	PutRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params, const_data_ptr_t buffer_in,
-	               idx_t buffer_in_len, const string &content_type)
-	    : BaseRequest(RequestType::PUT_REQUEST, path, headers, params), buffer_in(buffer_in),
-	      buffer_in_len(buffer_in_len), content_type(content_type) {
+struct HTTPBodyPiece {
+	const_data_ptr_t data = nullptr;
+	idx_t size = 0;
+};
+
+class HTTPBodyReader {
+public:
+	explicit HTTPBodyReader(std::span<const HTTPBodyPiece> pieces_p) : pieces(pieces_p) {
+	}
+
+	DUCKDB_API idx_t Read(data_ptr_t buffer, idx_t count);
+	DUCKDB_API bool Seek(idx_t position);
+
+private:
+	std::span<const HTTPBodyPiece> pieces;
+	idx_t piece = 0;
+	idx_t offset = 0;
+};
+
+struct BodyRequestInfo : public BaseRequest {
+	BodyRequestInfo(RequestType type, const string &path, const HTTPHeaders &headers, HTTPParams &params,
+	                const_data_ptr_t buffer_in, idx_t buffer_in_len, const string &content_type)
+	    : BaseRequest(type, path, headers, params), buffer_in(buffer_in), buffer_in_len(buffer_in_len),
+	      content_type(content_type) {
 		request_body_length = buffer_in_len;
 	}
-	DUCKDB_API ~PutRequestInfo();
+	DUCKDB_API BodyRequestInfo(RequestType type, const string &path, const HTTPHeaders &headers, HTTPParams &params,
+	                           std::span<const HTTPBodyPiece> body, const string &content_type);
+	DUCKDB_API ~BodyRequestInfo();
 
 	const_data_ptr_t buffer_in;
 	idx_t buffer_in_len;
+	std::span<const HTTPBodyPiece> pieces;
 	string content_type;
+};
+
+struct PutRequestInfo : public BodyRequestInfo {
+	PutRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params, const_data_ptr_t buffer_in,
+	               idx_t buffer_in_len, const string &content_type)
+	    : BodyRequestInfo(RequestType::PUT_REQUEST, path, headers, params, buffer_in, buffer_in_len, content_type) {
+	}
+	PutRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params,
+	               std::span<const HTTPBodyPiece> body, const string &content_type)
+	    : BodyRequestInfo(RequestType::PUT_REQUEST, path, headers, params, body, content_type) {
+	}
+	DUCKDB_API ~PutRequestInfo();
+};
+
+struct PatchRequestInfo : public BodyRequestInfo {
+	PatchRequestInfo(const string &path, const HTTPHeaders &headers, HTTPParams &params,
+	                 std::span<const HTTPBodyPiece> body, const string &content_type)
+	    : BodyRequestInfo(RequestType::PATCH_REQUEST, path, headers, params, body, content_type) {
+	}
+	DUCKDB_API ~PatchRequestInfo();
 };
 
 struct HeadRequestInfo : public BaseRequest {
@@ -377,6 +432,7 @@ public:
 	virtual unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Post(PostRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) = 0;
+	virtual unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info) = 0;
 	//! Remove request-local credentials, headers, callbacks and borrowed state before pooling.
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
@@ -386,6 +442,11 @@ public:
 	const string &GetBaseUrl() const {
 		return base_url;
 	}
+
+	//! The pool's count of reservations when it last gave the client out: of its idle clients the pool reuses the
+	//! one whose request started last. A slow connection has been busy with one request while the fast ones came
+	//! back and went out again, so the first request after a burst does not get the connection that ended it
+	uint64_t reuse_order = 0;
 
 private:
 	//! The base URL (scheme + host + port) this client was created for

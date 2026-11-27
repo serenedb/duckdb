@@ -32,6 +32,7 @@ public:
 	static constexpr idx_t FILE_FLAGS_MULTI_CLIENT_ACCESS = idx_t(1 << 11);
 	static constexpr idx_t FILE_FLAGS_DISABLE_LOGGING = idx_t(1 << 12);
 	static constexpr idx_t FILE_FLAGS_ENABLE_EXTENSION_INSTALL = idx_t(1 << 13);
+	static constexpr idx_t FILE_FLAGS_SHARED = idx_t(1 << 14);
 
 public:
 	FileOpenFlags() = default;
@@ -64,8 +65,8 @@ public:
 	}
 
 	inline FileOpenFlags operator|(const FileOpenFlags &b) const {
-		FileOpenFlags result(flags | b.flags, MergeLock(lock, b.lock), MergeCompression(compression, b.compression));
-		result.request_sizing = MergeRequestSizing(request_sizing, b.request_sizing);
+		FileOpenFlags result = *this;
+		result |= b;
 		return result;
 	}
 	inline FileOpenFlags &operator|=(const FileOpenFlags &b) {
@@ -125,6 +126,9 @@ public:
 	}
 	inline bool CreatePrivateFile() const {
 		return flags & FILE_FLAGS_PRIVATE;
+	}
+	inline bool CreateSharedFile() const {
+		return flags & FILE_FLAGS_SHARED;
 	}
 	inline bool ReturnNullIfNotExists() const {
 		return flags & FILE_FLAGS_NULL_IF_NOT_EXISTS;
@@ -190,6 +194,7 @@ public:
 	DUCKDB_API static const FileOpenFlags FILE_FLAGS_DISABLE_LOGGING;
 	//! Opened file is allowed to be a duckdb_extension
 	DUCKDB_API static const FileOpenFlags FILE_FLAGS_ENABLE_EXTENSION_INSTALL;
+	DUCKDB_API static const FileOpenFlags FILE_FLAGS_SHARED;
 };
 
 } // namespace duckdb
