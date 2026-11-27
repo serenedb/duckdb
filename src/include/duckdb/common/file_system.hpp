@@ -9,6 +9,8 @@
 #pragma once
 
 #include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/memory_mapped_file.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 
 namespace duckdb {
@@ -88,6 +90,13 @@ public:
 	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
 		handle.file_system.Read(handle, buffer, nr_bytes, location);
 	}
+	void ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) {
+		handle.file_system.ReadScattered(handle, targets, location);
+	}
+	void ReadStreamed(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location,
+	                  FileReadProgress &progress) {
+		handle.file_system.ReadStreamed(handle, targets, location, progress);
+	}
 	int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
 		return handle.file_system.Read(handle, buffer, nr_bytes);
 	}
@@ -121,13 +130,24 @@ public:
 	FileSyncParallelism SyncParallelism(FileHandle &handle) {
 		return handle.file_system.SyncParallelism(handle);
 	}
+	void HintWriteback(FileHandle &handle, idx_t location, idx_t nr_bytes) {
+		handle.file_system.HintWriteback(handle, location, nr_bytes);
+	}
 
 	//! Path-level operations: the access is verified, then forwarded together with the context
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const string &path, const FileOpenFlags &flags);
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags);
 	DUCKDB_API unique_ptr<MemoryMappedFile> MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
 	                                                      const MMapOptions &options);
+	DUCKDB_API virtual shared_ptr<InputFile> OpenBlockFile(const string &path);
+	//! Opens [path] to be read from memory: in cache blocks when this filesystem reads it through the external
+	//! file cache, mapped otherwise, with [access] as the way the mapping is read
+	DUCKDB_API shared_ptr<InputFile> OpenInputFile(const string &path,
+	                                               MappedFileAccess access = MappedFileAccess::NORMAL);
+	DUCKDB_API virtual unique_ptr<FileWriter> OpenFileWriter(const string &path);
+	DUCKDB_API void Compact(const vector<string> &paths);
 
+	DUCKDB_API FileExistence TryDirectoryExists(const string &directory, optional_ptr<ErrorData> error = nullptr);
 	DUCKDB_API bool DirectoryExists(const string &directory);
 	DUCKDB_API void CreateDirectory(const string &directory);
 	DUCKDB_API bool CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options);
@@ -135,14 +155,19 @@ public:
 	DUCKDB_API void RemoveDirectory(const string &directory);
 	DUCKDB_API bool RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options);
 	DUCKDB_API void MoveFile(const string &source, const string &target);
+	DUCKDB_API void CopyFile(const string &source, const string &target);
+	DUCKDB_API FileExistence TryFileExists(const string &filename, optional_ptr<ErrorData> error = nullptr);
 	DUCKDB_API bool FileExists(const string &filename);
 	DUCKDB_API optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file);
 	DUCKDB_API bool IsPipe(const string &filename);
 	DUCKDB_API void RemoveFile(const string &filename);
 	DUCKDB_API bool TryRemoveFile(const string &filename);
 	DUCKDB_API void RemoveFiles(const vector<string> &filenames);
+	DUCKDB_API void SyncDirectory(const string &directory);
+	DUCKDB_API void SyncFiles(const vector<string> &paths);
 	DUCKDB_API bool ListFiles(const string &directory, const std::function<void(const string &, bool)> &callback);
-	DUCKDB_API bool ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback);
+	DUCKDB_API bool ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
+	                          const ListFilesOptions &options = ListFilesOptions());
 	DUCKDB_API vector<OpenFileInfo> Glob(const string &path);
 	DUCKDB_API unique_ptr<MultiFileList> Glob(const string &path, const FileGlobInput &input);
 	DUCKDB_API unique_ptr<MultiFileList> GlobFileList(const string &path,
@@ -161,9 +186,11 @@ public:
 		return PathFileSystem(path).IsPathAbsolute(path);
 	}
 	//! Joining is plain string work, so it does not look up the file system of the path
-	DUCKDB_API string JoinPath(const string &a, const string &path);
+	static string JoinPath(std::string_view a, std::string_view path) {
+		return BaseFileSystem::JoinPath(a, path);
+	}
 	template <typename... ARGS>
-	string JoinPath(const string &a, const string &b, ARGS... args) {
+	static string JoinPath(std::string_view a, std::string_view b, ARGS... args) {
 		return JoinPath(JoinPath(a, b), args...);
 	}
 	string ConvertSeparators(const string &path) {
@@ -229,12 +256,24 @@ protected:
 	virtual optional_ptr<BaseFileSystem> GetFixedFileSystem() const {
 		return nullptr;
 	}
+	//! Whether a path must pass enable_external_access and the allowed paths and directories
+	virtual bool ChecksAccess() const {
+		return true;
+	}
+	virtual bool SharesCreatedFiles() const {
+		return false;
+	}
+	virtual void FileChanged(const string &path) {
+	}
+	virtual void DirectoryRemoved(const string &directory) {
+	}
 
 private:
 	//! The file system that handles the path
 	BaseFileSystem &FindFileSystem(const string &path);
 	//! The file system whose path conventions apply to the path; does not verify access
 	BaseFileSystem &PathFileSystem(const string &path) const;
+	reference_map_t<BaseFileSystem, vector<string>> FilesByFileSystem(const vector<string> &paths);
 	void VerifyCanAccessFileInternal(const string &path, FileType type);
 	unique_ptr<FileHandle> OpenCachedFile(const OpenFileInfo &file, const FileOpenFlags &flags);
 };

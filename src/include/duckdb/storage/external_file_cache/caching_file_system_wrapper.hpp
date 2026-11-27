@@ -60,6 +60,7 @@ public:
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(Context &context, const OpenFileInfo &path, FileOpenFlags flags);
 
 	DUCKDB_API void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
+	DUCKDB_API void ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) override;
 	DUCKDB_API void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
 	DUCKDB_API int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
 	DUCKDB_API int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
@@ -73,8 +74,11 @@ public:
 	DUCKDB_API optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override;
 	DUCKDB_API void Truncate(FileHandle &handle, int64_t new_size) override;
 	DUCKDB_API void FileSync(FileHandle &handle) override;
+	DUCKDB_API void SyncDirectory(Context &context, const string &directory) override;
+	DUCKDB_API void SyncFiles(Context &context, const vector<string> &paths) override;
 
-	DUCKDB_API bool DirectoryExists(Context &context, const string &directory) override;
+	DUCKDB_API FileExistence TryDirectoryExists(Context &context, const string &directory,
+	                                            optional_ptr<ErrorData> error = nullptr) override;
 	DUCKDB_API void CreateDirectory(Context &context, const string &directory) override;
 	DUCKDB_API bool CreateDirectoryExtended(Context &context, const string &directory,
 	                                        const CreateDirectoryOptions &options) override;
@@ -87,7 +91,9 @@ public:
 	                          const std::function<void(const string &, bool)> &callback) override;
 
 	DUCKDB_API void MoveFile(Context &context, const string &source, const string &target) override;
-	DUCKDB_API bool FileExists(Context &context, const string &filename) override;
+	DUCKDB_API void CopyFile(Context &context, const string &source, const string &target) override;
+	DUCKDB_API FileExistence TryFileExists(Context &context, const string &filename,
+	                                       optional_ptr<ErrorData> error = nullptr) override;
 	DUCKDB_API bool IsPipe(Context &context, const string &filename) override;
 	DUCKDB_API void RemoveFile(Context &context, const string &filename) override;
 	DUCKDB_API bool TryRemoveFile(Context &context, const string &filename) override;
@@ -115,7 +121,8 @@ protected:
 	                                                   FileOpenFlags flags) override;
 	DUCKDB_API bool SupportsOpenFileExtended() const override;
 	DUCKDB_API bool ListFilesExtended(Context &context, const string &directory,
-	                                  const std::function<void(OpenFileInfo &info)> &callback) override;
+	                                  const std::function<void(OpenFileInfo &info)> &callback,
+	                                  const ListFilesOptions &options) override;
 	DUCKDB_API bool SupportsListFilesExtended() const override;
 
 private:

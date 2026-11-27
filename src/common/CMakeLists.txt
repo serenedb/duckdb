@@ -54,6 +54,7 @@ add_library_unity(
   path.cpp
   fsst.cpp
   gzip_file_system.cpp
+  handle_file_writer.cpp
   hash_functions.cpp
   identifier.cpp
   memory_safety.cpp
@@ -62,11 +63,13 @@ add_library_unity(
   pipe_file_system.cpp
   process_util.cpp
   local_file_system.cpp
+  memory_file_system.cpp
   memory_mapped_file.cpp
   error_data.cpp
   file_system.cpp
   open_file_info.cpp
   optional_idx.cpp
+  page_residency.cpp
   partition_selection.cpp
   printer.cpp
   radix_partitioning.cpp
