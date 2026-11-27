@@ -16,6 +16,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/file_open_flags.hpp"
+#include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -62,10 +63,22 @@ enum class RemoveDirectoryMode : uint8_t {
 
 struct CreateDirectoryOptions {
 	CreateDirectoryMode mode = CreateDirectoryMode::SINGLE;
+	bool sync = false;
+	bool shared = false;
 };
 
 struct RemoveDirectoryOptions {
 	RemoveDirectoryMode mode = RemoveDirectoryMode::SINGLE;
+	//! Fails with the reason when something of the directory cannot be removed, instead of leaving it; a directory
+	//! that does not exist is still no failure
+	bool strict = false;
+};
+
+struct ListFilesOptions {
+	bool recursive = false;
+	//! Fails with the reason when a directory cannot be read or one of its entries cannot be examined, instead of
+	//! listing less; a directory that does not exist still lists nothing
+	bool strict = false;
 };
 
 enum class FileType {
@@ -89,6 +102,8 @@ enum class FileType {
 
 enum class FileSyncParallelism : uint8_t { SERIAL, PARALLEL };
 
+enum class FileExistence : uint8_t { EXISTS, MISSING, FORBIDDEN, UNKNOWN };
+
 struct FileMetadata {
 	int64_t file_size = -1;
 	timestamp_t last_modification_time = timestamp_t::ninfinity();
@@ -104,6 +119,125 @@ struct FileMetadata {
 
 	// A key-value pair of the extended file metadata, which could store any attributes.
 	unordered_map<string, Value> extended_file_info;
+};
+
+//! Bytes after the end of a file written from start to end, which its writer fills in place
+struct FileWriteWindow {
+	data_ptr_t data = nullptr;
+	idx_t size = 0;
+};
+
+//! Writes a new file from start to end in place: the bytes of the file are written straight into the windows it
+//! gives. A writer destroyed before it closes aborts
+class FileWriter {
+public:
+	DUCKDB_API virtual ~FileWriter();
+
+	//! The memory the next bytes of the file go to, at least one byte
+	DUCKDB_API virtual FileWriteWindow Window() = 0;
+	//! Appends the first [nr_bytes] bytes of the last window, whose CRC32C is [crc32c], to the file
+	DUCKDB_API virtual void Commit(idx_t nr_bytes, uint32_t crc32c) = 0;
+	//! Appends [nr_bytes] bytes of the caller's, after a commit, when the writer takes them that way at least as
+	//! cheaply as through its windows. Returns false, having written nothing, when they have to go through a window
+	DUCKDB_API virtual bool Append(const_data_ptr_t data, idx_t nr_bytes) = 0;
+	//! Finishes the file at the bytes committed
+	DUCKDB_API virtual void Close() = 0;
+	//! Drops the file and the bytes committed
+	DUCKDB_API virtual void Abort() noexcept = 0;
+};
+
+class FileWriteHold {
+public:
+	DUCKDB_API virtual ~FileWriteHold();
+};
+
+//! A buffer one piece of a scattered read fills, or the bytes it skips when it has no data
+struct FileReadTarget {
+	data_ptr_t data = nullptr;
+	idx_t size = 0;
+
+	//! The bytes a scattered read into [targets] reads
+	static idx_t TotalSize(std::span<const FileReadTarget> targets) {
+		idx_t size = 0;
+		for (auto &target : targets) {
+			size += target.size;
+		}
+		return size;
+	}
+};
+
+//! Told, while a scattered read goes on, how many of its targets hold their bytes for good: a reader of the first
+//! bytes of a long read does not wait for its last ones
+class FileReadProgress {
+public:
+	virtual ~FileReadProgress() = default;
+	//! The first [count] targets are filled
+	virtual void Filled(idx_t count) = 0;
+};
+
+class FileReadTargetWriter {
+public:
+	explicit FileReadTargetWriter(std::span<const FileReadTarget> targets_p,
+	                              optional_ptr<FileReadProgress> progress_p = nullptr)
+	    : targets(targets_p), capacity(FileReadTarget::TotalSize(targets_p)), progress(progress_p) {
+	}
+
+	idx_t Capacity() const {
+		return capacity;
+	}
+	idx_t Written() const {
+		return written;
+	}
+
+	bool Write(const_data_ptr_t data, idx_t size) {
+		if (size > capacity - written) {
+			return false;
+		}
+		written += size;
+		while (size > 0) {
+			auto &target = targets[index];
+			const auto chunk = MinValue(size, target.size - offset);
+			if (target.data && index >= told) {
+				memcpy(target.data + offset, data, chunk);
+			}
+			data += chunk;
+			size -= chunk;
+			offset += chunk;
+			if (offset == target.size) {
+				index++;
+				offset = 0;
+				if (publishing && index > told) {
+					told = index;
+					progress->Filled(index);
+				}
+			}
+		}
+		return true;
+	}
+
+	//! The bytes written from here on are final: the progress is told of every target they fill
+	void Publish() {
+		publishing = bool(progress);
+	}
+
+	//! Starts over, unpublished. The targets the progress was told of keep their bytes: they may be read already
+	void Reset() {
+		index = 0;
+		offset = 0;
+		written = 0;
+		publishing = false;
+	}
+
+private:
+	std::span<const FileReadTarget> targets;
+	idx_t capacity;
+	optional_ptr<FileReadProgress> progress;
+	idx_t index = 0;
+	idx_t offset = 0;
+	idx_t written = 0;
+	//! The targets the progress was told of
+	idx_t told = 0;
+	bool publishing = false;
 };
 
 //! Measured network throughput for a (remote) file handle. Used to size prefetch coalescing gaps.
@@ -130,11 +264,14 @@ public:
 	// File offset will not be changed.
 	DUCKDB_API void Read(void *buffer, idx_t nr_bytes, idx_t location);
 	DUCKDB_API void Read(QueryContext context, void *buffer, idx_t nr_bytes, idx_t location);
+	DUCKDB_API void ReadInPlace(QueryContext context, idx_t nr_bytes, idx_t location);
 	DUCKDB_API void Write(QueryContext context, void *buffer, idx_t nr_bytes, idx_t location);
 	DUCKDB_API void Seek(idx_t location);
 	DUCKDB_API void Reset();
 	DUCKDB_API idx_t SeekPosition();
 	DUCKDB_API void Sync();
+	//! Starts writing back [location, location + nr_bytes), already written, so a later Sync waits less
+	DUCKDB_API void HintWriteback(idx_t location, idx_t nr_bytes);
 	DUCKDB_API void Truncate(int64_t new_size);
 	//! Abandon an incomplete write without publishing any buffered or staged data.
 	DUCKDB_API void AbortWrite();
@@ -147,7 +284,7 @@ public:
 	DUCKDB_API virtual bool CanSeek();
 	DUCKDB_API FileWriteMode GetWriteMode();
 	DUCKDB_API bool WritesMayBlock();
-	DUCKDB_API bool IsPipe();
+	DUCKDB_API virtual bool IsPipe();
 	DUCKDB_API bool OnDiskFile();
 	//! Try to obtain a network throughput estimate (Local files return false).
 	DUCKDB_API bool TryGetNetworkThroughput(NetworkThroughputEstimate &result);
@@ -210,13 +347,38 @@ public:
 	DUCKDB_API virtual unique_ptr<MemoryMappedFile> MemoryMapFile(const OpenFileInfo &path, FileOpenFlags flags,
 	                                                              const MMapOptions &options,
 	                                                              optional_ptr<FileOpener> opener = nullptr);
+	//! [path] as a file of cache blocks, which a reader pins, when this filesystem reads the file through the
+	//! external file cache; null for a file it reads any other way, such as by mapping it
+	DUCKDB_API virtual shared_ptr<InputFile> OpenBlockFile(const string &path);
+	//! Opens [path] to be read from memory: in cache blocks when this filesystem reads it through the external
+	//! file cache, mapped otherwise, with [access] as the way the mapping is read
+	DUCKDB_API shared_ptr<InputFile> OpenInputFile(const string &path,
+	                                               MappedFileAccess access = MappedFileAccess::NORMAL);
+	//! A writer of a new file at [path], replacing any file there, that fills the file in place. A filesystem that
+	//! reads [path] through the external file cache keeps the blocks written there for the file's readers
+	DUCKDB_API virtual unique_ptr<FileWriter> OpenFileWriter(const string &path,
+	                                                         optional_ptr<FileOpener> opener = nullptr);
+	//! Copies each closed file at [paths] this filesystem keeps in cache blocks into one buffer-managed allocation,
+	//! which spills only while nothing maps it; readers that pinned its blocks keep them until they close. Either all
+	//! of these files are copied or, when one fails, none. Any other file stays as it is
+	DUCKDB_API virtual void Compact(const vector<string> &paths);
 
 	//! Read exactly nr_bytes from the specified location in the file. Fails if nr_bytes could not be read. This is
 	//! equivalent to calling SetFilePointer(location) followed by calling Read().
 	DUCKDB_API virtual void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location);
+	DUCKDB_API virtual void ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location);
+	//! Reads the consecutive bytes at [location] into [targets] in order, as one read, skipping the bytes of a target
+	//! without data. Fails if they could not all be read.
+	DUCKDB_API virtual void ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location);
+	//! ReadScattered that tells [progress] of each target as it fills, when the file system reads the bytes in order
+	//! from a response it has checked; one that cannot tells nothing
+	DUCKDB_API virtual void ReadStreamed(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location,
+	                                     FileReadProgress &progress);
 	//! Write exactly nr_bytes to the specified location in the file. Fails if nr_bytes could not be written. This is
 	//! equivalent to calling SetFilePointer(location) followed by calling Write().
 	DUCKDB_API virtual void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location);
+	DUCKDB_API virtual void WriteHeld(FileHandle &handle, data_ptr_t buffer, idx_t nr_bytes, idx_t location,
+	                                  uint32_t crc32c, unique_ptr<FileWriteHold> hold);
 	//! Read nr_bytes from the specified file into the buffer, moving the file pointer forward by nr_bytes. Returns the
 	//! amount of bytes read.
 	DUCKDB_API virtual int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes);
@@ -247,7 +409,10 @@ public:
 	DUCKDB_API virtual void Truncate(FileHandle &handle, int64_t new_size);
 
 	//! Check if a directory exists
-	DUCKDB_API virtual bool DirectoryExists(const string &directory, optional_ptr<FileOpener> opener = nullptr);
+	DUCKDB_API virtual FileExistence TryDirectoryExists(const string &directory,
+	                                                    optional_ptr<FileOpener> opener = nullptr,
+	                                                    optional_ptr<ErrorData> error = nullptr);
+	DUCKDB_API bool DirectoryExists(const string &directory, optional_ptr<FileOpener> opener = nullptr);
 	//! Create a directory if it does not exist
 	DUCKDB_API virtual void CreateDirectory(const string &directory, optional_ptr<FileOpener> opener = nullptr);
 	//! Create one directory or a directory tree. Returns whether this call is known to have created the target.
@@ -266,25 +431,40 @@ public:
 	                                  const std::function<void(const string &, bool)> &callback,
 	                                  FileOpener *opener = nullptr);
 	DUCKDB_API bool ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
-	                          optional_ptr<FileOpener> opener = nullptr);
+	                          optional_ptr<FileOpener> opener = nullptr,
+	                          const ListFilesOptions &options = ListFilesOptions());
 
 	//! Move a file from source path to the target, StorageManager relies on this being an atomic action for ACID
 	//! properties
 	DUCKDB_API virtual void MoveFile(const string &source, const string &target,
 	                                 optional_ptr<FileOpener> opener = nullptr);
+	DUCKDB_API virtual void CopyFile(const string &source, const string &target,
+	                                 optional_ptr<FileOpener> opener = nullptr);
 	//! Check if a file exists
-	DUCKDB_API virtual bool FileExists(const string &filename, optional_ptr<FileOpener> opener = nullptr);
+	DUCKDB_API virtual FileExistence TryFileExists(const string &filename, optional_ptr<FileOpener> opener = nullptr,
+	                                               optional_ptr<ErrorData> error = nullptr);
+	DUCKDB_API bool FileExists(const string &filename, optional_ptr<FileOpener> opener = nullptr);
+	DUCKDB_API static FileExistence ClassifyExistenceFailure(const std::exception &ex, optional_ptr<ErrorData> error);
 	//! Check if path is a pipe or character device
 	DUCKDB_API virtual bool IsPipe(const string &filename, optional_ptr<FileOpener> opener = nullptr);
 	//! Remove a file from disk
 	DUCKDB_API virtual void RemoveFile(const string &filename, optional_ptr<FileOpener> opener = nullptr);
 	//! Remove a file from disk if it exists - if it does not exist, return false
 	DUCKDB_API virtual bool TryRemoveFile(const string &filename, optional_ptr<FileOpener> opener = nullptr);
-	//! Remove multiple files from disk - does not error if any file does not exist
+	//! Remove multiple files from disk - does not error if any file does not exist. A file that cannot be removed
+	//! does not keep the others: its failure is thrown once all were tried
 	DUCKDB_API virtual void RemoveFiles(const vector<string> &filenames, optional_ptr<FileOpener> opener = nullptr);
 	//! Sync a file handle to disk
 	DUCKDB_API virtual void FileSync(FileHandle &handle);
 	DUCKDB_API virtual FileSyncParallelism SyncParallelism(FileHandle &handle);
+	//! Starts writing back [location, location + nr_bytes) of a file being written; does nothing by default
+	DUCKDB_API virtual void HintWriteback(FileHandle &handle, idx_t location, idx_t nr_bytes);
+	//! Makes the names of the files created, moved or removed in [directory] durable; a filesystem without
+	//! directory entries has nothing to sync
+	DUCKDB_API virtual void SyncDirectory(const string &directory, optional_ptr<FileOpener> opener = nullptr);
+	//! Makes the bytes of the closed files at [paths] durable. A local file system starts writing all of them back
+	//! before it waits for any, so their blocks are allocated in one journal transaction
+	DUCKDB_API virtual void SyncFiles(const vector<string> &paths, optional_ptr<FileOpener> opener = nullptr);
 	//! Abandon an incomplete write represented by this file handle.
 	DUCKDB_API virtual void AbortFileWrite(FileHandle &handle);
 	//! Sets the working directory
@@ -307,11 +487,11 @@ public:
 	DUCKDB_API virtual string PathSeparator(const string &path);
 	//! Checks if path is is an absolute path
 	DUCKDB_API virtual bool IsPathAbsolute(const string &path);
-	//! Join two paths together
-	DUCKDB_API string JoinPath(const string &a, const string &path);
+	//! Join two paths together. A name joined onto a path that is normalized already is not parsed
+	DUCKDB_API static string JoinPath(std::string_view a, std::string_view path);
 	// Join N paths together
 	template <typename... ARGS>
-	string JoinPath(const string &a, const string &b, ARGS... args) {
+	static string JoinPath(std::string_view a, std::string_view b, ARGS... args) {
 		return JoinPath(JoinPath(a, b), args...);
 	}
 	//! Convert separators in a path to the local separators (e.g. convert "/" into \\ on windows)
@@ -408,8 +588,10 @@ protected:
 
 	DUCKDB_API virtual bool ListFilesExtended(const string &directory,
 	                                          const std::function<void(OpenFileInfo &info)> &callback,
-	                                          optional_ptr<FileOpener> opener);
+	                                          optional_ptr<FileOpener> opener, const ListFilesOptions &options);
 	DUCKDB_API virtual bool SupportsListFilesExtended() const;
+	DUCKDB_API bool WalkFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
+	                          optional_ptr<FileOpener> opener, const ListFilesOptions &options);
 
 	DUCKDB_API virtual unique_ptr<MultiFileList> GlobFilesExtended(const string &path, const FileGlobInput &input,
 	                                                               optional_ptr<FileOpener> opener = nullptr);

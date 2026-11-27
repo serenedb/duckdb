@@ -1,7 +1,11 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/main/client_context.hpp"
+
+#define ZLIB_CONST
+#include <zlib.h>
 
 namespace duckdb {
 
@@ -67,12 +71,13 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 	this->write = write;
 	stream_data.in_buf_size = compressed_fs.InBufferSize();
 	stream_data.out_buf_size = compressed_fs.OutBufferSize();
-	stream_data.in_buff = make_unsafe_uniq_array<data_t>(stream_data.in_buf_size);
+	stream_data.in_buff = make_unsafe_uniq_array_uninitialized<data_t>(stream_data.in_buf_size);
 	stream_data.in_buff_start = stream_data.in_buff.get();
 	stream_data.in_buff_end = stream_data.in_buff.get();
-	stream_data.out_buff = make_unsafe_uniq_array<data_t>(stream_data.out_buf_size);
+	stream_data.out_buff = make_unsafe_uniq_array_uninitialized<data_t>(stream_data.out_buf_size);
 	stream_data.out_buff_start = stream_data.out_buff.get();
 	stream_data.out_buff_end = stream_data.out_buff.get();
+	stream_data.out_buff_limit = stream_data.out_buff.get() + stream_data.out_buf_size;
 
 	compressed_bytes_read = 0;
 	compressed_bytes_consumed.store(0, std::memory_order_relaxed);
@@ -86,8 +91,13 @@ idx_t CompressedFile::GetProgress() {
 	return compressed_bytes_consumed.load(std::memory_order_relaxed);
 }
 
+bool CompressedFile::IsPipe() {
+	return child_handle->IsPipe();
+}
+
 int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 	idx_t total_read = 0;
+	const bool direct = UnsafeNumericCast<idx_t>(remaining) >= DIRECT_READ_BYTES;
 	while (true) {
 		// first check if there are input bytes available in the output buffers
 		if (stream_data.out_buff_start != stream_data.out_buff_end) {
@@ -112,6 +122,7 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 		// ran out of buffer: read more data from the child stream
 		stream_data.out_buff_start = stream_data.out_buff.get();
 		stream_data.out_buff_end = stream_data.out_buff.get();
+		stream_data.out_buff_limit = stream_data.out_buff.get() + stream_data.out_buf_size;
 		D_ASSERT(stream_data.in_buff_start <= stream_data.in_buff_end);
 		D_ASSERT(stream_data.in_buff_end <= stream_data.in_buff_start + stream_data.in_buf_size);
 
@@ -132,13 +143,31 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 			}
 		}
 
+		if (direct) {
+			stream_data.out_buff_start = static_cast<data_ptr_t>(buffer) + total_read;
+			stream_data.out_buff_end = stream_data.out_buff_start;
+			stream_data.out_buff_limit =
+			    stream_data.out_buff_start +
+			    MinValue<idx_t>(UnsafeNumericCast<idx_t>(remaining), NumericLimits<uint32_t>::Maximum());
+		}
 		auto finished = stream_wrapper->Read(stream_data);
+		if (direct) {
+			const auto produced = UnsafeNumericCast<idx_t>(stream_data.out_buff_end - stream_data.out_buff_start);
+			total_read += produced;
+			remaining = UnsafeNumericCast<int64_t>(UnsafeNumericCast<idx_t>(remaining) - produced);
+			stream_data.out_buff_start = stream_data.out_buff.get();
+			stream_data.out_buff_end = stream_data.out_buff.get();
+			stream_data.out_buff_limit = stream_data.out_buff.get() + stream_data.out_buf_size;
+		}
 		// the input that remains in the buffer has not been consumed by the decompressor yet
 		auto unconsumed = static_cast<idx_t>(stream_data.in_buff_end - stream_data.in_buff_start);
 		compressed_bytes_consumed.store(compressed_bytes_read - MinValue(unconsumed, compressed_bytes_read),
 		                                std::memory_order_relaxed);
 		if (finished) {
 			stream_wrapper.reset();
+		}
+		if (remaining == 0) {
+			return UnsafeNumericCast<int64_t>(total_read);
 		}
 	}
 	return UnsafeNumericCast<int64_t>(total_read);
@@ -165,11 +194,11 @@ void CompressedFile::ResetStreamData() {
 	stream_data.out_buff.reset();
 	stream_data.out_buff_start = nullptr;
 	stream_data.out_buff_end = nullptr;
+	stream_data.out_buff_limit = nullptr;
 	stream_data.in_buff_start = nullptr;
 	stream_data.in_buff_end = nullptr;
 	stream_data.in_buf_size = 0;
 	stream_data.out_buf_size = 0;
-	stream_data.refresh = false;
 }
 
 void CompressedFile::Close() {

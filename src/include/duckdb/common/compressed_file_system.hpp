@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -19,11 +20,11 @@ class CompressedFile;
 struct StreamData {
 	// various buffers & pointers
 	bool write = false;
-	bool refresh = false;
 	unsafe_unique_array<data_t> in_buff;
 	unsafe_unique_array<data_t> out_buff;
 	data_ptr_t out_buff_start = nullptr;
 	data_ptr_t out_buff_end = nullptr;
+	data_ptr_t out_buff_limit = nullptr;
 	data_ptr_t in_buff_start = nullptr;
 	data_ptr_t in_buff_end = nullptr;
 
@@ -67,12 +68,19 @@ public:
 	DUCKDB_API virtual idx_t OutBufferSize() = 0;
 };
 
+enum class BlockCodec : uint8_t;
+
+DUCKDB_API unique_ptr<StreamWrapper> CreateCodecStream(BlockCodec codec, string name, bool require_stream);
+DUCKDB_API unique_ptr<PieceCompressor> CreateCodecPieceCompressor(BlockCodec codec, int level, bool whole_frames,
+                                                                  bool crc);
+
 class CompressedFile : public FileHandle {
 public:
 	DUCKDB_API CompressedFile(CompressedFileSystem &fs, unique_ptr<FileHandle> child_handle_p, const string &path);
 	DUCKDB_API ~CompressedFile() override;
 
 	DUCKDB_API idx_t GetProgress() override;
+	DUCKDB_API bool IsPipe() override;
 
 	CompressedFileSystem &compressed_fs;
 	unique_ptr<FileHandle> child_handle;

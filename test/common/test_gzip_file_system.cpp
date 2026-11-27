@@ -8,6 +8,9 @@ using namespace duckdb;
 
 namespace {
 
+constexpr uint8_t GZIP_FLAG_EXTRA = 0x4;
+constexpr uint8_t GZIP_FLAG_NAME = 0x8;
+
 class ShortReadFileHandle : public FileHandle {
 public:
 	ShortReadFileHandle(FileSystem &file_system, const string &path)
@@ -124,6 +127,33 @@ idx_t FindGZipHeaderEnd(const vector<data_t> &data, idx_t header_start) {
 	return position;
 }
 
+string GZipMember(string input, int level, bool flagged) {
+	z_stream stream;
+	memset(&stream, 0, sizeof(stream));
+	REQUIRE(deflateInit2(&stream, level, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+	char name[] = "member.csv";
+	char comment[] = "a comment";
+	gz_header header;
+	memset(&header, 0, sizeof(header));
+	header.text = 1;
+	header.hcrc = 1;
+	header.name = reinterpret_cast<Bytef *>(name);
+	header.comment = reinterpret_cast<Bytef *>(comment);
+	if (flagged) {
+		REQUIRE(deflateSetHeader(&stream, &header) == Z_OK);
+	}
+	string output(deflateBound(&stream, NumericCast<uLong>(input.size())) + 64, '\0');
+	stream.next_in = data_ptr_cast(&input[0]);
+	stream.avail_in = NumericCast<uInt>(input.size());
+	stream.next_out = data_ptr_cast(&output[0]);
+	stream.avail_out = NumericCast<uInt>(output.size());
+	const auto result = deflate(&stream, Z_FINISH);
+	output.resize(stream.total_out);
+	deflateEnd(&stream);
+	REQUIRE(result == Z_STREAM_END);
+	return output;
+}
+
 } // namespace
 
 TEST_CASE("GZIP reads tolerate short input reads", "[file_system][gzip]") {
@@ -192,6 +222,19 @@ TEST_CASE("GZIP rejects truncated member boundaries", "[file_system][gzip]") {
 	SECTION("EOF between complete members") {
 		vector<data_t> first_member(compressed_data.begin(), compressed_data.begin() + next_header);
 		REQUIRE_NOTHROW(ReadCompressedData(first_member, first_member.size()));
+	}
+}
+
+TEST_CASE("GZIP rejects a header whose extra field is cut short", "[file_system][gzip]") {
+	auto compressed_data = ReadGZipTestFile("bgzf.gz");
+	REQUIRE((compressed_data[3] & GZIP_FLAG_EXTRA) != 0);
+	auto header_end = FindGZipHeaderEnd(compressed_data, 0);
+	for (idx_t end : {idx_t(GZIP_HEADER_MINSIZE + 1), header_end - 1}) {
+		vector<data_t> truncated(compressed_data.begin(), compressed_data.begin() + end);
+		for (idx_t read_size : {idx_t(1), NumericCast<idx_t>(truncated.size())}) {
+			CAPTURE(end, read_size);
+			REQUIRE_THROWS_AS(ReadCompressedData(truncated, read_size), IOException);
+		}
 	}
 }
 

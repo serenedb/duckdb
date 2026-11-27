@@ -110,6 +110,14 @@ void CachingFileSystemWrapper::FileSync(FileHandle &handle) {
 	                              "CachingFileSystemWrapper is a read-only caching filesystem.");
 }
 
+void CachingFileSystemWrapper::SyncDirectory(const string &directory, optional_ptr<FileOpener> opener) {
+	underlying_file_system.SyncDirectory(directory, opener);
+}
+
+void CachingFileSystemWrapper::SyncFiles(const vector<string> &paths, optional_ptr<FileOpener> opener) {
+	underlying_file_system.SyncFiles(paths, opener);
+}
+
 //===----------------------------------------------------------------------===//
 // OpenFile Operations
 //===----------------------------------------------------------------------===//
@@ -160,6 +168,11 @@ void CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr
 
 	auto group = caching_handle->Read(NumericCast<idx_t>(nr_bytes), location);
 	group.CopyTo(static_cast<data_ptr_t>(buffer), NumericCast<idx_t>(nr_bytes));
+}
+
+void CachingFileSystemWrapper::ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) {
+	auto file = handle.Cast<CachingFileHandleWrapper>().caching_handle->GetFileHandle();
+	file->file_system.ReadInPlace(*file, nr_bytes, location);
 }
 
 int64_t CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -229,8 +242,9 @@ optional<FileMetadata> CachingFileSystemWrapper::GetStatsIfExists(const OpenFile
 //===----------------------------------------------------------------------===//
 // Directory Operations
 //===----------------------------------------------------------------------===//
-bool CachingFileSystemWrapper::DirectoryExists(const string &directory, optional_ptr<FileOpener> opener) {
-	return underlying_file_system.DirectoryExists(directory, opener);
+FileExistence CachingFileSystemWrapper::TryDirectoryExists(const string &directory, optional_ptr<FileOpener> opener,
+                                                           optional_ptr<ErrorData> error) {
+	return underlying_file_system.TryDirectoryExists(directory, opener, error);
 }
 
 void CachingFileSystemWrapper::CreateDirectory(const string &directory, optional_ptr<FileOpener> opener) {
@@ -263,9 +277,9 @@ bool CachingFileSystemWrapper::ListFiles(const string &directory,
 
 bool CachingFileSystemWrapper::ListFilesExtended(const string &directory,
                                                  const std::function<void(OpenFileInfo &info)> &callback,
-                                                 optional_ptr<FileOpener> opener) {
+                                                 optional_ptr<FileOpener> opener, const ListFilesOptions &options) {
 	// Use the public ListFiles API which will internally call `ListFilesExtended` if supported.
-	return underlying_file_system.ListFiles(directory, callback, opener);
+	return underlying_file_system.ListFiles(directory, callback, opener, options);
 }
 
 bool CachingFileSystemWrapper::SupportsListFilesExtended() const {
@@ -277,8 +291,13 @@ void CachingFileSystemWrapper::MoveFile(const string &source, const string &targ
 	underlying_file_system.MoveFile(source, target, opener);
 }
 
-bool CachingFileSystemWrapper::FileExists(const string &filename, optional_ptr<FileOpener> opener) {
-	return underlying_file_system.FileExists(filename, opener);
+void CachingFileSystemWrapper::CopyFile(const string &source, const string &target, optional_ptr<FileOpener> opener) {
+	underlying_file_system.CopyFile(source, target, opener);
+}
+
+FileExistence CachingFileSystemWrapper::TryFileExists(const string &filename, optional_ptr<FileOpener> opener,
+                                                      optional_ptr<ErrorData> error) {
+	return underlying_file_system.TryFileExists(filename, opener, error);
 }
 
 bool CachingFileSystemWrapper::IsPipe(const string &filename, optional_ptr<FileOpener> opener) {

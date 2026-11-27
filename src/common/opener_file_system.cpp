@@ -5,6 +5,7 @@
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -23,6 +24,27 @@ unique_ptr<MemoryMappedFile> OpenerFileSystem::MemoryMapFile(const OpenFileInfo 
 	return GetFileSystem().MemoryMapFile(path, flags, options, GetOpener());
 }
 
+shared_ptr<InputFile> OpenerFileSystem::OpenBlockFile(const string &path) {
+	VerifyCanAccessFile(path);
+	return GetFileSystem().OpenBlockFile(path);
+}
+
+unique_ptr<FileWriter> OpenerFileSystem::OpenFileWriter(const string &path, optional_ptr<FileOpener> opener) {
+	VerifyNoOpener(opener);
+	VerifyCanAccessFile(path);
+	if (IsDuckDBExtensionName(path)) {
+		VerifyCanAccessExtension(path, FileFlags::FILE_FLAGS_WRITE);
+	}
+	return GetFileSystem().OpenFileWriter(path, GetOpener());
+}
+
+void OpenerFileSystem::Compact(const vector<string> &paths) {
+	for (auto &path : paths) {
+		VerifyCanAccessFile(path);
+	}
+	GetFileSystem().Compact(paths);
+}
+
 unique_ptr<MultiFileList> OpenerFileSystem::GlobFilesExtended(const string &path, const FileGlobInput &input,
                                                               optional_ptr<FileOpener> opener) {
 	VerifyNoOpener(opener);
@@ -36,6 +58,9 @@ void OpenerFileSystem::VerifyNoOpener(optional_ptr<FileOpener> opener) {
 	}
 }
 void OpenerFileSystem::VerifyCanAccessFileInternal(const string &path, FileType type) {
+	if (!ChecksAccess()) {
+		return;
+	}
 	auto opener = GetOpener();
 	if (!opener) {
 		return;
@@ -45,6 +70,9 @@ void OpenerFileSystem::VerifyCanAccessFileInternal(const string &path, FileType 
 		return;
 	}
 	auto &config = db->config;
+	if (Settings::Get<EnableExternalAccessSetting>(config)) {
+		return;
+	}
 	auto canonical_path = config.file_system->CanonicalizePath(path, opener);
 	if (!config.CanAccessFile(canonical_path, type)) {
 		throw PermissionException("Cannot access %s \"%s\" - file system operations are disabled by configuration",

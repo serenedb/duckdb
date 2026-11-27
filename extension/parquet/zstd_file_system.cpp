@@ -23,12 +23,14 @@ struct ZstdStreamWrapper : public StreamWrapper {
 
 	CompressedFile *file = nullptr;
 	duckdb_zstd::ZSTD_DStream *zstd_stream_ptr = nullptr;
+	bool in_frame = false;
 	duckdb_zstd::ZSTD_CStream *zstd_compress_ptr = nullptr;
 	bool writing = false;
 
 public:
 	void Initialize(QueryContext context, CompressedFile &file, bool write) override;
 	bool Read(StreamData &stream_data) override;
+	void FinalizeRead(StreamData &stream_data) override;
 	void Write(CompressedFile &file, StreamData &stream_data, data_ptr_t buffer, int64_t nr_bytes) override;
 
 	void Close() override;
@@ -80,19 +82,26 @@ bool ZstdStreamWrapper::Read(StreamData &sd) {
 	in_buffer.size = sd.in_buff_end - sd.in_buff_start;
 	in_buffer.pos = 0;
 
-	out_buffer.dst = sd.out_buff_start;
-	out_buffer.size = sd.out_buf_size;
+	out_buffer.dst = sd.out_buff_end;
+	out_buffer.size = sd.out_buff_limit - sd.out_buff_end;
 	out_buffer.pos = 0;
 
 	auto res = duckdb_zstd::ZSTD_decompressStream(zstd_stream_ptr, &out_buffer, &in_buffer);
 	if (duckdb_zstd::ZSTD_isError(res)) {
 		throw IOException(duckdb_zstd::ZSTD_getErrorName(res));
 	}
+	in_frame = res != 0;
 
 	sd.in_buff_start = (data_ptr_t)in_buffer.src + in_buffer.pos;  // NOLINT
 	sd.in_buff_end = (data_ptr_t)in_buffer.src + in_buffer.size;   // NOLINT
 	sd.out_buff_end = (data_ptr_t)out_buffer.dst + out_buffer.pos; // NOLINT
 	return false;
+}
+
+void ZstdStreamWrapper::FinalizeRead(StreamData &) {
+	if (in_frame) {
+		throw IOException("Unexpected end of ZSTD stream: %s", file->path);
+	}
 }
 
 void ZstdStreamWrapper::Write(CompressedFile &file, StreamData &sd, data_ptr_t uncompressed_data,

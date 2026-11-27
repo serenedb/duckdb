@@ -5,11 +5,13 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_opener.hpp"
+#include "duckdb/common/handle_file_writer.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/windows.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
+#include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -18,6 +20,7 @@
 #include "duckdb/common/windows_util.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -67,6 +70,7 @@ const FileOpenFlags FileFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS =
 const FileOpenFlags FileFlags::FILE_FLAGS_DISABLE_LOGGING = FileOpenFlags(FileOpenFlags::FILE_FLAGS_DISABLE_LOGGING);
 const FileOpenFlags FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL =
     FileOpenFlags(FileOpenFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
+const FileOpenFlags FileFlags::FILE_FLAGS_SHARED = FileOpenFlags(FileOpenFlags::FILE_FLAGS_SHARED);
 
 void FileOpenFlags::Verify() {
 #ifdef D_ASSERT_IS_ENABLED
@@ -289,18 +293,28 @@ string FileSystem::GetWorkingDirectory() {
 
 #endif
 
-string FileSystem::JoinPath(const string &a, const string &b) {
+string FileSystem::JoinPath(std::string_view a, std::string_view b) {
+	if (Path::IsSegment(b) && Path::IsNormalized(a)) {
+		string result;
+		result.reserve(a.size() + 1 + b.size());
+		result.append(a);
+		if (a.back() != '/') {
+			result.push_back('/');
+		}
+		result.append(b);
+		return result;
+	}
 	// A remote URL may carry a "?query" suffix (object version, requester-pays, an SSE-C key, ...).
 	// Appending a path segment after it would bury the query mid-path and corrupt both the query and
 	// the object path, so join onto the path without the query and keep the query at the very end.
 	auto scheme = a.find("://");
-	if (scheme != string::npos) {
+	if (scheme != std::string_view::npos) {
 		auto query = a.find('?', scheme + 3);
-		if (query != string::npos) {
-			return Path::FromString(a.substr(0, query)).Join(b).ToString() + a.substr(query);
+		if (query != std::string_view::npos) {
+			return Path::FromString(a.substr(0, query)).Join(Path::FromString(b)).ToString() + string(a.substr(query));
 		}
 	}
-	return Path::FromString(a).Join(b).ToString();
+	return Path::FromString(a).Join(Path::FromString(b)).ToString();
 }
 
 string FileSystem::ConvertSeparators(const string &path) {
@@ -431,7 +445,7 @@ unique_ptr<FileHandle> FileSystem::OpenFileExtended(const OpenFileInfo &path,
 }
 
 bool FileSystem::ListFilesExtended(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
-                                   optional_ptr<FileOpener> opener) {
+                                   optional_ptr<FileOpener> opener, const ListFilesOptions &options) {
 	throw NotImplementedException("%s: ListFilesExtended is not implemented!", GetName());
 }
 
@@ -465,6 +479,10 @@ bool FileSystem::SupportsGlobExtended() const {
 
 void FileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
 	throw NotImplementedException("%s: Read (with location) is not implemented!", GetName());
+}
+
+void FileSystem::ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) {
+	DUCKDB_LOG_FILE_SYSTEM_READ(handle, NumericCast<int64_t>(nr_bytes), location);
 }
 
 void FileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
@@ -527,8 +545,39 @@ void FileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	throw NotImplementedException("%s: Truncate is not implemented!", GetName());
 }
 
+FileExistence FileSystem::ClassifyExistenceFailure(const std::exception &ex, optional_ptr<ErrorData> error) {
+	ErrorData data(ex);
+	auto status = data.ExtraInfo().find("status_code");
+	const bool forbidden = data.Type() == ExceptionType::PERMISSION ||
+	                       (status != data.ExtraInfo().end() && (status->second == "401" || status->second == "403"));
+	if (error) {
+		*error = std::move(data);
+	}
+	return forbidden ? FileExistence::FORBIDDEN : FileExistence::UNKNOWN;
+}
+
+static bool ExistsOrThrow(FileExistence existence, const ErrorData &error) {
+	switch (existence) {
+	case FileExistence::EXISTS:
+		return true;
+	case FileExistence::MISSING:
+		return false;
+	default:
+		error.Throw();
+	}
+}
+
+FileExistence FileSystem::TryDirectoryExists(const string &directory, optional_ptr<FileOpener> opener,
+                                             optional_ptr<ErrorData> error) {
+	if (error) {
+		*error = ErrorData(NotImplementedException("%s: DirectoryExists is not implemented!", GetName()));
+	}
+	return FileExistence::UNKNOWN;
+}
+
 bool FileSystem::DirectoryExists(const string &directory, optional_ptr<FileOpener> opener) {
-	throw NotImplementedException("%s: DirectoryExists is not implemented!", GetName());
+	ErrorData error;
+	return ExistsOrThrow(TryDirectoryExists(directory, opener, &error), error);
 }
 
 void FileSystem::CreateDirectory(const string &directory, optional_ptr<FileOpener> opener) {
@@ -556,7 +605,7 @@ bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDi
 
 		bool target_created = false;
 		for (auto riter = directories.rbegin(); riter != directories.rend(); ++riter) {
-			auto created = CreateDirectoryExtended(*riter, {CreateDirectoryMode::SINGLE}, opener);
+			auto created = CreateDirectoryExtended(*riter, {CreateDirectoryMode::SINGLE, options.sync}, opener);
 			if (*riter == directories.front()) {
 				target_created = created;
 			}
@@ -609,15 +658,17 @@ bool FileSystem::ListFiles(const string &directory, const std::function<void(con
 			    bool is_dir = IsDirectory(info);
 			    callback(info.path, is_dir);
 		    },
-		    opener);
+		    opener, ListFilesOptions());
 	}
 	throw NotImplementedException("%s: ListFiles is not implemented!", GetName());
 }
 
 bool FileSystem::ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
-                           optional_ptr<FileOpener> opener) {
+                           optional_ptr<FileOpener> opener, const ListFilesOptions &options) {
 	if (SupportsListFilesExtended()) {
-		return ListFilesExtended(directory, callback, opener);
+		return ListFilesExtended(directory, callback, opener, options);
+	} else if (options.recursive) {
+		return WalkFiles(directory, callback, opener, options);
 	} else {
 		return ListFiles(
 		    directory,
@@ -633,12 +684,51 @@ bool FileSystem::ListFiles(const string &directory, const std::function<void(Ope
 	}
 }
 
+bool FileSystem::WalkFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
+                           optional_ptr<FileOpener> opener, const ListFilesOptions &options) {
+	auto each = options;
+	each.recursive = false;
+	bool listed = false;
+	vector<string> directories {string()};
+	for (idx_t i = 0; i < directories.size(); i++) {
+		const auto relative = directories[i];
+		const bool found = ListFiles(
+		    relative.empty() ? directory : JoinPath(directory, relative),
+		    [&](OpenFileInfo &info) {
+			    if (!relative.empty()) {
+				    info.path = JoinPath(relative, info.path);
+			    }
+			    if (IsDirectory(info)) {
+				    directories.push_back(std::move(info.path));
+			    } else {
+				    callback(info);
+			    }
+		    },
+		    opener, each);
+		listed = listed || found;
+	}
+	return listed;
+}
+
 void FileSystem::MoveFile(const string &source, const string &target, optional_ptr<FileOpener> opener) {
 	throw NotImplementedException("%s: MoveFile is not implemented!", GetName());
 }
 
+void FileSystem::CopyFile(const string &source, const string &target, optional_ptr<FileOpener> opener) {
+	throw NotImplementedException("%s: CopyFile is not implemented!", GetName());
+}
+
+FileExistence FileSystem::TryFileExists(const string &filename, optional_ptr<FileOpener> opener,
+                                        optional_ptr<ErrorData> error) {
+	if (error) {
+		*error = ErrorData(NotImplementedException("%s: FileExists is not implemented!", GetName()));
+	}
+	return FileExistence::UNKNOWN;
+}
+
 bool FileSystem::FileExists(const string &filename, optional_ptr<FileOpener> opener) {
-	throw NotImplementedException("%s: FileExists is not implemented!", GetName());
+	ErrorData error;
+	return ExistsOrThrow(TryFileExists(filename, opener, &error), error);
 }
 
 bool FileSystem::IsPipe(const string &filename, optional_ptr<FileOpener> opener) {
@@ -658,8 +748,18 @@ bool FileSystem::TryRemoveFile(const string &filename, optional_ptr<FileOpener> 
 }
 
 void FileSystem::RemoveFiles(const vector<string> &filenames, optional_ptr<FileOpener> opener) {
+	ErrorData first;
 	for (const auto &filename : filenames) {
-		TryRemoveFile(filename, opener);
+		try {
+			TryRemoveFile(filename, opener);
+		} catch (std::exception &ex) {
+			if (!first.HasError()) {
+				first = ErrorData(ex);
+			}
+		}
+	}
+	if (first.HasError()) {
+		first.Throw();
 	}
 }
 
@@ -669,6 +769,49 @@ void FileSystem::FileSync(FileHandle &handle) {
 
 FileSyncParallelism FileSystem::SyncParallelism(FileHandle &handle) {
 	return FileSyncParallelism::SERIAL;
+}
+
+void FileSystem::HintWriteback(FileHandle &handle, idx_t location, idx_t nr_bytes) {
+}
+
+void FileSystem::SyncDirectory(const string &directory, optional_ptr<FileOpener> opener) {
+}
+
+void FileSystem::SyncFiles(const vector<string> &paths, optional_ptr<FileOpener> opener) {
+}
+
+shared_ptr<InputFile> FileSystem::OpenBlockFile(const string &path) {
+	return nullptr;
+}
+
+shared_ptr<InputFile> FileSystem::OpenInputFile(const string &path, MappedFileAccess access) {
+	if (auto blocks = OpenBlockFile(path)) {
+		return blocks;
+	}
+	auto mapping = MemoryMapFile(OpenFileInfo(path), FileFlags::FILE_FLAGS_READ, MMapOptions());
+	if (access != MappedFileAccess::NORMAL) {
+		mapping->Advise(access);
+	}
+	return make_shared_ptr<InputFile>(std::move(mapping));
+}
+
+FileWriter::~FileWriter() {
+}
+
+FileWriteHold::~FileWriteHold() {
+}
+
+void FileSystem::WriteHeld(FileHandle &handle, data_ptr_t buffer, idx_t nr_bytes, idx_t location, uint32_t crc32c,
+                           unique_ptr<FileWriteHold> hold) {
+	Write(handle, buffer, UnsafeNumericCast<int64_t>(nr_bytes), location);
+}
+
+unique_ptr<FileWriter> FileSystem::OpenFileWriter(const string &path, optional_ptr<FileOpener> opener) {
+	return make_uniq<HandleFileWriter>(
+	    OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW, opener));
+}
+
+void FileSystem::Compact(const vector<string> &paths) {
 }
 
 void FileSystem::AbortFileWrite(FileHandle &handle) {
@@ -882,6 +1025,13 @@ void FileHandle::Read(QueryContext context, void *buffer, idx_t nr_bytes, idx_t 
 	}
 }
 
+void FileHandle::ReadInPlace(QueryContext context, idx_t nr_bytes, idx_t location) {
+	file_system.ReadInPlace(*this, nr_bytes, location);
+	if (track_io && context.GetClientContext()) {
+		QueryProfiler::Get(*context.GetClientContext()).TrackBytesRead(nr_bytes, 0);
+	}
+}
+
 void FileHandle::Write(QueryContext context, void *buffer, idx_t nr_bytes, idx_t location) {
 	const bool track = track_io && context.GetClientContext();
 	const auto start = track ? TimePoint::Tick() : TimePoint();
@@ -966,6 +1116,10 @@ idx_t FileHandle::GetFileSize() {
 
 void FileHandle::Sync() {
 	file_system.FileSync(*this);
+}
+
+void FileHandle::HintWriteback(idx_t location, idx_t nr_bytes) {
+	file_system.HintWriteback(*this, location, nr_bytes);
 }
 
 void FileHandle::Truncate(int64_t new_size) {
