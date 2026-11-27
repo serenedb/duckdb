@@ -46,6 +46,7 @@ public:
 
 	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
 	int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
+	void ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) override;
 	void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
 	int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
 
@@ -70,7 +71,7 @@ public:
 	bool Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_bytes) override;
 	bool TryGetNetworkThroughput(FileHandle &handle, NetworkThroughputEstimate &result) override;
 	unique_ptr<FileHandle> OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle, bool write) override;
-	bool DirectoryExists(Context &context, const string &directory) override;
+	FileExistence TryDirectoryExists(Context &context, const string &directory, optional_ptr<ErrorData> error) override;
 	void CreateDirectory(Context &context, const string &directory) override;
 	bool CreateDirectoryExtended(Context &context, const string &directory,
 	                             const CreateDirectoryOptions &options) override;
@@ -79,7 +80,7 @@ public:
 	bool RemoveDirectoryExtended(Context &context, const string &directory,
 	                             const RemoveDirectoryOptions &options) override;
 	void MoveFile(Context &context, const string &source, const string &target) override;
-	bool FileExists(Context &context, const string &filename) override;
+	FileExistence TryFileExists(Context &context, const string &filename, optional_ptr<ErrorData> error) override;
 	bool IsPipe(Context &context, const string &filename) override;
 	void RemoveFile(Context &context, const string &filename) override;
 	bool TryRemoveFile(Context &context, const string &filename) override;
@@ -97,7 +98,8 @@ protected:
 	bool SupportsOpenFileExtended() const override;
 
 	bool ListFilesExtended(Context &context, const string &directory,
-	                       const std::function<void(OpenFileInfo &info)> &callback) override;
+	                       const std::function<void(OpenFileInfo &info)> &callback,
+	                       const ListFilesOptions &options) override;
 
 	bool SupportsListFilesExtended() const override;
 

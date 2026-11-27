@@ -7,6 +7,9 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache.hpp"
+
+#include <absl/cleanup/cleanup.h>
 
 namespace duckdb {
 
@@ -18,10 +21,17 @@ unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFl
 	return OpenFile(OpenFileInfo(path), flags);
 }
 
-unique_ptr<FileHandle> FileSystem::OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags) {
+unique_ptr<FileHandle> FileSystem::OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags_p) {
 	VerifyCanAccessFile(file.path);
 	if (IsDuckDBExtensionName(file.path)) {
-		VerifyCanAccessExtension(file.path, flags);
+		VerifyCanAccessExtension(file.path, flags_p);
+	}
+	auto flags = flags_p;
+	if (SharesCreatedFiles() && !flags.CreatePrivateFile()) {
+		flags |= FileFlags::FILE_FLAGS_SHARED;
+	}
+	if (flags.OpenForWriting()) {
+		FileChanged(file.path);
 	}
 	auto fixed_fs = GetFixedFileSystem();
 	if (fixed_fs) {
@@ -58,6 +68,48 @@ unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path,
 	return FindFileSystem(path.path).MemoryMapFile(GetContext(), path, flags, options);
 }
 
+shared_ptr<InputFile> FileSystem::OpenBlockFile(const string &path) {
+	VerifyCanAccessFile(path);
+	return FindFileSystem(path).OpenBlockFile(GetContext(), path);
+}
+
+shared_ptr<InputFile> FileSystem::OpenInputFile(const string &path, MappedFileAccess access) {
+	if (auto blocks = OpenBlockFile(path)) {
+		return blocks;
+	}
+	auto mapping = MemoryMapFile(OpenFileInfo(path), FileFlags::FILE_FLAGS_READ, MMapOptions());
+	if (access != MappedFileAccess::NORMAL) {
+		mapping->Advise(access);
+	}
+	return make_shared_ptr<InputFile>(std::move(mapping));
+}
+
+unique_ptr<FileWriter> FileSystem::OpenFileWriter(const string &path) {
+	VerifyCanAccessFile(path);
+	if (IsDuckDBExtensionName(path)) {
+		VerifyCanAccessExtension(path, FileFlags::FILE_FLAGS_WRITE);
+	}
+	FileChanged(path);
+	return FindFileSystem(path).OpenFileWriter(GetContext(), path);
+}
+
+void FileSystem::Compact(const vector<string> &paths) {
+	D_ASSERT(!paths.empty());
+	for (auto &path : paths) {
+		VerifyCanAccessFile(path);
+	}
+	FindFileSystem(paths[0]).Compact(GetContext(), paths);
+}
+
+FileExistence FileSystem::TryDirectoryExists(const string &directory, optional_ptr<ErrorData> error) {
+	try {
+		VerifyCanAccessDirectory(directory);
+		return FindFileSystem(directory).TryDirectoryExists(GetContext(), directory, error);
+	} catch (std::exception &ex) {
+		return BaseFileSystem::ClassifyExistenceFailure(ex, error);
+	}
+}
+
 bool FileSystem::DirectoryExists(const string &directory) {
 	VerifyCanAccessDirectory(directory);
 	return FindFileSystem(directory).DirectoryExists(GetContext(), directory);
@@ -67,7 +119,11 @@ void FileSystem::CreateDirectory(const string &directory) {
 	CreateDirectoryExtended(directory, {CreateDirectoryMode::SINGLE});
 }
 
-bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options) {
+bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options_p) {
+	auto options = options_p;
+	if (SharesCreatedFiles()) {
+		options.shared = true;
+	}
 	if (options.mode != CreateDirectoryMode::RECURSIVE) {
 		VerifyCanAccessDirectory(directory);
 		return FindFileSystem(directory).CreateDirectoryExtended(GetContext(), directory, options);
@@ -84,7 +140,7 @@ bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDi
 	}
 	bool target_created = false;
 	for (auto riter = directories.rbegin(); riter != directories.rend(); ++riter) {
-		auto created = CreateDirectoryExtended(*riter, {CreateDirectoryMode::SINGLE});
+		auto created = CreateDirectoryExtended(*riter, {CreateDirectoryMode::SINGLE, options.sync, options.shared});
 		if (*riter == directories.front()) {
 			target_created = created;
 		}
@@ -102,7 +158,9 @@ void FileSystem::RemoveDirectory(const string &directory) {
 
 bool FileSystem::RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options) {
 	VerifyCanAccessDirectory(directory);
-	return FindFileSystem(directory).RemoveDirectoryExtended(GetContext(), directory, options);
+	const auto removed = FindFileSystem(directory).RemoveDirectoryExtended(GetContext(), directory, options);
+	DirectoryRemoved(directory);
+	return removed;
 }
 
 void FileSystem::MoveFile(const string &source, const string &target) {
@@ -116,6 +174,27 @@ void FileSystem::MoveFile(const string &source, const string &target) {
 		    source, target);
 	}
 	FindFileSystem(source).MoveFile(GetContext(), source, target);
+	FileChanged(source);
+	FileChanged(target);
+}
+
+void FileSystem::CopyFile(const string &source, const string &target) {
+	VerifyCanAccessFile(source);
+	VerifyCanAccessFile(target);
+	if (IsDuckDBExtensionName(target)) {
+		VerifyCanAccessExtension(target, FileFlags::FILE_FLAGS_WRITE);
+	}
+	FindFileSystem(source).CopyFile(GetContext(), source, target);
+	FileChanged(target);
+}
+
+FileExistence FileSystem::TryFileExists(const string &filename, optional_ptr<ErrorData> error) {
+	try {
+		VerifyCanAccessFile(filename);
+		return FindFileSystem(filename).TryFileExists(GetContext(), filename, error);
+	} catch (std::exception &ex) {
+		return BaseFileSystem::ClassifyExistenceFailure(ex, error);
+	}
 }
 
 bool FileSystem::FileExists(const string &filename) {
@@ -135,21 +214,39 @@ bool FileSystem::IsPipe(const string &filename) {
 void FileSystem::RemoveFile(const string &filename) {
 	VerifyCanAccessFile(filename);
 	FindFileSystem(filename).RemoveFile(GetContext(), filename);
+	FileChanged(filename);
 }
 
 bool FileSystem::TryRemoveFile(const string &filename) {
 	VerifyCanAccessFile(filename);
-	return FindFileSystem(filename).TryRemoveFile(GetContext(), filename);
+	if (!FindFileSystem(filename).TryRemoveFile(GetContext(), filename)) {
+		return false;
+	}
+	FileChanged(filename);
+	return true;
 }
 
 void FileSystem::RemoveFiles(const vector<string> &filenames) {
-	reference_map_t<BaseFileSystem, vector<string>> files_by_fs;
-	for (const auto &filename : filenames) {
-		VerifyCanAccessFile(filename);
-		files_by_fs[FindFileSystem(filename)].push_back(filename);
-	}
+	auto files_by_fs = FilesByFileSystem(filenames);
+	// a removal that fails part way has removed some of the files: they changed either way
+	absl::Cleanup changed = [&] {
+		for (const auto &filename : filenames) {
+			FileChanged(filename);
+		}
+	};
 	for (auto &entry : files_by_fs) {
 		entry.first.get().RemoveFiles(GetContext(), entry.second);
+	}
+}
+
+void FileSystem::SyncDirectory(const string &directory) {
+	VerifyCanAccessDirectory(directory);
+	FindFileSystem(directory).SyncDirectory(GetContext(), directory);
+}
+
+void FileSystem::SyncFiles(const vector<string> &paths) {
+	for (auto &entry : FilesByFileSystem(paths)) {
+		entry.first.get().SyncFiles(GetContext(), entry.second);
 	}
 }
 
@@ -158,9 +255,10 @@ bool FileSystem::ListFiles(const string &directory, const std::function<void(con
 	return FindFileSystem(directory).ListFiles(GetContext(), directory, callback);
 }
 
-bool FileSystem::ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback) {
+bool FileSystem::ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
+                           const ListFilesOptions &options) {
 	VerifyCanAccessDirectory(directory);
-	return FindFileSystem(directory).ListFiles(GetContext(), directory, callback);
+	return FindFileSystem(directory).ListFiles(GetContext(), directory, callback, options);
 }
 
 vector<OpenFileInfo> FileSystem::Glob(const string &path) {
@@ -220,13 +318,6 @@ BaseFileSystem &FileSystem::FindFileSystem(const string &path) {
 	return GetFileSystem().FindFileSystem(GetContext(), path);
 }
 
-string FileSystem::JoinPath(const string &a, const string &path) {
-	// BaseFileSystem::JoinPath is not virtual, so any file system joins the same way
-	auto fixed_fs = GetFixedFileSystem();
-	auto &fs = fixed_fs ? *fixed_fs : GetFileSystem().GetDefaultFileSystem();
-	return fs.JoinPath(a, path);
-}
-
 BaseFileSystem &FileSystem::PathFileSystem(const string &path) const {
 	auto fixed_fs = GetFixedFileSystem();
 	if (fixed_fs) {
@@ -235,7 +326,19 @@ BaseFileSystem &FileSystem::PathFileSystem(const string &path) const {
 	return GetFileSystem().FindFileSystem(path);
 }
 
+reference_map_t<BaseFileSystem, vector<string>> FileSystem::FilesByFileSystem(const vector<string> &paths) {
+	reference_map_t<BaseFileSystem, vector<string>> files_by_fs;
+	for (const auto &path : paths) {
+		VerifyCanAccessFile(path);
+		files_by_fs[FindFileSystem(path)].push_back(path);
+	}
+	return files_by_fs;
+}
+
 void FileSystem::VerifyCanAccessFileInternal(const string &path, FileType type) {
+	if (!ChecksAccess()) {
+		return;
+	}
 	auto &context = GetContext();
 	auto &config = context.GetDatabase().config;
 	if (!config.CanAccessFile(context, path, type)) {
