@@ -39,6 +39,7 @@ blacklist = [
     "MatchKind",
     "MatchRecognizeScope",
     "RemoveDirectoryMode",
+    "FileExistence",
     "CopyOutputOwnership",
     "CopyOutputPublicationState",
     "PendingTaskCountMode",
@@ -91,6 +92,9 @@ blacklist = [
     # PEGRuleId is generated from the grammar and ships its own PEGRuleIdToString/PEGRuleIdFromString
     "PEGRuleId",
     "SyncState",
+    "ExternalFileCachePrefetch",
+    "MappedFileAccess",
+    "ReadAheadSteps",
 ]
 
 enum_util_header_file = os.path.join("..", "src", "include", "duckdb", "common", "enum_util.hpp")
@@ -150,6 +154,7 @@ overrides = {
         "DELETE_REQUEST": "DELETE",
         "POST_REQUEST": "POST",
         "OPTIONS_REQUEST": "OPTIONS",
+        "PATCH_REQUEST": "PATCH",
     },
     "CompressionType": {
         "COMPRESSION_AUTO": "AUTO",

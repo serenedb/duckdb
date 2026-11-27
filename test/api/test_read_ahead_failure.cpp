@@ -50,8 +50,8 @@ public:
 		return false;
 	}
 
-	bool FileExists(Context &context, const string &path) override {
-		return LocalFileSystem::FileExists(context, MapPath(path));
+	FileExistence TryFileExists(Context &context, const string &path, optional_ptr<ErrorData> error) override {
+		return LocalFileSystem::TryFileExists(context, MapPath(path), error);
 	}
 
 	vector<OpenFileInfo> Glob(Context &context, const string &path) override {
@@ -78,6 +78,9 @@ public:
 			}
 		}
 		LocalFileSystem::Read(handle, buffer, nr_bytes, location);
+	}
+	void ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) override {
+		BaseFileSystem::ReadScattered(handle, targets, location);
 	}
 
 	void DisableFailure() {
