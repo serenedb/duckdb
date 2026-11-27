@@ -47,7 +47,7 @@ public:
 	bound_parameter_map_t value_map;
 
 	case_insensitive_map_t<LogicalType> parameter_type_hints;
-	idx_t principal_role = DConstants::INVALID_INDEX;
+	idx_t current_role_id = DConstants::INVALID_INDEX;
 	idx_t security_version = 0;
 
 public:
