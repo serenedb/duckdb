@@ -890,7 +890,7 @@ void ClientContext::LogQueryInternal(ClientContextLock &, std::string_view query
 		try {
 			string log_path(DUCKDB_FORCE_QUERY_LOG);
 			client_data->log_query_writer = make_uniq<BufferedFileWriter>(
-			    FileSystem::GetFileSystem(*this), GetContext(), log_path, BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+			    FileSystem::GetFileSystem(*db), GetContext(), log_path, BufferedFileWriter::DEFAULT_OPEN_FLAGS);
 		} catch (...) {
 			return;
 		}
