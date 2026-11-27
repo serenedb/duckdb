@@ -31,6 +31,10 @@ public:
 		return context.GetContext();
 	}
 
+	bool SharesCreatedFiles() const override {
+		return true;
+	}
+
 	ClientContext &context;
 };
 

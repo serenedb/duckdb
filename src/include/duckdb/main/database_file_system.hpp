@@ -22,8 +22,23 @@ class DatabaseInstance;
 //! The file system of a database: bound to the database-wide context
 class DatabaseFileSystem : public FileSystem {
 public:
-	explicit DatabaseFileSystem(DatabaseInstance &db_p) : db(db_p), context(db_p.GetContext()) {
+	//! Without [checks_access_p], for the files the database keeps itself, which enable_external_access does not
+	//! restrict
+	DatabaseFileSystem(DatabaseInstance &db_p, bool checks_access_p)
+	    : db(db_p), context(db_p.GetContext()), checks_access(checks_access_p) {
 	}
+
+	//! A file on an object store or a web server, which is read through the external file cache
+	static bool IsRemote(std::string_view path);
+
+	//! A remote file opens in the external file cache, without asking the store for its metadata when the cache knows
+	//! a fresh version of it
+	shared_ptr<InputFile> OpenBlockFile(const string &path) override;
+	//! With the external file cache enabled, a remote file is uploaded through a writer that keeps the blocks it fills
+	//! in the cache for the file's readers
+	unique_ptr<FileWriter> OpenFileWriter(const string &path) override;
+	//! The remote files written through such writers whose upload has not completed
+	static PendingUploads GetPendingUploads();
 
 private:
 	VirtualFileSystem &GetFileSystem() const override {
@@ -32,9 +47,16 @@ private:
 	Context &GetContext() const override {
 		return context;
 	}
+	bool ChecksAccess() const override {
+		return checks_access;
+	}
+	//! Writing, moving or removing a remote file, or removing a directory it is in, drops its blocks from the cache
+	void FileChanged(const string &path) override;
+	void DirectoryRemoved(const string &directory) override;
 
 	DatabaseInstance &db;
 	Context &context;
+	const bool checks_access;
 };
 
 //! The local file system of a database: bound to the database-wide context
