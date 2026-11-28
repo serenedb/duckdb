@@ -19,7 +19,8 @@ unique_ptr<Expression> NotConjunctionSimplificationRule::Apply(LogicalOperator &
 	D_ASSERT(not_expr.GetChildren().size() == 1);
 
 	auto &child = not_expr.GetChildrenMutable()[0];
-	if (child->GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION) {
+	if (child->GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
+	    not_expr.GetRewriteGuard() == RewriteGuard::SCORED) {
 		return nullptr;
 	}
 
