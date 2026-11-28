@@ -10,6 +10,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
@@ -57,7 +58,7 @@ static void RequireGrantable(Binder &binder, const AlterPermissionsInfo &info, c
 	auto &context = binder.context;
 	auto &permissions = TargetPermissions(object.overload_oid, entry);
 	const auto owner = permissions.owner;
-	const bool checked = !role.MemberOf(owner);
+	const bool checked = !Check<AclMode::Own>(context, role, {entry, permissions});
 	vector<AclItem> defaults;
 	std::span<const AclItem> stored = permissions.acl;
 	if (checked && permissions.UsesDefaultAcl()) {
@@ -118,8 +119,8 @@ static void RequireGrantable(Binder &binder, const AlterPermissionsInfo &info, c
 		auto &column_name = column.name.get().GetIdentifierName();
 		const auto options = BestGrantor(info.grantors, owner, requested, stored, column.acl).options;
 		const LogicalIndex index(i);
-		if (options == AclMode::NoRights && !Check(context, role, entry, ACL_COLUMN_PRIVILEGES | AclMode::Any) &&
-		    !Check(context, role, PrivilegeTarget::Columns(entry, {&index, 1}), ACL_COLUMN_PRIVILEGES | AclMode::Any)) {
+		if (options == AclMode::NoRights && !Check<ACL_COLUMN_PRIVILEGES | AclMode::Any>(context, role, entry) &&
+		    !Check<ACL_COLUMN_PRIVILEGES | AclMode::Any>(context, role, PrivilegeTarget::Columns(entry, {&index, 1}))) {
 			throw PermissionException("permission denied for column \"%s\" of relation \"%s\"", column_name, name);
 		}
 		WarnUngranted(context, info, requested, options, requested == ACL_COLUMN_PRIVILEGES,
@@ -212,46 +213,58 @@ static void RefuseOwnedSequence(ClientContext &context, CatalogEntry &sequence) 
 	    StringUtil::Format("cannot change owner of sequence \"%s\"", name));
 }
 
-static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &role) {
+static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &role, std::string_view database) {
 	if (role.is_superuser) {
 		return {};
 	}
-	auto &snapshot = context.security.snapshot;
+	auto snapshot = context.security.SnapshotIn(database);
 	return snapshot ? snapshot->InheritedRoles(role.role) : vector<idx_t> {role.role};
 }
 
 static const RoleAccess &GrantingRole(Binder &binder, const AlterPermissionsInfo &info) {
 	auto &role = binder.CheckAs();
+	if (auto &roles = binder.context.security.snapshot; !role.IsSystem() && roles && !roles->Access(role.role)) {
+		throw CatalogException("role %llu was concurrently dropped", role.role);
+	}
 	if (info.granted_by.empty()) {
 		return role;
 	}
-	auto granted_by = binder.BindRole(info.granted_by)->oid;
-	if (!role.MemberOf(granted_by)) {
-		throw PermissionException("must be member of role \"%s\"", binder.RoleName(granted_by));
+	auto &granted_by = *binder.BindRole(info.granted_by);
+	if (!Check<AclMode::Usage>(binder.context, role, granted_by)) {
+		throw PermissionException("must be member of role \"%s\"", granted_by.name.GetIdentifierName());
 	}
-	return duckdb::Role(binder.context, granted_by);
+	auto &grantor = duckdb::Role(binder.context, granted_by.oid);
+	if (grantor.is_superuser && !role.is_superuser) {
+		throw BinderException(Exception::InitializeExtraInfo("FEATURE_NOT_SUPPORTED", optional_idx()),
+		                      "grantor must be current user");
+	}
+	return grantor;
 }
 
 static const RoleAccess &ResolveGrantors(Binder &binder, AlterPermissionsInfo &info) {
-	auto &context = binder.context;
 	for (auto &grantee : info.grantees) {
 		info.grantee_ids.push_back(GranteeId(binder, grantee));
 	}
 	auto &role = GrantingRole(binder, info);
-	info.grantors = GrantorRoles(context, role);
 	info.best_grantor = true;
 	SDB_IF_FAILURE("grant_first_grantor_with_an_option") {
 		info.best_grantor = false;
-		if (!role.is_superuser) {
-			info.grantors.assign(1, role.role);
-			info.grantors.insert(info.grantors.end(), role.closure.begin(), role.closure.end());
-		}
 	}
 	return role;
 }
 
-static void ResolveGrant(Binder &binder, const AlterPermissionsInfo &info, const RoleAccess &role,
-                         ObjectReference &object) {
+static vector<idx_t> ObjectGrantors(ClientContext &context, const AlterPermissionsInfo &info, const RoleAccess &role,
+                                    std::string_view database) {
+	if (info.best_grantor || role.is_superuser) {
+		return GrantorRoles(context, role, database);
+	}
+	auto &acting = context.security.AccessIn(role, database);
+	vector<idx_t> grantors {acting.role};
+	grantors.insert(grantors.end(), acting.closure.begin(), acting.closure.end());
+	return grantors;
+}
+
+static void ResolveGrant(Binder &binder, AlterPermissionsInfo &info, const RoleAccess &role, ObjectReference &object) {
 	auto &target = *ResolvePermissionsTarget(binder, info, object, AclMode::NoRights);
 	Binder::RefuseSystemTablespace(target);
 	if (target.internal) {
@@ -262,6 +275,14 @@ static void ResolveGrant(Binder &binder, const AlterPermissionsInfo &info, const
 		throw PermissionException("permission denied for %s %s", ObjectKindOf(object.type).noun,
 		                          target.name.GetIdentifierName());
 	}
+	auto &database = ObjectKindOf(target.type).container == ObjectContainer::CLUSTER
+	                     ? ClientData::Get(binder.context).default_database
+	                     : target.ParentCatalog().GetName();
+	auto grantors = ObjectGrantors(binder.context, info, role, database.GetIdentifierName());
+	if (&object != &info.objects.front() && grantors != info.grantors) {
+		throw NotImplementedException("GRANT and REVOKE cannot name objects of databases with different grantors");
+	}
+	info.grantors = std::move(grantors);
 	RequireGrantable(binder, info, object, role, target);
 }
 
@@ -276,19 +297,17 @@ static void RequireNewOwner(Binder &binder, CatalogEntry &entry, const RoleEntry
 		entry.ParentCatalog().RequireSubscription(context, role, entry, nullptr);
 	}
 	if (!reassigned_schemas) {
-		Check(context, role, new_owner, AclMode::SetRole).Require();
+		Check<AclMode::SetRole>(context, role, new_owner).Require();
 	}
 	const auto container = ObjectKindOf(entry.type).container;
 	if (entry.type == CatalogType::DATABASE_ENTRY) {
-		if (!role.Has(RoleOption::CreateDb)) {
-			throw PermissionException("permission denied to change owner of database");
-		}
+		Check<StatementRule::AlterDatabaseOwner>(role).Require();
 	} else if (entry.type == CatalogType::FOREIGN_SERVER_ENTRY) {
 		auto &wrapper =
 		    Catalog::GetEntry(context, CatalogType::FOREIGN_DATA_WRAPPER_ENTRY,
 		                      QualifiedName(entry.ParentCatalog().GetName(), Identifier(),
 		                                    Identifier(entry.GetInfo()->Cast<CreateForeignServerInfo>().fdw_name)));
-		Check(context, duckdb::Role(binder.context, new_owner.oid), wrapper, AclMode::Usage).Require();
+		Check<AclMode::Usage>(context, duckdb::Role(binder.context, new_owner.oid), wrapper).Require();
 	} else if (container == ObjectContainer::DATABASE) {
 		binder.EntryRetriever().GetEntry(EntryLookupInfo(CatalogType::DATABASE_ENTRY,
 		                                                 QualifiedName(entry.ParentCatalog().GetName()),
@@ -299,7 +318,7 @@ static void RequireNewOwner(Binder &binder, CatalogEntry &entry, const RoleEntry
 	            (!Catalog::InRelationNamespace(entry.type) && entry.type != CatalogType::TYPE_ENTRY))) {
 		auto &schema = entry.ParentSchema(context);
 		if ((!reassigned_schemas || !reassigned_schemas->count(schema.oid)) &&
-		    !Check(context, duckdb::Role(binder.context, new_owner.oid), schema, AclMode::Create)) {
+		    !Check<AclMode::Create>(context, duckdb::Role(binder.context, new_owner.oid), schema)) {
 			throw PermissionException("permission denied for schema %s", schema.name.GetIdentifierName());
 		}
 	}
@@ -324,7 +343,7 @@ static bool ResolveOwner(Binder &binder, AlterPermissionsInfo &info, ObjectRefer
 		RefuseOwnedSequence(context, entry);
 	}
 	if (!Catalog::InRelationNamespace(entry.type)) {
-		Check(context, role, {entry, permissions}, AclMode::Own).Require();
+		Check<AclMode::Own>(context, role, {entry, permissions}).Require();
 	}
 	RequireNewOwner(binder, entry, new_owner, nullptr);
 	return true;
@@ -336,7 +355,10 @@ static void ResolveDefaultPrivileges(Binder &binder, AlterPermissionsInfo &info)
 		info.grantee_ids.push_back(GranteeId(binder, grantee));
 	}
 	const auto add_role = [&](idx_t role) {
-		if (!binder.CheckAs().MemberOf(role)) {
+		if (auto &roles = context.security.snapshot; roles && !roles->Access(role)) {
+			throw CatalogException("role %llu was concurrently dropped", role);
+		}
+		if (!Check<AclMode::Usage>(context, binder.CheckAs(), PrivilegeTarget::Role(role))) {
 			throw PermissionException("permission denied to change default privileges");
 		}
 		info.target_roles.push_back(role);
@@ -364,14 +386,14 @@ static void ResolveDefaultPrivileges(Binder &binder, AlterPermissionsInfo &info)
 static vector<idx_t> ResolveOwnedRoles(Binder &binder, const vector<RoleSpec> &names, const string &action) {
 	vector<idx_t> result;
 	for (auto &name : names) {
-		auto role = binder.BindRole(name)->oid;
-		if (!binder.CheckAs().MemberOf(role)) {
+		auto &role = *binder.BindRole(name);
+		if (!Check<AclMode::Usage>(binder.context, binder.CheckAs(), role)) {
 			throw PermissionException::WithDetail(
 			    StringUtil::Format("Only roles with privileges of role \"%s\" may %s objects owned by it.",
-			                       binder.RoleName(role), action),
+			                       role.name.GetIdentifierName(), action),
 			    "permission denied to %s objects", action);
 		}
-		result.push_back(role);
+		result.push_back(role.oid);
 	}
 	return result;
 }
@@ -400,36 +422,27 @@ static void ListReassigned(Binder &binder, AlterOwnedInfo &info, const RoleEntry
 		     .type = entry.type,
 		     .overload_oid = overload});
 	};
-	auto &catalog = Catalog::GetCatalog(context, DatabaseManager::GetDefaultDatabase(context));
-	const auto transaction = catalog.GetCatalogTransaction(context);
-	catalog.ScanOwned(transaction, [&](CatalogEntry &entry) {
-		if (entry.type != CatalogType::MACRO_ENTRY && entry.type != CatalogType::TABLE_MACRO_ENTRY) {
-			if (reassigned(entry.permissions.owner)) {
-				add(transaction, entry, 0);
-			}
-			return;
-		}
-		auto &macro = entry.Cast<MacroCatalogEntry>();
-		for (auto &overload : macro.macros) {
-			if (reassigned(macro.OverloadPermissions(*overload).owner)) {
-				add(transaction, entry, macro.OverloadOid(*overload));
-			}
-		}
-	});
-	auto &system = Catalog::GetSystemCatalog(context);
-	const auto system_transaction = system.GetCatalogTransaction(context);
-	system.ScanOwned(system_transaction, [&](CatalogEntry &entry) {
-		if (reassigned(entry.permissions.owner)) {
-			add(system_transaction, entry, 0);
-		}
-	});
+	const auto scan = [&](Catalog &catalog) {
+		const auto transaction = catalog.GetCatalogTransaction(context);
+		catalog.ScanOwned(transaction, [&](CatalogEntry &entry) {
+			AnyRoleReference(entry, [&](const RoleReference &reference) {
+				if (reference.use == RoleUse::Owner && !reference.default_acl && reassigned(reference.role)) {
+					add(transaction, entry, reference.overload_oid);
+				}
+				return false;
+			});
+		});
+	};
+	scan(Catalog::GetCatalog(context, DatabaseManager::GetDefaultDatabase(context)));
+	scan(Catalog::GetSystemCatalog(context));
 }
 
 void Binder::ResolveOwned(AlterOwnedInfo &info) {
 	const bool drop = info.new_owner.empty();
 	info.role_ids = ResolveOwnedRoles(*this, info.roles, drop ? "drop" : "reassign");
 	if (drop) {
-		info.grantors = GrantorRoles(context, CheckAs());
+		info.grantors =
+		    GrantorRoles(context, CheckAs(), DatabaseManager::GetDefaultDatabase(context).GetIdentifierName());
 		RefuseBootstrapRole(*this, info.role_ids, "drop objects");
 		return;
 	}
