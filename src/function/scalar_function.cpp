@@ -12,10 +12,6 @@ const RoleAccess &BindScalarFunctionInput::Role() const {
 	return binder ? binder->Role() : duckdb::Role(GetClientContext());
 }
 
-optional_idx BindScalarFunctionInput::BoundRole() const {
-	return binder ? binder->BoundRole() : optional_idx();
-}
-
 unique_ptr<Expression> BucketRewrite::UnbucketCore(unique_ptr<Expression> bucket) const {
 	return Unbucket(std::move(bucket));
 }

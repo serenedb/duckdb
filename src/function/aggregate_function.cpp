@@ -196,10 +196,6 @@ const RoleAccess &BindAggregateFunctionInput::Role() const {
 	return binder ? binder->Role() : duckdb::Role(GetClientContext());
 }
 
-optional_idx BindAggregateFunctionInput::BoundRole() const {
-	return binder ? binder->BoundRole() : optional_idx();
-}
-
 BindAggregateFunctionInput::BindAggregateFunctionInput(ClientContext &context_p,
                                                        BoundAggregateFunction &bound_function_p,
                                                        vector<unique_ptr<Expression>> &arguments_p)
