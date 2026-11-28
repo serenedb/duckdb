@@ -64,13 +64,14 @@ struct Membership {
 struct RoleAccess {
 	idx_t role = 0;
 	RoleOption options = RoleOption::None;
-	RoleCapability capabilities = RoleCapability::None;
 	bool is_superuser = false;
 	bool owns_builtins = false;
+	RoleCapability predefined = RoleCapability::None;
 	std::span<const uint64_t> closure_filter;
 	std::span<const idx_t> closure;
 	std::span<const idx_t> settable;
 	std::span<const idx_t> administered;
+	std::span<const idx_t> memberships;
 
 	DUCKDB_API static const RoleAccess &System();
 	bool IsSystem() const {
@@ -79,10 +80,10 @@ struct RoleAccess {
 	bool Has(RoleOption option) const {
 		return HasOption(options, option);
 	}
-	bool Has(RoleCapability capability) const {
-		return is_superuser || (capabilities & capability) == capability;
-	}
 	bool Uses(idx_t other) const;
+	bool Uses(RoleCapability roles) const {
+		return (predefined & roles) != RoleCapability::None;
+	}
 	bool MemberOf(idx_t other) const {
 		return is_superuser || Uses(other);
 	}
@@ -90,7 +91,10 @@ struct RoleAccess {
 	bool AdminOf(idx_t other) const {
 		return absl::c_binary_search(administered, other);
 	}
-	AclMode CapabilityModes(CatalogType type) const;
+	bool BelongsTo(idx_t other) const {
+		return other == role || absl::c_binary_search(memberships, other);
+	}
+	AclMode PredefinedRoleModes(CatalogType type) const;
 	bool Can(CatalogType type, std::span<const AclItem> acl, AclMode need) const;
 	bool Can(CatalogType type, const Permissions &permissions, AclMode need) const;
 	bool CanAny(CatalogType type, const Permissions &permissions, AclMode need) const;
@@ -98,51 +102,47 @@ struct RoleAccess {
 	AclMode GrantableModes(std::span<const AclItem> acl) const;
 };
 
-struct RoleMemberships {
-	vector<idx_t> members;
-
-	bool IsMember(idx_t role) const {
-		return absl::c_binary_search(members, role);
-	}
-};
-
 class SecuritySnapshot {
 public:
 	struct Role {
 		idx_t role = 0;
 		RoleOption options = RoleOption::None;
-		RoleCapability capabilities = RoleCapability::None;
 		vector<idx_t> closure;
 		vector<idx_t> settable;
 		vector<idx_t> administered;
+		vector<idx_t> memberships;
 	};
 	struct Node {
 		string name;
 		RoleOption options = RoleOption::None;
-		RoleCapability capabilities = RoleCapability::None;
 		vector<Membership> member_of;
 	};
 
 	SecuritySnapshot(unordered_map<idx_t, Node> nodes, unordered_map<string, idx_t> database_owners);
+	SecuritySnapshot(const SecuritySnapshot &base, idx_t owner);
 	~SecuritySnapshot();
 
 	SecuritySnapshot(const SecuritySnapshot &) = delete;
 	SecuritySnapshot &operator=(const SecuritySnapshot &) = delete;
 
 	DUCKDB_API static shared_ptr<const SecuritySnapshot> Build(Catalog &catalog, CatalogTransaction transaction);
-	shared_ptr<const SecuritySnapshot> ForDatabase(const Identifier &database) const;
+	optional_ptr<const SecuritySnapshot> InDatabase(std::string_view database) const;
 
 	optional_ptr<const RoleAccess> Access(idx_t role) const;
 	optional_ptr<const Node> Find(idx_t role) const;
 	optional_idx FindByName(std::string_view name) const;
 	std::string_view NameOf(idx_t role) const;
-	RoleMemberships MembershipsOf(idx_t role) const;
 	vector<idx_t> InheritedRoles(idx_t role) const;
 	optional_idx BestAdmin(idx_t member, idx_t role) const;
 
 	const idx_t version;
 
 private:
+	vector<idx_t> Reachable(idx_t role, bool Membership::*option) const;
+	Role Compute(idx_t role) const;
+	void Install(vector<Role> roles_p);
+
+	optional_ptr<const SecuritySnapshot> base;
 	vector<idx_t> arena;
 	vector<RoleAccess> roles;
 	unordered_map<idx_t, Node> nodes;
@@ -165,6 +165,8 @@ public:
 	}
 	DUCKDB_API void SetCurrentRole(ClientContext &context, idx_t role);
 	DUCKDB_API void Refresh(ClientContext &context);
+	DUCKDB_API optional_ptr<const SecuritySnapshot> SnapshotIn(std::string_view database) const;
+	DUCKDB_API const RoleAccess &AccessIn(const RoleAccess &role, std::string_view database) const;
 
 private:
 	void Install(ClientContext &context, shared_ptr<const SecuritySnapshot> installed);
