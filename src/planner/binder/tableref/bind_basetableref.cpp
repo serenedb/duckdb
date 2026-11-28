@@ -334,14 +334,14 @@ BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use, AclMode target) 
 		auto view_binder = Binder::CreateBinder(context, this, BinderType::VIEW_BINDER);
 		view_binder->SetCanContainNulls(true);
 		if (!role.IsSystem() && owner != 0 && use == TableRefUse::UTILITY_TARGET) {
-			view_binder->BindAsFunctionBody(duckdb::Role(context, owner));
+			view_binder->BindAsFunctionBody(duckdb::Role(context, owner, view_catalog_entry));
 			view_binder->BindStoredDefinition();
 			view_binder->acting.security_definer = true;
 			view_binder->acting.restricted = true;
 		} else if (!role.IsSystem() && view_catalog_entry.security_invoker) {
 			view_binder->acting.privileges = &Role();
 		} else if (!role.IsSystem() && owner != 0) {
-			view_binder->acting.privileges = &duckdb::Role(context, owner);
+			view_binder->acting.privileges = &duckdb::Role(context, owner, view_catalog_entry);
 		}
 
 		// The view may contain CTEs, but maybe only in the cte_map, so we need create CTE nodes for them

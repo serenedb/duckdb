@@ -1276,14 +1276,21 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 enum class SchemaAccess : uint8_t { USABLE, HIDDEN, NO_USAGE };
 
 static SchemaAccess RestrictToRole(CatalogEntryRetriever &retriever, CatalogEntryLookup &result) {
-	if (result.schema && !retriever.Shows(*result.schema)) {
+	if (!result.schema) {
+		if (result.Found() && !retriever.Shows(*result.entry)) {
+			result.entry = nullptr;
+		}
+		return SchemaAccess::USABLE;
+	}
+	const auto view = retriever.View(*result.schema);
+	if (!view.shown) {
 		result = CatalogEntryLookup();
 		return SchemaAccess::HIDDEN;
 	}
-	if (result.schema && !Check(retriever.GetContext(), retriever.CheckAs(), *result.schema, AclMode::Usage)) {
+	if (!Check(retriever.GetContext(), retriever.LookupRole(), *result.schema, AclMode::Usage)) {
 		return SchemaAccess::NO_USAGE;
 	}
-	if (result.Found() && !retriever.Shows(*result.entry)) {
+	if (result.Found() && !retriever.Shows(*result.entry, view)) {
 		result.entry = nullptr;
 	}
 	return SchemaAccess::USABLE;
@@ -1314,7 +1321,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 	// resolve the catalog by name, so it is safe to use in contexts where the catalog is not yet registered (e.g. WAL
 	// replay).
 	auto &context = retriever.GetContext();
-	auto &role = retriever.CheckAs();
+	auto &role = retriever.LookupRole();
 	auto &schema = lookup_info.GetSchema();
 	reference_set_t<SchemaCatalogEntry> schemas;
 	if (IsInvalidSchema(schema)) {
@@ -1505,7 +1512,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
                                            const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found,
                                            bool allow_default_lookup) {
 	auto &context = retriever.GetContext();
-	auto &role = retriever.CheckAs();
+	auto &role = retriever.LookupRole();
 	reference_set_t<SchemaCatalogEntry> schemas;
 	bool all_errors = true;
 	ErrorData error_data;
@@ -2013,8 +2020,9 @@ void Catalog::ScanListedEntries(const CatalogEntryRetriever &retriever, SchemaCa
 		                  ex);
 		return;
 	}
+	const auto view = retriever.View(schema);
 	for (auto &entry : entries) {
-		if (!retriever.Shows(entry.get())) {
+		if (!retriever.Shows(entry.get(), view)) {
 			continue;
 		}
 		try {

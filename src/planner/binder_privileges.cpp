@@ -148,8 +148,8 @@ shared_ptr<const vector<CatalogSearchEntry>> Binder::BoundSearchPath() const {
 	return shared_ptr<const vector<CatalogSearchEntry>>(path, &path->GetSetPaths());
 }
 
-const RoleAccess &Binder::FunctionBodyRole(optional_idx owner) {
-	return owner.IsValid() ? duckdb::Role(context, owner.GetIndex()) : Role();
+const RoleAccess &Binder::FunctionBodyRole(optional_idx owner, const CatalogEntry &routine) {
+	return owner.IsValid() ? duckdb::Role(context, owner.GetIndex(), routine) : Role();
 }
 
 void Binder::BindAsFunctionBody(const RoleAccess &role) {

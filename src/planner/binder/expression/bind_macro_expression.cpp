@@ -1589,7 +1589,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 	}
 	optional_ptr<const RoleAccess> role;
 	if (owned && use && !call_modifiers && !duckdb::Role(context).IsSystem()) {
-		role = &binder.FunctionBodyRole(owner);
+		role = &binder.FunctionBodyRole(owner, macro_func);
 		if (role.get() == &binder.CheckAs() && role.get() == &binder.Role() && !(owner.IsValid() && use->is_volatile)) {
 			role = nullptr;
 		}
