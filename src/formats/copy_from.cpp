@@ -64,7 +64,7 @@ unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFu
 	if (!options.foreign.empty() || (format == CopyFormat::CSV && input.info.is_format_auto_detected)) {
 		auto info = input.info.Copy();
 		DuckDBDefaults(*info);
-		CopyFromFunctionBindInput duckdb_input(*info, input.tf);
+		CopyFromFunctionBindInput duckdb_input(*info, input.tf, input.table);
 		return TableFunctionMultiFileWrapper::MultiFileBindCopy(context, duckdb_input, expected_names, expected_types);
 	}
 	CheckCopyFormatOptions(options, true);

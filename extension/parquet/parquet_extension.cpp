@@ -942,7 +942,7 @@ static unique_ptr<FunctionData> ParquetCopyFromBind(ClientContext &context, Copy
                                                     vector<LogicalType> &expected_types) {
 	auto info = input.info.Copy();
 	TakeBlockCompressionOptions(info->options, PARQUET_BLOCK_CODECS, "Parquet");
-	CopyFromFunctionBindInput read_input(*info, input.tf);
+	CopyFromFunctionBindInput read_input(*info, input.tf, input.table);
 	return TableFunctionMultiFileWrapper::MultiFileBindCopyWith(context, read_input, expected_names, expected_types,
 	                                                            ParquetScanFunction::GetSingleFileFunction(),
 	                                                            ParquetScanFunction::GetMultiFileSettings());

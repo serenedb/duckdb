@@ -864,7 +864,7 @@ unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopyRules(C
 	interface->copy_rules = std::move(rules);
 	auto parsed = input.info.Copy();
 	parsed->options.clear();
-	CopyFromFunctionBindInput parsed_input(*parsed, input.tf);
+	CopyFromFunctionBindInput parsed_input(*parsed, input.tf, input.table);
 	return TableFunctionMultiFileFunction::MultiFileBindCopyInterface(context, parsed_input, expected_names,
 	                                                                  expected_types, std::move(interface));
 }
