@@ -181,7 +181,8 @@ SourceResultType PhysicalReset::GetDataInternal(ExecutionContext &context, DataC
 	return SourceResultType::FINISHED;
 }
 
-void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name, SetScope scope) {
+void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name, SetScope scope,
+                                  optional_ptr<const RoleAccess> check_as) {
 	auto &config = DBConfig::GetConfig(context);
 
 	// Single-target RESET: the handler call moved inside ResetOption /
@@ -189,6 +190,9 @@ void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name
 	auto option = DBConfig::GetOptionByName(name);
 	if (option) {
 		const auto variable_scope = PhysicalSet::GetSettingScope(*option, scope);
+		if (check_as) {
+			Settings::CheckChange(*check_as, name, option->access, variable_scope);
+		}
 		ResetOption(context, config, *option, name.GetIdentifierName().c_str(), variable_scope);
 		return;
 	}
@@ -204,6 +208,9 @@ void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name
 		}
 	}
 	const auto variable_scope = PhysicalSet::GetSettingScope(extension_option, scope);
+	if (check_as) {
+		Settings::CheckChange(*check_as, name, extension_option.access, variable_scope);
+	}
 	ResetExtensionVariable(context, config, name, extension_option, variable_scope);
 }
 
