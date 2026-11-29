@@ -552,7 +552,7 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
 	while (true) {
 		if (!lstate.scanning) {
-			if (lstate.claimed_externally || gstate.scan->ranges->Park(input)) {
+			if (lstate.claimed_externally) {
 				return;
 			}
 			if (!ClaimNextPart(gstate, lstate)) {
