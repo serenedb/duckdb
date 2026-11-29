@@ -21,6 +21,8 @@
 
 namespace duckdb {
 
+struct TableFunctionInput;
+
 class RowBuffer {
 public:
 	virtual ~RowBuffer() = default;
@@ -189,7 +191,7 @@ public:
 		return intake;
 	}
 	void FoundEnd(idx_t end);
-	bool Park(const InterruptState &state);
+	bool Park(TableFunctionInput &input);
 	idx_t RangeBegin(idx_t range, idx_t size_p) const {
 		return MinValue(Bound(range), size_p);
 	}

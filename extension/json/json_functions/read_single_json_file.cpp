@@ -238,7 +238,7 @@ static void ReadSingleJSONFileFunction(ClientContext &context, TableFunctionInpu
 	auto &target = projected ? lstate.all_columns : output;
 	while (true) {
 		if (!lstate.scan.Claimed()) {
-			if (lstate.claimed_externally || !lstate.scan.Claim()) {
+			if (lstate.claimed_externally || lstate.scan.Park(input) || !lstate.scan.Claim()) {
 				return;
 			}
 		}

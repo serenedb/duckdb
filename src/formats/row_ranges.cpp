@@ -4,6 +4,7 @@
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/formats/csv_simd.hpp"
+#include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "simdutf.h"
 
@@ -304,13 +305,20 @@ void RowRanges::FoundEnd(idx_t end) {
 	}
 }
 
-bool RowRanges::Park(const InterruptState &state) {
-	const absl::MutexLock guard(&lock);
-	if (!intake || failed || size.load(std::memory_order_relaxed) != NumericLimits<idx_t>::Maximum() ||
-	    next_range <= reading) {
+bool RowRanges::Park(TableFunctionInput &input) {
+	if (!stream || !source.Live() || !input.interrupt_state ||
+	    input.results_execution_mode != AsyncResultsExecutionMode::TASK_EXECUTOR) {
 		return false;
 	}
-	parked.push_back(state);
+	{
+		const absl::MutexLock guard(&lock);
+		if (!intake || failed || size.load(std::memory_order_relaxed) != NumericLimits<idx_t>::Maximum() ||
+		    next_range <= reading) {
+			return false;
+		}
+		parked.push_back(*input.interrupt_state);
+	}
+	input.async_result = AsyncResultType::BLOCKED;
 	return true;
 }
 
