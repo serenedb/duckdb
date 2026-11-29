@@ -773,6 +773,10 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			chunk_decoded = 0;
 			held = nullptr;
 			chunk_open = true;
+			sniff_checking.resize(sniff_columns.size());
+			for (idx_t i = 0; i < sniff_columns.size(); i++) {
+				sniff_checking[i] = sniff_columns[i].decode == CsvSniffDecode::CHECK;
+			}
 		}
 		const auto result = reader.Advance(chunk_rows + 1);
 		if (result == RowReadResult::ROWS) {
@@ -800,6 +804,9 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 				continue;
 			}
 			return false;
+		}
+		if (!sniff_columns.empty()) {
+			FinishSniffChunk(chunk_decoded, max_rows, output);
 		}
 		LeanRowNumbers(chunk_decoded, output);
 		if (!global.filters.empty()) {
@@ -1370,7 +1377,8 @@ void CsvScan::Filter(idx_t count, DataChunk &output) {
 	}
 }
 
-LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only) const {
+LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only,
+                                  const RowBytes &window) const {
 	const idx_t columns = global.num_columns;
 	LeanSource source;
 	source.first = first;
@@ -1385,12 +1393,12 @@ LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool
 	}
 	source.ends = fields.ends + column.file_column;
 	source.stride = columns;
-	source.data = bytes->data;
-	source.limit = bytes->data + bytes->size;
-	source.shift = cursor.anchor - bytes->offset;
+	source.data = window.data;
+	source.limit = window.data + window.size;
+	source.shift = cursor.anchor - window.offset;
 	source.quote = grammar.quote;
 	source.escape_probe = grammar.EscapeProbe();
-	source.open_end = OpenFieldEnd();
+	source.open_end = &window == bytes.get() ? OpenFieldEnd() : DConstants::INVALID_INDEX;
 	source.unquoted_escape = grammar.unquoted_escape ? grammar.escape : '\0';
 	source.quotes = cursor.quotes;
 	source.doubled = cursor.doubled;
@@ -1425,22 +1433,22 @@ bool CsvScan::LeanRawFilter(idx_t count) {
 			continue;
 		}
 		applied = true;
-		LeanRawPredicates(LeanSourceFor(global.columns[filter.column], 0, false), count, filter.raw,
+		LeanRawPredicates(LeanSourceFor(global.columns[filter.column], 0, false, *bytes), count, filter.raw,
 		                  filter.contains.get(), selected);
 	}
 	return applied;
 }
 
 void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataChunk &output, bool selected_only,
-                               bool utf8_valid, bool hold) {
+                               bool utf8_valid, const shared_ptr<RowBytes> &window, bool hold) {
 	auto &column = global.columns[column_idx];
 	auto &vector = Target(column_idx, output);
-	const auto source = LeanSourceFor(column, first, selected_only);
+	const auto source = LeanSourceFor(column, first, selected_only, *window);
 	const bool force = column.force_not_null;
 	retry.clear();
 	if (column.parse_type.id() == LogicalTypeId::VARCHAR) {
 		if (hold) {
-			StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(bytes));
+			StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(window));
 		}
 		LeanStrings(source, count, column, column.validate_utf8 && !utf8_valid, grammar, vector, retry);
 	} else if (!LeanDecodes(column.parse_type) || options.thousands_separator != '\0') {
@@ -1824,7 +1832,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 	const bool raw = late && LeanRawFilter(count);
 	for (idx_t i = 0; i < global.columns.size(); i++) {
 		if (!late || global.filtered[i]) {
-			DecodeLeanColumn(i, 0, count, output, raw, utf8_valid, true);
+			DecodeLeanColumn(i, 0, count, output, raw, utf8_valid, bytes, true);
 		}
 	}
 	if (late) {
@@ -1833,7 +1841,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 		Filter(count, output);
 		for (idx_t i = 0; i < global.columns.size(); i++) {
 			if (!global.filtered[i]) {
-				DecodeLeanColumn(i, 0, count, output, true, utf8_valid, true);
+				DecodeLeanColumn(i, 0, count, output, true, utf8_valid, bytes, true);
 			}
 		}
 	}
@@ -1860,8 +1868,14 @@ void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 	                                  cursor.anchor + (fields.ends[(first + count) * columns - 1] & ROW_FIELD_MASK));
 	const bool hold = bytes.get() != held;
 	ClearRowState(first, count);
+	const bool sniff = !sniff_columns.empty();
+	if (sniff && (sniff_batches.empty() || sniff_batches.back().second != bytes)) {
+		sniff_batches.emplace_back(first, bytes);
+	}
 	for (idx_t i = 0; i < global.columns.size(); i++) {
-		DecodeLeanColumn(i, first, count, output, false, utf8_valid, hold);
+		if (!sniff || SniffDecodes(i, first, count, utf8_valid, output)) {
+			DecodeLeanColumn(i, first, count, output, false, utf8_valid, bytes, hold);
+		}
 	}
 	held = bytes.get();
 	if (global.copy) {
@@ -1890,6 +1904,78 @@ void CsvScan::FinishLeanChunk(idx_t count, DataChunk &output) {
 		output.SetChildCardinality(kept);
 	}
 	rows_failed = false;
+}
+
+void CsvScan::SniffColumns(vector<CsvSniffColumn> columns, const ValueParseContext &context) {
+	D_ASSERT(columns.size() == global.columns.size());
+	sniff_checking.assign(columns.size(), false);
+	sniff_scratch.resize(columns.size());
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto &column = columns[i];
+		if (column.decode != CsvSniffDecode::CHECK) {
+			continue;
+		}
+		if (global.columns[i].force_not_null) {
+			column.decode = CsvSniffDecode::STRINGS;
+			continue;
+		}
+		if (!sniff_scratch[i] || sniff_scratch[i]->GetType() != column.type) {
+			sniff_scratch[i] = make_uniq<Vector>(column.type, STANDARD_VECTOR_SIZE);
+		}
+	}
+	sniff_columns = std::move(columns);
+	sniff_context = context;
+}
+
+bool CsvScan::SniffDecodes(idx_t column, idx_t first, idx_t count, bool utf8_valid, DataChunk &output) {
+	if (sniff_columns[column].decode == CsvSniffDecode::SKIP) {
+		return !utf8_valid;
+	}
+	if (!sniff_checking[column]) {
+		return true;
+	}
+	if (utf8_valid) {
+		const auto source = LeanSourceFor(global.columns[column], first, false, *bytes);
+		auto context = sniff_context;
+		context.limit = source.limit;
+		retry.clear();
+		auto &scratch = *sniff_scratch[column];
+		WithValueParser(sniff_columns[column].type, context, [&](auto parsed, auto parse) {
+			LeanValues<typename decltype(parsed)::type>(source, count, false, scratch, parse, retry);
+			return true;
+		});
+		if (retry.empty()) {
+			return false;
+		}
+	}
+	sniff_checking[column] = false;
+	SniffStrings(column, first, output);
+	return true;
+}
+
+void CsvScan::SniffStrings(idx_t column, idx_t end, DataChunk &output) {
+	for (idx_t i = 0; i < sniff_batches.size() && sniff_batches[i].first < end; i++) {
+		const idx_t from = sniff_batches[i].first;
+		const idx_t to = i + 1 < sniff_batches.size() ? MinValue(sniff_batches[i + 1].first, end) : end;
+		DecodeLeanColumn(column, from, to - from, output, false, true, sniff_batches[i].second, true);
+	}
+}
+
+void CsvScan::FinishSniffChunk(idx_t count, idx_t max_rows, DataChunk &output) {
+	for (idx_t i = 0; i < sniff_columns.size(); i++) {
+		auto &column = sniff_columns[i];
+		if (column.decode == CsvSniffDecode::CHECK && count < max_rows) {
+			if (sniff_checking[i]) {
+				SniffStrings(i, count, output);
+			}
+			column.decode = CsvSniffDecode::STRINGS;
+			continue;
+		}
+		if (sniff_checking[i] || column.decode == CsvSniffDecode::SKIP) {
+			FlatVector::ValidityMutable(Target(i, output)).SetAllInvalid(count);
+		}
+	}
+	sniff_batches.clear();
 }
 
 bool CsvScan::Scan(DataChunk &output, idx_t max_rows) {

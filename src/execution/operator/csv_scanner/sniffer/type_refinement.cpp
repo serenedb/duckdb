@@ -18,6 +18,9 @@ void CSVSniffer::RefineTypes() {
 		// return all types varchar
 		return;
 	}
+	const char thousands_separator = sniffing_state_machine.options.thousands_separator;
+	const auto context =
+	    StrictParseContext(sniffing_state_machine.dialect_options, sniffing_state_machine.options.decimal_separator[0]);
 	for (idx_t i = 1; i < sniffing_state_machine.options.sample_size_chunks; i++) {
 		bool finished_file = best_candidate->FinishedFile();
 		if (finished_file) {
@@ -30,9 +33,23 @@ void CSVSniffer::RefineTypes() {
 			}
 			return;
 		}
+		vector<CsvSniffColumn> columns(best_candidate->ToChunk().ColumnCount());
+		for (idx_t col = 0; col < columns.size(); col++) {
+			const auto &col_type_candidates = best_sql_types_candidates_per_column_idx[col];
+			if (col_type_candidates.size() <= 1) {
+				columns[col].decode = CsvSniffDecode::SKIP;
+			} else if (ParsesDirectly(col_type_candidates.back(), thousands_separator)) {
+				columns[col].decode = CsvSniffDecode::CHECK;
+				columns[col].type = col_type_candidates.back();
+			}
+		}
+		best_candidate->SniffColumns(std::move(columns), context);
 		auto &parse_chunk = best_candidate->ParseChunk().ToChunk();
 
 		for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
+			if (best_candidate->SniffPassed(col)) {
+				continue;
+			}
 			vector<LogicalType> &col_type_candidates = best_sql_types_candidates_per_column_idx[col];
 			bool is_bool_type = col_type_candidates.back() == LogicalType::BOOLEAN;
 			while (col_type_candidates.size() > 1) {
