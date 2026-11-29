@@ -29,7 +29,7 @@ void Binder::BindDropTrigger(DropInfo &info, StatementProperties &properties) {
 	// resolve the (possibly nested) catalog/schema qualification of the base table
 	base_table_ref.SetQualifiedName(BindTableName(base_table_ref.GetQualifiedName()));
 	// IF EXISTS only guards the trigger, not the table (PostgreSQL-compatible behavior).
-	auto &table_entry = entry_retriever.GetEntry<TableCatalogEntry>(base_table_ref.GetQualifiedName(), AclMode::Own);
+	auto &table_entry = entry_retriever.GetEntry<TableCatalogEntry>(AclMode::Own, base_table_ref.GetQualifiedName());
 	base_table_ref.SetQualifiedName(table_entry.GetQualifiedName(table_entry.name));
 	// the trigger lives in the same (possibly nested) schema as its base table
 	auto &trigger = info.objects.front().name;
@@ -59,7 +59,8 @@ static void RequireRelationKind(CatalogEntryRetriever &retriever, CatalogType ty
 	auto holder = entry;
 	for (idx_t i = 0; !holder && i < std::size(RELATION_KINDS); i++) {
 		if (RELATION_KINDS[i] != type) {
-			holder = retriever.GetEntry(EntryLookupInfo(RELATION_KINDS[i], name), OnEntryNotFound::RETURN_NULL);
+			holder = retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(RELATION_KINDS[i], name),
+			                            OnEntryNotFound::RETURN_NULL);
 		}
 	}
 	if (!holder || holder->type == type) {
@@ -75,7 +76,7 @@ static void RequireRelationKind(CatalogEntryRetriever &retriever, CatalogType ty
 
 bool Binder::BindDropCatalogLevel(const DropInfo &info, const ObjectReference &object) {
 	auto found =
-	    entry_retriever.Find(EntryLookupInfo(info.type, object.name, AclMode::Drop), OnEntryNotFound::RETURN_NULL);
+	    entry_retriever.Find(AclMode::Drop, EntryLookupInfo(info.type, object.name), OnEntryNotFound::RETURN_NULL);
 	if (found.entry && found.entry->type == CatalogType::TABLESPACE_ENTRY && found.entry->internal) {
 		throw PermissionException("permission denied for tablespace %s", found.entry->name.GetIdentifierName());
 	}
@@ -101,7 +102,7 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 		auto &catalog = Catalog::GetCatalog(context, path.front());
 		properties.RegisterDBModify(catalog, context, DatabaseModificationType::DROP_CATALOG_ENTRY);
 		const vector<Identifier> schema_path(path.begin() + 1, path.end());
-		auto found = entry_retriever.FindSchema(path.front(), schema_path, AclMode::Drop, OnEntryNotFound::RETURN_NULL);
+		auto found = entry_retriever.FindSchema(AclMode::Drop, path.front(), schema_path, OnEntryNotFound::RETURN_NULL);
 		if (found.schema || !found.hidden) {
 			return true;
 		}
@@ -144,8 +145,8 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 				object.type = CatalogType::TABLE_MACRO_ENTRY;
 			}
 		} else {
-			const EntryLookupInfo lookup(info.type, object.name, AclMode::Drop);
-			auto found = entry_retriever.Find(lookup, OnEntryNotFound::RETURN_NULL);
+			const EntryLookupInfo lookup(info.type, object.name);
+			auto found = entry_retriever.Find(AclMode::Drop, lookup, OnEntryNotFound::RETURN_NULL);
 			entry = found.entry;
 			hidden = found.hidden;
 			if (catalog && catalog->Compatibility() == SqlCompatibility::POSTGRES &&
@@ -153,7 +154,7 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 				RequireRelationKind(entry_retriever, info.type, object.name, entry);
 			}
 			if (!entry && info.if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
-				entry = entry_retriever.GetEntry(lookup, OnEntryNotFound::THROW_EXCEPTION);
+				entry = entry_retriever.GetEntry(AclMode::Drop, lookup, OnEntryNotFound::THROW_EXCEPTION);
 			}
 		}
 		if (!entry) {

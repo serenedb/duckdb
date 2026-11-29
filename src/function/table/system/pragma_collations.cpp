@@ -26,7 +26,7 @@ static unique_ptr<FunctionData> PragmaCollateBind(ClientContext &context, TableF
 unique_ptr<GlobalTableFunctionState> PragmaCollateInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<PragmaCollateData>();
 
-	auto retriever = CatalogEntryRetriever::Internal(context);
+	CatalogEntryRetriever retriever(NoCheck, context);
 	auto schemas = Catalog::GetAllSchemas(retriever);
 	unordered_set<string> listed;
 	for (auto schema : schemas) {

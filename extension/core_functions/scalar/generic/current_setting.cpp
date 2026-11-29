@@ -79,11 +79,10 @@ void CurrentSettingDynamic(DataChunk &args, ExpressionState &state, Vector &resu
 			continue;
 		}
 		Identifier key(entry.GetValue().GetString());
-		Settings::CheckRead(context, key, role);
 		Value val;
-		if (!FunctionSetting(function_path, key, val) && !context.TryGetCurrentSetting(key, val)) {
+		if (!FunctionSetting(function_path, key, val) && !context.TryGetCurrentSetting(role, key, val)) {
 			Catalog::AutoloadExtensionByConfigName(context, key);
-			if (!context.TryGetCurrentSetting(key, val)) {
+			if (!context.TryGetCurrentSetting(role, key, val)) {
 				throw InvalidInputException("unrecognized configuration parameter %s", key);
 			}
 		}
@@ -113,13 +112,11 @@ unique_ptr<FunctionData> CurrentSettingBind(BindScalarFunctionInput &input) {
 	if (key.empty()) {
 		throw ParserException("Key name for current_setting must not be empty");
 	}
-	Settings::CheckRead(context, key, input.Role());
-
 	Value val;
-	if (!FunctionSetting(function_path, key, val) && !context.TryGetCurrentSetting(key, val)) {
+	if (!FunctionSetting(function_path, key, val) && !context.TryGetCurrentSetting(input.Role(), key, val)) {
 		auto extension_name = Catalog::AutoloadExtensionByConfigName(context, key);
 		// If autoloader didn't throw, the config is now available
-		context.TryGetCurrentSetting(key, val);
+		context.TryGetCurrentSetting(input.Role(), key, val);
 	}
 
 	val = Settings::FormatDisplayValue(context, val);

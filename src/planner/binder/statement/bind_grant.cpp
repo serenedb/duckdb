@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/role_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
@@ -22,6 +23,13 @@ namespace duckdb {
 
 static idx_t GranteeId(Binder &binder, const RoleSpec &grantee) {
 	return grantee.IsPublic() ? ACL_ID_PUBLIC : binder.BindRole(grantee)->oid;
+}
+
+static bool GrantsPublicAnOption(const AlterPermissionsInfo &info) {
+	SDB_IF_FAILURE("public_grant_option_unchecked") {
+		return false;
+	}
+	return info.with_grant_option && !info.revoke && absl::c_linear_search(info.grantee_ids, ACL_ID_PUBLIC);
 }
 
 static void WarnUngranted(ClientContext &context, const AlterPermissionsInfo &info, AclMode requested,
@@ -129,13 +137,14 @@ static void RequireGrantable(Binder &binder, const AlterPermissionsInfo &info, c
 }
 
 static optional_ptr<CatalogEntry> OwnedRelationOfOtherKind(Binder &binder, CatalogType declared,
-                                                           const QualifiedName &name, AclMode use) {
+                                                           const QualifiedName &name) {
 	if (declared == CatalogType::TABLE_ENTRY) {
-		return binder.GetCatalogEntry(EntryLookupInfo(CatalogType::SEQUENCE_ENTRY, name, use),
+		return binder.GetCatalogEntry(AclMode::Own, EntryLookupInfo(CatalogType::SEQUENCE_ENTRY, name),
 		                              OnEntryNotFound::RETURN_NULL);
 	}
 	for (const auto kind : RELATION_KINDS) {
-		if (kind != declared && binder.GetCatalogEntry(EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL)) {
+		if (kind != declared &&
+		    binder.GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL)) {
 			throw CatalogException(
 			    Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", optional_idx()),
 			    StringUtil::Format("\"%s\" is not a %s", name.Name().GetIdentifierName(), ObjectKindOf(declared).noun));
@@ -151,8 +160,8 @@ static optional_ptr<CatalogEntry> ResolvePermissionsTarget(Binder &binder, const
 	object.type = info.entry_catalog_type;
 	if (object.type == CatalogType::SCHEMA_ENTRY) {
 		auto &path = name.Path();
-		auto schema = binder.EntryRetriever().GetSchema(path.front(), vector<Identifier>(path.begin() + 1, path.end()),
-		                                                AclMode::NoRights, info.if_not_found);
+		auto schema = binder.EntryRetriever().GetSchema(
+		    AclMode::NoRights, path.front(), vector<Identifier>(path.begin() + 1, path.end()), info.if_not_found);
 		if (!schema) {
 			return nullptr;
 		}
@@ -162,7 +171,7 @@ static optional_ptr<CatalogEntry> ResolvePermissionsTarget(Binder &binder, const
 		return schema.get();
 	}
 	if (IsCatalogLevel(object.type)) {
-		auto &entry = *binder.EntryRetriever().GetEntry(EntryLookupInfo(object.type, name));
+		auto &entry = *binder.EntryRetriever().GetEntry(AclMode::NoRights, EntryLookupInfo(object.type, name));
 		object.name = QualifiedName(entry.ParentCatalog().GetName(), Identifier(), entry.name);
 		return &entry;
 	}
@@ -177,9 +186,9 @@ static optional_ptr<CatalogEntry> ResolvePermissionsTarget(Binder &binder, const
 	} else {
 		const bool relation = Catalog::InRelationNamespace(object.type);
 		const auto use = relation ? relation_use : AclMode::NoRights;
-		entry = binder.GetCatalogEntry(EntryLookupInfo(object.type, name, use), OnEntryNotFound::RETURN_NULL);
+		entry = binder.GetCatalogEntry(use, EntryLookupInfo(object.type, name), OnEntryNotFound::RETURN_NULL);
 		if (!entry && relation && !info.new_owner.empty()) {
-			entry = OwnedRelationOfOtherKind(binder, object.type, name, use);
+			entry = OwnedRelationOfOtherKind(binder, object.type, name);
 		}
 	}
 	if (!entry) {
@@ -212,12 +221,12 @@ static void RefuseOwnedSequence(ClientContext &context, CatalogEntry &sequence) 
 	    StringUtil::Format("cannot change owner of sequence \"%s\"", name));
 }
 
-static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &role, std::string_view database) {
-	if (role.is_superuser) {
+static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &acting, std::string_view database) {
+	if (acting.is_superuser) {
 		return {};
 	}
 	auto snapshot = context.security.SnapshotIn(database);
-	return snapshot ? snapshot->InheritedRoles(role.role) : vector<idx_t> {role.role};
+	return snapshot ? snapshot->InheritedRoles(acting.role) : vector<idx_t> {acting.role};
 }
 
 static const RoleAccess &GrantingRole(Binder &binder, const AlterPermissionsInfo &info) {
@@ -254,10 +263,10 @@ static const RoleAccess &ResolveGrantors(Binder &binder, AlterPermissionsInfo &i
 
 static vector<idx_t> ObjectGrantors(ClientContext &context, const AlterPermissionsInfo &info, const RoleAccess &role,
                                     std::string_view database) {
-	if (info.best_grantor || role.is_superuser) {
-		return GrantorRoles(context, role, database);
-	}
 	auto &acting = context.security.AccessIn(role, database);
+	if (info.best_grantor || acting.is_superuser) {
+		return GrantorRoles(context, acting, database);
+	}
 	vector<idx_t> grantors {acting.role};
 	grantors.insert(grantors.end(), acting.closure.begin(), acting.closure.end());
 	return grantors;
@@ -283,6 +292,10 @@ static void ResolveGrant(Binder &binder, AlterPermissionsInfo &info, const RoleA
 	}
 	info.grantors = std::move(grantors);
 	RequireGrantable(binder, info, object, role, target);
+	if (GrantsPublicAnOption(info)) {
+		throw Exception({{"error_subtype", "INVALID_GRANT_OPERATION"}}, ExceptionType::INVALID_INPUT,
+		                "grant options can only be granted to roles");
+	}
 }
 
 static void RequireNewOwner(Binder &binder, CatalogEntry &entry, const RoleEntry &new_owner,
@@ -296,22 +309,22 @@ static void RequireNewOwner(Binder &binder, CatalogEntry &entry, const RoleEntry
 		entry.ParentCatalog().RequireSubscription(context, role, entry, nullptr);
 	}
 	if (!reassigned_schemas) {
-		Check<AclMode::SetRole>(context, role, new_owner).Require();
+		Check<AclMode::SetRole>(context, AccessIn(context, role, entry), new_owner).Require();
 	}
 	const auto container = ObjectKindOf(entry.type).container;
 	if (entry.type == CatalogType::DATABASE_ENTRY) {
 		Check<StatementRule::AlterDatabaseOwner>(role).Require();
 	} else if (entry.type == CatalogType::FOREIGN_SERVER_ENTRY) {
 		auto &wrapper =
-		    Catalog::GetEntry(context, CatalogType::FOREIGN_DATA_WRAPPER_ENTRY,
+		    Catalog::GetEntry(NoCheck, context, CatalogType::FOREIGN_DATA_WRAPPER_ENTRY,
 		                      QualifiedName(entry.ParentCatalog().GetName(), Identifier(),
 		                                    Identifier(entry.GetInfo()->Cast<CreateForeignServerInfo>().fdw_name)));
 		Check<AclMode::Usage>(context, duckdb::Role(binder.context, new_owner.oid), wrapper).Require();
 	} else if (container == ObjectContainer::DATABASE) {
-		binder.EntryRetriever().GetEntry(EntryLookupInfo(CatalogType::DATABASE_ENTRY,
-		                                                 QualifiedName(entry.ParentCatalog().GetName()),
-		                                                 AclMode::Create),
-		                                 OnEntryNotFound::RETURN_NULL);
+		binder.EntryRetriever().GetEntry(
+		    AclMode::Create,
+		    EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(entry.ParentCatalog().GetName())),
+		    OnEntryNotFound::RETURN_NULL);
 	} else if (container == ObjectContainer::SCHEMA &&
 	           (!reassigned_schemas ||
 	            (!Catalog::InRelationNamespace(entry.type) && entry.type != CatalogType::TYPE_ENTRY))) {
@@ -353,11 +366,17 @@ static void ResolveDefaultPrivileges(Binder &binder, AlterPermissionsInfo &info)
 	for (auto &grantee : info.grantees) {
 		info.grantee_ids.push_back(GranteeId(binder, grantee));
 	}
+	if (GrantsPublicAnOption(info)) {
+		throw Exception({{"error_subtype", "INVALID_GRANT_OPERATION"}}, ExceptionType::INVALID_INPUT,
+		                "grant options can only be granted to roles");
+	}
+	const auto database = DatabaseManager::GetDefaultDatabase(context);
+	auto &acting = context.security.AccessIn(binder.CheckAs(), database.GetIdentifierName());
 	const auto add_role = [&](idx_t role) {
 		if (auto &roles = context.security.snapshot; roles && !roles->Access(role)) {
 			throw CatalogException("role %llu was concurrently dropped", role);
 		}
-		if (!Check<AclMode::Usage>(context, binder.CheckAs(), PrivilegeTarget::Role(role))) {
+		if (!Check<AclMode::Usage>(context, acting, PrivilegeTarget::Role(role))) {
 			throw PermissionException("permission denied to change default privileges");
 		}
 		info.target_roles.push_back(role);
@@ -368,25 +387,26 @@ static void ResolveDefaultPrivileges(Binder &binder, AlterPermissionsInfo &info)
 	for (auto &for_role : info.for_roles) {
 		add_role(binder.BindRole(for_role)->oid);
 	}
-	const auto database = DatabaseManager::GetDefaultDatabase(context);
 	if (info.default_schemas.empty()) {
 		info.default_scopes.push_back(0);
 	}
 	for (auto &schema : info.default_schemas) {
 		info.default_scopes.push_back(
 		    binder.EntryRetriever()
-		        .GetSchema(database, {Identifier(schema)}, AclMode::NoRights, OnEntryNotFound::THROW_EXCEPTION)
+		        .GetSchema(AclMode::NoRights, database, {Identifier(schema)}, OnEntryNotFound::THROW_EXCEPTION)
 		        ->oid);
 	}
-	binder.EntryRetriever().GetEntry(EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(database)));
+	binder.EntryRetriever().GetEntry(AclMode::NoRights,
+	                                 EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(database)));
 	info.SetQualifiedName(Identifier(), Identifier(), database);
 }
 
-static vector<idx_t> ResolveOwnedRoles(Binder &binder, const vector<RoleSpec> &names, const string &action) {
+static vector<idx_t> ResolveOwnedRoles(Binder &binder, const RoleAccess &acting, const vector<RoleSpec> &names,
+                                       const string &action) {
 	vector<idx_t> result;
 	for (auto &name : names) {
 		auto &role = *binder.BindRole(name);
-		if (!Check<AclMode::Usage>(binder.context, binder.CheckAs(), role)) {
+		if (!Check<AclMode::Usage>(binder.context, acting, role)) {
 			throw PermissionException::WithDetail(
 			    StringUtil::Format("Only roles with privileges of role \"%s\" may %s objects owned by it.",
 			                       role.name.GetIdentifierName(), action),
@@ -438,14 +458,16 @@ static void ListReassigned(Binder &binder, AlterOwnedInfo &info, const RoleEntry
 
 void Binder::ResolveOwned(AlterOwnedInfo &info) {
 	const bool drop = info.new_owner.empty();
-	info.role_ids = ResolveOwnedRoles(*this, info.roles, drop ? "drop" : "reassign");
+	const auto database = DatabaseManager::GetDefaultDatabase(context);
+	auto &acting = context.security.AccessIn(CheckAs(), database.GetIdentifierName());
+	info.role_ids = ResolveOwnedRoles(*this, acting, info.roles, drop ? "drop" : "reassign");
 	if (drop) {
-		info.grantors =
-		    GrantorRoles(context, CheckAs(), DatabaseManager::GetDefaultDatabase(context).GetIdentifierName());
+		info.grantors = GrantorRoles(context, acting, database.GetIdentifierName());
 		RefuseBootstrapRole(*this, info.role_ids, "drop objects");
 		return;
 	}
-	auto &new_owner = *BindRole(info.new_owner, OnEntryNotFound::THROW_EXCEPTION, AclMode::SetRole);
+	auto &new_owner = *BindRole(info.new_owner);
+	Check<AclMode::SetRole>(context, acting, new_owner).Require();
 	info.new_owner_id = new_owner.oid;
 	RefuseBootstrapRole(*this, info.role_ids, "reassign ownership of objects");
 	ListReassigned(*this, info, new_owner);
@@ -457,9 +479,9 @@ static void ExpandAllInSchema(Binder &binder, AlterPermissionsInfo &grant) {
 	for (auto &listed : grant.objects) {
 		const auto name = Binder::ResolveCatalog(binder.EntryRetriever(), listed.name);
 		auto &path = name.Path();
-		auto &schema =
-		    *binder.EntryRetriever().GetSchema(path.front(), vector<Identifier>(path.begin() + 1, path.end()),
-		                                       AclMode::NoRights, OnEntryNotFound::THROW_EXCEPTION);
+		auto &schema = *binder.EntryRetriever().GetSchema(AclMode::NoRights, path.front(),
+		                                                  vector<Identifier>(path.begin() + 1, path.end()),
+		                                                  OnEntryNotFound::THROW_EXCEPTION);
 		const auto scan = [&](CatalogType type) {
 			schema.Scan(binder.context, type, [&](CatalogEntry &entry) {
 				if (entry.internal || !CatalogEntryRetriever(binder.context, binder.CheckAs()).Shows(entry)) {

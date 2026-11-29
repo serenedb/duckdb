@@ -476,7 +476,8 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	auto func_catalog_ptr =
 	    fexpr.IsBuiltin()
 	        ? GetBuiltinEntry(table_function_lookup, OnEntryNotFound::THROW_EXCEPTION)
-	        : GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name, fexpr.PositionalArgumentCount()),
+	        : GetCatalogEntry(AclMode::NoRights,
+	                          EntryLookupInfo(table_function_lookup, bound_name, fexpr.PositionalArgumentCount()),
 	                          OnEntryNotFound::RETURN_NULL);
 
 	// DuckDB's typed catalog lookup can return a MACRO_ENTRY even when asked
@@ -494,10 +495,11 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	if (need_scalar_wrap) {
 		if (!func_catalog_ptr) {
 			EntryLookupInfo scalar_function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
-			func_catalog_ptr = GetCatalogEntry(scalar_function_lookup, OnEntryNotFound::RETURN_NULL);
+			func_catalog_ptr = GetCatalogEntry(AclMode::NoRights, scalar_function_lookup, OnEntryNotFound::RETURN_NULL);
 			if (!func_catalog_ptr) {
 				EntryLookupInfo scalar_macro_lookup(CatalogType::MACRO_ENTRY, bound_name, error_context);
-				func_catalog_ptr = GetCatalogEntry(scalar_macro_lookup, OnEntryNotFound::RETURN_NULL);
+				func_catalog_ptr =
+				    GetCatalogEntry(AclMode::NoRights, scalar_macro_lookup, OnEntryNotFound::RETURN_NULL);
 			}
 		}
 		if (func_catalog_ptr && func_catalog_ptr->type != CatalogType::MACRO_ENTRY) {
@@ -525,8 +527,8 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			return Bind(subquery_ref);
 		}
 		if (!func_catalog_ptr) {
-			func_catalog_ptr =
-			    GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
+			func_catalog_ptr = GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(table_function_lookup, bound_name),
+			                                   OnEntryNotFound::THROW_EXCEPTION);
 		}
 	}
 	auto &func_catalog = *func_catalog_ptr;

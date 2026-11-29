@@ -253,7 +253,8 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	// catalog or the outermost schema of a nested schema path. The name as written is left alone - the dot-call
 	// rewrite below turns the qualification into a column reference and needs it unresolved.
 	auto bound_name = binder.BindTableName(function.GetQualifiedName());
-	auto func = binder.GetCatalogEntry(EntryLookupInfo(function_lookup, bound_name, function.PositionalArgumentCount()),
+	auto func = binder.GetCatalogEntry(AclMode::NoRights,
+	                                   EntryLookupInfo(function_lookup, bound_name, function.PositionalArgumentCount()),
 	                                   OnEntryNotFound::RETURN_NULL);
 	if (func) {
 		// found the function - we are done
@@ -266,8 +267,11 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	}
 	// the schema is set - check if we can turn this the schema into a column ref
 	// does this function exist in the system catalog?
-	func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
-	                              OnEntryNotFound::RETURN_NULL);
+	func = binder.GetCatalogEntry(
+	    AclMode::NoRights,
+	    EntryLookupInfo(function_lookup, QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
+	                                                   function_lookup.GetEntryIdentifier())),
+	    OnEntryNotFound::RETURN_NULL);
 	if (!func) {
 		// we could not find the function - bail
 		return nullptr;

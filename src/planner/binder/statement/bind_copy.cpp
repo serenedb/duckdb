@@ -668,7 +668,7 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 
 	// lookup the table to copy into
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
-	auto &table = entry_retriever.GetEntry<TableCatalogEntry>(stmt.info->GetQualifiedName());
+	auto &table = entry_retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, stmt.info->GetQualifiedName());
 	const bool postgres_csv =
 	    stmt.info->format == "csv" && table.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
 	if (postgres_csv) {

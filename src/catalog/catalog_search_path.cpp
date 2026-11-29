@@ -243,10 +243,11 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 			continue;
 		}
 		auto schema_entry =
-		    Catalog::GetSchema(retriever,
-		                       EntryLookupInfo(CatalogType::SCHEMA_ENTRY,
-		                                       QualifiedName(path.GetCatalog(), Identifier(), path.GetSchema())),
-		                       OnEntryNotFound::RETURN_NULL);
+		    Catalog::FindSchema(retriever,
+		                        EntryLookupInfo(CatalogType::SCHEMA_ENTRY,
+		                                        QualifiedName(path.GetCatalog(), Identifier(), path.GetSchema())),
+		                        OnEntryNotFound::RETURN_NULL)
+		        .schema;
 		if (schema_entry) {
 			// we are setting a schema - update the catalog and schema
 			if (path.GetCatalog().empty()) {
@@ -291,7 +292,7 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 		if (!path.GetCatalog().empty()) {
 			// "a.b" can also name a nested schema - give a clearer error in that case
 			vector<Identifier> nested_path {path.GetCatalog(), path.GetSchema()};
-			if (Catalog::GetSchema(retriever, Identifier(), nested_path, OnEntryNotFound::RETURN_NULL)) {
+			if (Catalog::FindSchema(retriever, Identifier(), nested_path, OnEntryNotFound::RETURN_NULL).schema) {
 				throw NotImplementedException("%s: \"%s\" is a nested schema - nested schemas cannot be used in the "
 				                              "search path",
 				                              GetSetName(set_type), path.ToString());
@@ -607,8 +608,8 @@ CatalogSearchEntry CatalogSearchPath::GetResolvedDefault() const {
 		if (!can_check_existence) {
 			return CatalogSearchEntry(paths[i].GetCatalog(), Identifier(std::move(resolved)));
 		}
-		auto schema =
-		    Catalog::GetSchema(context, paths[i].GetCatalog(), Identifier(resolved), OnEntryNotFound::RETURN_NULL);
+		auto schema = Catalog::GetSchema(NoCheck, context, paths[i].GetCatalog(), Identifier(resolved),
+		                                 OnEntryNotFound::RETURN_NULL);
 		if (!schema) {
 			continue;
 		}

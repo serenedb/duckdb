@@ -107,7 +107,8 @@ BindResult ExpressionBinder::BindOperatorAsFunction(OperatorExpression &op, cons
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
-	auto &func = *GetCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function_name),
+	auto &func = *GetCatalogEntry(AclMode::NoRights,
+	                              EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function_name),
 	                                              QueryErrorContext(op.GetQueryLocation())),
 	                              OnEntryNotFound::THROW_EXCEPTION);
 	if (func.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
