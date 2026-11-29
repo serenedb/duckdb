@@ -1128,6 +1128,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 		create_trigger_info.dependencies.AddDependency(entry, flags);
 	});
+	if (catalog.Compatibility() == SqlCompatibility::POSTGRES && !catalog.IsTemporaryCatalog()) {
+		create_trigger_info.name_bindings.clear();
+		validation_binder->entry_retriever.RecordBindings(catalog.GetName(), create_trigger_info.name_bindings);
+	}
 	auto body_copy = create_trigger_info.trigger_action->Copy();
 
 	for (const auto &alias : {create_trigger_info.referencing_new_table, create_trigger_info.referencing_old_table}) {

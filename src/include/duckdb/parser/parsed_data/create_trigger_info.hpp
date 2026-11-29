@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/parser/query_node.hpp"
@@ -44,6 +45,7 @@ struct CreateTriggerInfo : public CreateInfo {
 	unique_ptr<QueryNode> trigger_action;
 	//! Which replication roles fire the trigger
 	TriggerFiring firing = TriggerFiring::ORIGIN;
+	vector<NameBinding> name_bindings;
 
 public:
 	unique_ptr<CreateInfo> Copy() const override;
