@@ -1453,6 +1453,26 @@ string RunLean(const ReferenceGrammar &grammar, const FuzzDialect &dialect, cons
 		            " != " + DescribeStart(transfer.end) + " first=" + to_string(int64_t(transfer.first_boundary)) +
 		            "\n";
 	}
+	const bool reported = !fields.anomalies.empty() || !fields.events.empty() || cursor.unfinished || cursor.long_rows;
+	for (const bool check_arity : {false, true}) {
+		RowCursor counted;
+		lean.Start(counted, 0, settled, check_arity);
+		counted.file_start = true;
+		bool counted_ok = true;
+		while (counted_ok && counted.pos < input.size()) {
+			const idx_t end = MinValue<idx_t>(counted.pos + piece_blocks * 64 + lean.Lookahead(), input.size());
+			counted_ok = lean.Feed(counted, data, 0, end, end == input.size(), nullptr);
+		}
+		CsvRangeEntry counted_entry;
+		counted_ok =
+		    counted_ok && lean.Finish(counted, data, 0, input.size(), true, nullptr, CSVState::NOT_SET, counted_entry);
+		if (counted_ok ? counted.rows != cursor.rows || counted.lines != cursor.lines || (check_arity && reported)
+		               : !check_arity) {
+			mismatch += "counting with arity " + to_string(check_arity) + (counted_ok ? " accepted" : " refused") +
+			            " rows " + to_string(counted.rows) + " lines " + to_string(counted.lines) +
+			            ", extracting rows " + to_string(cursor.rows) + " lines " + to_string(cursor.lines) + "\n";
+		}
+	}
 	return mismatch;
 }
 
