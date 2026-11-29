@@ -1128,6 +1128,20 @@ void RowRangeReader::StartPass(bool second_pass_p) {
 	}
 }
 
+void RowRangeReader::Mark() {
+	if (!lexing) {
+		lexing = true;
+		ranges.Computing(range, true);
+	}
+}
+
+void RowRangeReader::Unmark() {
+	if (lexing) {
+		lexing = false;
+		ranges.Computing(range, false);
+	}
+}
+
 void RowRangeReader::PublishOwnTransfer() {
 	if (range + 1 >= ranges.RangeCount()) {
 		return;
@@ -1335,6 +1349,7 @@ bool RowRangeReader::FinishRange() {
 	if (!second_pass && !extending) {
 		ranges.Publish(range, origin, entry);
 	}
+	Unmark();
 	const auto state = entry.end.states[1];
 	open_end = !eof && state != CSVState::RECORD_SEPARATOR && state != CSVState::CARRIAGE_RETURN;
 	finished = true;
@@ -1425,6 +1440,12 @@ bool RowRangeReader::Recover() {
 }
 
 RowReadResult RowRangeReader::Advance(idx_t want) {
+	if (!intake && !finished && !second_pass) {
+		Mark();
+	}
+	absl::Cleanup unmark = [&] {
+		Unmark();
+	};
 	while (active) {
 		const bool settled = cursor.settled;
 		if (recover_pending && held_rows == 0) {

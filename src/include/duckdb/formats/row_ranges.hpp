@@ -390,6 +390,8 @@ private:
 	void PlainTerm(const RowBytes &bytes, idx_t from, idx_t limit, RowCursor &last) const;
 	idx_t IntakeCut(const RowCursor &probe) const;
 	void PublishOwnTransfer();
+	void Mark();
+	void Unmark();
 	bool FromChain();
 	void FinishEmpty();
 	bool Lex();
@@ -418,6 +420,7 @@ private:
 	bool extending = false;
 	bool open_end = false;
 	bool force_extract = false;
+	bool lexing = false;
 	CSVState origin = CSVState::NOT_SET;
 	idx_t lex_start = 0;
 	idx_t lex_stop = 0;
