@@ -1214,9 +1214,7 @@ bool RowLexer::FeedBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 				const uint64_t upto = (at - 1) | at;
 				const uint64_t row_bits = row_starts & upto;
 				const idx_t row = rows_before + std::popcount(row_bits);
-				if (row == 0) {
-					continue;
-				}
+				D_ASSERT(row > 0);
 				const idx_t column = row_bits ? std::popcount(delims & (at - 1) & AtOrAbove(Highest(row_bits)))
 				                              : c.phase + std::popcount(delims & (at - 1));
 				const uint64_t field_bits = (from_delims | row_starts) & upto;
@@ -1429,6 +1427,8 @@ bool RowLexer::FeedBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 			if (!irregular && c.phase >= columns) {
 				return fail();
 			}
+		} else if (d.comment && boundaries) {
+			c.phase = row_ends ? std::popcount(delims & Above(Highest(row_ends))) : c.phase + std::popcount(delims);
 		}
 		const idx_t prior = c.last_row_end == DConstants::INVALID_INDEX ? c.origin : c.last_row_end;
 		const idx_t limit =
@@ -1661,10 +1661,7 @@ bool RowLexer::Finish(RowCursor &cursor, const char *data, idx_t base, idx_t end
 				return false;
 			}
 			if (end - prior > limit) {
-				if (!c.settled || (!fields && c.check_arity)) {
-					c.ok = false;
-					return false;
-				}
+				D_ASSERT(c.settled && (fields || !c.check_arity));
 				c.long_rows = true;
 			}
 			bool event = unfinished;
