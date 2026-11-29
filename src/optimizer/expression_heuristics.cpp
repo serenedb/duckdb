@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/common/enums/filter_reorder.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
@@ -199,23 +200,7 @@ idx_t ExpressionHeuristics::ExpressionCost(const BoundConjunctionExpression &exp
 	return cost;
 }
 
-idx_t ExpressionHeuristics::ExpressionCost(const BoundFunctionExpression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
-		return BetweenExpressionCost(expr);
-	}
-	if (BoundComparisonExpression::IsComparison(expr)) {
-		return ComparisonExpressionCost(expr);
-	}
-	if (BoundCastExpression::IsCast(expr)) {
-		return CastExpressionCost(expr);
-	}
-	if (expr.Function().GetName() == OptionalFilterScalarFun::NAME) {
-		return 0;
-	}
-	if (expr.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME) {
-		auto child = ExpressionFilter::GetOptionalFilterChild(expr);
-		return child ? Cost(*child) : 0;
-	}
+[[gnu::noinline]] static idx_t FunctionCost(const Identifier &name) {
 	static const NoDestructor<identifier_map_t<idx_t>> function_costs(
 	    identifier_map_t<idx_t> {{"+", 5},
 	                             {"-", 5},
@@ -235,23 +220,37 @@ idx_t ExpressionHeuristics::ExpressionCost(const BoundFunctionExpression &expr) 
 	                             {"regexp_matches", 200},
 	                             {"||", 200},
 	                             {PrefixRangeScalarFun::NAME, 20}});
+	auto entry = function_costs->find(name);
+	return entry == function_costs->end() ? 1000 : entry->second;
+}
 
-	idx_t cost_children = 0;
+idx_t ExpressionHeuristics::ExpressionCost(const BoundFunctionExpression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
+		return BetweenExpressionCost(expr);
+	}
+	if (BoundComparisonExpression::IsComparison(expr)) {
+		return ComparisonExpressionCost(expr);
+	}
+	if (BoundCastExpression::IsCast(expr)) {
+		return CastExpressionCost(expr);
+	}
+	if (expr.Function().GetName() == OptionalFilterScalarFun::NAME) {
+		return 0;
+	}
+	if (expr.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME) {
+		auto child = ExpressionFilter::GetOptionalFilterChild(expr);
+		return child ? Cost(*child) : 0;
+	}
+	idx_t cost = FunctionCost(expr.Function().GetName());
 	for (auto &child : expr.GetChildren()) {
-		cost_children += Cost(*child);
+		cost += Cost(*child);
 	}
 	if (expr.Function().HasBindLambdaCallback() && expr.BindInfo()) {
 		if (auto lambda = expr.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression()) {
-			cost_children += Cost(*lambda);
+			cost += Cost(*lambda);
 		}
 	}
-
-	auto cost_function = function_costs->find(expr.Function().GetName());
-	if (cost_function != function_costs->end()) {
-		return cost_children + cost_function->second;
-	} else {
-		return cost_children + 1000;
-	}
+	return cost;
 }
 
 idx_t ExpressionHeuristics::ExpressionCost(const BoundOperatorExpression &expr, ExpressionType expr_type) {
@@ -290,6 +289,7 @@ idx_t ExpressionHeuristics::ExpressionCost(PhysicalType return_type, idx_t multi
 }
 
 idx_t ExpressionHeuristics::Cost(const Expression &expr) {
+	StackDepth::Check();
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_CASE: {
 		auto &case_expr = expr.Cast<BoundCaseExpression>();

@@ -668,6 +668,28 @@ TEST_CASE("Linearized dispatch completes the chosen order and retains the best c
 	connection.Rollback();
 }
 
+TEST_CASE("The greedy search of a large join region can be interrupted", "[optimizer][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(*connection.Query("CREATE TABLE t AS SELECT i k FROM range(10)t(i)"));
+	connection.BeginTransaction();
+	string query = "SELECT * FROM t t0";
+	for (idx_t i = 1; i < 33; i++) {
+		query += " JOIN t t" + to_string(i) + " ON t0.k=t" + to_string(i) + ".k";
+	}
+	auto plan = PlanLinearizedQuery(connection, query);
+	JoinOrderOptimizer optimizer(*connection.context);
+	QueryGraphManager graph(*connection.context);
+	REQUIRE(graph.Build(optimizer, LinearizedJoinRoot(*plan)));
+	CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
+	CostModel costs(estimator);
+	PlanEnumerator enumerator(graph, costs, graph.GetQueryGraphEdges());
+	enumerator.InitLeafPlans();
+	connection.Interrupt();
+	REQUIRE_THROWS_WITH(enumerator.SolveJoinOrder(), Catch::Contains("Interrupted!"));
+	connection.Rollback();
+}
+
 TEST_CASE("Completed linearized search handles empty inputs", "[optimizer][join_order]") {
 	DuckDB db;
 	Connection connection(db);

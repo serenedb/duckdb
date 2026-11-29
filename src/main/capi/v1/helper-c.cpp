@@ -327,8 +327,6 @@ duckdb_statement_type StatementTypeToC(const StatementType type) {
 		return DUCKDB_STATEMENT_TYPE_LOAD;
 	case StatementType::RELATION_STATEMENT:
 		return DUCKDB_STATEMENT_TYPE_RELATION;
-	case StatementType::EXTENSION_STATEMENT:
-		return DUCKDB_STATEMENT_TYPE_EXTENSION;
 	case StatementType::LOGICAL_PLAN_STATEMENT:
 		return DUCKDB_STATEMENT_TYPE_LOGICAL_PLAN;
 	case StatementType::ATTACH_STATEMENT:

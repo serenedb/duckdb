@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -247,6 +248,7 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateUnionGroups(LogicalOp
 }
 
 optional_ptr<const RelationStats> RelationStatsExtractor::Extract(LogicalOperator &op) {
+	StackDepth::Check();
 	if (lookup) {
 		return lookup(op);
 	}

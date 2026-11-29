@@ -2,6 +2,7 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -22,6 +23,7 @@ static bool JoinTypeUsesStandardSyntax(JoinType type) {
 }
 
 string JoinRef::ToString() const {
+	StackDepth::Check();
 	string result;
 	if (!is_implicit) {
 		result += "(";
@@ -107,10 +109,12 @@ bool JoinRef::Equals(const TableRef &other_p) const {
 	}
 	return left->Equals(*other.left) && right->Equals(*other.right) &&
 	       ParsedExpression::Equals(condition, other.condition) &&
-	       ParsedExpression::Equals(ranking_expression, other.ranking_expression) && type == other.type;
+	       ParsedExpression::Equals(ranking_expression, other.ranking_expression) && type == other.type &&
+	       ref_type == other.ref_type;
 }
 
 unique_ptr<TableRef> JoinRef::Copy() {
+	StackDepth::Check();
 	auto copy = make_uniq<JoinRef>(ref_type);
 	copy->left = left->Copy();
 	copy->right = right->Copy();

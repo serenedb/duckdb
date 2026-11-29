@@ -1,9 +1,11 @@
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/ast/distinct_clause.hpp"
 #include "duckdb/parser/peg/ast/join_prefix.hpp"
 #include "duckdb/parser/peg/ast/join_qualifier.hpp"
@@ -25,6 +27,9 @@
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
@@ -49,7 +54,16 @@ static void ValidateRecursiveCTEQueryNode(const QueryNode &query_node) {
 unique_ptr<SQLStatement>
 PEGTransformerFactory::TransformSelectStatement(PEGTransformer &transformer,
                                                 unique_ptr<SelectStatement> select_statement_internal) {
-	return std::move(select_statement_internal);
+	if (!transformer.select_into_target) {
+		return std::move(select_statement_internal);
+	}
+	auto into_target = std::move(transformer.select_into_target);
+	auto info = make_uniq<CreateTableInfo>(into_target->GetQualifiedName());
+	info->on_conflict = OnCreateConflict::ERROR_ON_CONFLICT;
+	info->query = std::move(select_statement_internal);
+	auto create_statement = make_uniq<CreateStatement>();
+	create_statement->info = std::move(info);
+	return std::move(create_statement);
 }
 
 static void PushSelectStatementInternalRemainder(GeneratedTransformProcess &process) {
@@ -147,6 +161,7 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformSelectSetOpChain(
 				continue;
 			}
 		}
+		transformer.AddDepth(1);
 		setop_result->children.push_back(std::move(select->node));
 		setop_result->children.push_back(std::move(right_select->node));
 		select->node = std::move(setop_result);
@@ -170,6 +185,7 @@ unique_ptr<SelectStatement> PEGTransformerFactory::TransformIntersectChain(
 		return select;
 	}
 	for (auto &tail : *intersect_chain_tail) {
+		transformer.AddDepth(1);
 		auto intersect_node = std::move(tail.first);
 		auto right_select = std::move(tail.second);
 		intersect_node->children.push_back(std::move(select->node));
@@ -229,19 +245,6 @@ bool PEGTransformerFactory::TransformLateral(PEGTransformer &transformer) {
 
 bool PEGTransformerFactory::TransformWithOrdinality(PEGTransformer &transformer) {
 	return true;
-}
-
-static void RegisterWindowClause(PEGTransformer &transformer, const Identifier &window_name,
-                                 WindowExpression &window_function) {
-	if (transformer.window_clauses.empty()) {
-		throw InternalException("WINDOW clause registered outside of a SELECT");
-	}
-	auto &current_windows = transformer.window_clauses.back();
-	auto it = current_windows.find(window_name);
-	if (it != current_windows.end()) {
-		throw ParserException("window %s is already defined", window_name);
-	}
-	current_windows[window_name] = unique_ptr_cast<ParsedExpression, WindowExpression>(window_function.Copy());
 }
 
 static void PushSimpleSelectRemainder(GeneratedTransformProcess &process) {
@@ -430,6 +433,7 @@ arena_ptr<TransformResultValue> PEGTransformerFactory::FinalizeTableRefTrampolin
 	}
 	auto &repeat_join_or_pivot = join_or_pivot_opt.GetResult().Cast<RepeatParseResult>();
 	auto repeat_children = repeat_join_or_pivot.GetChildren();
+	transformer.AddDepth(repeat_children.size());
 	for (idx_t i = 0; i < repeat_children.size(); i++) {
 		inner_table_ref = ApplyJoinOrPivot(std::move(inner_table_ref), process.TakeResult<unique_ptr<TableRef>>(1 + i));
 	}
@@ -439,6 +443,7 @@ arena_ptr<TransformResultValue> PEGTransformerFactory::FinalizeTableRefTrampolin
 unique_ptr<TableRef> PEGTransformerFactory::TransformJoinedTableRefChain(PEGTransformer &transformer,
                                                                          unique_ptr<TableRef> inner_table_ref,
                                                                          vector<unique_ptr<TableRef>> join_or_pivot) {
+	transformer.AddDepth(join_or_pivot.size());
 	for (auto &entry : join_or_pivot) {
 		inner_table_ref = ApplyJoinOrPivot(std::move(inner_table_ref), std::move(entry));
 	}
@@ -470,26 +475,8 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTableUnpivotClause(PEGTrans
 	return table_unpivot_clause_body;
 }
 
-void PEGTransformerFactory::GetValueFromExpression(unique_ptr<ParsedExpression> &expr, vector<Value> &result) {
-	if (expr->GetExpressionClass() == ExpressionClass::CONSTANT) {
-		auto &const_expr = expr->Cast<ConstantExpression>();
-		result.push_back(const_expr.GetLiteral().ToValue());
-	} else if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-		auto &col_ref_expr = expr->Cast<ColumnRefExpression>();
-		for (auto &col : col_ref_expr.ColumnNames()) {
-			result.push_back(Value(col));
-		}
-	} else if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto &func_expr = expr->Cast<FunctionExpression>();
-		if (func_expr.FunctionName() == "row") {
-			for (auto &col : func_expr.GetArgumentsMutable()) {
-				GetValueFromExpression(col.GetExpressionMutable(), result);
-			}
-		}
-	}
-}
-
 bool PEGTransformerFactory::TransformPivotInList(unique_ptr<ParsedExpression> &expr, PivotColumnEntry &entry) {
+	StackDepth::Check();
 	auto initial_size = entry.values.size();
 	switch (expr->GetExpressionType()) {
 	case ExpressionType::COLUMN_REF: {
@@ -907,6 +894,7 @@ static GroupingSet VectorToGroupingSet(vector<ProjectionIndex> &indexes) {
 
 void PEGTransformerFactory::AddGroupByExpression(unique_ptr<ParsedExpression> expression, GroupingExpressionMap &map,
                                                  GroupByNode &result, vector<ProjectionIndex> &result_set) {
+	StackDepth::Check();
 	if (expression->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &func = expression->Cast<FunctionExpression>();
 		if (func.FunctionName() == "row") {
@@ -941,6 +929,7 @@ static void AddCubeSets(const GroupingSet &current_set, vector<GroupingSet> &cub
 
 vector<GroupingSet> PEGTransformerFactory::GroupByExpressionUnfolding(GroupByExpressionInfo &group_by_expr,
                                                                       GroupingExpressionMap &map, GroupByNode &result) {
+	StackDepth::Check();
 	vector<GroupingSet> result_sets;
 	if (group_by_expr.type == GroupByExpressionInfoType::EMPTY) {
 		result_sets.emplace_back();
@@ -1007,6 +996,10 @@ GroupByNode PEGTransformerFactory::TransformGroupByList(PEGTransformer &transfor
 
 		if (result.grouping_sets.empty()) {
 			result.grouping_sets = std::move(next_sets);
+		} else if (next_sets.size() == 1) {
+			for (auto &current_set : result.grouping_sets) {
+				current_set.insert(next_sets[0].begin(), next_sets[0].end());
+			}
 		} else {
 			vector<GroupingSet> new_sets;
 			idx_t grouping_set_count = result.grouping_sets.size() * next_sets.size();
@@ -1058,7 +1051,13 @@ PEGTransformerFactory::TransformGroupingSetsClause(PEGTransformer &transformer,
                                                    vector<GroupByExpressionInfo> group_by_expression) {
 	GroupByExpressionInfo result;
 	result.type = GroupByExpressionInfoType::GROUPING_SETS;
-	result.children = std::move(group_by_expression);
+	for (auto &entry : group_by_expression) {
+		if (entry.type == GroupByExpressionInfoType::GROUPING_SETS) {
+			result.children.splice(result.children.end(), entry.children);
+		} else {
+			result.children.push_back(std::move(entry));
+		}
+	}
 	return result;
 }
 
@@ -1149,6 +1148,9 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformCTEDMLBody(PEGTransformer &
 	unique_ptr<QueryNode> query_node;
 	switch (statement->type) {
 	case StatementType::INSERT_STATEMENT:
+		if (statement->Cast<InsertStatement>().node->overwrite) {
+			throw ParserException("INSERT OVERWRITE cannot be used in a WITH clause");
+		}
 		query_node = unique_ptr_cast<InsertQueryNode, QueryNode>(std::move(statement->Cast<InsertStatement>().node));
 		break;
 	case StatementType::UPDATE_STATEMENT:
@@ -1192,14 +1194,40 @@ PEGTransformerFactory::FinalizeWindowDefinitionTrampoline(PEGTransformer &transf
 	auto window_function = process.TakeResult<unique_ptr<WindowExpression>>(0);
 	transformer.in_window_definition = false;
 	auto window_name = list_pr.Child<IdentifierParseResult>(0).identifier;
-	RegisterWindowClause(transformer, window_name, *window_function);
+	transformer.RegisterWindowClause(window_name, *window_function);
 	unique_ptr<ParsedExpression> result = std::move(window_function);
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+static void SetSampleSize(SampleOptions &options, const Value &value, bool percentage) {
+	options.is_percentage = percentage;
+	if (percentage) {
+		auto percent = value.GetValue<double>();
+		if (percent > 100) {
+			throw ParserException("Sample sample_size %llf out of range, must be between 0 and 100", percent);
+		}
+		options.sample_size = Value::DOUBLE(percent);
+		options.method = SampleMethod::SYSTEM_SAMPLE;
+	} else {
+		auto rows = value.GetValue<int64_t>();
+		if (value.GetValue<uint64_t>() > SampleOptions::MAX_SAMPLE_ROWS) {
+			throw ParserException("Sample rows %lld out of range, must be between 0 and %lld", rows,
+			                      SampleOptions::MAX_SAMPLE_ROWS);
+		}
+		options.sample_size = Value::BIGINT(rows);
+		options.method = SampleMethod::RESERVOIR_SAMPLE;
+	}
 }
 
 unique_ptr<SampleOptions> PEGTransformerFactory::TransformSampleEntryFunction(
     PEGTransformer &transformer, const optional<SampleMethod> &sample_function, unique_ptr<SampleOptions> sample_count,
     const optional<optional_idx> &repeatable_sample) {
+	if (sample_count->method == SampleMethod::INVALID) {
+		const auto value = sample_count->sample_size;
+		SetSampleSize(*sample_count, value,
+		              sample_function && (*sample_function == SampleMethod::SYSTEM_SAMPLE ||
+		                                  *sample_function == SampleMethod::BERNOULLI_SAMPLE));
+	}
 	if (sample_function) {
 		sample_count->method = *sample_function;
 	}
@@ -1213,6 +1241,10 @@ unique_ptr<SampleOptions> PEGTransformerFactory::TransformSampleEntryFunction(
 unique_ptr<SampleOptions>
 PEGTransformerFactory::TransformSampleEntryCount(PEGTransformer &transformer, unique_ptr<SampleOptions> sample_count,
                                                  const optional<pair<SampleMethod, optional_idx>> &sample_properties) {
+	if (sample_count->method == SampleMethod::INVALID) {
+		const auto value = sample_count->sample_size;
+		SetSampleSize(*sample_count, value, false);
+	}
 	if (sample_properties) {
 		sample_count->method = sample_properties->first;
 		sample_count->seed = sample_properties->second;
@@ -1334,7 +1366,8 @@ PEGTransformerFactory::TransformUsingKey(PEGTransformer &transformer,
 
 unique_ptr<SelectNode>
 PEGTransformerFactory::TransformSelectClause(PEGTransformer &transformer, optional<DistinctClause> distinct_clause,
-                                             optional<vector<unique_ptr<ParsedExpression>>> target_list) {
+                                             optional<vector<unique_ptr<ParsedExpression>>> target_list,
+                                             optional<unique_ptr<BaseTableRef>> select_into_clause) {
 	auto result = make_uniq<SelectNode>();
 	if (distinct_clause && distinct_clause->is_distinct) {
 		auto distinct_modifier = make_uniq<DistinctModifier>();
@@ -1349,7 +1382,38 @@ PEGTransformerFactory::TransformSelectClause(PEGTransformer &transformer, option
 	for (auto &expr_ptr : *target_list) {
 		result->select_list.push_back(std::move(expr_ptr));
 	}
+	if (select_into_clause) {
+		transformer.select_into_target = std::move(*select_into_clause);
+	}
 	return result;
+}
+
+static constexpr PEGRuleId FIRST_SELECT_PATH[] = {
+    PEGRuleId::Statement,          PEGRuleId::SelectStatement,     PEGRuleId::SelectStatementInternal,
+    PEGRuleId::SelectSetOpChain,   PEGRuleId::IntersectChain,      PEGRuleId::SelectAtom,
+    PEGRuleId::SelectParens,       PEGRuleId::SelectStatementType, PEGRuleId::OptionalParensSimpleSelect,
+    PEGRuleId::SimpleSelectParens, PEGRuleId::SimpleSelect,        PEGRuleId::SelectFrom,
+    PEGRuleId::SelectFromClause,   PEGRuleId::FromSelectClause,    PEGRuleId::SelectClause,
+    PEGRuleId::SelectIntoClause};
+
+unique_ptr<BaseTableRef> PEGTransformerFactory::TransformSelectIntoClause(PEGTransformer &transformer,
+                                                                          unique_ptr<BaseTableRef> base_table_name) {
+	auto &stack = transformer.RunningStack();
+	const auto location = stack.RunningFrame().parse_result.Cast<ListParseResult>().GetChild(1).GetLocation();
+	switch (stack.EnclosingRule(FIRST_SELECT_PATH)) {
+	case PEGRuleId::INVALID:
+	case PEGRuleId::ExplainSelectStatement:
+		return base_table_name;
+	case PEGRuleId::SelectSetOpChainTail:
+	case PEGRuleId::IntersectChainTail:
+		throw ParserException(location, "INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT");
+	case PEGRuleId::CreateViewStmt:
+		throw NotImplementedException("views must not contain SELECT INTO");
+	case PEGRuleId::CopySelect:
+		throw NotImplementedException("COPY (SELECT INTO) is not supported");
+	default:
+		throw ParserException(location, "SELECT ... INTO is not allowed here");
+	}
 }
 
 vector<unique_ptr<ParsedExpression>>
@@ -1416,11 +1480,15 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformTableSubquery(PEGTransforme
 unique_ptr<TableRef> PEGTransformerFactory::TransformBaseTableRef(PEGTransformer &transformer,
                                                                   const optional<Identifier> &table_alias_colon,
                                                                   unique_ptr<BaseTableRef> base_table_name,
-                                                                  const optional<TableAlias> &table_alias,
                                                                   optional<unique_ptr<AtClause>> at_clause,
+                                                                  const optional<TableAlias> &table_alias,
+                                                                  optional<unique_ptr<AtClause>> at_clause_1,
                                                                   optional<unique_ptr<SampleOptions>> sample_clause) {
 	if (table_alias_colon) {
 		base_table_name->alias = *table_alias_colon;
+	}
+	if (at_clause) {
+		base_table_name->at_clause = std::move(*at_clause);
 	}
 	if (table_alias && table_alias_colon) {
 		throw ParserException("Table reference %s cannot have two aliases", base_table_name->ToString());
@@ -1429,8 +1497,11 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformBaseTableRef(PEGTransformer
 		base_table_name->alias = table_alias->name;
 		base_table_name->column_name_alias = table_alias->column_name_alias;
 	}
-	if (at_clause) {
-		base_table_name->at_clause = std::move(*at_clause);
+	if (at_clause_1) {
+		if (base_table_name->at_clause) {
+			throw ParserException("Table reference %s cannot have two AT clauses", base_table_name->ToString());
+		}
+		base_table_name->at_clause = std::move(*at_clause_1);
 	}
 	if (sample_clause) {
 		base_table_name->sample = std::move(*sample_clause);
@@ -1681,6 +1752,7 @@ unique_ptr<TableRef> PEGTransformerFactory::TransformFromClause(PEGTransformer &
 	if (table_ref.size() == 1) {
 		return result_table_ref;
 	}
+	transformer.AddDepth(table_ref.size() - 1);
 	for (idx_t i = 1; i < table_ref.size(); i++) {
 		auto cross_product = make_uniq<JoinRef>();
 		cross_product->left = std::move(result_table_ref);
@@ -1766,23 +1838,12 @@ unique_ptr<SampleOptions> PEGTransformerFactory::TransformSampleCount(PEGTransfo
 	}
 	auto &const_expr = sample_value->Cast<ConstantExpression>();
 	auto sample_value_const = const_expr.GetLiteral().ToValue();
-	result->is_percentage = sample_unit.value_or(false);
-	if (result->is_percentage) {
-		auto percentage = sample_value_const.GetValue<double>();
-		if (percentage < 0 || percentage > 100) {
-			throw ParserException("Sample sample_size %llf out of range, must be between 0 and 100", percentage);
-		}
-		result->sample_size = Value::DOUBLE(percentage);
-		result->method = SampleMethod::SYSTEM_SAMPLE;
-	} else {
-		auto rows = sample_value_const.GetValue<int64_t>();
-		if (rows < 0 || sample_value_const.GetValue<uint64_t>() > SampleOptions::MAX_SAMPLE_ROWS) {
-			throw ParserException("Sample rows %lld out of range, must be between 0 and %lld", rows,
-			                      SampleOptions::MAX_SAMPLE_ROWS);
-		}
-		result->sample_size = Value::BIGINT(rows);
-		result->method = SampleMethod::RESERVOIR_SAMPLE;
+	if (!sample_unit) {
+		result->sample_size = std::move(sample_value_const);
+		result->method = SampleMethod::INVALID;
+		return result;
 	}
+	SetSampleSize(*result, sample_value_const, *sample_unit);
 	return result;
 }
 

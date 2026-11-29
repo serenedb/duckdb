@@ -83,7 +83,7 @@ static bool IsValidOperator(ExpressionType type, idx_t child_count) {
 	switch (type) {
 	case ExpressionType::COMPARE_IN:
 	case ExpressionType::COMPARE_NOT_IN:
-		return child_count >= 2;
+		return child_count >= 1;
 	case ExpressionType::OPERATOR_UNPACK:
 	case ExpressionType::OPERATOR_TRY:
 	case ExpressionType::OPERATOR_HAS_ERROR:

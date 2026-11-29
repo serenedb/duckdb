@@ -877,7 +877,6 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 }
 
 MatchStep MatchStackFrame::Resume(optional<MatcherResult> child_result) {
-	// Extensions can drive a built-in process one step at a time through the same implementation.
 	return MatchStack::ExecuteInternal<true>(nullptr, *this, child_result);
 }
 

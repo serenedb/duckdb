@@ -26,6 +26,10 @@ public:
 	//! padding character used in base64 encoding
 	static constexpr const char BASE64_PADDING = '=';
 
+	static int HexValue(char c) {
+		return HEX_MAP[static_cast<uint8_t>(c)];
+	}
+
 public:
 	//! Returns the string size of a blob -> string conversion
 	DUCKDB_API static idx_t GetStringSize(string_t blob);

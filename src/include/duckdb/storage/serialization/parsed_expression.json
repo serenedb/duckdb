@@ -79,6 +79,11 @@
         "type": "ParsedExpression*",
         "accessor_mut": "UpperBoundMutable()",
         "accessor": "UpperBound()"
+      },
+      {
+        "id": 203,
+        "name": "symmetric",
+        "type": "bool"
       }
     ]
   },

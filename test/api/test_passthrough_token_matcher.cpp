@@ -19,7 +19,7 @@ struct MatchOutcome {
 MatchOutcome MatchTokenAt(const string &query, idx_t position) {
 	auto compiled = CompiledGrammar::Create();
 	ParserTokenizerBehavior behavior(query);
-	compiled->GetTokenizer().TokenizeInput(behavior);
+	compiled.GetTokenizer().TokenizeInput(behavior);
 
 	TokenIterator iterator(behavior);
 	iterator.SetPosition(position);

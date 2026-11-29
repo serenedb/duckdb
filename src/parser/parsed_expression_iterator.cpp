@@ -1,5 +1,6 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/expression/list.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
@@ -20,6 +21,7 @@ namespace duckdb {
 
 void ParsedExpressionIterator::EnumerateChildren(const ParsedExpression &expression,
                                                  const std::function<void(const ParsedExpression &child)> &callback) {
+	StackDepth::Check();
 	for (const auto &child : expression.Children()) {
 		callback(child);
 	}
@@ -35,6 +37,7 @@ void ParsedExpressionIterator::EnumerateChildren(ParsedExpression &expr,
 
 void ParsedExpressionIterator::EnumerateChildren(
     ParsedExpression &expr, const std::function<void(unique_ptr<ParsedExpression> &child)> &callback) {
+	StackDepth::Check();
 	for (auto &child : expr.ChildrenMutable()) {
 		callback(child);
 	}
@@ -86,6 +89,7 @@ struct QueryExpressionIterator {
 };
 
 void QueryExpressionIterator::Visit(TableRef &ref) {
+	StackDepth::Check();
 	switch (ref.type) {
 	case TableReferenceType::EXPRESSION_LIST: {
 		auto &el_ref = ref.Cast<ExpressionListRef>();
@@ -195,6 +199,7 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 }
 
 void QueryExpressionIterator::Visit(QueryNode &node) {
+	StackDepth::Check();
 	switch (node.type) {
 	case QueryNodeType::RECURSIVE_CTE_NODE: {
 		auto &rcte_node = node.Cast<RecursiveCTENode>();
@@ -281,6 +286,11 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 		}
 		if (ins_node.table_ref) {
 			Visit(*ins_node.table_ref);
+		}
+		for (auto &entry : ins_node.partition_entries) {
+			if (entry.value) {
+				expr_callback(entry.value);
+			}
 		}
 		for (auto &expr : ins_node.returning_list) {
 			expr_callback(expr);

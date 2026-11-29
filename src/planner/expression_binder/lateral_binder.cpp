@@ -1,4 +1,5 @@
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -200,6 +201,7 @@ protected:
 
 private:
 	void CollectLocalBindings(LogicalOperator &op) {
+		StackDepth::Check();
 		for (auto &binding : op.GetColumnBindings()) {
 			local_bindings.insert(binding.table_index);
 		}

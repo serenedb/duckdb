@@ -727,12 +727,7 @@ QueryGraphManager::JoinReconstructionStep::ApplyFilters(unique_ptr<LogicalOperat
 		placement_index++;
 	}
 	if (residual_target) {
-		D_ASSERT(!residuals.empty());
-		auto combined = std::move(residuals[0]);
-		for (idx_t i = 1; i < residuals.size(); i++) {
-			combined = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(combined),
-			                                                 std::move(residuals[i]));
-		}
+		auto combined = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(residuals));
 		if (*residual_target == JoinFilterTarget::RESIDUAL_ON) {
 			result_operator->Cast<LogicalComparisonJoin>().conditions.emplace_back(std::move(combined));
 		} else {

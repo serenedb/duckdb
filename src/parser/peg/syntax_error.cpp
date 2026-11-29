@@ -6,6 +6,8 @@
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/token_iterator.hpp"
 
+#include <absl/strings/str_cat.h>
+
 #include <algorithm>
 #include <utility>
 
@@ -57,7 +59,7 @@ bool IsWordToken(const MatcherToken &token) {
 	return StringUtil::CharacterIsAlpha(token.text[0]) || token.text[0] == '_';
 }
 
-bool IsWordKeyword(const string &keyword) {
+bool IsWordKeyword(std::string_view keyword) {
 	if (keyword.empty()) {
 		return false;
 	}
@@ -127,7 +129,7 @@ enum class EditKind { INSERT, REPLACE, DELETE };
 
 //! Copy the statement's tokens with one token inserted before, replaced at, or deleted from `index`.
 vector<MatcherToken> EditedStatement(const TokenIterator &tokens, idx_t statement_start, idx_t index, EditKind kind,
-                                     const string &text = string()) {
+                                     std::string_view text) {
 	vector<MatcherToken> result;
 	result.reserve(tokens.Size() - statement_start + 1);
 	for (idx_t i = statement_start; i < tokens.Size(); i++) {
@@ -147,7 +149,7 @@ vector<MatcherToken> EditedStatement(const TokenIterator &tokens, idx_t statemen
 
 //! Whether the statement parses after the edit.
 bool EditRepairs(const TokenIterator &tokens, idx_t statement_start, idx_t index, EditKind kind,
-                 const CompiledGrammar &grammar, const ParserOptions &options, const string &text = string()) {
+                 const CompiledGrammar &grammar, const ParserOptions &options, std::string_view text = {}) {
 	auto repaired = EditedStatement(tokens, statement_start, index, kind, text);
 	idx_t furthest;
 	return Recognize(repaired, grammar, options, furthest);
@@ -210,7 +212,7 @@ bool IsRedundantKeyword(const string &keyword, const ExpectedTokens &expected, c
 }
 
 //! Expected keywords that `token_text` could be a misspelling of, closest first.
-vector<string> SimilarKeywords(const string &token_text, const ExpectedTokens &expected,
+vector<string> SimilarKeywords(std::string_view token_text, const ExpectedTokens &expected,
                                const PEGKeywordHelper &keyword_helper) {
 	if (token_text.size() < 2) {
 		return {};
@@ -236,7 +238,7 @@ vector<string> SimilarKeywords(const string &token_text, const ExpectedTokens &e
 }
 
 //! Does replacing the token at `index` with `replacement` let the parser get past the original failure?
-bool SubstitutionAdvances(const TokenIterator &tokens, idx_t statement_start, idx_t index, const string &replacement,
+bool SubstitutionAdvances(const TokenIterator &tokens, idx_t statement_start, idx_t index, std::string_view replacement,
                           idx_t error_index, const CompiledGrammar &grammar, const ParserOptions &options) {
 	auto repaired = EditedStatement(tokens, statement_start, index, EditKind::REPLACE, replacement);
 	idx_t furthest;
@@ -441,7 +443,7 @@ struct SyntaxHint {
 };
 
 SyntaxHint UnexpectedHint(const TokenIterator &tokens, idx_t index) {
-	return {"Unexpected \"" + tokens.GetToken(index).text + "\"", index};
+	return {absl::StrCat("Unexpected \"", tokens.GetToken(index).text, "\""), index};
 }
 
 //! The most specific hint for the failure at `error_index`, tried from the most to the least confident kind.
@@ -523,13 +525,14 @@ ParserException PEGSyntaxError::Create(const TokenIterator &tokens, idx_t statem
 			report_index--;
 		}
 	} else {
-		message = "syntax error at or near \"" + tokens.GetToken(report_index).text + "\"";
+		message = absl::StrCat("syntax error at or near \"", tokens.GetToken(report_index).text, "\"");
 	}
 	if (!hint.text.empty()) {
 		message += "\n" + hint.text;
 	}
 	auto &location_token = tokens.GetToken(report_index);
-	return ParserException::SyntaxError(string(), message, QueryLocation(location_token.offset, location_token.length));
+	return ParserException::SyntaxError(string(), message,
+	                                    QueryLocation(location_token.offset, location_token.text.size()));
 }
 
 } // namespace duckdb

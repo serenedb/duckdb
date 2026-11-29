@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/cte_filter_helpers.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -185,6 +186,7 @@ private:
 	}
 
 	void Visit(LogicalOperator &op, optional_ptr<LogicalOperator> parent) {
+		StackDepth::Check();
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			VisitCTE(op.Cast<LogicalMaterializedCTE>());
 			return;

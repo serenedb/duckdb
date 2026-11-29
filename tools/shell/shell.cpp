@@ -81,6 +81,7 @@
 #include "autocomplete_extension.hpp"
 #endif
 #include "shell_extension.hpp"
+#include "shell_grammar.hpp"
 #include <ctype.h>
 #include <algorithm>
 #include <cerrno>
@@ -1485,9 +1486,8 @@ void ShellState::OpenDB(ShellOpenFlags flags) {
 		db->LoadStaticExtension<duckdb::AutocompleteExtension>();
 #endif
 		db->LoadStaticExtension<duckdb::ShellExtension>();
-		// bare expressions / table names as statements - only in the CLI, so it is opt-in grammar
-		// appended rather than SET, so grammar extensions that activated themselves on this connection stay active
-		ExecuteQuery("CALL add_grammar_extension('shell')");
+		// bare expressions / table names as statements - only in the CLI
+		client_config.grammar = duckdb::ShellGrammar();
 		if (stdout_is_console || agent_mode_active) {
 			ExecuteQuery("PRAGMA enable_progress_bar");
 			ExecuteQuery("PRAGMA enable_print_progress_bar");
@@ -3112,8 +3112,7 @@ static bool _all_whitespace(const char *z) {
 }
 
 static duckdb::QueryCompleteness SQLCompleteness(const char *zSql) {
-	// completeness follows the grammar of the open connection, so statements a dialect or grammar
-	// extension adds (including bodies with embedded semicolons) frame exactly as they parse
+	// completeness follows the grammar of the open connection, so statements frame exactly as they parse
 	auto &state = ShellState::Get();
 	if (state.conn && state.conn->context) {
 		duckdb::Parser parser(*state.conn->context);

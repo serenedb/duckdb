@@ -438,17 +438,6 @@ static void RemapBindings(unique_ptr<Expression> &expr, const column_binding_map
 	    });
 }
 
-static unique_ptr<Expression> MakeConjunction(ExpressionType type, vector<unique_ptr<Expression>> terms) {
-	if (terms.size() == 1) {
-		return std::move(terms[0]);
-	}
-	auto result = make_uniq<BoundConjunctionExpression>(type);
-	for (auto &term : terms) {
-		result->GetChildrenMutable().push_back(std::move(term));
-	}
-	return std::move(result);
-}
-
 static bool TreeHasProjectionMap(const LogicalOperator &op) {
 	if (op.HasProjectionMap()) {
 		return true;
@@ -739,7 +728,7 @@ unique_ptr<LogicalOperator> ScalarAggregateMerger::MergeBranches(vector<Branch> 
 			every_branch_restricted = false;
 			continue;
 		}
-		predicates[k] = MakeConjunction(ExpressionType::CONJUNCTION_AND, std::move(own[k]));
+		predicates[k] = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(own[k]));
 	}
 	// the merged aggregate: every branch's aggregates, each FILTERed to its branch's rows
 	auto aggregate_index = binder.GenerateTableIndex();
@@ -757,7 +746,7 @@ unique_ptr<LogicalOperator> ScalarAggregateMerger::MergeBranches(vector<Branch> 
 					vector<unique_ptr<Expression>> both;
 					both.push_back(std::move(filter));
 					both.push_back(std::move(aggregate.GetFilterMutable()));
-					filter = MakeConjunction(ExpressionType::CONJUNCTION_AND, std::move(both));
+					filter = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(both));
 				}
 				aggregate.GetFilterMutable() = std::move(filter);
 			}
@@ -813,7 +802,8 @@ unique_ptr<LogicalOperator> ScalarAggregateMerger::MergeBranches(vector<Branch> 
 		// the OR is a new expression: the rewrite rules that ran before the merge (predicate factoring) derive from it
 		// the single-column filters that the pushdown places on the scan and that the cardinality estimates see
 		LogicalFilter rewritten;
-		rewritten.expressions.push_back(MakeConjunction(ExpressionType::CONJUNCTION_OR, std::move(alternatives)));
+		rewritten.expressions.push_back(
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(alternatives)));
 		optimizer.rewriter.VisitOperator(rewritten);
 		for (auto &expr : rewritten.expressions) {
 			filters.push_back(std::move(expr));

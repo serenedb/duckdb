@@ -1,0 +1,31 @@
+# name: test/sql/parser/in_empty_list.test
+# description: x IN () is false and x NOT IN () true, also when x is NULL and after a restart
+# group: [parser]
+
+load {TEST_DIR}/in_empty_list.db
+
+query IIII
+SELECT 1 IN (), NULL IN (), 1 NOT IN (), NULL NOT IN ()
+----
+false	false	true	true
+
+statement ok
+CREATE TABLE t(i INTEGER CHECK (i NOT IN ()))
+
+statement ok
+CREATE VIEW v AS SELECT i, i IN () AS a, i NOT IN () AS b FROM t
+
+statement ok
+INSERT INTO t VALUES (1), (NULL)
+
+restart
+
+statement ok
+INSERT INTO t VALUES (2)
+
+query III
+SELECT * FROM v ORDER BY i
+----
+1	false	true
+2	false	true
+NULL	false	true

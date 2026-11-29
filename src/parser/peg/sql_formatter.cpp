@@ -52,7 +52,7 @@ private:
 	static string JoinLines(const vector<string> &lines);
 
 	// Phase 1: token-stream -> multiline string
-	string ApplyCase(const string &upper_kw, const string &orig_kw, bool is_structural = false) const;
+	string ApplyCase(const string &upper_kw, std::string_view orig_kw, bool is_structural = false) const;
 	string FormatMultiline(const string &sql, const vector<MatcherToken> &tokens) const;
 
 	// Phase 2: inline short struct literals
@@ -115,7 +115,7 @@ bool SQLFormatter::IsParameterStart(const vector<MatcherToken> &tokens, idx_t to
 }
 
 bool SQLFormatter::SkipNonCodeToken(const vector<MatcherToken> &tokens, idx_t &token_idx, idx_t &pos) {
-	while (token_idx < tokens.size() && tokens[token_idx].offset + tokens[token_idx].length <= pos) {
+	while (token_idx < tokens.size() && tokens[token_idx].offset + tokens[token_idx].text.size() <= pos) {
 		token_idx++;
 	}
 	if (token_idx == tokens.size()) {
@@ -128,7 +128,7 @@ bool SQLFormatter::SkipNonCodeToken(const vector<MatcherToken> &tokens, idx_t &t
 	// Keep parameters opaque in the later text-based formatting passes.
 	if (IsParameterStart(tokens, token_idx)) {
 		auto &name = tokens[++token_idx];
-		pos = name.offset + name.length - 1;
+		pos = name.offset + name.text.size() - 1;
 		return true;
 	}
 	bool quoted_identifier =
@@ -136,7 +136,7 @@ bool SQLFormatter::SkipNonCodeToken(const vector<MatcherToken> &tokens, idx_t &t
 	if (token.type != TokenType::STRING_LITERAL && token.type != TokenType::COMMENT && !quoted_identifier) {
 		return false;
 	}
-	auto length = token.length;
+	auto length = token.text.size();
 	// Keep the newline ending a line comment as a formatting boundary.
 	if (token.type == TokenType::COMMENT && StringUtil::StartsWith(token.text, "--")) {
 		while (length > 0 && (token.text[length - 1] == '\n' || token.text[length - 1] == '\r')) {
@@ -429,14 +429,17 @@ string SQLFormatter::JoinLines(const vector<string> &lines) {
 //! orig_kw is the original token text (or joined original tokens for compounds).
 //! is_structural=true means the keyword is a clause/set-operator keyword that is
 //! always uppercased in UPPER mode (bypasses the ShouldUppercase whitelist check).
-string SQLFormatter::ApplyCase(const string &upper_kw, const string &orig_kw, bool is_structural) const {
+string SQLFormatter::ApplyCase(const string &upper_kw, std::string_view orig_kw, bool is_structural) const {
 	switch (config.keyword_case) {
 	case KeywordCase::UPPER:
-		return (is_structural || ShouldUppercase(upper_kw)) ? upper_kw : orig_kw;
+		if (is_structural || ShouldUppercase(upper_kw)) {
+			return upper_kw;
+		}
+		return string(orig_kw);
 	case KeywordCase::LOWER:
 		return StringUtil::Lower(upper_kw);
 	case KeywordCase::PRESERVE:
-		return orig_kw;
+		return string(orig_kw);
 	default:
 		return upper_kw;
 	}
@@ -522,7 +525,7 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 			// Preserve blank lines from the original SQL between statements.
 			if (i + 1 < tokens.size()) {
 				write_newline();
-				idx_t end_of_semi = tok.offset + tok.length;
+				idx_t end_of_semi = tok.offset + tok.text.size();
 				idx_t next_start = tokens[i + 1].offset;
 				idx_t newline_count = 0;
 				for (idx_t k = end_of_semi; k < next_start && k < sql.size(); k++) {
@@ -541,9 +544,9 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 
 		if (tok.type == TokenType::COMMENT) {
 			// Strip trailing newline from comment text — we manage newlines ourselves.
-			string comment_text = tok.text;
+			std::string_view comment_text = tok.text;
 			while (!comment_text.empty() && (comment_text.back() == '\n' || comment_text.back() == '\r')) {
-				comment_text.pop_back();
+				comment_text.remove_suffix(1);
 			}
 			bool is_block = comment_text.size() >= 2 && comment_text[0] == '/' && comment_text[1] == '*';
 			bool is_line = comment_text.size() >= 2 && comment_text[0] == '-' && comment_text[1] == '-';
@@ -741,7 +744,8 @@ string SQLFormatter::FormatMultiline(const string &sql, const vector<MatcherToke
 			} else {
 				write_space();
 			}
-			result += "$" + tokens[i + 1].text;
+			result += '$';
+			result += tokens[i + 1].text;
 			at_line_start = false;
 			prev_was_keyword = false;
 			prev_keyword.clear();

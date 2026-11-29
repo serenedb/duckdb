@@ -1,3 +1,4 @@
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -139,6 +140,7 @@ bool Binder::DebugAggregateStateExportVerify(BoundSelectNode &statement, unique_
 
 static idx_t PlanRowPresence(Binder &binder, LogicalOperator &root, unique_ptr<LogicalOperator> &input,
                              const reference_map_t<LogicalOperator, ColumnBinding> &row_presence) {
+	StackDepth::Check();
 	idx_t found = 0;
 	for (auto &child : input->children) {
 		found += PlanRowPresence(binder, root, child, row_presence);

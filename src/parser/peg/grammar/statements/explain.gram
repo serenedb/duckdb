@@ -18,6 +18,7 @@ ExplainableStatements <-
     DropStatement /
     ExecuteStatement /
     InsertStatement /
+    InsertOverwriteStatement /
     InstallStatement /
     LoadStatement /
     MergeIntoStatement /

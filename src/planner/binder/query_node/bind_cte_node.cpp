@@ -1,4 +1,5 @@
 #include "duckdb/parser/query_node/cte_node.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
@@ -33,6 +34,7 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 }
 
 BoundStatement Binder::BindNode(QueryNode &node) {
+	StackDepth::Check();
 	reference<Binder> current_binder(*this);
 	vector<BoundCTEData> bound_ctes;
 	idx_t dml_cte_count = 0;
@@ -44,6 +46,10 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 					throw BinderException("WITH clause containing a COPY statement must be at the top level");
 				}
 				throw BinderException("WITH clause containing a data-modifying statement must be at the top level");
+			}
+			if (cte_type == QueryNodeType::INSERT_QUERY_NODE &&
+			    cte.second->query_node->Cast<InsertQueryNode>().overwrite) {
+				throw BinderException("INSERT OVERWRITE cannot be used in a WITH clause");
 			}
 		}
 		if (IsDMLQueryNode(cte_type)) {

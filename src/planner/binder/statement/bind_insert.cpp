@@ -697,6 +697,10 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		                       TableCatalogEntry::Name);
 	}
 	auto &table = table_entry.Cast<TableCatalogEntry>();
+	if (node.overwrite && !table.ParentCatalog().SupportsInsertOverwrite()) {
+		throw BinderException("INSERT OVERWRITE is not supported for tables of database %s",
+		                      table.ParentCatalog().GetName());
+	}
 
 	if (auto expanded = TryExpandTriggers(node, table, TriggerEventType::INSERT_EVENT)) {
 		return std::move(*expanded);
