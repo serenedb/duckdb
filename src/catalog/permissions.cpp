@@ -182,7 +182,7 @@ bool AnyRoleReference(const CatalogEntry &entry, absl::FunctionRef<bool(const Ro
 	}
 }
 
-static const RoleAccess &AccessIn(ClientContext &context, const RoleAccess &role, const CatalogEntry &entry) {
+const RoleAccess &AccessIn(ClientContext &context, const RoleAccess &role, const CatalogEntry &entry) {
 	if (entry.type == CatalogType::DATABASE_ENTRY) {
 		return context.security.AccessIn(role, entry.name.GetIdentifierName());
 	}

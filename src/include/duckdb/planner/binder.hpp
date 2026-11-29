@@ -485,12 +485,11 @@ public:
 	                                       bool every_overload = false, bool named_by_statement = false);
 	void BindOwnedBy(const vector<Identifier> &path, const Catalog &catalog, const vector<Identifier> &schema_path);
 	optional_ptr<RoleEntry> BindRole(const RoleSpec &role,
-	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION,
-	                                 AclMode use = AclMode::NoRights);
+	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION);
 	string RoleName(idx_t role);
 	static void RequireUserSchema(const SchemaCatalogEntry &schema, const Identifier &name);
 	static void RefuseSystemTablespace(const CatalogEntry &entry);
-	idx_t CreationOwner(const CreateInfo &info);
+	idx_t CreationOwner(const CreateInfo &info, const Catalog &catalog);
 	void RequireReplacedOwner(SchemaCatalogEntry &schema, const CreateInfo &info, const Identifier &name);
 	void RequireIndexCreate(StandardEntry &relation, const CreateIndexInfo &info);
 	static void OwnDefinedOverloads(CreateInfo &info, idx_t defined);

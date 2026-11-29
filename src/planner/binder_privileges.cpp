@@ -115,7 +115,9 @@ void Binder::RequireIndexCalls(TableCatalogEntry &table, const RelationChecks &c
 
 void Binder::RequirePlacement(Catalog &catalog, const CreateInfo &info, optional_ptr<const CatalogEntry> indexed) {
 	if (auto tablespace = catalog.PlacementTablespace(context, info, indexed)) {
-		Check<AclMode::Create>(context, CheckAs(), *tablespace).Require();
+		Check<AclMode::Create>(context, context.security.AccessIn(CheckAs(), catalog.GetName().GetIdentifierName()),
+		                       *tablespace)
+		    .Require();
 	}
 }
 
@@ -222,7 +224,7 @@ void Binder::CheckPrivileges() {
 	global_binder_state->relation_check.Require();
 }
 
-idx_t Binder::CreationOwner(const CreateInfo &info) {
+idx_t Binder::CreationOwner(const CreateInfo &info, const Catalog &catalog) {
 	if (info.type == CatalogType::SEQUENCE_ENTRY) {
 		auto &sequence = info.Cast<CreateSequenceInfo>();
 		if (sequence.serial) {
@@ -236,7 +238,12 @@ idx_t Binder::CreationOwner(const CreateInfo &info) {
 			}
 		}
 	}
-	return CheckAs().role;
+	auto &database = catalog.GetName().GetIdentifierName();
+	auto &owner = context.security.AccessIn(CheckAs(), database);
+	if (owner.role == DConstants::INVALID_INDEX) {
+		throw PermissionException("permission denied for database %s", database);
+	}
+	return owner.role;
 }
 
 void Binder::RequireReplacedOwner(SchemaCatalogEntry &schema, const CreateInfo &info, const Identifier &name) {

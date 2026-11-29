@@ -380,6 +380,10 @@ const RoleAccess &SessionSecurity::AccessIn(const RoleAccess &role, std::string_
 	if (role.IsSystem() || !source || source.get() == snapshot.get()) {
 		return role;
 	}
+	static const RoleAccess NOBODY {.role = DConstants::INVALID_INDEX};
+	if (role.role == PredefinedRoleOid(RoleCapability::DatabaseOwner)) {
+		return NOBODY;
+	}
 	auto access = source->Access(role.role);
 	return access ? *access : role;
 }

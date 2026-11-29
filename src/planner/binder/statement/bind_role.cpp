@@ -94,10 +94,10 @@ static void CheckMembershipAuthorization(ClientContext &context, const RoleAcces
 	RequireAdminOf(context, caller, granted, revoke ? RoleChange::REVOKE : RoleChange::GRANT);
 }
 
-optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound if_not_found, AclMode use) {
+optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound if_not_found) {
 	if (role.type == RoleSpecType::NAME) {
-		auto entry = entry_retriever.GetEntry(use, EntryLookupInfo(CatalogType::ROLE_ENTRY, QualifiedName(role.name)),
-		                                      if_not_found);
+		auto entry = entry_retriever.GetEntry(
+		    AclMode::NoRights, EntryLookupInfo(CatalogType::ROLE_ENTRY, QualifiedName(role.name)), if_not_found);
 		return entry ? &entry->Cast<RoleEntry>() : nullptr;
 	}
 	auto &system = Catalog::GetSystemCatalog(context);
@@ -105,9 +105,6 @@ optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound i
 	                                                                           ? context.security.session_role
 	                                                                           : context.security.current_role_id);
 	if (entry && entry->type == CatalogType::ROLE_ENTRY) {
-		if (use != AclMode::NoRights) {
-			Check(context, CheckAs(), *entry, use).Require();
-		}
 		return &entry->Cast<RoleEntry>();
 	}
 	if (if_not_found == OnEntryNotFound::THROW_EXCEPTION) {

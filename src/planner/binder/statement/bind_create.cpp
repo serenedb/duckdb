@@ -379,7 +379,7 @@ SchemaCatalogEntry &Binder::BindCreateSchema(CreateInfo &info) {
 	RequireUserSchema(schema, info.GetQualifiedName().Name());
 	if (!CheckAs().IsSystem()) {
 		schema.ParentCatalog().AssignOwner(context, info.permissions, ObjectKindOf(info.type).acl_class, &schema,
-		                                   CreationOwner(info));
+		                                   CreationOwner(info, schema.ParentCatalog()));
 	}
 	return schema;
 }
@@ -1217,7 +1217,9 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		}
 		BindCreateSchema(info);
 		auto &role = CheckAs();
-		const auto owner = authorization && !role.IsSystem() ? authorization->oid : role.role;
+		const auto owner = role.IsSystem() ? role.role
+		                   : authorization ? authorization->oid
+		                                   : CreationOwner(info, Catalog::GetCatalog(context, info.SchemaCatalog()));
 		auto database = entry_retriever.GetEntry(
 		    AclMode::Create, EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(info.SchemaCatalog())),
 		    OnEntryNotFound::RETURN_NULL);
@@ -1228,7 +1230,9 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		}
 		if (!role.IsSystem()) {
 			if (authorization) {
-				Check<AclMode::SetRole>(context, role, *authorization).Require();
+				Check<AclMode::SetRole>(
+				    context, context.security.AccessIn(role, info.SchemaCatalog().GetIdentifierName()), *authorization)
+				    .Require();
 			}
 			Catalog::GetCatalog(context, info.SchemaCatalog())
 			    .AssignOwner(context, info.permissions, CatalogType::SCHEMA_ENTRY, nullptr, owner);
@@ -1388,7 +1392,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		if (!CheckAs().IsSystem()) {
 			for (auto &serial : bound_info->serial_sequences) {
 				bound_info->schema.ParentCatalog().AssignOwner(context, serial.permissions, CatalogType::SEQUENCE_ENTRY,
-				                                               &bound_info->schema, CheckAs().role);
+				                                               &bound_info->schema, base.permissions.owner);
 			}
 		}
 		auto root = std::move(bound_info->query);
@@ -1578,13 +1582,13 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		auto database = Catalog::GetEntry(
 		    NoCheck, context, EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(catalog.GetName())),
 		    OnEntryNotFound::RETURN_NULL);
-		if (auto &role = CheckAs(); !role.IsSystem() && database) {
+		if (!CheckAs().IsSystem() && database) {
 			entry_retriever.GetEntry(
 			    AclMode::Usage,
 			    EntryLookupInfo(CatalogType::FOREIGN_DATA_WRAPPER_ENTRY,
 			                    QualifiedName(catalog.GetName(), Identifier(),
 			                                  Identifier(stmt.info->Cast<CreateForeignServerInfo>().fdw_name))));
-			stmt.info->permissions.owner = role.role;
+			stmt.info->permissions.owner = CreationOwner(*stmt.info, catalog);
 		}
 		properties.RegisterDBModify(catalog, context, DatabaseModificationType::CREATE_CATALOG_ENTRY);
 		result.plan =
@@ -1600,7 +1604,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			entry_retriever.GetEntry(AclMode::Create,
 			                         EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(catalog.GetName())),
 			                         OnEntryNotFound::RETURN_NULL);
-			stmt.info->permissions.owner = role.role;
+			stmt.info->permissions.owner = CreationOwner(*stmt.info, catalog);
 			catalog.RequireSubscription(context, role, stmt.info->Cast<CreateSubscriptionInfo>());
 		}
 		properties.RegisterDBModify(catalog, context, DatabaseModificationType::CREATE_CATALOG_ENTRY);
