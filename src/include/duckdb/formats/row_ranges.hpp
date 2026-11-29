@@ -150,6 +150,7 @@ public:
 	CsvRangeEntry Entry(idx_t range, CSVState origin) const;
 	void Computing(idx_t range, bool value);
 	CsvRangeStart StartState(idx_t range);
+	bool KnownStart(idx_t range, CsvRangeStart &start) const;
 	idx_t Size() const {
 		return size.load(std::memory_order_acquire);
 	}

@@ -54,6 +54,14 @@ public:
 		return resolved != before;
 	}
 
+	bool Known(idx_t range, START &start) const {
+		if (resolved < range) {
+			return false;
+		}
+		start = starts[range];
+		return true;
+	}
+
 	template <class COMPUTE, class PUBLISH>
 	START StartState(mutex &lock, idx_t range, COMPUTE &&compute, PUBLISH &&publish) {
 		while (true) {

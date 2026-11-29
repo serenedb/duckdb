@@ -574,6 +574,11 @@ CsvRangeEntry RowRanges::Entry(idx_t range, CSVState origin) const {
 	return chain.transfers[range][static_cast<uint8_t>(origin)];
 }
 
+bool RowRanges::KnownStart(idx_t range, CsvRangeStart &start) const {
+	const absl::MutexLock guard(&lock);
+	return chain.Known(range, start);
+}
+
 CsvRangeStart RowRanges::StartState(idx_t range) {
 	return chain.StartState(
 	    lock, range, [&](idx_t missing, uint8_t origin) { return Transfer(missing, static_cast<CSVState>(origin)); },
@@ -1311,7 +1316,9 @@ bool RowRangeReader::Lex() {
 		if (found > ranges.start) {
 			line_end = RowEndBefore(found);
 		}
-		lexer.Start(cursor, lex_start, range == 0);
+		CsvRangeStart known;
+		const bool settled = range == 0 || (ranges.KnownStart(range, known) && known.states[1] == origin);
+		lexer.Start(cursor, lex_start, settled);
 		cursor.file_start = origin == CSVState::NOT_SET && ranges.file_start;
 		cursor.after_cr = origin == CSVState::CARRIAGE_RETURN;
 		validated_to = lex_start;
