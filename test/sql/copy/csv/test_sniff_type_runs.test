@@ -59,7 +59,7 @@ COPY (SELECT printf('%,d', i * 1000) AS thousands, replace(printf('%.2f', i / 4.
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEMP_DIR}/type_runs_separators.csv', delim=';', thousands=','));
 ----
-thousands	BIGNUM
+thousands	BIGINT
 comma_decimal	VARCHAR
 
 query II
