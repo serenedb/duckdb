@@ -1431,7 +1431,7 @@ bool CsvScan::LeanRawFilter(idx_t count) {
 	return applied;
 }
 
-bool CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataChunk &output, bool selected_only,
+void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataChunk &output, bool selected_only,
                                bool utf8_valid, bool hold) {
 	auto &column = global.columns[column_idx];
 	auto &vector = Target(column_idx, output);
@@ -1473,7 +1473,6 @@ bool CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 	if (!retry.empty()) {
 		LeanRetry(column, vector, utf8_valid);
 	}
-	return true;
 }
 
 CsvField CsvScan::LeanField(const CsvScanColumn &column, idx_t row) const {
@@ -1803,7 +1802,7 @@ bool CsvScan::TextValid(idx_t from, idx_t to) const {
 	return !cursor.non_ascii || simdutf::validate_utf8(data, size);
 }
 
-bool CsvScan::DecodeLean(idx_t count, DataChunk &output) {
+void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 	output.Reset();
 	if (decoded_text_shared) {
 		parse_chunk.Reset();
@@ -1824,8 +1823,8 @@ bool CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 	ClearRowState(0, count);
 	const bool raw = late && LeanRawFilter(count);
 	for (idx_t i = 0; i < global.columns.size(); i++) {
-		if ((!late || global.filtered[i]) && !DecodeLeanColumn(i, 0, count, output, raw, utf8_valid, true)) {
-			return false;
+		if (!late || global.filtered[i]) {
+			DecodeLeanColumn(i, 0, count, output, raw, utf8_valid, true);
 		}
 	}
 	if (late) {
@@ -1833,8 +1832,8 @@ bool CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 		LeanRowNumbers(count, output);
 		Filter(count, output);
 		for (idx_t i = 0; i < global.columns.size(); i++) {
-			if (!global.filtered[i] && !DecodeLeanColumn(i, 0, count, output, true, utf8_valid, true)) {
-				return false;
+			if (!global.filtered[i]) {
+				DecodeLeanColumn(i, 0, count, output, true, utf8_valid, true);
 			}
 		}
 	}
@@ -1853,19 +1852,16 @@ bool CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 		}
 	}
 	FinishLeanChunk(count, output);
-	return true;
 }
 
-bool CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
+void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 	const idx_t columns = global.num_columns;
 	const bool utf8_valid = TextValid(cursor.anchor + fields.rows[first],
 	                                  cursor.anchor + (fields.ends[(first + count) * columns - 1] & ROW_FIELD_MASK));
 	const bool hold = bytes.get() != held;
 	ClearRowState(first, count);
 	for (idx_t i = 0; i < global.columns.size(); i++) {
-		if (!DecodeLeanColumn(i, first, count, output, false, utf8_valid, hold)) {
-			return false;
-		}
+		DecodeLeanColumn(i, first, count, output, false, utf8_valid, hold);
 	}
 	held = bytes.get();
 	if (global.copy) {
@@ -1876,7 +1872,6 @@ bool CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 		LeanReport(first, count);
 		FlushCasts(first, count, output, false, false);
 	}
-	return true;
 }
 
 void CsvScan::FinishLeanChunk(idx_t count, DataChunk &output) {
