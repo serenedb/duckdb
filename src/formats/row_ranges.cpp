@@ -18,6 +18,7 @@ constexpr idx_t UNSETTLED_BYTES = 1 << 22;
 constexpr idx_t REBASE_BYTES = 1 << 29;
 constexpr idx_t ROW_LIMIT = idx_t(3) << 29;
 constexpr idx_t INTAKE_AHEAD = 2;
+constexpr idx_t INTAKE_OWNERS = 2;
 constexpr idx_t LINE_WALK_BYTES = 1 << 12;
 
 char LastDelimiterByte(const RowDialect &dialect) {
@@ -563,9 +564,15 @@ void RowRanges::FailIntake() {
 		failed = true;
 		wake.swap(parked);
 	}
+	source.Nudge();
 	for (auto &state : wake) {
 		state.Callback();
 	}
+}
+
+bool RowRanges::Failed() const {
+	const absl::MutexLock guard(&lock);
+	return failed;
 }
 
 bool RowRanges::Complete() const {
@@ -915,7 +922,7 @@ bool RowIntake::Start(idx_t range, idx_t want) {
 	}
 	open = true;
 	window.StartAhead(from);
-	while (window.read_to - from < want && window.read_to < ranges.Size()) {
+	while (window.read_to - from < want && window.read_to < ranges.Size() && !ranges.Failed()) {
 		if (window.Waits() && ranges.Idle(range, window.read_to)) {
 			idle = true;
 			break;
@@ -940,13 +947,24 @@ bool RowIntake::StartViews(idx_t range, idx_t want, vector<RowView> &views) {
 	open = true;
 	views.clear();
 	read_to = from;
-	while (read_to - from < want && read_to < ranges.Size()) {
+	idx_t owners = 0;
+	while (read_to - from < want && read_to < ranges.Size() && owners < INTAKE_OWNERS && !ranges.Failed()) {
 		if (ranges.source.Live() && !ranges.source.Available(read_to) && ranges.Idle(range, read_to)) {
 			idle = true;
 			break;
 		}
+		const idx_t first = views.size();
 		const idx_t got = ranges.source.View(read_to, want - (read_to - from), views);
-		read_to += got;
+		for (idx_t i = first; i < views.size(); i++) {
+			if (i == 0 || views[i].owner != views[i - 1].owner) {
+				if (owners == INTAKE_OWNERS) {
+					views.erase(views.begin() + NumericCast<int64_t>(i), views.end());
+					break;
+				}
+				owners++;
+			}
+			read_to += views[i].size;
+		}
 		if (got == 0) {
 			const auto known = ranges.source.End();
 			if (known.IsValid()) {
