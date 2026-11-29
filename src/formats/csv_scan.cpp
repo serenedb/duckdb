@@ -584,62 +584,66 @@ char CsvScanGlobal::CopyInputLineBreak(const RowSource &rows) const {
 }
 
 void CsvScanGlobal::MatchCopyHeader(RowSource &rows) const {
-	if (start == 0) {
-		return;
-	}
-	RowLexer lexer(lean->Dialect(), num_columns, NumericLimits<idx_t>::Maximum(), true, false, true);
-	RowRanges head_ranges(BufferAllocator::Get(context), lexer, rows, 0, start, DConstants::INVALID_INDEX, true);
-	RowRangeReader reader(head_ranges);
-	reader.Start(0, true, false, false);
-	const auto result = reader.Advance(1);
-	if ((result != RowReadResult::ROWS && result != RowReadResult::FLUSH) || reader.Ready() == 0) {
-		return;
-	}
-	auto &fields = reader.fields;
-	auto &window = *reader.window.bytes;
-	const idx_t shift = reader.cursor.anchor - window.offset;
-	const idx_t row_begin = fields.rows[0] + shift;
-	const std::string_view line(window.data + row_begin, reader.RowEnd(0) - window.offset - row_begin);
-	const auto context = CopyContext(copy->table, 1, string(), true, CopyPrintout(line));
-	if (reader.cursor.unfinished) {
-		ThrowCopyError("22P04", "unterminated CSV quoted field", context);
-	}
-	const auto *anomaly = fields.HasAnomalies() ? fields.Anomaly(0) : nullptr;
-	const idx_t count = anomaly ? anomaly->fields : num_columns;
 	auto &names = copy->names;
-	if (count != names.size()) {
-		ThrowCopyError("22P04",
-		               "wrong number of fields in header line: got " + std::to_string(count) + ", expected " +
-		                   std::to_string(names.size()),
-		               context);
-	}
-	const idx_t delimiter_size = lexer.Dialect().delimiter_size;
-	string buffer;
-	for (idx_t column = 0; column < count; column++) {
-		const idx_t begin =
-		    column == 0 ? row_begin : (fields.ends[column - 1] & ROW_FIELD_MASK) + shift + delimiter_size;
-		const idx_t end = (fields.ends[column] & ROW_FIELD_MASK) + shift;
-		const std::string_view raw(window.data + begin, end - begin);
-		buffer.resize(raw.size());
-		std::string_view value = raw;
-		const auto kind = ReadCopyField(*copy, column, raw, buffer.data(), value);
-		const auto field = std::to_string(column + 1);
-		if (kind == CopyFieldKind::NULL_VALUE) {
+	const auto match = [&](const string &context, idx_t count, auto &&field_at) {
+		if (count != names.size()) {
 			ThrowCopyError("22P04",
-			               "column name mismatch in header line field " + field + ": got null value (\"" +
-			                   copy->options.null_str + "\"), expected \"" + names[column] + "\"",
+			               "wrong number of fields in header line: got " + std::to_string(count) + ", expected " +
+			                   std::to_string(names.size()),
 			               context);
 		}
-		if (kind == CopyFieldKind::DEFAULT_VALUE) {
-			value = raw;
+		string buffer;
+		for (idx_t column = 0; column < count; column++) {
+			const std::string_view raw = field_at(column);
+			buffer.resize(raw.size());
+			std::string_view value = raw;
+			const auto kind = ReadCopyField(*copy, column, raw, buffer.data(), value);
+			const auto field = std::to_string(column + 1);
+			if (kind == CopyFieldKind::NULL_VALUE) {
+				ThrowCopyError("22P04",
+				               "column name mismatch in header line field " + field + ": got null value (\"" +
+				                   copy->options.null_str + "\"), expected \"" + names[column] + "\"",
+				               context);
+			}
+			if (kind == CopyFieldKind::DEFAULT_VALUE) {
+				value = raw;
+			}
+			if (value != names[column]) {
+				ThrowCopyError("22P04",
+				               "column name mismatch in header line field " + field + ": got \"" + string(value) +
+				                   "\", expected \"" + names[column] + "\"",
+				               context);
+			}
 		}
-		if (value != names[column]) {
-			ThrowCopyError("22P04",
-			               "column name mismatch in header line field " + field + ": got \"" + string(value) +
-			                   "\", expected \"" + names[column] + "\"",
-			               context);
+	};
+	if (start > 0) {
+		RowLexer lexer(lean->Dialect(), num_columns, NumericLimits<idx_t>::Maximum(), true, false, true);
+		RowRanges head_ranges(BufferAllocator::Get(context), lexer, rows, 0, start, DConstants::INVALID_INDEX, true);
+		RowRangeReader reader(head_ranges);
+		reader.Start(0, true, false, false);
+		const auto result = reader.Advance(1);
+		if ((result == RowReadResult::ROWS || result == RowReadResult::FLUSH) && reader.Ready() > 0) {
+			auto &fields = reader.fields;
+			auto &window = *reader.window.bytes;
+			const idx_t shift = reader.cursor.anchor - window.offset;
+			const idx_t row_begin = fields.rows[0] + shift;
+			const std::string_view line(window.data + row_begin, reader.RowEnd(0) - window.offset - row_begin);
+			const auto context = CopyContext(copy->table, 1, string(), true, CopyPrintout(line));
+			if (reader.cursor.unfinished) {
+				ThrowCopyError("22P04", "unterminated CSV quoted field", context);
+			}
+			const auto *anomaly = fields.HasAnomalies() ? fields.Anomaly(0) : nullptr;
+			const idx_t delimiter_size = lexer.Dialect().delimiter_size;
+			match(context, anomaly ? anomaly->fields : num_columns, [&](idx_t column) {
+				const idx_t begin =
+				    column == 0 ? row_begin : (fields.ends[column - 1] & ROW_FIELD_MASK) + shift + delimiter_size;
+				return std::string_view(window.data + begin, (fields.ends[column] & ROW_FIELD_MASK) + shift - begin);
+			});
+			return;
 		}
 	}
+	match(CopyContext(copy->table, 1, string(), true, CopyPrintout(std::string_view())), 1,
+	      [](idx_t) { return std::string_view(); });
 }
 
 idx_t CsvScanGlobal::MaxThreads() const {
