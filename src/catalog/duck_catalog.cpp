@@ -59,7 +59,7 @@ optional_ptr<DependencyManager> DuckCatalog::GetDependencyManager() {
 }
 
 void DuckCatalog::ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
-                               const std::function<void(CatalogEntry &)> &callback) {
+                               absl::FunctionRef<void(CatalogEntry &)> callback) {
 	dependency_manager->ScanEdges(transaction, entry, true,
 	                              [&](CatalogEntry &subject, const DependencyDependentFlags &) { callback(subject); });
 }

@@ -573,7 +573,7 @@ public:
 	//! Returns the dependency manager of this catalog - if the catalog has any
 	virtual optional_ptr<DependencyManager> GetDependencyManager();
 	virtual void ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
-	                          const std::function<void(CatalogEntry &)> &callback);
+	                          absl::FunctionRef<void(CatalogEntry &)> callback);
 	virtual void ScanIndexes(ClientContext &context, const TableCatalogEntry &table,
 	                         absl::FunctionRef<void(IndexCatalogEntry &)> callback);
 	DUCKDB_API void AssignOwner(ClientContext &context, Permissions &permissions, CatalogType objtype,
