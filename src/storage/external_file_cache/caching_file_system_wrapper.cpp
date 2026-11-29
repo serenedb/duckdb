@@ -408,6 +408,11 @@ unique_ptr<FileHandle> CachingFileSystemWrapper::OpenCompressedFile(QueryContext
 	return underlying_file_system.OpenCompressedFile(context, std::move(handle), write);
 }
 
+optional_ptr<CompressedFileSystem>
+CachingFileSystemWrapper::GetCompressedFileSystem(const FileCompressionType &compression, const string &path) {
+	return underlying_file_system.GetCompressedFileSystem(compression, path);
+}
+
 void CachingFileSystemWrapper::SetDisabledFileSystems(const vector<string> &names) {
 	underlying_file_system.SetDisabledFileSystems(names);
 }
