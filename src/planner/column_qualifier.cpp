@@ -59,7 +59,7 @@ unique_ptr<ParsedExpression> Binder::GetSQLValueFunction(const Identifier &colum
 	}
 
 	vector<unique_ptr<ParsedExpression>> children;
-	return make_uniq<FunctionExpression>(Identifier(value_function), std::move(children));
+	return FunctionExpression::Builtin(Identifier(value_function), std::move(children));
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<ParsedExpression> base,
