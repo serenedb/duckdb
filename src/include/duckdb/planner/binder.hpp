@@ -20,7 +20,6 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/parser/column_definition.hpp"
-#include "duckdb/parser/function_body.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_role_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
@@ -257,6 +256,12 @@ enum class MacroFunctionKind : uint8_t {
 	OTHER,
 };
 
+struct BodyScope {
+	optional_ptr<const RoleAccess> role;
+	bool search_path = false;
+	bool lifted = false;
+};
+
 struct MacroFunctionLookup {
 	MacroFunctionKind kind = MacroFunctionKind::OTHER;
 	optional_ptr<ScalarMacroCatalogEntry> macro;
@@ -452,7 +457,6 @@ public:
 	void RequireIndexCalls(TableCatalogEntry &table, const RelationChecks &checks,
 	                       optional_ptr<const vector<PhysicalIndex>> changed);
 	void RequirePlacement(Catalog &catalog, const CreateInfo &info, optional_ptr<const CatalogEntry> indexed);
-	void BindAsFunctionBody(const FunctionBody &body);
 	void UseFunctionSearchPath(const vector<string> &config);
 	BoundStatement BindTarget(TableRef &ref, TableRefUse use, AclMode target = AclMode::NoRights);
 	RelationChecks ChecksOf(const StandardEntry &relation);
@@ -714,7 +718,7 @@ private:
 	                             optional_ptr<vector<column_t>> bound_virtual_columns = nullptr);
 
 	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, MacroCatalogEntry &macro_func, idx_t depth,
-	                                     optional_ptr<MacroFunction> &definition);
+	                                     optional_ptr<MacroFunction> &definition, BodyScope &scope);
 
 	BoundStatement BindCTE(const Identifier &ctename, CommonTableExpressionInfo &info);
 

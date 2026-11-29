@@ -1529,7 +1529,8 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 		}
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
-	case LogicalOperatorType::LOGICAL_UNNEST: {
+	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW: {
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
