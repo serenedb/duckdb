@@ -7,6 +7,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 bool Settings::TryGetSettingInternal(const ClientContext &context, idx_t setting_index, Value &result) {
@@ -61,6 +63,25 @@ void Settings::ResolveCurrentValues(ClientContext &context, vector<string> &conf
 			throw Catalog::UnrecognizedConfigurationError(context, Identifier(entry));
 		}
 		entry += "=" + FormatDisplayValue(context, value).ToString();
+	}
+}
+
+void Settings::ApplyConfigChange(vector<string> &config, const vector<string> &set_config,
+                                 const vector<string> &reset_config, bool reset_all_config) {
+	if (reset_all_config) {
+		config.clear();
+	}
+	for (auto &key : reset_config) {
+		std::erase_if(config, [&](std::string_view entry) { return ConfigKey(entry) == key; });
+	}
+	for (auto &entry : set_config) {
+		const auto key = ConfigKey(entry);
+		auto it = absl::c_find_if(config, [&](std::string_view existing) { return ConfigKey(existing) == key; });
+		if (it == config.end()) {
+			config.emplace_back(entry);
+		} else {
+			*it = entry;
+		}
 	}
 }
 
