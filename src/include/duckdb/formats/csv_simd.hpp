@@ -42,6 +42,17 @@ struct CsvVector {
 		high = _mm256_or_si256(high, other.high);
 	}
 
+	void MergeEqual(const CsvVector &block, char byte) {
+		const auto pattern = _mm256_set1_epi8(byte);
+		low = _mm256_or_si256(low, _mm256_cmpeq_epi8(block.low, pattern));
+		high = _mm256_or_si256(high, _mm256_cmpeq_epi8(block.high, pattern));
+	}
+
+	bool Any() const {
+		const auto any = _mm256_or_si256(low, high);
+		return !_mm256_testz_si256(any, any);
+	}
+
 	uint64_t Equal(char byte) const {
 		const auto pattern = _mm256_set1_epi8(byte);
 		const auto low_bits = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(low, pattern)));
@@ -124,6 +135,17 @@ struct CsvVector {
 		}
 	}
 
+	void MergeEqual(const CsvVector &block, char byte) {
+		const auto pattern = vdupq_n_u8(static_cast<uint8_t>(byte));
+		for (idx_t i = 0; i < 4; i++) {
+			parts[i] = vorrq_u8(parts[i], vceqq_u8(block.parts[i], pattern));
+		}
+	}
+
+	bool Any() const {
+		return vmaxvq_u8(vorrq_u8(vorrq_u8(parts[0], parts[1]), vorrq_u8(parts[2], parts[3]))) != 0;
+	}
+
 	uint64_t Equal(char byte) const {
 		const auto pattern = vdupq_n_u8(static_cast<uint8_t>(byte));
 		return Bits(vceqq_u8(parts[0], pattern), vceqq_u8(parts[1], pattern), vceqq_u8(parts[2], pattern),
@@ -195,6 +217,21 @@ struct CsvVector {
 		for (idx_t i = 0; i < CSV_BLOCK_BYTES; i++) {
 			bytes[i] = static_cast<char>(bytes[i] | other.bytes[i]);
 		}
+	}
+
+	void MergeEqual(const CsvVector &block, char byte) {
+		for (idx_t i = 0; i < CSV_BLOCK_BYTES; i++) {
+			bytes[i] = static_cast<char>(bytes[i] | (block.bytes[i] == byte ? -1 : 0));
+		}
+	}
+
+	bool Any() const {
+		for (idx_t i = 0; i < CSV_BLOCK_BYTES; i++) {
+			if (bytes[i]) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	uint64_t Equal(char byte) const {
