@@ -283,13 +283,13 @@ shared_ptr<const SecuritySnapshot> SecuritySnapshot::Build(Catalog &catalog, Cat
 	return make_shared_ptr<const SecuritySnapshot>(std::move(nodes), std::move(database_owners));
 }
 
-shared_ptr<const SecuritySnapshot> SecuritySnapshot::ForDatabase(const Identifier &database) const {
-	auto owner = database_owners.find(database.GetIdentifierName());
+optional_ptr<const SecuritySnapshot> SecuritySnapshot::InDatabase(std::string_view database) const {
+	auto owner = database_owners.find(database);
 	if (owner == database_owners.end()) {
 		return nullptr;
 	}
 	auto result = derived.find(owner->second);
-	return result == derived.end() ? nullptr : result->second;
+	return result == derived.end() ? optional_ptr<const SecuritySnapshot>(this) : result->second.get();
 }
 
 optional_ptr<const RoleAccess> SecuritySnapshot::Access(idx_t role) const {
@@ -353,9 +353,9 @@ void SessionSecurity::SetCurrentRole(ClientContext &context, idx_t role) {
 
 void SessionSecurity::Install(ClientContext &context, shared_ptr<const SecuritySnapshot> installed) {
 	database = ClientData::Get(context).default_database;
-	auto for_database = installed ? installed->ForDatabase(database) : nullptr;
 	base = std::move(installed);
-	snapshot = for_database ? std::move(for_database) : base;
+	auto in_database = base ? base->InDatabase(database.GetIdentifierName()) : nullptr;
+	snapshot = in_database ? shared_ptr<const SecuritySnapshot>(base, in_database.get()) : base;
 	if (current_role_id == DConstants::INVALID_INDEX) {
 		current_role = &RoleAccess::System();
 		return;
@@ -365,6 +365,23 @@ void SessionSecurity::Install(ClientContext &context, shared_ptr<const SecurityS
 		unknown_role = RoleAccess {.role = current_role_id};
 		current_role = &unknown_role;
 	}
+}
+
+optional_ptr<const SecuritySnapshot> SessionSecurity::SnapshotIn(std::string_view target) const {
+	if (!base || target == database.GetIdentifierName()) {
+		return snapshot.get();
+	}
+	auto in_database = base->InDatabase(target);
+	return in_database ? in_database : snapshot.get();
+}
+
+const RoleAccess &SessionSecurity::AccessIn(const RoleAccess &role, std::string_view target) const {
+	auto source = SnapshotIn(target);
+	if (role.IsSystem() || !source || source.get() == snapshot.get()) {
+		return role;
+	}
+	auto access = source->Access(role.role);
+	return access ? *access : role;
 }
 
 void SessionSecurity::Refresh(ClientContext &context) {

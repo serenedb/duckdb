@@ -133,7 +133,7 @@ public:
 	SecuritySnapshot &operator=(const SecuritySnapshot &) = delete;
 
 	DUCKDB_API static shared_ptr<const SecuritySnapshot> Build(Catalog &catalog, CatalogTransaction transaction);
-	shared_ptr<const SecuritySnapshot> ForDatabase(const Identifier &database) const;
+	optional_ptr<const SecuritySnapshot> InDatabase(std::string_view database) const;
 
 	optional_ptr<const RoleAccess> Access(idx_t role) const;
 	optional_ptr<const Node> Find(idx_t role) const;
@@ -167,6 +167,8 @@ public:
 	}
 	DUCKDB_API void SetCurrentRole(ClientContext &context, idx_t role);
 	DUCKDB_API void Refresh(ClientContext &context);
+	DUCKDB_API optional_ptr<const SecuritySnapshot> SnapshotIn(std::string_view database) const;
+	DUCKDB_API const RoleAccess &AccessIn(const RoleAccess &role, std::string_view database) const;
 
 private:
 	void Install(ClientContext &context, shared_ptr<const SecuritySnapshot> installed);

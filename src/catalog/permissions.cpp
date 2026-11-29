@@ -182,9 +182,21 @@ bool AnyRoleReference(const CatalogEntry &entry, absl::FunctionRef<bool(const Ro
 	}
 }
 
+static const RoleAccess &AccessIn(ClientContext &context, const RoleAccess &role, const CatalogEntry &entry) {
+	if (entry.type == CatalogType::DATABASE_ENTRY) {
+		return context.security.AccessIn(role, entry.name.GetIdentifierName());
+	}
+	if (ObjectKindOf(entry.type).container == ObjectContainer::CLUSTER) {
+		return role;
+	}
+	return context.security.AccessIn(role, entry.ParentCatalog().GetName().GetIdentifierName());
+}
+
 SchemaView ViewOf(ClientContext &context, const RoleAccess &role, const CatalogEntry &schema) {
-	const bool shown = static_cast<bool>(Check<AclMode::See>(context, role, schema));
-	return {shown, shown && role.MemberOf(schema.permissions.owner), schema.ParentCatalog().GetAttached().IsReadOnly()};
+	auto &acting = AccessIn(context, role, schema);
+	const bool shown = static_cast<bool>(Check<AclMode::See>(context, acting, schema));
+	return {shown, shown && acting.MemberOf(schema.permissions.owner),
+	        schema.ParentCatalog().GetAttached().IsReadOnly()};
 }
 
 bool PrivilegeCheck::Sees(ClientContext &context, const RoleAccess &role, const PrivilegeTarget &target) {
@@ -355,6 +367,18 @@ bool PrivilegeCheck::Holds(const RoleAccess &role, const PrivilegeTarget &target
 	}
 	const auto type = ObjectKindOf(target.type).acl_class;
 	return any ? role.CanAny(type, permissions, modes) : role.Can(type, permissions, modes);
+}
+
+PrivilegeCheck PrivilegeCheck::Decide(ClientContext &context, const RoleAccess &role, const PrivilegeTarget &target,
+                                      AclMode use) {
+	auto &acting = target.entry ? AccessIn(context, role, *target.entry) : role;
+	if ((use & RULES) != AclMode::NoRights) {
+		return Rules(context, acting, target, use);
+	}
+	if (Holds(acting, target, use)) {
+		return {};
+	}
+	return {Denial::Privilege, target.entry};
 }
 
 const RoleAccess &Role(ExpressionState &state) {

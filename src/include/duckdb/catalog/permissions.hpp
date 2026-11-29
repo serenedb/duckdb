@@ -177,6 +177,8 @@ private:
 	friend PrivilegeCheck Check(const RoleAccess &role, const PrivilegeTarget &target, AclMode use);
 	friend PrivilegeCheck Check(const RoleAccess &role, StatementRule rule);
 	DUCKDB_API static bool Holds(const RoleAccess &role, const PrivilegeTarget &target, AclMode use);
+	DUCKDB_API static PrivilegeCheck Decide(ClientContext &context, const RoleAccess &role,
+	                                        const PrivilegeTarget &target, AclMode use);
 	DUCKDB_API static PrivilegeCheck Runs(const RoleAccess &role, StatementRule rule);
 	DUCKDB_API static PrivilegeCheck Rules(ClientContext &context, const RoleAccess &role,
 	                                       const PrivilegeTarget &target, AclMode use);
@@ -196,13 +198,7 @@ inline PrivilegeCheck Check(ClientContext &context, const RoleAccess &role, cons
 	if (role.is_superuser) {
 		return {};
 	}
-	if ((use & PrivilegeCheck::RULES) != AclMode::NoRights) {
-		return PrivilegeCheck::Rules(context, role, target, use);
-	}
-	if (PrivilegeCheck::Holds(role, target, use)) {
-		return {};
-	}
-	return {PrivilegeCheck::Denial::Privilege, target.entry};
+	return PrivilegeCheck::Decide(context, role, target, use);
 }
 
 inline PrivilegeCheck Check(const RoleAccess &role, const PrivilegeTarget &target, AclMode use) {

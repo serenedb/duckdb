@@ -10,6 +10,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
@@ -213,11 +214,11 @@ static void RefuseOwnedSequence(ClientContext &context, CatalogEntry &sequence) 
 	    StringUtil::Format("cannot change owner of sequence \"%s\"", name));
 }
 
-static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &role) {
+static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &role, std::string_view database) {
 	if (role.is_superuser) {
 		return {};
 	}
-	auto &snapshot = context.security.snapshot;
+	auto snapshot = context.security.SnapshotIn(database);
 	return snapshot ? snapshot->InheritedRoles(role.role) : vector<idx_t> {role.role};
 }
 
@@ -242,20 +243,25 @@ static const RoleAccess &ResolveGrantors(Binder &binder, AlterPermissionsInfo &i
 		info.grantee_ids.push_back(GranteeId(binder, grantee));
 	}
 	auto &role = GrantingRole(binder, info);
-	info.grantors = GrantorRoles(context, role);
 	info.best_grantor = true;
 	SDB_IF_FAILURE("grant_first_grantor_with_an_option") {
 		info.best_grantor = false;
-		if (!role.is_superuser) {
-			info.grantors.assign(1, role.role);
-			info.grantors.insert(info.grantors.end(), role.closure.begin(), role.closure.end());
-		}
 	}
 	return role;
 }
 
-static void ResolveGrant(Binder &binder, const AlterPermissionsInfo &info, const RoleAccess &role,
-                         ObjectReference &object) {
+static vector<idx_t> ObjectGrantors(ClientContext &context, const AlterPermissionsInfo &info, const RoleAccess &role,
+                                    std::string_view database) {
+	if (info.best_grantor || role.is_superuser) {
+		return GrantorRoles(context, role, database);
+	}
+	auto &acting = context.security.AccessIn(role, database);
+	vector<idx_t> grantors {acting.role};
+	grantors.insert(grantors.end(), acting.closure.begin(), acting.closure.end());
+	return grantors;
+}
+
+static void ResolveGrant(Binder &binder, AlterPermissionsInfo &info, const RoleAccess &role, ObjectReference &object) {
 	auto &target = *ResolvePermissionsTarget(binder, info, object, AclMode::NoRights);
 	Binder::RefuseSystemTablespace(target);
 	if (target.internal) {
@@ -266,6 +272,14 @@ static void ResolveGrant(Binder &binder, const AlterPermissionsInfo &info, const
 		throw PermissionException("permission denied for %s %s", ObjectKindOf(object.type).noun,
 		                          target.name.GetIdentifierName());
 	}
+	auto &database = ObjectKindOf(target.type).container == ObjectContainer::CLUSTER
+	                     ? ClientData::Get(binder.context).default_database
+	                     : target.ParentCatalog().GetName();
+	auto grantors = ObjectGrantors(binder.context, info, role, database.GetIdentifierName());
+	if (&object != &info.objects.front() && grantors != info.grantors) {
+		throw NotImplementedException("GRANT and REVOKE cannot name objects of databases with different grantors");
+	}
+	info.grantors = std::move(grantors);
 	RequireGrantable(binder, info, object, role, target);
 }
 
@@ -425,7 +439,8 @@ void Binder::ResolveOwned(AlterOwnedInfo &info) {
 	const bool drop = info.new_owner.empty();
 	info.role_ids = ResolveOwnedRoles(*this, info.roles, drop ? "drop" : "reassign");
 	if (drop) {
-		info.grantors = GrantorRoles(context, CheckAs());
+		info.grantors =
+		    GrantorRoles(context, CheckAs(), DatabaseManager::GetDefaultDatabase(context).GetIdentifierName());
 		RefuseBootstrapRole(*this, info.role_ids, "drop objects");
 		return;
 	}
