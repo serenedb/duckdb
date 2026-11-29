@@ -10,10 +10,13 @@ require parquet
 statement ok
 CREATE TABLE integers AS FROM range(100) t(i)
 
-statement error
+statement ok
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', COMPRESSION_LEVEL 10);
+
+query I
+SELECT DISTINCT compression FROM parquet_metadata('{TEST_DIR}/compress_level.parquet');
 ----
-only supported
+ZSTD
 
 statement ok
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZSTD, COMPRESSION_LEVEL 0);

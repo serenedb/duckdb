@@ -16,7 +16,7 @@ statement ok
 set threads=1;
 
 statement ok
-copy (select range i from range(64000000)) to '{TEST_DIR}/prefetch_tracked_big.parquet' (ROW_GROUP_SIZE 64000000);
+copy (select range i from range(64000000)) to '{TEST_DIR}/prefetch_tracked_big.parquet' (ROW_GROUP_SIZE 64000000, COMPRESSION snappy);
 
 statement ok
 set memory_limit='360mb';
