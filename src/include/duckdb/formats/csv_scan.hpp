@@ -20,6 +20,7 @@
 #include "duckdb/formats/row_input.hpp"
 #include "duckdb/formats/row_ranges.hpp"
 #include "duckdb/formats/value_codecs.hpp"
+#include "duckdb/formats/value_parsers.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
@@ -39,6 +40,13 @@ public:
 
 private:
 	shared_ptr<CSVBufferHandle> handle;
+};
+
+enum class CsvSniffDecode : uint8_t { STRINGS, CHECK, SKIP };
+
+struct CsvSniffColumn {
+	CsvSniffDecode decode = CsvSniffDecode::STRINGS;
+	LogicalType type;
 };
 
 struct CsvScanColumn {
@@ -206,6 +214,10 @@ public:
 	bool EverEscaped() const {
 		return cursor.ever_escaped;
 	}
+	void SniffColumns(vector<CsvSniffColumn> columns, const ValueParseContext &context);
+	bool SniffPassed(idx_t column) const {
+		return sniff_columns[column].decode == CsvSniffDecode::CHECK && sniff_checking[column];
+	}
 
 	static bool NeedsFlushCast(const CsvScanColumn &column);
 	static bool EvaluatesOnFieldBytes(const Expression &expr);
@@ -217,8 +229,12 @@ private:
 	void DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output);
 	void FinishLeanChunk(idx_t count, DataChunk &output);
 	void DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only,
-	                      bool utf8_valid, bool hold);
-	LeanSource LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only) const;
+	                      bool utf8_valid, const shared_ptr<RowBytes> &window, bool hold);
+	LeanSource LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only,
+	                         const RowBytes &window) const;
+	bool SniffDecodes(idx_t column, idx_t first, idx_t count, bool utf8_valid, DataChunk &output);
+	void SniffStrings(idx_t column, idx_t end, DataChunk &output);
+	void FinishSniffChunk(idx_t count, idx_t max_rows, DataChunk &output);
 	idx_t OpenFieldEnd() const {
 		return cursor.open_quote ? bytes->size : DConstants::INVALID_INDEX;
 	}
@@ -296,6 +312,11 @@ private:
 	string copy_buffer;
 	bool copy_ended = false;
 	bool copy_tail_reported = false;
+	vector<CsvSniffColumn> sniff_columns;
+	ValueParseContext sniff_context {};
+	vector<bool> sniff_checking;
+	vector<unique_ptr<Vector>> sniff_scratch;
+	vector<std::pair<idx_t, shared_ptr<RowBytes>>> sniff_batches;
 };
 
 } // namespace duckdb

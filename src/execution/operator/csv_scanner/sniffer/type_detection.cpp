@@ -177,10 +177,8 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		throw InvalidInputException("Decimals can only have ',' and '.' as decimal separators");
 	}
 	if (type.id() != LogicalTypeId::TIMESTAMP_TZ && HasValueParser(type)) {
-		const ValueParseContext parse_context {
-		    &dialect_options.date_format.find(LogicalTypeId::DATE)->second.GetValue(),
-		    &dialect_options.date_format.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), value_ptr + value_size,
-		    decimal_separator, true};
+		auto parse_context = StrictParseContext(dialect_options, decimal_separator);
+		parse_context.limit = value_ptr + value_size;
 		return ValueParses(type, value_ptr, value_size, parse_context);
 	}
 	switch (type.id()) {
@@ -235,11 +233,17 @@ void CSVSniffer::InitializeDateAndTimeStampDetection(const string &separator, co
 	}
 }
 
-static bool ParsesDirectly(const LogicalType &type, char thousands_separator) {
+bool CSVSniffer::ParsesDirectly(const LogicalType &type, char thousands_separator) {
 	if (type.IsNumeric() && thousands_separator != '\0') {
 		return false;
 	}
 	return type.id() != LogicalTypeId::TIMESTAMP_TZ && HasValueParser(type);
+}
+
+ValueParseContext CSVSniffer::StrictParseContext(const DialectOptions &dialect_options, char decimal_separator) {
+	const auto &date_formats = dialect_options.date_format;
+	return {&date_formats.find(LogicalTypeId::DATE)->second.GetValue(),
+	        &date_formats.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), nullptr, decimal_separator, true};
 }
 
 static bool ParsesWithoutDetection(const LogicalType &type, const HasType &has_type, char thousands_separator) {
@@ -247,7 +251,7 @@ static bool ParsesWithoutDetection(const LogicalType &type, const HasType &has_t
 	if ((id == LogicalTypeId::DATE && !has_type.date) || (id == LogicalTypeId::TIMESTAMP && !has_type.timestamp)) {
 		return false;
 	}
-	return ParsesDirectly(type, thousands_separator);
+	return CSVSniffer::ParsesDirectly(type, thousands_separator);
 }
 
 static idx_t FirstUnparsedValue(const LogicalType &type, const string_t *values, const ValidityMask &validity,
@@ -264,11 +268,8 @@ idx_t CSVSniffer::FirstUncastValue(ClientContext &context, const string_t *value
                                    idx_t row, idx_t end, const LogicalType &type, const DialectOptions &dialect_options,
                                    char decimal_separator, char thousands_separator) {
 	if (ParsesDirectly(type, thousands_separator)) {
-		const auto &date_formats = dialect_options.date_format;
-		const ValueParseContext parse_context {&date_formats.find(LogicalTypeId::DATE)->second.GetValue(),
-		                                       &date_formats.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), nullptr,
-		                                       decimal_separator, true};
-		return FirstUnparsedValue(type, values, validity, row, end, parse_context);
+		return FirstUnparsedValue(type, values, validity, row, end,
+		                          StrictParseContext(dialect_options, decimal_separator));
 	}
 	for (; row < end; row++) {
 		if (!CanYouCastIt(context, values[row], type, dialect_options, !validity.RowIsValid(row), decimal_separator,
@@ -338,10 +339,7 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 	HasType has_type;
 	const char decimal_separator = state_machine.options.decimal_separator[0];
 	const char thousands_separator = state_machine.options.thousands_separator;
-	const auto &date_formats = state_machine.dialect_options.date_format;
-	const ValueParseContext context {&date_formats.find(LogicalTypeId::DATE)->second.GetValue(),
-	                                 &date_formats.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), nullptr,
-	                                 decimal_separator, true};
+	const auto context = StrictParseContext(state_machine.dialect_options, decimal_separator);
 	for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
 		auto &cur_vector = data_chunk.data[col_idx];
 		D_ASSERT(cur_vector.GetVectorType() == VectorType::FLAT_VECTOR);

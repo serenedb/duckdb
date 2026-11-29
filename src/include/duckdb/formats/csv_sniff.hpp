@@ -54,6 +54,12 @@ public:
 	DataChunk &ToChunk() {
 		return chunk;
 	}
+	void SniffColumns(vector<CsvSniffColumn> columns, const ValueParseContext &context) {
+		scan->SniffColumns(std::move(columns), context);
+	}
+	bool SniffPassed(idx_t column) const {
+		return scan->SniffPassed(column);
+	}
 	bool FinishedFile() const {
 		return scan->Done();
 	}
