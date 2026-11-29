@@ -213,10 +213,10 @@ public:
 private:
 	bool ScanRange(DataChunk &output, idx_t max_rows);
 	bool ScanLean(DataChunk &output, idx_t max_rows);
-	bool DecodeLean(idx_t count, DataChunk &output);
-	bool DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output);
+	void DecodeLean(idx_t count, DataChunk &output);
+	void DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output);
 	void FinishLeanChunk(idx_t count, DataChunk &output);
-	bool DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only,
+	void DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only,
 	                      bool utf8_valid, bool hold);
 	LeanSource LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only) const;
 	idx_t OpenFieldEnd() const {
