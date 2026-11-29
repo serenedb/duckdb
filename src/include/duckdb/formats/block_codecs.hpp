@@ -10,6 +10,7 @@
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
 #include <climits>
@@ -58,6 +59,9 @@ private:
 class BlockCompressor {
 public:
 	static constexpr int DEFAULT_LEVEL = INT_MIN;
+
+	static bool TakesLevel(BlockCodec codec);
+	static int CheckLevel(BlockCodec codec, optional<int64_t> level);
 
 	explicit BlockCompressor(BlockCodec codec, int level = DEFAULT_LEVEL);
 	~BlockCompressor();

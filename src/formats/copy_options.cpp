@@ -21,7 +21,7 @@ constexpr std::string_view COPY_FORMAT_OPTIONS[] = {
     "format",      "delimiter",     "delim",   "sep",           "separator",      "null",
     "nullstr",     "header",        "default", "ignore_errors", "rejects_limit",  "reject_limit",
     "compression", "quote",         "escape",  "force_quote",   "force_not_null", "force_null",
-    "on_error",    "log_verbosity", "freeze",  "encoding",      "rendering",
+    "on_error",    "log_verbosity", "freeze",  "encoding",      "rendering",      "compression_level",
 };
 
 constexpr std::string_view UNSUPPORTED_POSTGRES_ENCODINGS[] = {
@@ -56,17 +56,22 @@ char OptionChar(const vector<Value> &values, const string &what) {
 	return text[0];
 }
 
-idx_t ParseRejectLimit(const vector<Value> &values) {
+int64_t ParseBigint(const vector<Value> &values, const string &option) {
 	if (values.empty()) {
-		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "reject_limit requires a numeric value");
+		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, option + " requires a numeric value");
 	}
 	const auto text = OptionText(values);
-	int64_t limit = 0;
+	int64_t result = 0;
 	const auto end = text.data() + text.size();
-	const auto parsed = duckdb_fast_float::from_chars(text.data(), end, limit);
+	const auto parsed = duckdb_fast_float::from_chars(text.data(), end, result);
 	if (parsed.ec != std::errc() || parsed.ptr != end) {
 		ThrowCopyError(SQLSTATE_INVALID_TEXT_REPRESENTATION, "invalid input syntax for type bigint: \"" + text + "\"");
 	}
+	return result;
+}
+
+idx_t ParseRejectLimit(const vector<Value> &values) {
+	const auto limit = ParseBigint(values, "reject_limit");
 	if (limit <= 0) {
 		ThrowInvalid("REJECT_LIMIT (" + std::to_string(limit) + ") must be greater than zero");
 	}
@@ -162,7 +167,12 @@ void ApplyDuckDBWriteOption(CopyFormatOptions &out, const Identifier &key, const
 }
 
 void ApplyBinaryOption(CopyFormatOptions &out, const Identifier &key, const vector<Value> &values, bool from) {
-	if (key == "log_verbosity") {
+	if (key == "compression_level") {
+		if (from) {
+			ThrowInvalid("COPY COMPRESSION_LEVEL cannot be used with COPY FROM");
+		}
+		out.compression_level = ParseBigint(values, "compression_level");
+	} else if (key == "log_verbosity") {
 		out.log_verbosity = ParseCopyLogVerbosity(values);
 	} else if (key == "freeze") {
 		if (!from) {
@@ -236,6 +246,8 @@ void ApplyOption(CopyFormatOptions &out, const Identifier &key, const vector<Val
 		out.freeze = ParseBoolOption(values, "freeze");
 	} else if (key == "compression") {
 		out.compression = FileCompressionType(OptionText(values));
+	} else if (key == "compression_level") {
+		out.compression_level = ParseBigint(values, "compression_level");
 	} else if (key == "encoding") {
 		out.encoding = CopyEncodingName(OptionText(values));
 	} else if (key == "rendering") {
@@ -392,6 +404,9 @@ void CheckCopyFormatOptions(const CopyFormatOptions &options, bool from) {
 	}
 	if (!from && options.freeze) {
 		ThrowInvalid("COPY FREEZE cannot be used with COPY TO");
+	}
+	if (from && options.compression_level) {
+		ThrowInvalid("COPY COMPRESSION_LEVEL cannot be used with COPY FROM");
 	}
 	if (options.reject_limit != 0 && !options.ignore_errors) {
 		ThrowInvalid("COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE");

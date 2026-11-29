@@ -121,7 +121,7 @@ void MiniZStreamWrapper::Close() {
 
 class GZipPieceCompressor : public PieceCompressor {
 public:
-	GZipPieceCompressor() : compressor(BlockCodec::DEFLATE) {
+	explicit GZipPieceCompressor(int level) : compressor(BlockCodec::DEFLATE, level) {
 	}
 
 	void Compress(std::span<const std::span<const data_t>> inputs, bool last, CompressedPiece &piece) override {
@@ -145,8 +145,11 @@ private:
 
 class GZipPiecedFile : public PiecedFile {
 public:
+	explicit GZipPiecedFile(int level) : level(level) {
+	}
+
 	unique_ptr<PieceCompressor> CreateCompressor() const override {
-		return make_uniq<GZipPieceCompressor>();
+		return make_uniq<GZipPieceCompressor>(level);
 	}
 	string Head() const override {
 		const unsigned char header[GZIP_HEADER_MINSIZE] = {0x1F, 0x8B, GZIP_COMPRESSION_DEFLATE, 0, 0, 0, 0, 0,
@@ -171,6 +174,7 @@ public:
 private:
 	static constexpr unsigned char FINAL_BLOCK[] = {0x03, 0x00};
 
+	const int level;
 	uLong crc = 0;
 	idx_t size = 0;
 	bool ended = false;
@@ -247,8 +251,8 @@ unique_ptr<StreamWrapper> GZipFileSystem::CreateStream() {
 	return make_uniq<MiniZStreamWrapper>();
 }
 
-unique_ptr<PiecedFile> GZipFileSystem::CreatePieces() {
-	return make_uniq<GZipPiecedFile>();
+unique_ptr<PiecedFile> GZipFileSystem::CreatePieces(optional<int64_t> level) {
+	return make_uniq<GZipPiecedFile>(BlockCompressor::CheckLevel(BlockCodec::GZIP, level));
 }
 
 idx_t GZipFileSystem::InBufferSize() {

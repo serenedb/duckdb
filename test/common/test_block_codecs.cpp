@@ -95,6 +95,41 @@ TEST_CASE("Block codecs decompress what they compress into its exact size and no
 	}
 }
 
+TEST_CASE("Block codecs compress at both ends of their level range and refuse a level outside it", "[formats]") {
+	struct LevelRange {
+		BlockCodec codec;
+		int64_t fastest;
+		int64_t smallest;
+	};
+	const LevelRange ranges[] = {{BlockCodec::DEFLATE, 0, 9},         {BlockCodec::GZIP, 0, 9},
+	                             {BlockCodec::ZSTD, -131072, 22},     {BlockCodec::LZ4, -65536, 12},
+	                             {BlockCodec::LZ4_FRAME, -65536, 12}, {BlockCodec::BROTLI, 0, 11}};
+	const auto input = BlockInput();
+	const std::span<const data_t> whole(const_data_ptr_cast(input.data()), input.size());
+	for (auto &range : ranges) {
+		CAPTURE(static_cast<int>(range.codec));
+		REQUIRE(BlockCompressor::TakesLevel(range.codec));
+		REQUIRE(BlockCompressor::CheckLevel(range.codec, nullopt) == BlockCompressor::DEFAULT_LEVEL);
+		REQUIRE_THROWS_AS(BlockCompressor::CheckLevel(range.codec, range.fastest - 1), InvalidInputException);
+		REQUIRE_THROWS_AS(BlockCompressor::CheckLevel(range.codec, range.smallest + 1), InvalidInputException);
+		string sizes[2];
+		for (idx_t i = 0; i < 2; i++) {
+			const auto level = i == 0 ? range.fastest : range.smallest;
+			BlockCompressor compressor(range.codec, BlockCompressor::CheckLevel(range.codec, level));
+			const auto compressed = Compress(compressor, std::span<const std::span<const data_t>>(&whole, 1), true);
+			BlockDecompressor decompressor;
+			string error;
+			string output(input.size(), '\0');
+			REQUIRE(Decompress(decompressor, range.codec, compressed, compressed.size(), output, error));
+			REQUIRE(output == input);
+			sizes[i] = compressed;
+		}
+		REQUIRE(sizes[0].size() > sizes[1].size());
+	}
+	REQUIRE_FALSE(BlockCompressor::TakesLevel(BlockCodec::SNAPPY));
+	REQUIRE_FALSE(BlockCompressor::TakesLevel(BlockCodec::LZ4_HADOOP));
+}
+
 TEST_CASE("Block codecs decompress into a buffer that grows and ends with zeroed padding", "[formats]") {
 	const auto input = BlockInput();
 	for (auto codec : ALL_CODECS) {

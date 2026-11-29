@@ -287,7 +287,7 @@ TEST_CASE("GZIP reads of every size return the stream's bytes, into the reader's
 
 TEST_CASE("GZIP pieces written in any order form one member", "[file_system][gzip]") {
 	GZipFileSystem gzip_file_system;
-	auto compressor = gzip_file_system.CreatePieces()->CreateCompressor();
+	auto compressor = gzip_file_system.CreatePieces(nullopt)->CreateCompressor();
 
 	string long_input;
 	for (idx_t i = 0; i < 200000; i++) {
@@ -309,7 +309,7 @@ TEST_CASE("GZIP pieces written in any order form one member", "[file_system][gzi
 
 	for (bool last : {false, true}) {
 		CAPTURE(last);
-		auto frame = gzip_file_system.CreatePieces();
+		auto frame = gzip_file_system.CreatePieces(nullopt);
 		string file = frame->Head();
 		string expected;
 		for (auto index : {idx_t(2), idx_t(0), idx_t(3), idx_t(1)}) {

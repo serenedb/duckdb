@@ -10,6 +10,7 @@
 
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/formats/value_codecs.hpp"
 
@@ -42,6 +43,7 @@ struct CopyFormatOptions {
 	CopyColumns force_not_null;
 	CopyColumns force_null;
 	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
+	optional<int64_t> compression_level;
 	string encoding = "utf-8";
 	ValueRendering rendering = ValueRendering::POSTGRES;
 	string new_line = "\n";

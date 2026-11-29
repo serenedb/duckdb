@@ -11,6 +11,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/query_context.hpp"
 #include "duckdb/common/serializer/async_write_queue.hpp"
 
@@ -117,13 +118,13 @@ public:
 	DUCKDB_API virtual unique_ptr<StreamWrapper> CreateStream() = 0;
 	DUCKDB_API virtual idx_t InBufferSize() = 0;
 	DUCKDB_API virtual idx_t OutBufferSize() = 0;
-	DUCKDB_API virtual unique_ptr<PiecedFile> CreatePieces();
+	DUCKDB_API virtual unique_ptr<PiecedFile> CreatePieces(optional<int64_t> level);
 	DUCKDB_API virtual bool FindPieces(const_data_ptr_t data, idx_t size, vector<PieceSpan> &pieces);
 	DUCKDB_API virtual unique_ptr<PieceDecompressor> CreateDecompressor();
 };
 
 DUCKDB_API unique_ptr<PiecedFile> CreatePiecedFile(FileSystem &fs, const FileCompressionType &compression,
-                                                   const string &path);
+                                                   const string &path, optional<int64_t> level);
 
 class CompressedFile : public FileHandle {
 public:

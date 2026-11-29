@@ -12,6 +12,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/execution/operator/csv_scanner/state_machine_options.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
@@ -67,6 +68,7 @@ struct CSVReaderOptions {
 	//! Whether file is compressed or not, and if so which compression type
 	//! AUTO_DETECT (default; infer from file extension)
 	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
+	optional<int64_t> compression_level;
 	//! Option to convert quoted values to NULL values
 	bool allow_quoted_nulls = true;
 	char comment = '\0';

@@ -167,12 +167,7 @@ static unique_ptr<FunctionData> WriteCSVBind(ClientContext &context, CopyFunctio
 	}
 	bind_data->Finalize();
 
-	auto &compression = bind_data->options.compression;
-	if (compression == FileCompressionType::GZIP || compression == FileCompressionType::ZSTD) {
-		if (!IsFileCompressed(input.file_extension, compression)) {
-			input.file_extension += CompressionExtensionFromType(compression);
-		}
-	}
+	AppendCompressionExtension(input.file_extension, bind_data->options.compression);
 
 	auto expressions = CreateCastExpressions(*bind_data, context, names, sql_types);
 	bind_data->cast_expressions = std::move(expressions);
@@ -204,6 +199,7 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["force_quote"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["prefix"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	copy_options["suffix"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	copy_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
 
 	copy_options["new_line"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
 	copy_options["date_format"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
@@ -243,9 +239,9 @@ public:
 };
 
 struct GlobalWriteCSVData : public GlobalFunctionData {
-	GlobalWriteCSVData(CSVReaderOptions &options, ClientContext &context, const string &file_path,
-	                   const FileCompressionType &compression)
-	    : file(context, file_path, compression, CSVWriterOptions(options).newline), writer(options, file) {
+	GlobalWriteCSVData(CSVReaderOptions &options, ClientContext &context, const string &file_path)
+	    : file(context, file_path, options.compression, CSVWriterOptions(options).newline, options.compression_level),
+	      writer(options, file) {
 	}
 
 	CSVWriter &GetWriter() {
@@ -307,7 +303,7 @@ static unique_ptr<GlobalFunctionData> WriteCSVInitializeGlobal(ClientContext &co
                                                                const string &file_path) {
 	auto &csv_data = bind_data.Cast<WriteCSVData>();
 	auto &options = csv_data.options;
-	auto global_data = make_uniq<GlobalWriteCSVData>(options, context, file_path, options.compression);
+	auto global_data = make_uniq<GlobalWriteCSVData>(options, context, file_path);
 
 	global_data->GetWriter().Initialize();
 

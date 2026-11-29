@@ -1614,7 +1614,7 @@ TEST_CASE("A row source over compressed pieces reads any span of what they decom
 	auto compressed =
 	    FileSystem::GetFileSystem(*con.context).GetCompressedFileSystem(FileCompressionType::ZSTD, "pieces.zst");
 	REQUIRE(compressed);
-	auto compressor = compressed->CreatePieces()->CreateCompressor();
+	auto compressor = compressed->CreatePieces(nullopt)->CreateCompressor();
 	string expected;
 	string file;
 	for (idx_t piece = 0; piece < 5; piece++) {

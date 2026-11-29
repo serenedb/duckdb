@@ -40,15 +40,18 @@ unique_ptr<AsyncFileWriter> OpenCopyFile(ClientContext &context, FileSystem &fs,
 } // namespace
 
 CopyFileWriter::CopyFileWriter(ClientContext &context, const string &path, const FileCompressionType &compression,
-                               string separator_p)
-    : CopyFileWriter(context, FileSystem::GetFileSystem(context), path, compression, std::move(separator_p)) {
+                               string separator_p, optional<int64_t> level)
+    : CopyFileWriter(context, FileSystem::GetFileSystem(context), path, compression, std::move(separator_p), level) {
 }
 
 CopyFileWriter::CopyFileWriter(ClientContext &context, FileSystem &fs, const string &path,
-                               const FileCompressionType &compression, string separator_p)
-    : pieced(CreatePiecedFile(fs, compression, path)),
+                               const FileCompressionType &compression, string separator_p, optional<int64_t> level)
+    : pieced(CreatePiecedFile(fs, compression, path, level)),
       stream_compressed(!pieced && compression != FileCompressionType::UNCOMPRESSED),
       separator(std::move(separator_p)) {
+	if (level && !pieced) {
+		throw InvalidInputException("COMPRESSION_LEVEL needs a gzip or zstd compressed file: %s", path);
+	}
 	file = OpenCopyFile(context, fs, path, pieced ? FileCompressionType::UNCOMPRESSED : compression);
 	if (pieced) {
 		compressor = pieced->CreateCompressor();
@@ -104,6 +107,15 @@ void CopyFileWriter::WriteRows(const_data_ptr_t data, idx_t size) {
 	}
 	written += size;
 	Write(guard, data, size);
+}
+
+void CopyFileWriter::WriteRows(const_data_ptr_t data, idx_t size, unique_ptr<PieceCompressor> &rows_compressor) {
+	if (!pieced) {
+		WriteRows(data, size);
+		return;
+	}
+	const std::span<const data_t> rows(data, size);
+	WriteRows(Compress({&rows, 1}, rows_compressor));
 }
 
 idx_t CopyFileWriter::FileSize() {
