@@ -1927,6 +1927,9 @@ bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
 	}
 	done = true;
 	output.Reset();
+	parse_chunk.Reset();
+	scratch_chunk.Reset();
+	reader.window.DropParts();
 	if (reported) {
 		return false;
 	}

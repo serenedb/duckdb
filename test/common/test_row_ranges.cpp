@@ -95,11 +95,69 @@ public:
 	mutable idx_t read = 0;
 };
 
+class LiveSegments : public RowBuffer {
+public:
+	explicit LiveSegments(idx_t capacity) {
+		bytes.reserve(capacity);
+	}
+
+	const char *Add(std::string_view piece) {
+		const idx_t at = bytes.size();
+		bytes.append(piece);
+		bytes.append(RowWindow::PADDING, '#');
+		return bytes.data() + at;
+	}
+
+	bool Fits(idx_t size) const {
+		return bytes.size() + size + RowWindow::PADDING <= bytes.capacity();
+	}
+
+private:
+	string bytes;
+};
+
 class LiveRowStream : public RowSource {
 public:
+	explicit LiveRowStream(bool viewable_p = false, idx_t segments_per_owner_p = 1)
+	    : viewable(viewable_p), segments_per_owner(segments_per_owner_p) {
+	}
+
 	void Append(std::string_view bytes) {
 		const absl::MutexLock guard(&lock);
+		if (viewable) {
+			if (!owner || owned == segments_per_owner || !owner->Fits(bytes.size())) {
+				owner = make_shared_ptr<LiveSegments>(segments_per_owner * (bytes.size() + 4096));
+				owned = 0;
+			}
+			segments.push_back({owner, owner->Add(bytes), data.size(), bytes.size()});
+			owned++;
+		}
 		data.append(bytes);
+	}
+
+	bool Viewable() const override {
+		return viewable;
+	}
+
+	idx_t View(idx_t offset, idx_t want, vector<RowView> &views) const override {
+		const absl::MutexLock guard(&lock);
+		waiting_at = offset;
+		const auto ready = [&]() {
+			return offset < data.size() || closed;
+		};
+		lock.Await(absl::Condition(&ready));
+		waiting_at = DConstants::INVALID_INDEX;
+		const idx_t end = offset + want;
+		idx_t covered = 0;
+		for (const auto &segment : segments) {
+			const idx_t from = MaxValue(segment.offset, offset);
+			const idx_t to = MinValue(segment.offset + segment.size, end);
+			if (from < to) {
+				views.push_back({segment.owner, segment.data + (from - segment.offset), from, to - from});
+				covered = to - offset;
+			}
+		}
+		return covered;
 	}
 
 	void Close() {
@@ -159,10 +217,15 @@ public:
 	}
 
 private:
+	const bool viewable;
+	const idx_t segments_per_owner;
 	mutable absl::Mutex lock;
 	mutable idx_t waiting_at = DConstants::INVALID_INDEX;
 	mutable bool read_released = false;
 	string data;
+	vector<RowView> segments;
+	shared_ptr<LiveSegments> owner;
+	idx_t owned = 0;
 	idx_t released = 0;
 	bool closed = false;
 };
@@ -438,7 +501,8 @@ TEST_CASE("Rows of a live stream read in ranges match the rows of the whole inpu
 		RowRangesTestStream whole(input);
 		const auto expected = ReadRows(lexer, whole);
 
-		LiveRowStream live;
+		const bool viewable = round % 4 >= 2;
+		LiveRowStream live(viewable, 1 + rng() % 4);
 		vector<LexedRow> rows;
 		const idx_t range_bytes = 256 << (rng() % 6);
 		std::thread reader_thread([&]() { rows = ReadRanges(lexer, live, range_bytes); });
@@ -451,7 +515,7 @@ TEST_CASE("Rows of a live stream read in ranges match the rows of the whole inpu
 		live.AwaitReader();
 		live.Close();
 		reader_thread.join();
-		INFO("round " << round << " range bytes " << range_bytes);
+		INFO("round " << round << " range bytes " << range_bytes << " viewable " << viewable);
 		REQUIRE(!live.ReadReleased());
 		REQUIRE(rows.size() == expected.size());
 		for (idx_t row = 0; row < rows.size(); row++) {
@@ -474,7 +538,8 @@ TEST_CASE("Rows of a live stream read in ranges by many threads match the rows o
 		RowRangesTestStream whole(input);
 		auto expected = ReadRows(lexer, whole);
 
-		LiveRowStream live;
+		const bool viewable = round % 4 >= 2;
+		LiveRowStream live(viewable, 1 + rng() % 4);
 		RowRanges ranges(Allocator::DefaultAllocator(), lexer, live, 0, NumericLimits<idx_t>::Maximum(),
 		                 1024 << (rng() % 4), true);
 		absl::Mutex rows_lock;
@@ -518,7 +583,7 @@ TEST_CASE("Rows of a live stream read in ranges by many threads match the rows o
 		};
 		std::sort(rows.begin(), rows.end(), by_end);
 		std::sort(expected.begin(), expected.end(), by_end);
-		INFO("round " << round);
+		INFO("round " << round << " viewable " << viewable);
 		REQUIRE(!live.ReadReleased());
 		REQUIRE(rows.size() == expected.size());
 		for (idx_t row = 0; row < rows.size(); row++) {
@@ -555,9 +620,10 @@ TEST_CASE("Rows of a live stream read piece by piece match the rows of the whole
 		RowRangesTestStream whole(input);
 		const auto expected = ReadRows(lexer, whole);
 
-		LiveRowStream live;
-		vector<LexedRow> rows;
 		const bool pieces = (round / dialects.size()) % 2;
+		const bool viewable = pieces && (round / (2 * dialects.size())) % 2;
+		LiveRowStream live(viewable, 1 + round % 3);
+		vector<LexedRow> rows;
 		std::thread reader_thread(
 		    [&]() { rows = pieces ? ReadRanges(lexer, live, idx_t(64) << (round % 3)) : ReadRows(lexer, live); });
 		for (idx_t at = 0; at < input.size();) {
@@ -569,7 +635,7 @@ TEST_CASE("Rows of a live stream read piece by piece match the rows of the whole
 		live.AwaitReader();
 		live.Close();
 		reader_thread.join();
-		INFO("round " << round << " input " << input);
+		INFO("round " << round << " viewable " << viewable << " input " << input);
 		if (!pieces) {
 			REQUIRE(rows == expected);
 			continue;
