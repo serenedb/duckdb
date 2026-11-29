@@ -32,6 +32,7 @@ struct CreateTokenizerInfo : public CreateInfo {
 	uint64_t features = 0;
 	string config;
 	string definition;
+	unique_ptr<ParsedExpression> parsed_definition;
 
 public:
 	DUCKDB_API void Serialize(Serializer &serializer) const override;

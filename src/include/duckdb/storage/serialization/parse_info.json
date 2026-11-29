@@ -184,6 +184,12 @@
         "name": "add_unique",
         "type": "bool",
         "property": "add_column_constraints.add_unique"
+      },
+      {
+        "id": 404,
+        "name": "add_primary_key",
+        "type": "bool",
+        "property": "add_column_constraints.add_primary_key"
       }
     ],
     "constructor": [
@@ -612,6 +618,11 @@
         "id": 400,
         "name": "options",
         "type": "identifier_set_t"
+      },
+      {
+        "id": 401,
+        "name": "values",
+        "type": "case_insensitive_map_t<Value>"
       }
     ]
   },
@@ -1345,6 +1356,12 @@
         "name": "table_options",
         "type": "identifier_set_t",
         "required_until": "v2.0.0"
+      },
+      {
+        "id": 16785,
+        "name": "values",
+        "type": "case_insensitive_map_t<Value>",
+        "version": "serenedb_v1"
       }
     ]
   },

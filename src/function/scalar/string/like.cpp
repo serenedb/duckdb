@@ -1075,4 +1075,181 @@ ScalarFunctionSet LikeEscapeFun::GetFunctions() {
 	return set;
 }
 
+//===--------------------------------------------------------------------===//
+// similar_to_escape
+//===--------------------------------------------------------------------===//
+// The parser rewrites `x SIMILAR TO y` into
+// `regexp_full_match(x, similar_to_escape(y))`, so this translation has to live
+// beside the parser rather than in a server-side function set -- otherwise the
+// rewrite emits a call that a plain DuckDB has no way to resolve.
+static void AppendCodepoint(string &result, uint32_t codepoint) {
+	absl::StrAppend(&result, "\\x{", absl::Hex(codepoint), "}");
+}
+
+static void AppendEscape(string &result, std::string_view pattern, idx_t &i) {
+	const char escaped = pattern[i];
+	const auto rest = pattern.substr(i + 1);
+	switch (escaped) {
+	case 'b':
+		return AppendCodepoint(result, 0x08);
+	case 'B':
+		result += "\\\\";
+		return;
+	case 'e':
+		return AppendCodepoint(result, 0x1B);
+	case 'y':
+		result += "\\b";
+		return;
+	case 'Y':
+		result += "\\B";
+		return;
+	case 'Z':
+		result += "\\z";
+		return;
+	case 'c':
+		if (!rest.empty()) {
+			int length = 0;
+			const auto codepoint = Utf8Proc::UTF8ToCodepoint(rest.data(), length, rest.size());
+			AppendCodepoint(result, static_cast<uint32_t>(codepoint) & 0x1F);
+			i += static_cast<idx_t>(length);
+			return;
+		}
+		break;
+	case 'x':
+	case 'u':
+	case 'U': {
+		const idx_t digits = static_cast<idx_t>(
+		    std::find_if_not(rest.begin(), rest.end(),
+		                     [](char c) { return absl::ascii_isxdigit(static_cast<unsigned char>(c)); }) -
+		    rest.begin());
+		const idx_t wanted = escaped == 'x' ? MinValue<idx_t>(digits, 8) : escaped == 'u' ? 4 : 8;
+		uint32_t codepoint = 0;
+		if (digits >= wanted && (escaped != 'x' || digits == wanted) && wanted != 0 &&
+		    absl::SimpleHexAtoi(rest.substr(0, wanted), &codepoint) && codepoint <= 0x10FFFF) {
+			AppendCodepoint(result, codepoint);
+			i += wanted;
+			return;
+		}
+		break;
+	}
+	case '0': {
+		uint32_t codepoint = 0;
+		idx_t digits = 0;
+		for (; digits < 2 && digits < rest.size() && rest[digits] >= '0' && rest[digits] <= '7'; digits++) {
+			codepoint = codepoint * 8 + static_cast<uint32_t>(rest[digits] - '0');
+		}
+		AppendCodepoint(result, codepoint);
+		i += digits;
+		return;
+	}
+	default:
+		if (static_cast<unsigned char>(escaped) >= 0x80) {
+			result += escaped;
+			return;
+		}
+		break;
+	}
+	result += '\\';
+	result += escaped;
+}
+
+static string SimilarToRegex(const string_t &pattern_str, std::string_view escape) {
+	auto pattern = pattern_str.GetData();
+	auto plen = pattern_str.GetSize();
+
+	string result;
+	result.reserve(plen + 6);
+	result += "^(?:";
+
+	bool after_escape = false;
+	idx_t nquotes = 0;
+	idx_t bracket_depth = 0;
+	idx_t charclass_pos = 0;
+
+	for (idx_t i = 0; i < plen; i++) {
+		char pchar = pattern[i];
+		if (after_escape) {
+			if (pchar == '"' && bracket_depth < 1) {
+				// escape-double-quote marks the start/end of the captured substring
+				if (nquotes == 0) {
+					result += "){1,1}?(";
+				} else if (nquotes == 1) {
+					result += "){1,1}(?:";
+				} else {
+					throw InvalidInputException(
+					    Exception::InitializeExtraInfo("INVALID_USE_OF_ESCAPE_CHARACTER", optional_idx()),
+					    "SQL regular expression may not contain more than two escape-double-quote separators");
+				}
+				nquotes++;
+			} else {
+				AppendEscape(result, std::string_view(pattern, plen), i);
+				charclass_pos = 3;
+			}
+			after_escape = false;
+		} else if (!escape.empty() && std::string_view(pattern + i, plen - i).starts_with(escape)) {
+			i += escape.size() - 1;
+			after_escape = true;
+		} else if (bracket_depth > 0) {
+			// inside a bracket expression the SIMILAR TO metacharacters are literal
+			if (pchar == '\\') {
+				result += '\\';
+			}
+			result += pchar;
+			if (pchar == ']' && charclass_pos > 2) {
+				bracket_depth--;
+			} else if (pchar == '[') {
+				bracket_depth++;
+				charclass_pos = 3;
+			} else if (pchar == '^') {
+				charclass_pos++;
+			} else {
+				charclass_pos = 3;
+			}
+		} else if (pchar == '[') {
+			result += pchar;
+			bracket_depth = 1;
+			charclass_pos = 1;
+		} else if (pchar == '%') {
+			result += ".*";
+		} else if (pchar == '_') {
+			result += '.';
+		} else if (pchar == '(') {
+			// SIMILAR TO parentheses group without capturing
+			result += "(?:";
+		} else if (pchar == '\\' || pchar == '.' || pchar == '^' || pchar == '$') {
+			result += '\\';
+			result += pchar;
+		} else {
+			result += pchar;
+		}
+	}
+	result += ")$";
+	return result;
+}
+
+static void SimilarToEscapeFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t pattern) {
+		return StringVector::AddString(result, SimilarToRegex(pattern, "\\"));
+	});
+}
+
+static void SimilarToEscapeWithEscapeFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	BinaryExecutor::Execute<string_t, string_t, string_t>(
+	    args.data[0], args.data[1], result, args.size(), [&](string_t pattern, string_t escape) {
+		    CheckEscapeString(escape, false);
+		    return StringVector::AddString(
+		        result, SimilarToRegex(pattern, std::string_view {escape.GetData(), escape.GetSize()}));
+	    });
+}
+
+ScalarFunctionSet SimilarToEscapeFun::GetFunctions() {
+	ScalarFunctionSet similar_to_escape("similar_to_escape");
+	similar_to_escape.AddFunction(
+	    ScalarFunction({LogicalType::VARCHAR}, LogicalType::VARCHAR, SimilarToEscapeFunction));
+	similar_to_escape.AddFunction(ScalarFunction({LogicalType::VARCHAR, LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                                             SimilarToEscapeWithEscapeFunction));
+	similar_to_escape.SetFallible();
+	return similar_to_escape;
+}
+
 } // namespace duckdb

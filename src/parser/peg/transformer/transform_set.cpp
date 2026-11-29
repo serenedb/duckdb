@@ -346,16 +346,26 @@ static unique_ptr<ParsedExpression> TimeZoneFromInterval(const string &literal) 
 // ZoneIntervalWithInterval <- 'INTERVAL' StringLiteral ZoneIntervalField?
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformZoneIntervalWithInterval(PEGTransformer &transformer, const string &string_literal,
-                                                         const optional<DatePartSpecifier> &interval) {
-	auto expr = ConstantExpression::String(string_literal);
-	return make_uniq<CastExpression>(LogicalType::INTERVAL, std::move(expr));
+                                                         const optional<DatePartSpecifier> &zone_interval_field) {
+	if (zone_interval_field && *zone_interval_field != DatePartSpecifier::INVALID) {
+		return TimeZoneFromInterval(string_literal + " " + EnumUtil::ToString(*zone_interval_field));
+	}
+	return TimeZoneFromInterval(string_literal);
 }
 
 // ZoneIntervalWithPrecision <- 'INTERVAL' Parens(NumberLiteral) StringLiteral
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformZoneIntervalWithPrecision(
     PEGTransformer &transformer, unique_ptr<ParsedExpression> number_literal, const string &string_literal) {
-	auto expr = ConstantExpression::String(string_literal);
-	return make_uniq<CastExpression>(LogicalType::INTERVAL, std::move(expr));
+	return TimeZoneFromInterval(string_literal);
+}
+
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformZoneNumber(PEGTransformer &transformer,
+                                                                        const optional<string> &zone_sign,
+                                                                        unique_ptr<ParsedExpression> number_literal) {
+	if (!zone_sign || *zone_sign == "+") {
+		return number_literal;
+	}
+	return make_uniq<ConstantExpression>(number_literal->Cast<ConstantExpression>().GetLiteral().Negate());
 }
 
 } // namespace duckdb

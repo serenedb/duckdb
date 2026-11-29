@@ -67,6 +67,9 @@ SQLStatement:
     - DropDatabaseStatement
     - CreateTSDictionaryStatement
     - DropTSDictionaryStatement
+    - ListenStatement
+    - NotifyStatement
+    - UnlistenStatement
     - CreateTablespaceStatement
     - DropTablespaceStatement
     - AlterTablespaceStatement
@@ -91,6 +94,8 @@ SQLStatement:
     - DropStatement
     - CreatePublicationStatement
     - CreateSubscriptionStatement
+    - DropSubscriptionStatement
+    - AlterSubscriptionStatement
     - ExecuteStatement
     - ExplainStatement
     - ExplainableStatements
@@ -270,6 +275,7 @@ AlterTableInfo:
     - DisableTrigger
     - SetSortedBy
     - ResetSortedBy
+    - SetTablespace
     - SetOptions
     - ResetOptions
 
@@ -278,6 +284,7 @@ CreateTypeInfo:
   by_value: true
   rules:
     - CreateType
+    - CreateTypeComposite
     - CreateTypeFromType
     - EnumSelectType
     - EnumStringLiteralList
@@ -424,6 +431,7 @@ Expression:
     - IsExpression
     - IsTest
     - IsLiteral
+    - IsDocument
     - NotNull
     - NotNullKeyword
     - NotNullOperator
@@ -474,6 +482,10 @@ Expression:
     - FilterClauseExpression
     - FilterClauseContents
     - ParenthesisExpression
+    - OverlapsTail
+    - OverlapsRow
+    - OverlapsRowExpression
+    - OverlapsParenthesisExpression
     - Indirection
     - CastOperator
     - DotOperator
@@ -490,6 +502,7 @@ Expression:
     - StarExpression
     - SpecialFunctionExpression
     - CoalesceExpression
+    - XmlConcatExpression
     - UnpackExpression
     - TryExpression
     - ColumnsExpression
@@ -502,6 +515,8 @@ Expression:
     - NullIfExpression
     - RowExpression
     - SubstringExpression
+    - SubstringSimilarExpression
+    - SubstringSimilar
     - TrimExpression
     - TrimSource
     - OverlayExpression
@@ -669,6 +684,7 @@ BaseTableRef:
     - TargetOptAlias
     - InsertTarget
     - TruncateTarget
+    - SelectIntoClause
 
 # ---------------------------------------------------------------------------
 # vector<T> categories
@@ -1150,6 +1166,7 @@ String:
     - NotSimilarToOp
     - QualifiedOperator
     - QualifiedOperatorContents
+    - QuestionMarkOperator
     - ColIdDot
     - AnyOperatorLiteral
     - BitOperator
@@ -1161,6 +1178,8 @@ String:
     - MinusPrefixOperator
     - PlusPrefixOperator
     - TildePrefixOperator
+    - DoubleNotPrefixOperator
+    - QuestionMarkPrefixOperator
     - Framing
     - RowsFraming
     - RangeFraming
@@ -1255,6 +1274,9 @@ Bool:
     - NearestApprox
     - NearestExact
     - Materialized
+    - BetweenSymmetry
+    - BetweenSymmetric
+    - BetweenAsymmetric
     - SampleUnit
     - DropBehavior
     - CascadeDropBehavior
@@ -2025,6 +2047,7 @@ collapsible_rules:
   - OtherOperatorExpression
   - InfixOtherOperatorExpression
   - BitwiseExpression
+  - TildeExpression
   - AdditiveExpression
   - MultiplicativeExpression
   - ExponentiationExpression
@@ -2043,6 +2066,9 @@ packrat_memoized_rules:
   - CatalogQualification
   - SchemaQualification
   - ReservedSchemaQualification
+  - SelectParens
+  - WithClause
+  - TableRef
 
 # ---------------------------------------------------------------------------
 # excluded_rules: no transformer stub generated, no semantic value extracted
@@ -2101,8 +2127,19 @@ excluded_rules:
   - PublicationFor
   - PublicationForAllTables
   - PublicationForTable
-  - SubscriptionConnection
-  - SubscriptionPublication
+  - SubscriptionWith
+  - SubscriptionOption
+  - SubscriptionOptionArg
+  - SubscriptionAlterAction
+  - SubscriptionEnableAction
+  - SubscriptionConnectionAction
+  - SubscriptionPublicationAction
+  - SubscriptionPublicationMode
+  - SubscriptionRefreshAction
+  - SubscriptionSkipAction
+  - SubscriptionRenameAction
+  - SubscriptionOwnerAction
+  - SubscriptionSetOptions
   - UsingSample
   - TableSample
   - NamedParameterAssignment

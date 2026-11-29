@@ -11,6 +11,9 @@ unique_ptr<CreateInfo> CreateTokenizerInfo::Copy() const {
 	result->features = features;
 	result->config = config;
 	result->definition = definition;
+	if (parsed_definition) {
+		result->parsed_definition = parsed_definition->Copy();
+	}
 	return std::move(result);
 }
 

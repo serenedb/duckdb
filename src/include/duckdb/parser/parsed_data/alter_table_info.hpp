@@ -216,6 +216,9 @@ private:
 struct AddColumnConstraints {
 	bool add_not_null = false;
 	bool add_unique = false;
+	bool add_primary_key = false;
+	bool serial = false;
+	bool explicit_null = false;
 };
 
 struct AddColumnInfo : public AlterTableInfo {
@@ -553,6 +556,7 @@ struct ResetIndexOptionsInfo : public AlterIndexInfo {
 	~ResetIndexOptionsInfo() override;
 
 	identifier_set_t options;
+	case_insensitive_map_t<Value> values;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;
@@ -732,6 +736,7 @@ struct ResetTableOptionsInfo : public AlterTableInfo {
 	~ResetTableOptionsInfo() override;
 
 	identifier_set_t table_options;
+	case_insensitive_map_t<Value> values;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;

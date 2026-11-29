@@ -183,13 +183,11 @@ void ClientContext::ConnectToCatalog(const shared_ptr<AttachedDatabase> &target)
 	}
 	connected_to_database = target;
 	is_connected = true;
-	ClientConfig::GetConfig(*this).connected_grammar = target->GetConnectedGrammar(*this);
 }
 
 void ClientContext::DisconnectFromCatalog() {
 	connected_to_database.reset();
 	is_connected = false;
-	ClientConfig::GetConfig(*this).connected_grammar.reset();
 }
 
 shared_ptr<AttachedDatabase> ClientContext::TryGetConnectedCatalog() const {
@@ -432,7 +430,8 @@ void ClientContext::PreprocessStatements(vector<unique_ptr<SQLStatement>> &buffe
 	preprocessor.Preprocess(*lock, buffer, transaction_state);
 }
 
-vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientContextLock &lock, const string &query) {
+vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientContextLock &lock,
+                                                                        std::string_view query) {
 	try {
 		QueryProfiler::Get(*this).StartQuery(query);
 
@@ -454,7 +453,7 @@ vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientCo
 	}
 }
 
-unique_ptr<LogicalOperator> ClientContext::ExtractPlan(const string &query) {
+unique_ptr<LogicalOperator> ClientContext::ExtractPlan(std::string_view query) {
 	auto lock = LockContext();
 
 	auto statements = ParseStatementsInternal(*lock, query);
@@ -655,7 +654,7 @@ StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> stateme
 }
 
 unique_ptr<PreparedStatement>
-ClientContext::Prepare(const string &query,
+ClientContext::Prepare(std::string_view query,
                        optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints) {
 	auto lock = LockContext();
 	// prepare the query
@@ -832,7 +831,7 @@ unique_ptr<QueryResult> ClientContext::Query(unique_ptr<SQLStatement> statement,
 	return CompleteInternal(*lock, std::move(result));
 }
 
-unique_ptr<QueryResult> ClientContext::Query(const string &query, QueryParameters query_parameters) {
+unique_ptr<QueryResult> ClientContext::Query(std::string_view query, QueryParameters query_parameters) {
 	auto lock = LockContext();
 	// The lazy path bypasses ParseStatementsInternal → InitialCleanup, so clear leftover query state
 	// (interrupt flag, etc.) ourselves.
@@ -890,8 +889,7 @@ unique_ptr<QueryResult> ClientContext::Query(const string &query, QueryParameter
 
 		// Look ahead WITHOUT parsing: HasMore() only walks the token cursor, so it never parses (and
 		// never throws) the next statement here. The next statement is parsed later, in this loop's
-		// next GetStatementForExecutionWithLock — after the current statement has executed. This lets a statement
-		// register grammar (e.g. LOAD an extension) that a following statement then uses.
+		// next GetStatementForExecutionWithLock — after the current statement has executed.
 		bool has_next = iterator.HasMore();
 
 		if (has_next && query_parameters.statement_args && !query_parameters.statement_args->empty()) {
@@ -936,7 +934,7 @@ unique_ptr<QueryResult> ClientContext::Query(const string &query, QueryParameter
 	return result;
 }
 
-unique_ptr<QueryResult> ClientContext::Query(const string &query, shared_ptr<ResultFormat> format) {
+unique_ptr<QueryResult> ClientContext::Query(std::string_view query, shared_ptr<ResultFormat> format) {
 	return Query(query, QueryParameters(std::move(format)));
 }
 
@@ -944,7 +942,7 @@ unique_ptr<QueryResult> ClientContext::Query(unique_ptr<SQLStatement> statement,
 	return Query(std::move(statement), QueryParameters(std::move(format)));
 }
 
-unique_ptr<QueryResult> ClientContext::Submit(const string &query, const QueryParameters &parameters) {
+unique_ptr<QueryResult> ClientContext::Submit(std::string_view query, const QueryParameters &parameters) {
 	auto lock = LockContext();
 	try {
 		InitialCleanup(*lock);
@@ -976,7 +974,7 @@ unique_ptr<QueryResult> ClientContext::Submit(unique_ptr<SQLStatement> statement
 	}
 }
 
-unique_ptr<QueryResult> ClientContext::Submit(const string &query, shared_ptr<ResultFormat> format) {
+unique_ptr<QueryResult> ClientContext::Submit(std::string_view query, shared_ptr<ResultFormat> format) {
 	return Submit(query, QueryParameters(std::move(format)));
 }
 
@@ -984,7 +982,7 @@ unique_ptr<QueryResult> ClientContext::Submit(unique_ptr<SQLStatement> statement
 	return Submit(std::move(statement), QueryParameters(std::move(format)));
 }
 
-unique_ptr<QueryResult> ClientContext::Submit(const string &query, identifier_map_t<BoundParameterData> &values,
+unique_ptr<QueryResult> ClientContext::Submit(std::string_view query, identifier_map_t<BoundParameterData> &values,
                                               QueryParameters parameters) {
 	parameters.statement_args = values;
 	return Submit(query, parameters);
@@ -1317,7 +1315,7 @@ void ClientContext::TryBindRelation(Relation &relation, vector<ColumnDefinition>
 	RunFunctionInTransaction([&]() { InternalTryBindRelation(relation, result_columns); });
 }
 
-unordered_set<string> ClientContext::GetTableNames(const string &query, const bool qualified) {
+unordered_set<string> ClientContext::GetTableNames(std::string_view query, const bool qualified) {
 	auto lock = LockContext();
 
 	// Preprocess before binding so PRAGMA reparse / macro expansion happens up front — GetTableNames
@@ -1447,10 +1445,7 @@ ParserOptions ClientContext::GetParserOptions() {
 	options.identifier_case_mode = Settings::Get<PreserveIdentifierCaseSetting>(*this);
 	options.integer_division = Settings::Get<IntegerDivisionSetting>(*this);
 	options.regex_match_operator_semantics = Settings::Get<RegexMatchOperatorSemanticsSetting>(*this);
-	options.max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(*this);
-	options.extensions = DBConfig::GetConfig(*this).GetCallbackManager();
-	options.parser_override_setting = Settings::Get<AllowParserOverrideExtensionSetting>(*this);
-	options.compiled_grammar = CompiledGrammar::Get(*this);
+	options.grammar = CompiledGrammar::Get(*this);
 	return options;
 }
 
