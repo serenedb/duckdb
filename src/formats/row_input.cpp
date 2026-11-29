@@ -62,6 +62,10 @@ unique_ptr<MemoryMappedFile> MapForReading(ClientContext &context, const string 
 
 shared_ptr<WholeFile> WholeFile::Read(ClientContext &context, FileHandle &handle) {
 	auto result = make_shared_ptr<WholeFile>();
+	if (handle.GetFileCompressionType().IsCompressed()) {
+		result->ReadStream(context, handle);
+		return result;
+	}
 	result->size = handle.GetFileSize();
 	result->mapping = MapForReading(context, handle.GetPath(), handle.OnDiskFile(), result->size, 0);
 	if (result->mapping) {
@@ -75,6 +79,26 @@ shared_ptr<WholeFile> WholeFile::Read(ClientContext &context, FileHandle &handle
 	result->data = const_char_ptr_cast(result->owned.get());
 	result->size = NumericCast<idx_t>(handle.Read(context, result->owned.get(), result->size));
 	return result;
+}
+
+void WholeFile::ReadStream(ClientContext &context, FileHandle &handle) {
+	auto &allocator = Allocator::DefaultAllocator();
+	idx_t capacity = MaxValue<idx_t>(NextPowerOfTwo(handle.GetFileSize()), STREAM_READ_BYTES);
+	owned = allocator.Allocate(capacity);
+	while (true) {
+		if (size == capacity) {
+			auto grown = allocator.Allocate(capacity * 2);
+			memcpy(grown.get(), owned.get(), size);
+			owned = std::move(grown);
+			capacity *= 2;
+		}
+		const auto read = NumericCast<idx_t>(handle.Read(context, owned.get() + size, capacity - size));
+		if (read == 0) {
+			break;
+		}
+		size += read;
+	}
+	data = const_char_ptr_cast(owned.get());
 }
 
 shared_ptr<MappedRowSource> MappedRowSource::Open(ClientContext &context, CSVFileHandle &handle, const string &path) {
