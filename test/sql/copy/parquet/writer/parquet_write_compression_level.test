@@ -105,15 +105,20 @@ statement ok
 COPY texts TO '{TEST_DIR}/levels_gzip_6.parquet' (FORMAT 'parquet', CODEC gzip, COMPRESSION_LEVEL 6);
 
 statement ok
+COPY texts TO '{TEST_DIR}/levels_brotli_8.parquet' (FORMAT 'parquet', CODEC brotli, COMPRESSION_LEVEL 8);
+
+statement ok
 COPY texts TO '{TEST_DIR}/levels_brotli_11.parquet' (FORMAT 'parquet', CODEC brotli, COMPRESSION_LEVEL 11);
 
-query II
+query III
 SELECT (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_default_gzip.parquet')) =
        (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_gzip_6.parquet')),
        (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_default_brotli.parquet')) =
-       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_brotli_11.parquet'))
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_brotli_8.parquet')),
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_brotli_11.parquet')) <>
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_default_brotli.parquet'))
 ----
-true	true
+true	true	true
 
 statement ok
 COPY texts TO '{TEST_DIR}/levels_lz4_fast.parquet' (FORMAT 'parquet', CODEC lz4, COMPRESSION_LEVEL -100);
