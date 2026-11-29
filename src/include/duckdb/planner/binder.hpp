@@ -122,22 +122,6 @@ enum class BindingMode : uint8_t {
 enum class BinderType : uint8_t { REGULAR_BINDER, VIEW_BINDER };
 enum class TableRefUse : uint8_t { READ, DML_TARGET, UTILITY_TARGET };
 
-struct RoutineReference {
-	const QualifiedName &name;
-	vector<LogicalType> &func_parameters;
-	bool has_func_args = false;
-	bool include_functions = true;
-	bool include_procedures = true;
-	CatalogType type = CatalogType::MACRO_ENTRY;
-	bool every_overload = false;
-};
-
-struct BoundRoutine {
-	optional_ptr<CatalogEntry> entry;
-	optional_ptr<MacroFunction> overload;
-	bool hidden = false;
-};
-
 struct CorrelatedColumnInfo {
 	ColumnBinding binding;
 	LogicalType type;
@@ -489,8 +473,10 @@ public:
 	void CheckColumnRead(Binding &binding, const Identifier &column);
 	void AdoptPrivilegeChecks(Binder &other);
 	void CheckPrivileges();
-	BoundRoutine BindRoutine(const RoutineReference &routine, AclMode use, OnEntryNotFound if_not_found,
-	                         bool named_by_statement = false);
+	optional_ptr<CatalogEntry> BindRoutine(const QualifiedName &name, RoutineReference &routine, AclMode use,
+	                                       OnEntryNotFound if_not_found, CatalogType type = CatalogType::MACRO_ENTRY,
+	                                       bool every_overload = false, bool named_by_statement = false);
+	void BindOwnedBy(const vector<Identifier> &path, const Catalog &catalog, const vector<Identifier> &schema_path);
 	optional_ptr<RoleEntry> BindRole(const RoleSpec &role,
 	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION,
 	                                 AclMode use = AclMode::NoRights);

@@ -325,20 +325,18 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	    info->Cast<AlterScalarFunctionInfo>().alter_scalar_function_type ==
 	        AlterScalarFunctionType::SET_FUNCTION_ATTRIBUTES) {
 		auto &attributes = info->Cast<AlterFunctionAttributesInfo>();
-		auto bound = BindRoutine({attributes.GetQualifiedName(), attributes.func_parameters, attributes.has_func_args,
-		                          attributes.include_functions, attributes.include_procedures},
-		                         AclMode::Own, OnEntryNotFound::THROW_EXCEPTION, true);
-		auto &function = *bound.entry;
+		auto &function = *BindRoutine(attributes.GetQualifiedName(), attributes, AclMode::Own,
+		                              OnEntryNotFound::THROW_EXCEPTION, CatalogType::MACRO_ENTRY, false, true);
 		if (function.internal) {
 			throw PermissionException("permission denied for function %s", function.name.GetIdentifierName());
 		}
 		auto &routine = function.Cast<MacroCatalogEntry>();
-		auto &overload = *bound.overload;
 		auto create_info = routine.GetInfo();
-		const auto position =
-		    absl::c_find_if(routine.macros,
-		                    [&](const unique_ptr<MacroFunction> &candidate) { return candidate.get() == &overload; }) -
-		    routine.macros.begin();
+		const auto position = absl::c_find_if(routine.macros,
+		                                      [&](const unique_ptr<MacroFunction> &candidate) {
+			                                      return routine.OverloadOid(*candidate) == attributes.overload_oid;
+		                                      }) -
+		                      routine.macros.begin();
 		auto &macro = *create_info->Cast<CreateMacroInfo>().macros[position];
 		if (attributes.set_strict && macro.strict != attributes.strict) {
 			throw NotImplementedException("ALTER FUNCTION cannot change whether a function is strict");
@@ -366,14 +364,13 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	        AlterScalarFunctionType::RENAME_SCALAR_FUNCTION) {
 		auto &rename = info->Cast<RenameScalarFunctionInfo>();
 		const bool unqualified = rename.GetQualifiedName().Schema().empty();
-		auto bound = BindRoutine({rename.GetQualifiedName(), rename.func_parameters, rename.has_func_args,
-		                          rename.include_functions, rename.include_procedures},
-		                         AclMode::Rename, rename.if_not_found);
-		if (bound.entry && unqualified) {
-			rename.SetQualifiedName(bound.entry->Cast<StandardEntry>().GetQualifiedName(bound.entry->name));
+		auto routine = BindRoutine(rename.GetQualifiedName(), rename, AclMode::Rename, rename.if_not_found);
+		if (!routine) {
+			info.reset();
+			return nullptr;
 		}
-		if (bound.overload) {
-			rename.overload_oid = bound.entry->Cast<MacroCatalogEntry>().OverloadOid(*bound.overload);
+		if (unqualified) {
+			rename.SetQualifiedName(routine->Cast<StandardEntry>().GetQualifiedName(routine->name));
 		}
 		auto &catalog = Catalog::GetCatalog(context, info->GetQualifiedName().Catalog());
 		properties.RegisterDBModify(catalog, context, DatabaseModificationType::ALTER_TABLE);
@@ -432,30 +429,19 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 		entry = BindSetSchemaEntry(info->Cast<SetSchemaInfo>(), lookup);
 	} else if (info->type == AlterType::SET_SCHEMA) {
 		auto &set_schema = info->Cast<SetSchemaInfo>();
-		auto bound =
-		    BindRoutine({set_schema.GetQualifiedName(), set_schema.func_parameters, set_schema.has_func_args,
-		                 set_schema.include_functions, set_schema.include_procedures, set_schema.entry_catalog_type},
-		                AclMode::Own, set_schema.if_not_found);
-		entry = bound.entry;
-		hidden = bound.hidden;
-		if (bound.overload) {
-			set_schema.overload_oid = entry->Cast<MacroCatalogEntry>().OverloadOid(*bound.overload);
+		entry = BindRoutine(set_schema.GetQualifiedName(), set_schema, AclMode::Own, set_schema.if_not_found,
+		                    set_schema.entry_catalog_type);
+		if (!entry) {
+			info.reset();
+			return nullptr;
 		}
-		if (entry) {
-			set_schema.entry_catalog_type = entry->type;
-		}
+		set_schema.entry_catalog_type = entry->type;
 	} else if (info->type == AlterType::SET_COMMENT && (info->GetCatalogType() == CatalogType::MACRO_ENTRY ||
 	                                                    info->GetCatalogType() == CatalogType::TABLE_MACRO_ENTRY)) {
 		auto &comment = info->Cast<SetCommentInfo>();
-		auto bound = BindRoutine({comment.GetQualifiedName(), comment.func_parameters, comment.has_func_args,
-		                          comment.include_functions, comment.include_procedures, comment.entry_catalog_type},
-		                         AclMode::Own, comment.if_not_found, true);
-		entry = bound.entry;
-		hidden = bound.hidden;
-		if (bound.overload) {
-			comment.overload_oid = entry->Cast<MacroCatalogEntry>().OverloadOid(*bound.overload);
-		}
-		if (entry && entry->type == CatalogType::TABLE_MACRO_ENTRY) {
+		entry = BindRoutine(comment.GetQualifiedName(), comment, AclMode::Own, comment.if_not_found,
+		                    comment.entry_catalog_type, false, true);
+		if (entry->type == CatalogType::TABLE_MACRO_ENTRY) {
 			comment.entry_catalog_type = CatalogType::TABLE_MACRO_ENTRY;
 		}
 	} else {
@@ -474,13 +460,19 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	}
 
 	D_ASSERT(!entry->deleted);
+	optional_ptr<SchemaCatalogEntry> target;
 	if (auto new_schema = info->GetNewSchema()) {
 		EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY,
 		                              QualifiedName(entry->ParentCatalog().GetName(), Identifier(), *new_schema),
 		                              AclMode::Create);
-		if (auto target = entry_retriever.GetSchema(schema_lookup, OnEntryNotFound::RETURN_NULL)) {
-			RequireUserSchema(*target, entry->name);
+		target = entry_retriever.GetSchema(schema_lookup, OnEntryNotFound::RETURN_NULL);
+		if (!target) {
+			throw CatalogException::MissingObject(CatalogType::SCHEMA_ENTRY, *new_schema);
 		}
+		RequireUserSchema(*target, entry->name);
+	}
+	if (info->type == AlterType::CHANGE_OWNERSHIP) {
+		BindOwnedBy(info->Cast<ChangeOwnershipInfo>().owner_path, entry->ParentCatalog(), entry->ParentSchemaPath());
 	}
 	auto &catalog = entry->ParentCatalog();
 
@@ -493,8 +485,7 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 		auto &schema = entry->ParentSchema(context);
 		QualifyAlterUserFunctions(*this, schema, *info);
 		if (info->type == AlterType::SET_SCHEMA && entry->type == CatalogType::TABLE_ENTRY) {
-			VerifyMovedTableExpressions(context, entry->Cast<TableCatalogEntry>(),
-			                            catalog.GetSchema(context, info->Cast<SetSchemaInfo>().new_schema));
+			VerifyMovedTableExpressions(context, entry->Cast<TableCatalogEntry>(), *target);
 		}
 	}
 
