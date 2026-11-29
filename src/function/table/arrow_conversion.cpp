@@ -533,13 +533,14 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
 	auto src_ptr = static_cast<const T *>(array.buffers[1]) +
 	               GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset);
+	const int64_t day = Interval::MICROS_PER_DAY / conversion;
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			int64_t result;
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[rows[row]]), conversion, result)) {
-				throw ConversionException("Could not convert Time to Microsecond");
+			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
+			if (value < 0 || value > day) {
+				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
-			tgt_writer.WriteValue(dtime_t(result));
+			tgt_writer.WriteValue(dtime_t(value * conversion));
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
@@ -547,11 +548,11 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 				tgt_writer.WriteNull();
 				continue;
 			}
-			int64_t result;
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[rows[row]]), conversion, result)) {
-				throw ConversionException("Could not convert Time to Microsecond");
+			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
+			if (value < 0 || value > day) {
+				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
-			tgt_writer.WriteValue(dtime_t(result));
+			tgt_writer.WriteValue(dtime_t(value * conversion));
 		}
 	}
 }
@@ -563,24 +564,25 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
 	auto src_ptr = static_cast<const T *>(array.buffers[1]) +
 	               GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset);
+	const int64_t day = Interval::NANOS_PER_DAY / conversion;
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			// dtime_ns_t.micros actually holds nanos (!)
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[rows[row]]), conversion,
-			                                    tgt_ptr[row].value)) {
-				throw ConversionException("Could not convert TimeNS to Nanoseconds");
+			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
+			if (value < 0 || value > day) {
+				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
+			tgt_ptr[row].value = value * conversion;
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			// dtime_ns_t.micros actually holds nanos (!)
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[rows[row]]), conversion,
-			                                    tgt_ptr[row].value)) {
-				throw ConversionException("Could not convert TimeNS to Nanoseconds");
+			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
+			if (value < 0 || value > day) {
+				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
+			tgt_ptr[row].value = value * conversion;
 		}
 	}
 }
@@ -1125,10 +1127,15 @@ static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chu
 		}
 		case ArrowDateTimeType::NANOSECONDS: {
 			auto tgt_ptr = FlatVector::GetDataMutable<dtime_t>(vector);
+			auto &validity_mask = FlatVector::Validity(vector);
 			auto src_ptr = ArrowBufferData<int64_t>(array, 1) +
 			               GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
 			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].value = src_ptr[rows[row]] / 1000;
+				const auto value = src_ptr[rows[row]];
+				if (validity_mask.RowIsValid(row) && (value < 0 || value > Interval::NANOS_PER_DAY)) {
+					throw ConversionException("Arrow time %lld is outside of a day", value);
+				}
+				tgt_ptr[row].value = value / 1000;
 			}
 			break;
 		}

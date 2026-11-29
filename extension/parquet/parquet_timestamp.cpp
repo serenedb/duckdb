@@ -77,16 +77,23 @@ static T ParquetWrapTime(const T &raw, const T day) {
 	return modulus + (modulus < 0) * day;
 }
 
+int64_t ParquetDayTime(int64_t raw, int64_t day) {
+	if (raw < 0 || raw > day) {
+		throw InvalidInputException("Parquet time %lld is outside of a day", raw);
+	}
+	return raw;
+}
+
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis) {
-	return Time::FromTimeMs(raw_millis);
+	return Time::FromTimeMs(ParquetDayTime(raw_millis, MILLISECONDS_PER_DAY));
 }
 
 dtime_t ParquetIntToTime(const int64_t &raw_micros) {
-	return dtime_t(raw_micros);
+	return dtime_t(ParquetDayTime(raw_micros, Interval::MICROS_PER_DAY));
 }
 
 dtime_ns_t ParquetIntToTimeNs(const int64_t &raw_nanos) {
-	return dtime_ns_t(raw_nanos);
+	return dtime_ns_t(ParquetDayTime(raw_nanos, Interval::NANOS_PER_DAY));
 }
 
 dtime_tz_t ParquetIntToTimeMsTZ(const int32_t &raw_millis) {
