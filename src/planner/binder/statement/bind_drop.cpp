@@ -120,9 +120,6 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 	case CatalogType::TYPE_ENTRY:
 	case CatalogType::JOB_ENTRY:
 	case CatalogType::TOKENIZER_ENTRY: {
-		// Resolve the catalog + (possibly nested) schema path. A leading component is the catalog when it names an
-		// attached database, and otherwise the outermost schema of a nested schema path. The entry lookup below
-		// navigates whatever qualification comes out of this.
 		object.name = BindTableName(object.name);
 		auto catalog = Catalog::GetCatalogEntry(context, object.name.Catalog());
 		if (catalog) {
