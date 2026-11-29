@@ -403,10 +403,7 @@ CsvColumnCounts &CsvColumnCounter::ParseChunk() {
 			buffer_used += piece;
 			continue;
 		}
-		if (!cursor.ok) {
-			result.error = true;
-			break;
-		}
+		D_ASSERT(cursor.ok);
 		const idx_t first = rows.size();
 		lexer.CountRows(cursor, data, base, window_end, at_end, shapes);
 		if (!AddRows(first)) {
