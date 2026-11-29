@@ -35,6 +35,7 @@ struct ActingRoles {
 	optional_ptr<const RoleAccess> current_user;
 	bool security_definer = false;
 	bool restricted = false;
+	bool trigger_body = false;
 };
 
 // Wraps the Catalog::GetEntry method
@@ -126,8 +127,8 @@ public:
 	void SetAtClause(optional_ptr<BoundAtClause> at_clause);
 
 	DUCKDB_API const RoleAccess &LookupRole() const;
-	bool BindsDefinerBody() const {
-		return acting && acting->security_definer;
+	bool SkipsTemporaryRoutines() const {
+		return acting && (acting->security_definer || acting->trigger_body);
 	}
 	DUCKDB_API bool Shows(CatalogEntry &entry) const;
 	DUCKDB_API bool Shows(CatalogEntry &entry, const SchemaView &schema) const;
