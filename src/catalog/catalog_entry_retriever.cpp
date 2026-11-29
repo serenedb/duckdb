@@ -27,10 +27,11 @@ optional_ptr<CatalogEntry> CatalogEntryRetriever::GetBoundEntry(const EntryLooku
 		return nullptr;
 	}
 	auto &catalog = binding->catalog.empty() ? bindings_catalog : binding->catalog;
-	return Catalog::GetEntry(
-	    *this,
-	    EntryLookupInfo(lookup_info, QualifiedName::FromCatalogSchema(catalog, binding->schema_path, binding->name)),
-	    OnEntryNotFound::RETURN_NULL);
+	return Catalog::Find(*this,
+	                     EntryLookupInfo(lookup_info, QualifiedName::FromCatalogSchema(catalog, binding->schema_path,
+	                                                                                   binding->name)),
+	                     OnEntryNotFound::RETURN_NULL)
+	    .entry;
 }
 
 void CatalogEntryRetriever::RecordBinding(const EntryLookupInfo &lookup_info, CatalogEntry &entry) {
@@ -48,12 +49,18 @@ void CatalogEntryRetriever::RecordBinding(const EntryLookupInfo &lookup_info, Ca
 	                 DependencyManager::GetSchemaPath(catalog.GetCatalogTransaction(context), entry)});
 }
 
-optional_ptr<CatalogEntry> CatalogEntryRetriever::GetEntry(const EntryLookupInfo &lookup_info,
-                                                           OnEntryNotFound on_entry_not_found) {
-	return Find(lookup_info, on_entry_not_found).entry;
+CatalogEntryRetriever::CatalogEntryRetriever(NoCheckTag, ClientContext &context) : context(context) {
+	static const ActingRoles system {&RoleAccess::System(), &RoleAccess::System(), &RoleAccess::System()};
+	acting = &system;
 }
 
-CatalogEntryLookup CatalogEntryRetriever::Find(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found) {
+optional_ptr<CatalogEntry> CatalogEntryRetriever::GetEntry(AclMode use, const EntryLookupInfo &lookup_info,
+                                                           OnEntryNotFound on_entry_not_found) {
+	return Find(use, lookup_info, on_entry_not_found).entry;
+}
+
+CatalogEntryLookup CatalogEntryRetriever::Find(AclMode use, const EntryLookupInfo &lookup_info,
+                                               OnEntryNotFound on_entry_not_found) {
 	const bool by_name = (bindings || recorded_bindings) && IsInvalidCatalog(lookup_info.GetCatalog()) &&
 	                     IsInvalidSchema(lookup_info.GetSchema());
 	auto bound = by_name && bindings ? GetBoundEntry(lookup_info) : nullptr;
@@ -62,15 +69,15 @@ CatalogEntryLookup CatalogEntryRetriever::Find(const EntryLookupInfo &lookup_inf
 		RecordBinding(lookup_info, *found.entry);
 	}
 	if (found.entry) {
-		CheckUse(*found.entry, lookup_info.GetUse());
+		CheckUse(*found.entry, use);
 		ReturnAndCallback(found.entry);
 	}
 	return found;
 }
 
-LogicalType CatalogEntryRetriever::GetType(const QualifiedName &name, OnEntryNotFound on_entry_not_found) {
+LogicalType CatalogEntryRetriever::GetType(AclMode use, const QualifiedName &name, OnEntryNotFound on_entry_not_found) {
 	EntryLookupInfo lookup_info(CatalogType::TYPE_ENTRY, name);
-	auto result = GetEntry(lookup_info, on_entry_not_found);
+	auto result = GetEntry(use, lookup_info, on_entry_not_found);
 	if (!result) {
 		return LogicalType::INVALID;
 	}
@@ -78,14 +85,14 @@ LogicalType CatalogEntryRetriever::GetType(const QualifiedName &name, OnEntryNot
 	return type_entry.user_type;
 }
 
-optional_ptr<SchemaCatalogEntry> CatalogEntryRetriever::GetSchema(const EntryLookupInfo &schema_lookup_p,
+optional_ptr<SchemaCatalogEntry> CatalogEntryRetriever::GetSchema(AclMode use, const EntryLookupInfo &schema_lookup_p,
                                                                   OnEntryNotFound on_entry_not_found) {
 	EntryLookupInfo schema_lookup(schema_lookup_p, at_clause);
-	auto result = Catalog::GetSchema(*this, schema_lookup, on_entry_not_found);
+	auto result = Catalog::FindSchema(*this, schema_lookup, on_entry_not_found).schema;
 	if (!result) {
 		return result;
 	}
-	CheckUse(*result, schema_lookup.GetUse());
+	CheckUse(*result, use);
 	if (callback) {
 		// Call the callback if it's set
 		callback(*result);
@@ -93,53 +100,21 @@ optional_ptr<SchemaCatalogEntry> CatalogEntryRetriever::GetSchema(const EntryLoo
 	return result;
 }
 
-optional_ptr<SchemaCatalogEntry> CatalogEntryRetriever::GetSchema(const Identifier &catalog,
-                                                                  const vector<Identifier> &schema_path, AclMode use,
+optional_ptr<SchemaCatalogEntry> CatalogEntryRetriever::GetSchema(AclMode use, const Identifier &catalog,
+                                                                  const vector<Identifier> &schema_path,
                                                                   OnEntryNotFound on_entry_not_found) {
-	return FindSchema(catalog, schema_path, use, on_entry_not_found).schema;
+	return FindSchema(use, catalog, schema_path, on_entry_not_found).schema;
 }
 
-CatalogEntryLookup CatalogEntryRetriever::FindSchema(const Identifier &catalog, const vector<Identifier> &schema_path,
-                                                     AclMode use, OnEntryNotFound on_entry_not_found) {
+CatalogEntryLookup CatalogEntryRetriever::FindSchema(AclMode use, const Identifier &catalog,
+                                                     const vector<Identifier> &schema_path,
+                                                     OnEntryNotFound on_entry_not_found) {
 	auto found = Catalog::FindSchema(*this, catalog, schema_path, on_entry_not_found);
 	if (found.schema) {
 		CheckUse(*found.schema, use);
 		ReturnAndCallback(found.entry);
 	}
 	return found;
-}
-
-LogicalType CatalogEntryRetriever::GetType(Catalog &catalog, const Identifier &schema, const Identifier &name,
-                                           OnEntryNotFound on_entry_not_found) {
-	return GetType(QualifiedName(catalog.GetName(), schema, name), on_entry_not_found);
-}
-
-LogicalType CatalogEntryRetriever::GetType(const Identifier &catalog, const Identifier &schema, const Identifier &name,
-                                           OnEntryNotFound on_entry_not_found) {
-	return GetType(QualifiedName(catalog, schema, name), on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> CatalogEntryRetriever::GetEntry(const Identifier &catalog, const Identifier &schema,
-                                                           const EntryLookupInfo &lookup_info,
-                                                           OnEntryNotFound on_entry_not_found) {
-	return GetEntry(EntryLookupInfo(lookup_info, QualifiedName(catalog, schema, lookup_info.GetEntryIdentifier())),
-	                on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> CatalogEntryRetriever::GetEntry(Catalog &catalog, const Identifier &schema,
-                                                           const EntryLookupInfo &lookup_info,
-                                                           OnEntryNotFound on_entry_not_found) {
-	return GetEntry(
-	    EntryLookupInfo(lookup_info, QualifiedName(catalog.GetName(), schema, lookup_info.GetEntryIdentifier())),
-	    on_entry_not_found);
-}
-
-optional_ptr<SchemaCatalogEntry> CatalogEntryRetriever::GetSchema(const Identifier &catalog,
-                                                                  const EntryLookupInfo &schema_lookup,
-                                                                  OnEntryNotFound on_entry_not_found) {
-	return GetSchema(
-	    EntryLookupInfo(schema_lookup, QualifiedName(catalog, Identifier(), schema_lookup.GetEntryIdentifier())),
-	    on_entry_not_found);
 }
 
 const RoleAccess &CatalogEntryRetriever::LookupRole() const {

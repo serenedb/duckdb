@@ -227,7 +227,7 @@ idx_t Binder::CreationOwner(const CreateInfo &info) {
 		auto &sequence = info.Cast<CreateSequenceInfo>();
 		if (sequence.serial) {
 			auto table = Catalog::GetEntry(
-			    context,
+			    NoCheck, context,
 			    EntryLookupInfo(CatalogType::TABLE_ENTRY,
 			                    QualifiedName::FromPath({sequence.owned_by.begin(), sequence.owned_by.end() - 1})),
 			    OnEntryNotFound::RETURN_NULL);

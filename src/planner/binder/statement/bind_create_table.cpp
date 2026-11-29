@@ -161,7 +161,8 @@ struct TableExpressionName : NameSite {
 
 static optional_ptr<CatalogEntry> LookupName(CatalogEntryRetriever &scope, CatalogType type, QualifiedName name) {
 	Binder::BindSchemaOrCatalog(scope, name);
-	return scope.GetEntry(EntryLookupInfo(type, Binder::BindTableName(scope, name)), OnEntryNotFound::RETURN_NULL);
+	return scope.GetEntry(AclMode::NoRights, EntryLookupInfo(type, Binder::BindTableName(scope, name)),
+	                      OnEntryNotFound::RETURN_NULL);
 }
 
 static optional_ptr<CatalogEntry> LookupName(CatalogEntryRetriever &scope, const TableExpressionName &use) {
@@ -323,7 +324,7 @@ unique_ptr<ParsedExpression> Binder::QualifyTableExpression(ClientContext &conte
 	    table.ParentCatalog().IsTemporaryCatalog()) {
 		return expression;
 	}
-	auto table_scope = CatalogEntryRetriever::Internal(context);
+	CatalogEntryRetriever table_scope(NoCheck, context);
 	table_scope.SetTableSearchPath(table.ParentSchema(context));
 	ForEachName(
 	    table_scope, *expression,
@@ -1053,7 +1054,7 @@ static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryR
 		}
 		info.AddSubDependency(AlterTableType::DROP_CONSTRAINT, Identifier(cond->constraint_name));
 		if (!fk.info.pk_keys.empty() && !fk.info.fk_keys.empty()) {
-			if (auto parent = entry_retriever.GetEntry(ReferencedTableLookup(schema, fk))) {
+			if (auto parent = entry_retriever.GetEntry(AclMode::NoRights, ReferencedTableLookup(schema, fk))) {
 				RequireReferences(entry_retriever, *parent, fk);
 			}
 			continue;
@@ -1071,7 +1072,7 @@ static void BindCreateTableConstraints(BoundCreateTableInfo &info, CatalogEntryR
 			continue;
 		}
 
-		auto table_entry = entry_retriever.GetEntry(ReferencedTableLookup(schema, fk));
+		auto table_entry = entry_retriever.GetEntry(AclMode::NoRights, ReferencedTableLookup(schema, fk));
 		if (table_entry->type == CatalogType::VIEW_ENTRY) {
 			throw BinderException("cannot reference a VIEW with a FOREIGN KEY");
 		}
@@ -1321,7 +1322,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 				EntryLookupInfo lookup(
 				    CatalogType::TYPE_ENTRY,
 				    QualifiedName::FromCatalogSchema(current.catalog, current.entry.schema_path, current.entry.name));
-				type_binder->EntryRetriever().GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+				type_binder->EntryRetriever().GetEntry(AclMode::NoRights, lookup, OnEntryNotFound::RETURN_NULL);
 			}
 		}
 

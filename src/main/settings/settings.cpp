@@ -57,7 +57,7 @@ void Settings::ResolveCurrentValues(ClientContext &context, vector<string> &conf
 			continue;
 		}
 		Value value;
-		if (!context.TryGetCurrentSetting(Identifier(entry), value)) {
+		if (!context.TryGetCurrentSetting(NoCheck, Identifier(entry), value)) {
 			throw Catalog::UnrecognizedConfigurationError(context, Identifier(entry));
 		}
 		entry += "=" + FormatDisplayValue(context, value).ToString();

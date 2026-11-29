@@ -1521,7 +1521,7 @@ unique_ptr<QueryResult> ClientContext::Execute(const shared_ptr<Relation> &relat
 	return ErrorResult<QueryResult>(ErrorData(err_str));
 }
 
-SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, Value &result) const {
+SettingLookupResult ClientContext::TryGetCurrentSetting(NoCheckTag, const Identifier &key, Value &result) const {
 	optional_ptr<const ConfigurationOption> option;
 	// try to get the setting index
 	auto &db_config = DBConfig::GetConfig(*this);
@@ -1554,7 +1554,12 @@ SettingLookupResult ClientContext::TryGetFileSetting(const Identifier &key, Valu
 	if (!FileSecretsVisible() && DBConfig::GetConfig(*this).credential_settings.count(key)) {
 		return SettingLookupResult();
 	}
-	return TryGetCurrentSetting(key, result);
+	return TryGetCurrentSetting(NoCheck, key, result);
+}
+
+SettingLookupResult ClientContext::TryGetCurrentSetting(const RoleAccess &role, const Identifier &key, Value &result) {
+	Settings::CheckRead(*this, key, role);
+	return TryGetCurrentSetting(NoCheck, key, result);
 }
 
 SettingLookupResult ClientContext::TryGetCurrentUserSetting(idx_t setting_index, Value &result) const {

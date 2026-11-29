@@ -305,7 +305,7 @@ MacroFunctionLookup ExpressionBinder::LookupMacroFunction(const FunctionExpressi
 		return cached->second;
 	}
 	MacroFunctionLookup lookup;
-	auto entry = GetCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, qualified_name),
+	auto entry = GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, qualified_name),
 	                             OnEntryNotFound::RETURN_NULL);
 	if (entry) {
 		switch (entry->type) {
@@ -716,11 +716,12 @@ void ExpressionBinder::UnfoldParameterDotCall(FunctionExpression &function, Dumm
 		column.push_back(name.Catalog());
 	}
 	column.push_back(name.Schema());
-	if (GetCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, name), OnEntryNotFound::RETURN_NULL)) {
+	if (GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, name),
+	                    OnEntryNotFound::RETURN_NULL)) {
 		return;
 	}
 	QualifiedName unqualified(name.Name());
-	if (!GetCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, unqualified),
+	if (!GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, unqualified),
 	                     OnEntryNotFound::RETURN_NULL)) {
 		return;
 	}
@@ -839,7 +840,7 @@ void ExpressionBinder::FindAggregateExprs(unique_ptr<ParsedExpression> &expr,
 
 		// Look up the function in the catalog, check to see if it is actually an aggregate function
 		EntryLookupInfo fn_entry(CatalogType::AGGREGATE_FUNCTION_ENTRY, fn_expr.GetQualifiedName());
-		auto entry = GetCatalogEntry(fn_entry, OnEntryNotFound::RETURN_NULL);
+		auto entry = GetCatalogEntry(AclMode::NoRights, fn_entry, OnEntryNotFound::RETURN_NULL);
 
 		if (entry && entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 			exprs.push_back(expr);
@@ -984,11 +985,13 @@ bool ExpressionBinder::IsSetReturningFunction(const FunctionExpression &function
 	if (IsUnnestFunction(name) || IsSelectListSetReturningFunction(name)) {
 		return true;
 	}
-	if (GetCatalogEntry(EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName()),
+	if (GetCatalogEntry(AclMode::NoRights,
+	                    EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName()),
 	                    OnEntryNotFound::RETURN_NULL)) {
 		return false;
 	}
-	return GetCatalogEntry(EntryLookupInfo(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName()),
+	return GetCatalogEntry(AclMode::NoRights,
+	                       EntryLookupInfo(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName()),
 	                       OnEntryNotFound::RETURN_NULL) != nullptr;
 }
 

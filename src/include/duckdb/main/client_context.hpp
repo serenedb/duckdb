@@ -10,6 +10,7 @@
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/catalog/role_graph.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/deque.hpp"
@@ -372,17 +373,27 @@ public:
 	                                                 bool requires_valid_transaction = true);
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
-	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
+	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const RoleAccess &role, const Identifier &key, Value &result);
+	DUCKDB_API SettingLookupResult TryGetCurrentSetting(NoCheckTag, const Identifier &key, Value &result) const;
+	[[deprecated("Pass NoCheck, or the role that reads the setting")]] SettingLookupResult
+	TryGetCurrentSetting(const Identifier &key, Value &result) const {
+		return TryGetCurrentSetting(NoCheck, key, result);
+	}
 	DUCKDB_API SettingLookupResult TryGetFileSetting(const Identifier &key, Value &result) const;
 	//! Typed variant, leaves result untouched if not found
 	template <class TYPE>
-	SettingLookupResult TryGetCurrentSetting(const Identifier &key, TYPE &result) const {
+	SettingLookupResult TryGetCurrentSetting(NoCheckTag, const Identifier &key, TYPE &result) const {
 		Value output;
-		auto lookup_result = TryGetCurrentSetting(key, output);
+		auto lookup_result = TryGetCurrentSetting(NoCheck, key, output);
 		if (lookup_result) {
 			result = output.GetValue<TYPE>();
 		}
 		return lookup_result;
+	}
+	template <class TYPE>
+	[[deprecated("Pass NoCheck, or the role that reads the setting")]] SettingLookupResult
+	TryGetCurrentSetting(const Identifier &key, TYPE &result) const {
+		return TryGetCurrentSetting(NoCheck, key, result);
 	}
 	//! Returns the value of the current setting set by the user - if the user has set it.
 	DUCKDB_API SettingLookupResult TryGetCurrentUserSetting(idx_t setting_index, Value &result) const;

@@ -47,63 +47,38 @@ public:
 	}
 	CatalogEntryRetriever(ClientContext &context, const RoleAccess &role) : context(context), role(&role) {
 	}
+	CatalogEntryRetriever(NoCheckTag, ClientContext &context);
 	CatalogEntryRetriever(const CatalogEntryRetriever &other)
 	    : callback(other.callback), context(other.context), acting(other.acting), role(other.role) {
 	}
 
 public:
-	static CatalogEntryRetriever Internal(ClientContext &context) {
-		static const ActingRoles system {&RoleAccess::System(), &RoleAccess::System(), &RoleAccess::System()};
-		return CatalogEntryRetriever(context, system);
-	}
 	void Inherit(const CatalogEntryRetriever &parent);
 	ClientContext &GetContext() const {
 		return context;
 	}
 
-	//! Look up an entry described by the (catalog/schema-qualified) EntryLookupInfo
-	optional_ptr<CatalogEntry> GetEntry(const EntryLookupInfo &lookup_info,
+	optional_ptr<CatalogEntry> GetEntry(AclMode use, const EntryLookupInfo &lookup_info,
 	                                    OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
-	CatalogEntryLookup Find(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	CatalogEntryLookup Find(AclMode use, const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	template <class T>
-	T &GetEntry(const QualifiedName &name, AclMode use = AclMode::NoRights) {
-		auto entry = GetEntry(EntryLookupInfo(T::Type, name), OnEntryNotFound::THROW_EXCEPTION);
+	T &GetEntry(AclMode use, const QualifiedName &name) {
+		auto entry = GetEntry(AclMode::NoRights, EntryLookupInfo(T::Type, name), OnEntryNotFound::THROW_EXCEPTION);
 		if (entry->type != T::Type) {
 			throw CatalogException("%s is not an %s", name.Name().GetIdentifierName(), T::Name);
 		}
 		CheckUse(*entry, use);
 		return entry->template Cast<T>();
 	}
-	//! Look up a (catalog/schema-qualified) type
-	LogicalType GetType(const QualifiedName &name, OnEntryNotFound on_entry_not_found = OnEntryNotFound::RETURN_NULL);
-	//! Look up the schema described by the (catalog-qualified) EntryLookupInfo
-	optional_ptr<SchemaCatalogEntry> GetSchema(const EntryLookupInfo &schema_lookup,
+	LogicalType GetType(AclMode use, const QualifiedName &name,
+	                    OnEntryNotFound on_entry_not_found = OnEntryNotFound::RETURN_NULL);
+	optional_ptr<SchemaCatalogEntry> GetSchema(AclMode use, const EntryLookupInfo &schema_lookup,
 	                                           OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
-	optional_ptr<SchemaCatalogEntry> GetSchema(const Identifier &catalog, const vector<Identifier> &schema_path,
-	                                           AclMode use, OnEntryNotFound on_entry_not_found);
-	CatalogEntryLookup FindSchema(const Identifier &catalog, const vector<Identifier> &schema_path, AclMode use,
+	optional_ptr<SchemaCatalogEntry> GetSchema(AclMode use, const Identifier &catalog,
+	                                           const vector<Identifier> &schema_path,
+	                                           OnEntryNotFound on_entry_not_found);
+	CatalogEntryLookup FindSchema(AclMode use, const Identifier &catalog, const vector<Identifier> &schema_path,
 	                              OnEntryNotFound on_entry_not_found);
-
-	//! Deprecated: the catalog/schema qualification is now carried inside the EntryLookupInfo / QualifiedName - fold it
-	//! in there instead of passing it separately.
-	[[deprecated(
-	    "Fold catalog/schema into the EntryLookupInfo and use GetEntry(EntryLookupInfo)")]] optional_ptr<CatalogEntry>
-	GetEntry(const Identifier &catalog, const Identifier &schema, const EntryLookupInfo &lookup_info,
-	         OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
-	[[deprecated(
-	    "Fold the schema into the EntryLookupInfo and use GetEntry(EntryLookupInfo)")]] optional_ptr<CatalogEntry>
-	GetEntry(Catalog &catalog, const Identifier &schema, const EntryLookupInfo &lookup_info,
-	         OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
-	[[deprecated("Fold catalog/schema into the QualifiedName and use GetType(QualifiedName)")]] LogicalType
-	GetType(const Identifier &catalog, const Identifier &schema, const Identifier &name,
-	        OnEntryNotFound on_entry_not_found = OnEntryNotFound::RETURN_NULL);
-	[[deprecated("Fold the schema into the QualifiedName and use GetType(QualifiedName)")]] LogicalType
-	GetType(Catalog &catalog, const Identifier &schema, const Identifier &name,
-	        OnEntryNotFound on_entry_not_found = OnEntryNotFound::RETURN_NULL);
-	[[deprecated("Fold the catalog into the EntryLookupInfo and use GetSchema(EntryLookupInfo)")]] optional_ptr<
-	    SchemaCatalogEntry>
-	GetSchema(const Identifier &catalog, const EntryLookupInfo &schema_lookup,
-	          OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
 
 	const CatalogSearchPath &GetSearchPath() const;
 	const shared_ptr<CatalogSearchPath> &FunctionSearchPath() const {

@@ -96,7 +96,7 @@ static void CheckMembershipAuthorization(ClientContext &context, const RoleAcces
 
 optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound if_not_found, AclMode use) {
 	if (role.type == RoleSpecType::NAME) {
-		auto entry = entry_retriever.GetEntry(EntryLookupInfo(CatalogType::ROLE_ENTRY, QualifiedName(role.name), use),
+		auto entry = entry_retriever.GetEntry(use, EntryLookupInfo(CatalogType::ROLE_ENTRY, QualifiedName(role.name)),
 		                                      if_not_found);
 		return entry ? &entry->Cast<RoleEntry>() : nullptr;
 	}
@@ -353,8 +353,8 @@ void Binder::BindAlterDatabaseSettings(AlterDatabaseSettingsInfo &info) {
 		role = BindRole(info.role);
 		info.role_id = role->oid;
 	}
-	auto database = entry_retriever.GetEntry(
-	    EntryLookupInfo(CatalogType::DATABASE_ENTRY, info.GetQualifiedName(), role ? AclMode::NoRights : AclMode::Own));
+	auto database = entry_retriever.GetEntry(role ? AclMode::NoRights : AclMode::Own,
+	                                         EntryLookupInfo(CatalogType::DATABASE_ENTRY, info.GetQualifiedName()));
 	if (!caller.IsSystem()) {
 		CheckDatabaseSettings(context, caller, role, database->Cast<DatabaseEntry>(), info);
 	}

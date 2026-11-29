@@ -254,7 +254,8 @@ void CatalogEntryRetriever::VisitSearchSchemas(
 		if (!entry.GetCatalog().empty() && entry.GetCatalog() != database) {
 			continue;
 		}
-		auto schema = Catalog::GetSchema(context, entry.GetCatalog(), entry.GetSchema(), OnEntryNotFound::RETURN_NULL);
+		auto schema =
+		    Catalog::GetSchema(NoCheck, context, entry.GetCatalog(), entry.GetSchema(), OnEntryNotFound::RETURN_NULL);
 		if (schema && Check<AclMode::Usage>(context, role, *schema)) {
 			visit(entry.GetSchema(), *schema);
 		}

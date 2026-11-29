@@ -38,7 +38,7 @@ static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, Ta
 	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
 	qname = Binder::BindTableName(retriever, qname);
 
-	auto &entry = retriever.GetEntry<TableCatalogEntry>(qname);
+	auto &entry = retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, qname);
 	if (entry.type != CatalogType::TABLE_ENTRY) {
 		throw NotImplementedException("Invalid Catalog type passed to table_sample()");
 	}

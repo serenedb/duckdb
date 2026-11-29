@@ -272,7 +272,7 @@ CatalogEntry &ExpressionBinder::BindFunction(FunctionExpression &function) {
 		// or surface the canonical procedure error.
 		EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(),
 		                                      error_context);
-		auto table_func = GetCatalogEntry(table_function_lookup, OnEntryNotFound::RETURN_NULL);
+		auto table_func = GetCatalogEntry(AclMode::NoRights, table_function_lookup, OnEntryNotFound::RETURN_NULL);
 		if (table_func) {
 			func = table_func;
 		}
@@ -280,7 +280,7 @@ CatalogEntry &ExpressionBinder::BindFunction(FunctionExpression &function) {
 	if (!func) {
 		// not a table function - rebind to throw a real catalog-missing error
 		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(), error_context);
-		func = GetCatalogEntry(function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+		func = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::THROW_EXCEPTION);
 	}
 	return *func;
 }
@@ -322,7 +322,7 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 	    IsSelectListSetReturningFunction(function.FunctionName())) {
 		QueryErrorContext error_context(function.GetQueryLocation());
 		EntryLookupInfo tbl_lookup(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(), error_context);
-		auto tbl_func = GetCatalogEntry(tbl_lookup, OnEntryNotFound::RETURN_NULL);
+		auto tbl_func = GetCatalogEntry(AclMode::NoRights, tbl_lookup, OnEntryNotFound::RETURN_NULL);
 		if (tbl_func && tbl_func->type == CatalogType::TABLE_FUNCTION_ENTRY) {
 			func = *tbl_func;
 		}
@@ -725,15 +725,9 @@ string ExpressionBinder::UnsupportedUnnestMessage() {
 	return "UNNEST not supported here";
 }
 
-optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-                                                             const EntryLookupInfo &lookup_info,
+optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
                                                              OnEntryNotFound on_entry_not_found) {
-	return binder.GetCatalogEntry(catalog, schema, lookup_info, on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
-                                                             OnEntryNotFound on_entry_not_found) {
-	return binder.GetCatalogEntry(lookup_info, on_entry_not_found);
+	return binder.GetCatalogEntry(use, lookup_info, on_entry_not_found);
 }
 
 } // namespace duckdb

@@ -63,7 +63,7 @@ static unique_ptr<FunctionData> DuckDBCoordinateSystemsBind(ClientContext &conte
 static unique_ptr<GlobalTableFunctionState> DuckDBCoordinateSystemsInit(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBCoordinateSystemsData>();
-	auto retriever = CatalogEntryRetriever::Internal(context);
+	CatalogEntryRetriever retriever(NoCheck, context);
 	auto schemas = Catalog::GetAllSchemas(retriever);
 	for (auto &schema : schemas) {
 		Catalog::ScanListedEntries(retriever, schema.get(), CatalogType::COORDINATE_SYSTEM_ENTRY,

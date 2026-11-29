@@ -20,7 +20,8 @@ optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, Routin
 	optional_ptr<CatalogEntry> entry;
 	for (auto kind : {CatalogType::MACRO_ENTRY, CatalogType::TABLE_MACRO_ENTRY, CatalogType::PRAGMA_FUNCTION_ENTRY}) {
 		if (type == CatalogType::MACRO_ENTRY || kind == type) {
-			entry = entry_retriever.GetEntry(EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL);
+			entry =
+			    entry_retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL);
 		}
 		if (entry) {
 			break;

@@ -106,7 +106,7 @@ void TemplatedHandlePivotAggregate(CatalogEntryRetriever &retriever, unique_ptr<
 
 		// check if this is an aggregate to ensure it is an aggregate and not a scalar function
 		EntryLookupInfo lookup_info(CatalogType::AGGREGATE_FUNCTION_ENTRY, aggr_function.GetQualifiedName(), *expr);
-		auto &entry = *retriever.GetEntry(lookup_info);
+		auto &entry = *retriever.GetEntry(AclMode::NoRights, lookup_info);
 		if (entry.type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 			// aggregate
 			OP::HandleAggregate(expr, aggr_function, aggregates);

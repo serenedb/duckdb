@@ -7,14 +7,8 @@ EntryLookupInfo::EntryLookupInfo(CatalogType catalog_type_p, QualifiedName name_
 }
 
 EntryLookupInfo::EntryLookupInfo(CatalogType catalog_type_p, QualifiedName name_p,
-                                 optional_ptr<BoundAtClause> at_clause_p, QueryErrorContext error_context_p,
-                                 AclMode use_p)
-    : catalog_type(catalog_type_p), name(std::move(name_p)), at_clause(at_clause_p), error_context(error_context_p),
-      use(use_p) {
-}
-
-EntryLookupInfo::EntryLookupInfo(CatalogType catalog_type_p, QualifiedName name_p, AclMode use_p)
-    : catalog_type(catalog_type_p), name(std::move(name_p)), use(use_p) {
+                                 optional_ptr<BoundAtClause> at_clause_p, QueryErrorContext error_context_p)
+    : catalog_type(catalog_type_p), name(std::move(name_p)), at_clause(at_clause_p), error_context(error_context_p) {
 }
 
 EntryLookupInfo::EntryLookupInfo(CatalogType catalog_type_p, Identifier name_p, QueryErrorContext error_context_p)
@@ -32,14 +26,13 @@ EntryLookupInfo::EntryLookupInfo(const EntryLookupInfo &parent, QualifiedName na
 
 EntryLookupInfo::EntryLookupInfo(const EntryLookupInfo &parent, QualifiedName name_p, idx_t argument_count_p)
     : catalog_type(parent.catalog_type), name(std::move(name_p)), at_clause(parent.at_clause),
-      error_context(parent.error_context), argument_count(argument_count_p), use(parent.use) {
+      error_context(parent.error_context), argument_count(argument_count_p) {
 }
 
 EntryLookupInfo::EntryLookupInfo(const EntryLookupInfo &parent, optional_ptr<BoundAtClause> at_clause)
     : EntryLookupInfo(parent.catalog_type, parent.name, parent.at_clause ? parent.at_clause : at_clause,
                       parent.error_context) {
 	argument_count = parent.argument_count;
-	use = parent.use;
 }
 
 EntryLookupInfo EntryLookupInfo::SchemaLookup(const EntryLookupInfo &parent, vector<Identifier> schema_path) {
@@ -81,10 +74,6 @@ const optional_ptr<BoundAtClause> EntryLookupInfo::GetAtClause() const {
 
 idx_t EntryLookupInfo::GetArgumentCount() const {
 	return argument_count;
-}
-
-AclMode EntryLookupInfo::GetUse() const {
-	return use;
 }
 
 } // namespace duckdb

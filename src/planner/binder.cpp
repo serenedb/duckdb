@@ -680,17 +680,9 @@ BoundStatement Binder::BindReturning(QueryNode &node, vector<unique_ptr<ParsedEx
 	return result;
 }
 
-optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-                                                   const EntryLookupInfo &lookup_info,
+optional_ptr<CatalogEntry> Binder::GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
                                                    OnEntryNotFound on_entry_not_found) {
-	return entry_retriever.GetEntry(
-	    EntryLookupInfo(lookup_info, QualifiedName(catalog, schema, lookup_info.GetEntryIdentifier())),
-	    on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
-                                                   OnEntryNotFound on_entry_not_found) {
-	return entry_retriever.GetEntry(lookup_info, on_entry_not_found);
+	return entry_retriever.GetEntry(use, lookup_info, on_entry_not_found);
 }
 
 optional_ptr<CatalogEntry> Binder::GetBuiltinEntry(const EntryLookupInfo &lookup_info,

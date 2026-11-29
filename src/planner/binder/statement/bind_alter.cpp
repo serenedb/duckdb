@@ -243,9 +243,8 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 		auto &catalog = Catalog::GetCatalog(context, schema_info.SchemaCatalog());
 		properties.RegisterDBModify(catalog, context, DatabaseModificationType::ALTER_TABLE);
 		auto found = entry_retriever.FindSchema(
-		    schema_info.SchemaCatalog(), schema_info.SchemaPath(),
 		    schema_info.alter_schema_type == AlterSchemaType::RENAME_SCHEMA ? AclMode::Rename : AclMode::Own,
-		    OnEntryNotFound::RETURN_NULL);
+		    schema_info.SchemaCatalog(), schema_info.SchemaPath(), OnEntryNotFound::RETURN_NULL);
 		if (!found.schema && found.hidden) {
 			if (info->if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 				throw CatalogException::MissingEntry(CatalogType::SCHEMA_ENTRY, schema_info.SchemaPath().back(),
@@ -264,7 +263,7 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 			                              type == CatalogType::DATABASE_ENTRY ? "database" : "role");
 		}
 		auto &name = info->GetQualifiedName();
-		if (!entry_retriever.GetEntry(EntryLookupInfo(type, name, AclMode::Own),
+		if (!entry_retriever.GetEntry(AclMode::Own, EntryLookupInfo(type, name),
 		                              type == CatalogType::DATABASE_ENTRY ? OnEntryNotFound::RETURN_NULL
 		                                                                  : OnEntryNotFound::THROW_EXCEPTION)) {
 			context.WarnUser(StringUtil::Format("database \"%s\" does not exist", name.Name().GetIdentifierName()));
@@ -275,9 +274,9 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 
 	if (info->type == AlterType::ALTER_SUBSCRIPTION) {
 		auto &alter = info->Cast<AlterSubscriptionInfo>();
-		auto &subscription = *entry_retriever.GetEntry(EntryLookupInfo(
-		    CatalogType::SUBSCRIPTION_ENTRY, info->GetQualifiedName(),
-		    alter.alter_subscription_type == AlterSubscriptionType::RENAME ? AclMode::Rename : AclMode::Own));
+		auto &subscription = *entry_retriever.GetEntry(
+		    alter.alter_subscription_type == AlterSubscriptionType::RENAME ? AclMode::Rename : AclMode::Own,
+		    EntryLookupInfo(CatalogType::SUBSCRIPTION_ENTRY, info->GetQualifiedName()));
 		auto &catalog = subscription.ParentCatalog();
 		info->SetQualifiedName(catalog.GetName(), Identifier(), subscription.name);
 		catalog.RequireSubscription(context, CheckAs(), subscription, alter);
@@ -295,9 +294,9 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	}
 
 	if (info->type == AlterType::ALTER_TABLESPACE) {
-		auto found = entry_retriever.Find(
-		    EntryLookupInfo(CatalogType::TABLESPACE_ENTRY, info->GetQualifiedName(), AclMode::Rename),
-		    OnEntryNotFound::RETURN_NULL);
+		auto found = entry_retriever.Find(AclMode::Rename,
+		                                  EntryLookupInfo(CatalogType::TABLESPACE_ENTRY, info->GetQualifiedName()),
+		                                  OnEntryNotFound::RETURN_NULL);
 		if (!found.entry) {
 			if (found.hidden) {
 				if (info->if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
@@ -392,7 +391,7 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 		use = AclMode::Rename;
 	}
 	auto lookup = [&](CatalogType type, OnEntryNotFound if_not_found) {
-		auto found = entry_retriever.Find(EntryLookupInfo(type, info->GetQualifiedName(), use), if_not_found);
+		auto found = entry_retriever.Find(use, EntryLookupInfo(type, info->GetQualifiedName()), if_not_found);
 		hidden |= found.hidden;
 		return found.entry;
 	};
@@ -475,9 +474,8 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	optional_ptr<SchemaCatalogEntry> target;
 	if (auto new_schema = info->GetNewSchema()) {
 		EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY,
-		                              QualifiedName(entry->ParentCatalog().GetName(), Identifier(), *new_schema),
-		                              AclMode::Create);
-		target = entry_retriever.GetSchema(schema_lookup, OnEntryNotFound::RETURN_NULL);
+		                              QualifiedName(entry->ParentCatalog().GetName(), Identifier(), *new_schema));
+		target = entry_retriever.GetSchema(AclMode::Create, schema_lookup, OnEntryNotFound::RETURN_NULL);
 		if (!target) {
 			throw CatalogException::MissingObject(CatalogType::SCHEMA_ENTRY, *new_schema);
 		}
