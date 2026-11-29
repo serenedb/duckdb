@@ -47,6 +47,13 @@ struct Avx512RunSimd {
 		return _mm512_set_epi64(static_cast<int64_t>(bit << 63), 0, 0, 0, 0, 0, 0, 0);
 	}
 
+	static uint64_t JoinMasks(const __mmask8 (&masks)[8]) {
+		const __mmask32 low = _mm512_kunpackw(_mm512_kunpackb(masks[3], masks[2]), _mm512_kunpackb(masks[1], masks[0]));
+		const __mmask32 high =
+		    _mm512_kunpackw(_mm512_kunpackb(masks[7], masks[6]), _mm512_kunpackb(masks[5], masks[4]));
+		return _cvtmask64_u64(_mm512_kunpackd(high, low));
+	}
+
 	static __m512i After(__m512i masks, __m512i previous) {
 		return _mm512_shldi_epi64(masks, _mm512_alignr_epi64(masks, previous, 7), 1);
 	}
@@ -146,41 +153,36 @@ struct Avx512RunSimd {
 			}
 			const __m512i ones = _mm512_set1_epi64(-1);
 			__m512i local[GROUPS];
-			uint64_t parity = 0;
+			__mmask8 parities[GROUPS];
 			for (idx_t group = 0; group < GROUPS; group++) {
 				const __m512i quote = _mm512_load_si512(quotes + 8 * group);
 				local[group] = _mm512_unpacklo_epi64(_mm512_clmulepi64_epi128(quote, ones, 0x00),
 				                                     _mm512_clmulepi64_epi128(quote, ones, 0x01));
-				parity |= static_cast<uint64_t>(_mm512_movepi64_mask(local[group])) << (8 * group);
+				parities[group] = _mm512_movepi64_mask(local[group]);
 			}
-			carries = (PrefixXor(parity) << 1) ^ (uint64_t(0) - in_quotes);
-			__m512i previous_terms = Top(after_term);
-			__m512i previous_delims = Top(after_delimiter);
+			carries = (PrefixXor(JoinMasks(parities)) << 1) ^ (uint64_t(0) - in_quotes);
+			__m512i previous_bounds = Top(after_term | after_delimiter);
 			__m512i previous_closers = Top(after_closer);
-			uint64_t misplaced = 0;
+			__mmask8 wrong_blocks[GROUPS];
 			for (idx_t group = 0; group < GROUPS; group++) {
 				const __m512i quote = _mm512_load_si512(quotes + 8 * group);
 				const __m512i line_feed = _mm512_load_si512(terms + 8 * group);
 				const __m512i delimiter = _mm512_load_si512(delims + 8 * group);
-				const __m512i in =
-				    _mm512_xor_si512(local[group], _mm512_movm_epi64(static_cast<__mmask8>(carries >> (8 * group))));
-				const __m512i group_terms = _mm512_andnot_si512(in, line_feed);
-				const __m512i group_delims = _mm512_andnot_si512(in, delimiter);
+				const __m512i in = _mm512_mask_xor_epi64(local[group], static_cast<__mmask8>(carries >> (8 * group)),
+				                                         local[group], ones);
+				const __m512i bounds = _mm512_or_si512(line_feed, delimiter);
 				const __m512i closers = _mm512_andnot_si512(in, quote);
-				const __m512i openers = _mm512_and_si512(in, quote);
-				const __m512i field_starts =
-				    _mm512_or_si512(After(group_terms, previous_terms), After(group_delims, previous_delims));
-				const __m512i wrong = _mm512_or_si512(
-				    _mm512_andnot_si512(field_starts, openers),
-				    _mm512_andnot_si512(_mm512_or_si512(line_feed, delimiter), After(closers, previous_closers)));
-				misplaced |= static_cast<uint64_t>(_mm512_test_epi64_mask(wrong, wrong)) << (8 * group);
-				_mm512_store_si512(terms + 8 * group, group_terms);
-				_mm512_store_si512(delims + 8 * group, group_delims);
-				previous_terms = group_terms;
-				previous_delims = group_delims;
+				const __m512i misplaced_openers =
+				    _mm512_ternarylogic_epi64(quote, in, After(bounds, previous_bounds), 0x40);
+				const __m512i wrong =
+				    _mm512_ternarylogic_epi64(misplaced_openers, After(closers, previous_closers), bounds, 0xF4);
+				wrong_blocks[group] = _mm512_test_epi64_mask(wrong, wrong);
+				_mm512_store_si512(terms + 8 * group, _mm512_andnot_si512(in, line_feed));
+				_mm512_store_si512(delims + 8 * group, _mm512_andnot_si512(in, delimiter));
+				previous_bounds = bounds;
 				previous_closers = closers;
 			}
-			misplaced &= BitsBelow(blocks);
+			const uint64_t misplaced = JoinMasks(wrong_blocks) & BitsBelow(blocks);
 			return misplaced ? static_cast<idx_t>(std::countr_zero(misplaced)) : blocks;
 		}
 
