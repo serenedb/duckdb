@@ -136,15 +136,15 @@ struct GenericRunSimd {
 
 std::atomic<bool> portable_runs {false};
 
-template <bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE>
+template <bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE, bool SHAPE = false>
 void RunBlocks(const RowRunArgs &args, RowRunState &state) {
 #ifdef DUCKDB_ROW_RUN_AVX512
 	if (!portable_runs.load(std::memory_order_relaxed) && RowRunAvx512Supported()) {
-		RowRunAvx512<EXTRACT, STRICT_ROWS, QUOTES, ESCAPE>(args, state);
+		RowRunAvx512<EXTRACT, STRICT_ROWS, QUOTES, ESCAPE, SHAPE>(args, state);
 		return;
 	}
 #endif
-	RowRunBlocks<GenericRunSimd, EXTRACT, STRICT_ROWS, QUOTES, ESCAPE>(args, state);
+	RowRunBlocks<GenericRunSimd, EXTRACT, STRICT_ROWS, QUOTES, ESCAPE, SHAPE>(args, state);
 }
 
 template <bool EXTRACT, bool STRICT_ROWS>
@@ -156,6 +156,12 @@ void RunBlocks(bool quotes, bool escape, const RowRunArgs &args, RowRunState &st
 	} else {
 		RunBlocks<EXTRACT, STRICT_ROWS, false, false>(args, state);
 	}
+}
+
+bool EmitShape(void *shapes, const RowCount &row) {
+	auto &target = *static_cast<RowShapes *>(shapes);
+	target.rows.push_back(row);
+	return target.rows.size() >= target.limit;
 }
 
 } // namespace
@@ -472,92 +478,125 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		return reach - prior > limit;
 	};
 	while (pos + CSV_BLOCK_BYTES <= end) {
-		if constexpr (!SHAPE) {
-			if (!(in_quotes | after_closer | after_opener | pending_flag)) {
-				D_ASSERT(!d.comment && (!escape || !d.duckdb));
-				const bool distinct_escape = !d.duckdb && d.quote && d.escape && d.escape != d.quote;
-				RowRunArgs args;
-				args.data = data;
-				args.base = base;
-				args.end = end;
-				args.expected = expected;
-				args.columns = columns;
-				args.max_line_size = max_line_size;
-				args.origin = origin;
-				args.anchor = anchor;
-				args.delimiter = d.delimiter;
-				args.quote = d.quote;
-				args.stop = d.quote ? d.quote : d.backslash ? d.escape : '\r';
-				args.escape = d.escape;
-				args.duckdb = d.duckdb;
-				args.settle_length = settle_length;
-				args.no_quoted_newline = no_quoted_newline;
-				args.check_arity = check_arity;
-				args.track_fields = track_fields;
-				args.merge_lines = d.merge_terms && !d.empty_lines;
-				args.empty_lines = d.empty_lines;
-				RowRunState run;
-				run.pos = pos;
-				run.phase = phase;
-				run.rows = rows;
-				run.lines = lines;
-				run.open_rows = open_rows;
-				run.last_row_end = last_row_end;
-				run.first_row_end = cursor.first_row_end;
-				run.last_term = DConstants::INVALID_INDEX;
-				run.first_term = cursor.first_term;
-				run.field_start = field_start;
-				run.after_term = after_term;
-				run.after_delimiter = after_delimiter;
-				run.in_quotes = in_quotes;
-				run.after_closer = after_closer;
-				run.after_opener = after_opener;
-				run.pending_flag = pending_flag;
-				run.start_space = start_space;
-				run.non_ascii = non_ascii;
-				run.rows_out = rows_out;
-				run.ends_out = ends_out;
-				run.settled = settled;
-				run.quotes = quotes;
-				run.ever_quoted = ever_quoted;
+		if (SHAPE || !(in_quotes | after_closer | after_opener | pending_flag)) {
+			D_ASSERT(SHAPE || (!d.comment && (!escape || !d.duckdb)));
+			const bool distinct_escape = !d.duckdb && d.quote && d.escape && d.escape != d.quote;
+			RowRunArgs args;
+			args.data = data;
+			args.base = base;
+			args.end = end;
+			args.expected = expected;
+			args.columns = columns;
+			args.max_line_size = max_line_size;
+			args.origin = origin;
+			args.anchor = anchor;
+			args.delimiter = d.delimiter;
+			args.quote = d.quote;
+			args.stop = d.quote ? d.quote : d.backslash ? d.escape : '\r';
+			args.escape = SHAPE ? (escape ? escape : '\r') : d.escape;
+			args.comment = d.comment ? d.comment : '\r';
+			args.duckdb = d.duckdb;
+			args.settle_length = settle_length;
+			args.no_quoted_newline = no_quoted_newline;
+			args.check_arity = check_arity;
+			args.track_fields = track_fields;
+			args.merge_lines = d.merge_terms && !d.empty_lines;
+			args.empty_lines = d.empty_lines;
+			args.field_start_quotes = d.quoting == RowQuoting::FIELD_START;
+			args.empty_space = d.empty_space;
+			args.shapes = shapes;
+			args.emit_shape = EmitShape;
+			RowRunState run;
+			run.pos = pos;
+			run.phase = phase;
+			run.rows = rows;
+			run.lines = lines;
+			run.open_rows = open_rows;
+			run.last_row_end = last_row_end;
+			run.first_row_end = cursor.first_row_end;
+			run.last_term = DConstants::INVALID_INDEX;
+			run.first_term = cursor.first_term;
+			run.field_start = field_start;
+			run.after_term = after_term;
+			run.after_delimiter = after_delimiter;
+			run.in_quotes = in_quotes;
+			run.after_closer = after_closer;
+			run.after_opener = after_opener;
+			run.pending_flag = pending_flag;
+			run.start_space = start_space;
+			run.non_ascii = non_ascii;
+			run.rows_out = rows_out;
+			run.ends_out = ends_out;
+			run.delimiters = delimiters;
+			run.empty_lines = empty_lines;
+			run.line_start = line_start;
+			run.shape_stop = DConstants::INVALID_INDEX;
+			run.trailing_empty = trailing_empty;
+			run.settled = settled;
+			run.quotes = quotes;
+			run.ever_quoted = ever_quoted;
+			if constexpr (SHAPE) {
+				if (d.quote) {
+					RunBlocks<false, false, true, false, true>(args, run);
+				} else {
+					RunBlocks<false, false, false, false, true>(args, run);
+				}
+			} else {
 				const bool quotes_inline = d.duckdb && d.quote;
 				if (check_arity && track_fields && args.merge_lines && !distinct_escape) {
 					RunBlocks<EXTRACT, true>(quotes_inline, distinct_escape, args, run);
 				} else {
 					RunBlocks<EXTRACT, false>(quotes_inline, distinct_escape, args, run);
 				}
-				pos = run.pos;
-				phase = run.phase;
-				rows = run.rows;
-				lines = run.lines;
-				open_rows = run.open_rows;
-				last_row_end = run.last_row_end;
-				field_start = run.field_start;
-				after_term = run.after_term;
-				after_delimiter = run.after_delimiter;
-				in_quotes = run.in_quotes;
-				after_closer = run.after_closer;
-				after_opener = run.after_opener;
-				pending_flag = run.pending_flag;
-				start_space = run.start_space;
-				non_ascii = run.non_ascii;
-				rows_out = run.rows_out;
-				ends_out = run.ends_out;
-				settled = run.settled;
-				quotes = run.quotes;
-				ever_quoted = run.ever_quoted;
-				cursor.first_row_end = run.first_row_end;
-				if (run.first_term != cursor.first_term) {
-					cursor.first_term = run.first_term;
-					cursor.first_boundary = run.first_term + 1;
-				}
-				if (run.last_term != DConstants::INVALID_INDEX) {
-					cursor.last_term = run.last_term;
-					cursor.last_term_cr = false;
-				}
-				if (pos + CSV_BLOCK_BYTES > end) {
-					break;
-				}
+			}
+			pos = run.pos;
+			phase = run.phase;
+			rows = run.rows;
+			lines = run.lines;
+			open_rows = run.open_rows;
+			last_row_end = run.last_row_end;
+			field_start = run.field_start;
+			after_term = run.after_term;
+			after_delimiter = run.after_delimiter;
+			in_quotes = run.in_quotes;
+			after_closer = run.after_closer;
+			after_opener = run.after_opener;
+			pending_flag = run.pending_flag;
+			start_space = run.start_space;
+			non_ascii = run.non_ascii;
+			rows_out = run.rows_out;
+			ends_out = run.ends_out;
+			delimiters = run.delimiters;
+			empty_lines = run.empty_lines;
+			line_start = run.line_start;
+			trailing_empty = run.trailing_empty;
+			settled = run.settled;
+			quotes = run.quotes;
+			ever_quoted = run.ever_quoted;
+			if (run.shape_stop != DConstants::INVALID_INDEX) {
+				const bool ever_escaped = cursor.ever_escaped;
+				const bool unstrict = cursor.unstrict;
+				Start(cursor, run.shape_stop, true, false);
+				cursor.quotes = quotes;
+				cursor.ever_quoted = ever_quoted;
+				cursor.ever_escaped = ever_escaped;
+				cursor.unstrict = unstrict;
+				cursor.empty_lines = empty_lines;
+				cursor.line_start = line_start;
+				cursor.lines = lines;
+				return true;
+			}
+			cursor.first_row_end = run.first_row_end;
+			if (run.first_term != cursor.first_term) {
+				cursor.first_term = run.first_term;
+				cursor.first_boundary = run.first_term + 1;
+			}
+			if (run.last_term != DConstants::INVALID_INDEX) {
+				cursor.last_term = run.last_term;
+				cursor.last_term_cr = false;
+			}
+			if (pos + CSV_BLOCK_BYTES > end) {
+				break;
 			}
 		}
 		if (!d.duckdb) {

@@ -32,6 +32,7 @@ struct RowRunArgs {
 	char quote;
 	char stop;
 	char escape;
+	char comment;
 	bool duckdb;
 	bool settle_length;
 	bool no_quoted_newline;
@@ -39,6 +40,10 @@ struct RowRunArgs {
 	bool track_fields;
 	bool merge_lines;
 	bool empty_lines;
+	bool field_start_quotes;
+	bool empty_space;
+	void *shapes;
+	bool (*emit_shape)(void *shapes, const RowCount &row);
 };
 
 struct RowRunState {
@@ -62,6 +67,11 @@ struct RowRunState {
 	uint64_t non_ascii;
 	uint32_t *rows_out;
 	uint32_t *ends_out;
+	idx_t delimiters;
+	idx_t empty_lines;
+	idx_t line_start;
+	idx_t shape_stop;
+	bool trailing_empty;
 	bool settled;
 	bool quotes;
 	bool ever_quoted;
@@ -70,7 +80,7 @@ struct RowRunState {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
 #define DUCKDB_ROW_RUN_AVX512 1
 bool RowRunAvx512Supported();
-template <bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE>
+template <bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE, bool SHAPE>
 void RowRunAvx512(const RowRunArgs &args, RowRunState &state);
 #endif
 
@@ -259,7 +269,70 @@ template <bool EXTRACT, bool STRICT_ROWS, bool QUOTES>
 	return consumed;
 }
 
-template <class SIMD, bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE>
+struct RowRunShapes {
+	idx_t delimiters;
+	idx_t empty_lines;
+	idx_t line_start;
+	idx_t stop;
+};
+
+[[gnu::always_inline]] static inline idx_t RowRunShapeRows(const RowRunArgs &a,
+                                                           const uint64_t (*block_masks)[ROW_RUN_BATCH], idx_t usable,
+                                                           idx_t batch_pos, RowRunSteps &steps, RowRunShapes &shapes) {
+	idx_t rows = 0;
+	uint64_t before_term = steps.after_term;
+	uint64_t before_delimiter = steps.after_delimiter;
+	idx_t delimiters = shapes.delimiters;
+	idx_t empty_lines = shapes.empty_lines;
+	idx_t line_start = shapes.line_start;
+	idx_t consumed = 0;
+	for (; consumed < usable; consumed++) {
+		const uint64_t terms = block_masks[0][consumed];
+		const uint64_t delims = block_masks[1][consumed];
+		const uint64_t after_terms = (terms << 1) | before_term;
+		const uint64_t from_delims = (delims << 1) | before_delimiter;
+		const idx_t block_pos = batch_pos + consumed * ROW_RUN_BLOCK;
+		uint64_t from = ~uint64_t(0);
+		for (uint64_t todo = terms; todo; todo &= todo - 1) {
+			const uint64_t bit = Lowest(todo);
+			const idx_t at = std::countr_zero(bit);
+			const uint64_t span = from & (bit - 1);
+			from = Above(bit);
+			if (after_terms & bit) {
+				empty_lines++;
+				line_start = block_pos + at + 1;
+				continue;
+			}
+			delimiters += std::popcount(delims & span);
+			const idx_t stop = block_pos + at + 1;
+			const auto flags = static_cast<uint8_t>(from_delims & bit ? ROW_COUNT_EMPTY_LAST : 0);
+			const bool full = a.emit_shape(a.shapes, RowCount {delimiters + 1, empty_lines, line_start, stop, flags});
+			delimiters = 0;
+			line_start = stop;
+			if (full) {
+				shapes.stop = stop;
+				consumed++;
+				break;
+			}
+		}
+		if (shapes.stop != DConstants::INVALID_INDEX) {
+			break;
+		}
+		delimiters += std::popcount(delims & from);
+		rows += std::popcount(terms & ~after_terms);
+		before_term = terms >> (ROW_RUN_BLOCK - 1);
+		before_delimiter = delims >> (ROW_RUN_BLOCK - 1);
+	}
+	steps.rows += rows;
+	steps.after_term = before_term;
+	steps.after_delimiter = before_delimiter;
+	shapes.delimiters = delimiters;
+	shapes.empty_lines = empty_lines;
+	shapes.line_start = line_start;
+	return consumed;
+}
+
+template <class SIMD, bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE, bool SHAPE>
 static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 	using Vector = typename SIMD::Vector;
 	alignas(64) uint64_t block_masks[3][ROW_RUN_BATCH];
@@ -299,6 +372,9 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 	bool need_first_term = s.first_term == DConstants::INVALID_INDEX;
 	idx_t last_term = DConstants::INVALID_INDEX;
 	uint64_t last_bounds = 0;
+	uint64_t start_space = s.start_space;
+	bool trailing_empty = s.trailing_empty;
+	RowRunShapes shapes {s.delimiters, s.empty_lines, s.line_start, DConstants::INVALID_INDEX};
 	const idx_t run_start = pos;
 	const auto settles = [&](bool block_settled) {
 		return block_settled ||
@@ -311,7 +387,9 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 		return reach - prior > limit;
 	};
 	const auto special = [&]<bool STEADY> [[gnu::always_inline]] (const Vector &vector) {
-		if constexpr (STEADY && QUOTES) {
+		if constexpr (SHAPE) {
+			return vector.ContainsAny('\r', a.comment, a.escape);
+		} else if constexpr (STEADY && QUOTES) {
 			return vector.ContainsAny('\r');
 		} else if constexpr (ESCAPE) {
 			return vector.ContainsAny('\r', a.stop, a.escape);
@@ -380,7 +458,8 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 		return true;
 	};
 	bool running = true;
-	while (running && pos + ROW_RUN_BLOCK <= end && !(last_row_end != DConstants::INVALID_INDEX && !need_first_term)) {
+	while (!SHAPE && running && pos + ROW_RUN_BLOCK <= end &&
+	       !(last_row_end != DConstants::INVALID_INDEX && !need_first_term)) {
 		const char *const block = data + (pos - base);
 		__builtin_prefetch(block + ROW_RUN_PREFETCH);
 		const Vector vector(block);
@@ -389,6 +468,12 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 		          plain_block.template operator()<false, false>(vector.Equal('\n'), vector.Equal(delimiter));
 		non_ascii |= running && high;
 	}
+	const auto space_after = [&]() -> uint64_t {
+		if (pos == run_start) {
+			return s.start_space;
+		}
+		return a.duckdb && ((last_bounds >> (ROW_RUN_BLOCK - 2)) & 1) && data[pos - 1 - base] == ' ';
+	};
 	while (running && pos + ROW_RUN_BLOCK <= end) {
 		const idx_t room = (end - pos) / ROW_RUN_BLOCK;
 		const idx_t blocks = room < ROW_RUN_BATCH ? room : ROW_RUN_BATCH;
@@ -424,10 +509,12 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 			for (first_high = 0; !Vector(batch + first_high * ROW_RUN_BLOCK).HasNonAscii(); first_high++) {
 			}
 		}
-		const bool careful = pos + classified * ROW_RUN_BLOCK - last_row_end > max_line_size;
+		const idx_t prior = last_row_end == DConstants::INVALID_INDEX ? a.origin : last_row_end;
+		const bool careful = pos + classified * ROW_RUN_BLOCK - prior > max_line_size;
 		idx_t usable = classified;
 		bool quoted = false;
 		uint64_t carries = 0;
+		const uint64_t batch_after_closer = after_closer;
 		if constexpr (QUOTES) {
 			const bool carried = (in_quotes | after_closer | after_opener | pending_flag) != 0;
 			if (inline_quotes && (carried || quote_scan.Any())) {
@@ -447,18 +534,24 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 			}
 		}
 		idx_t consumed = 0;
+		const idx_t batch_pos = pos;
+		const uint64_t batch_after_term = after_term;
+		const uint64_t batch_after_delimiter = after_delimiter;
+		const uint64_t batch_start_space = space_after();
+		const idx_t batch_last_row_end = last_row_end;
 		if (careful) {
-			while (consumed < usable &&
+			while (!SHAPE && consumed < usable &&
 			       plain_block.template operator()<true, STRICT_ROWS>(term_masks[consumed], delim_masks[consumed])) {
 				consumed++;
 			}
+			running = running && !SHAPE;
 		} else {
-			const idx_t batch_pos = pos;
-			const uint64_t batch_after_term = after_term;
-			const uint64_t batch_after_delimiter = after_delimiter;
 			RowRunSteps steps {phase,           rows,         lines,    open_rows, after_term,
 			                   after_delimiter, pending_flag, rows_out, ends_out};
-			if (!EXTRACT && usable == ROW_RUN_BATCH && SIMD::template Consume<STRICT_ROWS>(a, block_masks, steps)) {
+			if constexpr (SHAPE) {
+				consumed = RowRunShapeRows(a, block_masks, usable, batch_pos, steps, shapes);
+			} else if (!EXTRACT && usable == ROW_RUN_BATCH &&
+			           SIMD::template Consume<STRICT_ROWS>(a, block_masks, steps)) {
 				consumed = usable;
 			} else {
 				consumed =
@@ -503,6 +596,22 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 					need_field = false;
 				}
 			}
+			bool need_first_row_end = SHAPE && batch_last_row_end == DConstants::INVALID_INDEX;
+			for (idx_t i = 0; SHAPE && i < consumed && (need_first_row_end || need_first_term); i++) {
+				const uint64_t terms = term_masks[i];
+				const auto masks = PlainMasks<STRICT_ROWS>(
+				    terms, delim_masks[i], i ? term_masks[i - 1] >> (ROW_RUN_BLOCK - 1) : batch_after_term,
+				    i ? delim_masks[i - 1] >> (ROW_RUN_BLOCK - 1) : batch_after_delimiter, merge_lines, empty_lines);
+				const idx_t block_pos = batch_pos + i * ROW_RUN_BLOCK;
+				if (need_first_row_end && masks.line_ends) {
+					s.first_row_end = block_pos + std::countr_zero(masks.line_ends);
+					need_first_row_end = false;
+				}
+				if (need_first_term && terms) {
+					s.first_term = block_pos + std::countr_zero(terms);
+					need_first_term = false;
+				}
+			}
 		}
 		settled = settled || (a.settle_length && a.no_quoted_newline && pos - a.origin > max_line_size);
 		non_ascii |= first_high < consumed;
@@ -524,10 +633,52 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 				after_opener = (quote_masks[last] & in) >> (ROW_RUN_BLOCK - 1);
 			}
 		}
+		if constexpr (SHAPE) {
+			if (shapes.stop != DConstants::INVALID_INDEX) {
+				break;
+			}
+			if (consumed) {
+				const idx_t last = consumed - 1;
+				const uint64_t terms = term_masks[last];
+				const uint64_t delims = delim_masks[last];
+				const uint64_t after_terms =
+				    (terms << 1) | (last ? term_masks[last - 1] >> (ROW_RUN_BLOCK - 1) : batch_after_term);
+				const uint64_t from_delims =
+				    (delims << 1) | (last ? delim_masks[last - 1] >> (ROW_RUN_BLOCK - 1) : batch_after_delimiter);
+				uint64_t special_before = after_terms;
+				if constexpr (QUOTES) {
+					if (a.field_start_quotes && quoted) {
+						const auto in_at = [&](idx_t block) {
+							return SIMD::PrefixXor(quote_masks[block]) ^ (uint64_t(0) - ((carries >> block) & 1));
+						};
+						const uint64_t raw_quote = quote_masks[last];
+						const uint64_t closer_before =
+						    last ? (quote_masks[last - 1] & ~in_at(last - 1)) >> (ROW_RUN_BLOCK - 1)
+						         : batch_after_closer;
+						if (raw_quote | closer_before) {
+							special_before |= ((raw_quote & ~in_at(last)) << 1) | closer_before;
+						}
+					}
+				}
+				if (a.empty_space) {
+					const char *const block = batch + last * ROW_RUN_BLOCK;
+					const uint64_t space_before =
+					    last ? (((term_masks[last - 1] | delim_masks[last - 1]) >> (ROW_RUN_BLOCK - 2)) & 1) &
+					               (block[-1] == ' ')
+					         : batch_start_space;
+					special_before |= (((from_delims | after_terms) & Vector(block).Equal(' ')) << 1) | space_before;
+				}
+				const uint64_t last_bit = uint64_t(1) << (ROW_RUN_BLOCK - 1);
+				trailing_empty = (delims & last_bit) && ((from_delims & last_bit) || !(special_before & last_bit));
+			}
+		}
 	}
-	if (pos != run_start) {
-		s.start_space = a.duckdb && ((last_bounds >> (ROW_RUN_BLOCK - 2)) & 1) && data[pos - 1 - base] == ' ';
-	}
+	s.start_space = space_after();
+	s.trailing_empty = trailing_empty;
+	s.delimiters = shapes.delimiters;
+	s.empty_lines = shapes.empty_lines;
+	s.line_start = shapes.line_start;
+	s.shape_stop = shapes.stop;
 	s.pos = pos;
 	s.phase = phase;
 	s.rows = rows;

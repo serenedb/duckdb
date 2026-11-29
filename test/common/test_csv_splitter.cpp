@@ -2198,6 +2198,7 @@ TEST_CASE("Row lexer splits PostgreSQL fields longer than a block like the scala
 }
 
 TEST_CASE("Candidate dialects the sniffer counts alike count on from each other's cursors", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	CSVReaderOptions options;
 	std::mt19937_64 rng(20261123);
 	const string specials = ",|;\t\"'\\#";
