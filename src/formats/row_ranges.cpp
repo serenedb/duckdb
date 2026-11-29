@@ -18,6 +18,7 @@ constexpr idx_t UNSETTLED_BYTES = 1 << 22;
 constexpr idx_t REBASE_BYTES = 1 << 29;
 constexpr idx_t ROW_LIMIT = idx_t(3) << 29;
 constexpr idx_t INTAKE_AHEAD = 2;
+constexpr idx_t LINE_WALK_BYTES = 1 << 12;
 
 char LastDelimiterByte(const RowDialect &dialect) {
 	return dialect.delimiter_size > 1 ? dialect.delimiter_tail[dialect.delimiter_size - 2] : dialect.delimiter;
@@ -1031,6 +1032,29 @@ idx_t RowRangeReader::LineEndBefore(const RowBytes &bytes, idx_t position, idx_t
 	return end;
 }
 
+idx_t RowRangeReader::RowEndBefore(idx_t position) const {
+	const auto &bytes = *window.bytes;
+	const idx_t floor = MaxValue(bytes.offset, ranges.start);
+	const idx_t end = LineEndBefore(bytes, position, floor);
+	if (end != DConstants::INVALID_INDEX || !dialect.merge_terms || dialect.empty_lines) {
+		return end;
+	}
+	char block[LINE_WALK_BYTES];
+	for (idx_t to = floor; to > ranges.start;) {
+		const idx_t count = MinValue(LINE_WALK_BYTES, to - ranges.start);
+		ranges.source.ReadFully(block, count, to - count);
+		idx_t left = count;
+		while (left > 0 && (block[left - 1] == '\n' || block[left - 1] == '\r')) {
+			left--;
+		}
+		to -= count - left;
+		if (left > 0) {
+			return to;
+		}
+	}
+	return ranges.start;
+}
+
 void RowRangeReader::EscapeParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, RowCursor &last) const {
 	const auto at = [&](idx_t position) {
 		return bytes.data[position - bytes.offset];
@@ -1281,7 +1305,7 @@ bool RowRangeReader::Lex() {
 		lex_start = found;
 		origin = found == ranges.start ? CSVState::NOT_SET : ranges.Origin(*bytes, found);
 		if (found > ranges.start) {
-			line_end = LineEndBefore(*bytes, found, bytes->offset);
+			line_end = RowEndBefore(found);
 		}
 		lexer.Start(cursor, lex_start, range == 0);
 		cursor.file_start = origin == CSVState::NOT_SET && ranges.file_start;
