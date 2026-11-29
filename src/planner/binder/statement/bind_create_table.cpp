@@ -310,7 +310,8 @@ void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, ParsedExpressi
 		}
 		VerifyNotTemporary(use, catalog);
 		// a nested schema's path is read positionally, so without its database a replay takes its head for one
-		if (use.entry.ParentSchemaPath().size() > 1 || LookupName(table_scope, use).get() != &use.entry) {
+		if (use.entry.ParentSchemaOid() != home.oid || use.entry.ParentSchemaPath().size() > 1 ||
+		    LookupName(table_scope, use).get() != &use.entry) {
 			use.Rename(StoredName(use.entry, catalog));
 		}
 	});
