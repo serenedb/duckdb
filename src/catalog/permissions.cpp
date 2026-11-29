@@ -509,10 +509,9 @@ void PrivilegeCheck::Throw(optional_ptr<const StatementNaming> naming) const {
 		}
 		throw PermissionException(message);
 	}
-	auto &entry = *object;
 	const auto named = [&]() {
 		if (!naming) {
-			return StringUtil::Format("%s %s", ObjectNounOf(entry.type), entry.name.GetIdentifierName());
+			return StringUtil::Format("%s %s", ObjectNounOf(object->type), object->name.GetIdentifierName());
 		}
 		return StringUtil::Format(
 		    "%s %s", naming->noun,
@@ -524,7 +523,7 @@ void PrivilegeCheck::Throw(optional_ptr<const StatementNaming> naming) const {
 	case Denial::NotOwner:
 		throw PermissionException("must be owner of %s", named());
 	case Denial::NoSetRole:
-		throw PermissionException("must be able to SET ROLE \"%s\"", entry.name.GetIdentifierName());
+		throw PermissionException("must be able to SET ROLE \"%s\"", object->name.GetIdentifierName());
 	case Denial::SuperuserRole:
 		throw PermissionException::WithDetail("The current user must have the SUPERUSER attribute.",
 		                                      "permission denied");
@@ -534,14 +533,14 @@ void PrivilegeCheck::Throw(optional_ptr<const StatementNaming> naming) const {
 	case Denial::NoAdminOption:
 		throw PermissionException::WithDetail(
 		    StringUtil::Format("The current user must have the ADMIN option on role \"%s\".",
-		                       entry.name.GetIdentifierName()),
+		                       object->name.GetIdentifierName()),
 		    "permission denied");
 	case Denial::NoTemporaryTables:
 		throw PermissionException("permission denied to create temporary tables in database \"%s\"",
-		                          entry.name.GetIdentifierName());
+		                          object->name.GetIdentifierName());
 	case Denial::ParentPrivilege:
-		throw PermissionException("permission denied for %s %s", ObjectNounOf(entry.type),
-		                          entry.name.GetIdentifierName());
+		throw PermissionException("permission denied for %s %s", ObjectNounOf(object->type),
+		                          object->name.GetIdentifierName());
 	case Denial::Hidden:
 		throw InternalException("a visibility check was asked to throw");
 	case Denial::Statement:

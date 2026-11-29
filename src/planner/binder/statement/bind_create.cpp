@@ -1212,9 +1212,14 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		BindCreateSchema(info);
 		auto &role = CheckAs();
 		const auto owner = authorization && !role.IsSystem() ? authorization->oid : role.role;
-		entry_retriever.GetEntry(
+		auto database = entry_retriever.GetEntry(
 		    EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(info.SchemaCatalog()), AclMode::Create),
 		    OnEntryNotFound::RETURN_NULL);
+		if (!database && !role.IsSystem()) {
+			const StatementNaming naming {"database", {&info.SchemaCatalog(), 1}};
+			Check<AclMode::Create>(context, role, PrivilegeTarget(CatalogType::DATABASE_ENTRY, Permissions()))
+			    .Require(&naming);
+		}
 		if (!role.IsSystem()) {
 			if (authorization) {
 				Check<AclMode::SetRole>(context, role, *authorization).Require();
