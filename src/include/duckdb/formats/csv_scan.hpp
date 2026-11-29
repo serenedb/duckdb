@@ -243,13 +243,13 @@ private:
 	                Vector &vector, idx_t row, CsvRowError &error);
 	bool IsNull(const CsvField &field, const char *value, idx_t size) const;
 	std::string_view RawField(idx_t file_column, idx_t row) const;
-	idx_t CopyEndMarker(idx_t count, idx_t &tail);
+	idx_t CopyEndMarker(idx_t first, idx_t count, idx_t &tail);
 	void ReportCopyTail(idx_t row);
 	void ApplyCopyDefaults(DataChunk &output);
 	CSVError CopyRowError(const CsvRow &row, const CsvRowError &error);
 	void ReportRow(idx_t row_idx, const CsvRow &row, vector<CsvRowError> &errors);
 	void Report(idx_t row, CSVError &error, bool force);
-	void FlushCasts(idx_t count, DataChunk &output, bool late, bool filter_pass);
+	void FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, bool filter_pass);
 	string LineText(const CsvRow &row, bool &first_nl) const;
 
 private:
@@ -270,6 +270,7 @@ private:
 	bool counting = false;
 	bool chunk_open = false;
 	idx_t chunk_rows = 0;
+	idx_t chunk_decoded = 0;
 	const RowBytes *held = nullptr;
 	bool used_unstrictness = false;
 	idx_t range = 0;

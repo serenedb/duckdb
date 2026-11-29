@@ -1,6 +1,8 @@
 #include "duckdb/formats/value_codecs.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/config.hpp"
 
@@ -13,9 +15,28 @@ public:
 	explicit CastDecoder(ClientContext &context_p) : context(context_p) {
 	}
 
-	bool Decode(Vector &text, Vector &out, idx_t count, ErrorData &error) final {
+	bool Decode(Vector &text, Vector &out, idx_t offset, idx_t count, ErrorData &error) final {
 		string message;
-		if (VectorOperations::TryCast(context, text, out, count, &message, false, true)) {
+		Vector slice(text, offset, offset + count);
+		Vector result(out.GetType(), count);
+		const bool cast = VectorOperations::TryCast(context, slice, result, count, &message, false, true);
+		result.Flatten(count);
+		if (out.GetType().InternalType() == PhysicalType::VARCHAR) {
+			const auto values = FlatVector::GetData<string_t>(result);
+			const auto &validity = FlatVector::Validity(result);
+			auto target = FlatVector::GetDataMutable<string_t>(out);
+			for (idx_t row = 0; row < count; row++) {
+				if (validity.RowIsValid(row)) {
+					target[offset + row] = values[row];
+				} else {
+					FlatVector::SetNull(out, offset + row, true);
+				}
+			}
+			StringVector::AddHeapReference(out, result);
+		} else {
+			VectorOperations::Copy(result, out, count, 0, offset);
+		}
+		if (cast) {
 			return true;
 		}
 		error = ErrorData(ExceptionType::CONVERSION, message);
