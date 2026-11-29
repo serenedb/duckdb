@@ -1348,10 +1348,16 @@ CatalogEntryLookup Catalog::TryLookupEntryAcrossCatalogs(CatalogEntryRetriever &
 		lookups.emplace_back(*catalog_entry, lookup_info);
 		return TryLookupEntry(retriever, lookups, lookup_info, if_not_found, false);
 	}
-	auto entries = GetCatalogEntries(retriever, catalog, schema, lookup_info.GetCatalogType());
+	auto type = lookup_info.GetCatalogType();
+	auto entries = GetCatalogEntries(retriever, catalog, schema, type);
+	const bool routine = IsScalarFunction(type) || IsTableFunction(type);
+	const bool skip_temporary = routine && catalog.empty() && schema.empty() && retriever.BindsDefinerBody();
 	vector<CatalogLookup> final_lookups;
 	lookups.reserve(entries.size());
 	for (auto &entry : entries) {
+		if (skip_temporary && entry.GetCatalog() == TEMP_CATALOG) {
+			continue;
+		}
 		auto catalog_entry = VisibleCatalog(retriever, entry.GetCatalog());
 		if (!catalog_entry) {
 			if (IsInvalidCatalog(entry.GetCatalog())) {
@@ -1377,10 +1383,9 @@ CatalogEntryLookup Catalog::TryLookupEntryAcrossCatalogs(CatalogEntryRetriever &
 
 	auto &system = GetSystemCatalog(retriever.GetContext());
 	auto builtin_schema = system.GetDefaultSchema();
-	auto type = lookup_info.GetCatalogType();
 	if (!system.IsDuckCatalog() && builtin_schema && catalog.empty() && (schema.empty() || schema == *builtin_schema) &&
-	    (IsScalarFunction(type) || IsTableFunction(type) || type == CatalogType::COPY_FUNCTION_ENTRY ||
-	     type == CatalogType::TYPE_ENTRY || type == CatalogType::COLLATION_ENTRY)) {
+	    (routine || type == CatalogType::COPY_FUNCTION_ENTRY || type == CatalogType::TYPE_ENTRY ||
+	     type == CatalogType::COLLATION_ENTRY)) {
 		lookups.emplace_back(system, *builtin_schema, lookup_info);
 	}
 
