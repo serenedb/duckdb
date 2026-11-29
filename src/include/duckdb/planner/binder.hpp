@@ -417,7 +417,7 @@ public:
 	//! so that cached prepared statement plans are invalidated when the catalog changes
 	QualifiedName BindTableName(const QualifiedName &name);
 	//! Resolve the (possibly nested) name of a CREATE SCHEMA statement into a canonical [catalog, parents..., schema]
-	void BindCreateSchema(CreateSchemaInfo &info);
+	Catalog &BindCreateSchema(CreateSchemaInfo &info);
 	SchemaCatalogEntry &BindSchema(CreateInfo &info, AclMode use);
 	SchemaCatalogEntry &BindCreateFunctionInfo(CreateInfo &info);
 	SchemaCatalogEntry &BindCreateTriggerInfo(CreateTriggerInfo &info);
@@ -491,6 +491,7 @@ public:
 	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION);
 	string RoleName(idx_t role);
 	static void RequireUserSchema(const SchemaCatalogEntry &schema, const Identifier &name);
+	void RequireParentCreate(SchemaCatalogEntry &schema);
 	static void RefuseSystemTablespace(const CatalogEntry &entry);
 	idx_t CreationOwner(const CreateInfo &info, const Catalog &catalog);
 	void RequireReplacedOwner(SchemaCatalogEntry &schema, const CreateInfo &info, const Identifier &name);
