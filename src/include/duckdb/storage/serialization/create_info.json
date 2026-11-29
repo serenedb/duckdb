@@ -604,6 +604,13 @@
         "type": "TriggerFiring",
         "default": "TriggerFiring::ORIGIN",
         "version": "sdb_v1"
+      },
+      {
+        "id": 16596,
+        "name": "name_bindings",
+        "type": "vector<NameBinding>",
+        "default": "vector<NameBinding>()",
+        "version": "sdb_v1"
       }
     ],
     "methods": {
