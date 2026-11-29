@@ -1899,16 +1899,7 @@ char *JSONStringWriter::WriteDouble(char *out, double value, JSONWriteFlags flag
 		}
 		exponent = negative_exponent ? -exponent : exponent;
 	}
-	idx_t first = 0;
-	while (first < digit_count && digits[first] == '0') {
-		first++;
-		before_point--;
-	}
-	while (digit_count > first && digits[digit_count - 1] == '0') {
-		digit_count--;
-	}
-	const char *significant = digits + first;
-	digit_count -= first;
+	const char *significant = digits;
 	const int dot = before_point + exponent;
 	if (-6 < dot && dot <= 21) {
 		if (dot > 0) {
