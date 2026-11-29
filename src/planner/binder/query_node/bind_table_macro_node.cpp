@@ -55,7 +55,7 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Macro
 	                       ? optional_idx(macro_func.OverloadPermissions(macro_def).owner)
 	                       : optional_idx();
 	optional_ptr<const RoleAccess> other_role;
-	if (owned && !CheckAs().IsSystem()) {
+	if (owned && !duckdb::Role(context).IsSystem()) {
 		auto &role = FunctionBodyRole(owner);
 		if (&role != &CheckAs() || &role != &Role()) {
 			other_role = &role;

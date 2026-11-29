@@ -57,6 +57,9 @@ const RoleAccess &Binder::FunctionBodyRole(optional_idx owner) {
 
 void Binder::BindAsFunctionBody(const RoleAccess &role) {
 	acting.lookups = &role;
+	if (CheckAs().IsSystem()) {
+		return;
+	}
 	acting.privileges = &role;
 	acting.current_user = &role;
 }
