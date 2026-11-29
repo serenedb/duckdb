@@ -712,7 +712,6 @@ void CsvScan::Start(idx_t range_p) {
 	done = false;
 	started = false;
 	reserved = global.ranges->Intake();
-	reported = false;
 	counting = false;
 	chunk_open = false;
 	chunk_rows = 0;
@@ -1981,6 +1980,7 @@ bool CsvScan::Scan(DataChunk &output, idx_t max_rows) {
 }
 
 bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
+	D_ASSERT(!done);
 	if (!started) {
 		started = true;
 		if (!reserved) {
@@ -1989,7 +1989,6 @@ bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
 			reserved = false;
 			if (!reader.StartIntake(range, !global.count_only, !source.sniffing, !global.columns.empty())) {
 				done = true;
-				reported = true;
 				output.Reset();
 				return global.AllFinished();
 			}
@@ -2004,10 +2003,6 @@ bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
 	parse_chunk.Reset();
 	scratch_chunk.Reset();
 	reader.window.DropParts();
-	if (reported) {
-		return false;
-	}
-	reported = true;
 	if (source.sniffing) {
 		return true;
 	}
