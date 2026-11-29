@@ -244,6 +244,7 @@ public:
 	//! Database configuration variables as controlled by SET
 	GlobalUserSettings user_settings;
 	identifier_set_t hidden_settings;
+	identifier_set_t credential_settings;
 
 public:
 	DUCKDB_API static DBConfig &GetConfig(ClientContext &context);
