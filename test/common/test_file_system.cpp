@@ -2418,3 +2418,42 @@ TEST_CASE("A scattered read tells its progress once of each target its published
 	REQUIRE(told.counts.empty());
 	fs->RemoveFile(path);
 }
+
+TEST_CASE("A gzip or zstd file written through the file system in writes of any size reads back whole",
+          "[file_system]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*con.context);
+	string data;
+	for (idx_t i = 0; data.size() < 3 * CompressedFile::PIECE_BYTES; i++) {
+		data += to_string(i * 7919 % 1000003) + "\n";
+	}
+	const idx_t writes[] = {CompressedFile::PIECE_BYTES, 10, CompressedFile::PIECE_BYTES + 5, 3};
+	for (const string extension : {".gz", ".zst"}) {
+		CAPTURE(extension);
+		const auto path = TestCreatePath("written_in_pieces" + extension);
+		{
+			auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+			                                    FileCompressionType::AUTO_DETECT);
+			idx_t offset = 0;
+			for (auto size : writes) {
+				fs.Write(*handle, &data[offset], NumericCast<int64_t>(size));
+				offset += size;
+			}
+			fs.Write(*handle, &data[offset], NumericCast<int64_t>(data.size() - offset));
+			handle->Close();
+		}
+		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileCompressionType::AUTO_DETECT);
+		string read(data.size() + 1, '\0');
+		idx_t total = 0;
+		while (true) {
+			const auto got = fs.Read(*handle, &read[total], NumericCast<int64_t>(read.size() - total));
+			if (got <= 0) {
+				break;
+			}
+			total += NumericCast<idx_t>(got);
+		}
+		read.resize(total);
+		REQUIRE(read == data);
+	}
+}
