@@ -1707,9 +1707,8 @@ bool RowLexer::Finish(RowCursor &cursor, const char *data, idx_t base, idx_t end
 				}
 			}
 		}
-	} else if (c.check_arity && c.phase != 0) {
-		c.ok = false;
-		return false;
+	} else {
+		D_ASSERT(!c.check_arity || c.phase == 0);
 	}
 	return true;
 }
