@@ -55,17 +55,12 @@ public:
 //===--------------------------------------------------------------------===//
 // Set Comment
 //===--------------------------------------------------------------------===//
-struct SetCommentInfo : public AlterInfo {
+struct SetCommentInfo : public AlterInfo, public RoutineReference {
 	SetCommentInfo(CatalogType entry_catalog_type, Identifier entry_catalog, Identifier entry_schema,
 	               Identifier entry_name, Value new_comment_value_p, OnEntryNotFound if_not_found);
 
 	CatalogType entry_catalog_type;
 	Value comment_value;
-	idx_t overload_oid = 0;
-	vector<LogicalType> func_parameters;
-	bool has_func_args = false;
-	bool include_functions = true;
-	bool include_procedures = true;
 
 public:
 	CatalogType GetCatalogType() const override;
@@ -81,16 +76,11 @@ public:
 //===--------------------------------------------------------------------===//
 // Set Schema
 //===--------------------------------------------------------------------===//
-struct SetSchemaInfo : public AlterInfo {
+struct SetSchemaInfo : public AlterInfo, public RoutineReference {
 	SetSchemaInfo(CatalogType entry_catalog_type, const AlterEntryData &data, Identifier new_schema);
 
 	CatalogType entry_catalog_type;
 	Identifier new_schema;
-	idx_t overload_oid = 0;
-	vector<LogicalType> func_parameters;
-	bool has_func_args = false;
-	bool include_functions = true;
-	bool include_procedures = true;
 
 public:
 	CatalogType GetCatalogType() const override;
@@ -106,7 +96,7 @@ public:
 	explicit SetSchemaInfo();
 };
 
-struct AlterPermissionsInfo : public AlterInfo {
+struct AlterPermissionsInfo : public AlterInfo, public RoutineReference {
 	AlterPermissionsInfo(CatalogType entry_catalog_type, QualifiedName entry_name);
 
 	CatalogType entry_catalog_type;
@@ -130,12 +120,7 @@ struct AlterPermissionsInfo : public AlterInfo {
 	idx_t default_scope = 0;
 	idx_t default_acl_oid = 0;
 	bool all_in_schema = false;
-	bool include_functions = true;
-	bool include_procedures = true;
 	idx_t drop_owned_role_id = 0;
-	idx_t overload_oid = 0;
-	vector<LogicalType> func_parameters;
-	bool has_func_args = false;
 	vector<ObjectReference> objects;
 	vector<RoleSpec> grantees;
 	vector<idx_t> grantee_ids;

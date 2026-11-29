@@ -30,6 +30,7 @@ void Binder::BindDropTrigger(DropInfo &info, StatementProperties &properties) {
 	base_table_ref.SetQualifiedName(BindTableName(base_table_ref.GetQualifiedName()));
 	// IF EXISTS only guards the trigger, not the table (PostgreSQL-compatible behavior).
 	auto &table_entry = entry_retriever.GetEntry<TableCatalogEntry>(base_table_ref.GetQualifiedName(), AclMode::Own);
+	base_table_ref.SetQualifiedName(table_entry.GetQualifiedName(table_entry.name));
 	// the trigger lives in the same (possibly nested) schema as its base table
 	auto &trigger = info.objects.front().name;
 	trigger = table_entry.GetQualifiedName(trigger.Name());
@@ -131,13 +132,14 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 		bool hidden = false;
 		if (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) {
 			// We also support "DROP MACRO" (instead of "DROP MACRO TABLE") for table macros
-			auto bound = BindRoutine({object.name, object.func_parameters, object.has_func_args,
-			                          info.is_routine || !info.is_procedure, info.is_routine || info.is_procedure,
-			                          info.type, info.is_macro && !object.has_func_args},
-			                         AclMode::Drop, info.if_not_found, true);
-			entry = bound.entry;
-			hidden = bound.hidden;
-			if (entry && entry->type == CatalogType::TABLE_MACRO_ENTRY) {
+			object.include_functions = info.is_routine || !info.is_procedure;
+			object.include_procedures = info.is_routine || info.is_procedure;
+			entry = BindRoutine(object.name, object, AclMode::Drop, info.if_not_found, info.type,
+			                    info.is_macro && !object.has_func_args, true);
+			if (!entry) {
+				return false;
+			}
+			if (entry->type == CatalogType::TABLE_MACRO_ENTRY) {
 				// Change type to table macro so future lookups get the correct one
 				object.type = CatalogType::TABLE_MACRO_ENTRY;
 			}

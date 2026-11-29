@@ -168,12 +168,11 @@ static optional_ptr<CatalogEntry> ResolvePermissionsTarget(Binder &binder, const
 	}
 	optional_ptr<CatalogEntry> entry;
 	if (object.type == CatalogType::MACRO_ENTRY) {
-		auto routine = binder.BindRoutine(
-		    {name, object.func_parameters, object.has_func_args, info.include_functions, info.include_procedures},
-		    AclMode::NoRights, OnEntryNotFound::THROW_EXCEPTION);
-		entry = routine.entry;
-		if (routine.overload && PermissionsOf(*entry).owner != 0) {
-			object.overload_oid = entry->Cast<MacroCatalogEntry>().OverloadOid(*routine.overload);
+		object.include_functions = info.include_functions;
+		object.include_procedures = info.include_procedures;
+		entry = binder.BindRoutine(name, object, AclMode::NoRights, OnEntryNotFound::THROW_EXCEPTION);
+		if (PermissionsOf(*entry).owner == 0) {
+			object.overload_oid = 0;
 		}
 	} else {
 		const bool relation = Catalog::InRelationNamespace(object.type);
@@ -393,11 +392,11 @@ static void ListReassigned(Binder &binder, AlterOwnedInfo &info, const RoleEntry
 		if (entry.type == CatalogType::SCHEMA_ENTRY) {
 			schemas.insert(entry.oid);
 		}
-		info.objects.push_back(
-		    {.name = QualifiedName::FromCatalogSchema(entry.ParentCatalog().GetName(),
-		                                              DependencyManager::GetSchemaPath(transaction, entry), entry.name),
-		     .type = entry.type,
-		     .overload_oid = overload});
+		ObjectReference object(QualifiedName::FromCatalogSchema(
+		    entry.ParentCatalog().GetName(), DependencyManager::GetSchemaPath(transaction, entry), entry.name));
+		object.type = entry.type;
+		object.overload_oid = overload;
+		info.objects.push_back(std::move(object));
 	};
 	const auto scan = [&](Catalog &catalog) {
 		const auto transaction = catalog.GetCatalogTransaction(context);
@@ -451,8 +450,10 @@ static void ExpandAllInSchema(Binder &binder, AlterPermissionsInfo &grant) {
 				}
 				for (auto &overload : entry.Cast<MacroCatalogEntry>().macros) {
 					if (overload->is_procedure ? grant.include_procedures : grant.include_functions) {
-						objects.push_back(
-						    ObjectReference {schema.GetQualifiedName(entry.name), overload->ParameterTypes(), true});
+						ObjectReference object(schema.GetQualifiedName(entry.name));
+						object.func_parameters = overload->ParameterTypes();
+						object.has_func_args = true;
+						objects.push_back(std::move(object));
 					}
 				}
 			});
