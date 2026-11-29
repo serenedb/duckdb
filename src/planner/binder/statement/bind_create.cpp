@@ -71,6 +71,8 @@
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const TableCatalogEntry &table) {
@@ -340,6 +342,27 @@ SchemaCatalogEntry &Binder::BindSchema(CreateInfo &info, AclMode use) {
 	auto &schema_obj = *entry_retriever.GetSchema(path.front(), schema_path, use, OnEntryNotFound::THROW_EXCEPTION);
 	D_ASSERT(schema_obj.type == CatalogType::SCHEMA_ENTRY);
 	return schema_obj;
+}
+
+void Binder::BindOwnedBy(const vector<Identifier> &path, const Catalog &catalog,
+                         const vector<Identifier> &schema_path) {
+	if (path.size() < 2 || catalog.Compatibility() != SqlCompatibility::POSTGRES) {
+		return;
+	}
+	const auto qualification = std::span<const Identifier>(path).first(path.size() - 2);
+	const IdentifierEquality equals {catalog.IsCaseSensitive()};
+	const bool with_catalog =
+	    qualification.size() > schema_path.size() && equals(qualification.front(), catalog.GetName());
+	if (!qualification.empty() &&
+	    !absl::c_equal(with_catalog ? qualification.subspan(1) : qualification, schema_path, equals)) {
+		return;
+	}
+	auto &table = path[path.size() - 2];
+	if (!entry_retriever.GetEntry(EntryLookupInfo(CatalogType::TABLE_ENTRY, QualifiedName::FromCatalogSchema(
+	                                                                            catalog.GetName(), schema_path, table)),
+	                              OnEntryNotFound::RETURN_NULL)) {
+		throw CatalogException::MissingObject(CatalogType::TABLE_ENTRY, table);
+	}
 }
 
 SchemaCatalogEntry &Binder::BindCreateSchema(CreateInfo &info) {
@@ -1243,6 +1266,12 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 	}
 	case CatalogType::SEQUENCE_ENTRY: {
 		auto &schema = BindCreateSchema(*stmt.info);
+		auto &sequence = stmt.info->Cast<CreateSequenceInfo>();
+		if (!sequence.serial) {
+			auto schema_path = schema.GetParentSchemaPath();
+			schema_path.push_back(schema.name);
+			BindOwnedBy(sequence.owned_by, schema.ParentCatalog(), schema_path);
+		}
 		result.plan =
 		    make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_SEQUENCE, std::move(stmt.info), &schema);
 		break;

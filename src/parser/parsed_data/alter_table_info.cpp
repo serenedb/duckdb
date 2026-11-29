@@ -118,11 +118,7 @@ unique_ptr<AlterInfo> SetCommentInfo::Copy() const {
 	auto result =
 	    make_uniq<SetCommentInfo>(entry_catalog_type, GetQualifiedName().Catalog(), GetQualifiedName().Schema(),
 	                              GetQualifiedName().Name(), comment_value, if_not_found);
-	result->overload_oid = overload_oid;
-	result->func_parameters = func_parameters;
-	result->has_func_args = has_func_args;
-	result->include_functions = include_functions;
-	result->include_procedures = include_procedures;
+	static_cast<RoutineReference &>(*result) = *this;
 	return std::move(result);
 }
 
@@ -162,11 +158,7 @@ CatalogType SetSchemaInfo::GetCatalogType() const {
 
 unique_ptr<AlterInfo> SetSchemaInfo::Copy() const {
 	auto result = make_uniq<SetSchemaInfo>(entry_catalog_type, GetAlterEntryData(), new_schema);
-	result->overload_oid = overload_oid;
-	result->func_parameters = func_parameters;
-	result->has_func_args = has_func_args;
-	result->include_functions = include_functions;
-	result->include_procedures = include_procedures;
+	static_cast<RoutineReference &>(*result) = *this;
 	return std::move(result);
 }
 
@@ -225,12 +217,8 @@ unique_ptr<AlterInfo> AlterPermissionsInfo::Copy() const {
 	result->default_scope = default_scope;
 	result->default_acl_oid = default_acl_oid;
 	result->all_in_schema = all_in_schema;
-	result->include_functions = include_functions;
-	result->include_procedures = include_procedures;
+	static_cast<RoutineReference &>(*result) = *this;
 	result->drop_owned_role_id = drop_owned_role_id;
-	result->overload_oid = overload_oid;
-	result->func_parameters = func_parameters;
-	result->has_func_args = has_func_args;
 	result->objects = objects;
 	result->grantees = grantees;
 	result->grantee_ids = grantee_ids;

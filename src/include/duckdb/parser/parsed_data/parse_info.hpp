@@ -50,12 +50,21 @@ enum class ParseInfoType : uint8_t {
 	DISCONNECT_INFO
 };
 
-struct ObjectReference {
-	QualifiedName name;
+struct RoutineReference {
 	vector<LogicalType> func_parameters;
 	bool has_func_args = false;
-	CatalogType type = CatalogType::INVALID;
+	bool include_functions = true;
+	bool include_procedures = true;
 	idx_t overload_oid = 0;
+};
+
+struct ObjectReference : public RoutineReference {
+	ObjectReference() = default;
+	explicit ObjectReference(QualifiedName name_p) : name(std::move(name_p)) {
+	}
+
+	QualifiedName name;
+	CatalogType type = CatalogType::INVALID;
 
 	void Serialize(Serializer &serializer) const;
 	static ObjectReference Deserialize(Deserializer &deserializer);

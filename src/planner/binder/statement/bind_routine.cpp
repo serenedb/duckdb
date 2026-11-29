@@ -10,87 +10,88 @@
 
 namespace duckdb {
 
-BoundRoutine Binder::BindRoutine(const RoutineReference &routine, AclMode use, OnEntryNotFound if_not_found,
-                                 bool named_by_statement) {
-	for (auto &type : routine.func_parameters) {
-		BindLogicalType(type);
+optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, RoutineReference &routine, AclMode use,
+                                               OnEntryNotFound if_not_found, CatalogType type, bool every_overload,
+                                               bool named_by_statement) {
+	for (auto &parameter : routine.func_parameters) {
+		BindLogicalType(parameter);
 	}
-	auto &name = routine.name.Name().GetIdentifierName();
-	BoundRoutine result;
-	for (auto type : {CatalogType::MACRO_ENTRY, CatalogType::TABLE_MACRO_ENTRY, CatalogType::PRAGMA_FUNCTION_ENTRY}) {
-		if (routine.type == CatalogType::MACRO_ENTRY || type == routine.type) {
-			auto found = entry_retriever.Find(EntryLookupInfo(type, routine.name), OnEntryNotFound::RETURN_NULL);
-			result.entry = found.entry;
-			result.hidden |= found.hidden;
+	auto &routine_name = name.Name().GetIdentifierName();
+	optional_ptr<CatalogEntry> entry;
+	for (auto kind : {CatalogType::MACRO_ENTRY, CatalogType::TABLE_MACRO_ENTRY, CatalogType::PRAGMA_FUNCTION_ENTRY}) {
+		if (type == CatalogType::MACRO_ENTRY || kind == type) {
+			entry = entry_retriever.GetEntry(EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL);
 		}
-		if (result.entry) {
+		if (entry) {
 			break;
 		}
 	}
 	optional_ptr<MacroCatalogEntry> macro;
-	if (result.entry &&
-	    (result.entry->type == CatalogType::MACRO_ENTRY || result.entry->type == CatalogType::TABLE_MACRO_ENTRY)) {
-		macro = result.entry->Cast<MacroCatalogEntry>();
+	if (entry && (entry->type == CatalogType::MACRO_ENTRY || entry->type == CatalogType::TABLE_MACRO_ENTRY)) {
+		macro = entry->Cast<MacroCatalogEntry>();
 	}
-	if (macro && !macro->internal && !routine.every_overload) {
+	optional_ptr<MacroFunction> overload;
+	if (macro && !macro->internal && !every_overload) {
 		if (routine.has_func_args) {
-			auto overload = absl::c_find_if(macro->macros, [&](const unique_ptr<MacroFunction> &candidate) {
+			auto found = absl::c_find_if(macro->macros, [&](const unique_ptr<MacroFunction> &candidate) {
 				return candidate->HasParameterTypes(routine.func_parameters);
 			});
-			if (overload != macro->macros.end()) {
-				result.overload = overload->get();
+			if (found != macro->macros.end()) {
+				overload = found->get();
 			}
 		} else if (macro->macros.size() > 1) {
 			const auto kind =
 			    StringUtil::Lower(ParseInfo::RoutineKeyword(routine.include_functions, routine.include_procedures));
 			auto extra_info = Exception::InitializeExtraInfo("AMBIGUOUS_FUNCTION", optional_idx());
 			extra_info["hint"] = StringUtil::Format("Specify the argument list to select the %s unambiguously.", kind);
-			throw CatalogException(extra_info, StringUtil::Format("%s name \"%s\" is not unique", kind, name));
+			throw CatalogException(extra_info, StringUtil::Format("%s name \"%s\" is not unique", kind, routine_name));
 		} else {
-			result.overload = macro->macros[0].get();
+			overload = macro->macros[0].get();
 		}
-		if (!result.overload) {
-			result.entry = nullptr;
+		if (!overload) {
+			entry = nullptr;
 		}
 	}
-	if (!result.entry) {
+	if (!entry) {
 		if (if_not_found == OnEntryNotFound::RETURN_NULL) {
-			return result;
+			return nullptr;
 		}
 		const auto noun = routine.include_functions ? "function" : "procedure";
 		auto extra_info = Exception::InitializeExtraInfo("MISSING_ENTRY", optional_idx());
 		extra_info["type"] = CatalogTypeToString(CatalogType::MACRO_ENTRY);
 		throw CatalogException(extra_info,
 		                       routine.has_func_args
-		                           ? StringUtil::Format("%s %s(%s) does not exist", noun, name,
+		                           ? StringUtil::Format("%s %s(%s) does not exist", noun, routine_name,
 		                                                MacroFunction::ParameterTypesToString(routine.func_parameters))
-		                           : StringUtil::Format("could not find a %s named \"%s\"", noun, name));
+		                           : StringUtil::Format("could not find a %s named \"%s\"", noun, routine_name));
 	}
-	const bool procedure = result.overload ? result.overload->is_procedure : macro && macro->is_procedure;
-	const bool kinds_differ = result.entry->ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+	const bool procedure = overload ? overload->is_procedure : macro && macro->is_procedure;
+	const bool kinds_differ = entry->ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
 	if (kinds_differ && (procedure ? !routine.include_procedures : !routine.include_functions)) {
-		throw CatalogException(
-		    Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", optional_idx()),
-		    StringUtil::Format("%s(%s) is not a %s", result.entry->name.GetIdentifierName(),
-		                       MacroFunction::ParameterTypesToString(result.overload ? result.overload->ParameterTypes()
-		                                                                             : routine.func_parameters),
-		                       procedure ? "function" : "procedure"));
+		throw CatalogException(Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", optional_idx()),
+		                       StringUtil::Format("%s(%s) is not a %s", entry->name.GetIdentifierName(),
+		                                          MacroFunction::ParameterTypesToString(
+		                                              overload ? overload->ParameterTypes() : routine.func_parameters),
+		                                          procedure ? "function" : "procedure"));
 	}
 	const StatementNaming naming {!routine.include_procedures  ? "function"
 	                              : !routine.include_functions ? "procedure"
 	                                                           : "routine",
-	                              routine.name.Path()};
+	                              name.Path()};
 	const auto statement_naming = named_by_statement ? &naming : nullptr;
 	if (!macro) {
-		Check(context, CheckAs(), *result.entry, use).Require(statement_naming);
-		return result;
+		Check(context, CheckAs(), *entry, use).Require(statement_naming);
+		return entry;
 	}
-	for (auto &overload : macro->macros) {
-		if (!result.overload || overload.get() == result.overload.get()) {
-			Check(context, CheckAs(), {*macro, macro->OverloadPermissions(*overload)}, use).Require(statement_naming);
+	if (overload) {
+		routine.overload_oid = macro->OverloadOid(*overload);
+	}
+	for (auto &candidate : macro->macros) {
+		if (!overload || candidate.get() == overload.get()) {
+			Check(context, CheckAs(), {*macro, macro->OverloadPermissions(*candidate)}, use).Require(statement_naming);
 		}
 	}
-	return result;
+	return entry;
 }
 
 } // namespace duckdb

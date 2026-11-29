@@ -109,8 +109,7 @@ static void DropTogether(ClientContext &context, const DropInfo &info) {
 		DropInfo drop(statement);
 		drop.type = object.type;
 		drop.SetQualifiedName(object.name);
-		drop.func_parameters = object.func_parameters;
-		drop.has_func_args = object.has_func_args;
+		static_cast<RoutineReference &>(drop) = object;
 		auto entry = DropTarget(context, drop);
 		if (!entry || entry->type != drop.type) {
 			DropCatalog(context, drop).DropEntry(context, drop);

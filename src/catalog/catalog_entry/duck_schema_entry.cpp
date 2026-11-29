@@ -592,10 +592,11 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		                       CatalogTypeToString(info.type));
 	}
 	if (info.has_func_args) {
-		auto create_info = existing_entry->Cast<MacroCatalogEntry>().GetInfo();
+		auto &macro = existing_entry->Cast<MacroCatalogEntry>();
+		auto create_info = macro.GetInfo();
 		auto &macros = create_info->Cast<CreateMacroInfo>().macros;
 		auto overload = std::find_if(macros.begin(), macros.end(), [&](const unique_ptr<MacroFunction> &function) {
-			return function->HasParameterTypes(info.func_parameters);
+			return macro.OverloadOid(*function) == info.overload_oid;
 		});
 		if (overload == macros.end()) {
 			if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {

@@ -26,11 +26,7 @@ CatalogType AlterScalarFunctionInfo::GetCatalogType() const {
 
 unique_ptr<AlterInfo> RenameScalarFunctionInfo::Copy() const {
 	auto result = make_uniq<RenameScalarFunctionInfo>(GetAlterEntryData(), new_name);
-	result->include_functions = include_functions;
-	result->include_procedures = include_procedures;
-	result->func_parameters = func_parameters;
-	result->has_func_args = has_func_args;
-	result->overload_oid = overload_oid;
+	static_cast<RoutineReference &>(*result) = *this;
 	return std::move(result);
 }
 
@@ -56,10 +52,7 @@ AlterFunctionAttributesInfo::AlterFunctionAttributesInfo(const AlterEntryData &d
 
 unique_ptr<AlterInfo> AlterFunctionAttributesInfo::Copy() const {
 	auto result = make_uniq<AlterFunctionAttributesInfo>(GetAlterEntryData());
-	result->include_functions = include_functions;
-	result->include_procedures = include_procedures;
-	result->func_parameters = func_parameters;
-	result->has_func_args = has_func_args;
+	static_cast<RoutineReference &>(*result) = *this;
 	result->set_security = set_security;
 	result->security_definer = security_definer;
 	result->set_stability = set_stability;
