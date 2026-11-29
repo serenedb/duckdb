@@ -494,10 +494,12 @@ bool RowRanges::ClaimCut(idx_t range, RowClaim &claim) {
 void RowRanges::Cut(idx_t end, shared_ptr<RowBytes> rest, idx_t read_to, CSVState origin, idx_t line_end) {
 	const absl::MutexLock guard(&lock);
 	intake_begin = end;
-	intake_carry = read_to > end ? std::move(rest) : nullptr;
+	intake_carry = std::move(rest);
 	intake_carry_to = MaxValue(end, read_to);
 	intake_origin = origin;
-	intake_line_end = line_end;
+	if (line_end != DConstants::INVALID_INDEX) {
+		intake_line_end = line_end;
+	}
 	intake_resumed = false;
 	idle_from = end;
 	serving++;
@@ -874,12 +876,14 @@ bool RowIntake::Start(idx_t range, idx_t want) {
 		open = false;
 		return false;
 	}
-	window.Prepend(std::move(claim.carry), claim.begin, from);
+	const idx_t begin = claim.carry ? claim.carry->offset : claim.begin;
+	window.Prepend(std::move(claim.carry), begin, from);
 	return true;
 }
 
 void RowIntake::Cut(idx_t end, CSVState origin, idx_t line_end) {
-	window.ranges.Cut(end, window.Tail(end), window.read_to, origin, line_end);
+	const idx_t text = line_end == DConstants::INVALID_INDEX ? end : line_end;
+	window.ranges.Cut(end, window.Tail(text), window.read_to, origin, line_end);
 	open = false;
 }
 
