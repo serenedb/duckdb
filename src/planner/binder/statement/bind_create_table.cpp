@@ -689,7 +689,17 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 
 	// Create a new binder because we dont need (or want) these bindings in this scope
 	auto binder = Binder::CreateTableBinder(context, info.schema);
-	binder->SetCatalogLookupCallback(entry_retriever.GetCallback());
+	const bool postgres = info.schema.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+	optional_ptr<CatalogEntry> user_defined;
+	binder->SetCatalogLookupCallback([&user_defined, callback = entry_retriever.GetCallback()](CatalogEntry &entry) {
+		if (!entry.internal &&
+		    (entry.type == CatalogType::MACRO_ENTRY || entry.type == CatalogType::TABLE_MACRO_ENTRY)) {
+			user_defined = &entry;
+		}
+		if (callback) {
+			callback(entry);
+		}
+	});
 	binder->bind_context.AddGenericBinding(table_index, base.GetTableName(), names, types,
 	                                       base.columns.IsCaseSensitive());
 	auto expr_binder = ExpressionBinder(*binder, context);
@@ -717,11 +727,24 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		auto expression = col.GeneratedExpression().Copy();
 
 		info.AddSubDependency(AlterTableType::REMOVE_COLUMN, col.Name());
+		auto &properties = binder->GetStatementProperties();
+		properties.always_require_rebind = false;
+		user_defined = nullptr;
 		auto bound_expression = expr_binder.Bind(expression);
 		D_ASSERT(bound_expression);
 		if (bound_expression->HasSubquery()) {
 			throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
 			                      col.Name());
+		}
+		const bool computed_by_readers = postgres && col.Category() == TableColumnType::GENERATED_VIRTUAL;
+		if (computed_by_readers && (!bound_expression->IsConsistent() || properties.always_require_rebind)) {
+			throw BinderException("generation expression is not immutable");
+		}
+		if (computed_by_readers && user_defined) {
+			auto extra_info = Exception::InitializeExtraInfo("FEATURE_NOT_SUPPORTED", optional_idx());
+			extra_info["detail"] =
+			    "Virtual generated columns that make use of user-defined functions are not yet supported.";
+			throw BinderException(extra_info, "generation expression uses user-defined function");
 		}
 		if (col.Type().id() == LogicalTypeId::ANY) {
 			// Do this before changing the type, so we know it's the first time the type is set
