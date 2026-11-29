@@ -325,6 +325,9 @@ static void RequireNewOwner(Binder &binder, CatalogEntry &entry, const RoleEntry
 		    AclMode::Create,
 		    EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(entry.ParentCatalog().GetName())),
 		    OnEntryNotFound::RETURN_NULL);
+		if (entry.type == CatalogType::SCHEMA_ENTRY) {
+			binder.RequireParentCreate(entry.Cast<SchemaCatalogEntry>());
+		}
 	} else if (container == ObjectContainer::SCHEMA &&
 	           (!reassigned_schemas ||
 	            (!Catalog::InRelationNamespace(entry.type) && entry.type != CatalogType::TYPE_ENTRY))) {

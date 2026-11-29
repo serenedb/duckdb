@@ -244,6 +244,9 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 		auto found = entry_retriever.FindSchema(
 		    schema_info.alter_schema_type == AlterSchemaType::RENAME_SCHEMA ? AclMode::Rename : AclMode::Own,
 		    schema_info.SchemaCatalog(), schema_info.SchemaPath(), OnEntryNotFound::RETURN_NULL);
+		if (found.schema && schema_info.alter_schema_type == AlterSchemaType::RENAME_SCHEMA) {
+			RequireParentCreate(*found.schema);
+		}
 		if (!found.schema && found.hidden) {
 			if (info->if_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 				throw CatalogException::MissingEntry(CatalogType::SCHEMA_ENTRY, schema_info.SchemaPath().back(),

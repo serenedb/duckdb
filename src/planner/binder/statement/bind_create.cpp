@@ -296,7 +296,7 @@ QualifiedName Binder::BindTableName(const QualifiedName &name) {
 	return BindTableName(entry_retriever, name);
 }
 
-void Binder::BindCreateSchema(CreateSchemaInfo &info) {
+Catalog &Binder::BindCreateSchema(CreateSchemaInfo &info) {
 	if (info.temporary) {
 		// unsupported - otherwise the schema silently lands in (and is persisted to) the default catalog
 		throw BinderException("Temporary schemas are not supported");
@@ -329,6 +329,7 @@ void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 			}
 		}
 	}
+	return resolved_catalog;
 }
 
 SchemaCatalogEntry &Binder::BindSchema(CreateInfo &info, AclMode use) {
@@ -1222,11 +1223,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				info.authorization = RoleSpec(authorization->name);
 			}
 		}
-		BindCreateSchema(info);
+		auto &catalog = BindCreateSchema(info);
 		auto &role = CheckAs();
-		const auto owner = role.IsSystem() ? role.role
-		                   : authorization ? authorization->oid
-		                                   : CreationOwner(info, Catalog::GetCatalog(context, info.SchemaCatalog()));
 		auto database = entry_retriever.GetEntry(
 		    AclMode::Create, EntryLookupInfo(CatalogType::DATABASE_ENTRY, QualifiedName(info.SchemaCatalog())),
 		    OnEntryNotFound::RETURN_NULL);
@@ -1235,17 +1233,33 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			Check<AclMode::Create>(context, role, PrivilegeTarget(CatalogType::DATABASE_ENTRY, Permissions()))
 			    .Require(&naming);
 		}
+		if (info.IsNested()) {
+			auto parents = info.ParentSchemas();
+			if (!entry_retriever.GetSchema(AclMode::NoRights, info.SchemaCatalog(), {parents[0]},
+			                               OnEntryNotFound::RETURN_NULL)) {
+				throw CatalogException("%s is not a catalog or schema", parents[0]);
+			}
+			RequireUserSchema(*entry_retriever.GetSchema(AclMode::Create, info.SchemaCatalog(), parents,
+			                                             OnEntryNotFound::THROW_EXCEPTION),
+			                  info.SchemaName());
+		}
+		if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+			if (auto existing = catalog.GetSchema(
+			        NoCheck, context, EntryLookupInfo(CatalogType::SCHEMA_ENTRY, info.GetQualifiedName().Parent()),
+			        OnEntryNotFound::RETURN_NULL)) {
+				Check<AclMode::Own>(context, role, *existing).Require();
+			}
+		}
 		if (!role.IsSystem()) {
 			if (authorization) {
 				Check<AclMode::SetRole>(
 				    context, context.security.AccessIn(role, info.SchemaCatalog().GetIdentifierName()), *authorization)
 				    .Require();
 			}
-			Catalog::GetCatalog(context, info.SchemaCatalog())
-			    .AssignOwner(context, info.permissions, CatalogType::SCHEMA_ENTRY, nullptr, owner);
+			catalog.AssignOwner(context, info.permissions, CatalogType::SCHEMA_ENTRY, nullptr,
+			                    authorization ? authorization->oid : CreationOwner(info, catalog));
 		}
-		properties.RegisterDBModify(Catalog::GetCatalog(context, info.SchemaCatalog()), context,
-		                            DatabaseModificationType::CREATE_CATALOG_ENTRY);
+		properties.RegisterDBModify(catalog, context, DatabaseModificationType::CREATE_CATALOG_ENTRY);
 		result.plan = make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_SCHEMA, std::move(stmt.info));
 		break;
 	}
