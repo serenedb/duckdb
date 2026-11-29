@@ -43,8 +43,7 @@ enum class StatementType : uint8_t {
 	SET_STATEMENT,          // SET statement type
 	LOAD_STATEMENT,         // LOAD statement type
 	RELATION_STATEMENT,     // nothing produces it, but the C API publishes its value
-	EXTENSION_STATEMENT,
-	LOGICAL_PLAN_STATEMENT,
+	LOGICAL_PLAN_STATEMENT = 24,
 	ATTACH_STATEMENT,
 	DETACH_STATEMENT,
 	MULTI_STATEMENT,

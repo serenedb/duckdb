@@ -97,7 +97,21 @@ TEST_CASE("Literal::Number matches the parser's number typing", "[literal]") {
 	                                  "1E3",
 	                                  "1.5e3",
 	                                  "1e-3",
-	                                  "-1e3"};
+	                                  "-1e3",
+	                                  "0x1F",
+	                                  "0X1e_5",
+	                                  "-0x8000_0000",
+	                                  "0x8000_0000",
+	                                  "-0x8000_0000_0000_0000",
+	                                  "0x8000_0000_0000_0000",
+	                                  "-0x8000_0000_0000_0000_0000_0000_0000_0000",
+	                                  "0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+	                                  "-0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+	                                  "0x100000000000000000000000000000000",
+	                                  "0o17",
+	                                  "-0O_17",
+	                                  "0b101",
+	                                  "-0B1_0"};
 	for (auto &text : numbers) {
 		auto literal = Literal::Number(text);
 		INFO("text=" << text);
@@ -114,6 +128,8 @@ TEST_CASE("Literal kinds", "[literal]") {
 	REQUIRE(Literal::Number("4.2").kind == LiteralKind::NUMERIC);
 	REQUIRE(Literal::Number("4e2").kind == LiteralKind::NUMERIC);
 	REQUIRE(Literal::Number("4E2").kind == LiteralKind::NUMERIC);
+	REQUIRE(Literal::Number("0x4E2").kind == LiteralKind::INTEGER);
+	REQUIRE(Literal::Number("-0o42").kind == LiteralKind::INTEGER);
 
 	int64_t value;
 	REQUIRE(Literal::Number("42").TryGetInt64(value));
@@ -122,10 +138,19 @@ TEST_CASE("Literal kinds", "[literal]") {
 	REQUIRE(value == NumericLimits<int64_t>::Minimum());
 	REQUIRE(!Literal::Number("9223372036854775808").TryGetInt64(value));
 	REQUIRE(!Literal::Number("4.2").TryGetInt64(value));
+	REQUIRE(Literal::Number("0x4E2").TryGetInt64(value));
+	REQUIRE(value == 1250);
+	REQUIRE(Literal::Number("-0o1_7").TryGetInt64(value));
+	REQUIRE(value == -15);
+	REQUIRE(Literal::Number("-0x8000000000000000").TryGetInt64(value));
+	REQUIRE(value == NumericLimits<int64_t>::Minimum());
+	REQUIRE(!Literal::Number("0x8000000000000000").TryGetInt64(value));
+	REQUIRE(!Literal::Number("0x10000000000000001").TryGetInt64(value));
 	REQUIRE(!Literal::String("42").TryGetInt64(value));
 
 	REQUIRE(Literal::Number("42").Negate().text == "-42");
 	REQUIRE(Literal::Number("-42").Negate().text == "42");
+	REQUIRE(Literal::Number("-0x42").Negate().text == "0x42");
 	REQUIRE(Literal::Number("4.2").Negate().text == "-4.2");
 	REQUIRE(Literal::Number("4.2").Negate().kind == LiteralKind::NUMERIC);
 

@@ -37,8 +37,6 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/parser.hpp"
-#include "duckdb/parser/peg/matcher.hpp"
-#include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -50,8 +48,6 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/variant/variant_shredding.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
-#include "duckdb/parser/peg/dialect_extension.hpp"
-#include "duckdb/parser/grammar_extension.hpp"
 
 #include "mbedtls_wrapper.hpp"
 
@@ -480,96 +476,6 @@ void DefaultOrderSetting::OnSet(SettingCallbackInfo &, Value &input) {
 		throw InvalidInputException("Unrecognized parameter for option DEFAULT_ORDER \"%s\". Expected ASC or DESC.",
 		                            parameter);
 	}
-}
-
-//! Parse a grammar extension list value: VARCHAR[] without duplicates
-static vector<string> ParseGrammarExtensionList(const char *setting_name, const Value &input) {
-	if (input.type().id() != LogicalTypeId::LIST) {
-		throw InvalidInputException("'%s' setting value should be of type VARCHAR[], not %s", setting_name,
-		                            input.type().ToString());
-	}
-	case_insensitive_set_t distinct_names;
-	vector<string> names;
-	for (auto &val : ListValue::GetChildren(input)) {
-		if (val.IsNull()) {
-			throw InvalidInputException("'%s' list values cannot be NULL", setting_name);
-		}
-		if (val.type().id() != LogicalTypeId::VARCHAR) {
-			throw InvalidInputException("'%s' list values should be of type VARCHAR, not %s", setting_name,
-			                            val.type().ToString());
-		}
-		auto val_str = val.GetValue<string>();
-		if (!distinct_names.insert(val_str).second) {
-			throw InvalidInputException("'%s' list contains duplicate value '%s'", setting_name, val_str);
-		}
-		names.emplace_back(std::move(val_str));
-	}
-	return names;
-}
-
-//! Reject names that do not match a registered grammar extension
-static void ValidateGrammarExtensionsExist(const char *setting_name, const ExtensionCallbackManager &callback_manager,
-                                           const vector<string> &names) {
-	vector<string> missing;
-	for (auto &ext : names) {
-		if (!callback_manager.FindGrammarExtension(ext)) {
-			missing.push_back(ext);
-		}
-	}
-	if (!missing.empty()) {
-		throw InvalidInputException("Can't set '%s', the following extensions don't exist: %s", setting_name,
-		                            StringUtil::Join(missing, ","));
-	}
-}
-
-//===----------------------------------------------------------------------===//
-// Default Grammar Extensions
-//===----------------------------------------------------------------------===//
-void DefaultGrammarExtensionsSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
-	if (input.IsNull()) {
-		config.default_grammar_extensions.atomic_store(shared_ptr<const vector<string>>());
-		return;
-	}
-	// a broken database default must never exist: a session whose parser fails to compose cannot
-	// even parse the SET that would fix it, so the named extensions are validated here, which
-	// requires a running database (startup configuration cannot LOAD the extensions first anyway)
-	if (!db) {
-		throw InvalidConfigurationException(
-		    "'default_grammar_extensions' can only be set on a running database: the named grammar extensions must "
-		    "be registered when the setting is set");
-	}
-	auto names = ParseGrammarExtensionList("default_grammar_extensions", input);
-	ValidateGrammarExtensionsExist("default_grammar_extensions", config.GetCallbackManager(), names);
-	if (names.empty()) {
-		config.default_grammar_extensions.atomic_store(shared_ptr<const vector<string>>());
-		return;
-	}
-	// compose eagerly, like the session setting: a selection that fails to compile errors here and
-	// leaves the default unchanged, so sessions never meet a default they cannot parse with. The
-	// result is deliberately discarded, a session compiles the selection on a parser-cache miss:
-	// this runs under the config lock, and the parser cache's lock is held through the extension
-	// callbacks, which may themselves read locked configuration from the parse path
-	vector<reference<GrammarExtension>> selected;
-	for (auto &name : names) {
-		selected.emplace_back(*config.GetCallbackManager().FindGrammarExtension(name));
-	}
-	CompiledGrammar::Create(selected);
-	config.default_grammar_extensions.atomic_store(make_shared_ptr<const vector<string>>(std::move(names)));
-}
-
-void DefaultGrammarExtensionsSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
-	config.default_grammar_extensions.atomic_store(shared_ptr<const vector<string>>());
-}
-
-Value DefaultGrammarExtensionsSetting::GetSetting(const ClientContext &context) {
-	auto default_extensions = DBConfig::GetConfig(context).default_grammar_extensions.atomic_load();
-	vector<Value> values;
-	if (default_extensions) {
-		for (auto &extension : *default_extensions) {
-			values.push_back(extension);
-		}
-	}
-	return Value::LIST(LogicalType::VARCHAR, std::move(values));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1828,134 +1734,6 @@ void CurrentTransactionInvalidationPolicySetting::OnSet(SettingCallbackInfo &inf
 	}
 	info.context->transaction.SetInvalidationPolicy(
 	    EnumUtil::FromString<TransactionInvalidationPolicy>(input.GetValue<string>()));
-}
-
-//! Undo the dialect_compatibility_mode that selecting the current dialect has set
-static void ClearDialectCompatibilityMode(ClientContext &context) {
-	auto &client_config = ClientConfig::GetConfig(context);
-	if (!client_config.current_dialect) {
-		return;
-	}
-	auto &config = DatabaseInstance::GetDatabase(context).config;
-	auto dialect_extension = config.GetCallbackManager().GetDialectExtension(*client_config.current_dialect);
-	if (dialect_extension && dialect_extension->GetCompatibilityMode()) {
-		client_config.user_settings.ClearSetting(DialectCompatibilityModeSetting::SettingIndex);
-	}
-}
-
-void CurrentDialectSetting::SetLocal(ClientContext &context, const Value &input) {
-	if (!OnLocalSet(context, input)) {
-		return;
-	}
-	auto &client_config = ClientConfig::GetConfig(context);
-	auto &config = DatabaseInstance::GetDatabase(context).config;
-
-	if (input.IsNull()) {
-		ClearDialectCompatibilityMode(context);
-		client_config.current_dialect = std::nullopt;
-		return;
-	}
-	auto dialect_name = input.GetValue<string>();
-
-	auto dialect_extension_p = config.GetCallbackManager().GetDialectExtension(dialect_name);
-	if (!dialect_extension_p) {
-		throw InvalidInputException("Dialect \"%s\" is not installed", dialect_name);
-	}
-	auto &dialect_extension = *dialect_extension_p;
-	//! The grammar gets lazily compiled, load it if it wasn't compiled yet
-	(void)dialect_extension.GetCompiledGrammar(context);
-	ClearDialectCompatibilityMode(context);
-	client_config.current_dialect = dialect_name;
-	auto &compatibility_mode = dialect_extension.GetCompatibilityMode();
-	if (compatibility_mode) {
-		Settings::Set<DialectCompatibilityModeSetting>(context, SetScope::LOCAL,
-		                                               Value(EnumUtil::ToString(*compatibility_mode)));
-	}
-}
-
-void CurrentDialectSetting::ResetLocal(ClientContext &context) {
-	if (!OnLocalReset(context)) {
-		return;
-	}
-	ClearDialectCompatibilityMode(context);
-	ClientConfig::GetConfig(context).current_dialect = std::nullopt;
-}
-
-bool CurrentDialectSetting::OnLocalSet(ClientContext &context, const Value &input) {
-	return true;
-}
-
-bool CurrentDialectSetting::OnLocalReset(ClientContext &context) {
-	return true;
-}
-
-Value CurrentDialectSetting::GetSetting(const ClientContext &context) {
-	auto &client_config = ClientConfig::GetConfig(context);
-	if (client_config.current_dialect) {
-		return Value(*client_config.current_dialect);
-	}
-	return Value();
-}
-
-//! Clear the session selection: the database-wide default (if any) applies again and the grammar is
-//! recomposed lazily on the next parse, so clearing always succeeds even when the database default
-//! is currently broken (the parse-time error then names the global setting)
-static void ClearActiveGrammarExtensions(ClientConfig &client_config) {
-	client_config.active_grammar_extensions.atomic_store(shared_ptr<const vector<string>>());
-	client_config.cached_grammar.atomic_store(shared_ptr<CachedSessionGrammar>());
-}
-
-void ActiveGrammarExtensionsSetting::SetLocal(ClientContext &context, const Value &input) {
-	if (!OnLocalSet(context, input)) {
-		return;
-	}
-	auto &client_config = ClientConfig::GetConfig(context);
-
-	if (input.IsNull()) {
-		ClearActiveGrammarExtensions(client_config);
-		return;
-	}
-
-	auto &config = DatabaseInstance::GetDatabase(context).config;
-	auto &callback_manager = config.GetCallbackManager();
-	auto selected_extensions = ParseGrammarExtensionList("active_grammar_extensions", input);
-	ValidateGrammarExtensionsExist("active_grammar_extensions", callback_manager, selected_extensions);
-	// compose eagerly: a grammar that fails to compile errors at SET time, leaving the setting unchanged
-	auto registry_version = callback_manager.GrammarRegistryVersion();
-	auto compiled_grammar = CompiledGrammar::ComposeSessionGrammar(context, selected_extensions);
-	auto selection = make_shared_ptr<const vector<string>>(std::move(selected_extensions));
-	auto snapshot = make_shared_ptr<CachedSessionGrammar>(
-	    CachedSessionGrammar {std::move(compiled_grammar), registry_version, selection});
-	client_config.active_grammar_extensions.atomic_store(selection);
-	client_config.cached_grammar.atomic_store(snapshot);
-}
-
-void ActiveGrammarExtensionsSetting::ResetLocal(ClientContext &context) {
-	if (!OnLocalReset(context)) {
-		return;
-	}
-	auto &client_config = ClientConfig::GetConfig(context);
-	ClearActiveGrammarExtensions(client_config);
-}
-
-bool ActiveGrammarExtensionsSetting::OnLocalSet(ClientContext &context, const Value &input) {
-	return true;
-}
-
-bool ActiveGrammarExtensionsSetting::OnLocalReset(ClientContext &context) {
-	return true;
-}
-
-Value ActiveGrammarExtensionsSetting::GetSetting(const ClientContext &context) {
-	auto &client_config = ClientConfig::GetConfig(context);
-	auto active_extensions = client_config.active_grammar_extensions.atomic_load();
-	vector<Value> values;
-	if (active_extensions) {
-		for (auto &extension : *active_extensions) {
-			values.push_back(extension);
-		}
-	}
-	return Value::LIST(LogicalType::VARCHAR, std::move(values));
 }
 
 //===----------------------------------------------------------------------===//

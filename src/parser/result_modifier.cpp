@@ -79,7 +79,7 @@ bool OrderModifier::Equals(const ResultModifier &other_p) const {
 		return false;
 	}
 	for (idx_t i = 0; i < orders.size(); i++) {
-		if (orders[i].type != other.orders[i].type) {
+		if (orders[i].type != other.orders[i].type || orders[i].null_order != other.orders[i].null_order) {
 			return false;
 		}
 		if (!BaseExpression::Equals(*orders[i].expression, *other.orders[i].expression)) {

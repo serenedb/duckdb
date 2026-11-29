@@ -2,10 +2,10 @@ module: sql_statement
 #
 # Turn a SQL string into individual statements. parse_sql parses and nothing
 # more: no binding and no catalog access. The connection supplies the parser
-# state — its options and the parser extensions loaded on it — so a statement
-# parsed on one connection should be executed on that connection. The caller
-# chooses whether a parse error invalidates the connection's active
-# transaction, according to the transaction invalidation policy.
+# options, so a statement parsed on one connection should be executed on that
+# connection. The caller chooses whether a parse error invalidates the
+# connection's active transaction, according to the transaction invalidation
+# policy.
 # Statements are raw parser output; statement-level rewrites (pragma
 # reparsing, statement expansion, transaction wrapping) happen inside
 # statement_execute, so one user statement is always one handle.
@@ -122,13 +122,12 @@ functions:
       Parses a SQL string into an iterator over its statements.
 
       Parses and nothing more: no binding and no catalog access. The connection
-      supplies the parser options and parser extensions. With
-      apply_invalidation_policy, a parse error invalidates the connection's
-      active transaction according to the transaction invalidation policy, like
-      an error from running the statement would; pass that when the statements
-      are parsed to be run. Without it, a parse error leaves the transaction
-      usable, for callers that only inspect the statements, for example with
-      `[[statement_bind]]`.
+      supplies the parser options. With apply_invalidation_policy, a parse error
+      invalidates the connection's active transaction according to the
+      transaction invalidation policy, like an error from running the statement
+      would; pass that when the statements are parsed to be run. Without it, a
+      parse error leaves the transaction usable, for callers that only inspect
+      the statements, for example with `[[statement_bind]]`.
       Statements are raw parser output; statement-level rewrites happen inside
       statement_execute. The SQL string is copied, so the caller may free it
       once this call returns. An input with no statements — empty, whitespace,
@@ -353,9 +352,7 @@ functions:
       trailing terminator and the whitespace after it are included, whitespace
       and comments before the first token are not. The statement holds its own
       copy, so the view outlives the SQL string passed to parse_sql and the
-      iterator, and stays valid until the statement is destroyed. A statement
-      produced by a parser extension that overrides parsing carries whatever
-      text the extension recorded.
+      iterator, and stays valid until the statement is destroyed.
     role: getter
     belongs_to: sql_statement
     parameters:

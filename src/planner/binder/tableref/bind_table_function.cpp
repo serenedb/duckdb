@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
@@ -256,6 +257,7 @@ static void AddPostgresSetofColumnAlias(BindContext &bind_context, TableIndex bi
 }
 
 static bool PlanSupportsStatementCache(const LogicalOperator &op) {
+	StackDepth::Check();
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
 		if (get.bind_data && !get.bind_data->SupportStatementCache()) {

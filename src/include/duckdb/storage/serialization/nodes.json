@@ -538,6 +538,25 @@
     ]
   },
   {
+    "class": "InsertPartitionEntry",
+    "includes": [
+      "duckdb/parser/query_node/insert_query_node.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "column",
+        "type": "Identifier"
+      },
+      {
+        "id": 101,
+        "name": "value",
+        "type": "ParsedExpression*"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
     "class": "PivotColumn",
     "includes": [
       "duckdb/parser/tableref/pivotref.hpp"

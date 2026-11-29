@@ -3,6 +3,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -83,6 +84,7 @@ void Planner::Optimize() {
 // Pre-decorrelation pass: replace LogicalTrigger with LogicalDependentJoin so the standard
 // FlattenDependentJoins machinery can decorrelate the trigger body.
 static void RewriteTriggersToDependent(Binder &binder, LogicalOperator &op) {
+	StackDepth::Check();
 	for (auto &child : op.children) {
 		if (child) {
 			RewriteTriggersToDependent(binder, *child);
@@ -106,15 +108,6 @@ static void RewriteTriggersToDependent(Binder &binder, LogicalOperator &op) {
 		dep_join->children.push_back(std::move(trig.children[0]));
 		dep_join->children.push_back(std::move(trig.children[1]));
 		op.children[i] = std::move(dep_join);
-	}
-}
-
-static void CheckTreeDepth(const LogicalOperator &op, idx_t max_depth, idx_t depth = 0) {
-	if (depth >= max_depth) {
-		throw ParserException("Maximum tree depth of %lld exceeded in logical planner", max_depth);
-	}
-	for (auto &child : op.children) {
-		CheckTreeDepth(*child, max_depth, depth + 1);
 	}
 }
 
@@ -288,9 +281,6 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		// The bind only mode skips these passes, so they must not change what the signature reads
 		BindSignatureState bind_state(*binder, bound_parameters);
 #endif
-		auto max_tree_depth = Settings::Get<MaxExpressionDepthSetting>(context);
-		CheckTreeDepth(*plan, max_tree_depth);
-
 		// A LogicalPlanStatement carries an already planned (and possibly optimized) plan
 		if (statement.type != StatementType::LOGICAL_PLAN_STATEMENT) {
 			RewriteTriggersToDependent(*this->binder, *this->plan);
@@ -403,7 +393,6 @@ void Planner::CreatePlan(unique_ptr<SQLStatement> statement) {
 	case StatementType::PRAGMA_STATEMENT:
 	case StatementType::SET_STATEMENT:
 	case StatementType::LOAD_STATEMENT:
-	case StatementType::EXTENSION_STATEMENT:
 	case StatementType::PREPARE_STATEMENT:
 	case StatementType::LOGICAL_PLAN_STATEMENT:
 	case StatementType::ATTACH_STATEMENT:

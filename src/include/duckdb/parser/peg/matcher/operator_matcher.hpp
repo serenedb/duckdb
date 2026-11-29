@@ -22,9 +22,9 @@ public:
 		if (!token) {
 			return MatcherResult::Failure();
 		}
-		auto &token_text = token->text;
+		auto token_text = token->text;
 		auto start_offset = optional_idx(token->offset);
-		auto token_length = optional_idx(token->length);
+		auto token_length = optional_idx(token_text.size());
 		if (!MatchOperator(state)) {
 			return MatcherResult::Failure();
 		}
@@ -56,7 +56,7 @@ private:
 			return false;
 		}
 		for (auto &c : token_text) {
-			if (!Tokenizer::CharacterIsOperator(c)) {
+			if (c != '#' && !Tokenizer::CharacterIsOperator(c)) {
 				return false;
 			}
 		}
@@ -66,7 +66,7 @@ private:
 	}
 
 public:
-	DUCKDB_API static bool HasSpecialPrecedence(const string &operator_name);
+	DUCKDB_API static bool HasSpecialPrecedence(std::string_view operator_name);
 
 private:
 	OperatorMatcherMode mode;

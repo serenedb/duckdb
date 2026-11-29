@@ -355,6 +355,17 @@
         "serialize_condition": "qualified_name.Path().size() > 3",
         "deserialize_default": "QualifiedName()",
         "deserialize_skip_assign": true
+      },
+      {
+        "id": 211,
+        "name": "overwrite",
+        "type": "bool",
+        "default": "false"
+      },
+      {
+        "id": 212,
+        "name": "partition_entries",
+        "type": "vector<InsertPartitionEntry>"
       }
     ],
     "finalize_deserialization": [

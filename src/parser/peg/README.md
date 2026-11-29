@@ -184,7 +184,7 @@ regenerating. Without `--write` it prints what would be generated instead of mod
 | `src/include/duckdb/parser/peg/peg_rule_id.hpp`, `src/parser/peg/peg_rule_id.cpp` | `generate_transformer_trampoline.py` | `PEGRuleId` enum with one constant per built-in rule, plus name lookups |
 | `src/parser/peg/compiled_grammar.cpp` | `generate_transformer_trampoline.py` | Terminal rule overrides between the `GENERATED RULE OVERRIDES` markers |
 | `src/parser/peg/matcher_factory.cpp` | `generate_transformer_trampoline.py` | Packrat-memoized rule list between the `GENERATED PACKRAT MEMOIZED RULES` markers |
-| `src/parser/peg/transformer/peg_transformer_factory.cpp` | `generate_transformer_trampoline.py` | Collapsible and expression-depth rule lists between the `GENERATED COLLAPSIBLE RULES` and `GENERATED EXPRESSION DEPTH RULES` markers |
+| `src/parser/peg/transformer/peg_transformer_factory.cpp` | `generate_transformer_trampoline.py` | Collapsible rule list between the `GENERATED COLLAPSIBLE RULES` markers |
 
 **Do not edit generated files or generated blocks manually** — they will be overwritten by the build script. Files that
 are only partially generated contain `START GENERATED ... ` / `END GENERATED ...` marker comments around the
@@ -204,8 +204,8 @@ Most of the parse-result plumbing is generated. For a grammar rule `Foo`, there 
 
 Rules that consist only of literals, or choice rules whose alternatives all return the same type, are generated end-to-end and need no hand-written body.
 
-Generated transformer code refers to child rules by `PEGRuleId` rather than by name. Rules that grammar extensions
-add at runtime receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled grammar that defines them.
+Generated transformer code refers to child rules by `PEGRuleId` rather than by name. Rules added at runtime, such as
+those of the passthrough grammar, receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled grammar that defines them.
 
 ### Generator Configuration
 
@@ -216,9 +216,8 @@ add at runtime receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled gramm
 - `overrides` lists rules with a unique return type.
 - `excluded_rules` lists syntax-only rules that are skipped when generating processes.
 - `matcher_rule_overrides` lists the special tokens handled by dedicated matchers (see above).
-- `packrat_memoized_rules`, `collapsible_rules`, `expression_depth_nesting_rules` and `expression_depth_chain_rules`
-  configure the matcher and transformer: which rules are memoized, which transforms return their operand unchanged
-  when the rest of the rule matched nothing, and which rules count towards `max_expression_depth`.
+- `packrat_memoized_rules` and `collapsible_rules` configure the matcher and transformer: which rules are memoized, and
+  which transforms return their operand unchanged when the rest of the rule matched nothing.
 
 `scripts/parser/transformer_trampoline.yml` drives the per-rule process generation. Rules not listed there get a
 generated process. Listed rules are either `excluded`, `forward` (delegate to a single child), or `manual` /
@@ -233,8 +232,8 @@ generated process. Listed rules are either `excluded`, `forward` (delegate to a 
 4. Implement the body in the matching `transform_*.cpp` file (e.g. rules from `describe.gram` go in
    `transform_describe.cpp`), then run `make parser-grammar` again so the declarations pick it up.
 
-Generated transformer code refers to child rules by `PEGRuleId` rather than by name. Rules that grammar extensions
-add at runtime receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled grammar that defines them.
+Generated transformer code refers to child rules by `PEGRuleId` rather than by name. Rules added at runtime, such as
+those of the passthrough grammar, receive IDs past `PEGRuleId::BUILTIN_COUNT` in the compiled grammar that defines them.
 
 ### Transformer Implementation Pattern
 
@@ -284,12 +283,14 @@ config) still unpack the parse result by hand, using the types below.
 | Choice (`A / B`) | `ChoiceParseResult` | `choice_pr.GetResult()` (the matched alternative) |
 | Optional (`A?`) | `OptionalParseResult` | `opt_pr.HasResult()`, `opt_pr.GetResult()` |
 | Repeat (`A+` / `A*`) | `RepeatParseResult` | `repeat_pr.GetChildren()` |
-| Identifier | `IdentifierParseResult` | `.identifier` (`Identifier`) |
-| String literal | `StringLiteralParseResult` | `.result` (string), `.ToExpression()` (ParsedExpression) |
-| Number literal | `NumberParseResult` | `.number` (string) |
-| Keyword | `KeywordParseResult` | `.keyword` (string) |
-| Operator | `OperatorParseResult` | `.operator_token` (string) |
+| Identifier | `IdentifierParseResult` | `.identifier` (`IdentifierRef`) |
+| String literal | `StringLiteralParseResult` | `.result` (string view), `.ToExpression()` (ParsedExpression) |
+| Number literal | `NumberParseResult` | `.number` (string view) |
+| Keyword | `KeywordParseResult` | `.keyword` (string view) |
+| Operator | `OperatorParseResult` | `.operator_token` (string view) |
 | End of input | `EndOfInputParseResult` | — |
+
+The texts point into the query or into the arena of the parse results, so copy whatever outlives the parse.
 
 `PEGTransformerFactory::ExtractParseResultsFromList` and `ExtractResultFromParens` unwrap the `List(D)` and
 `Parens(D)` macros when working with raw parse results.
@@ -298,56 +299,10 @@ config) still unpack the parse result by hand, using the types below.
 
 All transforms are registered through one table: `GeneratedTransformFrameOps()` in `transform_generated_trampoline.cpp`
 maps every rule name to its `Initialize*`/`Finalize*` pair, and the `PEGTransformerFactory` constructor in
-`peg_transformer_factory.cpp` walks that table, attaching the process to each rule together with its collapsible and
-expression-depth configuration.
+`peg_transformer_factory.cpp` walks that table, attaching the process to each rule together with its collapsible
+configuration.
 
 Rules whose process cannot be generated (`PivotStatement`, `TableRef`, `WithClause`, ...) are listed as `manual` or
 `manual_finalize` in `transformer_trampoline.yml` with the names of their hand-written `init` / `finalize` functions.
 Those functions live in the matching `transform_*.cpp` file and appear in the same table, so there is no separate
 registration step for them.
-
-## Extending the Grammar from Extensions
-
-Extensions can modify the grammar at runtime without touching the `.gram` files. The relevant headers live in
-`src/include/duckdb/parser/`.
-
-### GrammarExtension and GrammarChange
-
-A `GrammarExtension` (`grammar_extension.hpp`) is a named, composable set of `GrammarChange`s
-(`grammar_change.hpp`) that is applied on top of the built-in grammar when the parser is compiled
-(`CompiledGrammar::Create` in `compiled_grammar.cpp`). Available changes:
-
-| Change | Effect |
-|--------|--------|
-| `AddRule(definition, transform_process)` | Add a new rule, optionally with a transform process for it |
-| `ReplaceRule(definition, transform_process)` | Replace an existing rule |
-| `AddChoice(rule, choice)` / `PrependChoice(rule, choice)` | Append or prepend an alternative to a choice rule |
-| `RemoveChoice(rule, find_cursor)` / `ReplaceChoice(rule, choice, find_cursor)` | Remove or replace an alternative |
-| `SetTransformProcess(rule, transform_process)` | Attach a transform process to an existing rule |
-| `AddTerminalRuleOverride(rule, matcher_factory)` | Replace a rule with a custom `Matcher` |
-
-Choices can reference built-in rules, so `GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'")` adds a keyword and
-`GrammarChange::PrependChoice("SelectAtom", "PipeSelectAtom")` hooks a new statement form into `SELECT`.
-
-Register the extension with `GrammarExtension::Register(db, make_shared_ptr<MyGrammarExtension>())`, usually from the
-extension's load function. Registered extensions are listed by `duckdb_grammar_extensions()` and are inactive by
-default; a connection enables them with:
-
-```sql
-SET active_grammar_extensions = ['pipe_query_syntax'];
-```
-
-Transforms for added rules are written against the raw parse-result types described above, since the generators only
-run over the in-tree grammar. See `test/extension/loadable_grammar_extension_demo.cpp` for a complete example that adds
-pipe syntax (`FROM tbl |> WHERE ... |> SELECT ...`), and `test/api/test_grammar_extension.cpp` for a minimal one that
-also adds a custom matcher.
-
-### DialectExtension
-
-A `DialectExtension` (`dialect_extension.hpp`) is a named SQL dialect, registered with
-`DialectExtension::Register(config, make_shared_ptr<MyDialect>())`. Registered dialects are listed by
-`duckdb_dialects()` and selected per connection with `SET current_dialect = 'name'`; the built-in dialect is `duckdb`.
-A dialect subclass overrides `ApplyGrammarChanges` to add, replace or splice rules into the base grammar (the same
-operations as a `GrammarExtension`), and can additionally replace the tokenizer, the keyword helper and the matcher
-factory through `CreateTokenizer`, `CreateKeywordHelper` and `CreateMatcherFactory`. See
-`test/extension/loadable_dialect_extension_demo.cpp` for a loadable example.

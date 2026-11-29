@@ -5,6 +5,7 @@
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 namespace duckdb {
@@ -22,6 +23,7 @@ CommonTableExpressionMap CommonTableExpressionMap::Copy() const {
 }
 
 string CommonTableExpressionMap::ToString() const {
+	StackDepth::Check();
 	if (map.empty()) {
 		return string();
 	}
@@ -114,6 +116,7 @@ string QueryNode::ResultModifiersToString() const {
 }
 
 bool QueryNode::Equals(const QueryNode *other) const {
+	StackDepth::Check();
 	if (!other) {
 		return false;
 	}

@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -32,6 +33,7 @@ unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::Optimize(unique_ptr<Logical
 
 unique_ptr<LogicalOperator> DisjunctiveJoinRewriter::OptimizeInternal(unique_ptr<LogicalOperator> op,
                                                                       BindingReplacementGraph &replacements) {
+	StackDepth::Check();
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 		ColumnBindingRewrite::RewriteChild(
 		    op, child_idx, [&](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &child_replacements) {

@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/common/deque.hpp"
+#include "duckdb/common/list.hpp"
 #include "duckdb/parser/peg/ast/unpivot_name_values.hpp"
 #include "duckdb/parser/qualified_name_set.hpp"
 #include "duckdb/parser/peg/transformer/parse_result.hpp"
@@ -44,7 +45,6 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/parser_options.hpp"
-#include "duckdb/common/stack_checker.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/parameter_expression.hpp"
@@ -87,7 +87,7 @@ struct GroupByExpressionInfo {
 	GroupByExpressionInfoType type = GroupByExpressionInfoType::EMPTY;
 	unique_ptr<ParsedExpression> expression;
 	vector<unique_ptr<ParsedExpression>> expressions;
-	vector<GroupByExpressionInfo> children;
+	list<GroupByExpressionInfo> children;
 };
 
 //===--------------------------------------------------------------------===//
@@ -500,8 +500,7 @@ struct TransformStackFrame {
 	ParseResult &parse_result;
 	arena_ptr<TransformProcess> process;
 	arena_ptr<TransformResultValue> child_result;
-	//! How much this frame adds to the expression depth while it is on the stack
-	idx_t expression_depth_weight = 0;
+	idx_t height = 0;
 	//! Rewind process storage to this point after destroying the frame.
 	ArenaAllocator::Position process_arena_position;
 };
@@ -522,6 +521,11 @@ public:
 		return std::move(*result_value);
 	}
 
+	TransformStackFrame &RunningFrame() {
+		return frames.back();
+	}
+	PEGRuleId EnclosingRule(std::span<const PEGRuleId> skipped) const;
+
 #ifdef DEBUG
 	string FormatStack() const;
 #endif
@@ -534,7 +538,13 @@ private:
 
 private:
 	PEGTransformer &transformer;
+	optional_ptr<TransformStack> caller;
 	vector<TransformStackFrame> frames;
+};
+
+struct NamedWindow {
+	unique_ptr<WindowExpression> window;
+	idx_t height;
 };
 
 class PEGTransformer {
@@ -562,7 +572,7 @@ public:
 				SetResultLocation(bridged_result, parse_result.GetLocation());
 				return bridged_result;
 			}
-			throw InternalException("Transformer for rule '" + parse_result.Name() + "' returned an unexpected type.");
+			throw InternalException("Transformer for rule '%s' returned an unexpected type.", parse_result.Name());
 		}
 
 		auto result = std::move(*result_value);
@@ -625,6 +635,7 @@ public:
 	void PivotEntryCheck(const string &type);
 	void ExtractCTEsRecursive(CommonTableExpressionMap &cte_map);
 	bool IsWindowFrameDefault(WindowBoundary start, WindowBoundary end);
+	void RegisterWindowClause(const Identifier &window_name, const WindowExpression &window);
 	unique_ptr<WindowExpression> GetWindowClause(const Identifier &window_name);
 	void SetQueryLocation(ParsedExpression &expr, QueryLocation query_location);
 	void SetQueryLocation(TableRef &ref, QueryLocation query_location);
@@ -660,39 +671,37 @@ public:
 	idx_t prepared_statement_parameter_index = 0;
 	PreparedParamType last_param_type = PreparedParamType::INVALID;
 
-	deque<identifier_map_t<unique_ptr<WindowExpression>>> window_clauses;
+	deque<identifier_map_t<NamedWindow>> window_clauses;
 
 	vector<unique_ptr<CreatePivotEntry>> pivot_entries;
 	vector<reference<CommonTableExpressionMap>> stored_cte_map;
 
+	//! The table of a SELECT ... INTO, until its query becomes a CREATE TABLE AS
+	unique_ptr<BaseTableRef> select_into_target;
+
 	bool in_window_definition = false;
 	bool has_anonymous_parameters = false;
 
-	friend class StackChecker<PEGTransformer>;
-	idx_t stack_depth = 0;
-	//! An upper bound of the depth of the expression trees currently being transformed - tracked by the transform
-	//! stacks: every nested expression, nested type and link of an operator chain counts while it is transformed
-	idx_t expression_depth = 0;
-	//! The depth a frame of this rule adds while it is on the stack (see ParsedGrammar::SetExpressionDepth)
-	static idx_t ExpressionDepthWeight(optional_ptr<const CompiledGrammarRule> rule, ParseResult &parse_result);
-	void EnterExpression(idx_t weight);
-	void ExitExpression(idx_t weight);
-
-	StackChecker<PEGTransformer> StackCheck(idx_t extra_stack = 1) {
-		if (stack_depth + extra_stack >= options.max_expression_depth) {
-			throw ParserException(
-			    "Max expression depth limit of %lld exceeded. Use \"SET max_expression_depth TO x\" to "
-			    "increase the maximum expression depth.",
-			    options.max_expression_depth);
-		}
-		return StackChecker<PEGTransformer>(*this, extra_stack);
+	void AddDepth(idx_t levels);
+	idx_t StatementHeight() const {
+		return statement_height;
+	}
+	TransformStack &RunningStack() {
+		return *running_stack;
 	}
 
 	ParserOptions options;
 	const CompiledGrammar &grammar;
 
 private:
+#ifdef D_ASSERT_IS_ENABLED
+	void VerifyResultHeight(const ParseResult &parse_result, TransformResultValue &result, idx_t height);
+#endif
+
+private:
 	ArenaAllocator process_allocator;
+	optional_ptr<TransformStack> running_stack;
+	idx_t statement_height = 0;
 
 private:
 	friend class GeneratedTransformProcess;
@@ -753,11 +762,11 @@ public:
 	//! one, since composing the message re-parses the statement several times.
 	static unique_ptr<SQLStatement> TransformTopLevelStatement(TokenIterator &token_iterator, ParserOptions &options,
 	                                                           const CompiledGrammar &grammar,
-	                                                           optional_idx &failure_index);
+	                                                           optional_idx &failure_index, idx_t &height);
 	static ParseResult &ExtractResultFromParens(ParseResult &parse_result);
 	static vector<reference<ParseResult>> ExtractParseResultsFromList(ParseResult &parse_result);
 	static bool ExpressionIsEmptyStar(const ParsedExpression &expr);
-	static QualifiedName StringToQualifiedName(vector<string> input);
+	static QualifiedName StringToQualifiedName(std::span<const string> input);
 	static QualifiedColumnName StringToQualifiedColumnName(const vector<string> &input);
 	static LogicalType GetIntervalTargetType(DatePartSpecifier date_part);
 	static LogicalType ApplyColumnCollation(const optional<LogicalType> &type, unique_ptr<ParsedExpression> collation);
@@ -773,7 +782,6 @@ public:
 	static void ConvertToRecursiveView(unique_ptr<CreateViewInfo> &info, unique_ptr<QueryNode> &node);
 	static void VerifyColumnRefs(const ParsedExpression &expr);
 	static void RemoveOrderQualificationRecursive(unique_ptr<ParsedExpression> &root_expr);
-	static void GetValueFromExpression(unique_ptr<ParsedExpression> &expr, vector<Value> &result);
 	static bool TransformPivotInList(unique_ptr<ParsedExpression> &expr, PivotColumnEntry &entry);
 	static void AddPivotEntry(PEGTransformer &transformer, string enum_name, unique_ptr<SelectNode> base,
 	                          unique_ptr<ParsedExpression> column, unique_ptr<QueryNode> subquery, bool has_parameters);

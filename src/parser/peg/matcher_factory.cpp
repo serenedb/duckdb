@@ -281,6 +281,8 @@ Matcher &MatcherFactory::CreateRootMatcher(const string &root_rule) {
 	SuppressSuggestions("ShowDeprecatedQualifiedTableName");
 	SuppressSuggestions("ShowDeprecatedSelect");
 
+	SuppressSuggestions("QuestionMarkPrefixOperator");
+
 	// Register all named rules before constructing any children. Grammar changes can introduce cycles through
 	// parameterized rules, so registering only the current recursive path is insufficient.
 	for (auto &entry : grammar.rules) {

@@ -59,13 +59,6 @@ SetCommentInfo::SetCommentInfo(CatalogType entry_catalog_type, QualifiedName qua
       entry_catalog_type(entry_catalog_type), comment_value(std::move(new_comment_value_p)) {
 }
 
-SetCommentInfo::SetCommentInfo(CatalogType entry_catalog_type, Identifier entry_catalog, Identifier entry_schema,
-                               Identifier entry_name, Value new_comment_value_p, OnEntryNotFound if_not_found)
-    : SetCommentInfo(entry_catalog_type,
-                     QualifiedName(std::move(entry_catalog), std::move(entry_schema), std::move(entry_name)),
-                     std::move(new_comment_value_p), if_not_found) {
-}
-
 CatalogType SetCommentInfo::GetCatalogType() const {
 	return entry_catalog_type;
 }
@@ -245,7 +238,9 @@ string AddColumnInfo::ToString() const {
 	if (add_column_constraints.add_not_null) {
 		result += " NOT NULL";
 	}
-	if (add_column_constraints.add_unique) {
+	if (add_column_constraints.add_primary_key) {
+		result += " PRIMARY KEY";
+	} else if (add_column_constraints.add_unique) {
 		result += " UNIQUE";
 	}
 	if (this->new_column.HasDefaultValue()) {

@@ -254,6 +254,7 @@ class Binder : public enable_shared_from_this<Binder> {
 public:
 	DUCKDB_API static shared_ptr<Binder> CreateBinder(ClientContext &context, optional_ptr<Binder> parent = nullptr,
 	                                                  BinderType binder_type = BinderType::REGULAR_BINDER);
+	~Binder();
 
 	//! The client context
 	ClientContext &context;
@@ -503,8 +504,6 @@ private:
 	idx_t unnamed_subquery_index = 1;
 	//! The number of innermost enclosing scopes that are lateral scopes of the FROM clause being bound
 	idx_t from_clause_lateral_scopes = 0;
-	//! Binder depth
-	idx_t depth;
 	struct CTEChain {
 		explicit CTEChain(Binder &root_p) : root(root_p) {
 		}
@@ -517,10 +516,6 @@ private:
 	idx_t cte_chain_position = 0;
 
 private:
-	//! Determine the depth of the binder
-	idx_t GetBinderDepth() const;
-	//! Increase the depth of the binder
-	void IncreaseDepth();
 	//! Bind the expressions of generated columns to check for errors
 	void BindGeneratedColumns(BoundCreateTableInfo &info);
 	//! Bind the default values of the columns of a table
@@ -552,7 +547,6 @@ private:
 	BoundStatement Bind(VacuumStatement &stmt);
 	BoundStatement Bind(CallStatement &stmt);
 	BoundStatement Bind(ExportStatement &stmt);
-	BoundStatement Bind(ExtensionStatement &stmt);
 	BoundStatement Bind(SetStatement &stmt);
 	BoundStatement Bind(SetVariableStatement &stmt);
 	BoundStatement Bind(ResetVariableStatement &stmt);
