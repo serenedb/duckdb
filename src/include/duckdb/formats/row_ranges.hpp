@@ -162,7 +162,6 @@ public:
 		return MinValue(MaxValue(data_size / (MaxValue<idx_t>(threads, 1) * RANGES_PER_THREAD), min_bytes), max_bytes);
 	}
 
-	void Reset(idx_t size, idx_t range_bytes);
 	bool Claim(idx_t &range);
 	bool ClaimRead(idx_t range, idx_t &from);
 	void PassRead(idx_t to);

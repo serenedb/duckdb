@@ -239,15 +239,6 @@ void RowRanges::ViewMemory() {
 	}
 }
 
-void RowRanges::Reset(idx_t size_p, idx_t range_bytes_p) {
-	D_ASSERT(!stream && size_p != NumericLimits<idx_t>::Maximum());
-	const absl::MutexLock guard(&lock);
-	size.store(size_p, std::memory_order_release);
-	next_range = 0;
-	finished_ranges = 0;
-	Layout(range_bytes_p);
-}
-
 void RowRanges::Layout(idx_t range_bytes_p) {
 	const idx_t end = size.load(std::memory_order_relaxed);
 	intake = stream && range_bytes_p != DConstants::INVALID_INDEX;
