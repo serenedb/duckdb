@@ -30,6 +30,7 @@ timestamp_t ParquetTimestampMsToTimestamp(const int64_t &raw_ts);
 timestamp_ns_t ParquetTimestampNsToTimestampNs(const int64_t &raw_ns);
 
 date_t ParquetIntToDate(const int32_t &raw_date);
+int64_t ParquetDayTime(int64_t raw, int64_t day);
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis);
 dtime_t ParquetIntToTime(const int64_t &raw_micros);
 

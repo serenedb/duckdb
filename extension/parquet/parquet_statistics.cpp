@@ -250,10 +250,10 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		}
 		switch (schema_ele.type_info) {
 		case ParquetExtraTypeInfo::UNIT_MS:
-			return Value::TIME(Time::FromTimeMs(val));
+			return Value::TIME(Time::FromTimeMs(ParquetDayTime(val, Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY)));
 		case ParquetExtraTypeInfo::UNIT_MICROS:
 		default:
-			return Value::TIME(dtime_t(val));
+			return Value::TIME(ParquetIntToTime(val));
 		}
 	}
 	case LogicalTypeId::TIME_NS: {
