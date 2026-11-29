@@ -44,10 +44,17 @@ vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry
 			continue;
 		}
 		auto extra_info = Exception::InitializeExtraInfo("UNSUPPORTED", optional_idx());
-		extra_info["detail"] = StringUtil::Format("Table \"%s\" references \"%s\".",
-		                                          referencing.name.GetIdentifierName(), table.name.GetIdentifierName());
-		extra_info["hint"] = StringUtil::Format("Truncate table \"%s\" at the same time, or use TRUNCATE ... CASCADE.",
-		                                        referencing.name.GetIdentifierName());
+		if (entry_retriever.Shows(referencing)) {
+			extra_info["detail"] =
+			    StringUtil::Format("Table \"%s\" references \"%s\".", referencing.name.GetIdentifierName(),
+			                       table.name.GetIdentifierName());
+			extra_info["hint"] =
+			    StringUtil::Format("Truncate table \"%s\" at the same time, or use TRUNCATE ... CASCADE.",
+			                       referencing.name.GetIdentifierName());
+		} else {
+			extra_info["detail"] =
+			    StringUtil::Format("Another table references \"%s\".", table.name.GetIdentifierName());
+		}
 		throw CatalogException(extra_info, "cannot truncate a table referenced in a foreign key constraint");
 	}
 	return group;
