@@ -120,6 +120,7 @@ private:
 	ClientContext &context;
 	vector<CatalogSearchEntry> paths;
 	bool session_objects = true;
+	bool temporary_first = false;
 	bool builtins_first_order = false;
 	bool postgres_mode = false;
 	//! Only the paths that were explicitly set (minus the always included paths)
