@@ -34,6 +34,7 @@ struct ActingRoles {
 	optional_ptr<const RoleAccess> privileges;
 	optional_ptr<const RoleAccess> current_user;
 	bool security_definer = false;
+	bool restricted = false;
 };
 
 // Wraps the Catalog::GetEntry method
