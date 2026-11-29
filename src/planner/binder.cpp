@@ -55,6 +55,7 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 		inside_subquery = parent->inside_subquery;
 		macro_binding = parent->macro_binding;
 		acting = parent->acting;
+		cte_barrier = parent->binds_function_body;
 		if (binder_type != BinderType::VIEW_BINDER) {
 			// inherit expression binders from parent
 			active_binders = parent->active_binders;
@@ -216,7 +217,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 				}
 				result = entry;
 			}
-			if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER) {
+			if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER || current.cte_barrier) {
 				break;
 			}
 			current_binder = *current.parent;
@@ -263,7 +264,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			}
 		}
 		auto &last = current_binder.get();
-		if (!last.parent || last.binder_type != BinderType::REGULAR_BINDER) {
+		if (!last.parent || last.binder_type != BinderType::REGULAR_BINDER || last.cte_barrier) {
 			break;
 		}
 		current_binder = *last.parent;
