@@ -36,8 +36,6 @@ LogicalType ExpressionBinder::BindTypeExpression(TypeExpression &type_expr) {
 
 	optional_ptr<CatalogEntry> entry = nullptr;
 
-	// Resolve the qualification the same way a table reference is resolved: a leading component is the catalog when
-	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
 	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), type_expr.GetQualifiedName());
 	auto &type_catalog = bound_name.Catalog();
 	bool is_qualified = bound_name.Path().size() > 1;

@@ -243,16 +243,12 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 		    EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()), error_context),
 		    OnEntryNotFound::RETURN_NULL);
 	}
-	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
-	// dot-call on a column named "db" by the rewrite below
-	binder.BindSchemaOrCatalog(function.GetQualifiedNameMutable());
-
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()),
 	                                error_context);
-	// resolve the qualification: this decides whether a leading component (e.g. "s1" in "s1.s2.my_macro()") is a
-	// catalog or the outermost schema of a nested schema path. The name as written is left alone - the dot-call
-	// rewrite below turns the qualification into a column reference and needs it unresolved.
 	auto bound_name = binder.BindTableName(function.GetQualifiedName());
+	if (function.GetQualifiedName().Path().size() == 2 && !bound_name.Catalog().empty()) {
+		function.SetQualifiedName(bound_name);
+	}
 	auto func = binder.GetCatalogEntry(AclMode::NoRights,
 	                                   EntryLookupInfo(function_lookup, bound_name, function.PositionalArgumentCount()),
 	                                   OnEntryNotFound::RETURN_NULL);

@@ -87,21 +87,16 @@ static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const Tabl
 	return alias_cte;
 }
 
-void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema) {
+static bool NamesCatalog(CatalogEntryRetriever &retriever, std::span<const Identifier> qualification) {
 	auto &context = retriever.GetContext();
-	if (schema.empty()) {
-		return;
-	}
-	if (!catalog.empty()) {
-		return;
-	}
+	auto &schema = qualification.front();
 	// schema is specified - but catalog is not
 	// try searching for the catalog instead
 	auto &db_manager = DatabaseManager::Get(context);
 	auto database = db_manager.GetDatabase(context, schema);
 	if (!database || !retriever.Shows(*database)) {
 		//! No database by that name was found
-		return;
+		return false;
 	}
 	// we have a database with this name
 	// check if there is a schema
@@ -109,24 +104,32 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 	auto catalog_names = search_path.GetCatalogsForSchema(schema);
 	if (catalog_names.empty()) {
 		// with no default database there is no schema for the name to be ambiguous with
-		auto default_database = DatabaseManager::TryGetDefaultDatabase(context);
+		auto default_database = retriever.DefaultCatalog();
 		if (!IsInvalidCatalog(default_database)) {
 			catalog_names.emplace_back(std::move(default_database));
 		}
 	}
+	const auto local = qualification.first(std::min<size_t>(qualification.size(), 2));
 	for (auto &catalog_name : catalog_names) {
 		auto catalog_ptr = Catalog::GetCatalogEntry(retriever, catalog_name);
-		if (!catalog_ptr) {
+		if (!catalog_ptr || !catalog_ptr->CheckAmbiguousCatalogOrSchema(context, schema) ||
+		    !Catalog::FindSchema(retriever, catalog_name, vector<Identifier>(local.begin(), local.end()),
+		                         OnEntryNotFound::RETURN_NULL)
+		         .schema) {
 			continue;
 		}
-		if (catalog_ptr->CheckAmbiguousCatalogOrSchema(context, schema)) {
-			if (catalog_ptr->Compatibility() == SqlCompatibility::POSTGRES) {
-				return;
-			}
-			throw BinderException(
-			    "Ambiguous reference to catalog or schema %s - use a fully qualified path like '%s.%s'", schema,
-			    SQLIdentifier(catalog_name), SQLIdentifier(schema));
+		if (local.size() == 1 && catalog_ptr->Compatibility() == SqlCompatibility::POSTGRES) {
+			return false;
 		}
+		throw BinderException("Ambiguous reference to catalog or schema %s - use a fully qualified path like '%s.%s'",
+		                      schema, SQLIdentifier(catalog_name), SQLIdentifier(schema));
+	}
+	return true;
+}
+
+void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema) {
+	if (schema.empty() || !catalog.empty() || !NamesCatalog(retriever, {&schema, 1})) {
+		return;
 	}
 	catalog = schema;
 	schema = Identifier();
@@ -143,15 +146,9 @@ void Binder::BindSchemaOrCatalog(Identifier &catalog, Identifier &schema) {
 
 void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name) {
 	auto &path = qualified_name.Path();
-	if (path.size() != 2) {
-		// only a lone qualifier ("x.name") can be either a schema or a catalog - any deeper qualification is
-		// positional and is resolved by ResolveCatalog
-		return;
+	if (path.size() == 2 && !path[0].empty() && NamesCatalog(retriever, {path.data(), 1})) {
+		qualified_name = QualifiedName(path[0], Identifier(), path[1]);
 	}
-	Identifier catalog;
-	Identifier schema = path[0];
-	BindSchemaOrCatalog(retriever, catalog, schema);
-	qualified_name = QualifiedName(std::move(catalog), std::move(schema), qualified_name.Name());
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualified_name) {
@@ -175,9 +172,6 @@ Identifier Binder::BindCatalog(const Identifier &catalog) {
 
 void Binder::SearchSchema(CreateInfo &info) {
 	auto &search_path = ClientData::Get(context).catalog_search_path;
-	// determine the catalog and the (possibly nested) schema path. ResolveCatalog (via BindSchemaOrCatalog) decides
-	// which leading components form the catalog; we pass default_catalog=false so the catalog is left empty when none
-	// is given - that lets us tell "no catalog specified" apart from an explicit catalog when applying defaults below.
 	auto resolved = ResolveCatalog(entry_retriever, info.GetQualifiedName(), false);
 	auto &path = resolved.Path();
 	Identifier name = path.back();
@@ -230,7 +224,6 @@ void Binder::SearchSchema(CreateInfo &info) {
 
 QualifiedName Binder::ResolveCatalog(CatalogEntryRetriever &retriever, const QualifiedName &name,
                                      bool default_catalog) {
-	auto &context = retriever.GetContext();
 	auto path = name.Path();
 	if (path.empty()) {
 		return name;
@@ -239,24 +232,9 @@ QualifiedName Binder::ResolveCatalog(CatalogEntryRetriever &retriever, const Qua
 	Identifier trailing = std::move(path.back());
 	path.pop_back();
 	Identifier catalog;
-	if (path.size() == 1) {
-		// a single qualifier ("x.name"): x may be a schema, or a catalog - and if it names both it is ambiguous
-		Identifier candidate;
-		Identifier first = path[0];
-		BindSchemaOrCatalog(retriever, candidate, first);
-		if (!candidate.empty()) {
-			catalog = std::move(candidate);
-			path.erase(path.begin());
-		}
-	} else if (path.size() > 1) {
-		// multiple qualifiers ("cat.schema.name" or a nested "s1.s2.name"): the leading component is the catalog when
-		// it names an attached database. It is positionally unambiguous, so we do not run the catalog/schema ambiguity
-		// check (which is only relevant for a lone qualifier).
-		auto database = DatabaseManager::Get(context).GetDatabase(context, path[0]);
-		if (database && retriever.Shows(*database)) {
-			catalog = std::move(path[0]);
-			path.erase(path.begin());
-		}
+	if (!path.empty() && !path[0].empty() && NamesCatalog(retriever, path)) {
+		catalog = std::move(path[0]);
+		path.erase(path.begin());
 	}
 	if (default_catalog && IsInvalidCatalog(catalog)) {
 		// the leading component (if any) is a schema - resolve the catalog that holds it, else the default database
@@ -297,21 +275,21 @@ QualifiedName Binder::BindTableName(const QualifiedName &name) {
 	return BindTableName(entry_retriever, name);
 }
 
+QualifiedName Binder::ResolveSchemaName(CatalogEntryRetriever &retriever, const QualifiedName &name) {
+	auto &path = name.Path();
+	if (path.size() == 2) {
+		return QualifiedName(vector<Identifier> {DatabaseManager::GetDefaultDatabase(retriever.GetContext()), path[0]},
+		                     Identifier());
+	}
+	return QualifiedName(ResolveCatalog(retriever, name.Parent()).Path(), Identifier());
+}
+
 Catalog &Binder::BindCreateSchema(CreateSchemaInfo &info) {
 	if (info.temporary) {
 		// unsupported - otherwise the schema silently lands in (and is persisted to) the default catalog
 		throw BinderException("Temporary schemas are not supported");
 	}
-	// the qualified name carries the dotted path with the new schema as the last component; resolve its leading
-	// component into a catalog (prepending the default catalog when it is a schema). A lone name is the new schema
-	// itself, never a catalog.
-	auto &path = info.GetQualifiedName().Path();
-	if (path.size() == 2) {
-		info.SetQualifiedName(
-		    QualifiedName(vector<Identifier> {DatabaseManager::GetDefaultDatabase(context), path[0]}, Identifier()));
-	} else {
-		info.SetQualifiedName(ResolveCatalog(entry_retriever, info.GetQualifiedName()));
-	}
+	info.SetQualifiedName(ResolveSchemaName(entry_retriever, info.GetQualifiedName()));
 
 	auto &resolved_catalog = Catalog::GetCatalog(context, info.SchemaCatalog());
 	auto supports_create_schema = resolved_catalog.SupportsCreateSchema(info);
