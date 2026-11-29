@@ -188,14 +188,15 @@ idx_t RowSync(const RowDialect &dialect, const char *bytes, idx_t base, idx_t be
 RowRanges::RowRanges(Allocator &allocator_p, const RowLexer &lexer_p, RowSource &source_p, idx_t start_p, idx_t size_p,
                      idx_t range_bytes_p, bool file_start_p)
     : allocator(allocator_p), lexer(&lexer_p), source(source_p), start(start_p),
-      stream(size_p == NumericLimits<idx_t>::Maximum()), file_start(file_start_p), size(size_p) {
+      stream(size_p == NumericLimits<idx_t>::Maximum()), file_start(file_start_p), piece_aligned(false), size(size_p) {
 	Layout(range_bytes_p);
 	ViewMemory();
 }
 
-RowRanges::RowRanges(Allocator &allocator_p, RowSource &source_p, idx_t start_p, idx_t size_p, idx_t range_bytes_p)
+RowRanges::RowRanges(Allocator &allocator_p, RowSource &source_p, idx_t start_p, idx_t size_p, idx_t range_bytes_p,
+                     bool piece_aligned_p)
     : allocator(allocator_p), source(source_p), start(start_p), stream(size_p == NumericLimits<idx_t>::Maximum()),
-      file_start(true), size(size_p) {
+      file_start(true), piece_aligned(piece_aligned_p), size(size_p) {
 	Layout(range_bytes_p);
 	ViewMemory();
 }
@@ -219,6 +220,7 @@ void RowRanges::Reset(idx_t size_p, idx_t range_bytes_p) {
 void RowRanges::Layout(idx_t range_bytes_p) {
 	const idx_t end = size.load(std::memory_order_relaxed);
 	intake = stream && range_bytes_p != DConstants::INVALID_INDEX;
+	bounds.clear();
 	idx_t count;
 	if (intake) {
 		range_bytes = MaxValue<idx_t>(range_bytes_p, 1);
@@ -230,6 +232,16 @@ void RowRanges::Layout(idx_t range_bytes_p) {
 		range_bytes = MaxValue<idx_t>(range_bytes_p, 1);
 		const idx_t data_size = end - MinValue(start, end);
 		count = MaxValue<idx_t>((data_size + range_bytes - 1) / range_bytes, 1);
+		if (piece_aligned && count > 1) {
+			bounds.push_back(start);
+			for (idx_t at = start; at < end;) {
+				const idx_t nominal = end - at > range_bytes ? at + range_bytes : end;
+				const idx_t piece = nominal == end ? end : source.PieceStart(nominal);
+				at = piece > at ? piece : nominal;
+				bounds.push_back(at);
+			}
+			count = bounds.size() - 1;
+		}
 	}
 	range_count.store(count, std::memory_order_release);
 	CsvRangeStart first;

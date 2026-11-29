@@ -73,6 +73,9 @@ public:
 	virtual RowMemory Memory() const {
 		return {};
 	}
+	virtual idx_t PieceStart(idx_t offset) const {
+		return offset;
+	}
 	virtual void Want(idx_t begin, idx_t end) {
 	}
 	virtual void ReadInPlace(idx_t begin, idx_t end) {
@@ -129,7 +132,8 @@ public:
 
 	RowRanges(Allocator &allocator, const RowLexer &lexer, RowSource &source, idx_t start, idx_t size,
 	          idx_t range_bytes, bool file_start);
-	RowRanges(Allocator &allocator, RowSource &source, idx_t start, idx_t size, idx_t range_bytes);
+	RowRanges(Allocator &allocator, RowSource &source, idx_t start, idx_t size, idx_t range_bytes,
+	          bool piece_aligned = false);
 
 	static idx_t RangeBytes(idx_t data_size, idx_t threads, idx_t min_bytes, idx_t max_bytes) {
 		return MinValue(MaxValue(data_size / (MaxValue<idx_t>(threads, 1) * RANGES_PER_THREAD), min_bytes), max_bytes);
@@ -162,10 +166,10 @@ public:
 	}
 	void FoundEnd(idx_t end);
 	idx_t RangeBegin(idx_t range, idx_t size_p) const {
-		return MinValue(start + range * range_bytes, size_p);
+		return MinValue(Bound(range), size_p);
 	}
 	idx_t RangeEnd(idx_t range, idx_t size_p) const {
-		return MinValue(start + (range + 1) * range_bytes, size_p);
+		return MinValue(Bound(range + 1), size_p);
 	}
 	idx_t RangeBegin(idx_t range) const {
 		return RangeBegin(range, Size());
@@ -197,6 +201,7 @@ public:
 	const idx_t start;
 	const bool stream;
 	const bool file_start;
+	const bool piece_aligned;
 	idx_t range_bytes;
 	idx_t feed_bytes = FEED_BYTES;
 	string path;
@@ -205,11 +210,15 @@ private:
 	void Layout(idx_t range_bytes);
 	void ViewMemory();
 	bool Complete() const;
+	idx_t Bound(idx_t range) const {
+		return bounds.empty() ? start + range * range_bytes : bounds[MinValue<idx_t>(range, bounds.size() - 1)];
+	}
 
 private:
 	mutable mutex lock;
 	atomic<idx_t> size;
 	atomic<idx_t> range_count;
+	vector<idx_t> bounds;
 	bool intake = false;
 	shared_ptr<RowBuffer> whole_buffer;
 	const char *whole_data = nullptr;
