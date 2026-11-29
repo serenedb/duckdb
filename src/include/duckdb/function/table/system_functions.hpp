@@ -86,22 +86,6 @@ struct DuckDBDependenciesFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
-struct DuckDBDialectsFun {
-	static void RegisterFunction(BuiltinFunctions &set);
-};
-
-struct DuckDBGrammarExtensionsFun {
-	static void RegisterFunction(BuiltinFunctions &set);
-};
-
-struct DuckDBGrammarChangesFun {
-	static void RegisterFunction(BuiltinFunctions &set);
-};
-
-struct ActiveGrammarExtensionFun {
-	static void RegisterFunction(BuiltinFunctions &set);
-};
-
 struct DuckDBExtensionsFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };

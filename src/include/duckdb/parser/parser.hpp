@@ -15,7 +15,6 @@
 #include "duckdb/parser/simplified_token.hpp"
 #include "duckdb/parser/parser_options.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
-#include "duckdb/parser/parser_extension.hpp"
 
 namespace duckdb {
 
@@ -38,7 +37,7 @@ enum class QueryCompleteness : uint8_t { COMPLETE, INCOMPLETE, INSIDE_QUOTE_OR_C
 //! plan and executed.
 class Parser {
 public:
-	//! Snapshot the connection's parser settings, extensions and cached grammar.
+	//! Snapshot the connection's parser settings and grammar.
 	explicit Parser(ClientContext &context);
 	//! Preserve identifier spelling when reparsing generated SQL.
 	explicit Parser(ClientContext &context, IdentifierCaseMode identifier_case_mode);
@@ -57,66 +56,60 @@ public:
 	//! whether or not the parsing was successful. If the parsing was
 	//! successful, the parsed statements will be stored in the statements
 	//! variable.
-	void ParseQuery(const string &query);
+	void ParseQuery(std::string_view query);
 
-	//! Parse a single TopLevelStatement from the already-tokenized `query`. On success advances
+	//! Parse a single TopLevelStatement from an already-tokenized stream. On success advances
 	//! `token_iterator` past the consumed tokens and returns the SQLStatement. Returns nullptr at
-	//! end-of-input or when the matched TLS was a separator-only run (no statement). A segment the
-	//! PEG grammar rejects is offered to the `parse_function` extensions first; only if none claims
-	//! it is a ParserException with the detailed syntax error thrown.
+	//! end-of-input or when the matched TLS was a separator-only run (no statement). Throws a
+	//! ParserException with the detailed syntax error when the grammar rejects the statement.
 	//!
 	//! Does NOT populate `stmt->query` — the caller owns the source string and can slice it
 	//! using `stmt->stmt_location` if needed.
-	DUCKDB_API unique_ptr<SQLStatement> ParseTopLevelStatement(TokenIterator &token_iterator, const string &query);
+	DUCKDB_API unique_ptr<SQLStatement> ParseTopLevelStatement(TokenIterator &token_iterator);
 
 	//! Whether `query` is a complete, semicolon-terminated statement sequence under this parser's
 	//! grammar. Interactive frontends use this to decide between submitting the buffer and reading
 	//! more input: an unterminated string or comment, a missing final semicolon, and a statement
 	//! prefix the grammar can extend are incomplete. Input the grammar rejects mid-way counts as
 	//! complete, so the error surfaces on execution.
-	DUCKDB_API bool IsQueryComplete(const string &query);
-	DUCKDB_API QueryCompleteness GetQueryCompleteness(const string &query);
+	DUCKDB_API bool IsQueryComplete(std::string_view query);
+	DUCKDB_API QueryCompleteness GetQueryCompleteness(std::string_view query);
 
 	//! Tokenize a query, returning the raw tokens together with their locations
-	static vector<SimplifiedToken> Tokenize(const string &query);
+	static vector<SimplifiedToken> Tokenize(std::string_view query);
 
 	//! Tokenize an error message, returning the raw tokens together with their locations
-	static vector<SimplifiedToken> TokenizeError(const string &error_msg);
+	static vector<SimplifiedToken> TokenizeError(std::string_view error_msg);
 
 	//! Returns true if the given text matches a keyword of the parser
-	static KeywordCategory IsKeyword(const string &text);
+	static KeywordCategory IsKeyword(std::string_view text);
 	//! Returns a list of all keywords in the parser
 	static vector<ParserKeyword> KeywordList();
 	// Returns the Keyword category
-	static KeywordCategory ToKeywordCategory(const string &text);
+	static KeywordCategory ToKeywordCategory(std::string_view text);
 	//! Parses a list of expressions (i.e. the list found in a SELECT clause)
-	DUCKDB_API vector<unique_ptr<ParsedExpression>> ParseExpressionList(const string &select_list);
+	DUCKDB_API vector<unique_ptr<ParsedExpression>> ParseExpressionList(std::string_view select_list);
 	//! Parses exactly one expression, throwing an InternalException otherwise
-	DUCKDB_API unique_ptr<ParsedExpression> ParseSingleExpression(const string &expression);
+	DUCKDB_API unique_ptr<ParsedExpression> ParseSingleExpression(std::string_view expression);
 	//! Parses a single SELECT statement into its node
-	DUCKDB_API unique_ptr<QueryNode> ParseSelectNode(const string &query);
+	DUCKDB_API unique_ptr<QueryNode> ParseSelectNode(std::string_view query);
 	//! Parses a list as found in an ORDER BY expression (i.e. including optional ASCENDING/DESCENDING modifiers)
-	vector<OrderByNode> ParseOrderList(const string &select_list);
+	vector<OrderByNode> ParseOrderList(std::string_view select_list);
 	//! Parses a column list (i.e. as found in a CREATE TABLE statement)
-	ColumnList ParseColumnList(const string &column_list);
-	ColumnDefinition ParseColumnDefinition(const string &column_definition);
+	ColumnList ParseColumnList(std::string_view column_list);
+	ColumnDefinition ParseColumnDefinition(std::string_view column_definition);
 
-	static bool StripUnicodeSpaces(const string &query_str, string &new_query);
+	static std::string_view StripUnicodeSpaces(std::string_view query_str, vector<char> &new_query);
 
 	//! Normalize a query string before parsing: validate UTF-8 (throws on invalid), then strip
 	//! non-ASCII Unicode spaces
-	static string NormalizeSQLString(const string &query);
-
-	void ThrowParserOverrideError(ParserOverrideResult &result);
+	static std::string_view NormalizeSQLString(std::string_view query, vector<char> &stripped);
 
 private:
-	//! Run the `parse_function` extensions over the unconsumed tail of `query`. Returns the produced
-	//! `ExtensionStatement` and advances `token_iterator` past the tokens the extension claimed, or
-	//! nullptr if no extension claims the segment.
-	unique_ptr<SQLStatement> TryParseExtensionStatement(TokenIterator &token_iterator, const string &query);
-	CompiledGrammar &GetGrammar();
+	static constexpr idx_t SHALLOW_STATEMENT_HEIGHT = 64;
+
+	const CompiledGrammar &GetGrammar() const;
 
 	ParserOptions options;
-	shared_ptr<CompiledGrammar> compiled_grammar;
 };
 } // namespace duckdb

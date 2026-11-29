@@ -13,7 +13,6 @@ from grammar_types import (
     load_grammar_types,
     load_matcher_rule_overrides,
     load_collapsible_rules,
-    load_expression_depth_rules,
     load_packrat_memoized_rules,
     load_rule_labels,
 )
@@ -105,8 +104,6 @@ COLLAPSIBLE_START_BLOCK = SEPARATOR + "\t// START GENERATED COLLAPSIBLE RULES\n"
 COLLAPSIBLE_END_BLOCK = SEPARATOR + "\t// END GENERATED COLLAPSIBLE RULES\n" + SEPARATOR
 LABELS_START_BLOCK = SEPARATOR + "\t// START GENERATED RULE LABELS\n" + SEPARATOR
 LABELS_END_BLOCK = SEPARATOR + "\t// END GENERATED RULE LABELS\n" + SEPARATOR
-DEPTH_START_BLOCK = SEPARATOR + "\t// START GENERATED EXPRESSION DEPTH RULES\n" + SEPARATOR
-DEPTH_END_BLOCK = SEPARATOR + "\t// END GENERATED EXPRESSION DEPTH RULES\n" + SEPARATOR
 RESULT_TYPE_SEPARATOR = "//===--------------------------------------------------------------------===//\n"
 RESULT_TYPE_START_BLOCK = RESULT_TYPE_SEPARATOR + "// START GENERATED TRANSFORM RESULT TYPES\n" + RESULT_TYPE_SEPARATOR
 RESULT_TYPE_END_BLOCK = RESULT_TYPE_SEPARATOR + "// END GENERATED TRANSFORM RESULT TYPES\n" + RESULT_TYPE_SEPARATOR
@@ -1276,7 +1273,7 @@ class UseGramPreviewEmitter:
             else:
                 lines.append("\tauto &list_pr = process.parse_result.Cast<ListParseResult>();")
                 lines.append("\tauto &choice_pr = list_pr.Child<ChoiceParseResult>(0);")
-                lines.append("\tauto result = choice_pr.GetResult().Cast<KeywordParseResult>().keyword;")
+                lines.append("\tstring result(choice_pr.GetResult().Cast<KeywordParseResult>().keyword);")
         else:
             lines.append(f"\tauto result = Transform{rule_name}(transformer);")
         lines.append(f"\treturn {typed_result_expr(cpp_type, 'result', by_value)};")
@@ -1610,7 +1607,7 @@ class UseGramPreviewEmitter:
         if matcher == "number_literal":
             return f"TransformNumberLiteral(transformer, {parse_expr})"
         if matcher in ("operator", "all_operators"):
-            return f"{parse_expr}.Cast<OperatorParseResult>().operator_token"
+            return f"string({parse_expr}.Cast<OperatorParseResult>().operator_token)"
         if matcher in ("identifier", "identifier_string", "dotted_name"):
             return f"{parse_expr}.Cast<IdentifierParseResult>().identifier.GetIdentifierName()"
         raise RuleNotPlannable(f"unsupported matcher override: {matcher}")
@@ -1785,21 +1782,6 @@ def write_collapsible_rules(collapsible_rules):
     print(f"Updated {transformer_factory_cpp_path}")
 
 
-def write_expression_depth_rules(nesting_rules, chain_rules):
-    content = transformer_factory_cpp_path.read_text()
-    lines = [f'\tgrammar.SetExpressionDepth("{rule}", ExpressionDepthKind::NESTING);\n' for rule in nesting_rules]
-    lines += [f'\tgrammar.SetExpressionDepth("{rule}", ExpressionDepthKind::CHAIN);\n' for rule in chain_rules]
-    content = replace_generated_block(
-        content,
-        DEPTH_START_BLOCK,
-        DEPTH_END_BLOCK,
-        "".join(lines),
-        transformer_factory_cpp_path,
-    )
-    transformer_factory_cpp_path.write_text(content)
-    print(f"Updated {transformer_factory_cpp_path}")
-
-
 def generate_transform_result_types(rule_types, additional_result_types):
     result_types = sorted({info.cpp_type for info in rule_types.values()}.union(additional_result_types))
     lines = []
@@ -1852,7 +1834,6 @@ def main():
         write_packrat_memoized_rules(packrat_rules)
         write_rule_labels(load_rule_labels(grammar_types_file, all_rules.keys()))
         write_collapsible_rules(collapsible_rules)
-        write_expression_depth_rules(*load_expression_depth_rules(grammar_types_file, all_rules.keys()))
         write_rule_ids(all_rules)
     elif args.report:
         print(f"grammar files: {', '.join(grammar_files)}")

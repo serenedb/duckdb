@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/execution/operator/join/physical_comparison_join.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
@@ -697,6 +698,7 @@ void FilterTargetFinder::FindWindowFilterTargets(LogicalWindow &window, const ve
 }
 
 void FilterTargetFinder::FindTargets(LogicalOperator &op, const FilterColumns &state, FilterTargets &targets) {
+	StackDepth::Check();
 	const auto &columns = state.columns;
 	if (columns.empty() || OperatorHasVolatileExpressions(op)) {
 		return;

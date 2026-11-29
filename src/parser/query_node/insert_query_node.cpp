@@ -7,6 +7,17 @@
 
 namespace duckdb {
 
+bool InsertPartitionEntry::Equals(const InsertPartitionEntry &other) const {
+	return column == other.column && ParsedExpression::Equals(value, other.value);
+}
+
+InsertPartitionEntry InsertPartitionEntry::Copy() const {
+	InsertPartitionEntry result;
+	result.column = column;
+	result.value = value ? value->Copy() : nullptr;
+	return result;
+}
+
 InsertQueryNode::InsertQueryNode()
     : QueryNode(QueryNodeType::INSERT_QUERY_NODE), qualified_name({Identifier::DefaultSchema()}, Identifier()),
       column_order(InsertColumnOrder::INSERT_BY_POSITION) {
@@ -22,8 +33,21 @@ string InsertQueryNode::ToString() const {
 		or_replace_shorthand_set = true;
 		result += " OR REPLACE";
 	}
-	result += " INTO ";
+	result += overwrite ? " OVERWRITE " : " INTO ";
 	result += qualified_name.ToString();
+	if (!partition_entries.empty()) {
+		result += " PARTITION (";
+		for (idx_t i = 0; i < partition_entries.size(); i++) {
+			if (i > 0) {
+				result += ", ";
+			}
+			result += SQLIdentifier(partition_entries[i].column);
+			if (partition_entries[i].value) {
+				result += " = " + partition_entries[i].value->ToString();
+			}
+		}
+		result += ")";
+	}
 	// Write the (optional) alias of the insert target
 	if (table_ref && !table_ref->alias.empty()) {
 		result += StringUtil::Format(" AS %s", SQLIdentifier(table_ref->alias));
@@ -123,6 +147,17 @@ bool InsertQueryNode::Equals(const QueryNode *other_p) const {
 	if (column_order != other.column_order) {
 		return false;
 	}
+	if (overwrite != other.overwrite) {
+		return false;
+	}
+	if (partition_entries.size() != other.partition_entries.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < partition_entries.size(); i++) {
+		if (!partition_entries[i].Equals(other.partition_entries[i])) {
+			return false;
+		}
+	}
 	if (!TableRef::Equals(table_ref, other.table_ref)) {
 		return false;
 	}
@@ -154,6 +189,10 @@ unique_ptr<QueryNode> InsertQueryNode::Copy() const {
 	result->columns = columns;
 	result->default_values = default_values;
 	result->column_order = column_order;
+	result->overwrite = overwrite;
+	for (auto &entry : partition_entries) {
+		result->partition_entries.push_back(entry.Copy());
+	}
 	if (select_statement) {
 		result->select_statement = unique_ptr_cast<SQLStatement, SelectStatement>(select_statement->Copy());
 	}

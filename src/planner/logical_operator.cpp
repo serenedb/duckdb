@@ -8,6 +8,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/main/config.hpp"
@@ -143,6 +144,7 @@ bool LogicalOperator::HasLocalSideEffects() const {
 }
 
 bool LogicalOperator::HasSideEffects() const {
+	StackDepth::Check();
 	if (HasLocalSideEffects()) {
 		return true;
 	}
@@ -188,6 +190,7 @@ bool LogicalOperator::CTEContainsDML() const {
 }
 
 bool LogicalOperator::HasVolatileExpressions() const {
+	StackDepth::Check();
 	bool is_volatile = false;
 	LogicalOperatorVisitor::EnumerateExpressions(*this, [&](const unique_ptr<Expression> *expression) {
 		if ((*expression)->IsVolatile()) {
@@ -206,6 +209,7 @@ bool LogicalOperator::HasVolatileExpressions() const {
 }
 
 void LogicalOperator::ResolveOperatorTypes() {
+	StackDepth::Check();
 	// first resolve child types
 	for (auto &child : children) {
 		child->ResolveOperatorTypes();

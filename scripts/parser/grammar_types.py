@@ -120,8 +120,6 @@ def load_grammar_types(types_file):
             "packrat_memoized_rules",
             "rule_labels",
             "collapsible_rules",
-            "expression_depth_nesting_rules",
-            "expression_depth_chain_rules",
             "additional_transform_result_types",
         ):
             continue
@@ -230,14 +228,6 @@ def load_rule_labels(types_file, known_rules=None):
 def load_packrat_memoized_rules(types_file, known_rules=None):
     """Load packrat_memoized_rules from grammar_types.yml."""
     return load_rule_name_list(types_file, "packrat_memoized_rules", known_rules)
-
-
-def load_expression_depth_rules(types_file, known_rules=None):
-    """Load expression_depth_nesting_rules and expression_depth_chain_rules from grammar_types.yml."""
-    return (
-        load_rule_name_list(types_file, "expression_depth_nesting_rules", known_rules),
-        load_rule_name_list(types_file, "expression_depth_chain_rules", known_rules),
-    )
 
 
 def load_collapsible_rules(types_file, known_rules=None):

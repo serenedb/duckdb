@@ -53,8 +53,6 @@ std::string_view StatementTypeToString(StatementType type) {
 		return "SET";
 	case StatementType::LOAD_STATEMENT:
 		return "LOAD";
-	case StatementType::EXTENSION_STATEMENT:
-		return "EXTENSION";
 	case StatementType::LOGICAL_PLAN_STATEMENT:
 		return "LOGICAL_PLAN";
 	case StatementType::ATTACH_STATEMENT:

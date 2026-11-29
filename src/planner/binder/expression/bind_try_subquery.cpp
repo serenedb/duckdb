@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
@@ -101,6 +102,7 @@ static unique_ptr<Expression> OrErrorFlags(unique_ptr<Expression> gate, unique_p
 //! Find the aggregate node of the TRY select node by its recorded table index. The search traverses
 //! joins that subquery flattening may have inserted between the select list and the aggregate.
 static optional_ptr<LogicalAggregate> FindAggregateOperator(LogicalOperator &op, TableIndex aggregate_index) {
+	StackDepth::Check();
 	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		auto &aggr = op.Cast<LogicalAggregate>();
 		if (aggr.aggregate_index == aggregate_index) {

@@ -1,3 +1,4 @@
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/query_node/merge_query_node.hpp"
@@ -184,6 +185,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 }
 
 static bool ContainsOperator(LogicalOperator &op, LogicalOperator &target) {
+	StackDepth::Check();
 	if (RefersToSameObject(op, target)) {
 		return true;
 	}
@@ -198,6 +200,7 @@ static bool ContainsOperator(LogicalOperator &op, LogicalOperator &target) {
 //! Finds the join between the source and the target, subqueries in the join condition add other joins on top of it
 static optional_ptr<LogicalOperator> FindMergeJoin(LogicalOperator &op, LogicalOperator &source,
                                                    LogicalOperator &target, idx_t &source_idx) {
+	StackDepth::Check();
 	if (op.children.size() == 2) {
 		for (idx_t child_idx = 0; child_idx < 2; child_idx++) {
 			if (ContainsOperator(*op.children[child_idx], source) &&

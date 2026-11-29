@@ -155,7 +155,7 @@ inline auto Convert(const duckdb_v2_interval_t *value) -> interval_t {
 	return Convert(*value);
 }
 
-// The V2 enum surfaces core's StatementType under the same numeric values; every spec member is pinned, and the count
+// The V2 enum surfaces core's StatementType under the same numeric values; every core member is pinned, and the count
 // pins the highest one - appending a member in core fails to compile until the v2 spec mirrors it.
 #define DUCKDB_V2_ASSERT_STATEMENT_TYPE(member)                                                                        \
 	static_assert(static_cast<uint8_t>(StatementType::member##_STATEMENT) == DUCKDB_V2_STATEMENT_TYPE_##member,        \
@@ -183,7 +183,6 @@ DUCKDB_V2_ASSERT_STATEMENT_TYPE(CALL);
 DUCKDB_V2_ASSERT_STATEMENT_TYPE(SET);
 DUCKDB_V2_ASSERT_STATEMENT_TYPE(LOAD);
 DUCKDB_V2_ASSERT_STATEMENT_TYPE(RELATION);
-DUCKDB_V2_ASSERT_STATEMENT_TYPE(EXTENSION);
 DUCKDB_V2_ASSERT_STATEMENT_TYPE(LOGICAL_PLAN);
 DUCKDB_V2_ASSERT_STATEMENT_TYPE(ATTACH);
 DUCKDB_V2_ASSERT_STATEMENT_TYPE(DETACH);

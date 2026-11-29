@@ -1,5 +1,5 @@
 # name: test/sql/select/test_select_into.test
-# description: Select INTO
+# description: SELECT ... INTO creates a table from its query
 # group: [select]
 
 statement ok
@@ -8,8 +8,352 @@ CREATE TABLE t (t TEXT);
 statement ok
 INSERT INTO t VALUES ('foo'), ('bar'), ('baz');
 
-# unsupported
-statement error
+statement ok
 SELECT * INTO t2 FROM t WHERE t LIKE 'b%';
+
+query I
+SELECT * FROM t2 ORDER BY t
 ----
-<REGEX>:(.*SELECT INTO not supported.*|.*syntax error at or near "INTO".*)
+bar
+baz
+
+statement ok
+SELECT t AS a INTO main.ordered FROM t ORDER BY t LIMIT 1
+
+query I
+SELECT * FROM main.ordered ORDER BY ALL
+----
+bar
+
+statement ok
+FROM t SELECT upper(t) AS a INTO from_first
+
+query I
+SELECT * FROM from_first ORDER BY ALL
+----
+BAR
+BAZ
+FOO
+
+# a WITH clause in front of it is the query's
+statement ok
+WITH x AS (SELECT 42 AS a) SELECT a INTO from_with FROM x
+
+query I
+SELECT * FROM from_with ORDER BY ALL
+----
+42
+
+# the table is named in the first SELECT of a set operation, and gets the whole result
+statement ok
+SELECT 1 AS a INTO from_union UNION ALL SELECT 2 UNION ALL SELECT 3
+
+query I
+SELECT * FROM from_union ORDER BY ALL
+----
+1
+2
+3
+
+statement ok
+SELECT 1 AS a INTO from_except EXCEPT SELECT 1
+
+query I
+SELECT * FROM from_except ORDER BY ALL
+----
+
+statement ok
+SELECT 1 AS a INTO from_intersect INTERSECT SELECT 1 UNION ALL SELECT 5
+
+query I
+SELECT * FROM from_intersect ORDER BY ALL
+----
+1
+5
+
+statement ok
+(SELECT 1 AS a INTO from_parentheses) UNION ALL SELECT 2
+
+query I
+SELECT * FROM from_parentheses ORDER BY ALL
+----
+1
+2
+
+statement ok
+((WITH x AS (SELECT 1 AS a) SELECT a INTO from_nested FROM x) UNION ALL SELECT 2 ORDER BY a DESC LIMIT 1) UNION ALL SELECT 3
+
+query I
+SELECT * FROM from_nested ORDER BY ALL
+----
+2
+3
+
+statement error
+SELECT 'x' AS a INTO t2
+----
+already exists
+
+# EXPLAIN shows how the table is created
+query II
+EXPLAIN SELECT 1 AS a INTO explained UNION ALL SELECT 2
+----
+physical_plan	<REGEX>:.*CREATE_TABLE_AS.*
+
+statement error
+SELECT * FROM explained
+----
+Table with name explained does not exist
+
+statement ok
+EXPLAIN ANALYZE SELECT 1 AS a INTO analyzed
+
+query I
+SELECT * FROM analyzed
+----
+1
+
+# no other query creates a table
+statement error
+CREATE TABLE refused AS SELECT 1 AS a INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+CREATE TABLE refused AS (SELECT 1 AS a INTO misplaced) UNION ALL SELECT 2
+----
+SELECT ... INTO is not allowed here
+
+statement error
+INSERT INTO t SELECT 'x' INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+INSERT OVERWRITE t SELECT 'x' INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+INSERT INTO t WITH x AS (SELECT 'x' AS a) SELECT a INTO misplaced FROM x
+----
+SELECT ... INTO is not allowed here
+
+statement error
+EXPLAIN CREATE TABLE refused AS SELECT 1 AS a INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+EXPLAIN INSERT INTO t SELECT 'x' INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+PREPARE refused AS SELECT 1 AS a INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+CREATE MACRO refused() AS TABLE SELECT 1 AS a INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+CREATE TYPE refused AS ENUM (SELECT 'x' INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+DESCRIBE SELECT 1 AS a INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SUMMARIZE SELECT 1 AS a INTO misplaced
+----
+SELECT ... INTO is not allowed here
+
+# nor does a WITH query
+statement error
+WITH x AS (SELECT 1 AS a INTO misplaced) SELECT a FROM x
+----
+SELECT ... INTO is not allowed here
+
+statement error
+WITH x AS (SELECT 1 AS a INTO misplaced) SELECT a INTO refused FROM x
+----
+SELECT ... INTO is not allowed here
+
+statement error
+WITH x AS MATERIALIZED (SELECT 1 AS a), y AS (SELECT a INTO misplaced FROM x) SELECT a FROM y
+----
+SELECT ... INTO is not allowed here
+
+statement error
+WITH RECURSIVE x AS (SELECT 1 AS a INTO misplaced UNION ALL SELECT a + 1 FROM x WHERE a < 3) SELECT a FROM x
+----
+SELECT ... INTO is not allowed here
+
+statement error
+WITH x AS (SELECT 'x' AS a INTO misplaced) INSERT INTO t SELECT a FROM x
+----
+SELECT ... INTO is not allowed here
+
+statement error
+EXPLAIN WITH x AS (SELECT 1 AS a INTO misplaced) SELECT a FROM x
+----
+SELECT ... INTO is not allowed here
+
+# nor a subquery
+statement error
+SELECT * FROM (SELECT 1 AS a INTO misplaced) s
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT a INTO refused FROM (SELECT 1 AS a INTO misplaced) s
+----
+SELECT ... INTO is not allowed here
+
+statement error
+FROM (SELECT 1 AS a INTO misplaced) s SELECT a INTO refused
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT (SELECT 1 INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT (SELECT 1 INTO misplaced) AS a INTO refused
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT ARRAY(SELECT 1 INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT 1 WHERE EXISTS (SELECT 1 INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT 1 WHERE 1 IN (SELECT 1 INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT 1 WHERE 1 = ANY (SELECT 1 INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT 1 ORDER BY (SELECT 1 INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+SELECT sum(1) OVER w WINDOW w AS (ORDER BY (SELECT 1 INTO misplaced))
+----
+SELECT ... INTO is not allowed here
+
+statement error
+UPDATE t SET t = (SELECT 'x' INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+DELETE FROM t WHERE t IN (SELECT 'x' INTO misplaced)
+----
+SELECT ... INTO is not allowed here
+
+statement error
+MERGE INTO t USING (SELECT 'foo' AS a INTO misplaced) s ON (t.t = s.a) WHEN MATCHED THEN DELETE
+----
+SELECT ... INTO is not allowed here
+
+statement error
+CREATE VIEW refused AS SELECT * FROM (SELECT 1 AS a INTO misplaced) s
+----
+SELECT ... INTO is not allowed here
+
+statement error
+COPY (SELECT * FROM (SELECT 1 AS a INTO misplaced) s) TO '{TEST_DIR}/select_into.csv'
+----
+SELECT ... INTO is not allowed here
+
+# the error points at the table
+statement error
+CREATE TABLE refused AS SELECT 1 AS a INTO misplaced
+----
+LINE 1: CREATE TABLE refused AS SELECT 1 AS a INTO misplaced
+                                                   ^^^^^^^^^
+
+statement error
+SELECT 1 AS a UNION SELECT 2 INTO misplaced
+----
+INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT
+
+statement error
+SELECT 1 AS a INTO refused EXCEPT SELECT 2 INTO misplaced
+----
+INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT
+
+statement error
+SELECT 1 AS a INTERSECT (SELECT 2 INTO misplaced)
+----
+INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT
+
+statement error
+SELECT 1 AS a UNION (SELECT 2 INTO misplaced UNION SELECT 3)
+----
+INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT
+
+statement error
+VALUES (1) UNION ALL SELECT 2 INTO misplaced
+----
+INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT
+
+statement error
+CREATE VIEW refused AS SELECT 1 AS a UNION SELECT 2 INTO misplaced
+----
+INTO is only allowed on first SELECT of UNION/INTERSECT/EXCEPT
+
+statement error
+SELECT 1 AS a UNION SELECT 2 INTO misplaced
+----
+LINE 1: SELECT 1 AS a UNION SELECT 2 INTO misplaced
+                                          ^^^^^^^^^
+
+statement error
+CREATE VIEW refused AS SELECT 1 AS a INTO misplaced
+----
+views must not contain SELECT INTO
+
+statement error
+CREATE OR REPLACE VIEW refused(a) AS (SELECT 1 INTO misplaced) UNION ALL SELECT 2
+----
+views must not contain SELECT INTO
+
+statement error
+CREATE RECURSIVE VIEW refused(a) AS SELECT 1 INTO misplaced UNION ALL SELECT a + 1 FROM refused WHERE a < 3
+----
+views must not contain SELECT INTO
+
+statement error
+COPY (SELECT 1 AS a INTO misplaced) TO '{TEST_DIR}/select_into.csv'
+----
+COPY (SELECT INTO) is not supported
+
+query I
+SELECT table_name FROM information_schema.tables WHERE table_name IN ('refused', 'misplaced')
+----
+
+query I
+SELECT count(*) FROM t
+----
+3

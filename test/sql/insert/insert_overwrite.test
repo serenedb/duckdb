@@ -1,0 +1,160 @@
+# name: test/sql/insert/insert_overwrite.test
+# description: INSERT OVERWRITE never runs on a catalog that does not support it
+# group: [insert]
+
+statement ok
+CREATE TABLE t(a INTEGER, p INTEGER)
+
+statement ok
+CREATE TABLE log(a INTEGER)
+
+statement ok
+INSERT INTO t VALUES (1, 1)
+
+foreach verification none copy_statement reparse_statement serialize_statement
+
+statement ok
+SET debug_verify_statement='{verification}'
+
+statement error
+INSERT OVERWRITE t VALUES (2, 2)
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+INSERT OVERWRITE TABLE t SELECT 2, 2
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+INSERT OVERWRITE t PARTITION (p = 1 + 1) SELECT 2
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+INSERT OVERWRITE t PARTITION (p) (p, a) VALUES (2, 2)
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+INSERT OVERWRITE t PARTITION (p = 2, a) BY NAME SELECT 2 AS a
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+WITH src AS (SELECT 2 AS a) INSERT OVERWRITE t SELECT a, a FROM src
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+EXPLAIN INSERT OVERWRITE t VALUES (2, 2)
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement error
+PREPARE overwrite_t AS INSERT OVERWRITE t PARTITION (p = $1) VALUES ($2)
+----
+INSERT OVERWRITE is not supported for tables of database
+
+endloop
+
+statement ok
+RESET debug_verify_statement
+
+# its triggers don't run either
+statement ok
+CREATE TRIGGER log_statement AFTER INSERT ON t FOR EACH STATEMENT INSERT INTO log VALUES (1)
+
+statement error
+INSERT OVERWRITE t VALUES (2, 2)
+----
+INSERT OVERWRITE is not supported for tables of database
+
+statement ok
+DROP TRIGGER log_statement ON t
+
+statement ok
+CREATE TRIGGER log_row AFTER INSERT ON t FOR EACH ROW INSERT INTO log VALUES (NEW.a)
+
+statement error
+INSERT OVERWRITE t VALUES (2, 2)
+----
+INSERT OVERWRITE is not supported for tables of database
+
+query II
+SELECT * FROM t
+----
+1	1
+
+query I
+SELECT count(*) FROM log
+----
+0
+
+statement error
+INSERT OVERWRITE missing VALUES (2, 2)
+----
+Table with name missing does not exist
+
+statement error
+INSERT OVERWRITE t DEFAULT VALUES
+----
+INSERT OVERWRITE needs a query, DEFAULT VALUES is not supported
+
+statement error
+INSERT OVERWRITE t PARTITION (p = 1, "P") VALUES (2)
+----
+PARTITION clause names column "P" more than once
+
+statement error
+INSERT OVERWRITE t PARTITION () VALUES (2, 2)
+----
+syntax error at or near ")"
+
+# only the top level statement overwrites
+statement error
+WITH written AS (INSERT OVERWRITE t VALUES (2, 2)) SELECT 1
+----
+INSERT OVERWRITE cannot be used in a WITH clause
+
+statement error
+CREATE TRIGGER overwrite_log AFTER INSERT ON t FOR EACH STATEMENT INSERT OVERWRITE log VALUES (1)
+----
+syntax error at or near "OVERWRITE"
+
+statement error
+INSERT OVERWRITE t VALUES (2, 2) RETURNING a
+----
+syntax error at or near "RETURNING"
+
+statement error
+INSERT OVERWRITE t VALUES (2, 2) ON CONFLICT DO NOTHING
+----
+syntax error at or near "ON"
+
+statement error
+INSERT OR REPLACE OVERWRITE t VALUES (2, 2)
+----
+syntax error at or near "OVERWRITE"
+
+statement error
+INSERT OVERWRITE t AS target VALUES (2, 2)
+----
+syntax error at or near "AS"
+
+# the word is no keyword
+statement ok
+CREATE TABLE overwrite(overwrite INTEGER)
+
+statement ok
+INSERT INTO overwrite(overwrite) VALUES (3)
+
+query I
+SELECT overwrite.overwrite AS overwrite FROM overwrite overwrite
+----
+3
+
+statement error
+INSERT OVERWRITE overwrite(overwrite) VALUES (4)
+----
+INSERT OVERWRITE is not supported for tables of database

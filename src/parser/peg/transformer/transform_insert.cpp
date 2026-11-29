@@ -57,6 +57,56 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformInsertStatement(
 	return std::move(result);
 }
 
+unique_ptr<SQLStatement> PEGTransformerFactory::TransformInsertOverwriteStatement(
+    PEGTransformer &transformer, optional<CommonTableExpressionMap> with_clause, const bool &has_result,
+    unique_ptr<BaseTableRef> base_table_name, optional<vector<InsertPartitionEntry>> insert_partition_clause,
+    const optional<InsertColumnOrder> &by_name_or_position, const optional<vector<string>> &insert_column_list,
+    InsertValues insert_values) {
+	if (insert_values.default_values) {
+		throw ParserException("INSERT OVERWRITE needs a query, DEFAULT VALUES is not supported");
+	}
+	auto result = make_uniq<InsertStatement>();
+	auto &node = *result->node;
+	node.overwrite = true;
+	if (with_clause) {
+		node.cte_map = std::move(*with_clause);
+	}
+	node.qualified_name = base_table_name->GetQualifiedName();
+	if (insert_partition_clause) {
+		node.partition_entries = std::move(*insert_partition_clause);
+	}
+	node.column_order = by_name_or_position.value_or(InsertColumnOrder::INSERT_BY_POSITION);
+	if (insert_column_list) {
+		node.columns = StringsToIdentifiers(*insert_column_list);
+	}
+	node.select_statement = std::move(insert_values.select_statement);
+	return std::move(result);
+}
+
+vector<InsertPartitionEntry>
+PEGTransformerFactory::TransformInsertPartitionClause(PEGTransformer &transformer,
+                                                      vector<InsertPartitionEntry> insert_partition_entry) {
+	identifier_set_t columns;
+	for (auto &entry : insert_partition_entry) {
+		if (!columns.insert(entry.column).second) {
+			throw ParserException("PARTITION clause names column \"%s\" more than once",
+			                      entry.column.GetIdentifierName());
+		}
+	}
+	return insert_partition_entry;
+}
+
+InsertPartitionEntry
+PEGTransformerFactory::TransformInsertPartitionEntry(PEGTransformer &transformer, const Identifier &col_id,
+                                                     optional<unique_ptr<ParsedExpression>> insert_partition_value) {
+	InsertPartitionEntry result;
+	result.column = col_id;
+	if (insert_partition_value) {
+		result.value = std::move(*insert_partition_value);
+	}
+	return result;
+}
+
 OnConflictAction PEGTransformerFactory::TransformInsertOrReplace(PEGTransformer &transformer) {
 	return OnConflictAction::REPLACE;
 }

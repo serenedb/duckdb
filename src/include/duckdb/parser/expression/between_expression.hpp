@@ -18,12 +18,13 @@ public:
 
 public:
 	DUCKDB_API BetweenExpression(unique_ptr<ParsedExpression> input, unique_ptr<ParsedExpression> lower,
-	                             unique_ptr<ParsedExpression> upper);
+	                             unique_ptr<ParsedExpression> upper, bool symmetric = false);
 
 public:
 	string ToString() const override;
 
 	bool Equals(const ParsedExpression &other) const override;
+	hash_t NodeHash() const override;
 
 	unique_ptr<ParsedExpression> Copy() const override;
 
@@ -48,11 +49,15 @@ public:
 	unique_ptr<ParsedExpression> &UpperBoundMutable() {
 		return upper;
 	}
+	bool IsSymmetric() const {
+		return symmetric;
+	}
 
 public:
 	template <class T>
-	static string ToString(const T &input, const T &lower, const T &upper) {
-		return "(" + input.ToString() + " BETWEEN " + lower.ToString() + " AND " + upper.ToString() + ")";
+	static string ToString(const T &input, const T &lower, const T &upper, bool symmetric = false) {
+		return "(" + input.ToString() + (symmetric ? " BETWEEN SYMMETRIC " : " BETWEEN ") + lower.ToString() + " AND " +
+		       upper.ToString() + ")";
 	}
 
 private:
@@ -62,5 +67,6 @@ private:
 	unique_ptr<ParsedExpression> input;
 	unique_ptr<ParsedExpression> lower;
 	unique_ptr<ParsedExpression> upper;
+	bool symmetric;
 };
 } // namespace duckdb

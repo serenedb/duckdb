@@ -1,0 +1,16 @@
+# name: test/sql/parser/operator_after_colon.test
+# description: := ends before an operator that follows it
+# group: [parser]
+
+query I
+SELECT struct_pack(a:=@b, c:=~1, d:=-b, e:=+b) FROM (SELECT -5 AS b)
+----
+{'a': 5, 'c': -2, 'd': 5, 'e': -5}
+
+statement ok
+CREATE MACRO difference(x, y := 0) AS x - y
+
+query I
+SELECT difference(1, y:=@b) FROM (SELECT -5 AS b)
+----
+-4

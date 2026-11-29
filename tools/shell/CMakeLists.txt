@@ -18,7 +18,7 @@ else()
       shell_command_line_option.cpp
       shell_copy.cpp
       shell_extension.cpp
-      shell_grammar_extension.cpp
+      shell_grammar.cpp
       shell.cpp
       shell_helpers.cpp
       shell_docs.cpp

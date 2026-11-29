@@ -1,0 +1,180 @@
+# name: test/sql/peg_parser/transformer/pattern_any_all.test
+# description: LIKE, ILIKE and the regular expression operators with ANY, SOME and ALL
+# group: [transformer]
+
+statement ok
+PRAGMA enable_verification
+
+query IIIIII
+SELECT 'abc' LIKE ANY (ARRAY['x%', 'a%']), 'abc' LIKE SOME (ARRAY['x%', 'y%']), 'abc' LIKE ALL (ARRAY['a%', '%c']), 'abc' LIKE ALL (ARRAY['a%', 'x%']), 'ABC' ILIKE ANY (ARRAY['x%', 'a%']), 'ABC' ILIKE ALL (ARRAY['a%', 'x%'])
+----
+true	false	true	false	true	false
+
+query IIIIII
+SELECT 'abc' NOT LIKE ANY (ARRAY['a%', 'x%']), 'abc' NOT LIKE ANY (ARRAY['a%', '%c']), 'abc' NOT LIKE ALL (ARRAY['x%', 'y%']), 'abc' NOT LIKE ALL (ARRAY['a%', 'x%']), 'ABC' NOT ILIKE SOME (ARRAY['x%', 'a%']), 'ABC' NOT ILIKE ALL (ARRAY['x%', 'a%'])
+----
+true	false	true	false	true	false
+
+query IIII
+SELECT NOT 'abc' LIKE ANY (ARRAY['a%']), NOT 'abc' NOT LIKE ANY (ARRAY['a%']), 'abc' LIKE ANY (ARRAY['a%']) AND false, 'a' || 'bc' LIKE ANY (ARRAY['a' || '%'])
+----
+false	true	false	true
+
+# a NULL element is an unknown match
+query IIII
+SELECT 'a' ~~ ANY (ARRAY['b', NULL]), 'a' ~~ ANY (ARRAY[NULL, 'a']), 'a' ~~ ALL (ARRAY['a', NULL]), 'a' ~~ ALL (ARRAY[NULL, 'b'])
+----
+NULL	true	NULL	false
+
+query IIII
+SELECT 'a' !~~ ANY (ARRAY['a', NULL]), 'a' !~~* ANY (ARRAY[NULL, 'B']), 'a' !~~ ALL (ARRAY['b', NULL]), 'a' !~~* ALL (ARRAY[NULL, 'A'])
+----
+NULL	true	NULL	false
+
+query IIII
+SELECT 'a' ~ ANY (ARRAY['b', NULL]), 'a' ~* ANY (ARRAY[NULL, 'A']), 'a' !~ ALL (ARRAY['b', NULL]), 'a' !~* ALL (ARRAY[NULL, 'A'])
+----
+NULL	true	NULL	false
+
+# so is every match of a NULL left side, unless there is none
+query IIIIII
+SELECT NULL LIKE ANY (ARRAY['a']), NULL NOT LIKE ALL (ARRAY['a']), NULL ~ ANY (ARRAY['a']), NULL LIKE ANY (ARRAY[]::VARCHAR[]), NULL LIKE ALL (ARRAY[]::VARCHAR[]), NULL ~ ALL (ARRAY[]::VARCHAR[])
+----
+NULL	NULL	NULL	false	true	true
+
+query IIIIII
+SELECT 'a' LIKE ANY (ARRAY[]::VARCHAR[]), 'a' NOT LIKE ANY (ARRAY[]::VARCHAR[]), 'a' LIKE ALL (ARRAY[]::VARCHAR[]), 'a' NOT ILIKE ALL (ARRAY[]::VARCHAR[]), 'a' ~ ANY (ARRAY[]::VARCHAR[]), 'a' !~* ALL (ARRAY[]::VARCHAR[])
+----
+false	false	true	true	false	true
+
+# a NULL array is NULL
+query IIIIII
+SELECT 'a' LIKE ANY (NULL), 'a' LIKE ALL (NULL), 'a' LIKE ANY (NULL::VARCHAR[]), 'a' NOT LIKE ALL (NULL::VARCHAR[]), 'a' ~ ANY (NULL), 'a' !~* ALL (NULL::VARCHAR[])
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+query IIII
+SELECT 'abc' LIKE ANY ('{x%,a%}'), 'abc' LIKE ALL ('{x%,a%}'), 'abc' ~ ANY ('{x,b}'), 'abc' NOT LIKE ALL ('{}')
+----
+true	false	true	true
+
+# the names of the columns don't matter
+statement ok
+CREATE TABLE users(id INTEGER, name VARCHAR, v VARCHAR, __pattern VARCHAR, __text VARCHAR, __result BOOLEAN)
+
+statement ok
+INSERT INTO users VALUES (1, 'alice', 'a%', 'a%', 'a', true), (2, 'bob', 'a%', 'b%', 'b', false), (3, NULL, 'a%', 'a%', 'a', NULL)
+
+query I
+SELECT id FROM users WHERE name !~~ ALL (ARRAY['a%'])
+----
+2
+
+query I
+SELECT id FROM users WHERE name LIKE ANY (ARRAY['a%', 'b%']) ORDER BY id
+----
+1
+2
+
+query IIIII
+SELECT id, name LIKE ANY (ARRAY[v]), name LIKE ANY (ARRAY[__pattern]), name LIKE ALL (ARRAY[__text || '%']), name ~ ANY (ARRAY[__pattern, '^' || __text]) FROM users ORDER BY id
+----
+1	true	true	true	true
+2	false	true	true	true
+3	NULL	NULL	NULL	NULL
+
+query IIII
+SELECT id, v LIKE ANY (ARRAY['a%']), __pattern LIKE ANY (ARRAY['b%']), __result::VARCHAR LIKE ALL (ARRAY['t%']) FROM users ORDER BY id
+----
+1	true	false	true
+2	true	true	false
+3	true	false	NULL
+
+query I
+SELECT list_transform(['ab', 'bc'], lambda __text: __text LIKE ANY (ARRAY['a%']))
+----
+[true, false]
+
+statement ok
+CREATE MACRO starts_with_any(__text, __patterns) AS __text LIKE ANY (__patterns)
+
+query II
+SELECT id, starts_with_any(name, ['b%']) FROM users ORDER BY id
+----
+1	false
+2	true
+3	NULL
+
+# the left side can be any expression
+query I
+SELECT (SELECT name FROM users WHERE id = 1) LIKE ANY (ARRAY['a%'])
+----
+true
+
+query II
+SELECT id, (SELECT max(i.name) FROM users i WHERE i.id = o.id) NOT LIKE ALL (ARRAY['b%']) FROM users o ORDER BY id
+----
+1	true
+2	false
+3	NULL
+
+query II
+SELECT max(name) LIKE ANY (ARRAY['b%']), min(name) ~ ALL (ARRAY['^b', 'b$']) FROM users
+----
+true	false
+
+query I
+SELECT v FROM users GROUP BY v HAVING max(name) ILIKE ANY (ARRAY['B%'])
+----
+a%
+
+query II
+SELECT id, first_value(name) OVER (ORDER BY id) LIKE ANY (ARRAY['a%']) FROM users ORDER BY id
+----
+1	true
+2	true
+3	true
+
+# and the patterns can come from a query
+query IIII
+SELECT 'abc' LIKE ANY (SELECT p FROM (VALUES ('x%'), ('a%')) t(p)), 'abc' LIKE ALL (SELECT p FROM (VALUES ('x%'), ('a%')) t(p)), 'abc' NOT LIKE ALL (SELECT 'x%'), 'abc' ~ ANY (SELECT 'b')
+----
+true	false	true	true
+
+query IIII
+SELECT 'abc' LIKE ANY (VALUES ('x%'), (NULL)), 'abc' LIKE ALL (VALUES ('a%'), (NULL)), 'abc' LIKE ANY (SELECT 'a%' WHERE false), 'abc' LIKE ALL (SELECT 'x%' WHERE false)
+----
+NULL	NULL	false	true
+
+query I
+SELECT id FROM users o WHERE name LIKE ANY (SELECT i.v FROM users i WHERE i.id = o.id)
+----
+1
+
+statement error
+SELECT 'abc' LIKE ANY (SELECT 'a%', 'b%')
+----
+Subquery returns 2 columns - expected 1
+
+statement ok
+PREPARE matches_any AS SELECT $1 LIKE ANY ($2)
+
+query I
+EXECUTE matches_any('abc', ['x%', 'a%'])
+----
+true
+
+query I
+EXECUTE matches_any('abc', ['x%', NULL])
+----
+NULL
+
+statement ok
+CREATE VIEW matches AS SELECT id, name LIKE ANY (ARRAY['a%', '%x%']) AS any_like, name NOT ILIKE ALL (ARRAY['B%']) AS all_not_ilike, name !~* ALL (ARRAY['B']) AS all_not_regex FROM users
+
+query IIII
+SELECT * FROM matches ORDER BY id
+----
+1	true	true	true
+2	false	false	false
+3	NULL	NULL	NULL

@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/common/array.hpp"
-#include "duckdb/common/once_flag.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/peg/keyword_helper.hpp"
 #include "duckdb/parser/peg/token_type.hpp"
@@ -50,7 +49,7 @@ enum class StandardByteClass : uint8_t {
 
 class TokenizerBehavior {
 public:
-	explicit TokenizerBehavior(const string &sql);
+	explicit TokenizerBehavior(std::string_view sql);
 	virtual ~TokenizerBehavior() = default;
 
 public:
@@ -59,7 +58,9 @@ public:
 	virtual void PushWordToken(idx_t start, idx_t end, TokenType type, const GrammarLiteralTable &table,
 	                           LiteralInfo info);
 	virtual void OnStatementEnd(idx_t pos);
-	virtual void OnLastToken(const Tokenizer &tokenizer, TokenizeState state, string last_word, idx_t last_pos);
+	virtual void OnLastToken(const Tokenizer &tokenizer, TokenizeState state, std::string_view last_word,
+	                         idx_t last_pos);
+	virtual void OnInvalidPrefixedInteger(idx_t start, idx_t end);
 
 	//! Sentinel appended at the end of the token vector on a clean exit. Override to return
 	//! `END_OF_INPUT_AUTOCOMPLETE` for autocomplete behavior. Dirty exits (unterminated comment /
@@ -72,7 +73,7 @@ protected:
 	//! Append the token of a non-empty input range, with what precedes it
 	MatcherToken &EmplaceToken(idx_t start, idx_t end, TokenType type, bool unterminated = false) {
 		D_ASSERT(start < end);
-		tokens.emplace_back(sql.data() + start, end - start, start, type, unterminated);
+		tokens.emplace_back(sql.substr(start, end - start), start, type, unterminated);
 		auto &token = tokens.back();
 		MarkPrecedingTrivia(token);
 		return token;
@@ -85,7 +86,7 @@ private:
 			return;
 		}
 		auto &previous_token = tokens[tokens.size() - 2];
-		auto previous_token_end = previous_token.offset + previous_token.length;
+		auto previous_token_end = previous_token.offset + previous_token.text.size();
 		if (has_block_comment && last_block_comment_position >= previous_token_end &&
 		    last_block_comment_position < token.offset) {
 			token.preceded_by_block_comment = true;
@@ -99,7 +100,7 @@ private:
 	}
 
 public:
-	const string &sql;
+	std::string_view sql;
 	vector<MatcherToken> tokens;
 	bool has_block_comment = false;
 	idx_t last_block_comment_position = 0;
@@ -107,20 +108,24 @@ public:
 
 class Tokenizer {
 public:
-	virtual ~Tokenizer() = default;
 	explicit Tokenizer(const PEGKeywordHelper &keyword_helper);
 
 public:
 	//! Tokenize the behavior's input and return whether autocomplete can be offered.
-	virtual bool TokenizeInput(TokenizerBehavior &behavior) const;
+	bool TokenizeInput(TokenizerBehavior &behavior) const;
 
 protected:
-	virtual bool BackslashEscapesStringLiterals() const;
-	virtual bool IsQuotedIdentifierDelimiter(char character) const;
-	virtual void PushOperatorToken(TokenizerBehavior &behavior, idx_t start, idx_t end) const;
+	static bool BackslashEscapesStringLiterals() {
+		return false;
+	}
+	//! double quotes are the SQL standard delimiter; backticks are accepted as an alternative
+	//! (as in several other SQL dialects), with the same doubling rule for escaping the delimiter
+	static bool IsQuotedIdentifierDelimiter(char character) {
+		return character == '"' || character == '`';
+	}
+	void PushOperatorToken(TokenizerBehavior &behavior, idx_t start, idx_t end) const;
 	void PushWordToken(TokenizerBehavior &behavior, idx_t start, idx_t end) const;
-	virtual void HandleLastToken(TokenizerBehavior &behavior, TokenizeState state, const string &sql,
-	                             idx_t last_pos) const;
+	void HandleLastToken(TokenizerBehavior &behavior, TokenizeState state, std::string_view sql, idx_t last_pos) const;
 
 private:
 	//! Core tokenization loop. Returns true on a clean exit, false if the input ended inside an
@@ -128,7 +133,8 @@ private:
 	//! `TokenizeInput()` is the one that appends `GetTerminator()` (clean) or `END_OF_INPUT`
 	//! (dirty) based on the return value.
 	bool TokenizeInputInternal(TokenizerBehavior &behavior) const;
-	bool IsCompoundColonToken(const string &sql, idx_t pos, idx_t &token_length) const;
+	bool IsCompoundColonToken(std::string_view sql, idx_t pos, idx_t &token_length) const;
+	static bool IsHashOperatorToken(std::string_view sql, idx_t pos, idx_t &token_length);
 	//! Scan the word starting at position i and push it, or enter the KEYWORD state when the input ends in it
 	void TokenizeWord(TokenizerBehavior &behavior, const bool *is_word, idx_t &i, idx_t &last_pos,
 	                  TokenizeState &state) const;
@@ -139,8 +145,7 @@ private:
 		//! The token class of the operator token that consists of the byte alone
 		array<uint8_t, 256> operator_token_classes;
 	};
-	//! Built on first use, since the quoted identifier delimiters are a virtual property of the tokenizer
-	const ByteTables &GetByteTables() const;
+	static const ByteTables &GetByteTables();
 	//! Push an operator token of one byte with its literal info
 	void PushSingleByteOperator(TokenizerBehavior &behavior, const ByteTables &byte_tables,
 	                            const GrammarLiteralTable &table, idx_t byte_position, idx_t offset) const;
@@ -150,6 +155,23 @@ public:
 	static bool CharacterIsInitialNumber(char c);
 	static bool CharacterIsNumber(char c);
 	static bool CharacterIsScientific(char c);
+	static bool CharacterIsIntegerPrefix(char c) {
+		switch (c) {
+		case 'x':
+		case 'X':
+		case 'o':
+		case 'O':
+		case 'b':
+		case 'B':
+			return true;
+		default:
+			return false;
+		}
+	}
+	static bool CharacterIsIdentifierPart(char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '$' || static_cast<uint8_t>(c) >= 0x80;
+	}
+	static idx_t PrefixedIntegerLength(std::string_view text);
 	static bool CharacterIsControlFlow(char c);
 	static bool CharacterIsKeyword(char c);
 	static bool CharacterIsOperator(char c);
@@ -160,10 +182,6 @@ public:
 
 public:
 	const PEGKeywordHelper &keyword_helper;
-
-private:
-	mutable OnceFlag byte_tables_once;
-	mutable ByteTables byte_tables;
 };
 
 } // namespace duckdb

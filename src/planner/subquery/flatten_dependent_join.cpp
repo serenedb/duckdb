@@ -1,4 +1,5 @@
 #include "duckdb/planner/subquery/flatten_dependent_join.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/subquery/delim_join_cte_rewriter.hpp"
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
@@ -26,6 +27,7 @@
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
 
 #include <algorithm>
+#include <ranges>
 
 namespace duckdb {
 
@@ -345,6 +347,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::DecorrelateSubtree(
 FlattenDependentJoins::UnnestingState
 FlattenDependentJoins::DecorrelateSubtreeInternal(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
                                                   vector<ColumnBinding> state) {
+	StackDepth::Check();
 	if (plan->type == LogicalOperatorType::LOGICAL_DEPENDENT_JOIN) {
 		auto &op = plan->Cast<LogicalDependentJoin>();
 		DependentJoinOutput output;
@@ -596,23 +599,19 @@ void FlattenDependentJoins::AddCTERefJoinConditions(LogicalComparisonJoin &join,
 
 void FlattenDependentJoins::AddCorrelatedJoinConditions(LogicalJoin &join, const vector<ColumnBinding> &left_state,
                                                         const vector<ColumnBinding> &right_state) const {
+	vector<JoinCondition> conditions;
 	for (idx_t i = 0; i < correlated_columns.size(); i++) {
-		auto left = make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, left_state[i]);
-		auto right = make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, right_state[i]);
-
-		if (join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-		    join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
-			auto &comp_join = join.Cast<LogicalComparisonJoin>();
-			JoinCondition cond(std::move(left), std::move(right), ExpressionType::COMPARE_NOT_DISTINCT_FROM);
-			comp_join.conditions.push_back(std::move(cond));
-		} else {
-			auto &logical_any_join = join.Cast<LogicalAnyJoin>();
-			auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_NOT_DISTINCT_FROM,
-			                                                    std::move(left), std::move(right));
-			auto conjunction = make_uniq<BoundConjunctionExpression>(
-			    ExpressionType::CONJUNCTION_AND, std::move(comparison), std::move(logical_any_join.condition));
-			logical_any_join.condition = std::move(conjunction);
-		}
+		conditions.emplace_back(make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, left_state[i]),
+		                        make_uniq<BoundColumnRefExpression>(correlated_columns[i].type, right_state[i]),
+		                        ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	}
+	if (join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	    join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+		join.Cast<LogicalComparisonJoin>().conditions.append_range(conditions | std::views::as_rvalue);
+	} else {
+		auto &any_join = join.Cast<LogicalAnyJoin>();
+		conditions.emplace_back(std::move(any_join.condition));
+		any_join.condition = JoinCondition::CreateExpression(std::move(conditions));
 	}
 }
 
@@ -1700,6 +1699,7 @@ bool FlattenDependentJoins::VerifyUnnestingState(LogicalOperator &plan, const Un
 FlattenDependentJoins::UnnestingState
 FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator> &plan, bool propagate_null_values,
                                                       vector<ColumnBinding> state) {
+	StackDepth::Check();
 	if (!RequiresDomain(*plan)) {
 		if (plan->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			return PushDownCTERef(plan);
