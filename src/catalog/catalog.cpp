@@ -2092,7 +2092,7 @@ optional_ptr<DependencyManager> Catalog::GetDependencyManager() {
 }
 
 void Catalog::ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
-                           const std::function<void(CatalogEntry &)> &callback) {
+                           absl::FunctionRef<void(CatalogEntry &)> callback) {
 }
 
 void Catalog::ScanIndexes(ClientContext &context, const TableCatalogEntry &table,

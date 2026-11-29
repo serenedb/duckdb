@@ -20,6 +20,8 @@
 
 #include <absl/algorithm/container.h>
 
+#include <ranges>
+
 namespace duckdb {
 
 void Binder::ExpandStoredGeneratedExpression(unique_ptr<ParsedExpression> &expr, TableCatalogEntry &table) {
@@ -48,7 +50,7 @@ void Binder::ExpandStoredGeneratedExpression(
 }
 
 void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &root, UpdateSetInfo &set_info,
-                           TableCatalogEntry &table, vector<PhysicalIndex> &columns,
+                           TableCatalogEntry &table, const RelationChecks &target, vector<PhysicalIndex> &columns,
                            const vector<unique_ptr<Expression>> &bound_defaults,
                            vector<unique_ptr<Expression>> &update_expressions,
                            vector<unique_ptr<Expression>> &projection_expressions, bool prioritize_table_when_binding) {
@@ -105,6 +107,7 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 		}
 	}
 
+	const auto assigned = columns.size();
 	for (idx_t i = 0; i < set_info.columns.size(); i++) {
 		auto &colname = set_info.columns[i];
 		auto &expr = set_info.expressions[i];
@@ -127,6 +130,10 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 		}
 		append_assignment(column, expr);
 	}
+	RequireColumns(
+	    table, target, AclMode::Update,
+	    std::views::transform(std::span<const PhysicalIndex>(columns).subspan(assigned),
+	                          [&](PhysicalIndex column) { return all_columns.GetColumn(column).Logical(); }));
 
 	if (!has_stored_generated) {
 		return;
@@ -167,13 +174,14 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 // unless there are no expressions to project, in which case it just returns 'root'
 unique_ptr<LogicalOperator> Binder::BindUpdateSet(LogicalOperator &op, unique_ptr<LogicalOperator> root,
                                                   UpdateSetInfo &set_info, TableCatalogEntry &table,
+                                                  const RelationChecks &target,
                                                   const vector<unique_ptr<Expression>> &bound_defaults,
                                                   vector<PhysicalIndex> &columns, bool prioritize_table_when_binding) {
 	auto proj_index = GenerateTableIndex();
 
 	vector<unique_ptr<Expression>> projection_expressions;
-	BindUpdateSet(proj_index, root, set_info, table, columns, bound_defaults, op.expressions, projection_expressions,
-	              prioritize_table_when_binding);
+	BindUpdateSet(proj_index, root, set_info, table, target, columns, bound_defaults, op.expressions,
+	              projection_expressions, prioritize_table_when_binding);
 	if (op.type != LogicalOperatorType::LOGICAL_UPDATE && projection_expressions.empty()) {
 		return root;
 	}
@@ -323,12 +331,11 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	D_ASSERT(node.set_info);
 	D_ASSERT(node.set_info->columns.size() == node.set_info->expressions.size());
 
-	auto proj_tmp = BindUpdateSet(*update, std::move(root), *node.set_info, table, update->bound_defaults,
+	auto proj_tmp = BindUpdateSet(*update, std::move(root), *node.set_info, table, target, update->bound_defaults,
 	                              update->columns, node.prioritize_table_when_binding);
 	D_ASSERT(proj_tmp->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto proj = unique_ptr_cast<LogicalOperator, LogicalProjection>(std::move(proj_tmp));
-	RequireColumns(table, target, AclMode::Update, node.set_info->columns);
-	RequireIndexCalls(table, update->columns);
+	RequireIndexCalls(table, target, update->columns);
 
 	// bind any extra columns necessary for CHECK constraints or indexes;
 	// storage-derived decisions (index updates force delete+insert) come

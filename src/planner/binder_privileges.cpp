@@ -21,12 +21,9 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
-#include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
 #include <absl/algorithm/container.h>
@@ -83,35 +80,33 @@ void Binder::Execute(const MacroCatalogEntry &function, const MacroFunction &ove
 	    .Require(overload.is_procedure ? &procedure : nullptr);
 }
 
-static bool CallsFunctions(const IndexCatalogEntry &index) {
-	bool calls = false;
-	const auto visit = [&](const ParsedExpression &expression) {
-		ParsedExpressionIterator::VisitExpression<FunctionExpression>(
-		    expression, [&](const FunctionExpression &) { calls = true; });
-	};
-	for (auto &key : index.parsed_expressions) {
-		visit(*key);
-	}
-	if (index.where_clause) {
-		visit(*index.where_clause);
-	}
-	return calls;
-}
-
-void Binder::RequireIndexCalls(TableCatalogEntry &table, optional_ptr<const vector<PhysicalIndex>> changed) {
-	auto &role = Role();
-	if (role.is_superuser) {
+void Binder::RequireIndexCalls(TableCatalogEntry &table, const RelationChecks &checks,
+                               optional_ptr<const vector<PhysicalIndex>> changed) {
+	if (!checks.role) {
 		return;
 	}
+	auto &catalog = table.ParentCatalog();
+	auto transaction = catalog.GetCatalogTransaction(context);
 	auto &columns = table.GetColumns();
 	const auto changes = [&](column_t column) {
 		return absl::c_any_of(
 		    *changed, [&](PhysicalIndex index) { return columns.GetColumn(index).Logical() == LogicalIndex(column); });
 	};
-	table.ParentCatalog().ScanIndexes(context, table, [&](IndexCatalogEntry &index) {
-		if ((!changed || absl::c_any_of(index.column_ids, changes)) && CallsFunctions(index)) {
-			global_binder_state->index_key_checks.push_back({table, index, role});
+	catalog.ScanIndexes(context, table, [&](IndexCatalogEntry &index) {
+		if (changed && !absl::c_any_of(index.column_ids, changes)) {
+			return;
 		}
+		catalog.ScanSubjects(transaction, index, [&](CatalogEntry &subject) {
+			if (subject.type != CatalogType::MACRO_ENTRY && subject.type != CatalogType::TABLE_MACRO_ENTRY) {
+				return;
+			}
+			auto &function = subject.Cast<MacroCatalogEntry>();
+			for (auto &overload : function.macros) {
+				Deny(
+				    Check<AclMode::Execute>(context, *checks.role, {function, function.OverloadPermissions(*overload)}),
+				    checks);
+			}
+		});
 	});
 }
 
@@ -204,30 +199,6 @@ void Binder::Deny(const PrivilegeCheck &check, const RelationChecks &checks) {
 	}
 }
 
-void Binder::RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use,
-                            std::span<const LogicalIndex> columns) {
-	if (checks.role && !Check(context, *checks.role, table, use)) {
-		Deny(Check(context, *checks.role, PrivilegeTarget::Columns(table, columns), use), checks);
-	}
-}
-
-void Binder::RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use,
-                            std::span<const Identifier> columns) {
-	if (!checks.role || Check(context, *checks.role, table, use)) {
-		return;
-	}
-	if (columns.empty()) {
-		Deny(Check(context, *checks.role, PrivilegeTarget::Columns(table, {}), use), checks);
-		return;
-	}
-	for (auto &name : columns) {
-		if (table.ColumnExists(name)) {
-			const auto column = table.GetColumn(name).Logical();
-			Deny(Check(context, *checks.role, PrivilegeTarget::Columns(table, {&column, 1}), use), checks);
-		}
-	}
-}
-
 void Binder::CheckColumnRead(Binding &binding, const Identifier &column) {
 	column_t index;
 	if (!binding.checks.role || !binding.TryGetBindingIndex(column, index) || index >= VIRTUAL_COLUMN_START) {
@@ -243,39 +214,11 @@ void Binder::AdoptPrivilegeChecks(Binder &other) {
 	auto &source = *other.global_binder_state;
 	D_ASSERT(&source != global_binder_state.get());
 	Deny(source.relation_check, {nullptr, source.denied_reference});
-	auto &checks = global_binder_state->index_key_checks;
-	checks.insert(checks.end(), source.index_key_checks.begin(), source.index_key_checks.end());
 	source.relation_check = PrivilegeCheck();
-	source.index_key_checks.clear();
 }
 
 void Binder::CheckPrivileges() {
-	auto &state = *global_binder_state;
-	state.relation_check.Require();
-	for (auto &check : state.index_key_checks) {
-		auto &table = check.table.get();
-		auto &index = check.index.get();
-		auto keys = Binder::CreateBinder(context, this);
-		keys->BindAsFunctionBody(check.role);
-		keys->BindStoredDefinition();
-		vector<Identifier> names;
-		vector<LogicalType> types;
-		for (auto &column : table.GetColumns().Logical()) {
-			names.push_back(column.Name());
-			types.push_back(column.Type());
-		}
-		keys->bind_context.AddGenericBinding(keys->GenerateTableIndex(), table.name, names, types,
-		                                     table.GetColumns().IsCaseSensitive());
-		IndexBinder key_binder(*keys, context);
-		for (auto &key : index.parsed_expressions) {
-			auto expression = QualifyTableExpression(context, table, key->Copy());
-			key_binder.BindKey(expression);
-		}
-		if (index.where_clause) {
-			auto predicate = QualifyTableExpression(context, table, index.where_clause->Copy());
-			key_binder.Bind(predicate);
-		}
-	}
+	global_binder_state->relation_check.Require();
 }
 
 idx_t Binder::CreationOwner(const CreateInfo &info) {

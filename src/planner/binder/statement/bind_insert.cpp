@@ -40,6 +40,8 @@
 
 #include <absl/algorithm/container.h>
 
+#include <ranges>
+
 namespace duckdb {
 
 void Binder::CheckInsertColumnCountMismatch(idx_t expected_columns, idx_t result_columns, bool columns_provided,
@@ -788,10 +790,14 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		bool merge = true;
 		if (table.catalog.SupportsInsertOnConflict() && on_conflict_info.action_type != OnConflictAction::UPDATE) {
 			auto arbiters = ConflictArbiters(on_conflict_info, table, table.GetStorageInfo(context));
+			auto &columns = table.GetColumns();
+			const auto logical = [&](column_t column) {
+				return columns.GetColumn(PhysicalIndex(column)).Logical();
+			};
 			if (on_conflict_info.action_type == OnConflictAction::NOTHING) {
 				merge = false;
 				if (!on_conflict_info.indexed_columns.empty()) {
-					RequireColumns(table, target, AclMode::Select, on_conflict_info.indexed_columns);
+					RequireColumns(table, target, AclMode::Select, std::views::transform(arbiters[0], logical));
 				}
 				if (!arbiters.empty()) {
 					action_type = OnConflictAction::NOTHING;
@@ -816,19 +822,13 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 				    absl::c_all_of(node.returning_list, [&](const unique_ptr<ParsedExpression> &expr) {
 					    return ReadsOnly(*expr, table, stored);
 				    })) {
-					vector<LogicalIndex> read;
-					for (auto index : key) {
-						read.push_back(table.GetColumns().GetColumn(PhysicalIndex(index)).Logical());
-					}
-					RequireColumns(table, target, AclMode::Select, read);
-					vector<LogicalIndex> updated;
-					for (auto &index : replaced.columns) {
-						auto &column = table.GetColumns().GetColumn(index);
-						if (column.Category() != TableColumnType::GENERATED_STORED) {
-							updated.push_back(column.Logical());
-						}
-					}
-					RequireColumns(table, target, AclMode::Update, updated);
+					RequireColumns(table, target, AclMode::Select, std::views::transform(key, logical));
+					RequireColumns(table, target, AclMode::Update,
+					               replaced.columns | std::views::filter([&](PhysicalIndex column) {
+						               return columns.GetColumn(column).Category() != TableColumnType::GENERATED_STORED;
+					               }) | std::views::transform([&](PhysicalIndex column) {
+						               return columns.GetColumn(column).Logical();
+					               }));
 					merge = false;
 					action_type = OnConflictAction::REPLACE;
 					on_conflict_filter = std::move(key);
@@ -841,7 +841,11 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 			// generate a MERGE INTO statement and bind it instead
 			const bool inserts_named = !node.columns.empty() || node.default_values;
 			if (inserts_named) {
-				RequireColumns(table, target, AclMode::Insert, node.columns);
+				RequireColumns(
+				    table, target, AclMode::Insert,
+				    node.columns |
+				        std::views::filter([&](const Identifier &name) { return table.ColumnExists(name); }) |
+				        std::views::transform([&](const Identifier &name) { return table.GetColumn(name).Logical(); }));
 			}
 			auto merge_into = GenerateMergeInto(node, table);
 			return BindNode(*merge_into->node, inserts_named);
@@ -893,7 +897,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		return column_index_map.empty() || column_index_map[column.Physical()] == DConstants::INVALID_INDEX;
 	});
 	insert->bound_constraints = BindConstraints(table);
-	RequireIndexCalls(table, nullptr);
+	RequireIndexCalls(table, target, nullptr);
 	if (!node.select_statement && !node.default_values) {
 		check_insert(named_column_map.size());
 		result.plan = std::move(insert);
