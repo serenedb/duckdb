@@ -397,22 +397,6 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 			return vector.ContainsAny('\r', a.stop);
 		}
 	};
-	const auto write_block = [&] [[gnu::always_inline]] (const PlainBlockMasks &masks, idx_t block_pos,
-	                                                     uint64_t raw_quote) {
-		if constexpr (EXTRACT) {
-			const auto offset = static_cast<uint32_t>(block_pos - a.anchor);
-			rows_out = WritePositions<4>(masks.row_starts, offset, rows_out);
-			uint32_t *const block_ends = ends_out;
-			ends_out = WritePositions<8>(masks.boundaries, offset, ends_out);
-			if constexpr (QUOTES) {
-				if (raw_quote | pending_flag) {
-					FlagFields(raw_quote, masks.boundaries, pending_flag, block_ends);
-				}
-			}
-			open_rows += std::popcount(masks.row_starts);
-			open_rows -= std::popcount(masks.row_ends);
-		}
-	};
 	const auto plain_block = [&]<bool STEADY, bool STRICT> [[gnu::always_inline]] (uint64_t terms, uint64_t delims) {
 		const auto masks = PlainMasks<STRICT>(terms, delims, after_term, after_delimiter, merge_lines, empty_lines);
 		const bool block_settled = settles(settled);
@@ -427,7 +411,13 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 		}
 		settled = block_settled;
 		phase = next_phase;
-		write_block(masks, pos, 0);
+		if constexpr (EXTRACT) {
+			const auto offset = static_cast<uint32_t>(pos - a.anchor);
+			rows_out = WritePositions<4>(masks.row_starts, offset, rows_out);
+			ends_out = WritePositions<8>(masks.boundaries, offset, ends_out);
+			open_rows += std::popcount(masks.row_starts);
+			open_rows -= std::popcount(masks.row_ends);
+		}
 		if (STRICT || track_fields) {
 			if (masks.field_bits) {
 				field_start = pos + 63 - std::countl_zero(masks.field_bits);
