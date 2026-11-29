@@ -804,47 +804,6 @@ static const char *JSONErrorMessage(simdjson::error_code error) {
 	}
 }
 
-static optional_idx StripJSONComments(const char *data, idx_t len, string &out) {
-	out.clear();
-	out.reserve(len);
-	idx_t i = 0;
-	while (i < len) {
-		const char c = data[i];
-		if (c == '"') {
-			const idx_t start = i++;
-			while (i < len && data[i] != '"') {
-				i += data[i] == '\\' ? 2 : 1;
-			}
-			i = MinValue(i + 1, len);
-			out.append(data + start, i - start);
-			continue;
-		}
-		if (c == '/' && i + 1 < len && data[i + 1] == '/') {
-			while (i < len && data[i] != '\n') {
-				i++;
-			}
-			out += ' ';
-			continue;
-		}
-		if (c == '/' && i + 1 < len && data[i + 1] == '*') {
-			const idx_t start = i;
-			i += 2;
-			while (i + 1 < len && !(data[i] == '*' && data[i + 1] == '/')) {
-				i++;
-			}
-			if (i + 1 >= len) {
-				return start;
-			}
-			i += 2;
-			out += ' ';
-			continue;
-		}
-		out += c;
-		i++;
-	}
-	return optional_idx();
-}
-
 static void ReplaceInvalidJSONUnicode(const char *data, idx_t len, string &out) {
 	out.clear();
 	out.reserve(len);
@@ -1115,19 +1074,8 @@ static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, cons
 	if (len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0) {
 		return JSONParseFailure(error, "byte order mark (BOM) is not supported", 0);
 	}
-	if (HasFlag(flags, JSONReadFlags::ALLOW_COMMENTS)) {
-		auto unclosed = StripJSONComments(data, len, st.cleaned);
-		if (unclosed.IsValid()) {
-			return JSONParseFailure(error, "unclosed multiline comment", unclosed.GetIndex());
-		}
-		data = st.cleaned.data();
-		len = st.cleaned.size();
-		readable = len;
-	}
 	if (HasFlag(flags, JSONReadFlags::ALLOW_INVALID_UNICODE) && !simdutf::validate_utf8(data, len)) {
-		string replaced;
-		ReplaceInvalidJSONUnicode(data, len, replaced);
-		st.cleaned = std::move(replaced);
+		ReplaceInvalidJSONUnicode(data, len, st.cleaned);
 		data = st.cleaned.data();
 		len = st.cleaned.size();
 		readable = len;
@@ -1220,9 +1168,8 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
 		const auto root_end = RootContainerEnd(data, len);
 		if (root_end.IsValid() && root_end.GetIndex() < len) {
 			st.nodes.resize(root);
-			const auto cleaned =
-			    static_cast<uint32_t>(JSONReadFlags::ALLOW_COMMENTS | JSONReadFlags::ALLOW_INVALID_UNICODE);
-			const auto prefix_flags = static_cast<JSONReadFlags>(static_cast<uint32_t>(flags) & ~cleaned);
+			const auto prefix_flags = static_cast<JSONReadFlags>(
+			    static_cast<uint32_t>(flags) & ~static_cast<uint32_t>(JSONReadFlags::ALLOW_INVALID_UNICODE));
 			auto prefix = ParseInto(st, prefix_flags, data, root_end.GetIndex(), readable, append, error, nullptr);
 			if (!prefix.IsValid()) {
 				return prefix;
@@ -1268,8 +1215,8 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
 }
 
 static bool JSONVisitable(JSONReadFlags flags, const char *data, idx_t len) {
-	constexpr auto rewritten = static_cast<uint32_t>(
-	    JSONReadFlags::ALLOW_COMMENTS | JSONReadFlags::ALLOW_INVALID_UNICODE | JSONReadFlags::NUMBER_AS_RAW);
+	constexpr auto rewritten =
+	    static_cast<uint32_t>(JSONReadFlags::ALLOW_INVALID_UNICODE | JSONReadFlags::NUMBER_AS_RAW);
 	return (static_cast<uint32_t>(flags) & rewritten) == 0 && !(len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0);
 }
 
@@ -1534,8 +1481,7 @@ bool JSONTreeParser::IsPlain(const char *data, idx_t len) {
 }
 
 bool JSONTreeParser::Validate(const char *data, idx_t len, idx_t readable, JSONParseError &error) {
-	constexpr auto rewritten =
-	    static_cast<uint32_t>(JSONReadFlags::ALLOW_COMMENTS | JSONReadFlags::ALLOW_INVALID_UNICODE);
+	constexpr auto rewritten = static_cast<uint32_t>(JSONReadFlags::ALLOW_INVALID_UNICODE);
 	const bool plain = (static_cast<uint32_t>(flags) & rewritten) == 0 && readable >= len + PADDING &&
 	                   !(len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0);
 	if (plain && !ValidateJSON(*state, data, len)) {
