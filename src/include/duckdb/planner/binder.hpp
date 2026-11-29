@@ -402,17 +402,13 @@ public:
 	                     vector<LogicalType> &result_types, vector<Identifier> &result_names);
 
 	void SearchSchema(CreateInfo &info);
-	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it
-	//! becomes the catalog. The result has the catalog as the first path element. When default_catalog is true (the
-	//! default) the default catalog is filled in when the name does not specify one; when false the catalog element is
-	//! left empty (the caller applies its own default), which lets it distinguish "no catalog given" from an explicit
-	//! catalog.
 	static QualifiedName ResolveCatalog(CatalogEntryRetriever &retriever, const QualifiedName &name,
 	                                    bool default_catalog = true);
 	//! Resolve the (possibly nested) name of a table into a name that can be looked up in the catalog. Unqualified
 	//! names and names with a single schema level keep the (catalog, schema, name) shape so that the search path
 	//! applies; a nested schema path yields a fully resolved [catalog, schema path..., name].
 	static QualifiedName BindTableName(CatalogEntryRetriever &retriever, const QualifiedName &name);
+	static QualifiedName ResolveSchemaName(CatalogEntryRetriever &retriever, const QualifiedName &name);
 	//! Register a read of the catalog owning the entry - required when bind data holds a reference to the entry,
 	//! so that cached prepared statement plans are invalidated when the catalog changes
 	QualifiedName BindTableName(const QualifiedName &name);

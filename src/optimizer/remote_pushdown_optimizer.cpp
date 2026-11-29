@@ -739,11 +739,8 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteStatement(CreateStatement 
 		// temporary entries always live in the local temp catalog
 		target = CatalogPushdownResult::Unknown();
 	} else if (info.type == CatalogType::SCHEMA_ENTRY) {
-		// CREATE SCHEMA stores its name as [catalog, parent schemas..., new schema, <empty name>], so the
-		// generic Catalog()/Schema() split does not apply to it
-		auto &schema_info = info.Cast<CreateSchemaInfo>();
-		target = ResolveDDLTarget(QualifiedName(schema_info.SchemaCatalog(), Identifier(), schema_info.SchemaName()),
-		                          DDLTarget::NEW_ENTRY, info.type);
+		auto resolved = Binder::ResolveSchemaName(binder.EntryRetriever(), info.GetQualifiedName());
+		target = ResolveRemoteCatalog(resolved.Path().front(), RemoteCapability::EXECUTE_STATEMENT);
 	} else {
 		target = ResolveDDLTarget(info.GetQualifiedName(), DDLTarget::NEW_ENTRY, info.type);
 	}
