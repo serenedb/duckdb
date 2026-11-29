@@ -119,7 +119,8 @@ void Binder::RequirePlacement(Catalog &catalog, const CreateInfo &info, optional
 	}
 }
 
-BinderScope::BinderScope(Binder &binder_p) : binder(binder_p), acting(binder.acting) {
+BinderScope::BinderScope(Binder &binder_p)
+    : binder(binder_p), acting(binder.acting), binds_function_body(binder.binds_function_body) {
 }
 
 BinderScope::~BinderScope() {
@@ -127,6 +128,7 @@ BinderScope::~BinderScope() {
 		binder.EntryRetriever().SwapSearchPath(*caller_path);
 	}
 	binder.acting = acting;
+	binder.binds_function_body = binds_function_body;
 }
 
 void BinderScope::UseFunctionSearchPath(const vector<string> &config) {
