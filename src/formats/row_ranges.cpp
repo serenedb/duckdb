@@ -142,15 +142,10 @@ idx_t FirstNewline(const RowDialect &dialect, const char *bytes, idx_t base, idx
 	return DConstants::INVALID_INDEX;
 }
 
-bool OpensRecord(const RowDialect &dialect, const char *bytes, idx_t base, idx_t candidate, idx_t limit) {
+bool OpensRecord(const RowDialect &dialect, const char *bytes, idx_t base, idx_t candidate, idx_t quote, idx_t limit) {
 	const auto at = [&](idx_t position) {
 		return bytes[position - base];
 	};
-	const auto found = static_cast<const char *>(memchr(bytes + (candidate - base), dialect.quote, limit - candidate));
-	if (!found) {
-		return false;
-	}
-	const idx_t quote = static_cast<idx_t>(found - bytes) + base;
 	if (quote + 1 >= limit) {
 		return false;
 	}
@@ -203,10 +198,16 @@ idx_t RowSync(const RowDialect &dialect, const char *bytes, idx_t base, idx_t be
 	}
 	const idx_t limit = MinValue(window, end);
 	for (idx_t candidate = first; candidate < limit;) {
-		if (OpensRecord(dialect, bytes, base, candidate, limit)) {
+		const auto found =
+		    static_cast<const char *>(memchr(bytes + (candidate - base), dialect.quote, limit - candidate));
+		if (!found) {
+			break;
+		}
+		const idx_t quote = static_cast<idx_t>(found - bytes) + base;
+		if (OpensRecord(dialect, bytes, base, candidate, quote, limit)) {
 			return candidate;
 		}
-		const idx_t next = FirstNewline(dialect, bytes, base, candidate, limit, true);
+		const idx_t next = FirstNewline(dialect, bytes, base, quote, limit, true);
 		if (next == DConstants::INVALID_INDEX || next >= limit) {
 			break;
 		}
