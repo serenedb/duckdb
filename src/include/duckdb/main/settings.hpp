@@ -102,6 +102,8 @@ struct Settings {
 		const auto separator = entry.find('=');
 		return separator == std::string_view::npos ? std::string_view() : entry.substr(separator + 1);
 	}
+	DUCKDB_API static void ApplyConfigChange(vector<string> &config, const vector<string> &set_config,
+	                                         const vector<string> &reset_config, bool reset_all_config);
 	DUCKDB_API static string ConfigNameToSQL(std::string_view name);
 	DUCKDB_API static string ConfigToSQL(std::string_view entry);
 	DUCKDB_API static Identifier PathName(const vector<Identifier> &path);
