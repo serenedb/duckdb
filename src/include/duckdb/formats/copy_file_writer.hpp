@@ -21,10 +21,10 @@ class CopyFileWriter {
 public:
 	static constexpr idx_t MAX_QUEUED_BYTES = idx_t(32) << 20;
 
-	CopyFileWriter(ClientContext &context, const string &path, const FileCompressionType &compression,
-	               string separator);
+	CopyFileWriter(ClientContext &context, const string &path, const FileCompressionType &compression, string separator,
+	               optional<int64_t> level = nullopt);
 	CopyFileWriter(ClientContext &context, FileSystem &fs, const string &path, const FileCompressionType &compression,
-	               string separator);
+	               string separator, optional<int64_t> level = nullopt);
 	~CopyFileWriter();
 
 	bool Pieced() const {
@@ -36,6 +36,7 @@ public:
 	void WriteRows(unique_ptr<CompressedPiece> rows);
 	void WriteRows(vector<unique_ptr<AsyncWritePayload>> rows);
 	void WriteRows(const_data_ptr_t data, idx_t size);
+	void WriteRows(const_data_ptr_t data, idx_t size, unique_ptr<PieceCompressor> &rows_compressor);
 	idx_t FileSize();
 	idx_t Close();
 

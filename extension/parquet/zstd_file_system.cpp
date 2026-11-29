@@ -108,7 +108,7 @@ void CheckZstd(size_t result) {
 
 class ZstdPieceCompressor : public PieceCompressor {
 public:
-	ZstdPieceCompressor() : compressor(BlockCodec::ZSTD) {
+	explicit ZstdPieceCompressor(int level) : compressor(BlockCodec::ZSTD, level) {
 	}
 
 	void Compress(std::span<const std::span<const data_t>> inputs, bool last, CompressedPiece &piece) override {
@@ -129,9 +129,15 @@ private:
 
 class ZstdPiecedFile : public PiecedFile {
 public:
-	unique_ptr<PieceCompressor> CreateCompressor() const override {
-		return make_uniq<ZstdPieceCompressor>();
+	explicit ZstdPiecedFile(int level) : level(level) {
 	}
+
+	unique_ptr<PieceCompressor> CreateCompressor() const override {
+		return make_uniq<ZstdPieceCompressor>(level);
+	}
+
+private:
+	const int level;
 };
 
 class ZstdPieceDecompressor : public PieceDecompressor {
@@ -233,8 +239,8 @@ unique_ptr<StreamWrapper> ZStdFileSystem::CreateStream() {
 	return make_uniq<ZstdStreamWrapper>();
 }
 
-unique_ptr<PiecedFile> ZStdFileSystem::CreatePieces() {
-	return make_uniq<ZstdPiecedFile>();
+unique_ptr<PiecedFile> ZStdFileSystem::CreatePieces(optional<int64_t> level) {
+	return make_uniq<ZstdPiecedFile>(BlockCompressor::CheckLevel(BlockCodec::ZSTD, level));
 }
 
 bool ZStdFileSystem::FindPieces(const_data_ptr_t data, idx_t size, vector<PieceSpan> &pieces) {
@@ -281,10 +287,6 @@ idx_t ZStdFileSystem::OutBufferSize() {
 
 int64_t ZStdFileSystem::DefaultCompressionLevel() {
 	return duckdb_zstd::ZSTD_defaultCLevel();
-}
-
-int64_t ZStdFileSystem::MinimumCompressionLevel() {
-	return duckdb_zstd::ZSTD_minCLevel();
 }
 
 int64_t ZStdFileSystem::MaximumCompressionLevel() {

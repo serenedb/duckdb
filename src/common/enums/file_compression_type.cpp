@@ -71,4 +71,11 @@ bool IsFileCompressed(string path, const FileCompressionType &type) {
 	return false;
 }
 
+void AppendCompressionExtension(string &extension, const FileCompressionType &type) {
+	if ((type == FileCompressionType::GZIP || type == FileCompressionType::ZSTD) &&
+	    !IsFileCompressed(extension, type)) {
+		extension += CompressionExtensionFromType(type);
+	}
+}
+
 } // namespace duckdb

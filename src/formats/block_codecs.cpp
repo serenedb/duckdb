@@ -8,8 +8,10 @@
 
 #include "brotli/decode.h"
 #include "brotli/encode.h"
+#define LZ4_STATIC_LINKING_ONLY
 #include "lz4.h"
 #include "lz4frame.h"
+#include "lz4hc.h"
 #include "snappy.h"
 #include "zstd.h"
 
@@ -30,6 +32,35 @@ constexpr int DEFLATE_MEMORY_LEVEL = 8;
 
 uInt StreamStep(idx_t size) {
 	return UnsafeNumericCast<uInt>(MinValue<idx_t>(size, NumericLimits<uInt>::Maximum()));
+}
+
+struct LevelRange {
+	const char *codec;
+	int minimum;
+	int maximum;
+};
+
+bool TryGetLevelRange(BlockCodec codec, LevelRange &range) {
+	switch (codec) {
+	case BlockCodec::DEFLATE:
+		range = {"deflate", Z_NO_COMPRESSION, Z_BEST_COMPRESSION};
+		return true;
+	case BlockCodec::GZIP:
+		range = {"gzip", Z_NO_COMPRESSION, Z_BEST_COMPRESSION};
+		return true;
+	case BlockCodec::ZSTD:
+		range = {"zstd", duckdb_zstd::ZSTD_minCLevel(), duckdb_zstd::ZSTD_maxCLevel()};
+		return true;
+	case BlockCodec::LZ4:
+	case BlockCodec::LZ4_FRAME:
+		range = {"lz4", 1 - LZ4_ACCELERATION_MAX, LZ4HC_CLEVEL_MAX};
+		return true;
+	case BlockCodec::BROTLI:
+		range = {"brotli", BROTLI_MIN_QUALITY, BROTLI_MAX_QUALITY};
+		return true;
+	default:
+		return false;
+	}
 }
 
 int ZlibWindowBits(BlockCodec codec) {
@@ -416,6 +447,26 @@ bool BlockDecompressor::Brotli(const_data_ptr_t src, idx_t src_size, Output &out
 	}
 }
 
+bool BlockCompressor::TakesLevel(BlockCodec codec) {
+	LevelRange range;
+	return TryGetLevelRange(codec, range);
+}
+
+int BlockCompressor::CheckLevel(BlockCodec codec, optional<int64_t> level) {
+	if (!level) {
+		return DEFAULT_LEVEL;
+	}
+	LevelRange range;
+	if (!TryGetLevelRange(codec, range)) {
+		throw InternalException("This block codec takes no compression level");
+	}
+	if (*level < range.minimum || *level > range.maximum) {
+		throw InvalidInputException("Compression level for %s must be between %d and %d", range.codec, range.minimum,
+		                            range.maximum);
+	}
+	return static_cast<int>(*level);
+}
+
 BlockCompressor::BlockCompressor(BlockCodec codec_p, int level_p) : codec(codec_p), level(level_p) {
 	switch (codec) {
 	case BlockCodec::ZSTD:
@@ -598,9 +649,14 @@ idx_t BlockCompressor::CompressOne(std::span<const data_t> input, data_ptr_t dst
 		return written;
 	}
 	case BlockCodec::LZ4: {
-		const auto written = duckdb_lz4::LZ4_compress_default(
-		    const_char_ptr_cast(input.data()), char_ptr_cast(dst), NumericCast<int>(input.size()),
-		    NumericCast<int>(MinValue<idx_t>(capacity, NumericLimits<int32_t>::Maximum())));
+		const auto source = const_char_ptr_cast(input.data());
+		const auto source_size = NumericCast<int>(input.size());
+		const auto room = NumericCast<int>(MinValue<idx_t>(capacity, NumericLimits<int32_t>::Maximum()));
+		const int lz4_level = level == DEFAULT_LEVEL ? 0 : level;
+		const auto written = lz4_level >= LZ4HC_CLEVEL_MIN
+		                         ? duckdb_lz4::LZ4_compress_HC(source, char_ptr_cast(dst), source_size, room, lz4_level)
+		                         : duckdb_lz4::LZ4_compress_fast(source, char_ptr_cast(dst), source_size, room,
+		                                                         lz4_level < 0 ? 1 - lz4_level : 1);
 		if (written <= 0) {
 			throw InternalException("Failed to compress an LZ4 block");
 		}

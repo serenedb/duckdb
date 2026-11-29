@@ -31,6 +31,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/formats/block_codecs.hpp"
+#include "parquet_codecs.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -363,28 +364,12 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 	}
 
 	if (compression_level_set) {
-		int64_t minimum;
-		int64_t maximum;
-		switch (bind_data->codec) {
-		case CompressionCodec::ZSTD:
-			minimum = ZStdFileSystem::MinimumCompressionLevel();
-			maximum = ZStdFileSystem::MaximumCompressionLevel();
-			break;
-		case CompressionCodec::GZIP:
-			minimum = 0;
-			maximum = 9;
-			break;
-		case CompressionCodec::BROTLI:
-			minimum = 0;
-			maximum = 11;
-			break;
-		default:
+		BlockCodec block_codec;
+		if (!TryGetParquetBlockCodec(bind_data->codec, block_codec) || !BlockCompressor::TakesLevel(block_codec)) {
 			throw BinderException(
-			    "Compression level is only supported for the ZSTD, GZIP and BROTLI compression codecs");
+			    "Compression level is only supported for the ZSTD, GZIP, BROTLI and LZ4 compression codecs");
 		}
-		if (bind_data->compression_level < minimum || bind_data->compression_level > maximum) {
-			throw BinderException("Compression level must be between %lld and %lld", minimum, maximum);
-		}
+		BlockCompressor::CheckLevel(block_codec, bind_data->compression_level);
 	} else if (bind_data->codec != CompressionCodec::ZSTD) {
 		bind_data->compression_level = BlockCompressor::DEFAULT_LEVEL;
 	}

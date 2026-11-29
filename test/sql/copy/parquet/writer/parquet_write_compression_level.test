@@ -21,7 +21,7 @@ COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZS
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZSTD, COMPRESSION_LEVEL 23);
 ----
-level must be between
+level for zstd must be between -131072 and 22
 
 statement ok
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZSTD, COMPRESSION_LEVEL -131072);
@@ -29,7 +29,7 @@ COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZS
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZSTD, COMPRESSION_LEVEL -131073);
 ----
-level must be between
+level for zstd must be between -131072 and 22
 
 statement ok
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC ZSTD, COMPRESSION_LEVEL 1);
@@ -48,22 +48,32 @@ SELECT * FROM '{TEST_DIR}/compress_level2.parquet'
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC SNAPPY, COMPRESSION_LEVEL 1);
 ----
-only supported for the ZSTD, GZIP and BROTLI compression codecs
+only supported for the ZSTD, GZIP, BROTLI and LZ4 compression codecs
 
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC GZIP, COMPRESSION_LEVEL 10);
 ----
-level must be between 0 and 9
+level for gzip must be between 0 and 9
 
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', COMPRESSION_LEVEL -1, CODEC BROTLI);
 ----
-level must be between 0 and 11
+level for brotli must be between 0 and 11
+
+statement error
+COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC LZ4, COMPRESSION_LEVEL 13);
+----
+level for lz4 must be between -65536 and 12
+
+statement error
+COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC LZ4_RAW, COMPRESSION_LEVEL -65537);
+----
+level for lz4 must be between -65536 and 12
 
 statement ok
 CREATE TABLE texts AS SELECT 'row ' || (i % 977) || ' of a compressible column ' || (i % 13) AS s FROM range(20000) t(i)
 
-foreach codec gzip brotli
+foreach codec gzip brotli lz4 lz4_raw
 
 statement ok
 COPY texts TO '{TEST_DIR}/levels_low_{codec}.parquet' (FORMAT 'parquet', CODEC {codec}, COMPRESSION_LEVEL 1);
@@ -104,3 +114,29 @@ SELECT (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/leve
        (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_brotli_11.parquet'))
 ----
 true	true
+
+statement ok
+COPY texts TO '{TEST_DIR}/levels_lz4_fast.parquet' (FORMAT 'parquet', CODEC lz4, COMPRESSION_LEVEL -100);
+
+statement ok
+COPY texts TO '{TEST_DIR}/levels_lz4_1.parquet' (FORMAT 'parquet', CODEC lz4, COMPRESSION_LEVEL 1);
+
+statement ok
+COPY texts TO '{TEST_DIR}/levels_lz4_12.parquet' (FORMAT 'parquet', CODEC lz4, COMPRESSION_LEVEL 12);
+
+query III
+SELECT (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_lz4_fast.parquet')) >
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_lz4_1.parquet')),
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_lz4_1.parquet')) =
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_default_lz4.parquet')),
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_lz4_12.parquet')) <=
+       (SELECT sum(total_compressed_size) FROM parquet_metadata('{TEST_DIR}/levels_high_lz4.parquet'))
+----
+true	true	true
+
+query I
+SELECT count(*) FROM (FROM '{TEST_DIR}/levels_lz4_fast.parquet' EXCEPT ALL FROM texts)
+UNION ALL SELECT count(*) FROM (FROM '{TEST_DIR}/levels_lz4_12.parquet' EXCEPT ALL FROM texts)
+----
+0
+0

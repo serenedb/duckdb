@@ -422,6 +422,8 @@ void CSVReaderOptions::SetWriteOption(const Identifier &loption, const Value &va
 		prefix = ParseString(value, loption);
 	} else if (loption == "suffix") {
 		suffix = ParseString(value, loption);
+	} else if (loption == "compression_level") {
+		compression_level = ParseInteger(value, loption);
 	} else {
 		throw BinderException("Unrecognized option CSV writer %s", loption);
 	}

@@ -60,7 +60,7 @@ bool CompressedFileSystem::CanHandleFile(const string &fpath) {
 	return false;
 }
 
-unique_ptr<PiecedFile> CompressedFileSystem::CreatePieces() {
+unique_ptr<PiecedFile> CompressedFileSystem::CreatePieces(optional<int64_t>) {
 	return nullptr;
 }
 
@@ -75,9 +75,10 @@ unique_ptr<PieceDecompressor> CompressedFileSystem::CreateDecompressor() {
 PieceDecompressor::~PieceDecompressor() {
 }
 
-unique_ptr<PiecedFile> CreatePiecedFile(FileSystem &fs, const FileCompressionType &compression, const string &path) {
+unique_ptr<PiecedFile> CreatePiecedFile(FileSystem &fs, const FileCompressionType &compression, const string &path,
+                                        optional<int64_t> level) {
 	auto compressed = fs.GetCompressedFileSystem(compression, path);
-	return compressed ? compressed->CreatePieces() : nullptr;
+	return compressed ? compressed->CreatePieces(level) : nullptr;
 }
 
 CompressedFile::CompressedFile(CompressedFileSystem &fs, unique_ptr<FileHandle> child_handle_p, const string &path) try
@@ -129,7 +130,7 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 	compressed_bytes_read = 0;
 	compressed_bytes_consumed.store(0, std::memory_order_relaxed);
 	if (write) {
-		pieced = compressed_fs.CreatePieces();
+		pieced = compressed_fs.CreatePieces(nullopt);
 	}
 	if (pieced) {
 		compressor = pieced->CreateCompressor();
