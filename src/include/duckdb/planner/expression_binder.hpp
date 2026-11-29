@@ -375,10 +375,9 @@ protected:
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();
 	virtual string UnsupportedUnnestMessage();
-	optional_ptr<CatalogEntry> GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-	                                           const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	//! Look up an entry using the (possibly nested) qualification carried in the lookup itself
-	optional_ptr<CatalogEntry> GetCatalogEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	optional_ptr<CatalogEntry> GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
+	                                           OnEntryNotFound on_entry_not_found);
 
 	Binder &binder;
 	ClientContext &context;

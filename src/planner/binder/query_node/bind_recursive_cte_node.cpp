@@ -107,7 +107,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			BindSchemaOrCatalog(function_name);
 			EntryLookupInfo function_lookup(CatalogType::AGGREGATE_FUNCTION_ENTRY, BindTableName(function_name),
 			                                error_context);
-			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			auto entry = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::RETURN_NULL);
 
 			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 				throw BinderException(

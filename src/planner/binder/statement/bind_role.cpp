@@ -92,10 +92,10 @@ static void CheckMembershipAuthorization(ClientContext &context, const RoleAcces
 	RequireAdminOf(context, caller, granted, revoke ? RoleChange::REVOKE : RoleChange::GRANT);
 }
 
-optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound if_not_found, AclMode use) {
+optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound if_not_found) {
 	if (role.type == RoleSpecType::NAME) {
-		auto entry = entry_retriever.GetEntry(EntryLookupInfo(CatalogType::ROLE_ENTRY, QualifiedName(role.name), use),
-		                                      if_not_found);
+		auto entry = entry_retriever.GetEntry(
+		    AclMode::NoRights, EntryLookupInfo(CatalogType::ROLE_ENTRY, QualifiedName(role.name)), if_not_found);
 		return entry ? &entry->Cast<RoleEntry>() : nullptr;
 	}
 	auto &system = Catalog::GetSystemCatalog(context);
@@ -103,9 +103,6 @@ optional_ptr<RoleEntry> Binder::BindRole(const RoleSpec &role, OnEntryNotFound i
 	                                                                           ? context.security.session_role
 	                                                                           : context.security.current_role_id);
 	if (entry && entry->type == CatalogType::ROLE_ENTRY) {
-		if (use != AclMode::NoRights) {
-			Check(context, CheckAs(), *entry, use).Require();
-		}
 		return &entry->Cast<RoleEntry>();
 	}
 	throw CatalogException::MissingObject(CatalogType::ROLE_ENTRY, Identifier(role.ToString()));
@@ -354,8 +351,8 @@ void Binder::BindAlterDatabaseSettings(AlterDatabaseSettingsInfo &info) {
 		role = BindRole(info.role);
 		info.role_id = role->oid;
 	}
-	auto database = entry_retriever.GetEntry(
-	    EntryLookupInfo(CatalogType::DATABASE_ENTRY, info.GetQualifiedName(), role ? AclMode::NoRights : AclMode::Own));
+	auto database = entry_retriever.GetEntry(role ? AclMode::NoRights : AclMode::Own,
+	                                         EntryLookupInfo(CatalogType::DATABASE_ENTRY, info.GetQualifiedName()));
 	if (!caller.IsSystem()) {
 		CheckDatabaseSettings(context, caller, role, database->Cast<DatabaseEntry>(), info);
 	}

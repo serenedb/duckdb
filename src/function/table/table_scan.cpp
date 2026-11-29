@@ -1454,7 +1454,7 @@ static unique_ptr<FunctionData> IndexScanBind(ClientContext &context, TableFunct
 	}
 	CatalogEntryRetriever own_retriever(context);
 	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
-	auto &index = retriever.GetEntry<IndexCatalogEntry>(QualifiedName::FromPath(std::move(path)));
+	auto &index = retriever.GetEntry<IndexCatalogEntry>(AclMode::NoRights, QualifiedName::FromPath(std::move(path)));
 	if (index.index_type != ART::TYPE_NAME) {
 		throw NotImplementedException("seq_scan scans the table of an ART index; index %s is of type %s", index.name,
 		                              index.index_type);
@@ -1475,6 +1475,7 @@ static unique_ptr<FunctionData> IndexScanBind(ClientContext &context, TableFunct
 unique_ptr<TableRef> TableScanFunction::IndexReplacementScan(ClientContext &context, ReplacementScanInput &input,
                                                              optional_ptr<ReplacementScanData>) {
 	auto entry = input.retriever.GetEntry(
+	    AclMode::NoRights,
 	    EntryLookupInfo(CatalogType::INDEX_ENTRY, Binder::BindTableName(input.retriever, input.name)),
 	    OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->type != CatalogType::INDEX_ENTRY) {

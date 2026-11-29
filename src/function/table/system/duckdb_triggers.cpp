@@ -72,7 +72,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBTriggersInit(ClientContext &context, 
 	auto result = make_uniq<DuckDBTriggersData>();
 
 	auto database_filter = input.bind_data->Cast<DuckDBSystemIncludeHiddenBindData>().DatabaseFilter(context);
-	auto retriever = CatalogEntryRetriever::Internal(context);
+	CatalogEntryRetriever retriever(NoCheck, context);
 	auto schemas = Catalog::GetAllSchemas(retriever, false, [&](AttachedDatabase &database) {
 		auto &catalog = database.GetCatalog();
 		return (catalog.IsDuckCatalog() || catalog.Compatibility() == SqlCompatibility::POSTGRES) &&

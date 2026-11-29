@@ -128,14 +128,16 @@ static unique_ptr<FunctionData> PragmaStorageInfoBind(ClientContext &context, Ta
 	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
 	qname = Binder::BindTableName(retriever, qname);
 	optional_ptr<IndexCatalogEntry> index;
-	if (!retriever.GetEntry(EntryLookupInfo(CatalogType::TABLE_ENTRY, qname), OnEntryNotFound::RETURN_NULL)) {
-		auto entry = retriever.GetEntry(EntryLookupInfo(CatalogType::INDEX_ENTRY, qname), OnEntryNotFound::RETURN_NULL);
+	if (!retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::TABLE_ENTRY, qname),
+	                        OnEntryNotFound::RETURN_NULL)) {
+		auto entry = retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::INDEX_ENTRY, qname),
+		                                OnEntryNotFound::RETURN_NULL);
 		if (entry && entry->ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES) {
 			index = &entry->Cast<IndexCatalogEntry>();
 			qname = index->GetQualifiedName(index->GetTableName());
 		}
 	}
-	auto &table_entry = retriever.GetEntry<TableCatalogEntry>(qname);
+	auto &table_entry = retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, qname);
 	auto result = make_uniq<PragmaStorageFunctionData>(table_entry, options);
 	result->index = index;
 	return std::move(result);

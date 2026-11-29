@@ -436,10 +436,9 @@ public:
 	//! Generates an unused index for a table
 	TableIndex GenerateTableIndex();
 
-	optional_ptr<CatalogEntry> GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-	                                           const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	//! Look up an entry using the qualification carried in the lookup info (which can be a nested schema path)
-	optional_ptr<CatalogEntry> GetCatalogEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	optional_ptr<CatalogEntry> GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
+	                                           OnEntryNotFound on_entry_not_found);
 	optional_ptr<CatalogEntry> GetBuiltinEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 
 	//! Find all candidate common table expression by name; returns empty vector if none exists
@@ -491,12 +490,11 @@ public:
 	                                       bool every_overload = false, bool named_by_statement = false);
 	void BindOwnedBy(const vector<Identifier> &path, const Catalog &catalog, const vector<Identifier> &schema_path);
 	optional_ptr<RoleEntry> BindRole(const RoleSpec &role,
-	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION,
-	                                 AclMode use = AclMode::NoRights);
+	                                 OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION);
 	string RoleName(idx_t role);
 	static void RequireUserSchema(const SchemaCatalogEntry &schema, const Identifier &name);
 	static void RefuseSystemTablespace(const CatalogEntry &entry);
-	idx_t CreationOwner(const CreateInfo &info);
+	idx_t CreationOwner(const CreateInfo &info, const Catalog &catalog);
 	void RequireReplacedOwner(SchemaCatalogEntry &schema, const CreateInfo &info, const Identifier &name);
 	void RequireIndexCreate(StandardEntry &relation, const CreateIndexInfo &info);
 	static void OwnDefinedOverloads(CreateInfo &info, idx_t defined);

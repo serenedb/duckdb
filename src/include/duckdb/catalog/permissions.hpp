@@ -131,6 +131,7 @@ DUCKDB_API const RoleAccess &Role(ExpressionState &state);
 DUCKDB_API const RoleAccess &Role(ClientContext &context, idx_t owner, const CatalogEntry &owned);
 DUCKDB_API bool ForEachSeer(const CatalogEntry &entry, absl::FunctionRef<bool(idx_t)> visit);
 DUCKDB_API bool AnyRoleReference(const CatalogEntry &entry, absl::FunctionRef<bool(const RoleReference &)> visit);
+DUCKDB_API const RoleAccess &AccessIn(ClientContext &context, const RoleAccess &role, const CatalogEntry &entry);
 
 class PrivilegeCheck;
 inline PrivilegeCheck Check(ClientContext &context, const RoleAccess &role, const PrivilegeTarget &target, AclMode use);

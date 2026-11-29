@@ -737,7 +737,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 
 	node.qualified_name = BindTableName(node.qualified_name);
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, node.qualified_name);
-	auto &table_entry = *entry_retriever.GetEntry(table_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	auto &table_entry = *entry_retriever.GetEntry(AclMode::NoRights, table_lookup, OnEntryNotFound::THROW_EXCEPTION);
 	if (table_entry.type != CatalogType::TABLE_ENTRY) {
 		throw CatalogException("%s is not an %s", node.qualified_name.Name().GetIdentifierName(),
 		                       TableCatalogEntry::Name);

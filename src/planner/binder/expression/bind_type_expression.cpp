@@ -53,21 +53,24 @@ LogicalType ExpressionBinder::BindTypeExpression(TypeExpression &type_expr) {
 		// The search path should already have been set to the correct catalog/schema,
 		// in case we are looking for a type in the same schema as a table we are creating
 
-		entry = binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+		entry = binder.entry_retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(type_lookup, bound_name),
+		                                        OnEntryNotFound::RETURN_NULL);
 
 		if (!IsValidTypeLookup(entry)) {
 			if (is_qualified) {
 				// re-run the lookup to report the qualification that was given
-				entry = binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name),
+				entry = binder.entry_retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(type_lookup, bound_name),
 				                                        OnEntryNotFound::THROW_EXCEPTION);
 			}
 			entry = binder.entry_retriever.GetEntry(
+			    AclMode::NoRights,
 			    EntryLookupInfo(type_lookup, QualifiedName(type_catalog, Identifier::InvalidSchema(),
 			                                               type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::RETURN_NULL);
 		}
 		if (!IsValidTypeLookup(entry)) {
 			entry = binder.entry_retriever.GetEntry(
+			    AclMode::NoRights,
 			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
 			                                               type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::RETURN_NULL);

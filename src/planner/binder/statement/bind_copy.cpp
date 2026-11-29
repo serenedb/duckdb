@@ -762,7 +762,7 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 
 	// lookup the table to copy into
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
-	auto &table = entry_retriever.GetEntry<TableCatalogEntry>(stmt.info->GetQualifiedName());
+	auto &table = entry_retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, stmt.info->GetQualifiedName());
 	IndexVector<idx_t, PhysicalIndex> column_index_map;
 	vector<LogicalIndex> named_column_map;
 	vector<LogicalType> expected_types;

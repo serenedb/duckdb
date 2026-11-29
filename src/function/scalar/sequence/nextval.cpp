@@ -50,7 +50,7 @@ struct SetValValueOperator {
 SequenceCatalogEntry &BindSequence(Binder &binder, const QualifiedName &name) {
 	// resolve the (possibly nested) catalog/schema qualification and fetch the sequence from the catalog
 	EntryLookupInfo sequence_lookup(CatalogType::SEQUENCE_ENTRY, Binder::BindTableName(binder.EntryRetriever(), name));
-	return binder.EntryRetriever().GetEntry(sequence_lookup)->Cast<SequenceCatalogEntry>();
+	return binder.EntryRetriever().GetEntry(AclMode::NoRights, sequence_lookup)->Cast<SequenceCatalogEntry>();
 }
 
 SequenceCatalogEntry &BindSequenceFromContext(ClientContext &context, const QualifiedName &name) {
