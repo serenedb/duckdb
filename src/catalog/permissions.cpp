@@ -389,6 +389,15 @@ const RoleAccess &Role(ExpressionState &state) {
 	return Role(state.GetContext(), state.expr.Cast<BoundFunctionExpression>().BoundRole());
 }
 
+const RoleAccess &Role(ClientContext &context, idx_t owner, const CatalogEntry &owned) {
+	auto &role = Role(context, optional_idx(owner));
+	if (owner != PredefinedRoleOid(RoleCapability::DatabaseOwner) || &AccessIn(context, role, owned) == &role) {
+		return role;
+	}
+	throw PermissionException("permission denied for %s %s", ObjectKindOf(owned.type).noun,
+	                          owned.name.GetIdentifierName());
+}
+
 PrivilegeCheck PrivilegeCheck::Ownership(const RoleAccess &role, const PrivilegeTarget &target) {
 	if (target.type != CatalogType::ROLE_ENTRY) {
 		return role.MemberOf(target.permissions.owner) ? PrivilegeCheck()

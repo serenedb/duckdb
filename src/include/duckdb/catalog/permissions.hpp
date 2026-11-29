@@ -130,6 +130,7 @@ struct RoleReference {
 DUCKDB_API const Permissions &PermissionsOf(const PrivilegeTarget &target);
 DUCKDB_API const RoleAccess &Role(ClientContext &context, optional_idx bound = optional_idx());
 DUCKDB_API const RoleAccess &Role(ExpressionState &state);
+DUCKDB_API const RoleAccess &Role(ClientContext &context, idx_t owner, const CatalogEntry &owned);
 DUCKDB_API bool ForEachSeer(const CatalogEntry &entry, absl::FunctionRef<bool(idx_t)> visit);
 DUCKDB_API bool AnyRoleReference(const CatalogEntry &entry, absl::FunctionRef<bool(const RoleReference &)> visit);
 DUCKDB_API SchemaView ViewOf(ClientContext &context, const RoleAccess &role, const CatalogEntry &schema);
