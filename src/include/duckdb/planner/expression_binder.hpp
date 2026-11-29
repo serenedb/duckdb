@@ -11,6 +11,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambdaref_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
@@ -118,8 +119,12 @@ public:
 	                           unique_ptr<ParsedExpression> &expr, optional_ptr<const ExpressionBinder> caller);
 	BindResult BindMacroArgumentType(unique_ptr<ParsedExpression> &argument, idx_t depth);
 	unique_ptr<TableRef> BindTableMacroArguments(QueryNode &body, DummyBinding &binding,
-	                                             vector<unique_ptr<ParsedExpression>> &arguments, bool other_role);
-	static void MarkFunctionBody(ParsedExpression &body, optional_idx owner, const MacroFunction &function);
+	                                             vector<unique_ptr<ParsedExpression>> &arguments);
+	static bool BindAnywhere(const vector<unique_ptr<ParsedExpression>> &arguments);
+	void FoldArguments(vector<unique_ptr<ParsedExpression>> &arguments);
+	static unique_ptr<TableRef> LiftArguments(const Identifier &alias, const MacroFunction &overload, idx_t positional,
+	                                          DummyBinding &binding, vector<unique_ptr<ParsedExpression>> &arguments,
+	                                          vector<FunctionArgument> &call_arguments);
 	void ShareAliasReferences(unique_ptr<ParsedExpression> &expr, SelectBindState &bind_state);
 
 	//! The target type that should result from the binder. If the result is not of this type, a cast to this type will

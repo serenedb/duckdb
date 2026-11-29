@@ -119,14 +119,6 @@ void Binder::RequirePlacement(Catalog &catalog, const CreateInfo &info, optional
 	}
 }
 
-void Binder::BindAsFunctionBody(const FunctionBody &body) {
-	if (!CheckAs().IsSystem()) {
-		BindAsFunctionBody(FunctionBodyRole(body.owner));
-	}
-	acting.security_definer |= body.owner.IsValid();
-	UseFunctionSearchPath(*body.config);
-}
-
 BinderScope::BinderScope(Binder &binder_p) : binder(binder_p), acting(binder.acting) {
 }
 
