@@ -222,6 +222,9 @@ static vector<idx_t> GrantorRoles(ClientContext &context, const RoleAccess &role
 
 static const RoleAccess &GrantingRole(Binder &binder, const AlterPermissionsInfo &info) {
 	auto &role = binder.CheckAs();
+	if (auto &roles = binder.context.security.snapshot; !role.IsSystem() && roles && !roles->Access(role.role)) {
+		throw CatalogException("role %llu was concurrently dropped", role.role);
+	}
 	if (info.granted_by.empty()) {
 		return role;
 	}
@@ -334,6 +337,9 @@ static void ResolveDefaultPrivileges(Binder &binder, AlterPermissionsInfo &info)
 		info.grantee_ids.push_back(GranteeId(binder, grantee));
 	}
 	const auto add_role = [&](idx_t role) {
+		if (auto &roles = context.security.snapshot; roles && !roles->Access(role)) {
+			throw CatalogException("role %llu was concurrently dropped", role);
+		}
 		if (!Check<AclMode::Usage>(context, binder.CheckAs(), PrivilegeTarget::Role(role))) {
 			throw PermissionException("permission denied to change default privileges");
 		}

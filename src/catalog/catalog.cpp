@@ -2119,6 +2119,9 @@ void Catalog::AssignOwner(ClientContext &context, Permissions &permissions, Cata
 	if (!stores_permissions) {
 		return;
 	}
+	if (auto &roles = context.security.snapshot; roles && !roles->Access(owner)) {
+		throw CatalogException("role %llu was concurrently dropped", owner);
+	}
 	auto &system = GetSystemCatalog(context);
 	auto entry = system.LookupEntry(system.GetCatalogTransaction(context), CatalogType::DATABASE_ENTRY, GetName());
 	permissions.AssignOwner(owner, objtype,
