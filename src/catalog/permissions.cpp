@@ -203,7 +203,7 @@ bool PrivilegeCheck::Sees(ClientContext &context, const RoleAccess &role, const 
 	auto &entry = *target.entry;
 	if (entry.type == CatalogType::DATABASE_ENTRY) {
 		return entry.name.GetIdentifierName() == ClientData::Get(context).default_database.GetIdentifierName() ||
-		       Holds(role, target, AclMode::Connect);
+		       (entry.Cast<DatabaseEntry>().AllowConnections() && Holds(role, target, AclMode::Connect));
 	}
 	if (entry.internal || PermissionsOf(target).owner == 0) {
 		return true;
