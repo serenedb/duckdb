@@ -471,3 +471,16 @@ SELECT count(a), max(b) FROM read_csv('{TEMP_DIR}/{file}.csv', auto_detect = fal
 1	2
 
 endloop
+
+statement ok
+COPY (SELECT repeat('x', 80) || CASE WHEN i = 5000 THEN ',y,z' ELSE ',y' END AS line FROM range(10000) t(i)) TO '{TEMP_DIR}/batch_arity.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement error
+SELECT count(*) FROM read_csv('{TEMP_DIR}/batch_arity.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect = false, header = false, delim = ',');
+----
+Expected Number of Columns: 2 Found: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/batch_arity.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, auto_detect = false, header = false, delim = ',', ignore_errors = true);
+----
+9999
