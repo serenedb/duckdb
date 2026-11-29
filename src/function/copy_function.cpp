@@ -12,8 +12,8 @@ CopyFunction::CopyFunction(const Identifier &name)
       desired_batch_size(nullptr), serialize(nullptr), deserialize(nullptr), copy_from_bind(nullptr) {
 }
 
-CopyFunctionExecutionMode CopyFunction::ParallelUnlessOrdered(bool preserve_insertion_order,
-                                                              bool supports_batch_index) {
+CopyFunctionExecutionMode CopyFunction::ParallelUnlessOrdered(bool preserve_insertion_order, bool supports_batch_index,
+                                                              const FunctionData &) {
 	if (!preserve_insertion_order) {
 		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
 	}
