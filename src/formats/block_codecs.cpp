@@ -29,6 +29,7 @@ constexpr idx_t SNAPPY_MAX_COPY = 64;
 constexpr idx_t DEFLATE_FLUSH_BYTES = 16;
 constexpr int GZIP_WINDOW_BITS = MAX_WBITS + 16;
 constexpr int DEFLATE_MEMORY_LEVEL = 8;
+constexpr int BROTLI_WRITE_QUALITY = 8;
 
 uInt StreamStep(idx_t size) {
 	return UnsafeNumericCast<uInt>(MinValue<idx_t>(size, NumericLimits<uInt>::Maximum()));
@@ -673,7 +674,7 @@ idx_t BlockCompressor::CompressOne(std::span<const data_t> input, data_ptr_t dst
 	}
 	case BlockCodec::BROTLI: {
 		size_t length = capacity;
-		if (!duckdb_brotli::BrotliEncoderCompress(level == DEFAULT_LEVEL ? BROTLI_DEFAULT_QUALITY : level,
+		if (!duckdb_brotli::BrotliEncoderCompress(level == DEFAULT_LEVEL ? BROTLI_WRITE_QUALITY : level,
 		                                          BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE, input.size(),
 		                                          input.data(), &length, dst)) {
 			throw InternalException("Failed to compress a Brotli block");
