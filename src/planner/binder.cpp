@@ -208,18 +208,21 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 	auto get_by_walk = [&] {
 		reference<Binder> current_binder(*this);
 		optional_ptr<CTEBinding> result;
+		bool generated_only = false;
 		while (true) {
 			auto &current = current_binder.get();
 			auto entry = current.bind_context.GetCTEBinding(name);
-			if (entry) {
+			if (entry && (!generated_only || entry->trigger_generated)) {
 				if (entry->CanBeReferenced()) {
 					return entry;
 				}
 				result = entry;
 			}
-			if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER || current.cte_barrier) {
+			if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER ||
+			    (current.cte_barrier && !current.acting.trigger_body)) {
 				break;
 			}
+			generated_only |= current.cte_barrier;
 			current_binder = *current.parent;
 		}
 		return result;
@@ -227,6 +230,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 #endif
 	reference<Binder> current_binder(*this);
 	optional_ptr<CTEBinding> result;
+	bool generated_only = false;
 	while (true) {
 		auto &current = current_binder.get();
 		if (current.cte_chain) {
@@ -239,7 +243,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 						continue;
 					}
 					auto &binding = candidate.second.get();
-					if (!binding.GetBindingAlias().Matches(name)) {
+					if (!binding.GetBindingAlias().Matches(name) || (generated_only && !binding.trigger_generated)) {
 						continue;
 					}
 					// we only directly return the CTE if it can be referenced
@@ -255,7 +259,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			current_binder = chain.root;
 		} else {
 			auto entry = current.bind_context.GetCTEBinding(name);
-			if (entry) {
+			if (entry && (!generated_only || entry->trigger_generated)) {
 				if (entry->CanBeReferenced()) {
 					D_ASSERT_V(entry == get_by_walk());
 					return entry;
@@ -264,9 +268,11 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			}
 		}
 		auto &last = current_binder.get();
-		if (!last.parent || last.binder_type != BinderType::REGULAR_BINDER || last.cte_barrier) {
+		if (!last.parent || last.binder_type != BinderType::REGULAR_BINDER ||
+		    (last.cte_barrier && !last.acting.trigger_body)) {
 			break;
 		}
+		generated_only |= last.cte_barrier;
 		current_binder = *last.parent;
 	}
 	D_ASSERT_V(result == get_by_walk());

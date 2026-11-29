@@ -26,7 +26,7 @@ optional_ptr<CatalogEntry> CatalogEntryRetriever::GetBoundEntry(const EntryLooku
 	if (binding == bindings->end()) {
 		return nullptr;
 	}
-	auto &catalog = binding->catalog.empty() ? bindings_catalog : binding->catalog;
+	auto &catalog = binding->catalog.empty() ? default_catalog : binding->catalog;
 	return Catalog::Find(*this,
 	                     EntryLookupInfo(lookup_info, QualifiedName::FromCatalogSchema(catalog, binding->schema_path,
 	                                                                                   binding->name)),
@@ -45,7 +45,7 @@ void CatalogEntryRetriever::RecordBinding(const EntryLookupInfo &lookup_info, Ca
 	}
 	recorded_bindings->push_back(
 	    NameBinding {lookup_info.GetCatalogType(), lookup_info.GetEntryIdentifier(), lookup_info.GetArgumentCount(),
-	                 catalog.GetName() == bindings_catalog ? Identifier() : catalog.GetName(),
+	                 catalog.GetName() == default_catalog ? Identifier() : catalog.GetName(),
 	                 DependencyManager::GetSchemaPath(catalog.GetCatalogTransaction(context), entry)});
 }
 
@@ -150,7 +150,7 @@ void CatalogEntryRetriever::Inherit(const CatalogEntryRetriever &parent) {
 	this->at_clause = parent.at_clause;
 	this->bindings = parent.bindings;
 	this->recorded_bindings = parent.recorded_bindings;
-	this->bindings_catalog = parent.bindings_catalog;
+	this->default_catalog = parent.default_catalog;
 }
 
 const CatalogSearchPath &CatalogEntryRetriever::GetSearchPath() const {
@@ -172,20 +172,21 @@ static vector<CatalogSearchEntry> SearchEntriesOfCatalogs(ClientContext &context
 	return new_path;
 }
 
-void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &view_catalog,
+void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &database,
                                           const vector<NameBinding> &bindings_p) {
 	search_path =
 	    make_shared_ptr<CatalogSearchPath>(context, SearchEntriesOfCatalogs(context, std::move(entries)), false);
 	bindings = &bindings_p;
 	recorded_bindings = nullptr;
-	bindings_catalog = view_catalog;
+	default_catalog = database;
 }
 
-void CatalogEntryRetriever::ReplaceSearchPath(vector<CatalogSearchEntry> entries) {
+void CatalogEntryRetriever::ReplaceSearchPath(vector<CatalogSearchEntry> entries, Identifier database) {
 	search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(entries));
 	function_search_path = search_path;
 	bindings = nullptr;
 	recorded_bindings = nullptr;
+	default_catalog = std::move(database);
 }
 
 void CatalogEntryRetriever::SwapSearchPath(CatalogEntryRetriever &other) {
@@ -193,12 +194,16 @@ void CatalogEntryRetriever::SwapSearchPath(CatalogEntryRetriever &other) {
 	std::swap(function_search_path, other.function_search_path);
 	std::swap(bindings, other.bindings);
 	std::swap(recorded_bindings, other.recorded_bindings);
-	std::swap(bindings_catalog, other.bindings_catalog);
+	std::swap(default_catalog, other.default_catalog);
 }
 
-void CatalogEntryRetriever::RecordBindings(const Identifier &view_catalog, vector<NameBinding> &bindings_p) {
+Identifier CatalogEntryRetriever::DefaultCatalog() const {
+	return IsInvalidCatalog(default_catalog) ? DatabaseManager::TryGetDefaultDatabase(context) : default_catalog;
+}
+
+void CatalogEntryRetriever::RecordBindings(const Identifier &database, vector<NameBinding> &bindings_p) {
 	recorded_bindings = &bindings_p;
-	bindings_catalog = view_catalog;
+	default_catalog = database;
 }
 
 void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
@@ -209,12 +214,10 @@ void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
 		return;
 	}
 
-	// push the set paths from the ClientContext behind the provided paths
-	auto &client_search_path = *ClientData::Get(context).catalog_search_path;
-	auto &set_paths = client_search_path.GetSetPaths();
-	for (auto path : set_paths) {
+	const auto database = DefaultCatalog();
+	for (auto path : GetSearchPath().GetSetPaths()) {
 		if (IsInvalidCatalog(path.GetCatalog())) {
-			path.SetCatalog(DatabaseManager::TryGetDefaultDatabase(context));
+			path.SetCatalog(database);
 			if (IsInvalidCatalog(path.GetCatalog())) {
 				continue;
 			}

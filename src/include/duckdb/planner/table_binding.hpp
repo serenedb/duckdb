@@ -28,6 +28,7 @@ class SubqueryRef;
 class LogicalGet;
 class TableCatalogEntry;
 class TableFunctionCatalogEntry;
+class TriggerCatalogEntry;
 class StandardEntry;
 struct ColumnBinding;
 
@@ -189,13 +190,14 @@ enum class CTEType { CAN_BE_REFERENCED, CANNOT_BE_REFERENCED };
 struct CTEBinding;
 
 struct CTEBindState {
-	CTEBindState(Binder &parent_binder, QueryNode &cte_def, const vector<Identifier> &aliases, bool trigger_body);
+	CTEBindState(Binder &parent_binder, QueryNode &cte_def, const vector<Identifier> &aliases,
+	             optional_ptr<const TriggerCatalogEntry> trigger);
 	~CTEBindState();
 
 	Binder &parent_binder;
 	QueryNode &cte_def;
 	const vector<Identifier> &aliases;
-	bool trigger_body;
+	optional_ptr<const TriggerCatalogEntry> trigger;
 	idx_t active_binder_count;
 	shared_ptr<Binder> query_binder;
 	BoundStatement query;
@@ -219,6 +221,8 @@ public:
 	bool CanBeReferenced() const;
 	bool IsReferenced() const;
 	void Reference();
+
+	bool trigger_generated = false;
 
 private:
 	CTEType cte_type;

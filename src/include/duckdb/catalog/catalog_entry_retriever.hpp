@@ -89,11 +89,12 @@ public:
 	//! a temporary object, a search_path or an object created later can't change what a stored name means.
 	//! TODO(mkornaukhov): store OIDs in table expressions instead of names.
 	void SetTableSearchPath(const SchemaCatalogEntry &schema);
-	void SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &view_catalog,
+	void SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &database,
 	                   const vector<NameBinding> &bindings);
-	void ReplaceSearchPath(vector<CatalogSearchEntry> entries);
+	void ReplaceSearchPath(vector<CatalogSearchEntry> entries, Identifier database = Identifier());
 	void SwapSearchPath(CatalogEntryRetriever &other);
-	void RecordBindings(const Identifier &view_catalog, vector<NameBinding> &bindings);
+	Identifier DefaultCatalog() const;
+	void RecordBindings(const Identifier &database, vector<NameBinding> &bindings);
 
 	void SetCallback(catalog_entry_callback_t callback);
 	catalog_entry_callback_t GetCallback();
@@ -129,7 +130,7 @@ private:
 	optional_ptr<const RoleAccess> role;
 	optional_ptr<const vector<NameBinding>> bindings;
 	optional_ptr<vector<NameBinding>> recorded_bindings;
-	Identifier bindings_catalog;
+	Identifier default_catalog;
 };
 
 } // namespace duckdb

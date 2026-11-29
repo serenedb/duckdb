@@ -118,7 +118,7 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }
 
-vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const Identifier &schema_name,
+vector<CatalogSearchEntry> Binder::GetSearchPath(const Catalog &catalog, const Identifier &schema_name,
                                                  bool default_schema_precedence) {
 	vector<CatalogSearchEntry> view_search_path;
 	auto &catalog_name = catalog.GetName();
@@ -134,12 +134,12 @@ vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const Identif
 	return view_search_path;
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema) {
+void Binder::SetSearchPath(const Catalog &catalog, const Identifier &schema) {
 	auto search_path = GetSearchPath(catalog, schema);
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
-vector<CatalogSearchEntry> Binder::GetBodySearchPath(Catalog &catalog, const Identifier &schema_name) {
+vector<CatalogSearchEntry> Binder::GetBodySearchPath(const Catalog &catalog, const Identifier &schema_name) {
 	auto search_path = GetSearchPath(catalog, schema_name, true);
 	if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
 		search_path.emplace(search_path.begin(), catalog.GetName(), "pg_catalog");
@@ -147,7 +147,7 @@ vector<CatalogSearchEntry> Binder::GetBodySearchPath(Catalog &catalog, const Ide
 	return search_path;
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema, const vector<NameBinding> &bindings) {
+void Binder::SetSearchPath(const Catalog &catalog, const Identifier &schema, const vector<NameBinding> &bindings) {
 	entry_retriever.SetSearchPath(GetBodySearchPath(catalog, schema), catalog.GetName(), bindings);
 }
 

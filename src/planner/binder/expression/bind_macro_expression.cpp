@@ -1565,7 +1565,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 	if (is_window && owner.IsValid()) {
 		throw NotImplementedException("a SECURITY DEFINER function cannot be called as a window function");
 	}
-	const bool own_search_path = !macro_def.config.empty();
+	const bool own_search_path = binder.OwnsSearchPath(macro_def.config, macro_func.ParentCatalog(), owner);
 	if (is_window && own_search_path) {
 		throw NotImplementedException("a function with SET search_path cannot be called as a window function");
 	}
@@ -1820,12 +1820,12 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
 	}
 	BinderScope body(binder);
 	binder.binds_function_body = body_role || body_search_path;
-	if (body_search_path) {
-		body.UseFunctionSearchPath(macro_def.config);
-	}
 	if (body_role) {
 		binder.BindAsFunctionBody(*body_role);
 		binder.acting.security_definer |= macro_def.security_definer;
+	}
+	if (body_search_path) {
+		body.UseFunctionSearchPath(macro_def.config, macro_func.ParentCatalog());
 	}
 	BindResult result;
 	if (shared_arguments.empty()) {
