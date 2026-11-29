@@ -311,7 +311,7 @@ static bool CastValues(Vector &source, Vector &result, const idx_t count, JSONTr
 	bool cast;
 	if (context && options.rendering != ValueRendering::NATIVE && source.GetType().id() == LogicalTypeId::VARCHAR) {
 		ErrorData error;
-		cast = MakeValueDecoder(*context, result.GetType(), options.rendering)->Decode(source, result, count, error);
+		cast = MakeValueDecoder(*context, result.GetType(), options.rendering)->Decode(source, result, 0, count, error);
 		if (!cast) {
 			options.error_message = error.RawMessage();
 		}
