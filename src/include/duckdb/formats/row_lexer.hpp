@@ -206,6 +206,9 @@ public:
 	idx_t Lookahead() const {
 		return dialect.delimiter_size - 1;
 	}
+	bool SettlesAlone() const {
+		return settle_length || dialect.quoting == RowQuoting::NONE;
+	}
 	void Start(RowCursor &cursor, idx_t begin, bool settled, bool check_arity = true) const;
 	bool ScansQuotes() const;
 	bool ScanQuotes(RowQuoteScan &scan, const char *data, idx_t base, idx_t end, bool &end_quoted) const;

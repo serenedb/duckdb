@@ -522,9 +522,12 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	idx_t range_bytes = DConstants::INVALID_INDEX;
 	if (!stream && !source.sniffing) {
 		const idx_t data_size = size - MinValue(start, size);
-		const idx_t range_max = lean->Dialect().quoting == RowQuoting::ANYWHERE ? QUOTED_RANGE_MAX : RANGE_MAX;
-		const idx_t wanted =
-		    RowRanges::RangeBytes(data_size, TaskScheduler::QueryThreads(context), RANGE_MIN, range_max);
+		const idx_t threads = TaskScheduler::QueryThreads(context);
+		idx_t range_max = lean->Dialect().quoting == RowQuoting::ANYWHERE ? QUOTED_RANGE_MAX : RANGE_MAX;
+		if (!lean->SettlesAlone() && !count_only && threads > 1) {
+			range_max = RANGE_MIN;
+		}
+		const idx_t wanted = RowRanges::RangeBytes(data_size, threads, RANGE_MIN, range_max);
 		range_bytes = MaxValue<idx_t>(MinValue<idx_t>(options.buffer_size_option.GetValue(), wanted), 1);
 	} else if (stream && !source.sniffing && options.parallel) {
 		const idx_t limit = RowInput::StreamBytes(input->host_stream != nullptr);
