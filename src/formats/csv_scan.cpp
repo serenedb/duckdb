@@ -1059,7 +1059,7 @@ string CsvScan::LineText(const CsvRow &row, bool &first_nl) const {
 	if (lost) {
 		first_nl = true;
 	}
-	if (!global.print_line || row.begin == row.end || (lost && row.end <= base)) {
+	if (!global.print_line || row.begin == row.end) {
 		return string();
 	}
 	string line;
@@ -1068,7 +1068,7 @@ string CsvScan::LineText(const CsvRow &row, bool &first_nl) const {
 	} else if (row.begin < base) {
 		line.resize(row.end - row.begin);
 		line.resize(ranges.source.ReadFully(line.data(), line.size(), row.begin));
-		first_nl = !line.empty() && (line[0] == '\n' || line[0] == '\r');
+		first_nl = line[0] == '\n' || line[0] == '\r';
 		line.erase(0, first_nl);
 	} else {
 		const char *data = bytes->data;
