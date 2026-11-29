@@ -262,10 +262,27 @@ void RowRanges::Layout(idx_t range_bytes_p) {
 }
 
 void RowRanges::FoundEnd(idx_t end) {
-	const absl::MutexLock guard(&lock);
-	if (end < size.load(std::memory_order_relaxed)) {
-		size.store(end, std::memory_order_release);
+	vector<InterruptState> wake;
+	{
+		const absl::MutexLock guard(&lock);
+		if (end < size.load(std::memory_order_relaxed)) {
+			size.store(end, std::memory_order_release);
+		}
+		wake.swap(parked);
 	}
+	for (auto &state : wake) {
+		state.Callback();
+	}
+}
+
+bool RowRanges::Park(const InterruptState &state) {
+	const absl::MutexLock guard(&lock);
+	if (!intake || failed || size.load(std::memory_order_relaxed) != NumericLimits<idx_t>::Maximum() ||
+	    next_range <= reading) {
+		return false;
+	}
+	parked.push_back(state);
+	return true;
 }
 
 void RowRanges::SetWholeFile(shared_ptr<RowBuffer> buffer, const char *data) {
@@ -455,11 +472,21 @@ bool RowRanges::ClaimRead(idx_t range, idx_t &from) {
 }
 
 void RowRanges::PassRead(idx_t to) {
-	const absl::MutexLock guard(&lock);
-	D_ASSERT(to >= read_pos);
-	read_pos = to;
-	reading++;
-	source.Release(to);
+	vector<InterruptState> wake;
+	{
+		const absl::MutexLock guard(&lock);
+		D_ASSERT(to >= read_pos);
+		read_pos = to;
+		reading++;
+		source.Release(to);
+		if (!parked.empty()) {
+			wake.push_back(std::move(parked.back()));
+			parked.pop_back();
+		}
+	}
+	for (auto &state : wake) {
+		state.Callback();
+	}
 }
 
 bool RowRanges::Idle(idx_t range, idx_t read_to) const {
@@ -530,8 +557,15 @@ void RowRanges::CarryOn(shared_ptr<RowBytes> rest, idx_t read_to, const RowSearc
 }
 
 void RowRanges::FailIntake() {
-	const absl::MutexLock guard(&lock);
-	failed = true;
+	vector<InterruptState> wake;
+	{
+		const absl::MutexLock guard(&lock);
+		failed = true;
+		wake.swap(parked);
+	}
+	for (auto &state : wake) {
+		state.Callback();
+	}
 }
 
 bool RowRanges::Complete() const {

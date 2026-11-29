@@ -15,6 +15,7 @@
 #include "duckdb/common/types/vector_buffer.hpp"
 #include "duckdb/formats/row_chain.hpp"
 #include "duckdb/formats/row_lexer.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 
 namespace duckdb {
 
@@ -178,6 +179,7 @@ public:
 		return intake;
 	}
 	void FoundEnd(idx_t end);
+	bool Park(const InterruptState &state);
 	idx_t RangeBegin(idx_t range, idx_t size_p) const {
 		return MinValue(Bound(range), size_p);
 	}
@@ -232,6 +234,7 @@ private:
 	atomic<idx_t> size;
 	atomic<idx_t> range_count;
 	vector<idx_t> bounds;
+	vector<InterruptState> parked;
 	bool intake = false;
 	shared_ptr<RowBuffer> whole_buffer;
 	const char *whole_data = nullptr;
