@@ -330,6 +330,14 @@ void Binder::RequireUserSchema(const SchemaCatalogEntry &schema, const Identifie
 	}
 }
 
+void Binder::RequireParentCreate(SchemaCatalogEntry &schema) {
+	auto parents = schema.GetParentSchemaPath(schema.ParentCatalog().GetCatalogTransaction(context));
+	if (!parents.empty()) {
+		entry_retriever.GetSchema(AclMode::Create, schema.ParentCatalog().GetName(), parents,
+		                          OnEntryNotFound::THROW_EXCEPTION);
+	}
+}
+
 void Binder::RefuseSystemTablespace(const CatalogEntry &entry) {
 	if (entry.type == CatalogType::TABLESPACE_ENTRY && entry.internal) {
 		throw NotImplementedException(
