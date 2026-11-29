@@ -917,6 +917,10 @@ bool JsonScan::ReadMore(bool may_idle) {
 		return false;
 	}
 	const idx_t keep = count != 0 ? MinValue(starts[0], cursor) : cursor;
+	if (may_idle && window.Stitches(file_offset + keep)) {
+		idle = true;
+		return false;
+	}
 	const idx_t rest = limit > window.read_to ? MinValue(limit - window.read_to, JSON_READ_BYTES) : JSON_LOOKUP_BYTES;
 	return ReadWindow(file_offset + keep, MaxValue(rest, size - cursor));
 }
@@ -942,19 +946,28 @@ bool JsonScan::ReadWindow(idx_t keep, idx_t piece) {
 }
 
 idx_t JsonScan::CutRecords(idx_t &searched_to) {
-	const idx_t from = MaxValue(searched_to, begin) - file_offset;
-	const auto last = std::string_view(data + from, size - from).rfind('\n');
-	if (last != std::string_view::npos) {
-		return file_offset + from + last + 1;
+	const idx_t from = MaxValue(searched_to, begin);
+	const idx_t end = window.Parted() ? window.PartsEnd() : file_offset + size;
+	idx_t last = DConstants::INVALID_INDEX;
+	if (window.Parted()) {
+		last = window.FindLast('\n', from);
+	} else {
+		const auto found = std::string_view(data + (from - file_offset), end - from).rfind('\n');
+		if (found != std::string_view::npos) {
+			last = from + found;
+		}
 	}
-	if (Last()) {
-		return file_offset + size;
+	if (last != DConstants::INVALID_INDEX) {
+		return last + 1;
 	}
-	const idx_t record = file_offset + size - begin;
+	if (end >= global.ranges->Size()) {
+		return end;
+	}
+	const idx_t record = end - begin;
 	if (record > options.maximum_object_size) {
 		global.ThrowObjectSizeError(record);
 	}
-	searched_to = file_offset + size;
+	searched_to = end;
 	return DConstants::INVALID_INDEX;
 }
 
@@ -1210,6 +1223,7 @@ idx_t JsonScan::ScanUnit(DataChunk &output) {
 	while (claimed && !stopped) {
 		if (!NextRecords()) {
 			if (!stopped) {
+				window.DropParts();
 				global.Finish(unit, unit_records);
 				claimed = false;
 			}

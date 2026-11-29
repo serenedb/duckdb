@@ -17,11 +17,17 @@
 #include "duckdb/formats/row_lexer.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 
+#include <functional>
+
 namespace duckdb {
 
 class RowBuffer {
 public:
 	virtual ~RowBuffer() = default;
+
+	virtual char *Append(const char *end, idx_t count) {
+		return nullptr;
+	}
 };
 
 struct RowBytes {
@@ -130,6 +136,7 @@ struct RowSearch {
 struct RowClaim {
 	idx_t begin = 0;
 	shared_ptr<RowBytes> carry;
+	vector<RowView> views;
 	idx_t carry_to = 0;
 	CSVState origin = CSVState::NOT_SET;
 	idx_t line_end = DConstants::INVALID_INDEX;
@@ -160,7 +167,9 @@ public:
 	bool Idle(idx_t range, idx_t read_to) const;
 	bool ClaimCut(idx_t range, RowClaim &claim);
 	void Cut(idx_t end, shared_ptr<RowBytes> rest, idx_t read_to, CSVState origin, idx_t line_end);
+	void Cut(idx_t end, vector<RowView> rest, idx_t read_to, CSVState origin, idx_t line_end);
 	void CarryOn(shared_ptr<RowBytes> rest, idx_t read_to, const RowSearch &search, bool idle);
+	void CarryOn(vector<RowView> rest, idx_t read_to, const RowSearch &search, bool idle);
 	void FailIntake();
 	bool Failed() const;
 	bool Finish(idx_t range);
@@ -225,6 +234,9 @@ public:
 private:
 	void Layout(idx_t range_bytes);
 	void ViewMemory();
+	void PassCut(idx_t end, shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, CSVState origin,
+	             idx_t line_end);
+	void PassCarry(shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, const RowSearch &search, bool idle);
 	bool Complete() const;
 	idx_t Bound(idx_t range) const {
 		return bounds.empty() ? start + range * range_bytes : bounds[MinValue<idx_t>(range, bounds.size() - 1)];
@@ -243,6 +255,7 @@ private:
 	idx_t finished_ranges = 0;
 	idx_t intake_begin = 0;
 	shared_ptr<RowBytes> intake_carry;
+	vector<RowView> intake_views;
 	idx_t intake_carry_to = 0;
 	CSVState intake_origin = CSVState::NOT_SET;
 	idx_t intake_line_end = DConstants::INVALID_INDEX;
@@ -264,6 +277,7 @@ public:
 	static constexpr idx_t PIECE = 1 << 16;
 	static constexpr idx_t PREFETCH_BYTES = 1 << 22;
 	static constexpr idx_t PREFETCH_STEP = 1 << 20;
+	static constexpr idx_t STITCH_BYTES = 1 << 7;
 
 	explicit RowWindow(RowRanges &ranges);
 
@@ -273,6 +287,29 @@ public:
 	void Prepend(shared_ptr<RowBytes> carry, idx_t begin, idx_t from);
 	void Read(idx_t keep_from, idx_t piece = PIECE);
 	bool Waits() const;
+	void StartParts(vector<RowView> views, idx_t begin);
+	void Rewind(idx_t from);
+	bool Parted() const {
+		return parted;
+	}
+	idx_t PartsBegin() const {
+		return parts_begin;
+	}
+	const vector<RowView> &Parts() const {
+		return parts;
+	}
+	idx_t PartsEnd() const {
+		return parts_end;
+	}
+	bool Stitches(idx_t keep_from) const;
+	char At(idx_t position) const;
+	void Copy(idx_t position, idx_t count, char *out) const;
+	idx_t FindLast(char byte, idx_t from) const;
+	bool Contains(char byte, idx_t from, idx_t to) const;
+	bool Odd(char byte, idx_t from, idx_t to) const;
+	vector<RowView> TailViews(idx_t from) const;
+	vector<RowView> Carry(idx_t from) const;
+	void DropParts();
 
 public:
 	RowRanges &ranges;
@@ -282,6 +319,9 @@ public:
 private:
 	void Prepare(idx_t keep_from, idx_t need);
 	idx_t ReadSource(char *data, idx_t count, idx_t offset);
+	idx_t PartIndex(idx_t position) const;
+	void Present(idx_t index, idx_t from);
+	void Stitch(idx_t keep_from, idx_t index);
 
 private:
 	shared_ptr<RowBytes> spare;
@@ -289,6 +329,11 @@ private:
 	idx_t wanted_to = 0;
 	unique_ptr<RowSourceCursor> cursor;
 	bool cursor_opened = false;
+	vector<RowView> parts;
+	idx_t parts_begin = 0;
+	idx_t parts_end = 0;
+	idx_t stitch_bytes = 0;
+	bool parted = false;
 };
 
 class RowIntake {
@@ -298,7 +343,7 @@ public:
 	RowIntake(const RowIntake &) = delete;
 	RowIntake &operator=(const RowIntake &) = delete;
 
-	bool Start(idx_t range, idx_t want);
+	bool Start(idx_t range, idx_t want, const std::function<void(const vector<RowView> &)> &read = nullptr);
 	bool StartViews(idx_t range, idx_t want, vector<RowView> &views);
 	void Cut(idx_t end, CSVState origin = CSVState::RECORD_SEPARATOR, idx_t line_end = DConstants::INVALID_INDEX);
 	void CutViews(idx_t end, shared_ptr<RowBytes> rest);
@@ -310,6 +355,10 @@ public:
 	bool idle = false;
 	idx_t from = 0;
 	idx_t read_to = 0;
+
+private:
+	bool ReadViews(idx_t range, idx_t want, vector<RowView> &views);
+	bool ClaimViews(idx_t range);
 
 private:
 	RowWindow &window;
@@ -416,10 +465,17 @@ private:
 	void StartPass(bool second_pass);
 	void StartSearch(RowSearch &search) const;
 	idx_t CutIntake(RowSearch &search, bool idle) const;
-	void QuoteParityTerm(const RowBytes &bytes, idx_t from, idx_t read_to, bool quoted, RowCursor &last) const;
+	idx_t CutParts(RowSearch &search, bool idle, idx_t from, CSVState &cut_origin, idx_t &cut_line_end);
+	void PrepareCut(const vector<RowView> &views, idx_t from, idx_t end, bool idle);
+	idx_t LastTerm(idx_t floor, idx_t limit, idx_t end, bool inside);
+	bool PlainSearch() const;
+	idx_t SearchKeep(const RowSearch &search) const;
+	char ByteAt(const RowBytes &bytes, idx_t position) const;
+	bool QuoteParityTerm(const RowBytes &bytes, idx_t from, idx_t read_to, bool quoted, RowCursor &last) const;
 	idx_t LineEndBefore(const RowBytes &bytes, idx_t position, idx_t floor) const;
 	idx_t RowEndBefore(idx_t position) const;
-	void EscapeParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, RowCursor &last) const;
+	bool EscapeParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, idx_t floor, bool open,
+	                      RowCursor &last) const;
 	void PlainTerm(const RowBytes &bytes, idx_t from, idx_t limit, RowCursor &last) const;
 	idx_t IntakeCut(const RowCursor &probe) const;
 	void PublishOwnTransfer();
@@ -463,6 +519,10 @@ private:
 	idx_t range_lines = DConstants::INVALID_INDEX;
 	idx_t lines_at = DConstants::INVALID_INDEX;
 	idx_t lines_counted = 0;
+	bool cut_ready = false;
+	bool cut_odd = false;
+	bool cut_quote = false;
+	idx_t cuts[2] = {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 };
 
 } // namespace duckdb

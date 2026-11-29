@@ -19,7 +19,35 @@ constexpr idx_t REBASE_BYTES = 1 << 29;
 constexpr idx_t ROW_LIMIT = idx_t(3) << 29;
 constexpr idx_t INTAKE_AHEAD = 2;
 constexpr idx_t INTAKE_OWNERS = 2;
+constexpr idx_t CUT_SEARCH_BYTES = 1 << 16;
 constexpr idx_t LINE_WALK_BYTES = 1 << 12;
+
+class RowCarry final : public RowBuffer {
+public:
+	RowCarry(Allocator &allocator, idx_t capacity_p)
+	    : data(allocator.Allocate(capacity_p + RowWindow::PADDING)), capacity(capacity_p) {
+		memset(data.get() + capacity, 0, RowWindow::PADDING);
+	}
+
+	char *Append(const char *end, idx_t count) override {
+		if (end != char_ptr_cast(data.get()) + used || capacity - used < count) {
+			return nullptr;
+		}
+		return Take(count);
+	}
+
+	char *Take(idx_t count) {
+		D_ASSERT(capacity - used >= count);
+		char *out = char_ptr_cast(data.get()) + used;
+		used += count;
+		return out;
+	}
+
+private:
+	AllocatedData data;
+	idx_t capacity;
+	idx_t used = 0;
+};
 
 char LastDelimiterByte(const RowDialect &dialect) {
 	return dialect.delimiter_size > 1 ? dialect.delimiter_tail[dialect.delimiter_size - 2] : dialect.delimiter;
@@ -510,6 +538,8 @@ bool RowRanges::ClaimCut(idx_t range, RowClaim &claim) {
 		}
 		claim.begin = intake_begin;
 		claim.carry = std::move(intake_carry);
+		claim.views = std::move(intake_views);
+		intake_views.clear();
 		claim.carry_to = intake_carry_to;
 		claim.origin = intake_origin;
 		claim.line_end = intake_line_end;
@@ -532,9 +562,19 @@ bool RowRanges::ClaimCut(idx_t range, RowClaim &claim) {
 }
 
 void RowRanges::Cut(idx_t end, shared_ptr<RowBytes> rest, idx_t read_to, CSVState origin, idx_t line_end) {
+	PassCut(end, std::move(rest), vector<RowView>(), read_to, origin, line_end);
+}
+
+void RowRanges::Cut(idx_t end, vector<RowView> rest, idx_t read_to, CSVState origin, idx_t line_end) {
+	PassCut(end, nullptr, std::move(rest), read_to, origin, line_end);
+}
+
+void RowRanges::PassCut(idx_t end, shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, CSVState origin,
+                        idx_t line_end) {
 	const absl::MutexLock guard(&lock);
 	intake_begin = end;
 	intake_carry = std::move(rest);
+	intake_views = std::move(views);
 	intake_carry_to = MaxValue(end, read_to);
 	intake_origin = origin;
 	if (line_end != DConstants::INVALID_INDEX) {
@@ -546,8 +586,18 @@ void RowRanges::Cut(idx_t end, shared_ptr<RowBytes> rest, idx_t read_to, CSVStat
 }
 
 void RowRanges::CarryOn(shared_ptr<RowBytes> rest, idx_t read_to, const RowSearch &search, bool idle) {
+	PassCarry(std::move(rest), vector<RowView>(), read_to, search, idle);
+}
+
+void RowRanges::CarryOn(vector<RowView> rest, idx_t read_to, const RowSearch &search, bool idle) {
+	PassCarry(nullptr, std::move(rest), read_to, search, idle);
+}
+
+void RowRanges::PassCarry(shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, const RowSearch &search,
+                          bool idle) {
 	const absl::MutexLock guard(&lock);
 	intake_carry = std::move(rest);
+	intake_views = std::move(views);
 	intake_carry_to = read_to;
 	intake_resumed = true;
 	intake_search = search;
@@ -798,6 +848,20 @@ void RowWindow::Prepend(shared_ptr<RowBytes> carry, idx_t begin, idx_t from) {
 }
 
 void RowWindow::Read(idx_t keep_from, idx_t piece) {
+	if (parted) {
+		D_ASSERT(keep_from <= read_to);
+		if (read_to >= parts_end) {
+			return;
+		}
+		const idx_t index = PartIndex(read_to);
+		if (keep_from >= parts[index].offset) {
+			stitch_bytes = 0;
+			Present(index, keep_from);
+		} else {
+			Stitch(keep_from, index);
+		}
+		return;
+	}
 	if (ranges.WholeFile()) {
 		const idx_t end = ranges.Size();
 		const idx_t before = read_to;
@@ -844,7 +908,241 @@ idx_t RowWindow::ReadSource(char *data, idx_t count, idx_t offset) {
 }
 
 bool RowWindow::Waits() const {
+	if (parted && read_to < parts_end) {
+		return false;
+	}
 	return ranges.stream && ranges.source.Live() && !ranges.source.Available(read_to);
+}
+
+void RowWindow::StartParts(vector<RowView> views, idx_t begin) {
+	parts.clear();
+	for (auto &view : views) {
+		if (view.size == 0) {
+			continue;
+		}
+		if (!parts.empty()) {
+			auto &prior = parts.back();
+			if (prior.owner == view.owner && prior.data + prior.size == view.data) {
+				prior.size += view.size;
+				continue;
+			}
+		}
+		parts.push_back(std::move(view));
+	}
+	D_ASSERT(parts.empty() || parts.front().offset == begin);
+	parted = true;
+	release = false;
+	stitch_bytes = 0;
+	parts_begin = begin;
+	parts_end = parts.empty() ? begin : parts.back().offset + parts.back().size;
+	Rewind(begin);
+}
+
+void RowWindow::Rewind(idx_t from) {
+	stitch_bytes = 0;
+	if (from < parts_end) {
+		Present(PartIndex(from), from);
+		return;
+	}
+	if (!bytes || bytes.use_count() > 1 || bytes->owned.IsSet()) {
+		bytes = make_shared_ptr<RowBytes>();
+	}
+	bytes->buffer.reset();
+	bytes->data = nullptr;
+	bytes->offset = from;
+	bytes->size = 0;
+	read_to = from;
+}
+
+idx_t RowWindow::PartIndex(idx_t position) const {
+	D_ASSERT(!parts.empty() && position >= parts.front().offset && position < parts_end);
+	const auto after = std::upper_bound(parts.begin(), parts.end(), position,
+	                                    [](idx_t at, const RowView &part) { return at < part.offset; });
+	return NumericCast<idx_t>(after - parts.begin()) - 1;
+}
+
+void RowWindow::Present(idx_t index, idx_t from) {
+	const auto &part = parts[index];
+	D_ASSERT(part.offset <= from && from <= part.offset + part.size);
+	if (!bytes || bytes.use_count() > 1 || bytes->owned.IsSet()) {
+		if (bytes && bytes.use_count() == 1) {
+			spare = std::move(bytes);
+		}
+		bytes = make_shared_ptr<RowBytes>();
+	}
+	bytes->buffer = part.owner;
+	bytes->capacity = 0;
+	bytes->data = part.data + (from - part.offset);
+	bytes->offset = from;
+	bytes->size = part.offset + part.size - from;
+	read_to = part.offset + part.size;
+}
+
+void RowWindow::Stitch(idx_t keep_from, idx_t index) {
+	const auto &part = parts[index];
+	stitch_bytes = stitch_bytes ? MinValue(stitch_bytes * 2, PIECE) : STITCH_BYTES;
+	const idx_t head = MinValue(part.offset + part.size - read_to, stitch_bytes);
+	const char *source = part.data + (read_to - part.offset);
+	auto &window = *bytes;
+	const idx_t kept = read_to - keep_from;
+	if (window.owned.IsSet() && keep_from - window.offset <= kept &&
+	    Lead(window) + (read_to - window.offset) + head <= window.capacity) {
+		memcpy(WriteAt(window, read_to), source, head);
+	} else {
+		shared_ptr<RowBytes> next;
+		if (spare && spare.use_count() == 1 && spare->owned.IsSet()) {
+			next = std::move(spare);
+		} else {
+			next = make_shared_ptr<RowBytes>();
+		}
+		if (!next->owned.IsSet() || next->capacity < kept + head) {
+			const idx_t capacity = MaxValue<idx_t>(2 * (kept + head), PIECE);
+			next->owned.Reset();
+			next->owned = ranges.allocator.Allocate(capacity + PADDING);
+			next->capacity = capacity;
+		}
+		char *data = OwnedData(*next);
+		memcpy(data, window.data + (keep_from - window.offset), kept);
+		memcpy(data + kept, source, head);
+		next->buffer.reset();
+		next->data = data;
+		next->offset = keep_from;
+		if (bytes.use_count() == 1 && window.owned.IsSet()) {
+			spare = std::move(bytes);
+		}
+		bytes = std::move(next);
+	}
+	read_to += head;
+	bytes->size = read_to - bytes->offset;
+	memset(WriteAt(*bytes, read_to), 0, PADDING);
+}
+
+bool RowWindow::Stitches(idx_t keep_from) const {
+	return parted && read_to < parts_end && keep_from < parts[PartIndex(read_to)].offset;
+}
+
+char RowWindow::At(idx_t position) const {
+	const auto &part = parts[PartIndex(position)];
+	return part.data[position - part.offset];
+}
+
+void RowWindow::Copy(idx_t position, idx_t count, char *out) const {
+	for (idx_t index = PartIndex(position); count > 0; index++) {
+		const auto &part = parts[index];
+		const idx_t take = MinValue(count, part.offset + part.size - position);
+		memcpy(out, part.data + (position - part.offset), take);
+		out += take;
+		position += take;
+		count -= take;
+	}
+}
+
+idx_t RowWindow::FindLast(char byte, idx_t from) const {
+	for (idx_t index = parts.size(); index > 0 && parts_end > from; index--) {
+		const auto &part = parts[index - 1];
+		const idx_t begin = MaxValue(part.offset, from);
+		if (begin >= part.offset + part.size) {
+			break;
+		}
+		const std::string_view span(part.data + (begin - part.offset), part.offset + part.size - begin);
+		const auto found = span.rfind(byte);
+		if (found != std::string_view::npos) {
+			return begin + found;
+		}
+	}
+	return DConstants::INVALID_INDEX;
+}
+
+bool RowWindow::Contains(char byte, idx_t from, idx_t to) const {
+	to = MinValue(to, parts_end);
+	if (byte == '\0' || from >= to) {
+		return false;
+	}
+	for (idx_t index = PartIndex(from); index < parts.size() && parts[index].offset < to; index++) {
+		const auto &part = parts[index];
+		const idx_t begin = MaxValue(part.offset, from);
+		if (memchr(part.data + (begin - part.offset), byte, MinValue(part.offset + part.size, to) - begin)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool RowWindow::Odd(char byte, idx_t from, idx_t to) const {
+	to = MinValue(to, parts_end);
+	bool odd = false;
+	if (from >= to) {
+		return odd;
+	}
+	for (idx_t index = PartIndex(from); index < parts.size() && parts[index].offset < to; index++) {
+		const auto &part = parts[index];
+		const idx_t begin = MaxValue(part.offset, from);
+		odd = odd != OddCount(std::string_view(part.data + (begin - part.offset),
+		                                       MinValue(part.offset + part.size, to) - begin),
+		                      byte);
+	}
+	return odd;
+}
+
+vector<RowView> RowWindow::TailViews(idx_t from) const {
+	vector<RowView> tail;
+	if (parts.empty() || from >= parts_end) {
+		return tail;
+	}
+	from = MaxValue(from, parts.front().offset);
+	for (idx_t index = PartIndex(from); index < parts.size(); index++) {
+		auto view = parts[index];
+		if (view.offset < from) {
+			view.data += from - view.offset;
+			view.size -= from - view.offset;
+			view.offset = from;
+		}
+		tail.push_back(std::move(view));
+	}
+	return tail;
+}
+
+vector<RowView> RowWindow::Carry(idx_t from) const {
+	auto tail = TailViews(from);
+	bool shared = false;
+	for (idx_t i = 1; i < tail.size(); i++) {
+		shared = shared || tail[i].owner != tail[0].owner;
+	}
+	if (!shared) {
+		return tail;
+	}
+	const auto &head = tail.front();
+	const idx_t total = parts_end - head.offset;
+	shared_ptr<RowBuffer> owner = head.owner;
+	const char *data = head.data;
+	idx_t copied = 1;
+	char *out = owner->Append(head.data + head.size, total - head.size);
+	if (!out) {
+		auto carry = make_shared_ptr<RowCarry>(ranges.allocator, MaxValue<idx_t>(2 * total, PIECE));
+		out = carry->Take(total);
+		data = out;
+		owner = std::move(carry);
+		copied = 0;
+	}
+	for (idx_t i = copied; i < tail.size(); i++) {
+		memcpy(out, tail[i].data, tail[i].size);
+		out += tail[i].size;
+	}
+	vector<RowView> carry;
+	carry.push_back(RowView {std::move(owner), data, head.offset, total});
+	return carry;
+}
+
+void RowWindow::DropParts() {
+	if (!parted) {
+		return;
+	}
+	parts.clear();
+	parted = false;
+	parts_end = 0;
+	if (bytes && bytes->buffer) {
+		bytes.reset();
+	}
 }
 
 RowLookup::RowLookup(RowRanges &ranges_p) : bytes(make_shared_ptr<RowBytes>()), ranges(ranges_p) {
@@ -914,8 +1212,27 @@ RowIntake::~RowIntake() {
 	}
 }
 
-bool RowIntake::Start(idx_t range, idx_t want) {
+bool RowIntake::Start(idx_t range, idx_t want, const std::function<void(const vector<RowView> &)> &read) {
 	auto &ranges = window.ranges;
+	if (ranges.source.Viewable()) {
+		window.DropParts();
+		vector<RowView> views;
+		if (!ReadViews(range, want, views)) {
+			return false;
+		}
+		if (read) {
+			read(views);
+		}
+		if (!ClaimViews(range)) {
+			return false;
+		}
+		auto parts = std::move(claim.views);
+		claim.views.clear();
+		const idx_t begin = parts.empty() ? claim.begin : parts.front().offset;
+		parts.insert(parts.end(), std::make_move_iterator(views.begin()), std::make_move_iterator(views.end()));
+		window.StartParts(std::move(parts), begin);
+		return true;
+	}
 	idx_t from;
 	if (!ranges.ClaimRead(range, from)) {
 		return false;
@@ -940,6 +1257,10 @@ bool RowIntake::Start(idx_t range, idx_t want) {
 }
 
 bool RowIntake::StartViews(idx_t range, idx_t want, vector<RowView> &views) {
+	return ReadViews(range, want, views) && ClaimViews(range);
+}
+
+bool RowIntake::ReadViews(idx_t range, idx_t want, vector<RowView> &views) {
 	auto &ranges = window.ranges;
 	if (!ranges.ClaimRead(range, from)) {
 		return false;
@@ -975,7 +1296,11 @@ bool RowIntake::StartViews(idx_t range, idx_t want, vector<RowView> &views) {
 		}
 	}
 	ranges.PassRead(read_to);
-	if (!ranges.ClaimCut(range, claim)) {
+	return true;
+}
+
+bool RowIntake::ClaimViews(idx_t range) {
+	if (!window.ranges.ClaimCut(range, claim)) {
 		open = false;
 		return false;
 	}
@@ -984,7 +1309,11 @@ bool RowIntake::StartViews(idx_t range, idx_t want, vector<RowView> &views) {
 
 void RowIntake::Cut(idx_t end, CSVState origin, idx_t line_end) {
 	const idx_t text = line_end == DConstants::INVALID_INDEX ? end : line_end;
-	window.ranges.Cut(end, window.Tail(text), window.read_to, origin, line_end);
+	if (window.Parted()) {
+		window.ranges.Cut(end, window.Carry(text), window.PartsEnd(), origin, line_end);
+	} else {
+		window.ranges.Cut(end, window.Tail(text), window.read_to, origin, line_end);
+	}
 	open = false;
 }
 
@@ -999,8 +1328,13 @@ void RowIntake::CarryViews(shared_ptr<RowBytes> rest) {
 }
 
 void RowIntake::CarryOn(const RowSearch &search) {
-	const idx_t read_to = window.read_to;
-	window.ranges.CarryOn(std::move(window.bytes), read_to, search, idle);
+	if (window.Parted()) {
+		window.ranges.CarryOn(window.Carry(window.PartsBegin()), window.PartsEnd(), search, idle);
+		window.DropParts();
+	} else {
+		const idx_t read_to = window.read_to;
+		window.ranges.CarryOn(std::move(window.bytes), read_to, search, idle);
+	}
 	window.read_to = claim.begin;
 	open = false;
 }
@@ -1014,7 +1348,11 @@ bool RowRangeReader::StartIntake(idx_t range_p, bool extract_p, bool release_p, 
 	force_extract = false;
 	recover_pending = false;
 	RowIntake taken(window);
-	if (!taken.Start(range, ranges.range_bytes)) {
+	cut_ready = false;
+	const auto prepare = [&](const vector<RowView> &views) {
+		PrepareCut(views, taken.from, taken.read_to, taken.idle);
+	};
+	if (!taken.Start(range, ranges.range_bytes, prepare)) {
 		return false;
 	}
 	const auto &claim = taken.claim;
@@ -1027,26 +1365,155 @@ bool RowRangeReader::StartIntake(idx_t range_p, bool extract_p, bool release_p, 
 	} else {
 		StartSearch(search);
 	}
-	lex_stop = CutIntake(search, taken.idle);
+	CSVState cut_origin = CSVState::RECORD_SEPARATOR;
+	idx_t cut_line_end = DConstants::INVALID_INDEX;
+	if (window.Parted()) {
+		lex_stop = CutParts(search, taken.idle, taken.from, cut_origin, cut_line_end);
+	} else {
+		lex_stop = CutIntake(search, taken.idle);
+		if (lex_stop != DConstants::INVALID_INDEX) {
+			cut_origin = ranges.Origin(*window.bytes, lex_stop);
+			cut_line_end = LineEndBefore(*window.bytes, lex_stop, lex_start);
+		}
+	}
 	if (lex_stop == DConstants::INVALID_INDEX) {
 		taken.CarryOn(search);
 		FinishEmpty();
 		return true;
 	}
 	D_ASSERT(lex_stop > lex_start);
-	const auto &bytes = *window.bytes;
-	taken.Cut(lex_stop, ranges.Origin(bytes, lex_stop), LineEndBefore(bytes, lex_stop, lex_start));
+	taken.Cut(lex_stop, cut_origin, cut_line_end);
 	StartPass(true);
 	return true;
 }
 
-void RowRangeReader::StartSearch(RowSearch &search) const {
+idx_t RowRangeReader::CutParts(RowSearch &search, bool idle, idx_t from, CSVState &cut_origin, idx_t &cut_line_end) {
+	const idx_t parts_end = window.PartsEnd();
+	if (cut_ready && search.scanned_to <= from && parts_end < ranges.Size()) {
+		idx_t cut = DConstants::INVALID_INDEX;
+		if (QuoteParity(dialect)) {
+			const bool quoted = search.quoted != window.Odd(dialect.quote, search.scanned_to, from);
+			cut = cuts[quoted != cut_odd];
+		} else if (dialect.backslash) {
+			cut = cuts[0];
+		} else if (search.plain && !cut_quote && !window.Contains(dialect.quote, search.scanned_to, from) &&
+		           !(dialect.unquoted_escape && window.Contains(dialect.escape, search.scanned_to, from))) {
+			cut = cuts[0];
+		}
+		if (cut != DConstants::INVALID_INDEX) {
+			window.Rewind(cut - 1);
+			cut_origin = ranges.Origin(*window.bytes, cut);
+			cut_line_end = LineEndBefore(*window.bytes, cut, lex_start);
+			return cut;
+		}
+	}
+	if (!QuoteParity(dialect) && search.scanned_to < parts_end) {
+		if (search.plain) {
+			search.plain = !window.Contains(dialect.quote, search.scanned_to, parts_end) &&
+			               !(dialect.unquoted_escape && window.Contains(dialect.escape, search.scanned_to, parts_end));
+		}
+		search.scanned_to = parts_end;
+	}
+	window.Rewind(MaxValue(SearchKeep(search), lex_start));
+	idx_t cut = DConstants::INVALID_INDEX;
+	while (true) {
+		const bool last = window.read_to >= parts_end;
+		const idx_t found = CutIntake(search, last && idle);
+		const bool probing = !QuoteParity(dialect) && !search.plain && !search.scan_quotes && !dialect.backslash;
+		if (probing && search.probe.pos < window.bytes->offset) {
+			window.Rewind(search.probe.pos);
+			cut = DConstants::INVALID_INDEX;
+			continue;
+		}
+		if (found != DConstants::INVALID_INDEX && found != cut) {
+			cut = found;
+			cut_origin = ranges.Origin(*window.bytes, cut);
+			cut_line_end = LineEndBefore(*window.bytes, cut, lex_start);
+		}
+		if (last) {
+			return cut;
+		}
+		window.Read(MinValue(MaxValue(SearchKeep(search), window.bytes->offset), window.read_to));
+	}
+}
+
+void RowRangeReader::PrepareCut(const vector<RowView> &views, idx_t from, idx_t end, bool idle) {
+	const bool parity = QuoteParity(dialect);
+	cuts[0] = DConstants::INVALID_INDEX;
+	cuts[1] = DConstants::INVALID_INDEX;
+	if (end <= from || (!parity && !dialect.backslash && !PlainSearch())) {
+		return;
+	}
+	window.StartParts(views, from);
+	const idx_t limit = idle ? end : end - 1;
+	const idx_t floor = end - MinValue(end - from, CUT_SEARCH_BYTES);
+	if (parity) {
+		cut_odd = window.Odd(dialect.quote, from, end);
+		cuts[0] = LastTerm(floor, limit, end, false);
+		cuts[1] = LastTerm(floor, limit, end, true);
+	} else {
+		cut_quote = !dialect.backslash && (window.Contains(dialect.quote, from, end) ||
+		                                   (dialect.unquoted_escape && window.Contains(dialect.escape, from, end)));
+		cuts[0] = LastTerm(floor, limit, end, false);
+	}
+	cut_ready = cuts[0] != DConstants::INVALID_INDEX || cuts[1] != DConstants::INVALID_INDEX;
+}
+
+idx_t RowRangeReader::LastTerm(idx_t floor, idx_t limit, idx_t end, bool inside) {
+	const auto &parts = window.Parts();
+	for (idx_t index = parts.size(); index > 0; index--) {
+		const auto &part = parts[index - 1];
+		if (part.offset + part.size <= floor) {
+			break;
+		}
+		window.Rewind(part.offset);
+		const auto &bytes = *window.bytes;
+		const idx_t begin = MaxValue(part.offset, floor);
+		const idx_t stop = MinValue(part.offset + part.size, limit);
+		RowCursor last;
+		if (QuoteParity(dialect)) {
+			inside = QuoteParityTerm(bytes, begin, limit, inside, last);
+		} else if (dialect.backslash) {
+			if (!EscapeParityTerm(bytes, begin, MaxValue(begin, stop), floor, true, last)) {
+				return DConstants::INVALID_INDEX;
+			}
+		} else {
+			PlainTerm(bytes, begin, MaxValue(begin, stop), last);
+		}
+		if (last.last_term != DConstants::INVALID_INDEX) {
+			idx_t cut = last.last_term + 1;
+			if (dialect.carry_on && last.last_term_cr && cut < end && window.At(cut) == '\n') {
+				cut++;
+			}
+			return cut;
+		}
+	}
+	return DConstants::INVALID_INDEX;
+}
+
+bool RowRangeReader::PlainSearch() const {
 	const bool strict_lines = dialect.duckdb && dialect.strict && dialect.new_line != NewLineIdentifier::NOT_SET;
+	return !QuoteParity(dialect) && !dialect.backslash &&
+	       (!strict_lines || dialect.new_line == NewLineIdentifier::SINGLE_N);
+}
+
+idx_t RowRangeReader::SearchKeep(const RowSearch &search) const {
+	idx_t keep = search.searched_to;
+	if (!QuoteParity(dialect) && !search.plain && !dialect.backslash) {
+		keep = MinValue(keep, search.scan_quotes ? search.quotes.pos : search.probe.pos);
+	}
+	return keep - MinValue<idx_t>(keep, 2);
+}
+
+char RowRangeReader::ByteAt(const RowBytes &bytes, idx_t position) const {
+	return position >= bytes.offset ? bytes.data[position - bytes.offset] : window.At(position);
+}
+
+void RowRangeReader::StartSearch(RowSearch &search) const {
 	search.searched_to = lex_start;
 	search.scanned_to = lex_start;
 	search.quoted = false;
-	search.plain = !QuoteParity(dialect) && !dialect.backslash &&
-	               (!strict_lines || dialect.new_line == NewLineIdentifier::SINGLE_N);
+	search.plain = PlainSearch();
 	search.scan_quotes = lexer.ScansQuotes();
 	search.quotes = RowQuoteScan();
 	search.quotes.pos = lex_start;
@@ -1062,13 +1529,16 @@ idx_t RowRangeReader::CutIntake(RowSearch &search, bool idle) const {
 	}
 	const auto &bytes = *window.bytes;
 	const bool quote_parity = QuoteParity(dialect);
-	const std::string_view scan(bytes.data + (search.scanned_to - bytes.offset), read_to - search.scanned_to);
-	if (quote_parity) {
-		search.quoted = search.quoted != OddCount(scan, dialect.quote);
-	} else if (search.plain) {
-		search.plain = !Contains(scan, dialect.quote) && !(dialect.unquoted_escape && Contains(scan, dialect.escape));
+	if (read_to > search.scanned_to) {
+		const std::string_view scan(bytes.data + (search.scanned_to - bytes.offset), read_to - search.scanned_to);
+		if (quote_parity) {
+			search.quoted = search.quoted != OddCount(scan, dialect.quote);
+		} else if (search.plain) {
+			search.plain =
+			    !Contains(scan, dialect.quote) && !(dialect.unquoted_escape && Contains(scan, dialect.escape));
+		}
+		search.scanned_to = read_to;
 	}
-	search.scanned_to = read_to;
 	if (!quote_parity && !search.plain && search.scan_quotes) {
 		search.scan_quotes = lexer.ScanQuotes(search.quotes, bytes.data, bytes.offset, read_to, search.quoted);
 	}
@@ -1079,12 +1549,15 @@ idx_t RowRangeReader::CutIntake(RowSearch &search, bool idle) const {
 		QuoteParityTerm(bytes, search.searched_to, limit, search.quoted, last);
 	} else if (dialect.backslash) {
 		limit = idle ? read_to : read_to - 1;
-		EscapeParityTerm(bytes, search.searched_to, limit, last);
+		EscapeParityTerm(bytes, search.searched_to, limit, lex_start, false, last);
 	} else if (search.plain) {
 		limit = idle ? read_to : read_to - 1;
 		PlainTerm(bytes, search.searched_to, limit, last);
 	} else {
 		auto &probe = search.probe;
+		if (probe.pos < bytes.offset) {
+			return DConstants::INVALID_INDEX;
+		}
 		if (read_to - probe.pos > CSV_BLOCK_BYTES + lexer.Lookahead()) {
 			[[maybe_unused]] const bool fed = lexer.Feed(probe, bytes.data, bytes.offset, read_to - 1, false, nullptr);
 			D_ASSERT(fed);
@@ -1097,10 +1570,10 @@ idx_t RowRangeReader::CutIntake(RowSearch &search, bool idle) const {
 		}
 	}
 	const idx_t cut = IntakeCut(last);
+	search.searched_to = MaxValue(search.searched_to, limit);
 	if (cut != DConstants::INVALID_INDEX) {
 		return cut;
 	}
-	search.searched_to = MaxValue(search.searched_to, limit);
 	if (read_to - lex_start >= ROW_LIMIT) {
 		throw InvalidInputException(
 		    "The row at byte %llu of \"%s\" is longer than %llu bytes, the longest row that can be read", lex_start,
@@ -1109,7 +1582,7 @@ idx_t RowRangeReader::CutIntake(RowSearch &search, bool idle) const {
 	return DConstants::INVALID_INDEX;
 }
 
-void RowRangeReader::QuoteParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, bool quoted,
+bool RowRangeReader::QuoteParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, bool quoted,
                                      RowCursor &last) const {
 	bool inside = quoted;
 	for (idx_t at = window.read_to; at > from; at--) {
@@ -1119,14 +1592,15 @@ void RowRangeReader::QuoteParityTerm(const RowBytes &bytes, idx_t from, idx_t li
 		} else if (byte == dialect.line_break && !inside && at <= limit) {
 			last.last_term = at - 1;
 			last.last_term_cr = byte == '\r';
-			return;
+			return inside;
 		}
 	}
+	return inside;
 }
 
 idx_t RowRangeReader::LineEndBefore(const RowBytes &bytes, idx_t position, idx_t floor) const {
 	const auto line_break = [&](idx_t at) {
-		const char byte = bytes.data[at - bytes.offset];
+		const char byte = ByteAt(bytes, at);
 		return byte == '\n' || byte == '\r';
 	};
 	idx_t end = position;
@@ -1141,7 +1615,7 @@ idx_t RowRangeReader::LineEndBefore(const RowBytes &bytes, idx_t position, idx_t
 		return DConstants::INVALID_INDEX;
 	}
 	end--;
-	if (end > floor && bytes.data[end - bytes.offset] == '\n' && bytes.data[end - 1 - bytes.offset] == '\r') {
+	if (end > floor && ByteAt(bytes, end) == '\n' && ByteAt(bytes, end - 1) == '\r') {
 		end--;
 	}
 	return end;
@@ -1170,25 +1644,29 @@ idx_t RowRangeReader::RowEndBefore(idx_t position) const {
 	return ranges.start;
 }
 
-void RowRangeReader::EscapeParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, RowCursor &last) const {
+bool RowRangeReader::EscapeParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, idx_t floor, bool open,
+                                      RowCursor &last) const {
 	const auto at = [&](idx_t position) {
-		return bytes.data[position - bytes.offset];
+		return ByteAt(bytes, position);
 	};
 	std::string_view piece(bytes.data + (from - bytes.offset), limit - MinValue(from, limit));
 	while (true) {
 		const auto found = piece.rfind(dialect.line_break);
 		if (found == std::string_view::npos) {
-			return;
+			return true;
 		}
 		const idx_t term = from + found;
 		idx_t run = term;
-		while (run > lex_start && at(run - 1) == dialect.escape) {
+		while (run > floor && at(run - 1) == dialect.escape) {
 			run--;
+		}
+		if (open && run == floor) {
+			return false;
 		}
 		if ((term - run) % 2 == 0) {
 			last.last_term = term;
 			last.last_term_cr = dialect.line_break == '\r';
-			return;
+			return true;
 		}
 		piece = piece.substr(0, found);
 	}
@@ -1217,7 +1695,7 @@ idx_t RowRangeReader::IntakeCut(const RowCursor &probe) const {
 	}
 	const auto &bytes = *window.bytes;
 	idx_t cut = probe.last_term + 1;
-	if (dialect.carry_on && probe.last_term_cr && cut < window.read_to && bytes.data[cut - bytes.offset] == '\n') {
+	if (dialect.carry_on && probe.last_term_cr && cut < window.read_to && ByteAt(bytes, cut) == '\n') {
 		cut++;
 	}
 	return cut;
@@ -1258,6 +1736,8 @@ void RowRangeReader::StartPass(bool second_pass_p) {
 		const idx_t begin = ranges.RangeBegin(range);
 		const idx_t from = second_pass ? lex_start : (range == 0 ? ranges.start : begin - MinValue<idx_t>(begin, 3));
 		window.Start(from, release);
+	} else if (window.Parted()) {
+		window.Rewind(lex_start);
 	}
 	if (second_pass) {
 		lexer.Start(cursor, lex_start, true);
@@ -1629,8 +2109,10 @@ RowReadResult RowRangeReader::Advance(idx_t want) {
 		}
 		const idx_t ready = Ready();
 		const bool full_span = cursor.pos - cursor.anchor >= REBASE_BYTES;
+		const bool piece_ends = window.Parted() && lex_stop > window.read_to && window.read_to < window.PartsEnd() &&
+		                        window.read_to - cursor.pos < CSV_BLOCK_BYTES + lexer.Lookahead();
 		if (settled && ready > held_rows &&
-		    (ready >= want || finished || full_span || (cursor.pos == window.read_to && Waits()))) {
+		    (ready >= want || finished || full_span || piece_ends || (cursor.pos == window.read_to && Waits()))) {
 			return RowReadResult::ROWS;
 		}
 		if (settled && held_rows > 0 && ready == held_rows &&
