@@ -14,7 +14,6 @@
 #include "duckdb/parser/peg/matcher_token.hpp"
 
 namespace duckdb {
-struct SimpleToken;
 class TokenizerBehavior;
 
 //! Iterates over an already-tokenized query. A root iterator can own its tokens; child iterators
@@ -22,9 +21,9 @@ class TokenizerBehavior;
 class TokenIterator {
 public:
 	DUCKDB_API explicit TokenIterator(unique_ptr<vector<MatcherToken>> owned_tokens);
-	//! Takes ownership of the tokens the behavior produced (leaving its vector empty) and keeps a pointer to
-	//! `behavior.sql`, so Source() is always the string their offsets index into. That string has to outlive the
-	//! iterator and its children, the behavior itself does not.
+	//! Takes ownership of the tokens the behavior produced (leaving its vector empty) and keeps `behavior.sql`, so
+	//! Source() is always the text their offsets index into. That text has to outlive the iterator and its children,
+	//! the behavior itself does not.
 	DUCKDB_API explicit TokenIterator(TokenizerBehavior &behavior);
 	DUCKDB_API explicit TokenIterator(vector<MatcherToken> &tokens);
 	DUCKDB_API TokenIterator(const TokenIterator &other)
@@ -49,7 +48,7 @@ public:
 	//! Byte offset just past the last consumed token, or 0 if no token has been consumed yet
 	DUCKDB_API idx_t ConsumedEndOffset() const;
 	//! The text the tokens were cut from (token offsets index into it), when built from a TokenizerBehavior
-	DUCKDB_API optional_ptr<const string> Source() const {
+	DUCKDB_API std::string_view Source() const {
 		return source;
 	}
 
@@ -115,13 +114,12 @@ public:
 	DUCKDB_API void ThrowCollectionError() const;
 	DUCKDB_API void ThrowNoPreviousError() const;
 
-	DUCKDB_API vector<SimpleToken> RemainingTokens() const;
 	DUCKDB_API string ToString() const;
 
 private:
 	unique_ptr<vector<MatcherToken>> owned_tokens;
 	vector<MatcherToken> &tokens;
-	optional_ptr<const string> source;
+	std::string_view source;
 	idx_t position = 0;
 };
 

@@ -1,6 +1,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -47,6 +48,7 @@ public:
 
 private:
 	LogicalSubtreeProperties Collect(const LogicalOperator &op) {
+		StackDepth::Check();
 		LogicalSubtreeProperties result;
 		result.has_side_effects = op.HasLocalSideEffects();
 		result.has_recursive_cte = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
@@ -129,6 +131,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalOperator &op) {
 }
 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlanRecursive(LogicalOperator &op) {
+	StackDepth::Check();
 	const auto locally_repeatable =
 	    ClassifyLogicalOperatorLocalRepeatability(op) == LogicalOperatorRepeatability::REPEATABLE;
 	auto create_plan = [&]() -> PhysicalOperator & {

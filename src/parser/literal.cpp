@@ -10,7 +10,10 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/value.hpp"
+
+#include <absl/strings/str_replace.h>
 
 namespace duckdb {
 
@@ -29,7 +32,19 @@ Literal Literal::Integer(int64_t value) {
 	return Literal(LiteralKind::INTEGER, std::to_string(value));
 }
 
+static bool HasRadixPrefix(const string &text) {
+	return text.size() >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X' || text[1] == 'b' || text[1] == 'B');
+}
+
 Literal Literal::Number(string text) {
+	if (HasRadixPrefix(text)) {
+		const auto digits = absl::StrReplaceAll(text, {{"_", ""}});
+		uhugeint_t value;
+		if (!TryCast::Operation<string_t, uhugeint_t>(string_t(digits), value)) {
+			throw ParserException("Could not convert string \"%s\" to an integer value", text);
+		}
+		return Literal(LiteralKind::INTEGER, Uhugeint::ToString(value));
+	}
 	for (auto c : text) {
 		if (c == '.' || c == 'e' || c == 'E') {
 			return Literal(LiteralKind::NUMERIC, std::move(text));
@@ -165,6 +180,10 @@ static Value NumberToValue(const string &val, uint32_t max_decimal_width) {
 		return Value(str_val).DefaultCastAs(LogicalType::DECIMAL(width, scale));
 	}
 	// there is an exponent, or the value is too wide for a decimal
+	if (num_underscores > 0) {
+		auto cleaned = absl::StrReplaceAll(val, {{"_", ""}});
+		return Value::DOUBLE(Cast::Operation<string_t, double>(string_t(cleaned)));
+	}
 	double dbl_value = Cast::Operation<string_t, double>(str_val);
 	return Value::DOUBLE(dbl_value);
 }

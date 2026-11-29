@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
 #include "duckdb/optimizer/join_order/cost_model.hpp"
 #include "duckdb/optimizer/join_order/plan_enumerator.hpp"
@@ -17,14 +18,13 @@ JoinOrderOptimizer::JoinOrderOptimizer(ClientContext &context)
 }
 
 JoinOrderOptimizer::JoinOrderOptimizer(ClientContext &context, shared_ptr<CTEScopes> cte_scopes_p)
-    : context(context), cte_scopes(std::move(cte_scopes_p)), query_graph_manager(context), depth(1),
+    : context(context), cte_scopes(std::move(cte_scopes_p)), query_graph_manager(context),
       recursive_cte_indexes(cte_scopes->recursive_cte_indexes) {
 }
 
 JoinOrderOptimizer JoinOrderOptimizer::CreateChildOptimizer() {
 	JoinOrderOptimizer child_optimizer(context, cte_scopes);
 	child_optimizer.delim_scan_stats = delim_scan_stats;
-	child_optimizer.depth = depth + 1;
 	child_optimizer.source_stats = source_stats;
 	return child_optimizer;
 }
@@ -35,7 +35,7 @@ const shared_ptr<const JoinOrderSourceStats> &JoinOrderOptimizer::GetSourceStats
 
 unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOperator> plan,
                                                          optional_ptr<RelationStats> stats) {
-	if (depth > MAX_RECURSION_DEPTH) {
+	if (StackDepth::Exceeded()) {
 		// Very deep plans will eventually consume quite some stack space
 		// Returning the current plan is always a valid choice
 		return plan;

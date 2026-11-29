@@ -12,11 +12,11 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/enums/output_type.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/common/optional.hpp"
 #include "duckdb/common/enums/profiling_coverage.hpp"
 #include "duckdb/main/user_settings.hpp"
 
@@ -28,14 +28,6 @@ class PhysicalResultCollector;
 class PreparedStatementData;
 struct CompiledGrammar;
 struct ReplacementScan;
-
-//! The grammar a session parses with, together with the grammar registry version and the effective
-//! selection snapshot (session or database default, compared by identity) it was composed from
-struct CachedSessionGrammar {
-	shared_ptr<CompiledGrammar> grammar;
-	idx_t registry_version;
-	shared_ptr<const vector<string>> selection;
-};
 
 typedef std::function<unique_ptr<PhysicalOperator>(ClientContext &context, PreparedStatementData &data)>
     get_result_collector_t;
@@ -83,19 +75,7 @@ struct ClientConfig {
 	//! Function that is used to create the result collector for a materialized result.
 	get_result_collector_t get_result_collector = nullptr;
 
-	optional<string> current_dialect;
-	//! The (ordered) list of explicitly activated grammar extensions: nullptr means not set (the
-	//! database default applies), a non-null empty list is an explicit opt-out. An immutable
-	//! snapshot replaced on SET/RESET and loaded atomically because parsing can run without the
-	//! client context lock
-	shared_ptr<const vector<string>> active_grammar_extensions;
-	//! The grammar composed for the connection; recomposed lazily when unset or stale. The snapshot
-	//! is immutable and stored/loaded atomically (see active_grammar_extensions); its validity is
-	//! keyed on the registry version and the selection identity, so a parse that raced a SET cannot
-	//! install a grammar that passes as composed from the new selection
-	shared_ptr<CachedSessionGrammar> cached_grammar;
-	//! The grammar of the database this client is CONNECT-ed to; unset when not connected
-	shared_ptr<CompiledGrammar> connected_grammar;
+	optional_ptr<const CompiledGrammar> grammar;
 
 public:
 	static ClientConfig &GetConfig(ClientContext &context);

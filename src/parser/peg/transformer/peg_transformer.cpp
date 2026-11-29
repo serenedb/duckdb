@@ -1,5 +1,6 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 
+#include "duckdb/parser/expression_depth_check.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -7,6 +8,22 @@
 #include "duckdb/parser/expression/operator_expression.hpp"
 
 namespace duckdb {
+
+unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() const {
+	switch (string_type) {
+	case SpecialStringCharacter::STANDARD:
+	case SpecialStringCharacter::ESCAPE_STRING:
+		return ConstantExpression::String(string(result));
+	case SpecialStringCharacter::NATIONAL_STRING:
+		return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(string(result)));
+	case SpecialStringCharacter::HEXADECIMAL_STRING:
+		// result contains raw hex digits (e.g. "FF" for X'FF')
+		return ConstantExpression::Hex(string(result));
+	case SpecialStringCharacter::BIT_STRING:
+		return ConstantExpression::Bit(string(result));
+	}
+	return ConstantExpression::String(string(result));
+}
 
 TransformStep TransformStep::Child(TransformInput input) {
 	return TransformStep(input, nullptr);
@@ -166,35 +183,26 @@ TransformStackFrame::TransformStackFrame(TransformInput input)
     : rule(input.GetRule()), parse_result(input.parse_result) {
 }
 
-TransformStack::TransformStack(PEGTransformer &transformer_p) : transformer(transformer_p) {
+TransformStack::TransformStack(PEGTransformer &transformer_p)
+    : transformer(transformer_p), caller(transformer_p.running_frame) {
 	frames.reserve(32);
 }
 
 TransformStack::~TransformStack() {
-	// release the expression depth of frames that remain after an exception
 	while (!frames.empty()) {
 		PopFrame();
 	}
+	transformer.running_frame = caller;
 }
 
 void TransformStack::PushFrame(TransformInput input) {
 	// inline fast path: in-tree frames always carry a rule
 	frames.emplace_back(input.GetRule() ? input : input.Unwrap());
-	auto &frame = frames.back();
-	frame.process_arena_position = transformer.process_allocator.GetPosition();
-	auto weight = transformer.ExpressionDepthWeight(frame.rule, frame.parse_result);
-	if (weight) {
-		// recorded first: the frame is released (and the weight subtracted) when entering throws
-		frame.expression_depth_weight = weight;
-		transformer.EnterExpression(weight);
-	}
+	frames.back().process_arena_position = transformer.process_allocator.GetPosition();
 }
 
 void TransformStack::PopFrame() {
 	const auto process_arena_position = frames.back().process_arena_position;
-	if (frames.back().expression_depth_weight) {
-		transformer.ExitExpression(frames.back().expression_depth_weight);
-	}
 	frames.pop_back();
 	transformer.process_allocator.Rewind(process_arena_position);
 }
@@ -206,6 +214,7 @@ void TransformStack::InitializeFrame(TransformStackFrame &frame) {
 }
 
 arena_ptr<TransformResultValue> TransformStack::ExecuteFrame(TransformStackFrame &frame) {
+	transformer.running_frame = frame;
 	if (!frame.process) {
 		InitializeFrame(frame);
 	}
@@ -227,14 +236,22 @@ arena_ptr<TransformResultValue> TransformStack::Execute(TransformInput input) {
 		if (!result) {
 			continue;
 		}
-		transformer.SetResultLocation(frames.back().parse_result, *result);
+		auto &parse_result = frames.back().parse_result;
+		const auto result_height = frames.back().height + 1;
+#ifdef D_ASSERT_IS_ENABLED
+		transformer.VerifyResultHeight(parse_result, *result, result_height);
+#endif
+		transformer.SetResultLocation(parse_result, *result);
 		PopFrame();
 		if (frames.empty()) {
+			auto &height = caller ? caller->height : transformer.statement_height;
+			height = MaxValue(height, result_height);
 			return result;
 		}
 		auto &parent = frames.back();
 		D_ASSERT(!parent.child_result);
 		parent.child_result = std::move(result);
+		parent.height = MaxValue(parent.height, result_height);
 	}
 	throw InternalException("Transformer stack completed without a result");
 }
@@ -262,58 +279,38 @@ arena_ptr<TransformResultValue> PEGTransformer::TransformInternal(ParseResult &p
 	return stack.Execute(TransformInput(parse_result));
 }
 
-//! The number of repeated elements directly in a rule's match: the links of an operator chain
-static idx_t CountChainLinks(ParseResult &parse_result) {
-	switch (parse_result.type) {
-	case ParseResultType::REPEAT:
-		return parse_result.Cast<RepeatParseResult>().GetChildren().size();
-	case ParseResultType::OPTIONAL: {
-		auto &optional = parse_result.Cast<OptionalParseResult>();
-		return optional.HasResult() ? CountChainLinks(optional.GetResultUnsafe()) : 0;
-	}
-	case ParseResultType::LIST: {
-		idx_t links = 0;
-		for (auto &child : parse_result.Cast<ListParseResult>().GetChildren()) {
-			auto type = child.get().type;
-			if (type == ParseResultType::REPEAT || type == ParseResultType::OPTIONAL) {
-				links += CountChainLinks(child.get());
-			}
+void PEGTransformer::AddDepth(idx_t levels) {
+	running_frame->height += levels;
+}
+
+#ifdef D_ASSERT_IS_ENABLED
+void PEGTransformer::VerifyResultHeight(const ParseResult &parse_result, TransformResultValue &result, idx_t height) {
+	DUCKDB_DEBUG_VERIFY_GUARD();
+	ExpressionDepthCheck measure;
+	auto verify = [&](ParsedExpression *expr) {
+		if (expr) {
+			measure.Verify(*expr);
 		}
-		return links;
+	};
+	if (auto expr = TryGetTransformResult<unique_ptr<ParsedExpression>>(result)) {
+		verify(expr->get());
+	} else if (auto window = TryGetTransformResult<unique_ptr<WindowExpression>>(result)) {
+		verify(window->get());
+	} else if (auto list = TryGetTransformResult<vector<unique_ptr<ParsedExpression>>>(result)) {
+		for (auto &entry : *list) {
+			verify(entry.get());
+		}
+	} else if (auto named = TryGetTransformResult<pair<Identifier, unique_ptr<ParsedExpression>>>(result)) {
+		verify(named->second.get());
+	} else if (auto named_string = TryGetTransformResult<pair<string, unique_ptr<ParsedExpression>>>(result)) {
+		verify(named_string->second.get());
 	}
-	default:
-		return 0;
-	}
-}
-
-idx_t PEGTransformer::ExpressionDepthWeight(optional_ptr<const CompiledGrammarRule> rule, ParseResult &parse_result) {
-	if (!rule) {
-		return 0;
-	}
-	switch (rule->expression_depth) {
-	case ExpressionDepthKind::NESTING:
-		return 1;
-	case ExpressionDepthKind::CHAIN:
-		return CountChainLinks(parse_result);
-	default:
-		return 0;
-	}
-}
-
-void PEGTransformer::EnterExpression(idx_t weight) {
-	// the transformer does not recurse, but binding the resulting expressions does - reject them early
-	expression_depth += weight;
-	if (expression_depth > options.max_expression_depth) {
-		throw ParserException("Max expression depth limit of %lld exceeded. Use \"SET max_expression_depth TO x\" to "
-		                      "increase the maximum expression depth.",
-		                      options.max_expression_depth);
+	if (measure.deepest > height) {
+		throw InternalException("Rule %s built an expression %llu levels deep at height %llu", parse_result.Name(),
+		                        measure.deepest, height);
 	}
 }
-
-void PEGTransformer::ExitExpression(idx_t weight) {
-	D_ASSERT(expression_depth >= weight);
-	expression_depth -= weight;
-}
+#endif
 
 const CompiledGrammarRule &PEGTransformer::GetRule(PEGRuleId rule_id) const {
 	auto rule = grammar.GetRule(rule_id);
@@ -459,6 +456,7 @@ unique_ptr<SQLStatement> PEGTransformer::CreatePivotStatement(unique_ptr<SQLStat
 	}
 	result->stmt_location = statement->stmt_location;
 	statement->query = statement->ToString();
+	result->written_statement = result->statements.size();
 	result->statements.push_back(std::move(statement));
 	return std::move(result);
 }
@@ -492,6 +490,19 @@ bool PEGTransformer::IsWindowFrameDefault(WindowBoundary start, WindowBoundary e
 	return start_is_default && end_is_default;
 }
 
+void PEGTransformer::RegisterWindowClause(const Identifier &window_name, const WindowExpression &window) {
+	if (window_clauses.empty()) {
+		throw InternalException("WINDOW clause registered outside of a SELECT");
+	}
+	auto &current_windows = window_clauses.back();
+	if (current_windows.find(window_name) != current_windows.end()) {
+		throw ParserException("window %s is already defined", window_name);
+	}
+	D_ASSERT(running_frame);
+	current_windows[window_name] = {unique_ptr_cast<ParsedExpression, WindowExpression>(window.Copy()),
+	                                running_frame->height};
+}
+
 unique_ptr<WindowExpression> PEGTransformer::GetWindowClause(const Identifier &window_name) {
 	if (window_clauses.empty()) {
 		throw ParserException("window %s does not exist", window_name);
@@ -501,7 +512,10 @@ unique_ptr<WindowExpression> PEGTransformer::GetWindowClause(const Identifier &w
 	if (it == current_windows.end()) {
 		throw ParserException("window %s does not exist", window_name);
 	}
-	return unique_ptr_cast<ParsedExpression, WindowExpression>(it->second->Copy());
+	if (running_frame) {
+		running_frame->height = MaxValue(running_frame->height, it->second.height);
+	}
+	return unique_ptr_cast<ParsedExpression, WindowExpression>(it->second.window->Copy());
 }
 
 void PEGTransformer::SetQueryLocation(ParsedExpression &expr, QueryLocation query_location) {

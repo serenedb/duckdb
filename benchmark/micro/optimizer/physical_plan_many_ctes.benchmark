@@ -6,9 +6,6 @@ name Physical Plan Many CTEs
 group micro
 subgroup optimizer
 
-load
-SET max_expression_depth=10000;
-
 # Generate SQL from constants so PREPARE also constructs the physical plan.
 run
 PREPARE physical_plan_properties AS

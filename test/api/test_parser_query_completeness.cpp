@@ -1,10 +1,10 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/parser.hpp"
-#include "duckdb/parser/peg/parsed_grammar.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -109,31 +109,20 @@ static arena_ptr<TransformProcess> StartCompletenessBlockTransform(PEGTransforme
 	return transformer.MakeProcess<FinalizeTransformProcess>(transformer, parse_result, FinalizeCompletenessBlock);
 }
 
-class CompletenessBlockGrammar final : public GrammarExtension {
-public:
-	CompletenessBlockGrammar()
-	    : GrammarExtension("completeness_block_syntax", "BEGIN_TEST_BLOCK ... END_TEST_BLOCK block statement") {
-	}
+TEST_CASE("Parser::IsQueryComplete follows the grammar of the connection", "[api]") {
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.AddRule("CompletenessBlockStatement <- 'BEGIN_TEST_BLOCK' (Statement ';')* 'END_TEST_BLOCK'",
+	                StartCompletenessBlockTransform);
+	grammar.AddChoice("Statement", "CompletenessBlockStatement");
+	auto compiled = CompiledGrammar::Compile(grammar);
 
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(
-		    GrammarChange::AddRule("CompletenessBlockStatement <- 'BEGIN_TEST_BLOCK' (Statement ';')* 'END_TEST_BLOCK'",
-		                           StartCompletenessBlockTransform));
-		changes.push_back(GrammarChange::PrependChoice("Statement", "CompletenessBlockStatement"));
-		return changes;
-	}
-};
-
-TEST_CASE("Parser::IsQueryComplete follows grammar extensions", "[api]") {
 	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<CompletenessBlockGrammar>());
 	Connection con(db);
 
-	// the extension is not active - the input is rejected mid-way and counts as complete
+	// the default grammar rejects the input mid-way, so it counts as complete
 	REQUIRE(QueryIsComplete(con, "BEGIN_TEST_BLOCK SELECT 1;"));
 
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['completeness_block_syntax']"));
+	ClientConfig::GetConfig(*con.context).grammar = compiled;
 
 	// an open block asks for more input until it is closed and terminated
 	REQUIRE_FALSE(QueryIsComplete(con, "BEGIN_TEST_BLOCK SELECT 1;"));

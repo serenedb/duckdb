@@ -1,6 +1,7 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -10,6 +11,7 @@ SubqueryExpression::SubqueryExpression()
 }
 
 string SubqueryExpression::ToString() const {
+	StackDepth::Check();
 	switch (subquery_type) {
 	case SubqueryType::ANY:
 		return "(" + child->ToString() + " " + ExpressionTypeToOperator(comparison_type) + " ANY(" +

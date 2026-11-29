@@ -53,7 +53,8 @@ static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &tra
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(TokenIterator &token_iterator,
                                                                            ParserOptions &options,
                                                                            const CompiledGrammar &grammar,
-                                                                           optional_idx &failure_index) try {
+                                                                           optional_idx &failure_index,
+                                                                           idx_t &height) try {
 	if (!token_iterator.Current()) {
 		return nullptr;
 	}
@@ -114,7 +115,9 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 	ArenaAllocator transformer_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
 	PEGTransformer transformer(transformer_allocator, token_iterator, options, grammar);
 
-	return ExtractAndTransformStatement(transformer, token_iterator, stmt_opt.GetResult(), terminator_offset);
+	auto statement = ExtractAndTransformStatement(transformer, token_iterator, stmt_opt.GetResult(), terminator_offset);
+	height = transformer.StatementHeight();
+	return statement;
 } catch (const OutOfMemoryException &ex) {
 	if (!options.context) {
 		throw;
@@ -166,35 +169,6 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 		    },
 		    collapsible_rules.contains(ops.name));
 	}
-	//===--------------------------------------------------------------------===//
-	// START GENERATED EXPRESSION DEPTH RULES
-	//===--------------------------------------------------------------------===//
-	grammar.SetExpressionDepth("SingleExpression", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("Type", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("NestedType", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("SubqueryReference", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("WithStatement", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("CustomPrefixExpression", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("NotExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("IsExpressionContinuation", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("IsDistinctFromExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("ComparisonExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("BetweenInLikeExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("InfixOtherOperatorExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("ArrowChainBody", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("BitwiseExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("TildeExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("AdditiveExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("MultiplicativeExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("ExponentiationExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("CollateExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("AtTimeZoneExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("PrefixExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("PrefixedCustomExpression", ExpressionDepthKind::CHAIN);
-	grammar.SetExpressionDepth("IndirectionList", ExpressionDepthKind::CHAIN);
-	//===--------------------------------------------------------------------===//
-	// END GENERATED EXPRESSION DEPTH RULES
-	//===--------------------------------------------------------------------===//
 }
 
 void PEGTransformerFactory::RegisterDefaultTransforms(ParsedGrammar &grammar) {
@@ -255,7 +229,7 @@ bool PEGTransformerFactory::ExpressionIsEmptyStar(const ParsedExpression &expr) 
 	return true;
 }
 
-QualifiedName PEGTransformerFactory::StringToQualifiedName(vector<string> input) {
+QualifiedName PEGTransformerFactory::StringToQualifiedName(std::span<const string> input) {
 	if (input.empty()) {
 		throw InternalException("QualifiedName cannot be made with an empty input.");
 	}
@@ -264,7 +238,7 @@ QualifiedName PEGTransformerFactory::StringToQualifiedName(vector<string> input)
 	vector<Identifier> path;
 	path.reserve(input.size());
 	for (auto &part : input) {
-		path.emplace_back(std::move(part));
+		path.emplace_back(part);
 	}
 	return QualifiedName::FromPath(std::move(path));
 }

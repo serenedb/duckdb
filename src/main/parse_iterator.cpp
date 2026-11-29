@@ -2,9 +2,7 @@
 #include "duckdb/main/database.hpp"
 
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/parser/parser.hpp"
-#include "duckdb/parser/parser_extension.hpp"
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
@@ -15,11 +13,11 @@
 
 namespace duckdb {
 
-ParseIterator::ParseIterator(ClientContext &context_p, const string &sql_p, bool apply_invalidation_policy_p,
+ParseIterator::ParseIterator(ClientContext &context_p, std::string_view sql_p, bool apply_invalidation_policy_p,
                              optional_ptr<ClientContextLock> held_lock_p)
     : context(context_p), apply_invalidation_policy(apply_invalidation_policy_p), held_lock(held_lock_p) {
 	try {
-		sql = Parser::NormalizeSQLString(sql_p);
+		sql = Parser::NormalizeSQLString(sql_p, stripped);
 	} catch (std::exception &ex) {
 		ApplyInvalidationPolicy(ErrorData(ex));
 		throw;
@@ -68,54 +66,9 @@ bool ParseIterator::Peek() {
 }
 
 bool ParseIterator::PeekInternal() {
-	auto &client_context = context;
-	auto options = client_context.GetParserOptions();
-	// On the very first Peek, give `parser_override` extensions a chance to claim the whole
-	// query. If one does, we yield its statements one at a time and skip the PEG path entirely.
-	if (!override_resolved) {
-		override_resolved = true;
-		if (options.extensions) {
-			bool has_strict_extension_error = false;
-			ErrorData last_strict_extension_error;
-			for (auto &ext : options.extensions->ParserExtensions()) {
-				if (!ext.parser_override) {
-					continue;
-				}
-				if (options.parser_override_setting == AllowParserOverride::DEFAULT_OVERRIDE) {
-					continue;
-				}
-				auto result = ext.parser_override(ext.parser_info.get(), sql, options);
-				if (result.type == ParserExtensionResultType::PARSE_SUCCESSFUL) {
-					overridden_statements = make_uniq<vector<unique_ptr<SQLStatement>>>(std::move(result.statements));
-					break;
-				}
-				if (options.parser_override_setting == AllowParserOverride::STRICT_OVERRIDE) {
-					if (result.type == ParserExtensionResultType::DISPLAY_EXTENSION_ERROR) {
-						has_strict_extension_error = true;
-						last_strict_extension_error = std::move(result.error);
-					} else {
-						has_strict_extension_error = false;
-					}
-					continue;
-				}
-			}
-			if (!overridden_statements && options.parser_override_setting == AllowParserOverride::STRICT_OVERRIDE &&
-			    has_strict_extension_error) {
-				last_strict_extension_error.Throw();
-			}
-		}
-	}
-	if (overridden_statements) {
-		if (override_cursor >= overridden_statements->size()) {
-			exhausted = true;
-			return false;
-		}
-		current_statement = std::move((*overridden_statements)[override_cursor++]);
-		return true;
-	}
 	// parser options can change between statements of the same input (SET statements such as
-	// integer_division or active_grammar_extensions), so each statement gets a parser with fresh options
-	Parser parser(options);
+	// integer_division), so each statement gets a parser with fresh options
+	Parser parser(context.GetParserOptions());
 	EnsureTokenized();
 	// Walk the token cursor through the cached `tokens`, calling Parser::ParseTopLevelStatement
 	// repeatedly. A nullptr return with cursor advanced means a separator-only TopLevelStatement
@@ -126,7 +79,7 @@ bool ParseIterator::PeekInternal() {
 			exhausted = true;
 			return false;
 		}
-		auto stmt = parser.ParseTopLevelStatement(*token_iterator, sql);
+		auto stmt = parser.ParseTopLevelStatement(*token_iterator);
 		// ParseTopLevelStatement doesn't populate stmt->query (it operates on tokens, not the
 		// source string). Mirror Parser::ParseQuery's slicing: a statement's text starts where the
 		// previous one ended and runs through its own terminators, so comments before a statement
@@ -157,9 +110,7 @@ void ParseIterator::EnsureTokenized() {
 		// Tokenize the full input once. Subsequent Peek/HasMore calls walk through the iterator;
 		// we never re-tokenize. Tokenization is grammar-free.
 		ParserTokenizerBehavior behavior(sql);
-		auto compiled_grammar = CompiledGrammar::Get(context);
-		auto &tokenizer = compiled_grammar->GetTokenizer();
-		tokenizer.TokenizeInput(behavior);
+		CompiledGrammar::Get(context).GetTokenizer().TokenizeInput(behavior);
 		token_iterator = make_uniq<TokenIterator>(behavior);
 	}
 }
@@ -172,11 +123,6 @@ bool ParseIterator::HasMore() {
 	if (exhausted) {
 		return false;
 	}
-	// parser_override path: yield remaining overridden statements.
-	if (overridden_statements) {
-		return override_cursor < overridden_statements->size();
-	}
-	// PEG path: inspect the remaining tokens without parsing or advancing the committed position.
 	EnsureTokenized();
 	TokenIterator lookahead(*token_iterator);
 	return lookahead.HasMoreStatements();

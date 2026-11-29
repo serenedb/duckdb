@@ -6,7 +6,7 @@
 
 namespace duckdb {
 
-uint8_t ComputeMatcherTokenClass(TokenType type, const string &text) {
+uint8_t ComputeMatcherTokenClass(TokenType type, std::string_view text) {
 	switch (type) {
 	case TokenType::KEYWORD:
 		return MatcherTokenClass::WORD;
@@ -19,7 +19,7 @@ uint8_t ComputeMatcherTokenClass(TokenType type, const string &text) {
 		// malformed literals such as 1.2.3 match nothing
 		return NumberLiteralMatcher::IsNumberLiteral(text) ? MatcherTokenClass::NUMBER : 0;
 	case TokenType::OPERATOR:
-		if (!text.empty() && !Tokenizer::CharacterIsOperator(text[0])) {
+		if (!text.empty() && text[0] != '#' && !Tokenizer::CharacterIsOperator(text[0])) {
 			return 0;
 		}
 		if (OperatorMatcher::HasSpecialPrecedence(text)) {
@@ -37,29 +37,42 @@ void MatcherToken::RefreshLiteralInfo(const GrammarLiteralTable &table) {
 	literal_table_id = table.CacheId();
 }
 
-TokenizerBehavior::TokenizerBehavior(const string &sql) : sql(sql) {
+TokenizerBehavior::TokenizerBehavior(std::string_view sql) : sql(sql) {
 }
 
 Tokenizer::Tokenizer(const PEGKeywordHelper &keyword_helper_p) : keyword_helper(keyword_helper_p) {
 }
 
-bool Tokenizer::BackslashEscapesStringLiterals() const {
-	return false;
-}
-
-bool Tokenizer::IsQuotedIdentifierDelimiter(char character) const {
-	// double quotes are the SQL standard delimiter; backticks are accepted as an alternative
-	// (as in several other SQL dialects), with the same doubling rule for escaping the delimiter
-	return character == '"' || character == '`';
-}
-
-void Tokenizer::HandleLastToken(TokenizerBehavior &behavior, TokenizeState state, const string &sql,
+void Tokenizer::HandleLastToken(TokenizerBehavior &behavior, TokenizeState state, std::string_view sql,
                                 idx_t last_pos) const {
-	string last_word = sql.substr(last_pos, sql.size() - last_pos);
-	behavior.OnLastToken(*this, state, last_word, last_pos);
+	behavior.OnLastToken(*this, state, sql.substr(last_pos), last_pos);
 }
 
-bool Tokenizer::IsCompoundColonToken(const string &sql, idx_t pos, idx_t &token_length) const {
+bool Tokenizer::IsHashOperatorToken(std::string_view sql, idx_t pos, idx_t &token_length) {
+	const auto rest = sql.substr(pos);
+	switch (rest[0]) {
+	case '<':
+		if (rest.starts_with("<#>")) {
+			token_length = 3;
+			return true;
+		}
+		return false;
+	case '#':
+		if (rest.starts_with("#>>")) {
+			token_length = 3;
+			return true;
+		}
+		if (rest.starts_with("#>") || rest.starts_with("##")) {
+			token_length = 2;
+			return true;
+		}
+		return false;
+	default:
+		return false;
+	}
+}
+
+bool Tokenizer::IsCompoundColonToken(std::string_view sql, idx_t pos, idx_t &token_length) const {
 	if (pos + 1 >= sql.size() || sql[pos] != ':') {
 		return false;
 	}
@@ -338,7 +351,7 @@ void Tokenizer::PushOperatorToken(TokenizerBehavior &behavior, idx_t start, idx_
 	behavior.PushToken(start, end_pos, TokenType::OPERATOR);
 	// Push any trimmed '+' or '-' characters as individual tokens
 	for (idx_t pos = end_pos; pos < end; pos++) {
-		tokens.emplace_back(string(1, sql[pos]), pos, TokenType::OPERATOR);
+		tokens.emplace_back(sql.substr(pos, 1), pos, TokenType::OPERATOR);
 	}
 }
 
@@ -350,7 +363,7 @@ void Tokenizer::PushWordToken(TokenizerBehavior &behavior, idx_t start, idx_t en
 }
 
 //! Skip an ordinary run, leaving its first special byte (or the final input byte) to the state machine.
-static idx_t SkipTokenizerBytes(const string &sql, idx_t pos, char first, char second) {
+static idx_t SkipTokenizerBytes(std::string_view sql, idx_t pos, char first, char second) {
 	D_ASSERT(pos < sql.size());
 	const auto end = sql.size() - 1;
 	// Most tokens are short; avoid setting up a block scan for them.
@@ -395,8 +408,50 @@ void Tokenizer::TokenizeWord(TokenizerBehavior &behavior, const bool *is_word, i
 	i = end - 1;
 }
 
-const Tokenizer::ByteTables &Tokenizer::GetByteTables() const {
-	byte_tables_once.Call([&]() {
+static bool IsHexOrBinaryNumber(std::string_view number) {
+	return number.size() > 1 && number[0] == '0' &&
+	       (number[1] == 'x' || number[1] == 'X' || number[1] == 'b' || number[1] == 'B');
+}
+
+static bool ContinuesHexOrBinaryNumber(std::string_view number, std::string_view rest) {
+	const auto digit = rest[0] == '_' && rest.size() > 1 ? rest[1] : rest[0];
+	const bool is_hex = number[1] == 'x' || number[1] == 'X';
+	return is_hex ? StringUtil::CharacterIsHex(digit) : StringUtil::CharacterIsDigit(digit);
+}
+
+//! What follows the '.' after an integer decides whether it is part of the number:
+//!   digit          -> fraction,      `1.5`
+//!   exponent       -> trailing dot,  `1.e5`, `4664.E+5`
+//!   letter         -> field access,  `1.method()`, `$1.x`
+//!   underscore     -> field access of a parameter, `$1._x`, but an alias of a number, `1._5`
+//!   anything else  -> trailing dot,  `42.`, `42.)`, `42.::INT`, `42.` at EOF
+//! A number with a '.' or an exponent has no field access: the '.' stays in its token, which matches nothing.
+static bool IsFieldAccess(std::string_view sql, idx_t number_start, idx_t dot) {
+	if (dot + 1 >= sql.size()) {
+		return false;
+	}
+	const bool is_parameter = number_start > 0 && (sql[number_start - 1] == '$' || sql[number_start - 1] == '?');
+	if (!StringUtil::CharacterIsAlpha(sql[dot + 1]) && (sql[dot + 1] != '_' || !is_parameter)) {
+		return false;
+	}
+	const auto number = sql.substr(number_start, dot - number_start);
+	if (!IsHexOrBinaryNumber(number) && number.find_first_of(".eE") != std::string_view::npos) {
+		return false;
+	}
+	if (!Tokenizer::CharacterIsScientific(sql[dot + 1])) {
+		return true;
+	}
+	// Only when a real exponent follows, so `1.e5` is a number while `1.exp` stays a field access.
+	auto exponent = dot + 2;
+	if (exponent < sql.size() && (sql[exponent] == '+' || sql[exponent] == '-')) {
+		exponent++;
+	}
+	return exponent >= sql.size() || !StringUtil::CharacterIsDigit(sql[exponent]);
+}
+
+const Tokenizer::ByteTables &Tokenizer::GetByteTables() {
+	static const ByteTables tables = [] {
+		ByteTables byte_tables;
 		for (idx_t byte = 0; byte < 256; byte++) {
 			auto c = static_cast<char>(byte);
 			StandardByteClass byte_class;
@@ -428,19 +483,21 @@ const Tokenizer::ByteTables &Tokenizer::GetByteTables() const {
 				byte_class = StandardByteClass::WORD;
 			}
 			byte_tables.standard_classes[byte] = byte_class;
-			byte_tables.operator_token_classes[byte] = ComputeMatcherTokenClass(TokenType::OPERATOR, string(1, c));
+			byte_tables.operator_token_classes[byte] =
+			    ComputeMatcherTokenClass(TokenType::OPERATOR, std::string_view(&c, 1));
 		}
-	});
-	return byte_tables;
+		return byte_tables;
+	}();
+	return tables;
 }
 
 void Tokenizer::PushSingleByteOperator(TokenizerBehavior &behavior, const ByteTables &byte_tables,
                                        const GrammarLiteralTable &table, idx_t byte_position, idx_t offset) const {
-	auto data = behavior.sql.data() + byte_position;
+	auto text = behavior.sql.substr(byte_position, 1);
 	behavior.tokens.emplace_back(
-	    data, 1, offset, TokenType::OPERATOR,
-	    PrecomputedTokenClass(byte_tables.operator_token_classes[static_cast<uint8_t>(*data)]));
-	behavior.tokens.back().SetLiteralInfo(table, table.Lookup(data, 1));
+	    text, offset, TokenType::OPERATOR,
+	    PrecomputedTokenClass(byte_tables.operator_token_classes[static_cast<uint8_t>(text[0])]));
+	behavior.tokens.back().SetLiteralInfo(table, table.Lookup(text));
 }
 
 bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
@@ -450,7 +507,7 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 	idx_t last_pos = 0;
 	bool escape_string = false;
 	char quoted_identifier_delimiter = '"';
-	string dollar_quote_marker;
+	std::string_view dollar_quote_marker;
 	idx_t dollar_marker_start = 0;
 	idx_t multi_line_comment_depth = 0;
 	auto &byte_tables = GetByteTables();
@@ -485,7 +542,7 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 				}
 				if (sql[i + 1] >= '0' && sql[i + 1] <= '9') {
 					// $[numeric] is a parameter, not a dollar-quoted string
-					tokens.emplace_back(string(1, c), i, TokenType::OPERATOR);
+					tokens.emplace_back(sql.substr(i, 1), i, TokenType::OPERATOR);
 					break;
 				}
 				// Dollar-quoted string or collabel parameter ($collabel)
@@ -503,7 +560,7 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 				}
 				if (next_dollar == 0) {
 					// Collabel parameter ($collabel)
-					tokens.emplace_back(string(1, c), i, TokenType::OPERATOR);
+					tokens.emplace_back(sql.substr(i, 1), i, TokenType::OPERATOR);
 					break;
 				}
 				state = TokenizeState::DOLLAR_QUOTED_STRING;
@@ -560,16 +617,24 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 				last_pos = i + 1;
 				break;
 			}
-			case StandardByteClass::SINGLE_BYTE_OPERATOR:
+			case StandardByteClass::SINGLE_BYTE_OPERATOR: {
+				idx_t token_length;
+				if (c == '#' && IsHashOperatorToken(sql, i, token_length)) {
+					tokens.emplace_back(sql.substr(i, token_length), last_pos, TokenType::OPERATOR);
+					i += token_length - 1;
+					last_pos = i + 1;
+					break;
+				}
 				// single-byte operator - directly push the token
 				PushSingleByteOperator(behavior, byte_tables, table, i, last_pos);
 				last_pos = i + 1;
 				break;
+			}
 			case StandardByteClass::NUMBER:
 				// '.' starts a number only as a leading decimal (.5); otherwise it is the qualifier (t.a, t.*)
 				if (c == '.' && (i + 1 >= sql.size() || !StringUtil::CharacterIsDigit(sql[i + 1]))) {
 					// emit '.' as its own token, tokenize what follows independently
-					tokens.emplace_back(string(1, c), last_pos, TokenType::OPERATOR);
+					tokens.emplace_back(sql.substr(i, 1), last_pos, TokenType::OPERATOR);
 					last_pos = i + 1;
 					break;
 				}
@@ -590,19 +655,38 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 				}
 				TokenizeWord(behavior, is_word, i, last_pos, state);
 				break;
-			case StandardByteClass::OPERATOR:
+			case StandardByteClass::OPERATOR: {
+				idx_t token_length;
+				if (c == '<' && IsHashOperatorToken(sql, i, token_length)) {
+					tokens.emplace_back(sql.substr(i, token_length), last_pos, TokenType::OPERATOR);
+					i += token_length - 1;
+					last_pos = i + 1;
+					break;
+				}
 				state = TokenizeState::OPERATOR;
 				last_pos = i;
 				break;
+			}
 			case StandardByteClass::WORD:
 				TokenizeWord(behavior, is_word, i, last_pos, state);
 				break;
 			}
 			break;
-		case TokenizeState::NUMERIC:
-			// Check for "always allowed" numeric characters
-			if (CharacterIsInitialNumber(c)) {
+		case TokenizeState::NUMERIC: {
+			// Check for "always allowed" numeric characters, except a '.' that starts a field access
+			// (e.g. `$1.x`, `1.method()`): it ends the number and becomes a separate DotOperator token
+			if (CharacterIsInitialNumber(c) && (c != '.' || !IsFieldAccess(sql, last_pos, i))) {
 				break; // Continue tokenizing
+			}
+			// Hex literal `0x...`/`0X...` and binary `0b...`/`0B...`: after a leading `0`, allow the
+			// prefix character and treat subsequent hex/bin digits as part of the same number token.
+			if (i == last_pos + 1 && sql[last_pos] == '0' && (c == 'x' || c == 'X' || c == 'b' || c == 'B')) {
+				break; // consume the prefix; remaining hex/bin digits handled below
+			}
+			const auto number = sql.substr(last_pos, i - last_pos);
+			const bool hex_or_binary = IsHexOrBinaryNumber(number);
+			if (hex_or_binary && ContinuesHexOrBinaryNumber(number, sql.substr(i))) {
+				break;
 			}
 			// A digit separator must sit between two digits
 			if (c == '_' && StringUtil::CharacterIsDigit(sql[i - 1]) && i + 1 < sql.size() &&
@@ -626,23 +710,28 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 
 			// Check for '+' or '-'
 			if (c == '+' || c == '-') {
-				if (CharacterIsScientific(sql[i - 1])) {
+				if (CharacterIsScientific(sql[i - 1]) && !hex_or_binary) {
 					break; // Valid, e.g., "1e-5". Continue.
 				}
-				// Invalid, e.g., "1+5" or "1e5+5". Fall through to stop.
+				// Invalid, e.g., "1+5", "1e5+5" or "0x1e+5". Fall through to stop.
 			}
 
 			// --- End of number ---
 			// The character 'c' is not a valid part of the number.
 			// Stop tokenizing and backtrack as per your original logic.
-			while (!CharacterIsInitialNumber(sql[i - 1])) {
-				i--;
+			// Hex/binary tokens keep all consumed chars; the decimal-number backtrack
+			// would otherwise trim through the hex/bin digits and discard them.
+			if (!hex_or_binary) {
+				while (!CharacterIsInitialNumber(sql[i - 1])) {
+					i--;
+				}
 			}
 			behavior.PushToken(last_pos, i, TokenType::NUMBER_LITERAL);
 			state = TokenizeState::STANDARD;
 			last_pos = i;
 			i--;
 			break;
+		}
 		case TokenizeState::OPERATOR:
 			if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
 				PushOperatorToken(behavior, last_pos, i);
@@ -767,7 +856,7 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 			}
 			// Marker found! Revert to standard state
 			behavior.PushToken(last_pos, end + 1, TokenType::STRING_LITERAL);
-			dollar_quote_marker = string();
+			dollar_quote_marker = {};
 			state = TokenizeState::STANDARD;
 			i = end;
 			last_pos = i + 1;
@@ -802,7 +891,8 @@ void TokenizerBehavior::OnStatementEnd(idx_t pos) {
 	// Default: Do nothing
 }
 
-void TokenizerBehavior::OnLastToken(const Tokenizer &tokenizer, TokenizeState state, string last_word, idx_t last_pos) {
+void TokenizerBehavior::OnLastToken(const Tokenizer &tokenizer, TokenizeState state, std::string_view last_word,
+                                    idx_t last_pos) {
 	if (last_word.empty()) {
 		return;
 	}
@@ -811,7 +901,7 @@ void TokenizerBehavior::OnLastToken(const Tokenizer &tokenizer, TokenizeState st
 	}
 
 	bool is_unterminated = Tokenizer::IsUnterminatedState(state);
-	tokens.emplace_back(std::move(last_word), last_pos, Tokenizer::TokenizeStateToType(state), is_unterminated);
+	tokens.emplace_back(last_word, last_pos, Tokenizer::TokenizeStateToType(state), is_unterminated);
 }
 
 } // namespace duckdb
