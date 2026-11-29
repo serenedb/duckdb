@@ -1351,7 +1351,7 @@ CatalogEntryLookup Catalog::TryLookupEntryAcrossCatalogs(CatalogEntryRetriever &
 	auto type = lookup_info.GetCatalogType();
 	auto entries = GetCatalogEntries(retriever, catalog, schema, type);
 	const bool routine = IsScalarFunction(type) || IsTableFunction(type);
-	const bool skip_temporary = routine && catalog.empty() && schema.empty() && retriever.BindsDefinerBody();
+	const bool skip_temporary = routine && catalog.empty() && schema.empty() && retriever.SkipsTemporaryRoutines();
 	vector<CatalogLookup> final_lookups;
 	lookups.reserve(entries.size());
 	for (auto &entry : entries) {

@@ -742,6 +742,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
+		child_binder->acting.trigger_body = true;
 		auto body_copy = TriggerBody(trigger);
 		auto bound_body = child_binder->Bind(*body_copy);
 
