@@ -16,4 +16,5 @@ ParserException ParserException::SyntaxError(std::string_view query, std::string
                                              QueryLocation error_location) {
 	return ParserException(Exception::InitializeExtraInfo("SYNTAX_ERROR", error_location), error_message);
 }
+
 } // namespace duckdb

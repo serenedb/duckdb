@@ -63,6 +63,9 @@ SQLStatement:
     - AlterStatement
     - AnalyzeStatement
     - AttachStatement
+    - ListenStatement
+    - NotifyStatement
+    - UnlistenStatement
     - CallStatement
     - CheckpointStatement
     - CommentStatement
@@ -253,6 +256,7 @@ AlterTableInfo:
     - AddConstraint
     - SetSortedBy
     - ResetSortedBy
+    - SetTablespace
     - SetOptions
     - ResetOptions
 
@@ -261,6 +265,7 @@ CreateTypeInfo:
   by_value: true
   rules:
     - CreateType
+    - CreateTypeComposite
     - CreateTypeFromType
     - EnumSelectType
     - EnumStringLiteralList
@@ -404,6 +409,7 @@ Expression:
     - IsExpression
     - IsTest
     - IsLiteral
+    - IsDocument
     - NotNull
     - NotNullKeyword
     - NotNullOperator
@@ -454,6 +460,10 @@ Expression:
     - FilterClauseExpression
     - FilterClauseContents
     - ParenthesisExpression
+    - OverlapsTail
+    - OverlapsRow
+    - OverlapsRowExpression
+    - OverlapsParenthesisExpression
     - Indirection
     - CastOperator
     - DotOperator
@@ -469,6 +479,7 @@ Expression:
     - StarExpression
     - SpecialFunctionExpression
     - CoalesceExpression
+    - XmlConcatExpression
     - UnpackExpression
     - TryExpression
     - ColumnsExpression
@@ -481,6 +492,8 @@ Expression:
     - NullIfExpression
     - RowExpression
     - SubstringExpression
+    - SubstringSimilarExpression
+    - SubstringSimilar
     - TrimExpression
     - TrimSource
     - OverlayExpression
@@ -644,6 +657,7 @@ BaseTableRef:
     - QualifiedTableName
     - TargetOptAlias
     - InsertTarget
+    - SelectIntoClause
 
 # ---------------------------------------------------------------------------
 # vector<T> categories
@@ -1107,6 +1121,7 @@ String:
     - NotSimilarToOp
     - QualifiedOperator
     - QualifiedOperatorContents
+    - QuestionMarkOperator
     - ColIdDot
     - AnyOperatorLiteral
     - BitOperator
@@ -1118,6 +1133,8 @@ String:
     - MinusPrefixOperator
     - PlusPrefixOperator
     - TildePrefixOperator
+    - DoubleNotPrefixOperator
+    - QuestionMarkPrefixOperator
     - Framing
     - RowsFraming
     - RangeFraming
@@ -1212,6 +1229,9 @@ Bool:
     - NearestApprox
     - NearestExact
     - Materialized
+    - BetweenSymmetry
+    - BetweenSymmetric
+    - BetweenAsymmetric
     - SampleUnit
     - DropBehavior
     - CascadeDropBehavior
