@@ -494,6 +494,14 @@ SELECT count(*), sum(column0) FROM read_csv('{TEMP_DIR}/empty_lines.csv', max_li
 2700	4048500
 
 statement ok
+COPY (SELECT i AS a, '[x' || i::VARCHAR || ', y]' AS j FROM range(5000) t(i)) TO '{TEMP_DIR}/list_column.csv' (HEADER false, DELIMITER '|', QUOTE '');
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/list_column.csv', columns = {'a': 'INTEGER', 'j': 'VARCHAR[]'}, header = false, auto_detect = false, delim = '|', quote = '') WHERE a > 10 AND len(j) = 2;
+----
+4989
+
+statement ok
 COPY (SELECT 'a,b' AS line FROM range(8)) TO '{TEMP_DIR}/eight.csv.gz' (HEADER false, QUOTE '', DELIMITER '|', COMPRESSION gzip);
 
 statement error
