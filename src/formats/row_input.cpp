@@ -221,10 +221,7 @@ public:
 
 private:
 	void Locate(idx_t position) {
-		auto piece = std::upper_bound(source.pieces.begin(), source.pieces.end(), position,
-		                              [](idx_t value, const PieceSpan &span) { return value < span.output_offset; });
-		D_ASSERT(piece != source.pieces.begin());
-		index = NumericCast<idx_t>(piece - source.pieces.begin()) - 1;
+		index = source.PieceIndex(position);
 		begun = false;
 	}
 
@@ -242,6 +239,17 @@ idx_t PiecedRowSource::Read(char *out, idx_t count, idx_t offset) const {
 
 const vector<PieceSpan> &PiecedRowSource::Pieces() const {
 	return pieces;
+}
+
+idx_t PiecedRowSource::PieceIndex(idx_t offset) const {
+	auto piece = std::upper_bound(pieces.begin(), pieces.end(), offset,
+	                              [](idx_t value, const PieceSpan &span) { return value < span.output_offset; });
+	D_ASSERT(piece != pieces.begin());
+	return NumericCast<idx_t>(piece - pieces.begin()) - 1;
+}
+
+idx_t PiecedRowSource::PieceStart(idx_t offset) const {
+	return pieces[PieceIndex(offset)].output_offset;
 }
 
 unique_ptr<RowSourceCursor> PiecedRowSource::Cursor() const {
