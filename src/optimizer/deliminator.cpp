@@ -162,6 +162,10 @@ void Deliminator::FindJoinWithDelimGet(unique_ptr<LogicalOperator> &op, DelimCan
 		FindJoinWithDelimGet(op->children[0], candidate, depth + 1);
 	} else if (op->type == LogicalOperatorType::LOGICAL_DELIM_GET) {
 		candidate.delim_get_count++;
+	} else if (op->type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+		auto joins = std::move(candidate.joins);
+		FindJoinWithDelimGet(op->children[0], candidate, depth + 1);
+		candidate.joins = std::move(joins);
 	} else {
 		for (auto &child : op->children) {
 			FindJoinWithDelimGet(child, candidate, depth + 1);
