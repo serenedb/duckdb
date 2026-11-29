@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/projection_placement.hpp"
 
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
@@ -1228,6 +1229,7 @@ static void ApplyPlacementGroup(Optimizer &optimizer, column_binding_map_t<uniqu
 static void LowerProfitableExpressions(Optimizer &optimizer,
                                        column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
                                        unique_ptr<LogicalOperator> &op) {
+	StackDepth::Check();
 	for (auto &child : op->children) {
 		LowerProfitableExpressions(optimizer, statistics_map, child);
 	}

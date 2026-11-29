@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,7 @@ ComparisonExpression::ComparisonExpression(ExpressionType type, unique_ptr<Parse
 }
 
 string ComparisonExpression::ToString() const {
+	StackDepth::Check();
 	return ToString<ParsedExpression>(type, Left(), Right());
 }
 

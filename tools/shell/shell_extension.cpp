@@ -1,5 +1,4 @@
 #include "shell_extension.hpp"
-#include "shell_grammar_extension.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/main/config.hpp"
@@ -132,9 +131,6 @@ void ShellExtension::Load(ExtensionLoader &loader) {
 	PlannerExtension planner_ext;
 	planner_ext.post_bind_function = duckdb::ShellPostBind;
 	PlannerExtension::Register(config, planner_ext);
-
-	// opt-in grammar: the CLI enables it via CALL add_grammar_extension('shell') when it opens a database
-	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<ShellGrammarExtension>());
 
 	// highlight the CLI profiler "query_tree" output
 	duckdb_shell::RegisterProfilerHighlighting(config);

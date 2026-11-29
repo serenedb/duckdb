@@ -1,6 +1,7 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 
 namespace duckdb {
@@ -10,6 +11,7 @@ string SubqueryRef::ToString() const {
 }
 
 string SubqueryRef::ToString(bool first_from_item) const {
+	StackDepth::Check();
 	if (lateral == SubqueryLateralType::FROM_CLAUSE_WRAPPER && subquery->node->type == QueryNodeType::SELECT_NODE) {
 		// print the parenthesized FROM item this wrapper was created for, so that it re-parses to the same wrapper
 		auto &node = subquery->node->Cast<SelectNode>();

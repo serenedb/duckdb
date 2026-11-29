@@ -1,17 +1,14 @@
 #include "catch.hpp"
 #include <algorithm>
-#include <atomic>
-#include <thread>
 #include <type_traits>
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 
 #include "duckdb/common/limits.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/parse_iterator.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
@@ -67,7 +64,7 @@ TEST_CASE("Literal choice dispatch retains autocomplete metadata", "[api][gramma
 	auto grammar = ParsedGrammar::Parse("Program <- 'TABLE' / '(' / '.' / 'table'");
 	auto rules = CompileTestProgramRule(grammar);
 	MatcherAllocator allocator;
-	MatcherFactory factory(allocator, grammar, rules, compiled->GetKeywordHelper(), {});
+	MatcherFactory factory(allocator, grammar, rules, compiled.GetKeywordHelper(), {});
 	auto &root = factory.CreateRootMatcher("Program").Cast<ListMatcher>();
 	auto &choice = root.matchers[0].get().Cast<ChoiceMatcher>();
 	vector<reference<Matcher>> children = choice.matchers;
@@ -110,12 +107,12 @@ TEST_CASE("Literal choice dispatch preserves ordered choice results", "[api][gra
 	auto grammar = ParsedGrammar::Parse("Program <- 'SELECT' / 'FROM' / 'select' / 'WHERE' / '('");
 	auto rules = CompileTestProgramRule(grammar);
 	MatcherAllocator allocator;
-	MatcherFactory factory(allocator, grammar, rules, compiled->GetKeywordHelper(), {});
+	MatcherFactory factory(allocator, grammar, rules, compiled.GetKeywordHelper(), {});
 	auto &root = factory.CreateRootMatcher("Program").Cast<ListMatcher>();
 	auto &choice = root.matchers[0].get().Cast<ChoiceMatcher>();
 	vector<reference<Matcher>> children = choice.matchers;
 	ChoiceMatcher sequential(std::move(children));
-	auto &table = compiled->GetKeywordHelper().GetLiteralTable();
+	auto &table = compiled.GetKeywordHelper().GetLiteralTable();
 	REQUIRE(choice.matchers[0].get().Cast<KeywordMatcher>().GetDispatchLiteral(table).IsValid());
 	for (auto &text : vector<string> {"WHERE", "unknown_literal"}) {
 		vector<MatcherToken> tokens {MatcherToken(text, 0, TokenType::KEYWORD)};
@@ -192,7 +189,7 @@ TEST_CASE("Literal dispatch does not assume custom keyword matcher semantics", "
 	auto rules = CompileTestProgramRule(grammar);
 	MatcherAllocator allocator;
 	idx_t calls = 0;
-	DispatchOverrideMatcherFactory factory(allocator, grammar, rules, compiled->GetKeywordHelper(), calls);
+	DispatchOverrideMatcherFactory factory(allocator, grammar, rules, compiled.GetKeywordHelper(), calls);
 	auto &root = factory.CreateRootMatcher("Program");
 	auto result = MatchLiteralChoiceTest(root, "FROM", MatchMode::RECOGNIZE_ONLY);
 	REQUIRE(result.success);
@@ -207,7 +204,7 @@ TEST_CASE("Literal dispatch leaves mixed and unregistered alternatives unchanged
 		auto grammar = ParsedGrammar::Parse(definition);
 		auto rules = CompileTestProgramRule(grammar);
 		MatcherAllocator allocator;
-		MatcherFactory factory(allocator, grammar, rules, compiled->GetKeywordHelper(), {});
+		MatcherFactory factory(allocator, grammar, rules, compiled.GetKeywordHelper(), {});
 		auto &root = factory.CreateRootMatcher("Program").Cast<ListMatcher>();
 		auto &choice = root.matchers[0].get().Cast<ChoiceMatcher>();
 		vector<reference<Matcher>> children = choice.matchers;
@@ -488,10 +485,8 @@ TEST_CASE("Custom keyword helpers and standalone literal matchers keep their sem
 	REQUIRE(MatchLiteralTestToken(standalone, "CUSTOM_WORD"));
 	REQUIRE(MatchLiteralTestToken(custom_helper, "CUSTOM_WORD"));
 	REQUIRE_FALSE(MatchLiteralTestToken(custom_helper, "another_word"));
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto grammar = CompiledGrammar::Get(*con.context);
-	KeywordMatcher unregistered("unregistered_literal_test_word", KeywordInfo(), grammar->GetKeywordHelper());
+	KeywordMatcher unregistered("unregistered_literal_test_word", KeywordInfo(),
+	                            CompiledGrammar::Base().GetKeywordHelper());
 	REQUIRE(MatchLiteralTestToken(unregistered, "UNREGISTERED_LITERAL_TEST_WORD"));
 	REQUIRE_FALSE(MatchLiteralTestToken(unregistered, "another_word"));
 }
@@ -562,17 +557,14 @@ private:
 	idx_t completed_children = 0;
 };
 
-TEST_CASE("Transform stack growth preserves processes and unwinds expression depth", "[api][grammar_extension]") {
+TEST_CASE("Transform stack growth preserves processes and unwinds the height", "[api][grammar_extension]") {
 	TransformLifetimeState lifetime;
-	CompiledGrammarRule rule(
-	    "NestedTransformTest",
-	    [&lifetime](PEGTransformer &transformer, ParseResult &input) {
-		    if (lifetime.throw_in_factory && lifetime.active + 1 == lifetime.depth) {
-			    throw InvalidInputException("Nested transform factory failure");
-		    }
-		    return transformer.MakeProcess<NestedTestTransformProcess>(transformer, input, lifetime);
-	    },
-	    false, ExpressionDepthKind::NESTING);
+	CompiledGrammarRule rule("NestedTransformTest", [&lifetime](PEGTransformer &transformer, ParseResult &input) {
+		if (lifetime.throw_in_factory && lifetime.active + 1 == lifetime.depth) {
+			throw InvalidInputException("Nested transform factory failure");
+		}
+		return transformer.MakeProcess<NestedTestTransformProcess>(transformer, input, lifetime);
+	});
 	vector<unique_ptr<OptionalParseResult>> nodes;
 	for (idx_t i = 0; i < lifetime.depth; i++) {
 		auto node = nodes.empty() ? make_uniq<OptionalParseResult>()
@@ -580,13 +572,12 @@ TEST_CASE("Transform stack growth preserves processes and unwinds expression dep
 		node->SetRule(rule);
 		nodes.push_back(std::move(node));
 	}
-	auto grammar = CompiledGrammar::DefaultGrammar();
+	auto &grammar = CompiledGrammar::Base();
 	auto options = ParserOptions::Builtin();
-	options.max_expression_depth = lifetime.depth;
 	vector<MatcherToken> tokens;
 	TokenIterator iterator(tokens);
 	ArenaAllocator arena(Allocator::DefaultAllocator());
-	PEGTransformer transformer(arena, iterator, options, *grammar);
+	PEGTransformer transformer(arena, iterator, options, grammar);
 	SECTION("Parents resume after two deep children") {
 	}
 	SECTION("A child throws while its parents wait") {
@@ -610,11 +601,12 @@ TEST_CASE("Transform stack growth preserves processes and unwinds expression dep
 	for (idx_t i = 1; i < lifetime.destroyed.size(); i++) {
 		REQUIRE((lifetime.destroyed[i] == lifetime.depth || lifetime.destroyed[i] + 1 == lifetime.destroyed[i - 1]));
 	}
-	// Reusing the transformer at its exact depth limit also checks exceptional depth accounting.
+	// Reusing the transformer also checks that an exception leaves no height behind.
 	lifetime.throw_at_leaf = false;
 	lifetime.throw_in_factory = false;
 	TransformStack stack(transformer);
 	REQUIRE(stack.Execute<bool>({*nodes.back()}));
+	REQUIRE(transformer.StatementHeight() == lifetime.depth);
 	REQUIRE(lifetime.active == 0);
 }
 
@@ -719,7 +711,7 @@ static idx_t MeasureTransformScratchMemory(bool throws, bool reentrant) {
 	leaf.SetRule(rule);
 	OptionalParseResult root(&leaf, optional_idx());
 	root.SetRule(rule);
-	auto grammar = CompiledGrammar::DefaultGrammar();
+	auto &grammar = CompiledGrammar::Base();
 	auto options = ParserOptions::Builtin();
 	vector<MatcherToken> tokens;
 	TokenIterator iterator(tokens);
@@ -728,7 +720,7 @@ static idx_t MeasureTransformScratchMemory(bool throws, bool reentrant) {
 	Allocator underlying(TrackedAllocate, TrackedFree, TrackedReallocate, std::move(data));
 	{
 		ArenaAllocator results(underlying);
-		PEGTransformer transformer(results, iterator, options, *grammar);
+		PEGTransformer transformer(results, iterator, options, grammar);
 		for (idx_t attempt = 0; attempt < 2; attempt++) {
 			state.leaves = 0;
 			state.throw_after = throws && attempt == 0 ? 2048 : 0;
@@ -791,7 +783,7 @@ TEST_CASE("Failed generated process initialization releases child buffers", "[ap
 	});
 	OptionalParseResult input;
 	input.SetRule(rule);
-	auto grammar = CompiledGrammar::DefaultGrammar();
+	auto &grammar = CompiledGrammar::Base();
 	auto options = ParserOptions::Builtin();
 	vector<MatcherToken> tokens;
 	TokenIterator iterator(tokens);
@@ -800,7 +792,7 @@ TEST_CASE("Failed generated process initialization releases child buffers", "[ap
 	Allocator underlying(TrackedAllocate, TrackedFree, TrackedReallocate, std::move(data));
 	{
 		ArenaAllocator results(underlying);
-		PEGTransformer transformer(results, iterator, options, *grammar);
+		PEGTransformer transformer(results, iterator, options, grammar);
 		for (idx_t i = 0; i < 512; i++) {
 			REQUIRE_THROWS_WITH(transformer.Transform<bool>(input),
 			                    Catch::Contains("Generated initializer test failure"));
@@ -905,212 +897,36 @@ private:
 	KeywordMatcher child;
 };
 
-class AddGrammarExtensionTestValue final : public GrammarExtension {
-public:
-	AddGrammarExtensionTestValue() : GrammarExtension("extension_test_value", "GrammarExtensionTestValue") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(
-		    GrammarChange::AddRule("GrammarExtensionTestValue <- 'WRONG'", StartGrammarExtensionTestValueTransform));
-		changes.push_back(GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'"));
-		changes.push_back(GrammarChange::AddTerminalRuleOverride(
-		    "GrammarExtensionTestValue", [](const PEGKeywordHelper &keyword_helper) {
-			    if (DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword("ANSWER")) !=
-			        KeywordCategory::KEYWORD_UNRESERVED) {
-				    throw InternalException("Parser change keyword is missing from the compiled keyword helper");
-			    }
-			    return make_uniq<GrammarExtensionTestMatcher>();
-		    }));
-		return changes;
-	}
-};
-
-class AddGrammarExtensionTestAtom final : public GrammarExtension {
-public:
-	AddGrammarExtensionTestAtom() : GrammarExtension("extension_test_atom", "GrammarExtensionTestAtom") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule("GrammarExtensionTestAtom <- GrammarExtensionTestValue",
-		                                         StartGrammarExtensionTestTransform));
-		changes.push_back(
-		    GrammarChange::PrependChoice("SelectAtom", "GrammarExtensionTestAtom", [](const PEGExpression &expression) {
-			    return expression.type == PEGExpression::Type::REFERENCE &&
-			           expression.text.GetString() == "SelectParens";
-		    }));
-		return changes;
-	}
-};
-
-static void RegisterGrammarExtensionTestSyntax(DatabaseInstance &db) {
-	GrammarExtension::Register(db, make_shared_ptr<AddGrammarExtensionTestValue>());
-	GrammarExtension::Register(db, make_shared_ptr<AddGrammarExtensionTestAtom>());
-}
-
-static void ActivateGrammarExtensionTestSyntax(Connection &con) {
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['extension_test_value', 'extension_test_atom']"));
-}
-
-TEST_CASE("Grammar changes expose their flags and whether they depend on code", "[api][grammar_extension]") {
-	auto cursor = [](const PEGExpression &) {
-		return true;
-	};
-	auto matcher = [](const PEGKeywordHelper &) {
+static CompiledGrammar CompileGrammarExtensionTestSyntax() {
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.AddRule("GrammarExtensionTestValue <- 'WRONG'", StartGrammarExtensionTestValueTransform);
+	grammar.AddChoice("UnreservedKeyword", "'ANSWER'");
+	grammar.AddTerminalRuleOverride("GrammarExtensionTestValue", [](const PEGKeywordHelper &keyword_helper) {
+		if (DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword("ANSWER")) !=
+		    KeywordCategory::KEYWORD_UNRESERVED) {
+			throw InternalException("Added keyword is missing from the compiled keyword helper");
+		}
 		return make_uniq<GrammarExtensionTestMatcher>();
-	};
-
-	// changes that are data: their type, rule name and definition describe them
-	auto add_rule =
-	    GrammarChange::AddRule("GrammarExtensionTestValue <- 'WRONG'", StartGrammarExtensionTestValueTransform, true);
-	REQUIRE_FALSE(add_rule.HasCode());
-	REQUIRE(add_rule.SuppressSuggestions());
-	REQUIRE_FALSE(add_rule.Collapsible());
-	auto set_transform = GrammarChange::SetTransformProcess("GrammarExtensionTestValue",
-	                                                        StartGrammarExtensionTestValueTransform, true, false);
-	REQUIRE_FALSE(set_transform.HasCode());
-	REQUIRE(set_transform.Collapsible());
-	REQUIRE_FALSE(set_transform.SuppressSuggestions());
-	REQUIRE_FALSE(GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'").HasCode());
-	REQUIRE_FALSE(GrammarChange::PrependChoice("UnreservedKeyword", "'ANSWER'").HasCode());
-
-	// changes that depend on a function
-	REQUIRE(GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'", cursor).HasCode());
-	REQUIRE(GrammarChange::PrependChoice("SelectAtom", "GrammarExtensionTestAtom", cursor).HasCode());
-	REQUIRE(GrammarChange::RemoveChoice("SelectAtom", cursor).HasCode());
-	REQUIRE(GrammarChange::ReplaceChoice("SelectAtom", "GrammarExtensionTestAtom", cursor).HasCode());
-	REQUIRE(GrammarChange::AddTerminalRuleOverride("GrammarExtensionTestValue", matcher).HasCode());
+	});
+	grammar.AddRule("GrammarExtensionTestAtom <- GrammarExtensionTestValue", StartGrammarExtensionTestTransform);
+	grammar.AddChoice("SelectAtom", "GrammarExtensionTestAtom");
+	return CompiledGrammar::Compile(grammar);
 }
 
-TEST_CASE("Literal caches respect active grammar extensions", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto base = CompiledGrammar::Get(*con.context);
-	auto &base_table = base->GetKeywordHelper().GetLiteralTable();
+TEST_CASE("Literal caches follow the grammar they are matched against", "[api][grammar_extension]") {
+	auto &base_table = CompiledGrammar::Base().GetKeywordHelper().GetLiteralTable();
 	vector<MatcherToken> tokens {MatcherToken("answer", 0, TokenType::IDENTIFIER)};
 	TokenIterator iterator(tokens);
 	REQUIRE(iterator.CurrentLiteralInfo(base_table).LiteralId() == 0);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	ActivateGrammarExtensionTestSyntax(con);
-	auto extended = CompiledGrammar::Get(*con.context);
-	auto &extended_table = extended->GetKeywordHelper().GetLiteralTable();
+	auto extended = CompileGrammarExtensionTestSyntax();
+	auto &extended_table = extended.GetKeywordHelper().GetLiteralTable();
 	REQUIRE(extended_table.CacheId() != base_table.CacheId());
 	REQUIRE(iterator.CurrentLiteralInfo(extended_table)
 	            .HasAnyFlags(DefaultKeywordMaps::GetIdentifierMask(SuggestionState::SUGGEST_COLUMN_NAME)));
 	REQUIRE(iterator.CurrentLiteralInfo(base_table).LiteralId() == 0);
-	KeywordMatcher keyword("ANSWER", KeywordInfo(), extended->GetKeywordHelper());
+	KeywordMatcher keyword("ANSWER", KeywordInfo(), extended.GetKeywordHelper());
 	REQUIRE(MatchLiteralTestToken(keyword, "answer"));
 	REQUIRE_FALSE(MatchLiteralTestToken(keyword, "missing"));
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = []"));
-	REQUIRE(CompiledGrammar::Get(*con.context) == base);
-}
-
-static void CheckGrammarExtensionTestSyntax(Connection &con) {
-	auto result = con.Query("ANSWER");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(42));
-}
-
-TEST_CASE("Grammar extensions apply in registration order", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	Connection con(db);
-	ActivateGrammarExtensionTestSyntax(con);
-	CheckGrammarExtensionTestSyntax(con);
-}
-
-TEST_CASE("add_grammar_extension appends to the active grammar extensions", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	Connection set_con(db);
-	ActivateGrammarExtensionTestSyntax(set_con);
-
-	// adding the extensions one by one compiles the same grammar as setting them at once
-	Connection con(db);
-	auto base = CompiledGrammar::Get(*con.context);
-	REQUIRE_NO_FAIL(*con.Query("CALL add_grammar_extension('extension_test_value')"));
-	REQUIRE(CompiledGrammar::Get(*con.context) != base);
-	REQUIRE_NO_FAIL(*con.Query("CALL add_grammar_extension('extension_test_atom')"));
-	REQUIRE(CompiledGrammar::Get(*con.context) == CompiledGrammar::Get(*set_con.context));
-	CheckGrammarExtensionTestSyntax(con);
-
-	// the active extensions are reported by the setting and by duckdb_grammar_extensions
-	auto result = con.Query("SELECT current_setting('active_grammar_extensions')");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0).ToString() == "[extension_test_value, extension_test_atom]");
-	result = con.Query("SELECT name FROM duckdb_grammar_extensions() WHERE active ORDER BY name");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->RowCount() == 2);
-
-	// removing one keeps the other active
-	REQUIRE_NO_FAIL(*con.Query("CALL remove_grammar_extension('extension_test_atom')"));
-	Connection value_con(db);
-	REQUIRE_NO_FAIL(*value_con.Query("SET active_grammar_extensions = ['extension_test_value']"));
-	REQUIRE(CompiledGrammar::Get(*con.context) == CompiledGrammar::Get(*value_con.context));
-	REQUIRE_FAIL(con.Query("ANSWER"));
-
-	// removing the last one falls back to the default grammar
-	REQUIRE_NO_FAIL(*con.Query("CALL remove_grammar_extension('extension_test_value')"));
-	REQUIRE(CompiledGrammar::Get(*con.context) == base);
-	result = con.Query("SELECT count(*) FROM duckdb_grammar_extensions() WHERE active");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
-}
-
-TEST_CASE("duckdb_grammar_changes lists the changes of the active grammar extensions", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	Connection con(db);
-
-	// no active grammar extension, no changes
-	auto result = con.Query("SELECT count(*) FROM duckdb_grammar_changes()");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
-
-	// the changes come in the order they are applied: by extension as activated, then by position
-	ActivateGrammarExtensionTestSyntax(con);
-	result = con.Query("SELECT extension, position, type, rule_name, definition, collapsible, suppress_suggestions, "
-	                   "has_code FROM duckdb_grammar_changes() ORDER BY extension DESC, position");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->RowCount() == 5);
-	struct ExpectedChange {
-		const char *extension;
-		int64_t position;
-		const char *type;
-		const char *rule_name;
-		const char *definition;
-		bool has_code;
-	};
-	// the definitions of a change are data, a change that depends on a function (a cursor lookup or a matcher) is
-	// flagged: a client that parses on its own cannot rebuild it
-	ExpectedChange expected[] = {
-	    {"extension_test_value", 0, "ADD_RULE", "GrammarExtensionTestValue", "GrammarExtensionTestValue <- 'WRONG'",
-	     false},
-	    {"extension_test_value", 1, "ADD_CHOICE", "UnreservedKeyword", "'ANSWER'", false},
-	    {"extension_test_value", 2, "ADD_TERMINAL_RULE_OVERRIDE", "GrammarExtensionTestValue", "", true},
-	    {"extension_test_atom", 0, "ADD_RULE", "GrammarExtensionTestAtom",
-	     "GrammarExtensionTestAtom <- GrammarExtensionTestValue", false},
-	    {"extension_test_atom", 1, "PREPEND_CHOICE", "SelectAtom", "GrammarExtensionTestAtom", true},
-	};
-	for (idx_t row = 0; row < 5; row++) {
-		auto &change = expected[row];
-		REQUIRE(result->Collection().GetValue(0, row) == Value(change.extension));
-		REQUIRE(result->Collection().GetValue(1, row) == Value::BIGINT(change.position));
-		REQUIRE(result->Collection().GetValue(2, row) == Value(change.type));
-		REQUIRE(result->Collection().GetValue(3, row) == Value(change.rule_name));
-		REQUIRE(result->Collection().GetValue(4, row) == Value(change.definition));
-		REQUIRE(result->Collection().GetValue(5, row) == Value::BOOLEAN(false));
-		REQUIRE(result->Collection().GetValue(6, row) == Value::BOOLEAN(false));
-		REQUIRE(result->Collection().GetValue(7, row) == Value::BOOLEAN(change.has_code));
-	}
-
-	// an extension that is registered but not active lists nothing
-	REQUIRE_NO_FAIL(*con.Query("CALL remove_grammar_extension('extension_test_atom')"));
-	result = con.Query("SELECT count(*) FROM duckdb_grammar_changes() WHERE extension = 'extension_test_atom'");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
 }
 
 class ConstantSevenTransformProcess final : public TransformProcess {
@@ -1132,48 +948,30 @@ static arena_ptr<TransformProcess> StartConstantSevenTransform(PEGTransformer &t
 	return transformer.MakeProcess<ConstantSevenTransformProcess>(transformer);
 }
 
-//! Replaces the transform of a rule the default grammar marks as collapsible with one that does not forward its
-//! operand
-class OverrideAdditiveExpressionTransform final : public GrammarExtension {
-public:
-	OverrideAdditiveExpressionTransform(const string &name, bool collapsible_p)
-	    : GrammarExtension(name, "OverrideAdditiveExpressionTransform"), collapsible(collapsible_p) {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(
-		    GrammarChange::SetTransformProcess("AdditiveExpression", StartConstantSevenTransform, collapsible));
-		return changes;
-	}
-
-private:
-	bool collapsible;
-};
-
 TEST_CASE("Generated transform rule references belong to the active compiled grammar", "[api][grammar_extension]") {
-	auto original = CompiledGrammar::DefaultGrammar();
-	OverrideAdditiveExpressionTransform extension("seven", false);
-	auto modified = CompiledGrammar::Create({extension});
+	auto &original = CompiledGrammar::Base();
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.SetTransformProcess("AdditiveExpression", StartConstantSevenTransform);
+	auto modified = CompiledGrammar::Compile(grammar);
 	for (idx_t i = 1; i < static_cast<idx_t>(PEGRuleId::BUILTIN_COUNT); i++) {
 		auto id = static_cast<PEGRuleId>(i);
 		auto name = PEGRuleIdToString(id);
-		REQUIRE(original->GetRule(id).get() == original->GetRule(name).get());
-		REQUIRE(modified->GetRule(id).get() == modified->GetRule(name).get());
+		REQUIRE(original.GetRule(id).get() == original.GetRule(name).get());
+		REQUIRE(modified.GetRule(id).get() == modified.GetRule(name).get());
 	}
 	auto id = PEGRuleId::AdditiveExpression;
-	REQUIRE(original->GetRule(id));
-	REQUIRE(modified->GetRule(id));
-	REQUIRE(original->GetRule(id).get() != modified->GetRule(id).get());
-	REQUIRE_FALSE(modified->GetRule(id)->collapsible);
+	REQUIRE(original.GetRule(id));
+	REQUIRE(modified.GetRule(id));
+	REQUIRE(original.GetRule(id).get() != modified.GetRule(id).get());
+	REQUIRE_FALSE(modified.GetRule(id)->collapsible);
 	auto options = ParserOptions::Builtin();
 	vector<MatcherToken> tokens;
 	TokenIterator iterator(tokens);
 	ArenaAllocator arena(Allocator::DefaultAllocator());
-	PEGTransformer first(arena, iterator, options, *original);
-	PEGTransformer second(arena, iterator, options, *modified);
-	REQUIRE(&first.GetRule(id) == original->GetRule(id).get());
-	REQUIRE(&second.GetRule(id) == modified->GetRule(id).get());
+	PEGTransformer first(arena, iterator, options, original);
+	PEGTransformer second(arena, iterator, options, modified);
+	REQUIRE(&first.GetRule(id) == original.GetRule(id).get());
+	REQUIRE(&second.GetRule(id) == modified.GetRule(id).get());
 }
 
 TEST_CASE("Small grammars resolve missing generated references only when used", "[api][grammar_extension]") {
@@ -1209,467 +1007,26 @@ TEST_CASE("Small grammars resolve missing generated references only when used", 
 #endif
 }
 
+static string TransformFirstSelectExpression(ParsedGrammar &grammar, const string &query) {
+	auto compiled = CompiledGrammar::Compile(grammar);
+	auto options = ParserOptions::Builtin();
+	options.grammar = compiled;
+	Parser parser(options);
+	parser.ParseQuery(query);
+	REQUIRE(parser.statements.size() == 1);
+	auto &node = parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>();
+	return node.select_list[0]->ToString();
+}
+
 TEST_CASE("Overriding a transform opts its rule out of collapsing", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<OverrideAdditiveExpressionTransform>("seven", false));
-	GrammarExtension::Register(*db.instance,
-	                           make_shared_ptr<OverrideAdditiveExpressionTransform>("collapsible_seven", true));
-	// separate connections, because once an extension is active it also rewrites the literals of a later SET
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['seven']"));
-	auto result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.SetTransformProcess("AdditiveExpression", StartConstantSevenTransform);
+	REQUIRE(TransformFirstSelectExpression(grammar, "SELECT 1") == "7");
 
-	// the extension promised the collapse is safe, so an operand without a tail skips its transform
-	Connection collapsible_con(db);
-	REQUIRE_NO_FAIL(*collapsible_con.Query("SET active_grammar_extensions = ['collapsible_seven']"));
-	result = collapsible_con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-	result = collapsible_con.Query("SELECT 1 + 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
-}
-
-TEST_CASE("Connections share the grammar compiled for the same active grammar extensions", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<OverrideAdditiveExpressionTransform>("seven", false));
-	GrammarExtension::Register(*db.instance,
-	                           make_shared_ptr<OverrideAdditiveExpressionTransform>("collapsible_seven", true));
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['seven', 'collapsible_seven']"));
-	auto grammar = CompiledGrammar::Get(*con.context);
-
-	// the names of grammar extensions are case insensitive
-	Connection same_con(db);
-	REQUIRE_NO_FAIL(*same_con.Query("SET active_grammar_extensions = ['SEVEN', 'collapsible_seven']"));
-	REQUIRE(CompiledGrammar::Get(*same_con.context) == grammar);
-
-	// the order of the grammar extensions determines the grammar: the last transform override wins
-	Connection reversed_con(db);
-	REQUIRE_NO_FAIL(*reversed_con.Query("SET active_grammar_extensions = ['collapsible_seven', 'seven']"));
-	REQUIRE(CompiledGrammar::Get(*reversed_con.context) != grammar);
-	auto result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-	result = reversed_con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
-
-	Connection subset_con(db);
-	REQUIRE_NO_FAIL(*subset_con.Query("SET active_grammar_extensions = ['seven']"));
-	REQUIRE(CompiledGrammar::Get(*subset_con.context) != grammar);
-	REQUIRE(CompiledGrammar::Get(*subset_con.context) != CompiledGrammar::Get(*reversed_con.context));
-}
-
-//! Replaces the transform of AdditiveExpression like OverrideAdditiveExpressionTransform, and counts how often a
-//! grammar is compiled with it
-class CountingSevenGrammarExtension final : public GrammarExtension {
-public:
-	CountingSevenGrammarExtension(const string &name, std::atomic<idx_t> &compilations_p)
-	    : GrammarExtension(name, "CountingSevenGrammarExtension"), compilations(compilations_p) {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		compilations++;
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::SetTransformProcess("AdditiveExpression", StartConstantSevenTransform, false));
-		return changes;
-	}
-
-private:
-	std::atomic<idx_t> &compilations;
-};
-
-static void RequireSeven(Connection &con) {
-	auto result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(7));
-}
-
-TEST_CASE("Grammars for active grammar extensions are compiled once and outlive the connections that set them",
-          "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	std::atomic<idx_t> compilations(0);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<CountingSevenGrammarExtension>("counted", compilations));
-
-	// connections that set the same extensions concurrently compile the grammar once
-	const idx_t thread_count = 8;
-	vector<shared_ptr<CompiledGrammar>> grammars(thread_count);
-	vector<uint8_t> succeeded(thread_count, 0);
-	vector<std::thread> threads;
-	for (idx_t i = 0; i < thread_count; i++) {
-		threads.emplace_back([&, i]() {
-			Connection con(db);
-			auto set_result = con.Query("SET active_grammar_extensions = ['counted']");
-			auto result = con.Query("SELECT 1");
-			succeeded[i] = !set_result->HasError() && !result->HasError() &&
-			               result->Collection().GetValue(0, 0) == Value::INTEGER(7);
-			grammars[i] = CompiledGrammar::Get(*con.context);
-		});
-	}
-	for (auto &thread : threads) {
-		thread.join();
-	}
-	REQUIRE(compilations == 1);
-	for (idx_t i = 0; i < thread_count; i++) {
-		REQUIRE(succeeded[i]);
-		REQUIRE(grammars[i] == grammars[0]);
-	}
-
-	// setting the extensions again after a RESET uses the cached grammar
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['counted']"));
-	REQUIRE(CompiledGrammar::Get(*con.context) == grammars[0]);
-	REQUIRE_NO_FAIL(*con.Query("RESET active_grammar_extensions"));
-	REQUIRE(CompiledGrammar::Get(*con.context) != grammars[0]);
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['counted']"));
-	REQUIRE(CompiledGrammar::Get(*con.context) == grammars[0]);
-	REQUIRE(compilations == 1);
-
-	// the grammar stays usable for a connection after the connection that compiled it is gone
-	auto other_con = make_uniq<Connection>(db);
-	Connection shared_con(db);
-	REQUIRE_NO_FAIL(*other_con->Query("SET active_grammar_extensions = ['counted']"));
-	REQUIRE_NO_FAIL(*shared_con.Query("SET active_grammar_extensions = ['counted']"));
-	other_con.reset();
-	REQUIRE_NO_FAIL(*con.Query("RESET active_grammar_extensions"));
-	RequireSeven(shared_con);
-	REQUIRE(compilations == 1);
-}
-
-//! Rewrites every additive expression to the constant seven
-class SevenGrammarExtension final : public GrammarExtension {
-public:
-	explicit SevenGrammarExtension(const string &name) : GrammarExtension(name, "SevenGrammarExtension") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::SetTransformProcess("AdditiveExpression", StartConstantSevenTransform, false));
-		return changes;
-	}
-};
-
-//! The rendered constant of the single select-list expression of a parsed SELECT
-static string ParsedSelectConstant(const SQLStatement &statement) {
-	auto &select = statement.Cast<SelectStatement>().node->Cast<SelectNode>();
-	REQUIRE(select.select_list[0]->GetExpressionClass() == ExpressionClass::CONSTANT);
-	return select.select_list[0]->ToString();
-}
-
-//! SET through the C++ setting entry: the seven/eight transforms rewrite every parsed expression,
-//! so a SQL SET statement's own list value could not survive parsing
-static void SetActiveGrammarExtensions(Connection &con, const vector<Value> &names) {
-	ActiveGrammarExtensionsSetting::SetLocal(*con.context, Value::LIST(LogicalType::VARCHAR, names));
-}
-
-//! SET GLOBAL through the C++ setting entry, for the same reason as SetActiveGrammarExtensions
-static void SetDefaultGrammarExtensions(DuckDB &db, const vector<Value> &names) {
-	DefaultGrammarExtensionsSetting::SetGlobal(db.instance.get(), db.instance->config,
-	                                           Value::LIST(LogicalType::VARCHAR, names));
-}
-
-TEST_CASE("The database default applies to sessions without an explicit selection", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	Connection empty_con(db);
-	auto result = empty_con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-	auto base_grammar = CompiledGrammar::Get(*con.context);
-	// registration alone activates nothing
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SevenGrammarExtension>("seven"));
-	result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-
-	// one iterator across the global SET: the second statement must parse with the new default,
-	// the snapshot identity (not only the registry version) invalidates the session cache
-	ParseIterator iterator(*empty_con.context, "SELECT 1; SELECT 1", false, nullptr);
-	REQUIRE(iterator.Peek());
-	auto first = iterator.GetStatement();
-	REQUIRE(ParsedSelectConstant(*first) == "1");
-	SetDefaultGrammarExtensions(db, {Value("seven")});
-	REQUIRE(iterator.Peek());
-	auto second = iterator.GetStatement();
-	REQUIRE(ParsedSelectConstant(*second) == "7");
-
-	// every session without an explicit selection parses with the default, existing or new
-	RequireSeven(con);
-	RequireSeven(empty_con);
-	Connection later(db);
-	RequireSeven(later);
-	REQUIRE(CompiledGrammar::Get(*con.context) != base_grammar);
-
-	// an explicitly empty session selection opts out, RESET returns to the database default
-	SetActiveGrammarExtensions(con, {});
-	result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-	RequireSeven(later);
-	REQUIRE_NO_FAIL(*con.Query("RESET active_grammar_extensions"));
-	RequireSeven(con);
-
-	// resetting the global deactivates it for every session without an explicit selection
-	DefaultGrammarExtensionsSetting::ResetGlobal(db.instance.get(), db.instance->config);
-	result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-}
-
-class ConstantEightTransformProcess final : public TransformProcess {
-public:
-	explicit ConstantEightTransformProcess(PEGTransformer &transformer_p) : transformer(transformer_p) {
-	}
-
-	TransformStep Resume(arena_ptr<TransformResultValue> child_result) override {
-		D_ASSERT(!child_result);
-		return TransformStep::Complete(
-		    transformer.MakeResult<unique_ptr<ParsedExpression>>(ConstantExpression::Integer(8)));
-	}
-
-private:
-	PEGTransformer &transformer;
-};
-
-static arena_ptr<TransformProcess> StartConstantEightTransform(PEGTransformer &transformer, ParseResult &) {
-	return transformer.MakeProcess<ConstantEightTransformProcess>(transformer);
-}
-
-//! Overrides the same rule as SevenGrammarExtension and yields 8
-class OverrideAdditiveExpressionEight final : public GrammarExtension {
-public:
-	explicit OverrideAdditiveExpressionEight(const string &name)
-	    : GrammarExtension(name, "OverrideAdditiveExpressionEight") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::SetTransformProcess("AdditiveExpression", StartConstantEightTransform, false));
-		return changes;
-	}
-};
-
-static void RequireEight(Connection &con) {
-	auto result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(8));
-}
-
-TEST_CASE("The session selection replaces the database default", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SevenGrammarExtension>("seven"));
-	GrammarExtension::Register(*db.instance, make_shared_ptr<OverrideAdditiveExpressionEight>("explicit_eight"));
-	SetDefaultGrammarExtensions(db, {Value("seven")});
-	Connection con(db);
-	RequireSeven(con);
-	// a session selection does not compose with the default, it replaces it
-	SetActiveGrammarExtensions(con, {Value("explicit_eight")});
-	RequireEight(con);
-	// both listed: the later grammar wins, names are case insensitive
-	SetActiveGrammarExtensions(con, {Value("explicit_eight"), Value("SEVEN")});
-	RequireSeven(con);
-	SetActiveGrammarExtensions(con, {Value("seven"), Value("explicit_eight")});
-	RequireEight(con);
-	// the settings surface the session list and the database default independently
-	auto session_value = ActiveGrammarExtensionsSetting::GetSetting(*con.context);
-	REQUIRE(ListValue::GetChildren(session_value).size() == 2);
-	auto default_value = DefaultGrammarExtensionsSetting::GetSetting(*con.context);
-	REQUIRE(ListValue::GetChildren(default_value).size() == 1);
-	REQUIRE(ListValue::GetChildren(default_value)[0] == Value("seven"));
-	// RESET returns the session to the database default
-	REQUIRE_NO_FAIL(*con.Query("RESET active_grammar_extensions"));
-	RequireSeven(con);
-	session_value = ActiveGrammarExtensionsSetting::GetSetting(*con.context);
-	REQUIRE(ListValue::GetChildren(session_value).empty());
-	// a local NULL also returns to the database default
-	SetActiveGrammarExtensions(con, {Value("explicit_eight")});
-	RequireEight(con);
-	ActiveGrammarExtensionsSetting::SetLocal(*con.context, Value(LogicalType::LIST(LogicalType::VARCHAR)));
-	RequireSeven(con);
-}
-
-//! Grammar adding a rule another grammar can reference
-class ProvidingGrammarExtension final : public GrammarExtension {
-public:
-	ProvidingGrammarExtension() : GrammarExtension("providing_grammar", "ProvidingGrammarExtension") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule("ProvidedTestRule <- 'PROVIDEDTESTTOKEN'"));
-		return changes;
-	}
-};
-
-//! Grammar that only compiles together with the providing grammar
-class DependentGrammarExtension final : public GrammarExtension {
-public:
-	DependentGrammarExtension() : GrammarExtension("dependent_grammar", "DependentGrammarExtension") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule("DependentTestRule <- ProvidedTestRule"));
-		return changes;
-	}
-};
-
-TEST_CASE("The session selection does not compose with the database default", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<ProvidingGrammarExtension>());
-	GrammarExtension::Register(*db.instance, make_shared_ptr<DependentGrammarExtension>());
-	SetDefaultGrammarExtensions(db, {Value("providing_grammar")});
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	// the dependent grammar compiles only together with the provider: a session selection that
-	// composed WITH the default would succeed here, replacement must fail
-	REQUIRE_THROWS(SetActiveGrammarExtensions(con, {Value("dependent_grammar")}));
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	// listing both in the session selection composes
-	SetActiveGrammarExtensions(con, {Value("providing_grammar"), Value("dependent_grammar")});
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	// clearing a nonempty database default with an empty list and with NULL deactivates it
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SevenGrammarExtension>("seven_b"));
-	SetDefaultGrammarExtensions(db, {Value("seven_b")});
-	REQUIRE_NO_FAIL(*con.Query("RESET active_grammar_extensions"));
-	RequireSeven(con);
-	SetDefaultGrammarExtensions(db, {});
-	auto result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-	SetDefaultGrammarExtensions(db, {Value("seven_b")});
-	RequireSeven(con);
-	DefaultGrammarExtensionsSetting::SetGlobal(db.instance.get(), db.instance->config,
-	                                           Value(LogicalType::LIST(LogicalType::VARCHAR)));
-	result = con.Query("SELECT 1");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(1));
-}
-
-TEST_CASE("Add and remove grammar extensions act on the effective selection", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<ProvidingGrammarExtension>());
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SevenGrammarExtension>("seven"));
-	SetDefaultGrammarExtensions(db, {Value("providing_grammar")});
-
-	// a no-op add on a default-driven session must not install a session selection
-	Connection noop_con(db);
-	REQUIRE_NO_FAIL(*noop_con.Query("CALL add_grammar_extension('providing_grammar')"));
-	REQUIRE(ListValue::GetChildren(ActiveGrammarExtensionsSetting::GetSetting(*noop_con.context)).empty());
-
-	// adding snapshots the default into the session selection, keeping its entries in order
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("CALL add_grammar_extension('seven')"));
-	auto children = ListValue::GetChildren(ActiveGrammarExtensionsSetting::GetSetting(*con.context));
-	REQUIRE(children.size() == 2);
-	REQUIRE(children[0] == Value("providing_grammar"));
-	REQUIRE(children[1] == Value("seven"));
-	RequireSeven(con);
-
-	// the snapshot decouples that session from later default changes, the no-op add did not
-	SetDefaultGrammarExtensions(db, {});
-	RequireSeven(con);
-	// the inherited entry stays in the stored session selection after the default change
-	children = ListValue::GetChildren(ActiveGrammarExtensionsSetting::GetSetting(*con.context));
-	REQUIRE(children.size() == 2);
-	REQUIRE(children[0] == Value("providing_grammar"));
-	auto noop_active =
-	    noop_con.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
-	REQUIRE_NO_FAIL(*noop_active);
-	REQUIRE(noop_active->Collection().GetValue(0, 0) == Value::BOOLEAN(false));
-	// restoring the default re-applies to the no-op session, so the no-op installed no opt-out
-	SetDefaultGrammarExtensions(db, {Value("providing_grammar")});
-	auto noop_follows =
-	    noop_con.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
-	REQUIRE_NO_FAIL(*noop_follows);
-	REQUIRE(noop_follows->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
-	SetDefaultGrammarExtensions(db, {});
-
-	// removing a default-provided grammar opts the session out without touching the default
-	SetDefaultGrammarExtensions(db, {Value("providing_grammar")});
-	Connection removing(db);
-	auto before = removing.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
-	REQUIRE_NO_FAIL(*before);
-	REQUIRE(before->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
-	REQUIRE_NO_FAIL(*removing.Query("CALL remove_grammar_extension('providing_grammar')"));
-	auto after = removing.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
-	REQUIRE_NO_FAIL(*after);
-	REQUIRE(after->Collection().GetValue(0, 0) == Value::BOOLEAN(false));
-	Connection still_default(db);
-	auto fresh_active =
-	    still_default.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
-	REQUIRE_NO_FAIL(*fresh_active);
-	REQUIRE(fresh_active->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
-
-	// a no-op remove of an inactive name leaves the selection untouched: the session still
-	// follows the default rather than holding an installed empty opt-out
-	REQUIRE_NO_FAIL(*still_default.Query("CALL remove_grammar_extension('seven')"));
-	REQUIRE(ListValue::GetChildren(ActiveGrammarExtensionsSetting::GetSetting(*still_default.context)).empty());
-	auto still_follows =
-	    still_default.Query("SELECT active FROM duckdb_grammar_extensions() WHERE name = 'providing_grammar'");
-	REQUIRE_NO_FAIL(*still_follows);
-	REQUIRE(still_follows->Collection().GetValue(0, 0) == Value::BOOLEAN(true));
-}
-
-TEST_CASE("The database default rejects values it cannot validate", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	// unknown names fail at SET and leave the default unchanged
-	REQUIRE_FAIL(con.Query("SET GLOBAL default_grammar_extensions = ['no_such_grammar']"));
-	auto default_value = DefaultGrammarExtensionsSetting::GetSetting(*con.context);
-	REQUIRE(ListValue::GetChildren(default_value).empty());
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	// without a running database the named extensions cannot be validated, so the value is rejected:
-	// a broken default would make every parse fail, including the SET that fixes it
-	DBConfig config;
-	REQUIRE_THROWS(config.SetOptionByName(Identifier("default_grammar_extensions"),
-	                                      Value::LIST(LogicalType::VARCHAR, {Value("not_loaded")})));
-	// a registered selection that does not compile: the eager composition fails the SET and the
-	// previous default stays, so sessions never meet a default they cannot parse with
-	GrammarExtension::Register(*db.instance, make_shared_ptr<ProvidingGrammarExtension>());
-	GrammarExtension::Register(*db.instance, make_shared_ptr<DependentGrammarExtension>());
-	REQUIRE_NO_FAIL(*con.Query("SET GLOBAL default_grammar_extensions = ['providing_grammar', 'dependent_grammar']"));
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	REQUIRE_FAIL(con.Query("SET GLOBAL default_grammar_extensions = ['dependent_grammar']"));
-	default_value = DefaultGrammarExtensionsSetting::GetSetting(*con.context);
-	REQUIRE(ListValue::GetChildren(default_value).size() == 2);
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	// RESET deactivates the default for sessions without an explicit selection
-	REQUIRE_NO_FAIL(*con.Query("RESET GLOBAL default_grammar_extensions"));
-	default_value = DefaultGrammarExtensionsSetting::GetSetting(*con.context);
-	REQUIRE(ListValue::GetChildren(default_value).empty());
-}
-
-TEST_CASE("The least recently used grammar for active grammar extensions is evicted", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	std::atomic<idx_t> compilations(0);
-	const idx_t extension_count = ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 1;
-	for (idx_t i = 0; i < extension_count; i++) {
-		GrammarExtension::Register(
-		    *db.instance, make_shared_ptr<CountingSevenGrammarExtension>("counted_" + to_string(i), compilations));
-	}
-	auto set_extension = [&](idx_t i) {
-		Connection con(db);
-		REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['counted_" + to_string(i) + "']"));
-		RequireSeven(con);
-		return CompiledGrammar::Get(*con.context);
-	};
-	auto first = set_extension(0);
-	for (idx_t i = 1; i < ParserCache::MAX_CACHED_EXTENSION_MATCHERS; i++) {
-		set_extension(i);
-	}
-	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS);
-	// using the first grammar again makes it the most recently used one, so adding another evicts the second
-	REQUIRE(set_extension(0) == first);
-	set_extension(ParserCache::MAX_CACHED_EXTENSION_MATCHERS);
-	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 1);
-	REQUIRE(set_extension(0) == first);
-	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 1);
-	set_extension(1);
-	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS + 2);
+	// the caller promised the collapse is safe, so an operand without a tail skips its transform
+	grammar.SetTransformProcess("AdditiveExpression", StartConstantSevenTransform, true);
+	REQUIRE(TransformFirstSelectExpression(grammar, "SELECT 1") == "1");
+	REQUIRE(TransformFirstSelectExpression(grammar, "SELECT 1 + 1") == "7");
 }
 
 struct MatchProcessLifetimeState {
@@ -1960,14 +1317,12 @@ private:
 };
 
 TEST_CASE("FIRST sets do not assume built-in semantics for derived matchers", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto grammar = CompiledGrammar::Get(*con.context);
+	auto &grammar = CompiledGrammar::Base();
 	DerivedChoiceTestMatcher derived;
 	ListMatcher list;
 	list.SetStructural();
 	list.matchers.push_back(derived);
-	ComputeFirstSets(list, grammar->GetKeywordHelper().GetLiteralTable());
+	ComputeFirstSets(list, grammar.GetKeywordHelper().GetLiteralTable());
 
 	vector<MatcherToken> tokens {MatcherToken("answer", 0, TokenType::IDENTIFIER)};
 	TokenIterator iterator(tokens);
@@ -2032,12 +1387,13 @@ static vector<string> MatchListChainTest(bool structural, ListChainTestVariant v
 	if (variant == ListChainTestVariant::MEMOIZED_MIDDLE) {
 		middle.SetPackratMemoized();
 	}
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	ComputeFirstSets(outer, grammar->GetKeywordHelper().GetLiteralTable());
+	auto &grammar = CompiledGrammar::Base();
+	ComputeFirstSets(outer, grammar.GetKeywordHelper().GetLiteralTable());
 	matchers.InitializeListChains();
 	vector<MatcherToken> tokens;
+	auto words = StringUtil::Split(text, ' ');
 	idx_t offset = 0;
-	for (auto &word : StringUtil::Split(text, ' ')) {
+	for (auto &word : words) {
 		if (!word.empty()) {
 			tokens.emplace_back(word, offset, TokenType::KEYWORD);
 		}
@@ -2220,18 +1576,16 @@ TEST_CASE("Deep leading list chains retain heap-owned state through exceptions",
 	REQUIRE(lifetime.destroyed == vector<idx_t> {3, 2, 1});
 }
 
-static vector<MatcherToken> TokenizeFirstSetTestInput(const CompiledGrammar &grammar, const string &sql) {
+static vector<MatcherToken> TokenizeFirstSetTestInput(const CompiledGrammar &grammar, std::string_view sql) {
 	ParserTokenizerBehavior behavior(sql);
 	grammar.GetTokenizer().TokenizeInput(behavior);
 	return std::move(behavior.tokens);
 }
 
 TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto grammar = CompiledGrammar::Get(*con.context);
+	auto &grammar = CompiledGrammar::Base();
 	auto token_class = [&](const string &sql) {
-		auto tokens = TokenizeFirstSetTestInput(*grammar, sql);
+		auto tokens = TokenizeFirstSetTestInput(grammar, sql);
 		REQUIRE(tokens.size() == 2);
 		return tokens[0].token_class;
 	};
@@ -2249,12 +1603,16 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 	REQUIRE(token_class("42") == MatcherTokenClass::NUMBER);
 	REQUIRE(token_class(".5") == MatcherTokenClass::NUMBER);
 	REQUIRE(token_class("1e10") == MatcherTokenClass::NUMBER);
+	REQUIRE(token_class("0x1F") == MatcherTokenClass::NUMBER);
+	REQUIRE(token_class("0b101") == MatcherTokenClass::NUMBER);
 	// malformed numbers are matched by nothing
 	REQUIRE(token_class("1.2.3") == 0);
 	REQUIRE(token_class("1e5e5") == 0);
 	REQUIRE(token_class("+") == generic_operator);
 	REQUIRE(token_class("||") == generic_operator);
-	for (auto punctuation : {"(", ")", "[", "]", "{", "}", ",", ":", "::", ":=", "?", "$", "#"}) {
+	REQUIRE(token_class("#") == generic_operator);
+	REQUIRE(token_class("#>>") == generic_operator);
+	for (auto punctuation : {"(", ")", "[", "]", "{", "}", ",", ":", "::", ":=", "?", "$"}) {
 		INFO(punctuation);
 		REQUIRE((token_class(punctuation) & generic_operator) == 0);
 	}
@@ -2262,14 +1620,14 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 	REQUIRE(token_class("<=") == MatcherTokenClass::OPERATOR);
 	REQUIRE(token_class("=") == MatcherTokenClass::OPERATOR);
 	// terminators and the end of input are only matched as literals
-	auto tokens = TokenizeFirstSetTestInput(*grammar, ";");
+	auto tokens = TokenizeFirstSetTestInput(grammar, ";");
 	REQUIRE(tokens.size() == 2);
 	REQUIRE(tokens[0].type == TokenType::TERMINATOR);
 	REQUIRE(tokens[0].token_class == 0);
 	REQUIRE(tokens[1].type == TokenType::END_OF_INPUT);
 	REQUIRE(tokens[1].token_class == 0);
 	// re-typing a matched token does not change its class
-	tokens = TokenizeFirstSetTestInput(*grammar, "'path'");
+	tokens = TokenizeFirstSetTestInput(grammar, "'path'");
 	TokenIterator iterator(tokens);
 	iterator.Advance();
 	iterator.SetPreviousTokenType(TokenType::TABLE_NAME);
@@ -2309,10 +1667,8 @@ private:
 };
 
 TEST_CASE("Lookahead sets reject matchers that cannot continue with the second token", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto grammar = CompiledGrammar::Get(*con.context);
-	auto &helper = grammar->GetKeywordHelper();
+	auto &grammar = CompiledGrammar::Base();
+	auto &helper = grammar.GetKeywordHelper();
 	auto &table = helper.GetLiteralTable();
 
 	// keyword matchers created by the factory are matched by literal id
@@ -2348,32 +1704,32 @@ TEST_CASE("Lookahead sets reject matchers that cannot continue with the second t
 	ComputeFirstSets(root, table);
 
 	SECTION("Sequences need their second token") {
-		CheckFirstSet(*grammar, qualified, "foo . bar", true);
-		CheckFirstSet(*grammar, qualified, "foo , bar", false);
-		CheckFirstSet(*grammar, qualified, "foo", false);
-		CheckFirstSet(*grammar, qualified, "42 . bar", false);
+		CheckFirstSet(grammar, qualified, "foo . bar", true);
+		CheckFirstSet(grammar, qualified, "foo , bar", false);
+		CheckFirstSet(grammar, qualified, "foo", false);
+		CheckFirstSet(grammar, qualified, "42 . bar", false);
 	}
 	SECTION("One-token alternatives accept any second token") {
-		CheckFirstSet(*grammar, name, "foo , bar", true);
-		CheckFirstSet(*grammar, name, "foo", true);
-		CheckFirstSet(*grammar, trailing, "foo , ,", true);
-		CheckFirstSet(*grammar, trailing, "foo 42", true);
-		CheckFirstSet(*grammar, string_literal, "'a' 'b'", true);
-		CheckFirstSet(*grammar, string_literal, "'a' 42", true);
+		CheckFirstSet(grammar, name, "foo , bar", true);
+		CheckFirstSet(grammar, name, "foo", true);
+		CheckFirstSet(grammar, trailing, "foo , ,", true);
+		CheckFirstSet(grammar, trailing, "foo 42", true);
+		CheckFirstSet(grammar, string_literal, "'a' 'b'", true);
+		CheckFirstSet(grammar, string_literal, "'a' 42", true);
 	}
 	SECTION("Nullable prefixes shift the second token") {
-		CheckFirstSet(*grammar, optional_prefix, "42 foo . bar", true);
-		CheckFirstSet(*grammar, optional_prefix, "42 foo , bar", true);
-		CheckFirstSet(*grammar, optional_prefix, "foo . bar", true);
-		CheckFirstSet(*grammar, optional_prefix, "foo , bar", false);
-		CheckFirstSet(*grammar, optional_prefix, "42 , bar", false);
+		CheckFirstSet(grammar, optional_prefix, "42 foo . bar", true);
+		CheckFirstSet(grammar, optional_prefix, "42 foo , bar", true);
+		CheckFirstSet(grammar, optional_prefix, "foo . bar", true);
+		CheckFirstSet(grammar, optional_prefix, "foo , bar", false);
+		CheckFirstSet(grammar, optional_prefix, "42 , bar", false);
 	}
 	SECTION("Matchers that only describe FIRST may consume any number of tokens") {
 		REQUIRE(first_only.first_set.one.any);
 		REQUIRE(first_only.first_set.second.any);
-		CheckFirstSet(*grammar, first_only_list, "select", true);
-		CheckFirstSet(*grammar, first_only_list, "select foo", true);
-		CheckFirstSet(*grammar, first_only_list, "foo", false);
+		CheckFirstSet(grammar, first_only_list, "select", true);
+		CheckFirstSet(grammar, first_only_list, "select foo", true);
+		CheckFirstSet(grammar, first_only_list, "foo", false);
 	}
 	SECTION("The autocomplete cursor can stand for any second token") {
 		vector<MatcherToken> tokens {MatcherToken("foo", 0, TokenType::IDENTIFIER),
@@ -2388,7 +1744,7 @@ TEST_CASE("Lookahead sets reject matchers that cannot continue with the second t
 		REQUIRE(qualified.first_set.MightMatch(state));
 	}
 	SECTION("A rejected matcher still reports the token it would have consumed") {
-		auto tokens = TokenizeFirstSetTestInput(*grammar, "foo , bar");
+		auto tokens = TokenizeFirstSetTestInput(grammar, "foo , bar");
 		TokenIterator iterator(tokens);
 		vector<MatcherSuggestion> suggestions;
 		ParseResultAllocator allocator;
@@ -2403,10 +1759,8 @@ TEST_CASE("Lookahead sets reject matchers that cannot continue with the second t
 }
 
 TEST_CASE("FIRST sets only reject tokens a matcher cannot start with", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	auto grammar = CompiledGrammar::Get(*con.context);
-	auto &helper = grammar->GetKeywordHelper();
+	auto &grammar = CompiledGrammar::Base();
+	auto &helper = grammar.GetKeywordHelper();
 
 	// keyword matchers created by the factory are matched by literal id
 	auto keyword_grammar = ParsedGrammar::Parse("Program <- 'SELECT'");
@@ -2453,80 +1807,84 @@ TEST_CASE("FIRST sets only reject tokens a matcher cannot start with", "[api][gr
 	ComputeFirstSets(root, helper.GetLiteralTable());
 
 	SECTION("Atomic matchers") {
-		CheckFirstSet(*grammar, identifier, "some_column", true);
-		CheckFirstSet(*grammar, identifier, "\"quoted name\"", true);
+		CheckFirstSet(grammar, identifier, "some_column", true);
+		CheckFirstSet(grammar, identifier, "\"quoted name\"", true);
 		// only names that can be given as paths accept string literals
-		CheckFirstSet(*grammar, identifier, "'path'", false);
-		CheckFirstSet(*grammar, table_name, "'path'", true);
+		CheckFirstSet(grammar, identifier, "'path'", false);
+		CheckFirstSet(grammar, table_name, "'path'", true);
 		// keywords are accepted where their category allows it
-		CheckFirstSet(*grammar, identifier, "select", false);
-		CheckFirstSet(*grammar, identifier, "comment", true);
-		CheckFirstSet(*grammar, identifier, "42", false);
-		CheckFirstSet(*grammar, identifier, "+", false);
-		CheckFirstSet(*grammar, identifier, ";", false);
-		CheckFirstSet(*grammar, identifier, "", false);
+		CheckFirstSet(grammar, identifier, "select", false);
+		CheckFirstSet(grammar, identifier, "comment", true);
+		CheckFirstSet(grammar, identifier, "42", false);
+		CheckFirstSet(grammar, identifier, "+", false);
+		CheckFirstSet(grammar, identifier, ";", false);
+		CheckFirstSet(grammar, identifier, "", false);
 
-		CheckFirstSet(*grammar, string_literal, "'str'", true);
-		CheckFirstSet(*grammar, string_literal, "E'str'", true);
-		CheckFirstSet(*grammar, string_literal, "$$str$$", true);
-		CheckFirstSet(*grammar, string_literal, "some_column", false);
-		CheckFirstSet(*grammar, string_literal, "42", false);
+		CheckFirstSet(grammar, string_literal, "'str'", true);
+		CheckFirstSet(grammar, string_literal, "E'str'", true);
+		CheckFirstSet(grammar, string_literal, "$$str$$", true);
+		CheckFirstSet(grammar, string_literal, "some_column", false);
+		CheckFirstSet(grammar, string_literal, "42", false);
 
-		CheckFirstSet(*grammar, generic_operator, "+", true);
-		CheckFirstSet(*grammar, generic_operator, "<=", false);
-		CheckFirstSet(*grammar, generic_operator, "some_column", false);
-		CheckFirstSet(*grammar, any_operator, "+", true);
-		CheckFirstSet(*grammar, any_operator, "<=", true);
-		CheckFirstSet(*grammar, any_operator, "42", false);
-		for (auto punctuation : {"(", ")", "[", "]", "{", "}", ",", ":", "::", ":=", "?", "$", "#"}) {
-			CheckFirstSet(*grammar, generic_operator, punctuation, false);
-			CheckFirstSet(*grammar, any_operator, punctuation, false);
+		CheckFirstSet(grammar, generic_operator, "+", true);
+		CheckFirstSet(grammar, generic_operator, "<=", false);
+		CheckFirstSet(grammar, generic_operator, "some_column", false);
+		CheckFirstSet(grammar, any_operator, "+", true);
+		CheckFirstSet(grammar, any_operator, "<=", true);
+		CheckFirstSet(grammar, any_operator, "42", false);
+		for (auto hash_operator : {"#", "##", "#>", "#>>", "<#>"}) {
+			CheckFirstSet(grammar, generic_operator, hash_operator, true);
+			CheckFirstSet(grammar, any_operator, hash_operator, true);
 		}
-		CheckFirstSet(*grammar, arithmetic_operator, "*", true);
-		CheckFirstSet(*grammar, arithmetic_operator, "'str'", false);
+		for (auto punctuation : {"(", ")", "[", "]", "{", "}", ",", ":", "::", ":=", "?", "$"}) {
+			CheckFirstSet(grammar, generic_operator, punctuation, false);
+			CheckFirstSet(grammar, any_operator, punctuation, false);
+		}
+		CheckFirstSet(grammar, arithmetic_operator, "*", true);
+		CheckFirstSet(grammar, arithmetic_operator, "'str'", false);
 	}
 	SECTION("Choices merge the FIRST sets of their alternatives") {
-		CheckFirstSet(*grammar, choice, "select", true);
-		CheckFirstSet(*grammar, choice, "SELECT", true);
-		CheckFirstSet(*grammar, choice, "42", true);
-		CheckFirstSet(*grammar, choice, "from", false);
-		CheckFirstSet(*grammar, choice, "some_column", false);
-		CheckFirstSet(*grammar, choice, "'str'", false);
-		CheckFirstSet(*grammar, choice, "+", false);
-		CheckFirstSet(*grammar, choice, "", false);
+		CheckFirstSet(grammar, choice, "select", true);
+		CheckFirstSet(grammar, choice, "SELECT", true);
+		CheckFirstSet(grammar, choice, "42", true);
+		CheckFirstSet(grammar, choice, "from", false);
+		CheckFirstSet(grammar, choice, "some_column", false);
+		CheckFirstSet(grammar, choice, "'str'", false);
+		CheckFirstSet(grammar, choice, "+", false);
+		CheckFirstSet(grammar, choice, "", false);
 	}
 	SECTION("Lists look past nullable elements only") {
-		CheckFirstSet(*grammar, optional_prefix, "42 some_column", true);
-		CheckFirstSet(*grammar, optional_prefix, "some_column", true);
-		CheckFirstSet(*grammar, optional_prefix, "+", false);
-		CheckFirstSet(*grammar, sequence, "select some_column", true);
-		CheckFirstSet(*grammar, sequence, "42 some_column", true);
-		CheckFirstSet(*grammar, sequence, "some_column", false);
+		CheckFirstSet(grammar, optional_prefix, "42 some_column", true);
+		CheckFirstSet(grammar, optional_prefix, "some_column", true);
+		CheckFirstSet(grammar, optional_prefix, "+", false);
+		CheckFirstSet(grammar, sequence, "select some_column", true);
+		CheckFirstSet(grammar, sequence, "42 some_column", true);
+		CheckFirstSet(grammar, sequence, "some_column", false);
 	}
 	SECTION("Nullable matchers are never rejected") {
 		REQUIRE(optional_number.first_set.nullable);
 		REQUIRE(nullable_list.first_set.nullable);
 		REQUIRE_FALSE(optional_prefix.first_set.nullable);
-		CheckFirstSet(*grammar, optional_number, "+", true);
-		CheckFirstSet(*grammar, nullable_list, "+", true);
-		CheckFirstSet(*grammar, nullable_list, "", true);
+		CheckFirstSet(grammar, optional_number, "+", true);
+		CheckFirstSet(grammar, nullable_list, "+", true);
+		CheckFirstSet(grammar, nullable_list, "", true);
 	}
 	SECTION("Repeats start like their element") {
 		REQUIRE_FALSE(repeat.first_set.nullable);
-		CheckFirstSet(*grammar, repeat, "'a' 'b'", true);
-		CheckFirstSet(*grammar, repeat, "some_column", false);
+		CheckFirstSet(grammar, repeat, "'a' 'b'", true);
+		CheckFirstSet(grammar, repeat, "some_column", false);
 	}
 	SECTION("Matchers without FIRST set information are never rejected") {
 		REQUIRE(custom_keyword.first_set.any);
-		CheckFirstSet(*grammar, custom_keyword, "+", true);
+		CheckFirstSet(grammar, custom_keyword, "+", true);
 		REQUIRE(custom_list.first_set.any);
-		CheckFirstSet(*grammar, custom_list, "+", true);
+		CheckFirstSet(grammar, custom_list, "+", true);
 		REQUIRE(unmarked_list.first_set.any);
-		CheckFirstSet(*grammar, unmarked_list, "+", true);
+		CheckFirstSet(grammar, unmarked_list, "+", true);
 		REQUIRE(root.first_set.any);
-		CheckFirstSet(*grammar, root, ";", true);
+		CheckFirstSet(grammar, root, ";", true);
 		REQUIRE_FALSE(uncomputed_list.first_set.computed);
-		CheckFirstSet(*grammar, uncomputed_list, "+", true);
+		CheckFirstSet(grammar, uncomputed_list, "+", true);
 	}
 	SECTION("Nothing can start past the last token") {
 		vector<MatcherToken> tokens;
@@ -2681,8 +2039,8 @@ TEST_CASE("Choice rejection preserves atomic callbacks and alternative indices",
 	KeywordMatcher keyword("SELECT", KeywordInfo());
 	ChoiceMatcher choice({number, rejected, keyword});
 	choice.SetStructural();
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	ComputeFirstSets(choice, grammar->GetKeywordHelper().GetLiteralTable());
+	auto &grammar = CompiledGrammar::Base();
+	ComputeFirstSets(choice, grammar.GetKeywordHelper().GetLiteralTable());
 	vector<MatcherToken> tokens {MatcherToken("select", 0, TokenType::KEYWORD)};
 	TokenIterator iterator(tokens);
 	vector<MatcherSuggestion> suggestions;
@@ -2723,7 +2081,7 @@ TEST_CASE("Compiled grammar processes use arena ownership", "[api][grammar_exten
 	MatchContext context(suggestions, parse_results, process_allocator, max_token_index);
 	MatchState state(iterator, context);
 	auto grammar = CompiledGrammar::Create();
-	auto process = grammar->TopLevelStatementMatcher().StartMatch(state);
+	auto process = grammar.TopLevelStatementMatcher().StartMatch(state);
 	REQUIRE(process);
 	REQUIRE(process_allocator.SizeInBytes() > 0);
 	process.reset();
@@ -2731,184 +2089,98 @@ TEST_CASE("Compiled grammar processes use arena ownership", "[api][grammar_exten
 	REQUIRE(process_allocator.SizeInBytes() == 0);
 }
 
-TEST_CASE("Grammar changes expose structured metadata", "[api][grammar_extension]") {
-	auto add_rule = GrammarChange::AddRule("TrackedRule <- 'tracked'");
-	REQUIRE(add_rule.Type() == GrammarChangeType::ADD_RULE);
-	REQUIRE(add_rule.RuleName() == "TrackedRule");
-	REQUIRE(add_rule.Definition() == "TrackedRule <- 'tracked'");
-
-	auto add_choice = GrammarChange::AddChoice("TrackedRule", "'choice'");
-	REQUIRE(add_choice.Type() == GrammarChangeType::ADD_CHOICE);
-	REQUIRE(add_choice.RuleName() == "TrackedRule");
-	REQUIRE(add_choice.Definition() == "'choice'");
-}
-
-TEST_CASE("Grammar choices support cursor placement", "[api][grammar_extension]") {
-	auto grammar = ParsedGrammar::Parse("CursorRule <- 'first' / 'last'");
-	grammar.AddChoice("CursorRule", "'second'", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "first";
-	});
-	grammar.PrependChoice("CursorRule", "'third'", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "last";
-	});
+TEST_CASE("Grammar choices are added behind the ones of their rule", "[api][grammar_extension]") {
+	auto grammar = ParsedGrammar::Parse("ChoiceRule <- 'first' / 'second'\nSingleRule <- 'only'");
+	grammar.AddChoice("ChoiceRule", "'third'");
 
 	vector<string> choices;
-	auto rule = grammar.GetRule("CursorRule");
+	auto rule = grammar.GetRule("ChoiceRule");
 	REQUIRE(rule);
 	for (auto &expression : rule->recipe.expression.children) {
 		if (expression.type == PEGExpression::Type::LITERAL) {
 			choices.push_back(expression.text.GetString());
 		}
 	}
-	REQUIRE(choices == vector<string> {"first", "second", "third", "last"});
+	REQUIRE(choices == vector<string> {"first", "second", "third"});
+
+	REQUIRE_THROWS(grammar.AddChoice("SingleRule", "'second'"));
+	REQUIRE_THROWS(grammar.AddChoice("MissingRule", "'second'"));
 }
-
-TEST_CASE("Grammar choices can be replaced", "[api][grammar_extension]") {
-	auto grammar = ParsedGrammar::Parse("CursorRule <- 'first' / 'second' / 'last'");
-	grammar.ReplaceChoice("CursorRule", "'replacement'", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "second";
-	});
-
-	auto rule = grammar.GetRule("CursorRule");
-	REQUIRE(rule);
-	REQUIRE(rule->recipe.expression.type == PEGExpression::Type::CHOICE);
-	REQUIRE(rule->recipe.expression.children.size() == 3);
-	REQUIRE(rule->recipe.expression.children[0].text.GetString() == "first");
-	REQUIRE(rule->recipe.expression.children[1].text.GetString() == "replacement");
-	REQUIRE(rule->recipe.expression.children[2].text.GetString() == "last");
-
-	REQUIRE_THROWS(grammar.ReplaceChoice("CursorRule", "'replacement'", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "missing";
-	}));
-
-	auto non_choice_grammar = ParsedGrammar::Parse("NonChoiceRule <- 'only'");
-	REQUIRE_THROWS(
-	    non_choice_grammar.ReplaceChoice("NonChoiceRule", "'replacement'", [](const PEGExpression &expression) {
-		    return expression.type == PEGExpression::Type::LITERAL;
-	    }));
-}
-
-TEST_CASE("Grammar choices can be removed", "[api][grammar_extension]") {
-	auto grammar = ParsedGrammar::Parse("CursorRule <- 'first' / 'second' / 'last'");
-	grammar.RemoveChoice("CursorRule", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "second";
-	});
-
-	auto rule = grammar.GetRule("CursorRule");
-	REQUIRE(rule);
-	REQUIRE(rule->recipe.expression.type == PEGExpression::Type::CHOICE);
-	REQUIRE(rule->recipe.expression.children.size() == 2);
-	REQUIRE(rule->recipe.expression.children[0].text.GetString() == "first");
-	REQUIRE(rule->recipe.expression.children[1].text.GetString() == "last");
-
-	REQUIRE_THROWS(grammar.RemoveChoice("CursorRule", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "missing";
-	}));
-
-	grammar.RemoveChoice("CursorRule", [](const PEGExpression &expression) {
-		return expression.type == PEGExpression::Type::LITERAL && expression.text.GetString() == "first";
-	});
-	REQUIRE(rule->recipe.expression.type == PEGExpression::Type::LITERAL);
-	REQUIRE(rule->recipe.expression.text.GetString() == "last");
-}
-
-class OverrideDefaultTerminalRule final : public GrammarExtension {
-public:
-	OverrideDefaultTerminalRule()
-	    : GrammarExtension("default_terminal_rule", "Add a terminal rule override for identifier") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddTerminalRuleOverride("identifier", [](const PEGKeywordHelper &) {
-			return make_uniq<KeywordMatcher>("replacement", KeywordInfo(0, ' '));
-		}));
-		return changes;
-	}
-};
 
 TEST_CASE("Default terminal rule overrides are registered before additions", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<OverrideDefaultTerminalRule>());
-	REQUIRE_FAIL(con.Query("SET active_grammar_extensions = ['default_terminal_rule']"));
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.AddTerminalRuleOverride("identifier", [](const PEGKeywordHelper &) {
+		return make_uniq<KeywordMatcher>("replacement", KeywordInfo(0, ' '));
+	});
+	REQUIRE_THROWS(CompiledGrammar::Compile(grammar));
 }
 
-TEST_CASE("The parser cache only holds the base grammar", "[api][grammar_extension]") {
+TEST_CASE("Sessions parse with the base grammar", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("SELECT 1"));
-	auto base_grammar = CompiledGrammar::Get(*con.context);
-	REQUIRE(base_grammar == CompiledGrammar::Get(*con.context));
+	Connection other(db);
+	REQUIRE(&CompiledGrammar::Get(*con.context) == &CompiledGrammar::Base());
+	REQUIRE(&CompiledGrammar::Get(*other.context) == &CompiledGrammar::Base());
+	REQUIRE(&CompiledGrammar::Passthrough() != &CompiledGrammar::Base());
 
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	REQUIRE(base_grammar == CompiledGrammar::Get(*con.context));
-	ActivateGrammarExtensionTestSyntax(con);
-	CheckGrammarExtensionTestSyntax(con);
-	auto extension_grammar = CompiledGrammar::Get(*con.context);
-	REQUIRE(extension_grammar == CompiledGrammar::Get(*con.context));
+	auto parser = Parser::GetBuiltinParser();
+	REQUIRE_NOTHROW(parser.ParseQuery("SELECT 42"));
+	REQUIRE(parser.statements.size() == 1);
 }
 
-TEST_CASE("Active grammar extensions are cached on their connection", "[api][grammar_extension]") {
+TEST_CASE("A connection parses with the grammar of its config", "[api][grammar_extension]") {
+	auto grammar = CompileGrammarExtensionTestSyntax();
 	DuckDB db(nullptr);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
 	Connection enabled(db);
 	Connection disabled(db);
+	ClientConfig::GetConfig(*enabled.context).grammar = grammar;
+	REQUIRE(&CompiledGrammar::Get(*enabled.context) == &grammar);
+	REQUIRE(&CompiledGrammar::Get(*disabled.context) == &CompiledGrammar::Base());
 
-	auto base_grammar = CompiledGrammar::Get(*disabled.context);
-	ActivateGrammarExtensionTestSyntax(enabled);
-	CheckGrammarExtensionTestSyntax(enabled);
+	auto result = enabled.Query("ANSWER");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::INTEGER(42));
 	REQUIRE_FAIL(disabled.Query("ANSWER"));
-	CheckGrammarExtensionTestSyntax(enabled);
-	ActiveGrammarExtensionsSetting::SetLocal(*enabled.context, Value::LIST(LogicalType::VARCHAR, vector<Value> {}));
-	REQUIRE_FAIL(enabled.Query("ANSWER"));
-	REQUIRE(base_grammar == CompiledGrammar::Get(*enabled.context));
+
+	// one iterator across the change: the second statement must parse with the new grammar
+	ParseIterator iterator(*disabled.context, "SELECT 1; ANSWER", false);
+	REQUIRE(iterator.Peek());
+	REQUIRE(iterator.GetStatement());
+	ClientConfig::GetConfig(*disabled.context).grammar = grammar;
+	REQUIRE(iterator.Peek());
+	REQUIRE(iterator.GetStatement());
+	REQUIRE_FALSE(iterator.Peek());
 }
 
 TEST_CASE("Parser options retain their compiled grammar", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	Connection con(db);
-	ActivateGrammarExtensionTestSyntax(con);
-
-	Parser context_parser(*con.context);
-	REQUIRE_NOTHROW(context_parser.ParseQuery("ANSWER"));
-	REQUIRE(context_parser.statements.size() == 1);
-	auto &context_select = context_parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>();
-	REQUIRE(context_select.select_list[0]->GetExpressionClass() == ExpressionClass::CONSTANT);
-
+	auto grammar = CompileGrammarExtensionTestSyntax();
 	auto options = ParserOptions::Builtin();
-	options.compiled_grammar = CompiledGrammar::Get(*con.context);
-	REQUIRE(options.compiled_grammar == CompiledGrammar::Get(*con.context));
-	options.extensions = nullptr;
-
-	Parser parser(std::move(options));
+	options.grammar = grammar;
+	Parser parser(options);
 	REQUIRE_NOTHROW(parser.ParseQuery("ANSWER"));
 	REQUIRE(parser.statements.size() == 1);
+	auto &select = parser.statements[0]->Cast<SelectStatement>().node->Cast<SelectNode>();
+	REQUIRE(select.select_list[0]->GetExpressionClass() == ExpressionClass::CONSTANT);
 
-	// Without the extension, a bare ANSWER is not a statement.
+	// Without the added rules, a bare ANSWER is not a statement.
 	auto base_parser = Parser::GetBuiltinParser();
 	REQUIRE_THROWS(base_parser.ParseQuery("ANSWER"));
 }
 
 TEST_CASE("Runtime grammar rules get IDs past the built-in range", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	Connection con(db);
-	ActivateGrammarExtensionTestSyntax(con);
-	auto grammar = CompiledGrammar::Get(*con.context);
+	auto grammar = CompileGrammarExtensionTestSyntax();
 
-	// a built-in rule keeps its generated ID, also when an extension modifies it
-	auto select_atom = grammar->GetRule("SelectAtom");
+	// a built-in rule keeps its generated ID, also when it is modified at runtime
+	auto select_atom = grammar.GetRule("SelectAtom");
 	REQUIRE(select_atom);
 	REQUIRE(select_atom->rule_id == PEGRuleId::SelectAtom);
-	REQUIRE(grammar->GetRule(PEGRuleId::SelectAtom).get() == select_atom.get());
+	REQUIRE(grammar.GetRule(PEGRuleId::SelectAtom).get() == select_atom.get());
 	REQUIRE(string(PEGRuleIdToString(PEGRuleId::SelectAtom)) == "SelectAtom");
 	REQUIRE(PEGRuleIdFromString("selectatom") == PEGRuleId::SelectAtom);
 
 	// rules added at runtime get distinct dynamic IDs that resolve back to the rule
-	auto value_rule = grammar->GetRule("GrammarExtensionTestValue");
-	auto atom_rule = grammar->GetRule("GrammarExtensionTestAtom");
+	auto value_rule = grammar.GetRule("GrammarExtensionTestValue");
+	auto atom_rule = grammar.GetRule("GrammarExtensionTestAtom");
 	REQUIRE(value_rule);
 	REQUIRE(atom_rule);
 	REQUIRE(value_rule->rule_id >= PEGRuleId::BUILTIN_COUNT);
@@ -2916,97 +2188,38 @@ TEST_CASE("Runtime grammar rules get IDs past the built-in range", "[api][gramma
 	REQUIRE(value_rule->rule_id != atom_rule->rule_id);
 	// runtime IDs follow the rule names, independent of the rule map's iteration order
 	REQUIRE(value_rule->rule_id > atom_rule->rule_id);
-	auto recompiled = CompiledGrammar::Create(*con.context, {"extension_test_value", "extension_test_atom"});
-	REQUIRE(recompiled->GetRule("GrammarExtensionTestValue")->rule_id == value_rule->rule_id);
-	REQUIRE(recompiled->GetRule("GrammarExtensionTestAtom")->rule_id == atom_rule->rule_id);
+	auto recompiled = CompileGrammarExtensionTestSyntax();
+	REQUIRE(recompiled.GetRule("GrammarExtensionTestValue")->rule_id == value_rule->rule_id);
+	REQUIRE(recompiled.GetRule("GrammarExtensionTestAtom")->rule_id == atom_rule->rule_id);
 	// parameterized rules are compiled like any other rule
-	REQUIRE(grammar->GetRule(PEGRuleId::List));
-	REQUIRE(grammar->GetRule(value_rule->rule_id).get() == value_rule.get());
-	REQUIRE(grammar->GetRule(atom_rule->rule_id).get() == atom_rule.get());
+	REQUIRE(grammar.GetRule(PEGRuleId::List));
+	REQUIRE(grammar.GetRule(value_rule->rule_id).get() == value_rule.get());
+	REQUIRE(grammar.GetRule(atom_rule->rule_id).get() == atom_rule.get());
 	REQUIRE(PEGRuleIdToString(value_rule->rule_id) == nullptr);
 	REQUIRE(PEGRuleIdFromString("GrammarExtensionTestValue") == PEGRuleId::INVALID);
 
 	// dynamic IDs are only meaningful within the grammar that assigned them
-	auto base_grammar = CompiledGrammar::DefaultGrammar();
-	REQUIRE(!base_grammar->GetRule("GrammarExtensionTestValue"));
-	auto base_rule = base_grammar->GetRule(value_rule->rule_id);
+	auto &base_grammar = CompiledGrammar::Base();
+	REQUIRE(!base_grammar.GetRule("GrammarExtensionTestValue"));
+	auto base_rule = base_grammar.GetRule(value_rule->rule_id);
 	REQUIRE((!base_rule || base_rule->name != value_rule->name));
-	REQUIRE(!base_grammar->GetRule(PEGRuleId::INVALID));
-	REQUIRE(!base_grammar->GetRule(static_cast<PEGRuleId>(1u << 30)));
-	REQUIRE(base_grammar->GetRule(PEGRuleId::SelectAtom));
+	REQUIRE(!base_grammar.GetRule(PEGRuleId::INVALID));
+	REQUIRE(!base_grammar.GetRule(static_cast<PEGRuleId>(1u << 30)));
+	REQUIRE(base_grammar.GetRule(PEGRuleId::SelectAtom));
 }
 
-class AddInvalidGrammarExtensionTestRule final : public GrammarExtension {
-public:
-	AddInvalidGrammarExtensionTestRule() : GrammarExtension("invalid_grammar_extension", "Invalid grammar extension") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule("GrammarExtensionInvalid <- GrammarExtensionMissingRule"));
-		return changes;
-	}
-};
-
-TEST_CASE("Invalid Grammar extensions fail grammar compilation", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	RegisterGrammarExtensionTestSyntax(*db.instance);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<AddInvalidGrammarExtensionTestRule>());
-	ActivateGrammarExtensionTestSyntax(con);
-	auto result = con.Query("SET active_grammar_extensions = ['invalid_grammar_extension']");
-	REQUIRE_FAIL(result);
-	CheckGrammarExtensionTestSyntax(con);
-	auto setting =
-	    con.Query("SELECT current_setting('active_grammar_extensions')::VARCHAR[]")->Collection().GetValue(0, 0);
-	REQUIRE(ListValue::GetChildren(setting).size() == 2);
+TEST_CASE("Grammars with missing rule references fail compilation", "[api][grammar_extension]") {
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.AddRule("GrammarExtensionInvalid <- GrammarExtensionMissingRule");
+	REQUIRE_THROWS(CompiledGrammar::Compile(grammar));
 }
 
-TEST_CASE("Grammar extensions that fail to compile do not evict cached grammars", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	std::atomic<idx_t> compilations(0);
-	for (idx_t i = 0; i < ParserCache::MAX_CACHED_EXTENSION_MATCHERS; i++) {
-		GrammarExtension::Register(
-		    *db.instance, make_shared_ptr<CountingSevenGrammarExtension>("counted_" + to_string(i), compilations));
-	}
-	GrammarExtension::Register(*db.instance, make_shared_ptr<AddInvalidGrammarExtensionTestRule>());
-	for (idx_t i = 0; i < ParserCache::MAX_CACHED_EXTENSION_MATCHERS; i++) {
-		Connection con(db);
-		REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['counted_" + to_string(i) + "']"));
-	}
-	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS);
-
-	// the cache is full, but the least recently used grammar stays cached when compiling a new one fails
-	Connection invalid_con(db);
-	REQUIRE_FAIL(invalid_con.Query("SET active_grammar_extensions = ['invalid_grammar_extension']"));
-	Connection con(db);
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['counted_0']"));
-	RequireSeven(con);
-	REQUIRE(compilations == ParserCache::MAX_CACHED_EXTENSION_MATCHERS);
-}
-
-class SuppressSuggestionsTestStatement final : public GrammarExtension {
-public:
-	explicit SuppressSuggestionsTestStatement(bool suppress_suggestions)
-	    : GrammarExtension(suppress_suggestions ? "suppressed_test_statement" : "suggested_test_statement",
-	                       "Grammar extension test statement"),
-	      suppress_suggestions(suppress_suggestions) {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule("GrammarExtensionTestStatement <- 'GRAMMAREXTENSIONTESTKEYWORD'",
-		                                         nullptr, suppress_suggestions));
-		changes.push_back(GrammarChange::AddChoice("Statement", "GrammarExtensionTestStatement"));
-		return changes;
-	}
-
-private:
-	bool suppress_suggestions;
-};
-
-static vector<string> GetStatementSuggestions(ClientContext &context) {
-	auto compiled_grammar = CompiledGrammar::Get(context);
+static vector<string> GetStatementSuggestions(bool suppress_suggestions) {
+	auto parsed_grammar = ParsedGrammar::CreateDefault();
+	parsed_grammar.AddRule("GrammarExtensionTestStatement <- 'GRAMMAREXTENSIONTESTKEYWORD'", nullptr,
+	                       suppress_suggestions);
+	parsed_grammar.AddChoice("Statement", "GrammarExtensionTestStatement");
+	auto compiled_grammar = CompiledGrammar::Compile(parsed_grammar);
 	vector<MatcherToken> tokens {MatcherToken("", 0, TokenType::END_OF_INPUT_AUTOCOMPLETE)};
 	TokenIterator token_iterator(tokens);
 	vector<MatcherSuggestion> suggestions;
@@ -3016,7 +2229,7 @@ static vector<string> GetStatementSuggestions(ClientContext &context) {
 	MatchContext match_context(suggestions, parse_allocator, process_allocator, max_token_index,
 	                           MatchMode::RECOGNIZE_ONLY, IdentifierCaseMode::PRESERVE_CASE);
 	MatchState state(token_iterator, match_context);
-	compiled_grammar->ProgramMatcher().MatchParseResult(state);
+	compiled_grammar.ProgramMatcher().MatchParseResult(state);
 	vector<string> result;
 	for (auto &suggestion : suggestions) {
 		result.push_back(StringUtil::Upper(suggestion.keyword.candidate));
@@ -3028,19 +2241,12 @@ static bool HasSuggestion(const vector<string> &suggestions, const string &keywo
 	return std::find(suggestions.begin(), suggestions.end(), keyword) != suggestions.end();
 }
 
-TEST_CASE("Grammar extension rules can suppress autocomplete suggestions", "[api][grammar_extension]") {
-	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SuppressSuggestionsTestStatement>(false));
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SuppressSuggestionsTestStatement>(true));
-	Connection con(db);
-
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['suggested_test_statement']"));
-	auto suggested = GetStatementSuggestions(*con.context);
+TEST_CASE("Grammar rules can suppress autocomplete suggestions", "[api][grammar_extension]") {
+	auto suggested = GetStatementSuggestions(false);
 	REQUIRE(HasSuggestion(suggested, "SELECT"));
 	REQUIRE(HasSuggestion(suggested, "GRAMMAREXTENSIONTESTKEYWORD"));
 
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['suppressed_test_statement']"));
-	auto suppressed = GetStatementSuggestions(*con.context);
+	auto suppressed = GetStatementSuggestions(true);
 	REQUIRE(HasSuggestion(suppressed, "SELECT"));
 	REQUIRE_FALSE(HasSuggestion(suppressed, "GRAMMAREXTENSIONTESTKEYWORD"));
 }
@@ -3127,7 +2333,7 @@ enum class EmptyTailTestVariant {
 
 static vector<string> MatchEmptyTailTest(bool structural, EmptyTailTestVariant variant, MatchMode mode,
                                          const string &text, bool cursor) {
-	auto grammar = CompiledGrammar::DefaultGrammar();
+	auto &grammar = CompiledGrammar::Base();
 	CompiledGrammarRule atom_rule("Atom", nullptr), list_rule("List", nullptr), optional_rule("Optional", nullptr),
 	    outer_rule("Outer", nullptr);
 	KeywordMatcher atom("ANSWER", KeywordInfo());
@@ -3174,10 +2380,10 @@ static vector<string> MatchEmptyTailTest(bool structural, EmptyTailTestVariant v
 		outer.SetStructural();
 	}
 	const Matcher &root = variant == EmptyTailTestVariant::LEADING_CHAIN ? static_cast<const Matcher &>(outer) : list;
-	ComputeFirstSets(outer, grammar->GetKeywordHelper().GetLiteralTable());
+	ComputeFirstSets(outer, grammar.GetKeywordHelper().GetLiteralTable());
 	list.InitializeListChain();
 	outer.InitializeListChain();
-	auto tokens = TokenizeFirstSetTestInput(*grammar, text);
+	auto tokens = TokenizeFirstSetTestInput(grammar, text);
 	REQUIRE(tokens.back().type == TokenType::END_OF_INPUT);
 	if (cursor) {
 		tokens.back().type = TokenType::END_OF_INPUT_AUTOCOMPLETE;
@@ -3247,8 +2453,9 @@ TEST_CASE("Collapsing known-empty list tails preserves child semantics", "[api][
 static vector<string> MatchSingleStepTest(const Matcher &matcher, MatchMode mode, const string &text, bool cursor,
                                           bool single_step) {
 	vector<MatcherToken> tokens;
+	auto words = StringUtil::Split(text, ' ');
 	idx_t offset = 0;
-	for (auto &word : StringUtil::Split(text, ' ')) {
+	for (auto &word : words) {
 		if (!word.empty()) {
 			tokens.emplace_back(word, offset, TokenType::KEYWORD);
 		}
@@ -3303,7 +2510,7 @@ TEST_CASE("Built-in matchers preserve the public single-step process interface",
 		auto grammar = ParsedGrammar::Parse(definition);
 		auto rules = CompileTestProgramRule(grammar);
 		MatcherAllocator allocator;
-		MatcherFactory factory(allocator, grammar, rules, compiled->GetKeywordHelper(), {});
+		MatcherFactory factory(allocator, grammar, rules, compiled.GetKeywordHelper(), {});
 		auto &root = factory.CreateRootMatcher("Program").Cast<ListMatcher>();
 		vector<reference<Matcher>> matchers {root};
 		for (auto &child : root.matchers) {
@@ -3509,8 +2716,8 @@ TEST_CASE("Prepared list groups preserve entry boundaries, fallbacks and allocat
 	inner.matchers = {atom, optional_b};
 	middle.matchers = {inner, optional_c};
 	outer.matchers = {middle, optional_d};
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	auto &table = grammar->GetKeywordHelper().GetLiteralTable();
+	auto &grammar = CompiledGrammar::Base();
+	auto &table = grammar.GetKeywordHelper().GetLiteralTable();
 	ComputeFirstSets(outer, table);
 	auto snapshots = [&]() {
 		vector<vector<string>> result;
@@ -3596,8 +2803,8 @@ TEST_CASE("Prepared list groups do not collapse to a present named prefix", "[ap
 	inner.matchers = {atom, optional_from};
 	middle.matchers = {optional_not, inner};
 	outer.matchers = {middle, optional_where};
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	auto &table = grammar->GetKeywordHelper().GetLiteralTable();
+	auto &grammar = CompiledGrammar::Base();
+	auto &table = grammar.GetKeywordHelper().GetLiteralTable();
 	ComputeFirstSets(outer, table);
 	auto snapshots = [&]() {
 		vector<vector<string>> result;
@@ -3638,8 +2845,8 @@ TEST_CASE("An optional repetition matches in one frame as it does in two", "[api
 	ListMatcher program;
 	program.SetStructural();
 	program.matchers = {select, optional_repeat, optional_where};
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	ComputeFirstSets(program, grammar->GetKeywordHelper().GetLiteralTable());
+	auto &grammar = CompiledGrammar::Base();
+	ComputeFirstSets(program, grammar.GetKeywordHelper().GetLiteralTable());
 
 	for (auto mode : {MatchMode::BUILD_PARSE_RESULT, MatchMode::RECOGNIZE_ONLY}) {
 		for (auto cursor : {false, true}) {
@@ -3663,8 +2870,8 @@ TEST_CASE("Deep prepared list groups keep success and exception state on the hea
 	CompiledGrammarRule rule("GroupLeaf", nullptr);
 	GroupKeywordTestMatcher atom("SELECT");
 	atom.SetRule(rule);
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	auto &table = grammar->GetKeywordHelper().GetLiteralTable();
+	auto &grammar = CompiledGrammar::Base();
+	auto &table = grammar.GetKeywordHelper().GetLiteralTable();
 	ComputeFirstSets(atom, table);
 	MatcherAllocator allocator;
 	optional_ptr<ListMatcher> root;
@@ -3712,12 +2919,12 @@ TEST_CASE("Deep prepared list groups keep success and exception state on the hea
 TEST_CASE("Generated list finalization validates its tree before consuming child results", "[api][grammar_extension]") {
 	static const TransformFrameOps ops {"NameListValidation", [](PEGTransformer &, GeneratedTransformProcess &) {},
 	                                    PEGTransformerFactory::FinalizeNameListTrampoline};
-	auto grammar = CompiledGrammar::DefaultGrammar();
+	auto &grammar = CompiledGrammar::Base();
 	auto options = ParserOptions::Builtin();
 	vector<MatcherToken> tokens;
 	TokenIterator iterator(tokens);
 	ArenaAllocator transform_results(Allocator::DefaultAllocator());
-	PEGTransformer transformer(transform_results, iterator, options, *grammar);
+	PEGTransformer transformer(transform_results, iterator, options, grammar);
 #ifdef DUCKDB_CRASH_ON_ASSERT
 	// Malformed trees intentionally raise InternalException, which aborts in this mode.
 	constexpr idx_t shape_count = 2;
@@ -3783,15 +2990,12 @@ public:
 
 	TransformStep Resume(arena_ptr<TransformResultValue> child_result) override {
 		D_ASSERT(!child_result);
-		auto source = transformer.token_iterator.Source();
-		if (!source) {
-			throw InternalException("SOURCE_TEXT needs the query text");
-		}
 		auto &list = parse_result.Cast<ListParseResult>();
 		auto open = list.GetChild(1).GetOffset().GetIndex() + 1;
 		auto close = list.GetChild(3).GetOffset().GetIndex();
+		auto text = transformer.token_iterator.Source().substr(open, close - open);
 		auto select_node = make_uniq<SelectNode>();
-		select_node->select_list.push_back(ConstantExpression::String(source->substr(open, close - open)));
+		select_node->select_list.push_back(ConstantExpression::String(string(text)));
 		select_node->from_table = make_uniq<EmptyTableRef>();
 		unique_ptr<SQLStatement> statement = make_uniq<SelectStatement>();
 		statement->Cast<SelectStatement>().node = std::move(select_node);
@@ -3803,28 +3007,18 @@ private:
 	ParseResult &parse_result;
 };
 
-class SourceTextGrammarExtension final : public GrammarExtension {
-public:
-	SourceTextGrammarExtension() : GrammarExtension("source_text", "SOURCE_TEXT (<select>)") {
-	}
+TEST_CASE("Transforms can read the query text", "[api][grammar_extension]") {
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.AddRule("SourceTextStatement <- 'SOURCE_TEXT' '(' SelectStatementInternal ')'",
+	                [](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
+		                return transformer.MakeProcess<SourceTextTransformProcess>(transformer, parse_result);
+	                });
+	grammar.AddChoice("Statement", "SourceTextStatement");
+	auto compiled = CompiledGrammar::Compile(grammar);
 
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule(
-		    "SourceTextStatement <- 'SOURCE_TEXT' '(' SelectStatementInternal ')'",
-		    [](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
-			    return transformer.MakeProcess<SourceTextTransformProcess>(transformer, parse_result);
-		    }));
-		changes.push_back(GrammarChange::PrependChoice("Statement", "SourceTextStatement"));
-		return changes;
-	}
-};
-
-TEST_CASE("Grammar extension transforms can read the query text", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	GrammarExtension::Register(*db.instance, make_shared_ptr<SourceTextGrammarExtension>());
-	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['source_text']"));
+	ClientConfig::GetConfig(*con.context).grammar = compiled;
 
 	const string body = "SELECT 42 /* kept */\n-- also kept\n";
 	auto result = con.Query("/* leading */ SOURCE_TEXT (" + body + ")");
@@ -3833,12 +3027,12 @@ TEST_CASE("Grammar extension transforms can read the query text", "[api][grammar
 }
 
 TEST_CASE("The parser's tokens keep the literal info the tokenizer cached", "[api][grammar_extension]") {
-	auto grammar = CompiledGrammar::DefaultGrammar();
-	auto &table = grammar->GetKeywordHelper().GetLiteralTable();
+	auto &grammar = CompiledGrammar::Base();
+	auto &table = grammar.GetKeywordHelper().GetLiteralTable();
 	const string sql = "SELECT a.b, 42, 'text', \"quoted\" FROM tbl WHERE x <= 1.5e3 AND y::INT IN (1, 2);";
 	// the owning iterator is what Parser::ParseQuery matches on: a word the tokenizer looked up is not looked up again
 	ParserTokenizerBehavior behavior(sql);
-	grammar->GetTokenizer().TokenizeInput(behavior);
+	grammar.GetTokenizer().TokenizeInput(behavior);
 	TokenIterator iterator(behavior);
 	REQUIRE(iterator.Size() > 20);
 	idx_t words = 0;
@@ -3854,40 +3048,28 @@ TEST_CASE("The parser's tokens keep the literal info the tokenizer cached", "[ap
 	}
 	REQUIRE(words == 11);
 	// a borrowed token vector may have been edited by its owner, so its cache is dropped
-	auto borrowed = TokenizeFirstSetTestInput(*grammar, sql);
+	auto borrowed = TokenizeFirstSetTestInput(grammar, sql);
 	TokenIterator borrowing_iterator(borrowed);
 	REQUIRE_FALSE(borrowing_iterator.GetToken(0).HasLiteralInfo(table));
 	REQUIRE(borrowed[0].GetLiteralInfo(table).LiteralId() == table.Lookup("SELECT").LiteralId());
 }
 
-class MemoryLimitGrammarExtension final : public GrammarExtension {
-public:
-	MemoryLimitGrammarExtension() : GrammarExtension("memory_limit_test", "ARENA_MEMORY") {
-	}
-
-	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
-		changes.push_back(GrammarChange::AddRule(
-		    "ArenaMemoryStatement <- 'ARENA_MEMORY'",
-		    [this](PEGTransformer &transformer, ParseResult &) -> arena_ptr<TransformProcess> {
-			    transform_calls++;
-			    auto &buffer_manager = transformer.options.context->GetBufferManager();
-			    transformer.GetAllocator().Allocate(buffer_manager.GetMaxMemory());
-			    throw InternalException("Transform arena allocation unexpectedly exceeded the memory limit");
-		    }));
-		changes.push_back(GrammarChange::PrependChoice("Statement", "ArenaMemoryStatement"));
-		return changes;
-	}
-
-	mutable idx_t transform_calls = 0;
-};
-
 TEST_CASE("Top-level transform arenas honor the database memory limit", "[api][grammar_extension]") {
+	idx_t transform_calls = 0;
+	auto grammar = ParsedGrammar::CreateDefault();
+	grammar.AddRule("ArenaMemoryStatement <- 'ARENA_MEMORY'",
+	                [&transform_calls](PEGTransformer &transformer, ParseResult &) -> arena_ptr<TransformProcess> {
+		                transform_calls++;
+		                auto &buffer_manager = transformer.options.context->GetBufferManager();
+		                transformer.GetAllocator().Allocate(buffer_manager.GetMaxMemory());
+		                throw InternalException("Transform arena allocation unexpectedly exceeded the memory limit");
+	                });
+	grammar.AddChoice("Statement", "ArenaMemoryStatement");
+	auto compiled = CompiledGrammar::Compile(grammar);
+
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto extension = make_shared_ptr<MemoryLimitGrammarExtension>();
-	GrammarExtension::Register(*db.instance, extension);
-	REQUIRE_NO_FAIL(con.Query("SET active_grammar_extensions=['memory_limit_test']"));
+	ClientConfig::GetConfig(*con.context).grammar = compiled;
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='16MB'"));
 	auto &buffer_manager = BufferManager::GetBufferManager(*con.context);
 	const auto memory_before = buffer_manager.GetUsedMemory();
@@ -3895,7 +3077,7 @@ TEST_CASE("Top-level transform arenas honor the database memory limit", "[api][g
 		auto result = con.Query("ARENA_MEMORY");
 		REQUIRE(result->HasError());
 		REQUIRE(result->GetErrorType() == ExceptionType::OUT_OF_MEMORY);
-		REQUIRE(extension->transform_calls == attempt + 1);
+		REQUIRE(transform_calls == attempt + 1);
 		REQUIRE(buffer_manager.GetUsedMemory() == memory_before);
 		REQUIRE_NO_FAIL(con.Query("SELECT 42"));
 	}

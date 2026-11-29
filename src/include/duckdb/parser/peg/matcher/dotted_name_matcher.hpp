@@ -34,7 +34,7 @@ public:
 				break;
 			}
 			text += next->text;
-			end_offset = next->offset + next->length;
+			end_offset = next->offset + next->text.size();
 			state.token_iterator.Advance();
 			token_count++;
 		}
@@ -46,8 +46,8 @@ public:
 		if (!state.BuildParseResult()) {
 			return MatcherResult::Success();
 		}
-		state.FoldIdentifier(text);
-		return state.AllocateParseResult<IdentifierParseResult>(text, optional_idx(start_offset),
+		auto result_text = state.FoldIdentifier(state.context.allocator.CopyText(text));
+		return state.AllocateParseResult<IdentifierParseResult>(result_text, optional_idx(start_offset),
 		                                                        optional_idx(end_offset - start_offset));
 	}
 

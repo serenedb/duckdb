@@ -43,9 +43,14 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterStatement(PEGTrans
 	auto &add_column = alter_table.Cast<AddColumnInfo>();
 	auto &column_entry = add_column.new_column;
 	const auto follow_ups = add_column.add_column_constraints;
+	if (follow_ups.explicit_null && (follow_ups.add_not_null || follow_ups.add_primary_key)) {
+		throw ParserException("conflicting NULL/NOT NULL declarations for column \"%s\" of table \"%s\"",
+		                      column_entry.GetName().GetIdentifierName(),
+		                      add_column.GetQualifiedName().Name().GetIdentifierName());
+	}
 	const bool materialize_default =
 	    column_entry.HasDefaultValue() && !IsSimpleDefaultValue(column_entry.DefaultValue());
-	if (!follow_ups.add_not_null && !follow_ups.add_unique && !materialize_default) {
+	if (!follow_ups.add_not_null && !follow_ups.add_unique && !follow_ups.add_primary_key && !materialize_default) {
 		return std::move(result);
 	}
 
@@ -55,6 +60,9 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterStatement(PEGTrans
 		}
 		if (follow_ups.add_unique) {
 			throw NotImplementedException("Adding a UNIQUE column with IF NOT EXISTS is not supported");
+		}
+		if (follow_ups.add_primary_key) {
+			throw NotImplementedException("Adding a PRIMARY KEY column with IF NOT EXISTS is not supported");
 		}
 		// IF NOT EXISTS is not supported by the multi-statement rewrite - keep the plain ALTER
 		return std::move(result);
@@ -80,10 +88,10 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterStatement(PEGTrans
 		AddToMultiStatement(multi_statement,
 		                    make_uniq<SetNotNullInfo>(alter_entry_data, vector<Identifier> {column_name}));
 	}
-	if (follow_ups.add_unique) {
+	if (follow_ups.add_unique || follow_ups.add_primary_key) {
 		vector<Identifier> unique_columns;
 		unique_columns.push_back(column_name);
-		auto unique_constraint = make_uniq<UniqueConstraint>(std::move(unique_columns), /*is_primary_key=*/false);
+		auto unique_constraint = make_uniq<UniqueConstraint>(std::move(unique_columns), follow_ups.add_primary_key);
 		AddToMultiStatement(multi_statement,
 		                    make_uniq<AddConstraintInfo>(alter_entry_data, std::move(unique_constraint)));
 	}
@@ -285,6 +293,9 @@ unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformAddColumn(PEGTransfor
 		if (add_column_entry.add_column_constraints.add_unique) {
 			throw NotImplementedException("Adding UNIQUE constraints to nested fields is not supported");
 		}
+		if (add_column_entry.add_column_constraints.add_primary_key) {
+			throw NotImplementedException("Adding PRIMARY KEY constraints to nested fields is not supported");
+		}
 		if (add_column_entry.compression_type != CompressionType::COMPRESSION_AUTO) {
 			throw NotImplementedException("Adding compression to nested fields is not supported");
 		}
@@ -324,13 +335,18 @@ AddColumnEntry PEGTransformerFactory::TransformAddColumnEntry(
 				new_column.default_value = std::move(constraint.expression);
 			} else if (constraint_type == ConstraintType::NOT_NULL) {
 				new_column.add_column_constraints.add_not_null = true;
-			} else if (constraint_type == ConstraintType::UNIQUE && constraint.constraint_type_info.is_primary_key) {
-				throw ParserException("Adding columns with PRIMARY KEY constraints is not supported yet");
+			} else if (constraint.constraint_name == "NotNullConstraint") {
+				new_column.add_column_constraints.explicit_null = true;
 			} else if (constraint_type == ConstraintType::UNIQUE &&
-			           constraint.constraint_type_info.check_mode != ConstraintCheckMode::DEFAULT) {
-				throw ParserException("Adding columns with UNIQUE constraints with a check mode is not supported yet");
+			           constraint.constraint_type_info.check_mode == ConstraintCheckMode::DEFAULT) {
+				if (constraint.constraint_type_info.is_primary_key) {
+					new_column.add_column_constraints.add_primary_key = true;
+				} else {
+					new_column.add_column_constraints.add_unique = true;
+				}
 			} else if (constraint_type == ConstraintType::UNIQUE) {
-				new_column.add_column_constraints.add_unique = true;
+				throw ParserException("Adding columns with deferrable %s constraints is not supported yet",
+				                      constraint.constraint_type_info.is_primary_key ? "PRIMARY KEY" : "UNIQUE");
 			} else if (constraint_type == ConstraintType::CHECK) {
 				throw ParserException("Adding columns with CHECK constraints is not supported yet");
 			} else if (constraint_type == ConstraintType::FOREIGN_KEY) {
@@ -481,6 +497,11 @@ unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformResetSortedBy(PEGTran
 	vector<OrderByNode> order_by_exprs;
 	auto result = make_uniq<SetSortedByInfo>(AlterEntryData(), std::move(order_by_exprs));
 	return std::move(result);
+}
+
+unique_ptr<AlterTableInfo> PEGTransformerFactory::TransformSetTablespace(PEGTransformer &transformer,
+                                                                         const Identifier &col_id) {
+	throw NotImplementedException("SET TABLESPACE is not supported");
 }
 
 unique_ptr<AlterTableInfo>

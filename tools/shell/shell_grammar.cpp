@@ -1,9 +1,11 @@
-#include "shell_grammar_extension.hpp"
+#include "shell_grammar.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/table_description.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -73,20 +75,18 @@ static arena_ptr<TransformProcess> StartExpressionStatementTransform(PEGTransfor
 	return transformer.MakeProcess<FinalizeTransformProcess>(transformer, parse_result, FinalizeExpressionStatement);
 }
 
-ShellGrammarExtension::ShellGrammarExtension()
-    : GrammarExtension("shell", "Run a bare expression list or table name as a statement (CLI shorthand)") {
-}
-
-vector<GrammarChange> ShellGrammarExtension::GetChanges() const {
-	vector<GrammarChange> changes;
-	// suppress suggestions so a bare expression does not pollute statement-level completion
-	changes.push_back(GrammarChange::AddRule("ExpressionStatement <- List(ExpressionAlias)",
-	                                         StartExpressionStatementTransform, true));
-	// no implicit aliases ("1 + 1 foo") - those are too easily confused with a typo'd statement
-	changes.push_back(GrammarChange::AddRule("ExpressionAlias <- ColIdExpression / ExpressionAsCollabel / Expression"));
-	// last alternative so every real statement is tried first
-	changes.push_back(GrammarChange::AddChoice("Statement", "ExpressionStatement"));
-	return changes;
+const CompiledGrammar &ShellGrammar() {
+	static const NoDestructor<CompiledGrammar> grammar([] {
+		auto parsed_grammar = ParsedGrammar::CreateDefault();
+		// suppress suggestions so a bare expression does not pollute statement-level completion
+		parsed_grammar.AddRule("ExpressionStatement <- List(ExpressionAlias)", StartExpressionStatementTransform, true);
+		// no implicit aliases ("1 + 1 foo") - those are too easily confused with a typo'd statement
+		parsed_grammar.AddRule("ExpressionAlias <- ColIdExpression / ExpressionAsCollabel / Expression");
+		// last alternative so every real statement is tried first
+		parsed_grammar.AddChoice("Statement", "ExpressionStatement");
+		return CompiledGrammar::Compile(parsed_grammar);
+	}());
+	return *grammar;
 }
 
 } // namespace duckdb

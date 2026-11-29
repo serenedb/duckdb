@@ -1,4 +1,5 @@
 #include "duckdb/parser/tableref/showref.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -7,6 +8,7 @@ ShowRef::ShowRef() : TableRef(TableReferenceType::SHOW_REF), show_type(ShowType:
 }
 
 string ShowRef::ToString() const {
+	StackDepth::Check();
 	string result;
 	if (show_type == ShowType::SHOW) {
 		result += "SHOW ";

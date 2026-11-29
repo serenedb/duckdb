@@ -3,7 +3,6 @@ group micro
 subgroup optimizer
 
 load
-SET max_expression_depth=10000;
 CREATE TABLE t AS SELECT i AS k, i % 7 AS v FROM range(50) r(i);
 CREATE VIEW v1 AS SELECT ${ODD_KEY} AS k, a.v FROM t a JOIN t b ON a.k = b.k AND a.v = b.v;
 CREATE VIEW v2 AS SELECT ${EVEN_KEY} AS k, a.v FROM v1 a JOIN v1 b ON a.k = b.k AND a.v = b.v;

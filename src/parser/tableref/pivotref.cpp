@@ -9,6 +9,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
@@ -228,6 +229,7 @@ vector<PivotColumnEntry> PivotColumn::GetEntriesForSerialization(Serializer &ser
 // PivotRef
 //===--------------------------------------------------------------------===//
 string PivotRef::ToString() const {
+	StackDepth::Check();
 	string result;
 	result = source->ToString();
 	if (!aggregates.empty()) {
@@ -328,6 +330,7 @@ bool PivotRef::Equals(const TableRef &other_p) const {
 }
 
 unique_ptr<TableRef> PivotRef::Copy() {
+	StackDepth::Check();
 	auto copy = make_uniq<PivotRef>();
 	copy->source = source->Copy();
 	for (auto &aggr : aggregates) {
