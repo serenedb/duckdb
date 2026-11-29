@@ -2,21 +2,25 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 
+#include "duckdb/common/render_tree.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
 namespace duckdb {
 
-//! Statistics gathered inside a view describe the data it reads - they may only be exposed to the caller if
-//! every row that is read is also emitted. Any operator that removes rows means the statistics below it also cover
-//! rows that the view hides, so only row-preserving operators are accepted here.
-static bool EmitsAllRows(const LogicalOperator &op) {
+static bool EmitsRowsAsRead(const LogicalOperator &op) {
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
 		// a nested secure view applies this same rule to its own contents - nothing beyond what it exposes itself
 		// can reach this boundary, so there is no need to look inside it
 		return true;
 	case LogicalOperatorType::LOGICAL_PROJECTION:
+		for (auto &expr : op.expressions) {
+			if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+		break;
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
@@ -36,7 +40,7 @@ static bool EmitsAllRows(const LogicalOperator &op) {
 		return false;
 	}
 	for (auto &child : op.children) {
-		if (!EmitsAllRows(*child)) {
+		if (!EmitsRowsAsRead(*child)) {
 			return false;
 		}
 	}
@@ -72,9 +76,7 @@ LogicalSecureView::LogicalSecureView(string view_name_p, QualifiedName source_na
 
 void LogicalSecureView::AnalyzeStatistics(LogicalOperator &plan) {
 	if (plan.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
-		// the statistics of a view may only be exposed if the view emits every row it reads - otherwise they would
-		// describe values from rows that the view does not return
-		plan.Cast<LogicalSecureView>().propagate_statistics = EmitsAllRows(*plan.children[0]);
+		plan.Cast<LogicalSecureView>().propagate_statistics = EmitsRowsAsRead(*plan.children[0]);
 	}
 	for (auto &child : plan.children) {
 		AnalyzeStatistics(*child);
@@ -85,26 +87,17 @@ vector<ColumnBinding> LogicalSecureView::GetColumnBindings() {
 	return GetDerivedColumnBindings();
 }
 
-idx_t LogicalSecureView::EstimateCardinality(ClientContext &context) {
-	if (has_estimated_cardinality) {
-		// the estimate is frozen before filters are pushed into the view - what the optimizer derives from those
-		// filters using the statistics of the view contents must not escape the boundary
-		return estimated_cardinality;
-	}
-	if (!propagate_statistics) {
-		// the estimate of the child changes as filters are pushed into the view - never remember it here
-		return children[0]->EstimateCardinality(context);
-	}
-	return LogicalOperator::EstimateCardinality(context);
-}
-
 InsertionOrderPreservingMap<string> LogicalSecureView::ParamsToString() const {
 	InsertionOrderPreservingMap<string> result;
 	result["View"] = view_name;
 	if (!pushed_filters.empty()) {
 		result["Filters"] = StringUtil::Join(pushed_filters, "\n");
 	}
-	SetParamsEstimatedCardinality(result);
+	if (propagate_statistics) {
+		SetParamsEstimatedCardinality(result);
+	} else {
+		result[RenderTreeNode::ESTIMATED_CARDINALITY] = RenderTreeNode::HIDDEN_ESTIMATE;
+	}
 	return result;
 }
 
