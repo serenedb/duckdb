@@ -492,3 +492,11 @@ query II
 SELECT count(*), sum(column0) FROM read_csv('{TEMP_DIR}/empty_lines.csv', max_line_size = 100);
 ----
 2700	4048500
+
+statement ok
+COPY (SELECT 'a,b' AS line FROM range(8)) TO '{TEMP_DIR}/eight.csv.gz' (HEADER false, QUOTE '', DELIMITER '|', COMPRESSION gzip);
+
+statement error
+SELECT count(*) FROM read_csv('{TEMP_DIR}/eight.csv.gz', skip = 100, buffer_size = 32, max_line_size = 16);
+----
+Error when sniffing file
