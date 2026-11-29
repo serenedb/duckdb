@@ -1415,6 +1415,40 @@ TEST_CASE("AsyncFileWriter drains positional writes on multiple async threads", 
 	fs.RemoveFile(path);
 }
 
+TEST_CASE("AsyncFileWriter drains the positional writes of a local file one at a time", "[async_file_writer]") {
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db, 2);
+	BlockingWriteFileSystem fs(FileWriteMode::POSITIONAL, true);
+	auto path = TestCreatePath("async_file_writer_local_positional.tmp");
+	if (fs.FileExists(path)) {
+		fs.RemoveFile(path);
+	}
+
+	string first(AsyncWriteConfig::DRAIN_TASK_BYTE_BUDGET + 1, 'a');
+	string second(AsyncWriteConfig::DRAIN_TASK_BYTE_BUDGET + 1, 'b');
+
+	AsyncFileWriter writer(*con->context, fs, path);
+	{
+		auto batch_guard = writer.StartBatch();
+		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(first));
+		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(second));
+		batch_guard.Finish();
+	}
+
+	REQUIRE(fs.WaitForBlockedWrites(1));
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	auto blocked_writes = fs.BlockedWrites();
+	auto max_active_writes = fs.MaxActiveWrites();
+
+	fs.ReleaseWrites();
+	writer.Close();
+
+	REQUIRE(blocked_writes == 1);
+	REQUIRE(max_active_writes == 1);
+	REQUIRE(ReadFile(path) == first + second);
+	fs.RemoveFile(path);
+}
+
 TEST_CASE("AsyncFileWriter drains non-positional writes on one async thread", "[async_file_writer]") {
 	DuckDB db(nullptr);
 	auto con = CreateConnectionWithAsyncThreads(db, 2);
