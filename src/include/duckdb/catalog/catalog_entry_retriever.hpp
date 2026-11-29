@@ -126,6 +126,9 @@ public:
 	void SetAtClause(optional_ptr<BoundAtClause> at_clause);
 
 	DUCKDB_API const RoleAccess &LookupRole() const;
+	bool BindsDefinerBody() const {
+		return acting && acting->security_definer;
+	}
 	DUCKDB_API bool Shows(CatalogEntry &entry) const;
 	DUCKDB_API bool Shows(CatalogEntry &entry, const SchemaView &schema) const;
 	DUCKDB_API SchemaView View(const SchemaCatalogEntry &schema) const;
