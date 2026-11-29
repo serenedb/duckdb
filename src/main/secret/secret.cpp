@@ -197,10 +197,7 @@ SettingLookupResult KeyValueSecretReader::TryGetSecretKeyOrSetting(const Identif
 		return SettingLookupResult(SettingScope::SECRET);
 	}
 	if (context) {
-		auto res = context->TryGetCurrentSetting(setting_name, result);
-		if (res) {
-			return res;
-		}
+		return context->TryGetFileSetting(setting_name, result);
 	}
 	if (db) {
 		db->TryGetCurrentSetting(setting_name, result);

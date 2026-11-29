@@ -1550,6 +1550,13 @@ SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, V
 	return DBConfig::TryGetDefaultValue(option, result);
 }
 
+SettingLookupResult ClientContext::TryGetFileSetting(const Identifier &key, Value &result) const {
+	if (!FileSecretsVisible() && DBConfig::GetConfig(*this).credential_settings.count(key)) {
+		return SettingLookupResult();
+	}
+	return TryGetCurrentSetting(key, result);
+}
+
 SettingLookupResult ClientContext::TryGetCurrentUserSetting(idx_t setting_index, Value &result) const {
 	auto &db_config = DBConfig::GetConfig(*this);
 	return config.user_settings.TryGetSetting(db_config.user_settings, setting_index, result);
