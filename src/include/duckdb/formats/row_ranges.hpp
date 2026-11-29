@@ -162,6 +162,7 @@ public:
 	void Cut(idx_t end, shared_ptr<RowBytes> rest, idx_t read_to, CSVState origin, idx_t line_end);
 	void CarryOn(shared_ptr<RowBytes> rest, idx_t read_to, const RowSearch &search, bool idle);
 	void FailIntake();
+	bool Failed() const;
 	bool Finish(idx_t range);
 	bool AllFinished() const;
 	void Publish(idx_t range, CSVState origin, const CsvRangeEntry &entry);
