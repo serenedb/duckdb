@@ -43,7 +43,7 @@
 #include "duckdb/planner/joinside.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
 #include "duckdb/planner/logical_operator.hpp"
-#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/common/enums/copy_option_mode.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
@@ -61,7 +61,6 @@ namespace duckdb {
 class BoundResultModifier;
 class BoundSelectNode;
 class ClientContext;
-struct CreateIndexInfo;
 class ExpressionBinder;
 struct ExternalResourceOptions;
 class LimitModifier;
@@ -262,12 +261,6 @@ struct MacroFunctionLookup {
 	optional_ptr<ScalarMacroCatalogEntry> macro;
 };
 
-struct IndexKeyCheck {
-	reference<const TableCatalogEntry> table;
-	reference<const IndexCatalogEntry> index;
-	reference<const RoleAccess> role;
-};
-
 struct GlobalBinderState {
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
@@ -281,7 +274,6 @@ struct GlobalBinderState {
 	idx_t relation_references = 0;
 	PrivilegeCheck relation_check;
 	idx_t denied_reference = 0;
-	vector<IndexKeyCheck> index_key_checks;
 	//! Statement properties
 	StatementProperties prop;
 	//! Binding mode
@@ -457,7 +449,8 @@ public:
 	void BindStoredDefinition();
 	void Execute(const CatalogEntry &function);
 	void Execute(const MacroCatalogEntry &function, const MacroFunction &overload);
-	void RequireIndexCalls(TableCatalogEntry &table, optional_ptr<const vector<PhysicalIndex>> changed);
+	void RequireIndexCalls(TableCatalogEntry &table, const RelationChecks &checks,
+	                       optional_ptr<const vector<PhysicalIndex>> changed);
 	void RequirePlacement(Catalog &catalog, const CreateInfo &info, optional_ptr<const CatalogEntry> indexed);
 	void BindAsFunctionBody(const FunctionBody &body);
 	void UseFunctionSearchPath(const vector<string> &config);
@@ -466,10 +459,20 @@ public:
 	RelationChecks ReadChecks(const StandardEntry &relation, RelationChecks checks);
 	RelationChecks ReadChecks(const StandardEntry &relation, TableRefUse use, AclMode target);
 	void Deny(const PrivilegeCheck &check, const RelationChecks &checks);
-	void RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use,
-	                    std::span<const LogicalIndex> columns);
-	void RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use,
-	                    std::span<const Identifier> columns);
+	template <class COLUMNS>
+	void RequireColumns(const TableCatalogEntry &table, const RelationChecks &checks, AclMode use, COLUMNS &&columns) {
+		if (!checks.role || Check(context, *checks.role, table, use)) {
+			return;
+		}
+		bool named = false;
+		for (const LogicalIndex column : columns) {
+			named = true;
+			Deny(Check(context, *checks.role, PrivilegeTarget::Columns(table, {&column, 1}), use), checks);
+		}
+		if (!named) {
+			Deny(Check(context, *checks.role, PrivilegeTarget::Columns(table, {}), use), checks);
+		}
+	}
 	void CheckColumnRead(Binding &binding, const Identifier &column);
 	void AdoptPrivilegeChecks(Binder &other);
 	void CheckPrivileges();
@@ -517,11 +520,12 @@ public:
 
 	unique_ptr<LogicalOperator> BindUpdateSet(LogicalOperator &op, unique_ptr<LogicalOperator> root,
 	                                          UpdateSetInfo &set_info, TableCatalogEntry &table,
+	                                          const RelationChecks &target,
 	                                          const vector<unique_ptr<Expression>> &bound_defaults,
 	                                          vector<PhysicalIndex> &columns,
 	                                          bool prioritize_table_when_binding = false);
 	void BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &root, UpdateSetInfo &set_info,
-	                   TableCatalogEntry &table, vector<PhysicalIndex> &columns,
+	                   TableCatalogEntry &table, const RelationChecks &target, vector<PhysicalIndex> &columns,
 	                   const vector<unique_ptr<Expression>> &bound_defaults,
 	                   vector<unique_ptr<Expression>> &update_expressions,
 	                   vector<unique_ptr<Expression>> &projection_expressions,
