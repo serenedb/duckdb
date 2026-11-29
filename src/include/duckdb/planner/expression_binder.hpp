@@ -120,7 +120,8 @@ public:
 	BindResult BindMacroArgumentType(unique_ptr<ParsedExpression> &argument, idx_t depth);
 	unique_ptr<TableRef> BindTableMacroArguments(QueryNode &body, DummyBinding &binding,
 	                                             vector<unique_ptr<ParsedExpression>> &arguments);
-	static bool BindAnywhere(const vector<unique_ptr<ParsedExpression>> &arguments);
+	bool BindsAnywhere(const ParsedExpression &argument);
+	bool BindAnywhere(const vector<unique_ptr<ParsedExpression>> &arguments);
 	void FoldArguments(vector<unique_ptr<ParsedExpression>> &arguments);
 	static unique_ptr<TableRef> LiftArguments(const Identifier &alias, const MacroFunction &overload, idx_t positional,
 	                                          DummyBinding &binding, vector<unique_ptr<ParsedExpression>> &arguments,

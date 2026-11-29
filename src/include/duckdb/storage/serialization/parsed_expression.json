@@ -166,6 +166,12 @@
         "type": "optional_idx",
         "serialize_skip": true,
         "hash_skip": true
+      },
+      {
+        "name": "macro_argument",
+        "type": "bool",
+        "serialize_skip": true,
+        "hash_skip": true
       }
     ]
   },

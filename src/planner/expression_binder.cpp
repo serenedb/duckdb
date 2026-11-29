@@ -32,16 +32,15 @@ idx_t ExpressionBinder::SharedMacroArguments() const {
 }
 
 bool ExpressionBinder::IsArgumentReference(const ColumnRefExpression &col_ref) {
+	if (col_ref.IsMacroArgument()) {
+		return true;
+	}
 	if (col_ref.IsQualified()) {
 		return false;
 	}
-	auto &name = col_ref.GetColumnName();
-	if (binder.global_binder_state->bound_macro_arguments.count(name)) {
-		return true;
-	}
 	if (lambda_bindings) {
 		for (auto &binding : *lambda_bindings) {
-			if (binding.HasMatchingBinding(name)) {
+			if (binding.HasMatchingBinding(col_ref.GetColumnName())) {
 				return true;
 			}
 		}
@@ -337,8 +336,8 @@ BindResult ExpressionBinder::Bind(unique_ptr<ParsedExpression> &expr, idx_t dept
 		                               : DispatchToScope(resolution.depth, expr, depth);
 	}
 	auto &bound_macro_arguments = binder.global_binder_state->bound_macro_arguments;
-	if (!result.expression && !result.HasError() && !bound_macro_arguments.empty() &&
-	    expr->GetExpressionClass() == ExpressionClass::COLUMN_REF && !expr->Cast<ColumnRefExpression>().IsQualified()) {
+	if (!result.expression && !result.HasError() && expr->GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+	    expr->Cast<ColumnRefExpression>().IsMacroArgument() && !expr->Cast<ColumnRefExpression>().IsQualified()) {
 		auto bound = bound_macro_arguments.find(expr->Cast<ColumnRefExpression>().GetColumnName());
 		if (bound != bound_macro_arguments.end()) {
 			result = BindResult(BindMacroArgument(bound->second));

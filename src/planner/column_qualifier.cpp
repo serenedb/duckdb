@@ -150,10 +150,6 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 		if (lambda_ref) {
 			return lambda_ref;
 		}
-
-		if (binder.global_binder_state->bound_macro_arguments.count(column_name)) {
-			return make_uniq<ColumnRefExpression>(column_name);
-		}
 	}
 
 	auto table_binding = binder.bind_context.GetMatchingBinding(column_name, expr);
@@ -473,6 +469,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(ColumnRefExpress
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRefExpression &col_ref,
                                                                         ErrorData &error) {
 	if (!col_ref.IsQualified() && !col_ref.MacroParameter().IsValid()) {
+		if (col_ref.IsMacroArgument()) {
+			return col_ref.Copy();
+		}
 		// Try binding as a lambda parameter.
 		auto lambda_ref = LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
 		if (lambda_ref) {
@@ -507,6 +506,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(ColumnRe
 		auto binding = binder.GetMatchingBinding(col_ref.ColumnNames()[0], col_ref.ColumnNames()[1], error);
 		if (binding) {
 			// it is! return the column reference directly
+			if (col_ref.IsMacroArgument()) {
+				return col_ref.Copy();
+			}
 			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
 		}
 		auto parameter = QualifyFunctionParameter(col_ref);
