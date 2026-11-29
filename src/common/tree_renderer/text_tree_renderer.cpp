@@ -316,6 +316,7 @@ struct ExplainTreeNode {
 	vector<ExplainDetail> details;
 	optional_idx rows;
 	optional_idx estimated_rows;
+	bool hidden_estimate = false;
 	double timing = -1;
 	vector<unique_ptr<ExplainTreeNode>> children;
 
@@ -451,6 +452,10 @@ static unique_ptr<ExplainTreeNode> BuildExplainTree(RenderTree &tree, idx_t x, i
 			continue;
 		}
 		if (key == RenderTreeNode::ESTIMATED_CARDINALITY) {
+			if (value.Scalar() == RenderTreeNode::HIDDEN_ESTIMATE) {
+				node->hidden_estimate = true;
+				continue;
+			}
 			auto parsed = idx_t(std::strtoull(value.Scalar().c_str(), nullptr, 10));
 			if (parsed != DConstants::INVALID_INDEX) {
 				node->estimated_rows = parsed;
@@ -988,6 +993,8 @@ private:
 			auto estimate = node.estimated_rows.GetIndex();
 			metrics.emplace_back("~" + FormatCount(estimate, thousand_separator) + (estimate == 1 ? " row" : " rows"),
 			                     TreeRenderType::KEY);
+		} else if (node.hidden_estimate) {
+			metrics.emplace_back(string(RenderTreeNode::HIDDEN_ESTIMATE) + " rows", TreeRenderType::KEY);
 		}
 		if (node.timing >= 0) {
 			if (!metrics.empty()) {
@@ -1041,6 +1048,8 @@ private:
 			metrics.left.emplace_back("~" + FormatCount(estimate, thousand_separator) +
 			                              (estimate == 1 ? " row" : " rows"),
 			                          TreeRenderType::KEY);
+		} else if (node.hidden_estimate) {
+			metrics.left.emplace_back(string(RenderTreeNode::HIDDEN_ESTIMATE) + " rows", TreeRenderType::KEY);
 		}
 		if (node.timing >= 0) {
 			metrics.right.push_back(TimingSpan(node.timing, total_time));

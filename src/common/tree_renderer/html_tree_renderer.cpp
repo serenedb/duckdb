@@ -131,7 +131,9 @@ static JSONMutableValue BuildNodeJSON(JSONWriter &writer, RenderTree &tree, idx_
 			continue;
 		}
 		if (key == RenderTreeNode::ESTIMATED_CARDINALITY) {
-			if (!value.empty()) {
+			if (value == RenderTreeNode::HIDDEN_ESTIMATE) {
+				obj.AddString("estimated_cardinality", value);
+			} else if (!value.empty()) {
 				obj.Add("estimated_cardinality", writer.CreateSignedInteger(std::strtoll(value.c_str(), nullptr, 10)));
 			}
 			continue;

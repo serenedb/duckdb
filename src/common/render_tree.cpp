@@ -147,9 +147,15 @@ static unique_ptr<RenderTreeNode> CreateNode(const ProfilingNode &op) {
 	return result;
 }
 
+static bool HidesEstimate(const RenderTreeNode &node) {
+	auto estimate = node.extra_text.find(RenderTreeNode::ESTIMATED_CARDINALITY);
+	return estimate != node.extra_text.end() && estimate->second.ToString() == RenderTreeNode::HIDDEN_ESTIMATE;
+}
+
 template <class T>
-static idx_t CreateTreeRecursive(RenderTree &result, const T &op, idx_t x, idx_t y) {
+static idx_t CreateTreeRecursive(RenderTree &result, const T &op, idx_t x, idx_t y, bool &hides_estimate) {
 	auto node = CreateNode(op);
+	hides_estimate = HidesEstimate(*node);
 
 	if (!TreeChildrenIterator::HasChildren(op)) {
 		result.SetNode(x, y, std::move(node));
@@ -161,8 +167,14 @@ static idx_t CreateTreeRecursive(RenderTree &result, const T &op, idx_t x, idx_t
 		auto child_x = x + width;
 		auto child_y = y + 1;
 		node->AddChildPosition(child_x, child_y);
-		width += CreateTreeRecursive<T>(result, child, child_x, child_y);
+		bool child_hides_estimate = false;
+		width += CreateTreeRecursive<T>(result, child, child_x, child_y, child_hides_estimate);
+		hides_estimate = hides_estimate || child_hides_estimate;
 	});
+	auto estimate = node->extra_text.find(RenderTreeNode::ESTIMATED_CARDINALITY);
+	if (hides_estimate && estimate != node->extra_text.end()) {
+		estimate->second = RenderTreeNode::HIDDEN_ESTIMATE;
+	}
 	result.SetNode(x, y, std::move(node));
 	return width;
 }
@@ -175,7 +187,8 @@ static unique_ptr<RenderTree> CreateTree(const T &op) {
 	auto result = make_uniq<RenderTree>(width, height);
 
 	// now fill in the tree
-	CreateTreeRecursive<T>(*result, op, 0, 0);
+	bool hides_estimate = false;
+	CreateTreeRecursive<T>(*result, op, 0, 0, hides_estimate);
 	return result;
 }
 

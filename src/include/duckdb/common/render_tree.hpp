@@ -26,6 +26,7 @@ struct RenderTreeNode {
 public:
 	static constexpr const char *CARDINALITY = "__cardinality__";
 	static constexpr const char *ESTIMATED_CARDINALITY = "__estimated_cardinality__";
+	static constexpr const char *HIDDEN_ESTIMATE = "???";
 	static constexpr const char *TIMING = "__timing__";
 
 public:

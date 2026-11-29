@@ -467,7 +467,7 @@ html[data-theme="light"] .sql-kw { color: #0070d2; }
         return "";
     }
     // Rows flowing out of a node (actual when profiled, else estimated) — drives connector thickness.
-    function rowsOf(d) { return d.cardinality != null ? d.cardinality : (d.estimated_cardinality != null ? d.estimated_cardinality : 0); }
+    function rowsOf(d) { var r = d.cardinality != null ? d.cardinality : d.estimated_cardinality; return typeof r === "number" ? r : 0; }
     var MAX_ROWS = 0;
     (function scanRows(n) { if (!n) return; var r = rowsOf(n); if (r > MAX_ROWS) MAX_ROWS = r; (n.children || []).forEach(scanRows); })(PLAN.root);
     function edgeWidth(d) { return MAX_ROWS > 0 ? 1.6 + Math.sqrt(rowsOf(d) / MAX_ROWS) * 6 : 2; }
