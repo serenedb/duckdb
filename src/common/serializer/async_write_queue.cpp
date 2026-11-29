@@ -94,10 +94,11 @@ private:
 	bool settled = false;
 };
 
-AsyncWriteQueue::AsyncWriteQueue(ClientContext &client_context_p, AsyncWriteTarget &target_p, bool async)
+AsyncWriteQueue::AsyncWriteQueue(ClientContext &client_context_p, AsyncWriteTarget &target_p, bool async,
+                                 bool concurrent)
     : client_context(client_context_p), target(target_p) {
 	auto async_threads = TaskScheduler::QueryAsyncThreads(client_context);
-	max_active_tasks = MaxValue<idx_t>(async_threads, 1);
+	max_active_tasks = concurrent ? MaxValue<idx_t>(async_threads, 1) : 1;
 	if (!async || async_threads == 0) {
 		return;
 	}
@@ -504,13 +505,14 @@ idx_t ManagedAsyncWriteQueue::PendingWrite::Size() const {
 	return size;
 }
 
-ManagedAsyncWriteQueue::ManagedAsyncWriteQueue(ClientContext &client_context_p, AsyncWriteTarget &target_p, bool async)
+ManagedAsyncWriteQueue::ManagedAsyncWriteQueue(ClientContext &client_context_p, AsyncWriteTarget &target_p, bool async,
+                                               bool concurrent)
     : client_context(client_context_p), target(target_p), memory_governor(client_context_p) {
 	auto async_threads = TaskScheduler::QueryAsyncThreads(client_context);
-	max_active_drain_tasks = MaxValue<idx_t>(async_threads, 1);
+	max_active_drain_tasks = concurrent ? MaxValue<idx_t>(async_threads, 1) : 1;
 
 	AsyncWriteTarget &async_target = *this;
-	write_queue = make_uniq<AsyncWriteQueue>(client_context, async_target, async);
+	write_queue = make_uniq<AsyncWriteQueue>(client_context, async_target, async, concurrent);
 }
 
 ManagedAsyncWriteQueue::~ManagedAsyncWriteQueue() {
@@ -1032,14 +1034,16 @@ ManagedAsyncWriteStreamQueue::ManagedAsyncWriteStreamQueue(ClientContext &client
 	auto async_threads = TaskScheduler::QueryAsyncThreads(client_context);
 
 	write_mode = target.GetWriteMode();
-	// Explicit-offset writes let multiple async requests drain one logical write queue concurrently. Sequential writes
-	// keep one request active because they use the file handle's shared stream position.
-	if (write_mode != FileWriteMode::SEQUENTIAL) {
+	// Explicit-offset writes let multiple async requests drain one remote write queue concurrently. Sequential writes
+	// keep one request active because they use the file handle's shared stream position, and a local file keeps one
+	// because its file system serializes the writes to one file: more writers only spin on its lock.
+	const auto concurrent = write_mode != FileWriteMode::SEQUENTIAL && !local_file;
+	if (concurrent) {
 		max_active_drain_tasks = MaxValue<idx_t>(async_threads, 1);
 	}
 
 	AsyncWriteTarget &async_target = *this;
-	write_queue = make_uniq<ManagedAsyncWriteQueue>(client_context, async_target, target.WritesMayBlock());
+	write_queue = make_uniq<ManagedAsyncWriteQueue>(client_context, async_target, target.WritesMayBlock(), concurrent);
 }
 
 ManagedAsyncWriteStreamQueue::~ManagedAsyncWriteStreamQueue() {
