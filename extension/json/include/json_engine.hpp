@@ -124,9 +124,6 @@ public:
 	bool Claimed() const {
 		return claimed;
 	}
-	bool Park(TableFunctionInput &input) {
-		return global.ranges->Park(input);
-	}
 	void Release();
 	idx_t Scan(DataChunk &output);
 	idx_t Sample(const JSONNode **&values, idx_t &bytes);
