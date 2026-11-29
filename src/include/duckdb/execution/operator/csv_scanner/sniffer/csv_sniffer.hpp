@@ -103,6 +103,9 @@ public:
 	static bool CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
 	                         const char thousands_separator);
+	static idx_t FirstUncastValue(ClientContext &context, const string_t *values, const ValidityMask &validity,
+	                              idx_t row, idx_t end, const LogicalType &type, const DialectOptions &dialect_options,
+	                              char decimal_separator, char thousands_separator);
 	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
 
 	idx_t LinesSniffed() const;

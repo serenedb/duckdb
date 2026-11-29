@@ -235,21 +235,44 @@ void CSVSniffer::InitializeDateAndTimeStampDetection(const string &separator, co
 	}
 }
 
+static bool ParsesDirectly(const LogicalType &type, char thousands_separator) {
+	if (type.IsNumeric() && thousands_separator != '\0') {
+		return false;
+	}
+	return type.id() != LogicalTypeId::TIMESTAMP_TZ && HasValueParser(type);
+}
+
 static bool ParsesWithoutDetection(const LogicalType &type, const HasType &has_type, char thousands_separator) {
 	const auto id = type.id();
 	if ((id == LogicalTypeId::DATE && !has_type.date) || (id == LogicalTypeId::TIMESTAMP && !has_type.timestamp)) {
 		return false;
 	}
-	if (type.IsNumeric() && thousands_separator != '\0') {
-		return false;
-	}
-	return id != LogicalTypeId::TIMESTAMP_TZ && HasValueParser(type);
+	return ParsesDirectly(type, thousands_separator);
 }
 
 static idx_t FirstUnparsedValue(const LogicalType &type, const string_t *values, const ValidityMask &validity,
                                 idx_t row, idx_t end, const ValueParseContext &context) {
 	for (; row < end; row++) {
 		if (validity.RowIsValid(row) && !ValueParses(type, values[row].GetData(), values[row].GetSize(), context)) {
+			break;
+		}
+	}
+	return row;
+}
+
+idx_t CSVSniffer::FirstUncastValue(ClientContext &context, const string_t *values, const ValidityMask &validity,
+                                   idx_t row, idx_t end, const LogicalType &type, const DialectOptions &dialect_options,
+                                   char decimal_separator, char thousands_separator) {
+	if (ParsesDirectly(type, thousands_separator)) {
+		const auto &date_formats = dialect_options.date_format;
+		const ValueParseContext parse_context {&date_formats.find(LogicalTypeId::DATE)->second.GetValue(),
+		                                       &date_formats.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), nullptr,
+		                                       decimal_separator, true};
+		return FirstUnparsedValue(type, values, validity, row, end, parse_context);
+	}
+	for (; row < end; row++) {
+		if (!CanYouCastIt(context, values[row], type, dialect_options, !validity.RowIsValid(row), decimal_separator,
+		                  thousands_separator)) {
 			break;
 		}
 	}

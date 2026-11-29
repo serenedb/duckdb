@@ -45,7 +45,7 @@ COPY (SELECT CASE WHEN x >= 1000 THEN (x // 1000)::VARCHAR || ',' || lpad((x % 1
 query III
 SELECT typeof(any_value(column0)), sum(column0), count(*) FROM read_csv('{TEMP_DIR}/thousands_long.csv', delim = '|', thousands = ',', header = false);
 ----
-BIGNUM	4498521000	3000
+BIGINT	4498521000	3000
 
 statement ok
 COPY (FROM (VALUES ('123456789012345678901234567890,1'), (' 42 ,2'), ('x,3'), ('-7,4'))) TO '{TEMP_DIR}/bignum.csv' (HEADER false, DELIMITER '\t', QUOTE '');
