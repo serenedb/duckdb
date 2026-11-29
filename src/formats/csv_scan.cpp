@@ -794,12 +794,8 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 				continue;
 			}
 		} else if (chunk_rows == 0) {
+			D_ASSERT(result != RowReadResult::COUNTED);
 			chunk_open = false;
-			if (result == RowReadResult::COUNTED) {
-				counting = true;
-				lean_rows = reader.CountedRows();
-				continue;
-			}
 			return false;
 		}
 		if (!sniff_columns.empty()) {
