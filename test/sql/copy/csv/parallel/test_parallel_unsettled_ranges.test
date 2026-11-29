@@ -13,7 +13,7 @@ COPY (SELECT i AS id, CASE WHEN i % 5 = 0 THEN 'two' || chr(10) || 'lines' WHEN 
 statement ok
 COPY (SELECT CASE WHEN i % 97 = 0 THEN i || ',' || i WHEN i % 89 = 0 THEN i || ',' || i || ',' || i || ',' || i ELSE i || ',' || (i % 7) || ',x' || i END AS line FROM range(30000) t(i)) TO '{TEMP_DIR}/unsettled_bad.csv' (HEADER false, DELIMITER '|');
 
-loop buffer_size 64 4096
+foreach buffer_size 64 4096
 
 query I
 SELECT count(*) FROM read_csv('{TEMP_DIR}/unsettled.csv', columns = {'id': 'BIGINT', 'note': 'VARCHAR', 'half': 'DOUBLE'}, ignore_errors = true, buffer_size = {buffer_size})
