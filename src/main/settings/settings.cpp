@@ -129,17 +129,20 @@ bool Settings::IsCustomName(const Identifier &name) {
 }
 
 optional<SettingAccess> Settings::GetAccess(ClientContext &context, const Identifier &name) {
-	if (auto option = DBConfig::GetOptionByName(name)) {
-		return option->access;
-	}
+	auto &config = DBConfig::GetConfig(context);
+	optional<SettingAccess> access;
 	ExtensionOption extension_option;
-	if (DBConfig::GetConfig(context).TryGetExtensionOption(name, extension_option)) {
-		return extension_option.access;
+	if (auto option = DBConfig::GetOptionByName(name)) {
+		access = option->access;
+	} else if (config.TryGetExtensionOption(name, extension_option)) {
+		access = extension_option.access;
+	} else if (IsValidCustomName(name.GetIdentifierName())) {
+		access = SettingAccess();
 	}
-	if (IsValidCustomName(name.GetIdentifierName())) {
-		return SettingAccess();
+	if (access && config.credential_settings.count(name)) {
+		access->secret = true;
 	}
-	return optional<SettingAccess>();
+	return access;
 }
 
 void Settings::CheckValue(ClientContext &context, const Identifier &name, const Value &value) {
@@ -186,6 +189,9 @@ void Settings::CheckChange(const RoleAccess &role, const Identifier &name, const
 }
 
 bool Settings::CanRead(const RoleAccess &role, const SettingAccess &access) {
+	if (access.secret) {
+		return role.is_superuser;
+	}
 	return !access.superuser_read ||
 	       Check<AclMode::Usage>(role, PrivilegeTarget::Role(RoleCapability::ReadAllSettings));
 }
@@ -194,7 +200,9 @@ void Settings::CheckRead(ClientContext &context, const Identifier &name, const R
 	auto access = GetAccess(context, name);
 	if (access && !CanRead(role, *access)) {
 		throw PermissionException::WithDetail(
-		    "Only roles with privileges of the \"pg_read_all_settings\" role may examine this parameter.",
+		    access->secret
+		        ? "Only roles with the SUPERUSER attribute may examine this parameter."
+		        : "Only roles with privileges of the \"pg_read_all_settings\" role may examine this parameter.",
 		    "permission denied to examine \"%s\"", name.GetIdentifierName());
 	}
 }

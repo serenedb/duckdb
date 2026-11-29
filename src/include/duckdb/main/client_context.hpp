@@ -377,6 +377,7 @@ public:
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
+	DUCKDB_API SettingLookupResult TryGetFileSetting(const Identifier &key, Value &result) const;
 	//! Typed variant, leaves result untouched if not found
 	template <class TYPE>
 	SettingLookupResult TryGetCurrentSetting(const Identifier &key, TYPE &result) const {

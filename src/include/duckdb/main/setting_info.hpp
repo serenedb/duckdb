@@ -82,6 +82,7 @@ struct SettingAccess {
 	bool superuser_read = false;
 	bool no_show_all = false;
 	bool session_identity = false;
+	bool secret = false;
 };
 
 typedef void (*set_callback_t)(SettingCallbackInfo &info, Value &parameter);
