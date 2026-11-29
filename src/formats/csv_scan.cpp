@@ -1051,24 +1051,29 @@ bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t s
 }
 
 string CsvScan::LineText(const CsvRow &row, bool &first_nl) const {
-	if (row.begin < base) {
+	const auto &ranges = *global.ranges;
+	const bool lost = row.begin < base && ranges.stream;
+	if (lost) {
 		first_nl = true;
 	}
-	if (!global.print_line || row.begin == row.end || row.end <= base) {
+	if (!global.print_line || row.begin == row.end || (lost && row.end <= base)) {
 		return string();
 	}
-	const char *data = bytes->data;
-	idx_t start = 0;
-	if (row.begin >= base) {
-		start = row.begin - base;
+	string line;
+	if (lost) {
+		line.assign(bytes->data, MinValue(row.end - base, bytes->size));
+	} else if (row.begin < base) {
+		line.resize(row.end - row.begin);
+		line.resize(ranges.source.ReadFully(line.data(), line.size(), row.begin));
+		first_nl = !line.empty() && (line[0] == '\n' || line[0] == '\r');
+		line.erase(0, first_nl);
+	} else {
+		const char *data = bytes->data;
+		idx_t start = row.begin - base;
 		first_nl = data[start] == '\n' || data[start] == '\r';
 		start += first_nl;
+		line.assign(data + start, MinValue(row.end - base, bytes->size) - start);
 	}
-	const idx_t stop = MinValue(row.end - base, bytes->size);
-	if (start >= stop) {
-		return string();
-	}
-	string line(data + start, stop - start);
 	CsvSanitize(line);
 	return line;
 }
