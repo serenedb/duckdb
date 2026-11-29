@@ -258,8 +258,12 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 		}
 		// only schema supplied - check if this is a catalog instead
 		if (path.GetCatalog().empty()) {
-			auto catalog = Catalog::GetCatalogEntry(context, path.GetSchema());
-			if (catalog && CatalogEntryRetriever(context).Shows(catalog->GetAttached())) {
+			auto catalog = path.GetSchema() == "$user" ? optional_ptr<Catalog>()
+			                                           : Catalog::GetCatalogEntry(retriever, path.GetSchema());
+			const bool schema_only = set_type == CatalogSetPathType::SET_SCHEMAS && catalog &&
+			                         (catalog->Compatibility() == SqlCompatibility::POSTGRES ||
+			                          catalog->GetAttached().ForeignServer().IsValid());
+			if (catalog && !schema_only && retriever.Shows(catalog->GetAttached())) {
 				auto default_schema = catalog->GetDefaultSchema();
 				if (default_schema) {
 					auto schema = catalog->GetSchema(context, *default_schema, OnEntryNotFound::RETURN_NULL);
@@ -285,8 +289,8 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 		// PG-compliant (the entry is just skipped at lookup). Only reject when
 		// the catalog itself doesn't exist.
 		if (set_type != CatalogSetPathType::SET_SCHEMA) {
-			auto catalog = Catalog::GetCatalogEntry(context, path.GetCatalog());
-			if (catalog && CatalogEntryRetriever(context).Shows(catalog->GetAttached())) {
+			auto catalog = Catalog::GetCatalogEntry(retriever, path.GetCatalog());
+			if (catalog && retriever.Shows(catalog->GetAttached())) {
 				continue;
 			}
 		}
