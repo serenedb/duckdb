@@ -19,6 +19,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -532,7 +533,8 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	if (func_catalog.type == CatalogType::MACRO_ENTRY || func_catalog.type == CatalogType::TABLE_MACRO_ENTRY) {
 		auto &macro_func = func_catalog.Cast<MacroCatalogEntry>();
 		optional_ptr<MacroFunction> definition;
-		auto query_node = BindTableMacro(fexpr, macro_func, 0, definition);
+		BodyScope scope;
+		auto query_node = BindTableMacro(fexpr, macro_func, 0, definition, scope);
 		D_ASSERT(query_node);
 		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
 			query_node = WithOrdinality(std::move(query_node));
@@ -541,6 +543,14 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		auto binder_child = Binder::CreateBinder(context, this);
 		binder_child->SetCanContainNulls(true);
 		binder_child->alias = ref.alias.empty() ? "unnamed_query" : ref.alias;
+		binder_child->allow_procedure_call = scope.lifted && allow_procedure_call;
+		if (scope.role) {
+			binder_child->BindAsFunctionBody(*scope.role);
+			binder_child->acting.security_definer |= definition->security_definer;
+		}
+		if (scope.search_path) {
+			binder_child->UseFunctionSearchPath(definition->config);
+		}
 		BoundStatement query;
 		try {
 			query = binder_child->BindNode(*query_node);
@@ -548,6 +558,9 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			ErrorData error(ex);
 			error.AddQueryLocation(ref);
 			error.Throw();
+		}
+		if (scope.role && definition->security_definer) {
+			query.plan = make_uniq<LogicalSecureView>(macro_func.name.GetIdentifierName(), std::move(query.plan));
 		}
 		auto targets = ReturnTypesOf(query, definition->return_types);
 		query.plan = CastLogicalOperatorToTypes(query.types, targets, std::move(query.plan));
