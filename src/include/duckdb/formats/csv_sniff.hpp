@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/common/bitset.hpp"
-#include "duckdb/common/map.hpp"
 #include "duckdb/formats/csv_scan.hpp"
 
 namespace duckdb {
@@ -22,6 +21,11 @@ struct CsvColumnCount {
 	idx_t empty_lines = 0;
 };
 
+struct CsvRowsWithColumns {
+	idx_t columns;
+	idx_t rows;
+};
+
 class CsvColumnCounts {
 public:
 	CsvColumnCounts(CSVStateMachine &state_machine, idx_t result_size);
@@ -30,11 +34,12 @@ public:
 		return column_counts[index];
 	}
 	idx_t GetMostFrequentColumnCount() const;
+	void CountRow(idx_t columns);
 
 public:
 	CSVStateMachine &state_machine;
 	vector<CsvColumnCount> column_counts;
-	map<idx_t, idx_t> rows_per_column_count;
+	vector<CsvRowsWithColumns> rows_per_column_count;
 	const idx_t result_size;
 	idx_t result_position = 0;
 	bool error = false;
@@ -128,7 +133,8 @@ private:
 	bool finished = false;
 };
 
-RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present);
+RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present, const bitset<256> &requoted);
+void MarkRequoted(const char *data, idx_t begin, idx_t end, const bitset<256> &quotes, bitset<256> &requoted);
 
 class CsvCandidateBytes {
 public:
@@ -138,7 +144,7 @@ public:
 
 	bool Covers(idx_t end);
 	RowDialect Counting(const RowDialect &dialect) const {
-		return CountingDialect(dialect, present);
+		return CountingDialect(dialect, present, requoted);
 	}
 	idx_t NewGroup() {
 		return next_group++;
@@ -148,6 +154,8 @@ private:
 	shared_ptr<CSVBufferHandle> first;
 	bitset<256> tracked;
 	bitset<256> present;
+	bitset<256> doubling;
+	bitset<256> requoted;
 	idx_t covered = 0;
 	idx_t next_group = 0;
 };

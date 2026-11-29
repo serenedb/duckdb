@@ -2224,6 +2224,10 @@ TEST_CASE("Candidate dialects the sniffer counts alike count on from each other'
 	};
 	idx_t compared = 0;
 	idx_t quote_merges = 0;
+	idx_t escape_merges = 0;
+	bitset<256> doubling;
+	doubling.set(static_cast<uint8_t>('"'));
+	doubling.set(static_cast<uint8_t>('\''));
 	for (idx_t iteration = 0; iteration < 400; iteration++) {
 		const bool strict = rng() % 2;
 		const auto new_line = new_lines[rng() % 4];
@@ -2268,9 +2272,11 @@ TEST_CASE("Candidate dialects the sniffer counts alike count on from each other'
 			for (idx_t i = 0; i < covered; i++) {
 				present.set(static_cast<uint8_t>(input[i]));
 			}
-			const auto counting = CountingDialect(dialects[leader_index], present);
+			bitset<256> requoted;
+			MarkRequoted(input.data(), 0, covered, doubling, requoted);
+			const auto counting = CountingDialect(dialects[leader_index], present, requoted);
 			for (idx_t member_index = leader_index + 1; member_index < dialects.size(); member_index++) {
-				if (!(CountingDialect(dialects[member_index], present) == counting)) {
+				if (!(CountingDialect(dialects[member_index], present, requoted) == counting)) {
 					continue;
 				}
 				const RowLexer member(dialects[member_index], 1, idx_t(1) << 20, false);
@@ -2292,9 +2298,16 @@ TEST_CASE("Candidate dialects the sniffer counts alike count on from each other'
 				REQUIRE(describe(copied, copied_rest) == describe(member_cursor, own_rest));
 				compared++;
 				quote_merges += dialects[leader_index].quote != dialects[member_index].quote;
+				escape_merges += dialects[leader_index].quote &&
+				                 present[static_cast<uint8_t>(dialects[leader_index].quote)] &&
+				                 dialects[leader_index].quote == dialects[member_index].quote &&
+				                 dialects[leader_index].escape != dialects[member_index].escape &&
+				                 (dialects[leader_index].escape == dialects[leader_index].quote ||
+				                  dialects[member_index].escape == dialects[member_index].quote);
 			}
 		}
 	}
 	REQUIRE(compared > 10000);
 	REQUIRE(quote_merges > 1000);
+	REQUIRE(escape_merges > 100);
 }

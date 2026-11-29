@@ -15,12 +15,22 @@ idx_t CsvColumnCounts::GetMostFrequentColumnCount() const {
 	idx_t column_count = 0;
 	idx_t current_max = 0;
 	for (auto &entry : rows_per_column_count) {
-		if (entry.second > current_max || (entry.second == current_max && entry.first > column_count)) {
-			current_max = entry.second;
-			column_count = entry.first;
+		if (entry.rows > current_max || (entry.rows == current_max && entry.columns > column_count)) {
+			current_max = entry.rows;
+			column_count = entry.columns;
 		}
 	}
 	return column_count;
+}
+
+void CsvColumnCounts::CountRow(idx_t columns) {
+	for (auto &entry : rows_per_column_count) {
+		if (entry.columns == columns) {
+			entry.rows++;
+			return;
+		}
+	}
+	rows_per_column_count.push_back({columns, 1});
 }
 
 CsvSniffScanner::CsvSniffScanner(shared_ptr<CSVBufferManager> buffer_manager,
@@ -163,8 +173,12 @@ CsvCandidateBytes::CsvCandidateBytes(CSVBufferManager &buffer_manager,
 		tracked.set(static_cast<uint8_t>(dialect.quote));
 		tracked.set(static_cast<uint8_t>(dialect.escape));
 		tracked.set(static_cast<uint8_t>(dialect.comment));
+		if (dialect.strict && dialect.escape == dialect.quote) {
+			doubling.set(static_cast<uint8_t>(dialect.quote));
+		}
 	}
 	tracked.reset(0);
+	doubling.reset(0);
 	D_ASSERT(first);
 	Covers(MinValue<idx_t>(first->actual_size, START_BYTES));
 	vector<RowDialect> counting;
@@ -196,11 +210,33 @@ bool CsvCandidateBytes::Covers(idx_t end) {
 			present.set(byte);
 		}
 	}
+	MarkRequoted(data, covered, end, doubling, requoted);
 	covered = end;
 	return true;
 }
 
-RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present) {
+void MarkRequoted(const char *data, idx_t begin, idx_t end, const bitset<256> &quotes, bitset<256> &requoted) {
+	for (idx_t byte = 1; byte < 256; byte++) {
+		if (!quotes[byte] || requoted[byte]) {
+			continue;
+		}
+		const char *const stop = data + end;
+		const char *at = data + begin;
+		while ((at = static_cast<const char *>(memchr(at, static_cast<int>(byte), static_cast<size_t>(stop - at))))) {
+			const char *next = at + 1;
+			while (next < stop && *next == ' ') {
+				next++;
+			}
+			if (next == stop || *next == static_cast<char>(byte)) {
+				requoted.set(byte);
+				break;
+			}
+			at = next;
+		}
+	}
+}
+
+RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present, const bitset<256> &requoted) {
 	const auto absent = [&](char byte) {
 		return byte == '\0' || !present[static_cast<uint8_t>(byte)];
 	};
@@ -224,6 +260,11 @@ RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present
 			result.escape_in_quotes = false;
 			result.unquoted_escape = false;
 		}
+	}
+	if (result.strict && result.quote && result.escape == result.quote &&
+	    !requoted[static_cast<uint8_t>(result.quote)]) {
+		result.escape = '\0';
+		result.reopen = false;
 	}
 	return result;
 }
@@ -289,7 +330,7 @@ void CsvColumnCounter::AddRow(const RowCount &row) {
 	count.is_comment = (row.flags & ROW_COUNT_COMMENT) != 0;
 	count.is_mid_comment = (row.flags & ROW_COUNT_MID_COMMENT) != 0;
 	count.last_value_always_empty = true;
-	result.rows_per_column_count[row.columns]++;
+	result.CountRow(row.columns);
 	if (!(row.flags & ROW_COUNT_EMPTY_LAST)) {
 		for (idx_t index = result.result_position + 1; index-- > 0;) {
 			if (!result.column_counts[index].last_value_always_empty) {
