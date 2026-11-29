@@ -29,9 +29,17 @@ inline uint64_t CsvSpread(uint64_t bit) {
 #if defined(__x86_64__)
 
 struct CsvVector {
+	CsvVector() : low(_mm256_setzero_si256()), high(_mm256_setzero_si256()) {
+	}
+
 	explicit CsvVector(const char *block)
 	    : low(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(block))),
 	      high(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(block + 32))) {
+	}
+
+	void Merge(const CsvVector &other) {
+		low = _mm256_or_si256(low, other.low);
+		high = _mm256_or_si256(high, other.high);
 	}
 
 	uint64_t Equal(char byte) const {
@@ -97,10 +105,22 @@ inline uint64_t CsvPrefixXor(uint64_t bits) {
 #elif defined(__aarch64__)
 
 struct CsvVector {
+	CsvVector() {
+		for (idx_t i = 0; i < 4; i++) {
+			parts[i] = vdupq_n_u8(0);
+		}
+	}
+
 	explicit CsvVector(const char *block) {
 		const auto bytes = reinterpret_cast<const uint8_t *>(block);
 		for (idx_t i = 0; i < 4; i++) {
 			parts[i] = vld1q_u8(bytes + i * 16);
+		}
+	}
+
+	void Merge(const CsvVector &other) {
+		for (idx_t i = 0; i < 4; i++) {
+			parts[i] = vorrq_u8(parts[i], other.parts[i]);
 		}
 	}
 
@@ -164,8 +184,17 @@ inline uint64_t CsvPrefixXor(uint64_t bits) {
 #else
 
 struct CsvVector {
+	CsvVector() : bytes {} {
+	}
+
 	explicit CsvVector(const char *block) {
 		memcpy(bytes, block, CSV_BLOCK_BYTES);
+	}
+
+	void Merge(const CsvVector &other) {
+		for (idx_t i = 0; i < CSV_BLOCK_BYTES; i++) {
+			bytes[i] = static_cast<char>(bytes[i] | other.bytes[i]);
+		}
 	}
 
 	uint64_t Equal(char byte) const {
