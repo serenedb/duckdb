@@ -1,14 +1,12 @@
 #include "duckdb/formats/row_lexer.hpp"
 
 #include "duckdb/formats/csv_simd.hpp"
+#include "duckdb/formats/row_run.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
-
-#if defined(__BMI2__)
-#include <immintrin.h>
-#endif
 
 namespace duckdb {
 
@@ -17,7 +15,7 @@ namespace {
 constexpr idx_t FIELD_SLACK = 8;
 constexpr idx_t ROW_BASE_LIMIT = idx_t(1) << 20;
 constexpr idx_t PREFETCH_BYTES = 1024;
-constexpr idx_t PLAIN_BATCH_BLOCKS = 64;
+static_assert(ROW_RUN_BLOCK == CSV_BLOCK_BYTES);
 
 uint64_t ExpectedPattern(idx_t columns, idx_t phase) {
 	uint64_t result = 0;
@@ -28,35 +26,6 @@ uint64_t ExpectedPattern(idx_t columns, idx_t phase) {
 	}
 	return result;
 }
-
-template <int FIRST>
-[[gnu::always_inline]] inline uint32_t *WritePositions(uint64_t bits, uint32_t offset, uint32_t *out) {
-	const int count = std::popcount(bits);
-	for (int i = 0; i < FIRST; i++) {
-		out[i] = offset + static_cast<uint32_t>(std::countr_zero(bits));
-		bits &= bits - 1;
-	}
-	for (int i = FIRST; i < count; i += 4) {
-		out[i] = offset + static_cast<uint32_t>(std::countr_zero(bits));
-		bits &= bits - 1;
-		out[i + 1] = offset + static_cast<uint32_t>(std::countr_zero(bits));
-		bits &= bits - 1;
-		out[i + 2] = offset + static_cast<uint32_t>(std::countr_zero(bits));
-		bits &= bits - 1;
-		out[i + 3] = offset + static_cast<uint32_t>(std::countr_zero(bits));
-		bits &= bits - 1;
-	}
-	return out + count;
-}
-
-struct PlainBlockMasks {
-	uint64_t after_terms;
-	uint64_t row_ends;
-	uint64_t line_ends;
-	uint64_t row_starts;
-	uint64_t boundaries;
-	uint64_t field_bits;
-};
 
 struct QuotedBlockMasks {
 	uint64_t in;
@@ -89,69 +58,125 @@ struct QuotedBlockMasks {
 	return (masks.openers & ~masks.field_starts) | (((masks.closers << 1) | after_closer) & ~follow);
 }
 
-inline uint64_t Lowest(uint64_t bits) {
-	return bits & (0 - bits);
-}
+struct GenericRunSimd {
+	using Vector = CsvVector;
 
-inline uint64_t AtOrAbove(uint64_t bit) {
-	return ~(bit - 1);
-}
+	static uint64_t PrefixXor(uint64_t bits) {
+		return CsvPrefixXor(bits);
+	}
 
-inline uint64_t Above(uint64_t bit) {
-	return ~((bit << 1) - 1);
-}
-
-inline uint64_t Highest(uint64_t bits) {
-	return bits ? uint64_t(1) << (63 - std::countl_zero(bits)) : 0;
-}
-
-[[gnu::always_inline]] inline bool NextPhase(const uint64_t *expected, idx_t columns, idx_t phase, uint64_t boundaries,
-                                             uint64_t row_ends, idx_t &next_phase) {
-	if (phase >= columns) {
+	template <bool STRICT_ROWS>
+	static bool Consume(const RowRunArgs &args, const uint64_t (*block_masks)[ROW_RUN_BATCH], RowRunSteps &steps) {
 		return false;
 	}
-	const idx_t count = std::popcount(boundaries);
-#if defined(__BMI2__)
-	const uint64_t pattern = _pext_u64(row_ends, boundaries);
-	const uint64_t wrong = _bzhi_u64(pattern ^ expected[phase], static_cast<uint32_t>(count));
-#else
-	uint64_t pattern = 0;
-	for (uint64_t rest = row_ends; rest; rest &= rest - 1) {
-		pattern |= uint64_t(1) << std::popcount(boundaries & (Lowest(rest) - 1));
-	}
-	const uint64_t wrong = (pattern ^ expected[phase]) & (count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1);
-#endif
-	if (wrong) {
-		return false;
-	}
-	next_phase = pattern ? count + std::countl_zero(pattern) - 64 : phase + count;
-	return next_phase < columns;
-}
 
-inline void FlagFields(uint64_t specials, uint64_t boundaries, uint64_t &pending, uint32_t *block_ends) {
-	uint64_t flagged = 0;
-	if (pending && boundaries) {
-		flagged |= Lowest(boundaries);
-	}
-	for (uint64_t rest = specials; rest; rest &= rest - 1) {
-		const uint64_t above = boundaries & AtOrAbove(Lowest(rest));
-		if (!above) {
-			break;
+	struct QuoteScan {
+		void Note(const CsvVector &vector, char quote, uint64_t *masks, idx_t block) {
+			found.MergeEqual(vector, quote);
 		}
-		flagged |= Lowest(above);
+		bool Any() const {
+			return found.Any();
+		}
+		void Load(const char *batch, idx_t blocks, char quote, uint64_t *masks) {
+			count = 0;
+			for (idx_t block = 0; block < blocks; block++) {
+				const uint64_t mask = CsvVector(batch + block * CSV_BLOCK_BYTES).Equal(quote);
+				masks[block] = mask;
+				quoted[count] = static_cast<uint8_t>(block);
+				count += mask != 0;
+			}
+		}
+		idx_t Fix(uint64_t *terms, uint64_t *delims, uint64_t *quotes, idx_t blocks, uint64_t in_quotes,
+		          uint64_t after_closer, uint64_t after_term, uint64_t after_delimiter, uint64_t &carries) const {
+			uint64_t carry = in_quotes;
+			uint64_t closer = after_closer;
+			carries = 0;
+			idx_t next = 0;
+			for (idx_t k = 0; k <= count; k++) {
+				const idx_t block = k < count ? quoted[k] : blocks;
+				if ((carry | closer) && next < block) {
+					if (carry) {
+						for (idx_t inside = next; inside < block; inside++) {
+							terms[inside] = 0;
+							delims[inside] = 0;
+						}
+						carries |= BitsBelow(block) & ~BitsBelow(next);
+					} else if (!((terms[next] | delims[next]) & 1)) {
+						return next;
+					} else {
+						closer = 0;
+					}
+				}
+				if (block == blocks) {
+					break;
+				}
+				const uint64_t line_feed = terms[block];
+				const uint64_t delimiter = delims[block];
+				const auto masks = QuotedMasks(quotes[block], line_feed, delimiter, carry,
+				                               block ? delims[block - 1] >> (CSV_BLOCK_BYTES - 1) : after_delimiter,
+				                               block ? terms[block - 1] >> (CSV_BLOCK_BYTES - 1) : after_term);
+				if (MisplacedQuotes(masks, line_feed | delimiter, closer)) {
+					return block;
+				}
+				terms[block] = masks.terms;
+				delims[block] = masks.delims;
+				carries |= carry << block;
+				carry = masks.in >> (CSV_BLOCK_BYTES - 1);
+				closer = masks.closers >> (CSV_BLOCK_BYTES - 1);
+				next = block + 1;
+			}
+			return blocks;
+		}
+
+		CsvVector found;
+		uint8_t quoted[ROW_RUN_BATCH];
+		idx_t count = 0;
+	};
+};
+
+std::atomic<bool> portable_runs {false};
+
+template <bool EXTRACT, bool STRICT_ROWS, bool QUOTES, bool ESCAPE>
+void RunBlocks(const RowRunArgs &args, RowRunState &state) {
+#ifdef DUCKDB_ROW_RUN_AVX512
+	if (!portable_runs.load(std::memory_order_relaxed) && RowRunAvx512Supported()) {
+		RowRunAvx512<EXTRACT, STRICT_ROWS, QUOTES, ESCAPE>(args, state);
+		return;
 	}
-	if (boundaries) {
-		const uint64_t top = Highest(boundaries);
-		pending = (specials & ~(top | (top - 1))) != 0;
+#endif
+	RowRunBlocks<GenericRunSimd, EXTRACT, STRICT_ROWS, QUOTES, ESCAPE>(args, state);
+}
+
+template <bool EXTRACT, bool STRICT_ROWS>
+void RunBlocks(bool quotes, bool escape, const RowRunArgs &args, RowRunState &state) {
+	if (quotes) {
+		RunBlocks<EXTRACT, STRICT_ROWS, true, false>(args, state);
+	} else if (!STRICT_ROWS && escape) {
+		RunBlocks<EXTRACT, false, false, true>(args, state);
 	} else {
-		pending = pending || specials != 0;
-	}
-	for (; flagged; flagged &= flagged - 1) {
-		block_ends[std::popcount(boundaries & (Lowest(flagged) - 1))] |= ROW_FIELD_FLAG;
+		RunBlocks<EXTRACT, STRICT_ROWS, false, false>(args, state);
 	}
 }
 
 } // namespace
+
+#ifdef DUCKDB_ROW_RUN_AVX512
+bool RowRunAvx512Supported() {
+	static const bool supported = [] {
+		__builtin_cpu_init();
+		return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+		       __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") &&
+		       __builtin_cpu_supports("avx512vbmi2") && __builtin_cpu_supports("avx512vpopcntdq") &&
+		       __builtin_cpu_supports("vpclmulqdq") && __builtin_cpu_supports("pclmul") &&
+		       __builtin_cpu_supports("bmi2");
+	}();
+	return supported;
+}
+#endif
+
+void RowLexer::UsePortableRuns(bool portable) {
+	portable_runs.store(portable, std::memory_order_relaxed);
+}
 
 RowDialect RowDialect::DuckDB(const CsvGrammar &grammar) {
 	RowDialect result;
@@ -450,221 +475,85 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		if constexpr (!SHAPE) {
 			if (!(in_quotes | after_closer | after_opener | pending_flag)) {
 				D_ASSERT(!d.comment && (!escape || !d.duckdb));
-				const char quote_byte = d.quote ? d.quote : d.backslash ? d.escape : '\r';
 				const bool distinct_escape = !d.duckdb && d.quote && d.escape && d.escape != d.quote;
-				const auto special = [&]<bool STRICT_ROWS> [[gnu::always_inline]] (const CsvVector &vector) {
-					return !STRICT_ROWS && distinct_escape ? vector.ContainsAny('\r', quote_byte, d.escape)
-					                                       : vector.ContainsAny('\r', quote_byte);
-				};
-				const idx_t run_start = pos;
-				bool need_first_term = cursor.first_term == DConstants::INVALID_INDEX;
-				idx_t last_term = DConstants::INVALID_INDEX;
-				const bool merge_lines = d.merge_terms && !d.empty_lines;
-				const auto next_phase_of = [&] [[gnu::always_inline]] (uint64_t boundaries, uint64_t row_ends,
-				                                                       idx_t & next_phase) {
-					return NextPhase(expected, columns, phase, boundaries, row_ends, next_phase);
-				};
-				const auto plain_masks = [&]<bool STRICT_ROWS> [[gnu::always_inline]] (
-				    uint64_t terms, uint64_t delims, uint64_t before_term, uint64_t before_delimiter) {
-					PlainBlockMasks masks;
-					masks.after_terms = (terms << 1) | before_term;
-					const uint64_t merged = STRICT_ROWS || merge_lines ? masks.after_terms : 0;
-					masks.row_ends = terms & ~merged;
-					masks.line_ends =
-					    !STRICT_ROWS && d.empty_lines ? masks.row_ends & ~masks.after_terms : masks.row_ends;
-					masks.row_starts = masks.after_terms & ~(terms & merged);
-					masks.boundaries = delims | masks.row_ends;
-					masks.field_bits = (delims << 1) | before_delimiter | masks.row_starts;
-					return masks;
-				};
-				const auto write_block = [&] [[gnu::always_inline]] (const PlainBlockMasks &masks, idx_t block_pos) {
-					if constexpr (EXTRACT) {
-						const auto offset = static_cast<uint32_t>(block_pos - anchor);
-						rows_out = WritePositions<4>(masks.row_starts, offset, rows_out);
-						ends_out = WritePositions<8>(masks.boundaries, offset, ends_out);
-						open_rows += std::popcount(masks.row_starts);
-						open_rows -= std::popcount(masks.row_ends);
-					}
-				};
-				const auto advance_block = [&] [[gnu::always_inline]] (uint64_t terms, uint64_t delims,
-				                                                       const PlainBlockMasks &masks) {
-					rows += std::popcount(masks.row_ends);
-					lines += std::popcount(terms);
-					after_delimiter = delims >> (CSV_BLOCK_BYTES - 1);
-					after_term = terms >> (CSV_BLOCK_BYTES - 1);
-					pos += CSV_BLOCK_BYTES;
-				};
-				const auto plain_block = [&]<bool STEADY, bool STRICT_ROWS> [[gnu::always_inline]] (uint64_t terms,
-				                                                                                    uint64_t delims) {
-					const auto masks =
-					    plain_masks.template operator()<STRICT_ROWS>(terms, delims, after_term, after_delimiter);
-					const bool block_settled = settles(settled);
-					idx_t next_phase = phase;
-					if ((STRICT_ROWS || check_arity) && masks.boundaries &&
-					    !next_phase_of(masks.boundaries, masks.row_ends, next_phase)) {
-						return false;
-					}
-					const idx_t reach =
-					    masks.line_ends ? pos + std::countr_zero(masks.line_ends) : pos + CSV_BLOCK_BYTES;
-					if (STEADY ? reach - last_row_end > max_line_size : too_long(reach, block_settled)) {
-						return false;
-					}
-					settled = block_settled;
-					phase = next_phase;
-					write_block(masks, pos);
-					if (STRICT_ROWS || track_fields) {
-						if (masks.field_bits) {
-							field_start = pos + 63 - std::countl_zero(masks.field_bits);
-						}
-						if ((delims | terms) >> (CSV_BLOCK_BYTES - 1)) {
-							field_start = pos + CSV_BLOCK_BYTES;
-						}
-					}
-					if (masks.line_ends) {
-						if (!STEADY && last_row_end == DConstants::INVALID_INDEX) {
-							cursor.first_row_end = reach;
-						}
-						last_row_end = pos + 63 - std::countl_zero(masks.line_ends);
-					}
-					if (terms) {
-						last_term = pos + 63 - std::countl_zero(terms);
-						if (!STEADY && need_first_term) {
-							need_first_term = false;
-							cursor.first_term = pos + std::countr_zero(terms);
-							cursor.first_boundary = cursor.first_term + 1;
-						}
-					}
-					advance_block(terms, delims, masks);
-					return true;
-				};
-				bool running = true;
-				while (running && pos + CSV_BLOCK_BYTES <= end &&
-				       !(last_row_end != DConstants::INVALID_INDEX && !need_first_term)) {
-					const char *block = data + (pos - base);
-					__builtin_prefetch(block + PREFETCH_BYTES);
-					const CsvVector vector(block);
-					const bool high = vector.HasNonAscii();
-					running =
-					    !special.template operator()<false>(vector) &&
-					    plain_block.template operator()<false, false>(vector.Equal('\n'), vector.Equal(d.delimiter));
-					non_ascii |= running && high;
-				}
-				const char delimiter = d.delimiter;
-				const auto steady_run = [&]<bool STRICT_ROWS> [[gnu::always_inline]] () {
-					uint64_t term_masks[PLAIN_BATCH_BLOCKS];
-					uint64_t delim_masks[PLAIN_BATCH_BLOCKS];
-					while (running && pos + CSV_BLOCK_BYTES <= end) {
-						const idx_t blocks = MinValue<idx_t>(PLAIN_BATCH_BLOCKS, (end - pos) / CSV_BLOCK_BYTES);
-						const char *batch = data + (pos - base);
-						idx_t classified = 0;
-						CsvVector seen;
-						for (; classified < blocks; classified++) {
-							const char *block = batch + classified * CSV_BLOCK_BYTES;
-							__builtin_prefetch(block + PREFETCH_BYTES);
-							const CsvVector vector(block);
-							if (special.template operator()<STRICT_ROWS>(vector)) {
-								break;
-							}
-							term_masks[classified] = vector.Equal('\n');
-							delim_masks[classified] = vector.Equal(delimiter);
-							seen.Merge(vector);
-						}
-						running = classified == blocks;
-						idx_t first_high = blocks;
-						if (seen.HasNonAscii()) {
-							for (first_high = 0; !CsvVector(batch + first_high * CSV_BLOCK_BYTES).HasNonAscii();
-							     first_high++) {
-							}
-						}
-						idx_t consumed = 0;
-						if (pos + classified * CSV_BLOCK_BYTES - last_row_end > max_line_size) {
-							while (consumed < classified && plain_block.template operator()<true, STRICT_ROWS>(
-							                                    term_masks[consumed], delim_masks[consumed])) {
-								consumed++;
-							}
-						} else {
-							const idx_t batch_pos = pos;
-							const uint64_t batch_after_term = after_term;
-							const uint64_t batch_after_delimiter = after_delimiter;
-							const uint64_t *const batch_expected = expected;
-							const idx_t batch_columns = columns;
-							idx_t batch_phase = phase;
-							uint64_t before_term = after_term;
-							uint64_t before_delimiter = after_delimiter;
-							idx_t batch_rows = 0;
-							idx_t batch_lines = 0;
-							for (; consumed < classified; consumed++) {
-								const uint64_t terms = term_masks[consumed];
-								const uint64_t delims = delim_masks[consumed];
-								const auto masks = plain_masks.template operator()<STRICT_ROWS>(
-								    terms, delims, before_term, before_delimiter);
-								idx_t next_phase = batch_phase;
-								if ((STRICT_ROWS || check_arity) && masks.boundaries &&
-								    !NextPhase(batch_expected, batch_columns, batch_phase, masks.boundaries,
-								               masks.row_ends, next_phase)) {
-									break;
-								}
-								batch_phase = next_phase;
-								write_block(masks, batch_pos + consumed * CSV_BLOCK_BYTES);
-								batch_rows += std::popcount(masks.row_ends);
-								batch_lines += std::popcount(terms);
-								before_term = terms >> (CSV_BLOCK_BYTES - 1);
-								before_delimiter = delims >> (CSV_BLOCK_BYTES - 1);
-							}
-							phase = batch_phase;
-							rows += batch_rows;
-							lines += batch_lines;
-							after_term = before_term;
-							after_delimiter = before_delimiter;
-							pos = batch_pos + consumed * CSV_BLOCK_BYTES;
-							bool need_row_end = true;
-							bool need_term = true;
-							bool need_field = STRICT_ROWS || track_fields;
-							if (need_field && consumed &&
-							    ((delim_masks[consumed - 1] | term_masks[consumed - 1]) >> (CSV_BLOCK_BYTES - 1))) {
-								field_start = pos;
-								need_field = false;
-							}
-							for (idx_t i = consumed; i-- > 0 && (need_row_end || need_term || need_field);) {
-								const uint64_t terms = term_masks[i];
-								const auto masks = plain_masks.template operator()<STRICT_ROWS>(
-								    terms, delim_masks[i],
-								    i ? term_masks[i - 1] >> (CSV_BLOCK_BYTES - 1) : batch_after_term,
-								    i ? delim_masks[i - 1] >> (CSV_BLOCK_BYTES - 1) : batch_after_delimiter);
-								const idx_t block_last = batch_pos + i * CSV_BLOCK_BYTES + 63;
-								if (need_row_end && masks.line_ends) {
-									last_row_end = block_last - std::countl_zero(masks.line_ends);
-									need_row_end = false;
-								}
-								if (need_term && terms) {
-									last_term = block_last - std::countl_zero(terms);
-									need_term = false;
-								}
-								if (need_field && masks.field_bits) {
-									field_start = block_last - std::countl_zero(masks.field_bits);
-									need_field = false;
-								}
-							}
-						}
-						settled = settled || (settle_length && no_quoted_newline && pos - origin > max_line_size);
-						non_ascii |= first_high < consumed;
-						running = running && consumed == classified;
-					}
-				};
-				if (check_arity && track_fields && merge_lines && !distinct_escape) {
-					steady_run.template operator()<true>();
+				RowRunArgs args;
+				args.data = data;
+				args.base = base;
+				args.end = end;
+				args.expected = expected;
+				args.columns = columns;
+				args.max_line_size = max_line_size;
+				args.origin = origin;
+				args.anchor = anchor;
+				args.delimiter = d.delimiter;
+				args.quote = d.quote;
+				args.stop = d.quote ? d.quote : d.backslash ? d.escape : '\r';
+				args.escape = d.escape;
+				args.duckdb = d.duckdb;
+				args.settle_length = settle_length;
+				args.no_quoted_newline = no_quoted_newline;
+				args.check_arity = check_arity;
+				args.track_fields = track_fields;
+				args.merge_lines = d.merge_terms && !d.empty_lines;
+				args.empty_lines = d.empty_lines;
+				RowRunState run;
+				run.pos = pos;
+				run.phase = phase;
+				run.rows = rows;
+				run.lines = lines;
+				run.open_rows = open_rows;
+				run.last_row_end = last_row_end;
+				run.first_row_end = cursor.first_row_end;
+				run.last_term = DConstants::INVALID_INDEX;
+				run.first_term = cursor.first_term;
+				run.field_start = field_start;
+				run.after_term = after_term;
+				run.after_delimiter = after_delimiter;
+				run.in_quotes = in_quotes;
+				run.after_closer = after_closer;
+				run.after_opener = after_opener;
+				run.pending_flag = pending_flag;
+				run.start_space = start_space;
+				run.non_ascii = non_ascii;
+				run.rows_out = rows_out;
+				run.ends_out = ends_out;
+				run.settled = settled;
+				run.quotes = quotes;
+				run.ever_quoted = ever_quoted;
+				const bool quotes_inline = d.duckdb && d.quote;
+				if (check_arity && track_fields && args.merge_lines && !distinct_escape) {
+					RunBlocks<EXTRACT, true>(quotes_inline, distinct_escape, args, run);
 				} else {
-					steady_run.template operator()<false>();
+					RunBlocks<EXTRACT, false>(quotes_inline, distinct_escape, args, run);
 				}
-				if (pos != run_start) {
-					const char *last_block = data + (pos - CSV_BLOCK_BYTES - base);
-					const char before_last = last_block[CSV_BLOCK_BYTES - 2];
-					start_space = d.duckdb && (before_last == '\n' || before_last == d.delimiter) &&
-					              last_block[CSV_BLOCK_BYTES - 1] == ' ';
-					if (last_term != DConstants::INVALID_INDEX) {
-						cursor.last_term = last_term;
-						cursor.last_term_cr = false;
-					}
+				pos = run.pos;
+				phase = run.phase;
+				rows = run.rows;
+				lines = run.lines;
+				open_rows = run.open_rows;
+				last_row_end = run.last_row_end;
+				field_start = run.field_start;
+				after_term = run.after_term;
+				after_delimiter = run.after_delimiter;
+				in_quotes = run.in_quotes;
+				after_closer = run.after_closer;
+				after_opener = run.after_opener;
+				pending_flag = run.pending_flag;
+				start_space = run.start_space;
+				non_ascii = run.non_ascii;
+				rows_out = run.rows_out;
+				ends_out = run.ends_out;
+				settled = run.settled;
+				quotes = run.quotes;
+				ever_quoted = run.ever_quoted;
+				cursor.first_row_end = run.first_row_end;
+				if (run.first_term != cursor.first_term) {
+					cursor.first_term = run.first_term;
+					cursor.first_boundary = run.first_term + 1;
+				}
+				if (run.last_term != DConstants::INVALID_INDEX) {
+					cursor.last_term = run.last_term;
+					cursor.last_term_cr = false;
 				}
 				if (pos + CSV_BLOCK_BYTES > end) {
 					break;

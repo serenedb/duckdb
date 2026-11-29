@@ -1163,6 +1163,43 @@ string LongFieldInput(std::mt19937_64 &rng, const FuzzDialect &dialect) {
 	return input;
 }
 
+string WideRowInput(std::mt19937_64 &rng, const FuzzDialect &dialect) {
+	const string plain = "ab1. -x";
+	const idx_t rarity = 50 + rng() % 1000;
+	const auto rare = [&]() {
+		return rng() % rarity == 0;
+	};
+	const idx_t width = CSV_BLOCK_BYTES / dialect.columns + 2;
+	string input;
+	const idx_t rows = 100 + rng() % 400;
+	for (idx_t row = 0; row < rows; row++) {
+		if (rare()) {
+			input += "\n";
+		}
+		const idx_t row_columns = rare() ? 1 + rng() % (dialect.columns + 2) : dialect.columns;
+		for (idx_t column = 0; column < row_columns; column++) {
+			if (column > 0) {
+				input += dialect.delimiter;
+			}
+			string token;
+			const idx_t length = rare() ? rng() % 4 : width + rng() % width;
+			for (idx_t i = 0; i < length; i++) {
+				token += plain[rng() % plain.size()];
+			}
+			if (dialect.quote && rng() % 4 == 0) {
+				const string specials[] = {"\n", dialect.delimiter, string(2, dialect.quote)};
+				if (rare()) {
+					token.insert(rng() % (token.size() + 1), specials[rng() % 3]);
+				}
+				token = dialect.quote + token + dialect.quote;
+			}
+			input += token;
+		}
+		input += rare() ? "\r\n" : "\n";
+	}
+	return input;
+}
+
 struct SplitResult {
 	vector<string> rows;
 	idx_t lines = 0;
@@ -1580,9 +1617,19 @@ string CountMismatch(const ReferenceGrammar &grammar, const string &input, std::
 	return mismatch;
 }
 
+struct PortableRuns {
+	explicit PortableRuns(bool portable) {
+		RowLexer::UsePortableRuns(portable);
+	}
+	~PortableRuns() {
+		RowLexer::UsePortableRuns(false);
+	}
+};
+
 } // namespace
 
 TEST_CASE("CSV splitter, transfer and skip match the byte state machine", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	CSVReaderOptions options;
 	const char *seed = getenv("CSV_FUZZ_SEED");
 	const char *iterations = getenv("CSV_FUZZ_ITERATIONS");
@@ -1840,6 +1887,7 @@ string BlockAlignedInput(std::mt19937_64 &rng, const FuzzDialect &dialect, idx_t
 } // namespace
 
 TEST_CASE("Row counts of inputs that end at a block boundary match the byte state machine", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	CSVReaderOptions options;
 	std::mt19937_64 rng(20261122);
 	idx_t trailing_empty = 0;
@@ -1911,12 +1959,13 @@ TEST_CASE("Row counts of inputs that end at a block boundary match the byte stat
 	REQUIRE(trailing_empty > 0);
 }
 
-static void LexLikeTheByteStateMachine(string (*generate)(std::mt19937_64 &, const FuzzDialect &)) {
+static void LexLikeTheByteStateMachine(string (*generate)(std::mt19937_64 &, const FuzzDialect &),
+                                       idx_t max_piece_blocks = 16, idx_t share = 1) {
 	CSVReaderOptions options;
 	const char *seed = getenv("CSV_FUZZ_SEED");
 	const char *iterations = getenv("CSV_FUZZ_ITERATIONS");
 	std::mt19937_64 rng(seed ? std::stoull(seed) : 20261119);
-	const idx_t count = iterations ? std::stoull(iterations) / 10 : 10000;
+	const idx_t count = (iterations ? std::stoull(iterations) / 10 : 10000) / share;
 	idx_t accepted_count = 0;
 	idx_t counted = 0;
 	idx_t unsettled = 0;
@@ -1929,7 +1978,7 @@ static void LexLikeTheByteStateMachine(string (*generate)(std::mt19937_64 &, con
 		const auto input = generate(rng, dialect);
 		const idx_t max_line_sizes[] = {64, 1000, 1 << 20};
 		const idx_t max_line_size = max_line_sizes[rng() % 3];
-		const idx_t piece_blocks = 1 + rng() % 16;
+		const idx_t piece_blocks = 1 + rng() % max_piece_blocks;
 		const bool pad_rows = rng() % 2;
 		const auto fail = [&](const string &what, const string &text, const string &mismatch) {
 			if (const char *dump = getenv("CSV_FUZZ_DUMP")) {
@@ -1989,11 +2038,44 @@ static void LexLikeTheByteStateMachine(string (*generate)(std::mt19937_64 &, con
 }
 
 TEST_CASE("Row lexer reads long regular inputs like the byte state machine", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	LexLikeTheByteStateMachine(BlockInput);
 }
 
 TEST_CASE("Row lexer reads quoted fields longer than a block like the byte state machine", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	LexLikeTheByteStateMachine(LongFieldInput);
+}
+
+TEST_CASE("Row lexer reads rows longer than a block in whole batches like the byte state machine", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
+	LexLikeTheByteStateMachine(WideRowInput, 256, 5);
+}
+
+TEST_CASE("Line counts of rows longer than a block match on both run kernels", "[csv]") {
+	std::mt19937_64 rng(20261129);
+	idx_t compared = 0;
+	for (idx_t iteration = 0; iteration < 300; iteration++) {
+		const auto dialect = BlockDialect(rng);
+		CSVReaderOptions options;
+		CSVStateMachineOptions machine_options(dialect.delimiter, dialect.quote, dialect.escape, dialect.comment,
+		                                       dialect.new_line, dialect.strict);
+		CSVStateMachine machine(options, machine_options);
+		const auto grammar = MakeReferenceGrammar(machine);
+		const auto input = WideRowInput(rng, dialect);
+		const RowLexer lexer(LeanDialect(grammar, dialect.columns), dialect.columns, 1 << 20, true);
+		idx_t lines[2];
+		for (const bool portable : {false, true}) {
+			const PortableRuns runs(portable);
+			lines[portable] = lexer.CountLines(input.data(), 0, 0, input.size());
+		}
+		if (lines[0] != lines[1]) {
+			FAIL("line counts differ: " + to_string(lines[0]) + " != " + to_string(lines[1]) + " " +
+			     Describe(dialect, input));
+		}
+		compared++;
+	}
+	REQUIRE(compared == 300);
 }
 
 static void SplitLikeThePostgresRules(string (*generate)(std::mt19937_64 &, const RowDialect &)) {
@@ -2106,10 +2188,12 @@ static void SplitLikeThePostgresRules(string (*generate)(std::mt19937_64 &, cons
 }
 
 TEST_CASE("Row lexer splits PostgreSQL csv and text like the scalar rules", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	SplitLikeThePostgresRules(PostgresInput);
 }
 
 TEST_CASE("Row lexer splits PostgreSQL fields longer than a block like the scalar rules", "[csv]") {
+	const PortableRuns runs(GENERATE(false, true));
 	SplitLikeThePostgresRules(PostgresLongFieldInput);
 }
 
