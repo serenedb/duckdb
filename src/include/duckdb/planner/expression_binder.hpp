@@ -10,7 +10,6 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/optional.hpp"
-#include "duckdb/common/stack_checker.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/expression/lambdaref_expression.hpp"
@@ -92,8 +91,6 @@ struct BindResult {
 };
 
 class ExpressionBinder {
-	friend class StackChecker<ExpressionBinder>;
-
 public:
 	ExpressionBinder(Binder &binder, ClientContext &context);
 	virtual ~ExpressionBinder();
@@ -263,9 +260,6 @@ public:
 	//! Returns true if the function name is an alias for the UNNEST function
 	static bool IsUnnestFunction(const Identifier &function_name);
 
-	//! Continues the expression depth of the binder this one binds a nested expression for
-	void ContinueStackDepth(const ExpressionBinder &parent);
-
 	//! While set, scalar subqueries bound by this binder are lowered with an exposed error flag, which
 	//! the TRY subquery lowering of the enclosing select node consumes
 	void SetTransportTryErrors(bool transport) {
@@ -273,12 +267,6 @@ public:
 	}
 
 private:
-	//! Current stack depth
-	idx_t stack_depth = DConstants::INVALID_INDEX;
-
-	void InitializeStackCheck();
-	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
-
 protected:
 	BindResult BindExpression(BetweenExpression &expr, idx_t depth);
 	BindResult BindExpression(CaseExpression &expr, idx_t depth);

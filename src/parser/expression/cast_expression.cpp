@@ -3,6 +3,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
@@ -28,6 +29,7 @@ void CastExpression::SetTargetType(unique_ptr<TypeExpression> target) {
 }
 
 string CastExpression::ToString() const {
+	StackDepth::Check();
 	return ToString<CastExpression, ParsedExpression>(*this);
 }
 

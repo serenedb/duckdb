@@ -1,6 +1,7 @@
 #include "duckdb/parser/expression/between_expression.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,7 @@ BetweenExpression::BetweenExpression() : BetweenExpression(nullptr, nullptr, nul
 }
 
 string BetweenExpression::ToString() const {
+	StackDepth::Check();
 	return ToString<ParsedExpression>(Input(), LowerBound(), UpperBound());
 }
 

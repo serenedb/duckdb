@@ -1,6 +1,7 @@
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/expression_util.hpp"
 
 namespace duckdb {
@@ -73,6 +74,7 @@ bool MatchRecognizeConfig::Equals(const MatchRecognizeConfig &other) const {
 // Table reference
 //===--------------------------------------------------------------------===//
 string MatchRecognizeRef::ToString() const {
+	StackDepth::Check();
 	string result = input->ToString();
 	result += " MATCH_RECOGNIZE(";
 	if (!config->partition_expressions.empty()) {
@@ -172,6 +174,7 @@ bool MatchRecognizeRef::Equals(const TableRef &other_p) const {
 }
 
 unique_ptr<TableRef> MatchRecognizeRef::Copy() {
+	StackDepth::Check();
 	auto copy = make_uniq<MatchRecognizeRef>(input->Copy(), config->Copy());
 	copy->column_name_alias = column_name_alias;
 	CopyProperties(*copy);

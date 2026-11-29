@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/filter_pullup.hpp"
 
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -63,6 +64,7 @@ static bool NeedsEarlyJoinKeys(LogicalOperator &op) {
 }
 
 unique_ptr<LogicalOperator> FilterPullup::Rewrite(unique_ptr<LogicalOperator> op) {
+	StackDepth::Check();
 	if (op->HasProjectionMap()) {
 		return FinishPullup(std::move(op));
 	}

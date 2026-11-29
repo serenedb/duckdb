@@ -1,11 +1,9 @@
 #include "catch.hpp"
 #include "duckdb/common/enums/lambda_syntax.hpp"
-#include "duckdb/common/enums/allow_parser_override.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/common/enums/table_function_identifier_conversion.hpp"
 #include "duckdb/common/enums/show_behavior.hpp"
 #include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
-#include "duckdb/parser/peg/dialect_extension.hpp"
 #include "test_helpers.hpp"
 
 #include <iostream>
@@ -75,7 +73,6 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"table_function_identifier_conversion",
 	     {EnumUtil::ToString(TableFunctionIdentifierConversion::DISABLE_IMPLICIT_STRING)}},
 	    {"dialect_compatibility_mode", {EnumUtil::ToString(DialectCompatibilityMode::SPARK)}},
-	    {"allow_parser_override_extension", {EnumUtil::ToString(AllowParserOverride::FALLBACK_OVERRIDE)}},
 	    {"profiling_coverage", {EnumUtil::ToString(ProfilingCoverage::ALL)}},
 	    {"show_behavior", {EnumUtil::ToString(ShowBehaviorType::TABLE)}},
 	    {"implicit_lateral_subqueries", {EnumUtil::ToString(ImplicitLateralSubqueries::ERROR)}},
@@ -97,7 +94,6 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"extension_directory", {"test"}},
 	    {"extension_repository_directory", {"test"}},
 	    {"extension_directories", {"[test]"}},
-	    {"max_expression_depth", {50}},
 	    {"write_buffer_row_group_memory_limit", {"4.0 GiB"}},
 	    {"max_memory", {"4.0 GiB"}},
 	    {"max_temp_directory_size", {"10.0 GiB"}},
@@ -185,7 +181,6 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 bool OptionIsExcludedFromTest(const string &name) {
 	static unordered_set<string> excluded_options = {
 	    "access_mode",
-	    "active_grammar_extensions",
 	    "allow_community_extensions",   // cant change this while db is running
 	    "allow_extension_repositories", // can only be tightened at runtime, cannot be freely reset
 	                                    // is on
@@ -193,10 +188,8 @@ bool OptionIsExcludedFromTest(const string &name) {
 	    "allow_unsigned_extensions",    // cant change this while db is running
 	    "allowed_configs",
 	    "allowed_directories",
-	    "default_grammar_extensions", // non-empty values require a registered grammar extension
 	    "allowed_paths",
 	    "buffer_manager_track_eviction_timestamps", // cant change this while db is running
-	    "current_dialect",
 	    "custom_user_agent",
 	    "debug_delta_only_variant_encoding_enabled",
 	    "debug_verification_mode",

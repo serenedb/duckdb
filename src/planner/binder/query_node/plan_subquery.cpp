@@ -31,6 +31,7 @@
 #include "duckdb/planner/subquery/flatten_dependent_join.hpp"
 #include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
 #include "duckdb/planner/subquery/recursive_dependent_join_planner.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
@@ -1070,6 +1071,7 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 }
 
 BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<LogicalOperator> &op_ptr) {
+	StackDepth::Check();
 	needs_planning.erase(*op_ptr);
 	PlanJoinChildFilters(*op_ptr);
 	if (op_ptr->type == LogicalOperatorType::LOGICAL_ANY_JOIN &&
@@ -1287,7 +1289,6 @@ unique_ptr<Expression> Binder::PlanSubquery(BoundSubqueryExpression &expr, uniqu
 	if (expr.RethrowsTryErrors()) {
 		result_expression = CreateTryErrorRethrow(*this, std::move(result_expression));
 	}
-	IncreaseDepth();
 	return result_expression;
 }
 

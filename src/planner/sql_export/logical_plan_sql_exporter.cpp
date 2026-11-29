@@ -1,4 +1,5 @@
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/logical_plan_sql_exporter.hpp"
@@ -173,6 +174,7 @@ LogicalPlanSQLExportContext::FindSource(const LogicalOperator &op) const {
 
 LogicalPlanSQLExportResult LogicalPlanSQLExportContext::Export(LogicalOperator &op,
                                                                const LogicalPlanVerificationPath &path) {
+	StackDepth::Check();
 	if (auto source = FindSource(op)) {
 		auto read = CreateNamedSource(source->name, source->relation.fields);
 		source_reads.insert(*read->from_table);

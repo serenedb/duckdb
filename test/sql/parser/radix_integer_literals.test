@@ -1,0 +1,57 @@
+# name: test/sql/parser/radix_integer_literals.test
+# description: Hex and binary integer literals are integers, also negated and after a restart
+# group: [parser]
+
+load {TEST_DIR}/radix_integer_literals.db
+
+query IIIIII
+SELECT 0x1F, 0X1e, 0b101, 0B11 + 0x10, -0xFF, 0xFFFFFFFFFFFFFFFF
+----
+31	30	5	19	-255	18446744073709551615
+
+query III
+SELECT typeof(0x1e), typeof(-0b1), typeof(0xFFFFFFFF)
+----
+INTEGER	INTEGER	BIGINT
+
+query IIIII
+SELECT 0xFF_FF, 0x_1_0, 0b1000_0001, 0x1E-1, 0xe+0B1
+----
+65535	16	129	29	15
+
+query I
+SELECT i FROM range(10) t(i) ORDER BY i LIMIT 0x2
+----
+0
+1
+
+statement error
+SELECT 0x
+----
+Could not convert string "0x" to an integer value
+
+statement error
+SELECT 0x100000000000000000000000000000000
+----
+Could not convert string "0x100000000000000000000000000000000" to an integer value
+
+statement ok
+CREATE TABLE t(i INTEGER DEFAULT 0xFE, j INTEGER DEFAULT -0b11)
+
+statement ok
+CREATE VIEW v AS SELECT 0x1E AS a
+
+restart
+
+statement ok
+INSERT INTO t DEFAULT VALUES
+
+query II
+SELECT * FROM t
+----
+254	-3
+
+query I
+SELECT a FROM v
+----
+30

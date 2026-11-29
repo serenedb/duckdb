@@ -37,19 +37,13 @@ struct PrecomputedTokenClass {
 };
 
 //! The token class of a token as emitted by the tokenizer (implemented in base_tokenizer.cpp)
-DUCKDB_API uint8_t ComputeMatcherTokenClass(TokenType type, const string &text);
+DUCKDB_API uint8_t ComputeMatcherTokenClass(TokenType type, std::string_view text);
 
-//! text, length and token_class are set together on construction: replace a token instead of editing its text
+//! text and token_class are set together on construction: replace a token instead of editing its text
 struct MatcherToken {
 	// NOLINTNEXTLINE: allow implicit conversion from text
-	MatcherToken(string text_p, idx_t offset_p, TokenType type_p, bool unterminated_p = false)
-	    : type(type_p), text(std::move(text_p)), offset(offset_p), unterminated(unterminated_p) {
-		length = text.length();
-		token_class = ComputeMatcherTokenClass(type, text);
-	}
-	//! Builds the text in place from a range of the input
-	MatcherToken(const char *data, idx_t size, idx_t offset_p, TokenType type_p, bool unterminated_p = false)
-	    : type(type_p), text(data, size), offset(offset_p), length(size), unterminated(unterminated_p) {
+	MatcherToken(std::string_view text_p, idx_t offset_p, TokenType type_p, bool unterminated_p = false)
+	    : text(text_p), offset(offset_p), type(type_p), unterminated(unterminated_p) {
 		if (type == TokenType::KEYWORD) {
 			token_class = MatcherTokenClass::WORD;
 		} else if (type == TokenType::IDENTIFIER) {
@@ -58,14 +52,13 @@ struct MatcherToken {
 			token_class = ComputeMatcherTokenClass(type, text);
 		}
 	}
-	MatcherToken(const char *data, idx_t size, idx_t offset_p, TokenType type_p, PrecomputedTokenClass token_class_p)
-	    : type(type_p), text(data, size), offset(offset_p), length(size), token_class(token_class_p.value) {
+	MatcherToken(std::string_view text_p, idx_t offset_p, TokenType type_p, PrecomputedTokenClass token_class_p)
+	    : text(text_p), offset(offset_p), type(type_p), token_class(token_class_p.value) {
 	}
 
-	TokenType type;
-	string text;
+	std::string_view text;
 	idx_t offset = 0;
-	idx_t length = 0;
+	TokenType type;
 	bool unterminated = false;
 	bool preceded_by_newline = false;
 	bool preceded_by_block_comment = false;

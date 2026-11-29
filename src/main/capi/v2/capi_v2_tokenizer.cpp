@@ -80,8 +80,8 @@ DUCKDB_V2_ERROR duckdb_v2_tokenize_sql(duckdb_v2_connection_handle conn, const c
 		auto *connection = Convert(conn);
 		duckdb::string input(Convert(sql, sql_length));
 		CleanExitTokenizerBehavior behavior(input);
-		auto grammar = duckdb::CompiledGrammar::Get(*connection->context);
-		const bool clean_exit = grammar->GetTokenizer().TokenizeInput(behavior);
+		auto &grammar = duckdb::CompiledGrammar::Get(*connection->context);
+		const bool clean_exit = grammar.GetTokenizer().TokenizeInput(behavior);
 		auto &raw_tokens = behavior.tokens;
 
 		auto wrapper = duckdb::make_uniq<TokenIteratorWrapperV2>();
@@ -93,7 +93,7 @@ DUCKDB_V2_ERROR duckdb_v2_tokenize_sql(duckdb_v2_connection_handle conn, const c
 			    token.type == duckdb::TokenType::END_OF_INPUT_AUTOCOMPLETE) {
 				continue;
 			}
-			wrapper->tokens.push_back({ConvertTokenType(token.type), token.offset, token.length});
+			wrapper->tokens.push_back({ConvertTokenType(token.type), token.offset, token.text.size()});
 			last_unterminated = token.unterminated;
 		}
 		// A trailing line comment is a dirty exit without the flag; an open string or quoted identifier is a clean
