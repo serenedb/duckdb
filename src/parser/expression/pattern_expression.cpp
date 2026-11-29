@@ -3,6 +3,7 @@
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
 
@@ -28,6 +29,7 @@ unique_ptr<ParsedExpression> PatternExpression::Deserialize(Deserializer &deseri
 // Concatenation
 //===--------------------------------------------------------------------===//
 string ConcatenationExpression::ToString() const {
+	StackDepth::Check();
 	// the parentheses keep a quantifier on the concatenation as a whole from binding to its last part
 	return "(" +
 	       StringUtil::Join(children, children.size(), " ",
@@ -44,6 +46,7 @@ bool ConcatenationExpression::Equals(const ParsedExpression &other_p) const {
 }
 
 unique_ptr<ParsedExpression> ConcatenationExpression::Copy() const {
+	StackDepth::Check();
 	vector<unique_ptr<ParsedExpression>> new_children;
 	new_children.reserve(children.size());
 	for (auto &child : children) {
@@ -96,6 +99,7 @@ string QuantifiedExpression::QuantifierString(optional_idx min_count, optional_i
 }
 
 string QuantifiedExpression::ToString() const {
+	StackDepth::Check();
 	auto inner = child->ToString();
 	if (child->GetExpressionType() == ExpressionType::QUANTIFIER) {
 		// two quantifiers written back to back would be read as a single token
@@ -118,6 +122,7 @@ bool QuantifiedExpression::Equals(const ParsedExpression &other_p) const {
 }
 
 unique_ptr<ParsedExpression> QuantifiedExpression::Copy() const {
+	StackDepth::Check();
 	auto copy = make_uniq<QuantifiedExpression>(child->Copy(), min_count, max_count, excluded, reluctant);
 	copy->CopyBase(*this);
 	return std::move(copy);
@@ -146,6 +151,7 @@ unique_ptr<ParsedExpression> QuantifiedExpression::Deserialize(Deserializer &des
 // Alternation
 //===--------------------------------------------------------------------===//
 string AlternationExpression::ToString() const {
+	StackDepth::Check();
 	// the parentheses keep a quantifier from binding to the right hand side alone, and the spaces keep
 	// the bar out of a neighbouring quantifier
 	return StringUtil::Format("(%s | %s)", child_left->ToString(), child_right->ToString());
@@ -161,6 +167,7 @@ bool AlternationExpression::Equals(const ParsedExpression &other_p) const {
 }
 
 unique_ptr<ParsedExpression> AlternationExpression::Copy() const {
+	StackDepth::Check();
 	auto copy = make_uniq<AlternationExpression>(child_left->Copy(), child_right->Copy());
 	copy->CopyBase(*this);
 	return std::move(copy);

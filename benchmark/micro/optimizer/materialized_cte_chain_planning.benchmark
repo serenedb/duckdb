@@ -7,7 +7,6 @@ group micro
 subgroup optimizer
 
 load
-SET max_expression_depth=10000;
 SET VARIABLE materialized_cte_chain_sql = (
     SELECT 'WITH c0 AS MATERIALIZED (SELECT 0::BIGINT AS k)' ||
         string_agg(format(', c{} AS MATERIALIZED (SELECT k+1 AS k FROM c{})', i, i-1), '' ORDER BY i) ||

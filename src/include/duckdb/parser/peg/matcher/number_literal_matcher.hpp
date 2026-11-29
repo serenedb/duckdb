@@ -20,9 +20,9 @@ public:
 		if (!token) {
 			return MatcherResult::Failure();
 		}
-		auto &token_text = token->text;
+		auto token_text = token->text;
 		auto start_offset = optional_idx(token->offset);
-		auto token_length = optional_idx(token->length);
+		auto token_length = optional_idx(token_text.size());
 		if (!MatchNumberLiteral(state)) {
 			return MatcherResult::Failure();
 		}
@@ -48,13 +48,16 @@ public:
 	}
 
 	//! Whether the matcher accepts the token text; the tokenizer uses this to classify number tokens
-	static bool IsNumberLiteral(const string &token_text) {
+	static bool IsNumberLiteral(std::string_view token_text) {
 		if (token_text.empty() || !Tokenizer::CharacterIsInitialNumber(token_text[0])) {
 			return false;
 		}
 		// A lone '.' is a dot operator, not a number literal (e.g., '?.method()' should not consume '.')
 		if (token_text.size() == 1 && token_text[0] == '.') {
 			return false;
+		}
+		if (token_text.size() >= 2 && token_text[0] == '0' && Tokenizer::CharacterIsIntegerPrefix(token_text[1])) {
+			return Tokenizer::PrefixedIntegerLength(token_text) == token_text.size();
 		}
 		bool scientific_notation = false;
 		bool has_dot = token_text[0] == '.';

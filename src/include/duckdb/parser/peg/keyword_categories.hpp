@@ -11,7 +11,7 @@
 
 namespace duckdb {
 
-//! Opaque, dialect-defined keyword category flags.
+//! The categories a keyword belongs to, as flags
 struct keyword_categories_t { // NOLINT
 private:
 	using UNDERLYING_TYPE = uint8_t;

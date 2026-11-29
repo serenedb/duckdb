@@ -138,6 +138,21 @@ TEST_CASE("ParseIterator: movable", "[api][parse_iterator]") {
 	REQUIRE_FALSE(moved.Peek());
 }
 
+TEST_CASE("ParseIterator: movable after stripping Unicode spaces", "[api][parse_iterator]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &ctx = *con.context;
+
+	ParseIterator it(ctx, "SELECT\xC2\xA0"
+	                      "1;");
+	ParseIterator moved(std::move(it));
+	REQUIRE(moved.Peek());
+	auto statement = moved.GetStatement();
+	REQUIRE(statement);
+	REQUIRE(statement->query == "SELECT  1;");
+	REQUIRE_FALSE(moved.Peek());
+}
+
 TEST_CASE("ParseIterator: separators are skipped, no trailing separator needed", "[api][parse_iterator]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -379,4 +394,16 @@ TEST_CASE("StatementIterator: a statement the engine expands is yielded as writt
 	REQUIRE(stmts[4]->type == StatementType::MULTI_STATEMENT);
 	REQUIRE(stmts[5]->type == StatementType::TRANSACTION_STATEMENT);
 	REQUIRE(stmts[1]->query == " ALTER TABLE t ADD COLUMN r DOUBLE DEFAULT random();");
+}
+
+TEST_CASE("Parser: a moved parser keeps its statements and parses on", "[api][parser]") {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery("SELECT 6; SELECT 7");
+
+	Parser moved(std::move(parser));
+	REQUIRE(moved.statements.size() == 2);
+	REQUIRE(moved.statements[1]->ToString() == "SELECT 7");
+
+	moved.ParseQuery("SELECT 67");
+	REQUIRE(moved.statements.size() == 3);
 }

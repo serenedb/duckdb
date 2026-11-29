@@ -73,6 +73,11 @@ SELECT e'\n' = chr(10);
 true
 
 query I
+SELECT e'\v' = chr(11);
+----
+true
+
+query I
 SELECT e'\1012' = 'A2';
 ----
 true

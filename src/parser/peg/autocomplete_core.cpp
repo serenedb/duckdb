@@ -164,7 +164,7 @@ bool ReplaceUnicodeSpaces(const string &query, string &new_query, const vector<U
 
 class AutoCompleteTokenizerBehavior : public TokenizerBehavior {
 public:
-	AutoCompleteTokenizerBehavior(const string &sql, vector<MatcherSuggestion> &suggestions_p)
+	AutoCompleteTokenizerBehavior(std::string_view sql, vector<MatcherSuggestion> &suggestions_p)
 	    : TokenizerBehavior(sql), suggestions(suggestions_p) {
 		last_pos = 0;
 	}
@@ -173,15 +173,15 @@ public:
 		return TokenType::END_OF_INPUT_AUTOCOMPLETE;
 	}
 
-	void OnLastToken(const Tokenizer &, TokenizeState state, string last_word_p, idx_t last_pos_p) override {
+	void OnLastToken(const Tokenizer &, TokenizeState state, std::string_view last_word_p, idx_t last_pos_p) override {
 		if (Tokenizer::TokenizeStateToType(state) == TokenType::STRING_LITERAL) {
 			suggestions.emplace_back(SuggestionState::SUGGEST_FILE_NAME);
 		}
 		if (StringUtil::StartsWith(last_word_p, "'")) {
-			last_word_p = last_word_p.substr(1, last_word_p.size() - 1);
+			last_word_p.remove_prefix(1);
 			last_pos_p += 1;
 		}
-		last_word = std::move(last_word_p);
+		last_word.assign(last_word_p);
 		last_pos = last_pos_p;
 	}
 
@@ -197,15 +197,14 @@ public:
 vector<AutoCompleteSuggestion> GenerateAutoCompleteSuggestions(AutoCompleteCatalogProvider &provider, const string &sql,
                                                                AutoCompleteParameters &parameters) {
 	// tokenize the input
-	auto compiled_grammar = provider.GetCompiledGrammar();
+	auto &compiled_grammar = provider.GetCompiledGrammar();
 	vector<MatcherSuggestion> suggestions;
 	ParseResultAllocator parse_allocator;
 	idx_t max_token_index = 0;
 	vector<UnicodeSpace> unicode_spaces;
-	string clean_sql;
-	const string &sql_ref = Parser::StripUnicodeSpaces(sql, clean_sql) ? clean_sql : sql;
-	AutoCompleteTokenizerBehavior behavior(sql_ref, suggestions);
-	if (!compiled_grammar->GetTokenizer().TokenizeInput(behavior)) {
+	vector<char> clean_sql;
+	AutoCompleteTokenizerBehavior behavior(Parser::StripUnicodeSpaces(sql, clean_sql), suggestions);
+	if (!compiled_grammar.GetTokenizer().TokenizeInput(behavior)) {
 		return {};
 	}
 	if (suggestions.empty()) {
@@ -219,7 +218,7 @@ vector<AutoCompleteSuggestion> GenerateAutoCompleteSuggestions(AutoCompleteCatal
 		MatchContext match_context(suggestions, parse_allocator, process_allocator, max_token_index,
 		                           MatchMode::RECOGNIZE_ONLY, IdentifierCaseMode::PRESERVE_CASE, &packrat_cache);
 		MatchState state(token_iterator, match_context);
-		compiled_grammar->ProgramMatcher().MatchParseResult(state);
+		compiled_grammar.ProgramMatcher().MatchParseResult(state);
 	}
 	if (suggestions.empty()) {
 		return {};

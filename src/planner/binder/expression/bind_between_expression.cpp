@@ -1,13 +1,98 @@
 #include "duckdb/parser/expression/between_expression.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
+
+static bool TryOrderConstantBounds(ClientContext &context, unique_ptr<Expression> &lower,
+                                   unique_ptr<Expression> &upper) {
+	if (!lower->IsFoldable() || !upper->IsFoldable()) {
+		return false;
+	}
+	auto in_order =
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, lower->Copy(), upper->Copy());
+	Value value;
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, *in_order, value) || value.IsNull()) {
+		return false;
+	}
+	if (!BooleanValue::Get(value)) {
+		std::swap(lower, upper);
+	}
+	return true;
+}
+
+static bool IsColumnOrConstant(const Expression &expr) {
+	reference<const Expression> source(expr);
+	while (BoundCastExpression::IsCast(source)) {
+		source = BoundCastExpression::Child(source.get().Cast<BoundFunctionExpression>());
+	}
+	switch (source.get().GetExpressionClass()) {
+	case ExpressionClass::BOUND_COLUMN_REF:
+	case ExpressionClass::BOUND_CONSTANT:
+	case ExpressionClass::BOUND_PARAMETER:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static unique_ptr<Expression> CreateOrderedBound(ExpressionType comparison_type, const Expression &left,
+                                                 const Expression &right) {
+	auto result = make_uniq<BoundCaseExpression>(left.GetReturnType());
+	auto add_check = [&](const Expression &bound, const Expression &other) {
+		BoundCaseCheck check;
+		check.when_expr = BoundComparisonExpression::Create(comparison_type, bound.Copy(), other.Copy());
+		check.then_expr = bound.Copy();
+		result->CaseChecksMutable().push_back(std::move(check));
+	};
+	add_check(left, right);
+	add_check(right, left);
+	result->ElseMutable() = make_uniq<BoundConstantExpression>(Value(left.GetReturnType()));
+	return std::move(result);
+}
+
+static void OrderBounds(unique_ptr<Expression> &lower, unique_ptr<Expression> &upper) {
+	auto least = CreateOrderedBound(ExpressionType::COMPARE_LESSTHANOREQUALTO, *lower, *upper);
+	upper = CreateOrderedBound(ExpressionType::COMPARE_GREATERTHANOREQUALTO, *lower, *upper);
+	lower = std::move(least);
+}
+
+static unique_ptr<Expression> InvokeSymmetricBetween(ClientContext &context, unique_ptr<Expression> input,
+                                                     unique_ptr<Expression> lower, unique_ptr<Expression> upper) {
+	const Identifier input_name("input");
+	const Identifier lower_name("lower");
+	const Identifier upper_name("upper");
+	auto input_ref = make_uniq<BoundReferenceExpression>(input_name, input->GetReturnType(), idx_t(2));
+	unique_ptr<Expression> lower_ref =
+	    make_uniq<BoundReferenceExpression>(lower_name, lower->GetReturnType(), idx_t(1));
+	unique_ptr<Expression> upper_ref =
+	    make_uniq<BoundReferenceExpression>(upper_name, upper->GetReturnType(), idx_t(0));
+	OrderBounds(lower_ref, upper_ref);
+	auto body = BoundBetweenExpression::Create(context, std::move(input_ref), std::move(lower_ref),
+	                                           std::move(upper_ref), true, true);
+	auto lambda =
+	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(body), idx_t(3));
+	lambda->SetParameterNames({input_name, lower_name, upper_name});
+
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(std::move(lambda));
+	arguments.push_back(std::move(input));
+	arguments.push_back(std::move(lower));
+	arguments.push_back(std::move(upper));
+	FunctionBinder function_binder(context);
+	return function_binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(arguments));
+}
 
 BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth) {
 	// first try to bind the children of the case expression
@@ -47,6 +132,13 @@ BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth
 	PushCollation(context, input, input_type);
 	PushCollation(context, lower, input_type);
 	PushCollation(context, upper, input_type);
+
+	if (expr.IsSymmetric() && !TryOrderConstantBounds(context, lower, upper)) {
+		if (!IsColumnOrConstant(*lower) || !IsColumnOrConstant(*upper)) {
+			return BindResult(InvokeSymmetricBetween(context, std::move(input), std::move(lower), std::move(upper)));
+		}
+		OrderBounds(lower, upper);
+	}
 
 	if (input->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 		// the input is a column reference and can be copied cheaply: create two comparisons

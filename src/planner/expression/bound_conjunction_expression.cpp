@@ -2,6 +2,8 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
 
+#include <ranges>
+
 namespace duckdb {
 
 BoundConjunctionExpression::BoundConjunctionExpression(ExpressionType type)
@@ -22,7 +24,13 @@ unique_ptr<Expression> BoundConjunctionExpression::Create(ExpressionType type,
 		return std::move(children[0]);
 	}
 	auto result = make_uniq<BoundConjunctionExpression>(type);
-	result->children = std::move(children);
+	for (auto &child : children) {
+		if (child->GetExpressionType() == type && child->GetRewriteGuard() == RewriteGuard::NONE) {
+			result->children.append_range(child->Cast<BoundConjunctionExpression>().children | std::views::as_rvalue);
+		} else {
+			result->children.push_back(std::move(child));
+		}
+	}
 	return std::move(result);
 }
 

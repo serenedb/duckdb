@@ -1,0 +1,55 @@
+# name: test/sql/parser/subquery_equality.test
+# description: A subquery in the SELECT list that differs from the one in GROUP BY is another expression
+# group: [parser]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE t(a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO t VALUES (1, 20), (2, 10), (NULL, NULL)
+
+query I
+SELECT (SELECT a FROM t ORDER BY a NULLS LAST LIMIT 1) FROM t GROUP BY (SELECT a FROM t ORDER BY a NULLS FIRST LIMIT 1)
+----
+1
+
+query I
+SELECT (SELECT x FROM (SELECT 1, 2) s(y, x)) FROM t GROUP BY (SELECT x FROM (SELECT 1, 2) s(x, y))
+----
+2
+
+query I
+SELECT (SELECT count(*) FROM t l POSITIONAL JOIN t r) FROM t GROUP BY (SELECT count(*) FROM t l CROSS JOIN t r)
+----
+3
+
+query I
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM repeat(7, 2))) FROM t GROUP BY (SELECT count(*) FROM (SELECT DISTINCT * FROM repeat(7, 2) WITH ORDINALITY))
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM (SELECT b IS NULL FROM t)) FROM t GROUP BY (SELECT count(*) FROM (SELECT b IS NULL FROM t GROUP BY ALL))
+----
+3
+
+query I
+SELECT (SELECT count(*) FROM range(100) USING SAMPLE 5 ROWS) FROM t GROUP BY (SELECT count(*) FROM range(100) USING SAMPLE 10 ROWS)
+----
+5
+
+query I
+SELECT (SELECT max(v) FROM t UNPIVOT (v FOR n IN (b))) FROM t GROUP BY (SELECT max(v) FROM t UNPIVOT (v FOR n IN (a)))
+----
+20
+
+# the same subquery is the group
+query II
+SELECT (SELECT x FROM (SELECT t.a, t.b) s(x, y)) AS x, count(*) FROM t GROUP BY (SELECT x FROM (SELECT t.a, t.b) s(x, y)) ORDER BY x NULLS LAST
+----
+1	1
+2	1
+NULL	1

@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -69,6 +70,7 @@ Identifier ParsedExpression::GetName() const {
 }
 
 string CaseExpression::ToString() const {
+	StackDepth::Check();
 	string result;
 	if (case_operand && ColumnNameRenderingScope::IsActive()) {
 		result = "CASE ";

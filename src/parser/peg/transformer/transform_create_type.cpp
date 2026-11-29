@@ -25,6 +25,19 @@ unique_ptr<CreateTypeInfo> PEGTransformerFactory::TransformCreateTypeFromType(PE
 	return result;
 }
 
+unique_ptr<CreateTypeInfo> PEGTransformerFactory::TransformCreateTypeComposite(
+    PEGTransformer &transformer, vector<pair<Identifier, unique_ptr<ParsedExpression>>> col_id_type_list) {
+	identifier_set_t seen;
+	for (auto &col : col_id_type_list) {
+		if (!seen.insert(col.first).second) {
+			throw ParserException("column \"%s\" specified more than once", col.first.GetIdentifierName());
+		}
+	}
+	auto row_type = TransformRowType(transformer, std::move(col_id_type_list));
+	return TransformCreateTypeFromType(transformer,
+	                                   TransformType(transformer, std::move(row_type), optional<vector<int64_t>>()));
+}
+
 unique_ptr<CreateTypeInfo>
 PEGTransformerFactory::TransformEnumSelectType(PEGTransformer &transformer,
                                                unique_ptr<SelectStatement> select_statement_internal) {

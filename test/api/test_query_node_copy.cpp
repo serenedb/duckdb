@@ -10,6 +10,7 @@
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/query_node/statement_node.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
@@ -203,4 +204,12 @@ TEST_CASE("A view over a join keeps the external dependency of the join through 
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	REQUIRE(CHECK_COLUMN(result, 1, {10}));
 	REQUIRE(CHECK_COLUMN(result, 2, {20}));
+}
+
+TEST_CASE("Statement nodes are copied", "[api][parser]") {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery("SELECT 67");
+	REQUIRE(parser.statements.size() == 1);
+	StatementNode node(*parser.statements[0]);
+	REQUIRE(node.Copy()->type == QueryNodeType::STATEMENT_NODE);
 }

@@ -1,3 +1,4 @@
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include <algorithm>
@@ -5,6 +6,7 @@
 namespace duckdb {
 
 TableIndex GetMaxTableIndex(LogicalOperator &op) {
+	StackDepth::Check();
 	TableIndex result(0);
 	for (auto &child : op.children) {
 		auto max_child_index = GetMaxTableIndex(*child);

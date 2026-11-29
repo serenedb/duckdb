@@ -94,11 +94,14 @@ public:
 	void PrintRelationStats();
 
 private:
+	static constexpr idx_t MAX_REORDERED_JOIN_DEPTH = 1000;
+
 	struct PendingRelation {
 		LogicalOperator &op;
 		optional_ptr<LogicalOperator> parent;
 		bool optimize_as_leaf;
 		bool has_throwing_predicate;
+		idx_t join_depth;
 	};
 
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,

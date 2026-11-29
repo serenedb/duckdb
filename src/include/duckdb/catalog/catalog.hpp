@@ -436,6 +436,9 @@ public:
 	virtual bool SupportsMultipleDMLCTEs() const {
 		return false;
 	}
+	virtual bool SupportsInsertOverwrite() const {
+		return false;
+	}
 	virtual bool IsEncrypted() const {
 		return false;
 	}

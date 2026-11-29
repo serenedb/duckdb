@@ -1,5 +1,6 @@
 #include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -33,6 +34,7 @@ bool HasVolatileExpressionsIgnoringError(const Expression &expr) {
 }
 
 bool HasVolatileExpressionsIgnoringError(const LogicalOperator &op) {
+	StackDepth::Check();
 	bool is_volatile = false;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
 		if (HasVolatileExpressionsIgnoringError(**expression)) {
