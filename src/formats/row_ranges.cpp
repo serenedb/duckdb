@@ -898,9 +898,51 @@ bool RowIntake::Start(idx_t range, idx_t want) {
 	return true;
 }
 
+bool RowIntake::StartViews(idx_t range, idx_t want, vector<RowView> &views) {
+	auto &ranges = window.ranges;
+	if (!ranges.ClaimRead(range, from)) {
+		return false;
+	}
+	open = true;
+	views.clear();
+	read_to = from;
+	while (read_to - from < want && read_to < ranges.Size()) {
+		if (ranges.source.Live() && !ranges.source.Available(read_to) && ranges.Idle(range, read_to)) {
+			idle = true;
+			break;
+		}
+		const idx_t got = ranges.source.View(read_to, want - (read_to - from), views);
+		read_to += got;
+		if (got == 0) {
+			const auto known = ranges.source.End();
+			if (known.IsValid()) {
+				ranges.FoundEnd(known.GetIndex());
+			} else if (!ranges.source.Live()) {
+				ranges.FoundEnd(read_to);
+			}
+		}
+	}
+	ranges.PassRead(read_to);
+	if (!ranges.ClaimCut(range, claim)) {
+		open = false;
+		return false;
+	}
+	return true;
+}
+
 void RowIntake::Cut(idx_t end, CSVState origin, idx_t line_end) {
 	const idx_t text = line_end == DConstants::INVALID_INDEX ? end : line_end;
 	window.ranges.Cut(end, window.Tail(text), window.read_to, origin, line_end);
+	open = false;
+}
+
+void RowIntake::CutViews(idx_t end, shared_ptr<RowBytes> rest) {
+	window.ranges.Cut(end, std::move(rest), read_to, CSVState::RECORD_SEPARATOR, DConstants::INVALID_INDEX);
+	open = false;
+}
+
+void RowIntake::CarryViews(shared_ptr<RowBytes> rest) {
+	window.ranges.CarryOn(std::move(rest), read_to, RowSearch(), idle);
 	open = false;
 }
 

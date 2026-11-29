@@ -55,6 +55,13 @@ struct RowMemory {
 	const char *data = nullptr;
 };
 
+struct RowView {
+	shared_ptr<RowBuffer> owner;
+	const char *data = nullptr;
+	idx_t offset = 0;
+	idx_t size = 0;
+};
+
 class RowSourceCursor {
 public:
 	virtual ~RowSourceCursor() = default;
@@ -75,6 +82,12 @@ public:
 	}
 	virtual idx_t PieceStart(idx_t offset) const {
 		return offset;
+	}
+	virtual bool Viewable() const {
+		return false;
+	}
+	virtual idx_t View(idx_t offset, idx_t want, vector<RowView> &views) const {
+		return 0;
 	}
 	virtual void Want(idx_t begin, idx_t end) {
 	}
@@ -282,12 +295,17 @@ public:
 	RowIntake &operator=(const RowIntake &) = delete;
 
 	bool Start(idx_t range, idx_t want);
+	bool StartViews(idx_t range, idx_t want, vector<RowView> &views);
 	void Cut(idx_t end, CSVState origin = CSVState::RECORD_SEPARATOR, idx_t line_end = DConstants::INVALID_INDEX);
+	void CutViews(idx_t end, shared_ptr<RowBytes> rest);
+	void CarryViews(shared_ptr<RowBytes> rest);
 	void CarryOn(const RowSearch &search);
 
 public:
 	RowClaim claim;
 	bool idle = false;
+	idx_t from = 0;
+	idx_t read_to = 0;
 
 private:
 	RowWindow &window;
