@@ -444,6 +444,7 @@ public:
 	void AddBoundView(ViewCatalogEntry &view);
 
 	ActingRoles acting;
+	bool binds_function_body = false;
 	const RoleAccess &CheckAs() const;
 	const RoleAccess &Role() const;
 	optional_idx BoundRole() const;
@@ -609,6 +610,7 @@ private:
 	bool inside_subquery = false;
 	//! Whether procedure calls are allowed (set by CALL statement binding)
 	bool allow_procedure_call = false;
+	bool cte_barrier = false;
 	//! The set of bound views
 	reference_set_t<ViewCatalogEntry> bound_views;
 	//! Used to retrieve CatalogEntry's
@@ -939,6 +941,7 @@ public:
 private:
 	Binder &binder;
 	ActingRoles acting;
+	bool binds_function_body;
 	unique_ptr<CatalogEntryRetriever> caller_path;
 };
 

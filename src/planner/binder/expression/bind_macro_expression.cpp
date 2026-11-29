@@ -1816,6 +1816,7 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
 		return BindResult(make_uniq<BoundReferenceExpression>(macro_def.ResultType(), 0));
 	}
 	BinderScope body(binder);
+	binder.binds_function_body = body_role || body_search_path;
 	if (body_search_path) {
 		body.UseFunctionSearchPath(macro_def.config);
 	}
