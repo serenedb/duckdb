@@ -285,7 +285,11 @@ bool CatalogEntryRetriever::Shows(AttachedDatabase &database) const {
 		}
 	}
 	auto server = ServerOf(context, database);
-	return server && Check<AclMode::Usage>(context, role, *server);
+	if (!server || !Check<AclMode::Usage>(context, role, *server)) {
+		return false;
+	}
+	auto holder = SystemEntry(context, CatalogType::DATABASE_ENTRY, server->ParentCatalog().GetName());
+	return !holder || static_cast<bool>(Check<AclMode::See>(context, role, *holder));
 }
 
 static string ObjectNounOf(CatalogType type) {
