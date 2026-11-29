@@ -729,13 +729,9 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			if (lean_rows == 0) {
 				return false;
 			}
+			D_ASSERT(output.ColumnCount() == 0);
 			const idx_t count = MinValue(lean_rows, max_rows);
 			lean_rows -= count;
-			output.Reset();
-			for (auto &column : output.data) {
-				column.SetVectorType(VectorType::CONSTANT_VECTOR);
-				ConstantVector::SetNull(column, true);
-			}
 			output.SetChildCardinality(count);
 			return true;
 		}
