@@ -284,7 +284,7 @@ public:
 	//! the engine rewrites into several is still one statement here. With apply_invalidation_policy a parse error
 	//! invalidates the active transaction according to the transaction invalidation policy, as fits statements that are
 	//! parsed to be run; without it the transaction stays usable, as fits statements that are only inspected.
-	DUCKDB_API StatementIterator IterateStatements(const string &query, bool apply_invalidation_policy = true);
+	DUCKDB_API StatementIterator IterateStatements(std::string_view query, bool apply_invalidation_policy = true);
 
 	//! Runs a function with a valid transaction context, potentially starting a transaction if the context is in auto
 	//! commit mode.

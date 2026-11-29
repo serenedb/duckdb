@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/join_simplification.hpp"
 
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -572,6 +573,7 @@ void JoinSimplification::VisitUnsupportedOperator(LogicalOperator &op) {
 }
 
 void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
+	StackDepth::Check();
 	if (join_to_semi_join && !parent.in_region && parent.reads_known) {
 		// the root of a region of filters, cross products and INNER joins
 		while (JoinToSemiJoin::IsRegionNode(*op_ptr) &&

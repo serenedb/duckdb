@@ -25,16 +25,16 @@ public:
 	virtual ~PEGKeywordHelper() = default;
 
 public:
-	LiteralInfo LookupKeyword(const string &text) const {
+	LiteralInfo LookupKeyword(std::string_view text) const {
 		return GetLiteralTable().Lookup(text);
 	}
-	bool IsKeyword(const string &text) const {
+	bool IsKeyword(std::string_view text) const {
 		return LookupKeyword(text).IsKeyword();
 	}
 	//! Whether the grammar matches the word literally, keyword or not (e.g. REPOSITORY in CREATE EXTENSION
 	//! REPOSITORY): highlighting shows those as keywords. Only words count: the grammar also matches punctuation
 	//! literally, such as the quote that starts a quoted identifier
-	bool IsGrammarWord(const string &text) const {
+	bool IsGrammarWord(std::string_view text) const {
 		if (text.empty() || !(StringUtil::CharacterIsAlpha(text[0]) || text[0] == '_')) {
 			return false;
 		}

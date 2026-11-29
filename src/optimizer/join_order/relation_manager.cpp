@@ -633,11 +633,12 @@ bool RelationManager::ExtractJoinRelations(JoinOrderOptimizer &optimizer, Logica
 	cte_scope.emplace([&optimizer](TableIndex index) { return optimizer.GetMaterializedCTEDefinition(index); });
 	// Keep the join-region walk off the call stack: leaf extraction has a substantial frame, and generated
 	// plans (e.g. many DISTINCT aggregates) can contain hundreds of nested binary joins.
-	vector<PendingRelation> pending_relations {{input_op, parent, false, false}};
+	vector<PendingRelation> pending_relations {{input_op, parent, false, false, 0}};
 	bool can_reorder = true;
 	while (!pending_relations.empty()) {
 		auto relation = pending_relations.back();
 		pending_relations.pop_back();
+		stats_complete &= relation.join_depth <= MAX_REORDERED_JOIN_DEPTH;
 		can_reorder &= ExtractJoinRelation(optimizer, relation, filter_operators, pending_relations);
 	}
 	PrepareRelations();
@@ -813,13 +814,15 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		// then optimize/register the RHS, just as for the recursive traversal.
 		auto separate_rhs = join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
 		                    join.join_type == JoinType::LEFT || join.join_type == JoinType::MARK;
-		pending_relations.push_back({*op->children[1], op, separate_rhs, has_throwing_predicate});
-		pending_relations.push_back({*op->children[0], op, false, has_throwing_predicate});
+		const auto join_depth = relation.join_depth + 1;
+		pending_relations.push_back({*op->children[1], op, separate_rhs, has_throwing_predicate, join_depth});
+		pending_relations.push_back({*op->children[0], op, false, has_throwing_predicate, join_depth});
 		return true;
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
-		pending_relations.push_back({*op->children[1], op, false, has_throwing_predicate});
-		pending_relations.push_back({*op->children[0], op, false, has_throwing_predicate});
+		const auto join_depth = relation.join_depth + 1;
+		pending_relations.push_back({*op->children[1], op, false, has_throwing_predicate, join_depth});
+		pending_relations.push_back({*op->children[0], op, false, has_throwing_predicate, join_depth});
 		return true;
 	}
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN: {

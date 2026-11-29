@@ -40,7 +40,10 @@ Statement <-
 	AnalyzeStatement /
 	MergeIntoStatement /
 	ConnectStatement /
-	DisconnectStatement
+	DisconnectStatement /
+	ListenStatement /
+	NotifyStatement /
+	UnlistenStatement
 
 AnalyzeKeyword <- 'ANALYZE' / 'ANALYSE'
 

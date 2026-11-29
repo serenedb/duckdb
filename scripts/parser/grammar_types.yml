@@ -62,6 +62,9 @@ SQLStatement:
     - AlterStatement
     - AnalyzeStatement
     - AttachStatement
+    - ListenStatement
+    - NotifyStatement
+    - UnlistenStatement
     - CallStatement
     - CheckpointStatement
     - CommentStatement
@@ -260,6 +263,7 @@ AlterTableInfo:
     - AddConstraint
     - SetSortedBy
     - ResetSortedBy
+    - SetTablespace
     - SetOptions
     - ResetOptions
 
@@ -268,6 +272,7 @@ CreateTypeInfo:
   by_value: true
   rules:
     - CreateType
+    - CreateTypeComposite
     - CreateTypeFromType
     - EnumSelectType
     - EnumStringLiteralList
@@ -414,6 +419,7 @@ Expression:
     - NotComparisonOperand
     - IsTest
     - IsLiteral
+    - IsDocument
     - NotNull
     - NotNullKeyword
     - NotNullOperator
@@ -466,6 +472,10 @@ Expression:
     - FilterClauseExpression
     - FilterClauseContents
     - ParenthesisExpression
+    - OverlapsTail
+    - OverlapsRow
+    - OverlapsRowExpression
+    - OverlapsParenthesisExpression
     - Indirection
     - CastOperator
     - DotOperator
@@ -478,6 +488,7 @@ Expression:
     - StarExpression
     - SpecialFunctionExpression
     - CoalesceExpression
+    - XmlConcatExpression
     - UnpackExpression
     - TryExpression
     - ColumnsExpression
@@ -490,6 +501,8 @@ Expression:
     - NullIfExpression
     - RowExpression
     - SubstringExpression
+    - SubstringSimilarExpression
+    - SubstringSimilar
     - TrimExpression
     - TrimSource
     - OverlayExpression
@@ -658,6 +671,7 @@ BaseTableRef:
     - QualifiedTableName
     - TargetOptAlias
     - InsertTarget
+    - SelectIntoClause
 
 # ---------------------------------------------------------------------------
 # vector<T> categories
@@ -1132,6 +1146,7 @@ String:
     - NotSimilarToOp
     - QualifiedOperator
     - QualifiedOperatorContents
+    - QuestionMarkOperator
     - ColIdDot
     - AnyOperatorLiteral
     - BitOperator
@@ -1144,6 +1159,7 @@ String:
     - PlusPrefixOperator
     - TildePrefixOperator
     - CustomPrefixOperator
+    - QuestionMarkPrefixOperator
     - Framing
     - RowsFraming
     - RangeFraming
@@ -1237,6 +1253,9 @@ Bool:
     - NearestApprox
     - NearestExact
     - Materialized
+    - BetweenSymmetry
+    - BetweenSymmetric
+    - BetweenAsymmetric
     - SampleUnit
     - DropBehavior
     - TruncateOptions
@@ -2014,40 +2033,9 @@ matcher_rule_overrides:
     allow_type_overlap: true
     matcher: all_operators
 
-# expression_depth_nesting_rules / expression_depth_chain_rules: see ParsedGrammar::SetExpressionDepth. While an
-# expression is transformed, every nesting rule on the transform stack counts one level and every chain rule
-# as many levels as it has repeated elements, so that max_expression_depth bounds the depth of the resulting
-# expression trees. Add a rule here when its repetitions nest the result one level each.
-expression_depth_nesting_rules:
-  - SingleExpression
-  - Type
-  - NestedType
-  - SubqueryReference
-  - WithStatement
-  - CustomPrefixExpression
-
-expression_depth_chain_rules:
-  - NotExpression
-  - IsExpressionContinuation
-  - IsDistinctFromExpression
-  - ComparisonExpression
-  - BetweenInLikeExpression
-  - InfixOtherOperatorExpression
-  - ArrowChainBody
-  - BitwiseExpression
-  - TildeExpression
-  - AdditiveExpression
-  - MultiplicativeExpression
-  - ExponentiationExpression
-  - CollateExpression
-  - AtTimeZoneExpression
-  - PrefixExpression
-  - PrefixedCustomExpression
-  - IndirectionList
-
 # collapsible_rules: see ParsedGrammar::SetTransformProcess. Every rule below has a transformer that returns its
 # operand unchanged when the rest of the rule matched nothing. Take a rule out of this list if that stops being
-# true. The flag is attached to the default transform, so an extension that replaces the transform of
+# true. The flag is attached to the default transform, so a grammar that replaces the transform of
 # one of these rules does not inherit it.
 collapsible_rules:
   - Expression

@@ -17,6 +17,11 @@
 #include "duckdb/parser/peg/tokenizer/tokenizer.hpp"
 #include "duckdb/parser/peg/peg_parser.hpp"
 #include "duckdb/parser/peg/transformer/parse_result.hpp"
+#include "utf8proc_wrapper.hpp"
+
+#include <absl/strings/ascii.h>
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -83,6 +88,14 @@ void Matcher::Print() const {
 void ParseResult::ThrowCastError(ParseResultType target) const {
 	throw InternalException("Failed to cast parse result of type %s to type %s for rule %s",
 	                        ParseResultToString(target), ParseResultToString(type), Name());
+}
+
+void ParseResult::ThrowChildIndexError() {
+	throw InternalException("Child index out of bounds");
+}
+
+void ParseResult::ThrowEmptyOptionalError() {
+	throw InternalException("OptionalParseResult is null");
 }
 
 void MatchState::AddSuggestion(MatcherSuggestion suggestion) {
@@ -220,10 +233,169 @@ void MatcherAllocator::InitializeListChains() {
 ParseResultAllocator::ParseResultAllocator() : ParseResultAllocator(Allocator::DefaultAllocator()) {
 }
 
-ParseResultAllocator::ParseResultAllocator(Allocator &allocator)
-    : arena(allocator, PARSER_ARENA_INITIAL_CAPACITY), pending_destructors(arena) {
+ParseResultAllocator::ParseResultAllocator(Allocator &allocator) : arena(allocator, PARSER_ARENA_INITIAL_CAPACITY) {
 }
 
-ParseResultAllocator::~ParseResultAllocator() = default;
+std::string_view ParseResultAllocator::CopyText(std::string_view text) {
+	auto data = AllocateText(text.size());
+	std::copy(text.begin(), text.end(), data);
+	return std::string_view(data, text.size());
+}
+
+std::string_view ParseResultAllocator::Lower(std::string_view text) {
+	auto first = std::find_if(text.begin(), text.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+	if (first == text.end()) {
+		return text;
+	}
+	auto data = AllocateText(text.size());
+	absl::ascii_internal::AsciiStrToLower(data, text.data(), text.size());
+	return std::string_view(data, text.size());
+}
+
+std::string_view ParseResultAllocator::Upper(std::string_view text) {
+	auto first = std::find_if(text.begin(), text.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+	if (first == text.end()) {
+		return text;
+	}
+	auto data = AllocateText(text.size());
+	absl::ascii_internal::AsciiStrToUpper(data, text.data(), text.size());
+	return std::string_view(data, text.size());
+}
+
+idx_t ParseResultAllocator::CopyUnquoted(std::string_view body, char quote, char *target) {
+	idx_t size = 0;
+	for (idx_t i = 0; i < body.size(); i++) {
+		target[size++] = body[i];
+		if (body[i] == quote && i + 1 < body.size() && body[i + 1] == quote) {
+			i++;
+		}
+	}
+	return size;
+}
+
+std::string_view ParseResultAllocator::Unquote(std::string_view body, char quote) {
+	if (body.find(quote) == std::string_view::npos) {
+		return body;
+	}
+	auto data = AllocateText(body.size());
+	return FinishText(data, body.size(), CopyUnquoted(body, quote, data));
+}
+
+static uint32_t ReadUnicodeEscape(std::string_view text, idx_t &pos) {
+	const idx_t digits = text[pos] == 'u' ? 4 : 8;
+	if (pos + digits >= text.size()) {
+		throw ParserException("invalid Unicode escape");
+	}
+	uint32_t code_point = 0;
+	for (idx_t k = 1; k <= digits; k++) {
+		if (!StringUtil::CharacterIsHex(text[pos + k])) {
+			throw ParserException("invalid Unicode escape");
+		}
+		code_point = (code_point << 4) | StringUtil::GetHexValue(text[pos + k]);
+	}
+	pos += digits;
+	return code_point;
+}
+
+static idx_t DecodeUnicodeEscape(std::string_view text, idx_t &pos, char *target) {
+	auto code_point = ReadUnicodeEscape(text, pos);
+	if (code_point >= 0xD800 && code_point <= 0xDBFF) {
+		if (pos + 2 >= text.size() || text[pos + 1] != '\\' || (text[pos + 2] != 'u' && text[pos + 2] != 'U')) {
+			throw ParserException("invalid Unicode surrogate pair");
+		}
+		pos += 2;
+		const auto low = ReadUnicodeEscape(text, pos);
+		if (low < 0xDC00 || low > 0xDFFF) {
+			throw ParserException("invalid Unicode surrogate pair");
+		}
+		code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+	} else if (code_point >= 0xDC00 && code_point <= 0xDFFF) {
+		throw ParserException("invalid Unicode surrogate pair");
+	}
+	if (code_point == 0 || code_point > 0x10FFFF) {
+		throw ParserException("invalid Unicode escape value");
+	}
+	int size = 0;
+	Utf8Proc::CodepointToUtf8(static_cast<int>(code_point), size, target);
+	return static_cast<idx_t>(size);
+}
+
+std::string_view ParseResultAllocator::DecodeEscapeString(std::string_view text) {
+	auto data = AllocateText(text.size());
+	idx_t size = 0;
+	for (idx_t i = 0; i < text.size(); i++) {
+		if (text[i] != '\\' || i + 1 == text.size()) {
+			data[size++] = text[i];
+			continue;
+		}
+		i++;
+		switch (text[i]) {
+		case 'b':
+			data[size++] = '\b';
+			break;
+		case 'f':
+			data[size++] = '\f';
+			break;
+		case '0':
+		case '1':
+		case '2':
+		case '3':
+		case '4':
+		case '5':
+		case '6':
+		case '7': {
+			uint32_t value = 0;
+			idx_t end = i;
+			while (end < text.size() && end - i < 3 && text[end] >= '0' && text[end] <= '7') {
+				value = (value << 3) | static_cast<uint32_t>(text[end] - '0');
+				end++;
+			}
+			data[size++] = static_cast<char>(value);
+			i = end - 1;
+			break;
+		}
+		case 'x': {
+			uint32_t value = 0;
+			idx_t end = i + 1;
+			while (end < text.size() && end - i <= 2 && StringUtil::CharacterIsHex(text[end])) {
+				value = (value << 4) | StringUtil::GetHexValue(text[end]);
+				end++;
+			}
+			data[size++] = end > i + 1 ? static_cast<char>(value) : 'x';
+			i = end - 1;
+			break;
+		}
+		case 'u':
+		case 'U':
+			size += DecodeUnicodeEscape(text, i, data + size);
+			break;
+		case 'n':
+			data[size++] = '\n';
+			break;
+		case 't':
+			data[size++] = '\t';
+			break;
+		case 'r':
+			data[size++] = '\r';
+			break;
+		default:
+			data[size++] = text[i];
+			break;
+		}
+	}
+	auto result = FinishText(data, text.size(), size);
+	if (result.find('\0') != std::string_view::npos) {
+		throw ParserException("Null character not permitted in escape string literal");
+	}
+	UnicodeInvalidReason reason;
+	size_t pos;
+	auto utf_validity = Utf8Proc::Analyze(result.data(), result.size(), &reason, &pos);
+	if (utf_validity == UnicodeType::INVALID) {
+		const char *reason_str =
+		    reason == UnicodeInvalidReason::BYTE_MISMATCH ? "byte mismatch" : "invalid unicode codepoint";
+		throw ParserException("Invalid UTF-8 in escape string literal at byte offset %d: %s", pos, reason_str);
+	}
+	return result;
+}
 
 } // namespace duckdb

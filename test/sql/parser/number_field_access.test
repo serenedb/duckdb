@@ -1,0 +1,21 @@
+# name: test/sql/parser/number_field_access.test
+# description: A '.' and a name after an integer or a parameter is a field access, not a decimal point
+# group: [parser]
+
+query III
+SELECT 5.abs(), 0x10.abs(), 1.exp() = exp(1)
+----
+5	16	true
+
+statement ok
+PREPARE parameter_fields AS SELECT $1.x, $1._y
+
+query II
+EXECUTE parameter_fields({'x': 1, '_y': 2})
+----
+1	2
+
+statement error
+SELECT 1.5.abs()
+----
+syntax error

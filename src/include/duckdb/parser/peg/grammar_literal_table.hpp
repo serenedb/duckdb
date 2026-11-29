@@ -34,7 +34,7 @@ public:
 		}
 	}
 
-	LiteralInfo Lookup(const string &text) const {
+	LiteralInfo Lookup(std::string_view text) const {
 		return Lookup(text.data(), text.size());
 	}
 	//! Case-insensitive lookup of a text that need not be a string of its own

@@ -14,4 +14,8 @@ unique_ptr<Constraint> CheckConstraint::Copy() const {
 	return make_uniq<CheckConstraint>(expression->Copy());
 }
 
+bool CheckConstraint::Equals(const Constraint &other) const {
+	return Constraint::Equals(other) && ParsedExpression::Equals(expression, other.Cast<CheckConstraint>().expression);
+}
+
 } // namespace duckdb

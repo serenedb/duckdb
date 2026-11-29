@@ -1,7 +1,6 @@
 #include "duckdb/parser/token_iterator.hpp"
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/parser/parser_extension.hpp"
 #include "duckdb/parser/peg/tokenizer/tokenizer.hpp"
 
 namespace duckdb {
@@ -16,7 +15,7 @@ TokenIterator::TokenIterator(unique_ptr<vector<MatcherToken>> owned_tokens_p)
 
 TokenIterator::TokenIterator(TokenizerBehavior &behavior)
     : TokenIterator(make_uniq<vector<MatcherToken>>(std::move(behavior.tokens))) {
-	source = &behavior.sql;
+	source = behavior.sql;
 }
 
 TokenIterator::TokenIterator(vector<MatcherToken> &tokens_p) : tokens(tokens_p) {
@@ -49,7 +48,7 @@ idx_t TokenIterator::EndOffset() const {
 		return 0;
 	}
 	auto &last_token = tokens.back();
-	return last_token.offset + last_token.length;
+	return last_token.offset + last_token.text.size();
 }
 
 idx_t TokenIterator::ConsumedEndOffset() const {
@@ -57,7 +56,7 @@ idx_t TokenIterator::ConsumedEndOffset() const {
 		return 0;
 	}
 	auto &last_token = Previous();
-	return last_token.offset + last_token.length;
+	return last_token.offset + last_token.text.size();
 }
 
 const MatcherToken &TokenIterator::Previous() const {
@@ -88,19 +87,11 @@ void TokenIterator::ThrowNoPreviousError() const {
 	throw InternalException("TokenIterator has no previous token to annotate");
 }
 
-vector<SimpleToken> TokenIterator::RemainingTokens() const {
-	vector<SimpleToken> result;
-	result.reserve(tokens.size() - position);
-	for (idx_t index = position; index < tokens.size(); index++) {
-		result.emplace_back(tokens[index].text, tokens[index].type);
-	}
-	return result;
-}
-
 string TokenIterator::ToString() const {
 	string result;
 	for (auto &token : tokens) {
-		result += token.text + " ";
+		result += token.text;
+		result += ' ';
 	}
 	return result;
 }
