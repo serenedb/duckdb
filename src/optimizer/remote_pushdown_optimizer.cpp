@@ -6,6 +6,7 @@
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -259,6 +260,7 @@ void RemotePushdownOptimizer::Rewrite(unique_ptr<SQLStatement> &statement) {
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(QueryNode &node) {
+	StackDepth::Check();
 	if (!cte_results.empty()) {
 		throw InternalException(
 		    "RemotePushdownOptimizer already has CTEs defined - this means no child was created correctly");
@@ -446,6 +448,15 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(InsertQueryNode &node
 
 	RemotePushdownOptimizer target_optimizer(this);
 	auto result = target_optimizer.Rewrite(target_ref);
+	if (node.overwrite && result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG &&
+	    !result.catalog->SupportsInsertOverwrite()) {
+		result = CatalogPushdownResult::Unknown();
+	}
+	for (auto &entry : node.partition_entries) {
+		if (entry.value) {
+			result = Merge(std::move(result), Rewrite(entry.value));
+		}
+	}
 	if (node.select_statement) {
 		RemotePushdownOptimizer select_optimizer(this);
 		auto select_result = select_optimizer.Rewrite(*node.select_statement->node);
@@ -806,6 +817,7 @@ void RemotePushdownOptimizer::TrackLocalTable(const TableRef &ref) {
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(unique_ptr<TableRef> &ref) {
+	StackDepth::Check();
 	CatalogPushdownResult result;
 	switch (ref->type) {
 	case TableReferenceType::BASE_TABLE:
@@ -1289,6 +1301,7 @@ ExpressionPushdownResult RemotePushdownOptimizer::AnalyzeExpression(const Parsed
 
 ExpressionPushdownResult RemotePushdownOptimizer::RewriteExpression(unique_ptr<ParsedExpression> &expr,
                                                                     ExpressionFoldingMode mode) {
+	StackDepth::Check();
 	// rewrite the children - foldable subtrees are folded at the last possible moment, so that
 	// every maximal foldable subtree is bound and evaluated exactly once
 	auto result = CatalogPushdownResult::NoCatalogReference();
@@ -1377,6 +1390,7 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 }
 
 void RemotePushdownOptimizer::StripCatalogName(TableRef &ref, const Identifier &catalog_name) {
+	StackDepth::Check();
 	switch (ref.type) {
 	case TableReferenceType::BASE_TABLE: {
 		auto &base = ref.Cast<BaseTableRef>();
@@ -1439,6 +1453,7 @@ void RemotePushdownOptimizer::StripCatalogName(TableRef &ref, const Identifier &
 }
 
 void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Identifier &catalog_name) {
+	StackDepth::Check();
 	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
 		// Strip the catalog prefix from qualified column references, keeping everything after it.
@@ -1505,6 +1520,7 @@ void RemotePushdownOptimizer::StripCatalogName(ParsedExpression &expr, const Ide
 }
 
 void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier &catalog_name) {
+	StackDepth::Check();
 	switch (node.type) {
 	case QueryNodeType::SELECT_NODE: {
 		auto &select = node.Cast<SelectNode>();
@@ -1579,6 +1595,11 @@ void RemotePushdownOptimizer::StripCatalogName(QueryNode &node, const Identifier
 		}
 		// Strip from the target table's catalog/schema fields (these are what ToString() serializes)
 		StripCatalogFromName(insert.qualified_name, catalog_name);
+		for (auto &entry : insert.partition_entries) {
+			if (entry.value) {
+				StripCatalogName(*entry.value, catalog_name);
+			}
+		}
 		if (insert.select_statement) {
 			StripCatalogName(*insert.select_statement->node, catalog_name);
 		}

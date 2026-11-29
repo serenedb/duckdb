@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/common/enums/cte_materialize.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
@@ -538,6 +539,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 }
 
 static bool BoundBodyTargetsTable(const LogicalOperator &op, const TableCatalogEntry &table) {
+	StackDepth::Check();
 	if (op.type == LogicalOperatorType::LOGICAL_INSERT) {
 		return &op.Cast<LogicalInsert>().table == &table;
 	}
@@ -562,6 +564,7 @@ static bool BoundBodyTargetsTable(const LogicalOperator &op, const TableCatalogE
 //  2. all firings run as one set-based batch against a single snapshot, so a downstream trigger cannot
 //     see rows an upstream trigger wrote earlier in the same statement. Correct semantics need per-row execution.
 bool BoundBodyContainsTrigger(const LogicalOperator &op) {
+	StackDepth::Check();
 	if (op.type == LogicalOperatorType::LOGICAL_TRIGGER) {
 		return true;
 	}

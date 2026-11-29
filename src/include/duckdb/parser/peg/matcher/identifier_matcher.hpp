@@ -20,28 +20,26 @@ public:
 		return c == '"' || c == '`';
 	}
 
-	bool IsQuoted(const string &text) const {
+	bool IsQuoted(std::string_view text) const {
 		if (text.size() < 2) {
 			return false;
 		}
 		return IsQuoteDelimiter(text.front()) && text.front() == text.back();
 	}
 
-	//! Strip the surrounding delimiters of a quoted identifier and un-double any escaped delimiters
-	static void UnquoteIdentifier(string &text) {
-		const string delimiter(1, text.front());
-		text = text.substr(1, text.size() - 2);
-		text = StringUtil::Replace(text, delimiter + delimiter, delimiter);
+	//! Strip the surrounding delimiters of a quoted text and un-double any escaped delimiters
+	static std::string_view Unquote(MatchState &state, std::string_view text) {
+		return state.context.allocator.Unquote(text.substr(1, text.size() - 2), text.front());
 	}
 
-	bool IsSingleQuoted(const string &text) const {
+	bool IsSingleQuoted(std::string_view text) const {
 		if (text.front() == '\'' && text.back() == '\'') {
 			return true;
 		}
 		return false;
 	}
 
-	bool IsIdentifier(const string &text) const {
+	bool IsIdentifier(std::string_view text) const {
 		if (text.empty()) {
 			return false;
 		}
@@ -66,9 +64,9 @@ public:
 		if (!token) {
 			return MatcherResult::Failure();
 		}
-		const auto &token_text = token->text;
+		auto result_text = token->text;
 		auto start_offset = optional_idx(token->offset);
-		auto token_length = optional_idx(token->length);
+		auto token_length = optional_idx(token->text.size());
 		if (!MatchIdentifier(state)) {
 			return MatcherResult::Failure();
 		}
@@ -77,15 +75,11 @@ public:
 			return MatcherResult::Success();
 		}
 
-		string result_text = token_text;
-		if (IsQuoted(result_text)) {
-			UnquoteIdentifier(result_text);
-		} else if (IsSingleQuoted(result_text) && SupportsStringLiteral()) {
-			// a single-quoted token in a table or file-name position is a path, so it is unwrapped but never folded
-			result_text = result_text.substr(1, result_text.size() - 2);
-			result_text = StringUtil::Replace(result_text, "''", "'");
+		// a single-quoted token in a table or file-name position is a path, so it is unwrapped but never folded
+		if (IsQuoted(result_text) || (IsSingleQuoted(result_text) && SupportsStringLiteral())) {
+			result_text = Unquote(state, result_text);
 		} else {
-			state.FoldIdentifier(result_text);
+			result_text = state.FoldIdentifier(result_text);
 		}
 		return state.AllocateParseResult<IdentifierParseResult>(result_text, start_offset, token_length);
 	}
@@ -214,9 +208,9 @@ public:
 		if (!token) {
 			return MatcherResult::Failure();
 		}
-		auto &token_text = token->text;
+		auto result_text = token->text;
 		auto start_offset = optional_idx(token->offset);
-		auto token_length = optional_idx(token->length);
+		auto token_length = optional_idx(token->text.size());
 		if (!MatchReservedIdentifier(state)) {
 			return MatcherResult::Failure();
 		}
@@ -224,13 +218,12 @@ public:
 		if (!state.BuildParseResult()) {
 			return MatcherResult::Success();
 		}
-		string result_text = token_text;
 		// unlike IdentifierMatcher this rule does not unwrap path literals, it only has to avoid folding them
 		const bool is_path_literal = IsSingleQuoted(result_text) && SupportsStringLiteral();
 		if (IsQuoted(result_text)) {
-			UnquoteIdentifier(result_text);
+			result_text = Unquote(state, result_text);
 		} else if (!is_path_literal) {
-			state.FoldIdentifier(result_text);
+			result_text = state.FoldIdentifier(result_text);
 		}
 		return state.AllocateParseResult<IdentifierParseResult>(result_text, start_offset, token_length);
 	}

@@ -1,5 +1,6 @@
 #include "duckdb/parser/expression/collate_expression.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -13,6 +14,7 @@ CollateExpression::CollateExpression() : ParsedExpression(ExpressionType::COLLAT
 }
 
 string CollateExpression::ToString() const {
+	StackDepth::Check();
 	return StringUtil::Format("%s COLLATE %s", child->ToString(), SQLIdentifier(collation));
 }
 

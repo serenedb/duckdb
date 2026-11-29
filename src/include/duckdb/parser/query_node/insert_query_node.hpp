@@ -23,6 +23,17 @@ class SelectStatement;
 
 enum class InsertColumnOrder : uint8_t;
 
+struct InsertPartitionEntry {
+	Identifier column;
+	unique_ptr<ParsedExpression> value;
+
+	bool Equals(const InsertPartitionEntry &other) const;
+	InsertPartitionEntry Copy() const;
+
+	void Serialize(Serializer &serializer) const;
+	static InsertPartitionEntry Deserialize(Deserializer &deserializer);
+};
+
 //! InsertQueryNode represents an INSERT DML statement as a QueryNode,
 //! enabling serialization and use as a CTE body.
 class InsertQueryNode : public QueryNode {
@@ -55,6 +66,9 @@ public:
 
 	//! INSERT BY POSITION or INSERT BY NAME
 	InsertColumnOrder column_order;
+
+	bool overwrite = false;
+	vector<InsertPartitionEntry> partition_entries;
 
 public:
 	string ToString() const override;

@@ -1,17 +1,22 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/common/enums/allow_parser_override.hpp
+// duckdb/parser/expression_depth_check.hpp
 //
 //
 //===----------------------------------------------------------------------===//
 
 #pragma once
 
-#include "duckdb/common/constants.hpp"
+#include "duckdb/common/common.hpp"
+#include "duckdb/parser/parsed_expression.hpp"
 
 namespace duckdb {
 
-enum class AllowParserOverride : uint8_t { DEFAULT_OVERRIDE, FALLBACK_OVERRIDE, STRICT_OVERRIDE };
+struct ExpressionDepthCheck {
+	idx_t deepest = 0;
+
+	void Verify(ParsedExpression &expr, idx_t depth = 1);
+};
 
 } // namespace duckdb

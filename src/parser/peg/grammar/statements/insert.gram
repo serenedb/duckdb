@@ -1,4 +1,5 @@
 InsertStatement <- WithClause? 'INSERT' OrAction? 'INTO' InsertTarget ByNameOrPosition? InsertColumnList? OverridingClause? InsertValues OnConflictClause? ReturningClause?
+InsertOverwriteStatement <- WithClause? 'INSERT' 'OVERWRITE' 'TABLE'? BaseTableName InsertPartitionClause? ByNameOrPosition? InsertColumnList? InsertValues
 
 OrAction <- InsertOrReplace / InsertOrIgnore
 InsertOrReplace <- 'OR' 'REPLACE'
@@ -13,6 +14,10 @@ OverridingScope <- 'USER' / 'SYSTEM'
 
 InsertTarget <- BaseTableName InsertAlias?
 InsertAlias <- 'AS' Identifier
+
+InsertPartitionClause <- 'PARTITION' Parens(List(InsertPartitionEntry))
+InsertPartitionEntry <- ColId InsertPartitionValue?
+InsertPartitionValue <- '=' Expression
 
 ColumnList <- List(ColId)
 InsertColumnList <- Parens(ColumnList)

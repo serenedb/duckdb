@@ -7,6 +7,7 @@
 #include "duckdb/common/filename_pattern.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/function/table/read_csv.hpp"
@@ -651,6 +652,7 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 
 static optional_ptr<unique_ptr<LogicalOperator>> FindCopySource(unique_ptr<LogicalOperator> &op,
                                                                 ColumnDataCollection &copy_source) {
+	StackDepth::Check();
 	if (op->type == LogicalOperatorType::LOGICAL_CHUNK_GET &&
 	    op->Cast<LogicalColumnDataGet>().collection.get() == &copy_source) {
 		return op;

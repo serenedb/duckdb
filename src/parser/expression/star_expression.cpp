@@ -6,6 +6,7 @@
 #include "duckdb/common/exception.hpp"
 
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,7 @@ StarExpression::StarExpression(Identifier relation_name_p)
 }
 
 string StarExpression::ToString() const {
+	StackDepth::Check();
 	string result;
 	if (expr) {
 		D_ASSERT(columns);

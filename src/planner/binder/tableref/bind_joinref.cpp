@@ -396,14 +396,12 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 		result->condition = condition_binder.Bind(ref.condition);
 	}
 	// AND the USING/NATURAL conditions onto the condition written in the query, in that order
-	for (auto &condition : extra_conditions) {
+	if (!extra_conditions.empty()) {
 		if (result->condition) {
-			auto conjunction = make_uniq<BoundConjunctionExpression>(
-			    ExpressionType::CONJUNCTION_AND, std::move(result->condition), std::move(condition));
-			result->condition = std::move(conjunction);
-		} else {
-			result->condition = std::move(condition);
+			extra_conditions.insert(extra_conditions.begin(), std::move(result->condition));
 		}
+		result->condition =
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(extra_conditions));
 	}
 
 	// Update the correlated columns for the parent binder

@@ -1,9 +1,9 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/parser/peg/matcher_factory.hpp"
+#include "duckdb/parser/peg/passthrough_dialect.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/parser/grammar_extension.hpp"
 
 #include <algorithm>
 
@@ -140,14 +140,7 @@ terminal_rule_overrides_t ParsedGrammar::BuildTerminalRuleOverrides(const PEGKey
 	return overrides;
 }
 
-shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<GrammarExtension>> &grammar_extensions) {
-	auto grammar = ParsedGrammar::CreateDefault();
-	for (auto &extension : grammar_extensions) {
-		auto changes = extension.get().GetChanges();
-		for (auto &change : changes) {
-			change.Apply(grammar);
-		}
-	}
+CompiledGrammar CompiledGrammar::Compile(ParsedGrammar &grammar) {
 	ValidateParsedGrammarRoots(grammar);
 	for (auto &entry : grammar.rules) {
 		auto &parsed_rule = *entry.second;
@@ -161,7 +154,7 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	for (auto &entry : grammar.rules) {
 		auto &rule = *entry.second;
 		rules.emplace(rule.name, make_uniq<CompiledGrammarRule>(rule.name, rule.transform_process, rule.collapsible,
-		                                                        rule.expression_depth, rule.suppress_suggestions));
+		                                                        rule.suppress_suggestions));
 	}
 
 	MatcherAllocator allocator;
@@ -173,19 +166,27 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	ComputeFirstSets(program_matcher, keyword_helper->GetLiteralTable());
 	allocator.InitializeListChains();
 
-	auto new_matcher = shared_ptr<CompiledGrammar>(new CompiledGrammar(std::move(allocator), std::move(keyword_helper),
-	                                                                   std::move(tokenizer), std::move(rules),
-	                                                                   program_matcher, top_level_statement_matcher));
-	return new_matcher;
+	return CompiledGrammar(std::move(allocator), std::move(keyword_helper), std::move(tokenizer), std::move(rules),
+	                       program_matcher, top_level_statement_matcher);
 }
 
-shared_ptr<CompiledGrammar> CompiledGrammar::DefaultGrammar() {
-	static const NoDestructor<shared_ptr<CompiledGrammar>> grammar(Create());
+CompiledGrammar CompiledGrammar::Create() {
+	auto grammar = ParsedGrammar::CreateDefault();
+	return Compile(grammar);
+}
+
+const CompiledGrammar &CompiledGrammar::Base() {
+	static const NoDestructor<CompiledGrammar> grammar(Create());
 	return *grammar;
 }
 
-shared_ptr<CompiledGrammar> CompiledGrammar::Create() {
-	return Create({});
+const CompiledGrammar &CompiledGrammar::Passthrough() {
+	static const NoDestructor<CompiledGrammar> grammar([] {
+		auto parsed_grammar = ParsedGrammar::CreateDefault();
+		ApplyPassthroughDialect(parsed_grammar);
+		return Compile(parsed_grammar);
+	}());
+	return *grammar;
 }
 
 optional_ptr<const CompiledGrammarRule> CompiledGrammar::GetRule(PEGRuleId rule_id) const {

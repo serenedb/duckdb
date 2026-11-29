@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/relation_properties.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
@@ -364,6 +365,7 @@ vector<column_binding_set_t> RelationProperties::ComputeCTEUniqueSets(LogicalCTE
 }
 
 vector<column_binding_set_t> RelationProperties::ComputeUniqueSets(LogicalOperator &op) {
+	StackDepth::Check();
 	if (ForwardsChildUniqueSets(op.type, propagation)) {
 		return GetUniqueSets(*op.children[0]);
 	}

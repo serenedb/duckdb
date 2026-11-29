@@ -76,6 +76,7 @@ add_library_unity(
   radix_partitioning.cpp
   re2_regex.cpp
   random_engine.cpp
+  stack_depth.cpp
   stacktrace.cpp
   string_format.cpp
   string_util.cpp
@@ -85,6 +86,7 @@ add_library_unity(
   render_tree.cpp
   thread_util.cpp
   time_point.cpp
+  tree_delete.cpp
   tree_renderer.cpp
   types.cpp
   bignum.cpp

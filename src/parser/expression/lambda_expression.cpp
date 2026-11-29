@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -104,6 +105,7 @@ void LambdaExpression::FinalizeDeserialization(Deserializer &deserializer) {
 }
 
 string LambdaExpression::ToString() const {
+	StackDepth::Check();
 	if (GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
 		return "(" + Left().ToString() + " -> " + Right().ToString() + ")";
 	}

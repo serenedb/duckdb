@@ -7,6 +7,7 @@
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/stack_depth.hpp"
 
 namespace duckdb {
 
@@ -78,6 +79,7 @@ bool FunctionExpression::RendersAsStructLiteral() const {
 }
 
 string FunctionExpression::ToString() const {
+	StackDepth::Check();
 	if (is_operator) {
 		// built-in operator
 		D_ASSERT(!distinct);

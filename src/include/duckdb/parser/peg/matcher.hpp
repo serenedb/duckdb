@@ -15,7 +15,9 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/enums/identifier_case_mode.hpp"
-#include "duckdb/parser/parser_extension.hpp"
+#include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/parser/parser_options.hpp"
 #include "duckdb/parser/peg/keyword_helper.hpp"
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/parser/peg/parser_packrat.hpp"
@@ -215,19 +217,8 @@ struct MatchState {
 		return context.max_token_index;
 	}
 
-	//! Fold a non-quoted identifier in-place according to the configured case mode
-	void FoldIdentifier(string &text) const {
-		switch (context.identifier_case_mode) {
-		case IdentifierCaseMode::LOWERCASE:
-			text = StringUtil::Lower(text);
-			break;
-		case IdentifierCaseMode::UPPERCASE:
-			text = StringUtil::Upper(text);
-			break;
-		default:
-			break;
-		}
-	}
+	//! Fold a non-quoted identifier according to the configured case mode
+	std::string_view FoldIdentifier(std::string_view text) const;
 
 	void AddSuggestion(MatcherSuggestion suggestion);
 };
@@ -537,18 +528,12 @@ class ParseResultAllocator {
 public:
 	ParseResultAllocator();
 	explicit ParseResultAllocator(Allocator &allocator);
-	~ParseResultAllocator();
 
 	template <class RESULT, class... ARGS>
 	optional_ptr<ParseResult> Make(ARGS &&...args) {
 		static_assert(std::is_base_of<ParseResult, RESULT>::value, "Expected a parse result");
-		auto result = arena.Make<RESULT>(std::forward<ARGS>(args)...);
-		if (ParseResultNeedsDestructor<RESULT>::value) {
-			// held by an owner before growing the list, so the result is still destroyed if the growth throws
-			arena_ptr<ParseResult> owned(result);
-			pending_destructors.push_back(std::move(owned));
-		}
-		return optional_ptr<ParseResult>(result);
+		static_assert(std::is_trivially_destructible_v<RESULT>, "parse results are never destroyed");
+		return optional_ptr<ParseResult>(arena.Make<RESULT>(std::forward<ARGS>(args)...));
 	}
 
 	//! Uninitialized child storage owned by the result arena.
@@ -573,14 +558,34 @@ public:
 		return unsafe_array_ptr<reference<ParseResult>>(target, count);
 	}
 
+	std::string_view CopyText(std::string_view text);
+	std::string_view Lower(std::string_view text);
+	std::string_view Upper(std::string_view text);
+	std::string_view Unquote(std::string_view body, char quote);
+	std::string_view DecodeEscapeString(std::string_view text);
+	char *AllocateText(idx_t capacity) {
+		return char_ptr_cast(arena.Allocate(capacity));
+	}
+	std::string_view FinishText(char *data, idx_t capacity, idx_t size) {
+		arena.ShrinkHead(capacity - size);
+		return std::string_view(data, size);
+	}
+	static idx_t CopyUnquoted(std::string_view body, char quote, char *target);
+
 private:
 	ArenaAllocator arena;
-	//! Dropping the arena reclaims the memory of every result at once but calls no destructors, so a result that
-	//! owns something has to be destroyed before that happens. An `arena_ptr` destroys what it points at without
-	//! freeing it, which is all these are here for. Only the node types that `ParseResultNeedsDestructor` selects end
-	//! up in the list, and nothing ever reads it.
-	arena_vector<arena_ptr<ParseResult>> pending_destructors;
 };
+
+inline std::string_view MatchState::FoldIdentifier(std::string_view text) const {
+	switch (context.identifier_case_mode) {
+	case IdentifierCaseMode::LOWERCASE:
+		return context.allocator.Lower(text);
+	case IdentifierCaseMode::UPPERCASE:
+		return context.allocator.Upper(text);
+	default:
+		return text;
+	}
+}
 
 template <class PROCESS, class... ARGS>
 arena_ptr<MatchProcess> MatchState::Make(ARGS &&...args) {
