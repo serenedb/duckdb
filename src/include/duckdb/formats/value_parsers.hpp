@@ -370,10 +370,15 @@ struct ParsedAs {
 	using type = T;
 };
 
+[[gnu::always_inline]] inline bool StrictRefusesFast(const char *value, idx_t size, bool strict) {
+	return strict && size > 1 && value[0] == '0' && value[1] >= '0' && value[1] <= '9';
+}
+
 template <class T>
 struct SignedParser {
 	[[gnu::always_inline]] bool operator()(const char *value, idx_t size, T &out) const {
-		return (!strict && FastInteger<T>(value, size, limit, out)) || Slow(value, size, out);
+		return (!StrictRefusesFast(value, size, strict) && FastInteger<T>(value, size, limit, out)) ||
+		       Slow(value, size, out);
 	}
 	[[gnu::noinline]] bool Slow(const char *value, idx_t size, T &out) const {
 		return TrySimpleIntegerCast<T>(value, size, out, strict);
@@ -385,7 +390,8 @@ struct SignedParser {
 template <class T>
 struct UnsignedParser {
 	[[gnu::always_inline]] bool operator()(const char *value, idx_t size, T &out) const {
-		return (!strict && FastInteger<T>(value, size, limit, out)) || Slow(value, size, out);
+		return (!StrictRefusesFast(value, size, strict) && FastInteger<T>(value, size, limit, out)) ||
+		       Slow(value, size, out);
 	}
 	[[gnu::noinline]] bool Slow(const char *value, idx_t size, T &out) const {
 		return TrySimpleIntegerCast<T, false>(value, size, out, strict);
@@ -416,7 +422,7 @@ template <class T>
 struct DoubleParser {
 	[[gnu::always_inline]] bool operator()(const char *value, idx_t size, T &out) const {
 		if constexpr (std::is_same<T, double>::value) {
-			if (!strict && FastDouble(value, size, limit, out, separator)) {
+			if (!StrictRefusesFast(value, size, strict) && FastDouble(value, size, limit, out, separator)) {
 				return true;
 			}
 		}
