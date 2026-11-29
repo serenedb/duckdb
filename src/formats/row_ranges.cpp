@@ -1045,7 +1045,7 @@ idx_t RowRangeReader::RowEndBefore(idx_t position) const {
 	const auto &bytes = *window.bytes;
 	const idx_t floor = MaxValue(bytes.offset, ranges.start);
 	const idx_t end = LineEndBefore(bytes, position, floor);
-	if (end != DConstants::INVALID_INDEX || !dialect.merge_terms || dialect.empty_lines) {
+	if (end != DConstants::INVALID_INDEX) {
 		return end;
 	}
 	char block[LINE_WALK_BYTES];
