@@ -552,7 +552,7 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			binder_child->acting.security_definer |= definition->security_definer;
 		}
 		if (scope.search_path) {
-			binder_child->UseFunctionSearchPath(definition->config);
+			binder_child->UseFunctionSearchPath(definition->config, macro_func.ParentCatalog(), entry_retriever);
 		}
 		BoundStatement query;
 		try {

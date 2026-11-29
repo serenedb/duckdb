@@ -457,7 +457,10 @@ public:
 	void RequireIndexCalls(TableCatalogEntry &table, const RelationChecks &checks,
 	                       optional_ptr<const vector<PhysicalIndex>> changed);
 	void RequirePlacement(Catalog &catalog, const CreateInfo &info, optional_ptr<const CatalogEntry> indexed);
-	void UseFunctionSearchPath(const vector<string> &config);
+	bool OwnsSearchPath(const vector<string> &config, const Catalog &catalog, optional_idx owner);
+	void UseFunctionSearchPath(const vector<string> &config, const Catalog &catalog,
+	                           const CatalogEntryRetriever &caller);
+	void BindAsTriggerBody(const TriggerCatalogEntry &trigger);
 	BoundStatement BindTarget(TableRef &ref, TableRefUse use, AclMode target = AclMode::NoRights);
 	RelationChecks NewRelationChecks();
 	RelationChecks ReadChecks(const StandardEntry &relation, RelationChecks checks);
@@ -583,8 +586,8 @@ public:
 	unique_ptr<LogicalOperator> UnionOperators(vector<unique_ptr<LogicalOperator>> nodes, idx_t column_count = 1,
 	                                           TableIndex table_index = TableIndex());
 
-	void SetSearchPath(Catalog &catalog, const Identifier &schema);
-	void SetSearchPath(Catalog &catalog, const Identifier &schema, const vector<NameBinding> &bindings);
+	void SetSearchPath(const Catalog &catalog, const Identifier &schema);
+	void SetSearchPath(const Catalog &catalog, const Identifier &schema, const vector<NameBinding> &bindings);
 
 	void BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
 	                      const SchemaCatalogEntry &schema);
@@ -856,9 +859,9 @@ private:
 	SchemaCatalogEntry &BindCreateSchema(CreateInfo &info);
 	idx_t MergeMacroOverloads(CreateInfo &info);
 
-	vector<CatalogSearchEntry> GetSearchPath(Catalog &catalog, const Identifier &schema_name,
+	vector<CatalogSearchEntry> GetSearchPath(const Catalog &catalog, const Identifier &schema_name,
 	                                         bool default_schema_precedence = false);
-	vector<CatalogSearchEntry> GetBodySearchPath(Catalog &catalog, const Identifier &schema_name);
+	vector<CatalogSearchEntry> GetBodySearchPath(const Catalog &catalog, const Identifier &schema_name);
 
 	BoundStatement BindSelectNode(SelectNode &statement, BoundStatement from_table);
 
@@ -934,13 +937,13 @@ public:
 	BinderScope(const BinderScope &) = delete;
 	BinderScope &operator=(const BinderScope &) = delete;
 
-	void UseFunctionSearchPath(const vector<string> &config);
+	void UseFunctionSearchPath(const vector<string> &config, const Catalog &catalog);
 
 private:
 	Binder &binder;
 	ActingRoles acting;
 	bool binds_function_body;
-	unique_ptr<CatalogEntryRetriever> caller_path;
+	std::optional<CatalogEntryRetriever> caller_path;
 };
 
 } // namespace duckdb
