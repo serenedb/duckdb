@@ -281,7 +281,6 @@ private:
 	bool done = true;
 	bool started = false;
 	bool reserved = false;
-	bool reported = true;
 	idx_t lean_rows = DConstants::INVALID_INDEX;
 	bool counting = false;
 	bool chunk_open = false;
