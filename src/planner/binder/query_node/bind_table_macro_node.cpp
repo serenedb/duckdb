@@ -72,7 +72,7 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Macro
 	if (own_body) {
 		eb.FoldArguments(positional_arguments);
 	}
-	if (own_body && !ExpressionBinder::BindAnywhere(positional_arguments)) {
+	if (own_body && !eb.BindAnywhere(positional_arguments)) {
 		const Identifier alias(DummyBinding::VALUES_NAME + to_string(global_binder_state->shared_macro_arguments++));
 		vector<FunctionArgument> call_arguments;
 		auto join = make_uniq<JoinRef>(JoinRefType::CROSS);

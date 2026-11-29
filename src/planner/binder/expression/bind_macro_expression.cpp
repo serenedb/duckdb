@@ -50,12 +50,11 @@ namespace {
 
 constexpr idx_t MAX_ARGUMENT_LITERAL_SIZE = 1 << 12;
 
-bool IsTrivialMacroArgument(const ParsedExpression &argument,
-                            const identifier_map_t<BoundMacroArgument> &bound_arguments) {
+bool IsTrivialMacroArgument(const ParsedExpression &argument) {
 	switch (argument.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &column = argument.Cast<ColumnRefExpression>();
-		return column.IsQualified() || !bound_arguments.count(column.GetColumnName());
+		return column.IsQualified() || !column.IsMacroArgument();
 	}
 	case ExpressionClass::CONSTANT:
 	case ExpressionClass::LAMBDA_REF:
@@ -76,31 +75,6 @@ bool IsTrivialMacroArgument(const ParsedExpression &argument,
 	default:
 		return false;
 	}
-}
-
-bool BindsAnywhere(const ParsedExpression &argument) {
-	switch (argument.GetExpressionClass()) {
-	case ExpressionClass::CONSTANT:
-	case ExpressionClass::PARAMETER:
-	case ExpressionClass::COLUMN_REF:
-	case ExpressionClass::POSITIONAL_REFERENCE:
-	case ExpressionClass::LAMBDA_REF:
-	case ExpressionClass::DEFAULT:
-	case ExpressionClass::CAST:
-	case ExpressionClass::COLLATE:
-	case ExpressionClass::COMPARISON:
-	case ExpressionClass::CONJUNCTION:
-	case ExpressionClass::OPERATOR:
-	case ExpressionClass::BETWEEN:
-	case ExpressionClass::CASE:
-		break;
-	default:
-		return false;
-	}
-	bool anywhere = true;
-	ParsedExpressionIterator::EnumerateChildren(
-	    argument, [&](const ParsedExpression &child) { anywhere = anywhere && BindsAnywhere(child); });
-	return anywhere;
 }
 
 void ResolvePositionalReferences(unique_ptr<ParsedExpression> &expr, BindContext &bind_context) {
@@ -1102,7 +1076,7 @@ vector<bool> ExpressionBinder::BindSubqueryBodyArguments(const MacroBodyUse &use
 		const auto argument_class = argument->GetExpressionClass();
 		if (parameter->second.references == 0 || parameter->second.caller_aggregated ||
 		    (argument_class != ExpressionClass::COLUMN_REF && argument_class != ExpressionClass::FUNCTION &&
-		     IsTrivialMacroArgument(*argument, bound_arguments))) {
+		     IsTrivialMacroArgument(*argument))) {
 			continue;
 		}
 		auto &scan = ScanMacroArgument(*argument, scans[i]);
@@ -1141,7 +1115,7 @@ vector<bool> ExpressionBinder::BindSubqueryBodyArguments(const MacroBodyUse &use
 		values[i] = bound->IsVolatile() && parameter->second.references > 1;
 		Identifier name("0_macro_bound_" + to_string(bound_arguments.size()));
 		bound_arguments.emplace(name, BoundMacroArgument {std::move(bound), *this});
-		argument = make_uniq<ColumnRefExpression>(std::move(name));
+		argument = ColumnRefExpression::MacroArgument(std::move(name));
 	}
 	return values;
 }
@@ -1191,7 +1165,7 @@ void ExpressionBinder::LiftCallerExpressions(unique_ptr<ParsedExpression> &expr,
 	auto &bound_arguments = binder.global_binder_state->bound_macro_arguments;
 	Identifier name("0_macro_bound_" + to_string(bound_arguments.size()));
 	bound_arguments.emplace(name, BoundMacroArgument {std::move(bound), *this});
-	expr = make_uniq<ColumnRefExpression>(std::move(name));
+	expr = ColumnRefExpression::MacroArgument(std::move(name));
 }
 
 unique_ptr<Expression> ExpressionBinder::BindSubqueryArgument(const ParsedExpression &argument, idx_t depth,
@@ -1205,14 +1179,39 @@ unique_ptr<Expression> ExpressionBinder::BindSubqueryArgument(const ParsedExpres
 	return BindChild(parsed, depth, error);
 }
 
+bool ExpressionBinder::BindsAnywhere(const ParsedExpression &argument) {
+	switch (argument.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+		return IsArgumentReference(argument.Cast<ColumnRefExpression>());
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::PARAMETER:
+	case ExpressionClass::LAMBDA_REF:
+	case ExpressionClass::DEFAULT:
+	case ExpressionClass::CAST:
+	case ExpressionClass::COLLATE:
+	case ExpressionClass::COMPARISON:
+	case ExpressionClass::CONJUNCTION:
+	case ExpressionClass::OPERATOR:
+	case ExpressionClass::BETWEEN:
+	case ExpressionClass::CASE:
+		break;
+	default:
+		return false;
+	}
+	bool anywhere = true;
+	ParsedExpressionIterator::EnumerateChildren(
+	    argument, [&](const ParsedExpression &child) { anywhere = anywhere && BindsAnywhere(child); });
+	return anywhere;
+}
+
 bool ExpressionBinder::BindAnywhere(const vector<unique_ptr<ParsedExpression>> &arguments) {
 	return absl::c_all_of(arguments,
-	                      [](const unique_ptr<ParsedExpression> &argument) { return BindsAnywhere(*argument); });
+	                      [&](const unique_ptr<ParsedExpression> &argument) { return BindsAnywhere(*argument); });
 }
 
 void ExpressionBinder::FoldArguments(vector<unique_ptr<ParsedExpression>> &arguments) {
 	for (auto &argument : arguments) {
-		if (BindsAnywhere(*argument) || argument->HasParameter() || ContainsSubquery(*argument)) {
+		if (BindsAnywhere(*argument) || argument->HasParameter() || !argument->IsScalar()) {
 			continue;
 		}
 		ErrorData error;
@@ -1243,7 +1242,7 @@ unique_ptr<TableRef> ExpressionBinder::LiftArguments(const Identifier &alias, co
 			}
 		}
 		values.push_back(std::move(value));
-		auto column = make_uniq<ColumnRefExpression>(value_names.back(), alias);
+		auto column = ColumnRefExpression::MacroArgument(value_names.back(), alias);
 		if (i < positional) {
 			call_arguments.emplace_back(std::move(column));
 		} else {
@@ -1269,8 +1268,7 @@ unique_ptr<TableRef> ExpressionBinder::BindTableMacroArguments(QueryNode &body, 
 	vector<unique_ptr<ParsedExpression>> values;
 	for (idx_t i = 0; i < arguments.size(); i++) {
 		auto &argument = arguments[i];
-		if (use.parameters[names[i]].references < 2 || argument->HasParameter() ||
-		    IsTrivialMacroArgument(*argument, binder.global_binder_state->bound_macro_arguments)) {
+		if (use.parameters[names[i]].references < 2 || argument->HasParameter() || IsTrivialMacroArgument(*argument)) {
 			continue;
 		}
 		auto parsed = argument->Copy();
@@ -1288,7 +1286,7 @@ unique_ptr<TableRef> ExpressionBinder::BindTableMacroArguments(QueryNode &body, 
 		}
 		value_names.emplace_back("0_" + names[i].GetIdentifierName());
 		values.push_back(std::move(argument));
-		argument = make_uniq<ColumnRefExpression>(value_names.back(), alias);
+		argument = ColumnRefExpression::MacroArgument(value_names.back(), alias);
 	}
 	if (values.empty()) {
 		return nullptr;
@@ -1321,7 +1319,7 @@ void ExpressionBinder::ExpandSubqueryArguments(DummyBinding &binding, vector<uni
 		}
 		value_names.emplace_back("0_" + names[i].GetIdentifierName());
 		values.push_back(std::move(arguments[i]));
-		arguments[i] = make_uniq<ColumnRefExpression>(value_names.back(), alias);
+		arguments[i] = ColumnRefExpression::MacroArgument(value_names.back(), alias);
 	}
 	macro_binding = &binding;
 	vector<identifier_set_t> lambda_params;
@@ -1650,7 +1648,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 			D_ASSERT(parameter != use->parameters.end());
 			const bool prebound_argument = i < prebound.size() && prebound[i];
 			if (parameter->second.references == 0 || (parameter->second.references == 1 && !prebound_argument) ||
-			    IsTrivialMacroArgument(*argument, binder.global_binder_state->bound_macro_arguments)) {
+			    IsTrivialMacroArgument(*argument)) {
 				continue;
 			}
 			auto &scan = ScanMacroArgument(*argument, scans[i]);
@@ -1689,7 +1687,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 					auto &reused = binder.global_binder_state->bound_macro_arguments;
 					Identifier name("0_macro_bound_" + to_string(reused.size()));
 					reused.emplace(name, BoundMacroArgument {std::move(bound), *this});
-					argument = make_uniq<ColumnRefExpression>(std::move(name));
+					argument = ColumnRefExpression::MacroArgument(std::move(name));
 				}
 				continue;
 			}
@@ -1701,8 +1699,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 			auto parameter = use->parameters.find(names[i]);
 			D_ASSERT(parameter != use->parameters.end());
 			auto &argument = positional_arguments[i];
-			if (parameter->second.references == 0 ||
-			    IsTrivialMacroArgument(*argument, binder.global_binder_state->bound_macro_arguments) ||
+			if (parameter->second.references == 0 || IsTrivialMacroArgument(*argument) ||
 			    absl::c_linear_search(shared_positions, i)) {
 				continue;
 			}

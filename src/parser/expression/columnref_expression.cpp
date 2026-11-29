@@ -46,6 +46,18 @@ ColumnRefExpression::ColumnRefExpression(vector<Identifier> column_names_p)
 #endif
 }
 
+unique_ptr<ColumnRefExpression> ColumnRefExpression::MacroArgument(Identifier column_name) {
+	auto result = make_uniq<ColumnRefExpression>(std::move(column_name));
+	result->macro_argument = true;
+	return result;
+}
+
+unique_ptr<ColumnRefExpression> ColumnRefExpression::MacroArgument(Identifier column_name, Identifier table_name) {
+	auto result = make_uniq<ColumnRefExpression>(std::move(column_name), std::move(table_name));
+	result->macro_argument = true;
+	return result;
+}
+
 bool ColumnRefExpression::IsQualified() const {
 	return column_names.size() > 1;
 }
