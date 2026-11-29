@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema.hpp"
 #include "duckdb/formats/csv_sniff.hpp"
