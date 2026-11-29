@@ -414,6 +414,7 @@ static void AddAfterTriggerCTEs(ClientContext &context, SelectNode &outer,
 		trig_cte->query_node = TriggerBody(trigger);
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
+		trig_cte->trigger = &trigger;
 
 		// Scoped to this body so sibling triggers can't see the alias.
 		auto &body_map = trig_cte->query_node->cte_map.map;
@@ -456,10 +457,12 @@ static unique_ptr<SelectNode> BuildTriggerChain(ClientContext &context, const Qu
 	// BEFORE bodies (no transition tables — REFERENCING is rejected at CREATE time).
 	for (idx_t i = 0; i < before_triggers.size(); i++) {
 		Identifier body_cte_name(string(TRIGGER_BEFORE_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
+		auto &trigger = before_triggers[i].get();
 		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = TriggerBody(before_triggers[i].get());
+		trig_cte->query_node = TriggerBody(trigger);
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
+		trig_cte->trigger = &trigger;
 		outer->cte_map.map[body_cte_name] = std::move(trig_cte);
 	}
 
@@ -742,7 +745,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
-		child_binder->acting.trigger_body = true;
+		child_binder->BindAsTriggerBody(trigger);
 		auto body_copy = TriggerBody(trigger);
 		auto bound_body = child_binder->Bind(*body_copy);
 

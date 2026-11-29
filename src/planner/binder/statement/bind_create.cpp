@@ -286,7 +286,7 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 		if (schema) {
 			catalog = schema->ParentCatalog().GetName();
 		} else {
-			catalog = DatabaseManager::GetDefaultDatabase(retriever.GetContext());
+			catalog = retriever.DefaultCatalog();
 		}
 	}
 	return QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
@@ -437,10 +437,14 @@ void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const S
 	}
 	view_binder->SetCanContainNulls(true);
 
-	auto view_search_path = view_binder->GetSearchPath(catalog, schema_name, true);
-	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 	if (name_bindings) {
+		if (view_binder->OwnsSearchPath({}, catalog, optional_idx())) {
+			view_binder->UseFunctionSearchPath({}, catalog, view_binder->entry_retriever);
+		}
 		view_binder->entry_retriever.RecordBindings(catalog.GetName(), *name_bindings);
+	} else {
+		auto view_search_path = view_binder->GetSearchPath(catalog, schema_name, true);
+		view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 	}
 
 	auto copy = stmt.Copy();
@@ -588,8 +592,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	for (auto &function : base.macros) {
 		Settings::ResolveCurrentValues(context, function->config);
 		BinderScope body(*this);
-		if (!function->config.empty()) {
-			body.UseFunctionSearchPath(function->config);
+		if (OwnsSearchPath(function->config, catalog,
+		                   function->security_definer ? optional_idx(Role().role) : optional_idx())) {
+			body.UseFunctionSearchPath(function->config, catalog);
 		}
 		if (!store_types) {
 			for (const auto &type : function->types) {
@@ -1108,6 +1113,9 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	auto validation_binder = Binder::CreateBinder(context);
 	validation_binder->BindUnchecked();
 	validation_binder->acting.trigger_body = true;
+	if (validation_binder->OwnsSearchPath({}, catalog, optional_idx())) {
+		validation_binder->UseFunctionSearchPath({}, catalog, validation_binder->entry_retriever);
+	}
 	validation_binder->global_binder_state->trigger_expanded_tables.insert(table);
 	validation_binder->global_binder_state->trigger_creation_table = &table;
 	validation_binder->global_binder_state->trigger_creation_name = create_trigger_info.GetTriggerName();

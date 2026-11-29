@@ -14,6 +14,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
 #include <absl/algorithm/container.h>
@@ -633,6 +634,16 @@ static Identifier TemporarySchema(ClientContext &context) {
 	return Identifier::DefaultSchema();
 }
 
+static bool PostgresDatabase(ClientContext &context, const Identifier &name) {
+	if (context.transaction.HasActiveTransaction()) {
+		if (auto database = MetaTransaction::Get(context).GetReferencedDatabase(name)) {
+			return database->GetCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+		}
+	}
+	auto database = DatabaseManager::Get(context).GetDatabase(name);
+	return database && database->GetCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+}
+
 void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 	this->set_paths = std::move(new_paths);
 	paths.clear();
@@ -667,13 +678,17 @@ void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 	}
 	if (context.client_data) {
 		auto &session_path = *context.client_data->catalog_search_path;
-		if (&session_path == this) {
-			auto database = DatabaseManager::Get(context).GetDatabase(DatabaseManager::TryGetDefaultDatabase(context));
-			postgres_mode = database && database->GetCatalog().Compatibility() == SqlCompatibility::POSTGRES;
-		}
+		auto &default_catalog = GetDefault().GetCatalog();
 		const bool pg_catalog_named =
 		    absl::c_any_of(set_paths, [](const CatalogSearchEntry &path) { return path.GetSchema() == "pg_catalog"; });
-		builtins_first_order = session_path.postgres_mode && !pg_catalog_named;
+		if (&session_path == this) {
+			postgres_mode = PostgresDatabase(context, DatabaseManager::TryGetDefaultDatabase(context));
+		} else if (IsInvalidCatalog(default_catalog)) {
+			postgres_mode = session_path.postgres_mode;
+		} else if (!pg_catalog_named) {
+			postgres_mode = PostgresDatabase(context, default_catalog);
+		}
+		builtins_first_order = postgres_mode && !pg_catalog_named;
 	}
 }
 

@@ -61,7 +61,8 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Macro
 			other_role = &role;
 		}
 	}
-	const bool own_body = other_role || !macro_def.config.empty();
+	const bool own_search_path = OwnsSearchPath(macro_def.config, macro_func.ParentCatalog(), owner);
+	const bool own_body = other_role || own_search_path;
 
 	auto new_macro_binding =
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
@@ -91,7 +92,7 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Macro
 		return std::move(select_node);
 	}
 	scope.role = other_role;
-	scope.search_path = !macro_def.config.empty();
+	scope.search_path = own_search_path;
 
 	eb.macro_binding = new_macro_binding.get();
 	vector<identifier_set_t> lambda_params;

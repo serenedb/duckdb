@@ -21,8 +21,6 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
-#include "duckdb/parser/parsed_data/drop_info.hpp"
-#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/planner/table_binding.hpp"
 
@@ -133,22 +131,76 @@ BinderScope::~BinderScope() {
 	binder.binds_function_body = binds_function_body;
 }
 
-void BinderScope::UseFunctionSearchPath(const vector<string> &config) {
-	caller_path = make_uniq<CatalogEntryRetriever>(binder.context);
+void BinderScope::UseFunctionSearchPath(const vector<string> &config, const Catalog &catalog) {
+	caller_path.emplace(binder.context);
 	binder.EntryRetriever().SwapSearchPath(*caller_path);
-	binder.UseFunctionSearchPath(config);
+	binder.UseFunctionSearchPath(config, catalog, *caller_path);
 }
 
-void Binder::UseFunctionSearchPath(const vector<string> &config) {
-	for (auto &entry : config) {
-		auto paths = CatalogSearchEntry::ParseList(string(Settings::ConfigValue(entry)));
-		const auto database = DatabaseManager::TryGetDefaultDatabase(context);
+static bool SessionCatalog(const Catalog &catalog) {
+	return catalog.IsSystemCatalog() || catalog.IsTemporaryCatalog();
+}
+
+static bool OtherDatabase(ClientContext &context, const CatalogSearchEntry &entry, const Identifier &database) {
+	auto &catalog = entry.GetCatalog();
+	return !IsInvalidCatalog(catalog) && catalog != database && !DatabaseManager::Get(context).IsReservedName(catalog);
+}
+
+bool Binder::OwnsSearchPath(const vector<string> &config, const Catalog &catalog, optional_idx owner) {
+	const bool anchored =
+	    (owner.IsValid() || catalog.Compatibility() == SqlCompatibility::POSTGRES) && !SessionCatalog(catalog);
+	const bool other_user = owner.IsValid() && owner.GetIndex() != Role().role;
+	auto &database = catalog.GetName();
+	auto other = [&](const CatalogSearchEntry &entry) {
+		return OtherDatabase(context, entry, database);
+	};
+	return !config.empty() || (anchored && (other_user || database != entry_retriever.DefaultCatalog() ||
+	                                        absl::c_any_of(entry_retriever.GetSearchPath().GetSetPaths(), other)));
+}
+
+void Binder::UseFunctionSearchPath(const vector<string> &config, const Catalog &catalog,
+                                   const CatalogEntryRetriever &caller) {
+	const auto session = caller.DefaultCatalog();
+	const auto database = SessionCatalog(catalog) ? session : catalog.GetName();
+	vector<CatalogSearchEntry> paths;
+	if (config.empty()) {
+		for (auto path : caller.GetSearchPath().GetSetPaths()) {
+			if (IsInvalidCatalog(path.GetCatalog()) || path.GetCatalog() == session) {
+				path.SetCatalog(database);
+			} else if (OtherDatabase(context, path, database)) {
+				continue;
+			}
+			paths.push_back(std::move(path));
+		}
+	}
+	if (!config.empty()) {
+		paths = CatalogSearchEntry::ParseList(string(Settings::ConfigValue(config.front())));
 		for (auto &path : paths) {
 			if (path.GetCatalog().empty()) {
 				path.SetCatalog(database);
 			}
 		}
-		entry_retriever.ReplaceSearchPath(std::move(paths));
+	}
+	if (auto role = BoundRole(); role.IsValid()) {
+		const Identifier user(RoleName(role.GetIndex()));
+		for (auto &path : paths) {
+			if (path.GetSchema() == "$user") {
+				path.SetSchema(user);
+			}
+		}
+	}
+	entry_retriever.ReplaceSearchPath(std::move(paths), database);
+}
+
+void Binder::BindAsTriggerBody(const TriggerCatalogEntry &trigger) {
+	acting.trigger_body = true;
+	cte_barrier = true;
+	auto &catalog = trigger.ParentCatalog();
+	const auto schema = trigger.ParentSchemaName();
+	if (trigger.name_bindings.empty()) {
+		entry_retriever.SetSearchPath(GetBodySearchPath(catalog, schema));
+	} else {
+		SetSearchPath(catalog, schema, trigger.name_bindings);
 	}
 }
 

@@ -91,11 +91,6 @@ Catalog &Catalog::GetSystemCatalog(ClientContext &context) {
 	return Catalog::GetSystemCatalog(*context.db);
 }
 
-//! The default catalog for lookups; empty when no database is attached, in which case the lookup finds nothing there.
-Identifier GetDefaultCatalog(CatalogEntryRetriever &retriever) {
-	return DatabaseManager::TryGetDefaultDatabase(retriever.GetContext());
-}
-
 optional_ptr<Catalog> Catalog::GetCatalogEntry(CatalogEntryRetriever &retriever, const Identifier &catalog_name) {
 	auto &context = retriever.GetContext();
 	auto &db_manager = DatabaseManager::Get(context);
@@ -106,7 +101,7 @@ optional_ptr<Catalog> Catalog::GetCatalogEntry(CatalogEntryRetriever &retriever,
 		return &GetSystemCatalog(context);
 	}
 	auto entry =
-	    db_manager.GetDatabase(context, IsInvalidCatalog(catalog_name) ? GetDefaultCatalog(retriever) : catalog_name);
+	    db_manager.GetDatabase(context, IsInvalidCatalog(catalog_name) ? retriever.DefaultCatalog() : catalog_name);
 	if (!entry) {
 		return nullptr;
 	}
@@ -860,8 +855,7 @@ vector<CatalogSearchEntry> GetCatalogEntries(CatalogEntryRetriever &retriever, c
 			auto &default_entry = search_path.GetDefault();
 			if (!IsInvalidCatalog(default_entry.GetCatalog())) {
 				entries.emplace_back(default_entry.GetCatalog(), schema);
-			} else if (auto default_database = DatabaseManager::TryGetDefaultDatabase(context);
-			           !IsInvalidCatalog(default_database)) {
+			} else if (auto default_database = retriever.DefaultCatalog(); !IsInvalidCatalog(default_database)) {
 				entries.emplace_back(std::move(default_database), schema);
 			}
 		}
@@ -1075,7 +1069,7 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 		                 return ListingRank(left->GetCatalog()) < ListingRank(right->GetCatalog());
 	                 });
 
-	auto default_database = DatabaseManager::TryGetDefaultDatabase(context);
+	auto default_database = retriever.DefaultCatalog();
 	identifier_set_t search_path_catalogs;
 	for (auto &entry : retriever.GetSearchPath().Get()) {
 		search_path_catalogs.insert(IsInvalidCatalog(entry.GetCatalog()) ? default_database : entry.GetCatalog());
@@ -1304,7 +1298,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 	}
 	// Check if the default database is actually attached. CreateMissingEntryException will throw binder exception
 	// otherwise.
-	if (!GetCatalogEntry(context, Identifier(GetDefaultCatalog(retriever)))) {
+	if (!GetCatalogEntry(context, retriever.DefaultCatalog())) {
 		auto except = CatalogException("%s with name %s does not exist!",
 		                               CatalogTypeToString(lookup_info.GetCatalogType()), lookup_info.GetEntryName());
 		return {nullptr, nullptr, ErrorData(except)};
@@ -1574,7 +1568,7 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 
 	// Check if the default database is actually attached. CreateMissingEntryException will throw binder exception
 	// otherwise.
-	if (!GetCatalogEntry(context, Identifier(GetDefaultCatalog(retriever)))) {
+	if (!GetCatalogEntry(context, retriever.DefaultCatalog())) {
 		auto except = CatalogException("%s with name %s does not exist!",
 		                               CatalogTypeToString(lookup_info.GetCatalogType()), lookup_info.GetEntryName());
 		return {nullptr, nullptr, ErrorData(except)};
