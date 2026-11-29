@@ -105,6 +105,29 @@ inline uint64_t Highest(uint64_t bits) {
 	return bits ? uint64_t(1) << (63 - std::countl_zero(bits)) : 0;
 }
 
+[[gnu::always_inline]] inline bool NextPhase(const uint64_t *expected, idx_t columns, idx_t phase, uint64_t boundaries,
+                                             uint64_t row_ends, idx_t &next_phase) {
+	if (phase >= columns) {
+		return false;
+	}
+	const idx_t count = std::popcount(boundaries);
+#if defined(__BMI2__)
+	const uint64_t pattern = _pext_u64(row_ends, boundaries);
+	const uint64_t wrong = _bzhi_u64(pattern ^ expected[phase], static_cast<uint32_t>(count));
+#else
+	uint64_t pattern = 0;
+	for (uint64_t rest = row_ends; rest; rest &= rest - 1) {
+		pattern |= uint64_t(1) << std::popcount(boundaries & (Lowest(rest) - 1));
+	}
+	const uint64_t wrong = (pattern ^ expected[phase]) & (count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1);
+#endif
+	if (wrong) {
+		return false;
+	}
+	next_phase = pattern ? count + std::countl_zero(pattern) - 64 : phase + count;
+	return next_phase < columns;
+}
+
 inline void FlagFields(uint64_t specials, uint64_t boundaries, uint64_t &pending, uint32_t *block_ends) {
 	uint64_t flagged = 0;
 	if (pending && boundaries) {
@@ -439,23 +462,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 				const bool merge_lines = d.merge_terms && !d.empty_lines;
 				const auto next_phase_of = [&] [[gnu::always_inline]] (uint64_t boundaries, uint64_t row_ends,
 				                                                       idx_t & next_phase) {
-					const idx_t count = std::popcount(boundaries);
-#if defined(__BMI2__)
-					const uint64_t pattern = _pext_u64(row_ends, boundaries);
-					const uint64_t wrong = _bzhi_u64(pattern ^ expected[phase], static_cast<uint32_t>(count));
-#else
-					uint64_t pattern = 0;
-					for (uint64_t rest = row_ends; rest; rest &= rest - 1) {
-						pattern |= uint64_t(1) << std::popcount(boundaries & (Lowest(rest) - 1));
-					}
-					const uint64_t wrong =
-					    (pattern ^ expected[phase]) & (count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1);
-#endif
-					if (phase >= columns || wrong) {
-						return false;
-					}
-					next_phase = pattern ? count + std::countl_zero(pattern) - 64 : phase + count;
-					return next_phase < columns;
+					return NextPhase(expected, columns, phase, boundaries, row_ends, next_phase);
 				};
 				const auto plain_masks = [&]<bool STRICT_ROWS> [[gnu::always_inline]] (
 				    uint64_t terms, uint64_t delims, uint64_t before_term, uint64_t before_delimiter) {
@@ -470,9 +477,9 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 					masks.field_bits = (delims << 1) | before_delimiter | masks.row_starts;
 					return masks;
 				};
-				const auto write_block = [&] [[gnu::always_inline]] (const PlainBlockMasks &masks) {
+				const auto write_block = [&] [[gnu::always_inline]] (const PlainBlockMasks &masks, idx_t block_pos) {
 					if constexpr (EXTRACT) {
-						const auto offset = static_cast<uint32_t>(pos - anchor);
+						const auto offset = static_cast<uint32_t>(block_pos - anchor);
 						rows_out = WritePositions<4>(masks.row_starts, offset, rows_out);
 						ends_out = WritePositions<8>(masks.boundaries, offset, ends_out);
 						open_rows += std::popcount(masks.row_starts);
@@ -491,7 +498,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 				                                                                                    uint64_t delims) {
 					const auto masks =
 					    plain_masks.template operator()<STRICT_ROWS>(terms, delims, after_term, after_delimiter);
-					const bool block_settled = STEADY || settles(settled);
+					const bool block_settled = settles(settled);
 					idx_t next_phase = phase;
 					if ((STRICT_ROWS || check_arity) && masks.boundaries &&
 					    !next_phase_of(masks.boundaries, masks.row_ends, next_phase)) {
@@ -504,7 +511,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 					}
 					settled = block_settled;
 					phase = next_phase;
-					write_block(masks);
+					write_block(masks, pos);
 					if (STRICT_ROWS || track_fields) {
 						if (masks.field_bits) {
 							field_start = pos + 63 - std::countl_zero(masks.field_bits);
@@ -532,7 +539,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 				};
 				bool running = true;
 				while (running && pos + CSV_BLOCK_BYTES <= end &&
-				       !(settled && last_row_end != DConstants::INVALID_INDEX && !need_first_term)) {
+				       !(last_row_end != DConstants::INVALID_INDEX && !need_first_term)) {
 					const char *block = data + (pos - base);
 					__builtin_prefetch(block + PREFETCH_BYTES);
 					const CsvVector vector(block);
@@ -542,25 +549,31 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 					    plain_block.template operator()<false, false>(vector.Equal('\n'), vector.Equal(d.delimiter));
 					non_ascii |= running && high;
 				}
+				const char delimiter = d.delimiter;
 				const auto steady_run = [&]<bool STRICT_ROWS> [[gnu::always_inline]] () {
 					uint64_t term_masks[PLAIN_BATCH_BLOCKS];
 					uint64_t delim_masks[PLAIN_BATCH_BLOCKS];
 					while (running && pos + CSV_BLOCK_BYTES <= end) {
 						const idx_t blocks = MinValue<idx_t>(PLAIN_BATCH_BLOCKS, (end - pos) / CSV_BLOCK_BYTES);
+						const char *batch = data + (pos - base);
 						idx_t classified = 0;
-						idx_t first_high = blocks;
+						CsvVector seen;
 						for (; classified < blocks; classified++) {
-							const char *block = data + (pos + classified * CSV_BLOCK_BYTES - base);
+							const char *block = batch + classified * CSV_BLOCK_BYTES;
 							__builtin_prefetch(block + PREFETCH_BYTES);
 							const CsvVector vector(block);
 							if (special.template operator()<STRICT_ROWS>(vector)) {
-								running = false;
 								break;
 							}
 							term_masks[classified] = vector.Equal('\n');
-							delim_masks[classified] = vector.Equal(d.delimiter);
-							if (first_high == blocks && vector.HasNonAscii()) {
-								first_high = classified;
+							delim_masks[classified] = vector.Equal(delimiter);
+							seen.Merge(vector);
+						}
+						running = classified == blocks;
+						idx_t first_high = blocks;
+						if (seen.HasNonAscii()) {
+							for (first_high = 0; !CsvVector(batch + first_high * CSV_BLOCK_BYTES).HasNonAscii();
+							     first_high++) {
 							}
 						}
 						idx_t consumed = 0;
@@ -573,20 +586,37 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 							const idx_t batch_pos = pos;
 							const uint64_t batch_after_term = after_term;
 							const uint64_t batch_after_delimiter = after_delimiter;
+							const uint64_t *const batch_expected = expected;
+							const idx_t batch_columns = columns;
+							idx_t batch_phase = phase;
+							uint64_t before_term = after_term;
+							uint64_t before_delimiter = after_delimiter;
+							idx_t batch_rows = 0;
+							idx_t batch_lines = 0;
 							for (; consumed < classified; consumed++) {
 								const uint64_t terms = term_masks[consumed];
 								const uint64_t delims = delim_masks[consumed];
 								const auto masks = plain_masks.template operator()<STRICT_ROWS>(
-								    terms, delims, after_term, after_delimiter);
-								idx_t next_phase = phase;
+								    terms, delims, before_term, before_delimiter);
+								idx_t next_phase = batch_phase;
 								if ((STRICT_ROWS || check_arity) && masks.boundaries &&
-								    !next_phase_of(masks.boundaries, masks.row_ends, next_phase)) {
+								    !NextPhase(batch_expected, batch_columns, batch_phase, masks.boundaries,
+								               masks.row_ends, next_phase)) {
 									break;
 								}
-								phase = next_phase;
-								write_block(masks);
-								advance_block(terms, delims, masks);
+								batch_phase = next_phase;
+								write_block(masks, batch_pos + consumed * CSV_BLOCK_BYTES);
+								batch_rows += std::popcount(masks.row_ends);
+								batch_lines += std::popcount(terms);
+								before_term = terms >> (CSV_BLOCK_BYTES - 1);
+								before_delimiter = delims >> (CSV_BLOCK_BYTES - 1);
 							}
+							phase = batch_phase;
+							rows += batch_rows;
+							lines += batch_lines;
+							after_term = before_term;
+							after_delimiter = before_delimiter;
+							pos = batch_pos + consumed * CSV_BLOCK_BYTES;
 							bool need_row_end = true;
 							bool need_term = true;
 							bool need_field = STRICT_ROWS || track_fields;
@@ -616,6 +646,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 								}
 							}
 						}
+						settled = settled || (settle_length && no_quoted_newline && pos - origin > max_line_size);
 						non_ascii |= first_high < consumed;
 						running = running && consumed == classified;
 					}
@@ -699,24 +730,8 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		const uint64_t row_starts = after_terms & ~(terms & merged);
 		const uint64_t boundaries = delims | row_ends;
 		idx_t next_phase = phase;
-		if (check_arity && boundaries) {
-			const idx_t count = std::popcount(boundaries);
-#if defined(__BMI2__)
-			const uint64_t pattern = _pext_u64(row_ends, boundaries);
-#else
-			uint64_t pattern = 0;
-			for (uint64_t rest = row_ends; rest; rest &= rest - 1) {
-				pattern |= uint64_t(1) << std::popcount(boundaries & (Lowest(rest) - 1));
-			}
-#endif
-			const uint64_t mask = count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1;
-			if (phase >= columns || ((pattern ^ expected[phase]) & mask)) {
-				break;
-			}
-			next_phase = pattern ? count + std::countl_zero(pattern) - 64 : phase + count;
-			if (next_phase >= columns) {
-				break;
-			}
+		if (check_arity && boundaries && !NextPhase(expected, columns, phase, boundaries, row_ends, next_phase)) {
+			break;
 		}
 		const idx_t reach = line_ends ? pos + std::countr_zero(line_ends) : pos + CSV_BLOCK_BYTES;
 		if (too_long(reach, block_settled)) {
