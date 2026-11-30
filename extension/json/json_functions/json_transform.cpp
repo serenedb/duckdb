@@ -446,7 +446,7 @@ static bool FormatStringVector(const Vector &string_vector, Vector &result, cons
 	auto &target_validity = FlatVector::ValidityMutable(result);
 	vector<bool> iso_dates;
 	for (auto &format : formats) {
-		iso_dates.push_back(result_type_id == LogicalTypeId::DATE && format.format_specifier == "%Y-%m-%d");
+		iso_dates.push_back(result_type_id == LogicalTypeId::DATE && IsIsoDateFormat(format));
 	}
 
 	// Probe first non-null value to find the most-specific matching format for this vector
