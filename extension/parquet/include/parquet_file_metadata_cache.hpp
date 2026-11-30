@@ -44,7 +44,7 @@ struct ParquetFooterView {
 	AllocatedData copy;
 	const_data_ptr_t data = nullptr;
 	idx_t size = 0;
-	ThriftArena arena;
+	ArenaAllocator arena;
 	duckdb_parquet_view::FileMetaData root;
 };
 

@@ -50,7 +50,7 @@ public:
 	void Filter(ColumnReaderInput &input, Vector &result, const TableFilter &filter, TableFilterState &filter_state,
 	            SelectionVector &sel, idx_t &approved_tuple_count, bool is_first_filter) override;
 
-	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ThriftSpan<ColumnChunk> &columns,
+	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
 	                    TProtocol &protocol_p) override;
 
 	void Skip(idx_t num_values) override {
@@ -83,7 +83,7 @@ public:
 public:
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 
-	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ThriftSpan<ColumnChunk> &columns,
+	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
 	                    TProtocol &protocol_p) override;
 
 	void Skip(idx_t num_values) override {

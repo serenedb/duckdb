@@ -124,7 +124,7 @@ public:
 public:
 	unique_ptr<BaseStatistics> Stats(const duckdb_parquet_view::FileMetaData &file_meta_data,
 	                                 const ParquetOptions &parquet_options, idx_t row_group_idx_p,
-	                                 const ThriftSpan<duckdb_parquet_view::ColumnChunk> &columns) const;
+	                                 const ArenaSpan<duckdb_parquet_view::ColumnChunk> &columns) const;
 	void ValidateColumnMetadata(const duckdb_parquet_view::ColumnChunk &column, int64_t row_group_num_rows,
 	                            bool validate_row_count, const char *file_name = nullptr) const;
 

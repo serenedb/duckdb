@@ -155,7 +155,7 @@ ParquetColumnSchema ParquetColumnSchema::FileRowGroupNumber() {
 
 unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const duckdb_parquet_view::FileMetaData &file_meta_data,
                                                       const ParquetOptions &parquet_options, idx_t row_group_idx_p,
-                                                      const ThriftSpan<ColumnChunk> &columns) const {
+                                                      const ArenaSpan<ColumnChunk> &columns) const {
 	if (schema_type == ParquetColumnSchemaType::EXPRESSION) {
 		return nullptr;
 	}

@@ -56,7 +56,7 @@ struct ParquetStatisticsUtils {
 
 	static unique_ptr<BaseStatistics>
 	TransformColumnStatistics(const ParquetColumnSchema &reader,
-	                          const ThriftSpan<duckdb_parquet_view::ColumnChunk> &columns, bool can_have_nan);
+	                          const ArenaSpan<duckdb_parquet_view::ColumnChunk> &columns, bool can_have_nan);
 
 	static unique_ptr<BaseStatistics>
 	TransformParquetStatistics(const LogicalType &type, const ParquetColumnSchema &schema,
