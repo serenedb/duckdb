@@ -101,7 +101,14 @@ struct LeanFields {
 				return LeanField::EMPTY;
 			}
 			if (source.retry_flagged) {
-				return LeanField::RETRY;
+				if (!source.copy_quoted || end - begin < 2 || end == source.open_end || data[begin] != quote ||
+				    data[end - 1] != quote || memchr(data + begin + 1, quote, end - begin - 2)) {
+					return LeanField::RETRY;
+				}
+				quoted = true;
+				value = data + begin + 1;
+				size = end - begin - 2;
+				return LeanField::VALUE;
 			}
 			quoted = quotes && LeanUnquote(data, quote, source.open_end, source.spaced, begin, end);
 			if (!quoted && source.unquoted_escape && memchr(data + begin, source.unquoted_escape, end - begin)) {
@@ -1368,6 +1375,8 @@ LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool
 		source.spaced = false;
 		source.pad_empty = false;
 		source.retry_flagged = true;
+		source.copy_quoted = copy_options.format == CopyFormat::CSV && copy_options.escape == copy_options.quote &&
+		                     (global.copy->force_null.empty() || !global.copy->force_null[column.file_column]);
 		source.reject_nul = true;
 		source.allow_quoted_nulls = false;
 		source.empty_only_null = global.empty_only_null && column.match_null;
