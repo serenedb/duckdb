@@ -33,8 +33,8 @@ namespace duckdb {
 //------------------------------------------------------------------------------
 // GeoParquetFileMetadata
 //------------------------------------------------------------------------------
-unique_ptr<GeoParquetFileMetadata> GeoParquetFileMetadata::TryRead(const duckdb_parquet::FileMetaData &file_meta_data,
-                                                                   ClientContext &context) {
+unique_ptr<GeoParquetFileMetadata>
+GeoParquetFileMetadata::TryRead(const duckdb_parquet_view::FileMetaData &file_meta_data, ClientContext &context) {
 	// Conversion not enabled, or spatial is not loaded!
 	if (!IsGeoParquetConversionEnabled(context)) {
 		return nullptr;
@@ -44,7 +44,7 @@ unique_ptr<GeoParquetFileMetadata> GeoParquetFileMetadata::TryRead(const duckdb_
 		if (kv.key == "geo") {
 			JSONTreeParser parser;
 			JSONParseError error;
-			const auto root = parser.Parse(kv.value.c_str(), kv.value.size(), error);
+			const auto root = parser.Parse(kv.value.data(), kv.value.size(), error);
 			if (!root) {
 				// Could not parse the JSON
 				return nullptr;
@@ -331,7 +331,7 @@ void GeoParquetFileMetadata::Write(duckdb_parquet::FileMetaData &file_meta_data)
 	file_meta_data.__isset.key_value_metadata = true;
 }
 
-bool GeoParquetFileMetadata::IsGeometryColumn(const string &column_name) const {
+bool GeoParquetFileMetadata::IsGeometryColumn(std::string_view column_name) const {
 	return geometry_columns.find(column_name) != geometry_columns.end();
 }
 
@@ -345,7 +345,7 @@ const unordered_map<string, GeoParquetColumnMetadata> &GeoParquetFileMetadata::G
 	return geometry_columns;
 }
 
-optional_ptr<const GeoParquetColumnMetadata> GeoParquetFileMetadata::GetColumnMeta(const string &column_name) const {
+optional_ptr<const GeoParquetColumnMetadata> GeoParquetFileMetadata::GetColumnMeta(std::string_view column_name) const {
 	const auto it = geometry_columns.find(column_name);
 	if (it == geometry_columns.end()) {
 		return nullptr;

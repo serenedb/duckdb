@@ -191,7 +191,7 @@ static string ConvertParquetElementToString(T &&entry) {
 template <class T>
 static string PrintParquetElementToString(T &&entry) {
 	duckdb::stringstream ss;
-	entry.printTo(ss);
+	ThriftPrint(ss, entry);
 	return ss.str();
 }
 
@@ -203,7 +203,7 @@ static Value ParquetElementString(T &&value, bool is_set) {
 	return Value(ConvertParquetElementToString(value));
 }
 
-static Value ParquetElementStringVal(const string &value, bool is_set) {
+static Value ParquetElementStringVal(std::string_view value, bool is_set) {
 	if (!is_set) {
 		return Value();
 	}
@@ -364,14 +364,14 @@ void ParquetMetaDataOperator::BindSchema<ParquetMetadataOperatorType::META_DATA>
 }
 
 static Value ConvertParquetStats(const LogicalType &type, const ParquetColumnSchema &schema_ele, bool stats_is_set,
-                                 const std::string &stats) {
+                                 std::string_view stats) {
 	if (!stats_is_set) {
 		return Value(LogicalType::VARCHAR);
 	}
 	return ParquetStatisticsUtils::ConvertValue(type, schema_ele, stats).DefaultCastAs(LogicalType::VARCHAR);
 }
 
-static Value ConvertParquetGeoStatsBBOX(const duckdb_parquet::GeospatialStatistics &stats) {
+static Value ConvertParquetGeoStatsBBOX(const duckdb_parquet_view::GeospatialStatistics &stats) {
 	if (!stats.__isset.bbox) {
 		return Value(LogicalType::STRUCT({
 		    {"xmin", LogicalType::DOUBLE},
@@ -397,7 +397,7 @@ static Value ConvertParquetGeoStatsBBOX(const duckdb_parquet::GeospatialStatisti
 	});
 }
 
-static Value ConvertParquetEncodingStats(const duckdb_parquet::ColumnMetaData &col_meta) {
+static Value ConvertParquetEncodingStats(const duckdb_parquet_view::ColumnMetaData &col_meta) {
 	auto stat_type = LogicalType::STRUCT({
 	    {"page_type", LogicalType::VARCHAR},
 	    {"encoding", LogicalType::VARCHAR},
@@ -418,7 +418,7 @@ static Value ConvertParquetEncodingStats(const duckdb_parquet::ColumnMetaData &c
 	return Value::LIST(stat_type, std::move(stats));
 }
 
-static Value ConvertParquetGeoStatsTypes(const duckdb_parquet::GeospatialStatistics &stats) {
+static Value ConvertParquetGeoStatsTypes(const duckdb_parquet_view::GeospatialStatistics &stats) {
 	if (!stats.__isset.geospatial_types) {
 		return Value(LogicalType::LIST(LogicalType::VARCHAR));
 	}
@@ -494,7 +494,7 @@ void ParquetRowGroupMetadataProcessor::ReadRow(vector<reference<Vector>> &output
 	// num_values
 	output[7].get().Append(Value::BIGINT(col_meta.num_values));
 	// path_in_schema
-	output[8].get().Append(StringUtil::Join(col_meta.path_in_schema, ", "));
+	output[8].get().Append(ThriftJoin(col_meta.path_in_schema, ", "));
 	// type
 	output[9].get().Append(ConvertParquetElementToString(col_meta.type));
 	// stats_min
@@ -613,7 +613,7 @@ void ParquetMetaDataOperator::BindSchema<ParquetMetadataOperatorType::SCHEMA>(ve
 	return_types.emplace_back(LogicalType::BIGINT);
 }
 
-static Value ParquetLogicalTypeToString(const duckdb_parquet::LogicalType &type, bool is_set) {
+static Value ParquetLogicalTypeToString(const duckdb_parquet_view::LogicalType &type, bool is_set) {
 	if (!is_set) {
 		return Value();
 	}

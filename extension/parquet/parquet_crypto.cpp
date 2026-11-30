@@ -31,7 +31,7 @@ namespace duckdb {
 class ClientContext;
 } // namespace duckdb
 
-using duckdb_parquet::ColumnChunk;
+using duckdb_parquet_view::ColumnChunk;
 
 namespace duckdb {
 
@@ -400,23 +400,13 @@ private:
 	uint32_t read_buffer_offset;
 };
 
-uint32_t ParquetCrypto::Read(TBase &object, TProtocol &iprot, const string &key,
-                             const EncryptionUtil &encryption_util_p, const CryptoMetaData &crypto_meta_data) {
+AllocatedData ParquetCrypto::ReadPlain(TProtocol &iprot, const string &key, const EncryptionUtil &encryption_util_p,
+                                       const CryptoMetaData &crypto_meta_data) {
 	TCompactProtocolFactoryT<DecryptionTransport> tproto_factory;
 	auto dprot = tproto_factory.getProtocol(
 	    duckdb_base_std::make_shared<DecryptionTransport>(iprot, key, encryption_util_p, crypto_meta_data));
 	auto &dtrans = reinterpret_cast<DecryptionTransport &>(*dprot->getTransport());
-
-	// We have to read the whole thing otherwise thrift throws an error before we realize we're decryption is wrong
-	auto all = dtrans.ReadAll();
-	TCompactProtocolFactoryT<SimpleReadTransport> tsimple_proto_factory;
-	auto simple_prot =
-	    tsimple_proto_factory.getProtocol(duckdb_base_std::make_shared<SimpleReadTransport>(all.get(), all.GetSize()));
-
-	// Read the object
-	object.read(simple_prot.get());
-
-	return ParquetCrypto::LENGTH_BYTES + ParquetCrypto::NONCE_BYTES + all.GetSize() + ParquetCrypto::TAG_BYTES;
+	return dtrans.ReadAll();
 }
 
 uint32_t ParquetCrypto::Write(const TBase &object, TProtocol &oprot, const string &key,

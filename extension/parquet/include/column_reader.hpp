@@ -16,6 +16,7 @@
 #include "parquet_bss_decoder.hpp"
 #include "parquet_statistics.hpp"
 #include "parquet_types.h"
+#include "parquet_thrift_view.hpp"
 #include "resizable_buffer.hpp"
 #include "thrift_tools.hpp"
 #include "decoder/byte_stream_split_decoder.hpp"
@@ -65,12 +66,12 @@ class Vector;
 
 using duckdb_apache::thrift::protocol::TProtocol;
 
-using duckdb_parquet::ColumnChunk;
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::FieldRepetitionType;
-using duckdb_parquet::PageHeader;
-using duckdb_parquet::SchemaElement;
 using duckdb_parquet::Type;
+using duckdb_parquet_view::ColumnChunk;
+using duckdb_parquet_view::PageHeader;
+using duckdb_parquet_view::SchemaElement;
 
 enum class ColumnEncoding {
 	INVALID,
@@ -109,7 +110,7 @@ public:
 
 public:
 	static unique_ptr<ColumnReader> CreateReader(const ParquetReader &reader, const ParquetColumnSchema &schema);
-	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows, const vector<ColumnChunk> &columns,
+	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows, const ThriftSpan<ColumnChunk> &columns,
 	                            TProtocol &protocol_p);
 	virtual idx_t Read(ColumnReaderInput &input, Vector &result);
 	virtual void Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
@@ -173,7 +174,7 @@ public:
 	// register the range this reader will touch for prefetching
 	virtual void RegisterPrefetch(ThriftFileTransport &transport, bool allow_merge);
 
-	virtual unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const vector<ColumnChunk> &columns);
+	virtual unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const ThriftSpan<ColumnChunk> &columns);
 	void ValidateColumnMetadata(idx_t row_group_num_rows, const ColumnChunk &column);
 
 	template <class VALUE_TYPE, class CONVERSION, bool HAS_DEFINES>
@@ -255,7 +256,7 @@ protected:
 	void DirectFilter(ColumnReaderInput &input, Vector &result, const TableFilter &filter,
 	                  TableFilterState &filter_state, SelectionVector &sel, idx_t &approved_tuple_count);
 	void DirectSelect(ColumnReaderInput &input, Vector &result, const SelectionVector &sel, idx_t approved_tuple_count);
-	void ReadEncrypted(duckdb_apache::thrift::TBase &object);
+	void ReadEncrypted(PageHeader &page_hdr);
 	void ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type module);
 	void Read(PageHeader &page_hdr);
 	void ReadData(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type);
@@ -418,6 +419,11 @@ private:
 	DeltaByteArrayDecoder delta_byte_array_decoder;
 	ByteStreamSplitDecoder byte_stream_split_decoder;
 	CryptoMetaData aad_crypto_metadata;
+
+	//! The page header views point into the prefetched bytes, or into these where they could not be read in place
+	ThriftArena header_arena;
+	ResizeableBuffer header_copy;
+	AllocatedData header_plain;
 
 	//! Resizeable buffers used for the various encodings above
 	ResizeableBuffer encoding_buffers[2];

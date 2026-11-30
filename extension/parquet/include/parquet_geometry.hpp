@@ -105,12 +105,12 @@ public:
 
 	// Try to read GeoParquet metadata. Returns nullptr if not found, invalid or the required spatial extension is not
 	// available.
-	static unique_ptr<GeoParquetFileMetadata> TryRead(const duckdb_parquet::FileMetaData &file_meta_data,
+	static unique_ptr<GeoParquetFileMetadata> TryRead(const duckdb_parquet_view::FileMetaData &file_meta_data,
 	                                                  ClientContext &context);
 	const unordered_map<string, GeoParquetColumnMetadata> &GetColumnMeta() const;
-	optional_ptr<const GeoParquetColumnMetadata> GetColumnMeta(const string &column_name) const;
+	optional_ptr<const GeoParquetColumnMetadata> GetColumnMeta(std::string_view column_name) const;
 
-	bool IsGeometryColumn(const string &column_name) const;
+	bool IsGeometryColumn(std::string_view column_name) const;
 
 	static bool IsGeoParquetConversionEnabled(const ClientContext &context);
 

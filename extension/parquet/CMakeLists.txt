@@ -39,7 +39,7 @@ if(NOT CLANG_TIDY)
   set(PARQUET_EXTENSION_FILES
       ${PARQUET_EXTENSION_FILES}
       ../../third_party/parquet/parquet_types.cpp
-      ../../third_party/parquet/parquet_thrift_reader.cpp
+      ../../third_party/parquet/parquet_thrift_view.cpp
       ../../third_party/thrift/thrift/protocol/TProtocol.cpp
       ../../third_party/thrift/thrift/transport/TTransportException.cpp
       ../../third_party/thrift/thrift/transport/TBufferTransports.cpp)

@@ -25,6 +25,9 @@ public:
 	// Read-only access to the underlying handles.
 	const vector<FilePin> &GetHandles() const;
 
+	//! Another pin of the [size] bytes at [offset] of pin [index]; empty where that pin does not own its bytes
+	FilePin Share(idx_t index, idx_t offset, idx_t size);
+
 	// Util function to copy from the start of the group to the destination address for the requested number of bytes
 	void CopyTo(data_ptr_t dest, idx_t nr_bytes) const;
 
