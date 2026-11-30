@@ -1454,7 +1454,8 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 	const idx_t column_count = vectors.size();
 	const uint8_t *skips = global.pass_skips.data() + static_cast<idx_t>(pass) * column_count;
 	const idx_t begin = starts[record];
-	decoder.readable_end = data + size + JSON_PADDING;
+	const char *const readable_end = data + size + JSON_PADDING;
+	decoder.readable_end = readable_end;
 	ondemand::document document;
 	auto code = direct_parser.iterate(data + begin, lengths[record], size + JSON_PADDING - begin).get(document);
 	if (code == simdjson::MEMALLOC && direct_memory.error.HasError()) {
@@ -1556,47 +1557,8 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 			continue;
 		}
 		direct_validity[column]->SetValid(row);
-		switch (global.fast[column]) {
-		case JsonDirectFast::BIGINT:
-			if (!value.get_int64().get(reinterpret_cast<int64_t *>(direct_data[column])[row])) {
-				continue;
-			}
-			break;
-		case JsonDirectFast::INTEGER: {
-			int64_t integer;
-			if (!value.get_int64().get(integer) && integer >= NumericLimits<int32_t>::Minimum() &&
-			    integer <= NumericLimits<int32_t>::Maximum()) {
-				reinterpret_cast<int32_t *>(direct_data[column])[row] = static_cast<int32_t>(integer);
-				continue;
-			}
-			break;
-		}
-		case JsonDirectFast::DOUBLE: {
-			const auto token = value.raw_json_token();
-			auto &result = reinterpret_cast<double *>(direct_data[column])[row];
-			if (!value.get_double().get(result)) {
-				if (result == 0 && std::signbit(result) &&
-				    TrimToken(token).find_first_of(".eE") == std::string_view::npos) {
-					result = 0;
-				}
-				continue;
-			}
-			break;
-		}
-		case JsonDirectFast::STRING: {
-			const auto token = TrimToken(value.raw_json_token());
-			if (token.size() >= 2 && token.front() == '"') {
-				const auto content = token.substr(1, token.size() - 2);
-				if (PlainString(content)) {
-					MakeString(content.data(), content.size(), data + size + JSON_PADDING,
-					           reinterpret_cast<string_t *>(direct_data[column])[row]);
-					continue;
-				}
-			}
-			break;
-		}
-		default:
-			break;
+		if (DecodeFastJson(global.fast[column], value, direct_data[column], row, readable_end)) {
+			continue;
 		}
 		if (!decoder.Value(kind, direct_data[column], *direct_validity[column], direct_strings[column],
 		                   *vectors[column], value, row)) {
