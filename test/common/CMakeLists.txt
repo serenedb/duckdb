@@ -38,6 +38,7 @@ add_library_unity(
   test_numeric_utils.cpp
   test_owner_role_spec.cpp
   test_page_residency.cpp
+  test_protobuf.cpp
   test_parse_expression.cpp
   test_parse_load_statement.cpp
   test_parse_external_resource_source.cpp
