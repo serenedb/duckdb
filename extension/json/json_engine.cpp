@@ -1852,7 +1852,10 @@ idx_t JsonScan::DecodeObjects(DataChunk &output, idx_t rows) {
 idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivors, DataChunk &output) {
 	auto &columns = global.columns;
 	ResetBatch();
-	RowLookup lookup(*global.ranges);
+	if (!row_lookup) {
+		row_lookup = make_uniq<RowLookup>(*global.ranges);
+	}
+	auto &lookup = *row_lookup;
 	lookup_segments.clear();
 	idx_t found = 0;
 	for (idx_t i = 0; i < offsets.size(); i++) {

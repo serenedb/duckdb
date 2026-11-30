@@ -369,6 +369,8 @@ private:
 
 class RowLookup {
 public:
+	static constexpr idx_t SEGMENT_BYTES = idx_t(1) << 20;
+
 	explicit RowLookup(RowRanges &ranges);
 
 	optional_idx Find(idx_t from, idx_t offset, idx_t want);
@@ -408,6 +410,7 @@ private:
 	idx_t window_begin = 0;
 	idx_t window_end = 0;
 	idx_t window_offset = 0;
+	idx_t row_begin = 0;
 	bool window_eof = false;
 };
 

@@ -1156,14 +1156,20 @@ void RowLookup::Read(idx_t from, idx_t want) {
 	}
 	if (bytes->size + want > bytes->capacity) {
 		const bool carry = from == window_end && window_end > window_begin;
-		const idx_t kept = carry ? bytes->offset + bytes->size - window_offset : 0;
+		const idx_t keep = MinValue(row_begin, window_end);
+		const idx_t row = window_offset + (keep - window_begin);
+		const idx_t kept = carry ? bytes->offset + bytes->size - row : 0;
 		auto next = make_shared_ptr<RowBytes>();
-		next->capacity = MaxValue(kept + want, bytes->capacity * 2);
+		next->capacity = MaxValue(kept + want, SEGMENT_BYTES);
 		next->owned = ranges.allocator.Allocate(next->capacity + RowWindow::PADDING);
 		next->data = OwnedData(*next);
-		next->offset = carry ? window_offset : bytes->offset + bytes->size;
+		next->offset = carry ? row : bytes->offset + bytes->size;
 		if (kept) {
-			memcpy(OwnedData(*next), bytes->data + (window_offset - bytes->offset), kept);
+			memcpy(OwnedData(*next), bytes->data + (row - bytes->offset), kept);
+		}
+		if (carry) {
+			window_offset = row;
+			window_begin = keep;
 		}
 		next->size = kept;
 		bytes = std::move(next);
@@ -1177,6 +1183,7 @@ void RowLookup::Read(idx_t from, idx_t want) {
 }
 
 optional_idx RowLookup::Find(idx_t from, idx_t offset, idx_t want) {
+	row_begin = from;
 	if (from < window_begin || offset >= window_end) {
 		if (window_end > window_begin && !window_eof && from >= window_end && from - window_end < want) {
 			Read(window_end, offset + want - window_end);
