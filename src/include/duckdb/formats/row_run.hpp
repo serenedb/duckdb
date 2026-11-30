@@ -12,6 +12,7 @@
 #include "duckdb/formats/row_lexer.hpp"
 
 #include <bit>
+#include <cstring>
 
 #if defined(__BMI2__)
 #include <immintrin.h>
@@ -42,6 +43,7 @@ struct RowRunArgs {
 	bool empty_lines;
 	bool field_start_quotes;
 	bool empty_space;
+	bool physical_lines;
 	void *shapes;
 	bool (*emit_shape)(void *shapes, const RowCount &row);
 };
@@ -495,7 +497,7 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 				seen.Merge(vector);
 			}
 		};
-		const bool inline_quotes = QUOTES && settled;
+		const bool inline_quotes = QUOTES && (settled || a.physical_lines);
 		if (inline_quotes) {
 			classify.template operator()<QUOTES>();
 		} else {
@@ -525,8 +527,20 @@ static void RowRunBlocks(const RowRunArgs &a, RowRunState &s) {
 					running = false;
 				} else {
 					quoted = true;
+					uint64_t line_feeds[ROW_RUN_BATCH];
+					if (a.physical_lines) {
+						memcpy(line_feeds, term_masks, classified * sizeof(uint64_t));
+					}
 					usable = quote_scan.Fix(term_masks, delim_masks, quote_masks, classified, in_quotes, after_closer,
 					                        after_term, after_delimiter, carries);
+					if (a.physical_lines) {
+						for (idx_t block = 0; block < usable; block++) {
+							if (term_masks[block] != line_feeds[block]) {
+								usable = block;
+								break;
+							}
+						}
+					}
 					running = running && usable == classified;
 				}
 			}
