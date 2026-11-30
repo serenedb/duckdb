@@ -1139,17 +1139,36 @@ RowLookup::RowLookup(RowRanges &ranges_p) : bytes(make_shared_ptr<RowBytes>()), 
 }
 
 void RowLookup::Read(idx_t from, idx_t want) {
-	auto &arena = *bytes;
-	if (arena.size + want > arena.capacity) {
-		const idx_t capacity = MaxValue(arena.size + want, arena.capacity * 2);
-		auto grown = ranges.allocator.Allocate(capacity + RowWindow::PADDING);
-		if (arena.size) {
-			memcpy(grown.get(), arena.owned.get(), arena.size);
+	if (ranges.WholeFile()) {
+		const idx_t size = ranges.Size();
+		const idx_t end = from < size ? from + MinValue(want, size - from) : from;
+		if (end > from) {
+			ranges.source.Want(from, end);
+			ranges.source.ReadInPlace(from, end);
 		}
-		arena.owned = std::move(grown);
-		arena.capacity = capacity;
-		arena.data = OwnedData(arena);
+		if (!bytes->buffer) {
+			ranges.ViewWholeFile(*bytes, 0);
+			bytes->size = size;
+		}
+		window_end = end;
+		window_eof = end - from < want;
+		return;
 	}
+	if (bytes->size + want > bytes->capacity) {
+		const bool carry = from == window_end && window_end > window_begin;
+		const idx_t kept = carry ? bytes->offset + bytes->size - window_offset : 0;
+		auto next = make_shared_ptr<RowBytes>();
+		next->capacity = MaxValue(kept + want, bytes->capacity * 2);
+		next->owned = ranges.allocator.Allocate(next->capacity + RowWindow::PADDING);
+		next->data = OwnedData(*next);
+		next->offset = carry ? window_offset : bytes->offset + bytes->size;
+		if (kept) {
+			memcpy(OwnedData(*next), bytes->data + (window_offset - bytes->offset), kept);
+		}
+		next->size = kept;
+		bytes = std::move(next);
+	}
+	auto &arena = *bytes;
 	const idx_t got = ranges.Read(OwnedData(arena) + arena.size, want, from);
 	arena.size += got;
 	memset(OwnedData(arena) + arena.size, 0, RowWindow::PADDING);
@@ -1162,7 +1181,7 @@ optional_idx RowLookup::Find(idx_t from, idx_t offset, idx_t want) {
 		if (window_end > window_begin && !window_eof && from >= window_end && from - window_end < want) {
 			Read(window_end, offset + want - window_end);
 		} else {
-			window_offset = bytes->size;
+			window_offset = ranges.WholeFile() ? from : bytes->offset + bytes->size;
 			window_begin = from;
 			Read(from, offset + want - from);
 		}

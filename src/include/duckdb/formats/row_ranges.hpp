@@ -379,6 +379,9 @@ public:
 	bool Eof() const {
 		return window_eof;
 	}
+	const char *At(idx_t position) const {
+		return bytes->data + (position - bytes->offset);
+	}
 	template <class RECORD_END>
 	idx_t ReadUntil(idx_t grow, RECORD_END &&record_end) {
 		while (true) {

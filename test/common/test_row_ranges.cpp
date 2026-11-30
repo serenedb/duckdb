@@ -1939,3 +1939,41 @@ TEST_CASE("A range failure keeps the earliest failing record and names its line 
 	REQUIRE(failure.Fail(0, 4));
 	REQUIRE(failure.Line(lines).GetIndex() == 5);
 }
+
+TEST_CASE("A row lookup reads later rows into a new segment and keeps a row it continues in one piece", "[csv]") {
+	string data;
+	for (idx_t i = 0; i < 4096; i++) {
+		data += "row" + std::to_string(i) + ",value" + std::to_string(i) + "\n";
+	}
+	RowLexer lexer(RowDialect::PostgresCsv(',', '"', '"'), 2, 1 << 20, true);
+	RowRangesTestStream source(data);
+	RowRanges ranges(Allocator::DefaultAllocator(), lexer, source, 0, data.size(), DConstants::INVALID_INDEX, true);
+	RowLookup lookup(ranges);
+
+	const auto first = lookup.Find(0, 0, 16);
+	REQUIRE(first.IsValid());
+	auto first_bytes = lookup.bytes;
+	const char *first_row = lookup.At(first.GetIndex());
+	REQUIRE(string(first_row, 16) == data.substr(0, 16));
+
+	const idx_t later_from = data.size() / 2;
+	const auto later = lookup.Find(later_from, later_from, data.size() - later_from);
+	REQUIRE(later.IsValid());
+	REQUIRE(lookup.bytes != first_bytes);
+	REQUIRE(later.GetIndex() >= first.GetIndex() + 16);
+	REQUIRE(string(lookup.At(later.GetIndex()), 32) == data.substr(later_from, 32));
+	REQUIRE(string(first_row, 16) == data.substr(0, 16));
+
+	const auto window = lookup.Find(16, 16, 16);
+	REQUIRE(window.IsValid());
+	const idx_t base = window.GetIndex();
+	auto window_bytes = lookup.bytes;
+	const char *window_row = lookup.At(base);
+	while (!lookup.Eof()) {
+		lookup.Extend(data.size());
+	}
+	REQUIRE(lookup.bytes != window_bytes);
+	REQUIRE(string(window_row, 16) == data.substr(16, 16));
+	REQUIRE(string(lookup.At(base), data.size() - 16) == data.substr(16));
+	REQUIRE(lookup.End() - base == data.size() - 16);
+}

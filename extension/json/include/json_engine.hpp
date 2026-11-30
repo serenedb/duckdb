@@ -193,6 +193,8 @@ private:
 	idx_t count = 0;
 	idx_t batch_bytes = 0;
 	idx_t starts[STANDARD_VECTOR_SIZE];
+	const char *lookup_records[STANDARD_VECTOR_SIZE];
+	vector<shared_ptr<RowBytes>> lookup_segments;
 	idx_t sizes[STANDARD_VECTOR_SIZE];
 	idx_t lengths[STANDARD_VECTOR_SIZE];
 	idx_t roots[STANDARD_VECTOR_SIZE];
