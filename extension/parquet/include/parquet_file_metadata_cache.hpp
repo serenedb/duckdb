@@ -10,9 +10,11 @@
 #include <string>
 
 #include "duckdb.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "parquet_geometry.hpp"
 #include "parquet_types.h"
+#include "parquet_thrift_view.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -31,16 +33,32 @@ using duckdb_parquet::FileCryptoMetaData;
 
 enum class ParquetCacheValidity { VALID, INVALID, UNKNOWN };
 
+//! A decoded footer: its views point into its bytes and its arena, which it owns
+struct ParquetFooterView {
+	explicit ParquetFooterView(Allocator &allocator) : arena(allocator) {
+	}
+
+	//! The footer's bytes: a pin of them where they were read, or a copy where they span pins or fill little of
+	//! theirs, or the plaintext of an encrypted footer
+	FilePin pin;
+	AllocatedData copy;
+	const_data_ptr_t data = nullptr;
+	idx_t size = 0;
+	ThriftArena arena;
+	duckdb_parquet_view::FileMetaData root;
+};
+
 class ParquetFileMetadataCache : public ObjectCacheEntry {
 public:
-	ParquetFileMetadataCache(unique_ptr<duckdb_parquet::FileMetaData> file_metadata, CachingFileHandle &handle,
+	ParquetFileMetadataCache(unique_ptr<ParquetFooterView> footer, CachingFileHandle &handle,
 	                         unique_ptr<GeoParquetFileMetadata> geo_metadata,
 	                         unique_ptr<FileCryptoMetaData> crypto_metadata, string encryption_key_hash,
 	                         idx_t footer_size);
 	~ParquetFileMetadataCache() override = default;
 
-	//! Parquet file metadata
-	unique_ptr<const duckdb_parquet::FileMetaData> metadata;
+	//! The decoded footer, and its root
+	unique_ptr<const ParquetFooterView> footer;
+	const duckdb_parquet_view::FileMetaData *metadata;
 
 	//! GeoParquet metadata
 	unique_ptr<GeoParquetFileMetadata> geo_metadata;

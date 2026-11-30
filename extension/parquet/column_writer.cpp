@@ -47,7 +47,6 @@ using duckdb_parquet::ConvertedType;
 using duckdb_parquet::Encoding;
 using duckdb_parquet::FieldRepetitionType;
 using duckdb_parquet::FileMetaData;
-using duckdb_parquet::PageHeader;
 using duckdb_parquet::PageType;
 using ParquetRowGroup = duckdb_parquet::RowGroup;
 using duckdb_parquet::Type;

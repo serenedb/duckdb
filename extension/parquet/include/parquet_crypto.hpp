@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "parquet_types.h"
+#include "parquet_thrift_view.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/encryption_functions.hpp"
@@ -44,7 +45,6 @@ struct FunctionParameters;
 
 using duckdb_apache::thrift::TBase;
 using duckdb_apache::thrift::protocol::TProtocol;
-using duckdb_parquet::ColumnChunk;
 using duckdb_parquet::PageType;
 class Allocator;
 class BufferedFileWriter;
@@ -156,9 +156,9 @@ public:
 	static constexpr int32_t AAD_MAX_SUFFIX_BYTES = 7;
 
 public:
-	//! Decrypt and read a Thrift object from the transport protocol
-	static uint32_t Read(TBase &object, TProtocol &iprot, const string &key, const EncryptionUtil &encryption_util_p,
-	                     const CryptoMetaData &crypto_meta_data);
+	//! Decrypt the bytes of a Thrift object from the transport protocol
+	static AllocatedData ReadPlain(TProtocol &iprot, const string &key, const EncryptionUtil &encryption_util_p,
+	                               const CryptoMetaData &crypto_meta_data);
 	//! Encrypt and write a Thrift object to the transport protocol
 	static uint32_t Write(const TBase &object, TProtocol &oprot, const string &key,
 	                      const EncryptionUtil &encryption_util_p);
@@ -174,9 +174,11 @@ public:
 	static bool ValidKey(const std::string &key);
 
 public:
-	static int8_t GetModuleHeader(const ColumnChunk &chunk, uint16_t page_ordinal);
-	static int8_t GetModule(const ColumnChunk &chunk, PageType::type page_type, uint16_t page_ordinal);
-	static int16_t GetFinalPageOrdinal(const ColumnChunk &chunk, uint8_t module, uint16_t page_ordinal);
+	static int8_t GetModuleHeader(const duckdb_parquet_view::ColumnChunk &chunk, uint16_t page_ordinal);
+	static int8_t GetModule(const duckdb_parquet_view::ColumnChunk &chunk, PageType::type page_type,
+	                        uint16_t page_ordinal);
+	static int16_t GetFinalPageOrdinal(const duckdb_parquet_view::ColumnChunk &chunk, uint8_t module,
+	                                   uint16_t page_ordinal);
 	static void GenerateAdditionalAuthenticatedData(Allocator &allocator, CryptoMetaData &aad_crypto_metadata);
 	static unique_ptr<ParquetAdditionalAuthenticatedData> GenerateFooterAAD(Allocator &allocator,
 	                                                                        const std::string &unique_file_identifier);

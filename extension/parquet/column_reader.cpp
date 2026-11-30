@@ -132,7 +132,8 @@ const uint8_t ParquetDecodeUtils::BITPACK_DLEN = 8;
 ColumnReader::ColumnReader(const ParquetReader &reader, const ParquetColumnSchema &schema_p)
     : column_schema(schema_p), reader(reader), page_rows_available(0), dictionary_decoder(*this),
       delta_binary_packed_decoder(*this), rle_decoder(*this), delta_length_byte_array_decoder(*this),
-      delta_byte_array_decoder(*this), byte_stream_split_decoder(*this), aad_crypto_metadata(reader.allocator) {
+      delta_byte_array_decoder(*this), byte_stream_split_decoder(*this), aad_crypto_metadata(reader.allocator),
+      header_arena(reader.allocator) {
 }
 
 ColumnReader::~ColumnReader() {
@@ -153,7 +154,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	}
 }
 
-unique_ptr<BaseStatistics> ColumnReader::Stats(idx_t row_group_idx_p, const vector<ColumnChunk> &columns) {
+unique_ptr<BaseStatistics> ColumnReader::Stats(idx_t row_group_idx_p, const ThriftSpan<ColumnChunk> &columns) {
 	return Schema().Stats(*reader.GetFileMetadata(), reader.parquet_options, row_group_idx_p, columns);
 }
 
@@ -241,8 +242,8 @@ void ColumnReader::PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
 	throw NotImplementedException("PlainSelect not implemented");
 }
 
-void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const vector<ColumnChunk> &columns,
-                                  TProtocol &protocol_p) {
+void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
+                                  const ThriftSpan<ColumnChunk> &columns, TProtocol &protocol_p) {
 	D_ASSERT(ColumnIndex() < columns.size());
 	chunk = &columns[ColumnIndex()];
 	protocol = &protocol_p;
@@ -288,7 +289,7 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 		page_is_filtered_out = true;
 	} else if (filter) {
 		// try to use page statistics to skip this page if could.
-		const duckdb_parquet::Statistics *page_stats = nullptr;
+		const duckdb_parquet_view::Statistics *page_stats = nullptr;
 		if (is_v1 && v1_header.__isset.statistics) {
 			page_stats = &v1_header.statistics;
 		} else if (!is_v1 && v2_header.__isset.statistics) {
@@ -321,11 +322,13 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 	return page_is_filtered_out;
 }
 
-void ColumnReader::ReadEncrypted(duckdb_apache::thrift::TBase &object) {
+void ColumnReader::ReadEncrypted(PageHeader &page_hdr) {
 	aad_crypto_metadata.module = ParquetCrypto::GetModuleHeader(*chunk, aad_crypto_metadata.page_ordinal);
 	aad_crypto_metadata.page_ordinal =
 	    ParquetCrypto::GetFinalPageOrdinal(*chunk, aad_crypto_metadata.module, aad_crypto_metadata.page_ordinal);
-	reader.ReadEncrypted(object, *protocol, aad_crypto_metadata);
+	header_plain = reader.ReadEncrypted(*protocol, aad_crypto_metadata);
+	ThriftCompactReader header(header_plain.get(), header_plain.GetSize());
+	ThriftRead(header, header_arena, page_hdr);
 }
 
 void ColumnReader::ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type) {
@@ -336,10 +339,12 @@ void ColumnReader::ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buf
 }
 
 void ColumnReader::Read(PageHeader &page_hdr) {
+	header_arena.Reset();
 	if (reader.parquet_options.encryption_config) {
 		ReadEncrypted(page_hdr);
 	} else {
-		ReadThrift(*protocol, page_hdr);
+		ReadThrift(reinterpret_cast<ThriftFileTransport &>(*protocol->getTransport()), header_arena, reader.allocator,
+		           header_copy, page_hdr);
 	}
 }
 

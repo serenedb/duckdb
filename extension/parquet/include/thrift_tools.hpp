@@ -15,7 +15,8 @@
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "parquet_thrift_reader.hpp"
+#include "parquet_thrift_view.hpp"
+#include "resizable_buffer.hpp"
 
 namespace duckdb {
 
@@ -59,6 +60,19 @@ struct ReadHead {
 		const auto at = offset - pin_start;
 		len = current.Size() - at;
 		return current.Ptr() + at;
+	}
+
+	//! Another pin of the [len] bytes at [offset] of the head where one of its pins holds them all and they fill at
+	//! least half of it, so keeping them does not keep a larger block; empty where they span pins, fill less, or that
+	//! pin does not own its bytes
+	FilePin ShareRange(idx_t offset, idx_t len) {
+		D_ASSERT(data_isset && offset + len <= size);
+		auto &current = Seek(offset);
+		const auto at = offset - pin_start;
+		if (at + len > current.Size() || len * 2 < current.Size()) {
+			return {};
+		}
+		return handle_group.Share(pin, at, len);
 	}
 
 	//! Copies the [len] bytes at [offset] of the head, across its pins
@@ -360,27 +374,46 @@ private:
 	bool prefetch_mode;
 };
 
-//! Reads a struct at the transport's location where its prefetched bytes lie, and through the protocol where it
-//! continues past the bytes one piece of the file holds
+//! Decodes a view from [size] bytes; false where they end inside it and more bytes may follow
 template <class T>
-void ReadThrift(duckdb_apache::thrift::protocol::TProtocol &protocol, T &object) {
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*protocol.getTransport());
-	idx_t available;
-	const auto data = transport.BorrowAhead(available);
-	if (data) {
-		ThriftCompactReader reader(data, available);
-		try {
-			ThriftRead(reader, object);
-			transport.consume(UnsafeNumericCast<uint32_t>(reader.Position()));
-			return;
-		} catch (IOException &) {
-			if (!reader.RanOut()) {
-				throw;
-			}
+bool TryReadThrift(const_data_ptr_t data, idx_t size, bool more, ThriftArena &arena, T &object, idx_t &consumed) {
+	ThriftCompactReader reader(data, size);
+	try {
+		ThriftRead(reader, arena, object);
+	} catch (IOException &) {
+		if (!more || !reader.RanOut()) {
+			throw;
 		}
 		object = T();
+		return false;
 	}
-	object.read(&protocol);
+	consumed = reader.Position();
+	return true;
+}
+
+//! Reads a view at the transport's location and moves past it: where the prefetched bytes hold it, in place, and
+//! otherwise from a copy of the bytes that follow, grown until it holds the view; the view points into those bytes
+template <class T>
+void ReadThrift(ThriftFileTransport &transport, ThriftArena &arena, Allocator &allocator, ResizeableBuffer &copy,
+                T &object) {
+	const auto location = transport.GetLocation();
+	const auto remaining = transport.GetSize() - location;
+	idx_t consumed;
+	idx_t available;
+	const auto data = transport.BorrowAhead(available);
+	if (data && TryReadThrift(data, available, available < remaining, arena, object, consumed)) {
+		transport.consume(UnsafeNumericCast<uint32_t>(consumed));
+		return;
+	}
+	for (idx_t size = MinValue<idx_t>(remaining, 4096);; size = MinValue<idx_t>(remaining, size * 2)) {
+		copy.resize(allocator, size);
+		transport.read(copy.ptr, UnsafeNumericCast<uint32_t>(size));
+		transport.SetLocation(location);
+		if (TryReadThrift(copy.ptr, size, size < remaining, arena, object, consumed)) {
+			transport.SetLocation(location + consumed);
+			return;
+		}
+	}
 }
 
 } // namespace duckdb

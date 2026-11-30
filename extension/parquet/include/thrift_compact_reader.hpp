@@ -20,7 +20,7 @@
 namespace duckdb {
 
 //! Thrift's compact protocol read from bytes in memory, without virtual calls: the parquet structs are decoded by
-//! parquet_thrift_reader.cpp, which third_party/parquet/generate_reader.py writes from parquet.thrift
+//! parquet_thrift_view.cpp, which third_party/parquet/generate_reader.py writes from parquet.thrift
 class ThriftCompactReader {
 public:
 	enum Type : uint8_t {
@@ -143,11 +143,6 @@ public:
 		std::string_view result(const_char_ptr_cast(pos), size);
 		pos += size;
 		return result;
-	}
-
-	[[gnu::always_inline]] void ReadBinary(std::string &value) {
-		const auto view = ReadBinaryView();
-		value.assign(view.data(), view.size());
 	}
 
 	//! Skips a value of a type, as a reader does with the fields it does not know

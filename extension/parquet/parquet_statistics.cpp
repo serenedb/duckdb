@@ -60,9 +60,9 @@ namespace duckdb {
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::Type;
 
-unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type,
-                                                                      const ParquetColumnSchema &schema_ele,
-                                                                      const duckdb_parquet::Statistics &parquet_stats) {
+unique_ptr<BaseStatistics>
+ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,
+                                           const duckdb_parquet_view::Statistics &parquet_stats) {
 	auto stats = NumericStats::CreateUnknown(type);
 
 	// for reasons unknown to science, Parquet defines *both* `min` and `min_value` as well as `max` and
@@ -90,7 +90,7 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const Logi
 
 static unique_ptr<BaseStatistics> CreateFloatingPointStats(const LogicalType &type,
                                                            const ParquetColumnSchema &schema_ele,
-                                                           const duckdb_parquet::Statistics &parquet_stats) {
+                                                           const duckdb_parquet_view::Statistics &parquet_stats) {
 	auto stats = NumericStats::CreateUnknown(type);
 
 	// floating point values can always have NaN values - hence we cannot use the max value from the file
@@ -109,7 +109,7 @@ static unique_ptr<BaseStatistics> CreateFloatingPointStats(const LogicalType &ty
 	return stats.ToUnique();
 }
 
-bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan) {
+bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet_view::Statistics &parquet_stats, bool can_have_nan) {
 	if (parquet_stats.__isset.nan_count) {
 		return parquet_stats.nan_count != 0;
 	}
@@ -117,7 +117,7 @@ bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet::Statistics &parque
 }
 
 Value ParquetStatisticsUtils::ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                           const std::string &stats) {
+                                           std::string_view stats) {
 	string error;
 	auto stats_val = ConvertValueInternal(type, schema_ele, stats);
 	auto result = stats_val.DefaultTryCastAs(type, &error);
@@ -127,8 +127,8 @@ Value ParquetStatisticsUtils::ConvertValue(const LogicalType &type, const Parque
 	return std::move(*result);
 }
 Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                                   const std::string &stats) {
-	auto stats_data = const_data_ptr_cast(stats.c_str());
+                                                   std::string_view stats) {
+	auto stats_data = const_data_ptr_cast(stats.data());
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN: {
 		if (stats.size() != sizeof(bool)) {
@@ -330,7 +330,7 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		if (stats.size() != 16) {
 			throw InvalidInputException("Incorrect stats size for type UUID");
 		}
-		auto uuid_val = UUIDValueConversion::ReadParquetUUID(const_data_ptr_cast(stats.c_str()));
+		auto uuid_val = UUIDValueConversion::ReadParquetUUID(const_data_ptr_cast(stats.data()));
 		return Value::UUID(uuid_val);
 	}
 	default:
@@ -426,7 +426,7 @@ static void ConvertShreddedStats(BaseStatistics &result, optional_ptr<BaseStatis
 	}
 }
 
-bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType stats_type) {
+static bool StringStatsAreValid(std::string_view stats, bool is_varchar, StringStatsType stats_type) {
 	if (stats_type == StringStatsType::TRUNCATED_STATS) {
 		// truncated stats can contain invalid UTF8 due to truncation - this is fine
 		return true;
@@ -434,10 +434,10 @@ bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType s
 	// for exact stats we need the stats to be valid because we might emit them
 	// we could optionally convert these into truncated stats...
 	// but if a file has corrupt exact string stats it's likely these are bogus, so just ignore them
-	return StringColumnReader::IsValid(stats, is_varchar);
+	return StringColumnReader::IsValid(stats.data(), UnsafeNumericCast<uint32_t>(stats.size()), is_varchar);
 }
 
-static bool TryGetStringStats(const string &value, bool has_value, const string &fallback, bool has_fallback,
+static bool TryGetStringStats(std::string_view value, bool has_value, std::string_view fallback, bool has_fallback,
                               bool is_varchar, StringStatsType stats_type, string &result) {
 	if (has_value && StringStatsAreValid(value, is_varchar, stats_type)) {
 		result = value;
@@ -452,8 +452,8 @@ static bool TryGetStringStats(const string &value, bool has_value, const string 
 
 unique_ptr<BaseStatistics>
 ParquetStatisticsUtils::TransformParquetStatistics(const LogicalType &type, const ParquetColumnSchema &schema,
-                                                   const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan,
-                                                   optional_ptr<const ColumnChunk> column_chunk) {
+                                                   const duckdb_parquet_view::Statistics &parquet_stats,
+                                                   bool can_have_nan, optional_ptr<const ColumnChunk> column_chunk) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::UTINYINT:
@@ -579,7 +579,7 @@ ParquetStatisticsUtils::TransformParquetStatistics(const LogicalType &type, cons
 }
 
 unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
-                                                                             const vector<ColumnChunk> &columns,
+                                                                             const ThriftSpan<ColumnChunk> &columns,
                                                                              bool can_have_nan) {
 	// Not supported types
 	auto &type = schema.type;
@@ -1019,7 +1019,7 @@ static bool ApplyBloomFilter(const TableFilter &duckdb_filter, ParquetBloomFilte
 }
 
 ParquetIntervalBloomFilterVersion
-ParquetStatisticsUtils::GetIntervalBloomFilterVersion(const duckdb_parquet::FileMetaData &file_meta_data) {
+ParquetStatisticsUtils::GetIntervalBloomFilterVersion(const duckdb_parquet_view::FileMetaData &file_meta_data) {
 	if (!file_meta_data.__isset.key_value_metadata) {
 		return ParquetIntervalBloomFilterVersion::NONE;
 	}
@@ -1112,7 +1112,7 @@ ParquetStatisticsUtils::GetBloomFilterHashStrategy(const ParquetColumnSchema &sc
 }
 
 bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filter,
-                                                 const duckdb_parquet::ColumnMetaData &column_meta_data,
+                                                 const duckdb_parquet_view::ColumnMetaData &column_meta_data,
                                                  TProtocol &file_proto, Allocator &allocator,
                                                  const ParquetColumnSchema &schema,
                                                  ParquetBloomFilterHashStrategy hash_strategy) {
@@ -1143,9 +1143,11 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filte
 		transport.Prefetch(bloom_filter_start, bloom_filter_length);
 	}
 
-	duckdb_parquet::BloomFilterHeader filter_header;
+	duckdb_parquet_view::BloomFilterHeader filter_header;
 	// TODO the bloom filter could be encrypted, too, so need to double check that this is NOT the case
-	ReadThrift(file_proto, filter_header);
+	ThriftArena header_arena(allocator);
+	ResizeableBuffer header_copy;
+	ReadThrift(transport, header_arena, allocator, header_copy, filter_header);
 	if (!filter_header.algorithm.__isset.BLOCK || !filter_header.compression.__isset.UNCOMPRESSED ||
 	    !filter_header.hash.__isset.XXHASH) {
 		return false;

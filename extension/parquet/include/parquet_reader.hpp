@@ -173,7 +173,7 @@ struct ParquetLoggerPrefetchMetrics {
 
 	//! Build a prefetch group
 	void GeneratePrefetchGroup(ThriftFileTransport &trans, vector<ParquetPrefetchColumn> &requested_columns,
-	                           const vector<duckdb_parquet::ColumnChunk> &all_chunks);
+	                           const ThriftSpan<duckdb_parquet_view::ColumnChunk> &all_chunks);
 };
 
 struct ParquetPrefetchMetrics {
@@ -415,14 +415,13 @@ public:
 	idx_t GetFileSize() const;
 	idx_t GetDataSize() const;
 
-	const duckdb_parquet::FileMetaData *GetFileMetadata() const;
+	const duckdb_parquet_view::FileMetaData *GetFileMetadata() const;
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
 		return interval_bloom_filter_version;
 	}
 	string static GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm);
 
-	uint32_t ReadEncrypted(duckdb_apache::thrift::TBase &object, TProtocol &iprot,
-	                       CryptoMetaData &aad_crypto_metadata) const;
+	AllocatedData ReadEncrypted(TProtocol &iprot, CryptoMetaData &aad_crypto_metadata) const;
 	uint32_t ReadData(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
 	                  const uint32_t buffer_size) const;
 	uint32_t ReadDataEncrypted(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
@@ -457,7 +456,8 @@ public:
 	//! statistics of the file, but not read it
 	static shared_ptr<ParquetReader> CreateMetadataReader(ClientContext &context, ParquetOptions parquet_options,
 	                                                      shared_ptr<ParquetFileMetadataCache> metadata);
-	static void GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
+	static void GetPartitionStats(const duckdb_parquet_view::FileMetaData &metadata,
+	                              vector<PartitionStatistics> &result,
 	                              optional_ptr<ParquetColumnSchema> root_schema = nullptr,
 	                              optional_ptr<ParquetOptions> parquet_options = nullptr);
 	static bool MetadataCacheEnabled(ClientContext &context);
@@ -476,7 +476,7 @@ private:
 
 	unique_ptr<ColumnReader> CreateReaderRecursive(ClientContext &context, const ColumnIndex &index,
 	                                               const ParquetColumnSchema &schema) const;
-	const duckdb_parquet::RowGroup &GetGroup(ParquetReaderScanState &state);
+	const duckdb_parquet_view::RowGroup &GetGroup(ParquetReaderScanState &state);
 	uint64_t GetGroupCompressedSize(ParquetReaderScanState &state);
 	idx_t GetGroupOffset(ParquetReaderScanState &state);
 	//! Group span is the distance between the min page offset and the max page offset plus the max page compressed size
@@ -490,12 +490,12 @@ private:
 	bool DynamicFiltersExclude(ParquetReaderScanState &state);
 	//! Whole-group prefetch strategy.
 	ParquetPrefetchStrategy WholeGroupPrefetch(ParquetReaderScanState &state, ThriftFileTransport &trans,
-	                                           const duckdb_parquet::RowGroup &group, uint64_t total_row_group_span,
-	                                           bool log_prefetch);
+	                                           const duckdb_parquet_view::RowGroup &group,
+	                                           uint64_t total_row_group_span, bool log_prefetch);
 	//! Column-wise prefetch strategy.
 	ParquetPrefetchStrategy ColumnWisePrefetch(ParquetReaderScanState &state, ThriftFileTransport &trans,
-	                                           const duckdb_parquet::RowGroup &group, bool filters_look_unselective,
-	                                           bool log_prefetch) const;
+	                                           const duckdb_parquet_view::RowGroup &group,
+	                                           bool filters_look_unselective, bool log_prefetch) const;
 	//! Register the read-heads to fetch, and select prefetch strategy
 	ParquetPrefetchStrategy RegisterRowGroupReads(ClientContext &context, ParquetReaderScanState &state);
 	//! Build the async I/O tasks for the registered read-heads
@@ -520,7 +520,7 @@ private:
 	                                      idx_t schema_index, idx_t column_index,
 	                                      ParquetColumnSchemaType type = ParquetColumnSchemaType::COLUMN);
 
-	MultiFileColumnDefinition ParseColumnDefinition(const duckdb_parquet::FileMetaData &file_meta_data,
+	MultiFileColumnDefinition ParseColumnDefinition(const duckdb_parquet_view::FileMetaData &file_meta_data,
 	                                                ParquetColumnSchema &element);
 	unique_ptr<AdditionalAuthenticatedData> GenerateAAD(uint8_t module_type, uint16_t row_group_ordinal,
 	                                                    uint16_t column_ordinal, uint16_t page_ordinal) const;

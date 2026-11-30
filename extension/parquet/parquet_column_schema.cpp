@@ -82,7 +82,7 @@ ParquetColumnSchema ParquetColumnSchema::FromLogicalType(const Identifier &name,
 
 //! Reader constructors
 
-ParquetColumnSchema ParquetColumnSchema::FromSchemaElement(const duckdb_parquet::SchemaElement &element,
+ParquetColumnSchema ParquetColumnSchema::FromSchemaElement(const duckdb_parquet_view::SchemaElement &element,
                                                            idx_t max_define, idx_t max_repeat, idx_t schema_index,
                                                            idx_t column_index, ParquetColumnSchemaType schema_type,
                                                            const ParquetOptions &options) {
@@ -112,9 +112,9 @@ ParquetColumnSchema ParquetColumnSchema::FromParentSchema(ParquetColumnSchema pa
 	return res;
 }
 
-ParquetColumnSchema ParquetColumnSchema::FromChildSchemas(const string &name, const LogicalType &type, idx_t max_define,
-                                                          idx_t max_repeat, idx_t schema_index, idx_t column_index,
-                                                          vector<ParquetColumnSchema> &&children,
+ParquetColumnSchema ParquetColumnSchema::FromChildSchemas(std::string_view name, const LogicalType &type,
+                                                          idx_t max_define, idx_t max_repeat, idx_t schema_index,
+                                                          idx_t column_index, vector<ParquetColumnSchema> &&children,
                                                           ParquetColumnSchemaType schema_type) {
 	ParquetColumnSchema res;
 	res.name = name;
@@ -153,9 +153,9 @@ ParquetColumnSchema ParquetColumnSchema::FileRowGroupNumber() {
 	return res;
 }
 
-unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const FileMetaData &file_meta_data,
+unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const duckdb_parquet_view::FileMetaData &file_meta_data,
                                                       const ParquetOptions &parquet_options, idx_t row_group_idx_p,
-                                                      const vector<ColumnChunk> &columns) const {
+                                                      const ThriftSpan<ColumnChunk> &columns) const {
 	if (schema_type == ParquetColumnSchemaType::EXPRESSION) {
 		return nullptr;
 	}
