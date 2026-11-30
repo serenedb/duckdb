@@ -1853,6 +1853,7 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 	auto &columns = global.columns;
 	ResetBatch();
 	RowLookup lookup(*global.ranges);
+	lookup_segments.clear();
 	idx_t found = 0;
 	for (idx_t i = 0; i < offsets.size(); i++) {
 		if (offsets[i] < 0) {
@@ -1865,7 +1866,7 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 		}
 		const idx_t begin = position.GetIndex();
 		const idx_t record_end = lookup.ReadUntil(JSON_LOOKUP_BYTES, [&]() {
-			const char *start = lookup.bytes->data + begin;
+			const char *start = lookup.At(begin);
 			const idx_t available = lookup.End() - begin;
 			const char *end = global.format == JSONFormat::NEWLINE_DELIMITED ? NextNewline(start, available)
 			                                                                 : NextJSON(start, available);
@@ -1877,9 +1878,10 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 		if (record_end == begin) {
 			continue;
 		}
-		const char *start = lookup.bytes->data + begin;
+		const char *start = lookup.At(begin);
 		JSONParseError error;
-		auto root = parser.ParseAppend(start, record_end - begin, lookup.bytes->size - begin + JSON_PADDING, error);
+		auto root = parser.ParseAppend(start, record_end - begin,
+		                               lookup.bytes->offset + lookup.bytes->size - begin + JSON_PADDING, error);
 		if (!root.IsValid()) {
 			continue;
 		}
@@ -1887,8 +1889,11 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 		while (trimmed != 0 && StringUtil::CharacterIsSpace(start[trimmed - 1])) {
 			trimmed--;
 		}
+		if (lookup_segments.empty() || lookup_segments.back() != lookup.bytes) {
+			lookup_segments.push_back(lookup.bytes);
+		}
 		roots[found] = root.GetIndex();
-		starts[found] = begin;
+		lookup_records[found] = start;
 		sizes[found] = trimmed;
 		survivors[found] = i;
 		found++;
@@ -1905,10 +1910,12 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 	if (!columns.column_ids.empty() && found != 0) {
 		if (options.type == JSONScanType::READ_JSON_OBJECTS) {
 			auto &vector = output.data[columns.column_ids[0]];
-			StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(lookup.bytes));
+			for (auto &segment : lookup_segments) {
+				StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(segment));
+			}
 			auto strings = FlatVector::Writer<string_t>(vector, found);
 			for (idx_t r = 0; r < found; r++) {
-				strings.WriteStringRef(string_t(lookup.bytes->data + starts[r], UnsafeNumericCast<uint32_t>(sizes[r])));
+				strings.WriteStringRef(string_t(lookup_records[r], UnsafeNumericCast<uint32_t>(sizes[r])));
 			}
 		} else {
 			vector<Vector *> result_vectors(columns.column_ids.size());

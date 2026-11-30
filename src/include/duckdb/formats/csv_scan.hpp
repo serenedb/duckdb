@@ -195,6 +195,12 @@ private:
 	void MatchCopyHeader(RowSource &rows) const;
 };
 
+struct CsvLookupRun {
+	idx_t first;
+	shared_ptr<RowBytes> bytes;
+	idx_t anchor;
+};
+
 class CsvScan {
 public:
 	explicit CsvScan(CsvScanGlobal &global);
@@ -227,6 +233,7 @@ private:
 	bool ScanRange(DataChunk &output, idx_t max_rows);
 	bool ScanLean(DataChunk &output, idx_t max_rows);
 	void DecodeLean(idx_t count, DataChunk &output);
+	void DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output);
 	void DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output);
 	void FinishLeanChunk(idx_t count, DataChunk &output);
 	void DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only,
@@ -292,6 +299,7 @@ private:
 	idx_t range = 0;
 	std::span<const int64_t> lookup_offsets;
 	vector<idx_t> lookup_rows;
+	vector<CsvLookupRun> lookup_runs;
 	vector<vector<CsvRowError>> value_errors;
 	vector<bool> failed;
 	vector<bool> selected;
