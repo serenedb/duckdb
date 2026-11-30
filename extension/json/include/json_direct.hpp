@@ -12,8 +12,11 @@
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/formats/value_parsers.hpp"
 #include "json_transform.hpp"
 #include "simdjson.h"
+
+#include <cmath>
 
 namespace duckdb {
 
@@ -92,6 +95,48 @@ bool PlainString(std::string_view content);
 void KeyWords(std::string_view key, uint64_t words[2]);
 bool SameKey(const JsonKeyHint &hint, std::string_view key);
 idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optional_ptr<const ColumnIndex> index);
+
+[[gnu::always_inline]] inline bool DecodeFastJson(JsonDirectFast fast, simdjson::ondemand::value &value,
+                                                  data_ptr_t data, idx_t row, const char *readable_end) {
+	switch (fast) {
+	case JsonDirectFast::BIGINT:
+		return !value.get_int64().get(reinterpret_cast<int64_t *>(data)[row]);
+	case JsonDirectFast::INTEGER: {
+		int64_t integer;
+		if (!value.get_int64().get(integer) && integer >= NumericLimits<int32_t>::Minimum() &&
+		    integer <= NumericLimits<int32_t>::Maximum()) {
+			reinterpret_cast<int32_t *>(data)[row] = static_cast<int32_t>(integer);
+			return true;
+		}
+		return false;
+	}
+	case JsonDirectFast::DOUBLE: {
+		const auto token = value.raw_json_token();
+		auto &result = reinterpret_cast<double *>(data)[row];
+		if (value.get_double().get(result)) {
+			return false;
+		}
+		if (result == 0 && std::signbit(result) && TrimToken(token).find_first_of(".eE") == std::string_view::npos) {
+			result = 0;
+		}
+		return true;
+	}
+	case JsonDirectFast::STRING: {
+		const auto token = TrimToken(value.raw_json_token());
+		if (token.size() < 2 || token.front() != '"') {
+			return false;
+		}
+		const auto content = token.substr(1, token.size() - 2);
+		if (!PlainString(content)) {
+			return false;
+		}
+		MakeString(content.data(), content.size(), readable_end, reinterpret_cast<string_t *>(data)[row]);
+		return true;
+	}
+	default:
+		return false;
+	}
+}
 
 class JsonDirectDecoder {
 public:

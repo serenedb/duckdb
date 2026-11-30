@@ -109,6 +109,33 @@ void InvalidateRows(ValidityMask &validity, idx_t from, idx_t capacity) {
 	}
 }
 
+enum class JsonContainerStart : uint8_t { OPEN, DONE, FAIL };
+
+JsonContainerStart StartContainer(simdjson::ondemand::value &value, simdjson::ondemand::json_type kind,
+                                  ValidityMask &validity, idx_t row, bool strict) {
+	namespace ondemand = simdjson::ondemand;
+	ondemand::json_type type;
+	if (value.type().get(type)) {
+		return JsonContainerStart::FAIL;
+	}
+	if (type == ondemand::json_type::null) {
+		bool is_null = false;
+		if (value.is_null().get(is_null) || !is_null) {
+			return JsonContainerStart::FAIL;
+		}
+		validity.SetInvalid(row);
+		return JsonContainerStart::DONE;
+	}
+	if (type != kind) {
+		if (strict) {
+			return JsonContainerStart::FAIL;
+		}
+		validity.SetInvalid(row);
+		return JsonContainerStart::DONE;
+	}
+	return JsonContainerStart::OPEN;
+}
+
 } // namespace
 
 JsonDirectKind DirectKind(const LogicalType &type) {
@@ -446,24 +473,13 @@ bool JsonDirectDecoder::List(idx_t id, simdjson::ondemand::value &value, idx_t r
 	namespace ondemand = simdjson::ondemand;
 	auto &node = nodes[id];
 	auto &state = states[id];
-	ondemand::json_type type;
-	if (value.type().get(type)) {
+	switch (StartContainer(value, ondemand::json_type::array, *state.validity, row, options.strict_cast)) {
+	case JsonContainerStart::FAIL:
 		return false;
-	}
-	if (type == ondemand::json_type::null) {
-		bool is_null = false;
-		if (value.is_null().get(is_null) || !is_null) {
-			return false;
-		}
-		state.validity->SetInvalid(row);
+	case JsonContainerStart::DONE:
 		return true;
-	}
-	if (type != ondemand::json_type::array) {
-		if (options.strict_cast) {
-			return false;
-		}
-		state.validity->SetInvalid(row);
-		return true;
+	case JsonContainerStart::OPEN:
+		break;
 	}
 	ondemand::array array;
 	if (value.get_array().get(array)) {
@@ -494,24 +510,13 @@ bool JsonDirectDecoder::Map(idx_t id, simdjson::ondemand::value &value, idx_t ro
 	namespace ondemand = simdjson::ondemand;
 	auto &node = nodes[id];
 	auto &state = states[id];
-	ondemand::json_type type;
-	if (value.type().get(type)) {
+	switch (StartContainer(value, ondemand::json_type::object, *state.validity, row, options.strict_cast)) {
+	case JsonContainerStart::FAIL:
 		return false;
-	}
-	if (type == ondemand::json_type::null) {
-		bool is_null = false;
-		if (value.is_null().get(is_null) || !is_null) {
-			return false;
-		}
-		state.validity->SetInvalid(row);
+	case JsonContainerStart::DONE:
 		return true;
-	}
-	if (type != ondemand::json_type::object) {
-		if (options.strict_cast) {
-			return false;
-		}
-		state.validity->SetInvalid(row);
-		return true;
+	case JsonContainerStart::OPEN:
+		break;
 	}
 	ondemand::object object;
 	if (value.get_object().get(object)) {
@@ -559,46 +564,8 @@ bool JsonDirectDecoder::Leaf(idx_t id, simdjson::ondemand::value &value, idx_t r
 		return true;
 	}
 	state.validity->SetValid(row);
-	switch (node.fast) {
-	case JsonDirectFast::BIGINT:
-		if (!value.get_int64().get(reinterpret_cast<int64_t *>(state.data)[row])) {
-			return true;
-		}
-		break;
-	case JsonDirectFast::INTEGER: {
-		int64_t integer;
-		if (!value.get_int64().get(integer) && integer >= NumericLimits<int32_t>::Minimum() &&
-		    integer <= NumericLimits<int32_t>::Maximum()) {
-			reinterpret_cast<int32_t *>(state.data)[row] = static_cast<int32_t>(integer);
-			return true;
-		}
-		break;
-	}
-	case JsonDirectFast::DOUBLE: {
-		const auto token = value.raw_json_token();
-		auto &result = reinterpret_cast<double *>(state.data)[row];
-		if (!value.get_double().get(result)) {
-			if (result == 0 && std::signbit(result) &&
-			    TrimToken(token).find_first_of(".eE") == std::string_view::npos) {
-				result = 0;
-			}
-			return true;
-		}
-		break;
-	}
-	case JsonDirectFast::STRING: {
-		const auto token = TrimToken(value.raw_json_token());
-		if (token.size() >= 2 && token.front() == '"') {
-			const auto content = token.substr(1, token.size() - 2);
-			if (PlainString(content)) {
-				MakeString(content.data(), content.size(), readable_end, reinterpret_cast<string_t *>(state.data)[row]);
-				return true;
-			}
-		}
-		break;
-	}
-	default:
-		break;
+	if (DecodeFastJson(node.fast, value, state.data, row, readable_end)) {
+		return true;
 	}
 	auto &strings = state.strings ? *state.strings : *state.target;
 	return Value(node.kind, state.data, *state.validity, strings, *state.target, value, row);
