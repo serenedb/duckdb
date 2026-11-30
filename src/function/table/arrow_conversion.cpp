@@ -1127,15 +1127,10 @@ static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chu
 		}
 		case ArrowDateTimeType::NANOSECONDS: {
 			auto tgt_ptr = FlatVector::GetDataMutable<dtime_t>(vector);
-			auto &validity_mask = FlatVector::Validity(vector);
 			auto src_ptr = ArrowBufferData<int64_t>(array, 1) +
 			               GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
 			for (idx_t row = 0; row < size; row++) {
-				const auto value = src_ptr[rows[row]];
-				if (validity_mask.RowIsValid(row) && (value < 0 || value > Interval::NANOS_PER_DAY)) {
-					throw ConversionException("Arrow time %lld is outside of a day", value);
-				}
-				tgt_ptr[row].value = value / 1000;
+				tgt_ptr[row].value = src_ptr[rows[row]] / 1000;
 			}
 			break;
 		}
