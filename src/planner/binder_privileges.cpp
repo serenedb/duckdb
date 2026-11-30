@@ -197,11 +197,7 @@ void Binder::BindAsTriggerBody(const TriggerCatalogEntry &trigger) {
 	cte_barrier = true;
 	auto &catalog = trigger.ParentCatalog();
 	const auto schema = trigger.ParentSchemaName();
-	if (trigger.name_bindings.empty()) {
-		entry_retriever.SetSearchPath(GetBodySearchPath(catalog, schema));
-	} else {
-		SetSearchPath(catalog, schema, trigger.name_bindings);
-	}
+	SetBodySearchPath(catalog, schema, trigger.name_bindings.empty() ? nullptr : &trigger.name_bindings);
 }
 
 BoundStatement Binder::BindTarget(TableRef &ref, TableRefUse use, AclMode target) {

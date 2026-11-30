@@ -400,8 +400,8 @@ private:
 void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const SelectStatement &stmt,
                       const Identifier &catalog_name, const Identifier &schema_name,
                       optional_ptr<LogicalDependencyList> dependencies, optional_ptr<vector<NameBinding>> name_bindings,
-                      const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names) {
+                      optional_ptr<const vector<NameBinding>> recorded, const vector<Identifier> &aliases,
+                      vector<LogicalType> &result_types, vector<Identifier> &result_names) {
 	auto view_binder = Binder::CreateBinder(context);
 	view_binder->BindUnchecked();
 	view_binder->acting.lookups = &lookups;
@@ -423,8 +423,7 @@ void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const S
 		}
 		view_binder->entry_retriever.RecordBindings(catalog.GetName(), *name_bindings);
 	} else {
-		auto view_search_path = view_binder->GetSearchPath(catalog, schema_name, true);
-		view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
+		view_binder->SetBodySearchPath(catalog, schema_name, recorded);
 	}
 
 	auto copy = stmt.Copy();
@@ -477,7 +476,7 @@ void Binder::BindCreateViewInfo(CreateViewInfo &base) {
 		name_bindings = base.name_bindings;
 	}
 	BindView(context, CheckAs(), *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().Schema(),
-	         dependencies, name_bindings, base.aliases, base.types, base.names);
+	         dependencies, name_bindings, nullptr, base.aliases, base.types, base.names);
 }
 
 idx_t Binder::MergeMacroOverloads(CreateInfo &info) {

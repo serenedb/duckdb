@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -88,6 +89,13 @@ vector<idx_t> ViewCatalogEntry::GetSubObjectOids() const {
 		}
 	}
 	return oids;
+}
+
+optional_ptr<const vector<NameBinding>> ViewCatalogEntry::RecordedNames() const {
+	if (PermissionsOf(*this).owner == 0 || ParentCatalog().IsTemporaryCatalog()) {
+		return nullptr;
+	}
+	return &name_bindings;
 }
 
 unique_ptr<CatalogEntry> ViewCatalogEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
@@ -211,8 +219,10 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, RoleAccess::System(), GetQuery(), ParentCatalog().GetName(),
-		                 ParentSchema(context).name, nullptr, nullptr, aliases, columns->types, columns->names);
+		auto recorded = RecordedNames();
+		Binder::BindView(context, recorded ? RoleAccess::System() : Role(context), GetQuery(),
+		                 ParentCatalog().GetName(), ParentSchema(context).name, nullptr, nullptr, recorded, aliases,
+		                 columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {
 		bind_state = prev_bind_state;

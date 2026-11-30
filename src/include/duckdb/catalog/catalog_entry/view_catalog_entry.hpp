@@ -55,6 +55,7 @@ public:
 	vector<NameBinding> name_bindings;
 
 	vector<idx_t> GetSubObjectOids() const override;
+	optional_ptr<const vector<NameBinding>> RecordedNames() const;
 
 	//! Returns the view column info, if the view is bound. Otherwise returns `nullptr`
 	virtual shared_ptr<ViewColumnInfo> GetColumnInfo() const;

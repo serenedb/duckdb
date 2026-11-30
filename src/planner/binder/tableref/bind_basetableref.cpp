@@ -139,16 +139,17 @@ void Binder::SetSearchPath(const Catalog &catalog, const Identifier &schema) {
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
-vector<CatalogSearchEntry> Binder::GetBodySearchPath(const Catalog &catalog, const Identifier &schema_name) {
-	auto search_path = GetSearchPath(catalog, schema_name, true);
+void Binder::SetBodySearchPath(const Catalog &catalog, const Identifier &schema,
+                               optional_ptr<const vector<NameBinding>> bindings) {
+	auto search_path = GetSearchPath(catalog, schema, true);
 	if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
 		search_path.emplace(search_path.begin(), catalog.GetName(), "pg_catalog");
 	}
-	return search_path;
-}
-
-void Binder::SetSearchPath(const Catalog &catalog, const Identifier &schema, const vector<NameBinding> &bindings) {
-	entry_retriever.SetSearchPath(GetBodySearchPath(catalog, schema), catalog.GetName(), bindings);
+	if (bindings) {
+		entry_retriever.SetSearchPath(std::move(search_path), catalog.GetName(), *bindings);
+	} else {
+		entry_retriever.SetSearchPath(std::move(search_path));
+	}
 }
 
 BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use, AclMode target) {
@@ -363,13 +364,9 @@ BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use, AclMode target) 
 			}
 		}
 
-		auto &view_catalog = view_catalog_entry.ParentCatalog();
-		auto &view_schema = view_catalog_entry.ParentSchema(context).name;
-		if (owner != 0 && !view_catalog.IsTemporaryCatalog()) {
-			view_binder->SetSearchPath(view_catalog, view_schema, view_catalog_entry.name_bindings);
-		} else {
-			view_binder->entry_retriever.SetSearchPath(GetBodySearchPath(view_catalog, view_schema));
-		}
+		view_binder->SetBodySearchPath(view_catalog_entry.ParentCatalog(),
+		                               view_catalog_entry.ParentSchema(context).name,
+		                               view_catalog_entry.RecordedNames());
 		// propagate the AT clause through the view
 		view_binder->entry_retriever.SetAtClause(entry_at_clause);
 
