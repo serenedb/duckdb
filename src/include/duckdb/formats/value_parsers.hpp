@@ -469,8 +469,9 @@ bool WithValueParser(const LogicalType &type, const ValueParseContext &context, 
 	case LogicalTypeId::DATE: {
 		const auto format = context.date_format;
 		if (!format->Empty()) {
-			return fn(ParsedAs<date_t>(), [format](const char *value, idx_t size, date_t &out) {
-				return format->TryParseDate(value, size, out);
+			const bool iso = format->format_specifier == "%Y-%m-%d";
+			return fn(ParsedAs<date_t>(), [format, iso](const char *value, idx_t size, date_t &out) {
+				return (iso && FastDate(value, size, out)) || format->TryParseDate(value, size, out);
 			});
 		}
 		return fn(ParsedAs<date_t>(), [strict](const char *value, idx_t size, date_t &out) {
