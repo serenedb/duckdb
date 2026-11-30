@@ -7,22 +7,22 @@ require avro
 statement error
 SELECT n FROM read_avro('data/avro/reader/malformed_long.avro')
 ----
-Avro file "data/avro/reader/malformed_long.avro" is corrupt at the block at offset 171: a number is malformed or runs past the end of its block
+Avro file "data/avro/reader/malformed_long.avro" is corrupt at the block at offset 171: a varint is longer than ten bytes
 
 statement error
 SELECT id FROM read_avro('data/avro/reader/malformed_long.avro')
 ----
-<REGEX>:.*malformed_long\.avro" is corrupt at the block at offset 171: a number is malformed\n
+<REGEX>:.*malformed_long\.avro" is corrupt at the block at offset 171: a varint is longer than ten bytes\n
 
 statement error
 SELECT n FROM read_avro('data/avro/reader/long_past_end.avro')
 ----
-Avro file "data/avro/reader/long_past_end.avro" is corrupt at the block at offset 170: a number is malformed or runs past the end of its block
+Avro file "data/avro/reader/long_past_end.avro" is corrupt at the block at offset 170: a value runs past the end of its bytes
 
 statement error
 SELECT id FROM read_avro('data/avro/reader/long_past_end.avro')
 ----
-Avro file "data/avro/reader/long_past_end.avro" is corrupt at the block at offset 170: a number runs past the end of its block
+Avro file "data/avro/reader/long_past_end.avro" is corrupt at the block at offset 170: a value runs past the end of its bytes
 
 statement error
 SELECT s FROM read_avro('data/avro/reader/negative_length.avro')

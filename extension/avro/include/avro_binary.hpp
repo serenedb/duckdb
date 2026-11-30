@@ -13,6 +13,7 @@
 #include "duckdb/common/serializer/encoding_util.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/formats/block_codecs.hpp"
+#include "duckdb/formats/byte_cursor.hpp"
 
 #include <string_view>
 
@@ -31,12 +32,12 @@ std::string_view AvroCodecName(AvroCodec codec);
 int AvroCompressionLevel(AvroCodec codec, optional<int64_t> level);
 
 inline bool AvroReadLong(const char *&pos, int64_t &value) {
+	auto at = const_data_ptr_cast(pos);
 	uint64_t raw;
-	const auto size = EncodingUtil::TryDecodeUnsignedLEB128(const_data_ptr_cast(pos), AVRO_MAX_VARINT_SIZE, raw);
-	if (size == 0) {
+	if (!TryReadPaddedVarint(at, raw)) {
 		return false;
 	}
-	pos += size;
+	pos = const_char_ptr_cast(at);
 	value = EncodingUtil::ZigZagDecode(raw);
 	return true;
 }

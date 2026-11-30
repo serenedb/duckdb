@@ -37,23 +37,27 @@ constexpr int64_t MAX_EMPTY_ITEMS = int64_t(1) << 32;
 	throw InvalidInputException(detail);
 }
 
+//! A number that could not be read: longer than ten bytes, or running past the end of its block
+[[noreturn]] [[gnu::noinline]] [[gnu::cold]] void ThrowNumber(bool read) {
+	ThrowData(read ? "a value runs past the end of its bytes" : "a varint is longer than ten bytes");
+}
+
 [[gnu::always_inline]] inline int64_t ReadLong(const char *&pos, const char *end) {
 	int64_t value;
-	if (!AvroReadLong(pos, value) || pos > end) {
-		ThrowData("a number is malformed or runs past the end of its block");
+	const bool read = AvroReadLong(pos, value);
+	if (!read || pos > end) {
+		ThrowNumber(read);
 	}
 	return value;
 }
 
 [[gnu::always_inline]] inline void SkipLong(const char *&pos, const char *end) {
+	auto at = const_data_ptr_cast(pos);
 	uint64_t skipped;
-	const auto size = EncodingUtil::TryDecodeUnsignedLEB128(const_data_ptr_cast(pos), AVRO_MAX_VARINT_SIZE, skipped);
-	if (size == 0) {
-		ThrowData("a number is malformed");
-	}
-	pos += size;
-	if (pos > end) {
-		ThrowData("a number runs past the end of its block");
+	const bool read = TryReadPaddedVarint(at, skipped);
+	pos = const_char_ptr_cast(at);
+	if (!read || pos > end) {
+		ThrowNumber(read);
 	}
 }
 

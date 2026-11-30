@@ -21,7 +21,7 @@ namespace duckdb {
 //! parquet_thrift_view.cpp, which third_party/parquet/generate_reader.py writes from parquet.thrift
 class ThriftCompactReader {
 	struct Errors {
-		[[noreturn]] static void Throw(const char *what) {
+		[[noreturn]] [[gnu::noinline]] [[gnu::cold]] static void Throw(const char *what) {
 			ThriftCompactReader::Throw(what);
 		}
 	};
