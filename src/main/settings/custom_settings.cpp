@@ -1285,9 +1285,31 @@ void MaxMemorySetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
 	config.options.maximum_memory = new_memory;
 }
 
+void MaxMemorySetting::SetLocal(ClientContext &context, const Value &input) {
+	auto &config = DBConfig::GetConfig(context);
+	ClientConfig::GetConfig(context).memory_limit =
+	    ParseMemoryLimitOrPercentage(input.ToString(), [&]() { return config.options.maximum_memory; });
+}
+
+void MaxMemorySetting::ResetLocal(ClientContext &context) {
+	ClientConfig::GetConfig(context).memory_limit = optional_idx();
+}
+
 Value MaxMemorySetting::GetSetting(const ClientContext &context) {
+	auto local = GetLocal(context);
+	if (!local.IsNull()) {
+		return local;
+	}
 	auto &config = DBConfig::GetConfig(context);
 	return Value(StringUtil::BytesToHumanReadableString(config.options.maximum_memory));
+}
+
+Value MaxMemorySetting::GetLocal(const ClientContext &context) {
+	auto &memory_limit = ClientConfig::GetConfig(context).memory_limit;
+	if (!memory_limit.IsValid()) {
+		return Value();
+	}
+	return Value(StringUtil::BytesToHumanReadableString(memory_limit.GetIndex()));
 }
 
 //===----------------------------------------------------------------------===//
