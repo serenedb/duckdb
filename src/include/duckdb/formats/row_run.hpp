@@ -100,6 +100,35 @@ static inline uint64_t Above(uint64_t bit) {
 	return ~((bit << 1) - 1);
 }
 
+template <class EMIT>
+[[gnu::always_inline]] inline bool ShapeBlockRows(uint64_t terms, uint64_t delims, uint64_t after_terms,
+                                                  uint64_t from_delims, idx_t pos, idx_t &delimiters,
+                                                  idx_t &empty_lines, idx_t &line_start, EMIT &&emit) {
+	uint64_t from = ~uint64_t(0);
+	for (uint64_t todo = terms; todo; todo &= todo - 1) {
+		const uint64_t bit = Lowest(todo);
+		const idx_t at = std::countr_zero(bit);
+		const uint64_t span = from & (bit - 1);
+		from = Above(bit);
+		if (after_terms & bit) {
+			empty_lines++;
+			line_start = pos + at + 1;
+			continue;
+		}
+		delimiters += std::popcount(delims & span);
+		const idx_t stop = pos + at + 1;
+		const auto flags = static_cast<uint8_t>(from_delims & bit ? ROW_COUNT_EMPTY_LAST : 0);
+		const bool full = emit(RowCount {delimiters + 1, empty_lines, line_start, stop, flags});
+		delimiters = 0;
+		line_start = stop;
+		if (full) {
+			return true;
+		}
+	}
+	delimiters += std::popcount(delims & from);
+	return false;
+}
+
 static inline uint64_t Highest(uint64_t bits) {
 	return bits ? uint64_t(1) << (63 - std::countl_zero(bits)) : 0;
 }
@@ -292,33 +321,12 @@ struct RowRunShapes {
 		const uint64_t after_terms = (terms << 1) | before_term;
 		const uint64_t from_delims = (delims << 1) | before_delimiter;
 		const idx_t block_pos = batch_pos + consumed * ROW_RUN_BLOCK;
-		uint64_t from = ~uint64_t(0);
-		for (uint64_t todo = terms; todo; todo &= todo - 1) {
-			const uint64_t bit = Lowest(todo);
-			const idx_t at = std::countr_zero(bit);
-			const uint64_t span = from & (bit - 1);
-			from = Above(bit);
-			if (after_terms & bit) {
-				empty_lines++;
-				line_start = block_pos + at + 1;
-				continue;
-			}
-			delimiters += std::popcount(delims & span);
-			const idx_t stop = block_pos + at + 1;
-			const auto flags = static_cast<uint8_t>(from_delims & bit ? ROW_COUNT_EMPTY_LAST : 0);
-			const bool full = a.emit_shape(a.shapes, RowCount {delimiters + 1, empty_lines, line_start, stop, flags});
-			delimiters = 0;
-			line_start = stop;
-			if (full) {
-				shapes.stop = stop;
-				consumed++;
-				break;
-			}
-		}
-		if (shapes.stop != DConstants::INVALID_INDEX) {
+		if (ShapeBlockRows(terms, delims, after_terms, from_delims, block_pos, delimiters, empty_lines, line_start,
+		                   [&](const RowCount &count) { return a.emit_shape(a.shapes, count); })) {
+			shapes.stop = line_start;
+			consumed++;
 			break;
 		}
-		delimiters += std::popcount(delims & from);
 		rows += std::popcount(terms & ~after_terms);
 		before_term = terms >> (ROW_RUN_BLOCK - 1);
 		before_delimiter = delims >> (ROW_RUN_BLOCK - 1);

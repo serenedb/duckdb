@@ -684,38 +684,23 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		quotes = quotes || raw_quote;
 		ever_quoted = ever_quoted || in;
 		if (SHAPE) {
-			uint64_t from = ~uint64_t(0);
-			for (uint64_t todo = terms; todo; todo &= todo - 1) {
-				const uint64_t bit = Lowest(todo);
-				const idx_t at = std::countr_zero(bit);
-				const uint64_t span = from & (bit - 1);
-				from = Above(bit);
-				if (after_terms & bit) {
-					empty_lines++;
-					line_start = pos + at + 1;
-					continue;
-				}
-				delimiters += std::popcount(delims & span);
-				const idx_t stop = pos + at + 1;
-				const auto flags = static_cast<uint8_t>(from_delims & bit ? ROW_COUNT_EMPTY_LAST : 0);
-				shapes->rows.push_back({delimiters + 1, empty_lines, line_start, stop, flags});
-				delimiters = 0;
-				line_start = stop;
-				if (shapes->rows.size() >= shapes->limit) {
-					const bool ever_escaped = cursor.ever_escaped;
-					const bool unstrict = cursor.unstrict;
-					Start(cursor, stop, true, false);
-					cursor.quotes = quotes;
-					cursor.ever_quoted = ever_quoted;
-					cursor.ever_escaped = ever_escaped;
-					cursor.unstrict = unstrict;
-					cursor.empty_lines = empty_lines;
-					cursor.line_start = line_start;
-					cursor.lines = lines;
-					return true;
-				}
+			if (ShapeBlockRows(terms, delims, after_terms, from_delims, pos, delimiters, empty_lines, line_start,
+			                   [&](const RowCount &count) {
+				                   shapes->rows.push_back(count);
+				                   return shapes->rows.size() >= shapes->limit;
+			                   })) {
+				const bool ever_escaped = cursor.ever_escaped;
+				const bool unstrict = cursor.unstrict;
+				Start(cursor, line_start, true, false);
+				cursor.quotes = quotes;
+				cursor.ever_quoted = ever_quoted;
+				cursor.ever_escaped = ever_escaped;
+				cursor.unstrict = unstrict;
+				cursor.empty_lines = empty_lines;
+				cursor.line_start = line_start;
+				cursor.lines = lines;
+				return true;
 			}
-			delimiters += std::popcount(delims & from);
 			const uint64_t last_bit = uint64_t(1) << (CSV_BLOCK_BYTES - 1);
 			trailing_empty = (delims & last_bit) && ((from_delims & last_bit) || !(special_before & last_bit));
 		}
