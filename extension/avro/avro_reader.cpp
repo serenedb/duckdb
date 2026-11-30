@@ -1366,7 +1366,7 @@ bool AvroReader::LookupBlock(RowLookup &lookup, idx_t block, idx_t &records) {
 	if (lookup.End() - base < 2 * AVRO_MAX_VARINT_SIZE && !lookup.Eof()) {
 		lookup.Extend(LOOKUP_BYTES);
 	}
-	const char *begin = lookup.bytes->data + base;
+	const char *begin = lookup.At(base);
 	const char *pos = begin;
 	const char *limit = begin + (lookup.End() - base);
 	int64_t count;
@@ -1383,21 +1383,21 @@ bool AvroReader::LookupBlock(RowLookup &lookup, idx_t block, idx_t &records) {
 	if (lookup.End() - base < total) {
 		return false;
 	}
-	const char *data = lookup.bytes->data + base + data_offset;
+	const char *data = lookup.At(base + data_offset);
 	if (memcmp(data + length, header.sync, AVRO_SYNC_SIZE) != 0) {
 		return false;
 	}
-	auto buffer = PoolBuffer();
-	idx_t decoded = length;
 	if (header.codec == AvroCodec::NONE) {
-		if (buffer->owned.GetSize() < length + AVRO_PADDING) {
-			buffer->owned = BufferAllocator::Get(global.context).Allocate(length + AVRO_PADDING);
-		}
-		memcpy(buffer->owned.get(), data, length);
-		memset(buffer->owned.get() + length, 0, AVRO_PADDING);
-	} else {
-		decoded = decompressor.Decompress(header.codec, data, length, buffer->owned);
+		cursor = data;
+		block_end = data + length;
+		block_bytes = lookup.bytes;
+		Pin(block_bytes);
+		block_offset = block;
+		records = static_cast<idx_t>(count);
+		return true;
 	}
+	auto buffer = PoolBuffer();
+	const idx_t decoded = decompressor.Decompress(header.codec, data, length, buffer->owned);
 	buffer->data = const_char_ptr_cast(buffer->owned.get());
 	buffer->size = decoded;
 	buffer->capacity = buffer->owned.GetSize();
