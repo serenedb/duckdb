@@ -56,6 +56,21 @@ idx_t ArrowAppender::ByteSize() const {
 	return bytes;
 }
 
+vector<idx_t> ArrowAppender::AuxSizes() const {
+	vector<idx_t> sizes;
+	sizes.reserve(root_data.size());
+	for (auto &data : root_data) {
+		sizes.push_back(data->GetAuxBuffer().size());
+	}
+	return sizes;
+}
+
+void ArrowAppender::ReserveAux(const vector<idx_t> &sizes) {
+	for (idx_t i = 0; i < sizes.size() && i < root_data.size(); i++) {
+		root_data[i]->GetAuxBuffer().reserve(sizes[i]);
+	}
+}
+
 void ArrowAppender::ReleaseArray(ArrowArray *array) {
 	if (!array || !array->release) {
 		return;
