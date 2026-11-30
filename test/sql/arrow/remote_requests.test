@@ -1,0 +1,116 @@
+# name: test/sql/arrow/remote_requests.test
+# description: Remote Arrow files are read at offsets with few requests, counted on the MinIO config
+# group: [arrow]
+
+require arrow
+
+test-env DATA_PATH {TEST_DIR}
+
+# Blocks of 38 MB are large enough for a projection to read only its ranges
+statement ok
+COPY (SELECT i AS id, i % 1000 AS k, (i * 7919) % 100003 AS v, 'item_' || (i % 50000) AS s
+      FROM range(2000000) t(i))
+TO '{DATA_PATH}/wide.arrow' (FORMAT ARROW, ROW_GROUP_SIZE 1000000);
+
+statement ok
+COPY (SELECT i AS id, i % 1000 AS k, (i * 7919) % 100003 AS v, 'item_' || (i % 50000) AS s
+      FROM range(2000000) t(i))
+TO '{DATA_PATH}/wide.arrows' (FORMAT ARROWS, ROW_GROUP_SIZE 1000000);
+
+statement ok
+COPY (SELECT i AS id, i % 7 AS k FROM range(200000) t(i))
+TO '{DATA_PATH}/many' (FORMAT ARROW, ROW_GROUP_SIZE 20480, ROW_GROUPS_PER_FILE 2);
+
+statement ok
+COPY (SELECT i AS id, i % 7 AS k FROM range(2000000) t(i))
+TO '{DATA_PATH}/narrow.arrows' (FORMAT ARROWS, ROW_GROUP_SIZE 20480);
+
+statement ok
+SET logging_storage = 'memory';
+
+statement ok
+CALL enable_logging('HTTP');
+
+# Local files send no requests, so the bounds below only bite on the MinIO config
+query IIII
+SELECT max(COLUMNS(*)) FROM read_arrow('{DATA_PATH}/wide.arrow');
+----
+1999999	999	100002	item_9999
+
+# The footer holds the schema, so the scan reads it and then each block once
+query I
+SELECT count(*) <= 3 FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'GET';
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# One column of four reads only its ranges of each body
+query I
+SELECT sum(v) FROM read_arrow('{DATA_PATH}/wide.arrow');
+----
+100001891302
+
+query I
+SELECT coalesce(sum(response.headers['Content-Length']::BIGINT), 0) < 30000000
+FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'GET';
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Counting reads the message headers, which are a few KB of the file
+query I
+SELECT count(*) FROM read_arrow('{DATA_PATH}/wide.arrow');
+----
+2000000
+
+query I
+SELECT coalesce(sum(response.headers['Content-Length']::BIGINT), 0) < 200000
+FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'GET';
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# Each of the five files reads its footer and then fetches its one claim at once
+query II
+SELECT count(*), sum(k) FROM read_arrow('{DATA_PATH}/many/*.arrow');
+----
+200000	599994
+
+query I
+SELECT count(*) <= 11 FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'GET';
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# A stream has no footer, so counting it reads ahead from its start and never its end
+query I
+SELECT count(*) FROM read_arrow('{DATA_PATH}/wide.arrows');
+----
+2000000
+
+query I
+SELECT count(*) <= 4 FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'GET';
+----
+true
+
+statement ok
+CALL truncate_duckdb_logs();
+
+# A stream of about a hundred batches took two requests per batch, the read ahead takes few
+query I
+SELECT sum(k) FROM read_arrow('{DATA_PATH}/narrow.arrows');
+----
+5999995
+
+query I
+SELECT count(*) <= 9 FROM duckdb_logs_parsed('HTTP') WHERE request.type = 'GET';
+----
+true

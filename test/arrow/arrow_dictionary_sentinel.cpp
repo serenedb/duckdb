@@ -1,7 +1,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "nanoarrow/nanoarrow.h"
 
 using namespace duckdb;
 
@@ -80,8 +79,7 @@ TEST_CASE("Arrow scan of dict-encoded int32 column with NULL sentinel", "[arrow]
 	// Wrap (schema, array) as an ArrowArrayStream and compare with a SQL
 	// SELECT that produces the same materialized result.
 	ArrowArrayStream stream {};
-	REQUIRE(ArrowBasicArrayStreamInit(&stream, &record_schema, 1) == NANOARROW_OK);
-	ArrowBasicArrayStreamSetArray(&stream, 0, &record_array);
+	ArrowTestHelper::SingleBatchStream(stream, record_schema, record_array);
 
 	DuckDB db(nullptr);
 	Connection con(db);

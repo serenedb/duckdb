@@ -1,0 +1,17 @@
+# name: test/sql/arrow/read_arrow_file.test
+# description: read_arrow of Arrow IPC files with a footer
+# group: [arrow]
+
+# The files here should be generated with "with pa.ipc.new_file(file_path, table.schema) as writer:"
+# Require statement will ensure this test is run with this extension loaded
+require arrow
+
+query III
+FROM '{DATA_DIR}/arrow/fruit.arrow'
+----
+apple	gala	134.2
+apple	honeycrisp	158.6
+apple	fuji	NULL
+orange	navel	142.1
+orange	valencia	96.7
+orange	cara cara	NULL

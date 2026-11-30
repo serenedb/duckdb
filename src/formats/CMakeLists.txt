@@ -1,6 +1,7 @@
 add_library_unity(
   duckdb_formats
   OBJECT
+  arrow_ipc.cpp
   block_codecs.cpp
   copy_encoding.cpp
   copy_fields.cpp

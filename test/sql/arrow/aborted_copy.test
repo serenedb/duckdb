@@ -1,0 +1,45 @@
+# name: test/sql/arrow/aborted_copy.test
+# description: A failed COPY removes the file it created and keeps a pre-existing target
+# group: [arrow]
+
+require arrow
+
+test-env DATA_PATH {TEST_DIR}
+
+statement error
+COPY (SELECT CASE WHEN i = 4096 THEN error('boom') ELSE i END AS i FROM range(8192) t(i)) TO '{DATA_PATH}/aborted.arrow';
+----
+boom
+
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/aborted.*');
+----
+0
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/kept.arrows';
+
+statement error
+COPY (SELECT CASE WHEN i = 4096 THEN error('boom') ELSE i END AS i FROM range(8192) t(i)) TO '{DATA_PATH}/kept.arrows';
+----
+boom
+
+# The file that was there before the failure survives and no temporary file is left
+query II
+SELECT (SELECT count(*) FROM read_arrow('{DATA_PATH}/kept.arrows')), (SELECT count(*) FROM glob('{DATA_PATH}/tmp_*'));
+----
+1	0
+
+statement ok
+COPY (SELECT 42 AS i) TO '{DATA_PATH}/inplace.arrows';
+
+statement error
+COPY (SELECT CASE WHEN i = 4096 THEN error('boom') ELSE i END AS i FROM range(8192) t(i)) TO '{DATA_PATH}/inplace.arrows' (USE_TMP_FILE false);
+----
+boom
+
+# Only a path this COPY creates is removed, so an overwrite in place keeps its bytes
+query I
+SELECT count(*) FROM glob('{DATA_PATH}/inplace.*');
+----
+1
