@@ -393,23 +393,8 @@ RowRangeBounds RowRanges::Bounds(idx_t range, RowBytes &bytes) {
 		bounds.end = end;
 		return bounds;
 	}
-	const auto sync = [&](idx_t position) {
-		while (true) {
-			const idx_t available = bytes.offset + bytes.size;
-			const bool eof = available >= Size();
-			const idx_t found = RowSync(lexer->Dialect(), bytes.data, bytes.offset, position, available, eof);
-			if (found != DConstants::INVALID_INDEX) {
-				return found;
-			}
-			if (eof) {
-				return Size();
-			}
-			want *= 2;
-			ReadInto(bytes, from, want);
-		}
-	};
-	bounds.begin = range == 0 ? start : sync(begin - 1);
-	bounds.end = range + 1 == RangeCount() ? Size() : sync(end - 1);
+	bounds.begin = range == 0 ? start : SyncIn(bytes, from, want, begin - 1);
+	bounds.end = range + 1 == RangeCount() ? Size() : SyncIn(bytes, from, want, end - 1);
 	bounds.end = MaxValue(bounds.end, bounds.begin);
 	return bounds;
 }
@@ -456,8 +441,12 @@ idx_t RowRanges::SyncAt(idx_t position) {
 	const idx_t from = position >= 2 ? position - 2 : 0;
 	idx_t want = RANGE_OVERLAP;
 	RowBytes bytes;
+	ReadInto(bytes, from, want);
+	return SyncIn(bytes, from, want, position);
+}
+
+idx_t RowRanges::SyncIn(RowBytes &bytes, idx_t from, idx_t &want, idx_t position) {
 	while (true) {
-		ReadInto(bytes, from, want);
 		const idx_t available = bytes.offset + bytes.size;
 		const bool eof = available >= Size();
 		const idx_t found = RowSync(lexer->Dialect(), bytes.data, bytes.offset, position, available, eof);
@@ -468,6 +457,7 @@ idx_t RowRanges::SyncAt(idx_t position) {
 			return Size();
 		}
 		want *= 2;
+		ReadInto(bytes, from, want);
 	}
 }
 
