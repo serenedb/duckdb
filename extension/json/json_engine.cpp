@@ -318,27 +318,18 @@ bool WalkLeafType(const LogicalType &type) {
 	return WalkLeaf(type) != LogicalTypeId::INVALID;
 }
 
-bool FinishWalk(JsonPathPredicate &predicate, const LogicalType &leaf_type) {
+void FinishWalk(JsonPathPredicate &predicate, const LogicalType &leaf_type) {
 	predicate.leaf = WalkLeaf(leaf_type);
-	if (predicate.leaf == LogicalTypeId::INVALID) {
-		return false;
-	}
+	D_ASSERT(predicate.leaf != LogicalTypeId::INVALID);
 	if (predicate.leaf == LogicalTypeId::BIGINT) {
 		predicate.lower = Value::MinimumValue(leaf_type).GetValue<int64_t>();
 		predicate.upper = Value::MaximumValue(leaf_type).GetValue<int64_t>();
 	}
 	for (auto &constant : predicate.constants) {
-		if (constant.IsNull()) {
-			continue;
+		if (!constant.IsNull()) {
+			constant = constant.DefaultCastAs(LogicalType(predicate.leaf));
 		}
-		string error;
-		auto converted = constant.DefaultTryCastAs(LogicalType(predicate.leaf), &error);
-		if (!converted) {
-			return false;
-		}
-		constant = std::move(*converted);
 	}
-	return true;
 }
 
 bool CollectWalk(const Expression &expr, idx_t column, vector<JsonPathPredicate> &out) {
@@ -376,9 +367,7 @@ bool CollectWalk(const Expression &expr, idx_t column, vector<JsonPathPredicate>
 		} else {
 			return false;
 		}
-		if (!FinishWalk(predicate, children[0]->GetReturnType())) {
-			return false;
-		}
+		FinishWalk(predicate, children[0]->GetReturnType());
 		out.push_back(std::move(predicate));
 		return true;
 	}
@@ -404,9 +393,7 @@ bool CollectWalk(const Expression &expr, idx_t column, vector<JsonPathPredicate>
 			return false;
 		}
 		predicate.constants.push_back(children[1 - side]->Cast<BoundConstantExpression>().GetValue());
-		if (!FinishWalk(predicate, children[side]->GetReturnType())) {
-			return false;
-		}
+		FinishWalk(predicate, children[side]->GetReturnType());
 		out.push_back(std::move(predicate));
 		return true;
 	}
