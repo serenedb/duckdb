@@ -494,7 +494,7 @@ void ParquetRowGroupMetadataProcessor::ReadRow(vector<reference<Vector>> &output
 	// num_values
 	output[7].get().Append(Value::BIGINT(col_meta.num_values));
 	// path_in_schema
-	output[8].get().Append(ThriftJoin(col_meta.path_in_schema, ", "));
+	output[8].get().Append(JoinArenaStrings(col_meta.path_in_schema, ", "));
 	// type
 	output[9].get().Append(ConvertParquetElementToString(col_meta.type));
 	// stats_min

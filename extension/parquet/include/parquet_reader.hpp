@@ -173,7 +173,7 @@ struct ParquetLoggerPrefetchMetrics {
 
 	//! Build a prefetch group
 	void GeneratePrefetchGroup(ThriftFileTransport &trans, vector<ParquetPrefetchColumn> &requested_columns,
-	                           const ThriftSpan<duckdb_parquet_view::ColumnChunk> &all_chunks);
+	                           const ArenaSpan<duckdb_parquet_view::ColumnChunk> &all_chunks);
 };
 
 struct ParquetPrefetchMetrics {

@@ -110,7 +110,7 @@ public:
 
 public:
 	static unique_ptr<ColumnReader> CreateReader(const ParquetReader &reader, const ParquetColumnSchema &schema);
-	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows, const ThriftSpan<ColumnChunk> &columns,
+	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
 	                            TProtocol &protocol_p);
 	virtual idx_t Read(ColumnReaderInput &input, Vector &result);
 	virtual void Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
@@ -174,7 +174,7 @@ public:
 	// register the range this reader will touch for prefetching
 	virtual void RegisterPrefetch(ThriftFileTransport &transport, bool allow_merge);
 
-	virtual unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const ThriftSpan<ColumnChunk> &columns);
+	virtual unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const ArenaSpan<ColumnChunk> &columns);
 	void ValidateColumnMetadata(idx_t row_group_num_rows, const ColumnChunk &column);
 
 	template <class VALUE_TYPE, class CONVERSION, bool HAS_DEFINES>
@@ -421,7 +421,7 @@ private:
 	CryptoMetaData aad_crypto_metadata;
 
 	//! The page header views point into the prefetched bytes, or into these where they could not be read in place
-	ThriftArena header_arena;
+	ArenaAllocator header_arena;
 	ResizeableBuffer header_copy;
 	AllocatedData header_plain;
 

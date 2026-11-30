@@ -376,7 +376,7 @@ private:
 
 //! Decodes a view from [size] bytes; false where they end inside it and more bytes may follow
 template <class T>
-bool TryReadThrift(const_data_ptr_t data, idx_t size, bool more, ThriftArena &arena, T &object, idx_t &consumed) {
+bool TryReadThrift(const_data_ptr_t data, idx_t size, bool more, ArenaAllocator &arena, T &object, idx_t &consumed) {
 	ThriftCompactReader reader(data, size);
 	try {
 		ThriftRead(reader, arena, object);
@@ -394,7 +394,7 @@ bool TryReadThrift(const_data_ptr_t data, idx_t size, bool more, ThriftArena &ar
 //! Reads a view at the transport's location and moves past it: where the prefetched bytes hold it, in place, and
 //! otherwise from a copy of the bytes that follow, grown until it holds the view; the view points into those bytes
 template <class T>
-void ReadThrift(ThriftFileTransport &transport, ThriftArena &arena, Allocator &allocator, ResizeableBuffer &copy,
+void ReadThrift(ThriftFileTransport &transport, ArenaAllocator &arena, Allocator &allocator, ResizeableBuffer &copy,
                 T &object) {
 	const auto location = transport.GetLocation();
 	const auto remaining = transport.GetSize() - location;

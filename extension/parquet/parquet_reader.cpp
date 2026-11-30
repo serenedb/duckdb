@@ -121,7 +121,7 @@ static idx_t ParquetColumnChunkFileOffset(const duckdb_parquet_view::ColumnChunk
 
 void ParquetLoggerPrefetchMetrics::GeneratePrefetchGroup(
     ThriftFileTransport &trans, vector<ParquetPrefetchColumn> &requested_columns,
-    const ThriftSpan<duckdb_parquet_view::ColumnChunk> &all_chunks) {
+    const ArenaSpan<duckdb_parquet_view::ColumnChunk> &all_chunks) {
 	if (requested_columns.empty()) {
 		return;
 	}
@@ -163,7 +163,7 @@ void ParquetLoggerPrefetchMetrics::GeneratePrefetchGroup(
 			continue;
 		}
 		auto &path = chunk.meta_data.path_in_schema;
-		string name = path.empty() ? string() : ThriftJoin(path, ".");
+		string name = path.empty() ? string() : JoinArenaStrings(path, ".");
 		// we tag hitchhikers with *column_name*
 		bucket_it->second.emplace_back("*" + std::move(name) + "*", chunk_start);
 	}
@@ -2105,7 +2105,7 @@ ParquetPrefetchStrategy ParquetReader::WholeGroupPrefetch(ParquetReaderScanState
 		vector<ParquetPrefetchColumn> pending_registrations;
 		for (auto &column_chunk : group.columns) {
 			auto &path = column_chunk.meta_data.path_in_schema;
-			string name = path.empty() ? string() : ThriftJoin(path, ".");
+			string name = path.empty() ? string() : JoinArenaStrings(path, ".");
 			pending_registrations.push_back({name, ParquetColumnChunkFileOffset(column_chunk)});
 		}
 		state.prefetch_metrics.logger.GeneratePrefetchGroup(trans, pending_registrations, group.columns);

@@ -579,7 +579,7 @@ ParquetStatisticsUtils::TransformParquetStatistics(const LogicalType &type, cons
 }
 
 unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
-                                                                             const ThriftSpan<ColumnChunk> &columns,
+                                                                             const ArenaSpan<ColumnChunk> &columns,
                                                                              bool can_have_nan) {
 	// Not supported types
 	auto &type = schema.type;
@@ -1145,7 +1145,7 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filte
 
 	duckdb_parquet_view::BloomFilterHeader filter_header;
 	// TODO the bloom filter could be encrypted, too, so need to double check that this is NOT the case
-	ThriftArena header_arena(allocator);
+	ArenaAllocator header_arena(allocator);
 	ResizeableBuffer header_copy;
 	ReadThrift(transport, header_arena, allocator, header_copy, filter_header);
 	if (!filter_header.algorithm.__isset.BLOCK || !filter_header.compression.__isset.UNCOMPRESSED ||

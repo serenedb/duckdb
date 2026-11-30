@@ -5,7 +5,7 @@
 
 namespace duckdb_parquet_view {
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SizeStatistics &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SizeStatistics &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -29,7 +29,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SizeStatistics 
 				if (list.size && list.type != ThriftCompactReader::I64) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int64_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int64_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI64();
 				}
@@ -45,7 +45,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SizeStatistics 
 				if (list.size && list.type != ThriftCompactReader::I64) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int64_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int64_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI64();
 				}
@@ -105,7 +105,7 @@ std::ostream &operator<<(std::ostream &out, const SizeStatistics &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BoundingBox &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BoundingBox &value) {
 	reader.BeginStruct();
 	bool isset_xmin = false;
 	bool isset_xmax = false;
@@ -245,7 +245,7 @@ std::ostream &operator<<(std::ostream &out, const BoundingBox &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeospatialStatistics &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeospatialStatistics &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -269,7 +269,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeospatialStati
 				if (list.size && list.type != ThriftCompactReader::I32) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int32_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int32_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI32();
 				}
@@ -316,7 +316,7 @@ std::ostream &operator<<(std::ostream &out, const GeospatialStatistics &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, Statistics &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Statistics &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -470,7 +470,7 @@ std::ostream &operator<<(std::ostream &out, const Statistics &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, StringType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, StringType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -494,7 +494,7 @@ std::ostream &operator<<(std::ostream &out, const StringType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, UUIDType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, UUIDType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -518,7 +518,7 @@ std::ostream &operator<<(std::ostream &out, const UUIDType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, MapType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MapType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -542,7 +542,7 @@ std::ostream &operator<<(std::ostream &out, const MapType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ListType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ListType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -566,7 +566,7 @@ std::ostream &operator<<(std::ostream &out, const ListType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EnumType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EnumType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -590,7 +590,7 @@ std::ostream &operator<<(std::ostream &out, const EnumType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DateType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DateType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -614,7 +614,7 @@ std::ostream &operator<<(std::ostream &out, const DateType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, Float16Type &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Float16Type &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -638,7 +638,7 @@ std::ostream &operator<<(std::ostream &out, const Float16Type &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, NullType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, NullType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -662,7 +662,7 @@ std::ostream &operator<<(std::ostream &out, const NullType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DecimalType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DecimalType &value) {
 	reader.BeginStruct();
 	bool isset_scale = false;
 	bool isset_precision = false;
@@ -718,7 +718,7 @@ std::ostream &operator<<(std::ostream &out, const DecimalType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, MilliSeconds &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MilliSeconds &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -742,7 +742,7 @@ std::ostream &operator<<(std::ostream &out, const MilliSeconds &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, MicroSeconds &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MicroSeconds &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -766,7 +766,7 @@ std::ostream &operator<<(std::ostream &out, const MicroSeconds &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, NanoSeconds &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, NanoSeconds &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -790,7 +790,7 @@ std::ostream &operator<<(std::ostream &out, const NanoSeconds &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TimeUnit &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimeUnit &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -860,7 +860,7 @@ std::ostream &operator<<(std::ostream &out, const TimeUnit &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TimestampType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimestampType &value) {
 	reader.BeginStruct();
 	bool isset_isAdjustedToUTC = false;
 	bool isset_unit = false;
@@ -916,7 +916,7 @@ std::ostream &operator<<(std::ostream &out, const TimestampType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TimeType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimeType &value) {
 	reader.BeginStruct();
 	bool isset_isAdjustedToUTC = false;
 	bool isset_unit = false;
@@ -972,7 +972,7 @@ std::ostream &operator<<(std::ostream &out, const TimeType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, IntType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, IntType &value) {
 	reader.BeginStruct();
 	bool isset_bitWidth = false;
 	bool isset_isSigned = false;
@@ -1028,7 +1028,7 @@ std::ostream &operator<<(std::ostream &out, const IntType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, JsonType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, JsonType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1052,7 +1052,7 @@ std::ostream &operator<<(std::ostream &out, const JsonType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BsonType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BsonType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1076,7 +1076,7 @@ std::ostream &operator<<(std::ostream &out, const BsonType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, VariantType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, VariantType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1118,7 +1118,7 @@ std::ostream &operator<<(std::ostream &out, const VariantType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeometryType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeometryType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1160,7 +1160,7 @@ std::ostream &operator<<(std::ostream &out, const GeometryType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeographyType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeographyType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1216,7 +1216,7 @@ std::ostream &operator<<(std::ostream &out, const GeographyType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, LogicalType &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, LogicalType &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1482,7 +1482,7 @@ std::ostream &operator<<(std::ostream &out, const LogicalType &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SchemaElement &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SchemaElement &value) {
 	reader.BeginStruct();
 	bool isset_name = false;
 	int16_t last_id = 0;
@@ -1650,7 +1650,7 @@ std::ostream &operator<<(std::ostream &out, const SchemaElement &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DataPageHeader &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DataPageHeader &value) {
 	reader.BeginStruct();
 	bool isset_num_values = false;
 	bool isset_encoding = false;
@@ -1748,7 +1748,7 @@ std::ostream &operator<<(std::ostream &out, const DataPageHeader &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, IndexPageHeader &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, IndexPageHeader &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -1772,7 +1772,7 @@ std::ostream &operator<<(std::ostream &out, const IndexPageHeader &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DictionaryPageHeader &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DictionaryPageHeader &value) {
 	reader.BeginStruct();
 	bool isset_num_values = false;
 	bool isset_encoding = false;
@@ -1842,7 +1842,7 @@ std::ostream &operator<<(std::ostream &out, const DictionaryPageHeader &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DataPageHeaderV2 &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DataPageHeaderV2 &value) {
 	reader.BeginStruct();
 	bool isset_num_values = false;
 	bool isset_num_nulls = false;
@@ -1982,7 +1982,7 @@ std::ostream &operator<<(std::ostream &out, const DataPageHeaderV2 &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SplitBlockAlgorithm &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SplitBlockAlgorithm &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2006,7 +2006,7 @@ std::ostream &operator<<(std::ostream &out, const SplitBlockAlgorithm &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterAlgorithm &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterAlgorithm &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2048,7 +2048,7 @@ std::ostream &operator<<(std::ostream &out, const BloomFilterAlgorithm &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, XxHash &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, XxHash &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2072,7 +2072,7 @@ std::ostream &operator<<(std::ostream &out, const XxHash &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterHash &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterHash &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2114,7 +2114,7 @@ std::ostream &operator<<(std::ostream &out, const BloomFilterHash &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, Uncompressed &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Uncompressed &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2138,7 +2138,7 @@ std::ostream &operator<<(std::ostream &out, const Uncompressed &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterCompression &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterCompression &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2180,7 +2180,7 @@ std::ostream &operator<<(std::ostream &out, const BloomFilterCompression &value)
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterHeader &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterHeader &value) {
 	reader.BeginStruct();
 	bool isset_numBytes = false;
 	bool isset_algorithm = false;
@@ -2264,7 +2264,7 @@ std::ostream &operator<<(std::ostream &out, const BloomFilterHeader &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, PageHeader &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageHeader &value) {
 	reader.BeginStruct();
 	bool isset_type = false;
 	bool isset_uncompressed_page_size = false;
@@ -2404,7 +2404,7 @@ std::ostream &operator<<(std::ostream &out, const PageHeader &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, KeyValue &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, KeyValue &value) {
 	reader.BeginStruct();
 	bool isset_key = false;
 	int16_t last_id = 0;
@@ -2460,7 +2460,7 @@ std::ostream &operator<<(std::ostream &out, const KeyValue &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SortingColumn &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SortingColumn &value) {
 	reader.BeginStruct();
 	bool isset_column_idx = false;
 	bool isset_descending = false;
@@ -2530,7 +2530,7 @@ std::ostream &operator<<(std::ostream &out, const SortingColumn &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, PageEncodingStats &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageEncodingStats &value) {
 	reader.BeginStruct();
 	bool isset_page_type = false;
 	bool isset_encoding = false;
@@ -2600,7 +2600,7 @@ std::ostream &operator<<(std::ostream &out, const PageEncodingStats &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnMetaData &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnMetaData &value) {
 	reader.BeginStruct();
 	bool isset_type = false;
 	bool isset_encodings = false;
@@ -2632,7 +2632,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnMetaData 
 				if (list.size && list.type != ThriftCompactReader::I32) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<duckdb_parquet::Encoding::type>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<duckdb_parquet::Encoding::type>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = ReadEncoding(reader);
 				}
@@ -2648,7 +2648,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnMetaData 
 				if (list.size && list.type != ThriftCompactReader::BINARY) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<std::string_view>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<std::string_view>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadBinaryView();
 				}
@@ -2696,7 +2696,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnMetaData 
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<KeyValue>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<KeyValue>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -2744,7 +2744,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnMetaData 
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<PageEncodingStats>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<PageEncodingStats>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -2926,7 +2926,7 @@ std::ostream &operator<<(std::ostream &out, const ColumnMetaData &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionWithFooterKey &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionWithFooterKey &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -2950,7 +2950,7 @@ std::ostream &operator<<(std::ostream &out, const EncryptionWithFooterKey &value
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionWithColumnKey &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionWithColumnKey &value) {
 	reader.BeginStruct();
 	bool isset_path_in_schema = false;
 	int16_t last_id = 0;
@@ -2967,7 +2967,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionWithC
 				if (list.size && list.type != ThriftCompactReader::BINARY) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<std::string_view>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<std::string_view>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadBinaryView();
 				}
@@ -3021,7 +3021,7 @@ std::ostream &operator<<(std::ostream &out, const EncryptionWithColumnKey &value
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnCryptoMetaData &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnCryptoMetaData &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -3077,7 +3077,7 @@ std::ostream &operator<<(std::ostream &out, const ColumnCryptoMetaData &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnChunk &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnChunk &value) {
 	reader.BeginStruct();
 	bool isset_file_offset = false;
 	int16_t last_id = 0;
@@ -3231,7 +3231,7 @@ std::ostream &operator<<(std::ostream &out, const ColumnChunk &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, RowGroup &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, RowGroup &value) {
 	reader.BeginStruct();
 	bool isset_columns = false;
 	bool isset_total_byte_size = false;
@@ -3250,7 +3250,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, RowGroup &value
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<ColumnChunk>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<ColumnChunk>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -3282,7 +3282,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, RowGroup &value
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<SortingColumn>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<SortingColumn>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -3387,7 +3387,7 @@ std::ostream &operator<<(std::ostream &out, const RowGroup &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TypeDefinedOrder &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TypeDefinedOrder &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -3411,7 +3411,7 @@ std::ostream &operator<<(std::ostream &out, const TypeDefinedOrder &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnOrder &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnOrder &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -3453,7 +3453,7 @@ std::ostream &operator<<(std::ostream &out, const ColumnOrder &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, PageLocation &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageLocation &value) {
 	reader.BeginStruct();
 	bool isset_offset = false;
 	bool isset_compressed_page_size = false;
@@ -3523,7 +3523,7 @@ std::ostream &operator<<(std::ostream &out, const PageLocation &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, OffsetIndex &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, OffsetIndex &value) {
 	reader.BeginStruct();
 	bool isset_page_locations = false;
 	int16_t last_id = 0;
@@ -3540,7 +3540,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, OffsetIndex &va
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<PageLocation>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<PageLocation>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -3556,7 +3556,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, OffsetIndex &va
 				if (list.size && list.type != ThriftCompactReader::I64) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int64_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int64_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI64();
 				}
@@ -3609,7 +3609,7 @@ std::ostream &operator<<(std::ostream &out, const OffsetIndex &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnIndex &value) {
 	reader.BeginStruct();
 	bool isset_null_pages = false;
 	bool isset_min_values = false;
@@ -3629,7 +3629,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &va
 				if (list.size && !ThriftCompactReader::IsBool(list.type)) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<bool>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<bool>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadListBool();
 				}
@@ -3645,7 +3645,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &va
 				if (list.size && list.type != ThriftCompactReader::BINARY) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<std::string_view>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<std::string_view>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadBinaryView();
 				}
@@ -3661,7 +3661,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &va
 				if (list.size && list.type != ThriftCompactReader::BINARY) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<std::string_view>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<std::string_view>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadBinaryView();
 				}
@@ -3685,7 +3685,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &va
 				if (list.size && list.type != ThriftCompactReader::I64) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int64_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int64_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI64();
 				}
@@ -3701,7 +3701,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &va
 				if (list.size && list.type != ThriftCompactReader::I64) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int64_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int64_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI64();
 				}
@@ -3717,7 +3717,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &va
 				if (list.size && list.type != ThriftCompactReader::I64) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<int64_t>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<int64_t>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					elements[i] = reader.ReadI64();
 				}
@@ -3825,7 +3825,7 @@ std::ostream &operator<<(std::ostream &out, const ColumnIndex &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, AesGcmV1 &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, AesGcmV1 &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -3895,7 +3895,7 @@ std::ostream &operator<<(std::ostream &out, const AesGcmV1 &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, AesGcmCtrV1 &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, AesGcmCtrV1 &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -3965,7 +3965,7 @@ std::ostream &operator<<(std::ostream &out, const AesGcmCtrV1 &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionAlgorithm &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionAlgorithm &value) {
 	reader.BeginStruct();
 	int16_t last_id = 0;
 	while (true) {
@@ -4021,7 +4021,7 @@ std::ostream &operator<<(std::ostream &out, const EncryptionAlgorithm &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileMetaData &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, FileMetaData &value) {
 	reader.BeginStruct();
 	bool isset_version = false;
 	bool isset_schema = false;
@@ -4049,7 +4049,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileMetaData &v
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<SchemaElement>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<SchemaElement>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -4073,7 +4073,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileMetaData &v
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<RowGroup>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<RowGroup>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -4089,7 +4089,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileMetaData &v
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<KeyValue>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<KeyValue>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -4113,7 +4113,7 @@ void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileMetaData &v
 				if (list.size && list.type != ThriftCompactReader::STRUCT) {
 					ThriftCompactReader::Throw("a list has elements of another type");
 				}
-				auto elements = ThriftSpan<ColumnOrder>::Allocate(arena, list.size);
+				auto elements = ArenaSpan<ColumnOrder>::Allocate(arena, list.size);
 				for (uint32_t i = 0; i < list.size; i++) {
 					ThriftRead(reader, arena, elements[i]);
 				}
@@ -4235,7 +4235,7 @@ std::ostream &operator<<(std::ostream &out, const FileMetaData &value) {
 	return out;
 }
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileCryptoMetaData &value) {
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, FileCryptoMetaData &value) {
 	reader.BeginStruct();
 	bool isset_encryption_algorithm = false;
 	int16_t last_id = 0;

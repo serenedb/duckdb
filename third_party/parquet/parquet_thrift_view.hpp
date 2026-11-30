@@ -9,9 +9,9 @@
 
 namespace duckdb_parquet_view {
 
-using duckdb::ThriftArena;
+using duckdb::ArenaAllocator;
 using duckdb::ThriftCompactReader;
-using duckdb::ThriftSpan;
+using duckdb::ArenaSpan;
 
 inline duckdb_parquet::Type::type ReadType(ThriftCompactReader &reader) {
 	const auto value = reader.ReadI32();
@@ -150,8 +150,8 @@ inline duckdb_parquet::BoundaryOrder::type ReadBoundaryOrder(ThriftCompactReader
 
 struct SizeStatistics {
 	int64_t unencoded_byte_array_data_bytes {};
-	ThriftSpan<int64_t> repetition_level_histogram {};
-	ThriftSpan<int64_t> definition_level_histogram {};
+	ArenaSpan<int64_t> repetition_level_histogram {};
+	ArenaSpan<int64_t> definition_level_histogram {};
 	struct Isset {
 		bool unencoded_byte_array_data_bytes = false;
 		bool repetition_level_histogram = false;
@@ -178,7 +178,7 @@ struct BoundingBox {
 
 struct GeospatialStatistics {
 	BoundingBox bbox;
-	ThriftSpan<int32_t> geospatial_types {};
+	ArenaSpan<int32_t> geospatial_types {};
 	struct Isset {
 		bool bbox = false;
 		bool geospatial_types = false;
@@ -479,18 +479,18 @@ struct PageEncodingStats {
 
 struct ColumnMetaData {
 	duckdb_parquet::Type::type type {};
-	ThriftSpan<duckdb_parquet::Encoding::type> encodings {};
-	ThriftSpan<std::string_view> path_in_schema {};
+	ArenaSpan<duckdb_parquet::Encoding::type> encodings {};
+	ArenaSpan<std::string_view> path_in_schema {};
 	duckdb_parquet::CompressionCodec::type codec {};
 	int64_t num_values {};
 	int64_t total_uncompressed_size {};
 	int64_t total_compressed_size {};
-	ThriftSpan<KeyValue> key_value_metadata {};
+	ArenaSpan<KeyValue> key_value_metadata {};
 	int64_t data_page_offset {};
 	int64_t index_page_offset {};
 	int64_t dictionary_page_offset {};
 	Statistics statistics;
-	ThriftSpan<PageEncodingStats> encoding_stats {};
+	ArenaSpan<PageEncodingStats> encoding_stats {};
 	int64_t bloom_filter_offset {};
 	int32_t bloom_filter_length {};
 	SizeStatistics size_statistics;
@@ -512,7 +512,7 @@ struct EncryptionWithFooterKey {
 };
 
 struct EncryptionWithColumnKey {
-	ThriftSpan<std::string_view> path_in_schema {};
+	ArenaSpan<std::string_view> path_in_schema {};
 	std::string_view key_metadata {};
 	struct Isset {
 		bool key_metadata = false;
@@ -551,10 +551,10 @@ struct ColumnChunk {
 };
 
 struct RowGroup {
-	ThriftSpan<ColumnChunk> columns {};
+	ArenaSpan<ColumnChunk> columns {};
 	int64_t total_byte_size {};
 	int64_t num_rows {};
-	ThriftSpan<SortingColumn> sorting_columns {};
+	ArenaSpan<SortingColumn> sorting_columns {};
 	int64_t file_offset {};
 	int64_t total_compressed_size {};
 	int16_t ordinal {};
@@ -583,21 +583,21 @@ struct PageLocation {
 };
 
 struct OffsetIndex {
-	ThriftSpan<PageLocation> page_locations {};
-	ThriftSpan<int64_t> unencoded_byte_array_data_bytes {};
+	ArenaSpan<PageLocation> page_locations {};
+	ArenaSpan<int64_t> unencoded_byte_array_data_bytes {};
 	struct Isset {
 		bool unencoded_byte_array_data_bytes = false;
 	} __isset;
 };
 
 struct ColumnIndex {
-	ThriftSpan<bool> null_pages {};
-	ThriftSpan<std::string_view> min_values {};
-	ThriftSpan<std::string_view> max_values {};
+	ArenaSpan<bool> null_pages {};
+	ArenaSpan<std::string_view> min_values {};
+	ArenaSpan<std::string_view> max_values {};
 	duckdb_parquet::BoundaryOrder::type boundary_order {};
-	ThriftSpan<int64_t> null_counts {};
-	ThriftSpan<int64_t> repetition_level_histograms {};
-	ThriftSpan<int64_t> definition_level_histograms {};
+	ArenaSpan<int64_t> null_counts {};
+	ArenaSpan<int64_t> repetition_level_histograms {};
+	ArenaSpan<int64_t> definition_level_histograms {};
 	struct Isset {
 		bool null_counts = false;
 		bool repetition_level_histograms = false;
@@ -638,12 +638,12 @@ struct EncryptionAlgorithm {
 
 struct FileMetaData {
 	int32_t version {};
-	ThriftSpan<SchemaElement> schema {};
+	ArenaSpan<SchemaElement> schema {};
 	int64_t num_rows {};
-	ThriftSpan<RowGroup> row_groups {};
-	ThriftSpan<KeyValue> key_value_metadata {};
+	ArenaSpan<RowGroup> row_groups {};
+	ArenaSpan<KeyValue> key_value_metadata {};
 	std::string_view created_by {};
-	ThriftSpan<ColumnOrder> column_orders {};
+	ArenaSpan<ColumnOrder> column_orders {};
 	EncryptionAlgorithm encryption_algorithm;
 	std::string_view footer_signing_key_metadata {};
 	struct Isset {
@@ -663,178 +663,178 @@ struct FileCryptoMetaData {
 	} __isset;
 };
 
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SizeStatistics &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SizeStatistics &value);
 void ThriftPrint(std::ostream &out, const SizeStatistics &value);
 std::ostream &operator<<(std::ostream &out, const SizeStatistics &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BoundingBox &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BoundingBox &value);
 void ThriftPrint(std::ostream &out, const BoundingBox &value);
 std::ostream &operator<<(std::ostream &out, const BoundingBox &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeospatialStatistics &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeospatialStatistics &value);
 void ThriftPrint(std::ostream &out, const GeospatialStatistics &value);
 std::ostream &operator<<(std::ostream &out, const GeospatialStatistics &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, Statistics &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Statistics &value);
 void ThriftPrint(std::ostream &out, const Statistics &value);
 std::ostream &operator<<(std::ostream &out, const Statistics &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, StringType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, StringType &value);
 void ThriftPrint(std::ostream &out, const StringType &value);
 std::ostream &operator<<(std::ostream &out, const StringType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, UUIDType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, UUIDType &value);
 void ThriftPrint(std::ostream &out, const UUIDType &value);
 std::ostream &operator<<(std::ostream &out, const UUIDType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, MapType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MapType &value);
 void ThriftPrint(std::ostream &out, const MapType &value);
 std::ostream &operator<<(std::ostream &out, const MapType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ListType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ListType &value);
 void ThriftPrint(std::ostream &out, const ListType &value);
 std::ostream &operator<<(std::ostream &out, const ListType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EnumType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EnumType &value);
 void ThriftPrint(std::ostream &out, const EnumType &value);
 std::ostream &operator<<(std::ostream &out, const EnumType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DateType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DateType &value);
 void ThriftPrint(std::ostream &out, const DateType &value);
 std::ostream &operator<<(std::ostream &out, const DateType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, Float16Type &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Float16Type &value);
 void ThriftPrint(std::ostream &out, const Float16Type &value);
 std::ostream &operator<<(std::ostream &out, const Float16Type &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, NullType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, NullType &value);
 void ThriftPrint(std::ostream &out, const NullType &value);
 std::ostream &operator<<(std::ostream &out, const NullType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DecimalType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DecimalType &value);
 void ThriftPrint(std::ostream &out, const DecimalType &value);
 std::ostream &operator<<(std::ostream &out, const DecimalType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, MilliSeconds &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MilliSeconds &value);
 void ThriftPrint(std::ostream &out, const MilliSeconds &value);
 std::ostream &operator<<(std::ostream &out, const MilliSeconds &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, MicroSeconds &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MicroSeconds &value);
 void ThriftPrint(std::ostream &out, const MicroSeconds &value);
 std::ostream &operator<<(std::ostream &out, const MicroSeconds &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, NanoSeconds &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, NanoSeconds &value);
 void ThriftPrint(std::ostream &out, const NanoSeconds &value);
 std::ostream &operator<<(std::ostream &out, const NanoSeconds &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TimeUnit &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimeUnit &value);
 void ThriftPrint(std::ostream &out, const TimeUnit &value);
 std::ostream &operator<<(std::ostream &out, const TimeUnit &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TimestampType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimestampType &value);
 void ThriftPrint(std::ostream &out, const TimestampType &value);
 std::ostream &operator<<(std::ostream &out, const TimestampType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TimeType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimeType &value);
 void ThriftPrint(std::ostream &out, const TimeType &value);
 std::ostream &operator<<(std::ostream &out, const TimeType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, IntType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, IntType &value);
 void ThriftPrint(std::ostream &out, const IntType &value);
 std::ostream &operator<<(std::ostream &out, const IntType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, JsonType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, JsonType &value);
 void ThriftPrint(std::ostream &out, const JsonType &value);
 std::ostream &operator<<(std::ostream &out, const JsonType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BsonType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BsonType &value);
 void ThriftPrint(std::ostream &out, const BsonType &value);
 std::ostream &operator<<(std::ostream &out, const BsonType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, VariantType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, VariantType &value);
 void ThriftPrint(std::ostream &out, const VariantType &value);
 std::ostream &operator<<(std::ostream &out, const VariantType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeometryType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeometryType &value);
 void ThriftPrint(std::ostream &out, const GeometryType &value);
 std::ostream &operator<<(std::ostream &out, const GeometryType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, GeographyType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeographyType &value);
 void ThriftPrint(std::ostream &out, const GeographyType &value);
 std::ostream &operator<<(std::ostream &out, const GeographyType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, LogicalType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, LogicalType &value);
 void ThriftPrint(std::ostream &out, const LogicalType &value);
 std::ostream &operator<<(std::ostream &out, const LogicalType &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SchemaElement &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SchemaElement &value);
 void ThriftPrint(std::ostream &out, const SchemaElement &value);
 std::ostream &operator<<(std::ostream &out, const SchemaElement &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DataPageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DataPageHeader &value);
 void ThriftPrint(std::ostream &out, const DataPageHeader &value);
 std::ostream &operator<<(std::ostream &out, const DataPageHeader &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, IndexPageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, IndexPageHeader &value);
 void ThriftPrint(std::ostream &out, const IndexPageHeader &value);
 std::ostream &operator<<(std::ostream &out, const IndexPageHeader &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DictionaryPageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DictionaryPageHeader &value);
 void ThriftPrint(std::ostream &out, const DictionaryPageHeader &value);
 std::ostream &operator<<(std::ostream &out, const DictionaryPageHeader &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, DataPageHeaderV2 &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DataPageHeaderV2 &value);
 void ThriftPrint(std::ostream &out, const DataPageHeaderV2 &value);
 std::ostream &operator<<(std::ostream &out, const DataPageHeaderV2 &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SplitBlockAlgorithm &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SplitBlockAlgorithm &value);
 void ThriftPrint(std::ostream &out, const SplitBlockAlgorithm &value);
 std::ostream &operator<<(std::ostream &out, const SplitBlockAlgorithm &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterAlgorithm &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterAlgorithm &value);
 void ThriftPrint(std::ostream &out, const BloomFilterAlgorithm &value);
 std::ostream &operator<<(std::ostream &out, const BloomFilterAlgorithm &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, XxHash &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, XxHash &value);
 void ThriftPrint(std::ostream &out, const XxHash &value);
 std::ostream &operator<<(std::ostream &out, const XxHash &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterHash &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterHash &value);
 void ThriftPrint(std::ostream &out, const BloomFilterHash &value);
 std::ostream &operator<<(std::ostream &out, const BloomFilterHash &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, Uncompressed &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Uncompressed &value);
 void ThriftPrint(std::ostream &out, const Uncompressed &value);
 std::ostream &operator<<(std::ostream &out, const Uncompressed &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterCompression &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterCompression &value);
 void ThriftPrint(std::ostream &out, const BloomFilterCompression &value);
 std::ostream &operator<<(std::ostream &out, const BloomFilterCompression &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, BloomFilterHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterHeader &value);
 void ThriftPrint(std::ostream &out, const BloomFilterHeader &value);
 std::ostream &operator<<(std::ostream &out, const BloomFilterHeader &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, PageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageHeader &value);
 void ThriftPrint(std::ostream &out, const PageHeader &value);
 std::ostream &operator<<(std::ostream &out, const PageHeader &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, KeyValue &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, KeyValue &value);
 void ThriftPrint(std::ostream &out, const KeyValue &value);
 std::ostream &operator<<(std::ostream &out, const KeyValue &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, SortingColumn &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SortingColumn &value);
 void ThriftPrint(std::ostream &out, const SortingColumn &value);
 std::ostream &operator<<(std::ostream &out, const SortingColumn &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, PageEncodingStats &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageEncodingStats &value);
 void ThriftPrint(std::ostream &out, const PageEncodingStats &value);
 std::ostream &operator<<(std::ostream &out, const PageEncodingStats &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnMetaData &value);
 void ThriftPrint(std::ostream &out, const ColumnMetaData &value);
 std::ostream &operator<<(std::ostream &out, const ColumnMetaData &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionWithFooterKey &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionWithFooterKey &value);
 void ThriftPrint(std::ostream &out, const EncryptionWithFooterKey &value);
 std::ostream &operator<<(std::ostream &out, const EncryptionWithFooterKey &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionWithColumnKey &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionWithColumnKey &value);
 void ThriftPrint(std::ostream &out, const EncryptionWithColumnKey &value);
 std::ostream &operator<<(std::ostream &out, const EncryptionWithColumnKey &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnCryptoMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnCryptoMetaData &value);
 void ThriftPrint(std::ostream &out, const ColumnCryptoMetaData &value);
 std::ostream &operator<<(std::ostream &out, const ColumnCryptoMetaData &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnChunk &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnChunk &value);
 void ThriftPrint(std::ostream &out, const ColumnChunk &value);
 std::ostream &operator<<(std::ostream &out, const ColumnChunk &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, RowGroup &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, RowGroup &value);
 void ThriftPrint(std::ostream &out, const RowGroup &value);
 std::ostream &operator<<(std::ostream &out, const RowGroup &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, TypeDefinedOrder &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TypeDefinedOrder &value);
 void ThriftPrint(std::ostream &out, const TypeDefinedOrder &value);
 std::ostream &operator<<(std::ostream &out, const TypeDefinedOrder &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnOrder &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnOrder &value);
 void ThriftPrint(std::ostream &out, const ColumnOrder &value);
 std::ostream &operator<<(std::ostream &out, const ColumnOrder &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, PageLocation &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageLocation &value);
 void ThriftPrint(std::ostream &out, const PageLocation &value);
 std::ostream &operator<<(std::ostream &out, const PageLocation &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, OffsetIndex &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, OffsetIndex &value);
 void ThriftPrint(std::ostream &out, const OffsetIndex &value);
 std::ostream &operator<<(std::ostream &out, const OffsetIndex &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, ColumnIndex &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnIndex &value);
 void ThriftPrint(std::ostream &out, const ColumnIndex &value);
 std::ostream &operator<<(std::ostream &out, const ColumnIndex &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, AesGcmV1 &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, AesGcmV1 &value);
 void ThriftPrint(std::ostream &out, const AesGcmV1 &value);
 std::ostream &operator<<(std::ostream &out, const AesGcmV1 &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, AesGcmCtrV1 &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, AesGcmCtrV1 &value);
 void ThriftPrint(std::ostream &out, const AesGcmCtrV1 &value);
 std::ostream &operator<<(std::ostream &out, const AesGcmCtrV1 &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, EncryptionAlgorithm &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionAlgorithm &value);
 void ThriftPrint(std::ostream &out, const EncryptionAlgorithm &value);
 std::ostream &operator<<(std::ostream &out, const EncryptionAlgorithm &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, FileMetaData &value);
 void ThriftPrint(std::ostream &out, const FileMetaData &value);
 std::ostream &operator<<(std::ostream &out, const FileMetaData &value);
-void ThriftRead(ThriftCompactReader &reader, ThriftArena &arena, FileCryptoMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, FileCryptoMetaData &value);
 void ThriftPrint(std::ostream &out, const FileCryptoMetaData &value);
 std::ostream &operator<<(std::ostream &out, const FileCryptoMetaData &value);
 
