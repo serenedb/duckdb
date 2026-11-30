@@ -29,8 +29,8 @@
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb_parquet {
-class RowGroup;
-class SchemaElement;
+struct RowGroup;
+struct SchemaElement;
 } // namespace duckdb_parquet
 
 namespace duckdb {

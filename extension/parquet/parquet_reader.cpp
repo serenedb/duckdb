@@ -62,9 +62,6 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/storage/storage_index.hpp"
-#include "thrift/TBase.h"
-#include "thrift/protocol/TCompactProtocol.h"
-#include "thrift/transport/TTransport.h"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -203,7 +200,6 @@ static void LogRowGroupPrefetch(ClientContext &context, const string &file_path,
 
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::FieldRepetitionType;
-using duckdb_parquet::FileCryptoMetaData;
 using duckdb_parquet_view::ColumnChunk;
 using duckdb_parquet_view::FileMetaData;
 using ParquetRowGroup = duckdb_parquet_view::RowGroup;
@@ -211,12 +207,10 @@ using duckdb_parquet::Type;
 using duckdb_parquet_view::SchemaElement;
 using duckdb_parquet_view::Statistics;
 
-static unique_ptr<duckdb_apache::thrift::protocol::TProtocol>
-CreateThriftFileProtocol(QueryContext context, CachingFileHandle &file_handle, bool prefetch_mode,
-                         uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP) {
-	auto transport =
-	    duckdb_base_std::make_shared<ThriftFileTransport>(context, file_handle, prefetch_mode, accepted_column_gap);
-	return make_uniq<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>>(std::move(transport));
+static unique_ptr<ThriftFileTransport>
+CreateThriftFileTransport(QueryContext context, CachingFileHandle &file_handle, bool prefetch_mode,
+                          uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP) {
+	return make_uniq<ThriftFileTransport>(context, file_handle, prefetch_mode, accepted_column_gap);
 }
 
 static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
@@ -274,8 +268,8 @@ static shared_ptr<ParquetFileMetadataCache>
 LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &file_handle,
              const shared_ptr<const ParquetEncryptionConfig> &encryption_config,
              shared_ptr<EncryptionUtil> &encryption_util, optional_idx footer_size) {
-	auto file_proto = CreateThriftFileProtocol(context, file_handle, false);
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*file_proto->getTransport());
+	auto file_transport = CreateThriftFileTransport(context, file_handle, false);
+	auto &transport = *file_transport;
 	auto file_size = transport.GetSize();
 	if (file_size < 12) {
 		throw InvalidInputException("File '%s' too small to be a Parquet file", file_handle.GetPath());
@@ -338,21 +332,19 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 	}
 
 	auto footer = make_uniq<ParquetFooterView>(allocator);
-	unique_ptr<FileCryptoMetaData> crypto_metadata;
 	string encryption_key_hash;
 
 	if (footer_encrypted) {
 		// Get the encryption util
 		// The parquet reader only reads data, so we set util to true
 		encryption_util = context.db->GetEncryptionUtil(true);
-		crypto_metadata = make_uniq<FileCryptoMetaData>();
-		crypto_metadata->read(file_proto.get());
+		ReadThriftCopy(transport, footer->arena, allocator, footer->crypto_bytes, footer->crypto);
 
-		if (crypto_metadata->encryption_algorithm.__isset.AES_GCM_CTR_V1) {
+		if (footer->crypto.encryption_algorithm.__isset.AES_GCM_CTR_V1) {
 			throw InvalidInputException("File '%s' is encrypted with AES_GCM_CTR_V1, but only AES_GCM_V1 is supported",
 			                            file_handle.GetPath());
 		}
-		auto file_aad = crypto_metadata->encryption_algorithm.AES_GCM_V1.aad_file_unique;
+		const auto file_aad = footer->crypto.encryption_algorithm.AES_GCM_V1.aad_file_unique;
 		CryptoMetaData aad_crypto_metadata = CryptoMetaData(allocator);
 
 		if (!file_aad.empty()) {
@@ -360,7 +352,7 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 			aad_crypto_metadata.SetModule(ParquetCrypto::FOOTER);
 		}
 		ParquetCrypto::GenerateAdditionalAuthenticatedData(allocator, aad_crypto_metadata);
-		footer->copy = ParquetCrypto::ReadPlain(*file_proto, encryption_config->GetFooterKey(), *encryption_util,
+		footer->copy = ParquetCrypto::ReadPlain(transport, encryption_config->GetFooterKey(), *encryption_util,
 		                                        aad_crypto_metadata);
 		auto hash_util = context.db->GetMbedTLSUtil(false);
 		encryption_key_hash = ParquetFileMetadataCache::CreateEncryptionKeyHash(*encryption_config, *hash_util);
@@ -396,8 +388,7 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 	// Try to read the GeoParquet metadata (if present)
 	auto geo_metadata = GeoParquetFileMetadata::TryRead(footer->root, context);
 	return make_shared_ptr<ParquetFileMetadataCache>(std::move(footer), file_handle, std::move(geo_metadata),
-	                                                 std::move(crypto_metadata), std::move(encryption_key_hash),
-	                                                 footer_len);
+	                                                 footer_encrypted, std::move(encryption_key_hash), footer_len);
 }
 
 static bool CanUseParquetMetadataStatistics(ClientContext &context,
@@ -1401,31 +1392,21 @@ const FileMetaData *ParquetReader::GetFileMetadata() const {
 	return metadata->metadata;
 }
 
-string ParquetReader::GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm) {
-	if (encryption_algorithm.__isset.AES_GCM_V1) {
-		return encryption_algorithm.AES_GCM_V1.aad_file_unique;
-	} else if (encryption_algorithm.__isset.AES_GCM_CTR_V1) {
-		throw InvalidInputException("File is encrypted with AES_GCM_CTR_V1, which is not supported");
-	} else {
-		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
-	}
-}
-
-AllocatedData ParquetReader::ReadEncrypted(TProtocol &iprot, CryptoMetaData &aad_crypto_metadata) const {
+AllocatedData ParquetReader::ReadEncrypted(ThriftFileTransport &transport, CryptoMetaData &aad_crypto_metadata) const {
 	ParquetCrypto::GenerateAdditionalAuthenticatedData(allocator, aad_crypto_metadata);
-	return ParquetCrypto::ReadPlain(iprot, parquet_options.encryption_config->GetFooterKey(), *encryption_util,
+	return ParquetCrypto::ReadPlain(transport, parquet_options.encryption_config->GetFooterKey(), *encryption_util,
 	                                aad_crypto_metadata);
 }
 
-uint32_t ParquetReader::ReadData(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
+uint32_t ParquetReader::ReadData(ThriftFileTransport &transport, const data_ptr_t buffer,
                                  const uint32_t buffer_size) const {
-	return iprot.getTransport()->read(buffer, buffer_size);
+	return transport.read(buffer, buffer_size);
 }
 
-uint32_t ParquetReader::ReadDataEncrypted(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
+uint32_t ParquetReader::ReadDataEncrypted(ThriftFileTransport &transport, const data_ptr_t buffer,
                                           const uint32_t buffer_size, CryptoMetaData &aad_crypto_metadata) const {
 	ParquetCrypto::GenerateAdditionalAuthenticatedData(allocator, aad_crypto_metadata);
-	return ParquetCrypto::ReadData(iprot, buffer, buffer_size, parquet_options.encryption_config->GetFooterKey(),
+	return ParquetCrypto::ReadData(transport, buffer, buffer_size, parquet_options.encryption_config->GetFooterKey(),
 	                               *encryption_util, aad_crypto_metadata);
 }
 
@@ -1804,7 +1785,7 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 				    bloom_reader->Schema().schema_type == ParquetColumnSchemaType::COLUMN &&
 				    bloom_reader->ColumnIndex() < group.columns.size() && hash_strategy &&
 				    ParquetStatisticsUtils::BloomFilterExcludes(
-				        *bloom_filter, group.columns[bloom_reader->ColumnIndex()].meta_data, *state.thrift_file_proto,
+				        *bloom_filter, group.columns[bloom_reader->ColumnIndex()].meta_data, *state.transport,
 				        allocator, bloom_reader->Schema(), *hash_strategy)) {
 					prune_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
 				}
@@ -1820,7 +1801,7 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 		}
 	}
 
-	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto);
+	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.transport);
 }
 
 idx_t ParquetReader::NumRows() const {
@@ -1916,8 +1897,8 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 		state.filter_eliminated_all_rows.assign(state.scan_filters.size(), false);
 	}
 
-	state.thrift_file_proto = CreateThriftFileProtocol(context, *state.file_handle, state.prefetch_mode,
-	                                                   DetermineAcceptedColumnGap(context, state));
+	state.transport = CreateThriftFileTransport(context, *state.file_handle, state.prefetch_mode,
+	                                            DetermineAcceptedColumnGap(context, state));
 
 	state.column_readers.resize(column_indexes.size());
 	for (idx_t i = 0; i < column_indexes.size(); i++) {
@@ -2190,7 +2171,7 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	state.offset_in_group = 0;
 	ParquetPrefetchStrategy strategy = ParquetPrefetchStrategy::NONE;
 
-	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	auto &trans = *state.transport;
 	trans.ClearPrefetch();
 	state.filter_head_count = 0;
 
@@ -2274,7 +2255,7 @@ AsyncResult ParquetReader::ScheduleRowGroupReads(ParquetReaderScanState &state, 
 		// nothing to prefetch
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
-	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	auto &trans = *state.transport;
 	auto read_head_count = trans.GetReadHeads().size();
 	vector<unique_ptr<AsyncTask>> io_tasks;
 	switch (strategy) {
@@ -2298,7 +2279,7 @@ void ParquetReader::FinishRowGroup(ClientContext &context, ParquetReaderScanStat
 		LogRowGroupPrefetch(context, file.path, state.group_index, state);
 	}
 	state.prefetch_metrics.FinalizeRowGroupSelectivity();
-	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	auto &trans = *state.transport;
 	trans.ClearPrefetch();
 }
 
@@ -2406,7 +2387,7 @@ vector<unique_ptr<AsyncTask>> ParquetReader::ScheduleRemainingColumns(ParquetRea
 	if (state.filter_count == 0 || state.filter_head_count == 0) {
 		return {};
 	}
-	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
+	auto &trans = *state.transport;
 	auto payload_head_count = trans.GetReadHeads().size() - state.filter_head_count;
 	// payload columns are the leading read heads
 	auto io_tasks = CollectIOTasks(trans, state.file_handle, 0, payload_head_count);

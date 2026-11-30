@@ -17,15 +17,8 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/vector.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 namespace duckdb_parquet {
-class ColumnChunk;
+struct ColumnChunk;
 } // namespace duckdb_parquet
 
 namespace duckdb {
@@ -51,7 +44,7 @@ public:
 	            SelectionVector &sel, idx_t &approved_tuple_count, bool is_first_filter) override;
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
-	                    TProtocol &protocol_p) override;
+	                    ThriftFileTransport &transport_p) override;
 
 	void Skip(idx_t num_values) override {
 		row_group_offset += num_values;
@@ -84,7 +77,7 @@ public:
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
-	                    TProtocol &protocol_p) override;
+	                    ThriftFileTransport &transport_p) override;
 
 	void Skip(idx_t num_values) override {
 	}

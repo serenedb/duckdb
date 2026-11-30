@@ -19,15 +19,8 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 namespace duckdb_parquet {
-class ColumnChunk;
+struct ColumnChunk;
 } // namespace duckdb_parquet
 
 namespace duckdb {
@@ -57,12 +50,12 @@ ColumnReader &StructColumnReader::GetChildReader(idx_t child_idx) {
 }
 
 void StructColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                        const ArenaSpan<ColumnChunk> &columns, TProtocol &protocol_p) {
+                                        const ArenaSpan<ColumnChunk> &columns, ThriftFileTransport &transport_p) {
 	for (auto &child : child_readers) {
 		if (!child) {
 			continue;
 		}
-		child->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p);
+		child->InitializeRead(row_group_idx_p, row_group_num_rows, columns, transport_p);
 	}
 }
 

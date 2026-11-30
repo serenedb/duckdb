@@ -30,9 +30,9 @@
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_types.h"
+#include "thrift_compact_writer.hpp"
 #include "parquet_geometry.hpp"
 #include "writer/parquet_write_stats.hpp"
-#include "thrift/protocol/TCompactProtocol.h"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr_ipp.hpp"
@@ -44,16 +44,6 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/expression.hpp"
-
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 
 namespace duckdb {
 class FileSystem;
@@ -217,9 +207,6 @@ public:
 	ClientContext &GetContext() {
 		return context;
 	}
-	duckdb_apache::thrift::protocol::TProtocol *GetProtocol() {
-		return protocol.get();
-	}
 	duckdb_parquet::CompressionCodec::type GetCodec() {
 		return options.codec;
 	}
@@ -273,9 +260,16 @@ public:
 	}
 	void AnalyzeSchema(ColumnDataCollection &buffer, vector<unique_ptr<ColumnWriter>> &column_writers);
 
-	uint32_t Write(const duckdb_apache::thrift::TBase &object);
+	template <class T>
+	uint32_t Write(const T &object) {
+		const auto bytes = ThriftSerialize(object);
+		return WriteData(const_data_ptr_cast(bytes.data()), NumericCast<uint32_t>(bytes.size()));
+	}
 	uint32_t WriteData(const const_data_ptr_t buffer, const uint32_t buffer_size);
-	unique_ptr<AsyncWriteBuffer> PrepareWrite(const duckdb_apache::thrift::TBase &object);
+	template <class T>
+	unique_ptr<AsyncWriteBuffer> PrepareWrite(const T &object) {
+		return PrepareWriteBytes(ThriftSerialize(object));
+	}
 	unique_ptr<AsyncWriteBuffer> PrepareWriteData(unique_ptr<AsyncWriteBuffer> buffer);
 	uint32_t WriteData(unique_ptr<AsyncWriteBuffer> buffer);
 
@@ -294,6 +288,8 @@ public:
 	void InitializeSchemaElements();
 
 private:
+	unique_ptr<AsyncWriteBuffer> PrepareWriteBytes(string bytes);
+	unique_ptr<AsyncWriteBuffer> PrepareEncrypted(const_data_ptr_t data, idx_t size);
 	void GatherWrittenStatistics();
 	void InitializeColumnOrders(idx_t unique_columns);
 	void InitializeStatsUnifiers();
@@ -313,7 +309,6 @@ private:
 	shared_ptr<EncryptionUtil> encryption_util;
 
 	unique_ptr<AsyncFileWriter> writer;
-	std::shared_ptr<duckdb_apache::thrift::protocol::TProtocol> protocol;
 	duckdb_parquet::FileMetaData file_meta_data;
 	mutex lock;
 

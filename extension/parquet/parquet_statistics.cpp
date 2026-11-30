@@ -52,7 +52,6 @@
 #include "duckdb/storage/statistics/variant_stats.hpp"
 #include "parquet_column_schema.hpp"
 #include "parquet_types.h"
-#include "thrift/protocol/TProtocol.h"
 #include "thrift_tools.hpp"
 
 namespace duckdb {
@@ -1113,7 +1112,7 @@ ParquetStatisticsUtils::GetBloomFilterHashStrategy(const ParquetColumnSchema &sc
 
 bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filter,
                                                  const duckdb_parquet_view::ColumnMetaData &column_meta_data,
-                                                 TProtocol &file_proto, Allocator &allocator,
+                                                 ThriftFileTransport &transport, Allocator &allocator,
                                                  const ParquetColumnSchema &schema,
                                                  ParquetBloomFilterHashStrategy hash_strategy) {
 	if (!HasFilterConstants(duckdb_filter, hash_strategy) || !column_meta_data.__isset.bloom_filter_offset ||
@@ -1121,7 +1120,6 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filte
 		return false;
 	}
 
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*file_proto.getTransport());
 	auto bloom_filter_start = UnsafeNumericCast<idx_t>(column_meta_data.bloom_filter_offset);
 	if (bloom_filter_start >= transport.GetSize()) {
 		return false;

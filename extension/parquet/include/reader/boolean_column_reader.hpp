@@ -27,10 +27,10 @@ public:
 	uint8_t byte_pos;
 
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
-	                    TProtocol &protocol_p) override {
+	                    ThriftFileTransport &transport_p) override {
 		byte_pos = 0;
 		TemplatedColumnReader<bool, BooleanParquetValueConversion>::InitializeRead(row_group_idx_p, row_group_num_rows,
-		                                                                           columns, protocol_p);
+		                                                                           columns, transport_p);
 	}
 
 	void ResetPage() override {

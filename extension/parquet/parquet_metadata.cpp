@@ -50,7 +50,6 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_file_metadata_cache.hpp"
 #include "parquet_types.h"
-#include "thrift/protocol/TCompactProtocol.h"
 #include "thrift_tools.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
@@ -847,7 +846,7 @@ private:
 	Value probe_constant;
 	optional_idx probe_column_idx;
 
-	unique_ptr<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>> protocol;
+	unique_ptr<ThriftFileTransport> transport;
 	optional_ptr<Allocator> allocator;
 	unique_ptr<ExpressionFilter> filter;
 	optional<ParquetBloomFilterHashStrategy> hash_strategy;
@@ -884,8 +883,7 @@ void ParquetBloomProbeProcessor::InitializeInternal(ClientContext &context, Parq
 		throw InvalidInputException("Column %s not found in %s", probe_column_name, reader.file.path);
 	}
 
-	auto transport = duckdb_base_std::make_shared<ThriftFileTransport>(context, reader.GetHandle(), false);
-	protocol = make_uniq<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>>(std::move(transport));
+	transport = make_uniq<ThriftFileTransport>(context, reader.GetHandle(), false);
 	allocator = &BufferAllocator::Get(context);
 	auto column_type = reader.GetColumns()[probe_column_idx.GetIndex()].type;
 	filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL,
@@ -908,7 +906,7 @@ void ParquetBloomProbeProcessor::ReadRow(vector<reference<Vector>> &output, idx_
 
 	auto &column_schema = reader.root_schema->children[probe_column_idx.GetIndex()];
 	auto bloom_excludes =
-	    hash_strategy && ParquetStatisticsUtils::BloomFilterExcludes(*filter, column.meta_data, *protocol, *allocator,
+	    hash_strategy && ParquetStatisticsUtils::BloomFilterExcludes(*filter, column.meta_data, *transport, *allocator,
 	                                                                 column_schema, *hash_strategy);
 
 	output[0].get().Append(Value(reader.file.path));
