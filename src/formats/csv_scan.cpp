@@ -75,69 +75,98 @@ inline bool LeanUnquote(const char *data, char quote, idx_t open_end, bool space
 	return true;
 }
 
-template <class T, class PARSE>
-void LeanValues(const LeanSource &source, idx_t count, bool force_not_null, Vector &vector, PARSE parse,
-                duckdb::vector<idx_t> &retry) {
-	T *const out = FlatVector::GetDataMutable<T>(vector);
-	const uint32_t *const begins = source.begins;
-	const idx_t begin_stride = source.begin_stride;
-	const idx_t begin_bias = source.begin_bias;
-	const uint32_t *const ends = source.ends;
-	const idx_t stride = source.stride;
-	const char *const data = source.data;
-	const idx_t shift = source.shift;
-	const char quote = source.quote;
-	const bool quotes = source.quotes;
-	const bool doubled = source.doubled;
-	const uint32_t flag_test =
-	    quotes || source.padded || source.unquoted_escape || source.retry_flagged ? ROW_FIELD_FLAG : 0;
-	const bool empty_only_null = source.empty_only_null && source.allow_quoted_nulls;
-	const auto default_marker = source.default_marker;
-	const auto selected = source.selected;
-	const idx_t first = source.first;
-	for (idx_t row = first; row < first + count; row++) {
+enum class LeanField : uint8_t { VALUE, SKIPPED, EMPTY, RETRY, NULL_VALUE };
+
+struct LeanFields {
+	explicit LeanFields(const LeanSource &source)
+	    : source(source), begins(source.begins), begin_stride(source.begin_stride), begin_bias(source.begin_bias),
+	      ends(source.ends), stride(source.stride), data(source.data), shift(source.shift), quote(source.quote),
+	      quotes(source.quotes),
+	      flag_test(source.quotes || source.padded || source.unquoted_escape || source.retry_flagged ? ROW_FIELD_FLAG
+	                                                                                                 : 0),
+	      empty_only_null(source.empty_only_null && source.allow_quoted_nulls), default_marker(source.default_marker),
+	      selected(source.selected) {
+	}
+
+	[[gnu::always_inline]] LeanField Locate(idx_t row, const char *&value, idx_t &size, bool &quoted) const {
 		if (selected && !(*selected)[row]) {
-			FlatVector::SetNull(vector, row, true);
-			continue;
+			return LeanField::SKIPPED;
 		}
 		const uint32_t end_bits = ends[row * stride];
 		idx_t begin = (begins[row * begin_stride] & ROW_FIELD_MASK) + begin_bias + shift;
 		idx_t end = (end_bits & ROW_FIELD_MASK) + shift;
-		bool quoted = false;
+		quoted = false;
 		if (end_bits & flag_test) {
 			if (begin > end) {
-				FlatVector::SetNull(vector, row, true);
-				continue;
+				return LeanField::EMPTY;
 			}
 			if (source.retry_flagged) {
-				retry.push_back(row);
-				FlatVector::SetNull(vector, row, true);
-				continue;
+				return LeanField::RETRY;
 			}
 			quoted = quotes && LeanUnquote(data, quote, source.open_end, source.spaced, begin, end);
 			if (!quoted && source.unquoted_escape && memchr(data + begin, source.unquoted_escape, end - begin)) {
-				retry.push_back(row);
-				FlatVector::SetNull(vector, row, true);
-				continue;
+				return LeanField::RETRY;
 			}
 		}
-		const char *value = data + begin;
-		const idx_t size = end - begin;
+		value = data + begin;
+		size = end - begin;
 		if (empty_only_null ? size == 0 : source.IsNull(value, size, quoted)) {
+			return LeanField::NULL_VALUE;
+		}
+		if (default_marker && size == default_marker->size() && memcmp(value, default_marker->data(), size) == 0) {
+			return LeanField::RETRY;
+		}
+		return LeanField::VALUE;
+	}
+
+	const LeanSource &source;
+	const uint32_t *const begins;
+	const idx_t begin_stride;
+	const idx_t begin_bias;
+	const uint32_t *const ends;
+	const idx_t stride;
+	const char *const data;
+	const idx_t shift;
+	const char quote;
+	const bool quotes;
+	const uint32_t flag_test;
+	const bool empty_only_null;
+	const string *const default_marker;
+	const vector<bool> *const selected;
+};
+
+template <class T, class PARSE>
+void LeanValues(const LeanSource &source, idx_t count, bool force_not_null, Vector &vector, PARSE parse,
+                duckdb::vector<idx_t> &retry) {
+	T *const out = FlatVector::GetDataMutable<T>(vector);
+	const LeanFields fields(source);
+	const bool doubled = source.doubled;
+	const idx_t first = source.first;
+	for (idx_t row = first; row < first + count; row++) {
+		const char *value;
+		idx_t size;
+		bool quoted;
+		switch (fields.Locate(row, value, size, quoted)) {
+		case LeanField::VALUE:
+			if ((quoted && doubled && memchr(value, source.escape_probe, size)) || !parse(value, size, out[row])) {
+				retry.push_back(row);
+				FlatVector::SetNull(vector, row, true);
+			}
+			break;
+		case LeanField::NULL_VALUE:
 			if (force_not_null) {
 				retry.push_back(row);
 			}
 			FlatVector::SetNull(vector, row, true);
-			continue;
-		}
-		if (default_marker && size == default_marker->size() && memcmp(value, default_marker->data(), size) == 0) {
+			break;
+		case LeanField::RETRY:
 			retry.push_back(row);
 			FlatVector::SetNull(vector, row, true);
-			continue;
-		}
-		if ((quoted && doubled && memchr(value, source.escape_probe, size)) || !parse(value, size, out[row])) {
-			retry.push_back(row);
+			break;
+		case LeanField::SKIPPED:
+		case LeanField::EMPTY:
 			FlatVector::SetNull(vector, row, true);
+			break;
 		}
 	}
 }
@@ -197,65 +226,36 @@ void LeanRawPredicates(const LeanSource &source, idx_t count, const vector<RawPr
 void LeanStrings(const LeanSource &source, idx_t count, const CsvScanColumn &column, bool validate,
                  const CsvGrammar &grammar, Vector &vector, duckdb::vector<idx_t> &retry) {
 	string_t *const out = FlatVector::GetDataMutable<string_t>(vector);
-	const uint32_t *const begins = source.begins;
-	const idx_t begin_stride = source.begin_stride;
-	const idx_t begin_bias = source.begin_bias;
-	const uint32_t *const ends = source.ends;
-	const idx_t stride = source.stride;
+	const LeanFields fields(source);
 	const char *const limit = source.limit;
-	const char *const data = source.data;
-	const idx_t shift = source.shift;
-	const char quote = source.quote;
-	const bool quotes = source.quotes;
-	const uint32_t flag_test =
-	    quotes || source.padded || source.unquoted_escape || source.retry_flagged ? ROW_FIELD_FLAG : 0;
-	const bool empty_only_null = source.empty_only_null && source.allow_quoted_nulls;
-	const auto default_marker = source.default_marker;
-	const auto selected = source.selected;
 	const idx_t first = source.first;
 	for (idx_t row = first; row < first + count; row++) {
-		if (selected && !(*selected)[row]) {
+		const char *value;
+		idx_t size;
+		bool quoted;
+		switch (fields.Locate(row, value, size, quoted)) {
+		case LeanField::VALUE:
+			break;
+		case LeanField::SKIPPED:
 			FlatVector::SetNull(vector, row, true);
 			continue;
-		}
-		const uint32_t end_bits = ends[row * stride];
-		idx_t begin = (begins[row * begin_stride] & ROW_FIELD_MASK) + begin_bias + shift;
-		idx_t end = (end_bits & ROW_FIELD_MASK) + shift;
-		bool quoted = false;
-		if (end_bits & flag_test) {
-			if (begin > end) {
-				if (source.pad_empty) {
-					out[row] = string_t();
-				} else {
-					FlatVector::SetNull(vector, row, true);
-				}
-				continue;
-			}
-			if (source.retry_flagged) {
-				retry.push_back(row);
-				out[row] = string_t();
-				continue;
-			}
-			quoted = quotes && LeanUnquote(data, quote, source.open_end, source.spaced, begin, end);
-			if (!quoted && source.unquoted_escape && memchr(data + begin, source.unquoted_escape, end - begin)) {
-				retry.push_back(row);
-				out[row] = string_t();
-				continue;
-			}
-		}
-		const char *value = data + begin;
-		const idx_t size = end - begin;
-		if (empty_only_null ? size == 0 : source.IsNull(value, size, quoted)) {
-			if (column.force_not_null) {
+		case LeanField::EMPTY:
+			if (source.pad_empty) {
 				out[row] = string_t();
 			} else {
 				FlatVector::SetNull(vector, row, true);
 			}
 			continue;
-		}
-		if (default_marker && size == default_marker->size() && memcmp(value, default_marker->data(), size) == 0) {
+		case LeanField::RETRY:
 			retry.push_back(row);
 			out[row] = string_t();
+			continue;
+		case LeanField::NULL_VALUE:
+			if (column.force_not_null) {
+				out[row] = string_t();
+			} else {
+				FlatVector::SetNull(vector, row, true);
+			}
 			continue;
 		}
 		if (validate && (!Utf8Proc::IsValid(value, UnsafeNumericCast<uint32_t>(size)) ||
@@ -289,31 +289,13 @@ idx_t SkipBom(const char *data, idx_t size) {
 
 bool CsvDecodesDirectly(const LogicalType &type, bool icu_loaded) {
 	switch (type.id()) {
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::UHUGEINT:
 	case LogicalTypeId::BIGNUM:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::DECIMAL:
-	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::VARCHAR:
 		return true;
 	case LogicalTypeId::TIMESTAMP_TZ:
 		return !icu_loaded;
-	case LogicalTypeId::VARCHAR:
-		return true;
 	default:
-		return false;
+		return HasValueParser(type);
 	}
 }
 
