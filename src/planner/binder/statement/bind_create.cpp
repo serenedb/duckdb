@@ -1407,6 +1407,10 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		if (replace_alters_entry && stmt.info->on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 			stmt.info->on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 		}
+		const bool binds_on_create = schema.catalog.Compatibility() == SqlCompatibility::POSTGRES;
+		if (binds_on_create && base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
+			throw BinderException("unrecognized parameter \"defer_binding\"");
+		}
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
 			if (schema.GetNameHolder(transaction, CatalogType::VIEW_ENTRY, base.GetViewName())) {
