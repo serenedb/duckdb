@@ -1,7 +1,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "nanoarrow/nanoarrow.h"
 
 using namespace duckdb;
 
@@ -29,8 +28,7 @@ void AssertExpectedResult(ArrowSchema *schema, ArrowArrayWrapper &array, T expec
 	struct_array.release = EmptyRelease;
 	struct_array.offset = 0;
 
-	REQUIRE(ArrowBasicArrayStreamInit(&stream, schema, 1) == NANOARROW_OK);
-	ArrowBasicArrayStreamSetArray(&stream, 0, &struct_array);
+	ArrowTestHelper::SingleBatchStream(stream, *schema, struct_array);
 
 	DuckDB db(nullptr);
 	Connection conn(db);

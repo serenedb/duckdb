@@ -1,7 +1,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "nanoarrow/nanoarrow.h"
 
 #include <string>
 #include <utility>
@@ -87,10 +86,7 @@ bool ListViewScanMatches(ArrowSchema &column_schema, ArrowArray &column_array, c
 	record_array.release = ListViewReleaseArray;
 
 	ArrowArrayStream stream {};
-	if (ArrowBasicArrayStreamInit(&stream, &record_schema, 1) != NANOARROW_OK) {
-		return false;
-	}
-	ArrowBasicArrayStreamSetArray(&stream, 0, &record_array);
+	ArrowTestHelper::SingleBatchStream(stream, record_schema, record_array);
 	DuckDB db(nullptr);
 	Connection con(db);
 	return ArrowTestHelper::RunArrowComparison(con, query, stream);

@@ -9,7 +9,7 @@
 #include "duckdb/common/enums/query_result_state.hpp"
 #include "duckdb/parser/statement/transaction_statement.hpp"
 
-#include "nanoarrow/nanoarrow.h"
+#include "duckdb/common/arrow/arrow_schema_util.hpp"
 
 namespace duckdb::capiv2 {
 namespace {
@@ -389,9 +389,7 @@ template idx_t ResultWrapperV2::Drain<ArrowFormat>();
 
 void CopyArrowSchema(const ArrowSchema &source, ArrowSchema &out) {
 	out.release = nullptr;
-	if (ArrowSchemaDeepCopy(&source, &out) != NANOARROW_OK) {
-		throw OutOfMemoryException("failed to copy the Arrow schema");
-	}
+	ArrowSchemaCopy(source, out);
 }
 
 auto Convert(ResultWrapperV2 *wrapper) -> duckdb_v2_result_handle {
