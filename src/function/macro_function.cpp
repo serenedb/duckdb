@@ -56,12 +56,17 @@ static int64_t ArgumentCastCost(ClientContext &context, const LogicalType &argum
 }
 
 MacroBindResult MacroFunction::BindMacroFunction(
-    Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
-    SqlCompatibility compatibility, FunctionExpression &function_expr,
+    Binder &binder, const MacroCatalogEntry &macro, FunctionExpression &function_expr,
     vector<unique_ptr<ParsedExpression>> &positional_arguments,
     InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
     idx_t depth, optional_ptr<vector<DummyBinding>> lambda_bindings, optional_ptr<ExpressionBinder> argument_binder,
     optional_ptr<MacroBoundArguments> bound_arguments) {
+	const auto &functions = macro.macros;
+	const auto &name = macro.name;
+	const auto compatibility = macro.ParentCatalog().Compatibility();
+	const auto shown = [&](const MacroFunction &function) {
+		return binder.EntryRetriever().ShowsOverload(macro, function);
+	};
 	ExpressionBinder expr_binder(binder, binder.context);
 	expr_binder.lambda_bindings = lambda_bindings;
 
@@ -240,7 +245,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			error += " You might need to add explicit type casts.\n";
 			error += "Candidate macros:";
 			for (auto &function : functions) {
-				error += "\n\t" + FormatMacroFunction(*function, name);
+				if (shown(*function)) {
+					error += "\n\t" + FormatMacroFunction(*function, name);
+				}
 			}
 		} else {
 			// Multiple matching functions found
@@ -249,7 +256,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			error += "In order to select one, please supply all arguments by name, and/or add explicit type casts.\n";
 			error += "Candidate macros:";
 			for (const auto &result_idx : result_indices) {
-				error += "\n\t" + FormatMacroFunction(*functions[result_idx], name);
+				if (shown(*functions[result_idx])) {
+					error += "\n\t" + FormatMacroFunction(*functions[result_idx], name);
+				}
 			}
 		}
 

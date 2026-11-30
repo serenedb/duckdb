@@ -61,6 +61,12 @@ struct PrivilegeTarget {
 		target.schema = &schema;
 		return target;
 	}
+	static PrivilegeTarget Overload(const CatalogEntry &macro, const Permissions &permissions, idx_t oid) {
+		PrivilegeTarget target(macro, permissions);
+		target.oid = oid;
+		target.of_overload = true;
+		return target;
+	}
 	static PrivilegeTarget Role(idx_t role) {
 		static const Permissions ROLE_PERMISSIONS {};
 		PrivilegeTarget target(CatalogType::ROLE_ENTRY, ROLE_PERMISSIONS);
@@ -78,6 +84,7 @@ struct PrivilegeTarget {
 	std::span<const LogicalIndex> columns;
 	optional_ptr<const ColumnList> column_list;
 	bool of_columns = false;
+	bool of_overload = false;
 	optional_ptr<const SchemaView> schema;
 };
 

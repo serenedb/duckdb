@@ -26,6 +26,8 @@ namespace duckdb {
 class ClientContext;
 class Catalog;
 class CatalogEntry;
+class MacroCatalogEntry;
+class MacroFunction;
 
 using catalog_entry_callback_t = std::function<void(CatalogEntry &)>;
 
@@ -106,8 +108,9 @@ public:
 	bool SkipsTemporaryRoutines() const {
 		return acting && (acting->security_definer || acting->trigger_body);
 	}
-	DUCKDB_API bool Shows(CatalogEntry &entry) const;
-	DUCKDB_API bool Shows(CatalogEntry &entry, const SchemaView &schema) const;
+	DUCKDB_API bool Shows(const CatalogEntry &entry) const;
+	DUCKDB_API bool Shows(const CatalogEntry &entry, const SchemaView &schema) const;
+	DUCKDB_API bool ShowsOverload(const MacroCatalogEntry &macro, const MacroFunction &overload) const;
 	DUCKDB_API SchemaView View(const SchemaCatalogEntry &schema) const;
 	DUCKDB_API bool Shows(AttachedDatabase &database) const;
 	DUCKDB_API void

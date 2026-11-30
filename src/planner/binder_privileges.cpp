@@ -77,7 +77,7 @@ void Binder::Execute(const CatalogEntry &function) {
 
 void Binder::Execute(const MacroCatalogEntry &function, const MacroFunction &overload) {
 	const StatementNaming procedure {"procedure", {&function.name, 1}};
-	Check<AclMode::Execute>(context, Role(), {function, function.OverloadPermissions(overload)})
+	Check<AclMode::Execute>(context, Role(), function.OverloadTarget(overload))
 	    .Require(overload.is_procedure ? &procedure : nullptr);
 }
 
@@ -103,9 +103,7 @@ void Binder::RequireIndexCalls(TableCatalogEntry &table, const RelationChecks &c
 			}
 			auto &function = subject.Cast<MacroCatalogEntry>();
 			for (auto &overload : function.macros) {
-				Deny(
-				    Check<AclMode::Execute>(context, *checks.role, {function, function.OverloadPermissions(*overload)}),
-				    checks);
+				Deny(Check<AclMode::Execute>(context, *checks.role, function.OverloadTarget(*overload)), checks);
 			}
 		});
 	});
@@ -314,7 +312,7 @@ void Binder::RequireReplacedOwner(SchemaCatalogEntry &schema, const CreateInfo &
 	}
 	auto &macro = existing->Cast<MacroCatalogEntry>();
 	for (auto &overload : macro.macros) {
-		Check<AclMode::Own>(context, role, {macro, macro.OverloadPermissions(*overload)}).Require();
+		Check<AclMode::Own>(context, role, macro.OverloadTarget(*overload)).Require();
 	}
 }
 

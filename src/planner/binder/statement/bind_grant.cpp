@@ -467,9 +467,10 @@ static void ExpandAllInSchema(Binder &binder, AlterPermissionsInfo &grant) {
 		auto &schema = *binder.EntryRetriever().GetSchema(AclMode::NoRights, path.front(),
 		                                                  vector<Identifier>(path.begin() + 1, path.end()),
 		                                                  OnEntryNotFound::THROW_EXCEPTION);
+		const CatalogEntryRetriever retriever(binder.context, binder.CheckAs());
 		const auto scan = [&](CatalogType type) {
 			schema.Scan(binder.context, type, [&](CatalogEntry &entry) {
-				if (entry.internal || !CatalogEntryRetriever(binder.context, binder.CheckAs()).Shows(entry)) {
+				if (entry.internal || !retriever.Shows(entry)) {
 					return;
 				}
 				if (kind != CatalogType::MACRO_ENTRY) {
@@ -479,8 +480,10 @@ static void ExpandAllInSchema(Binder &binder, AlterPermissionsInfo &grant) {
 					}
 					return;
 				}
-				for (auto &overload : entry.Cast<MacroCatalogEntry>().macros) {
-					if (overload->is_procedure ? grant.include_procedures : grant.include_functions) {
+				auto &macro = entry.Cast<MacroCatalogEntry>();
+				for (auto &overload : macro.macros) {
+					if ((overload->is_procedure ? grant.include_procedures : grant.include_functions) &&
+					    retriever.ShowsOverload(macro, *overload)) {
 						ObjectReference object(schema.GetQualifiedName(entry.name));
 						object.func_parameters = overload->ParameterTypes();
 						object.has_func_args = true;

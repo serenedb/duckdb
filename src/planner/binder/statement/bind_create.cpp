@@ -516,8 +516,7 @@ idx_t Binder::MergeMacroOverloads(CreateInfo &info) {
 			throw CatalogException("function \"%s\" already exists with same argument types",
 			                       macro_info.GetFunctionName().GetIdentifierName());
 		} else {
-			Check<AclMode::Own>(context, CheckAs(), {existing_macro, existing_macro.OverloadPermissions(*overload)})
-			    .Require();
+			Check<AclMode::Own>(context, CheckAs(), existing_macro.OverloadTarget(*overload)).Require();
 		}
 	}
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;

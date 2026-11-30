@@ -18,6 +18,7 @@
 namespace duckdb {
 class Binder;
 class FunctionExpression;
+class MacroCatalogEntry;
 
 class ScalarMacroFunction;
 
@@ -85,8 +86,7 @@ public:
 	void FinalizeDeserialization();
 
 	static MacroBindResult BindMacroFunction(
-	    Binder &binder, const vector<unique_ptr<MacroFunction>> &macro_functions, const Identifier &name,
-	    SqlCompatibility compatibility, FunctionExpression &function_expr,
+	    Binder &binder, const MacroCatalogEntry &macro, FunctionExpression &function_expr,
 	    vector<unique_ptr<ParsedExpression>> &positional_arguments,
 	    InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
 	    idx_t depth, optional_ptr<vector<DummyBinding>> lambda_bindings = nullptr,
