@@ -111,9 +111,6 @@ idx_t CSVSequentialBufferManager::ReadInOrder(char *data, idx_t count, idx_t off
 		}
 		position = direct_position.GetIndex();
 		if (target < position) {
-			if (is_pipe) {
-				return read;
-			}
 			file_handle->Reset();
 			position = 0;
 			done = false;
@@ -122,26 +119,19 @@ idx_t CSVSequentialBufferManager::ReadInOrder(char *data, idx_t count, idx_t off
 		}
 	}
 	data_t skipped[SKIP_BYTES];
-	while (position < target) {
-		const idx_t got = file_handle->Read(skipped, MinValue<idx_t>(SKIP_BYTES, target - position));
-		if (got == 0) {
-			lock_guard<mutex> parallel_lock(main_mutex);
-			done = true;
-			known_end = position;
-			direct_position = position;
-			return read;
-		}
-		position += got;
-	}
 	while (read < count) {
-		const idx_t got = file_handle->Read(data + read, count - read);
+		const bool skipping = position < target;
+		const idx_t got = skipping ? file_handle->Read(skipped, MinValue<idx_t>(SKIP_BYTES, target - position))
+		                           : file_handle->Read(data + read, count - read);
 		if (got == 0) {
 			lock_guard<mutex> parallel_lock(main_mutex);
 			done = true;
 			known_end = position;
 			break;
 		}
-		read += got;
+		if (!skipping) {
+			read += got;
+		}
 		position += got;
 	}
 	direct_position = position;
