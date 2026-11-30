@@ -302,6 +302,10 @@ template <class T>
 	return true;
 }
 
+inline bool IsIsoDateFormat(const StrpTimeFormat &format) {
+	return format.format_specifier == "%Y-%m-%d";
+}
+
 [[gnu::always_inline]] inline bool FastTimestamp(const char *value, idx_t size, timestamp_t &out) {
 	static constexpr idx_t SECONDS_END = 19;
 	static constexpr idx_t MAX_FRACTION = 6;
@@ -469,7 +473,7 @@ bool WithValueParser(const LogicalType &type, const ValueParseContext &context, 
 	case LogicalTypeId::DATE: {
 		const auto format = context.date_format;
 		if (!format->Empty()) {
-			const bool iso = format->format_specifier == "%Y-%m-%d";
+			const bool iso = IsIsoDateFormat(*format);
 			return fn(ParsedAs<date_t>(), [format, iso](const char *value, idx_t size, date_t &out) {
 				return (iso && FastDate(value, size, out)) || format->TryParseDate(value, size, out);
 			});
