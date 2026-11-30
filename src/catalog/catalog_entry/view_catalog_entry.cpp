@@ -1,6 +1,7 @@
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
@@ -45,7 +46,6 @@ void ViewCatalogEntry::Initialize(CreateViewInfo &info) {
 	this->rule_oid = AssignPostgresOid(catalog, info.internal, info.rule_oid, 1);
 	this->row_type_oid = AssignPostgresOid(catalog, info.internal, info.row_type_oid, 2);
 	this->column_acls = info.column_acls;
-	this->name_bindings = info.name_bindings;
 }
 
 ViewCatalogEntry::ViewCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateViewInfo &info)
@@ -76,7 +76,6 @@ unique_ptr<CreateInfo> ViewCatalogEntry::GetInfo() const {
 	result->rule_oid = rule_oid;
 	result->row_type_oid = row_type_oid;
 	result->column_acls = column_acls;
-	result->name_bindings = name_bindings;
 	return std::move(result);
 }
 
@@ -88,6 +87,10 @@ vector<idx_t> ViewCatalogEntry::GetSubObjectOids() const {
 		}
 	}
 	return oids;
+}
+
+bool ViewCatalogEntry::BindsAsOwner() const {
+	return PermissionsOf(*this).owner != 0 && !ParentCatalog().IsTemporaryCatalog();
 }
 
 unique_ptr<CatalogEntry> ViewCatalogEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
@@ -211,8 +214,10 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, RoleAccess::System(), GetQuery(), ParentCatalog().GetName(),
-		                 ParentSchema(context).name, nullptr, nullptr, aliases, columns->types, columns->names);
+		const bool as_owner = BindsAsOwner();
+		Binder::BindView(context, as_owner ? RoleAccess::System() : Role(context), GetQuery(),
+		                 ParentCatalog().GetName(), ParentSchema(context).name, nullptr, nullptr, as_owner, aliases,
+		                 columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {
 		bind_state = prev_bind_state;

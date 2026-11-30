@@ -17,7 +17,6 @@
 #include "duckdb/parser/query_error_context.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
-#include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/catalog/permissions.hpp"
 
@@ -36,6 +35,14 @@ struct ActingRoles {
 	bool security_definer = false;
 	bool restricted = false;
 	bool trigger_body = false;
+};
+
+struct NameBinding {
+	CatalogType type = CatalogType::INVALID;
+	Identifier name;
+	QueryLocation location;
+	Identifier catalog;
+	vector<Identifier> schema_path;
 };
 
 // Wraps the Catalog::GetEntry method
@@ -89,8 +96,7 @@ public:
 	//! a temporary object, a search_path or an object created later can't change what a stored name means.
 	//! TODO(mkornaukhov): store OIDs in table expressions instead of names.
 	void SetTableSearchPath(const SchemaCatalogEntry &schema);
-	void SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &database,
-	                   const vector<NameBinding> &bindings);
+	void SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &database);
 	void ReplaceSearchPath(vector<CatalogSearchEntry> entries, Identifier database = Identifier());
 	void SwapSearchPath(CatalogEntryRetriever &other);
 	Identifier DefaultCatalog() const;
@@ -115,7 +121,6 @@ public:
 
 private:
 	optional_ptr<CatalogEntry> ReturnAndCallback(optional_ptr<CatalogEntry> result);
-	optional_ptr<CatalogEntry> GetBoundEntry(const EntryLookupInfo &lookup_info);
 	void RecordBinding(const EntryLookupInfo &lookup_info, CatalogEntry &entry);
 	void CheckUse(CatalogEntry &entry, AclMode use);
 
@@ -128,7 +133,6 @@ private:
 	optional_ptr<BoundAtClause> at_clause;
 	optional_ptr<const ActingRoles> acting;
 	optional_ptr<const RoleAccess> role;
-	optional_ptr<const vector<NameBinding>> bindings;
 	optional_ptr<vector<NameBinding>> recorded_bindings;
 	Identifier default_catalog;
 };

@@ -34,7 +34,6 @@ public:
 	unique_ptr<QueryNode> trigger_action;
 	//! Which replication roles fire the trigger
 	TriggerFiring firing;
-	vector<NameBinding> name_bindings;
 
 public:
 	bool Fires(ReplicationRole role) const;

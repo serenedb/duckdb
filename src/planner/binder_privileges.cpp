@@ -192,16 +192,15 @@ void Binder::UseFunctionSearchPath(const vector<string> &config, const Catalog &
 	entry_retriever.ReplaceSearchPath(std::move(paths), database);
 }
 
+bool Binder::BindsBodiesAsOwner(const Catalog &catalog) {
+	return catalog.Compatibility() == SqlCompatibility::POSTGRES && !catalog.IsTemporaryCatalog();
+}
+
 void Binder::BindAsTriggerBody(const TriggerCatalogEntry &trigger) {
 	acting.trigger_body = true;
 	cte_barrier = true;
 	auto &catalog = trigger.ParentCatalog();
-	const auto schema = trigger.ParentSchemaName();
-	if (trigger.name_bindings.empty()) {
-		entry_retriever.SetSearchPath(GetBodySearchPath(catalog, schema));
-	} else {
-		SetSearchPath(catalog, schema, trigger.name_bindings);
-	}
+	SetBodySearchPath(catalog, trigger.ParentSchemaName(), BindsBodiesAsOwner(catalog));
 }
 
 BoundStatement Binder::BindTarget(TableRef &ref, TableRefUse use, AclMode target) {

@@ -10,7 +10,6 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
-#include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
@@ -35,7 +34,6 @@
 #include "duckdb/planner/operator/logical_trigger.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 
-#include <absl/algorithm/container.h>
 #include <algorithm>
 #include <unordered_set>
 
@@ -122,60 +120,6 @@ unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatal
 static constexpr const char *TRIGGER_BASE_CTE_PREFIX = "__duckdb_trigger_base_";
 static constexpr const char *TRIGGER_BODY_CTE_PREFIX = "__duckdb_trigger_body_";
 static constexpr const char *TRIGGER_BEFORE_BODY_CTE_PREFIX = "__duckdb_trigger_before_body_";
-
-static void AddCTEs(QueryNode &node, identifier_set_t &ctes, vector<reference<QualifiedName>> &tables) {
-	if (node.type == QueryNodeType::INSERT_QUERY_NODE) {
-		tables.push_back(node.Cast<InsertQueryNode>().qualified_name);
-	}
-	for (auto &cte : node.cte_map.map) {
-		ctes.insert(cte.first);
-		AddCTEs(*cte.second->query_node, ctes, tables);
-	}
-}
-
-static void CollectTables(QueryNode &node, identifier_set_t &ctes, vector<reference<QualifiedName>> &tables) {
-	AddCTEs(node, ctes, tables);
-	ParsedExpressionIterator::EnumerateQueryNodeChildren(
-	    node,
-	    [&](unique_ptr<ParsedExpression> &child) {
-		    ParsedExpressionIterator::VisitExpressionClassMutable(
-		        *child, ExpressionClass::SUBQUERY, [&](ParsedExpression &subquery) {
-			        CollectTables(*subquery.Cast<SubqueryExpression>().SubqueryMutable()->node, ctes, tables);
-		        });
-	    },
-	    [&](TableRef &ref) {
-		    if (ref.type == TableReferenceType::BASE_TABLE) {
-			    tables.push_back(ref.Cast<BaseTableRef>().GetQualifiedNameMutable());
-		    } else if (ref.type == TableReferenceType::SUBQUERY) {
-			    AddCTEs(*ref.Cast<SubqueryRef>().subquery->node, ctes, tables);
-		    }
-	    });
-}
-
-static unique_ptr<QueryNode> TriggerBody(const TriggerCatalogEntry &trigger) {
-	auto body = trigger.trigger_action->Copy();
-	if (trigger.name_bindings.empty()) {
-		return body;
-	}
-	identifier_set_t ctes;
-	vector<reference<QualifiedName>> tables;
-	CollectTables(*body, ctes, tables);
-	for (auto &table : tables) {
-		auto &name = table.get();
-		if (!IsInvalidCatalog(name.Catalog()) || !IsInvalidSchema(name.Schema()) || ctes.count(name.Name())) {
-			continue;
-		}
-		auto binding = absl::c_find_if(trigger.name_bindings, [&](const NameBinding &candidate) {
-			return candidate.type == CatalogType::TABLE_ENTRY && candidate.name == name.Name();
-		});
-		if (binding != trigger.name_bindings.end()) {
-			name = QualifiedName::FromCatalogSchema(binding->catalog.empty() ? trigger.ParentCatalog().GetName()
-			                                                                 : binding->catalog,
-			                                        binding->schema_path, name.Name());
-		}
-	}
-	return body;
-}
 
 static unique_ptr<CommonTableExpressionInfo> MakeTransitionTableAliasCTE(const Identifier &base_cte_name,
                                                                          const identifier_set_t &exclude_columns) {
@@ -411,7 +355,7 @@ static void AddAfterTriggerCTEs(ClientContext &context, SelectNode &outer,
 		Identifier body_cte_name(string(TRIGGER_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
 
 		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = TriggerBody(trigger);
+		trig_cte->query_node = trigger.trigger_action->Copy();
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
 		trig_cte->trigger = &trigger;
@@ -459,7 +403,7 @@ static unique_ptr<SelectNode> BuildTriggerChain(ClientContext &context, const Qu
 		Identifier body_cte_name(string(TRIGGER_BEFORE_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
 		auto &trigger = before_triggers[i].get();
 		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = TriggerBody(trigger);
+		trig_cte->query_node = trigger.trigger_action->Copy();
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
 		trig_cte->trigger = &trigger;
@@ -746,7 +690,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 
 		auto child_binder = Binder::CreateBinder(context, this);
 		child_binder->BindAsTriggerBody(trigger);
-		auto body_copy = TriggerBody(trigger);
+		auto body_copy = trigger.trigger_action->Copy();
 		auto bound_body = child_binder->Bind(*body_copy);
 
 		CorrelatedColumns corr_cols = std::move(child_binder->correlated_columns);
