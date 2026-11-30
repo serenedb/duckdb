@@ -142,14 +142,16 @@ TEST_CASE("COPY puts the column default where the DEFAULT marker stands in a col
 	REQUIRE(CHECK_COLUMN(result, 1, {"x", "y", "z"}));
 }
 
-TEST_CASE("COPY with HEADER MATCH reads an empty file as no rows", "[copy]") {
+TEST_CASE("COPY with HEADER MATCH refuses an empty file, as PostgreSQL does", "[copy]") {
 	DuckDB db(nullptr);
 	RegisterPostgresCopy(db);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE matched (a VARCHAR, b VARCHAR)"));
 	const auto path = WriteInput("copy_from_header_empty.csv", "");
-	auto result = con.Query("COPY matched FROM '" + path + "' (FORMAT csv, HEADER MATCH)");
-	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	const auto failure = FailedCopy(con, "COPY matched FROM '" + path + "' (FORMAT csv, HEADER MATCH)");
+	REQUIRE(failure.message == "wrong number of fields in header line: got 1, expected 2");
+	REQUIRE(failure.sqlstate == "22P04");
+	REQUIRE(failure.context == "COPY matched, line 1: \"\"");
 }
 
 TEST_CASE("COPY with HEADER MATCH compares a header field that is the DEFAULT marker as it is written", "[copy]") {
