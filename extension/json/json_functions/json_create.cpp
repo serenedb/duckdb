@@ -89,7 +89,7 @@ static JSONCopyFormatOptions ClientFormatOptions(ClientContext &context) {
 	return result;
 }
 
-struct JSONCopyToJSONFunctionData : public FunctionData {
+struct JSONCopyToJSONFunctionData : public TableFunctionData {
 public:
 	JSONCopyToJSONFunctionData(bool has_date_format_p, string date_format_string_p, StrfTimeFormat date_format_p,
 	                           bool has_timestamp_format_p, string timestamp_format_string_p,
@@ -102,20 +102,6 @@ public:
 	      timestamp_format(std::move(timestamp_format_p)),
 	      timestamptz_format_expression(std::move(timestamptz_format_expression_p)),
 	      timestamptz_ns_format_expression(std::move(timestamptz_ns_format_expression_p)) {
-	}
-
-	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<JSONCopyToJSONFunctionData>(
-		    has_date_format, date_format_string, date_format, has_timestamp_format, timestamp_format_string,
-		    timestamp_format, timestamptz_format_expression ? timestamptz_format_expression->Copy() : nullptr,
-		    timestamptz_ns_format_expression ? timestamptz_ns_format_expression->Copy() : nullptr);
-	}
-
-	bool Equals(const FunctionData &other_p) const override {
-		auto &other = other_p.Cast<JSONCopyToJSONFunctionData>();
-		return has_date_format == other.has_date_format && has_timestamp_format == other.has_timestamp_format &&
-		       date_format_string == other.date_format_string &&
-		       timestamp_format_string == other.timestamp_format_string;
 	}
 
 	JSONCopyFormatOptions GetFormatOptions(ClientContext &context) {
@@ -146,25 +132,12 @@ public:
 
 //! Bind data for the GeoJSON Feature writer: which payload child is the geometry, which are properties, plus the
 //! regular date/timestamp formatting options used for the property values
-struct JSONCopyToGeoJSONFunctionData : public FunctionData {
+struct JSONCopyToGeoJSONFunctionData : public TableFunctionData {
 public:
 	JSONCopyToGeoJSONFunctionData(unique_ptr<JSONCopyToJSONFunctionData> formats_p, optional_idx geometry_index_p,
 	                              optional_idx id_index_p, vector<idx_t> property_indices_p, bool write_bbox_p)
 	    : formats(std::move(formats_p)), geometry_index(geometry_index_p), id_index(id_index_p),
 	      property_indices(std::move(property_indices_p)), write_bbox(write_bbox_p) {
-	}
-
-	unique_ptr<FunctionData> Copy() const override {
-		auto formats_copy = unique_ptr_cast<FunctionData, JSONCopyToJSONFunctionData>(formats->Copy());
-		return make_uniq<JSONCopyToGeoJSONFunctionData>(std::move(formats_copy), geometry_index, id_index,
-		                                                property_indices, write_bbox);
-	}
-
-	bool Equals(const FunctionData &other_p) const override {
-		auto &other = other_p.Cast<JSONCopyToGeoJSONFunctionData>();
-		return geometry_index == other.geometry_index && id_index == other.id_index &&
-		       property_indices == other.property_indices && write_bbox == other.write_bbox &&
-		       formats->Equals(*other.formats);
 	}
 
 public:
