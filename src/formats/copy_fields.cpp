@@ -14,19 +14,6 @@ namespace {
 constexpr const char *SQLSTATE_BAD_COPY_FILE_FORMAT = "22P04";
 constexpr idx_t PRINTOUT_BYTES = 100;
 
-int HexDigit(char c) {
-	if (c >= '0' && c <= '9') {
-		return c - '0';
-	}
-	if (c >= 'a' && c <= 'f') {
-		return c - 'a' + 10;
-	}
-	if (c >= 'A' && c <= 'F') {
-		return c - 'A' + 10;
-	}
-	return -1;
-}
-
 bool OctalDigit(char c) {
 	return c >= '0' && c <= '7';
 }
@@ -79,8 +66,8 @@ std::string_view UnescapePostgresText(std::string_view field, char *out, bool &e
 		case 'x': {
 			int value = 0;
 			idx_t digits = 0;
-			for (; digits < 2 && i < field.size() && HexDigit(field[i]) >= 0; digits++, i++) {
-				value = value * 16 + HexDigit(field[i]);
+			for (; digits < 2 && i < field.size() && StringUtil::CharacterIsHex(field[i]); digits++, i++) {
+				value = value * 16 + StringUtil::GetHexValue(field[i]);
 			}
 			escaped_high_or_nul |= digits > 0 && (value == 0 || value >= 0x80);
 			*out++ = digits == 0 ? 'x' : static_cast<char>(value);
