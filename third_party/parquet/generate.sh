@@ -25,3 +25,4 @@ sed -i .bak -e 's/static_cast<PageType::type>(/SafeEnumCast<PageType>(_PageType_
 sed -i .bak -e 's/static_cast<BoundaryOrder::type>(/SafeEnumCast<BoundaryOrder>(_BoundaryOrder_VALUES_TO_NAMES, /' parquet_types.*
 rm *.bak
 rm -rf gen-cpp
+python3 generate_reader.py

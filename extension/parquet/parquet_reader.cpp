@@ -21,7 +21,7 @@
 #include "reader/variant_column_reader.hpp"
 #include "reader/struct_column_reader.hpp"
 #include "thrift_tools.hpp"
-#include "thrift_buffer_protocol.hpp"
+#include "parquet_thrift_reader.hpp"
 #include "parquet_prefetch_cost_model.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/helper.hpp"
@@ -379,8 +379,8 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 			read_head->CopyTo(copy.get(), offset, footer_len);
 			bytes = copy.get();
 		}
-		ThriftBufferProtocol footer(bytes, footer_len);
-		metadata->read(&footer);
+		ThriftCompactReader footer(bytes, footer_len);
+		ThriftRead(footer, *metadata);
 	}
 
 	if (metadata->num_rows < 0) {
