@@ -11,42 +11,17 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 
-#include <absl/algorithm/container.h>
-
 namespace duckdb {
-
-static bool SameBinding(const NameBinding &binding, const EntryLookupInfo &lookup_info) {
-	return binding.type == lookup_info.GetCatalogType() && binding.argument_count == lookup_info.GetArgumentCount() &&
-	       binding.name == lookup_info.GetEntryIdentifier();
-}
-
-optional_ptr<CatalogEntry> CatalogEntryRetriever::GetBoundEntry(const EntryLookupInfo &lookup_info) {
-	auto binding =
-	    absl::c_find_if(*bindings, [&](const NameBinding &candidate) { return SameBinding(candidate, lookup_info); });
-	if (binding == bindings->end()) {
-		return nullptr;
-	}
-	auto &catalog = binding->catalog.empty() ? default_catalog : binding->catalog;
-	return Catalog::Find(*this,
-	                     EntryLookupInfo(lookup_info, QualifiedName::FromCatalogSchema(catalog, binding->schema_path,
-	                                                                                   binding->name)),
-	                     OnEntryNotFound::RETURN_NULL)
-	    .entry;
-}
 
 void CatalogEntryRetriever::RecordBinding(const EntryLookupInfo &lookup_info, CatalogEntry &entry) {
 	auto &catalog = entry.ParentCatalog();
 	if (catalog.IsSystemCatalog() || catalog.IsTemporaryCatalog()) {
 		return;
 	}
-	if (absl::c_any_of(*recorded_bindings,
-	                   [&](const NameBinding &binding) { return SameBinding(binding, lookup_info); })) {
-		return;
-	}
-	recorded_bindings->push_back(
-	    NameBinding {lookup_info.GetCatalogType(), lookup_info.GetEntryIdentifier(), lookup_info.GetArgumentCount(),
-	                 catalog.GetName() == default_catalog ? Identifier() : catalog.GetName(),
-	                 DependencyManager::GetSchemaPath(catalog.GetCatalogTransaction(context), entry)});
+	recorded_bindings->push_back(NameBinding {
+	    lookup_info.GetCatalogType(), lookup_info.GetEntryIdentifier(), lookup_info.GetErrorContext().query_location,
+	    catalog.GetName() == default_catalog ? Identifier() : catalog.GetName(),
+	    DependencyManager::GetSchemaPath(catalog.GetCatalogTransaction(context), entry)});
 }
 
 CatalogEntryRetriever::CatalogEntryRetriever(NoCheckTag, ClientContext &context)
@@ -60,11 +35,9 @@ optional_ptr<CatalogEntry> CatalogEntryRetriever::GetEntry(AclMode use, const En
 
 CatalogEntryLookup CatalogEntryRetriever::Find(AclMode use, const EntryLookupInfo &lookup_info,
                                                OnEntryNotFound on_entry_not_found) {
-	const bool by_name = (bindings || recorded_bindings) && IsInvalidCatalog(lookup_info.GetCatalog()) &&
-	                     IsInvalidSchema(lookup_info.GetSchema());
-	auto bound = by_name && bindings ? GetBoundEntry(lookup_info) : nullptr;
-	auto found = bound ? CatalogEntryLookup {nullptr, bound} : Catalog::Find(*this, lookup_info, on_entry_not_found);
-	if (found.entry && by_name && recorded_bindings) {
+	auto found = Catalog::Find(*this, lookup_info, on_entry_not_found);
+	if (found.entry && recorded_bindings && IsInvalidCatalog(lookup_info.GetCatalog()) &&
+	    IsInvalidSchema(lookup_info.GetSchema())) {
 		RecordBinding(lookup_info, *found.entry);
 	}
 	if (found.entry) {
@@ -147,7 +120,6 @@ void CatalogEntryRetriever::Inherit(const CatalogEntryRetriever &parent) {
 	this->search_path = parent.search_path;
 	this->function_search_path = parent.function_search_path;
 	this->at_clause = parent.at_clause;
-	this->bindings = parent.bindings;
 	this->recorded_bindings = parent.recorded_bindings;
 	this->default_catalog = parent.default_catalog;
 }
@@ -171,11 +143,9 @@ static vector<CatalogSearchEntry> SearchEntriesOfCatalogs(ClientContext &context
 	return new_path;
 }
 
-void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &database,
-                                          const vector<NameBinding> &bindings_p) {
+void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, const Identifier &database) {
 	search_path =
 	    make_shared_ptr<CatalogSearchPath>(context, SearchEntriesOfCatalogs(context, std::move(entries)), false);
-	bindings = &bindings_p;
 	recorded_bindings = nullptr;
 	default_catalog = database;
 }
@@ -183,7 +153,6 @@ void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, co
 void CatalogEntryRetriever::ReplaceSearchPath(vector<CatalogSearchEntry> entries, Identifier database) {
 	search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(entries));
 	function_search_path = search_path;
-	bindings = nullptr;
 	recorded_bindings = nullptr;
 	default_catalog = std::move(database);
 }
@@ -191,7 +160,6 @@ void CatalogEntryRetriever::ReplaceSearchPath(vector<CatalogSearchEntry> entries
 void CatalogEntryRetriever::SwapSearchPath(CatalogEntryRetriever &other) {
 	std::swap(search_path, other.search_path);
 	std::swap(function_search_path, other.function_search_path);
-	std::swap(bindings, other.bindings);
 	std::swap(recorded_bindings, other.recorded_bindings);
 	std::swap(default_catalog, other.default_catalog);
 }
@@ -206,7 +174,6 @@ void CatalogEntryRetriever::RecordBindings(const Identifier &database, vector<Na
 }
 
 void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
-	bindings = nullptr;
 	recorded_bindings = nullptr;
 	auto new_path = SearchEntriesOfCatalogs(context, std::move(entries));
 	if (new_path.empty()) {

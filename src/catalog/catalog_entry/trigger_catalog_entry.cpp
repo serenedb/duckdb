@@ -16,7 +16,7 @@ TriggerCatalogEntry::TriggerCatalogEntry(Catalog &catalog, SchemaCatalogEntry &s
       base_table(unique_ptr_cast<TableRef, BaseTableRef>(info.base_table->Copy())), timing(info.timing),
       event_type(info.event_type), columns(info.columns), for_each(info.for_each),
       referencing_new_table(info.referencing_new_table), referencing_old_table(info.referencing_old_table),
-      trigger_action(info.trigger_action->Copy()), firing(info.firing), name_bindings(info.name_bindings) {
+      trigger_action(info.trigger_action->Copy()), firing(info.firing) {
 	this->temporary = info.temporary;
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
@@ -72,7 +72,6 @@ unique_ptr<CreateInfo> TriggerCatalogEntry::GetInfo() const {
 	result->referencing_old_table = referencing_old_table;
 	result->trigger_action = trigger_action->Copy();
 	result->firing = firing;
-	result->name_bindings = name_bindings;
 	result->dependencies = dependencies;
 	result->comment = comment;
 	result->tags = tags;

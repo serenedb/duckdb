@@ -22,7 +22,6 @@ unique_ptr<CreateInfo> CreateTriggerInfo::Copy() const {
 	result->referencing_old_table = referencing_old_table;
 	result->trigger_action = trigger_action->Copy();
 	result->firing = firing;
-	result->name_bindings = name_bindings;
 	return std::move(result);
 }
 

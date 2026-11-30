@@ -52,9 +52,9 @@ public:
 	idx_t rule_oid = 0;
 	idx_t row_type_oid = 0;
 	vector<ColumnAcl> column_acls;
-	vector<NameBinding> name_bindings;
 
 	vector<idx_t> GetSubObjectOids() const override;
+	bool BindsAsOwner() const;
 
 	//! Returns the view column info, if the view is bound. Otherwise returns `nullptr`
 	virtual shared_ptr<ViewColumnInfo> GetColumnInfo() const;

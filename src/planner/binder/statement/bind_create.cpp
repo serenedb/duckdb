@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/role_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -30,6 +31,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/create_database_info.hpp"
 #include "duckdb/parser/parsed_data/create_tablespace_info.hpp"
 #include "duckdb/parser/parsed_data/create_foreign_server_info.hpp"
@@ -45,6 +47,7 @@
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -396,10 +399,139 @@ private:
 	LogicalDependencyList &dependencies;
 };
 
+namespace {
+
+enum class NameKind : uint8_t { RELATION, FUNCTION, TYPE, SEQUENCE, OTHER };
+
+NameKind KindOf(CatalogType type) {
+	switch (type) {
+	case CatalogType::TABLE_ENTRY:
+	case CatalogType::VIEW_ENTRY:
+		return NameKind::RELATION;
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		return NameKind::FUNCTION;
+	case CatalogType::TYPE_ENTRY:
+		return NameKind::TYPE;
+	case CatalogType::SEQUENCE_ENTRY:
+		return NameKind::SEQUENCE;
+	default:
+		return NameKind::OTHER;
+	}
+}
+
+class NameQualifier {
+public:
+	explicit NameQualifier(const vector<NameBinding> &resolved) : resolved(resolved) {
+	}
+
+	void Visit(QueryNode &node) {
+		if (node.type == QueryNodeType::INSERT_QUERY_NODE) {
+			Qualify(node.Cast<InsertQueryNode>().qualified_name, NameKind::RELATION, QueryLocation());
+		}
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(
+		    node, [&](unique_ptr<ParsedExpression> &child) { Visit(*child); },
+		    [&](TableRef &ref) {
+			    if (ref.type == TableReferenceType::BASE_TABLE && ref.query_location.IsValid()) {
+				    Qualify(ref.Cast<BaseTableRef>().GetQualifiedNameMutable(), NameKind::RELATION, ref.query_location);
+			    }
+		    });
+	}
+
+	void Visit(ParsedExpression &expr) {
+		const auto location = expr.GetQueryLocation();
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::SUBQUERY:
+			Visit(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node);
+			break;
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			QualifySequence(function);
+			if (location.IsValid()) {
+				Qualify(function.GetQualifiedNameMutable(), NameKind::FUNCTION, location);
+			}
+			break;
+		}
+		case ExpressionClass::WINDOW:
+			if (location.IsValid()) {
+				Qualify(expr.Cast<WindowExpression>().GetQualifiedNameMutable(), NameKind::FUNCTION, location);
+			}
+			break;
+		case ExpressionClass::TYPE:
+			if (location.IsValid()) {
+				Qualify(expr.Cast<TypeExpression>().GetQualifiedNameMutable(), NameKind::TYPE, location);
+			}
+			break;
+		case ExpressionClass::CAST:
+			Visit(expr.Cast<CastExpression>().TargetTypeMutable());
+			break;
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Visit(child); });
+	}
+
+private:
+	bool Qualify(QualifiedName &name, NameKind kind, QueryLocation location) {
+		if (!name.Catalog().empty() || !name.Schema().empty()) {
+			return false;
+		}
+		optional_ptr<const NameBinding> target;
+		for (auto &binding : resolved) {
+			if (KindOf(binding.type) != kind || binding.name != name.Name() ||
+			    (location.IsValid() && (!binding.location.IsValid() || binding.location.Start() != location.Start()))) {
+				continue;
+			}
+			if (target && (target->catalog != binding.catalog || target->schema_path != binding.schema_path)) {
+				return false;
+			}
+			target = &binding;
+		}
+		if (!target) {
+			return false;
+		}
+		name = QualifiedName::FromCatalogSchema(target->catalog, target->schema_path, name.Name());
+		return true;
+	}
+
+	void QualifySequence(FunctionExpression &function) {
+		auto &name = function.GetQualifiedName().Name();
+		auto &arguments = function.GetArgumentsMutable();
+		if ((name != "nextval" && name != "currval" && name != "setval") || arguments.empty()) {
+			return;
+		}
+		auto *argument = &arguments[0].GetExpressionMutable();
+		if (*argument && (*argument)->GetExpressionClass() == ExpressionClass::CAST) {
+			auto &cast = (*argument)->Cast<CastExpression>();
+			if (cast.TargetType().GetQualifiedName().Name() == "regclass") {
+				argument = &cast.ChildMutable();
+			}
+		}
+		if (!*argument || (*argument)->GetExpressionClass() != ExpressionClass::CONSTANT) {
+			return;
+		}
+		auto &literal = (*argument)->Cast<ConstantExpression>().GetLiteral();
+		if (literal.kind != LiteralKind::STRING) {
+			return;
+		}
+		auto sequence = QualifiedName::Parse(literal.text, IdentifierCaseMode::LOWERCASE);
+		if (Qualify(sequence, NameKind::SEQUENCE, QueryLocation())) {
+			*argument = ConstantExpression::String(sequence.ToString());
+		}
+	}
+
+	const vector<NameBinding> &resolved;
+};
+
+} // namespace
+
 void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const SelectStatement &stmt,
                       const Identifier &catalog_name, const Identifier &schema_name,
-                      optional_ptr<LogicalDependencyList> dependencies, optional_ptr<vector<NameBinding>> name_bindings,
-                      const vector<Identifier> &aliases, vector<LogicalType> &result_types,
+                      optional_ptr<LogicalDependencyList> dependencies, optional_ptr<vector<NameBinding>> resolved,
+                      bool as_owner, const vector<Identifier> &aliases, vector<LogicalType> &result_types,
                       vector<Identifier> &result_names) {
 	auto view_binder = Binder::CreateBinder(context);
 	view_binder->BindUnchecked();
@@ -416,14 +548,13 @@ void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const S
 	}
 	view_binder->SetCanContainNulls(true);
 
-	if (name_bindings) {
+	if (resolved) {
 		if (view_binder->OwnsSearchPath({}, catalog, optional_idx())) {
 			view_binder->UseFunctionSearchPath({}, catalog, view_binder->entry_retriever);
 		}
-		view_binder->entry_retriever.RecordBindings(catalog.GetName(), *name_bindings);
+		view_binder->entry_retriever.RecordBindings(catalog.GetName(), *resolved);
 	} else {
-		auto view_search_path = view_binder->GetSearchPath(catalog, schema_name, true);
-		view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
+		view_binder->SetBodySearchPath(catalog, schema_name, as_owner);
 	}
 
 	auto copy = stmt.Copy();
@@ -471,12 +602,17 @@ void Binder::BindCreateViewInfo(CreateViewInfo &base) {
 		dependencies = base.dependencies;
 	}
 	auto &catalog = Catalog::GetCatalog(context, base.GetQualifiedName().Catalog());
-	optional_ptr<vector<NameBinding>> name_bindings;
-	if (catalog.Compatibility() == SqlCompatibility::POSTGRES && !catalog.IsTemporaryCatalog()) {
-		name_bindings = base.name_bindings;
-	}
+	const bool qualify = BindsBodiesAsOwner(catalog);
+	vector<NameBinding> resolved;
 	BindView(context, CheckAs(), *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().Schema(),
-	         dependencies, name_bindings, base.aliases, base.types, base.names);
+	         dependencies, qualify ? &resolved : nullptr, false, base.aliases, base.types, base.names);
+	if (!qualify) {
+		return;
+	}
+	SDB_IF_FAILURE("view_unqualified_names") {
+		return;
+	}
+	NameQualifier(resolved).Visit(*base.query->node);
 }
 
 idx_t Binder::MergeMacroOverloads(CreateInfo &info) {
@@ -1116,9 +1252,10 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 		}
 		create_trigger_info.dependencies.AddDependency(entry, flags);
 	});
-	if (catalog.Compatibility() == SqlCompatibility::POSTGRES && !catalog.IsTemporaryCatalog()) {
-		create_trigger_info.name_bindings.clear();
-		validation_binder->entry_retriever.RecordBindings(catalog.GetName(), create_trigger_info.name_bindings);
+	const bool qualify = BindsBodiesAsOwner(catalog);
+	vector<NameBinding> resolved;
+	if (qualify) {
+		validation_binder->entry_retriever.RecordBindings(catalog.GetName(), resolved);
 	}
 	auto body_copy = create_trigger_info.trigger_action->Copy();
 
@@ -1166,7 +1303,12 @@ SchemaCatalogEntry &Binder::BindCreateTriggerInfo(CreateTriggerInfo &create_trig
 	} else {
 		validation_binder->Bind(*body_copy);
 	}
-
+	if (qualify) {
+		SDB_IF_FAILURE("trigger_unqualified_names") {
+			return schema;
+		}
+		NameQualifier(resolved).Visit(*create_trigger_info.trigger_action);
+	}
 	return schema;
 }
 

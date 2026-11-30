@@ -397,9 +397,9 @@ public:
 	void BindCreateViewInfo(CreateViewInfo &base);
 	static void BindView(ClientContext &context, const RoleAccess &lookups, const SelectStatement &stmt,
 	                     const Identifier &catalog_name, const Identifier &schema_name,
-	                     optional_ptr<LogicalDependencyList> dependencies,
-	                     optional_ptr<vector<NameBinding>> name_bindings, const vector<Identifier> &aliases,
-	                     vector<LogicalType> &result_types, vector<Identifier> &result_names);
+	                     optional_ptr<LogicalDependencyList> dependencies, optional_ptr<vector<NameBinding>> resolved,
+	                     bool as_owner, const vector<Identifier> &aliases, vector<LogicalType> &result_types,
+	                     vector<Identifier> &result_names);
 
 	void SearchSchema(CreateInfo &info);
 	static QualifiedName ResolveCatalog(CatalogEntryRetriever &retriever, const QualifiedName &name,
@@ -584,7 +584,8 @@ public:
 	                                           TableIndex table_index = TableIndex());
 
 	void SetSearchPath(const Catalog &catalog, const Identifier &schema);
-	void SetSearchPath(const Catalog &catalog, const Identifier &schema, const vector<NameBinding> &bindings);
+	void SetBodySearchPath(const Catalog &catalog, const Identifier &schema, bool as_owner);
+	static bool BindsBodiesAsOwner(const Catalog &catalog);
 
 	void BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<Expression>> &bound_defaults,
 	                      const SchemaCatalogEntry &schema);
@@ -858,7 +859,6 @@ private:
 
 	vector<CatalogSearchEntry> GetSearchPath(const Catalog &catalog, const Identifier &schema_name,
 	                                         bool default_schema_precedence = false);
-	vector<CatalogSearchEntry> GetBodySearchPath(const Catalog &catalog, const Identifier &schema_name);
 
 	BoundStatement BindSelectNode(SelectNode &statement, BoundStatement from_table);
 
