@@ -294,12 +294,16 @@ void CSVSniffer::DetectDateAndTimeStampFormats(CSVStateMachine &candidate, const
 	StrpTimeFormat::ParseResult result;
 	if (!format_candidate.initialized && !is_set_by_user) {
 		D_ASSERT(format_candidate.format.empty() && !format_candidate.had_match);
-		GenerateDateFormats(format_candidate, separator, sql_type.id());
+		date_t date;
 		bool parsed = false;
-		for (auto format : format_candidate.generated_formats) {
-			if (format->Parse(dummy_val, result, true)) {
-				parsed = true;
-				break;
+		if (sql_type.id() != LogicalTypeId::DATE || separator != "-" ||
+		    !FastDate(dummy_val.GetData(), dummy_val.GetSize(), date)) {
+			GenerateDateFormats(format_candidate, separator, sql_type.id());
+			for (auto format : format_candidate.generated_formats) {
+				if (format->Parse(dummy_val, result, true)) {
+					parsed = true;
+					break;
+				}
 			}
 		}
 		if (!parsed) {
