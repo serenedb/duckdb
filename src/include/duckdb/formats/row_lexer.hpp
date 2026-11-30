@@ -210,6 +210,8 @@ public:
 		return settle_length || dialect.quoting == RowQuoting::NONE;
 	}
 	void Start(RowCursor &cursor, idx_t begin, bool settled, bool check_arity = true) const;
+	void RestartShapes(RowCursor &cursor, idx_t stop, bool quotes, bool ever_quoted, idx_t empty_lines,
+	                   idx_t line_start, idx_t lines) const;
 	bool ScansQuotes() const;
 	bool ScanQuotes(RowQuoteScan &scan, const char *data, idx_t base, idx_t end, bool &end_quoted) const;
 	bool Feed(RowCursor &cursor, const char *data, idx_t base, idx_t end, bool last, RowFields *fields) const;

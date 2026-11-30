@@ -361,6 +361,20 @@ void RowLexer::Start(RowCursor &cursor, idx_t begin, bool settled, bool check_ar
 	cursor.check_arity = check_arity;
 }
 
+void RowLexer::RestartShapes(RowCursor &cursor, idx_t stop, bool quotes, bool ever_quoted, idx_t empty_lines,
+                             idx_t line_start, idx_t lines) const {
+	const bool ever_escaped = cursor.ever_escaped;
+	const bool unstrict = cursor.unstrict;
+	Start(cursor, stop, true, false);
+	cursor.quotes = quotes;
+	cursor.ever_quoted = ever_quoted;
+	cursor.ever_escaped = ever_escaped;
+	cursor.unstrict = unstrict;
+	cursor.empty_lines = empty_lines;
+	cursor.line_start = line_start;
+	cursor.lines = lines;
+}
+
 bool RowLexer::ScansQuotes() const {
 	return lean && dialect.quoting == RowQuoting::FIELD_START;
 }
@@ -574,16 +588,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 			quotes = run.quotes;
 			ever_quoted = run.ever_quoted;
 			if (run.shape_stop != DConstants::INVALID_INDEX) {
-				const bool ever_escaped = cursor.ever_escaped;
-				const bool unstrict = cursor.unstrict;
-				Start(cursor, run.shape_stop, true, false);
-				cursor.quotes = quotes;
-				cursor.ever_quoted = ever_quoted;
-				cursor.ever_escaped = ever_escaped;
-				cursor.unstrict = unstrict;
-				cursor.empty_lines = empty_lines;
-				cursor.line_start = line_start;
-				cursor.lines = lines;
+				RestartShapes(cursor, run.shape_stop, quotes, ever_quoted, empty_lines, line_start, lines);
 				return true;
 			}
 			cursor.first_row_end = run.first_row_end;
@@ -689,16 +694,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 				                   shapes->rows.push_back(count);
 				                   return shapes->rows.size() >= shapes->limit;
 			                   })) {
-				const bool ever_escaped = cursor.ever_escaped;
-				const bool unstrict = cursor.unstrict;
-				Start(cursor, line_start, true, false);
-				cursor.quotes = quotes;
-				cursor.ever_quoted = ever_quoted;
-				cursor.ever_escaped = ever_escaped;
-				cursor.unstrict = unstrict;
-				cursor.empty_lines = empty_lines;
-				cursor.line_start = line_start;
-				cursor.lines = lines;
+				RestartShapes(cursor, line_start, quotes, ever_quoted, empty_lines, line_start, lines);
 				return true;
 			}
 			const uint64_t last_bit = uint64_t(1) << (CSV_BLOCK_BYTES - 1);
@@ -1274,23 +1270,8 @@ bool RowLexer::FeedBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 				}
 				if (shapes->rows.size() >= shapes->limit) {
 					const bool carriage_end = (carriage & bit) != 0;
-					const idx_t stop = c.pos + at + 1;
-					const bool quotes = c.quotes;
-					const bool ever_quoted = c.ever_quoted;
-					const bool ever_escaped = c.ever_escaped;
-					const bool unstrict = c.unstrict;
-					const idx_t empty_lines = c.empty_lines;
-					const idx_t line_start = c.line_start;
-					const idx_t lines = c.lines;
-					Start(c, stop, true, false);
+					RestartShapes(c, c.pos + at + 1, c.quotes, c.ever_quoted, c.empty_lines, c.line_start, c.lines);
 					c.after_cr = carriage_end;
-					c.quotes = quotes;
-					c.ever_quoted = ever_quoted;
-					c.ever_escaped = ever_escaped;
-					c.unstrict = unstrict;
-					c.empty_lines = empty_lines;
-					c.line_start = line_start;
-					c.lines = lines;
 					cursor = c;
 					return true;
 				}
