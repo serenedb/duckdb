@@ -75,18 +75,22 @@ static optional_ptr<CatalogEntry> ContainingSchema(ClientContext &context, const
 	return parent.versions->GetVisible(catalog.GetCatalogTransaction(context).view);
 }
 
+static bool VisitHolders(const ObjectKind &kind, const Permissions &permissions, absl::FunctionRef<bool(idx_t)> visit) {
+	if (visit(permissions.owner)) {
+		return true;
+	}
+	if (permissions.UsesDefaultAcl()) {
+		return (kind.public_privileges & kind.privileges) != AclMode::NoRights && visit(ACL_ID_PUBLIC);
+	}
+	return absl::c_any_of(permissions.acl, [&](const AclItem &item) {
+		return (item.privs & kind.privileges) != AclMode::NoRights && visit(item.grantee);
+	});
+}
+
 static bool VisitSeers(const CatalogEntry &entry, absl::FunctionRef<bool(idx_t)> visit) {
 	const auto &kind = ObjectKindOf(entry.type);
 	const auto holders = [&](const Permissions &permissions) {
-		if (visit(permissions.owner)) {
-			return true;
-		}
-		if (permissions.UsesDefaultAcl()) {
-			return (kind.public_privileges & kind.privileges) != AclMode::NoRights && visit(ACL_ID_PUBLIC);
-		}
-		return absl::c_any_of(permissions.acl, [&](const AclItem &item) {
-			return (item.privs & kind.privileges) != AclMode::NoRights && visit(item.grantee);
-		});
+		return VisitHolders(kind, permissions, visit);
 	};
 	switch (entry.type) {
 	case CatalogType::SCHEMA_ENTRY:
@@ -240,18 +244,26 @@ bool PrivilegeCheck::Sees(ClientContext &context, const RoleAccess &role, const 
 	}
 	default: {
 		const auto &kind = ObjectKindOf(entry.type);
+		const auto seen = [&](idx_t seer) {
+			return seer == ACL_ID_PUBLIC || role.Uses(seer);
+		};
 		return (role.PredefinedRoleModes(kind.acl_class) & kind.privileges) != AclMode::NoRights ||
-		       VisitSeers(entry, [&](idx_t seer) { return seer == ACL_ID_PUBLIC || role.Uses(seer); });
+		       (target.of_overload ? VisitHolders(kind, target.permissions, seen) : VisitSeers(entry, seen));
 	}
 	}
 }
 
-bool CatalogEntryRetriever::Shows(CatalogEntry &entry) const {
+bool CatalogEntryRetriever::Shows(const CatalogEntry &entry) const {
 	return static_cast<bool>(Check<AclMode::See>(context, LookupRole(), entry));
 }
 
-bool CatalogEntryRetriever::Shows(CatalogEntry &entry, const SchemaView &schema) const {
+bool CatalogEntryRetriever::Shows(const CatalogEntry &entry, const SchemaView &schema) const {
 	return static_cast<bool>(Check<AclMode::See>(context, LookupRole(), PrivilegeTarget::In(entry, schema)));
+}
+
+bool CatalogEntryRetriever::ShowsOverload(const MacroCatalogEntry &macro, const MacroFunction &overload) const {
+	return macro.macros.size() == 1 ||
+	       static_cast<bool>(Check<AclMode::See>(context, LookupRole(), macro.OverloadTarget(overload)));
 }
 
 SchemaView CatalogEntryRetriever::View(const SchemaCatalogEntry &schema) const {

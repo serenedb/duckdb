@@ -35,7 +35,8 @@ optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, Routin
 	if (macro && !macro->internal && !every_overload) {
 		if (routine.has_func_args) {
 			auto found = absl::c_find_if(macro->macros, [&](const unique_ptr<MacroFunction> &candidate) {
-				return candidate->HasParameterTypes(routine.func_parameters);
+				return candidate->HasParameterTypes(routine.func_parameters) &&
+				       entry_retriever.ShowsOverload(*macro, *candidate);
 			});
 			if (found != macro->macros.end()) {
 				overload = found->get();
@@ -89,7 +90,7 @@ optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, Routin
 	}
 	for (auto &candidate : macro->macros) {
 		if (!overload || candidate.get() == overload.get()) {
-			Check(context, CheckAs(), {*macro, macro->OverloadPermissions(*candidate)}, use).Require(statement_naming);
+			Check(context, CheckAs(), macro->OverloadTarget(*candidate), use).Require(statement_naming);
 		}
 	}
 	return entry;

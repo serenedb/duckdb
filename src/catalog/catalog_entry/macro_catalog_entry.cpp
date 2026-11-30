@@ -48,6 +48,10 @@ const Permissions &MacroCatalogEntry::OverloadPermissions(const MacroFunction &o
 	return overload.permissions.owner ? overload.permissions : permissions;
 }
 
+PrivilegeTarget MacroCatalogEntry::OverloadTarget(const MacroFunction &overload) const {
+	return PrivilegeTarget::Overload(*this, OverloadPermissions(overload), OverloadOid(overload));
+}
+
 const Value &MacroCatalogEntry::OverloadComment(const MacroFunction &overload) const {
 	return overload.oid ? overload.comment : comment;
 }

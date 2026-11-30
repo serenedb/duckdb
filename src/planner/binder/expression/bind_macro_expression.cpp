@@ -1525,9 +1525,8 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 		binding_subquery_argument = binding_argument;
 	};
 	auto bind_result = MacroFunction::BindMacroFunction(
-	    binder, macro_func.macros, macro_func.name, macro_func.ParentCatalog().Compatibility(), function,
-	    positional_arguments, named_arguments, depth, lambda_bindings, can_bind_arguments ? this : nullptr,
-	    can_bind_arguments ? &bound_arguments : nullptr);
+	    binder, macro_func, function, positional_arguments, named_arguments, depth, lambda_bindings,
+	    can_bind_arguments ? this : nullptr, can_bind_arguments ? &bound_arguments : nullptr);
 	std::move(restore_binding_argument).Invoke();
 	if (!bind_result.error.empty()) {
 		throw BinderException(*expr, bind_result.error);
