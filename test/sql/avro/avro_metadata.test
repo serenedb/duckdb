@@ -1,0 +1,34 @@
+# name: test/sql/avro/avro_metadata.test
+# group: [avro]
+
+require avro
+
+query II
+from avro_metadata('data/avro/iceberg/snap-3776207205136740581-1-cf3d0be5-cf70-453d-ad8f-48fdc412e608.avro') where key = 'sequence-number';
+----
+sequence-number	1
+
+query II
+from avro_metadata('data/avro/iceberg/snap-3776207205136740581-1-cf3d0be5-cf70-453d-ad8f-48fdc412e608.avro') where key = 'avro.codec';
+----
+avro.codec	deflate
+
+query I
+from read_avro('data/avro/reader/binary_metadata.avro');
+----
+1
+
+statement error
+from avro_metadata('data/avro/reader/binary_metadata.avro');
+----
+Avro file "data/avro/reader/binary_metadata.avro" has a metadata value for "user.binary" that is not valid UTF-8
+
+query I
+from read_avro('data/avro/reader/binary_metadata_key.avro');
+----
+1
+
+statement error
+from avro_metadata('data/avro/reader/binary_metadata_key.avro');
+----
+Avro file "data/avro/reader/binary_metadata_key.avro" has a metadata key that is not valid UTF-8

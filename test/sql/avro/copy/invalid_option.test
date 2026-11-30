@@ -1,0 +1,24 @@
+# name: test/sql/avro/copy/invalid_option.test
+# group: [copy]
+
+require avro
+
+statement error
+COPY (
+	select 42 a
+) TO '{TEST_DIR}/test2.avro' (
+	NOT_RECOGNIZED,
+	ROOT_NAME 'test'
+);
+----
+Invalid Configuration Error: The following option(s) are not recognized: key: "not_recognized"
+
+statement error
+COPY (
+	select 42 a
+) TO '{TEST_DIR}/test3.avro' (
+	NOT_RECOGNIZED 'with_value',
+	ROOT_NAME 'test'
+);
+----
+Invalid Configuration Error: The following option(s) are not recognized: key: "not_recognized" with value: 'with_value'
