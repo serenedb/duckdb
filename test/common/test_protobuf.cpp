@@ -193,7 +193,8 @@ TEST_CASE("Protobuf fixed and packed values of every width are read", "[protobuf
 }
 
 TEST_CASE("Malformed Protobuf is refused within its bytes", "[protobuf]") {
-	REQUIRE(Error(std::string("\x08\xff\xff", 3), NextAndSkip) == "Invalid Protobuf: it ends early");
+	REQUIRE(Error(std::string("\x08\xff\xff", 3), NextAndSkip) ==
+	        "Invalid Protobuf: a value runs past the end of its bytes");
 	REQUIRE(Error(std::string("\x08") + std::string(11, '\xff'), NextAndSkip) ==
 	        "Invalid Protobuf: a varint is longer than ten bytes");
 	REQUIRE(Error(std::string("\x0b", 1), NextAndSkip) == "Invalid Protobuf: a field has an unknown wire type");
@@ -202,8 +203,10 @@ TEST_CASE("Malformed Protobuf is refused within its bytes", "[protobuf]") {
 	        "Invalid Protobuf: a field number is out of range");
 	REQUIRE(Error(std::string("\x0a\x05xy", 4), NextAndSkip) ==
 	        "Invalid Protobuf: a value is longer than the bytes left");
-	REQUIRE(Error(std::string("\x09\x01\x02", 3), NextAndSkip) == "Invalid Protobuf: it ends early");
-	REQUIRE(Error(std::string("\x0d\x01", 2), NextAndSkip) == "Invalid Protobuf: it ends early");
+	REQUIRE(Error(std::string("\x09\x01\x02", 3), NextAndSkip) ==
+	        "Invalid Protobuf: a value runs past the end of its bytes");
+	REQUIRE(Error(std::string("\x0d\x01", 2), NextAndSkip) ==
+	        "Invalid Protobuf: a value runs past the end of its bytes");
 	REQUIRE(Error(std::string("\x08\x01", 2), [](ProtobufReader &reader) {
 		        reader.Next();
 		        reader.ReadView();
@@ -217,7 +220,7 @@ TEST_CASE("Malformed Protobuf is refused within its bytes", "[protobuf]") {
 		        for (auto value : reader.ReadPackedUint64()) {
 			        (void)value;
 		        }
-	        }) == "Invalid Protobuf: it ends early");
+	        }) == "Invalid Protobuf: a value runs past the end of its bytes");
 	REQUIRE(Error(LengthDelimited(1, std::string(3, '\0')), [](ProtobufReader &reader) {
 		        reader.Next();
 		        uint64_t first = 1;

@@ -29,7 +29,7 @@ enum class ProtobufWireType : uint8_t { VARINT = 0, FIXED64 = 1, LENGTH_DELIMITE
 //! A message of Protocol Buffers' wire format, read field by field from bytes in memory
 class ProtobufReader {
 	struct Errors {
-		[[noreturn]] static void Throw(const char *what) {
+		[[noreturn]] [[gnu::noinline]] [[gnu::cold]] static void Throw(const char *what) {
 			ThrowProtobufError(what);
 		}
 	};

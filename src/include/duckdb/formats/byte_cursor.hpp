@@ -17,6 +17,14 @@
 
 namespace duckdb {
 
+//! An unsigned LEB128 varint at pos in a padded buffer, whose bytes after the value are readable: decoded without a
+//! bound, pos moved past it; false where it is longer than ten bytes
+[[gnu::always_inline]] inline bool TryReadPaddedVarint(const_data_ptr_t &pos, uint64_t &value) {
+	const auto size = EncodingUtil::TryDecodeUnsignedLEB128(pos, EncodingUtil::MaxLEB128Size<uint64_t>(), value);
+	pos += size;
+	return size != 0;
+}
+
 //! The bytes of a wire format in memory, read forward with every read checked against their end. A format's
 //! reader supplies ERRORS::Throw(const char *what), which reports a malformed value in that format's words; a read
 //! that needs more bytes than are left also marks the cursor as run out, which tells a reader that a value continues
@@ -46,7 +54,7 @@ public:
 
 	[[gnu::always_inline]] void Require(idx_t size) {
 		if (size > Remaining()) {
-			RunOut("it ends early");
+			RunOut("a value runs past the end of its bytes");
 		}
 	}
 
@@ -116,7 +124,7 @@ public:
 		const auto size = EncodingUtil::TryDecodeUnsignedLEB128(pos, UnsafeNumericCast<idx_t>(end - pos), value);
 		if (size == 0) {
 			ERRORS::Throw(UnsafeNumericCast<idx_t>(end - pos) < EncodingUtil::MaxLEB128Size<uint64_t>()
-			                  ? "it ends early"
+			                  ? "a value runs past the end of its bytes"
 			                  : "a varint is longer than ten bytes");
 		}
 		pos += size;
@@ -129,7 +137,7 @@ private:
 		const auto size = EncodingUtil::TryDecodeUnsignedLEB128(pos, Remaining(), value);
 		if (size == 0) {
 			if (Remaining() < EncodingUtil::MaxLEB128Size<uint64_t>()) {
-				RunOut("it ends early");
+				RunOut("a value runs past the end of its bytes");
 			}
 			ERRORS::Throw("a varint is longer than ten bytes");
 		}
