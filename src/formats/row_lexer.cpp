@@ -518,6 +518,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 			args.empty_lines = d.empty_lines;
 			args.field_start_quotes = d.quoting == RowQuoting::FIELD_START;
 			args.empty_space = d.empty_space;
+			args.physical_lines = d.physical_lines;
 			args.shapes = shapes;
 			args.emit_shape = EmitShape;
 			RowRunState run;
@@ -556,7 +557,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 					RunBlocks<false, false, false, false, true>(args, run);
 				}
 			} else {
-				const bool quotes_inline = d.duckdb && d.quote;
+				const bool quotes_inline = d.quote && (d.duckdb || !distinct_escape);
 				if (check_arity && track_fields && args.merge_lines && !distinct_escape) {
 					RunBlocks<EXTRACT, true>(quotes_inline, distinct_escape, args, run);
 				} else {
