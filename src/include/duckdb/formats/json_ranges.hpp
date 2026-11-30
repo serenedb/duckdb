@@ -46,7 +46,7 @@ inline idx_t JsonContainerEnd(const char *data, idx_t size) {
 	uint64_t escape_carry = 0;
 	uint64_t in_string = 0;
 	int64_t depth = 0;
-	idx_t found = size;
+	idx_t found = DConstants::INVALID_INDEX;
 	ScanJsonBlocks(data, size, escape_carry, in_string,
 	               [&](idx_t offset, const CsvVector &vector, uint64_t strings, uint64_t) {
 		               const uint64_t opens = (vector.Equal('{') | vector.Equal('[')) & ~strings;

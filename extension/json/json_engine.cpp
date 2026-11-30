@@ -42,41 +42,16 @@ const char *NextNewline(const char *ptr, idx_t size) {
 	return const_char_ptr_cast(memchr(ptr, '\n', size));
 }
 
-const char *NextJSONDefault(const char *ptr, const char *const end) {
-	if (*ptr == '{' || *ptr == '[') {
-		return ptr + JsonContainerEnd(ptr, NumericCast<idx_t>(end - ptr));
+idx_t JsonStringEnd(const char *data, idx_t size) {
+	idx_t pos = 1;
+	while (pos < size && data[pos] != '"') {
+		pos += data[pos] == '\\' ? 2 : 1;
 	}
-	idx_t parents = 0;
-	while (ptr != end) {
-		switch (*ptr++) {
-		case '{':
-		case '[':
-			parents++;
-			continue;
-		case '}':
-		case ']':
-			parents--;
-			break;
-		case '"':
-			while (ptr != end) {
-				auto string_char = *ptr++;
-				if (string_char == '"') {
-					break;
-				} else if (string_char == '\\') {
-					if (ptr != end) {
-						ptr++;
-					}
-				}
-			}
-			break;
-		default:
-			continue;
-		}
-		if (parents == 0) {
-			break;
-		}
-	}
-	return ptr;
+	return pos < size ? pos + 1 : DConstants::INVALID_INDEX;
+}
+
+idx_t JsonValueEnd(const char *data, idx_t size) {
+	return *data == '"' ? JsonStringEnd(data, size) : JsonContainerEnd(data, size);
 }
 
 const char *NextJSON(const char *ptr, idx_t size) {
@@ -84,9 +59,11 @@ const char *NextJSON(const char *ptr, idx_t size) {
 	switch (*ptr) {
 	case '{':
 	case '[':
-	case '"':
-		ptr = NextJSONDefault(ptr, end);
+	case '"': {
+		const auto value_end = JsonValueEnd(ptr, size);
+		ptr = value_end == DConstants::INVALID_INDEX ? end : ptr + value_end;
 		break;
+	}
 	default:
 		while (ptr != end) {
 			switch (*ptr++) {
@@ -104,44 +81,16 @@ const char *NextJSON(const char *ptr, idx_t size) {
 }
 
 bool SkipJSONValue(const char *data, idx_t size, idx_t &pos) {
-	const auto skip_string = [&]() {
-		pos++;
-		while (pos < size && data[pos] != '"') {
-			pos += data[pos] == '\\' ? 2 : 1;
-		}
-		if (pos >= size) {
-			return false;
-		}
-		pos++;
-		return true;
-	};
 	if (pos >= size) {
 		return false;
 	}
-	if (data[pos] == '"') {
-		return skip_string();
-	}
-	if (data[pos] == '{' || data[pos] == '[') {
-		idx_t depth = 0;
-		while (pos < size) {
-			const auto c = data[pos];
-			if (c == '"') {
-				if (!skip_string()) {
-					return false;
-				}
-				continue;
-			}
-			if (c == '{' || c == '[') {
-				depth++;
-			} else if (c == '}' || c == ']') {
-				if (--depth == 0) {
-					pos++;
-					return true;
-				}
-			}
-			pos++;
+	if (data[pos] == '"' || data[pos] == '{' || data[pos] == '[') {
+		const auto end = JsonValueEnd(data + pos, size - pos);
+		if (end == DConstants::INVALID_INDEX) {
+			return false;
 		}
-		return false;
+		pos += end;
+		return true;
 	}
 	while (pos < size && data[pos] != ',' && data[pos] != '}' && !StringUtil::CharacterIsSpace(data[pos])) {
 		pos++;
@@ -168,14 +117,13 @@ bool FindFeatureCollectionArray(const char *data, idx_t size, idx_t &features_of
 		if (data[pos] != '"') {
 			return false;
 		}
-		const auto key_start = ++pos;
-		while (pos < size && data[pos] != '"') {
-			pos += data[pos] == '\\' ? 2 : 1;
-		}
-		if (pos >= size) {
+		const auto key_end = JsonStringEnd(data + pos, size - pos);
+		if (key_end == DConstants::INVALID_INDEX) {
 			return false;
 		}
-		const auto key_size = pos++ - key_start;
+		const auto key_start = pos + 1;
+		const auto key_size = key_end - 2;
+		pos += key_end;
 		SkipWhitespace(data, pos, size);
 		if (pos >= size || data[pos] != ':') {
 			return false;
