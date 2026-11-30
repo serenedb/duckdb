@@ -24,25 +24,9 @@
 
 namespace duckdb {
 
-inline constexpr uint64_t VALUE_POWERS_OF_TEN[] = {1,
-                                                   10,
-                                                   100,
-                                                   1000,
-                                                   10000,
-                                                   100000,
-                                                   1000000,
-                                                   10000000,
-                                                   100000000,
-                                                   1000000000,
-                                                   10000000000,
-                                                   100000000000,
-                                                   1000000000000,
-                                                   10000000000000,
-                                                   100000000000000,
-                                                   1000000000000000,
-                                                   10000000000000000,
-                                                   100000000000000000,
-                                                   1000000000000000000};
+inline uint64_t PowerOfTen(idx_t exponent) {
+	return static_cast<uint64_t>(NumericHelper::POWERS_OF_TEN[exponent]);
+}
 
 inline bool DigitsAreValid(uint64_t chunk) {
 	const uint64_t high = chunk & 0xF0F0F0F0F0F0F0F0ULL;
@@ -229,7 +213,7 @@ struct SplitNumber {
 	if (split.dot && !ParseDigits(digits + split.integer_digits + 1, split.fraction_digits, limit, fraction)) {
 		return false;
 	}
-	out = integer * VALUE_POWERS_OF_TEN[split.fraction_digits] + fraction;
+	out = integer * PowerOfTen(split.fraction_digits) + fraction;
 	return true;
 }
 
@@ -245,7 +229,7 @@ template <class T>
 	if (!JoinedDigits(split, limit, joined)) {
 		return false;
 	}
-	const auto result = static_cast<int64_t>(joined * VALUE_POWERS_OF_TEN[scale - split.fraction_digits]);
+	const auto result = static_cast<int64_t>(joined * PowerOfTen(scale - split.fraction_digits));
 	out = static_cast<T>(split.negative ? -result : result);
 	return true;
 }
