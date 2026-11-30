@@ -11,6 +11,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/encoding_util.hpp"
+#include "duckdb/formats/byte_cursor.hpp"
 #include "duckdb/common/typedefs.hpp"
 
 #include <cstring>
@@ -27,16 +28,22 @@ enum class ProtobufWireType : uint8_t { VARINT = 0, FIXED64 = 1, LENGTH_DELIMITE
 
 //! A message of Protocol Buffers' wire format, read field by field from bytes in memory
 class ProtobufReader {
+	struct Errors {
+		[[noreturn]] static void Throw(const char *what) {
+			ThrowProtobufError(what);
+		}
+	};
+
 public:
 	ProtobufReader() = default;
-	ProtobufReader(const char *data, idx_t size) : pos(data), end(data + size) {
+	ProtobufReader(const char *data, idx_t size) : cursor(const_data_ptr_cast(data), size) {
 	}
 	explicit ProtobufReader(std::string_view data) : ProtobufReader(data.data(), data.size()) {
 	}
 
 	//! Moves to the next field; false after the last
 	bool Next() {
-		if (pos == end) {
+		if (cursor.AtEnd()) {
 			return false;
 		}
 		const auto key = ReadVarint();
@@ -77,7 +84,7 @@ public:
 	void Skip() {
 		switch (wire_type) {
 		case ProtobufWireType::VARINT:
-			ReadVarint();
+			cursor.SkipVarint();
 			return;
 		case ProtobufWireType::FIXED64:
 			Advance(8);
@@ -205,13 +212,9 @@ public:
 	};
 
 	static uint64_t DecodeVarint(const char *&pos, const char *end) {
-		uint64_t value;
-		const auto size =
-		    EncodingUtil::TryDecodeUnsignedLEB128(const_data_ptr_cast(pos), UnsafeNumericCast<idx_t>(end - pos), value);
-		if (size == 0) {
-			ThrowProtobufError("a varint is truncated or longer than ten bytes");
-		}
-		pos += size;
+		auto at = const_data_ptr_cast(pos);
+		const auto value = ByteCursor<Errors>::DecodeVarint(at, const_data_ptr_cast(end));
+		pos = const_char_ptr_cast(at);
 		return value;
 	}
 	static uint32_t DecodeUint32(const char *&pos, const char *end) {
@@ -266,33 +269,20 @@ private:
 	}
 
 	void Advance(idx_t size) {
-		if (UnsafeNumericCast<idx_t>(end - pos) < size) {
-			ThrowProtobufError("a value ends past its message");
-		}
-		pos += size;
+		cursor.Advance(size);
 	}
 
 	template <class T>
 	T Load() {
-		const auto at = pos;
-		Advance(sizeof(T));
-		T value;
-		memcpy(&value, at, sizeof(T));
-		return value;
+		return cursor.ReadFixed<T>();
 	}
 
 	uint64_t ReadVarint() {
-		return DecodeVarint(pos, end);
+		return cursor.ReadVarint();
 	}
 
 	std::string_view ReadLengthDelimited() {
-		const auto size = ReadVarint();
-		if (size > UnsafeNumericCast<uint64_t>(end - pos)) {
-			ThrowProtobufError("a length-delimited value ends past its message");
-		}
-		std::string_view result(pos, size);
-		pos += size;
-		return result;
+		return cursor.ReadBytes(cursor.ReadVarint());
 	}
 
 	template <class T, T (*DECODE)(const char *&, const char *)>
@@ -310,8 +300,7 @@ private:
 		return Packed<T, DecodeFixed<T>>(bytes.data(), bytes.data() + bytes.size());
 	}
 
-	const char *pos = nullptr;
-	const char *end = nullptr;
+	ByteCursor<Errors> cursor;
 	uint32_t tag = 0;
 	ProtobufWireType wire_type = ProtobufWireType::VARINT;
 };

@@ -32,7 +32,7 @@ Invalid Thrift: a varint is longer than ten bytes
 statement error
 SELECT * FROM '{DATA_DIR}/parquet-testing/broken/footer_negative_string_size.parquet'
 ----
-Invalid Thrift: a string is longer than the bytes left
+Invalid Thrift: a value is longer than the bytes left
 
 statement error
 SELECT * FROM '{DATA_DIR}/parquet-testing/broken/footer_negative_list_size.parquet'

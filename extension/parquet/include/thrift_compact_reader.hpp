@@ -9,9 +9,7 @@
 #pragma once
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/numeric_utils.hpp"
-#include "duckdb/common/serializer/encoding_util.hpp"
-#include "duckdb/common/typedefs.hpp"
+#include "duckdb/formats/byte_cursor.hpp"
 
 #include <cstring>
 #include <string>
@@ -22,6 +20,12 @@ namespace duckdb {
 //! Thrift's compact protocol read from bytes in memory, without virtual calls: the parquet structs are decoded by
 //! parquet_thrift_view.cpp, which third_party/parquet/generate_reader.py writes from parquet.thrift
 class ThriftCompactReader {
+	struct Errors {
+		[[noreturn]] static void Throw(const char *what) {
+			ThriftCompactReader::Throw(what);
+		}
+	};
+
 public:
 	enum Type : uint8_t {
 		STOP = 0x00,
@@ -51,16 +55,16 @@ public:
 
 	static constexpr idx_t MAX_DEPTH = 64;
 
-	ThriftCompactReader(const_data_ptr_t data, idx_t size) : start(data), pos(data), end(data + size) {
+	ThriftCompactReader(const_data_ptr_t data, idx_t size) : cursor(data, size) {
 	}
 
 	idx_t Position() const {
-		return UnsafeNumericCast<idx_t>(pos - start);
+		return cursor.Position();
 	}
 
 	//! Whether a read failed for lack of bytes, as it does where a value continues past them
 	bool RanOut() const {
-		return ran_out;
+		return cursor.RanOut();
 	}
 
 	void BeginStruct() {
@@ -100,10 +104,7 @@ public:
 		if (size == 15) {
 			size = ReadVarint();
 		}
-		if (size > Remaining()) {
-			RunOut("a list claims more elements than its bytes hold");
-		}
-		list.size = UnsafeNumericCast<uint32_t>(size);
+		list.size = UnsafeNumericCast<uint32_t>(cursor.CheckCount(size));
 		return list;
 	}
 
@@ -128,21 +129,11 @@ public:
 	}
 
 	double ReadDouble() {
-		Require(sizeof(double));
-		double value;
-		memcpy(&value, pos, sizeof(value));
-		pos += sizeof(value);
-		return value;
+		return cursor.ReadFixed<double>();
 	}
 
 	[[gnu::always_inline]] std::string_view ReadBinaryView() {
-		const auto size = ReadVarint();
-		if (size > Remaining()) {
-			RunOut("a string is longer than the bytes left");
-		}
-		std::string_view result(const_char_ptr_cast(pos), size);
-		pos += size;
-		return result;
+		return cursor.ReadBytes(ReadVarint());
 	}
 
 	//! Skips a value of a type, as a reader does with the fields it does not know
@@ -157,11 +148,10 @@ public:
 		case I16:
 		case I32:
 		case I64:
-			ReadVarint();
+			cursor.SkipVarint();
 			return;
 		case DOUBLE:
-			Require(sizeof(double));
-			pos += sizeof(double);
+			cursor.Advance(sizeof(double));
 			return;
 		case BINARY:
 			ReadBinaryView();
@@ -180,9 +170,7 @@ public:
 				return;
 			}
 			const auto types = ReadByte();
-			if (size > Remaining()) {
-				RunOut("a map claims more entries than its bytes hold");
-			}
+			cursor.CheckCount(size);
 			for (uint64_t i = 0; i < size; i++) {
 				SkipElement(types >> 4);
 				SkipElement(types & 0x0f);
@@ -230,48 +218,16 @@ private:
 		Skip(type);
 	}
 
-	[[gnu::always_inline]] idx_t Remaining() const {
-		return UnsafeNumericCast<idx_t>(end - pos);
-	}
-
-	[[gnu::always_inline]] void Require(idx_t size) {
-		if (size > Remaining()) {
-			RunOut("it ends early");
-		}
-	}
-
-	[[noreturn]] [[gnu::noinline]] [[gnu::cold]] void RunOut(const char *what) {
-		ran_out = true;
-		Throw(what);
-	}
-
 	[[gnu::always_inline]] uint8_t ReadByte() {
-		Require(1);
-		return *pos++;
+		return cursor.ReadByte();
 	}
 
 	[[gnu::always_inline]] uint64_t ReadVarint() {
-		Require(1);
-		if (!(*pos & 0x80)) {
-			return *pos++;
-		}
-		uint64_t result;
-		const auto size = EncodingUtil::TryDecodeUnsignedLEB128(pos, Remaining(), result);
-		if (size == 0) {
-			if (Remaining() < EncodingUtil::MaxLEB128Size<uint64_t>()) {
-				RunOut("it ends early");
-			}
-			Throw("a varint is longer than ten bytes");
-		}
-		pos += size;
-		return result;
+		return cursor.ReadVarint();
 	}
 
-	const_data_ptr_t start;
-	const_data_ptr_t pos;
-	const_data_ptr_t end;
+	ByteCursor<Errors> cursor;
 	idx_t depth = 0;
-	bool ran_out = false;
 };
 
 } // namespace duckdb
