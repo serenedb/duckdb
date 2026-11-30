@@ -3,7 +3,6 @@
 #include "duckdb/formats/copy_file_writer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
-#include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
@@ -83,21 +82,6 @@ CSVWriter::CSVWriter(CSVReaderOptions &options_p, CopyFileWriter &copy_file_p, b
 	}
 }
 
-CSVWriter::CSVWriter(CSVReaderOptions &options_p, FileSystem &fs, const string &file_path,
-                     FileCompressionType compression, QueryContext context, bool shared)
-    : options(options_p), writer_options(options.dialect_options.state_machine_options.delimiter.GetValue(),
-                                         options.dialect_options.state_machine_options.quote.GetValue(),
-                                         options.write_newline, GetWriteCommentChar(options)),
-      file_writer(make_uniq<BufferedFileWriter>(fs, file_path,
-                                                FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
-                                                    FileLockType::WRITE_LOCK | std::move(compression),
-                                                context)),
-      write_stream(file_writer.get()), should_initialize(true), shared(shared) {
-	if (!shared) {
-		global_write_state = make_uniq<CSVWriterState>();
-	}
-}
-
 CSVWriter::~CSVWriter() = default;
 
 void CSVWriter::Initialize(bool force) {
@@ -153,7 +137,6 @@ void CSVWriter::WriteRawString(const string &raw_string) {
 		copy_file->WriteFrame(const_data_ptr_cast(raw_string.c_str()), raw_string.size());
 		return;
 	}
-	bytes_written += raw_string.size();
 	write_stream->WriteData(const_data_ptr_cast(raw_string.c_str()), raw_string.size());
 }
 
@@ -205,19 +188,6 @@ void CSVWriter::Reset(optional_ptr<CSVWriterState> local_state) {
 	}
 }
 
-void CSVWriter::Close() {
-	if (shared) {
-		lock_guard<mutex> flock(lock);
-		if (file_writer) {
-			file_writer->Close();
-		}
-	} else {
-		if (file_writer) {
-			file_writer->Close();
-		}
-	}
-}
-
 void CSVWriter::FlushInternal(CSVWriterState &local_state) {
 	if (!local_state.written_anything) {
 		return;
@@ -235,12 +205,10 @@ void CSVWriter::FlushInternal(CSVWriterState &local_state) {
 	}
 
 	if (written_anything && writer_options.newline_writing_mode == CSVNewLineMode::WRITE_BEFORE) {
-		bytes_written += writer_options.newline.size();
 		write_stream->WriteData(const_data_ptr_cast(writer_options.newline.c_str()), writer_options.newline.size());
 	}
 
 	written_anything = true;
-	bytes_written += local_state.stream->GetPosition();
 	write_stream->WriteData(local_state.stream->GetData(), local_state.stream->GetPosition());
 
 	local_state.Reset();
@@ -252,30 +220,6 @@ void CSVWriter::ResetInternal(optional_ptr<CSVWriterState> local_state) {
 	}
 
 	written_anything = false;
-	bytes_written = 0;
-}
-
-idx_t CSVWriter::BytesWritten() {
-	if (shared) {
-		lock_guard<mutex> flock(lock);
-		return bytes_written;
-	}
-	return bytes_written;
-}
-
-static idx_t GetFileSize(unique_ptr<BufferedFileWriter> &file_writer, idx_t &bytes_written) {
-	if (file_writer) {
-		return file_writer->GetFileSize();
-	}
-	return bytes_written;
-}
-
-idx_t CSVWriter::FileSize() {
-	if (shared) {
-		lock_guard<mutex> flock(lock);
-		return GetFileSize(file_writer, bytes_written);
-	}
-	return GetFileSize(file_writer, bytes_written);
 }
 
 } // namespace duckdb
