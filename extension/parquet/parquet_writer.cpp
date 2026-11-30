@@ -46,17 +46,8 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_geometry.hpp"
 #include "parquet_statistics.hpp"
-#include "thrift/TBase.h"
-#include "thrift/protocol/TCompactProtocol.h"
-#include "thrift/protocol/TProtocol.h"
-#include "thrift/protocol/TVirtualProtocol.h"
-#include "thrift/transport/TTransport.h"
 
 namespace duckdb {
-
-using namespace duckdb_apache::thrift;            // NOLINT
-using namespace duckdb_apache::thrift::protocol;  // NOLINT
-using namespace duckdb_apache::thrift::transport; // NOLINT
 
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::ConvertedType;
@@ -68,27 +59,21 @@ using duckdb_parquet::PageType;
 using ParquetRowGroup = duckdb_parquet::RowGroup;
 using duckdb_parquet::Type;
 
-class MyTransport : public TTransport {
+class ParquetStringWriteBuffer : public AsyncWriteBuffer {
 public:
-	explicit MyTransport(WriteStream &serializer) : serializer(serializer) {
+	explicit ParquetStringWriteBuffer(string bytes_p) : bytes(std::move(bytes_p)) {
 	}
 
-	bool isOpen() const override {
-		return true;
+	data_ptr_t Ptr() override {
+		return data_ptr_cast(bytes.data());
 	}
 
-	void open() override {
-	}
-
-	void close() override {
-	}
-
-	void write_virt(const uint8_t *buf, uint32_t len) override {
-		serializer.WriteData(const_data_ptr_cast(buf), len);
+	idx_t Size() const override {
+		return bytes.size();
 	}
 
 private:
-	WriteStream &serializer;
+	string bytes;
 };
 
 class ParquetPreparedWriteBuffer : public AsyncWriteBuffer {
@@ -385,48 +370,34 @@ void ParquetWriter::SetSchemaProperties(const LogicalType &duckdb_type, duckdb_p
 	}
 }
 
-uint32_t ParquetWriter::Write(const duckdb_apache::thrift::TBase &object) {
-	if (options.encryption_config) {
-		return ParquetCrypto::Write(object, *protocol, options.encryption_config->GetFooterKey(), *encryption_util);
-	} else {
-		return object.write(protocol.get());
-	}
-}
-
 uint32_t ParquetWriter::WriteData(const const_data_ptr_t buffer, const uint32_t buffer_size) {
 	if (options.encryption_config) {
-		return ParquetCrypto::WriteData(*protocol, buffer, buffer_size, options.encryption_config->GetFooterKey(),
+		return ParquetCrypto::WriteData(*writer, buffer, buffer_size, options.encryption_config->GetFooterKey(),
 		                                *encryption_util);
-	} else {
-		protocol->getTransport()->write(buffer, buffer_size);
-		return buffer_size;
 	}
+	writer->WriteData(buffer, buffer_size);
+	return buffer_size;
 }
 
-unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareWrite(const duckdb_apache::thrift::TBase &object) {
-	auto stream = make_uniq<MemoryStream>(BufferAllocator::Get(context));
-	TCompactProtocolFactoryT<MyTransport> tproto_factory;
-	auto stream_protocol = tproto_factory.getProtocol(duckdb_base_std::make_shared<MyTransport>(*stream));
-	if (options.encryption_config) {
-		ParquetCrypto::Write(object, *stream_protocol, options.encryption_config->GetFooterKey(), *encryption_util);
-	} else {
-		object.write(stream_protocol.get());
+unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareWriteBytes(string bytes) {
+	if (!options.encryption_config) {
+		return make_uniq<ParquetStringWriteBuffer>(std::move(bytes));
 	}
-	return make_uniq<ParquetPreparedWriteBuffer>(std::move(stream));
+	return PrepareEncrypted(const_data_ptr_cast(bytes.data()), bytes.size());
 }
 
 unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareWriteData(unique_ptr<AsyncWriteBuffer> buffer) {
 	if (!options.encryption_config) {
 		return buffer;
 	}
+	return PrepareEncrypted(buffer->Ptr(), buffer->Size());
+}
 
-	auto required_capacity =
-	    buffer->Size() + ParquetCrypto::LENGTH_BYTES + ParquetCrypto::NONCE_BYTES + ParquetCrypto::TAG_BYTES;
+unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareEncrypted(const_data_ptr_t data, idx_t size) {
+	auto required_capacity = size + ParquetCrypto::LENGTH_BYTES + ParquetCrypto::NONCE_BYTES + ParquetCrypto::TAG_BYTES;
 	auto stream = make_uniq<MemoryStream>(BufferAllocator::Get(context), NextPowerOfTwo(required_capacity));
-	TCompactProtocolFactoryT<MyTransport> tproto_factory;
-	auto stream_protocol = tproto_factory.getProtocol(duckdb_base_std::make_shared<MyTransport>(*stream));
-	ParquetCrypto::WriteData(*stream_protocol, buffer->Ptr(), NumericCast<uint32_t>(buffer->Size()),
-	                         options.encryption_config->GetFooterKey(), *encryption_util);
+	ParquetCrypto::WriteData(*stream, data, NumericCast<uint32_t>(size), options.encryption_config->GetFooterKey(),
+	                         *encryption_util);
 	return make_uniq<ParquetPreparedWriteBuffer>(std::move(stream));
 }
 
@@ -532,9 +503,6 @@ ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWrit
 		// parquet files start with the string "PAR1"
 		writer->WriteData(const_data_ptr_cast("PAR1"), 4);
 	}
-
-	TCompactProtocolFactoryT<MyTransport> tproto_factory;
-	protocol = tproto_factory.getProtocol(duckdb_base_std::make_shared<MyTransport>(*writer));
 
 	file_meta_data.num_rows = 0;
 	file_meta_data.version = UnsafeNumericCast<int32_t>(options.parquet_version);
@@ -1451,7 +1419,8 @@ void ParquetWriter::Finalize() {
 		duckdb_parquet::EncryptionAlgorithm alg;
 		alg.__set_AES_GCM_V1(aes_gcm_v1);
 		crypto_metadata.__set_encryption_algorithm(alg);
-		crypto_metadata.write(protocol.get());
+		const auto bytes = ThriftSerialize(crypto_metadata);
+		writer->WriteData(const_data_ptr_cast(bytes.data()), bytes.size());
 	}
 
 	// Add geoparquet metadata to the file metadata

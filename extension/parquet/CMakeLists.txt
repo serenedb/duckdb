@@ -6,7 +6,7 @@ project(ParquetExtension)
 # directory-wide definition
 set_extension_version_sources(parquet parquet_extension.cpp)
 
-include_directories(include ../../third_party/parquet ../../third_party/thrift)
+include_directories(include ../../third_party/parquet)
 
 add_subdirectory(decoder)
 add_subdirectory(reader)
@@ -35,14 +35,10 @@ set(PARQUET_EXTENSION_FILES
     zstd_file_system.cpp)
 
 if(NOT CLANG_TIDY)
-  # parquet/thrift
+  # parquet
   set(PARQUET_EXTENSION_FILES
-      ${PARQUET_EXTENSION_FILES}
-      ../../third_party/parquet/parquet_types.cpp
-      ../../third_party/parquet/parquet_thrift_view.cpp
-      ../../third_party/thrift/thrift/protocol/TProtocol.cpp
-      ../../third_party/thrift/thrift/transport/TTransportException.cpp
-      ../../third_party/thrift/thrift/transport/TBufferTransports.cpp)
+      ${PARQUET_EXTENSION_FILES} ../../third_party/parquet/parquet_types.cpp
+      ../../third_party/parquet/parquet_thrift_view.cpp)
 endif()
 
 build_extension_library(parquet ${PARQUET_EXTENSION_FILES})

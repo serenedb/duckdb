@@ -22,24 +22,18 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 namespace duckdb_parquet {
-class ColumnChunk;
-class ColumnMetaData;
-class FileMetaData;
-class SchemaElement;
-class Statistics;
+struct ColumnChunk;
+struct ColumnMetaData;
+struct FileMetaData;
+struct SchemaElement;
+struct Statistics;
 } // namespace duckdb_parquet
 
 namespace duckdb {
 class Allocator;
 class TableFilter;
+class ThriftFileTransport;
 enum class LogicalTypeId : uint8_t;
 
 struct LogicalType;
@@ -77,7 +71,7 @@ struct ParquetStatisticsUtils {
 
 	static bool BloomFilterExcludes(const TableFilter &filter,
 	                                const duckdb_parquet_view::ColumnMetaData &column_meta_data,
-	                                duckdb_apache::thrift::protocol::TProtocol &file_proto, Allocator &allocator,
+	                                ThriftFileTransport &transport, Allocator &allocator,
 	                                const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy);
 
 	static unique_ptr<BaseStatistics> CreateNumericStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,

@@ -26,7 +26,7 @@
 #include "duckdb/storage/statistics/geometry_stats.hpp"
 
 namespace duckdb_parquet {
-class FileMetaData;
+struct FileMetaData;
 } // namespace duckdb_parquet
 
 namespace duckdb {

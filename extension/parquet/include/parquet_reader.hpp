@@ -55,23 +55,16 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "parquet_column_schema.hpp"
-#include "thrift/protocol/TProtocol.h"
 #include "reader/string_column_reader.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-} // namespace thrift
-} // namespace duckdb_apache
-
 namespace duckdb_parquet {
-class EncryptionAlgorithm;
-class FileMetaData;
-class RowGroup;
-class SchemaElement;
+struct EncryptionAlgorithm;
+struct FileMetaData;
+struct RowGroup;
+struct SchemaElement;
 
 namespace format {
-class FileMetaData;
+struct FileMetaData;
 }
 } // namespace duckdb_parquet
 
@@ -217,7 +210,7 @@ public:
 	idx_t chunk_row_base = 0;
 	shared_ptr<CachingFileHandle> file_handle;
 	vector<unique_ptr<ColumnReader>> column_readers;
-	duckdb_base_std::unique_ptr<duckdb_apache::thrift::protocol::TProtocol> thrift_file_proto;
+	unique_ptr<ThriftFileTransport> transport;
 
 	//! Set while resuming payload-column decode after the filter-column I/O blocked (vs a fresh row-group pass)
 	bool resuming_payload = false;
@@ -419,13 +412,11 @@ public:
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
 		return interval_bloom_filter_version;
 	}
-	string static GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm);
 
-	AllocatedData ReadEncrypted(TProtocol &iprot, CryptoMetaData &aad_crypto_metadata) const;
-	uint32_t ReadData(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
-	                  const uint32_t buffer_size) const;
-	uint32_t ReadDataEncrypted(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
-	                           const uint32_t buffer_size, CryptoMetaData &aad_crypto_metadata) const;
+	AllocatedData ReadEncrypted(ThriftFileTransport &transport, CryptoMetaData &aad_crypto_metadata) const;
+	uint32_t ReadData(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size) const;
+	uint32_t ReadDataEncrypted(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size,
+	                           CryptoMetaData &aad_crypto_metadata) const;
 
 	unique_ptr<BaseStatistics> ReadStatistics(const Identifier &name);
 

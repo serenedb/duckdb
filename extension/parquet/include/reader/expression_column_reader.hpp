@@ -20,15 +20,8 @@
 #include "duckdb/planner/expression.hpp"
 #include "parquet_column_schema.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 namespace duckdb_parquet {
-class ColumnChunk;
+struct ColumnChunk;
 } // namespace duckdb_parquet
 
 namespace duckdb {
@@ -58,7 +51,7 @@ public:
 
 public:
 	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
-	                    TProtocol &protocol_p) override;
+	                    ThriftFileTransport &transport_p) override;
 
 	idx_t Read(ColumnReaderInput &input, Vector &result) override;
 	unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const ArenaSpan<ColumnChunk> &columns) override;

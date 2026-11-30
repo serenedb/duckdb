@@ -18,7 +18,7 @@
 namespace duckdb {
 
 //! Thrift's compact protocol read from bytes in memory, without virtual calls: the parquet structs are decoded by
-//! parquet_thrift_view.cpp, which third_party/parquet/generate_reader.py writes from parquet.thrift
+//! parquet_thrift_view.cpp, which third_party/parquet/generate.py writes from parquet.thrift
 class ThriftCompactReader {
 	struct Errors {
 		[[noreturn]] [[gnu::noinline]] [[gnu::cold]] static void Throw(const char *what) {
@@ -106,10 +106,6 @@ public:
 		}
 		list.size = UnsafeNumericCast<uint32_t>(cursor.CheckCount(size));
 		return list;
-	}
-
-	[[gnu::always_inline]] bool ReadListBool() {
-		return ReadByte() == BOOLEAN_TRUE;
 	}
 
 	[[gnu::always_inline]] int8_t ReadI8() {
