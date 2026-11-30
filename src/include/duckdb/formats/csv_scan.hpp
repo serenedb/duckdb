@@ -298,6 +298,7 @@ private:
 	bool used_unstrictness = false;
 	idx_t range = 0;
 	std::span<const int64_t> lookup_offsets;
+	unique_ptr<RowLookup> row_lookup;
 	vector<idx_t> lookup_rows;
 	vector<CsvLookupRun> lookup_runs;
 	vector<vector<CsvRowError>> value_errors;

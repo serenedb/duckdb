@@ -220,6 +220,7 @@ private:
 	const char *cursor = nullptr;
 	const char *block_end = nullptr;
 	shared_ptr<RowBytes> block_bytes;
+	unique_ptr<RowLookup> row_lookup;
 	vector<shared_ptr<RowBytes>> pins;
 	vector<shared_ptr<RowBytes>> pool;
 	vector<AvroTarget> targets;

@@ -1414,7 +1414,10 @@ idx_t AvroReader::Lookup(std::span<const int64_t> rows, std::span<idx_t> survivo
 	D_ASSERT(global.columns.file_row_number == DConstants::INVALID_INDEX);
 	output.Reset();
 	pins.clear();
-	RowLookup lookup(*global.ranges);
+	if (!row_lookup) {
+		row_lookup = make_uniq<RowLookup>(*global.ranges);
+	}
+	auto &lookup = *row_lookup;
 	constexpr idx_t record_mask = (idx_t(1) << RECORD_INDEX_BITS) - 1;
 	idx_t current = DConstants::INVALID_INDEX;
 	idx_t records = 0;

@@ -33,6 +33,7 @@ namespace duckdb {
 namespace {
 
 constexpr idx_t LOOKUP_BYTES = 1 << 13;
+constexpr idx_t PROBE_BYTES = 1 << 8;
 constexpr idx_t RANGE_MIN = 1 << 20;
 constexpr idx_t RANGE_MAX = 1 << 23;
 constexpr idx_t QUOTED_RANGE_MAX = 1 << 21;
@@ -784,7 +785,10 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 
 idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivors, DataChunk &output) {
 	D_ASSERT(offsets.size() <= STANDARD_VECTOR_SIZE);
-	RowLookup lookup(*global.ranges);
+	if (!row_lookup) {
+		row_lookup = make_uniq<RowLookup>(*global.ranges);
+	}
+	auto &lookup = *row_lookup;
 	fields.Clear();
 	lookup_offsets = offsets;
 	lookup_rows.clear();
@@ -817,11 +821,20 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivo
 		lexer.Start(probe, position, true, false);
 		probe.file_start = file_start;
 		probe.after_cr = after_cr;
+		idx_t probe_bytes = PROBE_BYTES;
 		const idx_t stop = lookup.ReadUntil(LOOKUP_BYTES, [&]() {
 			const idx_t arena_end = lookup.End();
-			lexer.Feed(probe, lookup.bytes->data, lookup.bytes->offset, arena_end, lookup.Eof(), nullptr);
-			if (probe.first_term == DConstants::INVALID_INDEX) {
-				return optional_idx();
+			while (true) {
+				const idx_t feed_end = MinValue(arena_end, position + probe_bytes);
+				const bool last = feed_end == arena_end && lookup.Eof();
+				lexer.Feed(probe, lookup.bytes->data, lookup.bytes->offset, feed_end, last, nullptr);
+				if (probe.first_term != DConstants::INVALID_INDEX) {
+					break;
+				}
+				if (feed_end == arena_end) {
+					return optional_idx();
+				}
+				probe_bytes *= 2;
 			}
 			idx_t end = probe.first_term + 1;
 			if (grammar.carry_on_newline && *lookup.At(probe.first_term) == '\r' && end < arena_end &&

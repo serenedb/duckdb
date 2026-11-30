@@ -1942,7 +1942,7 @@ TEST_CASE("A range failure keeps the earliest failing record and names its line 
 
 TEST_CASE("A row lookup reads later rows into a new segment and keeps a row it continues in one piece", "[csv]") {
 	string data;
-	for (idx_t i = 0; i < 4096; i++) {
+	for (idx_t i = 0; data.size() < 3 * RowLookup::SEGMENT_BYTES; i++) {
 		data += "row" + std::to_string(i) + ",value" + std::to_string(i) + "\n";
 	}
 	RowLexer lexer(RowDialect::PostgresCsv(',', '"', '"'), 2, 1 << 20, true);
