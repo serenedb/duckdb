@@ -58,6 +58,11 @@ public:
 		return UnsafeNumericCast<idx_t>(pos - start);
 	}
 
+	//! Whether a read failed for lack of bytes, as it does where a value continues past them
+	bool RanOut() const {
+		return ran_out;
+	}
+
 	void BeginStruct() {
 		if (depth == MAX_DEPTH) {
 			Throw("structs nest too deeply");
@@ -96,7 +101,7 @@ public:
 			size = ReadVarint();
 		}
 		if (size > Remaining()) {
-			Throw("a list claims more elements than its bytes hold");
+			RunOut("a list claims more elements than its bytes hold");
 		}
 		list.size = UnsafeNumericCast<uint32_t>(size);
 		return list;
@@ -133,7 +138,7 @@ public:
 	[[gnu::always_inline]] std::string_view ReadBinaryView() {
 		const auto size = ReadVarint();
 		if (size > Remaining()) {
-			Throw("a string is longer than the bytes left");
+			RunOut("a string is longer than the bytes left");
 		}
 		std::string_view result(const_char_ptr_cast(pos), size);
 		pos += size;
@@ -181,7 +186,7 @@ public:
 			}
 			const auto types = ReadByte();
 			if (size > Remaining()) {
-				Throw("a map claims more entries than its bytes hold");
+				RunOut("a map claims more entries than its bytes hold");
 			}
 			for (uint64_t i = 0; i < size; i++) {
 				SkipElement(types >> 4);
@@ -234,10 +239,15 @@ private:
 		return UnsafeNumericCast<idx_t>(end - pos);
 	}
 
-	[[gnu::always_inline]] void Require(idx_t size) const {
+	[[gnu::always_inline]] void Require(idx_t size) {
 		if (size > Remaining()) {
-			Throw("it ends early");
+			RunOut("it ends early");
 		}
+	}
+
+	[[noreturn]] [[gnu::noinline]] [[gnu::cold]] void RunOut(const char *what) {
+		ran_out = true;
+		Throw(what);
 	}
 
 	[[gnu::always_inline]] uint8_t ReadByte() {
@@ -253,8 +263,10 @@ private:
 		uint64_t result;
 		const auto size = EncodingUtil::TryDecodeUnsignedLEB128(pos, Remaining(), result);
 		if (size == 0) {
-			Throw(Remaining() < EncodingUtil::MaxLEB128Size<uint64_t>() ? "it ends early"
-			                                                            : "a varint is longer than ten bytes");
+			if (Remaining() < EncodingUtil::MaxLEB128Size<uint64_t>()) {
+				RunOut("it ends early");
+			}
+			Throw("a varint is longer than ten bytes");
 		}
 		pos += size;
 		return result;
@@ -264,6 +276,7 @@ private:
 	const_data_ptr_t pos;
 	const_data_ptr_t end;
 	idx_t depth = 0;
+	bool ran_out = false;
 };
 
 } // namespace duckdb

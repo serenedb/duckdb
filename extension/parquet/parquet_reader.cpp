@@ -1406,10 +1406,6 @@ string ParquetReader::GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAl
 	}
 }
 
-uint32_t ParquetReader::Read(duckdb_apache::thrift::TBase &object, TProtocol &iprot) const {
-	return object.read(&iprot);
-}
-
 uint32_t ParquetReader::ReadEncrypted(duckdb_apache::thrift::TBase &object, TProtocol &iprot,
                                       CryptoMetaData &aad_crypto_metadata) const {
 	ParquetCrypto::GenerateAdditionalAuthenticatedData(allocator, aad_crypto_metadata);

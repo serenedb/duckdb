@@ -339,7 +339,7 @@ void ColumnReader::Read(PageHeader &page_hdr) {
 	if (reader.parquet_options.encryption_config) {
 		ReadEncrypted(page_hdr);
 	} else {
-		reader.Read(page_hdr, *protocol);
+		ReadThrift(*protocol, page_hdr);
 	}
 }
 

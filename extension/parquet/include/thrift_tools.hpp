@@ -15,6 +15,7 @@
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "parquet_thrift_reader.hpp"
 
 namespace duckdb {
 
@@ -49,6 +50,15 @@ struct ReadHead {
 		auto &current = Seek(offset);
 		const auto at = offset - pin_start;
 		return at + len <= current.Size() ? current.Ptr() + at : nullptr;
+	}
+
+	//! The bytes from [offset] to the end of the pin that holds it, their count in [len]
+	const_data_ptr_t BorrowRest(idx_t offset, idx_t &len) {
+		D_ASSERT(data_isset && offset < size);
+		auto &current = Seek(offset);
+		const auto at = offset - pin_start;
+		len = current.Size() - at;
+		return current.Ptr() + at;
 	}
 
 	//! Copies the [len] bytes at [offset] of the head, across its pins
@@ -216,6 +226,21 @@ public:
 		return head->Borrow(location - head->location, len);
 	}
 
+	//! The bytes from the location on that a prefetched head holds in one pin, without moving past them, their count
+	//! in [len]; nullptr without a head there
+	const_data_ptr_t BorrowAhead(idx_t &len) {
+		auto head = ra_buffer.GetReadHead(location);
+		if (!head || location - head->location >= head->size) {
+			return nullptr;
+		}
+		if (!head->data_isset) {
+			head->Fetch(file_handle);
+		}
+		const auto data = head->BorrowRest(location - head->location, len);
+		len = MinValue<idx_t>(len, head->GetEnd() - location);
+		return data;
+	}
+
 	//! Thrift's protocols decode from borrowed bytes where they can, instead of reading them one by one
 	const uint8_t *borrow(uint8_t *buf, uint32_t *len) {
 		return Borrow(*len);
@@ -334,5 +359,28 @@ private:
 	// reader will manage the read buffering.
 	bool prefetch_mode;
 };
+
+//! Reads a struct at the transport's location where its prefetched bytes lie, and through the protocol where it
+//! continues past the bytes one piece of the file holds
+template <class T>
+void ReadThrift(duckdb_apache::thrift::protocol::TProtocol &protocol, T &object) {
+	auto &transport = reinterpret_cast<ThriftFileTransport &>(*protocol.getTransport());
+	idx_t available;
+	const auto data = transport.BorrowAhead(available);
+	if (data) {
+		ThriftCompactReader reader(data, available);
+		try {
+			ThriftRead(reader, object);
+			transport.consume(UnsafeNumericCast<uint32_t>(reader.Position()));
+			return;
+		} catch (IOException &) {
+			if (!reader.RanOut()) {
+				throw;
+			}
+		}
+		object = T();
+	}
+	object.read(&protocol);
+}
 
 } // namespace duckdb
