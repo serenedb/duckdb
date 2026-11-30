@@ -1,0 +1,23 @@
+# name: test/sql/markdown/markdown.test
+# description: test markdown extension
+# group: [markdown]
+
+# Before we load the extension, this will fail
+statement error
+SELECT md_extract_code_blocks('test');
+----
+Catalog Error: Scalar Function with name md_extract_code_blocks does not exist!
+
+# Require statement will ensure this test is run with this extension loaded
+require markdown
+
+# Confirm the extension works - test extraction functions
+query I
+SELECT len(md_extract_code_blocks(''));
+----
+0
+
+query I
+SELECT len(md_extract_links('[Link](http://example.com)'));
+----
+1

@@ -1,0 +1,89 @@
+# name: test/sql/markdown/markdown_copy_compression.test
+# description: COPY TO markdown writes a gzip or zstd file by its name or COMPRESSION, at COMPRESSION_LEVEL, and read_markdown reads it back
+# group: [markdown]
+
+require markdown
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE sections AS
+SELECT 1 + i % 3 AS level, 'Section ' || i AS title, repeat('Some compressible text of section ' || (i % 7) || '. ', 20) AS content
+FROM range(2000) t(i);
+
+statement ok
+COPY sections TO '{TEST_DIR}/sections.md' (FORMAT MARKDOWN, markdown_mode 'document');
+
+statement ok
+COPY sections TO '{TEST_DIR}/sections.md.gz' (FORMAT MARKDOWN, markdown_mode 'document');
+
+statement ok
+COPY sections TO '{TEST_DIR}/sections_1.md.gz' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION_LEVEL 1);
+
+statement ok
+COPY sections TO '{TEST_DIR}/sections_9.md.gz' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION gzip, COMPRESSION_LEVEL 9);
+
+statement ok
+COPY sections TO '{TEST_DIR}/sections.md.zst' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION_LEVEL 19);
+
+query II
+SELECT (SELECT size FROM read_blob('{TEST_DIR}/sections_1.md.gz')) > (SELECT size FROM read_blob('{TEST_DIR}/sections_9.md.gz')),
+       (SELECT size FROM read_blob('{TEST_DIR}/sections.md.gz')) < (SELECT size FROM read_blob('{TEST_DIR}/sections.md'))
+----
+true	true
+
+foreach file sections.md.gz sections_1.md.gz sections_9.md.gz sections.md.zst
+
+query II
+SELECT (SELECT count(*) FROM (
+	SELECT level, title, content FROM read_markdown_sections('{TEST_DIR}/{file}')
+	EXCEPT ALL SELECT level, title, content FROM read_markdown_sections('{TEST_DIR}/sections.md'))),
+       (SELECT content FROM read_markdown('{TEST_DIR}/{file}')) = (SELECT content FROM read_markdown('{TEST_DIR}/sections.md'))
+----
+0	true
+
+endloop
+
+query I
+SELECT count(*) FROM read_markdown_sections('{TEST_DIR}/sections.md.gz')
+----
+2000
+
+query I
+SELECT count(*) FROM read_markdown('{TEST_DIR}/sections*.md*')
+----
+5
+
+query I
+SELECT (SELECT size FROM read_blob('{TEST_DIR}/sections.md.zst')) < 100000
+----
+true
+
+statement error
+SELECT count(*) FROM read_markdown('{TEST_DIR}/sections.md.zst', maximum_file_size := 100000)
+----
+is too large
+
+statement error
+COPY sections TO '{TEST_DIR}/bad.md.gz' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION_LEVEL 10);
+----
+Compression level for gzip must be between 0 and 9
+
+statement error
+COPY sections TO '{TEST_DIR}/bad.md' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION_LEVEL 3);
+----
+COMPRESSION_LEVEL needs a gzip or zstd compressed file
+
+statement ok
+RESET threads
+
+statement ok
+COPY sections TO '{TEST_DIR}/parallel' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION zstd, PER_THREAD_OUTPUT);
+
+query I
+SELECT count(*) FROM read_markdown_sections('{TEST_DIR}/parallel/*.md.zst')
+----
+2000

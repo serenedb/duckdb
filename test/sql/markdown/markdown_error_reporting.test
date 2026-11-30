@@ -1,0 +1,30 @@
+# name: test/sql/markdown/markdown_error_reporting.test
+# description: Readers fail on a file they cannot read unless ignore_errors skips it
+# group: [markdown]
+
+require markdown
+
+statement error
+SELECT content FROM read_markdown(['data/markdown/md/invalid_utf8.md', 'data/markdown/markdown/simple.md']);
+----
+Error reading Markdown file data/markdown/md/invalid_utf8.md
+
+query I
+SELECT count(*) FROM read_markdown(['data/markdown/md/invalid_utf8.md', 'data/markdown/markdown/simple.md'], ignore_errors := true);
+----
+1
+
+query I
+SELECT count(*) FROM read_markdown('data/markdown/markdown/does_not_exist_xyz.md', ignore_errors := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_markdown_sections('data/markdown/markdown/does_not_exist_xyz.md', ignore_errors := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_markdown_blocks('data/markdown/markdown/does_not_exist_xyz.md', ignore_errors := true);
+----
+0
