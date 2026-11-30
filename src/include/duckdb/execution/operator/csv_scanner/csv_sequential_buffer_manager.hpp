@@ -34,6 +34,8 @@ private:
 	void Recycle(shared_ptr<CSVBuffer> &buffer);
 	void ResetFrom(idx_t buffer_idx);
 
+	static constexpr idx_t SKIP_BYTES = idx_t(1) << 16;
+
 	mutex read_lock;
 	shared_ptr<CSVBuffer> spare;
 	optional_idx direct_position;
