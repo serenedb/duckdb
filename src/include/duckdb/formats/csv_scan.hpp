@@ -123,6 +123,7 @@ struct LeanSource {
 	bool allow_quoted_nulls;
 	bool empty_only_null;
 	bool retry_flagged = false;
+	bool copy_quoted = false;
 	bool reject_nul = false;
 	const vector<string> *null_strings;
 	const string *default_marker = nullptr;
