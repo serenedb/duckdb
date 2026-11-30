@@ -198,7 +198,7 @@ void Binder::BindAsTriggerBody(const TriggerCatalogEntry &trigger) {
 	auto &catalog = trigger.ParentCatalog();
 	const auto schema = trigger.ParentSchemaName();
 	if (trigger.name_bindings.empty()) {
-		entry_retriever.SetSearchPath(GetSearchPath(catalog, schema, true));
+		entry_retriever.SetSearchPath(GetBodySearchPath(catalog, schema));
 	} else {
 		SetSearchPath(catalog, schema, trigger.name_bindings);
 	}
