@@ -68,10 +68,6 @@ public:
 	//! Create a CSVWriter that writes to a (non-owned) WriteStream
 	CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool shared = true);
 	CSVWriter(CSVReaderOptions &options, CopyFileWriter &copy_file, bool shared = true);
-
-	//! Create a CSVWriter that writes to a file
-	CSVWriter(CSVReaderOptions &options, FileSystem &fs, const string &file_path, FileCompressionType compression,
-	          QueryContext context = QueryContext(), bool shared = true);
 	~CSVWriter();
 
 	//! Writes header and prefix if necessary
@@ -94,18 +90,10 @@ public:
 	//! (Non-shared only) variant of Flush
 	void Flush();
 
-	//! Resets the state of the writer. Warning: the file_writer is not reset
+	//! Resets the state of the writer
 	void Reset(optional_ptr<CSVWriterState> local_state);
 
-	//! Closes the writer, optionally writes a postfix
-	void Close();
-
 	vector<unique_ptr<Expression>> string_casts;
-
-	idx_t BytesWritten();
-
-	//! BytesWritten + OriginalSize;
-	idx_t FileSize();
 
 	bool WrittenAnything() {
 		return written_anything;
@@ -129,14 +117,10 @@ protected:
 	//! If we've written any rows yet, allows us to prevent a trailing comma when writing JSON ARRAY
 	bool written_anything = false;
 
-	//! (optional) The owned file writer of this CSVWriter
-	unique_ptr<BufferedFileWriter> file_writer;
 	optional_ptr<CopyFileWriter> copy_file;
 
 	//! The WriteStream to write the CSV data to
 	optional_ptr<WriteStream> write_stream;
-
-	idx_t bytes_written = 0;
 
 	bool should_initialize;
 
