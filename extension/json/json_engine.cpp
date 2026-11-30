@@ -1317,7 +1317,7 @@ bool JsonScan::WalkRejects(idx_t column, std::string_view raw) {
 				break;
 			}
 			if (type != ondemand::json_type::object) {
-				if (!predicate.text) {
+				if (!predicate.text || type == ondemand::json_type::unknown) {
 					return false;
 				}
 				null = true;
