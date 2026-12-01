@@ -68,6 +68,9 @@ public:
 	const vector<ArrowIpcBlock> &RecordBatchBlocks() const {
 		return record_batch_blocks;
 	}
+	const vector<idx_t> &RecordBatchLengths() const {
+		return record_batch_lengths;
+	}
 	//! The dictionary batch blocks named by the footer
 	const vector<ArrowIpcBlock> &DictionaryBlocks() const {
 		return dictionary_blocks;
@@ -86,7 +89,13 @@ public:
 	}
 	bool PlainRecordBatch(const ArrowIpcBlock &block);
 	//! Reads only the record batches of these footer blocks, then reports the end
-	void SetBlocks(const ArrowIpcBlock *begin, const ArrowIpcBlock *end);
+	void SetBlocks(const ArrowIpcBlock *begin, const ArrowIpcBlock *end, const idx_t *lengths = nullptr);
+	void DropMapping() {
+		mapping.reset();
+	}
+	bool KnowsLengths() const {
+		return next_length != nullptr;
+	}
 	//! Reads the blocks left to scan into memory from any thread, whole bodies if asked
 	void FetchBlocks(bool whole = false);
 	//! The most bytes FetchBlocks reads, for budgeting reads scheduled ahead
@@ -131,6 +140,8 @@ private:
 	//! The claimed blocks still to read, both null outside a block scan
 	const ArrowIpcBlock *next_block = nullptr;
 	const ArrowIpcBlock *end_block = nullptr;
+	const idx_t *next_length = nullptr;
+	vector<idx_t> record_batch_lengths;
 	//! Whether the blocks being read are the dictionary blocks of the footer
 	bool reading_dictionaries = false;
 	//! Counting reads headers only, so regular files seek past the bodies

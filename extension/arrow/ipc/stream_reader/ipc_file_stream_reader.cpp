@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "absl/cleanup/cleanup.h"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/formats/row_input.hpp"
@@ -189,11 +190,24 @@ bool IPCFileStreamReader::TryIndexStream() {
 	const auto file_size = file_reader.FileSize();
 	auto &handle = *file_reader.handle;
 	ArrowIpcMessagePrefix prefix {};
+	idx_t walked = 0;
+	absl::Cleanup restore = [&] {
+		if (mapping) {
+			mapping->Release(0, walked);
+			mapping->Advise(MappedFileAccess::RANDOM);
+		}
+	};
 	AllocatedData buffer;
 	idx_t buffer_offset = 0;
 	idx_t buffer_size = 0;
 	idx_t index_ahead = kIndexHeaderBytes;
-	const auto view = [&](idx_t offset, idx_t size) {
+	if (mapping) {
+		mapping->Advise(MappedFileAccess::SEQUENTIAL);
+	}
+	const auto view = [&](idx_t offset, idx_t size) -> const_data_ptr_t {
+		if (mapping && index_ahead == kIndexReadBytes) {
+			return mapping->GetData(offset, size);
+		}
 		if (offset < buffer_offset || offset + size > buffer_offset + buffer_size) {
 			const auto want = MinValue(MaxValue(size, index_ahead), file_size - offset);
 			if (buffer.GetSize() < want) {
@@ -234,6 +248,8 @@ bool IPCFileStreamReader::TryIndexStream() {
 	auto schema = allocator.Allocate(schema_size);
 	std::memcpy(schema.get(), header, schema_size);
 	vector<ArrowIpcBlock> blocks;
+	vector<idx_t> lengths;
+	bool counted = CanCountWithoutBodies() && !NeedsEndianSwap() && decoder;
 	idx_t offset = schema_size;
 	while (offset < file_size) {
 		if (!read_prefix(offset)) {
@@ -252,14 +268,28 @@ bool IPCFileStreamReader::TryIndexStream() {
 			return false;
 		}
 		index_ahead = body_size < kCoalesceGapBytes ? kIndexReadBytes : kIndexHeaderBytes;
+		if (counted && scratch.codec == ArrowIpcCodec::NONE) {
+			try {
+				lengths.push_back(static_cast<idx_t>(
+				    decoder->CountedLength(scratch, ArrowIpcBody {nullptr, nullptr, body_size}, count_column)));
+			} catch (IOException &) {
+				counted = false;
+			}
+		} else {
+			counted = false;
+		}
 		blocks.push_back(ArrowIpcBlock {static_cast<int64_t>(offset), static_cast<int32_t>(header_size), 0,
 		                                static_cast<int64_t>(body_size)});
 		offset += header_size + body_size;
+		walked = offset;
 	}
 	if (blocks.empty()) {
 		return false;
 	}
 	record_batch_blocks = std::move(blocks);
+	if (counted) {
+		record_batch_lengths = std::move(lengths);
+	}
 	schema_window = std::move(schema);
 	return true;
 }
@@ -503,6 +533,14 @@ void IPCFileStreamReader::CountOnly() {
 }
 
 bool IPCFileStreamReader::NextBatchLength(idx_t &length) {
+	if (next_length) {
+		if (next_block == end_block) {
+			return false;
+		}
+		next_block++;
+		length = *next_length++;
+		return true;
+	}
 	CountOnly();
 	ArrowIpcMessageType message_type;
 	do {
@@ -753,9 +791,10 @@ bool IPCFileStreamReader::PlainRecordBatch(const ArrowIpcBlock &block) {
 	       !NeedsEndianSwap();
 }
 
-void IPCFileStreamReader::SetBlocks(const ArrowIpcBlock *begin, const ArrowIpcBlock *end) {
+void IPCFileStreamReader::SetBlocks(const ArrowIpcBlock *begin, const ArrowIpcBlock *end, const idx_t *lengths) {
 	next_block = begin;
 	end_block = end;
+	next_length = lengths;
 	finished = false;
 	fetched_blocks.clear();
 	fetched_index = 0;

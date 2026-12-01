@@ -103,6 +103,7 @@ private:
 	const idx_t scan_id;
 	vector<ArrowIpcBlock> blocks;
 	vector<ArrowIpcBlock> dictionary_blocks;
+	vector<idx_t> block_lengths;
 	//! The footer, which claim readers take the schema from instead of reading the file
 	AllocatedData footer_window;
 	bool indexed_stream = false;

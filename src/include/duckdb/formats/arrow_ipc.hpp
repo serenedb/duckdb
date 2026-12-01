@@ -103,11 +103,19 @@ struct ArrowIpcMessage {
 	idx_t NodeCount() const {
 		return nodes.Size();
 	}
-	ArrowIpcFieldNode Node(idx_t i) const;
+	ArrowIpcFieldNode Node(idx_t i) const {
+		ArrowIpcFieldNode node;
+		memcpy(&node, nodes.Element(i), sizeof(node));
+		return node;
+	}
 	idx_t BufferCount() const {
 		return buffers.Size();
 	}
-	ArrowIpcBufferSpan Buffer(idx_t i) const;
+	ArrowIpcBufferSpan Buffer(idx_t i) const {
+		ArrowIpcBufferSpan span;
+		memcpy(&span, buffers.Element(i), sizeof(span));
+		return span;
+	}
 };
 
 //! A schema as the Arrow C data interface describes it, with what the IPC format adds
@@ -225,8 +233,6 @@ public:
 	//! indices) of a batch this decoder made with these columns, or of a slice of its columns. Decoding does it
 	//! with FULL validation
 	void Validate(const ArrowArray &batch, const vector<idx_t> &columns) const;
-	//! Checks a RECORD_BATCH's nodes and buffer spans against the schema without reading the body
-	void CheckBatch(const ArrowIpcMessage &message) const;
 	//! The length of a RECORD_BATCH once a top level column's own buffers are checked to hold it; of the body it
 	//! reads only the length prefixes of compressed buffers
 	int64_t CountedLength(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t column) const;
