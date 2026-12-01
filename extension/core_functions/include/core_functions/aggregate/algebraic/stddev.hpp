@@ -149,7 +149,7 @@ struct VarPopOperation : public STDDevBaseOperation {
 		if (state.count == 0) {
 			finalize_data.ReturnNull();
 		} else {
-			target = state.count > 1 ? (state.dsquared / state.count) : 0;
+			target = state.dsquared / state.count;
 		}
 	}
 };
@@ -171,7 +171,7 @@ struct STDDevPopOperation : public STDDevBaseOperation {
 		if (state.count == 0) {
 			finalize_data.ReturnNull();
 		} else {
-			target = state.count > 1 ? sqrt(state.dsquared / state.count) : 0;
+			target = sqrt(state.dsquared / state.count);
 		}
 	}
 };

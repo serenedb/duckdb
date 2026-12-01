@@ -31,9 +31,8 @@ struct RegrBaseOperation {
 			finalize_data.ReturnNull();
 			return;
 		}
-		auto var_pop = state.var_pop.count > 1 ? (state.var_pop.dsquared / state.var_pop.count) : 0;
 		RegrCountFunction::Finalize<T, uint64_t>(state.count, target, finalize_data);
-		target *= var_pop;
+		target *= state.var_pop.dsquared / state.var_pop.count;
 	}
 
 	static bool IgnoreNull() {
