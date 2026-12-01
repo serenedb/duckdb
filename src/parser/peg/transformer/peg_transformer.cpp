@@ -37,6 +37,46 @@ void ParseResult::ThrowChildIndexError() {
 	throw InternalException("Child index out of bounds");
 }
 
+static uint32_t ReadUnicodeEscape(std::string_view text, size_t &pos) {
+	const size_t digits = text[pos] == 'u' ? 4 : 8;
+	if (pos + digits >= text.size()) {
+		throw ParserException("invalid Unicode escape");
+	}
+	uint32_t code_point = 0;
+	for (size_t k = 1; k <= digits; k++) {
+		if (!StringUtil::CharacterIsHex(text[pos + k])) {
+			throw ParserException("invalid Unicode escape");
+		}
+		code_point = (code_point << 4) | StringUtil::GetHexValue(text[pos + k]);
+	}
+	pos += digits;
+	return code_point;
+}
+
+static void AppendUnicodeEscape(std::string_view text, size_t &pos, string &out) {
+	auto code_point = ReadUnicodeEscape(text, pos);
+	if (code_point >= 0xD800 && code_point <= 0xDBFF) {
+		if (pos + 2 >= text.size() || text[pos + 1] != '\\' || (text[pos + 2] != 'u' && text[pos + 2] != 'U')) {
+			throw ParserException("invalid Unicode surrogate pair");
+		}
+		pos += 2;
+		const auto low = ReadUnicodeEscape(text, pos);
+		if (low < 0xDC00 || low > 0xDFFF) {
+			throw ParserException("invalid Unicode surrogate pair");
+		}
+		code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+	} else if (code_point >= 0xDC00 && code_point <= 0xDFFF) {
+		throw ParserException("invalid Unicode surrogate pair");
+	}
+	if (code_point == 0 || code_point > 0x10FFFF) {
+		throw ParserException("invalid Unicode escape value");
+	}
+	char utf8[4];
+	int size = 0;
+	Utf8Proc::CodepointToUtf8(static_cast<int>(code_point), size, utf8);
+	out.append(utf8, static_cast<size_t>(size));
+}
+
 unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() {
 	switch (string_type) {
 	case SpecialStringCharacter::STANDARD:
@@ -97,6 +137,10 @@ unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() {
 					}
 					break;
 				}
+				case 'u':
+				case 'U':
+					AppendUnicodeEscape(result, i, escaped_result);
+					break;
 				case 'n':
 					escaped_result += '\n';
 					break;
