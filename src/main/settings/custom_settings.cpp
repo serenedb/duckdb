@@ -774,6 +774,9 @@ Value ExternalFileCacheMinMemorySetting::GetSetting(const ClientContext &context
 static constexpr const char *MAX_TEMP_DIRECTORY_SIZE = "max_temp_directory_size";
 
 void ExternalFileCacheSpillSizeSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
 	if (input == MAX_TEMP_DIRECTORY_SIZE) {
 		ResetGlobal(db, config);
 		return;
