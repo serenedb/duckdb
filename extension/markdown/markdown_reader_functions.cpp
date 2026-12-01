@@ -29,6 +29,7 @@ struct MarkdownFileGlobalState : public GlobalTableFunctionState {
 	idx_t rows = 0;
 	idx_t position = 0;
 	vector<optional_idx> outputs;
+	optional_idx file_row_number;
 	bool renders_content = false;
 };
 
@@ -321,10 +322,20 @@ static unique_ptr<FunctionData> MarkdownFileBind(ClientContext &context, TableFu
 static unique_ptr<GlobalTableFunctionState> MarkdownFileInitGlobal(ClientContext &context,
                                                                    TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<MarkdownFileBindData>();
+	auto &file_input = TableFunctionFileInitInput::Get(input);
 	auto result = make_uniq<MarkdownFileGlobalState>();
 	result->outputs.resize(bind.names.size());
 	for (idx_t i = 0; i < input.column_ids.size(); i++) {
 		const auto column_id = input.column_ids[i];
+		if (file_input.virtual_columns) {
+			auto entry = file_input.virtual_columns->find(column_id);
+			if (entry != file_input.virtual_columns->end()) {
+				if (entry->second == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
+					result->file_row_number = i;
+				}
+				continue;
+			}
+		}
 		result->outputs[column_id] = i;
 		const auto &name = bind.names[column_id];
 		if (name == "content" || name == "wikilinks" || name == "tags" || name == "stats") {
@@ -540,28 +551,67 @@ static void WriteBlockRow(const MarkdownFileBindData &bind, const MarkdownFileGl
 }
 
 template <MarkdownReadKind KIND>
-static void MarkdownFileScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
-	auto &bind = input.bind_data->Cast<MarkdownFileBindData>();
+static void WriteRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state, idx_t row,
+                     DataChunk &output, idx_t output_idx) {
+	switch (KIND) {
+	case MarkdownReadKind::DOCUMENTS:
+		WriteDocumentRow(bind, state, output, output_idx);
+		break;
+	case MarkdownReadKind::SECTIONS:
+		WriteSectionRow(bind, state, state.sections[row], output, output_idx);
+		break;
+	case MarkdownReadKind::BLOCKS:
+		WriteBlockRow(bind, state, state.blocks[row], output, output_idx);
+		break;
+	}
+	if (state.file_row_number.IsValid()) {
+		FlatVector::GetDataMutable<int64_t>(output.data[state.file_row_number.GetIndex()])[output_idx] =
+		    NumericCast<int64_t>(row);
+	}
+}
+
+template <MarkdownReadKind KIND>
+static MarkdownFileGlobalState &LoadedState(ClientContext &context, TableFunctionInput &input) {
 	auto &state = input.global_state->Cast<MarkdownFileGlobalState>();
 	if (!state.loaded) {
 		state.loaded = true;
-		LoadMarkdownFile<KIND>(context, bind, state);
+		LoadMarkdownFile<KIND>(context, input.bind_data->Cast<MarkdownFileBindData>(), state);
 	}
+	return state;
+}
+
+template <MarkdownReadKind KIND>
+static void MarkdownFileScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &bind = input.bind_data->Cast<MarkdownFileBindData>();
+	auto &state = LoadedState<KIND>(context, input);
 	idx_t output_idx = 0;
 	for (; state.position < state.rows && output_idx < STANDARD_VECTOR_SIZE; state.position++, output_idx++) {
-		switch (KIND) {
-		case MarkdownReadKind::DOCUMENTS:
-			WriteDocumentRow(bind, state, output, output_idx);
-			break;
-		case MarkdownReadKind::SECTIONS:
-			WriteSectionRow(bind, state, state.sections[state.position], output, output_idx);
-			break;
-		case MarkdownReadKind::BLOCKS:
-			WriteBlockRow(bind, state, state.blocks[state.position], output, output_idx);
-			break;
-		}
+		WriteRow<KIND>(bind, state, state.position, output, output_idx);
 	}
 	output.SetChildCardinality(output_idx);
+}
+
+template <MarkdownReadKind KIND>
+static void MarkdownFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &bind = input.bind_data->Cast<MarkdownFileBindData>();
+	auto &state = LoadedState<KIND>(context, input);
+	idx_t found = 0;
+	for (idx_t i = 0; i < input.pk_lookups.size(); i++) {
+		const auto row = input.pk_lookups[i];
+		if (row < 0 || static_cast<idx_t>(row) >= state.rows) {
+			continue;
+		}
+		WriteRow<KIND>(bind, state, static_cast<idx_t>(row), output, found);
+		input.pk_survivors[found++] = i;
+	}
+	output.SetChildCardinality(found);
+}
+
+static virtual_column_map_t MarkdownFileVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
+	virtual_column_map_t result;
+	result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
+	               TableColumn("file_row_number", LogicalType::BIGINT));
+	return result;
 }
 
 template <MarkdownReadKind KIND>
@@ -584,6 +634,7 @@ static TableFunction MarkdownKindFunction(const char *name, const vector<CompatN
 	params.insert(params.end(), kind_params.begin(), kind_params.end());
 	CompatDeclareNamedParams(function, params);
 	function.projection_pushdown = true;
+	function.get_virtual_columns = MarkdownFileVirtualColumns;
 	return function;
 }
 
@@ -615,10 +666,13 @@ static TableFunction MarkdownFileFunction(MarkdownReadKind kind) {
 	throw InternalException("unknown Markdown read kind");
 }
 
+template <MarkdownReadKind KIND>
 static TableFunctionMultiFileSettings MarkdownFileSettings() {
 	TableFunctionMultiFileSettings settings;
 	settings.glob_input = FileGlobOptions::ALLOW_EMPTY;
 	settings.reader_type = "Markdown";
+	settings.lookup = MarkdownFileLookup<KIND>;
+	settings.row_id_names = {"file_index", "file_row_number"};
 	return settings;
 }
 
@@ -655,15 +709,22 @@ static unique_ptr<FunctionData> MarkdownBind(ClientContext &context, TableFuncti
 			paths = Value(parsed.first);
 			fragment = parsed.second;
 		} else if (paths.type().id() == LogicalTypeId::LIST) {
-			vector<Value> clean_paths;
-			for (auto &file_value : ListValue::GetChildren(paths)) {
-				auto parsed = ParseFragmentFromPath(file_value.ToString());
-				clean_paths.emplace_back(parsed.first);
-				if (fragment.empty()) {
-					fragment = parsed.second;
+			auto &children = ListValue::GetChildren(paths);
+			if (ListType::GetChildType(paths.type()).id() == LogicalTypeId::VARCHAR) {
+				vector<Value> clean_paths;
+				for (auto &file_value : children) {
+					if (file_value.IsNull()) {
+						clean_paths.push_back(file_value);
+						continue;
+					}
+					auto parsed = ParseFragmentFromPath(StringValue::Get(file_value));
+					clean_paths.emplace_back(parsed.first);
+					if (fragment.empty()) {
+						fragment = parsed.second;
+					}
 				}
+				paths = Value::LIST(LogicalType::VARCHAR, std::move(clean_paths));
 			}
-			paths = Value::LIST(LogicalType::VARCHAR, std::move(clean_paths));
 		}
 		if (options.section_filter.empty() && !fragment.empty()) {
 			named_parameters[CompatMakeName("section_filter")] = Value(fragment);
@@ -674,8 +735,9 @@ static unique_ptr<FunctionData> MarkdownBind(ClientContext &context, TableFuncti
 	if (files.empty()) {
 		MarkdownSchema(KIND, options, return_types, names);
 	}
-	return TableFunctionMultiFileWrapper::MultiFileBindWith(
-	    context, input, return_types, names, MarkdownFileFunction(KIND), MarkdownFileSettings(), std::move(files));
+	return TableFunctionMultiFileWrapper::MultiFileBindWith(context, input, return_types, names,
+	                                                        MarkdownFileFunction(KIND), MarkdownFileSettings<KIND>(),
+	                                                        std::move(files));
 }
 
 //===--------------------------------------------------------------------===//
@@ -686,7 +748,7 @@ template <MarkdownReadKind KIND>
 static void RegisterReader(ExtensionLoader &loader, const string &name, const string &description,
                            const string &example) {
 	auto function_set = TableFunctionMultiFileWrapper::CreateFunctionSet(
-	    MarkdownFileFunction(KIND), CompatMakeName(name), MarkdownFileSettings(), MarkdownBind<KIND>);
+	    MarkdownFileFunction(KIND), CompatMakeName(name), MarkdownFileSettings<KIND>(), MarkdownBind<KIND>);
 	CreateTableFunctionInfo info(std::move(function_set));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	FunctionDescription desc;

@@ -2,6 +2,7 @@
 #include "duckdb_compat.hpp"
 #include "markdown_copy.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -96,6 +97,13 @@ vector<OpenFileInfo> MarkdownReader::GetFiles(ClientContext &context, const Valu
 	vector<OpenFileInfo> result;
 
 	// Helper lambda to handle individual file paths
+	auto addDirectory = [&](const string &directory) {
+		auto files = GetGlobFiles(context, fs.JoinPath(directory, "*.md"));
+		auto markdown_files = GetGlobFiles(context, fs.JoinPath(directory, "*.markdown"));
+		files.insert(files.end(), markdown_files.begin(), markdown_files.end());
+		std::sort(files.begin(), files.end());
+		result.insert(result.end(), files.begin(), files.end());
+	};
 	auto processPath = [&](const string &markdown_path) {
 		// First: check if we're dealing with just a single file that exists
 		if (fs.FileExists(markdown_path)) {
@@ -115,20 +123,14 @@ vector<OpenFileInfo> MarkdownReader::GetFiles(ClientContext &context, const Valu
 
 		// Third: if it looks like a directory, try to glob out all of the markdown children
 		if (StringUtil::EndsWith(markdown_path, "/")) {
-			auto md_files = GetGlobFiles(context, fs.JoinPath(markdown_path, "*.md"));
-			auto markdown_files = GetGlobFiles(context, fs.JoinPath(markdown_path, "*.markdown"));
-			result.insert(result.end(), md_files.begin(), md_files.end());
-			result.insert(result.end(), markdown_files.begin(), markdown_files.end());
+			addDirectory(markdown_path);
 			return;
 		}
 
 		// Fourth: check if it's a directory (without trailing slash)
 		try {
 			if (fs.DirectoryExists(markdown_path)) {
-				auto md_files = GetGlobFiles(context, fs.JoinPath(markdown_path, "*.md"));
-				auto markdown_files = GetGlobFiles(context, fs.JoinPath(markdown_path, "*.markdown"));
-				result.insert(result.end(), md_files.begin(), md_files.end());
-				result.insert(result.end(), markdown_files.begin(), markdown_files.end());
+				addDirectory(markdown_path);
 				return;
 			}
 		} catch (const NotImplementedException &) {
@@ -145,26 +147,18 @@ vector<OpenFileInfo> MarkdownReader::GetFiles(ClientContext &context, const Valu
 		}
 	};
 
-	// Handle list of files
-	if (path_value.type().id() == LogicalTypeId::LIST) {
-		auto &file_list = ListValue::GetChildren(path_value);
-		for (auto &file_value : file_list) {
-			if (file_value.type().id() == LogicalTypeId::VARCHAR) {
-				processPath(file_value.ToString());
-			} else {
-				throw InvalidInputException("File list must contain string values");
-			}
+	for (auto &file : MultiFileReader::CreateDefault("read_markdown")->ParseFileList(path_value)) {
+		if (file.extended_info) {
+			result.push_back(std::move(file));
+		} else {
+			processPath(file.path);
 		}
-	} else if (path_value.type().id() == LogicalTypeId::VARCHAR) {
-		// Handle string path (file, glob pattern, or directory)
-		processPath(path_value.ToString());
-	} else {
-		throw InvalidInputException("Path must be a string or list of strings");
 	}
 
 	vector<OpenFileInfo> markdown_files;
 
 	for (auto &file : result) {
+		file.file_index = optional_idx();
 		// Check if the file names a markdown file (tolerating VFS decoration)
 		if (!IsMarkdownFileName(file.path)) {
 			if (!ignore_errors) {
@@ -190,10 +184,6 @@ vector<OpenFileInfo> MarkdownReader::GetFiles(ClientContext &context, const Valu
 			markdown_files.push_back(std::move(file));
 		}
 	}
-
-	// Sort files for consistent output
-	std::sort(markdown_files.begin(), markdown_files.end());
-
 	return markdown_files;
 }
 
@@ -233,7 +223,7 @@ vector<OpenFileInfo> MarkdownReader::GetGlobFiles(ClientContext &context, const 
 	} catch (const NotImplementedException &) {
 		// No glob support
 	}
-
+	std::sort(result.begin(), result.end());
 	return result;
 }
 
