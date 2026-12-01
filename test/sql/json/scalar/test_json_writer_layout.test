@@ -12,7 +12,7 @@ SELECT json('[1e15, 1.5e17, 1234567890123456.7, 1e21, 1.5e-5, 1e-7, 0.00001, 184
 query I
 SELECT to_json(chr(8) || chr(12) || chr(13) || chr(1) || chr(31) || '"\')
 ----
-"\b\f\r\u0001\u001F\"\\"
+"\b\f\r\u0001\u001f\"\\"
 
 query I
 SELECT json('["\b\f\r\u0001"]')
@@ -27,7 +27,7 @@ SELECT to_json(chr(10) || 'é')
 query I
 SELECT to_json(repeat('x', 70) || chr(31))
 ----
-"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u001F"
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u001f"
 
 query II
 SELECT position(chr(10) || repeat(' ', 68) || '1' || chr(10) IN p) > 0, length(p) - length(replace(p, chr(10), '')) FROM (SELECT json_pretty('[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]') AS p)

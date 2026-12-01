@@ -82,7 +82,7 @@ FROM (
     FROM range(100000) r(i)
 )
 ----
-b67800067ea37d5520d8e0cc62f184f7
+f5b136a8f2f07153f08a6b435f0511cb
 
 # a DECIMAL of up to 15 digits is written as the double it converts to
 query I
