@@ -2026,6 +2026,9 @@ void TableFunctionIdentifierConversionSetting::OnSet(SettingCallbackInfo &info, 
 // Default Transaction Isolation
 //===----------------------------------------------------------------------===//
 void DefaultTransactionIsolationSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
 	auto level = EnumUtil::FromString<TransactionIsolationLevel>(StringValue::Get(parameter));
 	if (info.context && info.context->transaction.IsAutoCommit()) {
 		info.context->transaction.SetIsolationLevel(level);
