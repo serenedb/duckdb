@@ -215,7 +215,8 @@ void PhysicalReset::ResetAll(ClientContext &context, SetScope scope) {
 		if (!option || option->no_reset_all || !CanResetBelowGlobal(*option)) {
 			continue;
 		}
-		auto variable_scope = PhysicalSet::GetSettingScope(*option, scope);
+		auto variable_scope =
+		    scope == SetScope::AUTOMATIC ? SetScope::SESSION : PhysicalSet::GetSettingScope(*option, scope);
 		if (variable_scope == SetScope::GLOBAL) {
 			continue;
 		}
