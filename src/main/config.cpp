@@ -573,12 +573,13 @@ bool DBConfig::TryGetExtensionOption(const Identifier &name, ExtensionOption &re
 void DBConfig::AddExtensionOption(const Identifier &name, string description, LogicalType parameter,
                                   const Value &default_value, set_option_callback_t function,
                                   reset_option_callback_t reset_function, SetScope default_scope, bool no_reset_all,
-                                  bool rebind) {
+                                  bool rebind, bool refuses_null) {
 	ExtensionOption extension_option(std::move(description), std::move(parameter), function, default_value,
 	                                 default_scope, false, false);
 	extension_option.reset_function = reset_function;
 	extension_option.no_reset_all = no_reset_all;
 	extension_option.rebind = rebind;
+	extension_option.refuses_null = refuses_null;
 	auto setting_index = user_settings.AddExtensionOption(name, std::move(extension_option));
 	// copy over unrecognized options, if they match the new extension option
 	auto iter = options.unrecognized_options.find(name);

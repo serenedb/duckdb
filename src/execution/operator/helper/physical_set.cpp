@@ -74,6 +74,9 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 				throw InvalidInputException("Extension parameter %s was not found after autoloading", name);
 			}
 		}
+		if (value.IsNull() && extension_option.refuses_null) {
+			throw InvalidInputException("%s setting cannot be NULL", name.GetIdentifierName());
+		}
 		// Invoke the pre-SET observer after resolution so the handler only sees
 		// valid option names and can safely snapshot the current value.
 		Value casted_value = value.CastAs(context, extension_option.type);
