@@ -1907,7 +1907,7 @@ char *JSONStringWriter::WriteDouble(char *out, double value, JSONWriteFlags flag
 }
 
 static inline char *EscapeJSONByte(char *out, uint8_t c) {
-	static constexpr char HEX[] = "0123456789ABCDEF";
+	static constexpr char HEX[] = "0123456789abcdef";
 	if (c >= 0x20 && c != '"' && c != '\\') {
 		*out++ = static_cast<char>(c);
 		return out;
@@ -2028,25 +2028,7 @@ char *JSONStringWriter::WriteString(char *out, std::string_view value, JSONWrite
 	if (validate && !simdutf::validate_utf8(value.data(), value.size())) {
 		return nullptr;
 	}
-	const auto written = simdjson::internal::escape_best::write_string_escaped(value, out);
-	if (written != value.size()) {
-		for (idx_t i = 0; i < written; i++) {
-			if (out[i] != '\\') {
-				continue;
-			}
-			if (out[i + 1] == 'u') {
-				for (idx_t h = i + 2; h < i + 6; h++) {
-					if (out[h] >= 'a' && out[h] <= 'f') {
-						out[h] = static_cast<char>(out[h] - 'a' + 'A');
-					}
-				}
-				i += 5;
-			} else {
-				i++;
-			}
-		}
-	}
-	out += written;
+	out += simdjson::internal::escape_best::write_string_escaped(value, out);
 	*out++ = '"';
 	return out;
 }
