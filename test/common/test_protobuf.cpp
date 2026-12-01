@@ -79,7 +79,9 @@ void CheckAll(const BUFFER &buffer) {
 	REQUIRE(reader.Next());
 	REQUIRE(reader.Tag() == 12);
 	duckdb::vector<uint32_t> values;
-	for (auto value : reader.ReadPackedUint32()) {
+	const auto packed_uint32 = reader.ReadPackedUint32();
+	REQUIRE(packed_uint32.size() == 3);
+	for (auto value : packed_uint32) {
 		values.push_back(value);
 	}
 	REQUIRE(values == duckdb::vector<uint32_t> {1, 200, 70000});
@@ -167,7 +169,9 @@ TEST_CASE("Protobuf fixed and packed values of every width are read", "[protobuf
 	REQUIRE(reader.ReadEnum() == 2);
 	REQUIRE(reader.Next());
 	duckdb::vector<double> read_doubles;
-	for (auto value : reader.ReadPackedDouble()) {
+	const auto packed_doubles = reader.ReadPackedDouble();
+	REQUIRE(packed_doubles.size() == 2);
+	for (auto value : packed_doubles) {
 		read_doubles.push_back(value);
 	}
 	REQUIRE(read_doubles == duckdb::vector<double> {0.5, -1});
@@ -185,7 +189,9 @@ TEST_CASE("Protobuf fixed and packed values of every width are read", "[protobuf
 	REQUIRE(ints == duckdb::vector<int32_t> {1, 127});
 	REQUIRE(reader.Next());
 	duckdb::vector<uint64_t> varints;
-	for (auto value : reader.ReadPackedUint64()) {
+	const auto packed_varints = reader.ReadPackedUint64();
+	REQUIRE(packed_varints.size() == 2);
+	for (auto value : packed_varints) {
 		varints.push_back(value);
 	}
 	REQUIRE(varints == duckdb::vector<uint64_t> {5, 128});
