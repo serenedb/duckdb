@@ -213,7 +213,7 @@ SinkResultType PhysicalBatchCopyToFile::Sink(ExecutionContext &context, DataChun
 	}
 	if (state.current_task == FixedBatchCopyState::PROCESSING_TASKS) {
 		ExecuteTasks(context.client, gstate);
-		FlushBatchData(context.client, gstate);
+		FlushBatchData(context.client, gstate, gstate.output_gate);
 
 		if (!memory_manager.IsMinimumBatchIndex(batch_index) && memory_manager.OutOfMemory(batch_index)) {
 			annotated_lock_guard<annotated_mutex> guard(memory_manager.lock);
@@ -293,8 +293,15 @@ public:
 	}
 
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
-		while (op.ExecuteTask(context, gstate)) {
-			op.FlushBatchData(context, gstate);
+		InterruptState interrupt_state(shared_from_this());
+		while (true) {
+			const bool executed = op.ExecuteTask(context, gstate);
+			if (op.FlushBatchData(context, gstate, gstate.output_gate, interrupt_state)) {
+				return TaskExecutionResult::TASK_BLOCKED;
+			}
+			if (!executed) {
+				break;
+			}
 			if (mode == TaskExecutionMode::PROCESS_PARTIAL) {
 				return TaskExecutionResult::TASK_NOT_FINISHED;
 			}
@@ -349,7 +356,7 @@ SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, Glo
 		throw InternalException("Unexecuted tasks are remaining in PhysicalFixedBatchCopy::FinalFlush!?");
 	}
 
-	FlushBatchData(context, gstate_p);
+	FlushBatchData(context, gstate_p, nullptr);
 	if (gstate.scheduled_batch_index != gstate.flushed_batch_index) {
 		throw InternalException("Not all batches were flushed to disk - incomplete file?");
 	}
@@ -371,7 +378,7 @@ SinkFinalizeType PhysicalBatchCopyToFile::Finalize(Pipeline &pipeline, Event &ev
 	// repartition any remaining batches
 	RepartitionBatches(context, input.global_state, min_batch_index, true);
 	// check if we have multiple tasks to execute
-	if (gstate.task_manager.TaskCount() <= 1) {
+	if (gstate.task_manager.TaskCount() <= 1 && !gstate.output_gate) {
 		// we don't - just execute the remaining task and finish flushing to disk
 		ExecuteTasks(context, input.global_state);
 		FinalFlush(context, input.global_state);
@@ -392,7 +399,7 @@ public:
 	}
 
 	void Execute(const PhysicalBatchCopyToFile &op, ClientContext &context, GlobalSinkState &gstate_p) override {
-		op.FlushBatchData(context, gstate_p);
+		op.FlushBatchData(context, gstate_p, gstate_p.Cast<FixedBatchCopyGlobalState>().output_gate);
 	}
 };
 
@@ -577,7 +584,9 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 	}
 }
 
-void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkState &gstate_p) const {
+bool PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkState &gstate_p,
+                                             optional_ptr<CopyOutputGate> gate,
+                                             optional_ptr<const InterruptState> interrupt_state) const {
 	auto &gstate = gstate_p.Cast<FixedBatchCopyGlobalState>();
 	auto &memory_manager = gstate.memory_manager;
 
@@ -587,7 +596,7 @@ void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkS
 	{
 		lock_guard<mutex> l(gstate.flush_lock);
 		if (gstate.any_flushing) {
-			return;
+			return false;
 		}
 		gstate.any_flushing = true;
 	}
@@ -608,6 +617,15 @@ void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkS
 			if (entry->first < gstate.flushed_batch_index) {
 				throw InternalException("Batch index was out of order!?");
 			}
+			if (gate) {
+				if (interrupt_state && interrupt_state->CanCallback()) {
+					if (gate->BlockSink(*interrupt_state)) {
+						return true;
+					}
+				} else if (gate->Backlogged()) {
+					break;
+				}
+			}
 			batch_data = std::move(entry->second);
 			gstate.batch_data.erase(entry);
 		}
@@ -621,6 +639,7 @@ void PhysicalBatchCopyToFile::FlushBatchData(ClientContext &context, GlobalSinkS
 		memory_manager.ReduceUnflushedMemory(batch_data->memory_usage);
 		gstate.flushed_batch_index++;
 	}
+	return false;
 }
 
 //===--------------------------------------------------------------------===//
@@ -672,7 +691,7 @@ void PhysicalBatchCopyToFile::AddLocalBatch(ClientContext &context, GlobalSinkSt
 		//! Execute a single repartition task
 		ExecuteTask(context, gstate);
 		//! Flush batch data to disk (if any is ready)
-		FlushBatchData(context, gstate);
+		FlushBatchData(context, gstate, gstate.output_gate);
 	}
 }
 
