@@ -280,6 +280,11 @@ SELECT '02:30:00+4xx'::TIMETZ;
 time field value out of range
 
 statement error
+SELECT '02:30:00+04xx'::TIMETZ;
+----
+time field value out of range
+
+statement error
 SELECT '02:30:00+2000'::TIMETZ;
 ----
 time field value out of range
