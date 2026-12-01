@@ -1,7 +1,6 @@
 #pragma once
 
 #include "duckdb.hpp"
-#include "duckdb_compat.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/formats/copy_file_writer.hpp"
@@ -137,7 +136,7 @@ public:
 
 	//! Bind function - parse options and set up schema info
 	static unique_ptr<FunctionData> Bind(ClientContext &context, CopyFunctionBindInput &input,
-	                                     const vector<CompatName> &names, const vector<LogicalType> &sql_types);
+	                                     const vector<Identifier> &names, const vector<LogicalType> &sql_types);
 
 	//! Initialize global state - open file for writing
 	static unique_ptr<GlobalFunctionData> InitializeGlobal(ClientContext &context, FunctionData &bind_data,

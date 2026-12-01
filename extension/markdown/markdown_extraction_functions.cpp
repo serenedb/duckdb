@@ -24,11 +24,11 @@ static void CodeBlockExtractionFunction(DataChunk &args, ExpressionState &state,
 		    return std::optional(markdown_utils::ExtractCodeBlocks(markdown, ""));
 	    },
 	    [](Vector &block, idx_t row, const markdown_utils::CodeBlock &code_block) {
-		    markdown_writer::WriteString(CompatStructEntry(block, 0), row, code_block.language);
-		    markdown_writer::WriteString(CompatStructEntry(block, 1), row, code_block.code);
-		    markdown_writer::WriteNumber(CompatStructEntry(block, 2), row,
+		    markdown_writer::WriteString(StructVector::GetEntries(block)[0], row, code_block.language);
+		    markdown_writer::WriteString(StructVector::GetEntries(block)[1], row, code_block.code);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(block)[2], row,
 		                                 static_cast<int64_t>(code_block.line_number));
-		    markdown_writer::WriteString(CompatStructEntry(block, 3), row, code_block.info_string);
+		    markdown_writer::WriteString(StructVector::GetEntries(block)[3], row, code_block.info_string);
 	    });
 }
 
@@ -41,11 +41,12 @@ static void LinkExtractionFunction(DataChunk &args, ExpressionState &state, Vect
 	    args, result,
 	    [](const std::string &markdown, idx_t) { return std::optional(markdown_utils::ExtractLinks(markdown)); },
 	    [](Vector &entry, idx_t row, const markdown_utils::MarkdownLink &link) {
-		    markdown_writer::WriteString(CompatStructEntry(entry, 0), row, link.text);
-		    markdown_writer::WriteString(CompatStructEntry(entry, 1), row, link.url);
-		    markdown_writer::WriteOptionalString(CompatStructEntry(entry, 2), row, link.title);
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 3), row, link.is_reference);
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 4), row, static_cast<int64_t>(link.line_number));
+		    markdown_writer::WriteString(StructVector::GetEntries(entry)[0], row, link.text);
+		    markdown_writer::WriteString(StructVector::GetEntries(entry)[1], row, link.url);
+		    markdown_writer::WriteOptionalString(StructVector::GetEntries(entry)[2], row, link.title);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[3], row, link.is_reference);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[4], row,
+		                                 static_cast<int64_t>(link.line_number));
 	    });
 }
 
@@ -58,10 +59,11 @@ static void ImageExtractionFunction(DataChunk &args, ExpressionState &state, Vec
 	    args, result,
 	    [](const std::string &markdown, idx_t) { return std::optional(markdown_utils::ExtractImages(markdown)); },
 	    [](Vector &entry, idx_t row, const markdown_utils::MarkdownImage &image) {
-		    markdown_writer::WriteString(CompatStructEntry(entry, 0), row, image.alt_text);
-		    markdown_writer::WriteString(CompatStructEntry(entry, 1), row, image.url);
-		    markdown_writer::WriteOptionalString(CompatStructEntry(entry, 2), row, image.title);
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 3), row, static_cast<int64_t>(image.line_number));
+		    markdown_writer::WriteString(StructVector::GetEntries(entry)[0], row, image.alt_text);
+		    markdown_writer::WriteString(StructVector::GetEntries(entry)[1], row, image.url);
+		    markdown_writer::WriteOptionalString(StructVector::GetEntries(entry)[2], row, image.title);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[3], row,
+		                                 static_cast<int64_t>(image.line_number));
 	    });
 }
 
@@ -124,16 +126,20 @@ static void TableRowExtractionFunction(DataChunk &args, ExpressionState &state, 
 	    [](Vector &entry, idx_t row, const TableCell &cell) {
 		    static const std::string header_type = "header";
 		    static const std::string data_type = "data";
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 0), row, static_cast<int64_t>(cell.table_index));
-		    markdown_writer::WriteString(CompatStructEntry(entry, 1), row, cell.header ? header_type : data_type);
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 2), row, static_cast<int64_t>(cell.row_index));
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 3), row, static_cast<int64_t>(cell.column_index));
-		    markdown_writer::WriteString(CompatStructEntry(entry, 4), row, *cell.value);
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 5), row,
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[0], row,
+		                                 static_cast<int64_t>(cell.table_index));
+		    markdown_writer::WriteString(StructVector::GetEntries(entry)[1], row,
+		                                 cell.header ? header_type : data_type);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[2], row, static_cast<int64_t>(cell.row_index));
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[3], row,
+		                                 static_cast<int64_t>(cell.column_index));
+		    markdown_writer::WriteString(StructVector::GetEntries(entry)[4], row, *cell.value);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[5], row,
 		                                 static_cast<int64_t>(cell.table->line_number));
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 6), row,
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[6], row,
 		                                 static_cast<int64_t>(cell.table->num_columns));
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 7), row, static_cast<int64_t>(cell.table->num_rows));
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[7], row,
+		                                 static_cast<int64_t>(cell.table->num_rows));
 	    });
 }
 
@@ -142,14 +148,14 @@ static void TableRowExtractionFunction(DataChunk &args, ExpressionState &state, 
 //===--------------------------------------------------------------------===//
 
 static void WriteSection(Vector &entry, idx_t row, const markdown_utils::MarkdownSection &section) {
-	markdown_writer::WriteString(CompatStructEntry(entry, 0), row, section.id);
-	markdown_writer::WriteString(CompatStructEntry(entry, 1), row, section.section_path);
-	markdown_writer::WriteNumber(CompatStructEntry(entry, 2), row, static_cast<int32_t>(section.level));
-	markdown_writer::WriteString(CompatStructEntry(entry, 3), row, section.title);
-	markdown_writer::WriteString(CompatStructEntry(entry, 4), row, section.content);
-	markdown_writer::WriteOptionalString(CompatStructEntry(entry, 5), row, section.parent_id);
-	markdown_writer::WriteNumber(CompatStructEntry(entry, 6), row, static_cast<int64_t>(section.start_line));
-	markdown_writer::WriteNumber(CompatStructEntry(entry, 7), row, static_cast<int64_t>(section.end_line));
+	markdown_writer::WriteString(StructVector::GetEntries(entry)[0], row, section.id);
+	markdown_writer::WriteString(StructVector::GetEntries(entry)[1], row, section.section_path);
+	markdown_writer::WriteNumber(StructVector::GetEntries(entry)[2], row, static_cast<int32_t>(section.level));
+	markdown_writer::WriteString(StructVector::GetEntries(entry)[3], row, section.title);
+	markdown_writer::WriteString(StructVector::GetEntries(entry)[4], row, section.content);
+	markdown_writer::WriteOptionalString(StructVector::GetEntries(entry)[5], row, section.parent_id);
+	markdown_writer::WriteNumber(StructVector::GetEntries(entry)[6], row, static_cast<int64_t>(section.start_line));
+	markdown_writer::WriteNumber(StructVector::GetEntries(entry)[7], row, static_cast<int64_t>(section.end_line));
 }
 
 static void SectionExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -165,8 +171,8 @@ static void SectionExtractionFunctionWithLevels(DataChunk &args, ExpressionState
 	const auto count = args.size();
 	UnifiedVectorFormat min_levels;
 	UnifiedVectorFormat max_levels;
-	CompatToUnifiedFormat(args.data[1], count, min_levels);
-	CompatToUnifiedFormat(args.data[2], count, max_levels);
+	args.data[1].ToUnifiedFormat(min_levels);
+	args.data[2].ToUnifiedFormat(max_levels);
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
 	    [&](const std::string &markdown, idx_t row) -> std::optional<vector<markdown_utils::MarkdownSection>> {
@@ -186,9 +192,9 @@ static void SectionExtractionFunctionWithContentMode(DataChunk &args, Expression
 	UnifiedVectorFormat min_levels;
 	UnifiedVectorFormat max_levels;
 	UnifiedVectorFormat content_modes;
-	CompatToUnifiedFormat(args.data[1], count, min_levels);
-	CompatToUnifiedFormat(args.data[2], count, max_levels);
-	CompatToUnifiedFormat(args.data[3], count, content_modes);
+	args.data[1].ToUnifiedFormat(min_levels);
+	args.data[2].ToUnifiedFormat(max_levels);
+	args.data[3].ToUnifiedFormat(content_modes);
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
 	    [&](const std::string &markdown, idx_t row) -> std::optional<vector<markdown_utils::MarkdownSection>> {
@@ -227,14 +233,17 @@ static void TableJSONExtractionFunction(DataChunk &args, ExpressionState &state,
 	    },
 	    [&](Vector &entry, idx_t row, idx_t table_idx) {
 		    const auto &table = tables[table_idx];
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 0), row, static_cast<int64_t>(table_idx));
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 1), row, static_cast<int64_t>(table.line_number));
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 2), row, static_cast<int64_t>(table.headers.size()));
-		    markdown_writer::WriteNumber(CompatStructEntry(entry, 3), row, static_cast<int64_t>(table.rows.size()));
-		    markdown_writer::WriteStringList(CompatStructEntry(entry, 4), row, table.headers);
-		    auto &table_data = CompatStructEntry(entry, 5);
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[0], row, static_cast<int64_t>(table_idx));
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[1], row,
+		                                 static_cast<int64_t>(table.line_number));
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[2], row,
+		                                 static_cast<int64_t>(table.headers.size()));
+		    markdown_writer::WriteNumber(StructVector::GetEntries(entry)[3], row,
+		                                 static_cast<int64_t>(table.rows.size()));
+		    markdown_writer::WriteStringList(StructVector::GetEntries(entry)[4], row, table.headers);
+		    auto &table_data = StructVector::GetEntries(entry)[5];
 		    const auto offset = markdown_writer::WriteList(table_data, row, table.rows.size());
-		    auto &cells = CompatListChildMutable(table_data);
+		    auto &cells = ListVector::GetChildMutable(table_data);
 		    for (idx_t row_idx = 0; row_idx < table.rows.size(); row_idx++) {
 			    markdown_writer::WriteStringList(cells, offset + row_idx, table.rows[row_idx]);
 		    }

@@ -1,5 +1,4 @@
 #include "markdown_scalar_functions.hpp"
-#include "duckdb_compat.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "markdown_types.hpp"
 #include "markdown_utils.hpp"
@@ -163,10 +162,10 @@ void MarkdownFunctions::RegisterMarkdownTypeFunctions(ExtensionLoader &loader) {
 		    Vector text(LogicalType::VARCHAR, count);
 		    VectorOperations::DefaultCast(args.data[0], text, count);
 		    UnifiedVectorFormat texts;
-		    CompatToUnifiedFormat(text, count, texts);
+		    text.ToUnifiedFormat(texts);
 		    const auto data = UnifiedVectorFormat::GetData<string_t>(texts);
 		    result.SetVectorType(VectorType::FLAT_VECTOR);
-		    auto result_data = CompatFlatDataMutable<string_t>(result);
+		    auto result_data = FlatVector::GetDataMutable<string_t>(result);
 		    for (idx_t row = 0; row < count; row++) {
 			    const auto idx = texts.sel->get_index(row);
 			    result_data[row] =
@@ -196,9 +195,9 @@ void ExecuteStats(DataChunk &args, Vector &result, bool has_exact_arg) {
 	const auto count = args.size();
 	UnifiedVectorFormat markdowns;
 	UnifiedVectorFormat exacts;
-	CompatToUnifiedFormat(args.data[0], count, markdowns);
+	args.data[0].ToUnifiedFormat(markdowns);
 	if (has_exact_arg) {
-		CompatToUnifiedFormat(args.data[1], count, exacts);
+		args.data[1].ToUnifiedFormat(exacts);
 	}
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	for (idx_t row = 0; row < count; row++) {
@@ -305,9 +304,9 @@ void MarkdownFunctions::RegisterStatsFunctions(ExtensionLoader &loader) {
 		    UnifiedVectorFormat markdowns;
 		    UnifiedVectorFormat section_ids;
 		    UnifiedVectorFormat include_subsections;
-		    CompatToUnifiedFormat(args.data[0], count, markdowns);
-		    CompatToUnifiedFormat(args.data[1], count, section_ids);
-		    CompatToUnifiedFormat(args.data[2], count, include_subsections);
+		    args.data[0].ToUnifiedFormat(markdowns);
+		    args.data[1].ToUnifiedFormat(section_ids);
+		    args.data[2].ToUnifiedFormat(include_subsections);
 		    result.SetVectorType(VectorType::FLAT_VECTOR);
 
 		    for (idx_t row = 0; row < count; row++) {
@@ -404,7 +403,7 @@ void MarkdownFunctions::RegisterMetadataFunctions(ExtensionLoader &loader) {
 	    "md_extract_metadata", {markdown_type}, map_type, [](DataChunk &args, ExpressionState &state, Vector &result) {
 		    const auto count = args.size();
 		    UnifiedVectorFormat markdowns;
-		    CompatToUnifiedFormat(args.data[0], count, markdowns);
+		    args.data[0].ToUnifiedFormat(markdowns);
 		    result.SetVectorType(VectorType::FLAT_VECTOR);
 		    const std::map<std::string, std::string> no_fields;
 
@@ -449,7 +448,7 @@ void MarkdownFunctions::RegisterMetadataFunctions(ExtensionLoader &loader) {
 	    [](DataChunk &args, ExpressionState &state, Vector &result) {
 		    const auto count = args.size();
 		    UnifiedVectorFormat markdowns;
-		    CompatToUnifiedFormat(args.data[0], count, markdowns);
+		    args.data[0].ToUnifiedFormat(markdowns);
 		    result.SetVectorType(VectorType::FLAT_VECTOR);
 
 		    for (idx_t row = 0; row < count; row++) {

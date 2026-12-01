@@ -1,5 +1,4 @@
 #include "markdown_reader.hpp"
-#include "duckdb_compat.hpp"
 #include "markdown_types.hpp"
 #include "markdown_vector_writer.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -106,9 +105,7 @@ static void HandleUnreadableFile(ClientContext &context, const MarkdownReader::M
 static void ParseMarkdownOptions(const named_argument_map_t &named_parameters,
                                  MarkdownReader::MarkdownReadOptions &options) {
 	for (const auto &kv : named_parameters) {
-		// v2.0 keys this map by Identifier, not string: CompatNameStr spans both lines,
-		// so every comparison and the unknown-key throw below stay as they were.
-		const auto key = CompatNameStr(kv.first);
+		const auto &key = kv.first.GetIdentifierName();
 		if (key == "extract_metadata") {
 			options.extract_metadata = BooleanValue::Get(kv.second);
 		} else if (key == "include_stats") {
@@ -208,7 +205,7 @@ static bool SectionMatchesFilter(const string &section_id, const string &section
 }
 
 static void AddTrailingColumns(const MarkdownReader::MarkdownReadOptions &options, vector<LogicalType> &return_types,
-                               vector<CompatName> &names) {
+                               vector<Identifier> &names) {
 	// Provenance, trailing. duck_block spec 6.4 puts `filename` after the canonical
 	// fields and consumers accept the exact 8-field struct with it LAST, so a leading
 	// field would put the path at index 0 where index-based consumers expect `kind`.
@@ -247,7 +244,7 @@ static LogicalType StatsType() {
 }
 
 static void MarkdownSchema(MarkdownReadKind kind, const MarkdownReader::MarkdownReadOptions &options,
-                           vector<LogicalType> &return_types, vector<CompatName> &names) {
+                           vector<LogicalType> &return_types, vector<Identifier> &names) {
 	switch (kind) {
 	case MarkdownReadKind::DOCUMENTS: {
 		names.emplace_back("content");
@@ -308,13 +305,13 @@ static void MarkdownSchema(MarkdownReadKind kind, const MarkdownReader::Markdown
 
 template <MarkdownReadKind KIND>
 static unique_ptr<FunctionData> MarkdownFileBind(ClientContext &context, TableFunctionBindInput &input,
-                                                 vector<LogicalType> &return_types, vector<CompatName> &names) {
+                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<MarkdownFileBindData>();
 	ParseMarkdownOptions(input.named_parameters, result->options);
 	result->file = TableFunctionFileBindInput::GetFile(input).path;
 	MarkdownSchema(KIND, result->options, return_types, names);
 	for (auto &name : names) {
-		result->names.push_back(CompatNameStr(name));
+		result->names.push_back(name.GetIdentifierName());
 	}
 	return std::move(result);
 }
@@ -418,7 +415,7 @@ static void WriteDocumentRow(const MarkdownFileBindData &bind, const MarkdownFil
 		return Projected(state, output, column_idx++);
 	};
 	if (auto target = next()) {
-		CompatFlatDataMutable<string_t>(*target)[output_idx] =
+		FlatVector::GetDataMutable<string_t>(*target)[output_idx] =
 		    string_t(content.data(), NumericCast<uint32_t>(content.size()));
 		StringVector::AddAuxiliaryData(*target, make_uniq<RowBufferHolder>(state.content.owner));
 	}
@@ -614,16 +611,16 @@ static virtual_column_map_t MarkdownFileVirtualColumns(ClientContext &, optional
 	return result;
 }
 
+struct MarkdownNamedParam {
+	const char *name;
+	LogicalType type;
+};
+
 template <MarkdownReadKind KIND>
-static TableFunction MarkdownKindFunction(const char *name, const vector<CompatNamedParam> &kind_params) {
+static TableFunction MarkdownKindFunction(const char *name, const vector<MarkdownNamedParam> &kind_params) {
 	TableFunction function(name, {LogicalType::VARCHAR}, MarkdownFileScan<KIND>, MarkdownFileBind<KIND>,
 	                       MarkdownFileInitGlobal);
-	// Named parameters. One call per function: v2.0 CREATES the kwargs group here.
-	// EVERY ENTRY BELOW IS EXERCISED by test/sql/named_parameter_binding.test, which
-	// asserts each declared name still binds (not what it does) plus a negative
-	// control that an unknown name is still rejected. Add a parameter here, add a
-	// line there.
-	vector<CompatNamedParam> params = {
+	vector<MarkdownNamedParam> params = {
 	    {"extract_metadata", LogicalType(LogicalTypeId::BOOLEAN)},
 	    {"normalize_content", LogicalType(LogicalTypeId::BOOLEAN)},
 	    {"maximum_file_size", LogicalType(LogicalTypeId::UBIGINT)},
@@ -632,7 +629,11 @@ static TableFunction MarkdownKindFunction(const char *name, const vector<CompatN
 	    {"include_filepath", LogicalType(LogicalTypeId::BOOLEAN)},
 	};
 	params.insert(params.end(), kind_params.begin(), kind_params.end());
-	CompatDeclareNamedParams(function, params);
+	function.GetSignature().WithTypedKwargs("options", [&params](TypedKwargs &kwargs) {
+		for (const auto &param : params) {
+			kwargs.Add(param.name, param.type);
+		}
+	});
 	function.projection_pushdown = true;
 	function.get_virtual_columns = MarkdownFileVirtualColumns;
 	return function;
@@ -678,7 +679,7 @@ static TableFunctionMultiFileSettings MarkdownFileSettings() {
 
 static optional<Value> TakeNamedParameter(named_argument_map_t &named_parameters, const string &name) {
 	for (auto it = named_parameters.begin(); it != named_parameters.end(); ++it) {
-		if (StringUtil::CIEquals(CompatNameStr(it->first), name)) {
+		if (StringUtil::CIEquals(it->first.GetIdentifierName(), name)) {
 			auto value = it->second;
 			named_parameters.erase(it);
 			return value;
@@ -689,11 +690,11 @@ static optional<Value> TakeNamedParameter(named_argument_map_t &named_parameters
 
 template <MarkdownReadKind KIND>
 static unique_ptr<FunctionData> MarkdownBind(ClientContext &context, TableFunctionBindInput &input,
-                                             vector<LogicalType> &return_types, vector<CompatName> &names) {
+                                             vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &named_parameters = input.named_parameters;
 	auto filename = TakeNamedParameter(named_parameters, "filename");
 	if (filename) {
-		named_parameters[CompatMakeName("include_filepath")] = *filename;
+		named_parameters[Identifier("include_filepath")] = *filename;
 	}
 	MarkdownReader::MarkdownReadOptions options;
 	ParseMarkdownOptions(named_parameters, options);
@@ -727,7 +728,7 @@ static unique_ptr<FunctionData> MarkdownBind(ClientContext &context, TableFuncti
 			}
 		}
 		if (options.section_filter.empty() && !fragment.empty()) {
-			named_parameters[CompatMakeName("section_filter")] = Value(fragment);
+			named_parameters[Identifier("section_filter")] = Value(fragment);
 		}
 	}
 
@@ -748,7 +749,7 @@ template <MarkdownReadKind KIND>
 static void RegisterReader(ExtensionLoader &loader, const string &name, const string &description,
                            const string &example) {
 	auto function_set = TableFunctionMultiFileWrapper::CreateFunctionSet(
-	    MarkdownFileFunction(KIND), CompatMakeName(name), MarkdownFileSettings<KIND>(), MarkdownBind<KIND>);
+	    MarkdownFileFunction(KIND), Identifier(name), MarkdownFileSettings<KIND>(), MarkdownBind<KIND>);
 	CreateTableFunctionInfo info(std::move(function_set));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	FunctionDescription desc;

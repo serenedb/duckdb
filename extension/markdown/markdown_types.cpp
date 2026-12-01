@@ -1,5 +1,4 @@
 #include "markdown_types.hpp"
-#include "duckdb_compat.hpp"
 #include "markdown_utils.hpp"
 #include "duck_block_functions.hpp"
 #include "duck_block_vocabulary.hpp"
@@ -21,7 +20,7 @@ LogicalType MarkdownTypes::MarkdownType() {
 	// returns md). Both names still resolve, because each is registered as a type
 	// name separately -- the alias only decides what typeof() prints. Kept as `md`
 	// to preserve that observable behaviour; changing it is a separate decision.
-	return CompatWithAlias(LogicalType::VARCHAR, "md");
+	return LogicalType(LogicalType::VARCHAR).WithAlias("md");
 }
 
 //===--------------------------------------------------------------------===//
