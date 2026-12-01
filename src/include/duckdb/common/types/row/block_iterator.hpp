@@ -329,7 +329,7 @@ public:
 	}
 
 	reference operator[](const difference_type &n) const {
-		return state->template GetValueAtIndex<T>(static_cast<idx_t>(n));
+		return *(*this + n);
 	}
 
 	//! Difference between iterators
