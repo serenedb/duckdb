@@ -1,5 +1,4 @@
 #include "markdown_reader.hpp"
-#include "duckdb_compat.hpp"
 #include "markdown_copy.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -331,7 +330,7 @@ unique_ptr<TableRef> MarkdownReader::ReadMarkdownReplacement(ClientContext &cont
 	if (is_markdown_file || is_glob_pattern) {
 		// Create read_markdown function call
 		vector<unique_ptr<ParsedExpression>> children;
-		children.push_back(CompatConstant(Value(table_name)));
+		children.push_back(ConstantExpression::FromValue(Value(table_name)));
 
 		auto function_expr = make_uniq<FunctionExpression>("read_markdown", std::move(children));
 		auto result = make_uniq<TableFunctionRef>();
@@ -339,7 +338,7 @@ unique_ptr<TableRef> MarkdownReader::ReadMarkdownReplacement(ClientContext &cont
 
 		// Set alias for non-glob patterns
 		if (!is_glob_pattern) {
-			result->alias = CompatMakeName(fs.ExtractBaseName(table_name));
+			result->alias = Identifier(fs.ExtractBaseName(table_name));
 		}
 
 		return std::move(result);

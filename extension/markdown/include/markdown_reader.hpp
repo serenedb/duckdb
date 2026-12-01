@@ -1,7 +1,6 @@
 #pragma once
 
 #include <vector>
-#include "duckdb_compat.hpp"
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/file_system.hpp"

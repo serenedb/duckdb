@@ -1,5 +1,4 @@
 #include "markdown_copy.hpp"
-#include "duckdb_compat.hpp"
 #include "duck_block_vocabulary.hpp"
 #include "duck_block_functions.hpp"
 #include "markdown_types.hpp"
@@ -76,7 +75,7 @@ void MarkdownCopyFunction::CopyOptions(ClientContext &context, CopyOptionsInput 
 //===--------------------------------------------------------------------===//
 
 unique_ptr<FunctionData> MarkdownCopyFunction::Bind(ClientContext &context, CopyFunctionBindInput &input,
-                                                    const vector<CompatName> &names,
+                                                    const vector<Identifier> &names,
                                                     const vector<LogicalType> &sql_types) {
 	auto result = make_uniq<WriteMarkdownBindData>();
 	auto &options = input.info.options;
@@ -87,13 +86,13 @@ unique_ptr<FunctionData> MarkdownCopyFunction::Bind(ClientContext &context, Copy
 	// comparison semantics that a silent conversion would discard.
 	result->column_names.reserve(names.size());
 	for (auto &name : names) {
-		result->column_names.push_back(CompatNameStr(name));
+		result->column_names.push_back(name.GetIdentifierName());
 	}
 	result->column_types = sql_types;
 
 	// Parse options
 	for (auto &option : options) {
-		auto loption = StringUtil::Lower(CompatNameStr(option.first));
+		auto loption = StringUtil::Lower(option.first.GetIdentifierName());
 		auto &value = option.second;
 
 		if (loption == "markdown_mode") {
@@ -153,7 +152,7 @@ unique_ptr<FunctionData> MarkdownCopyFunction::Bind(ClientContext &context, Copy
 	// For document mode, resolve column indices
 	if (result->markdown_mode == WriteMarkdownBindData::MarkdownMode::DOCUMENT) {
 		for (idx_t i = 0; i < names.size(); i++) {
-			auto lower_name = StringUtil::Lower(CompatNameStr(names[i]));
+			auto lower_name = StringUtil::Lower(names[i].GetIdentifierName());
 			if (lower_name == StringUtil::Lower(result->level_column)) {
 				result->level_col_idx = i;
 			} else if (lower_name == StringUtil::Lower(result->title_column)) {
@@ -176,7 +175,7 @@ unique_ptr<FunctionData> MarkdownCopyFunction::Bind(ClientContext &context, Copy
 	// For blocks mode, resolve column indices (uses duck_block naming)
 	if (result->markdown_mode == WriteMarkdownBindData::MarkdownMode::BLOCKS) {
 		for (idx_t i = 0; i < names.size(); i++) {
-			auto lower_name = StringUtil::Lower(CompatNameStr(names[i]));
+			auto lower_name = StringUtil::Lower(names[i].GetIdentifierName());
 			if (lower_name == StringUtil::Lower(result->kind_column)) {
 				result->kind_col_idx = i;
 			} else if (lower_name == StringUtil::Lower(result->element_type_column)) {
@@ -381,12 +380,12 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 		vector<UnifiedVectorFormat> columns(input.ColumnCount());
 		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
 			if (lstate.cell_columns[col_idx].format != MarkdownCellFormat::TEXT) {
-				CompatToUnifiedFormat(input.data[col_idx], count, columns[col_idx]);
+				input.data[col_idx].ToUnifiedFormat(columns[col_idx]);
 				continue;
 			}
 			texts.emplace_back(LogicalType::VARCHAR);
 			VectorOperations::DefaultCast(input.data[col_idx], texts.back(), count);
-			CompatToUnifiedFormat(texts.back(), count, columns[col_idx]);
+			texts.back().ToUnifiedFormat(columns[col_idx]);
 		}
 		AppendTableRows(lstate, columns, count, bind_data);
 	} else if (bind_data.markdown_mode == WriteMarkdownBindData::MarkdownMode::DOCUMENT) {
@@ -403,15 +402,15 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 		const bool has_content = bind_data.content_col_idx != DConstants::INVALID_INDEX;
 		if (has_level) {
 			VectorOperations::DefaultCast(input.data[bind_data.level_col_idx], levels, count);
-			CompatToUnifiedFormat(levels, count, level_data);
+			levels.ToUnifiedFormat(level_data);
 		}
 		if (has_title) {
 			VectorOperations::DefaultCast(input.data[bind_data.title_col_idx], titles, count);
-			CompatToUnifiedFormat(titles, count, title_data);
+			titles.ToUnifiedFormat(title_data);
 		}
 		if (has_content) {
 			VectorOperations::DefaultCast(input.data[bind_data.content_col_idx], contents, count);
-			CompatToUnifiedFormat(contents, count, content_data);
+			contents.ToUnifiedFormat(content_data);
 		}
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			int32_t level = 1;
@@ -458,7 +457,7 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 				return false;
 			}
 			VectorOperations::DefaultCast(input.data[col_idx], target, count);
-			CompatToUnifiedFormat(target, count, data);
+			target.ToUnifiedFormat(data);
 			return true;
 		};
 		const bool has_kind = load(bind_data.kind_col_idx, kinds, kind_data);
