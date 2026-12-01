@@ -52,6 +52,32 @@ JSONStructureNode::JSONStructureNode(JSONStructureNode &&other) noexcept {
 	SwapJSONStructureNode(*this, other);
 }
 
+static void DetachChildren(JSONStructureNode &node, vector<JSONStructureNode> &pending) {
+	for (auto &description : node.descriptions) {
+		for (auto &child : description.children) {
+			pending.push_back(std::move(child));
+		}
+		description.children.clear();
+	}
+}
+
+JSONStructureNode::~JSONStructureNode() {
+	bool leaf = true;
+	for (auto &description : descriptions) {
+		leaf = leaf && description.children.empty();
+	}
+	if (leaf) {
+		return;
+	}
+	vector<JSONStructureNode> pending;
+	DetachChildren(*this, pending);
+	while (!pending.empty()) {
+		auto node = std::move(pending.back());
+		pending.pop_back();
+		DetachChildren(node, pending);
+	}
+}
+
 JSONStructureNode &JSONStructureNode::operator=(JSONStructureNode &&other) noexcept {
 	SwapJSONStructureNode(*this, other);
 	return *this;
