@@ -12,7 +12,10 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalSecu
 	}
 
 	// propagate into the view - the view definition itself is always optimized using its own statistics
+	const auto outer_hidden = statistics_hidden;
+	statistics_hidden = outer_hidden || !op.propagate_statistics;
 	auto child_stats = PropagateStatistics(op.children[0]);
+	statistics_hidden = outer_hidden;
 
 	// statistics describe the data itself (min/max, null counts, distinct counts). Only the statistics of the columns
 	// that the view emits may cross the boundary, and only if the view emits every row it reads - otherwise they would
