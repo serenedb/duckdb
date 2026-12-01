@@ -269,6 +269,24 @@ void RowFields::Reserve(idx_t more) {
 	capacity = grown;
 }
 
+void RowFields::Truncate(idx_t rows_kept, idx_t ends_kept, idx_t columns) {
+	D_ASSERT(rows_kept <= row_count && ends_kept <= end_count && open_extras <= extras.size());
+	row_count = rows_kept;
+	end_count = ends_kept;
+	extras.resize(extras.size() - open_extras);
+	open_extras = 0;
+	const auto limit = base + rows_kept;
+	while (events.size() > event_head && events.back().row >= limit) {
+		events.pop_back();
+	}
+	while (anomalies.size() > anomaly_head && anomalies.back().row >= limit) {
+		if (anomalies.back().fields > columns) {
+			extras.resize(anomalies.back().extras);
+		}
+		anomalies.pop_back();
+	}
+}
+
 void RowFields::Drop(idx_t count, idx_t dropped_ends) {
 	D_ASSERT(count <= row_count && dropped_ends <= end_count && open_extras <= extras.size());
 	rows += count;
