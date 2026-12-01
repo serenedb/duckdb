@@ -94,6 +94,7 @@ struct StreamWrapper {
 	DUCKDB_API virtual void Write(CompressedFile &file, StreamData &stream_data, data_ptr_t buffer, int64_t nr_bytes);
 	DUCKDB_API virtual void Close() = 0;
 	DUCKDB_API virtual void AbortWrite();
+	DUCKDB_API virtual void IgnoreChecksums();
 };
 
 class CompressedFileSystem : public FileSystem {
@@ -141,6 +142,7 @@ public:
 	StreamData stream_data;
 	//! The query context, used to attribute the (compressed) on-disk I/O of the child handle to the query
 	QueryContext context;
+	bool ignore_checksums = false;
 
 public:
 	DUCKDB_API void Initialize(QueryContext context, bool write);
@@ -148,6 +150,7 @@ public:
 	DUCKDB_API int64_t WriteData(data_ptr_t buffer, int64_t nr_bytes);
 	DUCKDB_API void Close() override;
 	DUCKDB_API void AbortCompressedWrite();
+	DUCKDB_API void IgnoreChecksums();
 
 	static constexpr idx_t PIECE_BYTES = idx_t(1) << 20;
 

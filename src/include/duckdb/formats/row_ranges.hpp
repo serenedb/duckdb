@@ -115,6 +115,8 @@ public:
 	virtual bool Available(idx_t offset) const {
 		return true;
 	}
+	virtual void IgnoreChecksums() {
+	}
 	virtual void Nudge() {
 	}
 	idx_t ReadFully(char *data, idx_t count, idx_t offset) const;

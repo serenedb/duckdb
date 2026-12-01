@@ -29,6 +29,11 @@ public:
 
 	bool Read(StreamData &stream_data) override;
 	void FinalizeRead(StreamData &stream_data) override;
+	void IgnoreChecksums() override {
+		if (mz_stream_ptr) {
+			inflateValidate(mz_stream_ptr.get(), 0);
+		}
+	}
 
 	void Close() override;
 };
@@ -65,6 +70,9 @@ void MiniZStreamWrapper::Initialize(QueryContext, CompressedFile &file, bool wri
 	if (inflateInit2(mz_stream_ptr.get(), MAX_WBITS + 16) != Z_OK) {
 		throw InternalException("Failed to initialize miniz");
 	}
+	if (file.ignore_checksums) {
+		inflateValidate(mz_stream_ptr.get(), 0);
+	}
 }
 
 bool MiniZStreamWrapper::Read(StreamData &sd) {
@@ -75,6 +83,9 @@ bool MiniZStreamWrapper::Read(StreamData &sd) {
 	if (member_ended) {
 		if (inflateReset(&stream) != Z_OK) {
 			throw InternalException("Failed to initialize miniz");
+		}
+		if (file->ignore_checksums) {
+			inflateValidate(&stream, 0);
 		}
 		member_ended = false;
 	}
