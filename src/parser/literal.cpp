@@ -6,6 +6,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 
 #include <absl/strings/str_replace.h>
@@ -27,10 +28,21 @@ Literal Literal::Integer(int64_t value) {
 	return Literal(LiteralKind::INTEGER, std::to_string(value));
 }
 
+static bool IsPrefixedInteger(const string &text) {
+	const idx_t start = text[0] == '-' ? 1 : 0;
+	if (text.size() < start + 3 || text[start] != '0') {
+		return false;
+	}
+	const auto prefix = StringUtil::CharacterToLower(text[start + 1]);
+	return prefix == 'x' || prefix == 'o' || prefix == 'b';
+}
+
 Literal Literal::Number(string text) {
-	for (auto c : text) {
-		if (c == '.' || c == 'e' || c == 'E') {
-			return Literal(LiteralKind::NUMERIC, std::move(text));
+	if (!IsPrefixedInteger(text)) {
+		for (auto c : text) {
+			if (c == '.' || c == 'e' || c == 'E') {
+				return Literal(LiteralKind::NUMERIC, std::move(text));
+			}
 		}
 	}
 	return Literal(LiteralKind::INTEGER, std::move(text));
@@ -92,7 +104,33 @@ Literal Literal::Negate() const {
 	return Literal(kind, "-" + text);
 }
 
+static Value NumberToValue(const string &val);
+
+static Value PrefixedIntegerToValue(const string &val) {
+	const bool negative = val[0] == '-';
+	idx_t pos = negative ? 1 : 0;
+	const auto prefix = StringUtil::CharacterToLower(val[pos + 1]);
+	const uint8_t base = prefix == 'x' ? 16 : prefix == 'o' ? 8 : 2;
+	hugeint_t value = 0;
+	for (pos += 2; pos < val.size(); pos++) {
+		if (val[pos] == '_') {
+			continue;
+		}
+		const uint8_t digit = StringUtil::GetHexValue(val[pos]);
+		D_ASSERT(digit < base);
+		if (!Hugeint::TryMultiply(value, base, value)) {
+			throw ParserException("integer literal \"%s\" is out of range", val);
+		}
+		value += hugeint_t(digit);
+	}
+	const auto decimal = Hugeint::ToString(value);
+	return NumberToValue(negative ? "-" + decimal : decimal);
+}
+
 static Value NumberToValue(const string &val) {
+	if (IsPrefixedInteger(val)) {
+		return PrefixedIntegerToValue(val);
+	}
 	string_t str_val(val);
 	bool try_cast_as_integer = true;
 	bool try_cast_as_decimal = true;

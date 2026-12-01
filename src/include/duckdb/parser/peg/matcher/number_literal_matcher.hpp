@@ -56,19 +56,19 @@ private:
 		if (token_text.size() == 1 && token_text[0] == '.') {
 			return false;
 		}
-		if (token_text.size() >= 2 && token_text[0] == '0' &&
-		    (token_text[1] == 'x' || token_text[1] == 'X' || token_text[1] == 'b' || token_text[1] == 'B')) {
-			bool is_hex = token_text[1] == 'x' || token_text[1] == 'X';
+		const auto prefix =
+		    token_text.size() >= 2 && token_text[0] == '0' ? StringUtil::CharacterToLower(token_text[1]) : '\0';
+		if (prefix == 'x' || prefix == 'o' || prefix == 'b') {
 			for (idx_t i = 2; i < token_text.size(); i++) {
-				char ch = token_text[i];
-				if (is_hex) {
-					if (!StringUtil::CharacterIsHex(ch)) {
-						return false;
-					}
-				} else {
-					if (ch != '0' && ch != '1') {
-						return false;
-					}
+				const char ch = token_text[i];
+				if (ch == '_') {
+					continue;
+				}
+				const bool digit = prefix == 'x'   ? StringUtil::CharacterIsHex(ch)
+				                   : prefix == 'o' ? ch >= '0' && ch <= '7'
+				                                   : ch == '0' || ch == '1';
+				if (!digit) {
+					return false;
 				}
 			}
 			state.token_iterator.Advance();
