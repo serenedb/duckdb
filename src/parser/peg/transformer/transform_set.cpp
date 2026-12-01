@@ -338,4 +338,13 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformZoneIntervalWithPre
 	return TimeZoneFromInterval(string_literal);
 }
 
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformZoneNumber(PEGTransformer &transformer,
+                                                                        const optional<string> &zone_sign,
+                                                                        unique_ptr<ParsedExpression> number_literal) {
+	if (!zone_sign || *zone_sign == "+") {
+		return number_literal;
+	}
+	return make_uniq<ConstantExpression>(number_literal->Cast<ConstantExpression>().GetLiteral().Negate());
+}
+
 } // namespace duckdb
