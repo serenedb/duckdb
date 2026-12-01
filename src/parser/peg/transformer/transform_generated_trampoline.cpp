@@ -3528,6 +3528,10 @@ static const TransformFrameOps ROLE_SPEC_OPS = {"RoleSpec", &PEGTransformerFacto
                                                 &PEGTransformerFactory::FinalizeRoleSpecTrampoline, true};
 static const TransformFrameOps ZONE_VALUE_OPS = {"ZoneValue", &PEGTransformerFactory::InitializeZoneValueTrampoline,
                                                  &PEGTransformerFactory::FinalizeZoneValueTrampoline, true};
+static const TransformFrameOps ZONE_NUMBER_OPS = {"ZoneNumber", &PEGTransformerFactory::InitializeZoneNumberTrampoline,
+                                                  &PEGTransformerFactory::FinalizeZoneNumberTrampoline};
+static const TransformFrameOps ZONE_SIGN_OPS = {"ZoneSign", &PEGTransformerFactory::InitializeZoneSignTrampoline,
+                                                &PEGTransformerFactory::FinalizeZoneSignTrampoline};
 static const TransformFrameOps ZONE_LOCAL_OPS = {"ZoneLocal", &PEGTransformerFactory::InitializeZoneLocalTrampoline,
                                                  &PEGTransformerFactory::FinalizeZoneLocalTrampoline};
 static const TransformFrameOps ZONE_DEFAULT_OPS = {"ZoneDefault",
@@ -4945,6 +4949,8 @@ PEGTransformerFactory::GeneratedTransformFrameOps() {
 	    {"SetSessionAuthorization", &SET_SESSION_AUTHORIZATION_OPS},
 	    {"RoleSpec", &ROLE_SPEC_OPS},
 	    {"ZoneValue", &ZONE_VALUE_OPS},
+	    {"ZoneNumber", &ZONE_NUMBER_OPS},
+	    {"ZoneSign", &ZONE_SIGN_OPS},
 	    {"ZoneLocal", &ZONE_LOCAL_OPS},
 	    {"ZoneDefault", &ZONE_DEFAULT_OPS},
 	    {"ZoneStringLiteral", &ZONE_STRING_LITERAL_OPS},
@@ -29204,6 +29210,41 @@ arena_ptr<TransformResultValue> PEGTransformerFactory::FinalizeZoneValueTrampoli
                                                                                    GeneratedTransformProcess &process) {
 	auto result = process.TakeResult<unique_ptr<ParsedExpression>>(0);
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeZoneNumberTrampoline(PEGTransformer &transformer,
+                                                           GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	process.ReserveChildSlots(1);
+	auto &zone_sign_opt = list_pr.GetChild(0).Cast<OptionalParseResult>();
+	if (zone_sign_opt.HasResult()) {
+		process.PushChild({zone_sign_opt.GetResult()}, 0);
+	}
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeZoneNumberTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	optional<string> zone_sign {};
+	if (process.child_results[0]) {
+		zone_sign = process.TakeResult<string>(0);
+	}
+	auto number_literal = TransformNumberLiteral(transformer, list_pr.GetChild(1));
+	auto result = TransformZoneNumber(transformer, zone_sign, std::move(number_literal));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeZoneSignTrampoline(PEGTransformer &transformer,
+                                                         GeneratedTransformProcess &process) {
+	process.ReserveChildSlots(0);
+}
+
+arena_ptr<TransformResultValue> PEGTransformerFactory::FinalizeZoneSignTrampoline(PEGTransformer &transformer,
+                                                                                  GeneratedTransformProcess &process) {
+	auto &list_pr = process.parse_result.Cast<ListParseResult>();
+	auto &choice_pr = list_pr.Child<ChoiceParseResult>(0);
+	string result(choice_pr.GetResult().Cast<KeywordParseResult>().keyword);
+	return transformer.MakeResult<string>(result);
 }
 
 void PEGTransformerFactory::InitializeZoneLocalTrampoline(PEGTransformer &transformer,

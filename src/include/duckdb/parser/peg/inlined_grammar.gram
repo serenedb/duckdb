@@ -2453,7 +2453,9 @@ SetRole <- 'ROLE' RoleSpec
 SetSessionAuthorization <- 'SESSION' 'AUTHORIZATION' RoleSpec
 RoleSpec <- ZoneDefault / ZoneStringLiteral / ZoneIdentifier
 
-ZoneValue <- ZoneIntervalWithPrecision / ZoneIntervalWithInterval / ZoneLocal / ZoneDefault / ZoneStringLiteral / ZoneIdentifier / NumberLiteral
+ZoneValue <- ZoneIntervalWithPrecision / ZoneIntervalWithInterval / ZoneLocal / ZoneDefault / ZoneStringLiteral / ZoneIdentifier / ZoneNumber
+ZoneNumber <- ZoneSign? NumberLiteral
+ZoneSign <- '+' / '-'
 ZoneLocal <- 'LOCAL'
 ZoneDefault <- 'DEFAULT'
 ZoneStringLiteral <- StringLiteral

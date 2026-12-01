@@ -4776,6 +4776,12 @@ public:
 	static void InitializeZoneValueTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeZoneValueTrampoline(PEGTransformer &transformer,
 	                                                                   GeneratedTransformProcess &process);
+	static void InitializeZoneNumberTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeZoneNumberTrampoline(PEGTransformer &transformer,
+	                                                                    GeneratedTransformProcess &process);
+	static void InitializeZoneSignTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue> FinalizeZoneSignTrampoline(PEGTransformer &transformer,
+	                                                                  GeneratedTransformProcess &process);
 	static void InitializeZoneLocalTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizeZoneLocalTrampoline(PEGTransformer &transformer,
 	                                                                   GeneratedTransformProcess &process);
@@ -6938,6 +6944,9 @@ public:
 	                                                 unique_ptr<ParsedExpression> role_spec);
 	static unique_ptr<SetStatement> TransformSetSessionAuthorization(PEGTransformer &transformer,
 	                                                                 unique_ptr<ParsedExpression> role_spec);
+	static unique_ptr<ParsedExpression> TransformZoneNumber(PEGTransformer &transformer,
+	                                                        const optional<string> &zone_sign,
+	                                                        unique_ptr<ParsedExpression> number_literal);
 	static unique_ptr<ParsedExpression> TransformZoneLocal(PEGTransformer &transformer);
 	static unique_ptr<ParsedExpression> TransformZoneDefault(PEGTransformer &transformer);
 	static unique_ptr<ParsedExpression> TransformZoneStringLiteral(PEGTransformer &transformer,
