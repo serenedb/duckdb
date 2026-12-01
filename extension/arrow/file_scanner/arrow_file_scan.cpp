@@ -108,22 +108,27 @@ ArrowFileScan::ArrowFileScan(ClientContext &context, const OpenFileInfo &file)
 	file_size = reader.FileSize();
 	reader.TrackProgress(progress_offset);
 	count_without_bodies = reader.CanCountWithoutBodies();
+	factory->mapping = reader.MapFile(context);
 	if (has_footer || reader.TryIndexStream()) {
-		factory->mapping = reader.MapFile(context);
 		PlanClaims(reader, reader.IsRemote() ? kRemoteMinClaimBodyBytes : kMinClaimBodyBytes,
 		           TaskScheduler::QueryThreads(context));
 		dictionary_blocks = reader.DictionaryBlocks();
+		block_lengths = reader.RecordBatchLengths();
 		indexed_stream = !has_footer;
 		const auto window = has_footer ? reader.FooterWindow() : reader.SchemaWindow();
 		footer_window = factory->allocator.Allocate(window.size);
 		std::memcpy(footer_window.get(), window.data, window.size);
-	} else if (reader.ClaimsStream()) {
-		stream_claims = true;
-		stream_threads = TaskScheduler::QueryThreads(context);
-		indexed_stream = true;
-		const auto window = reader.MessageWindow();
-		footer_window = factory->allocator.Allocate(window.size);
-		std::memcpy(footer_window.get(), window.data, window.size);
+	} else {
+		factory->mapping = nullptr;
+		reader.DropMapping();
+		if (reader.ClaimsStream()) {
+			stream_claims = true;
+			stream_threads = TaskScheduler::QueryThreads(context);
+			indexed_stream = true;
+			const auto window = reader.MessageWindow();
+			footer_window = factory->allocator.Allocate(window.size);
+			std::memcpy(footer_window.get(), window.data, window.size);
+		}
 	}
 }
 
@@ -410,7 +415,8 @@ void ArrowFileScan::PrepareScan(ClientContext &context, GlobalTableFunctionState
 	}
 	const auto &claim = claims[lstate.claim_index];
 	const auto end = count_only && claim.part != 0 ? claim.begin : claim.end;
-	lstate.block_reader->SetBlocks(blocks.data() + claim.begin, blocks.data() + end);
+	lstate.block_reader->SetBlocks(blocks.data() + claim.begin, blocks.data() + end,
+	                               count_only && !block_lengths.empty() ? block_lengths.data() + claim.begin : nullptr);
 	lstate.block_reader->SetValidation(claim.shared ? ArrowIpcValidation::MINIMAL : ArrowIpcValidation::FULL);
 	if (count_only) {
 		lstate.block_reader->CountOnly();
@@ -422,7 +428,7 @@ AsyncResult ArrowFileScan::ScheduleIO(ClientContext &context, GlobalTableFunctio
                                       LocalTableFunctionState &lstate_p) {
 	auto &lstate = lstate_p.Cast<ArrowFileLocalState>();
 	// Without a footer the reads follow the stream, so they cannot be planned ahead
-	if (claims.empty() || claims[lstate.claim_index].shared) {
+	if (claims.empty() || claims[lstate.claim_index].shared || lstate.block_reader->KnowsLengths()) {
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
 	auto &reader = *lstate.block_reader;
@@ -485,7 +491,8 @@ const vector<idx_t> &ArrowFileScan::BatchStarts() {
 	LoadIndex(*reader);
 	vector<idx_t> starts {0};
 	if (count_without_bodies) {
-		reader->SetBlocks(blocks.data(), blocks.data() + blocks.size());
+		reader->SetBlocks(blocks.data(), blocks.data() + blocks.size(),
+		                  block_lengths.empty() ? nullptr : block_lengths.data());
 		idx_t length;
 		while (reader->NextBatchLength(length)) {
 			starts.push_back(starts.back() + length);

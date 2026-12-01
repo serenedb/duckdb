@@ -469,18 +469,6 @@ bool HasValidity(ArrowIpcLayout layout) {
 
 } // namespace
 
-ArrowIpcFieldNode ArrowIpcMessage::Node(idx_t i) const {
-	ArrowIpcFieldNode node;
-	memcpy(&node, nodes.Element(i), sizeof(node));
-	return node;
-}
-
-ArrowIpcBufferSpan ArrowIpcMessage::Buffer(idx_t i) const {
-	ArrowIpcBufferSpan span;
-	memcpy(&span, buffers.Element(i), sizeof(span));
-	return span;
-}
-
 ArrowIpcMessage ArrowIpcMessage::Parse(const_data_ptr_t metadata, idx_t size) {
 	auto message = FlatBufferTable::Root(metadata, size);
 	ArrowIpcMessage result;
@@ -1367,44 +1355,30 @@ void ArrowIpcDecoder::DecodeColumn(const ArrowIpcMessage &message, const ArrowIp
 	}
 }
 
-void ArrowIpcDecoder::CheckBatch(const ArrowIpcMessage &message) const {
-	const auto &root = tree.Root();
-	const auto nodes = root.subtree_nodes - 1;
-	if (message.NodeCount() < nodes) {
-		ThrowIpc("a record batch has fewer nodes than its schema has fields");
-	}
-	ArrowIpcBody body;
-	State state {message, body};
-	for (auto child : root.children) {
-		SkipField(child, state);
-	}
-	if (message.BufferCount() < state.buffer) {
-		ThrowIpc("a record batch has fewer buffers than its schema needs");
-	}
-	for (idx_t i = 0; i < state.buffer; i++) {
-		const auto span = message.Buffer(i);
-		if (span.offset < 0 || span.length < 0 || span.offset > message.body_length ||
-		    span.length > message.body_length - span.offset) {
-			ThrowIpc("a buffer is outside of its message body");
-		}
-	}
-	for (idx_t i = 0; i < nodes; i++) {
-		const auto node = message.Node(i);
-		if (node.length < 0 || node.null_count < 0 || node.null_count > node.length) {
-			ThrowIpc("a field node's length or null count is invalid");
-		}
-	}
-}
-
 int64_t ArrowIpcDecoder::CountedLength(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t column) const {
-	CheckBatch(message);
 	const auto &root = tree.Root();
 	State state {message, body};
 	for (idx_t i = 0; i < column; i++) {
 		SkipField(root.children[i], state);
 	}
 	const auto &field = tree.Field(root.children[column]);
+	if (state.node >= message.NodeCount()) {
+		ThrowIpc("a record batch has fewer nodes than its schema has fields");
+	}
+	if (state.buffer + field.ipc_buffers > message.BufferCount()) {
+		ThrowIpc("a record batch has fewer buffers than its schema needs");
+	}
+	for (idx_t i = state.buffer; i < state.buffer + field.ipc_buffers; i++) {
+		const auto span = message.Buffer(i);
+		if (span.offset < 0 || span.length < 0 || span.offset > message.body_length ||
+		    span.length > message.body_length - span.offset) {
+			ThrowIpc("a buffer is outside of its message body");
+		}
+	}
 	const auto node = message.Node(state.node);
+	if (node.length < 0 || node.null_count < 0 || node.null_count > node.length) {
+		ThrowIpc("a field node's length or null count is invalid");
+	}
 	if (node.length < message.length) {
 		ThrowIpc("a column is shorter than its record batch");
 	}
