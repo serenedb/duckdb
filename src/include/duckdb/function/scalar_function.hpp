@@ -90,6 +90,7 @@ struct FunctionStatisticsInput {
 	optional_ptr<FunctionData> bind_data;
 	vector<BaseStatistics> &child_stats;
 	unique_ptr<Expression> *expr_ptr;
+	bool statistics_hidden = false;
 };
 
 struct FunctionModifiedDatabasesInput {
