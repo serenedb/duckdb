@@ -1,5 +1,6 @@
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
@@ -59,7 +60,11 @@ vector<string> CreateIndexInfo::ExpressionsToList() const {
 			entry = copy->ToString();
 		}
 		if (i < column_opclasses.size() && !column_opclasses[i].empty()) {
-			entry += " " + column_opclasses[i];
+			vector<string> opclass_parts;
+			for (auto &part : StringUtil::Split(column_opclasses[i], '.')) {
+				opclass_parts.push_back(SQLIdentifier::ToString(part));
+			}
+			entry += " " + StringUtil::Join(opclass_parts, ".");
 			if (i < column_opclass_options.size() && column_opclass_options[i] && !column_opclass_options[i]->empty()) {
 				vector<string> opclass_options;
 				for (auto &option : *column_opclass_options[i]) {
