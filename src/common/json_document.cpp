@@ -253,6 +253,10 @@ static simdjson::error_code JSONRawToken(ondemand::document &document, std::stri
 	return document.raw_json_token().get(token);
 }
 
+static bool JSONUnsigned(int64_t value, const char *raw) {
+	return value >= 0 && raw[0] != '-';
+}
+
 static JSONNode MakeJSONNode(JSONValueType type) {
 	JSONNode node;
 	node.type = type;
@@ -314,8 +318,7 @@ public:
 	}
 	simdjson_inline void SignedInteger(int64_t value, const char *raw) {
 		auto &node = Add();
-		node =
-		    MakeJSONNode(value >= 0 && raw[0] != '-' ? JSONValueType::UNSIGNED_INTEGER : JSONValueType::SIGNED_INTEGER);
+		node = MakeJSONNode(JSONUnsigned(value, raw) ? JSONValueType::UNSIGNED_INTEGER : JSONValueType::SIGNED_INTEGER);
 		node.signed_integer = value;
 	}
 	simdjson_inline void UnsignedInteger(uint64_t value) {
@@ -455,7 +458,7 @@ public:
 		return simdjson::SUCCESS;
 	}
 	simdjson::error_code on_int64(int64_t value, const char *raw) {
-		if (value >= 0 && raw[0] != '-') {
+		if (JSONUnsigned(value, raw)) {
 			writer.UnsignedInteger(static_cast<uint64_t>(value));
 		} else {
 			writer.SignedInteger(value);
@@ -577,8 +580,8 @@ static simdjson::error_code BuildJSONNumber(VALUE &value, JSONBuildContext &cont
 	switch (number.get_number_type()) {
 	case ondemand::number_type::signed_integer: {
 		const auto integer = number.get_int64();
-		auto node = MakeJSONNode(integer >= 0 && token[0] != '-' ? JSONValueType::UNSIGNED_INTEGER
-		                                                         : JSONValueType::SIGNED_INTEGER);
+		auto node = MakeJSONNode(JSONUnsigned(integer, token.data()) ? JSONValueType::UNSIGNED_INTEGER
+		                                                             : JSONValueType::SIGNED_INTEGER);
 		node.signed_integer = integer;
 		nodes.push_back(node);
 		return simdjson::SUCCESS;
