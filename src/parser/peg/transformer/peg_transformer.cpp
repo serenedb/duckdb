@@ -560,6 +560,10 @@ void PEGTransformer::SetResultLocation(ParseResult &parse_result, TransformResul
 	if (table_ref_result && *table_ref_result && !(*table_ref_result)->query_location.IsValid()) {
 		SetQueryLocation(**table_ref_result, parse_result.GetLocation());
 	}
+	auto base_table_result = TryGetTransformResult<unique_ptr<BaseTableRef>>(result);
+	if (base_table_result && *base_table_result && !(*base_table_result)->query_location.IsValid()) {
+		SetQueryLocation(**base_table_result, parse_result.GetLocation());
+	}
 }
 
 void PEGTransformer::ParamTypeCheck(PreparedParamType last_type, PreparedParamType new_type) {
