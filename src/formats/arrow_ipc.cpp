@@ -10,6 +10,28 @@
 
 namespace duckdb {
 
+BlockCodec ArrowIpcBlockCodec(ArrowIpcCodec codec) {
+	switch (codec) {
+	case ArrowIpcCodec::ZSTD:
+		return BlockCodec::ZSTD;
+	case ArrowIpcCodec::LZ4_FRAME:
+		return BlockCodec::LZ4_FRAME;
+	default:
+		throw InternalException("an uncompressed Arrow IPC body has no block codec");
+	}
+}
+
+const char *ArrowIpcCodecName(ArrowIpcCodec codec) {
+	switch (codec) {
+	case ArrowIpcCodec::ZSTD:
+		return "zstd";
+	case ArrowIpcCodec::LZ4_FRAME:
+		return "lz4";
+	default:
+		return "uncompressed";
+	}
+}
+
 namespace {
 
 [[noreturn]] void ThrowIpc(const string &message) {
@@ -815,11 +837,10 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 				}
 				auto target = allocator.Allocate(MaxValue<idx_t>(static_cast<idx_t>(uncompressed), 1));
 				string error;
-				const auto codec = message.codec == ArrowIpcCodec::ZSTD ? BlockCodec::ZSTD : BlockCodec::LZ4_FRAME;
-				if (!decompressor->TryDecompress(codec, pointer, size, target.get(), static_cast<idx_t>(uncompressed),
-				                                 error)) {
+				if (!decompressor->TryDecompress(ArrowIpcBlockCodec(message.codec), pointer, size, target.get(),
+				                                 static_cast<idx_t>(uncompressed), error)) {
 					ThrowIpc(StringUtil::Format("failed to decompress a buffer with %s: %s",
-					                            codec == BlockCodec::ZSTD ? "zstd" : "lz4", error));
+					                            ArrowIpcCodecName(message.codec), error));
 				}
 				pointer = target.get();
 				size = static_cast<idx_t>(uncompressed);

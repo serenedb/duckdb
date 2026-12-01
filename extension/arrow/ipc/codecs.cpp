@@ -30,41 +30,9 @@ ArrowIpcCodec ParseArrowIpcCodec(const string &name) {
 	                      name);
 }
 
-bool TryGetBlockCodec(ArrowIpcCodec type, BlockCodec &codec) {
-	switch (type) {
-	case ArrowIpcCodec::ZSTD:
-		codec = BlockCodec::ZSTD;
-		return true;
-	case ArrowIpcCodec::LZ4_FRAME:
-		codec = BlockCodec::LZ4_FRAME;
-		return true;
-	default:
-		return false;
-	}
-}
-
-BlockCodec BlockCodecOf(ArrowIpcCodec type) {
-	BlockCodec codec;
-	if (!TryGetBlockCodec(type, codec)) {
-		throw InternalException("Arrow IPC body compressor without a codec");
-	}
-	return codec;
-}
-
 constexpr idx_t kParallelCompressBytes = 256 * 1024;
 
 } // namespace
-
-const char *ArrowIpcCodecName(ArrowIpcCodec codec) {
-	switch (codec) {
-	case ArrowIpcCodec::ZSTD:
-		return "zstd";
-	case ArrowIpcCodec::LZ4_FRAME:
-		return "lz4";
-	default:
-		return "uncompressed";
-	}
-}
 
 bool ArrowIpcCompressionOptions::TrySetOption(const string &name, const Value &value) {
 	if (StringUtil::CIEquals(name, "compression")) {
@@ -81,16 +49,15 @@ void ArrowIpcCompressionOptions::Validate() const {
 	if (!level) {
 		return;
 	}
-	BlockCodec codec;
-	if (!TryGetBlockCodec(type, codec)) {
+	if (type == ArrowIpcCodec::NONE) {
 		throw BinderException("COMPRESSION_LEVEL requires COMPRESSION to be set to 'zstd' or 'lz4'");
 	}
-	BlockCompressor::CheckLevel(codec, level);
+	BlockCompressor::CheckLevel(ArrowIpcBlockCodec(type), level);
 }
 
 ArrowIpcBodyCompressor::ArrowIpcBodyCompressor(optional_ptr<ClientContext> context, Allocator &allocator,
                                                const ArrowIpcCompressionOptions &options)
-    : context(context), allocator(allocator), codec(BlockCodecOf(options.type)),
+    : context(context), allocator(allocator), codec(ArrowIpcBlockCodec(options.type)),
       level(BlockCompressor::CheckLevel(codec, options.level)), local(codec, level) {
 }
 
