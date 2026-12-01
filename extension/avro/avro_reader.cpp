@@ -1109,6 +1109,9 @@ bool AvroReader::NextBlock() {
 		idx_t data_start;
 		idx_t size;
 		if (!ParseBlock(next_block, count, data_start, size)) {
+			if (next_block >= global.ranges->Size()) {
+				return false;
+			}
 			if (searching) {
 				if (!FindSync(next_block)) {
 					next_block = range_end;
