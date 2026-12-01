@@ -267,11 +267,16 @@ private:
 		}
 		const idx_t capacity = MaxValue<idx_t>(MaxValue<idx_t>(buffer.size() * 2, 256), used + bytes);
 		vector<data_t> grown(capacity);
-		memcpy(grown.data() + capacity - used, buffer.data() + buffer.size() - used, used);
+		if (used != 0) {
+			memcpy(grown.data() + capacity - used, buffer.data() + buffer.size() - used, used);
+		}
 		buffer = std::move(grown);
 	}
 
 	void Prepend(const void *bytes, idx_t size) {
+		if (size == 0) {
+			return;
+		}
 		Reserve(size);
 		used += size;
 		auto target = buffer.data() + buffer.size() - used;
