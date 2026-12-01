@@ -582,7 +582,6 @@ void ColumnReader::DecompressInternal(CompressionCodec::type codec, const_data_p
 		                            "options are uncompressed, brotli, gzip, lz4_raw, snappy or zstd",
 		                            Reader().GetFileName(), codec_name());
 	} // LCOV_EXCL_STOP
-	BlockDecompressor decompressor;
 	string error;
 	if (!decompressor.TryDecompress(block_codec, src, src_size, dst, dst_size, error)) {
 		throw InvalidInputException("Failed to read file \"%s\": %s decompression failure: %s", Reader().GetFileName(),

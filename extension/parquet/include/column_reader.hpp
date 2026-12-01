@@ -28,6 +28,7 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_crypto.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/types/vector_cache.hpp"
@@ -378,6 +379,7 @@ private:
 	void PreparePageV2(PageHeader &page_hdr);
 	void DecompressInternal(CompressionCodec::type codec, const_data_ptr_t src, idx_t src_size, data_ptr_t dst,
 	                        idx_t dst_size);
+	BlockDecompressor decompressor;
 	const ColumnChunk *chunk = nullptr;
 	//! The composite reader this reader is a child of (struct/list/variant/expression). Null for top-level readers.
 	optional_ptr<ColumnReader> parent;
