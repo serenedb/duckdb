@@ -25,7 +25,7 @@ query I
 select column_name FROM (describe from duplicate_column_view) order by all;
 ----
 column_a
-column_a:1
+column_a
 
 
 query I

@@ -456,6 +456,22 @@ BindingAlias GetBindingAlias(ColumnRefExpression &colref) {
 	return BindingAlias(catalog, schema_path, table_name);
 }
 
+Identifier BindContext::GetColumnDisplayName(ColumnRefExpression &colref) {
+	auto &column_name = colref.GetColumnName();
+	if (!colref.IsQualified()) {
+		return column_name;
+	}
+	ErrorData error;
+	auto binding = GetBinding(GetBindingAlias(colref), column_name, error);
+	column_t column_index;
+	if (!binding || !binding->TryGetBindingIndex(column_name, column_index) ||
+	    column_index >= binding->GetColumnCount() ||
+	    binding->GetColumnNames()[column_index].GetIdentifierName() != column_name.GetIdentifierName()) {
+		return column_name;
+	}
+	return binding->GetColumnDisplayNames()[column_index];
+}
+
 BindResult BindContext::BindColumn(ColumnRefExpression &colref, idx_t depth) {
 	if (!colref.IsQualified()) {
 		throw InternalException("Could not bind alias %s!", colref.GetColumnName());
@@ -804,32 +820,14 @@ void BindContext::AddTableFunction(TableIndex index, const Identifier &alias, co
 	                                   entry, index, std::move(virtual_columns), std::move(row_id_columns)));
 }
 
-static Identifier AddColumnNameToBinding(const Identifier &base_name, identifier_set_t &current_names) {
-	idx_t index = 1;
-	Identifier name = base_name;
-	while (current_names.find(name) != current_names.end()) {
-		name = Identifier(base_name + ":" + std::to_string(index++));
-	}
-	current_names.insert(name);
-	return name;
-}
-
 vector<Identifier> BindContext::AliasColumnNames(const Identifier &table_name, const vector<Identifier> &names,
-                                                 const vector<Identifier> &column_aliases, bool case_sensitive) {
-	vector<Identifier> result;
+                                                 const vector<Identifier> &column_aliases) {
 	if (column_aliases.size() > names.size()) {
 		throw BinderException("table %s has %lld columns available but %lld columns specified", table_name,
 		                      names.size(), column_aliases.size());
 	}
-	identifier_set_t current_names(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
-	// use any provided column aliases first
-	for (idx_t i = 0; i < column_aliases.size(); i++) {
-		result.push_back(AddColumnNameToBinding(column_aliases[i], current_names));
-	}
-	// if not enough aliases were provided, use the default names for remaining columns
-	for (idx_t i = column_aliases.size(); i < names.size(); i++) {
-		result.push_back(AddColumnNameToBinding(names[i], current_names));
-	}
+	auto result = column_aliases;
+	result.insert(result.end(), names.begin() + NumericCast<int64_t>(column_aliases.size()), names.end());
 	return result;
 }
 

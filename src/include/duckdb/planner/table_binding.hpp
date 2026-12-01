@@ -57,6 +57,7 @@ public:
 	TableIndex GetIndex();
 	const vector<LogicalType> &GetColumnTypes();
 	const vector<Identifier> &GetColumnNames();
+	const vector<Identifier> &GetColumnDisplayNames();
 	idx_t GetColumnCount();
 	void SetColumnType(idx_t col_idx, LogicalType type);
 	//! Marks this binding as the NULL-producing side of an outer join
@@ -99,6 +100,7 @@ protected:
 	vector<LogicalType> types;
 	//! Column names of the subquery
 	vector<Identifier> names;
+	vector<Identifier> display_names;
 	//! Name -> index for the names
 	identifier_map_t<column_t> name_map;
 	//! Whether rows of this binding can be NULL-extended by an outer join

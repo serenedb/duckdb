@@ -1206,8 +1206,19 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 			}
 			base.columns = std::move(new_columns);
 		} else {
+			const auto case_sensitive = base.columns.IsCaseSensitive();
+			identifier_set_t taken(names.begin(), names.end(), 0, IdentifierHashFunction(case_sensitive),
+			                       IdentifierEquality(case_sensitive));
+			identifier_set_t used(0, IdentifierHashFunction(case_sensitive), IdentifierEquality(case_sensitive));
 			for (idx_t i = 0; i < names.size(); i++) {
-				base.columns.AddColumn(ColumnDefinition(names[i], sql_types[i]));
+				auto name = names[i];
+				for (idx_t n = 1; !used.insert(name).second; n++) {
+					Identifier candidate(names[i].GetIdentifierName() + "_" + to_string(n));
+					if (taken.insert(candidate).second) {
+						name = std::move(candidate);
+					}
+				}
+				base.columns.AddColumn(ColumnDefinition(std::move(name), sql_types[i]));
 			}
 		}
 
