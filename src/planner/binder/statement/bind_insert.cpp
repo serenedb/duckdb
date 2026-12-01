@@ -784,6 +784,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	unordered_set<column_t> on_conflict_filter;
 	vector<PhysicalIndex> set_columns;
 	bool replace_in_place = false;
+	unique_ptr<SelectStatement> unbound_select;
 	if (node.on_conflict_info) {
 		auto &on_conflict_info = *node.on_conflict_info;
 		bool merge = true;
@@ -805,6 +806,9 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 					}
 				}
 			} else if (arbiters.size() == 1) {
+				if (node.column_order == InsertColumnOrder::INSERT_BY_NAME && node.select_statement) {
+					unbound_select = unique_ptr_cast<SQLStatement, SelectStatement>(node.select_statement->Copy());
+				}
 				bind_by_name();
 				auto &key = arbiters[0];
 				auto replaced = GetReplacedColumns(table, select_by_name ? root_select.names : node.columns, key);
@@ -837,6 +841,9 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 			}
 		}
 		if (merge) {
+			if (unbound_select) {
+				node.select_statement = std::move(unbound_select);
+			}
 			// generate a MERGE INTO statement and bind it instead
 			const bool inserts_named = !node.columns.empty() || node.default_values;
 			if (inserts_named) {
