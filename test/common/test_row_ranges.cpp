@@ -1101,6 +1101,99 @@ TEST_CASE("read_json reads a live host stream as it arrives, however it is split
 	}
 }
 
+namespace {
+
+string AvroLong(int64_t value) {
+	auto zigzag = (static_cast<uint64_t>(value) << 1) ^ static_cast<uint64_t>(value >> 63);
+	string out;
+	while (zigzag >= 0x80) {
+		out += static_cast<char>((zigzag & 0x7F) | 0x80);
+		zigzag >>= 7;
+	}
+	out += static_cast<char>(zigzag);
+	return out;
+}
+
+const string AVRO_SYNC = string("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f", 16);
+
+string AvroHeader() {
+	const string schema = R"({"type": "record", "name": "r", "fields": [{"name": "x", "type": "int"}, )"
+	                      R"({"name": "label", "type": "string"}]})";
+	return "Obj\x01" + AvroLong(2) + AvroLong(11) + "avro.schema" + AvroLong(NumericCast<int64_t>(schema.size())) +
+	       schema + AvroLong(10) + "avro.codec" + AvroLong(4) + "null" + AvroLong(0) + AVRO_SYNC;
+}
+
+string AvroBlock(int64_t first, int64_t count) {
+	string data;
+	for (int64_t x = first; x < first + count; x++) {
+		const auto label = "v" + to_string(x);
+		data += AvroLong(x) + AvroLong(NumericCast<int64_t>(label.size())) + label;
+	}
+	return AvroLong(count) + AvroLong(NumericCast<int64_t>(data.size())) + data + AVRO_SYNC;
+}
+
+string AvroFiller(idx_t total) {
+	for (idx_t length = total; length > 0; length--) {
+		const auto data = AvroLong(0) + AvroLong(NumericCast<int64_t>(length)) + string(length, 'f');
+		auto block = AvroLong(1) + AvroLong(NumericCast<int64_t>(data.size())) + data + AVRO_SYNC;
+		if (block.size() == total) {
+			return block;
+		}
+	}
+	throw InternalException("no filler block of %llu bytes", total);
+}
+
+} // namespace
+
+TEST_CASE("read_avro reads a live host stream whose blocks cross its turns, however it is split", "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t turn = RowInput::HOST_STREAM_BYTES;
+	const auto five = AvroBlock(1, 5);
+	const auto last = AvroBlock(1000, 3);
+	const vector<std::tuple<string, idx_t, int64_t>> streams = {
+	    {AvroHeader() + AvroFiller(turn - 1) + AvroBlock(1, 100) + last, 104, 8053},
+	    {AvroHeader() + AvroFiller(turn - 1) + five + last, 9, 3018},
+	    {AvroHeader() + AvroFiller(turn - (five.size() - 8)) + five + last, 9, 3018},
+	};
+	const auto path = TestCreatePath("live_row_stream.avro");
+	{ std::ofstream out(path, std::ios::binary); }
+	std::mt19937_64 rng(5);
+	for (const idx_t threads : {8, 1}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads = " + to_string(threads)));
+		for (auto &[data, rows, sum] : streams) {
+			const idx_t turn_end = AvroHeader().size() + turn;
+			for (idx_t round = 0; round < 40; round++) {
+				auto live = make_shared_ptr<LiveRowStream>(true, 1 + round % 3);
+				con.context->registered_state->Insert(RowStreamKey(path), make_shared_ptr<RowStreamState>(live));
+				const idx_t cut = turn_end - 24 + rng() % 48;
+				std::thread writer([&, seed = rng()]() {
+					std::mt19937_64 writer_rng(seed);
+					for (idx_t at = 0; at < data.size();) {
+						idx_t piece = MinValue<idx_t>(1 + writer_rng() % (1 << 16), data.size() - at);
+						if (at < cut && at + piece > cut) {
+							piece = cut - at;
+						}
+						live->Append(std::string_view(data).substr(at, piece));
+						at += piece;
+						if (at == cut || writer_rng() % 16 == 0) {
+							std::this_thread::sleep_for(std::chrono::microseconds(writer_rng() % 2000));
+						}
+					}
+					live->Close();
+				});
+				auto result = con.Query("SELECT count(*), sum(x) FROM read_avro('" + path + "')");
+				writer.join();
+				con.context->registered_state->Remove(RowStreamKey(path));
+				INFO("threads " << threads << " rows " << rows << " round " << round << " cut " << cut);
+				REQUIRE_NO_FAIL(*result);
+				REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(rows))}));
+				REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(sum)}));
+			}
+		}
+	}
+}
+
 TEST_CASE("read_csv reads the stream the host registers for its path", "[csv]") {
 	DuckDB db(nullptr);
 	Connection con(db);
