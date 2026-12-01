@@ -360,10 +360,12 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// lock this catalog set to disallow reading
 	unique_lock<mutex> read_lock(catalog_lock, std::defer_lock);
 	unique_lock<mutex> target_lock(target.catalog_lock, std::defer_lock);
-	if (&target != this) {
-		std::lock(read_lock, target_lock);
-	} else {
-		read_lock.lock();
+	if (std::less<> {}(&target, this)) {
+		target_lock.lock();
+	}
+	read_lock.lock();
+	if (std::less<> {}(this, &target)) {
+		target_lock.lock();
 	}
 
 	// fetch the entry again before doing the modification
