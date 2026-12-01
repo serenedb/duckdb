@@ -1352,10 +1352,10 @@ bool JsonScan::WalkRejects(idx_t column, std::string_view raw) {
 				}
 				if (is_exact) {
 					exact++;
-					exact_raw = TrimToken(value_raw);
+					exact_raw = TrimJSONToken(value_raw);
 				} else {
 					folded++;
-					folded_raw = TrimToken(value_raw);
+					folded_raw = TrimJSONToken(value_raw);
 				}
 			}
 			if (exact > 1 || (exact == 0 && folded > 1)) {
@@ -1534,7 +1534,7 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 			if (value.raw_json().get(raw)) {
 				return FALLBACK;
 			}
-			if (WalkRejects(column, TrimToken(raw))) {
+			if (WalkRejects(column, TrimJSONToken(raw))) {
 				rejected = true;
 			} else {
 				direct_raw[column][row] = raw;

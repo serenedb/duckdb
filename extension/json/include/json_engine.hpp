@@ -200,7 +200,7 @@ private:
 	idx_t lengths[STANDARD_VECTOR_SIZE];
 	idx_t roots[STANDARD_VECTOR_SIZE];
 	const JSONNode *values[STANDARD_VECTOR_SIZE];
-	JsonParserMemory direct_memory;
+	JSONParserBuffers direct_memory;
 	simdjson::ondemand::parser direct_parser;
 	simdjson::ondemand::parser walk_parser;
 	SelectionVector candidates;

@@ -12,6 +12,7 @@
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/json_parser_buffers.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 #include "json_transform.hpp"
 #include "simdjson.h"
@@ -75,22 +76,9 @@ struct JsonDirectNodeState {
 	vector<JsonKeyHint> hints;
 };
 
-struct JsonParserMemory {
-	explicit JsonParserMemory(Allocator &allocator_p) : allocator(allocator_p), callbacks {Allocate, Deallocate, this} {
-	}
-
-	static void *Allocate(void *context, size_t size) noexcept;
-	static void Deallocate(void *context, void *pointer, size_t size) noexcept;
-
-	Allocator &allocator;
-	simdjson::buffer_allocator callbacks;
-	ErrorData error;
-};
-
 JsonDirectKind DirectKind(const LogicalType &type);
 JsonDirectKind DirectKind(const LogicalType &type, const ColumnIndex &index);
 JsonDirectFast DirectFast(JsonDirectKind kind, LogicalTypeId id);
-std::string_view TrimToken(std::string_view token);
 bool PlainString(std::string_view content);
 void KeyWords(std::string_view key, uint64_t words[2]);
 bool SameKey(const JsonKeyHint &hint, std::string_view key);
@@ -116,13 +104,14 @@ idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optio
 		if (value.get_double().get(result)) {
 			return false;
 		}
-		if (result == 0 && std::signbit(result) && TrimToken(token).find_first_of(".eE") == std::string_view::npos) {
+		if (result == 0 && std::signbit(result) &&
+		    TrimJSONToken(token).find_first_of(".eE") == std::string_view::npos) {
 			result = 0;
 		}
 		return true;
 	}
 	case JsonDirectFast::STRING: {
-		const auto token = TrimToken(value.raw_json_token());
+		const auto token = TrimJSONToken(value.raw_json_token());
 		if (token.size() < 2 || token.front() != '"') {
 			return false;
 		}
