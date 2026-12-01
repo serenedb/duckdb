@@ -2,6 +2,7 @@
 
 #include "shell_state.hpp"
 #include "duckdb/common/printer.hpp"
+#include "duckdb/formats/csv_encoder.hpp"
 #include <absl/strings/str_cat.h>
 #include <cstring>
 
@@ -630,6 +631,9 @@ class PsqlCsvRenderer : public PsqlRenderer {
 public:
 	PsqlCsvRenderer(ShellState &state, bool expanded)
 	    : PsqlRenderer(state), expanded(expanded), separator(state.psql_csv_separator) {
+		for (const char special : {separator, '"', '\n', '\r'}) {
+			specials.Add(special);
+		}
 	}
 
 	void RenderHeader(PrintStream &out, ResultMetadata &result) override {
@@ -672,30 +676,21 @@ public:
 
 private:
 	void AppendField(const char *data, idx_t size, bool unambiguous) {
-		bool quote = separator == '\\' || separator == '.' || (size == 2 && data[0] == '\\' && data[1] == '.');
-		for (idx_t i = 0; i < size && !quote; i++) {
-			auto c = data[i];
-			quote = c == separator || c == '"' || c == '\n' || c == '\r';
-		}
-		if (!quote && !unambiguous && size == null_size && memcmp(data, null_value, size) == 0) {
-			quote = true;
-		}
+		const std::string_view field(data, size);
+		const bool quote = separator == '\\' || separator == '.' || field == "\\." || specials.In(field) ||
+		                   (!unambiguous && field == std::string_view(null_value, null_size));
 		if (!quote) {
-			buffer.append(data, size);
+			buffer.append(field);
 			return;
 		}
-		buffer += '"';
-		for (idx_t i = 0; i < size; i++) {
-			if (data[i] == '"') {
-				buffer += '"';
-			}
-			buffer += data[i];
-		}
-		buffer += '"';
+		const idx_t at = buffer.size();
+		buffer.resize(at + field.size() + duckdb::CsvEscapes(field, '"', '"') + 2);
+		duckdb::CsvWriteQuoted(&buffer[at], field, '"', '"');
 	}
 
 	bool expanded;
 	char separator;
+	duckdb::CsvSpecials specials;
 };
 
 } // namespace
