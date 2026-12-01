@@ -153,6 +153,7 @@ const char *JSONTypeDescription(const JSONNode &node);
 
 bool ParseJSONInfOrNan(std::string_view token, double &result);
 bool FindJSONTrailingCommas(const char *data, idx_t len, vector<idx_t> &commas);
+bool CopyWithoutJSONTrailingCommas(const char *data, idx_t len, char *out, vector<idx_t> &commas);
 
 struct JSONParseError {
 	bool HasError() const {
@@ -198,6 +199,7 @@ public:
 	               JSONParseError &error);
 	bool IsValid(const char *data, idx_t len, JSONParseError &error);
 	bool IsPlain(const char *data, idx_t len);
+	bool Lenient() const;
 	const JSONNode *ParsePrefix(const char *data, idx_t len, idx_t &consumed, JSONParseError &error);
 	void Clear();
 	const JSONNode *Node(idx_t index) const;

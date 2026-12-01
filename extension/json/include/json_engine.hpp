@@ -150,6 +150,7 @@ private:
 	void SkipArrayStart();
 	bool Parse(idx_t index, idx_t record, const char *data, idx_t size, idx_t readable);
 	bool ParseBatch();
+	void PrepareDirect(idx_t rows);
 	bool DecodeDirect(DataChunk &output, idx_t &rows);
 	JsonRecordResult DirectRecord(idx_t record, idx_t row, JsonDirectPass pass, const vector<Vector *> &vectors);
 	bool WalkRejects(idx_t column, std::string_view raw);
@@ -170,6 +171,11 @@ private:
 	RowWindow window;
 	const char *data = nullptr;
 	idx_t size = 0;
+	const char *direct_base = nullptr;
+	idx_t direct_offset = 0;
+	idx_t direct_size = 0;
+	shared_ptr<RowBytes> direct_clean;
+	vector<idx_t> direct_commas;
 	idx_t cursor = 0;
 	idx_t line_start = 0;
 	idx_t limit = 0;
