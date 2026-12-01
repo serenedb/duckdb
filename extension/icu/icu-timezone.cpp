@@ -630,6 +630,7 @@ bool ICUToTimeTZ::CastToTimeTZ(Vector &source, Vector &result, idx_t count, Cast
 	auto &info = cast_data.info->Cast<BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 
+	bool all_converted = true;
 	UnaryExecutor::Execute<timestamp_tz_t, dtime_tz_t>(
 	    source, result, count, [&](timestamp_tz_t input) -> optional<dtime_tz_t> {
 		    dtime_tz_t output;
@@ -642,10 +643,11 @@ bool ICUToTimeTZ::CastToTimeTZ(Vector &source, Vector &result, idx_t count, Cast
 		    }
 		    if (!error_message.empty()) {
 			    HandleCastError::AssignError(error_message, parameters);
+			    all_converted = false;
 		    }
 		    return nullopt;
 	    });
-	return true;
+	return all_converted;
 }
 
 bool ICUToTimeTZ::CastToTimeTZNs(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
@@ -653,6 +655,7 @@ bool ICUToTimeTZ::CastToTimeTZNs(Vector &source, Vector &result, idx_t count, Ca
 	auto &info = cast_data.info->Cast<BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
 
+	bool all_converted = true;
 	UnaryExecutor::Execute<timestamp_tz_ns_t, dtime_tz_t>(
 	    source, result, count, [&](timestamp_tz_ns_t input) -> optional<dtime_tz_t> {
 		    if (!input.IsFinite()) {
@@ -669,10 +672,11 @@ bool ICUToTimeTZ::CastToTimeTZNs(Vector &source, Vector &result, idx_t count, Ca
 		    }
 		    if (!error_message.empty()) {
 			    HandleCastError::AssignError(error_message, parameters);
+			    all_converted = false;
 		    }
 		    return nullopt;
 	    });
-	return true;
+	return all_converted;
 }
 
 BoundCastInfo ICUToTimeTZ::BindCastToTimeTZ(BindCastInput &input, const LogicalType &source,
