@@ -16,6 +16,12 @@ static bool CanResetBelowGlobal(const ConfigurationOption &option) {
 	return option.reset_local != nullptr;
 }
 
+static void CheckLocalScope(ClientContext &context, SetScope scope) {
+	if (scope == SetScope::LOCAL && context.transaction.IsAutoCommit()) {
+		throw InvalidInputException("RESET LOCAL can only be used in transaction blocks");
+	}
+}
+
 static bool CanResetAt(const ExtensionOption &option, SetScope effective_scope) {
 	return !(option.default_scope == SetScope::GLOBAL && effective_scope != SetScope::GLOBAL) &&
 	       !(option.default_scope == SetScope::SESSION && effective_scope == SetScope::LOCAL);
@@ -161,10 +167,6 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 
 SourceResultType PhysicalReset::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                 OperatorSourceInput &input) const {
-	// RESET LOCAL is only meaningful inside a transaction; reject outside.
-	if (scope == SetScope::LOCAL && context.client.transaction.IsAutoCommit()) {
-		throw InvalidInputException("RESET LOCAL can only be used in transaction blocks");
-	}
 	if (scope == SetScope::VARIABLE) {
 		// SQL user variables live in a separate namespace from configuration
 		// options. PhysicalSetVariable does not notify OnSettingChange
@@ -183,6 +185,7 @@ SourceResultType PhysicalReset::GetDataInternal(ExecutionContext &context, DataC
 }
 
 void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name, SetScope scope) {
+	CheckLocalScope(context, scope);
 	auto &config = DBConfig::GetConfig(context);
 
 	// Single-target RESET: the handler call moved inside ResetOption /
@@ -205,6 +208,7 @@ void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name
 }
 
 void PhysicalReset::ResetAll(ClientContext &context, SetScope scope) {
+	CheckLocalScope(context, scope);
 	// RESET ALL / RESET LOCAL ALL: reset every session-level option. Skip
 	// GLOBAL-scoped settings — those live DB-wide and PG's RESET ALL does not
 	// touch them.
