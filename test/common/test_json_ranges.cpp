@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/json_document.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/formats/row_chain.hpp"
@@ -458,5 +459,63 @@ TEST_CASE("JSON unstructured ranges resolve their starts through the chain", "[f
 			REQUIRE(JsonValueStart(text.data() + begin, range_end(range) - begin, start) ==
 			        ReferenceSeparator(document, begin, range_end(range)));
 		}
+	}
+}
+
+TEST_CASE("Trailing commas are found outside strings, across block boundaries", "[formats][json]") {
+	const auto reference = [](const string &text) {
+		vector<idx_t> found;
+		char previous = '[';
+		const auto space = [](char c) {
+			return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+		};
+		for (idx_t i = 0; i < text.size(); i++) {
+			const char c = text[i];
+			if (space(c)) {
+				continue;
+			}
+			if (c == '"') {
+				for (i++; i < text.size() && text[i] != '"'; i++) {
+					i += text[i] == '\\';
+				}
+			} else if (c == ',' && previous != '[' && previous != '{' && previous != ',' && previous != ':') {
+				idx_t next = i + 1;
+				while (next < text.size() && space(text[next])) {
+					next++;
+				}
+				if (next < text.size() && (text[next] == ']' || text[next] == '}')) {
+					found.push_back(i);
+				}
+			}
+			previous = c;
+		}
+		return found;
+	};
+	std::mt19937 rng(42);
+	const char structure[] = {'[', ']', '{', '}', ',', ',', ':', ' ', '\n', '1'};
+	const char inside[] = {'a', ',', ']', '}', ' ', '"', '\\'};
+	vector<idx_t> commas;
+	for (idx_t round = 0; round < 20000; round++) {
+		string text;
+		const idx_t tokens = rng() % 80;
+		for (idx_t i = 0; i < tokens; i++) {
+			if (rng() % 5) {
+				text += structure[rng() % sizeof(structure)];
+				continue;
+			}
+			text += '"';
+			for (idx_t length = rng() % 12; length > 0; length--) {
+				const char c = inside[rng() % sizeof(inside)];
+				if (c == '"' || c == '\\') {
+					text += '\\';
+				}
+				text += c;
+			}
+			text += '"';
+		}
+		const bool any = FindJSONTrailingCommas(text.data(), text.size(), commas);
+		const auto expected = reference(text);
+		REQUIRE(any == !expected.empty());
+		REQUIRE(commas == expected);
 	}
 }

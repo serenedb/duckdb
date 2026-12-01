@@ -9,11 +9,15 @@
 #include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swar.hpp"
+#include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "fast_float/fast_float.h"
 #include "simdutf.h"
 
 #include <bit>
+#ifdef __BMI2__
+#include <immintrin.h>
+#endif
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -212,6 +216,10 @@ struct JSONTreeParserState {
 	AllocatedData input;
 	string cleaned;
 	string uncommaed;
+	string checked;
+	vector<idx_t> commas;
+	vector<idx_t> words;
+	bool lenient = false;
 	JSONNodes nodes;
 	vector<JSONBuildFrame> frames;
 	vector<idx_t> open;
@@ -995,32 +1003,87 @@ static optional_idx RootContainerEnd(const char *data, idx_t len) {
 	return optional_idx();
 }
 
-static bool IsJSONSpace(char c) {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+static void FindJSONLenientTokens(const char *data, idx_t len, vector<idx_t> &commas, vector<idx_t> *words,
+                                  char *copy = nullptr) {
+	commas.clear();
+	if (words) {
+		words->clear();
+	}
+	uint64_t escape_carry = 0;
+	uint64_t in_string = 0;
+	char previous = '[';
+	optional_idx pending;
+	ScanJsonBlocks(
+	    data, len, escape_carry, in_string,
+	    [&](idx_t offset, const CsvVector &vector, uint64_t strings, uint64_t quotes) {
+		    const idx_t available = MinValue<idx_t>(CSV_BLOCK_BYTES, len - offset);
+		    if (copy) {
+			    memcpy(copy + offset, data + offset, available);
+		    }
+		    const uint64_t valid = available == CSV_BLOCK_BYTES ? ~uint64_t(0) : (uint64_t(1) << available) - 1;
+		    const uint64_t significant = ~vector.EqualAny(' ', '\n', '\r', '\t') & valid;
+		    const uint64_t outside = ~(strings | quotes);
+		    const uint64_t closers = vector.EqualAny(']', '}') & outside;
+		    if (pending.IsValid() && significant) {
+			    if ((closers >> std::countr_zero(significant)) & 1) {
+				    commas.push_back(pending.GetIndex());
+			    }
+			    pending = optional_idx();
+		    }
+		    const uint64_t comma_bits = vector.Equal(',') & outside & valid;
+#ifdef __BMI2__
+		    if (comma_bits) {
+			    const uint64_t blockers = (vector.EqualAny('[', '{', ':') & outside) | comma_bits;
+			    const bool previous_blocks = previous == '[' || previous == '{' || previous == ',' || previous == ':';
+			    const uint64_t eligible = _pext_u64(comma_bits, significant) &
+			                              ~((_pext_u64(blockers, significant) << 1) | (previous_blocks ? 1 : 0));
+			    for (uint64_t found = _pdep_u64(eligible & (_pext_u64(closers, significant) >> 1), significant); found;
+			         found &= found - 1) {
+				    commas.push_back(offset + std::countr_zero(found));
+			    }
+			    const int last = std::popcount(significant) - 1;
+			    if ((eligible >> last) & 1) {
+				    pending = offset + 63 - std::countl_zero(significant);
+			    }
+		    }
+#else
+		    for (uint64_t bits = comma_bits; bits; bits &= bits - 1) {
+			    const auto bit = std::countr_zero(bits);
+			    const uint64_t before = significant & ((uint64_t(1) << bit) - 1);
+			    const char prior = before ? data[offset + 63 - std::countl_zero(before)] : previous;
+			    if (prior == '[' || prior == '{' || prior == ',' || prior == ':') {
+				    continue;
+			    }
+			    const uint64_t after = bit == 63 ? 0 : significant & (~uint64_t(0) << (bit + 1));
+			    if (!after) {
+				    pending = offset + bit;
+			    } else if ((closers >> std::countr_zero(after)) & 1) {
+				    commas.push_back(offset + bit);
+			    }
+		    }
+#endif
+		    if (words) {
+			    for (uint64_t starts = vector.EqualAny('N', 'n', 'I', 'i') & outside & valid; starts;
+			         starts &= starts - 1) {
+				    words->push_back(offset + std::countr_zero(starts));
+			    }
+		    }
+		    if (significant) {
+			    previous = data[offset + 63 - std::countl_zero(significant)];
+		    }
+		    return true;
+	    });
 }
 
 bool FindJSONTrailingCommas(const char *data, idx_t len, vector<idx_t> &commas) {
-	commas.clear();
-	char previous = '[';
-	for (idx_t i = 0; i < len; i++) {
-		const char c = data[i];
-		if (IsJSONSpace(c)) {
-			continue;
-		}
-		if (c == '"') {
-			for (i++; i < len && data[i] != '"'; i++) {
-				i += data[i] == '\\';
-			}
-		} else if (c == ',' && previous != '[' && previous != '{' && previous != ',' && previous != ':') {
-			idx_t next = i + 1;
-			while (next < len && IsJSONSpace(data[next])) {
-				next++;
-			}
-			if (next < len && (data[next] == ']' || data[next] == '}')) {
-				commas.push_back(i);
-			}
-		}
-		previous = c;
+	FindJSONLenientTokens(data, len, commas, nullptr);
+	return !commas.empty();
+}
+
+bool CopyWithoutJSONTrailingCommas(const char *data, idx_t len, char *out, vector<idx_t> &commas) {
+	FindJSONLenientTokens(data, len, commas, nullptr, out);
+	for (const auto comma : commas) {
+		out[comma] = ' ';
 	}
 	return !commas.empty();
 }
@@ -1037,6 +1100,59 @@ static bool RemoveTrailingCommas(const char *data, idx_t len, string &out) {
 	return true;
 }
 
+static bool JSONWordByte(char c) {
+	return StringUtil::CharacterIsAlpha(c);
+}
+
+static const char *StrictJSONCopy(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len) {
+	const bool nan = HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN);
+	const bool commas_allowed = HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS);
+	if (!nan && !commas_allowed) {
+		return data;
+	}
+	FindJSONLenientTokens(data, len, st.commas, nan ? &st.words : nullptr);
+	bool copied = false;
+	const auto copy = [&]() {
+		if (!copied) {
+			st.checked.assign(data, len);
+			copied = true;
+		}
+	};
+	if (commas_allowed) {
+		for (const auto comma : st.commas) {
+			copy();
+			st.checked[comma] = ' ';
+		}
+	}
+	if (nan) {
+		for (const auto begin : st.words) {
+			if (begin > 0 && JSONWordByte(data[begin - 1])) {
+				continue;
+			}
+			idx_t end = begin;
+			while (end < len && JSONWordByte(data[end])) {
+				end++;
+			}
+			double value;
+			if (!ParseJSONInfOrNan(std::string_view(data + begin, end - begin), value)) {
+				continue;
+			}
+			copy();
+			st.checked[begin] = '0';
+			memset(&st.checked[begin + 1], ' ', end - begin - 1);
+		}
+	}
+	return copied ? st.checked.data() : data;
+}
+
+static const char *LenientJSONInput(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len) {
+	if (!st.lenient || !HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) ||
+	    !RemoveTrailingCommas(data, len, st.uncommaed)) {
+		return data;
+	}
+	return st.uncommaed.data();
+}
+
 static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len,
                                    idx_t readable, bool append, JSONParseError &error, optional_ptr<idx_t> consumed);
 
@@ -1051,12 +1167,17 @@ static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, cons
 		len = st.cleaned.size();
 		readable = len;
 	}
+	if (st.lenient && HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) &&
+	    RemoveTrailingCommas(data, len, st.uncommaed)) {
+		return ParseCleanJSON(st, flags, st.uncommaed.data(), len, len, append, error, consumed);
+	}
 	auto root = ParseCleanJSON(st, flags, data, len, readable, append, error, consumed);
 	if (!root.IsValid() && HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) &&
 	    RemoveTrailingCommas(data, len, st.uncommaed)) {
 		JSONParseError retry;
 		root = ParseCleanJSON(st, flags, st.uncommaed.data(), len, len, append, retry, consumed);
 		error = retry;
+		st.lenient = root.IsValid();
 	}
 	return root;
 }
@@ -1340,6 +1461,7 @@ bool JSONTreeParser::ParsePaths(const char *data, idx_t len, const vector<JSONPa
                                 const JSONNode **values, JSONParseError &error) {
 	auto &st = *state;
 	st.nodes.clear();
+	data = LenientJSONInput(st, flags, data, len);
 	if (JSONVisitable(flags, data, len)) {
 		const char *input = ReadableJSONInput(st, data, len);
 		ondemand::document document;
@@ -1389,6 +1511,7 @@ bool JSONTreeParser::ParsePaths(const char *data, idx_t len, const vector<JSONPa
 bool JSONTreeParser::Write(const char *data, idx_t len, JSONStringWriter &writer, JSONParseError &error) {
 	auto &st = *state;
 	writer.Clear();
+	data = LenientJSONInput(st, flags, data, len);
 	if (JSONVisitable(flags, data, len)) {
 		const char *input = ReadableJSONInput(st, data, len);
 		JSONWriteVisitor visitor(writer, input, len);
@@ -1413,6 +1536,7 @@ bool JSONTreeParser::WritePath(const char *data, idx_t len, const vector<JSONPat
 	}
 	auto &st = *state;
 	writer.Clear();
+	data = LenientJSONInput(st, flags, data, len);
 	if (JSONVisitable(flags, data, len)) {
 		const char *input = ReadableJSONInput(st, data, len);
 		ondemand::document document;
@@ -1443,7 +1567,19 @@ bool JSONTreeParser::WritePath(const char *data, idx_t len, const vector<JSONPat
 }
 
 bool JSONTreeParser::IsValid(const char *data, idx_t len, JSONParseError &error) {
-	return IsPlain(data, len) || Parse(data, len, error) != nullptr;
+	if (IsPlain(state->lenient ? StrictJSONCopy(*state, flags, data, len) : data, len)) {
+		return true;
+	}
+	if (Parse(data, len, error) == nullptr) {
+		return false;
+	}
+	state->lenient = state->lenient || HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN) ||
+	                 HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS);
+	return true;
+}
+
+bool JSONTreeParser::Lenient() const {
+	return state->lenient;
 }
 
 bool JSONTreeParser::IsPlain(const char *data, idx_t len) {

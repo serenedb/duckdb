@@ -644,8 +644,23 @@ bool JsonDirectDecoder::Value(JsonDirectKind kind, data_ptr_t data, ValidityMask
                               Vector &vector, simdjson::ondemand::value &value, idx_t row) {
 	namespace ondemand = simdjson::ondemand;
 	ondemand::json_type type;
-	if (value.type().get(type) || type == ondemand::json_type::unknown) {
+	if (value.type().get(type)) {
 		return false;
+	}
+	if (type == ondemand::json_type::unknown) {
+		const auto id = vector.GetType().id();
+		double number;
+		if (kind != JsonDirectKind::VALUE || (id != LogicalTypeId::DOUBLE && id != LogicalTypeId::FLOAT) ||
+		    !HasFlag(parser.Flags(), JSONReadFlags::ALLOW_INF_AND_NAN) ||
+		    !ParseJSONInfOrNan(value.raw_json_token(), number)) {
+			return false;
+		}
+		if (id == LogicalTypeId::DOUBLE) {
+			reinterpret_cast<double *>(data)[row] = number;
+		} else {
+			reinterpret_cast<float *>(data)[row] = static_cast<float>(number);
+		}
+		return true;
 	}
 	if (type == ondemand::json_type::null) {
 		bool is_null = false;

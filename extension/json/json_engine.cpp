@@ -1179,6 +1179,9 @@ idx_t JsonScan::ScanUnit(DataChunk &output) {
 
 void JsonScan::HoldWindow(Vector &vector) {
 	StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(window.bytes));
+	if (direct_base != data) {
+		StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(direct_clean));
+	}
 }
 
 idx_t JsonScan::Sample(const JSONNode **&sample, idx_t &bytes) {
@@ -1453,11 +1456,12 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 	constexpr auto FALLBACK = JsonRecordResult::FALLBACK;
 	const idx_t column_count = vectors.size();
 	const uint8_t *skips = global.pass_skips.data() + static_cast<idx_t>(pass) * column_count;
-	const idx_t begin = starts[record];
-	const char *const readable_end = data + size + JSON_PADDING;
+	const idx_t begin = starts[record] - direct_offset;
+	const char *const readable_end = direct_base + direct_size + JSON_PADDING;
 	decoder.readable_end = readable_end;
 	ondemand::document document;
-	auto code = direct_parser.iterate(data + begin, lengths[record], size + JSON_PADDING - begin).get(document);
+	auto code =
+	    direct_parser.iterate(direct_base + begin, lengths[record], direct_size + JSON_PADDING - begin).get(document);
 	if (code == simdjson::MEMALLOC && direct_memory.error.HasError()) {
 		auto error = std::move(direct_memory.error);
 		direct_memory.error = ErrorData();
@@ -1647,7 +1651,35 @@ bool JsonScan::FinishDirect(idx_t rows, JsonDirectPass pass, const vector<Vector
 	return true;
 }
 
+void JsonScan::PrepareDirect(idx_t rows) {
+	direct_base = data;
+	direct_offset = 0;
+	direct_size = size;
+	if (rows == 0 || !parser.Lenient() || !HasFlag(global.read_flags, JSONReadFlags::ALLOW_TRAILING_COMMAS)) {
+		return;
+	}
+	const idx_t span_begin = starts[0];
+	const idx_t span = starts[rows - 1] + lengths[rows - 1] - span_begin;
+	auto clean_bytes = direct_clean && direct_clean.use_count() == 1 ? direct_clean : make_shared_ptr<RowBytes>();
+	if (clean_bytes->owned.GetSize() < span + JSON_PADDING) {
+		clean_bytes->owned = Allocator::DefaultAllocator().Allocate(span + JSON_PADDING);
+	}
+	auto clean = char_ptr_cast(clean_bytes->owned.get());
+	if (!CopyWithoutJSONTrailingCommas(data + span_begin, span, clean, direct_commas)) {
+		return;
+	}
+	memset(clean + span, 0, JSON_PADDING);
+	direct_clean = std::move(clean_bytes);
+	direct_clean->data = clean;
+	direct_clean->size = span;
+	direct_clean->capacity = span;
+	direct_base = clean;
+	direct_offset = span_begin;
+	direct_size = span;
+}
+
 bool JsonScan::DecodeDirect(DataChunk &output, idx_t &rows) {
+	PrepareDirect(rows);
 	auto &columns = global.columns;
 	vector<Vector *> vectors;
 	vectors.reserve(columns.names.size());
