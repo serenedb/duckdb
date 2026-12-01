@@ -314,6 +314,10 @@ static unique_ptr<ParsedExpression> TimeZoneFromInterval(const string &literal) 
 		                            offset.months != 0 ? "month" : "day");
 	}
 	const auto minutes = offset.micros / Interval::MICROS_PER_MINUTE;
+	if (minutes <= -Interval::HOURS_PER_DAY * Interval::MINS_PER_HOUR ||
+	    minutes >= Interval::HOURS_PER_DAY * Interval::MINS_PER_HOUR) {
+		throw InvalidInputException("invalid interval value for time zone: UTC timezone offset is out of range");
+	}
 	return ConstantExpression::String("GMT" + Time::ToUTCOffset(static_cast<int>(minutes / Interval::MINS_PER_HOUR),
 	                                                            static_cast<int>(minutes % Interval::MINS_PER_HOUR)));
 }
