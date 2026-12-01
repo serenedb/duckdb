@@ -34,8 +34,6 @@ struct ArrowIpcCompressionOptions {
 	void Validate() const;
 };
 
-const char *ArrowIpcCodecName(ArrowIpcCodec codec);
-
 //! A buffer as a compressed body stores it: its uncompressed length (-1 when kept uncompressed), then its bytes
 struct ArrowIpcCompressedBuffer {
 	AllocatedData data;
