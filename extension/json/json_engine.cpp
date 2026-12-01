@@ -1926,14 +1926,21 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 				result_vectors[c] = &output.data[columns.column_ids[c]];
 			}
 			JSONTransformScratch scratch {arena, writer};
+			bool success;
 			if (options.record_type == JSONRecordType::RECORDS) {
-				JSONTransform::TransformObject(values, scratch, found, columns.names, result_vectors, transform_options,
-				                               columns.column_indices, transform_options.error_unknown_key);
+				success = JSONTransform::TransformObject(values, scratch, found, columns.names, result_vectors,
+				                                         transform_options, columns.column_indices,
+				                                         transform_options.error_unknown_key);
 			} else {
 				D_ASSERT(options.record_type == JSONRecordType::VALUES);
 				optional_ptr<const ColumnIndex> column_index =
 				    columns.column_indices.empty() ? nullptr : &columns.column_indices[0];
-				JSONTransform::Transform(values, scratch, *result_vectors[0], found, transform_options, column_index);
+				success = JSONTransform::Transform(values, scratch, *result_vectors[0], found, transform_options,
+				                                   column_index);
+			}
+			if (!success) {
+				throw InvalidInputException("JSON transform error in file \"%s\": %s", global.source->Path(),
+				                            transform_options.error_message);
 			}
 		}
 	}
