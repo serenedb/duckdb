@@ -33,7 +33,7 @@ namespace duckdb {
 namespace {
 
 constexpr idx_t LOOKUP_BYTES = 1 << 13;
-constexpr idx_t PROBE_BYTES = 1 << 8;
+constexpr idx_t PROBE_BYTES = 1 << 6;
 constexpr idx_t RANGE_MIN = 1 << 20;
 constexpr idx_t RANGE_MAX = 1 << 23;
 constexpr idx_t QUOTED_RANGE_MAX = 1 << 21;
