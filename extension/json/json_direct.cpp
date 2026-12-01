@@ -79,7 +79,7 @@ bool DirectDecimal(simdjson::ondemand::value &value, simdjson::ondemand::json_ty
 		return true;
 	}
 	case ondemand::json_type::number: {
-		const auto token = TrimToken(value.raw_json_token());
+		const auto token = TrimJSONToken(value.raw_json_token());
 		cast = TryCastToDecimal::Operation<string_t, T>(
 		    string_t(token.data(), UnsafeNumericCast<uint32_t>(token.size())), result, parameters, width, scale);
 		return true;
@@ -190,13 +190,6 @@ JsonDirectFast DirectFast(JsonDirectKind kind, LogicalTypeId id) {
 	return JsonDirectFast::NONE;
 }
 
-std::string_view TrimToken(std::string_view token) {
-	while (!token.empty() && StringUtil::CharacterIsSpace(token.back())) {
-		token.remove_suffix(1);
-	}
-	return token;
-}
-
 bool PlainString(std::string_view content) {
 	const char *bytes = content.data();
 	idx_t remaining = content.size();
@@ -233,20 +226,6 @@ bool SameKey(const JsonKeyHint &hint, std::string_view key) {
 	uint64_t words[2];
 	KeyWords(key, words);
 	return words[0] == hint.words[0] && words[1] == hint.words[1];
-}
-
-void *JsonParserMemory::Allocate(void *context, size_t size) noexcept {
-	auto &memory = *static_cast<JsonParserMemory *>(context);
-	try {
-		return memory.allocator.AllocateData(size);
-	} catch (std::exception &ex) {
-		memory.error = ErrorData(ex);
-		return nullptr;
-	}
-}
-
-void JsonParserMemory::Deallocate(void *context, void *pointer, size_t size) noexcept {
-	static_cast<JsonParserMemory *>(context)->allocator.FreeData(static_cast<data_ptr_t>(pointer), size);
 }
 
 idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optional_ptr<const ColumnIndex> index) {

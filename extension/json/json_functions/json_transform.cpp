@@ -1310,7 +1310,7 @@ struct JSONTransformLocalState : public JSONFunctionLocalState {
 
 	vector<JsonDirectNode> nodes;
 	idx_t root = DConstants::INVALID_INDEX;
-	JsonParserMemory memory;
+	JSONParserBuffers memory;
 	simdjson::ondemand::parser document_parser;
 	vector<char> documents;
 };
