@@ -632,18 +632,21 @@ TEST_CASE("An earlier freshness deadline in the response to a fetch ends the reu
 	REQUIRE(cache.TryGetFile(test_file.GetPath(), info));
 	REQUIRE(info.validation.cache_valid_until == late);
 
-	const auto early = timestamp_t(Timestamp::GetCurrentTimestamp().value + SHORT_MAX_AGE_MICROS);
-	policy_fs->cache_valid_until = early;
+	const auto earlier = timestamp_t(late.value - 60LL * 1000 * 1000);
+	policy_fs->cache_valid_until = earlier;
 	REQUIRE(ReadFull(*handle, block_size, size - block_size) == content_a.substr(size - block_size));
 	REQUIRE(cache.TryGetFile(test_file.GetPath(), info));
-	REQUIRE(info.validation.cache_valid_until == early);
+	REQUIRE(info.validation.cache_valid_until == earlier);
 
 	policy_fs->cache_valid_until = late;
 	REQUIRE(ReadFull(*handle, block_size, block_size) == content_a.substr(block_size, block_size));
 	REQUIRE(cache.TryGetFile(test_file.GetPath(), info));
-	REQUIRE(info.validation.cache_valid_until == early);
+	REQUIRE(info.validation.cache_valid_until == earlier);
 
-	WaitPast(early);
+	const auto soon = timestamp_t(Timestamp::GetCurrentTimestamp().value + SHORT_MAX_AGE_MICROS);
+	policy_fs->cache_valid_until = soon;
+	REQUIRE(ReadFull(*handle, block_size, 20 * block_size) == content_a.substr(20 * block_size, block_size));
+	WaitPast(soon);
 	WriteTestContent(test_file.GetPath(), content_b);
 	REQUIRE(ReadFull(*handle, block_size) == content_b.substr(0, block_size));
 	REQUIRE_FALSE(cache.TryGetFile(test_file.GetPath(), info));
