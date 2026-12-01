@@ -569,7 +569,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			if (expr) {
 				auto &colref = expr->Cast<ColumnRefExpression>();
 				if (new_expr->GetAlias().empty()) {
-					new_expr->SetAlias(colref.GetColumnName());
+					new_expr->SetAlias(bind_context.GetColumnDisplayName(colref));
 				} else {
 					new_expr->SetAlias(
 					    Identifier(ReplaceColumnsAlias(new_expr->GetAlias().GetIdentifierName(),

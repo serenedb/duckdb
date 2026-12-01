@@ -9,6 +9,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/positional_reference_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -575,11 +576,19 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
 		auto &expr = statement.select_list[i];
 		result.names.emplace_back(expr->GetColumnName());
+		const bool positional =
+		    expr->GetExpressionType() == ExpressionType::POSITIONAL_REFERENCE && expr->GetAlias().empty();
 		ExpressionBinder::QualifyColumnNames(*this, expr);
 		if (!expr->GetAlias().empty()) {
 			bind_state.alias_map[expr->GetAlias()] = i;
 			result.names[i] = expr->GetAlias();
 			has_alias[i] = true;
+		} else if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
+			result.names[i] = bind_context.GetColumnDisplayName(expr->Cast<ColumnRefExpression>());
+		}
+		if (positional && has_alias[i]) {
+			result.names[i] = bind_context.GetColumnDisplayName(
+			    *bind_context.PositionToColumn(expr->Cast<PositionalReferenceExpression>()));
 		}
 		if (has_modifiers) {
 			bind_state.projection_map[*expr] = i;

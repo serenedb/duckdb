@@ -99,6 +99,12 @@ BoundStatement Binder::BindSummarize(ShowRef &ref) {
 	auto child_binder = Binder::CreateBinder(context, this);
 	auto plan = child_binder->Bind(*source_ref);
 	D_ASSERT(plan.types.size() == plan.names.size());
+	ErrorData error;
+	auto source_binding = child_binder->bind_context.GetBinding(BindingAlias(source_ref->alias), error);
+	if (!source_binding) {
+		error.Throw();
+	}
+	const auto &keys = source_binding->GetColumnNames();
 	vector<unique_ptr<ParsedExpression>> name_children;
 	vector<unique_ptr<ParsedExpression>> type_children;
 	vector<unique_ptr<ParsedExpression>> min_children;
@@ -114,31 +120,31 @@ BoundStatement Binder::BindSummarize(ShowRef &ref) {
 	for (idx_t i = 0; i < plan.names.size(); i++) {
 		name_children.push_back(ConstantExpression::String(plan.names[i].GetIdentifierName()));
 		type_children.push_back(ConstantExpression::String(plan.types[i].ToString()));
-		min_children.push_back(SummarizeCreateAggregate("min", plan.names[i]));
-		max_children.push_back(SummarizeCreateAggregate("max", plan.names[i]));
-		unique_children.push_back(make_uniq<CastExpression>(
-		    LogicalType::BIGINT, SummarizeCreateAggregate("approx_count_distinct", plan.names[i])));
+		min_children.push_back(SummarizeCreateAggregate("min", keys[i]));
+		max_children.push_back(SummarizeCreateAggregate("max", keys[i]));
+		unique_children.push_back(
+		    make_uniq<CastExpression>(LogicalType::BIGINT, SummarizeCreateAggregate("approx_count_distinct", keys[i])));
 		if (plan.types[i].IsNumeric() || plan.types[i].IsTemporal()) {
-			avg_children.push_back(SummarizeCreateAggregate("avg", plan.names[i]));
+			avg_children.push_back(SummarizeCreateAggregate("avg", keys[i]));
 		} else {
 			avg_children.push_back(ConstantExpression::Null());
 		}
 		if (plan.types[i].IsNumeric()) {
-			std_children.push_back(SummarizeCreateAggregate("stddev", plan.names[i]));
+			std_children.push_back(SummarizeCreateAggregate("stddev", keys[i]));
 		} else {
 			std_children.push_back(ConstantExpression::Null());
 		}
 		if (plan.types[i].IsNumeric() || plan.types[i].IsTemporal()) {
-			q25_children.push_back(SummarizeCreateAggregate("approx_quantile", plan.names[i], Value::FLOAT(0.25)));
-			q50_children.push_back(SummarizeCreateAggregate("approx_quantile", plan.names[i], Value::FLOAT(0.50)));
-			q75_children.push_back(SummarizeCreateAggregate("approx_quantile", plan.names[i], Value::FLOAT(0.75)));
+			q25_children.push_back(SummarizeCreateAggregate("approx_quantile", keys[i], Value::FLOAT(0.25)));
+			q50_children.push_back(SummarizeCreateAggregate("approx_quantile", keys[i], Value::FLOAT(0.50)));
+			q75_children.push_back(SummarizeCreateAggregate("approx_quantile", keys[i], Value::FLOAT(0.75)));
 		} else {
 			q25_children.push_back(ConstantExpression::Null());
 			q50_children.push_back(ConstantExpression::Null());
 			q75_children.push_back(ConstantExpression::Null());
 		}
 		count_children.push_back(SummarizeCreateCountStar());
-		null_percentage_children.push_back(SummarizeCreateNullPercentage(plan.names[i]));
+		null_percentage_children.push_back(SummarizeCreateNullPercentage(keys[i]));
 	}
 
 	auto select_node = make_uniq<SelectNode>();
