@@ -370,6 +370,7 @@ private:
 class RowLookup {
 public:
 	static constexpr idx_t SEGMENT_BYTES = idx_t(1) << 20;
+	static constexpr idx_t STREAM_READ_BYTES = idx_t(1) << 16;
 
 	explicit RowLookup(RowRanges &ranges);
 
