@@ -157,24 +157,25 @@ public:
 	}
 
 	//! The values of a packed repeated field, decoded as they are iterated
-	template <class T, T (*DECODE)(const char *&pos, const char *end)>
+	template <class T, T (*DECODE)(const char *&pos, const char *end), idx_t WIDTH = 0>
 	class Packed {
 	public:
 		class Iterator {
 		public:
-			Iterator(const char *pos, const char *end) : pos(pos), end(end) {
+			Iterator(const char *pos, const char *end) : pos(pos), next(pos), end(end) {
+				Decode();
 			}
 			T operator*() const {
-				auto next = pos;
-				return DECODE(next, end);
+				return value;
 			}
 			Iterator &operator++() {
-				DECODE(pos, end);
+				pos = next;
+				Decode();
 				return *this;
 			}
 			Iterator operator++(int) {
 				auto result = *this;
-				DECODE(pos, end);
+				++*this;
 				return result;
 			}
 			bool operator!=(const Iterator &other) const {
@@ -182,8 +183,16 @@ public:
 			}
 
 		private:
+			void Decode() {
+				if (next != end) {
+					value = DECODE(next, end);
+				}
+			}
+
 			const char *pos;
+			const char *next;
 			const char *end;
+			T value {};
 		};
 
 		Packed() = default;
@@ -193,11 +202,15 @@ public:
 			return first == last;
 		}
 		idx_t size() const {
-			idx_t count = 0;
-			for (auto pos = first; pos != last; count++) {
-				DECODE(pos, last);
+			if constexpr (WIDTH != 0) {
+				return UnsafeNumericCast<idx_t>(last - first) / WIDTH;
+			} else {
+				idx_t count = 0;
+				for (auto pos = first; pos != last; pos++) {
+					count += static_cast<uint8_t>(*pos) < 0x80;
+				}
+				return count;
 			}
-			return count;
 		}
 		Iterator begin() const {
 			return Iterator(first, last);
@@ -254,10 +267,10 @@ public:
 	Packed<int64_t, DecodeSint64> ReadPackedSint64() {
 		return PackedVarints<int64_t, DecodeSint64>();
 	}
-	Packed<uint64_t, DecodeFixed<uint64_t>> ReadPackedFixed64() {
+	Packed<uint64_t, DecodeFixed<uint64_t>, sizeof(uint64_t)> ReadPackedFixed64() {
 		return PackedFixed<uint64_t>();
 	}
-	Packed<double, DecodeFixed<double>> ReadPackedDouble() {
+	Packed<double, DecodeFixed<double>, sizeof(double)> ReadPackedDouble() {
 		return PackedFixed<double>();
 	}
 
@@ -292,12 +305,12 @@ private:
 	}
 
 	template <class T>
-	Packed<T, DecodeFixed<T>> PackedFixed() {
+	Packed<T, DecodeFixed<T>, sizeof(T)> PackedFixed() {
 		const auto bytes = ReadView();
 		if (bytes.size() % sizeof(T) != 0) {
 			ThrowProtobufError("a packed field ends inside a value");
 		}
-		return Packed<T, DecodeFixed<T>>(bytes.data(), bytes.data() + bytes.size());
+		return Packed<T, DecodeFixed<T>, sizeof(T)>(bytes.data(), bytes.data() + bytes.size());
 	}
 
 	ByteCursor<Errors> cursor;
