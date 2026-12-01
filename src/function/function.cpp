@@ -7,6 +7,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 
 namespace duckdb {
 
@@ -594,6 +595,15 @@ bool FunctionSignature::Equal(const FunctionSignature &other) const {
 //----------------------------------------------------------------------------------------------------------------------
 // Bind Function Input
 //----------------------------------------------------------------------------------------------------------------------
+unique_ptr<Expression> BindFunctionInput::CastToParameter(idx_t arg_idx) const {
+	auto &types = function.GetArguments();
+	auto &expr = *arguments[arg_idx];
+	if (arg_idx >= types.size() || !types[arg_idx].IsComplete() || expr.GetReturnType() == types[arg_idx]) {
+		return nullptr;
+	}
+	return BoundCastExpression::AddCastToType(context, expr.Copy(), types[arg_idx]);
+}
+
 Value BindFunctionInput::GetConstant(idx_t arg_idx, bool accept_null) const {
 	if (arg_idx >= arguments.size()) {
 		throw InternalException("%s: Argument index %llu is out of range", function.GetName(), arg_idx);
@@ -614,7 +624,8 @@ Value BindFunctionInput::GetConstant(idx_t arg_idx, bool accept_null) const {
 		throw BinderException(expr, "%s in function %s must be a constant expression", argument_name,
 		                      function.GetName());
 	}
-	auto value = ExpressionExecutor::EvaluateScalar(context, expr);
+	const auto cast = CastToParameter(arg_idx);
+	auto value = ExpressionExecutor::EvaluateScalar(context, cast ? *cast : expr);
 	if (!accept_null && value.IsNull()) {
 		throw BinderException(expr, "%s in function %s must not be NULL", argument_name, function.GetName());
 	}
@@ -640,8 +651,9 @@ optional<Value> BindFunctionInput::TryGetConstant(idx_t arg_idx) const {
 	if (!expr.IsFoldable()) {
 		return {};
 	}
+	const auto cast = CastToParameter(arg_idx);
 	Value result;
-	if (!ExpressionExecutor::TryEvaluateFoldable(context, expr, result)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, cast ? *cast : expr, result)) {
 		return {};
 	}
 	return result;
