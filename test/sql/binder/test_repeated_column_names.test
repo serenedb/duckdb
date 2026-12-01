@@ -1,0 +1,45 @@
+# name: test/sql/binder/test_repeated_column_names.test
+# description: A FROM item whose columns repeat a name keeps the names as written
+# group: [binder]
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM (SELECT 1 AS a, 2 AS a, 3 AS "a:1") s)
+----
+a
+a
+a:1
+
+query I
+SELECT "a:1" FROM (SELECT 1 AS a, 2 AS a, 3 AS "a:1") s
+----
+3
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT s.* FROM (SELECT * FROM (SELECT 1 AS a, 2 AS a) t) s)
+----
+a
+a
+
+query I
+SELECT column_name FROM (DESCRIBE WITH c AS (SELECT 1 AS a, 2 AS a) SELECT * FROM c)
+----
+a
+a
+
+query I
+SELECT column_name FROM (DESCRIBE WITH RECURSIVE r(a, a) AS (SELECT 1, 2 UNION ALL SELECT 3, 4 FROM r WHERE false) SELECT * FROM r)
+----
+a
+a
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM (VALUES (1, 2)) v(x, x))
+----
+x
+x
+
+query II
+SELECT * FROM (SELECT 1 AS a, 20 AS a UNION ALL SELECT 2, 10) s ORDER BY a
+----
+1	20
+2	10

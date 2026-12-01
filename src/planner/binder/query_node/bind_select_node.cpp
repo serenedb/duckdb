@@ -580,6 +580,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			bind_state.alias_map[expr->GetAlias()] = i;
 			result.names[i] = expr->GetAlias();
 			has_alias[i] = true;
+		} else if (expr->GetExpressionType() == ExpressionType::COLUMN_REF) {
+			result.names[i] = bind_context.GetColumnDisplayName(expr->Cast<ColumnRefExpression>());
 		}
 		if (has_modifiers) {
 			bind_state.projection_map[*expr] = i;

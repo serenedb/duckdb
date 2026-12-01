@@ -35,13 +35,25 @@ Binding::Binding(BindingType binding_type, BindingAlias alias_p, vector<LogicalT
 
 void Binding::Initialize() {
 	D_ASSERT(types.size() == names.size());
+	vector<idx_t> repeated;
 	for (idx_t i = 0; i < names.size(); i++) {
-		auto &name = names[i];
-		D_ASSERT(!name.empty());
-		if (name_map.find(name) != name_map.end()) {
-			throw BinderException("table %s has duplicate column name %s", alias.GetAlias(), name);
+		D_ASSERT(!names[i].empty());
+		if (!name_map.emplace(names[i], i).second) {
+			repeated.push_back(i);
 		}
-		name_map[name] = i;
+	}
+	if (repeated.empty()) {
+		return;
+	}
+	display_names = names;
+	for (auto i : repeated) {
+		for (idx_t n = 1;; n++) {
+			Identifier key(display_names[i] + ":" + std::to_string(n));
+			if (name_map.emplace(key, i).second) {
+				names[i] = std::move(key);
+				break;
+			}
+		}
 	}
 }
 
@@ -63,6 +75,10 @@ const vector<LogicalType> &Binding::GetColumnTypes() {
 
 const vector<Identifier> &Binding::GetColumnNames() {
 	return names;
+}
+
+const vector<Identifier> &Binding::GetColumnDisplayNames() {
+	return display_names.empty() ? names : display_names;
 }
 
 idx_t Binding::GetColumnCount() {
