@@ -1341,7 +1341,7 @@ bool JSONTreeParser::ParsePaths(const char *data, idx_t len, const vector<JSONPa
 	auto &st = *state;
 	st.nodes.clear();
 	if (JSONVisitable(flags, data, len)) {
-		const char *input = PadJSONInput(st, data, len);
+		const char *input = ReadableJSONInput(st, data, len);
 		ondemand::document document;
 		if (!CheckAndIterateJSON(st, flags, input, len, document)) {
 			const bool copy = count > 1;
