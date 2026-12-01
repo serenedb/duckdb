@@ -23,4 +23,4 @@ true
 statement error
 SELECT * FROM read_markdown_sections(42::VARIANT);
 ----
-Path must be a string or list of strings
+reader can only take a list of strings, structs or variants as a parameter
