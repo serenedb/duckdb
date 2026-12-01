@@ -156,6 +156,16 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 	initialized = true;
 }
 
+void CompressedFile::IgnoreChecksums() {
+	ignore_checksums = true;
+	if (stream_wrapper) {
+		stream_wrapper->IgnoreChecksums();
+	}
+}
+
+void StreamWrapper::IgnoreChecksums() {
+}
+
 idx_t CompressedFile::GetProgress() {
 	return compressed_bytes_consumed.load(std::memory_order_relaxed);
 }

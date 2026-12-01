@@ -68,6 +68,12 @@ void CSVFileHandle::Reset() {
 	requested_bytes = 0;
 }
 
+void CSVFileHandle::IgnoreChecksums() {
+	if (auto compressed = dynamic_cast<CompressedFile *>(file_handle.get())) {
+		compressed->IgnoreChecksums();
+	}
+}
+
 bool CSVFileHandle::IsPipe() const {
 	return is_pipe;
 }

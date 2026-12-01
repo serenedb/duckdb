@@ -65,6 +65,8 @@ public:
 		return uncompressed_bytes_read.load(std::memory_order_relaxed);
 	}
 
+	void IgnoreChecksums();
+
 private:
 	QueryContext context;
 	unique_ptr<FileHandle> file_handle;

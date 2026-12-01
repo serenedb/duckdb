@@ -1136,6 +1136,9 @@ void RowWindow::DropParts() {
 }
 
 RowLookup::RowLookup(RowRanges &ranges_p) : bytes(make_shared_ptr<RowBytes>()), ranges(ranges_p) {
+	if (!ranges.WholeFile()) {
+		ranges.source.IgnoreChecksums();
+	}
 }
 
 void RowLookup::Read(idx_t from, idx_t want) {

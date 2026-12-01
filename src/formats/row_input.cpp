@@ -287,6 +287,10 @@ idx_t FileRowSource::Read(char *data, idx_t count, idx_t offset) const {
 	return in_order ? manager.ReadInOrder(data, count, offset) : manager.ReadBuffered(data, count, offset);
 }
 
+void FileRowSource::IgnoreChecksums() {
+	manager.file_handle->IgnoreChecksums();
+}
+
 void FileRowSource::Release(idx_t position) {
 	const idx_t buffer_bytes = manager.GetBufferSize();
 	for (; released < position / buffer_bytes; released++) {
