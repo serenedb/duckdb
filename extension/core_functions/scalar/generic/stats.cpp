@@ -35,7 +35,9 @@ unique_ptr<BaseStatistics> StatsPropagateStats(ClientContext &context, FunctionS
 	auto &child_stats = input.child_stats;
 	auto &bind_data = input.bind_data;
 	auto &info = bind_data->Cast<StatsBindData>();
-	info.stats = child_stats[0].ToStruct().CastAs(context, LogicalType::VARIANT());
+	const auto stats =
+	    input.statistics_hidden ? BaseStatistics::CreateUnknown(child_stats[0].GetType()) : child_stats[0].Copy();
+	info.stats = stats.ToStruct().CastAs(context, LogicalType::VARIANT());
 	return nullptr;
 }
 
