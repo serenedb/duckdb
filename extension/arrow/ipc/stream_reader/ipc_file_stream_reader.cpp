@@ -15,6 +15,8 @@ namespace {
 
 //! Ranges nearer than this are read together, sized for one seek on a local disk
 constexpr idx_t kCoalesceGapBytes = 64 * 1024;
+constexpr idx_t kIndexReadBytes = 1024 * 1024;
+constexpr idx_t kIndexHeaderBytes = 4096;
 //! Small bodies are read whole, several reads cost more than the bytes they save
 constexpr idx_t kMinBodyBytesForRanges = 1024 * 1024;
 //! A remote header read is a round trip, which costs more than this many unneeded bytes
@@ -187,22 +189,35 @@ bool IPCFileStreamReader::TryIndexStream() {
 	const auto file_size = file_reader.FileSize();
 	auto &handle = *file_reader.handle;
 	ArrowIpcMessagePrefix prefix {};
+	AllocatedData buffer;
+	idx_t buffer_offset = 0;
+	idx_t buffer_size = 0;
+	idx_t index_ahead = kIndexHeaderBytes;
+	const auto view = [&](idx_t offset, idx_t size) {
+		if (offset < buffer_offset || offset + size > buffer_offset + buffer_size) {
+			const auto want = MinValue(MaxValue(size, index_ahead), file_size - offset);
+			if (buffer.GetSize() < want) {
+				buffer = allocator.Allocate(want);
+			}
+			handle.Read(buffer.get(), want, offset);
+			buffer_offset = offset;
+			buffer_size = want;
+		}
+		return buffer.get() + (offset - buffer_offset);
+	};
 	const auto read_prefix = [&](idx_t offset) {
 		if (offset % 8 != 0 || file_size - offset < sizeof(prefix)) {
 			return false;
 		}
-		handle.Read(&prefix, sizeof(prefix), offset);
+		std::memcpy(&prefix, view(offset, sizeof(prefix)), sizeof(prefix));
 		return prefix.continuation_token == kContinuationToken && prefix.metadata_size >= 0;
 	};
-	AllocatedData header;
+	const_data_ptr_t header = nullptr;
 	ArrowIpcMessage scratch;
 	const auto read_header = [&](idx_t offset, idx_t size) {
-		if (header.GetSize() < size) {
-			header = allocator.Allocate(size);
-		}
-		handle.Read(header.get(), size, offset);
+		header = view(offset, size);
 		try {
-			scratch = ArrowIpcMessage::Parse(header.get() + sizeof(prefix), size - sizeof(prefix));
+			scratch = ArrowIpcMessage::Parse(header + sizeof(prefix), size - sizeof(prefix));
 		} catch (IOException &) {
 			return false;
 		}
@@ -217,7 +232,7 @@ bool IPCFileStreamReader::TryIndexStream() {
 		return false;
 	}
 	auto schema = allocator.Allocate(schema_size);
-	std::memcpy(schema.get(), header.get(), schema_size);
+	std::memcpy(schema.get(), header, schema_size);
 	vector<ArrowIpcBlock> blocks;
 	idx_t offset = schema_size;
 	while (offset < file_size) {
@@ -236,6 +251,7 @@ bool IPCFileStreamReader::TryIndexStream() {
 		if (body_size > file_size - offset - header_size) {
 			return false;
 		}
+		index_ahead = body_size < kCoalesceGapBytes ? kIndexReadBytes : kIndexHeaderBytes;
 		blocks.push_back(ArrowIpcBlock {static_cast<int64_t>(offset), static_cast<int32_t>(header_size), 0,
 		                                static_cast<int64_t>(body_size)});
 		offset += header_size + body_size;
