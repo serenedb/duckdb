@@ -817,24 +817,50 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivo
 		const idx_t position = found.GetIndex();
 		const bool file_start = offset == global.start && global.skip_rows == 0;
 		const bool after_cr = offset > global.start && grammar.carry_on_newline && *lookup.At(position - 1) == '\r';
-		RowCursor probe;
-		lexer.Start(probe, position, true, false);
-		probe.file_start = file_start;
-		probe.after_cr = after_cr;
+		const auto run_anchor_for = [&](idx_t at) {
+			if (lookup_runs.empty() || lookup_runs.back().bytes != lookup.bytes ||
+			    position < lookup_runs.back().anchor || at - lookup_runs.back().anchor > ROW_FIELD_MASK) {
+				return lookup_runs.empty() && position >= anchor ? anchor : position;
+			}
+			return lookup_runs.back().anchor;
+		};
+		const idx_t rows_before = fields.row_count;
+		const idx_t ends_before = fields.end_count;
+		const auto fed_bytes = lookup.bytes;
+		const idx_t fed_anchor = run_anchor_for(position);
+		RowCursor row_cursor;
+		lexer.Start(row_cursor, position, true);
+		row_cursor.anchor = fed_anchor;
+		row_cursor.file_start = file_start;
+		row_cursor.after_cr = after_cr;
+		bool fed = true;
 		idx_t probe_bytes = PROBE_BYTES;
 		const idx_t stop = lookup.ReadUntil(LOOKUP_BYTES, [&]() {
 			const idx_t arena_end = lookup.End();
-			while (true) {
-				const idx_t feed_end = MinValue(arena_end, position + probe_bytes);
+			while (fed) {
+				const idx_t feed_end = MaxValue(row_cursor.pos, MinValue(arena_end, position + probe_bytes));
 				const bool last = feed_end == arena_end && lookup.Eof();
-				lexer.Feed(probe, lookup.bytes->data, lookup.bytes->offset, feed_end, last, nullptr);
-				if (probe.first_term != DConstants::INVALID_INDEX) {
-					break;
+				fed = lexer.Feed(row_cursor, lookup.bytes->data, lookup.bytes->offset, feed_end, last, &fields);
+				if (fed && row_cursor.first_term != DConstants::INVALID_INDEX) {
+					idx_t end = row_cursor.first_term + 1;
+					if (grammar.carry_on_newline && *lookup.At(row_cursor.first_term) == '\r' && end < arena_end &&
+					    *lookup.At(end) == '\n') {
+						end++;
+					}
+					return optional_idx(end);
 				}
 				if (feed_end == arena_end) {
 					return optional_idx();
 				}
 				probe_bytes *= 2;
+			}
+			RowCursor probe;
+			lexer.Start(probe, position, true, false);
+			probe.file_start = file_start;
+			probe.after_cr = after_cr;
+			lexer.Feed(probe, lookup.bytes->data, lookup.bytes->offset, arena_end, lookup.Eof(), nullptr);
+			if (probe.first_term == DConstants::INVALID_INDEX) {
+				return optional_idx();
 			}
 			idx_t end = probe.first_term + 1;
 			if (grammar.carry_on_newline && *lookup.At(probe.first_term) == '\r' && end < arena_end &&
@@ -844,8 +870,6 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivo
 			return optional_idx(end);
 		});
 		const bool eof = lookup.Eof() && stop == lookup.End();
-		RowCursor row_cursor;
-		const idx_t rows_before = fields.row_count;
 		if (lookup_runs.empty() || lookup_runs.back().bytes != lookup.bytes || position < lookup_runs.back().anchor ||
 		    stop - lookup_runs.back().anchor > ROW_FIELD_MASK) {
 			const idx_t run_anchor = lookup_runs.empty() && position >= anchor ? anchor : position;
@@ -855,14 +879,26 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivo
 				lookup_runs.push_back({rows_before, lookup.bytes, run_anchor});
 			}
 		}
-		lexer.Start(row_cursor, position, true);
-		row_cursor.anchor = lookup_runs.back().anchor;
-		row_cursor.file_start = file_start;
-		row_cursor.after_cr = after_cr;
-		CsvRangeEntry entry;
 		const char *arena = lookup.bytes->data;
 		const idx_t arena_base = lookup.bytes->offset;
-		if (!lexer.Feed(row_cursor, arena, arena_base, stop, true, &fields) ||
+		const bool same_run = fed && lookup.bytes == fed_bytes && lookup_runs.back().anchor == fed_anchor;
+		const bool cut = same_run && row_cursor.first_term != DConstants::INVALID_INDEX &&
+		                 row_cursor.first_term < stop && fields.row_count > rows_before &&
+		                 fields.end_count >= ends_before + lexer.Columns();
+		if (cut) {
+			fields.Truncate(rows_before + 1, ends_before + lexer.Columns(), lexer.Columns());
+		} else if (!same_run || row_cursor.pos != stop || row_cursor.first_term != DConstants::INVALID_INDEX) {
+			fields.Truncate(rows_before, ends_before, lexer.Columns());
+			lexer.Start(row_cursor, position, true);
+			row_cursor.anchor = lookup_runs.back().anchor;
+			row_cursor.file_start = file_start;
+			row_cursor.after_cr = after_cr;
+			if (!lexer.Feed(row_cursor, arena, arena_base, stop, true, &fields)) {
+				throw InternalException("CSV row lexer refused the row at byte %llu of \"%s\"", offset, source.path);
+			}
+		}
+		CsvRangeEntry entry;
+		if (!cut &&
 		    !lexer.Finish(row_cursor, arena, arena_base, stop, eof, &fields, CSVState::RECORD_SEPARATOR, entry)) {
 			throw InternalException("CSV row lexer refused the row at byte %llu of \"%s\"", offset, source.path);
 		}

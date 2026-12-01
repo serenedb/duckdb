@@ -82,6 +82,7 @@ struct RowFields {
 	void Reserve(idx_t more);
 	bool Fits(idx_t rows_used, idx_t ends_used, idx_t more) const;
 	void Drop(idx_t rows, idx_t ends);
+	void Truncate(idx_t rows, idx_t ends, idx_t columns);
 	void Rebase(uint32_t delta);
 	const RowAnomaly *Anomaly(idx_t row) const;
 	bool HasAnomalies() const {
