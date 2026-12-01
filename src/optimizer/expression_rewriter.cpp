@@ -37,7 +37,6 @@ static bool ApplyRule(LogicalOperator &op, const vector<reference<Rule>> &rules,
 		if (rule.get().root->Match(*expr, bindings)) {
 			// the rule matches! try to apply it
 			bool rule_made_change = false;
-			auto alias = expr->GetAlias();
 #ifdef D_ASSERT_IS_ENABLED
 			auto return_type = expr->GetReturnType();
 #endif
@@ -46,8 +45,8 @@ static bool ApplyRule(LogicalOperator &op, const vector<reference<Rule>> &rules,
 				D_ASSERT(result->GetReturnType() != return_type ||
 				         result->GetReturnType().EqualsIncludingCollation(return_type));
 				// the base node changed: the rule applied changes
-				if (!alias.empty()) {
-					result->SetAlias(std::move(alias));
+				if (expr->HasAlias()) {
+					result->SetAlias(expr->GetAlias());
 				}
 				if ((expr->GetRewriteGuard() == RewriteGuard::SCORED ||
 				     expr->GetRewriteGuard() == RewriteGuard::DERIVED) &&
