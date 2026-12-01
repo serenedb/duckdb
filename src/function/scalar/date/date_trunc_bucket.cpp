@@ -453,11 +453,11 @@ unique_ptr<BucketRewrite> DateBinBucketRewrite(ClientContext &context, const Bou
 		return nullptr;
 	}
 	DateBucketSpec spec;
-	spec.width = stride.micros + int64_t(stride.days) * Interval::MICROS_PER_DAY;
-	spec.anchor = origin.value;
-	if (spec.width <= 0) {
+	if (!TryMultiplyOperator::Operation(int64_t(stride.days), Interval::MICROS_PER_DAY, spec.width) ||
+	    !TryAddOperator::Operation(spec.width, stride.micros, spec.width) || spec.width <= 0) {
 		return nullptr;
 	}
+	spec.anchor = origin.value;
 	return make_uniq<DateBucketRewrite>(context, spec, 1, LogicalType::TIMESTAMP, LogicalType::TIMESTAMP, false);
 }
 
