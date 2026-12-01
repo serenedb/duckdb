@@ -1629,6 +1629,9 @@ Value SchemaSetting::GetSetting(const ClientContext &context) {
 // Search Path
 //===----------------------------------------------------------------------===//
 void SearchPathSetting::SetLocal(ClientContext &context, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
 	auto parameter = input.ToString();
 	auto &client_data = ClientData::Get(context);
 	client_data.catalog_search_path->Set(CatalogSearchEntry::ParseList(parameter), CatalogSetPathType::SET_SCHEMAS);
