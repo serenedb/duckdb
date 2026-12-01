@@ -105,7 +105,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 			pos = zone_pos + 1;
 			has_offset = true;
 		} else if ((!spaced || (zone_pos < len && (str[zone_pos] == '+' || str[zone_pos] == '-'))) &&
-		           Timestamp::TryParseUTCOffset(str, zone_pos, len, hh, mm, ss)) {
+		           Timestamp::TryParseUTCOffset(str, zone_pos, len, hh, mm, ss, false)) {
 			pos = zone_pos;
 			const int64_t delta =
 			    hh * Interval::MICROS_PER_HOUR + mm * Interval::MICROS_PER_MINUTE + ss * Interval::MICROS_PER_SEC;
@@ -243,16 +243,62 @@ timestamp_t Timestamp::FromCString(const char *str, idx_t len, bool use_offset, 
 	return result;
 }
 
+static bool TryParsePostgresUTCOffset(const char *str, idx_t &pos, idx_t len, int &hh, int &mm, int &ss) {
+	idx_t curpos = pos;
+	if (curpos >= len || (str[curpos] != '+' && str[curpos] != '-')) {
+		return false;
+	}
+	const int sign = str[curpos++] == '-' ? -1 : 1;
+	const auto read_digits = [&](idx_t limit, int &value) {
+		const auto start = curpos;
+		value = 0;
+		while (curpos < len && curpos - start < limit && StringUtil::CharacterIsDigit(str[curpos])) {
+			value = value * 10 + (str[curpos++] - '0');
+		}
+		return curpos - start;
+	};
+	int number;
+	const auto digits = read_digits(4, number);
+	if (digits == 0) {
+		return false;
+	}
+	if (digits > 2) {
+		hh = sign * (number / 100);
+		mm = sign * (number % 100);
+		pos = curpos;
+		return true;
+	}
+	hh = sign * number;
+	if (curpos < len && str[curpos] == ':') {
+		curpos++;
+		if (read_digits(2, mm) == 0) {
+			return false;
+		}
+		mm *= sign;
+		if (curpos < len && str[curpos] == ':') {
+			curpos++;
+			if (read_digits(2, ss) == 0) {
+				return false;
+			}
+			ss *= sign;
+		}
+	}
+	pos = curpos;
+	return true;
+}
+
 bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &hh, int &mm, int &ss, bool strict) {
 	hh = 0;
 	mm = 0;
 	ss = 0;
+	if (!strict) {
+		return TryParsePostgresUTCOffset(str, pos, len, hh, mm, ss);
+	}
 	idx_t curpos = pos;
 	// parse the next 3 characters
-	const idx_t minlen = strict ? 2 : 1;
-	if (curpos + minlen + 1 > len) {
+	if (curpos + 3 > len) {
 		// no characters left to parse
-		return strict ? false : true;
+		return false;
 	}
 	char sign_char = str[curpos];
 	if (sign_char != '+' && sign_char != '-') {
@@ -265,12 +311,11 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 		return false;
 	}
 	hh = (str[curpos++] - '0');
-	if (StringUtil::CharacterIsDigit(str[curpos])) {
-		hh = hh * 10 + +(str[curpos++] - '0');
-	} else if (strict) {
+	if (!StringUtil::CharacterIsDigit(str[curpos])) {
 		// expected HH
 		return false;
 	}
+	hh = hh * 10 + +(str[curpos++] - '0');
 	if (sign_char == '-') {
 		hh = -hh;
 	}
@@ -285,19 +330,18 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	if (colons_used) {
 		curpos++;
 	}
-	if (curpos + minlen > len || !StringUtil::CharacterIsDigit(str[curpos])) {
+	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		// no MM specifier
 		pos = curpos;
 		return colons_used ? false : true;
 	}
 	// we have an MM specifier: parse it
 	mm = (str[curpos++] - '0');
-	if (StringUtil::CharacterIsDigit(str[curpos])) {
-		mm = mm * 10 + +(str[curpos++] - '0');
-	} else if (strict) {
+	if (!StringUtil::CharacterIsDigit(str[curpos])) {
 		// expected MM
 		return false;
 	}
+	mm = mm * 10 + +(str[curpos++] - '0');
 	if (sign_char == '-') {
 		mm = -mm;
 	}
@@ -310,19 +354,18 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	}
 	// Skip colon and read seconds
 	curpos++;
-	if (curpos + minlen > len || !StringUtil::CharacterIsDigit(str[curpos])) {
+	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		// no SS specifier
 		pos = curpos;
 		return colons_used ? false : true;
 	}
 	// we have an SS specifier: parse it
 	ss = (str[curpos++] - '0');
-	if (StringUtil::CharacterIsDigit(str[curpos])) {
-		ss = ss * 10 + +(str[curpos++] - '0');
-	} else if (strict) {
+	if (!StringUtil::CharacterIsDigit(str[curpos])) {
 		// expected SS
 		return false;
 	}
+	ss = ss * 10 + +(str[curpos++] - '0');
 	if (sign_char == '-') {
 		ss = -ss;
 	}

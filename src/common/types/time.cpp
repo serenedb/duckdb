@@ -193,13 +193,11 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 		pos++;
 	}
 
-	//	Get the ±HH[:MM[:SS]] part
-	//	(PG claims they don't support :SS but they do...)
 	int hh = 0;
 	int mm = 0;
 	int ss = 0;
 	has_offset = (pos < len);
-	if (has_offset && !Timestamp::TryParseUTCOffset(buf, pos, len, hh, mm, ss)) {
+	if (has_offset && !Timestamp::TryParseUTCOffset(buf, pos, len, hh, mm, ss, false)) {
 		return false;
 	}
 
