@@ -62,9 +62,14 @@ std::ostream& operator<<(std::ostream& out, const Symbol& s) {
 #define FSST_SAMPLETARGET (1<<17) 
 #define FSST_SAMPLEMAXSZ ((long) 2*FSST_SAMPLETARGET) 
 
-SymbolMap *buildSymbolMap(Counters& counters, long sampleParam, vector<ulong>& sample, const ulong len[], const u8* line[]) {
+using Samples = vector<ulong, Allocator<ulong>>;
+using Candidates = unordered_set<Symbol, hash<Symbol>, equal_to<Symbol>, Allocator<Symbol>>;
+
+// fills [bestMap], a default-constructed map, with the symbols that compress the sample best
+void buildSymbolMap(Counters& counters, long sampleParam, Samples& sample, const ulong len[], const u8* line[],
+                    SymbolMap &bestMap, const duckdb_fsst_allocator_t &allocator) {
    ulong sampleSize = max(sampleParam, FSST_SAMPLEMAXSZ); // if sampleParam is negative, we need to ignore part of the last line
-   SymbolMap *st = new SymbolMap(), *bestMap = new SymbolMap();
+   auto st = MakeOwned<SymbolMap>(allocator);
    long bestGain = -sampleSize; // worst case (everything exception)
    ulong sampleFrac = 128;
 
@@ -138,9 +143,9 @@ SymbolMap *buildSymbolMap(Counters& counters, long sampleParam, vector<ulong>& s
 
    auto makeMap = [&](SymbolMap *st, Counters &counters) {
       // hashmap of c (needed because we can generate duplicate candidates)
-      unordered_set<Symbol> cands;
+      Candidates cands {Allocator<Symbol>(allocator)};
 
-      auto addOrInc = [&](unordered_set<Symbol> &cands, Symbol s, u32 count) {
+      auto addOrInc = [&](Candidates &cands, Symbol s, u32 count) {
          auto it = cands.find(s);
          s.gain = s.length()*count;
          if (it != cands.end()) {
@@ -177,7 +182,8 @@ SymbolMap *buildSymbolMap(Counters& counters, long sampleParam, vector<ulong>& s
 
       // insert candidates into priority queue (by gain)
       auto cmpGn = [](const Symbol& q1, const Symbol& q2) { return q1.gain < q2.gain; };
-      priority_queue<Symbol,vector<Symbol>,decltype(cmpGn)> pq(cmpGn);
+      using Queued = vector<Symbol, Allocator<Symbol>>;
+      priority_queue<Symbol, Queued, decltype(cmpGn)> pq(cmpGn, Queued(Allocator<Symbol>(allocator)));
       for (auto& q : cands)
          pq.push(q);
 
@@ -197,15 +203,13 @@ SymbolMap *buildSymbolMap(Counters& counters, long sampleParam, vector<ulong>& s
    for(sampleFrac=14; true; sampleFrac = sampleFrac + 38) {
 #endif
       memset(&counters, 0, sizeof(Counters));
-      long gain = compressCount(st, counters);
+      long gain = compressCount(st.get(), counters);
       if (gain >= bestGain) { // a new best solution!
-         *bestMap = *st; bestGain = gain;
-      } 
+         bestMap = *st; bestGain = gain;
+      }
       if (sampleFrac >= 128) break; // we do 4 rounds (sampleFrac=14,52,90,128)
-      makeMap(st, counters);
+      makeMap(st.get(), counters);
    }
-   delete st;
-   return bestMap;
 }
 
 // optimized adaptive *scalar* compression method
@@ -265,7 +269,7 @@ static inline ulong compressBulk(SymbolMap &symbolMap, ulong nlines, const ulong
    return curLine;
 }
 
-long makeSample(vector<ulong> &sample, ulong nlines, const ulong len[]) {
+long makeSample(Samples &sample, ulong nlines, const ulong len[]) {
    ulong i, sampleRnd = 1, sampleProb = 256, sampleSize = 0, totSize = 0;
    ulong sampleTarget = FSST_SAMPLETARGET;
 
@@ -302,20 +306,38 @@ long makeSample(vector<ulong> &sample, ulong nlines, const ulong len[]) {
 }  // namespace libfsst12
 
 using namespace libfsst12; 
-extern "C" duckdb_fsst12_encoder_t* duckdb_fsst12_create(ulong n, const ulong lenIn[], const u8 *strIn[], int dummy) {
-   vector<ulong> sample;
-   (void) dummy;
+// throws std::bad_alloc when [allocator] returns NULL
+static Encoder *createEncoder(ulong n, const ulong lenIn[], const u8 *strIn[], const duckdb_fsst_allocator_t &allocator) {
+   Samples sample {Allocator<ulong>(allocator)};
    long sampleSize = makeSample(sample, n?n:1, lenIn); // careful handling of input to get a right-size and representative sample
-   Encoder *encoder = new Encoder();
-   encoder->symbolMap = shared_ptr<SymbolMap>(buildSymbolMap(encoder->counters, sampleSize, sample, lenIn, strIn));
-   return (duckdb_fsst12_encoder_t*) encoder;
+   auto encoder = MakeOwned<Encoder>(allocator);
+   encoder->allocator = allocator;
+   encoder->symbolMap = allocate_shared<SymbolMap>(Allocator<SymbolMap>(allocator));
+   buildSymbolMap(encoder->counters, sampleSize, sample, lenIn, strIn, *encoder->symbolMap, allocator);
+   return encoder.release();
+}
+
+extern "C" duckdb_fsst12_encoder_t* duckdb_fsst12_create(ulong n, const ulong lenIn[], const u8 *strIn[], int dummy) {
+   (void) dummy;
+   return (duckdb_fsst12_encoder_t*) createEncoder(n, lenIn, strIn, fsst_memory::DefaultAllocator());
+}
+
+extern "C" duckdb_fsst12_encoder_t* duckdb_fsst12_create_advanced(ulong n, const ulong lenIn[], const u8 *strIn[],
+                                                                  duckdb_fsst_allocator_t allocator) {
+   try {
+      return (duckdb_fsst12_encoder_t*) createEncoder(n, lenIn, strIn, allocator);
+   } catch (const std::bad_alloc &) {
+      return nullptr;
+   }
 }
 
 /* create another encoder instance, necessary to do multi-threaded encoding using the same dictionary */
 extern "C" duckdb_fsst12_encoder_t* duckdb_fsst12_duplicate(duckdb_fsst12_encoder_t *encoder) {
-  Encoder *e = new Encoder();
-   e->symbolMap = ((Encoder*)encoder)->symbolMap; // it is a shared_ptr
-   return (duckdb_fsst12_encoder_t*) e;
+   auto source = (Encoder*) encoder;
+   auto e = MakeOwned<Encoder>(source->allocator);
+   e->allocator = source->allocator;
+   e->symbolMap = source->symbolMap; // it is a shared_ptr
+   return (duckdb_fsst12_encoder_t*) e.release();
 }
 
 // export a dictionary in compact format. 
@@ -430,8 +452,8 @@ extern "C" ulong duckdb_fsst12_compress(duckdb_fsst12_encoder_t *encoder, ulong 
 
 /* deallocate encoder */
 extern "C" void duckdb_fsst12_destroy(duckdb_fsst12_encoder_t* encoder) {
-  Encoder *e = (Encoder*) encoder; 
-   delete e;
+  Encoder *e = (Encoder*) encoder;
+   Destroy<Encoder> {e->allocator}(e);
 }
 
 /* very lazy implementation relying on export and import */

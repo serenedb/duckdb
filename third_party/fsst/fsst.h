@@ -89,6 +89,8 @@ extern "C" {
 
 #include <stddef.h>
 
+#include "fsst_allocator.h"
+
 /* A compressed string is simply a string of 1-byte codes; except for code 255, which is followed by an uncompressed byte. */
 #define FSST_ESC 255
 
@@ -112,7 +114,17 @@ duckdb_fsst_create(
    int zeroTerminated       /* IN: whether input strings are zero-terminated. If so, encoded strings are as well (i.e. symbol[0]=""). */
 );
 
-/* Create another encoder instance, necessary to do multi-threaded encoding using the same symbol table. */ 
+/* duckdb_fsst_create that allocates everything through [allocator], the encoder and its duplicates too; NULL when an allocation fails. */
+duckdb_fsst_encoder_t*
+duckdb_fsst_create_advanced(
+   size_t n,
+   size_t lenIn[],
+   unsigned char *strIn[],
+   int zeroTerminated,
+   duckdb_fsst_allocator_t allocator
+);
+
+/* Create another encoder instance, necessary to do multi-threaded encoding using the same symbol table. */
 duckdb_fsst_encoder_t*
 duckdb_fsst_duplicate(
    duckdb_fsst_encoder_t *encoder  /* IN: the symbol table to duplicate. */

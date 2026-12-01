@@ -16,7 +16,6 @@
 //
 // You can contact the authors via the FSST source repository : https://github.com/cwida/fsst
 #include "libfsst.hpp"
-#include "duckdb/common/unique_ptr.hpp"
 #include <absl/container/flat_hash_set.h>
 
 namespace libfsst {
@@ -52,8 +51,14 @@ std::ostream& operator<<(std::ostream& out, const Symbol& s) {
 	return out;
 }
 
-SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, const size_t len[], bool zeroTerminated=false) {
-	SymbolTable *st = new SymbolTable();
+using Lines = std::vector<const u8 *, Allocator<const u8 *>>;
+using Candidates = absl::flat_hash_set<QSymbol, absl::flat_hash_set<QSymbol>::hasher,
+                                       absl::flat_hash_set<QSymbol>::key_equal, Allocator<QSymbol>>;
+
+// fills [bestTable], a default-constructed table, with the symbols that compress the sample best
+void buildSymbolTable(Counters& counters, const Lines &line, const size_t len[], bool zeroTerminated, SymbolTable &bestTable,
+                      const duckdb_fsst_allocator_t &allocator) {
+	auto st = MakeOwned<SymbolTable>(allocator);
 	int bestGain = (int) -FSST_SAMPLEMAXSZ; // worst case (everything exception)
 	size_t sampleFrac = 128;
 
@@ -153,13 +158,13 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 
 	auto makeTable = [&](SymbolTable *st, Counters &counters) {
 		// hashmap of c (needed because we can generate duplicate candidates)
-		absl::flat_hash_set<QSymbol> cands;
+		Candidates cands {Allocator<QSymbol>(allocator)};
 
 		// artificially make terminater the most frequent symbol so it gets included
 		u16 terminator = st->nSymbols?FSST_CODE_BASE:st->terminator;
 		counters.count1Set(terminator,65535);
 
-		auto addOrInc = [&](absl::flat_hash_set<QSymbol> &cands, Symbol s, u64 count) {
+		auto addOrInc = [&](Candidates &cands, Symbol s, u64 count) {
 			if (count < (5*sampleFrac)/128) return; // improves both compression speed (less candidates), but also quality!!
 			QSymbol q;
 			q.symbol = s;
@@ -203,8 +208,9 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 			if (q1.symbol.load_num() != q2.symbol.load_num()) return q1.symbol.load_num() > q2.symbol.load_num();
 			return q1.symbol.length() < q2.symbol.length();
 		};
-		std::priority_queue<QSymbol,std::vector<QSymbol>,decltype(cmpGn)> pq(
-		    cmpGn, std::vector<QSymbol>(cands.begin(), cands.end()));
+		using Queued = std::vector<QSymbol, Allocator<QSymbol>>;
+		std::priority_queue<QSymbol, Queued, decltype(cmpGn)> pq(
+		    cmpGn, Queued(cands.begin(), cands.end(), Allocator<QSymbol>(allocator)));
 
 		// Create new symbol map using best candidates
 		st->clear();
@@ -229,7 +235,7 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 		} else {
 			counters.clear1();
 		}
-		long gain = compressCount(st, counters);
+		long gain = compressCount(st.get(), counters);
 		if (gain >= bestGain) { // a new best solution!
 			counters.backup1(bestCounters);
 			bestNSymbols = st->nSymbols;
@@ -237,18 +243,16 @@ SymbolTable *buildSymbolTable(Counters& counters, std::vector<const u8*> line, c
 			bestGain = gain;
 		}
 		if (sampleFrac >= 128) break; // we do 5 rounds (sampleFrac=8,38,68,98,128)
-		makeTable(st, counters);
+		makeTable(st.get(), counters);
 	}
-	SymbolTable *bestTable = new SymbolTable();
-	bestTable->zeroTerminated = st->zeroTerminated;
-	bestTable->terminator = st->terminator;
-	bestTable->nSymbols = bestNSymbols;
-	memcpy(bestTable->symbols+FSST_CODE_BASE, bestSymbols, bestNSymbols*sizeof(Symbol));
-	delete st;
+	bestTable.zeroTerminated = st->zeroTerminated;
+	bestTable.terminator = st->terminator;
+	bestTable.nSymbols = bestNSymbols;
+	memcpy(bestTable.symbols+FSST_CODE_BASE, bestSymbols, bestNSymbols*sizeof(Symbol));
+	st.reset();
 	counters.restore1(bestCounters);
-	makeTable(bestTable, counters);
-	bestTable->finalize(zeroTerminated); // renumber codes for more efficient compression
-	return bestTable;
+	makeTable(&bestTable, counters);
+	bestTable.finalize(zeroTerminated); // renumber codes for more efficient compression
 }
 
 // optimized adaptive *scalar* compression method
@@ -341,10 +345,11 @@ static inline size_t compressBulk(SymbolTable &symbolTable, size_t nlines, size_
 #define FSST_SAMPLELINE ((size_t) 512)
 
 // quickly select a uniformly random set of lines such that we have between [FSST_SAMPLETARGET,FSST_SAMPLEMAXSZ) string bytes
-std::vector<const u8*> makeSample(u8* sampleBuf, u8* strIn[], size_t *lenIn, size_t nlines,
-                                                    duckdb::unique_ptr<std::vector<size_t>>& sample_len_out) {
+using Lengths = std::vector<size_t, Allocator<size_t>>;
+
+// [sample_len_out] stays empty when the sample is the input lines themselves
+void makeSample(Lines &sample, u8* sampleBuf, u8* strIn[], size_t *lenIn, size_t nlines, Lengths &sample_len_out) {
 	size_t totSize = 0;
-	std::vector<const u8*> sample;
 
 	for(size_t i=0; i<nlines; i++)
 		totSize += lenIn[i];
@@ -356,8 +361,7 @@ std::vector<const u8*> makeSample(u8* sampleBuf, u8* strIn[], size_t *lenIn, siz
 		size_t sampleRnd = FSST_HASH(4637947);
 		const u8* sampleLim = sampleBuf + FSST_SAMPLETARGET;
 
-		sample_len_out = duckdb::unique_ptr<std::vector<size_t>>(new std::vector<size_t>());
-		sample_len_out->reserve(nlines + FSST_SAMPLEMAXSZ/FSST_SAMPLELINE);
+		sample_len_out.reserve(nlines + FSST_SAMPLEMAXSZ/FSST_SAMPLELINE);
 
 		// This fails if we have a lot of small strings and a few big ones?
 		while(sampleBuf < sampleLim) {
@@ -377,29 +381,48 @@ std::vector<const u8*> makeSample(u8* sampleBuf, u8* strIn[], size_t *lenIn, siz
 			memcpy(sampleBuf, strIn[linenr]+chunk, len);
 			sample.push_back(sampleBuf);
 
-			sample_len_out->push_back(len);
+			sample_len_out.push_back(len);
 			sampleBuf += len;
 		}
 	}
-	return sample;
+}
+
+// throws std::bad_alloc when [allocator] returns NULL
+static Encoder *createEncoder(size_t n, size_t lenIn[], u8 *strIn[], int zeroTerminated,
+                              const duckdb_fsst_allocator_t &allocator) {
+	auto release = [&](u8 *p) { allocator.free(allocator.opaque, p); };
+	std::unique_ptr<u8, decltype(release)> sampleBuf(Allocator<u8>(allocator).allocate(FSST_SAMPLEMAXSZ), release);
+	Lines sample {Allocator<const u8 *>(allocator)};
+	Lengths sample_sizes {Allocator<size_t>(allocator)};
+	makeSample(sample, sampleBuf.get(), strIn, lenIn, n?n:1, sample_sizes); // careful handling of input to get a right-size and representative sample
+	auto encoder = MakeOwned<Encoder>(allocator);
+	encoder->allocator = allocator;
+	encoder->symbolTable = std::allocate_shared<SymbolTable>(Allocator<SymbolTable>(allocator));
+	const size_t* sampleLen = sample_sizes.empty() ? &lenIn[0] : sample_sizes.data();
+	buildSymbolTable(encoder->counters, sample, sampleLen, zeroTerminated, *encoder->symbolTable, allocator);
+	return encoder.release();
 }
 
 extern "C" duckdb_fsst_encoder_t* duckdb_fsst_create(size_t n, size_t lenIn[], u8 *strIn[], int zeroTerminated) {
-	u8* sampleBuf = new u8[FSST_SAMPLEMAXSZ];
-	duckdb::unique_ptr<std::vector<size_t>> sample_sizes;
-	std::vector<const u8*> sample = makeSample(sampleBuf, strIn, lenIn, n?n:1, sample_sizes); // careful handling of input to get a right-size and representative sample
-	Encoder *encoder = new Encoder();
-	const size_t* sampleLen = sample_sizes ? sample_sizes->data() : &lenIn[0];
-	encoder->symbolTable = std::shared_ptr<SymbolTable>(buildSymbolTable(encoder->counters, sample, sampleLen, zeroTerminated));
-	delete[] sampleBuf;
-	return (duckdb_fsst_encoder_t*) encoder;
+	return (duckdb_fsst_encoder_t*) createEncoder(n, lenIn, strIn, zeroTerminated, fsst_memory::DefaultAllocator());
+}
+
+extern "C" duckdb_fsst_encoder_t* duckdb_fsst_create_advanced(size_t n, size_t lenIn[], u8 *strIn[], int zeroTerminated,
+                                                              duckdb_fsst_allocator_t allocator) {
+	try {
+		return (duckdb_fsst_encoder_t*) createEncoder(n, lenIn, strIn, zeroTerminated, allocator);
+	} catch (const std::bad_alloc &) {
+		return nullptr;
+	}
 }
 
 /* create another encoder instance, necessary to do multi-threaded encoding using the same symbol table */
 extern "C" duckdb_fsst_encoder_t* duckdb_fsst_duplicate(duckdb_fsst_encoder_t *encoder) {
-	Encoder *e = new Encoder();
-	e->symbolTable = ((Encoder*)encoder)->symbolTable; // it is a shared_ptr
-	return (duckdb_fsst_encoder_t*) e;
+	auto source = (Encoder*) encoder;
+	auto e = MakeOwned<Encoder>(source->allocator);
+	e->allocator = source->allocator;
+	e->symbolTable = source->symbolTable; // it is a shared_ptr
+	return (duckdb_fsst_encoder_t*) e.release();
 }
 
 // export a symbol table in compact format.
@@ -558,7 +581,7 @@ extern "C" size_t duckdb_fsst_compress(duckdb_fsst_encoder_t *encoder, size_t nl
 /* deallocate encoder */
 extern "C" void duckdb_fsst_destroy(duckdb_fsst_encoder_t* encoder) {
 	Encoder *e = (Encoder*) encoder;
-	delete e;
+	Destroy<Encoder> {e->allocator}(e);
 }
 
 /* very lazy implementation relying on export and import */

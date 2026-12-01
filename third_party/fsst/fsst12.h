@@ -50,6 +50,7 @@
 #define DUCKDB_FSST12_INCLUDED_H
 
 #include "assert.h"
+#include "fsst_allocator.h"
 
 #ifdef __cplusplus
 #include <cstring>
@@ -75,8 +76,17 @@ duckdb_fsst12_create(
    int dummy
 );
 
-/* Create another encoder instance, necessary to do multi-threaded encoding using the same dictionary. */ 
-duckdb_fsst12_encoder_t*    
+/* duckdb_fsst12_create that allocates everything through [allocator], the encoder and its duplicates too; NULL when an allocation fails. */
+duckdb_fsst12_encoder_t*
+duckdb_fsst12_create_advanced(
+   unsigned long n,
+   const unsigned long lenIn[],
+   const unsigned char *strIn[],
+   duckdb_fsst_allocator_t allocator
+);
+
+/* Create another encoder instance, necessary to do multi-threaded encoding using the same dictionary. */
+duckdb_fsst12_encoder_t*
 duckdb_fsst12_duplicate(
    duckdb_fsst12_encoder_t *encoder   /* IN: the dictionary to duplicate. */ 
 );
