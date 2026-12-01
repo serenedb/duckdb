@@ -9,6 +9,7 @@
 #pragma once
 
 #include "text_data.hpp"
+#include "text_utf8.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -96,7 +97,7 @@ public:
 private:
 	size_t Find(int32_t position) const;
 
-	std::vector<uint32_t> chars;
+	CodePoints chars;
 	std::vector<int32_t> native;
 	std::vector<size_t> bytes;
 	size_t count = 0;
@@ -133,13 +134,13 @@ private:
 	                             std::vector<int32_t> &breaks);
 	int32_t DivideCj(EngineText &text, int32_t range_start, int32_t range_end, std::vector<int32_t> &breaks);
 
-	std::vector<uint32_t> cj_chars;
+	CodePoints cj_chars;
 	std::vector<int32_t> cj_map;
-	std::vector<uint32_t> cj_normalized;
+	CodePoints cj_normalized;
 	std::vector<int32_t> cj_normalized_map;
-	std::vector<uint32_t> cj_fragment;
-	std::vector<uint32_t> cj_fragment_normalized;
-	std::vector<uint32_t> cj_best;
+	CodePoints cj_fragment;
+	CodePoints cj_fragment_normalized;
+	CodePoints cj_best;
 	std::vector<int32_t> cj_previous;
 	std::vector<int32_t> cj_values;
 	std::vector<int32_t> cj_lengths;

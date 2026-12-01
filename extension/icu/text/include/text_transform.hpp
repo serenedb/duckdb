@@ -48,8 +48,13 @@ public:
 };
 
 struct TransformBuffer {
-	std::vector<uint32_t> text;
-	std::vector<uint32_t> scratch;
+	TransformBuffer() = default;
+	explicit TransformBuffer(Allocator &allocator)
+	    : text(BufferAllocator<uint32_t>(allocator)), scratch(BufferAllocator<uint32_t>(allocator)) {
+	}
+
+	CodePoints text;
+	CodePoints scratch;
 };
 
 class Transform {

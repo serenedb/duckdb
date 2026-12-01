@@ -85,7 +85,7 @@ uint64_t LowerMask(uint64_t word) {
 	return (word + 0x1F1F1F1F1F1F1F1FULL) & ~(word + 0x0505050505050505ULL) & 0x8080808080808080ULL;
 }
 
-void Decode(const uint8_t *bytes, size_t begin, size_t end, std::vector<uint32_t> &output) {
+void Decode(const uint8_t *bytes, size_t begin, size_t end, CodePoints &output) {
 	output.clear();
 	while (begin < end) {
 		output.push_back(DecodeUtf8(bytes, end, begin));
@@ -97,7 +97,7 @@ void NormalizeInPlace(NormalizationForm form, TransformBuffer &buffer) {
 	buffer.text.swap(buffer.scratch);
 }
 
-bool ContainsCapitalSigma(const std::vector<uint32_t> &text) {
+bool ContainsCapitalSigma(const CodePoints &text) {
 	return std::find(text.begin(), text.end(), CAPITAL_SIGMA) != text.end();
 }
 

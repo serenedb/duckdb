@@ -41,7 +41,7 @@ struct CaseData {
 		return static_cast<DotType>((Get(c).flags >> CASE_DOT_SHIFT) & 3);
 	}
 
-	void Append(uint32_t c, uint32_t full, uint32_t delta, std::vector<uint32_t> &output) const {
+	void Append(uint32_t c, uint32_t full, uint32_t delta, CodePoints &output) const {
 		if (full & FULL_MAPPING) {
 			auto offset = full & 0xFFFFFF;
 			auto length = (full >> 24) & 0x7F;
@@ -137,12 +137,12 @@ bool IsFollowedByDotAbove(const CaseData &data, const uint32_t *text, size_t siz
 	return false;
 }
 
-void Append(std::vector<uint32_t> &output, std::initializer_list<uint32_t> chars) {
+void Append(CodePoints &output, std::initializer_list<uint32_t> chars) {
 	output.insert(output.end(), chars);
 }
 
 void LowerAt(const CaseData &data, CaseLocale locale, const uint32_t *text, size_t size, size_t position,
-             std::vector<uint32_t> &output) {
+             CodePoints &output) {
 	auto c = text[position];
 	switch (c) {
 	case 0x49:
@@ -200,8 +200,7 @@ void LowerAt(const CaseData &data, CaseLocale locale, const uint32_t *text, size
 	data.Append(c, entry.full_lower, entry.lower_delta, output);
 }
 
-void UpperAt(const CaseData &data, CaseLocale locale, const uint32_t *text, size_t position,
-             std::vector<uint32_t> &output) {
+void UpperAt(const CaseData &data, CaseLocale locale, const uint32_t *text, size_t position, CodePoints &output) {
 	auto c = text[position];
 	switch (c) {
 	case 0x69:
@@ -280,7 +279,7 @@ uint32_t GreekDiacriticData(uint32_t c) {
 	}
 }
 
-void GreekToUpper(const CaseData &data, const uint32_t *input, size_t size, std::vector<uint32_t> &output) {
+void GreekToUpper(const CaseData &data, const uint32_t *input, size_t size, CodePoints &output) {
 	uint32_t state = 0;
 	for (size_t i = 0; i < size;) {
 		auto c = input[i];
@@ -358,12 +357,12 @@ void GreekToUpper(const CaseData &data, const uint32_t *input, size_t size, std:
 
 } // namespace
 
-void CaseMap::ToLower(CaseLocale locale, const uint32_t *input, size_t size, std::vector<uint32_t> &output) {
+void CaseMap::ToLower(CaseLocale locale, const uint32_t *input, size_t size, CodePoints &output) {
 	ToLower(locale, input, size, 0, size, output);
 }
 
 void CaseMap::ToLower(CaseLocale locale, const uint32_t *text, size_t size, size_t begin, size_t end,
-                      std::vector<uint32_t> &output) {
+                      CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
 	output.reserve(end - begin);
@@ -378,7 +377,7 @@ void CaseMap::ToLower(CaseLocale locale, const uint32_t *text, size_t size, size
 	}
 }
 
-void CaseMap::ToUpper(CaseLocale locale, const uint32_t *input, size_t size, std::vector<uint32_t> &output) {
+void CaseMap::ToUpper(CaseLocale locale, const uint32_t *input, size_t size, CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
 	output.reserve(size);
@@ -397,7 +396,7 @@ void CaseMap::ToUpper(CaseLocale locale, const uint32_t *input, size_t size, std
 	}
 }
 
-void CaseMap::Fold(CaseFolding folding, const uint32_t *input, size_t size, std::vector<uint32_t> &output) {
+void CaseMap::Fold(CaseFolding folding, const uint32_t *input, size_t size, CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
 	output.reserve(size);

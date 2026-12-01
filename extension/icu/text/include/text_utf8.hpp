@@ -14,8 +14,45 @@
 #include <string_view>
 #include <vector>
 
+#include "duckdb/common/allocator.hpp"
+
 namespace duckdb {
 namespace text {
+
+template <class T>
+class BufferAllocator {
+public:
+	using value_type = T;
+
+	BufferAllocator() noexcept : allocator(&Allocator::DefaultAllocator()) {
+	}
+	explicit BufferAllocator(Allocator &allocator_p) noexcept : allocator(&allocator_p) {
+	}
+	template <class U>
+	BufferAllocator(const BufferAllocator<U> &other) noexcept : allocator(other.Get()) {
+	}
+
+	T *allocate(size_t n) {
+		return reinterpret_cast<T *>(allocator->AllocateData(n * sizeof(T)));
+	}
+	void deallocate(T *p, size_t n) noexcept {
+		allocator->FreeData(reinterpret_cast<data_ptr_t>(p), n * sizeof(T));
+	}
+
+	Allocator *Get() const noexcept {
+		return allocator;
+	}
+
+	template <class U>
+	bool operator==(const BufferAllocator<U> &other) const noexcept {
+		return allocator == other.Get();
+	}
+
+private:
+	Allocator *allocator;
+};
+
+using CodePoints = std::vector<uint32_t, BufferAllocator<uint32_t>>;
 
 static constexpr uint32_t REPLACEMENT_CHARACTER = 0xFFFD;
 
@@ -97,7 +134,7 @@ inline uint32_t EncodeUtf8(uint32_t c, uint8_t *out) {
 	return 4;
 }
 
-inline void DecodeUtf8(std::string_view input, std::vector<uint32_t> &output) {
+inline void DecodeUtf8(std::string_view input, CodePoints &output) {
 	output.clear();
 	output.reserve(input.size());
 	auto data = reinterpret_cast<const uint8_t *>(input.data());

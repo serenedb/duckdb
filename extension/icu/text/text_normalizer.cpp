@@ -121,7 +121,7 @@ const NormalizationData &GetData() {
 	return data;
 }
 
-void AppendMapping(const NormalizationData &data, uint32_t mapping, std::vector<uint32_t> &output) {
+void AppendMapping(const NormalizationData &data, uint32_t mapping, CodePoints &output) {
 	auto offset = mapping & 0xFFFFFF;
 	auto length = mapping >> 24;
 	if (length == 1) {
@@ -143,7 +143,7 @@ uint32_t PassThroughValue(NormalizationForm form, uint32_t c) {
 }
 
 void Decompose(const NormalizationData &data, NormalizationForm form, const uint32_t *input, size_t size,
-               std::vector<uint32_t> &output) {
+               CodePoints &output) {
 	for (size_t i = 0; i < size; i++) {
 		auto c = input[i];
 		if (c < 0x80) {
@@ -202,7 +202,7 @@ uint8_t GetCombiningClass(const NormalizationData &data, uint32_t c) {
 	return static_cast<uint8_t>(data.Get(c).ccc_and_flags & 0xFF);
 }
 
-void CanonicalOrder(const NormalizationData &data, std::vector<uint32_t> &text, size_t begin) {
+void CanonicalOrder(const NormalizationData &data, CodePoints &text, size_t begin) {
 	for (size_t i = begin + 1; i < text.size(); i++) {
 		auto current = GetCombiningClass(data, text[i]);
 		if (current == 0) {
@@ -244,7 +244,7 @@ uint32_t ComposePair(const NormalizationData &data, uint32_t first, uint32_t sec
 	return 0;
 }
 
-void Compose(const NormalizationData &data, std::vector<uint32_t> &text, size_t begin) {
+void Compose(const NormalizationData &data, CodePoints &text, size_t begin) {
 	if (begin == text.size()) {
 		return;
 	}
@@ -275,7 +275,7 @@ void Compose(const NormalizationData &data, std::vector<uint32_t> &text, size_t 
 }
 
 void AppendSegment(const NormalizationData &data, NormalizationForm form, const uint32_t *input, size_t size,
-                   std::vector<uint32_t> &output) {
+                   CodePoints &output) {
 	auto begin = output.size();
 	Decompose(data, form, input, size, output);
 	CanonicalOrder(data, output, begin);
@@ -286,7 +286,7 @@ void AppendSegment(const NormalizationData &data, NormalizationForm form, const 
 
 } // namespace
 
-void Normalizer::Normalize(NormalizationForm form, const uint32_t *input, size_t size, std::vector<uint32_t> &output) {
+void Normalizer::Normalize(NormalizationForm form, const uint32_t *input, size_t size, CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
 	output.reserve(size);
@@ -313,8 +313,7 @@ void Normalizer::Normalize(NormalizationForm form, const uint32_t *input, size_t
 	}
 }
 
-bool Normalizer::IsNormalized(NormalizationForm form, const uint32_t *input, size_t size,
-                              std::vector<uint32_t> &scratch) {
+bool Normalizer::IsNormalized(NormalizationForm form, const uint32_t *input, size_t size, CodePoints &scratch) {
 	bool ascii = form != NormalizationForm::NFKC_CF;
 	for (size_t i = 0; ascii && i < size; i++) {
 		ascii = input[i] < 0x80;
@@ -337,7 +336,7 @@ bool Normalizer::IsNonspacingMark(uint32_t c) {
 	return RangesContain(nonspacing_marks, nonspacing_marks_count, c);
 }
 
-void Normalizer::RemoveNonspacingMarks(std::vector<uint32_t> &text, std::span<const uint32_t> keep) {
+void Normalizer::RemoveNonspacingMarks(CodePoints &text, std::span<const uint32_t> keep) {
 	std::erase_if(text, [&](uint32_t c) { return IsNonspacingMark(c) && !absl::c_binary_search(keep, c); });
 }
 
