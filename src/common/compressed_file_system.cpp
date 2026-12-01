@@ -166,6 +166,7 @@ bool CompressedFile::IsPipe() {
 
 int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 	idx_t total_read = 0;
+	const bool direct = UnsafeNumericCast<idx_t>(remaining) >= DIRECT_READ_BYTES;
 	while (true) {
 		// first check if there are input bytes available in the output buffers
 		if (stream_data.out_buff_start != stream_data.out_buff_end) {
@@ -211,7 +212,6 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 			}
 		}
 
-		const bool direct = UnsafeNumericCast<idx_t>(remaining) >= DIRECT_READ_BYTES;
 		if (direct) {
 			stream_data.out_buff_start = static_cast<data_ptr_t>(buffer) + total_read;
 			stream_data.out_buff_end = stream_data.out_buff_start;
