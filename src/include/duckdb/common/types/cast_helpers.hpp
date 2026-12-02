@@ -43,6 +43,18 @@ public:
 	// Formats value in reverse and returns a pointer to the beginning.
 	template <class T>
 	static char *FormatUnsigned(T value, char *ptr) {
+		if constexpr (std::is_same<T, uint64_t>::value) {
+			while (value >= 100000000ULL) {
+				auto chunk = static_cast<uint32_t>(value % 100000000ULL);
+				value /= 100000000ULL;
+				for (idx_t i = 0; i < 4; i++) {
+					ptr -= 2;
+					memcpy(ptr, fmt::detail::digits2(chunk % 100), 2);
+					chunk /= 100;
+				}
+			}
+			return FormatUnsigned<uint32_t>(static_cast<uint32_t>(value), ptr);
+		}
 		while (value >= 100) {
 			// Integer division is slow so do it for a group of two digits instead
 			// of for every digit. The idea comes from the talk by Alexandrescu
@@ -115,16 +127,11 @@ struct DecimalToString {
 			// scale is 0: regular number
 			return NumericHelper::SignedLength<SIGNED, UNSIGNED>(value);
 		}
-		// length is max of either:
-		// scale + 2 OR
-		// integer length + 1
-		// scale + 2 happens when the number is in the range of (-1, 1)
-		// in that case we print "0.XXX", which is the scale, plus "0." (2 chars)
-		// integer length + 1 happens when the number is outside of that range
-		// in that case we print the integer number, but with one extra character ('.')
-		auto extra_characters = width > scale ? 2 : 1;
-		return MaxValue(scale + extra_characters + (value < 0 ? 1 : 0),
-		                NumericHelper::SignedLength<SIGNED, UNSIGNED>(value) + 1);
+		// PG-compatible: always print leading zero for values in (-1, 1).
+		// Length is max of:
+		//   scale + 2 ("0.XXX") — when |value| < 1
+		//   integer_length + 1 — when |value| >= 1 (digits + '.')
+		return MaxValue(scale + 2 + (value < 0 ? 1 : 0), NumericHelper::SignedLength<SIGNED, UNSIGNED>(value) + 1);
 	}
 
 	template <class SIGNED>
@@ -135,30 +142,23 @@ struct DecimalToString {
 			value = static_cast<SIGNED>(-value);
 			*dst = '-';
 		}
+		auto digits = UnsafeNumericCast<UNSIGNED>(value);
 		if (scale == 0) {
-			NumericHelper::FormatUnsigned<UNSIGNED>(UnsafeNumericCast<UNSIGNED>(value), end);
+			NumericHelper::FormatUnsigned<UNSIGNED>(digits, end);
 			return;
 		}
-		// we write two numbers:
-		// the numbers BEFORE the decimal (major)
-		// and the numbers AFTER the decimal (minor)
-		auto minor =
-		    UnsafeNumericCast<UNSIGNED>(value) % UnsafeNumericCast<UNSIGNED>(NumericHelper::POWERS_OF_TEN[scale]);
-		auto major =
-		    UnsafeNumericCast<UNSIGNED>(value) / UnsafeNumericCast<UNSIGNED>(NumericHelper::POWERS_OF_TEN[scale]);
-		// write the number after the decimal
-		dst = NumericHelper::FormatUnsigned<UNSIGNED>(UnsafeNumericCast<UNSIGNED>(minor), end);
-		// (optionally) pad with zeros and add the decimal point
-		while (dst > (end - scale)) {
-			*--dst = '0';
+		idx_t fraction = scale;
+		for (; fraction >= 2; fraction -= 2) {
+			end -= 2;
+			memcpy(end, fmt::detail::digits2(NumericCast<size_t>(digits % 100)), 2);
+			digits /= 100;
 		}
-		*--dst = '.';
-		// now write the part before the decimal
-		D_ASSERT(width > scale || major == 0);
-		if (width > scale) {
-			// there are numbers after the comma
-			dst = NumericHelper::FormatUnsigned<UNSIGNED>(UnsafeNumericCast<UNSIGNED>(major), dst);
+		if (fraction) {
+			*--end = NumericCast<char>('0' + digits % 10);
+			digits /= 10;
 		}
+		*--end = '.';
+		NumericHelper::FormatUnsigned<UNSIGNED>(digits, end);
 	}
 
 	template <class SIGNED>
@@ -343,7 +343,8 @@ struct IntervalToStringCast {
 		length += 2;
 	}
 
-	static void FormatIntervalValue(int32_t value, char buffer[], idx_t &length, const char *name, idx_t name_len) {
+	static void FormatIntervalValue(int32_t value, char buffer[], idx_t &length, const char *name, idx_t name_len,
+	                                bool &last_was_negative) {
 		if (value == 0) {
 			return;
 		}
@@ -351,6 +352,11 @@ struct IntervalToStringCast {
 			// space if there is already something in the buffer
 			buffer[length++] = ' ';
 		}
+		if (value > 0 && last_was_negative) {
+			// PG marks the flip back to positive: "-2 years +4 days 05:01:03"
+			buffer[length++] = '+';
+		}
+		last_was_negative = value < 0;
 		FormatSignedNumber(value, buffer, length);
 		// append the name together with a potential "s" (for plurals)
 		memcpy(buffer + length, name, name_len);
@@ -370,16 +376,17 @@ struct IntervalToStringCast {
 	//! Returns the length of the interval
 	static idx_t Format(interval_t interval, char buffer[]) {
 		idx_t length = 0;
+		bool last_was_negative = false;
 		if (interval.months != 0) {
 			int32_t years = interval.months / 12;
 			int32_t months = interval.months - years * 12;
 			// format the years and months
-			FormatIntervalValue(years, buffer, length, " year", 5);
-			FormatIntervalValue(months, buffer, length, " mon", 4);
+			FormatIntervalValue(years, buffer, length, " year", 5, last_was_negative);
+			FormatIntervalValue(months, buffer, length, " mon", 4, last_was_negative);
 		}
 		if (interval.days != 0) {
 			// format the days
-			FormatIntervalValue(interval.days, buffer, length, " day", 4);
+			FormatIntervalValue(interval.days, buffer, length, " day", 4, last_was_negative);
 		}
 		if (interval.micros != 0) {
 			if (length != 0) {
@@ -392,9 +399,8 @@ struct IntervalToStringCast {
 				buffer[length++] = '-';
 			} else {
 				// PG-compatible: explicit '+' for mixed-sign intervals
-				// (e.g. "-3 days +05:00:00")
-				bool mixed_sign = (interval.months < 0) || (interval.days < 0);
-				if (mixed_sign) {
+				// (e.g. "-3 days +05:00:00"), on the field where the sign flips back
+				if (last_was_negative) {
 					buffer[length++] = '+';
 				}
 				micros = -micros;

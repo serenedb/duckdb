@@ -18,7 +18,9 @@ set(TEST_API_OBJECTS
     test_bind_statement.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
+    test_alias_type_overload.cpp
     test_aggregate_state_bind_data.cpp
+    test_cast_lookup.cpp
     test_type_scoped_overload.cpp
     test_function_set_no_match_error.cpp
     test_record_result_function.cpp
