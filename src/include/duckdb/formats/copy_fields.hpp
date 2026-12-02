@@ -76,6 +76,6 @@ bool CopyValidText(std::string_view bytes);
 
 string CopyInvalidUtf8(std::string_view bytes);
 
-string CopyContext(const string &table, idx_t line, const string &column, bool has_value, const string &value);
+string CopyContext(const string &source, idx_t line, const string &column, bool has_value, const string &value);
 
 } // namespace duckdb
