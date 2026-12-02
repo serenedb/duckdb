@@ -3,7 +3,6 @@
 #include "duck_block_functions.hpp"
 #include "markdown_types.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -229,11 +228,10 @@ unique_ptr<GlobalFunctionData> MarkdownCopyFunction::InitializeGlobal(ClientCont
 //===--------------------------------------------------------------------===//
 
 static constexpr idx_t WRITE_BUFFER_BYTES = idx_t(4) << 20;
-static constexpr idx_t CELL_SLACK = 64;
 static constexpr idx_t MAX_ESCAPED_BYTE = 4;
 
 static inline char *CopyCell(char *out, std::string_view value) {
-	CopyWithSlack<CELL_SLACK>(out, value.data(), value.size());
+	memcpy(out, value.data(), value.size());
 	return out + value.size();
 }
 
@@ -756,7 +754,7 @@ static char *WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedV
 
 void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, const vector<UnifiedVectorFormat> &columns,
                                            idx_t count, const WriteMarkdownBindData &bind_data) {
-	idx_t bound = count * (2 + 3 * columns.size()) + CELL_SLACK;
+	idx_t bound = count * (2 + 3 * columns.size());
 	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 		const auto &column = columns[col_idx];
 		const auto &cell = lstate.cell_columns[col_idx];
