@@ -3,6 +3,12 @@
 #include "duckdb/common/algorithm.hpp"
 #include <cmath>
 
+#if defined(__clang__)
+#define DUCKDB_REASSOCIATE_LOOP _Pragma("clang fp reassociate(on) contract(fast)")
+#else
+#define DUCKDB_REASSOCIATE_LOOP
+#endif
+
 namespace duckdb {
 
 //-------------------------------------------------------------------------
@@ -13,6 +19,7 @@ struct InnerProductOp {
 
 	template <class TYPE>
 	static TYPE Operation(const TYPE *lhs_data, const TYPE *rhs_data, const idx_t count) {
+		DUCKDB_REASSOCIATE_LOOP
 		TYPE result = 0;
 
 		auto lhs_ptr = lhs_data;
@@ -42,6 +49,7 @@ struct CosineSimilarityOp {
 
 	template <class TYPE>
 	static TYPE Operation(const TYPE *lhs_data, const TYPE *rhs_data, const idx_t count) {
+		DUCKDB_REASSOCIATE_LOOP
 		TYPE distance = 0;
 		TYPE norm_l = 0;
 		TYPE norm_r = 0;
@@ -57,21 +65,17 @@ struct CosineSimilarityOp {
 			norm_r += y * y;
 		}
 
-		const auto norm_product = norm_l * norm_r;
-		if (!std::isfinite(distance) || !std::isfinite(norm_product) ||
-		    norm_product < std::numeric_limits<TYPE>::min()) {
-			// the computation overflowed or underflowed (or there are NaN / infinite values)
+		const auto norm_product = static_cast<double>(norm_l) * static_cast<double>(norm_r);
+		if (!std::isnormal(norm_l) || !std::isnormal(norm_r) || !std::isnormal(norm_product)) {
+			// the computation overflowed or underflowed (or there are zero vectors or NaN / infinite values)
 			return ScaledSimilarity(lhs_data, rhs_data, count);
 		}
-		return Clamp(distance / std::sqrt(norm_product));
+		return Clamp(static_cast<TYPE>(distance / std::sqrt(norm_product)));
 	}
 
 private:
 	template <class TYPE>
 	static TYPE Clamp(TYPE similarity) {
-		if (std::isnan(similarity)) {
-			return similarity;
-		}
 		return std::max(static_cast<TYPE>(-1.0), std::min(similarity, static_cast<TYPE>(1.0)));
 	}
 
@@ -82,12 +86,16 @@ private:
 		TYPE max_l = 0;
 		TYPE max_r = 0;
 		for (idx_t i = 0; i < count; i++) {
+			if (!std::isfinite(lhs_data[i]) || !std::isfinite(rhs_data[i])) {
+				// the similarity is undefined for NaN and infinite values
+				return std::numeric_limits<TYPE>::quiet_NaN();
+			}
 			max_l = std::max(max_l, std::abs(lhs_data[i]));
 			max_r = std::max(max_r, std::abs(rhs_data[i]));
 		}
-		if (max_l == 0 || max_r == 0 || !std::isfinite(max_l) || !std::isfinite(max_r)) {
-			// the similarity is undefined for zero and infinite vectors
-			return std::numeric_limits<TYPE>::quiet_NaN();
+		if (max_l == 0 || max_r == 0) {
+			// a zero vector has no direction
+			return 0;
 		}
 		TYPE distance = 0;
 		TYPE norm_l = 0;
@@ -117,6 +125,7 @@ struct DistanceSquaredOp {
 
 	template <class TYPE>
 	static TYPE Operation(const TYPE *lhs_data, const TYPE *rhs_data, const idx_t count) {
+		DUCKDB_REASSOCIATE_LOOP
 		TYPE distance = 0;
 
 		auto l_ptr = lhs_data;
@@ -141,5 +150,71 @@ struct DistanceOp {
 		return std::sqrt(DistanceSquaredOp::Operation(lhs_data, rhs_data, count));
 	}
 };
+
+struct L1DistanceOp {
+	static constexpr bool ALLOW_EMPTY = true;
+
+	template <class TYPE>
+	static TYPE Operation(const TYPE *lhs_data, const TYPE *rhs_data, const idx_t count) {
+		DUCKDB_REASSOCIATE_LOOP
+		TYPE distance = 0;
+		for (idx_t i = 0; i < count; i++) {
+			distance += std::abs(lhs_data[i] - rhs_data[i]);
+		}
+		return distance;
+	}
+};
+
+struct L1NormOp {
+	template <class TYPE>
+	static TYPE Operation(const TYPE *data, const idx_t count) {
+		DUCKDB_REASSOCIATE_LOOP
+		TYPE norm = 0;
+		for (idx_t i = 0; i < count; i++) {
+			norm += std::abs(data[i]);
+		}
+		return norm;
+	}
+};
+
+struct NormSquaredOp {
+	template <class TYPE>
+	static TYPE Operation(const TYPE *data, const idx_t count) {
+		DUCKDB_REASSOCIATE_LOOP
+		TYPE norm = 0;
+		for (idx_t i = 0; i < count; i++) {
+			norm += data[i] * data[i];
+		}
+		return norm;
+	}
+};
+
+struct L2NormOp {
+	template <class TYPE>
+	static TYPE Operation(const TYPE *data, const idx_t count) {
+		return std::sqrt(NormSquaredOp::Operation(data, count));
+	}
+};
+
+template <class NORM>
+struct NormalizeOp {
+	template <class TYPE>
+	static void Operation(const TYPE *data, TYPE *result, const idx_t count) {
+		const auto norm = NORM::Operation(data, count);
+		if (norm == 0) {
+			for (idx_t i = 0; i < count; i++) {
+				result[i] = 0;
+			}
+			return;
+		}
+		const auto inverse = static_cast<TYPE>(1) / norm;
+		for (idx_t i = 0; i < count; i++) {
+			result[i] = data[i] * inverse;
+		}
+	}
+};
+
+using L1NormalizeOp = NormalizeOp<L1NormOp>;
+using L2NormalizeOp = NormalizeOp<L2NormOp>;
 
 } // namespace duckdb

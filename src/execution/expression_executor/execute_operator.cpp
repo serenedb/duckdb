@@ -1,5 +1,6 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/constant_in_list.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/string_map_set.hpp"
@@ -210,6 +211,10 @@ idx_t ExpressionExecutor::Select(const BoundOperatorExpression &expr, Expression
 	return count - SelectNulls(child, input_sel, count, false_sel, true_sel);
 }
 
+bool ExpressionExecutor::CapturesError(const ErrorData &error) {
+	return Exception::IsExecutionError(error.Type()) || error.Type() == ExceptionType::OBJECT_SIZE;
+}
+
 bool ExpressionExecutor::ExecuteErrorCapture(const Expression &child, ExpressionState &child_state,
                                              const SelectionVector *sel, idx_t count, Vector &values,
                                              optional_ptr<Vector> error_flags) {
@@ -218,7 +223,7 @@ bool ExpressionExecutor::ExecuteErrorCapture(const Expression &child, Expression
 		return true;
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (!Exception::IsExecutionError(error.Type())) {
+		if (!CapturesError(error)) {
 			throw;
 		}
 	}
@@ -250,7 +255,7 @@ bool ExpressionExecutor::ExecuteErrorCapture(const Expression &child, Expression
 			val = intermediate.GetValue(0, 0);
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			if (!Exception::IsExecutionError(error.Type())) {
+			if (!CapturesError(error)) {
 				throw;
 			}
 			has_error = true;
@@ -282,6 +287,9 @@ void ExpressionExecutor::Execute(const BoundOperatorExpression &expr, Expression
 		auto &left = chunk.data[0];
 		// eval left side
 		Execute(*children[0], state->child_states[0].get(), sel, count, left);
+		if (ConstantInList::TryExecute(expr, left, count, result)) {
+			return;
+		}
 
 		if (in_state.use_set && left.GetVectorType() != VectorType::CONSTANT_VECTOR) {
 			Vector left_keys(LogicalType::BLOB, count);

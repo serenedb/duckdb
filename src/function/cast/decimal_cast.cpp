@@ -26,13 +26,6 @@ BoundCastInfo DefaultCasts::WideDecimalCast(BoundCastInfo info, const LogicalTyp
 	return info;
 }
 
-optional_ptr<ClientContext> DefaultCasts::WideDecimalCastContext(CastParameters &parameters) {
-	if (!parameters.local_state) {
-		return nullptr;
-	}
-	return parameters.local_state->Cast<WideDecimalCastState>().context;
-}
-
 template <class T>
 static bool FromDecimalCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &source_type = source.GetType();
@@ -86,15 +79,23 @@ struct DecimalScaleUpOperator {
 	}
 };
 
+template <class RESULT_TYPE, class INPUT_TYPE, class DATA>
+static RESULT_TYPE HandleDecimalOutOfRange(INPUT_TYPE input, ValidityMask &mask, idx_t idx, DATA &data) {
+	auto error = HandleVectorCastError::NeedsMessage(data.vector_cast_data)
+	                 ? StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
+	                                      Decimal::ToString(input, data.source_width, data.source_scale),
+	                                      data.result.GetType().ToString())
+	                 : string();
+	return HandleVectorCastError::Operation<RESULT_TYPE>(error, mask, idx, data.vector_cast_data,
+	                                                     HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
+}
+
 struct DecimalScaleUpCheckOperator {
 	template <class INPUT_TYPE, class RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input, ValidityMask &mask, idx_t idx,
 	                             DecimalScaleInput<INPUT_TYPE, RESULT_TYPE> &data) {
 		if (input >= data.limit || input <= -data.limit) {
-			auto error = StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-			                                Decimal::ToString(input, data.source_width, data.source_scale),
-			                                data.result.GetType().ToString());
-			return HandleVectorCastError::Operation<RESULT_TYPE>(std::move(error), mask, idx, data.vector_cast_data);
+			return HandleDecimalOutOfRange<RESULT_TYPE>(input, mask, idx, data);
 		}
 		return Cast::Operation<INPUT_TYPE, RESULT_TYPE>(input) * data.factor;
 	}
@@ -161,10 +162,7 @@ struct DecimalScaleDownCheckOperator {
 	template <class INPUT_TYPE, class RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input, ValidityMask &mask, idx_t idx, DecimalScaleInput<INPUT_TYPE> &data) {
 		if (!CanScaleDownDecimal(input, data)) {
-			auto error = StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-			                                Decimal::ToString(input, data.source_width, data.source_scale),
-			                                data.result.GetType().ToString());
-			return HandleVectorCastError::Operation<RESULT_TYPE>(std::move(error), mask, idx, data.vector_cast_data);
+			return HandleDecimalOutOfRange<RESULT_TYPE>(input, mask, idx, data);
 		}
 		return DecimalScaleDownOperator::Operation<INPUT_TYPE, RESULT_TYPE>(input, mask, idx, data);
 	}
@@ -203,7 +201,7 @@ struct BignumDecimalScaleInput {
 	                        uint32_t source_scale_p, uint32_t target_width_p, uint32_t target_scale_p)
 	    : result(result_p), vector_cast_data(result, parameters), source_width(source_width_p),
 	      source_scale(source_scale_p), target_width(target_width_p), target_scale(target_scale_p),
-	      fallback(DefaultCasts::WideDecimalCastContext(parameters)),
+	      fallback(parameters.context),
 	      rescale_state((parameters.local_state ? parameters.local_state->Cast<WideDecimalCastState>() : fallback)
 	                        .GetRescaleState()) {
 		const auto source_integer_digits = source_width - source_scale;
@@ -231,10 +229,7 @@ struct BignumDecimalScaleOperator {
 		auto rescaled =
 		    DecimalHelper<bignum_t>::Rescale(data.rescale_state, input, data.source_scale, data.target_scale);
 		if (data.check_width && !DecimalHelper<bignum_t>::FitsWidth(rescaled, data.target_width)) {
-			auto error = StringUtil::Format("Casting value \"%s\" to type %s failed: value is out of range!",
-			                                Decimal::ToString(input, data.source_width, data.source_scale),
-			                                data.result.GetType().ToString());
-			return HandleVectorCastError::Operation<RESULT_TYPE>(std::move(error), mask, idx, data.vector_cast_data);
+			return HandleDecimalOutOfRange<RESULT_TYPE>(input, mask, idx, data);
 		}
 		if constexpr (std::is_same<RESULT_TYPE, bignum_t>::value) {
 			return bignum_t(StringVector::AddStringOrBlob(data.result, rescaled.data));
@@ -346,7 +341,7 @@ static bool BignumDecimalToStringCast(Vector &source, Vector &result, idx_t coun
 	auto &source_type = source.GetType();
 	auto width = DecimalType::GetWidth(source_type);
 	auto scale = DecimalType::GetScale(source_type);
-	auto context = DefaultCasts::WideDecimalCastContext(parameters);
+	auto context = parameters.context;
 	UnaryExecutor::Execute<bignum_t, string_t>(source, result, count, [&](bignum_t input) {
 		return StringVector::AddString(result, Decimal::ToString(input, width, scale, context));
 	});

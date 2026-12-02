@@ -4,11 +4,13 @@
 #include "duckdb/common/stack_depth.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
+#include "duckdb/function/scalar/lower_equality_to_ilike.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/execution/operator/helper/physical_verify_vector.hpp"
@@ -136,6 +138,18 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlanRecursive(LogicalOperator &op
 	    ClassifyLogicalOperatorLocalRepeatability(op) == LogicalOperatorRepeatability::REPEATABLE;
 	auto create_plan = [&]() -> PhysicalOperator & {
 		const auto repeatable = locally_repeatable && !GetLogicalProperties(op).has_side_effects;
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    op, [](unique_ptr<Expression> *expr) { LowerEqualityToILike::Rewrite(*expr); });
+			break;
+		default:
+			break;
+		}
 		auto &result = CreatePlanInternal(op);
 		if (!repeatable) {
 			non_repeatable_operators.insert(result);

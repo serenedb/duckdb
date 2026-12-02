@@ -848,6 +848,22 @@ public:
 
 	template <class STATE_TYPE, class A_TYPE, class B_TYPE, class OP>
 	static void BinaryScatter(AggregateInputData &aggr_input_data, Vector &a, Vector &b, Vector &states, idx_t count) {
+		if constexpr (HasBinaryBatchUpdate<STATE_TYPE, A_TYPE, B_TYPE, OP>::value) {
+			if (count > 0) {
+				UnifiedVectorFormat sdata;
+				states.ToUnifiedFormat(sdata);
+				auto state_ptrs = UnifiedVectorFormat::GetData<STATE_TYPE *>(sdata);
+				auto first = state_ptrs[sdata.sel->get_index(0)];
+				bool single_state = true;
+				for (idx_t i = 1; i < count && single_state; i++) {
+					single_state = state_ptrs[sdata.sel->get_index(i)] == first;
+				}
+				if (single_state) {
+					BinaryUpdate<STATE_TYPE, A_TYPE, B_TYPE, OP>(aggr_input_data, a, b, data_ptr_cast(first), count);
+					return;
+				}
+			}
+		}
 #if !DUCKDB_SMALLER_BINARY(aggregate_executor_flat)
 		if (OP::IgnoreNull() && a.GetVectorType() == VectorType::FLAT_VECTOR &&
 		    b.GetVectorType() == VectorType::FLAT_VECTOR && states.GetVectorType() == VectorType::FLAT_VECTOR) {
@@ -875,11 +891,25 @@ public:
 
 		a.ToUnifiedFormat(adata);
 		b.ToUnifiedFormat(bdata);
+		if constexpr (HasBinaryBatchUpdate<STATE_TYPE, A_TYPE, B_TYPE, OP>::value) {
+			OP::template BatchUpdate<A_TYPE, B_TYPE, STATE_TYPE>(
+			    *reinterpret_cast<STATE_TYPE *>(state), UnifiedVectorFormat::GetData<A_TYPE>(adata),
+			    UnifiedVectorFormat::GetData<B_TYPE>(bdata), *adata.sel, *bdata.sel, adata.validity, bdata.validity,
+			    count, aggr_input_data);
+			return;
+		}
 
 		BinaryUpdateLoop<STATE_TYPE, A_TYPE, B_TYPE, OP>(
 		    UnifiedVectorFormat::GetData<A_TYPE>(adata), aggr_input_data, UnifiedVectorFormat::GetData<B_TYPE>(bdata),
 		    (STATE_TYPE *)state, count, *adata.sel, *bdata.sel, adata.validity, bdata.validity);
 	}
+
+	template <class STATE_TYPE, class A_TYPE, class B_TYPE, class OP, class = void>
+	struct HasBinaryBatchUpdate : std::false_type {};
+	template <class STATE_TYPE, class A_TYPE, class B_TYPE, class OP>
+	struct HasBinaryBatchUpdate<STATE_TYPE, A_TYPE, B_TYPE, OP,
+	                            void_t_helper<decltype(&OP::template BatchUpdate<A_TYPE, B_TYPE, STATE_TYPE>)>>
+	    : std::true_type {};
 
 	template <class STATE_TYPE, class OP, class = void>
 	struct HasRepeatedCombine : std::false_type {};

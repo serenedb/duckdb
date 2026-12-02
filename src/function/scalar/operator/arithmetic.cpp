@@ -1,4 +1,5 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -558,7 +559,31 @@ void NopDecimalResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.GetArguments()[0] = decimal_type;
 }
 
+bool IntegerOverflowWraps(ClientContext &context) {
+	return Settings::Get<IntegerOverflowSetting>(context) == IntegerOverflowMode::WRAP;
+}
+
+void BindWrappingArithmetic(BoundScalarFunction &bound_function, scalar_function_t function) {
+	bound_function.SetFunctionCallback(std::move(function));
+	bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	bound_function.SetArgProperties({});
+}
+
+template <class CHECKED_OP>
+unique_ptr<FunctionData> BindIntegerArithmetic(BindScalarFunctionInput &input) {
+	if (IntegerOverflowWraps(input.GetClientContext())) {
+		auto &bound_function = input.GetBoundFunction();
+		BindWrappingArithmetic(bound_function, GetOverflowCheckFunction<CHECKED_OP, IntegerOverflowMode::WRAP>(
+		                                           bound_function.GetReturnType().InternalType()));
+	}
+	return nullptr;
+}
+
 } // namespace
+
+bool ArithmeticWraps(ClientContext &context, const BoundFunctionExpression &arithmetic) {
+	return arithmetic.GetReturnType().IsIntegral() && IntegerOverflowWraps(context);
+}
 
 ScalarFunction AddFunction::GetFunction(const LogicalType &type) {
 	D_ASSERT(type.IsNumeric());
@@ -640,8 +665,9 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 			return function;
 		} else if (left_type.IsIntegral()) {
 			ScalarFunction function("+", {left_type, right_type}, left_type,
-			                        GetOverflowCheckFunction<AddOperatorOverflowCheck>(left_type.InternalType()),
-			                        nullptr,
+			                        GetOverflowCheckFunction<AddOperatorOverflowCheck, IntegerOverflowMode::ERROR>(
+			                            left_type.InternalType()),
+			                        BindIntegerArithmetic<AddOperatorOverflowCheck>,
 			                        PropagateNumericStats<TryAddOperator, AddPropagateStatistics, AddOperator>);
 			function.SetFallible();
 			function.SetArgProperties({inc, inc});
@@ -962,9 +988,67 @@ static void DecimalNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.SetReturnType(decimal_type);
 }
 
+template <class T>
+static T NegateWrapping(T value) {
+	if constexpr (std::is_same_v<T, hugeint_t> || std::is_same_v<T, uhugeint_t>) {
+		return -value;
+	} else {
+		using UNSIGNED = std::make_unsigned_t<T>;
+		return static_cast<T>(static_cast<UNSIGNED>(0) - static_cast<UNSIGNED>(value));
+	}
+}
+
+template <class T, IntegerOverflowMode MODE>
+static void IntegerNegateFunction(DataChunk &input, ExpressionState &state, Vector &result) {
+	bool overflow = false;
+	UnaryExecutor::Execute<T, T>(input.data[0], result, [&overflow](T value) {
+		overflow |= !NegateOperator::CanNegate<T>(value);
+		return NegateWrapping(value);
+	});
+	if constexpr (MODE == IntegerOverflowMode::ERROR) {
+		if (overflow) {
+			throw OutOfRangeException("Overflow in negation of numeric value!");
+		}
+	}
+}
+
+template <IntegerOverflowMode MODE>
+static scalar_function_t GetNegateFunction(const LogicalType &type) {
+	switch (type.InternalType()) {
+	case PhysicalType::INT8:
+		return IntegerNegateFunction<int8_t, MODE>;
+	case PhysicalType::INT16:
+		return IntegerNegateFunction<int16_t, MODE>;
+	case PhysicalType::INT32:
+		return IntegerNegateFunction<int32_t, MODE>;
+	case PhysicalType::INT64:
+		return IntegerNegateFunction<int64_t, MODE>;
+	case PhysicalType::INT128:
+		return IntegerNegateFunction<hugeint_t, MODE>;
+	case PhysicalType::UINT8:
+		return IntegerNegateFunction<uint8_t, MODE>;
+	case PhysicalType::UINT16:
+		return IntegerNegateFunction<uint16_t, MODE>;
+	case PhysicalType::UINT32:
+		return IntegerNegateFunction<uint32_t, MODE>;
+	case PhysicalType::UINT64:
+		return IntegerNegateFunction<uint64_t, MODE>;
+	case PhysicalType::UINT128:
+		return IntegerNegateFunction<uhugeint_t, MODE>;
+	default:
+		return ScalarFunction::GetScalarUnaryFunction<NegateOperator>(type);
+	}
+}
+
 static void IntegerNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	D_ASSERT(input.GetArgumentCount() == 1);
+
+	if (bound_function.GetReturnType().IsIntegral() && IntegerOverflowWraps(input.GetClientContext())) {
+		BindWrappingArithmetic(bound_function,
+		                       GetNegateFunction<IntegerOverflowMode::WRAP>(bound_function.GetReturnType()));
+		return;
+	}
 
 	// only need to promote if the argument is a constant that exactly equals the type's minimum value
 	auto constant = input.TryGetConstant(0);
@@ -997,55 +1081,6 @@ static void IntegerNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateOperator>(promoted_type));
 }
 
-template <class T>
-static T NegateWrapping(T value) {
-	if constexpr (std::is_same_v<T, hugeint_t> || std::is_same_v<T, uhugeint_t>) {
-		return -value;
-	} else {
-		using UNSIGNED = std::make_unsigned_t<T>;
-		return static_cast<T>(static_cast<UNSIGNED>(0) - static_cast<UNSIGNED>(value));
-	}
-}
-
-template <class T>
-static void IntegerNegateFunction(DataChunk &input, ExpressionState &state, Vector &result) {
-	bool overflow = false;
-	UnaryExecutor::Execute<T, T>(input.data[0], result, [&overflow](T value) {
-		overflow |= !NegateOperator::CanNegate<T>(value);
-		return NegateWrapping(value);
-	});
-	if (overflow && !IntegerOverflowWraps(state)) {
-		throw OutOfRangeException("Overflow in negation of numeric value!");
-	}
-}
-
-static scalar_function_t GetNegateFunction(const LogicalType &type) {
-	switch (type.InternalType()) {
-	case PhysicalType::INT8:
-		return IntegerNegateFunction<int8_t>;
-	case PhysicalType::INT16:
-		return IntegerNegateFunction<int16_t>;
-	case PhysicalType::INT32:
-		return IntegerNegateFunction<int32_t>;
-	case PhysicalType::INT64:
-		return IntegerNegateFunction<int64_t>;
-	case PhysicalType::INT128:
-		return IntegerNegateFunction<hugeint_t>;
-	case PhysicalType::UINT8:
-		return IntegerNegateFunction<uint8_t>;
-	case PhysicalType::UINT16:
-		return IntegerNegateFunction<uint16_t>;
-	case PhysicalType::UINT32:
-		return IntegerNegateFunction<uint32_t>;
-	case PhysicalType::UINT64:
-		return IntegerNegateFunction<uint64_t>;
-	case PhysicalType::UINT128:
-		return IntegerNegateFunction<uhugeint_t>;
-	default:
-		return ScalarFunction::GetScalarUnaryFunction<NegateOperator>(type);
-	}
-}
-
 ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::INTERVAL) {
 		ScalarFunction func("-", {type}, type, ScalarFunction::UnaryFunction<interval_t, interval_t, NegateOperator>);
@@ -1063,7 +1098,7 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 		return func;
 	} else {
 		D_ASSERT(type.IsNumeric());
-		ScalarFunction func("-", {type}, type, GetNegateFunction(type));
+		ScalarFunction func("-", {type}, type, GetNegateFunction<IntegerOverflowMode::ERROR>(type));
 		func.SetResolveTypesCallback(IntegerNegateResolveTypes);
 		func.SetFallible();
 		func.SetUnaryArgProperties(ArgProperties().StrictlyDecreasing());
@@ -1086,7 +1121,9 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &left_type, const
 		} else if (left_type.IsIntegral()) {
 			ScalarFunction function(
 			    "-", {left_type, right_type}, left_type,
-			    GetOverflowCheckFunction<SubtractOperatorOverflowCheck>(left_type.InternalType()), nullptr,
+			    GetOverflowCheckFunction<SubtractOperatorOverflowCheck, IntegerOverflowMode::ERROR>(
+			        left_type.InternalType()),
+			    BindIntegerArithmetic<SubtractOperatorOverflowCheck>,
 			    PropagateNumericStats<TrySubtractOperator, SubtractPropagateStatistics, SubtractOperator>);
 			function.SetFallible();
 			function.SetArgProperties({ArgProperties().StrictlyIncreasing(), ArgProperties().StrictlyDecreasing()});
@@ -1412,8 +1449,11 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 			multiply.AddFunction(function);
 		} else if (TypeIsIntegral(type.InternalType())) {
 			multiply.AddFunction(ScalarFunction(
-			    {type, type}, type, GetOverflowCheckFunction<MultiplyOperatorOverflowCheck>(type.InternalType()),
-			    nullptr, PropagateNumericStats<TryMultiplyOperator, MultiplyPropagateStatistics, MultiplyOperator>));
+			    {type, type}, type,
+			    GetOverflowCheckFunction<MultiplyOperatorOverflowCheck, IntegerOverflowMode::ERROR>(
+			        type.InternalType()),
+			    BindIntegerArithmetic<MultiplyOperatorOverflowCheck>,
+			    PropagateNumericStats<TryMultiplyOperator, MultiplyPropagateStatistics, MultiplyOperator>));
 		} else if (type.IsFloating()) {
 			multiply.AddFunction(ScalarFunction({type, type}, type,
 			                                    GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()), nullptr,
@@ -1487,10 +1527,15 @@ static void BignumDivideOperation(DataChunk &args, ExpressionState &state, Vecto
 
 namespace {
 
-[[noreturn]] void ThrowDivisionByZero(const Expression &expr) {
-	throw InvalidInputException("Division by zero in expression %s. Use TRY(...) to return NULL for this expression, "
-	                            "or SET error_on_division_by_zero=false to return NULL for all divisions by zero.",
-	                            expr.ToString());
+[[noreturn]] void ThrowDivisionByZero(ExpressionState &state) {
+	auto message = StringUtil::Format("Division by zero in expression %s. Use TRY(...) to return NULL for this "
+	                                  "expression, or SET error_on_division_by_zero=false to return NULL for all "
+	                                  "divisions by zero.",
+	                                  state.expr.ToString());
+	if (Catalog::DefaultCompatibility(state.GetContext()) == SqlCompatibility::POSTGRES) {
+		throw Exception(ExceptionType::DIVIDE_BY_ZERO, message);
+	}
+	throw InvalidInputException(message);
 }
 
 template <bool NULL_ON_ZERO>
@@ -1526,6 +1571,11 @@ struct BinaryZeroCheckWrapper {
 	static inline RESULT_TYPE Operation(FUNC fun, LEFT_TYPE left, RIGHT_TYPE right, ValidityMask &mask, idx_t idx) {
 		if (right == 0) {
 			if (!NULL_ON_ZERO) {
+				if constexpr (std::is_floating_point_v<LEFT_TYPE>) {
+					if (Value::IsNan(left)) {
+						return OP::template Operation<LEFT_TYPE, RIGHT_TYPE, RESULT_TYPE>(left, right);
+					}
+				}
 				ThrowDivisionByZero(fun.get());
 			}
 			mask.SetInvalid(idx);
@@ -1570,7 +1620,19 @@ struct BinaryNumericDivideHugeintWrapper {
 template <class TA, class TB, class TC, class OP, class ZWRAPPER>
 void BinaryScalarFunctionZeroCheck(DataChunk &input, ExpressionState &state, Vector &result) {
 	BinaryExecutor::ExecuteWithWrapper<TA, TB, TC, OP, ZWRAPPER>(input.data[0], input.data[1], result, input.size(),
-	                                                             reference<const Expression>(state.expr));
+	                                                             reference<ExpressionState>(state));
+}
+
+template <class T, class OP, bool NULL_ON_ZERO>
+void BinaryFloatingPointZeroCheck(DataChunk &input, ExpressionState &state, Vector &result) {
+	bool zero = false;
+	BinaryExecutor::Execute<T, T, T>(input.data[0], input.data[1], result, input.size(), [&](T left, T right) {
+		zero |= right == 0;
+		return OP::template Operation<T, T, T>(left, right);
+	});
+	if (zero) {
+		BinaryScalarFunctionZeroCheck<T, T, T, OP, BinaryZeroCheckWrapper<NULL_ON_ZERO>>(input, state, result);
+	}
 }
 
 template <class OP, bool NULL_ON_ZERO>
@@ -1599,9 +1661,9 @@ scalar_function_t GetBinaryFunctionZeroCheck(PhysicalType type) {
 		return BinaryScalarFunctionZeroCheck<uhugeint_t, uhugeint_t, uhugeint_t, OP,
 		                                     BinaryZeroCheckWrapper<NULL_ON_ZERO>>;
 	case PhysicalType::FLOAT:
-		return BinaryScalarFunctionZeroCheck<float, float, float, OP, BinaryZeroCheckWrapper<NULL_ON_ZERO>>;
+		return BinaryFloatingPointZeroCheck<float, OP, NULL_ON_ZERO>;
 	case PhysicalType::DOUBLE:
-		return BinaryScalarFunctionZeroCheck<double, double, double, OP, BinaryZeroCheckWrapper<NULL_ON_ZERO>>;
+		return BinaryFloatingPointZeroCheck<double, OP, NULL_ON_ZERO>;
 	case PhysicalType::VARCHAR:
 		// the bignum_t tier of decimals divides through the BIGNUM kernel
 		return BignumDivideOperation<NULL_ON_ZERO, std::is_same<OP, ModuloOperator>::value>;
@@ -1748,7 +1810,7 @@ static void BignumDivideOperation(DataChunk &args, ExpressionState &state, Vecto
 		    string_t quotient_or_remainder;
 		    if (!BignumIntermediate::TryDivMod(heap, arithmetic_state, lhs, rhs, MODULO, quotient_or_remainder)) {
 			    if (!NULL_ON_ZERO) {
-				    ThrowDivisionByZero(state.expr);
+				    ThrowDivisionByZero(state);
 			    }
 			    return nullopt;
 		    }
@@ -1796,9 +1858,14 @@ ScalarFunctionSet OperatorIntegerDivideFun::GetFunctions() {
 			full_divide.AddFunction(ScalarFunction({type, type}, type, nullptr, BindDivisionByZero<DivideOperator>,
 			                                       PropagateIntegerDivideStats));
 		} else {
-			full_divide.AddFunction(ScalarFunction({type, type}, type, nullptr, BindDivisionByZero<DivideOperator>));
+			full_divide.AddFunction(ScalarFunction({type, type}, type, nullptr, BindBinaryFloatingPoint<DivideOperator>,
+			                                       PropagateFloatingZeroCheckStats<DivideOperator, FloatDivideStats>));
 		}
 	}
+	// integer_division rewrites every `/` to `//`, including the ones whose operands are not numeric at
+	// all, so `//` has to resolve everything `/` resolves.
+	full_divide.AddFunction(ScalarFunction({LogicalType::INTERVAL, LogicalType::DOUBLE}, LogicalType::INTERVAL, nullptr,
+	                                       BindIntervalDivide));
 	// we can divide bignums by bignums
 	full_divide.AddFunction(ScalarFunction({LogicalType::BIGNUM, LogicalType::BIGNUM}, LogicalType::BIGNUM, nullptr,
 	                                       BindBignumDivide<false>));

@@ -89,15 +89,16 @@ public:
 		}
 	}
 
-	//! Only written if the function was called with keyword-only or "**kwargs" arguments
+	//! Only written if the function was called with keyword-only or "**kwargs" arguments, or its bind appended some
 	template <class FUNC>
 	static void SerializeNamedArguments(Serializer &serializer, const FUNC &function) {
 		auto &named_arguments = function.GetNamedArguments();
-		if (named_arguments.empty()) {
+		const auto positional_count = function.GetPositionalArgumentCount();
+		if (named_arguments.empty() && positional_count >= function.GetArguments().size()) {
 			return;
 		}
-		serializer.WriteProperty(508, "positional_arguments", function.GetPositionalArgumentCount());
-		serializer.WriteProperty(509, "named_arguments", named_arguments);
+		serializer.WritePropertyWithDefault<idx_t>(508, "positional_arguments", positional_count);
+		serializer.WritePropertyWithDefault(509, "named_arguments", named_arguments);
 	}
 
 	//! Splits the argument types a plan recorded into those passed by position and those passed by name
@@ -233,6 +234,7 @@ public:
 		auto positional_count = deserializer.ReadPropertyWithDefault<idx_t>(508, "positional_arguments");
 		auto named_arguments = deserializer.ReadPropertyWithDefault<vector<Identifier>>(509, "named_arguments");
 
+		const auto call_argument_count = positional_count;
 		if (arguments.empty() && !children.empty()) {
 			// The function is specified as having no arguments, but somehow expressions were passed anyway
 			// Assume this is a "varargs" function and use the types of the expressions as the arguments
@@ -288,14 +290,30 @@ public:
 		binder.arguments_collated = true;
 		const auto func_idx = FunctionBinder::SelectFunction(context, functions, {positional_types, keyword_types},
 		                                                     false, binder.FixedDecimalWidthLimit());
+		const bool has_appended_arguments =
+		    named_arguments.empty() && call_argument_count != 0 && call_argument_count < arguments.size();
+		optional_idx overload;
+		if (func_idx.IsSuccess()) {
+			overload = func_idx.GetBinding().GetOverloadIndex();
+		} else if (has_serialize && has_appended_arguments) {
+			positional_types.resize(call_argument_count);
+			const auto call_idx = FunctionBinder::SelectFunction(context, functions, positional_types, false,
+			                                                     binder.FixedDecimalWidthLimit());
+			if (call_idx.IsSuccess()) {
+				overload = call_idx.GetBinding().GetOverloadIndex();
+			}
+		}
+		if (has_appended_arguments) {
+			positional_count = call_argument_count;
+		}
 
 		// Ensure the function overload was found
-		if (!func_idx) {
+		if (!overload.IsValid()) {
 			throw SerializationException("Failed to find function %s(%s)\n%s", qualified_name.ToString(),
 			                             StringUtil::ToString(arguments, ","), func_idx.GetError().RawMessage());
 		}
 
-		const auto function = functions.GetFunctionByOffset(func_idx.GetBinding().GetOverloadIndex());
+		const auto function = functions.GetFunctionByOffset(overload.GetIndex());
 
 		// Does this function support serializing its bound data?
 		if (!has_serialize) {

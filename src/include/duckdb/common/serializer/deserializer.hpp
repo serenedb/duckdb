@@ -353,6 +353,12 @@ private:
 		return ptr;
 	}
 
+	// Deserialize a cow_ptr
+	template <class T, typename ELEMENT_TYPE = typename is_cow_ptr<T>::ELEMENT_TYPE>
+	inline typename std::enable_if<is_cow_ptr<T>::value, T>::type Read(this auto &self) {
+		return T(self.template Read<unique_ptr<ELEMENT_TYPE>>());
+	}
+
 	// Deserialize a duckdb_optional
 	template <class T, typename ELEMENT_TYPE = typename is_duckdb_optional<T>::ELEMENT_TYPE>
 	inline typename std::enable_if<is_duckdb_optional<T>::value, T>::type Read(this auto &self) {

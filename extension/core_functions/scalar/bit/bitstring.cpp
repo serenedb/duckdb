@@ -89,7 +89,7 @@ struct GetBitOperator {
 	static inline TR Operation(TA input, TB n) {
 		if (n < 0 || UnsafeNumericCast<idx_t>(n) >= Bit::BitLength(input)) {
 			throw OutOfRangeException("bit index %s out of valid range (0..%s)", NumericHelper::ToString(n),
-			                          NumericHelper::ToString(Bit::BitLength(input) - 1));
+			                          NumericHelper::ToString(static_cast<int64_t>(Bit::BitLength(input)) - 1));
 		}
 		return UnsafeNumericCast<TR>(Bit::GetBit(input, UnsafeNumericCast<idx_t>(n)));
 	}
@@ -115,7 +115,7 @@ static void SetBitOperation(DataChunk &args, ExpressionState &state, Vector &res
 		    }
 		    if (n < 0 || UnsafeNumericCast<idx_t>(n) >= Bit::BitLength(input)) {
 			    throw OutOfRangeException("bit index %s out of valid range (0..%s)", NumericHelper::ToString(n),
-			                              NumericHelper::ToString(Bit::BitLength(input) - 1));
+			                              NumericHelper::ToString(static_cast<int64_t>(Bit::BitLength(input)) - 1));
 		    }
 		    string_t target = StringVector::EmptyString(result, input.GetSize());
 		    memcpy(target.GetDataWriteable(), input.GetData(), input.GetSize());

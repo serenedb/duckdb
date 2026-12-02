@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/optimizer/rule.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/common/identifier.hpp"
@@ -52,8 +51,9 @@ private:
 	static vector<unique_ptr<Rule>> CreateDefaultRules(ExpressionRewriter &rewriter);
 
 	//! Apply a set of rules to a specific expression
-	unique_ptr<Expression> ApplyRules(LogicalOperator &op, const vector<rewrite_barrier_t> &barriers,
-	                                  unique_ptr<Expression> expr, bool &changes_made, bool is_root = false);
+	unique_ptr<Expression> ApplyRules(LogicalOperator &op, unique_ptr<Expression> expr, bool &changes_made,
+	                                  bool is_root = false);
+	bool RewriteLambdaBody(LogicalOperator &op, Expression &expr);
 	const vector<reference<Rule>> &RulesFor(const Expression &expr);
 	vector<reference<Rule>> SelectRules(ExpressionClass expression_class, ExpressionType expression_type,
 	                                    optional_ptr<const Identifier> function_name);
@@ -61,7 +61,6 @@ private:
 	//! The set of rules as known by the Expression Rewriter
 	vector<unique_ptr<Rule>> rules;
 	optional_ptr<LogicalOperator> op;
-	vector<rewrite_barrier_t> to_apply_barriers;
 	bool derives_filters = true;
 	unordered_map<uint32_t, RuleSet> rule_sets;
 };

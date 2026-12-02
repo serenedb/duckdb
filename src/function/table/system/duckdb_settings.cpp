@@ -2,6 +2,7 @@
 #include "duckdb/function/table/simple_table_function.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
@@ -152,7 +153,7 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 	std::sort(settings.begin(), settings.end());
 
 	for (auto &entry : settings) {
-		rows.Append(Value(entry.name), entry.value.CastAs(context, LogicalType::VARCHAR), Value(entry.description),
+		rows.Append(Value(entry.name), Settings::FormatDisplayValue(context, entry.value), Value(entry.description),
 		            Value(entry.input_type), Value(entry.scope),
 		            Value::LIST(LogicalType::VARCHAR, std::move(entry.aliases)),
 		            entry.value.CastAs(context, LogicalType::VARIANT()));

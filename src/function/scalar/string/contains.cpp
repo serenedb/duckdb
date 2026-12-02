@@ -9,6 +9,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
+#include "re2/literal_finder.h"
 
 namespace duckdb {
 
@@ -90,29 +91,72 @@ static idx_t ContainsLinear(const unsigned char *haystack, idx_t haystack_size, 
 	return DConstants::INVALID_INDEX;
 }
 
+//! The positions where the first bytes of the needle match
+struct FirstBytesCandidates {
+	static constexpr idx_t MATCHED_SIZE = sizeof(uint64_t);
+
+	explicit FirstBytesCandidates(const unsigned char *needle)
+	    : first_byte(needle[0]), needle_entry(Load<uint64_t>(needle)) {
+	}
+
+	idx_t Next(const unsigned char *haystack, idx_t offset, idx_t candidate_end) const {
+		for (; offset < candidate_end; offset++) {
+			auto location =
+			    static_cast<const unsigned char *>(memchr(haystack + offset, first_byte, candidate_end - offset));
+			if (!location) {
+				break;
+			}
+			offset = UnsafeNumericCast<idx_t>(location - haystack);
+			if (Load<uint64_t>(location) == needle_entry) {
+				return offset;
+			}
+		}
+		return DConstants::INVALID_INDEX;
+	}
+
+	unsigned char first_byte;
+	uint64_t needle_entry;
+};
+
+//! The positions where a prefix of the needle matches, found by its rare bytes
+struct PrefixCandidates {
+	static constexpr idx_t MATCHED_SIZE = 256;
+
+	explicit PrefixCandidates(const unsigned char *needle)
+	    : prefix(const_char_ptr_cast(needle), MATCHED_SIZE), finder(prefix) {
+	}
+
+	idx_t Next(const unsigned char *haystack, idx_t offset, idx_t candidate_end) const {
+		const auto begin = const_char_ptr_cast(haystack);
+		const auto found = finder.Find(prefix, begin + offset, begin + candidate_end - 1 + MATCHED_SIZE);
+		return found ? UnsafeNumericCast<idx_t>(found - begin) : DConstants::INVALID_INDEX;
+	}
+
+	absl::string_view prefix;
+	duckdb_re2::LiteralFinder finder;
+};
+
 //! Like Contains<uint64_t, ContainsGeneric>, but every candidate position compares up to needle_size bytes, which is
 //! quadratic when the needle keeps almost-matching - switch to a linear-time search once that happens
+template <class CANDIDATES>
 static idx_t ContainsLong(const unsigned char *haystack, idx_t haystack_size, const unsigned char *needle,
                           idx_t needle_size, idx_t base_offset) {
 	if (needle_size > haystack_size) {
 		return DConstants::INVALID_INDEX;
 	}
+	const CANDIDATES candidates(needle);
 	const idx_t candidate_end = haystack_size - (needle_size - 1);
-	auto needle_entry = Load<uint64_t>(needle);
 	// the number of candidates whose remainder we compare before switching, roughly linear in the haystack
 	const idx_t max_full_compares = 16 + (haystack_size * 8) / needle_size;
 	idx_t full_compares = 0;
 	for (idx_t offset = 0; offset < candidate_end; offset++) {
-		auto location =
-		    static_cast<const unsigned char *>(memchr(haystack + offset, needle[0], candidate_end - offset));
-		if (!location) {
+		offset = candidates.Next(haystack, offset, candidate_end);
+		if (offset == DConstants::INVALID_INDEX) {
 			return DConstants::INVALID_INDEX;
 		}
-		offset = UnsafeNumericCast<idx_t>(location - haystack);
-		if (Load<uint64_t>(location) != needle_entry) {
-			continue;
-		}
-		if (memcmp(location + sizeof(uint64_t), needle + sizeof(uint64_t), needle_size - sizeof(uint64_t)) == 0) {
+		const auto location = haystack + offset;
+		if (memcmp(location + CANDIDATES::MATCHED_SIZE, needle + CANDIDATES::MATCHED_SIZE,
+		           needle_size - CANDIDATES::MATCHED_SIZE) == 0) {
 			return base_offset + offset;
 		}
 		if (++full_compares > max_full_compares) {
@@ -129,10 +173,23 @@ struct ContainsOperator {
 	}
 };
 
-} // namespace
+bool UseFinder(idx_t haystack_size, idx_t needle_size) {
+	return needle_size > 1 && haystack_size >= needle_size + 31;
+}
 
-idx_t FindStrInStr(const unsigned char *haystack, idx_t haystack_size, const unsigned char *needle, idx_t needle_size) {
-	D_ASSERT(needle_size > 0);
+bool IsLongNeedle(idx_t needle_size) {
+	return needle_size > PrefixCandidates::MATCHED_SIZE;
+}
+
+idx_t FindWithFinder(const duckdb_re2::LiteralFinder &finder, const unsigned char *haystack, idx_t haystack_size,
+                     const unsigned char *needle, idx_t needle_size) {
+	const auto begin = const_char_ptr_cast(haystack);
+	const auto found =
+	    finder.Find(absl::string_view(const_char_ptr_cast(needle), needle_size), begin, begin + haystack_size);
+	return found ? UnsafeNumericCast<idx_t>(found - begin) : DConstants::INVALID_INDEX;
+}
+
+idx_t FindShort(const unsigned char *haystack, idx_t haystack_size, const unsigned char *needle, idx_t needle_size) {
 	// start off by performing a memchr to find the first character of the
 	auto location = memchr(haystack, needle[0], haystack_size);
 	if (location == nullptr) {
@@ -160,8 +217,53 @@ idx_t FindStrInStr(const unsigned char *haystack, idx_t haystack_size, const uns
 	case 8:
 		return Contains<uint64_t, ContainsAligned>(haystack, haystack_size, needle, 8, base_offset);
 	default:
-		return ContainsLong(haystack, haystack_size, needle, needle_size, base_offset);
+		return ContainsLong<FirstBytesCandidates>(haystack, haystack_size, needle, needle_size, base_offset);
 	}
+}
+
+void ContainsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &needle_vec = args.data[1];
+	if (needle_vec.GetVectorType() == VectorType::CONSTANT_VECTOR && !ConstantVector::IsNull(needle_vec)) {
+		const auto needle_s = *ConstantVector::GetData<string_t>(needle_vec);
+		const auto needle = const_uchar_ptr_cast(needle_s.GetData());
+		const auto needle_size = needle_s.GetSize();
+		if (needle_size > 1) {
+			const duckdb_re2::LiteralFinder finder(absl::string_view(needle_s.GetData(), needle_size));
+			UnaryExecutor::Execute<string_t, bool>(args.data[0], result, args.size(), [&](string_t haystack_s) {
+				return FindStrInStr(const_uchar_ptr_cast(haystack_s.GetData()), haystack_s.GetSize(), needle,
+				                    needle_size, finder) != DConstants::INVALID_INDEX;
+			});
+			return;
+		}
+	}
+	BinaryExecutor::ExecuteStandard<string_t, string_t, bool, ContainsOperator>(args.data[0], args.data[1], result,
+	                                                                            args.size());
+}
+
+} // namespace
+
+idx_t FindStrInStr(const unsigned char *haystack, idx_t haystack_size, const unsigned char *needle, idx_t needle_size) {
+	D_ASSERT(needle_size > 0);
+	if (!UseFinder(haystack_size, needle_size)) {
+		return FindShort(haystack, haystack_size, needle, needle_size);
+	}
+	if (IsLongNeedle(needle_size)) {
+		return ContainsLong<PrefixCandidates>(haystack, haystack_size, needle, needle_size, 0);
+	}
+	const duckdb_re2::LiteralFinder finder(absl::string_view(const_char_ptr_cast(needle), needle_size));
+	return FindWithFinder(finder, haystack, haystack_size, needle, needle_size);
+}
+
+idx_t FindStrInStr(const unsigned char *haystack, idx_t haystack_size, const unsigned char *needle, idx_t needle_size,
+                   const duckdb_re2::LiteralFinder &finder) {
+	D_ASSERT(needle_size > 0);
+	if (!UseFinder(haystack_size, needle_size)) {
+		return FindShort(haystack, haystack_size, needle, needle_size);
+	}
+	if (IsLongNeedle(needle_size)) {
+		return ContainsLong<PrefixCandidates>(haystack, haystack_size, needle, needle_size, 0);
+	}
+	return FindWithFinder(finder, haystack, haystack_size, needle, needle_size);
 }
 
 idx_t FindStrInStr(const string_t &haystack_s, const string_t &needle_s) {
@@ -225,8 +327,7 @@ static FilterPropagateResult ContainsFilterPrune(const FunctionStatisticsPruneIn
 }
 
 ScalarFunction GetStringContains() {
-	ScalarFunction string_fun("contains", {}, LogicalType::BOOLEAN,
-	                          ScalarFunction::BinaryFunction<string_t, string_t, bool, ContainsOperator>);
+	ScalarFunction string_fun("contains", {}, LogicalType::BOOLEAN, ContainsFunction);
 	string_fun.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("search_string", LogicalType::VARCHAR);

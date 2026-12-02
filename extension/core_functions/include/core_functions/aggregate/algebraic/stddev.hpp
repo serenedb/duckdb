@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "core_functions/aggregate/algebraic/batch_moments.hpp"
+
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include <complex>
@@ -53,6 +55,19 @@ struct STDDevBaseOperation {
 		}
 	}
 
+	template <class INPUT_TYPE, class STATE_TYPE, class OP>
+	static void ClusteredOp(STATE_TYPE &state, const INPUT_TYPE *vals, AggregateUnaryInput &unary_input,
+	                        const sel_t *sel, const SelectionVector &isel, const ValidityMask &validity, idx_t pos,
+	                        idx_t end) {
+		RunMoments<2> moments;
+		moments.Compute(vals, sel, isel, validity, pos, end);
+		STATE_TYPE run;
+		run.count = moments.count;
+		run.mean = moments.mean;
+		run.dsquared = moments.m2;
+		Combine<STATE_TYPE, OP>(run, state, unary_input.input);
+	}
+
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
 		if (target.count == 0) {
@@ -96,7 +111,7 @@ struct VarPopOperation : public STDDevBaseOperation {
 		if (state.count == 0) {
 			finalize_data.ReturnNull();
 		} else {
-			target = state.count > 1 ? (state.dsquared / state.count) : 0;
+			target = state.dsquared / state.count;
 		}
 	}
 };
@@ -118,7 +133,7 @@ struct STDDevPopOperation : public STDDevBaseOperation {
 		if (state.count == 0) {
 			finalize_data.ReturnNull();
 		} else {
-			target = state.count > 1 ? sqrt(state.dsquared / state.count) : 0;
+			target = sqrt(state.dsquared / state.count);
 		}
 	}
 };

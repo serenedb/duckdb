@@ -140,6 +140,9 @@ public:
 		return false;
 	}
 
+	DUCKDB_API static SqlCompatibility DefaultCompatibility(ClientContext &context);
+	DUCKDB_API static SqlCompatibility DefaultCompatibility(Context &context);
+
 	virtual bool UsesCatalogLog() const {
 		return false;
 	}

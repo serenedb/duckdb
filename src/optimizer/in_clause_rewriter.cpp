@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
+#include "duckdb/execution/constant_in_list.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -67,6 +68,10 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 		// an IN below an error capture must stay an expression, the mark join would raise outside the capture
 		return;
 	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().Function().GetLazyArguments()) {
+		return;
+	}
 	// in conjunctions, CASE, and COALESCE only the first child evaluates unconditionally, the mark
 	// join would evaluate a guarded arm's probe for every row (the Select paths run later children
 	// on a remaining-row selection, so untaken arms never raise)
@@ -100,6 +105,19 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 		if (!expr.GetChildren()[i]->IsFoldable()) {
 			// non-scalar expression
 			all_scalar = false;
+		}
+	}
+	if (expr.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD &&
+	    expr.GetChildren().size() - 1 <= ConstantInList::MAX_CONSTANTS && ConstantInList::Supports(in_type)) {
+		bool all_constant = true;
+		for (idx_t i = 1; i < expr.GetChildren().size(); i++) {
+			auto &child = *expr.GetChildren()[i];
+			all_constant &=
+			    child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT && child.GetReturnType() == in_type;
+		}
+		if (all_constant) {
+			VisitExpressionChildren(expr);
+			return nullptr;
 		}
 	}
 	const bool rewrite_to_join = expr.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD && all_scalar;
