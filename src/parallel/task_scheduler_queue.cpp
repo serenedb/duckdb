@@ -363,6 +363,9 @@ bool TaskSchedulerQueue::Enqueue(ProducerToken &token, shared_ptr<Task> *tasks, 
 		queue.enqueue_bulk(token.tasks->token, std::make_move_iterator(tasks), count);
 	}
 	account.queued_tasks.fetch_add(NumericCast<int64_t>(count), std::memory_order_seq_cst);
+	if (account.scheduler_class == SchedulerClass::DRIVER) {
+		return false;
+	}
 	queued.fetch_add(NumericCast<int64_t>(count), std::memory_order_seq_cst);
 	if (!keep_claim) {
 		Unclaim(account);
@@ -396,7 +399,9 @@ bool TaskSchedulerQueue::DequeueFromProducer(ProducerToken &token, shared_ptr<Ta
 		token.account->queued_blocking.fetch_sub(1, std::memory_order_relaxed);
 	}
 	token.account->queued_tasks.fetch_sub(1, std::memory_order_relaxed);
-	queued.fetch_sub(1, std::memory_order_relaxed);
+	if (token.account->scheduler_class != SchedulerClass::DRIVER) {
+		queued.fetch_sub(1, std::memory_order_relaxed);
+	}
 	return true;
 }
 
@@ -473,7 +478,7 @@ idx_t TaskSchedulerQueue::GetTaskCountForProducer(ProducerToken &token) const {
 void TaskSchedulerQueue::Forget(SchedulerAccount &account) {
 	Serve(account);
 	const auto remaining = account.queued_tasks.load(std::memory_order_relaxed);
-	if (remaining > 0) {
+	if (remaining > 0 && account.scheduler_class != SchedulerClass::DRIVER) {
 		queued.fetch_sub(remaining, std::memory_order_relaxed);
 	}
 }

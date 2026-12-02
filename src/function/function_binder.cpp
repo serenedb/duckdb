@@ -1692,6 +1692,9 @@ FunctionBinder::ResolveFunction(shared_ptr<const ScalarFunction> function_p, vec
 		FunctionModifiedDatabasesInput input(bind_info, properties);
 		bound_function.GetModifiedDatabasesCallback()(context, input);
 	}
+	if (bound_function.IsParallelUnsafe() && binder) {
+		binder->GetStatementProperties().parallel_unsafe = true;
+	}
 
 	HandleCollations(context, bound_function, bound_function.GetProperties(), arguments);
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());

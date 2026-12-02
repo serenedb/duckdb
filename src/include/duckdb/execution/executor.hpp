@@ -142,6 +142,9 @@ public:
 	void SetCallerDrives(bool caller_drives_p) {
 		caller_drives = caller_drives_p;
 	}
+	void SetDriverOnly(bool driver_only_p) {
+		driver_only = driver_only_p;
+	}
 
 	idx_t GetTotalPipelines() const {
 		return total_pipelines;
@@ -238,6 +241,7 @@ private:
 	shared_ptr<Task> inline_task;
 	vector<thread_id> drivers;
 	bool caller_drives = false;
+	bool driver_only = false;
 
 	//! Task that have been descheduled
 	reference_map_t<Task, shared_ptr<Task>> to_be_rescheduled_tasks;
