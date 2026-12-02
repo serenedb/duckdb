@@ -5,6 +5,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/time_zone_names.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/operator/add.hpp"
@@ -18,19 +19,18 @@ namespace duckdb {
 
 static_assert(sizeof(timestamp_t) == sizeof(int64_t), "timestamp_t was padded");
 
-static bool CanStartTimestampSuffix(char c) {
-	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c);
+atomic<TimeZoneNames::known_t> TimeZoneNames::known {nullptr};
+atomic<TimeZoneNames::abbreviation_t> TimeZoneNames::abbreviations {nullptr};
+
+static bool CanStartTimestampSuffix(char c, bool zone_names) {
+	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c) ||
+	       (zone_names && StringUtil::CharacterIsAlpha(c));
 }
 
-static idx_t TimestampTimeLength(const char *str, idx_t len) {
-	idx_t suffix_pos = 0;
-	while (suffix_pos < len && StringUtil::CharacterIsSpace(str[suffix_pos])) {
-		suffix_pos++;
-	}
-	while (suffix_pos < len && !CanStartTimestampSuffix(str[suffix_pos])) {
-		suffix_pos++;
-	}
-	return suffix_pos;
+static bool DateTookEra(const char *str, idx_t pos) {
+	bool bc = false;
+	return pos >= 3 && (str[pos - 1] == ')' ||
+	                    (StringUtil::CharacterIsSpace(str[pos - 3]) && Date::TryParseEra(str + pos - 2, 2, bc)));
 }
 
 // timestamp/datetime uses 64 bits, high 32 bits for date and low 32 bits for time
@@ -40,12 +40,22 @@ static idx_t TimestampTimeLength(const char *str, idx_t len) {
 // ISO 8601
 
 TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, bool use_offset,
-                                                     bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos) {
+                                                     bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos,
+                                                     bool strict, optional_ptr<dtime_t> time_of_day) {
 	idx_t pos;
 	date_t date;
 	dtime_t time;
 	has_offset = false;
-	switch (Date::TryConvertDate(str, len, pos, date, has_offset)) {
+	if (nanos) {
+		*nanos = 0;
+	}
+	if (time_of_day) {
+		*time_of_day = dtime_t(0);
+	}
+	bool bc = false;
+	const bool cut_era = Date::TryCutEra(str, len, bc);
+	bool special = false;
+	switch (Date::TryConvertDate(str, len, pos, date, special, false, strict, bc)) {
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	case DateCastResult::ERROR_RANGE:
@@ -53,6 +63,10 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	default:
 		break;
 	}
+	if (cut_era && DateTookEra(str, pos)) {
+		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+	}
+	has_offset = special;
 	if (pos == len) {
 		// no time: only a date or special
 		if (date == date_t::infinity()) {
@@ -69,28 +83,51 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (str[pos] == ' ' || str[pos] == 'T') {
 		pos++;
 	}
-	idx_t time_pos = 0;
-	// TryConvertTime may recursively call us, so we use TryConvertInterval.
-	// Note that we can't pass strict== true here because we want to process any suffix.
-	auto time_len = TimestampTimeLength(str + pos, len - pos);
-	if (!Time::TryConvertInterval(str + pos, time_len, time_pos, time, false, nanos) || time_pos != time_len) {
-		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+	const auto zone_check = TimeZoneNames::Check();
+	auto time_len = Time::FieldsEnd(str + pos, len - pos);
+	if (time_len == 0 && pos < len && (str[pos] == '+' || str[pos] == '-')) {
+		time = dtime_t(0);
+	} else {
+		idx_t time_pos = 0;
+		// TryConvertTime may recursively call us, so we use TryConvertInterval.
+		// Note that we can't pass strict== true here because we want to process any suffix.
+		if (!Time::TryConvertInterval(str + pos, time_len, time_pos, time, false, nanos) || time_pos != time_len) {
+			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+		}
+		//	We parsed an interval, so make sure it is in range.
+		if (time.value > Interval::MICROS_PER_DAY) {
+			return TimestampCastResult::ERROR_RANGE;
+		}
+		pos += time_pos;
+		if (!Time::TryParseMeridiem(str, len, pos, time)) {
+			return TimestampCastResult::ERROR_RANGE;
+		}
+		if (pos < len && !CanStartTimestampSuffix(str[pos], zone_check != nullptr)) {
+			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+		}
 	}
-	//	We parsed an interval, so make sure it is in range.
-	if (time.value > Interval::MICROS_PER_DAY) {
-		return TimestampCastResult::ERROR_RANGE;
-	}
-	pos += time_pos;
 	if (!Timestamp::TryFromDatetime(date, time, result)) {
 		return TimestampCastResult::ERROR_RANGE;
 	}
+	if (time_of_day) {
+		*time_of_day = time;
+	}
 	if (pos < len) {
-		// skip a "Z" at the end (as per the ISO8601 specs)
 		int hh, mm, ss;
-		if (str[pos] == 'Z') {
-			pos++;
+		auto zone_pos = pos;
+		while (zone_pos < len && str[zone_pos] == ' ') {
+			zone_pos++;
+		}
+		const bool spaced = zone_pos > pos;
+		const bool sign = zone_pos < len && (str[zone_pos] == '+' || str[zone_pos] == '-');
+		const bool name_after_z = zone_check && zone_pos + 1 < len && StringUtil::CharacterIsAlpha(str[zone_pos + 1]);
+		if (zone_pos < len && str[zone_pos] == 'Z' &&
+		    ((!spaced && !name_after_z) || zone_pos + 1 == len || StringUtil::CharacterIsSpace(str[zone_pos + 1]))) {
+			// skip a "Z" at the end (as per the ISO8601 specs)
+			pos = zone_pos + 1;
 			has_offset = true;
-		} else if (Timestamp::TryParseUTCOffset(str, pos, len, hh, mm, ss)) {
+		} else if ((!spaced || sign) && Timestamp::TryParseUTCOffset(str, zone_pos, len, hh, mm, ss, false)) {
+			pos = zone_pos;
 			const int64_t delta =
 			    hh * Interval::MICROS_PER_HOUR + mm * Interval::MICROS_PER_MINUTE + ss * Interval::MICROS_PER_SEC;
 			if (use_offset &&
@@ -98,9 +135,13 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 				return TimestampCastResult::ERROR_RANGE;
 			}
 			has_offset = true;
+		} else if (sign) {
+			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 		} else {
 			// Parse a time zone: / [A-Za-z0-9/_]+/
-			if (str[pos++] != ' ') {
+			if (zone_check) {
+				pos = zone_pos;
+			} else if (str[pos++] != ' ') {
 				return TimestampCastResult::ERROR_NON_UTC_TIMEZONE;
 			}
 			auto tz_name = str + pos;
@@ -129,13 +170,13 @@ TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, t
                                                    optional_ptr<int32_t> nanos, bool strict) {
 	string_t tz(nullptr, 0);
 	bool has_offset = false;
-	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos);
+	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos, strict);
 	if (success != TimestampCastResult::SUCCESS) {
 		return success;
 	}
 	if (tz.GetSize() == 0) {
 		// no timezone provided - success!
-		if (strict && has_offset) {
+		if (strict && has_offset && !Date::IsSpecialText(str, len)) {
 			return TimestampCastResult::STRICT_UTC;
 		}
 		return TimestampCastResult::SUCCESS;
@@ -152,13 +193,14 @@ TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, t
 		}
 	}
 	// We don't understand TZ without an extension, so fail if one was provided AND we were supposed to use it.
-	if (use_offset && !tz.Empty()) {
+	if (use_offset) {
 		return TimestampCastResult::ERROR_NON_UTC_TIMEZONE;
-	} else if (strict && !tz.Empty()) {
-		return TimestampCastResult::STRICT_UTC;
-	} else {
-		return TimestampCastResult::SUCCESS;
 	}
+	const auto zone_check = TimeZoneNames::Check();
+	if (zone_check && !zone_check(std::string_view(tz.GetData(), tz.GetSize()))) {
+		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+	}
+	return strict ? TimestampCastResult::STRICT_UTC : TimestampCastResult::SUCCESS;
 }
 
 bool Timestamp::TryFromTimestampNanos(timestamp_t input, int32_t nanos, timestamp_ns_t &result) {
@@ -175,13 +217,13 @@ TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, t
 	int32_t nanos = 0;
 	timestamp_t micros;
 	auto success = TryConvertTimestamp(str, len, micros, use_offset, &nanos, strict);
-	if (success != TimestampCastResult::SUCCESS) {
+	if (success != TimestampCastResult::SUCCESS && success != TimestampCastResult::STRICT_UTC) {
 		return success;
 	}
 	if (!TryFromTimestampNanos(micros, nanos, result)) {
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	}
-	return TimestampCastResult::SUCCESS;
+	return success;
 }
 
 string Timestamp::FormatError(const string &str) {
@@ -228,16 +270,65 @@ timestamp_t Timestamp::FromCString(const char *str, idx_t len, bool use_offset, 
 	return result;
 }
 
+static bool TryParsePostgresUTCOffset(const char *str, idx_t &pos, idx_t len, int &hh, int &mm, int &ss) {
+	idx_t curpos = pos;
+	if (curpos >= len || (str[curpos] != '+' && str[curpos] != '-')) {
+		return false;
+	}
+	const int sign = str[curpos++] == '-' ? -1 : 1;
+	const auto read_digits = [&](idx_t limit, int &value) {
+		const auto start = curpos;
+		value = 0;
+		while (curpos < len && curpos - start < limit && StringUtil::CharacterIsDigit(str[curpos])) {
+			value = value * 10 + (str[curpos++] - '0');
+		}
+		return curpos - start;
+	};
+	int number;
+	const auto digits = read_digits(4, number);
+	if (digits == 0) {
+		return false;
+	}
+	int hours = number;
+	int minutes = 0;
+	int seconds = 0;
+	if (digits > 2) {
+		hours = number / 100;
+		minutes = number % 100;
+	} else if (curpos < len && str[curpos] == ':') {
+		curpos++;
+		if (read_digits(2, minutes) == 0) {
+			return false;
+		}
+		if (curpos < len && str[curpos] == ':') {
+			curpos++;
+			if (read_digits(2, seconds) == 0) {
+				return false;
+			}
+		}
+	}
+	if (hours > 15 || minutes >= 60 || seconds >= 60) {
+		return false;
+	}
+	hh = sign * hours;
+	mm = sign * minutes;
+	ss = sign * seconds;
+	pos = curpos;
+	return true;
+}
+
 bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &hh, int &mm, int &ss, bool strict) {
 	hh = 0;
 	mm = 0;
 	ss = 0;
+	if (!strict) {
+		return TryParsePostgresUTCOffset(str, pos, len, hh, mm, ss);
+	}
 	idx_t curpos = pos;
 	// parse the next 3 characters
-	const idx_t minlen = strict ? 2 : 1;
-	if (curpos + minlen + 1 > len) {
+	if (curpos + 3 > len) {
 		// no characters left to parse
-		return strict ? false : true;
+		return false;
 	}
 	char sign_char = str[curpos];
 	if (sign_char != '+' && sign_char != '-') {
@@ -250,12 +341,11 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 		return false;
 	}
 	hh = (str[curpos++] - '0');
-	if (StringUtil::CharacterIsDigit(str[curpos])) {
-		hh = hh * 10 + +(str[curpos++] - '0');
-	} else if (strict) {
+	if (!StringUtil::CharacterIsDigit(str[curpos])) {
 		// expected HH
 		return false;
 	}
+	hh = hh * 10 + +(str[curpos++] - '0');
 	if (sign_char == '-') {
 		hh = -hh;
 	}
@@ -270,7 +360,7 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	if (colons_used) {
 		curpos++;
 	}
-	if (curpos + minlen > len || !StringUtil::CharacterIsDigit(str[curpos])) {
+	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		// no MM specifier
 		if (colons_used) {
 			// a trailing colon is not an offset: leave the position untouched for the caller
@@ -281,12 +371,11 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	}
 	// we have an MM specifier: parse it
 	mm = (str[curpos++] - '0');
-	if (StringUtil::CharacterIsDigit(str[curpos])) {
-		mm = mm * 10 + +(str[curpos++] - '0');
-	} else if (strict) {
+	if (!StringUtil::CharacterIsDigit(str[curpos])) {
 		// expected MM
 		return false;
 	}
+	mm = mm * 10 + +(str[curpos++] - '0');
 	if (sign_char == '-') {
 		mm = -mm;
 	}
@@ -299,18 +388,17 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	}
 	// Skip colon and read seconds
 	curpos++;
-	if (curpos + minlen > len || !StringUtil::CharacterIsDigit(str[curpos])) {
+	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		// no SS specifier - we only get here after a colon, which must be followed by SS
 		return false;
 	}
 	// we have an SS specifier: parse it
 	ss = (str[curpos++] - '0');
-	if (StringUtil::CharacterIsDigit(str[curpos])) {
-		ss = ss * 10 + +(str[curpos++] - '0');
-	} else if (strict) {
+	if (!StringUtil::CharacterIsDigit(str[curpos])) {
 		// expected SS
 		return false;
 	}
+	ss = ss * 10 + +(str[curpos++] - '0');
 	if (sign_char == '-') {
 		ss = -ss;
 	}
