@@ -9,6 +9,7 @@
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/types/string_copy.hpp"
 #include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -649,6 +650,9 @@ struct AvroBooleanOp {
 	idx_t MaxSize() const {
 		return 1;
 	}
+	idx_t Size(bool) const {
+		return 1;
+	}
 	data_ptr_t Write(bool value, data_ptr_t out) const {
 		*out = value ? 1 : 0;
 		return out + 1;
@@ -660,6 +664,9 @@ struct AvroLongOp {
 	idx_t MaxSize() const {
 		return AVRO_MAX_VARINT_SIZE;
 	}
+	idx_t Size(const T &value) const {
+		return AvroLongSize(AvroLongValue(value));
+	}
 	data_ptr_t Write(const T &value, data_ptr_t out) const {
 		return out + AvroWriteLong(AvroLongValue(value), out);
 	}
@@ -670,6 +677,9 @@ struct AvroFloatOp {
 	idx_t MaxSize() const {
 		return sizeof(T);
 	}
+	idx_t Size(T) const {
+		return sizeof(T);
+	}
 	data_ptr_t Write(T value, data_ptr_t out) const {
 		const auto bytes = BSwapIfBE(value);
 		memcpy(out, &bytes, sizeof(bytes));
@@ -678,16 +688,33 @@ struct AvroFloatOp {
 };
 
 struct AvroBytesOp {
+	idx_t Size(const string_t &value) const {
+		const auto size = value.GetSize();
+		return AvroLongSize(UnsafeNumericCast<int64_t>(size)) + size;
+	}
 	data_ptr_t Write(const string_t &value, data_ptr_t out) const {
 		const auto size = value.GetSize();
 		out += AvroWriteLong(UnsafeNumericCast<int64_t>(size), out);
 		memcpy(out, value.GetData(), size);
 		return out + size;
 	}
+	data_ptr_t Write(const string_t &value, data_ptr_t out, const_data_ptr_t limit) const {
+		const auto size = value.GetSize();
+		out += AvroWriteLong(UnsafeNumericCast<int64_t>(size), out);
+		if (out + STRING_COPY_SLACK <= limit) {
+			CopyStringWithSlack(out, value);
+		} else {
+			memcpy(out, value.GetData(), size);
+		}
+		return out + size;
+	}
 };
 
 struct AvroUUIDOp {
 	idx_t MaxSize() const {
+		return AVRO_UUID_SIZE;
+	}
+	idx_t Size(hugeint_t) const {
 		return AVRO_UUID_SIZE;
 	}
 	data_ptr_t Write(hugeint_t value, data_ptr_t out) const {
@@ -701,6 +728,9 @@ struct AvroDecimalOp {
 	idx_t size;
 
 	idx_t MaxSize() const {
+		return size;
+	}
+	idx_t Size(const T &) const {
 		return size;
 	}
 	data_ptr_t Write(const T &value, data_ptr_t out) const {
@@ -723,6 +753,19 @@ public:
 	virtual ~AvroColumnEncoder() = default;
 
 	virtual void Encode(const Vector &vector, idx_t count) = 0;
+
+	virtual void Measure(const Vector &vector, idx_t count, idx_t *sizes) {
+		Encode(vector, count);
+		for (idx_t row = 0; row < count; row++) {
+			sizes[row] += ends[row] - RowStart(row);
+		}
+	}
+
+	virtual void Write(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *) const {
+		for (idx_t row = begin; row < end; row++) {
+			cursors[row - begin] = CopyRows(row, row + 1, cursors[row - begin]);
+		}
+	}
 
 	virtual const LogicalType &RejectedType(idx_t row) const {
 		return type;
@@ -812,6 +855,44 @@ public:
 		const auto values = format.GetData<T>();
 		EncodeRows(count, Capacity(values, count),
 		           [&](idx_t, idx_t idx, data_ptr_t out) { return op.Write(values[idx], out); });
+	}
+
+	void Measure(const Vector &vector, idx_t count, idx_t *sizes) override {
+		vector.ToUnifiedFormat(format);
+		rejected.clear();
+		const auto values = format.GetData<T>();
+		const idx_t branch = nullable ? 1 : 0;
+		for (idx_t row = 0; row < count; row++) {
+			const auto idx = format.sel->get_index(row);
+			if (format.validity.RowIsValid(idx)) {
+				sizes[row] += branch + op.Size(values[idx]);
+			} else if (nullable) {
+				sizes[row] += 1;
+			} else {
+				rejected.push_back(row);
+			}
+		}
+	}
+
+	void Write(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *limits) const override {
+		const auto values = format.GetData<T>();
+		for (idx_t row = begin; row < end; row++) {
+			auto out = cursors[row - begin];
+			const auto idx = format.sel->get_index(row);
+			if (format.validity.RowIsValid(idx)) {
+				if (nullable) {
+					*out++ = AVRO_VALUE_BRANCH;
+				}
+				if constexpr (std::is_same_v<OP, AvroBytesOp>) {
+					out = op.Write(values[idx], out, limits[row - begin]);
+				} else {
+					out = op.Write(values[idx], out);
+				}
+			} else if (nullable) {
+				*out++ = AVRO_NULL_BRANCH;
+			}
+			cursors[row - begin] = out;
+		}
 	}
 
 private:
@@ -1039,23 +1120,39 @@ public:
 
 	void Sink(DataChunk &chunk) {
 		const auto count = chunk.size();
+		sizes.assign(count, 0);
 		for (idx_t i = 0; i < columns.size(); i++) {
-			columns[i]->Encode(chunk.data[i], count);
+			columns[i]->Measure(chunk.data[i], count, sizes.data());
 		}
 		ThrowRejected();
-		for (idx_t row = 0; row < count; row++) {
-			idx_t size = 0;
-			for (auto &column : columns) {
-				size += column->RowsSize(row, row + 1);
+		cursors.resize(count);
+		limits.resize(count);
+		for (idx_t begin = 0; begin < count;) {
+			const auto start = block.GetPosition();
+			idx_t end = begin;
+			idx_t total = 0;
+			while (end < count) {
+				total += sizes[end++];
+				if (start + total >= AVRO_BLOCK_SIZE) {
+					break;
+				}
 			}
-			auto out = block.Alloc(size);
-			for (auto &column : columns) {
-				out = column->CopyRows(row, row + 1, out);
+			auto out = block.Alloc(total + STRING_COPY_SLACK);
+			block.SetPosition(start + total);
+			for (idx_t row = begin; row < end; row++) {
+				cursors[row - begin] = out;
+				out += sizes[row];
+				limits[row - begin] = out;
 			}
-			block_rows++;
+			limits[end - begin - 1] = out + STRING_COPY_SLACK;
+			for (auto &column : columns) {
+				column->Write(begin, end, cursors.data(), limits.data());
+			}
+			block_rows += end - begin;
 			if (block.GetPosition() >= AVRO_BLOCK_SIZE) {
 				FinishBlock();
 			}
+			begin = end;
 		}
 	}
 
@@ -1097,6 +1194,9 @@ private:
 
 private:
 	vector<unique_ptr<AvroColumnEncoder>> columns;
+	unsafe_vector<idx_t> sizes;
+	unsafe_vector<data_ptr_t> cursors;
+	unsafe_vector<const_data_ptr_t> limits;
 	MemoryStream block;
 	idx_t block_rows = 0;
 	AvroCompressor compressor;

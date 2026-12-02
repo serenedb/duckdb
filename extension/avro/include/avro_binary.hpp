@@ -17,6 +17,8 @@
 
 #include <string_view>
 
+#include <bit>
+
 namespace duckdb {
 
 static constexpr idx_t AVRO_SYNC_SIZE = 16;
@@ -48,6 +50,10 @@ inline bool AvroReadBlockHeader(const char *&pos, const char *limit, int64_t &co
 
 inline idx_t AvroWriteLong(int64_t value, data_ptr_t out) {
 	return EncodingUtil::EncodeUnsignedLEB128(out, EncodingUtil::ZigZagEncode(value));
+}
+
+inline idx_t AvroLongSize(int64_t value) {
+	return MaxValue<idx_t>(1, (NumericCast<idx_t>(std::bit_width(EncodingUtil::ZigZagEncode(value))) + 6) / 7);
 }
 
 struct AvroMetadataEntry {
