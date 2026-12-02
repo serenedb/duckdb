@@ -213,7 +213,6 @@ public:
 	}
 
 public:
-	bool skipped = false;
 	const char *readable_end = nullptr;
 
 private:

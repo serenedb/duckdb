@@ -398,26 +398,29 @@ bool JsonDirectDecoder::Struct(idx_t id, simdjson::ondemand::value &value, idx_t
 			return false;
 		}
 		const idx_t column = hint->column;
+		auto child = std::move(field).value();
 		switch (JsonKeyMap::Use(*hint, found)) {
 		case JsonKeyUse::UNKNOWN:
 			if (node.unknown_key_error && options.error_unknown_key) {
 				return false;
 			}
-			skipped = true;
-			continue;
-		case JsonKeyUse::DUPLICATE:
-			if (options.error_duplicate_key) {
+			if (child.validate()) {
 				return false;
 			}
-			skipped = true;
+			continue;
+		case JsonKeyUse::DUPLICATE:
+			if (options.error_duplicate_key || child.validate()) {
+				return false;
+			}
 			continue;
 		case JsonKeyUse::SKIP:
-			skipped = true;
+			if (child.validate()) {
+				return false;
+			}
 			continue;
 		case JsonKeyUse::TAKE:
 			break;
 		}
-		auto child = std::move(field).value();
 		if (!Decode(node.children[column], child, row)) {
 			return false;
 		}
