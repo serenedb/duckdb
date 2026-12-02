@@ -380,15 +380,12 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	}
 
 	optional_ptr<CatalogEntry> entry;
-	bool hidden = false;
 	auto use = AclMode::Own;
 	if (info->type != AlterType::SET_COLUMN_COMMENT && info->GetNewName()) {
 		use = AclMode::Rename;
 	}
 	auto lookup = [&](CatalogType type, OnEntryNotFound if_not_found) {
-		auto found = entry_retriever.Find(use, EntryLookupInfo(type, info->GetQualifiedName()), if_not_found);
-		hidden |= found.hidden;
-		return found.entry;
+		return entry_retriever.Find(use, EntryLookupInfo(type, info->GetQualifiedName()), if_not_found).entry;
 	};
 	if (info->type == AlterType::SET_COLUMN_COMMENT) {
 		// Extra step for column comments: They can alter a table or a view, and we resolve that here.
@@ -452,12 +449,7 @@ unique_ptr<LogicalOperator> Binder::BindAlter(unique_ptr<AlterInfo> &info) {
 	}
 
 	if (!entry) {
-		if (hidden) {
-			info.reset();
-			return nullptr;
-		}
-		// Bind types in this binder
-		BindAlterTypes(*this, *info, nullptr);
+		info.reset();
 		return nullptr;
 	}
 
