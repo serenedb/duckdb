@@ -216,6 +216,41 @@ void KeyWords(std::string_view key, uint64_t words[2]) {
 	words[1] &= size >= 16 ? ~uint64_t(0) : size <= 8 ? 0 : (uint64_t(1) << (8 * (size - 8))) - 1;
 }
 
+void JsonKeyMap::Add(const string &name, idx_t column) {
+	keys.emplace(name, column);
+	folded_keys.emplace(name, column);
+}
+
+optional_ptr<const JsonKeyHint> JsonKeyMap::Match(vector<JsonKeyHint> &hints, idx_t position,
+                                                  std::string_view key) const {
+	if (position == hints.size()) {
+		hints.emplace_back();
+	}
+	auto &hint = hints[position];
+	if (hint.strength != 0 && SameKey(hint, key)) {
+		return hint;
+	}
+	if (memchr(key.data(), '\\', key.size())) {
+		return nullptr;
+	}
+	hint.key.assign(key.data(), key.size());
+	KeyWords(key, hint.words);
+	hint.column = DConstants::INVALID_INDEX;
+	hint.strength = 3;
+	auto exact = keys.find(key);
+	if (exact != keys.end()) {
+		hint.column = exact->second;
+		hint.strength = 2;
+	} else {
+		auto folded = folded_keys.find(key);
+		if (folded != folded_keys.end()) {
+			hint.column = folded->second;
+			hint.strength = 1;
+		}
+	}
+	return hint;
+}
+
 bool SameKey(const JsonKeyHint &hint, std::string_view key) {
 	if (hint.key.size() != key.size()) {
 		return false;
@@ -246,8 +281,7 @@ idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optio
 			const auto &name = StructType::GetChildName(type, slot);
 			kept[slot] = true;
 			node.slots.push_back(slot);
-			node.keys.emplace(name, i);
-			node.folded_keys.emplace(name, i);
+			node.keys.Add(name.GetIdentifierName(), i);
 			node.children.push_back(
 			    PlanJsonNode(nodes, StructType::GetChildType(type, slot), index ? &index->GetChildIndex(i) : nullptr));
 		}
@@ -394,47 +428,32 @@ bool JsonDirectDecoder::Struct(idx_t id, simdjson::ondemand::value &value, idx_t
 		if (std::move(field_result).get(field)) {
 			return false;
 		}
-		const auto key = field.escaped_key();
-		if (position == state.hints.size()) {
-			state.hints.emplace_back();
-		}
-		auto &hint = state.hints[position++];
-		if (hint.strength == 0 || !SameKey(hint, key)) {
-			if (memchr(key.data(), '\\', key.size())) {
-				return false;
-			}
-			hint.key.assign(key.data(), key.size());
-			KeyWords(key, hint.words);
-			hint.column = DConstants::INVALID_INDEX;
-			hint.strength = 3;
-			auto exact = node.keys.find(key);
-			if (exact != node.keys.end()) {
-				hint.column = exact->second;
-				hint.strength = 2;
-			} else if (node.folded_keys.find(key) != node.folded_keys.end()) {
-				hint.strength = 1;
-			}
-		}
-		if (hint.strength == 1) {
+		const auto hint = node.keys.Match(state.hints, position++, field.escaped_key());
+		if (!hint) {
 			return false;
 		}
-		if (hint.column == DConstants::INVALID_INDEX) {
+		const idx_t column = hint->column;
+		switch (JsonKeyMap::Use(*hint, found)) {
+		case JsonKeyUse::UNKNOWN:
 			if (node.unknown_key_error && options.error_unknown_key) {
 				return false;
 			}
 			skipped = true;
 			continue;
-		}
-		if (found[hint.column]) {
+		case JsonKeyUse::DUPLICATE:
 			if (options.error_duplicate_key) {
 				return false;
 			}
 			skipped = true;
 			continue;
+		case JsonKeyUse::SKIP:
+			skipped = true;
+			continue;
+		case JsonKeyUse::TAKE:
+			break;
 		}
-		found[hint.column] = 1;
 		auto child = std::move(field).value();
-		if (!Decode(node.children[hint.column], child, row)) {
+		if (!Decode(node.children[column], child, row)) {
 			return false;
 		}
 	}

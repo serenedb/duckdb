@@ -507,8 +507,7 @@ void JsonScanGlobal::PlanDirect() {
 		pass_skips[static_cast<idx_t>(JsonDirectPass::OTHERS) * column_count + i] = filtered[i];
 	}
 	for (idx_t i = 0; i < column_count; i++) {
-		keys.emplace(columns.names[i], i);
-		folded_keys.emplace(columns.names[i], i);
+		keys.Add(columns.names[i], i);
 	}
 	walked.assign(column_count, false);
 	for (auto &filter : columns.filters) {
@@ -1477,49 +1476,27 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 		if (std::move(field_result).get(field)) {
 			return FALLBACK;
 		}
-		const auto key = field.escaped_key();
-		if (position == key_hints.size()) {
-			key_hints.emplace_back();
+		const auto hint = global.keys.Match(key_hints, position++, field.escaped_key());
+		if (!hint) {
+			return FALLBACK;
 		}
-		auto &hint = key_hints[position++];
-		if (hint.strength == 0 || !SameKey(hint, key)) {
-			if (memchr(key.data(), '\\', key.size())) {
-				return FALLBACK;
-			}
-			hint.key.assign(key.data(), key.size());
-			KeyWords(key, hint.words);
-			hint.column = DConstants::INVALID_INDEX;
-			hint.strength = 3;
-			auto exact = global.keys.find(key);
-			if (exact != global.keys.end()) {
-				hint.column = exact->second;
-				hint.strength = 2;
-			} else {
-				auto folded = global.folded_keys.find(key);
-				if (folded != global.folded_keys.end()) {
-					hint.column = folded->second;
-					hint.strength = 1;
-				}
-			}
-		}
-		if (hint.column == DConstants::INVALID_INDEX) {
+		const idx_t column = hint->column;
+		switch (JsonKeyMap::Use(*hint, found)) {
+		case JsonKeyUse::UNKNOWN:
 			if (unknown_error) {
 				return FALLBACK;
 			}
 			continue;
-		}
-		const idx_t column = hint.column;
-		const uint8_t strength = hint.strength;
-		if (found[column] == strength) {
+		case JsonKeyUse::DUPLICATE:
 			if (duplicate_error) {
 				return FALLBACK;
 			}
 			continue;
-		}
-		if (found[column] > strength) {
+		case JsonKeyUse::SKIP:
 			continue;
+		case JsonKeyUse::TAKE:
+			break;
 		}
-		found[column] = strength;
 		if (rejected || skips[column] || !vectors[column]) {
 			continue;
 		}
