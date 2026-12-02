@@ -1297,6 +1297,12 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		}
 	}
 
+	for (auto &column : base.columns.Physical()) {
+		if (TypeVisitor::Contains(column.Type(), LogicalTypeId::TYPE)) {
+			throw InvalidInputException("A table cannot be created with a 'TYPE' column");
+		}
+	}
+
 	if (base.columns.PhysicalColumnCount() == 0 && schema.catalog.IsDuckCatalog()) {
 		throw BinderException("Creating a table without physical (non-generated) columns is not supported");
 	}
