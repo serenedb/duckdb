@@ -1,5 +1,6 @@
 #include "duckdb/common/radix_partitioning.hpp"
 
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/types/column/partitioned_column_data.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
@@ -216,6 +217,135 @@ void RadixPartitionedTupleData::ResetAppendState(PartitionedTupleDataAppendState
 
 	if (state.fixed_partition_entries.size() != num_partitions) {
 		state.fixed_partition_entries.resize(num_partitions);
+	}
+}
+
+template <bool HEAP, bool DESTRUCTOR>
+void RadixPartitionedTupleData::TakeRows(unsafe_vector<TupleDataCursor> &cursors, TupleDataChunkState &chunk_state,
+                                         const SelectionVector &append_sel, const idx_t append_count) {
+	const auto &hash_format = chunk_state.vector_data[hash_col_idx].unified;
+	const auto hashes = UnifiedVectorFormat::GetData<hash_t>(hash_format);
+	const auto &hash_sel = *hash_format.sel;
+	const auto rows = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.row_locations);
+	const auto heaps = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.heap_locations);
+	const auto heap_sizes = FlatVector::GetData<idx_t>(chunk_state.heap_sizes);
+	const auto row_width = layout.GetRowWidth();
+	const auto bits = radix_bits;
+	for (idx_t i = 0; i < append_count; i++) {
+		const auto partition_index =
+		    RadixPartitioning::ApplyMask(hashes[hash_sel.get_index(append_sel.get_index(i))], bits);
+		auto &cursor = cursors[partition_index];
+		const auto heap_size = HEAP ? heap_sizes[i] : 0;
+		if (DUCKDB_UNLIKELY(!cursor.HasRoom(heap_size))) {
+			AdvanceCursor(cursor, partition_index, heap_size);
+		}
+		const auto row = cursor.TakeRow(row_width);
+		rows[i] = row;
+		if (HEAP) {
+			heaps[i] = cursor.TakeHeap(heap_size);
+		}
+		if (DESTRUCTOR) {
+			for (auto &aggr_idx : layout.GetAggregateDestructorIndices()) {
+				memset(row + layout.GetAggrOffset(aggr_idx), 0, layout.GetAggregates()[aggr_idx].payload_size);
+			}
+		}
+	}
+}
+
+void RadixPartitionedTupleData::AppendAtCursors(unsafe_vector<TupleDataCursor> &cursors,
+                                                TupleDataChunkState &chunk_state, DataChunk &input,
+                                                const SelectionVector &append_sel, const idx_t append_count) {
+	D_ASSERT(cursors.size() == partitions.size());
+	D_ASSERT(!layout.IsSortKeyLayout());
+	if (layout.AllConstant()) {
+		if (layout.HasDestructor()) {
+			TakeAll<false, true>(cursors, chunk_state, append_sel, append_count);
+		} else {
+			TakeAll<false, false>(cursors, chunk_state, append_sel, append_count);
+		}
+	} else {
+		TupleDataCollection::ComputeHeapSizes(chunk_state, input, append_sel, append_count);
+		if (layout.HasDestructor()) {
+			TakeAll<true, true>(cursors, chunk_state, append_sel, append_count);
+		} else {
+			TakeAll<true, false>(cursors, chunk_state, append_sel, append_count);
+		}
+	}
+	FlatVector::SetSize(chunk_state.row_locations, count_t(append_count));
+	partitions[0]->Scatter(chunk_state, input, append_sel, append_count);
+}
+
+template <bool HEAP, bool DESTRUCTOR>
+void RadixPartitionedTupleData::TakeAll(unsafe_vector<TupleDataCursor> &cursors, TupleDataChunkState &chunk_state,
+                                        const SelectionVector &append_sel, const idx_t append_count) {
+	if (radix_bits == 0) {
+		TakeContiguousRows<HEAP, DESTRUCTOR>(cursors[0], 0, chunk_state, 0, append_count);
+	} else {
+		TakeRows<HEAP, DESTRUCTOR>(cursors, chunk_state, append_sel, append_count);
+	}
+}
+
+template <bool HEAP, bool DESTRUCTOR>
+void RadixPartitionedTupleData::TakeContiguousRows(TupleDataCursor &cursor, const idx_t partition_index,
+                                                   TupleDataChunkState &chunk_state, idx_t i, const idx_t end) {
+	const auto rows = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.row_locations);
+	const auto heaps = FlatVector::GetDataMutable<data_ptr_t>(chunk_state.heap_locations);
+	const auto heap_sizes = FlatVector::GetData<idx_t>(chunk_state.heap_sizes);
+	const auto row_width = layout.GetRowWidth();
+	while (i < end) {
+		const auto heap_size = HEAP ? heap_sizes[i] : 0;
+		if (DUCKDB_UNLIKELY(!cursor.HasRoom(heap_size))) {
+			AdvanceCursor(cursor, partition_index, heap_size);
+		}
+		auto row = cursor.row;
+		const auto take_end = MinValue<idx_t>(end, i + NumericCast<idx_t>(cursor.row_end - row) / row_width);
+		if (!HEAP) {
+			for (; i < take_end; i++) {
+				rows[i] = row;
+				row += row_width;
+			}
+		} else {
+			auto heap = cursor.heap;
+			const auto heap_end = cursor.heap_end;
+			idx_t total_heap_size = 0;
+			for (idx_t k = i; k < take_end; k++) {
+				total_heap_size += heap_sizes[k];
+			}
+			if (total_heap_size == 0) {
+				for (; i < take_end; i++) {
+					rows[i] = row;
+					row += row_width;
+				}
+			} else if (total_heap_size <= NumericCast<idx_t>(heap_end - heap)) {
+				for (; i < take_end; i++) {
+					rows[i] = row;
+					heaps[i] = heap;
+					row += row_width;
+					heap += heap_sizes[i];
+				}
+			} else {
+				for (; i < take_end; i++) {
+					const auto size = heap_sizes[i];
+					if (size > NumericCast<idx_t>(heap_end - heap)) {
+						break;
+					}
+					rows[i] = row;
+					heaps[i] = heap;
+					row += row_width;
+					heap += size;
+				}
+			}
+			cursor.heap = heap;
+		}
+		if (DESTRUCTOR) {
+			for (auto state_row = cursor.row; state_row != row; state_row += row_width) {
+				for (auto &aggr_idx : layout.GetAggregateDestructorIndices()) {
+					memset(state_row + layout.GetAggrOffset(aggr_idx), 0,
+					       layout.GetAggregates()[aggr_idx].payload_size);
+				}
+			}
+		}
+		cursor.row = row;
 	}
 }
 

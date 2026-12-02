@@ -157,6 +157,33 @@ struct TupleDataAppendState {
 	TupleDataChunkState chunk_state;
 };
 
+struct TupleDataCursor {
+public:
+	data_ptr_t TakeRow(const idx_t row_width) {
+		D_ASSERT(row + row_width <= row_end);
+		const auto result = row;
+		row += row_width;
+		return result;
+	}
+	data_ptr_t TakeHeap(const idx_t size) {
+		D_ASSERT(heap + size <= heap_end);
+		const auto result = heap;
+		heap += size;
+		return result;
+	}
+	bool HasRoom(const idx_t heap_size) const {
+		return row != row_end && heap_size <= idx_t(heap_end - heap);
+	}
+
+public:
+	data_ptr_t row = nullptr;
+	data_ptr_t row_end = nullptr;
+	data_ptr_t heap = nullptr;
+	data_ptr_t heap_end = nullptr;
+	data_ptr_t row_begin = nullptr;
+	data_ptr_t heap_begin = nullptr;
+};
+
 struct TupleDataScanState {
 	TupleDataPinState pin_state;
 	TupleDataChunkState chunk_state;
