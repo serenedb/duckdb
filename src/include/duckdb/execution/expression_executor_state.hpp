@@ -38,6 +38,7 @@ public:
 	Allocator &GetAllocator();
 	bool HasContext();
 	DUCKDB_API ClientContext &GetContext();
+	void InterruptCheck();
 
 	void Verify(ExpressionExecutorState &root);
 
@@ -75,6 +76,7 @@ public:
 
 public:
 	unique_ptr<FunctionLocalState> local_state;
+	const SelectionVector *input_sel = nullptr;
 
 private:
 	void ResolveDictionaryInput();

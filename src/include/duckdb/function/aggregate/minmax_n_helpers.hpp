@@ -36,48 +36,6 @@ struct HeapEntry {
 template <>
 struct HeapEntry<string_t> {
 	string_t value;
-
-	static PrefixedString Make(const string_t &value) {
-		uint64_t words[2] = {0, 0};
-		memcpy(words, value.GetData(), MinValue<idx_t>(value.GetSize(), sizeof(words)));
-		return PrefixedString {BSwapIfLE(words[0]), BSwapIfLE(words[1]), value};
-	}
-
-	friend bool operator>(const PrefixedString &left, const PrefixedString &right) {
-		if (left.high != right.high) {
-			return left.high > right.high;
-		}
-
-		// Short path for first assignment
-		if (allocated_data == nullptr) {
-			auto new_size = UnsafeNumericCast<uint32_t>(new_val.GetSize());
-			auto new_capacity = NextPowerOfTwo(new_size);
-			if (new_capacity > string_t::MAX_STRING_SIZE) {
-				throw InvalidInputException("Resulting string/blob too large!");
-			}
-			capacity = UnsafeNumericCast<uint32_t>(new_capacity);
-			allocated_data = allocator.Allocate(capacity);
-			memcpy(allocated_data, new_val.GetData(), new_size);
-			value = string_t(const_char_ptr_cast(allocated_data), new_size);
-			return;
-		}
-
-		// double allocation until value fits
-		if (capacity < new_val.GetSize()) {
-			auto old_size = capacity;
-			auto new_size = UnsafeNumericCast<uint32_t>(new_val.GetSize());
-			auto new_capacity = NextPowerOfTwo(new_size);
-			if (new_capacity > string_t::MAX_STRING_SIZE) {
-				throw InvalidInputException("Resulting string/blob too large!");
-			}
-		}
-		return left_size > right_size;
-	}
-};
-
-template <>
-struct HeapEntry<PrefixedString> {
-	PrefixedString value;
 	uint32_t capacity;
 	data_ptr_t allocated_data;
 

@@ -3,12 +3,17 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/fault_points.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/optimizer/rule/invoke_inlining.hpp"
+
+#include <absl/algorithm/container.h>
 #include <absl/cleanup/cleanup.h>
 #include <absl/time/clock.h>
 
@@ -119,9 +124,8 @@ unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, uniqu
 			}
 			continue;
 		}
-		if (frame.frozen) {
-			stack.pop_back();
-			continue;
+		if (RewriteLambdaBody(op, *current_expr)) {
+			changes_made = true;
 		}
 		current_parent = frame.parent;
 		not_foldable = false;
@@ -133,6 +137,30 @@ unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, uniqu
 		stack.pop_back();
 	}
 	return expr;
+}
+
+bool ExpressionRewriter::RewriteLambdaBody(LogicalOperator &op, Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (!function.Function().HasBindLambdaCallback()) {
+		return false;
+	}
+	auto &children = function.GetChildrenMutable();
+	auto child = absl::c_find_if(children, [](const unique_ptr<Expression> &child) {
+		return child->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA;
+	});
+	D_ASSERT(child != children.end());
+	auto &lambda = (*child)->Cast<BoundLambdaExpression>();
+	bool changed = false;
+	shared_ptr<Expression> body = ApplyRules(op, lambda.LambdaExpr()->Copy(), changed);
+	if (!changed) {
+		return false;
+	}
+	lambda.SetLambdaExpr(body);
+	function.BindInfoMutable()->Cast<LambdaFunctionData>().SetLambdaExpression(std::move(body));
+	return true;
 }
 
 unique_ptr<Expression> ExpressionRewriter::ConstantOrNull(ClientContext &context, unique_ptr<Expression> child,
@@ -162,6 +190,9 @@ void ExpressionRewriter::VisitOperator(LogicalOperator &op) {
 		// For FILTER we want to ensure we always visit the split predicates
 		// Rewrites can add more predicates, so we need to loop
 		auto &filter = op.Cast<LogicalFilter>();
+		for (auto &expression : filter.expressions) {
+			InvokeInliningRule::InlinePredicate(expression);
+		}
 		idx_t visited_until = 0;
 		do {
 			for (idx_t i = visited_until; i < filter.expressions.size(); i++) {

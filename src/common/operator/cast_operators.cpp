@@ -6,6 +6,7 @@
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/operator/coarsen_timestamp.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
+#include "fmt/compile.h"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -1116,26 +1118,16 @@ bool TryCast::Operation(dtime_tz_t input, dtime_t &result, bool strict) {
 //===--------------------------------------------------------------------===//
 template <typename SRC, typename DST>
 static bool TryCastTimestampBase(const SRC &input, DST &result, bool strict = true) {
+	if constexpr (SRC::PRECISION > DST::PRECISION) {
+		result = CoarsenTimestamp::Operation<SRC, DST>(input);
+		return true;
+	}
 	if (SRC::PRECISION == DST::PRECISION || !input.IsFinite()) {
 		result.value = input.value;
 		return true;
-	} else if (SRC::PRECISION < DST::PRECISION) {
-		const int64_t scaling = DST::PRECISION / SRC::PRECISION;
-		return TryMultiplyOperator::Operation(input.value, scaling, result.value);
-	} else {
-		//	Round away from the epoch.
-		//	Scale first so we don't overflow.
-		const int64_t power_of_ten = SRC::PRECISION / DST::PRECISION;
-		const int64_t scaling = power_of_ten / 2;
-		result.value = input.value / scaling; // NOLINT: power_of_ten >= 10 so scaling >= 5
-		if (result.value < 0) {
-			--result.value;
-		} else {
-			++result.value;
-		}
-		result.value /= 2;
-		return true;
 	}
+	const int64_t scaling = DST::PRECISION / SRC::PRECISION;
+	return TryMultiplyOperator::Operation(input.value, scaling, result.value);
 }
 
 template <typename SRC, typename DST>
@@ -1619,10 +1611,6 @@ string_t CastFromBlob::Operation(string_t input, StringHeap &heap) {
 
 template <>
 string_t CastFromBlobToBit::Operation(string_t input, StringHeap &heap) {
-	idx_t result_size = input.GetSize() + 1;
-	if (result_size <= 1) {
-		throw ConversionException("Cannot cast empty BLOB to BIT");
-	}
 	return heap.AddBlob(Bit::BlobToBit(input));
 }
 
@@ -1644,8 +1632,9 @@ string_t CastFromBitToString::Operation(string_t input, StringHeap &heap) {
 //===--------------------------------------------------------------------===//
 template <>
 string_t CastFromPointer::Operation(uintptr_t input, StringHeap &heap) {
-	std::string s = duckdb_fmt::format("0x{:x}", input);
-	return heap.AddString(s);
+	char buffer[2 + 2 * sizeof(uintptr_t)];
+	const auto result = duckdb_fmt::format_to_n(buffer, sizeof(buffer), FMT_COMPILE("0x{:x}"), input);
+	return heap.AddString(buffer, result.size);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1720,8 +1709,6 @@ bool TryCastToBit::Operation(string_t input, string_t &result, Vector &result_ve
 
 template <>
 bool CastFromBitToNumeric::Operation(string_t input, bool &result, CastParameters &parameters) {
-	D_ASSERT(input.GetSize() > 1);
-
 	uint8_t value;
 	bool success = CastFromBitToNumeric::Operation(input, value, parameters);
 	result = (value > 0);
@@ -1730,8 +1717,6 @@ bool CastFromBitToNumeric::Operation(string_t input, bool &result, CastParameter
 
 template <>
 bool CastFromBitToNumeric::Operation(string_t input, hugeint_t &result, CastParameters &parameters) {
-	D_ASSERT(input.GetSize() > 1);
-
 	if (input.GetSize() - 1 > sizeof(hugeint_t)) {
 		HandleCastError::AssignError("Bitstring doesn't fit inside of " + TypeIdToString(GetTypeId<hugeint_t>()),
 		                             parameters);
@@ -1743,8 +1728,6 @@ bool CastFromBitToNumeric::Operation(string_t input, hugeint_t &result, CastPara
 
 template <>
 bool CastFromBitToNumeric::Operation(string_t input, uhugeint_t &result, CastParameters &parameters) {
-	D_ASSERT(input.GetSize() > 1);
-
 	if (input.GetSize() - 1 > sizeof(uhugeint_t)) {
 		HandleCastError::AssignError("Bitstring doesn't fit inside of " + TypeIdToString(GetTypeId<uhugeint_t>()),
 		                             parameters);
@@ -2582,7 +2565,7 @@ bool StandardNumericToDecimalCast(SRC input, DST &result, CastParameters &parame
 	DST max_width = UnsafeNumericCast<DST>(NumericHelper::POWERS_OF_TEN[width - scale]);
 	if (OP::template Operation<SRC, DST>(input, max_width)) {
 		string error = StringUtil::Format("Could not cast value %d to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = UnsafeNumericCast<DST>(DST(input) * NumericHelper::POWERS_OF_TEN[scale]);
@@ -2596,7 +2579,7 @@ bool NumericToHugeDecimalCast(SRC input, hugeint_t &result, CastParameters &para
 	hugeint_t hinput = Hugeint::Convert(input);
 	if (hinput >= max_width || hinput <= -max_width) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", hinput.ToString(), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = hinput * Hugeint::POWERS_OF_TEN[scale];
@@ -2816,7 +2799,7 @@ bool HugeintToDecimalCast(hugeint_t input, DST &result, CastParameters &paramete
 	hugeint_t max_width = Hugeint::POWERS_OF_TEN[width - scale];
 	if (input >= max_width || input <= -max_width) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", input.ToString(), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = Hugeint::Cast<DST>(input * Hugeint::POWERS_OF_TEN[scale]);
@@ -2856,7 +2839,7 @@ bool UhugeintToDecimalCast(uhugeint_t input, DST &result, CastParameters &parame
 	uhugeint_t max_width = Uhugeint::POWERS_OF_TEN[width - scale];
 	if (input >= max_width) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", input.ToString(), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = Uhugeint::Cast<DST>(input * Uhugeint::POWERS_OF_TEN[scale]);
@@ -2897,7 +2880,9 @@ bool DoubleToDecimalCast(SRC input, DST &result, CastParameters &parameters, uin
 	if (roundedValue <= -NumericHelper::DOUBLE_POWERS_OF_TEN[width] ||
 	    roundedValue >= NumericHelper::DOUBLE_POWERS_OF_TEN[width] || !Value::IsFinite(roundedValue)) {
 		string error = StringUtil::Format("Could not cast value %f to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters,
+		                             Value::IsNan(input) ? HandleCastError::FEATURE_NOT_SUPPORTED
+		                                                 : HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	// For some reason PG does not use statistical rounding here (even though it _does_ for integers...)

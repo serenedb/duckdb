@@ -31,7 +31,7 @@ static bool PatternIsConstant(const string &pattern, PatternMatchType match_type
 				return false;
 			}
 		} else {
-			if (pattern[i] == '%' || pattern[i] == '_') {
+			if (pattern[i] == '%' || pattern[i] == '_' || pattern[i] == '\\') {
 				return false;
 			}
 		}
@@ -60,7 +60,7 @@ static bool PatternIsPrefix(const string &pattern, PatternMatchType match_type) 
 				return false;
 			}
 		} else {
-			if (pattern[i - 1] == '%' || pattern[i - 1] == '_') {
+			if (pattern[i - 1] == '%' || pattern[i - 1] == '_' || pattern[i - 1] == '\\') {
 				return false;
 			}
 		}
@@ -89,7 +89,7 @@ static bool PatternIsSuffix(const string &pattern, PatternMatchType match_type) 
 				return false;
 			}
 		} else {
-			if (pattern[i] == '%' || pattern[i] == '_') {
+			if (pattern[i] == '%' || pattern[i] == '_' || pattern[i] == '\\') {
 				return false;
 			}
 		}
@@ -122,7 +122,7 @@ static bool PatternIsContains(const string &pattern, PatternMatchType match_type
 				return false;
 			}
 		} else {
-			if (pattern[i] == '%' || pattern[i] == '_') {
+			if (pattern[i] == '%' || pattern[i] == '_' || pattern[i] == '\\') {
 				return false;
 			}
 		}
@@ -166,6 +166,8 @@ unique_ptr<Expression> LikeOptimizationRule::Apply(LogicalOperator &op, vector<r
 		return BoundComparisonExpression::Create(
 		    is_not_like ? ExpressionType::COMPARE_NOTEQUAL : ExpressionType::COMPARE_EQUAL,
 		    std::move(root.GetChildrenMutable()[0]), std::move(root.GetChildrenMutable()[1]));
+	} else if (root.GetChildren()[0]->GetReturnType().id() != LogicalTypeId::VARCHAR) {
+		return nullptr;
 	} else if (PatternIsPrefix(patt_str, match_type)) {
 		// Prefix LIKE pattern : [^%_]*[%]+, ignoring underscore
 		return ApplyRule(root, "prefix", patt_str, is_not_like, match_type);

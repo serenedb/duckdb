@@ -236,6 +236,7 @@ public:
 private:
 	//! Current stack depth
 	idx_t stack_depth = DConstants::INVALID_INDEX;
+	idx_t binds_since_interrupt_check = 0;
 
 	void InitializeStackCheck();
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
@@ -271,10 +272,10 @@ protected:
 	                                   const optional_ptr<BindLambdaContext> bind_lambda_context,
 	                                   const vector<LogicalType> &function_child_types);
 
-	void CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr, unique_ptr<Expression> &expr,
-	                          const optional_ptr<bind_lambda_function_t> bind_lambda_function,
-	                          const optional_ptr<BindLambdaContext> bind_lambda_context,
-	                          const vector<LogicalType> &function_child_types);
+	unique_ptr<Expression> CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr, Expression &expr,
+	                                            const optional_ptr<bind_lambda_function_t> bind_lambda_function,
+	                                            const optional_ptr<BindLambdaContext> bind_lambda_context,
+	                                            const vector<LogicalType> &function_child_types);
 
 	unique_ptr<ParsedExpression> GetSQLValueFunction(const Identifier &column_name);
 

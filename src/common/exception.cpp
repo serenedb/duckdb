@@ -206,6 +206,7 @@ bool Exception::IsExecutionError(ExceptionType type) {
 	case ExceptionType::INVALID_INPUT:
 	case ExceptionType::OUT_OF_RANGE:
 	case ExceptionType::CONVERSION:
+	case ExceptionType::DIVIDE_BY_ZERO:
 		return true;
 	default:
 		return false;
@@ -271,6 +272,9 @@ NotImplementedException::NotImplementedException(std::string_view msg)
 OutOfRangeException::OutOfRangeException(std::string_view msg) : Exception(ExceptionType::OUT_OF_RANGE, msg) {
 }
 
+ObjectSizeException::ObjectSizeException(std::string_view msg) : Exception(ExceptionType::OBJECT_SIZE, msg) {
+}
+
 OutOfRangeException::OutOfRangeException(const int64_t value, const PhysicalType orig_type, const PhysicalType new_type)
     : Exception(ExceptionType::OUT_OF_RANGE, "Type " + TypeIdToString(orig_type) + " with value " +
                                                  to_string((intmax_t)value) +
@@ -306,6 +310,10 @@ PermissionException::PermissionException(std::string_view msg) : Exception(Excep
 }
 
 SyntaxException::SyntaxException(std::string_view msg) : Exception(ExceptionType::SYNTAX, msg) {
+}
+
+SyntaxException::SyntaxException(const unordered_map<string, string> &extra_info, std::string_view msg)
+    : Exception(extra_info, ExceptionType::SYNTAX, msg) {
 }
 
 ExecutorException::ExecutorException(std::string_view msg) : Exception(ExceptionType::EXECUTOR, msg) {

@@ -19,6 +19,12 @@ class Allocator;
 class ClientContext;
 class ExecutionContext;
 
+class LazyColumns {
+public:
+	virtual ~LazyColumns() = default;
+	virtual bool Load(DataChunk &chunk, idx_t column, const SelectionVector *sel, idx_t count, Vector &result) = 0;
+};
+
 //! ExpressionExecutor is responsible for executing a set of expressions and storing the result in a data chunk
 class ExpressionExecutor {
 	friend class BoundIndex;
@@ -28,6 +34,8 @@ public:
 	DUCKDB_API ExpressionExecutor(ClientContext &context, const Expression *expression);
 	DUCKDB_API ExpressionExecutor(ClientContext &context, const Expression &expression);
 	DUCKDB_API ExpressionExecutor(ClientContext &context, const vector<unique_ptr<Expression>> &expressions);
+	DUCKDB_API explicit ExpressionExecutor(ExpressionState &parent);
+	DUCKDB_API ExpressionExecutor(ExpressionState &parent, const Expression &expression);
 	ExpressionExecutor(ExpressionExecutor &&) = delete;
 
 	//! The expressions of the executor
@@ -48,6 +56,7 @@ public:
 
 	//! Execute the set of expressions with the given input chunk and store the result in the output chunk
 	DUCKDB_API void Execute(DataChunk *input, DataChunk &result);
+	DUCKDB_API void Execute(ClientContext &context, DataChunk &input, DataChunk &result);
 	inline void Execute(DataChunk &input, DataChunk &result) {
 		Execute(&input, result);
 	}
@@ -91,6 +100,11 @@ public:
 	}
 
 	DUCKDB_API vector<unique_ptr<ExpressionExecutorState>> &GetStates();
+
+	DUCKDB_API void ExecuteArgument(ExpressionState &state, idx_t child, const SelectionVector *sel, idx_t count,
+	                                Vector &result);
+
+	optional_ptr<LazyColumns> lazy_columns;
 
 protected:
 	void Initialize(const Expression &expr, ExpressionExecutorState &state);
@@ -151,6 +165,7 @@ protected:
 private:
 	//! Client context
 	optional_ptr<ClientContext> context;
+	optional_ptr<ExpressionExecutor> parent;
 	//! The states of the expression executor; this holds any intermediates and temporary states of expressions
 	vector<unique_ptr<ExpressionExecutorState>> states;
 	//! The vector verification (debug setting)
@@ -160,5 +175,7 @@ private:
 	// it is possible to create an expression executor without a ClientContext - but it should be avoided
 	DUCKDB_API ExpressionExecutor();
 	DUCKDB_API explicit ExpressionExecutor(const vector<unique_ptr<Expression>> &exprs);
+
+	ExpressionState *RootState(idx_t expr_idx);
 };
 } // namespace duckdb

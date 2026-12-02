@@ -27,6 +27,7 @@ unique_ptr<GlobalTableFunctionState> PragmaCollateInit(ClientContext &context, T
 	auto result = make_uniq<PragmaCollateData>();
 
 	auto schemas = Catalog::GetAllSchemas(context);
+	unordered_set<string> listed;
 	for (auto schema : schemas) {
 		schema.get().Scan(context, CatalogType::COLLATION_ENTRY,
 		                  [&](CatalogEntry &entry) { result->entries.push_back(entry.name.GetIdentifierName()); });
