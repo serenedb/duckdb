@@ -372,6 +372,9 @@ GlobMultiFileList::GlobMultiFileList(ClientContext &context_p, vector<string> gl
 GlobMultiFileList::GlobMultiFileList(ClientContext &context_p, vector<OpenFileInfo> globs_p, FileGlobInput glob_input_p)
     : LazyMultiFileList(&context_p), context(context_p), globs(std::move(globs_p)), glob_input(std::move(glob_input_p)),
       current_glob(0) {
+	for (auto &glob : globs) {
+		context.CheckFileAccess(glob.path, RoleCapability::ReadServerFiles);
+	}
 }
 
 vector<OpenFileInfo> GlobMultiFileList::GetDisplayFileList(optional_idx max_files) const {

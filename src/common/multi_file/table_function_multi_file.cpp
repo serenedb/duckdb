@@ -2,7 +2,9 @@
 
 #include "duckdb/common/bind_helpers.hpp"
 
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/execution/execution_context.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -42,6 +44,16 @@ public:
 	//! The local state of the wrapped function
 	unique_ptr<LocalTableFunctionState> local_state;
 };
+
+OpenFileInfo TableFunctionFileBindInput::GetFile(ClientContext &context, const TableFunctionBindInput &input) {
+	auto &file_input = Get(input);
+	if (file_input.file) {
+		return *file_input.file;
+	}
+	OpenFileInfo file(StringValue::Get(input.inputs[0]));
+	context.CheckFileAccess(file.path, RoleCapability::ReadServerFiles);
+	return file;
+}
 
 //===--------------------------------------------------------------------===//
 // Reader
