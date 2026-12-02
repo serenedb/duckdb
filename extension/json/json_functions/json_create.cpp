@@ -1,3 +1,4 @@
+#include "duckdb/common/types/string_copy.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -407,7 +408,7 @@ static constexpr auto JSON_CREATE_FLAGS = JSONCommon::WRITE_FLAG;
 static constexpr char JSON_COMMA[] = ",";
 
 static inline char *CopyText(char *out, const char *text, idx_t size) {
-	memcpy(out, text, size);
+	CopyBytesWithSlack(out, text, size);
 	return out + size;
 }
 
@@ -443,7 +444,7 @@ struct JSONTexts {
 class JSONTextsWriter {
 public:
 	JSONTextsWriter(ArenaAllocator &offset_arena, ArenaAllocator &arena_p, idx_t count, idx_t size)
-	    : arena(arena_p), capacity(size),
+	    : arena(arena_p), capacity(size + STRING_COPY_SLACK),
 	      offsets(reinterpret_cast<idx_t *>(offset_arena.AllocateAligned(sizeof(idx_t) * (count + 1)))),
 	      data(char_ptr_cast(arena.Allocate(capacity))) {
 		offsets[0] = 0;
@@ -453,7 +454,7 @@ public:
 		return data + used;
 	}
 	char *Reserve(idx_t size) {
-		if (used + size > capacity) {
+		if (used + size + STRING_COPY_SLACK > capacity) {
 			Grow(size);
 		}
 		return data + used;
@@ -468,7 +469,7 @@ public:
 
 private:
 	void Grow(idx_t size) {
-		const auto new_capacity = MaxValue<idx_t>(capacity * 2, used + size);
+		const auto new_capacity = MaxValue<idx_t>(capacity * 2, used + size + STRING_COPY_SLACK);
 		data = char_ptr_cast(arena.Reallocate(data_ptr_cast(data), capacity, new_capacity));
 		capacity = new_capacity;
 	}
@@ -766,7 +767,8 @@ static JSONTexts EncodeDecimalValues(JSONEncodeContext &ctx, Vector &value_v, id
 }
 
 static std::string_view EncodeKey(JSONEncodeContext &ctx, const string &name, bool first) {
-	const auto key = char_ptr_cast(ctx.arena.Allocate(JSONStringWriter::MaxStringLength(name.size()) + 2));
+	const auto key =
+	    char_ptr_cast(ctx.arena.Allocate(JSONStringWriter::MaxStringLength(name.size()) + 2 + STRING_COPY_SLACK));
 	auto out = key;
 	if (!first) {
 		*out++ = ',';
