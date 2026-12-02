@@ -1,3 +1,4 @@
+#include "duckdb/common/types/civil_date.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -113,6 +114,13 @@ void Date::ExtractYearOffset(int32_t &n, int32_t &year, int32_t &year_offset) {
 }
 
 void Date::Convert(date_t d, int32_t &year, int32_t &month, int32_t &day) {
+	if (d.days >= CIVIL_MIN_DAYS && d.days <= CIVIL_MAX_DAYS) {
+		const auto civil = DaysToCivil(d.days);
+		year = civil.year;
+		month = static_cast<int32_t>(civil.month);
+		day = static_cast<int32_t>(civil.day);
+		return;
+	}
 	auto n = d.days;
 	int32_t year_offset;
 	Date::ExtractYearOffset(n, year, year_offset);

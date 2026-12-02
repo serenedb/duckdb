@@ -1,3 +1,4 @@
+#include "duckdb/common/types/civil_date.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
@@ -97,6 +98,9 @@ idx_t DateToStringCast::Write(date_t input, char *data) {
 		memcpy(data, text.data(), text.size());
 		return text.size();
 	}
+	if (input.days >= CIVIL_FOUR_DIGIT_MIN_DAYS && input.days <= CIVIL_FOUR_DIGIT_MAX_DAYS) {
+		return FormatCivilDate(data, input.days);
+	}
 	int32_t date[3];
 	Date::Convert(input, date[0], date[1], date[2]);
 
@@ -183,6 +187,20 @@ static idx_t WriteTimestamp(const T &input, char *data) {
 		return text.size();
 	}
 
+	if constexpr (!T::TIMEZONED) {
+		if (T::PRECISION == timestamp_ns_t::PRECISION) {
+			int64_t days;
+			int64_t time;
+			SplitCivilDays<CIVIL_NANOS_PER_DAY>(Cast::Operation<T, timestamp_ns_t>(input).value, 0, days, time);
+			if (const auto size = FormatCivilTimestamp<9>(data, days, static_cast<uint64_t>(time))) {
+				return size;
+			}
+		} else {
+			if (const auto size = FormatCivilMicros(data, Cast::Operation<T, timestamp_us_t>(input).value)) {
+				return size;
+			}
+		}
+	}
 	date_t date_entry;
 	dtime_t time_entry;
 	int32_t picos = 0;
