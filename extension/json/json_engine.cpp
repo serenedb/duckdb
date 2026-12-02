@@ -1775,7 +1775,12 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 		auto root = parser.ParseAppend(start, record_end - begin,
 		                               lookup.bytes->offset + lookup.bytes->size - begin + JSON_PADDING, error);
 		if (!root.IsValid()) {
-			continue;
+			if (options.ignore_errors && global.format == JSONFormat::NEWLINE_DELIMITED) {
+				continue;
+			}
+			throw InvalidInputException("Malformed JSON in file \"%s\", at byte %llu in %s at file offset %llu: %s",
+			                            global.source->Path(), error.position + 1, UnitName(global.format), offset,
+			                            error.message);
 		}
 		idx_t trimmed = record_end - begin;
 		while (trimmed != 0 && IsJsonSpace(start[trimmed - 1])) {
