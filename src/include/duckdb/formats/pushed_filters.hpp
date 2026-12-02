@@ -48,19 +48,19 @@ public:
 	template <class DECODE>
 	idx_t Scan(DataChunk &chunk, idx_t count, DECODE &&decode) {
 		decoded.clear();
-		return Filter(chunk, count, decode);
+		return Filter(chunk, count, nullptr, 0, decode);
 	}
 
 	//! Filters the [count] rows of [chunk] whose filter columns are all decoded already, slicing them to the rows
-	//! each filter keeps
-	idx_t Scan(DataChunk &chunk, idx_t count) {
+	//! each filter keeps; with [initial], only its [initial_count] rows are candidates
+	idx_t Scan(DataChunk &chunk, idx_t count, const SelectionVector *initial = nullptr, idx_t initial_count = 0) {
 		decoded.clear();
 		for (const auto column : columns) {
 			if (std::find(decoded.begin(), decoded.end(), column) == decoded.end()) {
 				decoded.push_back(column);
 			}
 		}
-		return Filter(chunk, count, [](idx_t, const SelectionVector *, idx_t) {});
+		return Filter(chunk, count, initial, initial_count, [](idx_t, const SelectionVector *, idx_t) {});
 	}
 
 	const SelectionVector &Rows() const {
@@ -69,9 +69,23 @@ public:
 
 private:
 	template <class DECODE>
-	idx_t Filter(DataChunk &chunk, idx_t count, DECODE &&decode) {
+	idx_t Filter(DataChunk &chunk, idx_t count, const SelectionVector *initial, idx_t initial_count, DECODE &&decode) {
 		idx_t kept = count;
 		bool narrowed = false;
+		if (initial) {
+			for (const auto c : decoded) {
+				chunk.data[c].Slice(*initial, initial_count);
+			}
+			rows.Initialize(STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < initial_count; i++) {
+				rows.set_index(i, initial->get_index(i));
+			}
+			kept = initial_count;
+			narrowed = true;
+			if (kept == 0) {
+				return 0;
+			}
+		}
 		const auto step = [&](idx_t filter) {
 			const auto column = columns[filter];
 			if (std::find(decoded.begin(), decoded.end(), column) == decoded.end()) {

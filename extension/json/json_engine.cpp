@@ -680,7 +680,6 @@ JsonScan::JsonScan(JsonScanGlobal &global_p)
 	for (auto &filter : global.columns.filters) {
 		pushed_filters.Add(global.context, filter.filter.get(), filter.output_column);
 	}
-	filter_selection.Initialize(STANDARD_VECTOR_SIZE);
 	if (global.direct) {
 		direct_parser.set_allocator(&direct_memory.callbacks);
 		walk_parser.set_allocator(&direct_memory.callbacks);
@@ -1200,33 +1199,19 @@ void JsonScan::FillRowNumbers(DataChunk &output, idx_t rows) {
 }
 
 idx_t JsonScan::ApplyFilters(DataChunk &output, idx_t rows, bool filtered_columns_only, optional_idx candidate_count) {
-	auto &filters = global.columns.filters;
-	idx_t approved = rows;
-	if (candidate_count.IsValid() && candidate_count.GetIndex() != rows) {
-		filter_selection.Initialize(candidates);
-		approved = candidate_count.GetIndex();
-	} else {
-		filter_selection.Initialize(nullptr);
-	}
-	for (auto &filter : filters) {
+	for (auto &filter : global.columns.filters) {
 		FlatVector::SetSize(output.data[filter.output_column], count_t(rows));
 	}
-	approved = pushed_filters.Apply(filter_selection, output, rows, approved);
-	if (approved == rows) {
-		return rows;
+	const bool narrowed = candidate_count.IsValid() && candidate_count.GetIndex() != rows;
+	const auto approved = narrowed ? pushed_filters.Scan(output, rows, &candidates, candidate_count.GetIndex())
+	                               : pushed_filters.Scan(output, rows);
+	if (approved == rows || filtered_columns_only) {
+		return approved;
 	}
 	for (idx_t i = 0; i < output.ColumnCount(); i++) {
-		if (filtered_columns_only) {
-			bool filtered = false;
-			for (auto &filter : filters) {
-				filtered = filtered || filter.output_column == i;
-			}
-			if (!filtered) {
-				continue;
-			}
+		if (!pushed_filters.Filters(i)) {
+			output.data[i].Slice(pushed_filters.Rows(), approved);
 		}
-		output.data[i].Slice(filter_selection, approved);
-		output.data[i].Flatten(approved);
 	}
 	return approved;
 }
@@ -1626,7 +1611,7 @@ bool JsonScan::DecodeDirect(DataChunk &output, idx_t &rows) {
 	}
 	const auto approved = ApplyFilters(output, rows, true, candidate_count);
 	for (idx_t i = 0; i < approved; i++) {
-		const auto record = approved == rows ? i : filter_selection.get_index(i);
+		const auto record = approved == rows ? i : pushed_filters.Rows().get_index(i);
 		if (DirectRecord(record, i, JsonDirectPass::OTHERS, vectors) != JsonRecordResult::DECODED) {
 			return false;
 		}
@@ -1636,7 +1621,7 @@ bool JsonScan::DecodeDirect(DataChunk &output, idx_t &rows) {
 	}
 	if (approved != rows) {
 		for (idx_t i = 0; i < approved; i++) {
-			const auto record = filter_selection.get_index(i);
+			const auto record = pushed_filters.Rows().get_index(i);
 			starts[i] = starts[record];
 			sizes[i] = sizes[record];
 		}
@@ -1694,7 +1679,7 @@ idx_t JsonScan::Decode(DataChunk &output, idx_t rows) {
 				const auto approved = ApplyFilters(output, rows, true);
 				if (approved != rows) {
 					for (idx_t i = 0; i < approved; i++) {
-						const auto row = filter_selection.get_index(i);
+						const auto row = pushed_filters.Rows().get_index(i);
 						values[i] = values[row];
 						starts[i] = starts[row];
 						sizes[i] = sizes[row];
@@ -1708,7 +1693,7 @@ idx_t JsonScan::Decode(DataChunk &output, idx_t rows) {
 				if (!success) {
 					transform_options.error_message = other_options.error_message;
 					transform_options.object_index = approved != rows
-					                                     ? filter_selection.get_index(other_options.object_index)
+					                                     ? pushed_filters.Rows().get_index(other_options.object_index)
 					                                     : other_options.object_index;
 				}
 				rows = approved;
@@ -1865,7 +1850,7 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 		const auto approved = ApplyFilters(output, found, false);
 		if (approved != found) {
 			for (idx_t r = 0; r < approved; r++) {
-				survivors[r] = survivors[filter_selection.get_index(r)];
+				survivors[r] = survivors[pushed_filters.Rows().get_index(r)];
 			}
 			found = approved;
 		}
