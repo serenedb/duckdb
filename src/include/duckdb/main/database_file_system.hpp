@@ -19,6 +19,12 @@
 namespace duckdb {
 class DatabaseInstance;
 
+//! Remote files being written, and the bytes written to them so far
+struct PendingUploads {
+	idx_t files = 0;
+	idx_t bytes = 0;
+};
+
 //! The file system of a database: bound to the database-wide context
 class DatabaseFileSystem : public FileSystem {
 public:

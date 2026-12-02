@@ -9,10 +9,12 @@
 #pragma once
 
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/enums/destroy_buffer_upon.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
+#include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
 #include "duckdb/storage/buffer/temporary_file_information.hpp"
 
 namespace duckdb {
@@ -23,6 +25,11 @@ class TemporaryMemoryManager;
 class AttachedDatabase;
 class BlockManager;
 class DatabaseInstance;
+
+struct BlockLoad {
+	unique_ptr<FileBuffer> buffer;
+	TempBufferPoolReservation reservation;
+};
 
 class BufferManager {
 	friend class BufferHandle;
@@ -70,8 +77,19 @@ public:
 	//! Creates one async task per contiguous run of blocks needing load
 	virtual vector<unique_ptr<AsyncTask>> CreatePrefetchTasks(Context &context,
 	                                                          vector<shared_ptr<BlockHandle>> &handles);
-	//! Unpin a block handle.
-	virtual void Unpin(shared_ptr<BlockHandle> &handle) = 0;
+	//! Unpin a pin of block memory.
+	virtual void Unpin(BlockMemory &memory) = 0;
+	//! Registers an unloaded external file cache block of [block_size] bytes, without a header. A block that keeps a
+	//! copy and whose bytes have the name [copy_name] keeps it under that name, and starts with the copy an earlier
+	//! block of the same name left
+	virtual shared_ptr<BlockHandle> RegisterUnloadedMemory(idx_t block_size, DestroyBufferUpon destroy_buffer_upon,
+	                                                       const BlockCopyName &copy_name = BlockCopyName()) = 0;
+	virtual BufferHandle LoadClaimed(Context &context, shared_ptr<BlockHandle> &handle) = 0;
+	virtual BlockLoad PrepareLoad(BlockMemory &memory, idx_t block_size) = 0;
+	virtual BufferHandle CompleteLoad(BlockMemory &memory, BlockLoad load) = 0;
+	//! Destroys the buffer of [memory], or once its last pin is gone when it is pinned, and the copy of it a temporary
+	//! file keeps
+	virtual void Discard(BlockMemory &memory) = 0;
 
 	//! Returns the currently allocated memory.
 	virtual idx_t GetUsedMemory() const = 0;
@@ -114,7 +132,7 @@ public:
 	//! Get the temporary file information of each temporary file.
 	virtual vector<TemporaryFileInformation> GetTemporaryFiles();
 	//! Get the path to the temporary file directory.
-	virtual const string &GetTemporaryDirectory() const;
+	virtual string GetTemporaryDirectory() const;
 	//! Set the path to the temporary file directory.
 	virtual void SetTemporaryDirectory(const string &new_dir);
 	//! Returns true, if the path to the temporary file directory is not empty.
@@ -135,13 +153,14 @@ public:
 	//! Get the manager assigning reservations for temporary memory, e.g., for query intermediates.
 	virtual TemporaryMemoryManager &GetTemporaryMemoryManager();
 
-	//! Purge the eviction queue of the block handle.
-	virtual void PurgeQueue(const BlockHandle &handle) = 0;
-	//! Add the block handle to the eviction queue.
-	virtual void AddToEvictionQueue(shared_ptr<BlockHandle> &handle);
 	//! Write a temporary file buffer.
 	virtual void WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer);
-	//! Read a temporary buffer.
+	//! Write the copy of a temporary file buffer that a block keeps, while the copies have room for it; returns
+	//! whether it was written, so false as well when writing it failed. A copy with a name [copy_name] outlives the
+	//! block.
+	virtual bool TryWriteTemporaryCopy(Context &context, MemoryTag tag, block_id_t block_id,
+	                                   const BlockCopyName &copy_name, FileBuffer &buffer) = 0;
+	//! Read a temporary buffer. Null when it is a copy that cannot be read, which is gone then.
 	virtual unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
 	                                                   unique_ptr<FileBuffer> buffer);
 	//! Delete the temporary file containing the block memory.

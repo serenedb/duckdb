@@ -37,7 +37,7 @@ optional_idx Allocator::DecayDelay() {
 	return optional_idx();
 }
 
-optional_idx Allocator::GetMappedMemory() const {
+optional_idx Allocator::GetUnpurgedMemory() const {
 	return optional_idx();
 }
 

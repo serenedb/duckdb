@@ -62,7 +62,7 @@ TEST_CASE("Concurrent column scans repair relocated string heaps", "[column_data
 		vector<BufferHandle> pins;
 		for (auto &handle : handles) {
 			auto lock = handle->GetMemory().GetLock();
-			REQUIRE(handle->GetMemory().CanUnload() == CanUnloadResult::CAN_UNLOAD);
+			REQUIRE(handle->GetMemory().CanUnload());
 			old_buffers.push_back(handle->GetMemory().UnloadAndTakeBlock(lock));
 		}
 		// Keep old allocations alive to force different addresses, and poison stale string pointers.

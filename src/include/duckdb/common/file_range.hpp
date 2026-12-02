@@ -12,22 +12,16 @@
 
 namespace duckdb {
 
-//! A byte range in a file, represented by its offset and length.
+//! A byte range in a file, represented by its offset and size.
 struct FileRange {
-	FileRange(idx_t offset_p, idx_t length_p) : offset(offset_p), length(length_p) {
-	}
+	idx_t offset = 0;
+	idx_t size = 0;
 
 	bool Contains(const FileRange &other) const {
-		return other.offset >= offset && other.offset - offset <= length &&
-		       other.length <= length - (other.offset - offset);
+		return other.offset >= offset && other.offset - offset <= size && other.size <= size - (other.offset - offset);
 	}
 
-	bool operator==(const FileRange &other) const {
-		return offset == other.offset && length == other.length;
-	}
-
-	idx_t offset;
-	idx_t length;
+	bool operator==(const FileRange &other) const = default;
 };
 
 } // namespace duckdb

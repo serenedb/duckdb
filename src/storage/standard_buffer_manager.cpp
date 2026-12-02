@@ -4,9 +4,11 @@
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/enums/storage_block_prefetch.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/storage/block_copy_store.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/in_memory_block_manager.hpp"
 #include "duckdb/storage/temporary_file_manager.hpp"
@@ -16,11 +18,17 @@
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
+static FileBufferType FileBufferTypeOf(MemoryTag tag) {
+	return tag == MemoryTag::EXTERNAL_FILE_CACHE ? FileBufferType::EXTERNAL_FILE : FileBufferType::MANAGED_BUFFER;
+}
+
 #ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
-static void WriteGarbageIntoBuffer(BlockLock &lock, BlockHandle &block) {
-	auto &buffer = block.GetMemory().GetBuffer(lock);
+static void WriteGarbageIntoBuffer(BlockLock &lock, BlockMemory &memory) {
+	auto &buffer = memory.GetBuffer(lock);
 	if (!buffer->OwnsInternalBuffer()) {
 		// don't write garbage into mmap buffers
 		// this would directly be written back into the file
@@ -31,7 +39,7 @@ static void WriteGarbageIntoBuffer(BlockLock &lock, BlockHandle &block) {
 
 static void WriteGarbageIntoBuffer(BlockHandle &block) {
 	auto lock = block.GetMemory().GetLock();
-	WriteGarbageIntoBuffer(lock, block);
+	WriteGarbageIntoBuffer(lock, block.GetMemory());
 }
 #endif
 
@@ -72,14 +80,15 @@ void StandardBufferManager::SetTemporaryDirectory(const string &new_dir) {
 	if (temporary_directory.handle) {
 		throw NotImplementedException("Cannot switch temporary directory after the current one has been used");
 	}
-	temporary_directory.path = new_dir;
+	temporary_directory.SetPath(new_dir);
 }
 
 StandardBufferManager::StandardBufferManager(DatabaseInstance &db, string tmp)
-    : BufferManager(), db(db), buffer_pool(db.GetBufferPool()), temporary_id(MAXIMUM_BLOCK), buffer_allocator(*this) {
+    : BufferManager(), db(db), buffer_pool(db.GetBufferPool()), temporary_id(MAXIMUM_BLOCK), buffer_allocator(*this),
+      run_copy_names(RandomEngine().NextRandomInteger64() & ~BlockCopyName::OF_RUN) {
 	temp_block_manager =
 	    make_uniq<InMemoryBlockManager>(*this, DEFAULT_BLOCK_ALLOC_SIZE, DEFAULT_BLOCK_HEADER_STORAGE_SIZE);
-	temporary_directory.path = std::move(tmp);
+	temporary_directory.SetPath(std::move(tmp));
 	// 'max_temp_directory_size' set before the database was created is only stored in the config
 	auto &config = DBConfig::GetConfig(db);
 	if (config.options.maximum_swap_space != DConstants::INVALID_INDEX) {
@@ -168,6 +177,7 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterSmallMemory(MemoryTag tag
 	// Create a new block pointer for this block.
 	auto result = make_shared_ptr<BlockHandle>(*temp_block_manager, ++temporary_id, tag, std::move(buffer),
 	                                           DestroyBufferUpon::BLOCK, size, std::move(reservation));
+	result->GetMemory().SetOwner(result);
 #ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
 	// Initialize the memory with garbage data
 	WriteGarbageIntoBuffer(*result);
@@ -184,12 +194,96 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterMemory(MemoryTag tag, idx
 	auto res = EvictBlocksOrThrow(context, tag, alloc_size, &reusable_buffer, "could not allocate block of size %s%s");
 
 	// Create a new buffer and a block to hold the buffer.
-	const auto file_buffer_type =
-	    tag == MemoryTag::EXTERNAL_FILE_CACHE ? FileBufferType::EXTERNAL_FILE : FileBufferType::MANAGED_BUFFER;
-	auto buffer = ConstructManagedBuffer(block_size, block_header_size, std::move(reusable_buffer), file_buffer_type);
+	auto buffer =
+	    ConstructManagedBuffer(block_size, block_header_size, std::move(reusable_buffer), FileBufferTypeOf(tag));
 	const auto destroy_buffer_upon = can_destroy ? DestroyBufferUpon::EVICTION : DestroyBufferUpon::BLOCK;
-	return make_shared_ptr<BlockHandle>(*temp_block_manager, ++temporary_id, tag, std::move(buffer),
-	                                    destroy_buffer_upon, alloc_size, std::move(res));
+	auto result = make_shared_ptr<BlockHandle>(*temp_block_manager, ++temporary_id, tag, std::move(buffer),
+	                                           destroy_buffer_upon, alloc_size, std::move(res));
+	result->GetMemory().SetOwner(result);
+	return result;
+}
+
+shared_ptr<BlockHandle> StandardBufferManager::RegisterUnloadedMemory(idx_t block_size,
+                                                                      DestroyBufferUpon destroy_buffer_upon,
+                                                                      const BlockCopyName &copy_name) {
+	constexpr auto tag = MemoryTag::EXTERNAL_FILE_CACHE;
+	auto result = make_shared_ptr<BlockHandle>(*temp_block_manager, ++temporary_id, tag, FileBufferTypeOf(tag),
+	                                           destroy_buffer_upon, GetAllocSize(block_size));
+	auto &memory = result->GetMemory();
+	memory.SetOwner(result);
+	// a copy outlives its block only unencrypted: the key of temporary files is the database's own
+	if (memory.KeepsCopy() && !EncryptTemporaryFiles() && CopiesAllowed()) {
+		if (copy_name.IsSet()) {
+			memory.SetCopyName(copy_name);
+			auto copies = FindCopies();
+			memory.SetHasTemporaryFile(copies && copies->Hold(copy_name));
+		} else {
+			memory.SetCopyName({BlockCopyName::OF_RUN | run_copy_names, NumericCast<uint64_t>(result->BlockId())});
+		}
+	}
+	return result;
+}
+
+string StandardBufferManager::GetTemporaryDirectory() const {
+	lock_guard<mutex> guard(temporary_directory.lock);
+	return temporary_directory.path;
+}
+
+bool StandardBufferManager::TemporaryDirectoryReachable() {
+	if (!HasTemporaryDirectory()) {
+		return false;
+	}
+	auto &fs = FileSystem::GetFileSystem(db);
+	if (temporary_directory.initialized.load(std::memory_order_acquire)) {
+		return !fs.IsDisabledForPath(temporary_directory.path);
+	}
+	return !fs.IsDisabledForPath(GetTemporaryDirectory());
+}
+
+bool StandardBufferManager::CopiesAllowed() {
+	return Settings::Get<ExternalFileCacheSpillSetting>(db) && TemporaryDirectoryReachable();
+}
+
+idx_t StandardBufferManager::CopyLimit(const TemporaryFileManager &files) {
+	const auto limit = DBConfig::GetConfig(db).options.external_file_cache_spill_size;
+	return limit != DConstants::INVALID_INDEX ? limit : files.GetMaxSwapSpace().GetIndex();
+}
+
+optional_ptr<BlockCopyStore> StandardBufferManager::FindCopies() {
+	if (temporary_directory.initialized.load(std::memory_order_acquire)) {
+		return &temporary_directory.handle->GetCopies();
+	}
+	if (temporary_directory.no_copies.load(std::memory_order_relaxed)) {
+		return nullptr;
+	}
+	const auto path = GetTemporaryDirectory();
+	bool found = false;
+	BlockCopyStore::Try([&] {
+		auto &fs = FileSystem::GetFileSystem(db);
+		if (fs.DirectoryExists(fs.JoinPath(path, BlockCopyStore::DIRECTORY))) {
+			RequireTemporaryDirectory();
+			found = true;
+		}
+	});
+	if (found) {
+		return &temporary_directory.handle->GetCopies();
+	}
+	lock_guard<mutex> guard(temporary_directory.lock);
+	if (temporary_directory.path == path) {
+		temporary_directory.no_copies.store(true, std::memory_order_relaxed);
+	}
+	return nullptr;
+}
+
+BufferHandle StandardBufferManager::PinNew(shared_ptr<BlockHandle> &block) {
+#ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
+	// Initialize the memory with garbage data
+	WriteGarbageIntoBuffer(*block);
+#endif
+	auto &memory = block->GetMemory();
+	memory.IncrementReaders();
+	buffer_pool.AddBlock(memory);
+	return BufferHandle(block, memory.GetLoadedBuffer());
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterMemory(MemoryTag tag, idx_t block_size, idx_t block_header_size,
@@ -199,54 +293,36 @@ shared_ptr<BlockHandle> StandardBufferManager::RegisterMemory(MemoryTag tag, idx
 
 shared_ptr<BlockHandle> StandardBufferManager::AllocateTemporaryMemory(MemoryTag tag, idx_t block_size,
                                                                        bool can_destroy) {
-	return RegisterMemory(tag, block_size, Storage::DEFAULT_BLOCK_HEADER_SIZE, can_destroy);
+	auto block = RegisterMemory(tag, block_size, Storage::DEFAULT_BLOCK_HEADER_SIZE, can_destroy);
+	buffer_pool.AddBlock(block->GetMemory());
+	return block;
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::AllocateMemory(MemoryTag tag, BlockManager *block_manager,
                                                               bool can_destroy) {
-	return RegisterMemory(tag, block_manager->GetBlockSize(), block_manager->GetBlockHeaderSize(), can_destroy);
+	auto block = RegisterMemory(tag, block_manager->GetBlockSize(), block_manager->GetBlockHeaderSize(), can_destroy);
+	buffer_pool.AddBlock(block->GetMemory());
+	return block;
 }
 
 BufferHandle StandardBufferManager::Allocate(MemoryTag tag, BlockManager *block_manager, bool can_destroy) {
-	auto block = AllocateMemory(tag, block_manager, can_destroy);
-
-#ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
-	// Initialize the memory with garbage data
-	WriteGarbageIntoBuffer(*block);
-#endif
-	return Pin(block);
+	return Allocate(db.GetContext(), tag, block_manager, can_destroy);
 }
 
 BufferHandle StandardBufferManager::Allocate(MemoryTag tag, idx_t block_size, bool can_destroy) {
-	auto block = AllocateTemporaryMemory(tag, block_size, can_destroy);
-
-#ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
-	// Initialize the memory with garbage data
-	WriteGarbageIntoBuffer(*block);
-#endif
-	return Pin(block);
+	return Allocate(db.GetContext(), tag, block_size, can_destroy);
 }
 
 BufferHandle StandardBufferManager::Allocate(Context &context, MemoryTag tag, idx_t block_size, bool can_destroy) {
 	auto block = RegisterMemory(tag, block_size, Storage::DEFAULT_BLOCK_HEADER_SIZE, can_destroy, context);
-
-#ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
-	// Initialize the memory with garbage data
-	WriteGarbageIntoBuffer(*block);
-#endif
-	return Pin(context, block);
+	return PinNew(block);
 }
 
 BufferHandle StandardBufferManager::Allocate(Context &context, MemoryTag tag, BlockManager *block_manager,
                                              bool can_destroy) {
 	auto block =
 	    RegisterMemory(tag, block_manager->GetBlockSize(), block_manager->GetBlockHeaderSize(), can_destroy, context);
-
-#ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
-	// Initialize the memory with garbage data
-	WriteGarbageIntoBuffer(*block);
-#endif
-	return Pin(context, block);
+	return PinNew(block);
 }
 
 void StandardBufferManager::BatchRead(Context &context, PrefetchRun &run) {
@@ -373,35 +449,49 @@ BufferHandle StandardBufferManager::Pin(shared_ptr<BlockHandle> &handle) {
 }
 
 BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle> &handle) {
+	auto &block_memory = handle->GetMemory();
+	// Tiny buffers stay loaded and count no readers, so their pins own the block.
+	if (block_memory.GetBufferType() == FileBufferType::TINY_BUFFER) {
+		return BufferHandle(handle, block_memory.GetLoadedBuffer());
+	}
+	if (block_memory.TryPinLoaded()) {
+		return BufferHandle(block_memory, block_memory.GetLoadedBuffer());
+	}
+	while (!block_memory.TryClaim()) {
+		block_memory.WaitForLoad();
+		if (block_memory.TryPinLoaded()) {
+			return BufferHandle(block_memory, block_memory.GetLoadedBuffer());
+		}
+	}
+	absl::Cleanup finish = [&] {
+		block_memory.FinishLoad();
+	};
+	return LoadClaimed(context, handle);
+}
+
+BufferHandle StandardBufferManager::LoadClaimed(Context &context, shared_ptr<BlockHandle> &handle) {
 	// we need to be careful not to return the BufferHandle to this block while holding the BlockHandle's lock
 	// as exiting this function's scope may cause the destructor of the BufferHandle to be called while holding the lock
 	// the destructor calls Unpin, which grabs the BlockHandle's lock again, causing a deadlock
 	BufferHandle buf;
 
-	idx_t required_memory;
 	auto &block_memory = handle->GetMemory();
-	if (block_memory.TryIncrementPinnedReaders()) {
-		return BufferHandle(handle, block_memory.GetBuffer());
-	}
-	{
-		// lock the block
+	if (block_memory.GetState() == BlockState::BLOCK_LOADED || !block_memory.CanReload()) {
 		auto lock = block_memory.GetLock();
-		// check if the block is already loaded
 		if (block_memory.GetState() == BlockState::BLOCK_LOADED) {
-			// the block is loaded, increment the reader count and set the BufferHandle
 			buf = handle->Load(lock, context);
+		} else if (!block_memory.CanReload()) {
+			return buf;
 		}
-		required_memory = block_memory.GetMemoryUsage();
 	}
-
 	if (buf.IsValid()) {
-		return buf; // the block was already loaded, return it without holding the BlockHandle's lock
+		return buf;
 	}
 
 	// evict blocks until we have space for the current block
 	unique_ptr<FileBuffer> reusable_buffer;
-	auto reservation = EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer,
-	                                      "failed to pin block of size %s%s");
+	auto reservation = EvictBlocksOrThrow(context, block_memory.GetMemoryTag(), block_memory.GetMemoryUsage(),
+	                                      &reusable_buffer, "failed to pin block of size %s%s");
 
 	// lock the handle again and repeat the check (in case anybody loaded in the meantime)
 	auto lock = block_memory.GetLock();
@@ -412,7 +502,6 @@ BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle
 		buf = handle->Load(lock, context);
 	} else {
 		// now we can actually load the current block
-		D_ASSERT(block_memory.GetReaders() == 0);
 		buf = handle->Load(lock, context, std::move(reusable_buffer));
 		if (!buf.IsValid()) {
 			reservation.Resize(0);
@@ -421,12 +510,15 @@ BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle
 		auto &memory_charge = block_memory.GetMemoryCharge(lock);
 		memory_charge = std::move(reservation);
 		// in the case of a variable sized block, the buffer may be smaller than a full block.
-		int64_t delta = NumericCast<int64_t>(block_memory.GetBuffer(lock)->AllocSize()) -
-		                NumericCast<int64_t>(block_memory.GetMemoryUsage());
-		if (delta) {
-			block_memory.ChangeMemoryUsage(lock, delta);
+		auto &buffer = *block_memory.GetBuffer(lock);
+		if (buffer.OwnsInternalBuffer()) {
+			int64_t delta =
+			    NumericCast<int64_t>(buffer.AllocSize()) - NumericCast<int64_t>(block_memory.GetMemoryUsage());
+			if (delta) {
+				block_memory.ChangeMemoryUsage(lock, delta);
+			}
+			D_ASSERT(block_memory.GetMemoryUsage() == buffer.AllocSize());
 		}
-		D_ASSERT(block_memory.GetMemoryUsage() == block_memory.GetBuffer(lock)->AllocSize());
 	}
 
 	// we should have a valid BufferHandle by now, either because the block was already loaded, or because we loaded it
@@ -435,64 +527,106 @@ BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle
 	return buf;
 }
 
-void StandardBufferManager::PurgeQueue(const BlockHandle &handle) {
-	buffer_pool.PurgeQueue(handle);
-}
-
-void StandardBufferManager::AddToEvictionQueue(shared_ptr<BlockHandle> &handle) {
-	auto lock = handle->GetMemory().GetLock();
-	buffer_pool.AddToEvictionQueue(lock, handle);
-}
-
-void StandardBufferManager::VerifyZeroReaders(BlockLock &lock, shared_ptr<BlockHandle> &handle) {
+void StandardBufferManager::VerifyZeroReaders(BlockLock &lock, BlockMemory &memory) {
 #ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
-	auto &buffer = handle->GetMemory().GetBuffer(lock);
+	auto &buffer = memory.GetBuffer(lock);
 	// A failed persistence write can leave an empty, moved-from buffer.
-	if (buffer->Size() == 0) {
+	if (memory.IsUnloaded() || buffer->Size() == 0) {
 		return;
 	}
 	unique_ptr<FileBuffer> replacement_buffer;
 	auto &block_allocator = BlockAllocator::Get(db);
 	auto block_header_size = buffer->GetHeaderSize();
 	auto alloc_size = buffer->AllocSize() - block_header_size;
-	if (handle->GetMemory().GetBufferType() == FileBufferType::BLOCK) {
+	if (memory.GetBufferType() == FileBufferType::BLOCK) {
 		auto block = reinterpret_cast<Block *>(buffer.get());
 		replacement_buffer = make_uniq<Block>(block_allocator, block->id, alloc_size, block_header_size);
 	} else {
 		replacement_buffer =
 		    make_uniq<FileBuffer>(block_allocator, buffer->GetBufferType(), alloc_size, block_header_size);
 	}
+	if (!memory.TryMarkUnloaded()) {
+		// A reader pinned the block again without the block lock.
+		return;
+	}
 	memcpy(replacement_buffer->GetDataMutable(), buffer->GetData(), buffer->Size());
-	WriteGarbageIntoBuffer(lock, *handle);
+	WriteGarbageIntoBuffer(lock, memory);
 	buffer = std::move(replacement_buffer);
+	memory.SetState(BlockState::BLOCK_LOADED);
 #endif
 }
 
-void StandardBufferManager::Unpin(shared_ptr<BlockHandle> &handle) {
-	bool purge = false;
-	auto &block_memory = handle->GetMemory();
-	if (block_memory.TryDecrementPinnedReaders()) {
+void StandardBufferManager::Unpin(BlockMemory &memory) {
+	if (memory.TryUnpinFast()) {
 		return;
 	}
-	{
-		auto lock = block_memory.GetLock();
-		D_ASSERT(block_memory.GetReaders() > 0);
-		auto new_readers = block_memory.DecrementReaders(lock);
-		// Tiny buffers are never evicted, and a block converted to a persistent block has no buffer left
-		if (new_readers == 0 && block_memory.GetBuffer(lock) &&
-		    block_memory.GetBufferType() != FileBufferType::TINY_BUFFER) {
-			VerifyZeroReaders(lock, handle);
-			if (block_memory.MustAddToEvictionQueue()) {
-				purge = buffer_pool.AddToEvictionQueue(lock, handle);
-			} else {
-				block_memory.Unload(lock);
-			}
+	memory.SetReferenced();
+	// The memory may be gone once the reader is released, unless the block is orphaned: whatever the last reader
+	// does after that happens under the block lock, which the block handle's destructor takes too.
+	shared_ptr<BlockMemory> owner;
+	auto lock = memory.GetLock();
+	const auto before = memory.ReleaseReader(lock);
+	if ((before & BlockMemory::READERS) != 1) {
+		return;
+	}
+	if (memory.GetBuffer(lock)) {
+		VerifyZeroReaders(lock, memory);
+		if (memory.DestroyedUponUnpin() || (before & BlockMemory::DISCARDED) != 0) {
+			memory.Unload(lock);
 		}
 	}
+	if (before & BlockMemory::ORPHANED) {
+		owner = memory.TakeOrphanOwner(lock);
+	}
+}
 
-	// We do not have to keep the handle locked while purging.
-	if (purge) {
-		PurgeQueue(*handle);
+BlockLoad StandardBufferManager::PrepareLoad(BlockMemory &memory, idx_t block_size) {
+	unique_ptr<FileBuffer> reusable_buffer;
+	auto reservation = EvictBlocksOrThrow(db.GetContext(), memory.GetMemoryTag(), memory.GetMemoryUsage(),
+	                                      &reusable_buffer, "failed to pin block of size %s%s");
+	auto buffer = ConstructManagedBuffer(block_size, 0, std::move(reusable_buffer), memory.GetBufferType());
+	D_ASSERT(buffer->AllocSize() == memory.GetMemoryUsage());
+	return {std::move(buffer), std::move(reservation)};
+}
+
+BufferHandle StandardBufferManager::CompleteLoad(BlockMemory &memory, BlockLoad load) {
+	auto lock = memory.GetLock();
+	if (!memory.IsUnloaded()) {
+		// Its readers read the buffer that this one would replace.
+		throw InternalException("Loading block %lld, which is loaded already", memory.BlockId());
+	}
+	memory.GetBuffer(lock) = std::move(load.buffer);
+	memory.GetMemoryCharge(lock) = std::move(load.reservation);
+	memory.RecordLoadShard();
+	memory.SetState(BlockState::BLOCK_LOADED);
+	memory.IncrementReaders();
+	buffer_pool.AddBlock(memory);
+	return BufferHandle(memory, memory.GetBuffer(lock).get());
+}
+
+void StandardBufferManager::Discard(BlockMemory &memory) {
+	unique_ptr<FileBuffer> buffer;
+	auto lock = memory.GetLock();
+	if (memory.HasTemporaryFile()) {
+		auto &name = memory.GetCopyName();
+		if (name.IsSet() && TemporaryDirectoryReachable()) {
+			// the bytes are no longer those of the file: no later block reads the copy
+			temporary_directory.handle->GetCopies().Remove(name);
+		} else if (name.IsSet()) {
+			// the configuration keeps the database out of the temporary directory, whose copies go least recently used
+			temporary_directory.handle->GetCopies().Release(name);
+		} else {
+			BlockCopyStore::Try([&] { DeleteTemporaryFile(memory); });
+		}
+		memory.SetHasTemporaryFile(false);
+	}
+	// Nothing needs the bytes anymore: unloading the block keeps no copy of them.
+	memory.SetDestroyBufferUpon(DestroyBufferUpon::EVICTION);
+	buffer = memory.UnloadAndTakeBlock(lock);
+	if (!memory.IsUnloaded()) {
+		buffer_pool.AddDiscarded(memory);
+		// The last reader may have left before it could see that the buffer is left to it.
+		buffer = memory.UnloadAndTakeBlock(lock);
 	}
 }
 
@@ -510,12 +644,25 @@ void StandardBufferManager::SetSwapLimit(optional_idx limit) {
 }
 
 vector<MemoryInformation> StandardBufferManager::GetMemoryUsageInfo() const {
+	idx_t named_copies = 0;
+	{
+		lock_guard<mutex> guard(temporary_directory.lock);
+		if (temporary_directory.handle) {
+			named_copies = temporary_directory.handle->GetCopies().Bytes();
+		}
+	}
 	vector<MemoryInformation> result;
 	for (idx_t k = 0; k < MEMORY_TAG_COUNT; k++) {
 		MemoryInformation info;
 		info.tag = MemoryTag(k);
 		info.size = buffer_pool.memory_usage.GetUsedMemory(MemoryTag(k), BufferPool::MemoryUsageCaches::FLUSH);
 		info.evicted_data = evicted_data_per_tag[k].load();
+		if (info.tag == MemoryTag::EXTERNAL_FILE_CACHE) {
+			info.evicted_data += named_copies;
+		}
+		info.evictions = buffer_pool.GetEvictions(MemoryTag(k));
+		info.temporary_writes = temporary_writes_per_tag[k].load(std::memory_order_relaxed);
+		info.temporary_reads = temporary_reads_per_tag[k].load(std::memory_order_relaxed);
 		result.push_back(info);
 	}
 	return result;
@@ -540,8 +687,11 @@ void StandardBufferManager::RequireTemporaryDirectory() {
 		    "Out-of-memory: cannot write buffer because no temporary directory is specified!\nTo enable "
 		    "temporary buffer eviction set a temporary directory using PRAGMA temp_directory='/path/to/tmp.tmp'");
 	}
-	temporary_directory.handle = make_uniq<TemporaryDirectoryHandle>(
-	    db, temporary_directory.path, temporary_directory.size_on_disk, temporary_directory.maximum_swap_space);
+	// Published once it is complete: after a failure the next use starts over.
+	auto handle = make_uniq<TemporaryDirectoryHandle>(db, temporary_directory.path, temporary_directory.size_on_disk,
+	                                                  temporary_directory.maximum_swap_space);
+	handle->GetCopies().Load(CopyLimit(handle->GetTempFile()));
+	temporary_directory.handle = std::move(handle);
 	temporary_directory.initialized.store(true, std::memory_order_release);
 }
 
@@ -555,9 +705,10 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 	RequireTemporaryDirectory();
 
 	// Append to a few grouped files.
-	if (buffer.AllocSize() == GetBlockAllocSize()) {
+	if (TemporaryFileManager::FitsGroupedFiles(buffer)) {
 		idx_t eviction_size = temporary_directory.handle->GetTempFile().WriteTemporaryBuffer(context, block_id, buffer);
 		evicted_data_per_tag[uint8_t(tag)] += eviction_size;
+		temporary_writes_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
 		auto profiler = context.TryGetQueryProfiler();
 		if (profiler) {
 			profiler->TrackBytesSpilled(eviction_size);
@@ -578,6 +729,8 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 	auto &fs = FileSystem::GetFileSystem(db);
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
 	bool size_on_disk_increased = false;
+	bool encrypted = false;
+	uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 	try {
 		temporary_directory.handle->GetTempFile().IncreaseSizeOnDisk(buffer.AllocSize() + header_size);
 		size_on_disk_increased = true;
@@ -590,15 +743,20 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		idx_t offset = sizeof(idx_t) * 2;
 
 		if (EncryptTemporaryFiles()) {
-			uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 			EncryptionEngine::EncryptTemporaryBuffer(db, buffer.InternalBuffer(), buffer.AllocSize(),
 			                                         encryption_metadata);
+			encrypted = true;
 			handle->Write(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, offset);
 			offset += DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE;
 		}
 
 		buffer.Write(context, *handle, offset);
 	} catch (...) {
+		if (encrypted) {
+			// the buffer was encrypted in place, and the block stays loaded with it
+			EncryptionEngine::DecryptTemporaryBuffer(db, buffer.InternalBuffer(), buffer.AllocSize(),
+			                                         encryption_metadata);
+		}
 		// roll back the accounting and remove the partially written file
 		if (size_on_disk_increased) {
 			temporary_directory.handle->GetTempFile().DecreaseSizeOnDisk(buffer.AllocSize() + header_size);
@@ -608,10 +766,42 @@ void StandardBufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag
 		throw;
 	}
 	evicted_data_per_tag[uint8_t(tag)] += buffer.AllocSize();
+	temporary_writes_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
 	auto profiler = context.TryGetQueryProfiler();
 	if (profiler) {
 		profiler->TrackBytesSpilled(buffer.AllocSize() + header_size);
 	}
+}
+
+bool StandardBufferManager::TryWriteTemporaryCopy(Context &context, MemoryTag tag, block_id_t block_id,
+                                                  const BlockCopyName &copy_name, FileBuffer &buffer) {
+	const bool named = copy_name.IsSet();
+	if (!CopiesAllowed() || (named ? EncryptTemporaryFiles() : !TemporaryFileManager::FitsGroupedFiles(buffer))) {
+		return false;
+	}
+	bool written = false;
+	BlockCopyStore::Try([&] {
+		RequireTemporaryDirectory();
+		auto &files = temporary_directory.handle->GetTempFile();
+		auto &copies = temporary_directory.handle->GetCopies();
+		const auto copy_limit = CopyLimit(files);
+		const auto unnamed = copy_bytes.load(std::memory_order_relaxed);
+		if (named) {
+			written = copies.TryWrite(context, copy_name, buffer, copy_limit - MinValue(copy_limit, unnamed));
+			return;
+		}
+		const auto size = buffer.AllocSize();
+		if (unnamed + copies.Bytes() + size <= copy_limit &&
+		    files.GetTotalUsedSpaceInBytes() + size <= files.GetMaxSwapSpace().GetIndex()) {
+			WriteTemporaryBuffer(context, tag, block_id, buffer);
+			copy_bytes.fetch_add(size, std::memory_order_relaxed);
+			written = true;
+		}
+	});
+	if (written && named) {
+		temporary_writes_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
+	}
+	return written;
 }
 
 unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
@@ -621,16 +811,40 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 	if (!temporary_directory.handle) {
 		throw InternalException("ReadTemporaryBuffer called but temporary directory has not been instantiated yet");
 	}
+	auto &memory = block.GetMemory();
+	if (memory.GetCopyName().IsSet()) {
+		auto &copies = temporary_directory.handle->GetCopies();
+		if (!TemporaryDirectoryReachable()) {
+			// the configuration keeps the database out of the temporary directory: the block reads its bytes again
+			copies.Release(memory.GetCopyName());
+			return nullptr;
+		}
+		auto buffer = copies.Read(context, memory.GetCopyName(), memory.GetBufferType(), memory.GetMemoryUsage(),
+		                          std::move(reusable_buffer));
+		if (buffer) {
+			temporary_reads_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
+		}
+		return buffer;
+	}
 	if (temporary_directory.handle->GetTempFile().HasTemporaryBuffer(id)) {
 		// This is a block that was offloaded to a regular .tmp file, the file contains blocks of a fixed size
 
+		const bool keep = memory.KeepsCopy();
 		idx_t eviction_size = 0;
-		auto buffer = temporary_directory.handle->GetTempFile().ReadTemporaryBuffer(
-		    context, id, std::move(reusable_buffer), &eviction_size);
-
-		// Decrement evicted size.
-		evicted_data_per_tag[uint8_t(tag)] -= eviction_size;
-
+		unique_ptr<FileBuffer> buffer;
+		const auto read = [&] {
+			buffer = temporary_directory.handle->GetTempFile().ReadTemporaryBuffer(
+			    context, id, std::move(reusable_buffer), &eviction_size, keep);
+		};
+		if (!keep) {
+			read();
+			evicted_data_per_tag[uint8_t(tag)] -= eviction_size;
+		} else if (!BlockCopyStore::Try(read)) {
+			// the block reads its bytes again
+			BlockCopyStore::Try([&] { DeleteTemporaryFile(memory); });
+			return nullptr;
+		}
+		temporary_reads_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
 		return buffer;
 	}
 
@@ -682,6 +896,7 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 	}
 
 	handle.reset();
+	temporary_reads_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
 
 	// Delete the file and return the buffer.
 	// DeleteTemporaryFile already decrements evicted_data_per_tag for the .block path; do not
@@ -692,27 +907,27 @@ unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(Context &conte
 }
 
 void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
-	// Without spill storage, there are no temporary buffers to delete.
-	if (!memory.IsUnloaded() || GetUsedSwap() == 0) {
+	if (!memory.IsUnloaded() && !memory.KeepsCopy()) {
 		return;
 	}
 	auto id = memory.BlockId();
-	if (temporary_directory.path.empty()) {
-		// no temporary directory specified: nothing to delete
+	if (!temporary_directory.initialized.load(std::memory_order_acquire)) {
+		// temporary directory was not initialized yet: nothing to delete
 		return;
 	}
-	{
-		lock_guard<mutex> guard(temporary_directory.lock);
-		if (!temporary_directory.handle) {
-			// temporary directory was not initialized yet: nothing to delete
-			return;
-		}
+	if (memory.GetCopyName().IsSet()) {
+		// the copy outlives the block, for a later block of the same bytes
+		temporary_directory.handle->GetCopies().Release(memory.GetCopyName());
+		return;
 	}
 
 	// check if we should delete the file from the shared pool of files, or from the general file system
 	if (temporary_directory.handle->GetTempFile().HasTemporaryBuffer(id)) {
 		idx_t eviction_size = temporary_directory.handle->GetTempFile().DeleteTemporaryBuffer(id);
 		evicted_data_per_tag[uint8_t(memory.GetMemoryTag())] -= eviction_size;
+		if (memory.KeepsCopy()) {
+			copy_bytes.fetch_sub(memory.GetMemoryUsage(), std::memory_order_relaxed);
+		}
 		return;
 	}
 
@@ -728,17 +943,18 @@ void StandardBufferManager::DeleteTemporaryFile(BlockMemory &memory) {
 }
 
 bool StandardBufferManager::HasTemporaryDirectory() const {
-	return !temporary_directory.path.empty();
+	return temporary_directory.has_path.load(std::memory_order_relaxed);
 }
 
 bool StandardBufferManager::HasFilesInTemporaryDirectory() const {
-	if (temporary_directory.path.empty()) {
+	const auto directory = GetTemporaryDirectory();
+	if (directory.empty()) {
 		return false;
 	}
 
 	auto &fs = FileSystem::GetFileSystem(db);
 	bool found = false;
-	fs.ListFiles(temporary_directory.path, [&](const string &name, bool is_dir) {
+	fs.ListFiles(directory, [&](const string &name, bool is_dir) {
 		if (is_dir) {
 			return;
 		}
@@ -755,7 +971,8 @@ BlockManager &StandardBufferManager::GetTemporaryBlockManager() {
 
 vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 	vector<TemporaryFileInformation> result;
-	if (temporary_directory.path.empty()) {
+	const auto directory = GetTemporaryDirectory();
+	if (directory.empty()) {
 		return result;
 	}
 	{
@@ -765,7 +982,7 @@ vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 		}
 	}
 	auto &fs = FileSystem::GetFileSystem(db);
-	fs.ListFiles(temporary_directory.path, [&](const string &name, bool is_dir) {
+	fs.ListFiles(directory, [&](const string &name, bool is_dir) {
 		if (is_dir) {
 			return;
 		}
@@ -774,7 +991,7 @@ vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 		}
 
 		// Another process or thread can delete the file before we can get its file size.
-		auto path = fs.JoinPath(temporary_directory.path, name);
+		auto path = fs.JoinPath(directory, name);
 		auto metadata = fs.GetStatsIfExists(path);
 		if (!metadata) {
 			return;
@@ -789,7 +1006,7 @@ vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 }
 
 const char *StandardBufferManager::InMemoryWarning() {
-	if (!temporary_directory.path.empty()) {
+	if (HasTemporaryDirectory()) {
 		return "";
 	}
 	return "\nDatabase is launched in in-memory mode and no temporary directory is specified."

@@ -76,7 +76,7 @@ vector<TemporaryFileInformation> BufferManager::GetTemporaryFiles() {
 	throw InternalException("This type of BufferManager does not allow temporary files");
 }
 
-const string &BufferManager::GetTemporaryDirectory() const {
+string BufferManager::GetTemporaryDirectory() const {
 	throw InternalException("This type of BufferManager does not allow a temporary directory");
 }
 
@@ -103,10 +103,6 @@ BufferPool &BufferManager::GetBufferPool() const {
 
 TemporaryMemoryManager &BufferManager::GetTemporaryMemoryManager() {
 	throw NotImplementedException("This type of BufferManager does not have a TemporaryMemoryManager");
-}
-
-void BufferManager::AddToEvictionQueue(shared_ptr<BlockHandle> &handle) {
-	throw NotImplementedException("This type of BufferManager does not support 'AddToEvictionQueue");
 }
 
 BufferHandle BufferManager::Allocate(Context &context, MemoryTag tag, idx_t block_size, bool can_destroy) {

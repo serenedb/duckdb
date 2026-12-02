@@ -62,7 +62,7 @@ optional_idx Allocator::DecayDelay() {
 	return NumericCast<idx_t>(DUCKDB_JEMALLOC_DECAY);
 }
 
-optional_idx Allocator::GetMappedMemory() const {
+optional_idx Allocator::GetUnpurgedMemory() const {
 	if (allocate_function != DefaultAllocate || free_function != DefaultFree ||
 	    reallocate_function != DefaultReallocate) {
 		return optional_idx();
@@ -71,12 +71,27 @@ optional_idx Allocator::GetMappedMemory() const {
 	if (mallctl("epoch", nullptr, nullptr, &epoch, sizeof(epoch)) != 0) {
 		return optional_idx();
 	}
-	size_t mapped = 0;
-	size_t mapped_size = sizeof(mapped);
-	if (mallctl("stats.mapped", &mapped, &mapped_size, nullptr, 0) != 0) {
+	size_t page = 0;
+	size_t page_size = sizeof(page);
+	if (mallctl("arenas.page", &page, &page_size, nullptr, 0) != 0) {
 		return optional_idx();
 	}
-	return optional_idx(mapped);
+	idx_t pages = 0;
+	for (const auto stat : {"stats.arenas.0.pdirty", "stats.arenas.0.pmuzzy"}) {
+		size_t mib[4];
+		size_t mib_size = 4;
+		if (mallctlnametomib(stat, mib, &mib_size) != 0) {
+			return optional_idx();
+		}
+		mib[2] = MALLCTL_ARENAS_ALL;
+		size_t value = 0;
+		size_t value_size = sizeof(value);
+		if (mallctlbymib(mib, mib_size, &value, &value_size, nullptr, 0) != 0) {
+			return optional_idx();
+		}
+		pages += value;
+	}
+	return optional_idx(pages * page);
 }
 
 //! A thread runs without a tcache when jemalloc had no memory for one, and flushing it then fails

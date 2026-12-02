@@ -17,13 +17,14 @@ CachingFileHandleWrapper::CachingFileHandleWrapper(shared_ptr<CachingFileSystemW
       caching_handle(std::move(handle)) {
 	D_ASSERT(!flags.OpenForWriting());
 	D_ASSERT(!flags.OpenForAppending());
+	track_io = false;
 }
 
 CachingFileHandleWrapper::~CachingFileHandleWrapper() {
 }
 
 bool CachingFileHandleWrapper::CanSeek() {
-	return caching_handle->GetFileHandle()->CanSeek();
+	return caching_handle->CanSeek();
 }
 
 void CachingFileHandleWrapper::Close() {
@@ -152,13 +153,12 @@ void CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr
 		return underlying_file_system.Read(handle, buffer, nr_bytes, location);
 	}
 
-	auto group = caching_handle->Read(NumericCast<idx_t>(nr_bytes), location);
+	auto group = caching_handle->ReadInOrder(NumericCast<idx_t>(nr_bytes), location);
 	group.CopyTo(static_cast<data_ptr_t>(buffer), NumericCast<idx_t>(nr_bytes));
 }
 
 void CachingFileSystemWrapper::ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) {
-	auto file = handle.Cast<CachingFileHandleWrapper>().caching_handle->GetFileHandle();
-	file->file_system.ReadInPlace(*file, nr_bytes, location);
+	handle.Cast<CachingFileHandleWrapper>().caching_handle->ReadInPlace(nr_bytes, location);
 }
 
 int64_t CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
