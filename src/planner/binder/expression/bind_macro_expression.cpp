@@ -1616,7 +1616,7 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 	optional_ptr<const RoleAccess> role;
 	if (owned && use && !call_modifiers && !duckdb::Role(context).IsSystem()) {
 		role = &binder.FunctionBodyRole(owner, macro_func);
-		if (role.get() == &binder.CheckAs() && role.get() == &binder.Role() && !(owner.IsValid() && use->is_volatile)) {
+		if (role.get() == &binder.ActsAs() && role.get() == &binder.Role() && !(owner.IsValid() && use->is_volatile)) {
 			role = nullptr;
 		}
 	}
@@ -1798,10 +1798,12 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
                                        unique_ptr<ParsedExpression> &expr) {
 	const bool constant_candidate = function.GetArguments().empty() &&
 	                                expr->GetExpressionClass() == ExpressionClass::FUNCTION &&
-	                                (!binder.acting.current_user || binder.acting.current_user->IsSystem());
-	auto &constant_macros = binder.global_binder_state->constant_macros;
+	                                (binder.acting.unchecked || !binder.acting.current_user);
+	auto &constant_macros = binder.acting.unchecked ? binder.global_binder_state->unchecked_constant_macros
+	                                                : binder.global_binder_state->constant_macros;
+	const pair<const ScalarMacroCatalogEntry *, const RoleAccess *> constant_key {&macro_func, &binder.Role()};
 	if (constant_candidate) {
-		auto constant = constant_macros.find(&macro_func);
+		auto constant = constant_macros.find(constant_key);
 		if (constant != constant_macros.end()) {
 			return BindResult(make_uniq<BoundConstantExpression>(constant->second));
 		}
@@ -1878,7 +1880,7 @@ BindResult ExpressionBinder::BindMacro(FunctionExpression &function, ScalarMacro
 	if (constant_candidate && result.expression->IsFoldable() && !result.expression->IsVolatile()) {
 		Value value;
 		if (ExpressionExecutor::TryEvaluateFoldable(context, *result.expression, value)) {
-			constant_macros.emplace(&macro_func, value);
+			constant_macros.emplace(constant_key, value);
 			return BindResult(make_uniq<BoundConstantExpression>(std::move(value)));
 		}
 	}

@@ -259,7 +259,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	// the function binder has placed them already, but not for a table in-out call or a direct bind
 	table_function.GetSignature().FillNamedDefaults(context, named_parameters);
 	table_function.SetCallArguments(parameters, named_parameters);
-	const ClientContext::AccessScope access_scope {.role = &CheckAs(), .properties = &GetStatementProperties()};
+	const ClientContext::AccessScope access_scope {.role = &ActsAs(), .properties = &GetStatementProperties()};
 	ClientContext::AccessScopeGuard access_guard(context, access_scope);
 	if (table_function.bind || table_function.bind_replace || table_function.bind_operator) {
 		TableFunctionBindInput bind_input(parameters, named_parameters, input_table_types, input_table_names,

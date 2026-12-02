@@ -240,7 +240,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use, AclMode target) 
 		auto &config = DBConfig::GetConfig(context);
 		if (context.config.use_replacement_scans && Settings::Get<EnableExternalAccessSetting>(config) &&
 		    ExtensionHelper::IsFullPath(full_path) &&
-		    Check<AclMode::Usage>(CheckAs(), PrivilegeTarget::Role(RoleCapability::ReadServerFiles))) {
+		    Check<AclMode::Usage>(ActsAs(), PrivilegeTarget::Role(RoleCapability::ReadServerFiles))) {
 			auto &fs = FileSystem::GetFileSystem(context);
 			if (!fs.IsDisabledForPath(full_path) && fs.FileExists(full_path)) {
 				throw BinderException(
@@ -337,14 +337,15 @@ BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use, AclMode target) 
 		// for the view and for the current query
 		auto view_binder = Binder::CreateBinder(context, this, BinderType::VIEW_BINDER);
 		view_binder->SetCanContainNulls(true);
-		if (!role.IsSystem() && owner != 0 && use == TableRefUse::UTILITY_TARGET) {
+		const bool system = ActsAs().IsSystem();
+		if (!system && owner != 0 && use == TableRefUse::UTILITY_TARGET) {
 			view_binder->BindAsFunctionBody(duckdb::Role(context, owner, view_catalog_entry));
 			view_binder->BindStoredDefinition();
 			view_binder->acting.security_definer = true;
 			view_binder->acting.restricted = true;
-		} else if (!role.IsSystem() && view_catalog_entry.security_invoker) {
-			view_binder->acting.privileges = &Role();
-		} else if (!role.IsSystem() && owner != 0) {
+		} else if (!system && view_catalog_entry.security_invoker) {
+			view_binder->acting.privileges = acting.current_user;
+		} else if (!system && owner != 0) {
 			view_binder->acting.privileges = &duckdb::Role(context, owner, view_catalog_entry);
 		}
 

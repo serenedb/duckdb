@@ -94,14 +94,15 @@ const RoleAccess &CatalogEntryRetriever::LookupRole() const {
 }
 
 void CatalogEntryRetriever::CheckUse(CatalogEntry &entry, AclMode use) {
-	if (use != AclMode::NoRights) {
-		Check(context,
-		      role                           ? *role
-		      : acting && acting->privileges ? *acting->privileges
-		                                     : Role(context),
-		      entry, use)
-		    .Require();
+	if (use == AclMode::NoRights || (!role && acting && acting->unchecked)) {
+		return;
 	}
+	Check(context,
+	      role                           ? *role
+	      : acting && acting->privileges ? *acting->privileges
+	                                     : Role(context),
+	      entry, use)
+	    .Require();
 }
 
 optional_ptr<CatalogEntry> CatalogEntryRetriever::ReturnAndCallback(optional_ptr<CatalogEntry> result) {

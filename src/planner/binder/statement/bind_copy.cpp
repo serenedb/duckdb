@@ -897,7 +897,7 @@ void Binder::BindCopyOptions(CopyInfo &info) {
 BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	// bind the copy options
 	BindCopyOptions(*stmt.info);
-	const ClientContext::AccessScope access_scope {.role = &CheckAs(), .properties = &GetStatementProperties()};
+	const ClientContext::AccessScope access_scope {.role = &ActsAs(), .properties = &GetStatementProperties()};
 	ClientContext::AccessScopeGuard access_guard(context, access_scope);
 	context.CheckFileAccess(stmt.info->file_path,
 	                        stmt.info->is_from ? RoleCapability::ReadServerFiles : RoleCapability::WriteServerFiles);
