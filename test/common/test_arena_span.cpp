@@ -30,7 +30,7 @@ TEST_CASE("Arena spans hold default elements and join their strings", "[formats]
 
 TEST_CASE("Arena lists keep their elements as they grow and do not move once reserved", "[formats]") {
 	ArenaAllocator arena(Allocator::DefaultAllocator());
-	ArenaList<int64_t> list;
+	ArenaSpan<int64_t> list;
 	REQUIRE(list.empty());
 	for (int64_t i = 0; i < 100; i++) {
 		list.Append(arena) = i;
@@ -41,7 +41,7 @@ TEST_CASE("Arena lists keep their elements as they grow and do not move once res
 		REQUIRE(value == expected++);
 	}
 
-	ArenaList<int64_t> reserved;
+	ArenaSpan<int64_t> reserved;
 	reserved.Reserve(arena, 10);
 	const int64_t *first = &reserved.Append(arena);
 	for (int64_t i = 1; i < 10; i++) {
@@ -54,4 +54,21 @@ TEST_CASE("Arena lists keep their elements as they grow and do not move once res
 	REQUIRE(read_only.end() - read_only.begin() == 10);
 	reserved.Reserve(arena, 0);
 	REQUIRE(&reserved[0] == first);
+
+	auto fixed = ArenaSpan<int64_t>::Allocate(arena, 2);
+	fixed[0] = 7;
+	fixed.push_back(arena, 8);
+	REQUIRE(fixed.size() == 3);
+	REQUIRE(fixed[0] == 7);
+	REQUIRE(fixed[1] == 0);
+	REQUIRE(fixed.back() == 8);
+}
+
+TEST_CASE("Arena strings copy their bytes into the arena", "[formats]") {
+	ArenaAllocator arena(Allocator::DefaultAllocator());
+	string source = "pudge";
+	const auto copy = ArenaString(arena, source);
+	source[0] = 'x';
+	REQUIRE(copy == "pudge");
+	REQUIRE(ArenaString(arena, std::string_view()).empty());
 }
