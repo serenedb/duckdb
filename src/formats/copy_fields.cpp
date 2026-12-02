@@ -377,8 +377,8 @@ string CopyInvalidUtf8(std::string_view bytes) {
 	return message;
 }
 
-string CopyContext(const string &table, idx_t line, const string &column, bool has_value, const string &value) {
-	auto context = "COPY " + table + ", line " + std::to_string(line);
+string CopyContext(const string &source, idx_t line, const string &column, bool has_value, const string &value) {
+	auto context = source + ", line " + std::to_string(line);
 	if (!column.empty()) {
 		context += ", column " + column;
 	}
