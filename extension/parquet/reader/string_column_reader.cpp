@@ -142,8 +142,33 @@ void StringColumnReader::PlainSkip(ByteBuffer &plain_data, uint8_t *defines, idx
 }
 
 void StringColumnReader::PlainPage(const ByteBuffer &values) {
-	ascii_page = string_column_type == StringColumnType::VARCHAR &&
-	             simdutf::validate_ascii(const_char_ptr_cast(values.ptr), values.len);
+	ascii_page = false;
+	if (string_column_type != StringColumnType::VARCHAR) {
+		return;
+	}
+	const auto data = const_char_ptr_cast(values.ptr);
+	if (simdutf::validate_ascii(data, values.len)) {
+		ascii_page = true;
+		return;
+	}
+	uint64_t bits = 0;
+	idx_t pos = 0;
+	while (values.len - pos >= sizeof(uint32_t)) {
+		const auto length = Load<uint32_t>(const_data_ptr_cast(data + pos));
+		pos += sizeof(uint32_t);
+		if (length > values.len - pos) {
+			return;
+		}
+		idx_t i = 0;
+		for (; i + sizeof(uint64_t) <= length; i += sizeof(uint64_t)) {
+			bits |= Load<uint64_t>(const_data_ptr_cast(data + pos + i));
+		}
+		for (; i < length; i++) {
+			bits |= static_cast<uint8_t>(data[pos + i]);
+		}
+		pos += length;
+	}
+	ascii_page = pos == values.len && (bits & 0x8080808080808080ULL) == 0;
 }
 
 bool StringColumnReader::PlainFilters(const TableFilter &filter) {
