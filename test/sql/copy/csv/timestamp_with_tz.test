@@ -13,9 +13,9 @@ require icu
 require no_extension_autoloading "FIXME: In CSV value conversion we don't autoload ICU"
 
 query I
-SELECT TRY_CAST('2022/01/27 11:04:57 PM' AS TIMESTAMPTZ);
+SELECT TRY_CAST('2022/01/27 11:04:57 PM' AS TIMESTAMPTZ) = TIMESTAMPTZ '2022-01-27 23:04:57';
 ----
-NULL
+true
 
 # we can load this into a timestamptz table
 statement ok
@@ -39,6 +39,6 @@ SELECT * FROM tbl_tz
 query III
 FROM read_csv('{DATA_DIR}/csv/17705.csv')
 ----
-Night	38615452	2022/01/27 11:04:57 PM
-Night	38615452	2022/01/27 11:04:57 PM
-Night	38615475	2022/01/27 11:09:20 PM
+Night	38615452	2022-01-27 23:04:57
+Night	38615452	2022-01-27 23:04:57
+Night	38615475	2022-01-27 23:09:20

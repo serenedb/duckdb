@@ -522,6 +522,7 @@ Expression:
     - ZoneDefault
     - ZoneStringLiteral
     - ZoneIdentifier
+    - ZoneNumber
     - DefArg
     - DefArgNull
     - DefArgKeyword
@@ -1124,6 +1125,7 @@ String:
     - AnyOperatorLiteral
     - BitOperator
     - Term
+    - ZoneSign
     - Factor
     - ExponentOperator
     - PrefixOperator
@@ -1403,6 +1405,7 @@ DatePartSpecifier:
     - Interval
     - IntervalToInterval
     - IntervalToIntervalAsType
+    - ZoneIntervalField
     - YearKeyword
     - MonthKeyword
     - DayKeyword
