@@ -635,11 +635,14 @@ AggregateFunction GetApproxQuantileListAggregateFunction(const LogicalType &type
 	case LogicalTypeId::DATE:
 		return GetTypedApproxQuantileListAggregateFunction<int32_t, int32_t>(type);
 	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::TIME_NS:
 		return GetTypedApproxQuantileListAggregateFunction<int64_t, int64_t>(type);
 	case LogicalTypeId::TIME:
 		return GetTypedApproxQuantileListAggregateFunction<dtime_t, dtime_t>(type);
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return GetTypedApproxQuantileListAggregateFunction<timestamp_t, timestamp_t>(type);
 	case LogicalTypeId::TIME_TZ:
 		//	Not binary comparable
@@ -729,8 +732,10 @@ AggregateFunction GetApproxQuantileDecimal() {
 }
 
 //! The TIMESTAMP implementation, which TIMESTAMP_S and TIMESTAMP_MS arguments are widened to
-AggregateFunction ApproxQuantileTimestampFunction() {
-	auto function = GetApproximateQuantileAggregateFunction(LogicalType::TIMESTAMP);
+AggregateFunction ApproxQuantileTimestampFunction(const LogicalType &return_type) {
+	auto function = return_type.id() == LogicalTypeId::LIST
+	                    ? GetApproxQuantileListAggregateFunction(LogicalType::TIMESTAMP)
+	                    : GetApproximateQuantileAggregateFunction(LogicalType::TIMESTAMP);
 	function.SetName("approx_quantile");
 	function.SetSerializeCallback(ApproximateQuantileBindData::Serialize);
 	function.SetDeserializeCallback(ApproximateQuantileBindData::Deserialize);
@@ -740,20 +745,22 @@ AggregateFunction ApproxQuantileTimestampFunction() {
 
 unique_ptr<FunctionData> BindApproxQuantileWidenedTimestamp(BindAggregateFunctionInput &input) {
 	auto &function = input.GetBoundFunction();
+	const auto return_type = function.GetReturnType();
 	auto bind_data = BindApproxQuantile(input);
-	ReplaceApproxQuantileImplementation(function, ApproxQuantileTimestampFunction());
+	ReplaceApproxQuantileImplementation(function, ApproxQuantileTimestampFunction(return_type));
 	function.GetArguments()[0] = LogicalType::TIMESTAMP;
-	function.SetReturnType(LogicalType::TIMESTAMP);
+	function.SetReturnType(return_type);
 	return bind_data;
 }
 
 //! Without an overload of their own, TIMESTAMP_S and TIMESTAMP_MS would widen to TIMESTAMP_NS, the cheapest implicit
 //! cast, whose range is far smaller than theirs
-AggregateFunction GetApproxQuantileWidenedTimestamp(const LogicalType &type) {
+AggregateFunction GetApproxQuantileWidenedTimestamp(const LogicalType &type, bool list) {
 	// stub function, the bind sets the TIMESTAMP implementation and the argument type it casts to
-	AggregateFunction fun({}, LogicalType::TIMESTAMP, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-	                      BindApproxQuantileWidenedTimestamp);
-	fun.GetSignature().AddParameter("x", type).AddParameter("pos", LogicalType::FLOAT);
+	AggregateFunction fun({}, list ? LogicalType::LIST(LogicalType::TIMESTAMP) : LogicalType::TIMESTAMP, nullptr,
+	                      nullptr, nullptr, nullptr, nullptr, nullptr, BindApproxQuantileWidenedTimestamp);
+	fun.GetSignature().AddParameter("x", type).AddParameter("pos", list ? LogicalType::LIST(LogicalType::FLOAT)
+	                                                                    : LogicalType::FLOAT);
 	fun.SetSerializeCallback(ApproximateQuantileBindData::Serialize);
 	fun.SetDeserializeCallback(ApproximateQuantileBindData::Deserialize);
 	return fun;
@@ -776,10 +783,12 @@ AggregateFunctionSet ApproxQuantileFun::GetFunctions() {
 	AggregateFunctionSet approx_quantile;
 	approx_quantile.AddFunction(GetApproxQuantileDecimal());
 
+	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::TINYINT));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::SMALLINT));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::INTEGER));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::BIGINT));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::HUGEINT));
+	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::FLOAT));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::DOUBLE));
 
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::DATE));
@@ -790,8 +799,8 @@ AggregateFunctionSet ApproxQuantileFun::GetFunctions() {
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::TIMESTAMP_NS));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::TIMESTAMP_TZ));
 	approx_quantile.AddFunction(GetApproximateQuantileAggregate(LogicalType::TIMESTAMP_TZ_NS));
-	approx_quantile.AddFunction(GetApproxQuantileWidenedTimestamp(LogicalType::TIMESTAMP_S));
-	approx_quantile.AddFunction(GetApproxQuantileWidenedTimestamp(LogicalType::TIMESTAMP_MS));
+	approx_quantile.AddFunction(GetApproxQuantileWidenedTimestamp(LogicalType::TIMESTAMP_S, false));
+	approx_quantile.AddFunction(GetApproxQuantileWidenedTimestamp(LogicalType::TIMESTAMP_MS, false));
 
 	// List variants
 	approx_quantile.AddFunction(GetApproxQuantileDecimalList());
@@ -806,9 +815,14 @@ AggregateFunctionSet ApproxQuantileFun::GetFunctions() {
 
 	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::DATE));
 	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIME));
+	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIME_NS));
 	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIME_TZ));
 	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIMESTAMP));
+	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIMESTAMP_NS));
 	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIMESTAMP_TZ));
+	approx_quantile.AddFunction(GetApproxQuantileListAggregate(LogicalType::TIMESTAMP_TZ_NS));
+	approx_quantile.AddFunction(GetApproxQuantileWidenedTimestamp(LogicalType::TIMESTAMP_S, true));
+	approx_quantile.AddFunction(GetApproxQuantileWidenedTimestamp(LogicalType::TIMESTAMP_MS, true));
 
 	return approx_quantile;
 }

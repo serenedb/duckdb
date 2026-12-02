@@ -8,8 +8,11 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/common/vector_operations/variadic_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "include/icu-bucket.hpp"
 #include "include/icu-datefunc.hpp"
+#include "include/icu-timebucket-fast.hpp"
 
 namespace duckdb {
 
@@ -394,11 +397,14 @@ struct ICUTimeBucket : public ICUDateFunc {
 		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 		auto &info = func_expr.BindInfo()->Cast<BindData>();
 		auto &cache = ExecuteFunctionState::GetFunctionState(state)->Cast<CalendarCacheState>();
-		TZCalendar calendar(*info.calendar, info.cal_setting);
-		cache.SetTimeZone(calendar.GetCalendar(), string_t("UTC"));
-
 		const auto &bucket_width_arg = args.data[0];
 		const auto &ts_arg = args.data[1];
+		if (ICUTimeBucketFast::TryBinary<TB>(args, result)) {
+			return;
+		}
+
+		TZCalendar calendar(*info.calendar, info.cal_setting);
+		cache.SetTimeZone(calendar.GetCalendar(), string_t("UTC"));
 
 		if (bucket_width_arg.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 			if (ConstantVector::IsNull(bucket_width_arg)) {
@@ -454,12 +460,15 @@ struct ICUTimeBucket : public ICUDateFunc {
 		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 		auto &info = func_expr.BindInfo()->Cast<BindData>();
 		auto &cache = ExecuteFunctionState::GetFunctionState(state)->Cast<CalendarCacheState>();
-		TZCalendar calendar(*info.calendar, info.cal_setting);
-		cache.SetTimeZone(calendar.GetCalendar(), string_t("UTC"));
-
 		const auto &bucket_width_arg = args.data[0];
 		const auto &ts_arg = args.data[1];
 		const auto &offset_arg = args.data[2];
+		if (ICUTimeBucketFast::TryOffset<TB>(args, result)) {
+			return;
+		}
+
+		TZCalendar calendar(*info.calendar, info.cal_setting);
+		cache.SetTimeZone(calendar.GetCalendar(), string_t("UTC"));
 
 		if (bucket_width_arg.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 			if (ConstantVector::IsNull(bucket_width_arg)) {
@@ -522,12 +531,15 @@ struct ICUTimeBucket : public ICUDateFunc {
 		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 		auto &info = func_expr.BindInfo()->Cast<BindData>();
 		auto &cache = ExecuteFunctionState::GetFunctionState(state)->Cast<CalendarCacheState>();
-		TZCalendar calendar(*info.calendar, info.cal_setting);
-		cache.SetTimeZone(calendar.GetCalendar(), string_t("UTC"));
-
 		const auto &bucket_width_arg = args.data[0];
 		const auto &ts_arg = args.data[1];
 		const auto &origin_arg = args.data[2];
+		if (ICUTimeBucketFast::TryOrigin<TB>(args, result)) {
+			return;
+		}
+
+		TZCalendar calendar(*info.calendar, info.cal_setting);
+		cache.SetTimeZone(calendar.GetCalendar(), string_t("UTC"));
 
 		if (bucket_width_arg.GetVectorType() == VectorType::CONSTANT_VECTOR &&
 		    origin_arg.GetVectorType() == VectorType::CONSTANT_VECTOR) {
@@ -594,12 +606,15 @@ struct ICUTimeBucket : public ICUDateFunc {
 		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 		auto &info = func_expr.BindInfo()->Cast<BindData>();
 		auto &cache = ExecuteFunctionState::GetFunctionState(state)->Cast<CalendarCacheState>();
-		TZCalendar calendar(*info.calendar, info.cal_setting);
-
 		const auto &bucket_width_arg = args.data[0];
 		const auto &ts_arg = args.data[1];
 		const auto &tz_arg = args.data[2];
 
+		if (ICUTimeBucketFast::TryTimeZone<TB>(args, result)) {
+			return;
+		}
+
+		TZCalendar calendar(*info.calendar, info.cal_setting);
 		if (bucket_width_arg.GetVectorType() == VectorType::CONSTANT_VECTOR &&
 		    tz_arg.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 			if (ConstantVector::IsNull(bucket_width_arg) || ConstantVector::IsNull(tz_arg)) {
@@ -660,6 +675,28 @@ struct ICUTimeBucket : public ICUDateFunc {
 	}
 
 	template <typename TB>
+	static void ICUTimeBucketTimeZoneOriginFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+		D_ASSERT(args.ColumnCount() == 4);
+
+		auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
+		auto &info = func_expr.BindInfo()->Cast<BindData>();
+		auto &cache = ExecuteFunctionState::GetFunctionState(state)->Cast<CalendarCacheState>();
+		if (ICUTimeBucketFast::TryTimeZoneOrigin<TB>(args, result)) {
+			return;
+		}
+
+		TZCalendar calendar(*info.calendar, info.cal_setting);
+
+		VariadicExecutor::Execute<timestamp_tz_t, interval_t, TB, string_t, timestamp_tz_t>(
+		    args, result,
+		    [&](interval_t bucket_width, TB tb, string_t tz, timestamp_tz_t origin) -> optional<timestamp_tz_t> {
+			    cache.SetTimeZone(calendar.GetCalendar(), tz);
+			    const auto ts = TruncCast<TB, timestamp_tz_t>(tb);
+			    return OriginTernaryOperator::Operation(bucket_width, ts, origin, calendar);
+		    });
+	}
+
+	template <typename TB>
 	static ScalarFunction GetTimeBucketFunction(const LogicalTypeId &type) {
 		ScalarFunction fun({}, LogicalType::TIMESTAMP_TZ, ICUTimeBucketFunction<TB>, Bind);
 		fun.GetSignature().AddParameter("bucket_width", LogicalType::INTERVAL).AddParameter("timestamp", type);
@@ -696,6 +733,17 @@ struct ICUTimeBucket : public ICUDateFunc {
 		return fun;
 	}
 
+	template <typename TB>
+	static ScalarFunction GetTimeBucketTimeZoneOriginFunction(const LogicalTypeId &type) {
+		ScalarFunction fun({}, LogicalType::TIMESTAMP_TZ, ICUTimeBucketTimeZoneOriginFunction<TB>, Bind);
+		fun.GetSignature()
+		    .AddParameter("bucket_width", LogicalType::INTERVAL)
+		    .AddParameter("timestamp", type)
+		    .AddParameter("timezone", LogicalType::VARCHAR)
+		    .AddParameter("origin", LogicalType::TIMESTAMP_TZ);
+		return fun;
+	}
+
 	static void AddTimeBucketFunction(ExtensionLoader &loader) {
 		ScalarFunctionSet set("time_bucket");
 		set.AddFunction(GetTimeBucketFunction<timestamp_tz_t>(LogicalType::TIMESTAMP_TZ));
@@ -710,11 +758,15 @@ struct ICUTimeBucket : public ICUDateFunc {
 		set.AddFunction(GetTimeBucketTimeZoneFunction<timestamp_tz_t>(LogicalType::TIMESTAMP_TZ));
 		set.AddFunction(GetTimeBucketTimeZoneFunction<timestamp_tz_ns_t>(LogicalType::TIMESTAMP_TZ_NS));
 
+		set.AddFunction(GetTimeBucketTimeZoneOriginFunction<timestamp_tz_t>(LogicalType::TIMESTAMP_TZ));
+		set.AddFunction(GetTimeBucketTimeZoneOriginFunction<timestamp_tz_ns_t>(LogicalType::TIMESTAMP_TZ_NS));
+
 		set.ApplyToFunctions([](ScalarFunction &func) {
 			func.SetFallible();
 			func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 			func.SetInitStateCallback(InitCalendarCache);
 			func.SetArgProperties(1, ArgProperties().NonDecreasing());
+			func.SetBucketRewriteCallback(ICUTimeBucketBucketRewrite);
 		});
 		loader.RegisterFunction(set);
 	}

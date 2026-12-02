@@ -138,9 +138,6 @@ PEGTransformerFactory::TransformTimeType(PEGTransformer &transformer, const Logi
 			return make_uniq<TypeExpression>(Identifier(EnumUtil::ToString(LogicalType::TIMESTAMP)),
 			                                 vector<unique_ptr<ParsedExpression>> {});
 		}
-		if (with_timezone) {
-			throw ParserException("TIMESTAMP WITH TIME ZONE does not take a precision");
-		}
 		if (modifiers.size() > 1) {
 			throw ParserException("TIMESTAMP only supports a single modifier");
 		}
@@ -160,6 +157,10 @@ PEGTransformerFactory::TransformTimeType(PEGTransformer &transformer, const Logi
 		}
 		if (timestamp_precision < 0) {
 			throw ParserException("TIMESTAMP precision should be between 0 and 10 (inclusive)");
+		}
+		if (with_timezone) {
+			return make_uniq<TypeExpression>(Identifier(EnumUtil::ToString(LogicalType::TIMESTAMP_TZ)),
+			                                 vector<unique_ptr<ParsedExpression>> {});
 		}
 		if (timestamp_precision == 0) {
 			return make_uniq<TypeExpression>(Identifier(EnumUtil::ToString(LogicalType::TIMESTAMP_S)),

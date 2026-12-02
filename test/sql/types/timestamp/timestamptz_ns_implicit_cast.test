@@ -1,0 +1,38 @@
+# name: test/sql/types/timestamp/timestamptz_ns_implicit_cast.test
+# description: TIMESTAMPTZ_NS casts implicitly to TIMESTAMPTZ for functions that only take TIMESTAMPTZ, and combines with TIMESTAMPTZ at nanosecond precision, like TIMESTAMP_NS with TIMESTAMP
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET TimeZone='UTC'
+
+query T
+SELECT typeof(CAST('2020-01-02 03:04:05' AS TIMESTAMP_MS) AT TIME ZONE 'UTC')
+----
+TIMESTAMPTZ_NS
+
+query T
+SELECT date_trunc('day', CAST('2020-01-02 03:04:05' AS TIMESTAMP_MS) AT TIME ZONE 'UTC')
+----
+2020-01-02 00:00:00+00
+
+query T
+SELECT date_trunc('hour', CAST('2020-01-02 03:04:05.123456789+00' AS TIMESTAMPTZ_NS))
+----
+2020-01-02 03:00:00+00
+
+query I
+SELECT date_sub('hour', CAST('2020-01-02 03:00:00+00' AS TIMESTAMPTZ_NS), CAST('2020-01-02 08:00:00+00' AS TIMESTAMPTZ_NS))
+----
+5
+
+query TT
+SELECT c, typeof(c) FROM (SELECT COALESCE(NULL::TIMESTAMPTZ, CAST('2020-01-02 03:04:05.123456789+00' AS TIMESTAMPTZ_NS)) AS c)
+----
+2020-01-02 03:04:05.123456789+00	TIMESTAMPTZ_NS
+
+query I
+SELECT CAST('2020-01-02 03:04:05.123456789+00' AS TIMESTAMPTZ_NS) < TIMESTAMPTZ '2020-01-02 03:04:05.123457+00'
+----
+true
