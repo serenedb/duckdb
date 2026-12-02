@@ -20,7 +20,7 @@ static unique_ptr<Expression> TryRemoveEmptyStringConcat(ClientContext &context,
 			continue;
 		}
 		Value value;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, *children[child_idx], value)) {
+		if (!ExpressionExecutor::TryEvaluateFoldable(context, *children[child_idx], value)) {
 			continue;
 		}
 		if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR || !StringValue::Get(value).empty()) {
@@ -63,7 +63,7 @@ unique_ptr<Expression> EmptyNeedleRemovalRule::Apply(LogicalOperator &op, vector
 	D_ASSERT(root.GetReturnType().id() == LogicalTypeId::BOOLEAN);
 
 	Value prefix_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), prefix_expr, prefix_value)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), prefix_expr, prefix_value)) {
 		return nullptr;
 	}
 
@@ -109,8 +109,8 @@ unique_ptr<Expression> NoopReplaceRemovalRule::Apply(LogicalOperator &op, vector
 
 	Value needle;
 	Value replacement;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), needle_expr, needle) ||
-	    !ExpressionExecutor::TryEvaluateScalar(GetContext(), replacement_expr, replacement)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), needle_expr, needle) ||
+	    !ExpressionExecutor::TryEvaluateFoldable(GetContext(), replacement_expr, replacement)) {
 		return nullptr;
 	}
 	if (needle.IsNull() || replacement.IsNull() || needle.type().id() != LogicalTypeId::VARCHAR ||

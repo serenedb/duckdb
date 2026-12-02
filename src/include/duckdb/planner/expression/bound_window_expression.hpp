@@ -161,7 +161,7 @@ public:
 	bool IsFoldable() const override {
 		return false;
 	}
-	bool IsVolatile() const override;
+	using Expression::IsVolatile;
 	bool CanThrow() const override;
 
 	string ToString() const override;
@@ -178,6 +178,9 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<Expression> Deserialize(Deserializer &deserializer);
+
+protected:
+	bool IsNodeVolatile() const override;
 
 private:
 	//! Remove LEAD/LAG offset/default

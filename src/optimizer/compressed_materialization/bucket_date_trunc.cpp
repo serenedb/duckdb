@@ -526,6 +526,7 @@ void CompressedMaterialization::BucketDateTruncGroups(unique_ptr<LogicalOperator
 		auto &alias = aliases[group.group_idx];
 		if (group.provider.IsValid()) {
 			removed[group.group_idx] = true;
+			removed_expressions = true;
 			for (auto &definition : alias.definitions) {
 				*definition = make_uniq<BoundConstantExpression>(Value((*definition)->GetReturnType()));
 				projection_changed = true;
@@ -653,8 +654,7 @@ void CompressedMaterialization::BucketDateTruncGroups(unique_ptr<LogicalOperator
 	for (idx_t col_idx = 0; col_idx < old_bindings.size(); col_idx++) {
 		replacer.replacement_bindings.emplace_back(old_bindings[col_idx], new_bindings[col_idx]);
 	}
-	replacer.stop_operator = op.get();
-	RebindAncestors(replacer);
+	ReplaceAbove(replacer, nullptr, *op);
 }
 
 } // namespace duckdb
