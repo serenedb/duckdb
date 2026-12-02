@@ -18,6 +18,7 @@ struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
 	vector<LogicalType> types;
 	JSONReaderOptions parsed_options;
+	idx_t file_size = 0;
 
 	shared_ptr<JsonSource> TakeBindSource() const {
 		lock_guard<mutex> guard(bind_source_lock);
@@ -137,6 +138,7 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	JSONScan::FinalizeBind(*result, names);
 	result->types = return_types;
 	if (!sampled_sources.empty() && sampled_sources[0]) {
+		result->file_size = sampled_sources[0]->FileSize();
 		result->SetBindSource(std::move(sampled_sources[0]));
 	}
 	return std::move(result);
@@ -333,11 +335,13 @@ static double ReadSingleJSONFileProgress(ClientContext &context, const FunctionD
 
 static unique_ptr<NodeStatistics> ReadSingleJSONFileCardinality(ClientContext &context, const FunctionData *bind_data) {
 	auto &json_data = bind_data->Cast<ReadSingleJSONFileData>();
-	idx_t per_file_cardinality = 42;
 	if (json_data.estimated_cardinality_per_file.IsValid()) {
-		per_file_cardinality = json_data.estimated_cardinality_per_file.GetIndex();
+		return make_uniq<NodeStatistics>(json_data.estimated_cardinality_per_file.GetIndex());
 	}
-	return make_uniq<NodeStatistics>(per_file_cardinality);
+	if (json_data.file_size) {
+		return EstimateRows(json_data.file_size, MaxValue<idx_t>(json_data.types.size(), 1) * 5);
+	}
+	return make_uniq<NodeStatistics>(42);
 }
 
 static virtual_column_map_t ReadSingleJSONFileGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
