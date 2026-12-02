@@ -97,8 +97,7 @@ public:
 	vector<uint8_t> pass_skips;
 	vector<JsonPathPredicate> walk;
 	vector<bool> walked;
-	unordered_map<string, idx_t> keys;
-	case_insensitive_map_t<idx_t> folded_keys;
+	JsonKeyMap keys;
 	vector<JsonDirectNode> nodes;
 	vector<idx_t> column_nodes;
 

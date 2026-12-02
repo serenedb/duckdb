@@ -32,6 +32,32 @@ struct JsonKeyHint {
 	uint8_t strength = 0;
 };
 
+enum class JsonKeyUse : uint8_t { TAKE, SKIP, UNKNOWN, DUPLICATE };
+
+class JsonKeyMap {
+public:
+	void Add(const string &name, idx_t column);
+	optional_ptr<const JsonKeyHint> Match(vector<JsonKeyHint> &hints, idx_t position, std::string_view key) const;
+	static JsonKeyUse Use(const JsonKeyHint &hint, uint8_t *found) {
+		if (hint.column == DConstants::INVALID_INDEX) {
+			return JsonKeyUse::UNKNOWN;
+		}
+		auto &strength = found[hint.column];
+		if (strength == hint.strength) {
+			return JsonKeyUse::DUPLICATE;
+		}
+		if (strength > hint.strength) {
+			return JsonKeyUse::SKIP;
+		}
+		strength = hint.strength;
+		return JsonKeyUse::TAKE;
+	}
+
+private:
+	unordered_map<string, idx_t> keys;
+	case_insensitive_map_t<idx_t> folded_keys;
+};
+
 struct JsonDirectNode {
 	JsonDirectKind kind = JsonDirectKind::TREE;
 	JsonDirectFast fast = JsonDirectFast::NONE;
@@ -39,8 +65,7 @@ struct JsonDirectNode {
 	vector<idx_t> children;
 	vector<idx_t> slots;
 	vector<idx_t> unprojected;
-	unordered_map<string, idx_t> keys;
-	case_insensitive_map_t<idx_t> folded_keys;
+	JsonKeyMap keys;
 	bool unknown_key_error = false;
 	idx_t child = DConstants::INVALID_INDEX;
 };
