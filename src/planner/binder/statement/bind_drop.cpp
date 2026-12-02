@@ -127,7 +127,6 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 			properties.RegisterDBRead(*catalog, context);
 		}
 		optional_ptr<CatalogEntry> entry;
-		bool hidden = false;
 		if (info.type == CatalogType::MACRO_ENTRY || info.type == CatalogType::TABLE_MACRO_ENTRY) {
 			// We also support "DROP MACRO" (instead of "DROP MACRO TABLE") for table macros
 			object.include_functions = info.is_routine || !info.is_procedure;
@@ -143,9 +142,7 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 			}
 		} else {
 			const EntryLookupInfo lookup(info.type, object.name);
-			auto found = entry_retriever.Find(AclMode::Drop, lookup, OnEntryNotFound::RETURN_NULL);
-			entry = found.entry;
-			hidden = found.hidden;
+			entry = entry_retriever.Find(AclMode::Drop, lookup, OnEntryNotFound::RETURN_NULL).entry;
 			if (catalog && catalog->Compatibility() == SqlCompatibility::POSTGRES &&
 			    Catalog::InRelationNamespace(info.type)) {
 				RequireRelationKind(entry_retriever, info.type, object.name, entry);
@@ -155,7 +152,7 @@ bool Binder::BindDrop(const DropInfo &info, ObjectReference &object, StatementPr
 			}
 		}
 		if (!entry) {
-			return !hidden;
+			return false;
 		}
 		if (entry->internal) {
 			throw CatalogException("Cannot drop internal catalog entry %s!", entry->name);
