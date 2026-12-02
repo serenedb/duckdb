@@ -16,7 +16,12 @@ SET parquet_prefetch_column_gap = 16384;
 statement ok
 SET cache_local_files = true;
 
+# small enough cache blocks that the lookups below leave separate ones in a column chunk
+statement ok
+SET external_file_cache_remote_min_block_size = 32768;
+
 # three row groups of 100000 rows, BIGINT pages of 512 rows, a dictionary-encoded payload with ~2500-row pages;
+# uncompressed, so that a file is larger than one request of the cache, which would otherwise fetch it whole;
 # two copies, so each sequence starts with an empty cache for its file
 statement ok
 CREATE TABLE data AS
@@ -25,10 +30,10 @@ CREATE TABLE data AS
 	FROM range(300000);
 
 statement ok
-COPY data TO '{TEST_DIR}/page_index_cache_on.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY data TO '{TEST_DIR}/page_index_cache_on.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, COMPRESSION uncompressed, WRITE_PAGE_INDEX true);
 
 statement ok
-COPY data TO '{TEST_DIR}/page_index_cache_off.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY data TO '{TEST_DIR}/page_index_cache_off.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, COMPRESSION uncompressed, WRITE_PAGE_INDEX true);
 
 statement ok
 CREATE MACRO bytes_read(f) AS (SELECT coalesce(sum(bytes), 0) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'READ' AND parse_filename(path) = f);
@@ -147,7 +152,7 @@ true	true	true	true
 # repeated lookups into one row group: once the cache holds several small page blocks of a column chunk, the chunk
 # is read whole, so the following lookups and the scan are served from the cache for that row group
 statement ok
-COPY data TO '{TEST_DIR}/page_index_cache_promo.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, WRITE_PAGE_INDEX true);
+COPY data TO '{TEST_DIR}/page_index_cache_promo.parquet' (ROW_GROUP_SIZE 100000, DATA_PAGE_SIZE_LIMIT 4096, COMPRESSION uncompressed, WRITE_PAGE_INDEX true);
 
 statement ok
 CALL enable_logging('FileSystem');

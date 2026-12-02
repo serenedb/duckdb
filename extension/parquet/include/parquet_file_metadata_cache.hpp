@@ -80,6 +80,8 @@ public:
 	ParquetCacheValidity IsValid(const OpenFileInfo &info, ClientContext &context) const;
 
 private:
+	//! The version of the file the metadata belongs to: another size is another one, whatever the validators say
+	idx_t file_size;
 	timestamp_t last_modified;
 	string version_tag;
 };

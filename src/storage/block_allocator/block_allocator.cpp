@@ -1705,10 +1705,10 @@ bool BlockAllocator::TryFlushDeallocated(const idx_t threshold, const idx_t memo
 	} while (!estimated_unflushed_memory.compare_exchange_weak(deallocated, 0, std::memory_order_relaxed));
 	// Allocator statistics can only defer the purge when the room next to the cached memory holds a threshold.
 	const auto room = memory_headroom - MinValue(memory_headroom, GetCachedMemory());
-	const auto mapped_memory = room >= threshold ? allocator.GetMappedMemory() : optional_idx();
-	if (mapped_memory.IsValid()) {
-		// Repeated frees of reused memory cannot retain more than the fallback allocator's mapped footprint.
-		const auto unflushed = MinValue(deallocated, mapped_memory.GetIndex());
+	const auto unpurged_memory = room >= threshold ? allocator.GetUnpurgedMemory() : optional_idx();
+	if (unpurged_memory.IsValid()) {
+		// Repeated frees of reused memory cannot retain more than what the fallback allocator has not purged yet.
+		const auto unflushed = MinValue(deallocated, unpurged_memory.GetIndex());
 		if (unflushed <= memory_headroom && GetCachedMemory() <= memory_headroom - unflushed) {
 			// Preserve the bound and any frees made while checking allocator statistics.
 			estimated_unflushed_memory.fetch_add(unflushed, std::memory_order_relaxed);

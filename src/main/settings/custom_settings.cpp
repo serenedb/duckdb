@@ -42,6 +42,7 @@
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/storage/object_cache.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -88,6 +89,11 @@ static idx_t ParseMemoryLimitOrPercentage(const string &input, BASE &&get_base) 
 		return NumericLimits<idx_t>::Maximum();
 	}
 	return LossyNumericCast<idx_t>(result);
+}
+
+static idx_t ParseSizeOrZero(const Value &input) {
+	const auto size = input.ToString();
+	return size == "0" ? 0 : DBConfig::ParseMemoryLimitOrMaximum(size);
 }
 
 } // namespace
@@ -357,17 +363,6 @@ Value AllowedPathsSetting::GetSetting(const ClientContext &context) {
 		allowed_paths.emplace_back(dir);
 	}
 	return Value::LIST(LogicalType::VARCHAR, std::move(allowed_paths));
-}
-
-//===----------------------------------------------------------------------===//
-// Buffer Manager Track Eviction Timestamps
-//===----------------------------------------------------------------------===//
-void BufferManagerTrackEvictionTimestampsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
-	// the buffer pool reads the setting once, when the database starts
-	if (info.db) {
-		throw InvalidInputException("Cannot change %s setting while database is running",
-		                            BufferManagerTrackEvictionTimestampsSetting::Name);
-	}
 }
 
 //===----------------------------------------------------------------------===//
@@ -709,6 +704,71 @@ void ExternalFileCacheRemoteMinBlockSizeSetting::OnSet(SettingCallbackInfo &info
 		throw InvalidInputException("%s setting cannot be NULL", ExternalFileCacheRemoteMinBlockSizeSetting::Name);
 	}
 	ValidateExternalFileCacheBlockSize(Name, input);
+	const auto bytes = input.GetValue<uint64_t>();
+	if (bytes < ExternalFileCache::MIN_BLOCK_SIZE || bytes > ExternalFileCache::MAX_BLOCK_SIZE) {
+		throw InvalidInputException("Invalid option for %s: block size must be between %llu and %llu bytes, got %llu",
+		                            string(Name), ExternalFileCache::MIN_BLOCK_SIZE, ExternalFileCache::MAX_BLOCK_SIZE,
+		                            bytes);
+	}
+}
+
+//===----------------------------------------------------------------------===//
+// External File Cache Min Memory
+//===----------------------------------------------------------------------===//
+void ExternalFileCacheMinMemorySetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
+	config.options.external_file_cache_min_memory = ParseSizeOrZero(input);
+	if (db) {
+		BufferManager::GetBufferManager(*db).GetBufferPool().SetExternalFileCacheMinMemory(
+		    config.options.external_file_cache_min_memory);
+	}
+}
+
+void ExternalFileCacheMinMemorySetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
+	config.options.external_file_cache_min_memory = DConstants::INVALID_INDEX;
+	if (db) {
+		BufferManager::GetBufferManager(*db).GetBufferPool().SetExternalFileCacheMinMemory(
+		    config.options.external_file_cache_min_memory);
+	}
+}
+
+Value ExternalFileCacheMinMemorySetting::GetSetting(const ClientContext &context) {
+	return Value(StringUtil::BytesToHumanReadableString(
+	    BufferManager::GetBufferManager(context).GetBufferPool().GetExternalFileCacheMinMemory()));
+}
+
+//===----------------------------------------------------------------------===//
+// External File Cache Spill Size
+//===----------------------------------------------------------------------===//
+static constexpr const char *MAX_TEMP_DIRECTORY_SIZE = "max_temp_directory_size";
+
+void ExternalFileCacheSpillSizeSetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", Name);
+	}
+	if (input == MAX_TEMP_DIRECTORY_SIZE) {
+		ResetGlobal(db, config);
+		return;
+	}
+	config.options.external_file_cache_spill_size = ParseSizeOrZero(input);
+}
+
+void ExternalFileCacheSpillSizeSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
+	config.options.external_file_cache_spill_size = DConstants::INVALID_INDEX;
+}
+
+Value ExternalFileCacheSpillSizeSetting::GetSetting(const ClientContext &context) {
+	auto size = DBConfig::GetConfig(context).options.external_file_cache_spill_size;
+	if (size == DConstants::INVALID_INDEX) {
+		const auto swap = BufferManager::GetBufferManager(context).GetMaxSwap();
+		if (!swap.IsValid()) {
+			return Value(MAX_TEMP_DIRECTORY_SIZE);
+		}
+		size = swap.GetIndex();
+	}
+	return Value(StringUtil::BytesToHumanReadableString(size));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1186,6 +1246,7 @@ void MaxMemorySetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	}
 	if (info.db) {
 		BufferManager::GetBufferManager(*info.db).SetMemoryLimit(maximum_memory);
+		info.db->GetObjectCache().FollowMemoryLimit(maximum_memory);
 	}
 	info.config.options.maximum_memory = maximum_memory;
 	input = Value(StringUtil::BytesToHumanReadableString(maximum_memory));

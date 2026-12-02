@@ -6,6 +6,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/process_util.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/block_copy_store.hpp"
 #include "duckdb/storage/buffer/temporary_file_information.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -59,10 +60,6 @@ static TemporaryBufferSize MinimumCompressedTemporaryBufferSize() {
 	return TemporaryBufferSize::S32K;
 }
 
-static TemporaryBufferSize MaximumCompressedTemporaryBufferSize() {
-	return TemporaryBufferSize::S224K;
-}
-
 //===--------------------------------------------------------------------===//
 // TemporaryFileIdentifier/TemporaryFileIndex
 //===--------------------------------------------------------------------===//
@@ -90,9 +87,9 @@ TemporaryFileIndex::TemporaryFileIndex() {
 }
 
 TemporaryFileIndex::TemporaryFileIndex(TemporaryFileIdentifier identifier_p, idx_t block_index_p,
-                                       idx_t block_header_size_p, FileBufferType buffer_type_p)
+                                       idx_t block_header_size_p, FileBufferType buffer_type_p, idx_t alloc_size_p)
     : identifier(identifier_p), block_index(block_index_p), block_header_size(block_header_size_p),
-      buffer_type(buffer_type_p) {
+      buffer_type(buffer_type_p), alloc_size(alloc_size_p) {
 }
 
 bool TemporaryFileIndex::IsValid() const {
@@ -211,7 +208,8 @@ TemporaryFileHandle::~TemporaryFileHandle() {
 TemporaryFileHandle::TemporaryFileLock::TemporaryFileLock(mutex &mutex) : lock(mutex) {
 }
 
-TemporaryFileIndex TemporaryFileHandle::TryGetBlockIndex(idx_t block_header_size, FileBufferType buffer_type) {
+TemporaryFileIndex TemporaryFileHandle::TryGetBlockIndex(idx_t block_header_size, FileBufferType buffer_type,
+                                                         idx_t alloc_size) {
 	TemporaryFileLock lock(file_lock);
 	if (index_manager.GetMaxIndex() >= max_allowed_index && !index_manager.HasFreeBlocks()) {
 		// file is at capacity
@@ -221,7 +219,7 @@ TemporaryFileIndex TemporaryFileHandle::TryGetBlockIndex(idx_t block_header_size
 	CreateFileIfNotExists(lock);
 	// fetch a new block index to write to
 	auto block_index = index_manager.GetNewBlockIndex(identifier.size);
-	return TemporaryFileIndex(identifier, block_index, block_header_size, buffer_type);
+	return TemporaryFileIndex(identifier, block_index, block_header_size, buffer_type, alloc_size);
 }
 
 FileHandle &TemporaryFileHandle::GetIOHandle(data_ptr_t buffer, const idx_t size, const idx_t offset) {
@@ -246,7 +244,7 @@ unique_ptr<FileBuffer> TemporaryFileHandle::ReadTemporaryBuffer(Context &context
 	AllocatedData compressed_buffer;
 	data_ptr_t read_buffer;
 	idx_t read_size;
-	bool is_uncompressed = identifier.size == TemporaryBufferSize::DEFAULT;
+	bool is_uncompressed = TemporaryBufferSizeToSize(identifier.size) == buffer->AllocSize();
 	if (is_uncompressed) {
 		// not compressed - read directly into buffer
 		read_buffer = buffer->InternalBuffer();
@@ -298,9 +296,8 @@ unique_ptr<FileBuffer> TemporaryFileHandle::ReadTemporaryBuffer(Context &context
 
 void TemporaryFileHandle::WriteTemporaryBuffer(Context &context, FileBuffer &buffer, const idx_t block_index,
                                                AllocatedData &compressed_buffer) {
-	// We group DEFAULT_BLOCK_ALLOC_SIZE blocks into the same file.
-	D_ASSERT(buffer.AllocSize() == BufferManager::GetBufferManager(db).GetBlockAllocSize());
-	bool is_uncompressed = identifier.size == TemporaryBufferSize::DEFAULT;
+	D_ASSERT(TemporaryFileManager::FitsGroupedFiles(buffer));
+	bool is_uncompressed = TemporaryBufferSizeToSize(identifier.size) == buffer.AllocSize();
 	data_ptr_t write_buffer;
 	idx_t write_size;
 	if (is_uncompressed) {
@@ -317,8 +314,16 @@ void TemporaryFileHandle::WriteTemporaryBuffer(Context &context, FileBuffer &buf
 		uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 		EncryptionEngine::EncryptTemporaryBuffer(db, write_buffer, write_size, encryption_metadata);
 
-		handle->Write(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, write_position);
-		handle->Write(context, write_buffer, write_size, write_position + DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE);
+		try {
+			handle->Write(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, write_position);
+			handle->Write(context, write_buffer, write_size, write_position + DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE);
+		} catch (...) {
+			if (is_uncompressed) {
+				// the buffer was encrypted in place, and the block stays loaded with it
+				EncryptionEngine::DecryptTemporaryBuffer(db, write_buffer, write_size, encryption_metadata);
+			}
+			throw;
+		}
 	} else {
 		GetIOHandle(write_buffer, write_size, write_position).Write(context, write_buffer, write_size, write_position);
 	}
@@ -535,9 +540,13 @@ TemporaryFileManager::~TemporaryFileManager() {
 TemporaryFileManager::TemporaryFileManagerLock::TemporaryFileManagerLock(mutex &mutex) : lock(mutex) {
 }
 
+bool TemporaryFileManager::FitsGroupedFiles(const FileBuffer &buffer) {
+	const auto size = buffer.AllocSize();
+	return size != 0 && size <= DEFAULT_BLOCK_ALLOC_SIZE && size % TEMPORARY_BUFFER_SIZE_GRANULARITY == 0;
+}
+
 idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t block_id, FileBuffer &buffer) {
-	// We group DEFAULT_BLOCK_ALLOC_SIZE blocks into the same file.
-	D_ASSERT(buffer.AllocSize() == BufferManager::GetBufferManager(db).GetBlockAllocSize());
+	D_ASSERT(FitsGroupedFiles(buffer));
 
 	auto header_size = buffer.GetHeaderSize();
 	auto buffer_type = buffer.GetBufferType();
@@ -555,7 +564,7 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 		// first check if we can write to an open existing file
 		for (auto &entry : files.GetMapForSize(compression_result.size)) {
 			auto &temp_file = entry.second;
-			index = temp_file->TryGetBlockIndex(header_size, buffer_type);
+			index = temp_file->TryGetBlockIndex(header_size, buffer_type, buffer.AllocSize());
 			if (index.IsValid()) {
 				handle = entry.second.get();
 				break;
@@ -567,7 +576,7 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 			const TemporaryFileIdentifier identifier(db, size, index_managers[size].GetNewBlockIndex(size),
 			                                         IsEncrypted());
 			auto &new_file = files.CreateFile(identifier);
-			index = new_file.TryGetBlockIndex(header_size, buffer_type);
+			index = new_file.TryGetBlockIndex(header_size, buffer_type, buffer.AllocSize());
 			handle = &new_file;
 		}
 		D_ASSERT(used_blocks.find(block_id) == used_blocks.end());
@@ -592,14 +601,15 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 TemporaryFileManager::CompressionResult
 TemporaryFileManager::CompressBuffer(TemporaryFileCompressionAdaptivity &compression_adaptivity, FileBuffer &buffer,
                                      AllocatedData &compressed_buffer) {
+	const auto uncompressed = SizeToTemporaryBufferSize(buffer.AllocSize());
 	if (buffer.AllocSize() <= TemporaryBufferSizeToSize(MinimumCompressedTemporaryBufferSize())) {
 		// Buffer size is less or equal to the minimum compressed size - no point compressing
-		return {TemporaryBufferSize::DEFAULT, TemporaryCompressionLevel::UNCOMPRESSED};
+		return {uncompressed, TemporaryCompressionLevel::UNCOMPRESSED};
 	}
 
 	const auto level = compression_adaptivity.GetCompressionLevel();
 	if (level == TemporaryCompressionLevel::UNCOMPRESSED) {
-		return {TemporaryBufferSize::DEFAULT, TemporaryCompressionLevel::UNCOMPRESSED};
+		return {uncompressed, TemporaryCompressionLevel::UNCOMPRESSED};
 	}
 
 	const auto compression_level = static_cast<int>(level);
@@ -613,8 +623,8 @@ TemporaryFileManager::CompressBuffer(TemporaryFileCompressionAdaptivity &compres
 	Store<idx_t>(zstd_size, compressed_ptr);
 	const auto compressed_size = sizeof(idx_t) + zstd_size;
 
-	if (compressed_size > TemporaryBufferSizeToSize(MaximumCompressedTemporaryBufferSize())) {
-		return {TemporaryBufferSize::DEFAULT, level}; // Use default size if compression ratio is bad
+	if (compressed_size + TEMPORARY_BUFFER_SIZE_GRANULARITY > buffer.AllocSize()) {
+		return {uncompressed, level}; // Store it uncompressed if compression saves no size class
 	}
 
 	return {RoundUpSizeToTemporaryBufferSize(compressed_size), level};
@@ -670,23 +680,37 @@ To get usage information of the temp_directory, use 'CALL duckdb_temporary_files
 }
 
 void TemporaryFileManager::IncreaseSizeOnDisk(idx_t bytes) {
-	auto current_size_on_disk = size_on_disk.load();
-	do {
-		if (current_size_on_disk + bytes > max_swap_space) {
-			auto used = StringUtil::BytesToHumanReadableString(current_size_on_disk);
-			auto max = StringUtil::BytesToHumanReadableString(max_swap_space);
-			auto data_size = StringUtil::BytesToHumanReadableString(bytes);
-			throw OutOfMemoryException(R"(failed to offload data block of size %s (%s/%s used).
+	while (!TryReserveSizeOnDisk(bytes)) {
+		if (copies && copies->MakeRoom(bytes)) {
+			continue;
+		}
+		auto used = StringUtil::BytesToHumanReadableString(GetTotalUsedSpaceInBytes());
+		auto max = StringUtil::BytesToHumanReadableString(max_swap_space);
+		auto data_size = StringUtil::BytesToHumanReadableString(bytes);
+		throw OutOfMemoryException(R"(failed to offload data block of size %s (%s/%s used).
 This limit was set by the 'max_temp_directory_size' setting.
 By default, this setting utilizes the available disk space on the drive where the 'temp_directory' is located.
 You can adjust this setting, by using (for example) PRAGMA max_temp_directory_size='10GiB')",
-			                           data_size, used, max);
+		                           data_size, used, max);
+	}
+}
+
+bool TemporaryFileManager::TryReserveSizeOnDisk(idx_t bytes) {
+	auto current_size_on_disk = size_on_disk.load();
+	do {
+		if (current_size_on_disk + bytes > max_swap_space) {
+			return false;
 		}
 	} while (!size_on_disk.compare_exchange_weak(current_size_on_disk, current_size_on_disk + bytes));
+	return true;
 }
 
 void TemporaryFileManager::DecreaseSizeOnDisk(idx_t bytes) {
 	size_on_disk -= bytes;
+}
+
+void TemporaryFileManager::SetCopies(optional_ptr<BlockCopyStore> copies_p) {
+	copies = copies_p;
 }
 
 bool TemporaryFileManager::IsEncrypted() const {
@@ -695,7 +719,7 @@ bool TemporaryFileManager::IsEncrypted() const {
 
 unique_ptr<FileBuffer> TemporaryFileManager::ReadTemporaryBuffer(Context &context, block_id_t id,
                                                                  unique_ptr<FileBuffer> reusable_buffer,
-                                                                 idx_t *eviction_size) {
+                                                                 idx_t *eviction_size, bool keep) {
 	TemporaryFileIndex index;
 	optional_ptr<TemporaryFileHandle> handle;
 	{
@@ -711,11 +735,10 @@ unique_ptr<FileBuffer> TemporaryFileManager::ReadTemporaryBuffer(Context &contex
 
 	auto &buffer_manager = BufferManager::GetBufferManager(db);
 	auto block_header_size = index.block_header_size.GetIndex();
-	auto buffer =
-	    buffer_manager.ConstructManagedBuffer(buffer_manager.GetBlockAllocSize() - block_header_size, block_header_size,
-	                                          std::move(reusable_buffer), index.buffer_type);
+	auto buffer = buffer_manager.ConstructManagedBuffer(index.alloc_size - block_header_size, block_header_size,
+	                                                    std::move(reusable_buffer), index.buffer_type);
 	buffer = handle->ReadTemporaryBuffer(context, index, std::move(buffer));
-	{
+	if (!keep) {
 		// remove the block (and potentially erase the temp file)
 		TemporaryFileManagerLock lock(manager_lock);
 		EraseUsedBlock(lock, id, *handle, index);
@@ -868,6 +891,8 @@ TemporaryDirectoryHandle::TemporaryDirectoryHandle(DatabaseInstance &db, string 
 	}
 	temp_file = make_uniq<TemporaryFileManager>(db, temp_directory, size_on_disk, file_prefix);
 	temp_file->SetMaxSwapSpace(max_swap_space);
+	copies = make_uniq<BlockCopyStore>(db, temp_directory, *temp_file, file_prefix);
+	temp_file->SetCopies(copies.get());
 }
 
 void TemporaryDirectoryHandle::ClaimOwner() {
@@ -935,6 +960,9 @@ void TemporaryDirectoryHandle::SweepAbandonedInstances() {
 }
 
 TemporaryDirectoryHandle::~TemporaryDirectoryHandle() {
+	// the copies that have a name stay for a later database; their count of the disk space goes first
+	temp_file->SetCopies(nullptr);
+	copies.reset();
 	// first release any temporary files
 	temp_file.reset();
 	// Nothing here may throw - this is a destructor - but it reaches RemoveFile, which does: Windows
@@ -968,6 +996,30 @@ void TemporaryDirectoryHandle::CleanupTemporaryDirectory() {
 
 TemporaryFileManager &TemporaryDirectoryHandle::GetTempFile() const {
 	return *temp_file;
+}
+
+BlockCopyStore &TemporaryDirectoryHandle::GetCopies() const {
+	return *copies;
+}
+
+void TemporaryDirectoryHandle::RemoveLeftovers(DatabaseInstance &db, const string &directory, bool keep_copies) {
+	auto &fs = FileSystem::GetFileSystem(db);
+	if (!fs.DirectoryExists(directory)) {
+		return;
+	}
+	const auto name_prefix = TemporaryFileNamePrefix(db);
+	vector<string> leftovers;
+	fs.ListFiles(directory, [&](const string &name, bool is_dir) {
+		TemporaryFileOwner found;
+		if (!is_dir && TryParseTemporaryFileOwner(name_prefix, name, found)) {
+			leftovers.push_back(fs.JoinPath(directory, name));
+		}
+	});
+	fs.RemoveFiles(leftovers);
+	const auto copy_directory = fs.JoinPath(directory, BlockCopyStore::DIRECTORY);
+	if (!keep_copies && fs.DirectoryExists(copy_directory)) {
+		fs.RemoveDirectory(copy_directory);
+	}
 }
 
 } // namespace duckdb

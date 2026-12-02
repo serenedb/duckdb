@@ -2,6 +2,7 @@
 #include "catch.hpp"
 #include "bound_file_system.hpp"
 #include "caching_test_utils.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
@@ -94,6 +96,18 @@ public:
 	void Clear() {
 		const annotated_lock_guard<annotated_mutex> lock(read_calls_mutex);
 		read_calls.clear();
+	}
+
+	//! The reads made so far as (location, size), sorted by location; clears them
+	vector<pair<idx_t, idx_t>> TakeReads() {
+		const annotated_lock_guard<annotated_mutex> lock(read_calls_mutex);
+		vector<pair<idx_t, idx_t>> result;
+		for (const auto &call : read_calls) {
+			result.emplace_back(call.location, call.size);
+		}
+		read_calls.clear();
+		std::sort(result.begin(), result.end());
+		return result;
 	}
 
 	size_t GetReadCount(const string &path, idx_t location, idx_t size) const {
@@ -190,9 +204,9 @@ public:
 //===----------------------------------------------------------------------===//
 
 TEST_CASE("CachingFileSystemWrapper write operations not allowed", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
 	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, db_instance, CachingMode::ALWAYS_CACHE);
@@ -236,9 +250,9 @@ TEST_CASE("CachingFileSystemWrapper write operations not allowed", "[file_system
 }
 
 TEST_CASE("CachingFileSystemWrapper caches reads", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	auto tracking_fs_ptr = tracking_fs.get();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
@@ -321,9 +335,9 @@ TEST_CASE("CachingFileSystemWrapper caches reads", "[file_system][caching]") {
 }
 
 TEST_CASE("CachingFileSystemWrapper sequential reads", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	auto tracking_fs_ptr = tracking_fs.get();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
@@ -352,10 +366,70 @@ TEST_CASE("CachingFileSystemWrapper sequential reads", "[file_system][caching]")
 	}
 }
 
+TEST_CASE("CachingFileSystemWrapper reads in order read ahead in growing windows", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
+	DuckDB db = MakeCacheLocalFilesDB();
+	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
+	auto caching_wrapper =
+	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, *db.instance, CachingMode::ALWAYS_CACHE);
+
+	const idx_t BLOCK = ExternalFileCache::DEFAULT_BLOCK_SIZE;
+	const idx_t FILE_SIZE = 64 * BLOCK + 50;
+	string content(FILE_SIZE, '\0');
+	for (idx_t i = 0; i < FILE_SIZE; i++) {
+		content[i] = static_cast<char>('A' + (i * 7) % 26);
+	}
+	TestFileGuard test_file("test_caching_in_order.bin", content);
+	OpenFileInfo file_info(test_file.GetPath());
+	file_info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+
+	auto handle = caching_wrapper->OpenFile(CfsTestContext(), file_info, FileFlags::FILE_FLAGS_READ);
+	string read(FILE_SIZE, '\0');
+	for (idx_t offset = 0; offset < FILE_SIZE;) {
+		offset += NumericCast<idx_t>(handle->Read(&read[offset], 32 * 1024));
+	}
+	REQUIRE(read == content);
+	REQUIRE(tracking_fs->TakeReads() == vector<pair<idx_t, idx_t>> {{0, BLOCK},
+	                                                                {BLOCK, 2 * BLOCK},
+	                                                                {3 * BLOCK, 4 * BLOCK},
+	                                                                {7 * BLOCK, 8 * BLOCK},
+	                                                                {15 * BLOCK, 16 * BLOCK},
+	                                                                {31 * BLOCK, 32 * BLOCK},
+	                                                                {63 * BLOCK, BLOCK + 50}});
+}
+
+TEST_CASE("CachingFileSystemWrapper read elsewhere starts the read-ahead window over", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
+	DuckDB db = MakeCacheLocalFilesDB();
+	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
+	auto caching_wrapper =
+	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, *db.instance, CachingMode::ALWAYS_CACHE);
+
+	const idx_t BLOCK = ExternalFileCache::DEFAULT_BLOCK_SIZE;
+	const idx_t STEP = 32 * 1024;
+	TestFileGuard test_file("test_caching_in_order_restart.bin", string(64 * BLOCK, 'x'));
+	OpenFileInfo file_info(test_file.GetPath());
+	file_info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	file_info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+
+	auto handle = caching_wrapper->OpenFile(CfsTestContext(), file_info, FileFlags::FILE_FLAGS_READ);
+	string buffer(STEP, '\0');
+	handle->Read(CfsTestContext(), &buffer[0], STEP, 0);
+	handle->Read(CfsTestContext(), &buffer[0], STEP, STEP);
+	handle->Read(CfsTestContext(), &buffer[0], STEP, BLOCK);
+	handle->Read(CfsTestContext(), &buffer[0], STEP, 32 * BLOCK);
+	handle->Read(CfsTestContext(), &buffer[0], STEP, 32 * BLOCK + STEP);
+	handle->Read(CfsTestContext(), &buffer[0], STEP, 33 * BLOCK);
+	REQUIRE(buffer == string(STEP, 'x'));
+	REQUIRE(tracking_fs->TakeReads() ==
+	        vector<pair<idx_t, idx_t>> {{0, BLOCK}, {BLOCK, 2 * BLOCK}, {32 * BLOCK, BLOCK}, {33 * BLOCK, 2 * BLOCK}});
+}
+
 TEST_CASE("CachingFileSystemWrapper seek operations", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
 	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, db_instance, CachingMode::ALWAYS_CACHE);
@@ -433,9 +507,9 @@ TEST_CASE("CachingFileSystemWrapper seek operations", "[file_system][caching]") 
 }
 
 TEST_CASE("CachingFileSystemWrapper list operations", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
 	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, db_instance, CachingMode::ALWAYS_CACHE);
@@ -473,6 +547,17 @@ TEST_CASE("CachingFileSystemWrapper list operations", "[file_system][caching]") 
 		REQUIRE(actual_files[idx] == expected_files[idx]);
 	}
 
+	vector<string> listed;
+	ListFilesOptions strict;
+	strict.strict = true;
+	BaseFileSystem &wrapper = *caching_wrapper;
+	REQUIRE(wrapper.ListFiles(
+	    CfsTestContext(), test_dir, [&listed](OpenFileInfo &info) { listed.push_back(info.path); }, strict));
+	std::sort(listed.begin(), listed.end());
+	REQUIRE(listed == expected_files);
+	caching_wrapper->SyncFiles(CfsTestContext(), {file_paths[0]});
+	caching_wrapper->SyncDirectory(CfsTestContext(), test_dir);
+
 	for (const auto &file_path : file_paths) {
 		local_fs.TryRemoveFile(file_path);
 	}
@@ -480,9 +565,9 @@ TEST_CASE("CachingFileSystemWrapper list operations", "[file_system][caching]") 
 }
 
 TEST_CASE("CachingFileSystemWrapper read with parallel accesses", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
 	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, db_instance, CachingMode::ALWAYS_CACHE);
@@ -545,7 +630,7 @@ TEST_CASE("Open file in opener filesystem cache modes", "[file_system][caching]"
 
 	// Shared variable both all caching modes.
 	string buffer(TEST_BUFFER_SIZE, '\0');
-	const auto &external_file_cache = db_instance.GetExternalFileCache();
+	auto &external_file_cache = db_instance.GetExternalFileCache();
 
 	auto run_case = [&](CachingMode mode) {
 		FileOpenFlags flags {FileFlags::FILE_FLAGS_READ};
@@ -628,9 +713,9 @@ TEST_CASE("Request over-sized range read", "[file_system][caching]") {
 }
 
 TEST_CASE("CachingFileSystemWrapper concurrent reads same block", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	auto tracking_fs_ptr = tracking_fs.get();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
@@ -675,9 +760,9 @@ TEST_CASE("CachingFileSystemWrapper concurrent reads same block", "[file_system]
 }
 
 TEST_CASE("CachingFileSystemWrapper IO error propagates to waiters", "[file_system][caching]") {
+	auto failing_fs = make_uniq<FailingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto failing_fs = make_uniq<FailingFileSystem>();
 	auto failing_fs_ptr = failing_fs.get();
 	BoundFileSystem caching_wrapper_bound(*failing_fs, CfsTestContext());
 	auto caching_wrapper =
@@ -720,9 +805,9 @@ TEST_CASE("CachingFileSystemWrapper IO error propagates to waiters", "[file_syst
 }
 
 TEST_CASE("CachingFileSystemWrapper transient IO error recovery", "[file_system][caching]") {
+	auto failing_fs = make_uniq<FailingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto failing_fs = make_uniq<FailingFileSystem>();
 	auto failing_fs_ptr = failing_fs.get();
 	BoundFileSystem caching_wrapper_bound(*failing_fs, CfsTestContext());
 	auto caching_wrapper =
@@ -754,9 +839,9 @@ TEST_CASE("CachingFileSystemWrapper transient IO error recovery", "[file_system]
 }
 
 TEST_CASE("CachingFileSystemWrapper zero-byte read", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	BoundFileSystem caching_wrapper_bound(*tracking_fs, CfsTestContext());
 	auto caching_wrapper =
 	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, db_instance, CachingMode::ALWAYS_CACHE);
@@ -776,9 +861,9 @@ TEST_CASE("CachingFileSystemWrapper zero-byte read", "[file_system][caching]") {
 }
 
 TEST_CASE("CachingFileSystemWrapper does not overflow on ninfinity last_modified", "[file_system][caching]") {
+	auto no_meta_fs = make_uniq<NoMetadataFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto no_meta_fs = make_uniq<NoMetadataFileSystem>();
 	BoundFileSystem caching_wrapper_bound(*no_meta_fs, CfsTestContext());
 	auto caching_wrapper =
 	    make_shared_ptr<CachingFileSystemWrapper>(caching_wrapper_bound, db_instance, CachingMode::ALWAYS_CACHE);
@@ -810,38 +895,32 @@ TEST_CASE("Uncached read buffer reuse preserves pins and exact read ranges",
 	TestFileGuard test_file("uncached_read_reuse.bin", content);
 	auto handle = cfs.OpenFile(*con->context, OpenFileInfo(test_file.GetPath()), FileFlags::FILE_FLAGS_READ);
 
+	const auto initial_memory = manager.GetUsedMemory();
 	auto first = handle->Read(size, 0);
-	auto block = first.GetHandles()[0].handle.GetBlockHandle();
-	auto pin = manager.Pin(block);
-	first = FileBufferHandleGroup();
 	auto second = handle->Read(size, size);
-	REQUIRE(second.Ptr() != pin.Ptr());
-	REQUIRE(memcmp(pin.Ptr(), content.data(), size) == 0);
-	REQUIRE(memcmp(second.Ptr(), content.data() + size, size) == 0);
-	pin.Destroy();
+	REQUIRE(second.GetHandles()[0].Ptr() != first.GetHandles()[0].Ptr());
+	REQUIRE(memcmp(first.GetHandles()[0].Ptr(), content.data(), size) == 0);
+	REQUIRE(memcmp(second.GetHandles()[0].Ptr(), content.data() + size, size) == 0);
+	first = FileBufferHandleGroup();
 	auto third = handle->Read(size - 1, size);
-	REQUIRE(third.GetHandles()[0].length == size - 1);
-	REQUIRE(third.GetHandles()[0].handle.GetBlockHandle() != block);
-	REQUIRE(memcmp(third.Ptr(), content.data() + size, size - 1) == 0);
+	REQUIRE(third.GetHandles()[0].Size() == size - 1);
+	REQUIRE(third.GetHandles()[0].Ptr() != second.GetHandles()[0].Ptr());
+	REQUIRE(memcmp(second.GetHandles()[0].Ptr(), content.data() + size, size) == 0);
+	REQUIRE(memcmp(third.GetHandles()[0].Ptr(), content.data() + size, size - 1) == 0);
 	REQUIRE(file_system.GetReadCount(test_file.GetPath(), 0, size) == 1);
 	REQUIRE(file_system.GetReadCount(test_file.GetPath(), size, size) == 1);
 	REQUIRE(file_system.GetReadCount(test_file.GetPath(), size, size - 1) == 1);
 
+	// a buffer goes with its last pin
 	third = FileBufferHandleGroup();
 	second = FileBufferHandleGroup();
-	manager.SetMemoryLimit(256 * 1024);
-	REQUIRE(block->GetMemory().IsUnloaded());
+	REQUIRE(manager.GetUsedMemory() == initial_memory);
 	manager.SetMemoryLimit(64 * 1024 * 1024);
 	auto fourth = handle->Read(size, 0);
-	REQUIRE(memcmp(fourth.Ptr(), content.data(), size) == 0);
-	weak_ptr<BlockHandle> retained = fourth.GetHandles()[0].handle.GetBlockHandle();
+	REQUIRE(memcmp(fourth.GetHandles()[0].Ptr(), content.data(), size) == 0);
+	REQUIRE(manager.GetUsedMemory() > initial_memory);
 	fourth = FileBufferHandleGroup();
-	REQUIRE(retained.expired());
-	REQUIRE_NO_FAIL(con->Query("SELECT 1"));
-	REQUIRE(retained.expired());
-	handle.reset();
-	con.reset();
-	REQUIRE(retained.expired());
+	REQUIRE(manager.GetUsedMemory() == initial_memory);
 }
 
 #ifndef DUCKDB_NO_THREADS
@@ -868,7 +947,7 @@ TEST_CASE("Concurrent uncached reads keep their buffers until the last consumer"
 					const auto offset = (i + iteration) % 8 * size;
 					auto group = handle->Read(size, offset);
 					std::this_thread::yield();
-					if (memcmp(group.Ptr(), content.data() + offset, size) != 0) {
+					if (memcmp(group.GetHandles()[0].Ptr(), content.data() + offset, size) != 0) {
 						correct = false;
 					}
 				}
@@ -915,8 +994,8 @@ TEST_CASE("Uncached reads fit alongside other pinned buffers", "[caching][read_b
 	}
 	for (auto &group : groups) {
 		REQUIRE(group.GetHandles().size() == 1);
-		REQUIRE(group.GetHandles()[0].length == size);
-		REQUIRE(memcmp(group.Ptr(), content.data(), size) == 0);
+		REQUIRE(group.GetHandles()[0].Size() == size);
+		REQUIRE(memcmp(group.GetHandles()[0].Ptr(), content.data(), size) == 0);
 	}
 }
 
@@ -948,18 +1027,18 @@ TEST_CASE("Uncached read rounding leaves headroom for concurrent readers", "[cac
 	const auto initial_memory = manager.GetUsedMemory();
 	auto group = handle->Read(size, 0);
 	REQUIRE(group.GetHandles().size() == 1);
-	REQUIRE(group.GetHandles()[0].handle.GetBlockHandle()->GetMemory().GetMemoryUsage() == expected_capacity);
+	REQUIRE(group.GetHandles()[0].GetFileBuffer()->AllocSize() == expected_capacity);
 	REQUIRE(manager.GetUsedMemory() == initial_memory + expected_capacity);
-	REQUIRE(group.GetHandles()[0].length == size);
-	REQUIRE(memcmp(group.Ptr(), content.data(), size) == 0);
+	REQUIRE(group.GetHandles()[0].Size() == size);
+	REQUIRE(memcmp(group.GetHandles()[0].Ptr(), content.data(), size) == 0);
 }
 
 TEST_CASE("CachingFileHandle Read returns correct FileBufferHandleGroup", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 
-	const idx_t BLOCK_SIZE = db_instance.GetExternalFileCache().GetCacheMaxBlockSize(TestDirectoryPath());
+	const idx_t BLOCK_SIZE = ExternalFileCache::DEFAULT_BLOCK_SIZE;
 	const idx_t EXTRA = 100;
 	const idx_t FILE_SIZE = BLOCK_SIZE + EXTRA;
 
@@ -984,10 +1063,10 @@ TEST_CASE("CachingFileHandle Read returns correct FileBufferHandleGroup", "[file
 		auto group = handle->Read(FILE_SIZE, 0);
 		auto &handles = group.GetHandles();
 		REQUIRE(handles.size() == 2);
-		REQUIRE(handles[0].start_offset == 0);
-		REQUIRE(handles[0].length == BLOCK_SIZE);
-		REQUIRE(handles[1].start_offset == 0);
-		REQUIRE(handles[1].length == EXTRA);
+		REQUIRE(memcmp(handles[0].Ptr(), content.data(), BLOCK_SIZE) == 0);
+		REQUIRE(handles[0].Size() == BLOCK_SIZE);
+		REQUIRE(memcmp(handles[1].Ptr(), content.data() + BLOCK_SIZE, EXTRA) == 0);
+		REQUIRE(handles[1].Size() == EXTRA);
 
 		string result(FILE_SIZE, '\0');
 		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), FILE_SIZE);
@@ -1014,10 +1093,10 @@ TEST_CASE("CachingFileHandle Read returns correct FileBufferHandleGroup", "[file
 		auto group = handle->Read(read_size, read_offset);
 		auto &handles = group.GetHandles();
 		REQUIRE(handles.size() == 2);
-		REQUIRE(handles[0].start_offset == BLOCK_SIZE - 200);
-		REQUIRE(handles[0].length == 200);
-		REQUIRE(handles[1].start_offset == 0);
-		REQUIRE(handles[1].length == 50);
+		REQUIRE(memcmp(handles[0].Ptr(), content.data() + read_offset, 200) == 0);
+		REQUIRE(handles[0].Size() == 200);
+		REQUIRE(memcmp(handles[1].Ptr(), content.data() + BLOCK_SIZE, 50) == 0);
+		REQUIRE(handles[1].Size() == 50);
 
 		string result(read_size, '\0');
 		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), read_size);
@@ -1030,8 +1109,8 @@ TEST_CASE("CachingFileHandle Read returns correct FileBufferHandleGroup", "[file
 		auto group = handle->Read(read_size, read_offset);
 		auto &handles = group.GetHandles();
 		REQUIRE(handles.size() == 1);
-		REQUIRE(handles[0].start_offset == 10);
-		REQUIRE(handles[0].length == 50);
+		REQUIRE(memcmp(handles[0].Ptr(), content.data() + read_offset, 50) == 0);
+		REQUIRE(handles[0].Size() == 50);
 
 		string result(read_size, '\0');
 		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), read_size);
@@ -1042,15 +1121,15 @@ TEST_CASE("CachingFileHandle Read returns correct FileBufferHandleGroup", "[file
 		auto group = handle->Read(100, 0);
 		auto &handles = group.GetHandles();
 		REQUIRE(handles.size() == 1);
-		REQUIRE(handles[0].start_offset == 0);
-		REQUIRE(handles[0].length == 100);
+		REQUIRE(memcmp(handles[0].Ptr(), content.data(), 100) == 0);
+		REQUIRE(handles[0].Size() == 100);
 	}
 }
 
 TEST_CASE("CachingFileHandle EOF read behavior", "[file_system][caching]") {
+	auto tracking_fs = make_uniq<TrackingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto tracking_fs = make_uniq<TrackingFileSystem>();
 
 	const string content = "Hello, this is test content for EOF behavior.";
 	TestFileGuard test_file("test_eof_behavior.bin", content);
@@ -1071,7 +1150,7 @@ TEST_CASE("CachingFileHandle EOF read behavior", "[file_system][caching]") {
 		auto group = handle->Read(100, content.size() - 10);
 		auto &handles = group.GetHandles();
 		REQUIRE(handles.size() == 1);
-		REQUIRE(handles[0].length == 10);
+		REQUIRE(handles[0].Size() == 10);
 
 		string result(10, '\0');
 		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), 10);
@@ -1092,12 +1171,12 @@ TEST_CASE("CachingFileHandle EOF read behavior", "[file_system][caching]") {
 }
 
 TEST_CASE("Fully cached reads reuse metadata without opening the file", "[file_system][caching]") {
+	auto counting_fs = make_uniq<CountingFileSystem>();
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
-	auto counting_fs = make_uniq<CountingFileSystem>();
 	auto *counting_fs_ptr = counting_fs.get();
 
-	const idx_t BLOCK_SIZE = db_instance.GetExternalFileCache().GetCacheMaxBlockSize(TestDirectoryPath());
+	const idx_t BLOCK_SIZE = ExternalFileCache::DEFAULT_BLOCK_SIZE;
 	const idx_t FILE_SIZE = BLOCK_SIZE;
 
 	string content(FILE_SIZE, 'X');
@@ -1107,10 +1186,10 @@ TEST_CASE("Fully cached reads reuse metadata without opening the file", "[file_s
 
 	CachingFileSystem cfs(cfs_bound, db_instance);
 
-	auto make_file_info = [&]() {
+	auto make_file_info = [&](bool validate = false) {
 		OpenFileInfo info(test_file.GetPath());
 		info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-		info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+		info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(validate);
 		return info;
 	};
 
@@ -1128,112 +1207,87 @@ TEST_CASE("Fully cached reads reuse metadata without opening the file", "[file_s
 	{
 		auto handle = cfs.OpenFile(CfsTestContext(), make_file_info(), FileFlags::FILE_FLAGS_READ);
 		REQUIRE(counting_fs_ptr->GetOpenCount() == 1);
-		auto expected = content;
-		SECTION("current generation") {
+		idx_t opens = 1;
+		SECTION("the version of the file that the cache holds") {
 		}
-		SECTION("replacement generation populated by another handle") {
+		SECTION("a file the cache forgot is opened by the first read of it") {
 			auto &cache = db_instance.GetExternalFileCache();
 			cache.SetEnabled(false);
 			cache.SetEnabled(true);
-			expected = string(FILE_SIZE + 128, 'Y');
-			{
-				auto writer = TestLocalFileSystem().OpenFile(
-				    test_file.GetPath(), FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-				writer->Write(CfsTestContext(), &expected[0], expected.size(), 0);
-			}
-			auto replacement = cfs.OpenFile(CfsTestContext(), make_file_info(), FileFlags::FILE_FLAGS_READ);
-			auto populated = replacement->Read(expected.size(), 0);
-			REQUIRE(populated.GetHandles().size() == 2);
-			REQUIRE(counting_fs_ptr->GetOpenCount() == 2);
+			opens = 2;
 		}
-		SECTION("a failed generation refresh is retried before publishing metadata") {
-			auto &cache = db_instance.GetExternalFileCache();
-			cache.SetEnabled(false);
-			cache.SetEnabled(true);
+		SECTION("a failed metadata fetch fails only its own open") {
 			counting_fs_ptr->fail_next_stats = true;
-			REQUIRE_THROWS(handle->GetFileSize());
-			REQUIRE(handle->GetFileSize() == FILE_SIZE);
-			REQUIRE(counting_fs_ptr->GetOpenCount() == 3);
+			REQUIRE_THROWS(cfs.OpenFile(CfsTestContext(), make_file_info(true), FileFlags::FILE_FLAGS_READ));
+			auto validated = cfs.OpenFile(CfsTestContext(), make_file_info(true), FileFlags::FILE_FLAGS_READ);
+			REQUIRE(validated->GetFileSize() == FILE_SIZE);
+			opens = 3;
+			REQUIRE(counting_fs_ptr->GetOpenCount() == opens);
 		}
-		SECTION("failed metadata fetch does not publish an underlying handle") {
-			counting_fs_ptr->fail_next_stats = true;
-			REQUIRE_THROWS(handle->GetFileHandle());
-			REQUIRE(handle->GetFileHandle());
-			REQUIRE(counting_fs_ptr->GetOpenCount() == 3);
-		}
-		const auto opens = counting_fs_ptr->GetOpenCount();
-		REQUIRE(handle->GetFileSize() == expected.size());
-		auto group = handle->Read(expected.size(), 0);
-		string result(expected.size(), '\0');
-		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), expected.size());
-		REQUIRE(result == expected);
+		REQUIRE(handle->GetFileSize() == FILE_SIZE);
+		auto group = handle->Read(FILE_SIZE, 0);
+		string result(FILE_SIZE, '\0');
+		group.CopyTo(reinterpret_cast<data_ptr_t>(&result[0]), FILE_SIZE);
+		REQUIRE(result == content);
 		REQUIRE(counting_fs_ptr->GetOpenCount() == opens);
 	}
 }
 
-TEST_CASE("Resident pins distinguish cached memory from spilled blocks", "[file_system][caching]") {
-	DuckDB db = MakeCacheLocalFilesDB();
-	auto &cache = db.instance->GetExternalFileCache();
-	TrackingFileSystem fs;
-	BoundFileSystem bound(fs, db.instance->GetContext());
-	CachingFileSystem cfs(bound, *db.instance);
-	string content(4096, 'x');
-	TestFileGuard file("resident_pin.bin", content);
-	auto handle = cfs.OpenFile(db.instance->GetContext(), file.GetPath(), FileFlags::FILE_FLAGS_READ);
-	auto group = handle->Read(content.size(), 0);
-	auto block = group.GetHandles()[0].handle.GetBlockHandle();
-	{
-		auto pin = block->TryPinResident();
-		REQUIRE(pin.IsValid());
-		REQUIRE(block->GetMemory().GetReaders() == 2);
+// A tracking file system whose files count as remote: their evicted cache blocks keep a copy in temporary files.
+class RemoteTrackingFileSystem : public TrackingFileSystem {
+public:
+	bool OnDiskFile(FileHandle &handle) override {
+		return false;
 	}
-	group = FileBufferHandleGroup();
-	REQUIRE(block->GetMemory().GetReaders() == 0);
+};
+
+TEST_CASE("Resident pins distinguish cached memory from spilled blocks", "[file_system][caching]") {
+	RemoteTrackingFileSystem fs;
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &context = db.instance->GetContext();
+	auto &cache = db.instance->GetExternalFileCache();
+	BufferManager::GetBufferManager(*db.instance).SetTemporaryDirectory(TestCreatePath("resident_pin_spill"));
+	BoundFileSystem bound(fs, context);
+	CachingFileSystem cfs(bound, *db.instance);
+	const string content(ExternalFileCache::DEFAULT_BLOCK_SIZE, 'x');
+	TestFileGuard file("resident_pin.bin", content);
+	auto handle = cfs.OpenFile(context, file.GetPath(), FileFlags::FILE_FLAGS_READ);
+	const auto holds_content = [&](const FileBufferHandleGroup &group) {
+		string result(content.size(), '\0');
+		group.CopyTo(data_ptr_cast(&result[0]), result.size());
+		return result == content;
+	};
+	REQUIRE_FALSE(handle->TryReadResident(content.size(), 0));
+	{
+		auto group = handle->Read(content.size(), 0);
+		auto resident = handle->TryReadResident(content.size(), 0);
+		REQUIRE(resident);
+		REQUIRE(resident->GetHandles()[0].Ptr() == group.GetHandles()[0].Ptr());
+	}
 
 	SECTION("a resident unpinned block can acquire its first reader") {
-		auto pin = block->TryPinResident();
-		REQUIRE(pin.IsValid());
-		REQUIRE(block->GetMemory().GetReaders() == 1);
-		cache.DropBlocks(*cache.GetOrCreateCachedFile(file.GetPath()));
-		REQUIRE(string(reinterpret_cast<const char *>(pin.Ptr()), content.size()) == content);
-	}
-	SECTION("a contended block is left untouched") {
-		auto lock = block->GetMemory().GetLock();
-		bool pinned = true;
-		std::thread reader([&]() { pinned = block->TryPinResident().IsValid(); });
-		reader.join();
-		REQUIRE_FALSE(pinned);
-		REQUIRE(block->GetMemory().GetReaders() == 0);
-	}
-	SECTION("a detached buffer with an outstanding reader cannot be pinned again") {
-		auto pin = block->TryPinResident();
-		unique_ptr<FileBuffer> detached;
-		{
-			// Conversion moves the buffer before releasing the old handle's final pin.
-			auto lock = block->GetMemory().GetLock();
-			detached = std::move(block->GetMemory().GetBuffer(lock));
-			block->GetMemory().SetState(BlockState::BLOCK_UNLOADED);
-		}
-		const auto pinned = block->TryPinResident().IsValid();
-		const auto readers = block->GetMemory().GetReaders();
-		{
-			auto lock = block->GetMemory().GetLock();
-			block->GetMemory().SetBuffer(std::move(detached));
-			block->GetMemory().SetState(BlockState::BLOCK_LOADED);
-		}
-		REQUIRE_FALSE(pinned);
-		REQUIRE(readers == 1);
+		auto resident = handle->TryReadResident(content.size(), 0);
+		REQUIRE(resident);
+		cache.ForgetFile(file.GetPath());
+		REQUIRE(holds_content(*resident));
+		REQUIRE_FALSE(handle->TryReadResident(content.size(), 0));
 	}
 	SECTION("a spilled block is not loaded") {
-		cache.GetBufferManager().SetTemporaryDirectory(TestDirectoryPath() + "/resident-pin-spill");
-		block->GetMemory().SetDestroyBufferUpon(DestroyBufferUpon::BLOCK);
-		{
-			auto lock = block->GetMemory().GetLock();
-			block->GetMemory().Unload(lock);
-		}
-		REQUIRE_FALSE(block->TryPinResident().IsValid());
-		REQUIRE(block->GetMemory().IsUnloaded());
-		REQUIRE(block->GetMemory().GetReaders() == 0);
+		auto &buffer_pool = db.instance->GetBufferPool();
+		const auto limit = buffer_pool.GetMaxMemory();
+		buffer_pool.SetLimit(context, buffer_pool.GetUsedMemory() - content.size() / 2, "");
+		const auto is_spilled = [&]() {
+			const auto blocks = cache.GetCachedFileInformation();
+			return blocks.size() == 1 && blocks[0].spilled && !blocks[0].loaded;
+		};
+		REQUIRE(is_spilled());
+		REQUIRE_FALSE(handle->TryReadResident(content.size(), 0));
+		REQUIRE(is_spilled());
+
+		buffer_pool.SetLimit(context, limit, "");
+		REQUIRE(holds_content(handle->Read(content.size(), 0)));
+		REQUIRE(handle->TryReadResident(content.size(), 0));
+		cache.ForgetFile(file.GetPath());
 	}
 	REQUIRE(fs.GetReadCount(file.GetPath(), 0, content.size()) == 1);
 }

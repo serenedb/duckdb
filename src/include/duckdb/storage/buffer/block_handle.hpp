@@ -12,11 +12,15 @@
 #include "duckdb/common/enums/destroy_buffer_upon.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/file_buffer.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
 #include "duckdb/storage/storage_info.hpp"
+
+#include <absl/base/optimization.h>
 
 namespace duckdb {
 
@@ -24,16 +28,52 @@ namespace duckdb {
 class BlockManager;
 class BufferHandle;
 class BufferManager;
+class BufferPool;
 class DatabaseInstance;
 class BlockHandle;
+struct EvictionQueue;
 
 using BlockLock = unique_lock<mutex>;
 
-enum class CanUnloadResult : uint8_t { CAN_UNLOAD, ALREADY_UNLOADED, PINNED, NO_TEMP_DIRECTORY };
+//! The name of the bytes a block holds, the same in every process that reads them: a copy of an evicted block that
+//! has a name outlives the block, and a later block with the same name reads it instead of fetching the bytes again
+struct BlockCopyName {
+	static constexpr uint64_t OF_RUN = uint64_t(1) << 63;
 
-class BlockMemory : public enable_shared_from_this<BlockMemory> {
+	uint64_t high = 0;
+	uint64_t low = 0;
+
+	bool OfRun() const {
+		return (high & OF_RUN) != 0;
+	}
+
+	//! Whether the block has a name; a block without one keeps its copy only while it lives
+	bool IsSet() const {
+		return high != 0 || low != 0;
+	}
+	bool operator==(const BlockCopyName &other) const {
+		return high == other.high && low == other.low;
+	}
+	//! 32 hex digits
+	DUCKDB_API string ToString() const;
+	//! Parses what ToString returns, and nothing else
+	DUCKDB_API static bool TryParse(const string &text, BlockCopyName &result);
+};
+
+struct BlockCopyNameHash {
+	size_t operator()(const BlockCopyName &name) const {
+		return name.low;
+	}
+};
+
+class ABSL_CACHELINE_ALIGNED BlockMemory : public enable_shared_from_this<BlockMemory> {
+	friend class BufferPool;
+	friend struct EvictionQueue;
+
 public:
 	BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, MemoryTag tag_p, idx_t block_alloc_size);
+	BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, MemoryTag tag_p, idx_t block_alloc_size,
+	            FileBufferType buffer_type_p, DestroyBufferUpon destroy_buffer_upon_p);
 	BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, MemoryTag tag_p, unique_ptr<FileBuffer> buffer_p,
 	            DestroyBufferUpon destroy_buffer_upon_p, idx_t size_p, BufferPoolReservation &&reservation);
 	~BlockMemory();
@@ -55,6 +95,10 @@ public:
 	BlockLock GetLock() {
 		return BlockLock(lock);
 	}
+	//! Locks the memory block unless someone else has it locked.
+	BlockLock TryGetLock() {
+		return BlockLock(lock, std::try_to_lock);
+	}
 	//! Verification-only: ensure that the lock matches this memory's lock.
 	void VerifyMutex(BlockLock &l) const {
 		D_ASSERT(l.owns_lock());
@@ -67,41 +111,107 @@ public:
 	//! Sets the block state.
 	void SetState(BlockState state_p) {
 		state = state_p;
+		if (state_p == BlockState::BLOCK_LOADED) {
+			SetLoadedBuffer();
+			readers.fetch_or(LOADED, std::memory_order_release);
+		} else {
+			readers.fetch_and(~LOADED, std::memory_order_acquire);
+		}
 	}
 	//! Returns true, if the block state is BLOCK_UNLOADED.
 	bool IsUnloaded() const {
 		return state == BlockState::BLOCK_UNLOADED;
 	}
+	//! The reader word: the number of readers, whether the block is loaded, and whether its last reader frees the
+	//! buffer or the block. Readers pin a loaded block without the block lock, so it is unloaded only together with
+	//! checking that it has no readers. Every change is a read-modify-write of this word: each sees all the changes
+	//! before it, a pin acquires what the load released, and who frees or replaces the buffer acquires what the readers
+	//! released.
+	static constexpr int32_t READERS = (int32_t(1) << 28) - 1;
+	//! Set once the block is discarded while readers remain: the last one frees the buffer.
+	static constexpr int32_t DISCARDED = int32_t(1) << 28;
+	static constexpr int32_t LOADED = int32_t(1) << 29;
+	//! Set once the block handle is gone while readers remain, which then own the memory.
+	static constexpr int32_t ORPHANED = int32_t(1) << 30;
 	//! Returns the number of readers.
 	int32_t GetReaders() const {
-		return readers.load(std::memory_order_relaxed);
+		return readers.load(std::memory_order_acquire) & READERS;
 	}
-	//! Increments the number of readers prior to returning it.
-	int32_t IncrementReaders(BlockLock &l) {
+	//! Increments the number of readers prior to returning it. The caller has a pin, or the block lock of a loaded
+	//! block.
+	int32_t IncrementReaders() {
+		return (readers.fetch_add(1, std::memory_order_relaxed) + 1) & READERS;
+	}
+	//! Removes a reader under the block lock, returning the reader word before.
+	int32_t ReleaseReader(BlockLock &l) {
 		VerifyMutex(l);
-		if (readers.load(std::memory_order_relaxed) == 0) {
-			// Without readers, only the lock holder updates the count
-			readers.store(1, std::memory_order_release);
-			return 1;
+		return readers.fetch_sub(1, std::memory_order_acq_rel);
+	}
+	//! Releases a pin without the block lock unless the block needs the buffer manager to release it, returning
+	//! whether it did.
+	bool TryUnpinFast() {
+		if (buffer_type == FileBufferType::TINY_BUFFER) {
+			return true;
 		}
-		return readers.fetch_add(1, std::memory_order_acq_rel) + 1;
+#ifdef DUCKDB_DEBUG_DESTROY_BLOCKS
+		return false;
+#else
+		if (DestroyedUponUnpin()) {
+			return false;
+		}
+		ReleasePin();
+		return true;
+#endif
 	}
-	//! Decrements the number of readers prior to returning it.
-	int32_t DecrementReaders(BlockLock &l) {
+	//! Releases a pin without the block lock. The memory may be gone afterwards.
+	void ReleasePin() {
+		SetReferenced();
+		RemoveReader();
+	}
+	bool TryClaim() {
+		uint8_t free = 0;
+		return loading.compare_exchange_strong(free, CLAIMED, std::memory_order_acquire, std::memory_order_relaxed);
+	}
+	bool IsLoading() const {
+		return loading.load(std::memory_order_acquire) != 0;
+	}
+	void WaitForLoad();
+	void FinishLoad();
+	//! Adds a reader without the block lock, if the block is loaded.
+	bool TryPinLoaded() {
+		if (readers.fetch_add(1, std::memory_order_acquire) & LOADED) {
+			return true;
+		}
+		RemoveReader();
+		return false;
+	}
+	//! Marks the block unloaded if it has no readers besides [own_readers], returning whether it did.
+	bool TryMarkUnloaded(int32_t own_readers = 0) {
+		if ((readers.fetch_and(~LOADED, std::memory_order_acquire) & READERS) > own_readers) {
+			readers.fetch_or(LOADED, std::memory_order_relaxed);
+			return false;
+		}
+		state = BlockState::BLOCK_UNLOADED;
+		return true;
+	}
+	//! Called once the block handle is gone: readers that remain keep the memory alive, the last one frees it.
+	void Orphan(BlockLock &l, const shared_ptr<BlockMemory> &self) {
 		VerifyMutex(l);
-		return readers.fetch_sub(1, std::memory_order_acq_rel) - 1;
+		if (readers.fetch_or(ORPHANED, std::memory_order_acquire) & READERS) {
+			orphan_owner = self;
+		}
 	}
-	//! Adds a reader without the block lock if the block is already pinned
-	bool TryIncrementPinnedReaders() {
-		auto current = readers.load(std::memory_order_relaxed);
-		return current > 0 && readers.compare_exchange_strong(current, current + 1, std::memory_order_acquire,
-		                                                      std::memory_order_relaxed);
+	//! Hands over the memory's ownership of itself, taken by the last reader of an orphaned block.
+	shared_ptr<BlockMemory> TakeOrphanOwner(BlockLock &l) {
+		VerifyMutex(l);
+		return std::move(orphan_owner);
 	}
-	//! Removes a reader without the block lock if it is not the last one
-	bool TryDecrementPinnedReaders() {
-		auto current = readers.load(std::memory_order_relaxed);
-		return current > 1 && readers.compare_exchange_strong(current, current - 1, std::memory_order_release,
-		                                                      std::memory_order_relaxed);
+	//! The block handle, while it exists.
+	shared_ptr<BlockHandle> GetOwner() const {
+		return owner.lock();
+	}
+	void SetOwner(const shared_ptr<BlockHandle> &owner_p) {
+		owner = owner_p;
 	}
 	//! Returns the memory tag.
 	MemoryTag GetMemoryTag() const {
@@ -120,63 +230,80 @@ public:
 	unique_ptr<FileBuffer> &GetBuffer() {
 		return buffer;
 	}
+	//! The buffer and its data, read on the reader word's cache line by a reader that pinned the loaded block.
+	FileBuffer *GetLoadedBuffer() const {
+		return loaded_buffer;
+	}
+	data_ptr_t GetLoadedData() const {
+		return loaded_data;
+	}
+	//! The bytes there are at GetLoadedData: no reader of the block gets more
+	idx_t GetLoadedSize() const {
+		return loaded_size;
+	}
+	//! The shard (BlockAllocator::GetLocalShard) of the thread that loaded the block, when it was recorded
+	optional_idx GetLoadShard() const {
+		return load_shard == UNKNOWN_SHARD ? optional_idx() : optional_idx(load_shard);
+	}
+	//! Records the calling thread's shard before it sets the block loaded
+	void RecordLoadShard();
 	//! Sets the file buffer.
 	void SetBuffer(unique_ptr<FileBuffer> buffer_p) {
 		buffer = std::move(buffer_p);
 	}
-	//! Returns the eviction sequence number.
-	idx_t GetEvictionSequenceNumber() const {
-		return eviction_seq_num.load(std::memory_order_acquire);
+	//! Marks the block as used since eviction last passed it.
+	void SetReferenced() {
+		if (!referenced.load(std::memory_order_relaxed)) {
+			referenced.store(true, std::memory_order_relaxed);
+		}
 	}
-	//! Increments the eviction sequence number prior to returning it.
-	idx_t NextEvictionSequenceNumber(BlockLock &l) {
-		VerifyMutex(l);
-		auto new_sequence_number = eviction_seq_num.load(std::memory_order_relaxed) + 1;
-		// Publish preceding dead-node accounting to lock-free queue readers.
-		eviction_seq_num.store(new_sequence_number, std::memory_order_release);
-		return new_sequence_number;
+	//! Clears the mark, returning whether it was set.
+	bool TakeReferenced() {
+		return referenced.load(std::memory_order_relaxed) && referenced.exchange(false, std::memory_order_relaxed);
 	}
-	//! Returns true, if the block has a live (not yet dead-counted) entry in the eviction queue.
-	bool HasLiveQueueEntry(BlockLock &l) const {
-		VerifyMutex(l);
-		return has_queue_entry;
-	}
-	//! Lock-free overload of HasLiveQueueEntry. Only safe for callers with exclusive ownership of the
-	//! block memory (i.e., the destructor).
-	bool HasLiveQueueEntry() const {
-		return has_queue_entry;
-	}
-	//! Marks whether the block has a live entry in the eviction queue. Requires the block lock.
-	void SetHasLiveQueueEntry(BlockLock &l, bool has_queue_entry_p) {
-		VerifyMutex(l);
-		has_queue_entry = has_queue_entry_p;
-	}
-	//! Get the LRU timestamp.
-	int64_t GetLRUTimestamp() const {
-		return lru_timestamp_msec;
-	}
-	//! Set the LRU timestamp.
-	void SetLRUTimestamp(int64_t timestamp_msec) {
-		lru_timestamp_msec = timestamp_msec;
+	//! Whether the block is loaded and nobody pins it, read without the block lock.
+	bool IsUnpinnedAndLoaded() const {
+		return (readers.load(std::memory_order_relaxed) & (READERS | LOADED)) == LOADED;
 	}
 	//! Set the buffer destruction policy.
 	void SetDestroyBufferUpon(DestroyBufferUpon destroy_buffer_upon_p) {
+		D_ASSERT(destroy_buffer_upon_p != DestroyBufferUpon::KEEP_COPY);
 		destroy_buffer_upon = destroy_buffer_upon_p;
 	}
-	//! Returns true, if the buffer must be added to the eviction queue.
-	bool MustAddToEvictionQueue() const {
-		return destroy_buffer_upon != DestroyBufferUpon::UNPIN;
+	//! Returns true, if the buffer is destroyed once its last reader unpins it.
+	bool DestroyedUponUnpin() const {
+		return destroy_buffer_upon.load(std::memory_order_relaxed) == DestroyBufferUpon::UNPIN;
 	}
 	//! Returns true, if the buffer cannot be destroyed, but must be kept alive in a temporary file.
 	bool MustWriteToTemporaryFile() const {
-		return destroy_buffer_upon == DestroyBufferUpon::BLOCK;
+		return destroy_buffer_upon == DestroyBufferUpon::BLOCK && block_id >= MAXIMUM_BLOCK;
 	}
-	//! Returns true, if the buffer can be loaded again after it was destroyed, i.e., it is backed
-	//! by its disk block or kept alive in a temporary file. False for buffers that are destroyed
-	//! upon eviction/unpin - including replaced persistent handles whose disk block may be
-	//! rewritten in place and must not be read through them again.
+	//! Returns true, if the buffer can be evicted at all: one that must be written to a temporary file needs a
+	//! temporary directory.
+	bool IsEvictable() const;
+	//! Returns true, if the buffer can be loaded again after it was destroyed, i.e., it is backed by its disk block or
+	//! kept in a temporary file. False for replaced persistent handles, whose disk block may be rewritten in place and
+	//! must not be read through them again.
 	bool CanReload() const {
-		return destroy_buffer_upon == DestroyBufferUpon::BLOCK;
+		return block_id >= MAXIMUM_BLOCK ? HasTemporaryFile() : destroy_buffer_upon == DestroyBufferUpon::BLOCK;
+	}
+	//! Returns true, if eviction keeps a copy of the buffer in a temporary file when the copies have room for it.
+	bool KeepsCopy() const {
+		return destroy_buffer_upon == DestroyBufferUpon::KEEP_COPY;
+	}
+	void SetHasTemporaryFile(bool has_temporary_file_p) {
+		has_temporary_file = has_temporary_file_p;
+	}
+	//! Returns true, if the buffer is kept in a temporary file, which a block that keeps its copy has while loaded too.
+	bool HasTemporaryFile() const {
+		return has_temporary_file;
+	}
+	//! The name of the bytes of a block that keeps a copy, set before the block is shared
+	const BlockCopyName &GetCopyName() const {
+		return copy_name;
+	}
+	void SetCopyName(const BlockCopyName &name) {
+		copy_name = name;
 	}
 	//! Returns the memory usage.
 	idx_t GetMemoryUsage() const {
@@ -195,24 +322,8 @@ public:
 	BufferPoolReservation &GetMemoryCharge() {
 		return memory_charge;
 	}
-	//! Resize the memory charge.
-	void ResizeMemory(BlockLock &l, idx_t alloc_size) {
-		VerifyMutex(l);
-		memory_charge.Resize(alloc_size);
-	}
-	//! Merge two memory charges.
-	void MergeMemoryReservation(BlockLock &l, BufferPoolReservation reservation) {
-		VerifyMutex(l);
-		memory_charge.Merge(std::move(reservation));
-	}
-	//! Sets the eviction queue index.
-	void SetEvictionQueueIndex(const idx_t index) {
-		// The index can only be set once.
-		D_ASSERT(eviction_queue_idx == DConstants::INVALID_INDEX);
-		// It can only be set for managed buffers (for now).
-		D_ASSERT(GetBufferType() == FileBufferType::MANAGED_BUFFER);
-		eviction_queue_idx = index;
-	}
+	//! Sets the eviction queue index, moving a loaded block to that queue.
+	void SetEvictionQueueIndex(const idx_t index);
 	//! Returns the eviction queue index.
 	idx_t GetEvictionQueueIndex() const {
 		return eviction_queue_idx;
@@ -221,11 +332,10 @@ public:
 public:
 	void ChangeMemoryUsage(BlockLock &l, int64_t delta);
 	void ConvertToPersistent(BlockLock &l, BlockHandle &new_block, unique_ptr<FileBuffer> new_buffer);
-	void ResizeBuffer(BlockLock &l, idx_t block_size, idx_t block_header_size, int64_t memory_delta);
-	//! Returns whether the block can be unloaded or the reason why it cannot be unloaded.
+	//! Returns whether the block can be unloaded.
 	//! The state here can change if the block lock is held.
 	//! However, this method does not hold the block lock.
-	CanUnloadResult CanUnload() const;
+	bool CanUnload() const;
 	unique_ptr<FileBuffer> UnloadAndTakeBlock(BlockLock &l, Context &context);
 	unique_ptr<FileBuffer> UnloadAndTakeBlock(BlockLock &l);
 	void Unload(BlockLock &l, Context &context);
@@ -233,6 +343,24 @@ public:
 
 private:
 	friend class BlockHandle;
+
+	//! Removes a reader without the block lock. The memory may be gone afterwards, unless the caller knows otherwise.
+	void RemoveReader() {
+		auto &pool = buffer_pool;
+		const auto before = readers.fetch_sub(1, std::memory_order_release);
+		if ((before & (ORPHANED | DISCARDED)) != 0 && (before & READERS) == 1) [[unlikely]] {
+			ReleaseLast(this, pool, before);
+		}
+	}
+	//! What the last reader of [memory] owes it, given the reader word [before] it left: an orphaned block is freed, a
+	//! discarded one only loses its buffer, and [memory] is then just its name since the block may be gone already.
+	[[gnu::cold]] DUCKDB_API static void ReleaseLast(BlockMemory *memory, BufferPool &pool, int32_t before);
+	//! Sets what readers read of the buffer before they may pin it.
+	void SetLoadedBuffer() {
+		loaded_buffer = buffer.get();
+		loaded_data = buffer ? buffer->GetDataMutable() : nullptr;
+		loaded_size = buffer ? buffer->Size() : 0;
+	}
 
 	//! A reference to the buffer manager.
 	BufferManager &buffer_manager;
@@ -242,25 +370,42 @@ private:
 	mutex lock;
 	//! Whether the block is loaded or unloaded.
 	atomic<BlockState> state;
-	//! The number of concurrent readers. Only the block lock holder changes it from or to zero.
-	atomic<int32_t> readers;
-	//! The memory tag.
-	const MemoryTag tag;
+	//! The reader word, on a cache line of its own: concurrent readers of a block write it, and the fields they
+	//! read stay shared.
+	ABSL_CACHELINE_ALIGNED atomic<int32_t> readers;
+	//! Whether the block was unpinned again since eviction last passed it.
+	atomic<bool> referenced {false};
+	static constexpr uint8_t CLAIMED = 1;
+	static constexpr uint8_t AWAITED = 2;
+	atomic<uint8_t> loading {0};
 	//! The file buffer type.
 	const FileBufferType buffer_type;
-	//! A pointer to the loaded data, if any.
-	unique_ptr<FileBuffer> buffer;
-	//! The internal eviction sequence number. Monotonic: it is never reset, so an eviction queue
-	//! entry is stale if and only if its sequence number differs from this one. Writers hold the block lock.
-	atomic<idx_t> eviction_seq_num;
-	//! Whether the block has a live entry in the eviction queue, i.e., an entry whose sequence
-	//! number matches eviction_seq_num and which has not been counted as a dead node.
-	//! Guarded by the block lock (read without it only by the destructor, which has exclusive ownership).
-	bool has_queue_entry;
-	//! The LRU timestamp for age-based eviction.
-	atomic<int64_t> lru_timestamp_msec;
 	//! When to destroy the data buffer.
 	atomic<DestroyBufferUpon> destroy_buffer_upon;
+	//! The buffer, its data and their size while the block is loaded, set before the reader word says so.
+	FileBuffer *loaded_buffer = nullptr;
+	data_ptr_t loaded_data = nullptr;
+	idx_t loaded_size = 0;
+	//! The buffer pool, which the last reader of a discarded block turns to when the block may be gone.
+	BufferPool &buffer_pool;
+	static constexpr uint32_t UNKNOWN_SHARD = NumericLimits<uint32_t>::Maximum();
+	uint32_t load_shard = UNKNOWN_SHARD;
+	//! The memory tag.
+	ABSL_CACHELINE_ALIGNED const MemoryTag tag;
+	//! A pointer to the loaded data, if any.
+	unique_ptr<FileBuffer> buffer;
+	//! The eviction queue the loaded block is in, its stripe and slot there, and the memory it counts there; guarded
+	//! by that stripe's lock.
+	optional_ptr<EvictionQueue> queue;
+	idx_t queue_stripe = 0;
+	idx_t queue_slot = 0;
+	idx_t queue_bytes = 0;
+	//! The block handle of this memory.
+	weak_ptr<BlockHandle> owner;
+	//! Set when the block handle went away while readers remained; the last reader releases it.
+	shared_ptr<BlockMemory> orphan_owner;
+	atomic<bool> has_temporary_file {false};
+	BlockCopyName copy_name;
 	//! The memory usage of the block when loaded.
 	//! Determines the memory to reserve when pinning/loading an unloaded block.
 	atomic<idx_t> memory_usage;
@@ -270,9 +415,11 @@ private:
 	atomic<idx_t> eviction_queue_idx;
 };
 
-class BlockHandle : public enable_shared_from_this<BlockHandle> {
+class ABSL_CACHELINE_ALIGNED BlockHandle : public enable_shared_from_this<BlockHandle> {
 public:
-	BlockHandle(BlockManager &block_manager, block_id_t block_id, MemoryTag tag);
+	BlockHandle(BlockManager &block_manager, block_id_t block_id, MemoryTag tag, idx_t block_alloc_size);
+	BlockHandle(BlockManager &block_manager, block_id_t block_id, MemoryTag tag, FileBufferType buffer_type,
+	            DestroyBufferUpon destroy_buffer_upon, idx_t size);
 	BlockHandle(BlockManager &block_manager, block_id_t block_id, MemoryTag tag, unique_ptr<FileBuffer> buffer,
 	            DestroyBufferUpon destroy_buffer_upon, idx_t size, BufferPoolReservation &&reservation);
 	~BlockHandle();
@@ -308,15 +455,8 @@ public:
 	BlockMemory &GetMemory() {
 		return memory;
 	}
-	//! Returns a weak pointer to the memory of a block.
-	weak_ptr<BlockMemory> GetMemoryWeak() const {
-		return weak_ptr<BlockMemory>(memory_p);
-	}
 
 public:
-	//! Pin resident memory without loading an unloaded block.
-	//! Returns an invalid handle if the block is unloaded or its lock is contended.
-	BufferHandle TryPinResident();
 	BufferHandle LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_ptr<FileBuffer> reusable_buffer,
 	                            BufferPoolReservation reservation);
 	BufferHandle Load(BlockLock &l, Context &context, unique_ptr<FileBuffer> buffer = nullptr);
