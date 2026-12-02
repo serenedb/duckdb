@@ -689,6 +689,10 @@ void BaseFileSystem::FileSync(FileHandle &handle) {
 	throw NotImplementedException("%s: FileSync is not implemented!", GetName());
 }
 
+FileSyncParallelism BaseFileSystem::SyncParallelism(FileHandle &handle) {
+	return FileSyncParallelism::SERIAL;
+}
+
 void BaseFileSystem::AbortFileWrite(FileHandle &handle) {
 	handle.Close();
 }

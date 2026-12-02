@@ -30,6 +30,21 @@ ValidChecker &ValidChecker::Get(MetaTransaction &transaction) {
 	return transaction.transaction_validity;
 }
 
+void MetaTransaction::RefreshStartTime() {
+	lock_guard<mutex> shared_guard(shared_lock);
+	if (participants > 1) {
+		return;
+	}
+	lock_guard<mutex> guard(lock);
+	for (auto &db : all_transactions) {
+		auto entry = transactions.find(db.get());
+		if (entry == transactions.end()) {
+			continue;
+		}
+		db.get().GetTransactionManager().RefreshStartTime(entry->second.transaction);
+	}
+}
+
 Transaction &Transaction::Get(ClientContext &context, AttachedDatabase &db) {
 	auto &meta_transaction = MetaTransaction::Get(context);
 	return meta_transaction.GetTransaction(context, db);
@@ -65,9 +80,6 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 		throw IOException("%s", ValidChecker::InvalidatedMessage(db));
 	}
 	lock_guard<mutex> guard(lock);
-	if (scoped_override_txn && scoped_override_db && RefersToSameObject(*scoped_override_db, db)) {
-		return *scoped_override_txn;
-	}
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
 		auto &new_transaction = db.GetTransactionManager().StartTransaction(context.GetContext(), *this);
@@ -280,6 +292,11 @@ shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const 
 	return nullptr;
 }
 
+bool MetaTransaction::ReferencesDatabase(AttachedDatabase &database) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	return referenced_databases.contains(database);
+}
+
 void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	used_databases.erase(database.GetName());
@@ -308,7 +325,8 @@ void MetaTransaction::ModifyDatabase(ClientContext &context, AttachedDatabase &d
 	lock_guard<mutex> guard(modification_lock);
 	// Temporary objects are private to the connection, so a read-only transaction may still write them
 	if (IsReadOnly() && !db.IsTemporary()) {
-		throw TransactionException("Cannot write to database %s - transaction is launched in read-only mode",
+		throw TransactionException(Exception::InitializeExtraInfo("READ_ONLY", optional_idx()),
+		                           "Cannot write to database %s - transaction is launched in read-only mode",
 		                           db.GetName());
 	}
 	auto &transaction = GetTransaction(context, db);
@@ -326,6 +344,7 @@ void MetaTransaction::ModifyDatabase(ClientContext &context, AttachedDatabase &d
 	}
 	if (&db != modified_database.get()) {
 		throw TransactionException(
+		    Exception::InitializeExtraInfo("CROSS_DATABASE_WRITE", optional_idx()),
 		    "Attempting to write to database %s in a transaction that has already modified database %s - a "
 		    "single transaction can only write to a single attached database.",
 		    db.GetName(), modified_database->GetName());

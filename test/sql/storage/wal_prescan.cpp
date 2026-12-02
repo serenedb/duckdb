@@ -203,5 +203,5 @@ TEST_CASE("WAL replay validates DML payloads skipped during prescan", "[storage]
 	};
 	REQUIRE_THROWS_MATCHES(
 	    replay(), std::exception,
-	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("field id mismatch, expected: 101, got: 0")));
+	    ExceptionMatches(ExceptionType::IO, Catch::Contains("field id mismatch, expected: 101, got: 0")));
 }

@@ -117,8 +117,12 @@ public:
 	const vector<reference<AttachedDatabase>> &OpenedTransactions() const {
 		return all_transactions;
 	}
+	//! Refresh read visibility of all opened (writeless) transactions to the
+	//! present - statement-level snapshots for READ COMMITTED semantics.
+	void RefreshStartTime();
 	optional_ptr<AttachedDatabase> GetReferencedDatabase(const Identifier &name);
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
+	bool ReferencesDatabase(AttachedDatabase &database);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
 	void DetachDatabase(AttachedDatabase &database);
 

@@ -17,7 +17,8 @@
 
 namespace duckdb {
 
-RollbackState::RollbackState(DuckTransaction &transaction_p) : transaction(transaction_p) {
+RollbackState::RollbackState(DuckTransaction &transaction_p, ClientContext &context)
+    : transaction(transaction_p), context(context) {
 }
 
 void RollbackState::RollbackEntry(UndoFlags type, data_ptr_t data) {
@@ -50,21 +51,7 @@ void RollbackState::RollbackEntry(UndoFlags type, data_ptr_t data) {
 	}
 	case UndoFlags::ATTACHED_DATABASE: {
 		auto db = Load<AttachedDatabase *>(data);
-		auto &db_manager = DatabaseManager::Get(db->GetDatabase());
-		// after this transaction detached it, another connection can have attached a database under the name
-		auto attached_db = db_manager.DetachInternal(db->name, db);
-		if (attached_db) {
-			// Teardown runs SQL, which cannot happen under the transaction lock: it would need a
-			// transaction on the same manager, and rollback may not fail. Extracting the deleter is a
-			// field move, safe here; the DatabaseManager drains the queue once rollback completes.
-			auto deleter = attached_db->ExtractDeleter();
-			if (deleter) {
-				db_manager.AddPendingTeardown(std::move(deleter));
-			}
-			// the last release closes it, which may be the MetaTransaction finalizing later
-			attached_db->MarkDetached(DatabaseCloseAction::SKIP_CHECKPOINT);
-			AttachedDatabase::InvokeCloseIfLastReference(attached_db, DatabaseCloseAction::SKIP_CHECKPOINT);
-		}
+		DatabaseManager::Get(db->GetDatabase()).RollbackAttach(context, *db);
 		break;
 	}
 	case UndoFlags::SEQUENCE_VALUE:

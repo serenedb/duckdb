@@ -127,6 +127,14 @@ void IndexEntry::RecordBuildError(std::exception &ex) {
 	build_error = std::move(error);
 }
 
+ErrorData IndexEntry::FinishAppend() {
+	auto entry_lock = lock.GetExclusiveLock();
+	if (!owned_index->IsBound()) {
+		return ErrorData();
+	}
+	return owned_index->Cast<BoundIndex>().FinishAppend();
+}
+
 void IndexEntry::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (building && build_error.HasError()) {

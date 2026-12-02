@@ -122,7 +122,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	// whether the statement that finished, or an earlier statement of a query that expands, modifies a database
 	const bool statement_wrote =
 	    active_query->Wrote() || (active_query->prepared && !active_query->prepared->properties.IsReadOnly());
-	auto statement_error = EndStatementInternal(lock, previous_error);
+	auto statement_error = EndStatementInternal(lock, success, previous_error);
 	// a statement that a state failed to end did not succeed, the failure is the query's error unless it has one
 	const bool report_statement_error = statement_error.HasError() && !previous_error;
 	if (statement_error.HasError()) {
@@ -565,7 +565,7 @@ unique_ptr<QueryResult> ClientContext::AdvanceStatementInternal(ClientContextLoc
 	if (QueryDeadlinePassed()) {
 		throw InterruptException(QUERY_DEADLINE_ERROR);
 	}
-	auto end_error = EndStatementInternal(lock, nullptr);
+	auto end_error = EndStatementInternal(lock, true, nullptr);
 	if (end_error.HasError()) {
 		// a state that fails to end the statement fails the query, the way the statement failing would
 		end_error.Throw();
@@ -615,7 +615,7 @@ unique_ptr<QueryResult> ClientContext::RunToResultStatementInternal(ClientContex
 	return nullptr;
 }
 
-ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_ptr<ErrorData> error) {
+ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, bool success, optional_ptr<ErrorData> error) {
 	if (active_query->executor) {
 		active_query->executor->CancelTasks();
 		active_query->executor.reset();
@@ -629,6 +629,17 @@ ErrorData ClientContext::EndStatementInternal(ClientContextLock &lock, optional_
 		return end_error;
 	}
 	active_query->statement_began = false;
+	if (success && transaction.HasActiveTransaction()) {
+		try {
+			OnStatementEnd();
+		} catch (std::exception &ex) {
+			end_error = ErrorData(ex);
+			if (Exception::InvalidatesDatabase(end_error.Type()) || end_error.Type() == ExceptionType::INTERNAL) {
+				ValidChecker::Invalidate(DatabaseInstance::GetDatabase(*this), end_error);
+			}
+			error = &end_error;
+		}
+	}
 	// every state sees the end of the statement, also when one of them fails, and the first failure is reported
 	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		try {

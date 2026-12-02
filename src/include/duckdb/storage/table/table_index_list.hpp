@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -37,6 +38,11 @@ template <class T>
 class TableIndexIterationHelper;
 class TableIndexWriter;
 
+struct IndexCheckpointInfos {
+	vector<shared_ptr<const IndexStorageInfo>> storage_infos;
+	vector<shared_ptr<IndexEntry>> entries;
+};
+
 class TableIndexList {
 public:
 	~TableIndexList();
@@ -63,6 +69,7 @@ public:
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
 	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
+	ErrorData FinishAppend();
 	//! Reverts an append to all index entries.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Reverts an append with generated row IDs starting at row_start.
@@ -82,6 +89,7 @@ public:
 	//! types here is refused, or left unbound when skip_mismatched_keys is set, for a read that can do without it.
 	void Bind(ClientContext &context, DataTableInfo &table_info, const optional<string> &index_type = {},
 	          bool skip_mismatched_keys = false);
+	void Bind(ClientContext &context, TableCatalogEntry &table, const optional<string> &index_type = {});
 	//! Returns true, if there are no index entries.
 	bool Empty() const {
 		return Count() == 0;
@@ -139,7 +147,7 @@ public:
 	void VerifyForeignKey(optional_ptr<const TableIndexList> delete_indexes, const vector<PhysicalIndex> &fk_keys,
 	                      DataChunk &chunk, ConflictManager &conflict_manager);
 	//! Persist index buffers and install replacements before returning their metadata.
-	vector<shared_ptr<const IndexStorageInfo>> Checkpoint(TableIndexWriter &writer);
+	IndexCheckpointInfos Checkpoint(TableIndexWriter &writer);
 	//! Returns the physical table columns of the indexes added before the bound (by default all).
 	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.

@@ -38,7 +38,7 @@ statement ok
 ATTACH ':memory:' AS mem
 
 statement ok
-CREATE TABLE mem.timing (who VARCHAR, t TIMESTAMP);
+CREATE TABLE mem.timing (who VARCHAR, t TIMESTAMP, checkpoint_ended BOOLEAN);
 
 # the checkpoint pauses for eight seconds after it scanned the row groups, before it replaces them
 statement ok
@@ -72,7 +72,7 @@ INSERT INTO test VALUES (-1, 'pre')
 
 onlyif threadid=0
 statement ok
-INSERT INTO mem.timing VALUES ('checkpoint start', now())
+INSERT INTO mem.timing (who, t) VALUES ('checkpoint start', now())
 
 onlyif threadid=0
 statement ok
@@ -80,7 +80,7 @@ CHECKPOINT
 
 onlyif threadid=0
 statement ok
-INSERT INTO mem.timing VALUES ('checkpoint end', now())
+INSERT INTO mem.timing (who, t) VALUES ('checkpoint end', now())
 
 sleep 2000 millisecond
 
@@ -102,14 +102,14 @@ INSERT INTO test SELECT i, 'inserted' FROM range(110000, 111000) t(i)
 
 onlyif threadid>0&&threadid<4
 statement ok
-INSERT INTO mem.timing VALUES ('writer', now())
+INSERT INTO mem.timing SELECT 'writer', now(), EXISTS (SELECT 1 FROM mem.timing WHERE who = 'checkpoint end')
 
 endloop
 
-# the writers ran after the checkpoint started and finished during the pause, long before the checkpoint did (a
-# writer waiting for the table would finish after the pause)
+# the writers ran after the checkpoint started and finished before it did: each records whether the checkpoint had
+# ended when it finished (a writer waiting for the table would finish after the pause)
 query I
-SELECT COUNT(*) FROM mem.timing w, mem.timing s, mem.timing e WHERE w.who = 'writer' AND s.who = 'checkpoint start' AND e.who = 'checkpoint end' AND w.t > s.t AND w.t < e.t - INTERVAL 4 SECOND
+SELECT COUNT(*) FROM mem.timing w, mem.timing s WHERE w.who = 'writer' AND s.who = 'checkpoint start' AND w.t > s.t AND NOT w.checkpoint_ended
 ----
 3
 
@@ -171,7 +171,7 @@ statement ok
 ATTACH ':memory:' AS mem
 
 statement ok
-CREATE TABLE mem.timing (who VARCHAR, t TIMESTAMP);
+CREATE TABLE mem.timing (who VARCHAR, t TIMESTAMP, checkpoint_ended BOOLEAN);
 
 concurrentloop threadid 0 3
 
@@ -196,7 +196,7 @@ INSERT INTO test VALUES (-2, 'pre2')
 
 onlyif threadid=0
 statement ok
-INSERT INTO mem.timing VALUES ('checkpoint start', now())
+INSERT INTO mem.timing (who, t) VALUES ('checkpoint start', now())
 
 onlyif threadid=0
 statement ok
@@ -204,7 +204,7 @@ CHECKPOINT
 
 onlyif threadid=0
 statement ok
-INSERT INTO mem.timing VALUES ('checkpoint end', now())
+INSERT INTO mem.timing (who, t) VALUES ('checkpoint end', now())
 
 sleep 2000 millisecond
 
@@ -226,12 +226,12 @@ ROLLBACK
 
 onlyif threadid>0
 statement ok
-INSERT INTO mem.timing VALUES ('writer', now())
+INSERT INTO mem.timing SELECT 'writer', now(), EXISTS (SELECT 1 FROM mem.timing WHERE who = 'checkpoint end')
 
 endloop
 
 query I
-SELECT COUNT(*) FROM mem.timing w, mem.timing s, mem.timing e WHERE w.who = 'writer' AND s.who = 'checkpoint start' AND e.who = 'checkpoint end' AND w.t > s.t AND w.t < e.t - INTERVAL 4 SECOND
+SELECT COUNT(*) FROM mem.timing w, mem.timing s WHERE w.who = 'writer' AND s.who = 'checkpoint start' AND w.t > s.t AND NOT w.checkpoint_ended
 ----
 2
 
