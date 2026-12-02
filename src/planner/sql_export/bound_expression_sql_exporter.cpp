@@ -545,7 +545,7 @@ static optional_ptr<const Expression> NoCaseAlternative(optional_ptr<ClientConte
 	auto key = left.Copy();
 	key->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] = right.Copy();
 	Value folded;
-	if (ExpressionExecutor::TryEvaluateScalar(*context, *key, folded) &&
+	if (ExpressionExecutor::TryEvaluateFoldable(*context, *key, folded) &&
 	    Value::NotDistinctFrom(folded, right.Cast<BoundConstantExpression>().GetValue())) {
 		return right;
 	}

@@ -63,8 +63,8 @@ bool BoundConstantExpression::Equals(const BaseExpression &other_p) const {
 	return SameRepresentation(value, other.value);
 }
 
-hash_t BoundConstantExpression::Hash() const {
-	hash_t result = Expression::Hash();
+hash_t BoundConstantExpression::NodeHash() const {
+	hash_t result = Expression::NodeHash();
 	if (value.type().id() == LogicalTypeId::INTERVAL && !value.IsNull()) {
 		// Hash by the raw (months, days, micros) fields: Value::Hash normalizes first, which would put intervals
 		// that are only equal after normalization in the same bucket and make Equals the deciding factor

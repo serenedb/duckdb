@@ -47,7 +47,7 @@ static optional<Value> ConstantSQLInput(const Expression &expression, LogicalOpe
 		// An unfolded constant expression, e.g. a cast of a literal with the expression rewriter disabled.
 		// Fold it like GetConstant does at bind time, so constant-required arguments restore to constants.
 		Value value;
-		if (ExpressionExecutor::TryEvaluateScalar(context.GetClientContext(), expression, value)) {
+		if (ExpressionExecutor::TryEvaluateFoldable(context.GetClientContext(), expression, value)) {
 			return value;
 		}
 		return {};

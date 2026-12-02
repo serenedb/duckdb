@@ -10,6 +10,7 @@
 
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
@@ -39,7 +40,8 @@ public:
 	static void TrackDataVersions(const LogicalOperator &plan, PreparedStatementData &prepared);
 
 	//! Pre-binder statement-level optimization pass
-	void OptimizeStatement(unique_ptr<SQLStatement> &statement);
+	static void OptimizeStatement(Binder &binder, ClientContext &context, unique_ptr<SQLStatement> &statement);
+	static void OptimizeExpressions(ClientContext &context, vector<unique_ptr<Expression>> &expressions);
 
 public:
 	ClientContext &context;

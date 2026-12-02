@@ -88,7 +88,7 @@ bool MarkJoinSimplifier::TrySimplifyConstantInput(unique_ptr<LogicalOperator> &o
 	}
 
 	Value constant;
-	if (!ExpressionExecutor::TryEvaluateScalar(optimizer.context, constant_expression, constant)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(optimizer.context, constant_expression, constant)) {
 		return false;
 	}
 
@@ -248,7 +248,7 @@ static MarkerPredicate AnalyzeMarkerPredicate(ClientContext &context, const Expr
 			    ref = make_uniq<BoundConstantExpression>(marker_value);
 		    });
 		Value evaluated;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, *copy, evaluated)) {
+		if (!ExpressionExecutor::TryEvaluateFoldable(context, *copy, evaluated)) {
 			return false;
 		}
 		accepted = !evaluated.IsNull() && evaluated.GetValue<bool>();

@@ -13,6 +13,7 @@ JoinDependentFilterRule::JoinDependentFilterRule(ExpressionRewriter &rewriter) :
 	op->matchers.push_back(make_uniq<ConjunctionExpressionMatcher>());
 	op->policy = SetMatcher::Policy::SOME;
 	root = std::move(op);
+	derives_filters = true;
 }
 
 static void GetTableIndices(const Expression &root_expr, unordered_set<TableIndex> &table_idxs) {
@@ -109,6 +110,7 @@ unique_ptr<Expression> JoinDependentFilterRule::Apply(LogicalOperator &op, vecto
 	auto derived_filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (auto &entry : conjuncted_expressions[0]) {
 		auto derived_entry_filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR);
+		derived_entry_filter->SetRewriteGuard(RewriteGuard::DERIVED);
 		derived_entry_filter->GetChildrenMutable().push_back(entry.second->Copy());
 
 		bool found = true;

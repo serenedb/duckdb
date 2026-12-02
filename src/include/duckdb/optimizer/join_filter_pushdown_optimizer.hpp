@@ -54,7 +54,7 @@ public:
 	static void GetScanOrderTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
 	                                vector<PushdownFilterTarget> &targets);
 
-	static bool IsFiltering(const unique_ptr<LogicalOperator> &op);
+	static bool IsFiltering(const LogicalOperator &op, reference_map_t<const LogicalOperator, bool> &filtering);
 
 private:
 	class CTEFilterCollector;
@@ -68,5 +68,6 @@ private:
 	Optimizer &optimizer;
 	bool use_scan_statistics = false;
 	reference_map_t<LogicalComparisonJoin, vector<JoinFilterPushdownFilter>> cte_filters;
+	reference_map_t<const LogicalOperator, bool> filtering;
 };
 } // namespace duckdb
