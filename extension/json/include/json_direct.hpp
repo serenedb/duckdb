@@ -37,7 +37,8 @@ enum class JsonKeyUse : uint8_t { TAKE, SKIP, UNKNOWN, DUPLICATE };
 class JsonKeyMap {
 public:
 	void Add(const string &name, idx_t column);
-	optional_ptr<const JsonKeyHint> Match(vector<JsonKeyHint> &hints, idx_t position, std::string_view key) const;
+	[[gnu::always_inline]] optional_ptr<const JsonKeyHint> Match(vector<JsonKeyHint> &hints, idx_t position,
+	                                                             std::string_view key) const;
 	static JsonKeyUse Use(const JsonKeyHint &hint, uint8_t *found) {
 		if (hint.column == DConstants::INVALID_INDEX) {
 			return JsonKeyUse::UNKNOWN;
@@ -54,6 +55,8 @@ public:
 	}
 
 private:
+	optional_ptr<const JsonKeyHint> Learn(vector<JsonKeyHint> &hints, idx_t position, std::string_view key) const;
+
 	unordered_map<string, idx_t> keys;
 	case_insensitive_map_t<idx_t> folded_keys;
 };
@@ -105,8 +108,35 @@ JsonDirectKind DirectKind(const LogicalType &type);
 JsonDirectKind DirectKind(const LogicalType &type, const ColumnIndex &index);
 JsonDirectFast DirectFast(JsonDirectKind kind, LogicalTypeId id);
 bool PlainString(std::string_view content);
-void KeyWords(std::string_view key, uint64_t words[2]);
-bool SameKey(const JsonKeyHint &hint, std::string_view key);
+[[gnu::always_inline]] inline void KeyWords(std::string_view key, uint64_t words[2]) {
+	memcpy(words, key.data(), 2 * sizeof(uint64_t));
+	const idx_t size = key.size();
+	words[0] &= size >= 8 ? ~uint64_t(0) : (uint64_t(1) << (8 * size)) - 1;
+	words[1] &= size >= 16 ? ~uint64_t(0) : size <= 8 ? 0 : (uint64_t(1) << (8 * (size - 8))) - 1;
+}
+
+[[gnu::always_inline]] inline bool SameKey(const JsonKeyHint &hint, std::string_view key) {
+	if (hint.key.size() != key.size()) {
+		return false;
+	}
+	if (key.size() > 16) {
+		return memcmp(hint.key.data(), key.data(), key.size()) == 0;
+	}
+	uint64_t words[2];
+	KeyWords(key, words);
+	return words[0] == hint.words[0] && words[1] == hint.words[1];
+}
+
+[[gnu::always_inline]] inline optional_ptr<const JsonKeyHint>
+JsonKeyMap::Match(vector<JsonKeyHint> &hints, idx_t position, std::string_view key) const {
+	if (position < hints.size()) {
+		auto &hint = hints[position];
+		if (hint.strength != 0 && SameKey(hint, key)) {
+			return hint;
+		}
+	}
+	return Learn(hints, position, key);
+}
 idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optional_ptr<const ColumnIndex> index);
 
 [[gnu::always_inline]] inline bool DecodeFastJson(JsonDirectFast fast, simdjson::ondemand::value &value,
@@ -158,12 +188,29 @@ public:
 	                  JSONStringWriter &writer);
 
 	void Bind(idx_t id, Vector &vector, idx_t capacity);
-	bool Decode(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	[[gnu::always_inline]] bool Decode(idx_t id, simdjson::ondemand::value &value, idx_t row) {
+		switch (nodes[id].kind) {
+		case JsonDirectKind::STRUCT:
+			return Struct(id, value, row);
+		case JsonDirectKind::LIST:
+			return List(id, value, row);
+		case JsonDirectKind::MAP:
+			return Map(id, value, row);
+		default:
+			return Leaf(id, value, row);
+		}
+	}
 	void Null(idx_t id, idx_t row);
 	bool Finish(idx_t id, idx_t count, JSONTransformScratch &scratch, const char *readable_end);
 	bool Value(JsonDirectKind kind, data_ptr_t data, ValidityMask &validity, Vector &strings, Vector &vector,
 	           simdjson::ondemand::value &value, idx_t row);
 	bool WriteJsonValues(const std::string_view *raws, idx_t count, Vector &target);
+	Vector &Target(idx_t id) {
+		return *states[id].target;
+	}
+	void Raw(idx_t id, idx_t row, std::string_view raw) {
+		states[id].raw[row] = raw;
+	}
 
 public:
 	bool skipped = false;
@@ -174,7 +221,24 @@ private:
 	bool Struct(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	bool List(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	bool Map(idx_t id, simdjson::ondemand::value &value, idx_t row);
-	bool Leaf(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	[[gnu::always_inline]] bool Leaf(idx_t id, simdjson::ondemand::value &value, idx_t row) {
+		auto &node = nodes[id];
+		auto &state = states[id];
+		if (node.kind == JsonDirectKind::TREE) {
+			std::string_view raw;
+			if (value.raw_json().get(raw)) {
+				return false;
+			}
+			state.raw[row] = raw;
+			return true;
+		}
+		state.validity->SetValid(row);
+		if (DecodeFastJson(node.fast, value, state.data, row, readable_end)) {
+			return true;
+		}
+		auto &strings = state.strings ? *state.strings : *state.target;
+		return Value(node.kind, state.data, *state.validity, strings, *state.target, value, row);
+	}
 	void Grow(idx_t id);
 
 private:

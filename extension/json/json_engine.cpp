@@ -520,22 +520,26 @@ void JsonScanGlobal::PlanDirect() {
 		}
 	}
 	column_nodes.assign(column_count, DConstants::INVALID_INDEX);
-	if (options.rendering != ValueRendering::NATIVE) {
-		return;
-	}
 	for (idx_t i = 0; i < column_count; i++) {
 		const auto &type = columns.types[i];
 		const auto id = type.id();
-		if (kinds[i] != JsonDirectKind::TREE || walked[i] || type.HasAlias() ||
-		    (id != LogicalTypeId::STRUCT && id != LogicalTypeId::LIST && id != LogicalTypeId::MAP)) {
-			continue;
+		const auto index = columns.column_indices.empty() ? nullptr : &columns.column_indices[i];
+		if (options.rendering == ValueRendering::NATIVE && kinds[i] == JsonDirectKind::TREE && !walked[i] &&
+		    !type.HasAlias() &&
+		    (id == LogicalTypeId::STRUCT || id == LogicalTypeId::LIST || id == LogicalTypeId::MAP)) {
+			const auto node = PlanJsonNode(nodes, type, index);
+			if (nodes[node].kind != JsonDirectKind::TREE) {
+				column_nodes[i] = node;
+				kinds[i] = nodes[node].kind;
+				continue;
+			}
 		}
-		const auto node =
-		    PlanJsonNode(nodes, type, columns.column_indices.empty() ? nullptr : &columns.column_indices[i]);
-		if (nodes[node].kind != JsonDirectKind::TREE) {
-			column_nodes[i] = node;
-			kinds[i] = nodes[node].kind;
-		}
+		JsonDirectNode leaf;
+		leaf.kind = kinds[i];
+		leaf.fast = fast[i];
+		leaf.column_index = index;
+		nodes.push_back(std::move(leaf));
+		column_nodes[i] = nodes.size() - 1;
 	}
 }
 
@@ -681,15 +685,7 @@ JsonScan::JsonScan(JsonScanGlobal &global_p)
 		direct_parser.set_allocator(&direct_memory.callbacks);
 		walk_parser.set_allocator(&direct_memory.callbacks);
 		candidates.Initialize(STANDARD_VECTOR_SIZE);
-		const idx_t column_count = global.columns.names.size();
-		direct_raw.resize(column_count);
-		direct_found.Resize(column_count);
-		for (idx_t i = 0; i < column_count; i++) {
-			direct_strings.emplace_back(LogicalType::VARCHAR, idx_t(STANDARD_VECTOR_SIZE));
-			if (global.kinds[i] == JsonDirectKind::TREE) {
-				direct_raw[i].resize(STANDARD_VECTOR_SIZE);
-			}
-		}
+		direct_found.Resize(global.columns.names.size());
 	}
 }
 
@@ -1274,15 +1270,7 @@ void JsonScan::NullRow(idx_t row, JsonDirectPass pass, const vector<Vector *> &v
 		    (pass == JsonDirectPass::OTHERS && filtered)) {
 			continue;
 		}
-		const auto kind = global.kinds[column];
-		if (global.column_nodes[column] != DConstants::INVALID_INDEX) {
-			decoder.Null(global.column_nodes[column], row);
-		} else if (kind == JsonDirectKind::TREE) {
-			direct_raw[column][row] = std::string_view();
-		} else {
-			FlatVector::ValidityMutable(kind == JsonDirectKind::STRING ? direct_strings[column] : *vectors[column])
-			    .SetInvalid(row);
-		}
+		decoder.Null(global.column_nodes[column], row);
 	}
 }
 
@@ -1509,49 +1497,16 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 			if (WalkRejects(column, TrimJSONToken(raw))) {
 				rejected = true;
 			} else {
-				direct_raw[column][row] = raw;
+				decoder.Raw(global.column_nodes[column], row, raw);
 			}
 			continue;
 		}
-		const auto kind = global.kinds[column];
-		if (kind == JsonDirectKind::STRUCT || kind == JsonDirectKind::LIST || kind == JsonDirectKind::MAP) {
-			if (!decoder.Decode(global.column_nodes[column], value, row)) {
-				return FALLBACK;
-			}
-			continue;
-		}
-		if (kind == JsonDirectKind::TREE) {
-			std::string_view raw;
-			if (value.raw_json().get(raw)) {
-				return FALLBACK;
-			}
-			direct_raw[column][row] = raw;
-			continue;
-		}
-		direct_validity[column]->SetValid(row);
-		if (DecodeFastJson(global.fast[column], value, direct_data[column], row, readable_end)) {
-			continue;
-		}
-		if (!decoder.Value(kind, direct_data[column], *direct_validity[column], direct_strings[column],
-		                   *vectors[column], value, row)) {
+		if (!decoder.Decode(global.column_nodes[column], value, row)) {
 			return FALLBACK;
 		}
 	}
 	if (!document.at_end()) {
 		return FALLBACK;
-	}
-	for (idx_t column = 0; column < column_count; column++) {
-		if (found[column] || skips[column] || !vectors[column]) {
-			continue;
-		}
-		if (global.column_nodes[column] != DConstants::INVALID_INDEX) {
-			continue;
-		}
-		if (global.kinds[column] == JsonDirectKind::TREE) {
-			direct_raw[column][row] = std::string_view();
-		} else {
-			direct_validity[column]->SetInvalid(row);
-		}
 	}
 	if (rejected) {
 		NullRow(row, pass, vectors);
@@ -1561,7 +1516,6 @@ JsonRecordResult JsonScan::DirectRecord(idx_t record, idx_t row, JsonDirectPass 
 }
 
 bool JsonScan::FinishDirect(idx_t rows, JsonDirectPass pass, const vector<Vector *> &vectors) {
-	auto &columns = global.columns;
 	JSONTransformScratch scratch {arena, writer};
 	for (idx_t column = 0; column < vectors.size(); column++) {
 		const bool filtered = global.filtered[column];
@@ -1569,54 +1523,31 @@ bool JsonScan::FinishDirect(idx_t rows, JsonDirectPass pass, const vector<Vector
 		    (pass == JsonDirectPass::OTHERS && filtered)) {
 			continue;
 		}
-		switch (global.kinds[column]) {
-		case JsonDirectKind::STRING:
-			if (!JSONTransform::TransformStrings(direct_strings[column], *vectors[column], rows, transform_options)) {
-				return false;
-			}
-			break;
-		case JsonDirectKind::TREE: {
-			if (vectors[column]->GetType().IsJSONType()) {
-				if (!decoder.WriteJsonValues(direct_raw[column].data(), rows, *vectors[column])) {
-					return false;
-				}
-				break;
-			}
-			for (idx_t row = 0; row < rows; row++) {
-				auto raw = direct_raw[column][row];
-				if (raw.empty()) {
-					roots[row] = DConstants::INVALID_INDEX;
-					continue;
-				}
-				JSONParseError error;
-				const idx_t readable = NumericCast<idx_t>(data + size + JSON_PADDING - raw.data());
-				auto root = parser.ParseAppend(raw.data(), raw.size(), readable, error);
-				if (!root.IsValid()) {
-					return false;
-				}
-				roots[row] = root.GetIndex();
-			}
-			for (idx_t row = 0; row < rows; row++) {
-				values[row] = roots[row] == DConstants::INVALID_INDEX ? nullptr : parser.Node(roots[row]);
-			}
-			if (!JSONTransform::Transform(values, scratch, *vectors[column], rows, transform_options,
-			                              columns.column_indices[column])) {
-				return false;
-			}
-			break;
-		}
-		case JsonDirectKind::STRUCT:
-		case JsonDirectKind::LIST:
-		case JsonDirectKind::MAP:
-			if (!decoder.Finish(global.column_nodes[column], rows, scratch, data + size + JSON_PADDING)) {
-				return false;
-			}
-			break;
-		default:
-			break;
+		if (!decoder.Finish(global.column_nodes[column], rows, scratch, direct_base + direct_size + JSON_PADDING)) {
+			return false;
 		}
 	}
 	return true;
+}
+
+void JsonScan::HoldStrings(idx_t id) {
+	const auto &node = global.nodes[id];
+	switch (node.kind) {
+	case JsonDirectKind::STRUCT:
+		for (auto child : node.children) {
+			HoldStrings(child);
+		}
+		return;
+	case JsonDirectKind::LIST:
+	case JsonDirectKind::MAP:
+		HoldStrings(node.child);
+		return;
+	default:
+		if (node.kind != JsonDirectKind::STRING && node.fast == JsonDirectFast::STRING) {
+			HoldWindow(decoder.Target(id));
+		}
+		return;
+	}
 }
 
 void JsonScan::PrepareDirect(idx_t rows) {
@@ -1654,23 +1585,9 @@ bool JsonScan::DecodeDirect(DataChunk &output, idx_t &rows) {
 	for (auto i : columns.column_ids) {
 		vectors.push_back(&output.data[i]);
 	}
-	direct_data.resize(vectors.size());
-	direct_validity.resize(vectors.size());
 	for (idx_t column = 0; column < vectors.size(); column++) {
-		if (global.column_nodes[column] != DConstants::INVALID_INDEX) {
-			decoder.Bind(global.column_nodes[column], *vectors[column], STANDARD_VECTOR_SIZE);
-			continue;
-		}
-		const bool strings = global.kinds[column] == JsonDirectKind::STRING;
-		if (strings) {
-			direct_strings[column].Initialize(VectorDataInitialization::UNINITIALIZED, STANDARD_VECTOR_SIZE);
-		}
-		auto &target = strings ? direct_strings[column] : *vectors[column];
-		direct_data[column] = FlatVector::GetDataMutable(target);
-		direct_validity[column] = &FlatVector::ValidityMutable(target);
-		if (!strings && global.fast[column] == JsonDirectFast::STRING) {
-			HoldWindow(target);
-		}
+		decoder.Bind(global.column_nodes[column], *vectors[column], STANDARD_VECTOR_SIZE);
+		HoldStrings(global.column_nodes[column]);
 	}
 	direct_unknown_error = transform_options.error_unknown_key;
 	direct_duplicate_error = transform_options.error_duplicate_key;
