@@ -331,20 +331,20 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 		allow_quoted_nulls = ParseBoolean(value, loption);
 	} else if (loption == "store_rejects") {
 		store_rejects.Set(ParseBoolean(value, loption));
-	} else if (loption == "force_not_null") {
+	} else if (loption == "force_not_null" || loption == "force_null") {
+		const bool not_null = loption == "force_not_null";
 		if (!expected_names.empty()) {
-			force_not_null = ParseColumnList(value, expected_names, loption);
+			(not_null ? force_not_null : force_null) = ParseColumnList(value, expected_names, loption);
 		} else {
 			if (value.IsNull()) {
-				throw BinderException("Invalid value for 'force_not_null' parameter");
+				throw BinderException("Invalid value for '%s' parameter", loption);
 			}
-			// Get the list of columns to use as a recovery key
-			auto &children = ListValue::GetChildren(value);
-			for (auto &child : children) {
-				auto col_name = child.GetValue<string>();
-				force_not_null_names.insert(col_name);
+			for (auto &child : ListValue::GetChildren(value)) {
+				(not_null ? force_not_null_names : force_null_names).insert(child.GetValue<string>());
 			}
 		}
+	} else if (loption == "escape_sequences") {
+		escape_sequences = ParseBoolean(value, loption);
 
 	} else if (loption == "rejects_table") {
 		// skip, handled in SetRejectsOptions
