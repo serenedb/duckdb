@@ -700,29 +700,12 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 			throw BinderException("read_csv column_names/names can only be supplied once");
 		}
 		columns_set = true;
-		auto &child_type = val.type();
-		if (child_type.id() != LogicalTypeId::STRUCT) {
-			throw BinderException("read_csv columns requires a struct as input");
-		}
-		auto &struct_children = StructValue::GetChildren(val);
-		D_ASSERT(StructType::GetChildCount(child_type) == struct_children.size());
-
-		// Parse into temporary lists first
 		vector<Identifier> parsed_names;
 		vector<LogicalType> parsed_types;
+		ParseColumnsParameter(context, val, "read_csv", parsed_names, parsed_types);
 		identifier_map_t<idx_t> parsed_types_per_column;
-		for (idx_t i = 0; i < struct_children.size(); i++) {
-			auto &name = StructType::GetChildName(child_type, i);
-			auto &val = struct_children[i];
-			parsed_names.emplace_back(name);
-			if (val.type().id() != LogicalTypeId::VARCHAR) {
-				throw BinderException("read_csv requires a type specification as string");
-			}
-			parsed_types_per_column[name] = i;
-			parsed_types.emplace_back(TransformStringToLogicalType(StringValue::Get(val), context));
-		}
-		if (parsed_names.empty()) {
-			throw BinderException("read_csv requires at least a single column as input!");
+		for (idx_t i = 0; i < parsed_names.size(); i++) {
+			parsed_types_per_column[parsed_names[i]] = i;
 		}
 		// If types were already set by 'types'/'dtypes'/'column_types', verify they match
 		if (!sql_type_list.empty()) {
