@@ -192,6 +192,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleJSONFileInitGlobal(ClientC
 			}
 		}
 	}
+	gstate.filter_set = input.filters.get();
 	if (input.filters) {
 		for (auto &entry : *input.filters) {
 			JsonScanFilter filter {entry.GetIndex(), optional_idx(), entry.Filter()};
@@ -245,6 +246,7 @@ static void ReadSingleJSONFileFunction(ClientContext &context, TableFunctionInpu
 		if (projected) {
 			target.Reset();
 		}
+		lstate.scan.UseFilterOrder(input.filter_order);
 		if (lstate.scan.Scan(target) != 0) {
 			if (projected) {
 				output.ReferenceColumns(target, gstate.projection_ids);
@@ -352,6 +354,7 @@ bool ReadSingleJSONFilePushdownExpression(ClientContext &, const LogicalGet &, E
 void ReadSingleJSONFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &lstate = input.local_state->Cast<ReadSingleJSONFileLocalState>();
 	D_ASSERT(input.pk_lookups.size() <= STANDARD_VECTOR_SIZE);
+	lstate.scan.UseFilterOrder(input.filter_order);
 	lstate.scan.Lookup(input.pk_lookups, input.pk_survivors, output);
 }
 

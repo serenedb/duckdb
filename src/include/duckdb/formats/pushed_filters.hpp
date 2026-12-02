@@ -11,6 +11,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
@@ -22,11 +23,14 @@ namespace duckdb {
 
 class ClientContext;
 class DataChunk;
-class TableFilter;
+class TableFilterSet;
 
 class PushedFilters {
 public:
-	void Add(ClientContext &context, const TableFilter &filter, idx_t column);
+	void Initialize(ClientContext &context, optional_ptr<const TableFilterSet> filters);
+	void UseOrder(optional_ptr<AdaptiveFilter> shared) {
+		order = shared;
+	}
 	bool Empty() const {
 		return columns.empty();
 	}
@@ -120,23 +124,25 @@ private:
 			}
 			return kept;
 		}
-		if (!adaptive) {
-			adaptive = make_uniq<AdaptiveFilter>(columns.size());
-		}
-		const auto state = adaptive->BeginFilter();
-		for (const auto filter : adaptive->GetPermutation()) {
+		auto &current = Order();
+		const auto state = current.BeginFilter();
+		for (const auto filter : current.GetPermutation()) {
 			if (kept == 0) {
 				break;
 			}
 			step(filter);
 		}
-		adaptive->EndFilter(state);
+		current.EndFilter(state);
 		return kept;
 	}
 
 	vector<idx_t> columns;
 	vector<unique_ptr<TableFilterState>> states;
-	unique_ptr<AdaptiveFilter> adaptive;
+	AdaptiveFilter &Order();
+
+	optional_ptr<const TableFilterSet> filter_set;
+	unique_ptr<AdaptiveFilter> own_order;
+	optional_ptr<AdaptiveFilter> order;
 	vector<idx_t> decoded;
 	SelectionVector passed;
 	SelectionVector rows;

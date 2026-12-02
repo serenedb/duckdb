@@ -154,16 +154,15 @@ static void InitializeScanFilters(ClientContext &context, TableFunctionInitInput
 	if (!input.filters) {
 		return;
 	}
+	auto &file_input = TableFunctionFileInitInput::Get(input);
+	state.scan_filters.Initialize(context, input.filters.get());
 	for (auto &entry : *input.filters) {
-		auto column = entry.GetIndex().GetIndex();
-		state.scan_filters.Add(context, entry.Filter(), column);
-		state.filtered_columns[column] = true;
+		state.filtered_columns[entry.GetIndex().GetIndex()] = true;
 	}
 	if (state.scan_filters.Empty()) {
 		return;
 	}
 	state.filter_rows.Initialize(STANDARD_VECTOR_SIZE);
-	auto &file_input = TableFunctionFileInitInput::Get(input);
 	if (!file_input.expression_map) {
 		return;
 	}
@@ -221,6 +220,7 @@ void ArrowTableFunction::ArrowScanFunction(ClientContext &context, TableFunction
 	}
 	auto &data = data_p.bind_data->CastNoConst<ArrowScanFunctionData>(); // FIXME
 	auto &state = data_p.local_state->Cast<ArrowScanLocalState>();
+	state.scan_filters.UseOrder(data_p.filter_order);
 	auto &global_state = data_p.global_state->Cast<ArrowScanGlobalState>();
 	auto &result = global_state.CanRemoveFilterColumns() ? state.all_columns : output;
 

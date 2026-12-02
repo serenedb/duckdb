@@ -41,6 +41,8 @@ public:
 	shared_ptr<BaseFileReader> reader;
 	//! The local state of the wrapped function
 	unique_ptr<LocalTableFunctionState> local_state;
+	MultiFileAdaptiveFilterCache filter_order;
+	optional_ptr<AdaptiveFilter> scan_filter_order;
 };
 
 //===--------------------------------------------------------------------===//
@@ -306,13 +308,30 @@ bool TableFunctionFileReader::TryInitializeScan(ClientContext &context, GlobalTa
 		lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
 	}
 	lstate.reader = shared_from_this();
+	lstate.scan_filter_order = filters ? &lstate.filter_order.Prepare(*this) : nullptr;
 	if (settings.claim_batch) {
 		// the function scans the file in batches - claim one, so that every batch becomes a scan of its own that
 		// the multi file reader can put back in order
-		TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
-		return settings.claim_batch(context, input);
+		auto input = FunctionInput(lstate);
+		if (!settings.claim_batch(context, input)) {
+			return false;
+		}
+	}
+	if (filters) {
+		lstate.filter_order.Announce(context.logger);
 	}
 	return true;
+}
+
+void TableFunctionFileReader::StartFile(ClientContext &context, TableFunctionMultiFileLocalState &lstate) {
+	lstate.reader = shared_from_this();
+	lstate.scan_filter_order = filters ? &lstate.filter_order.InitializeAdaptiveFilter(context, *this) : nullptr;
+}
+
+TableFunctionInput TableFunctionFileReader::FunctionInput(TableFunctionMultiFileLocalState &lstate) const {
+	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	input.filter_order = lstate.scan_filter_order;
+	return input;
 }
 
 AsyncResult TableFunctionFileReader::ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
@@ -321,7 +340,7 @@ AsyncResult TableFunctionFileReader::ScheduleIO(ClientContext &context, GlobalTa
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
-	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	auto input = FunctionInput(lstate);
 	auto result = settings.schedule_io(context, input);
 	// the file may already have been finished while this batch was queued - collect what scheduling it counted
 	CollectMetrics(context, gstate);
@@ -331,7 +350,7 @@ AsyncResult TableFunctionFileReader::ScheduleIO(ClientContext &context, GlobalTa
 AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
                                           LocalTableFunctionState &lstate_p, DataChunk &chunk) {
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
-	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	auto input = FunctionInput(lstate);
 	// the wrapped function is always run synchronously - the multi file reader drives the async results itself
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
@@ -352,14 +371,16 @@ void TableFunctionFileReader::Lookup(ClientContext &context, GlobalTableFunction
                                      LocalTableFunctionState &lstate_p, std::span<const int64_t> rows,
                                      std::span<idx_t> survivors, DataChunk &chunk) {
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
-	if (function.init_local && lstate.reader.get() != this) {
-		TableFunctionFileInitInput file_input;
-		auto init_input = GetInitInput(file_input);
-		ExecutionContext execution_context(context, lstate.thread_context, nullptr);
-		lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+	if (lstate.reader.get() != this) {
+		if (function.init_local) {
+			TableFunctionFileInitInput file_input;
+			auto init_input = GetInitInput(file_input);
+			ExecutionContext execution_context(context, lstate.thread_context, nullptr);
+			lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+		}
+		StartFile(context, lstate);
 	}
-	lstate.reader = shared_from_this();
-	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
+	auto input = FunctionInput(lstate);
 	input.pk_lookups = rows;
 	input.pk_survivors = survivors;
 	settings.lookup(context, input, chunk);

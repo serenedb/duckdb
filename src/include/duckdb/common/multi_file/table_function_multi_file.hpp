@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/multi_file/multi_file_adaptive_filter_cache.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/formats/copy_from.hpp"
@@ -20,6 +21,8 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 //! What the multi-file scan tells the bind of the single-file function that reads one of its files - see
 //! TableFunctionBindInput::multi_file_input
+class TableFunctionMultiFileLocalState;
+
 struct TableFunctionFileBindInput {
 	//! The file to read, with the options it is opened with (e.g. its size or encryption key) - the path the bind
 	//! receives as its input does not carry those
@@ -341,6 +344,8 @@ private:
 	TableFunctionInitInput GetInitInput(TableFunctionFileInitInput &file_input) const;
 	//! Initialize the global state of the wrapped function (if it has not been initialized yet)
 	void InitializeFunctionState(ClientContext &context);
+	void StartFile(ClientContext &context, TableFunctionMultiFileLocalState &lstate);
+	TableFunctionInput FunctionInput(TableFunctionMultiFileLocalState &lstate) const;
 
 private:
 	//! The named parameters that are passed on to the wrapped function

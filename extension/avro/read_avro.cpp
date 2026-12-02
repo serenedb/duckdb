@@ -111,11 +111,7 @@ unique_ptr<GlobalTableFunctionState> ReadSingleAvroFileInitGlobal(ClientContext 
 			columns.file_row_number = col_idx;
 		}
 	}
-	if (input.filters) {
-		for (auto &entry : *input.filters) {
-			columns.filters.push_back(AvroReaderFilter {entry.GetIndex(), entry.Filter()});
-		}
-	}
+	columns.filters = input.filters.get();
 	auto source = data.TakeSource();
 	if (!source) {
 		source = make_shared_ptr<AvroSource>(context, data.file);
@@ -140,7 +136,9 @@ void ReadSingleAvroFileFinishBatch(ClientContext &context, TableFunctionInput &i
 }
 
 void ReadSingleAvroFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
-	input.local_state->Cast<ReadSingleAvroFileLocalState>().scan.Scan(output);
+	auto &scan = input.local_state->Cast<ReadSingleAvroFileLocalState>().scan;
+	scan.UseFilterOrder(input.filter_order);
+	scan.Scan(output);
 }
 
 double ReadSingleAvroFileProgress(ClientContext &context, const FunctionData *bind_data,
@@ -153,6 +151,7 @@ double ReadSingleAvroFileProgress(ClientContext &context, const FunctionData *bi
 
 void ReadSingleAvroFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &lstate = input.local_state->Cast<ReadSingleAvroFileLocalState>();
+	lstate.scan.UseFilterOrder(input.filter_order);
 	lstate.scan.Lookup(input.pk_lookups, input.pk_survivors, output);
 }
 

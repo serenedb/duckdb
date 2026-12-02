@@ -635,9 +635,7 @@ CsvScan::CsvScan(CsvScanGlobal &global_p)
 	selected.resize(STANDARD_VECTOR_SIZE);
 	keep.Initialize(STANDARD_VECTOR_SIZE);
 	filter_candidates.Initialize(STANDARD_VECTOR_SIZE);
-	for (auto &filter : global.filters) {
-		pushed_filters.Add(global.context, filter.filter.get(), filter.output_column);
-	}
+	pushed_filters.Initialize(global.context, global.source.filters.get());
 	auto &allocator = Allocator::Get(global.context);
 	vector<LogicalType> parse_types(global.columns.size(), LogicalType::VARCHAR);
 	if (!parse_types.empty()) {

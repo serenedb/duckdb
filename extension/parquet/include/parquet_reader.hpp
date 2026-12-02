@@ -235,6 +235,11 @@ public:
 
 	//! Per-thread adaptive filter cache
 	MultiFileAdaptiveFilterCache adaptive_filter_cache;
+	optional_ptr<AdaptiveFilter> filter_order;
+
+	AdaptiveFilter &FilterOrder() {
+		return filter_order ? *filter_order : adaptive_filter_cache.GetAdaptiveFilter();
+	}
 	//! Table filter list
 	vector<ParquetScanFilter> scan_filters;
 	//! The position in scan_filters of the filter on each column

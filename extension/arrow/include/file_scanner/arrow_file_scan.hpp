@@ -81,8 +81,8 @@ private:
 	bool StreamClaims() const {
 		return stream_claims && !file_row_number.IsValid();
 	}
-	void InitializeScanData(ArrowFileLocalState &lstate, shared_ptr<ArrowScanFactory> producer);
-	void OpenBlockReader(ArrowFileLocalState &lstate, bool read_columns);
+	void InitializeScanData(ClientContext &context, ArrowFileLocalState &lstate, shared_ptr<ArrowScanFactory> producer);
+	void OpenBlockReader(ClientContext &context, ArrowFileLocalState &lstate, bool read_columns);
 	void LoadIndex(IPCFileStreamReader &reader);
 	void StartScan(ClientContext &context, ArrowFileLocalState &lstate);
 	static void FinishClaim(ArrowFileLocalState &lstate);

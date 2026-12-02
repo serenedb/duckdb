@@ -1882,8 +1882,9 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	state.scan_filters.clear();
 	state.column_scan_filters.clear();
 	if (filters) {
-		state.adaptive_filter_cache.InitializeAdaptiveFilter(*filters, filter_global_indices, context.logger,
-		                                                     file.path);
+		if (!state.filter_order) {
+			state.adaptive_filter_cache.InitializeAdaptiveFilter(context, *this);
+		}
 		for (auto &entry : *filters) {
 			const idx_t column = entry.GetIndex();
 			if (column >= state.column_scan_filters.size()) {
@@ -2111,7 +2112,7 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	vector<ParquetPrefetchColumn> pending_registrations;
 
 	if (lazy_fetch && !state.scan_filters.empty()) {
-		auto &adaptive_filter = state.adaptive_filter_cache.GetAdaptiveFilter();
+		auto &adaptive_filter = state.FilterOrder();
 		const auto &permutation = adaptive_filter.GetPermutation();
 		for (idx_t i = 0; i < state.scan_filters.size(); i++) {
 			// We must do the filter grouping based on the set that excludes all rows
@@ -2313,7 +2314,7 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 	}
 
 	// first load the columns that are used in filters
-	auto &adaptive_filter = state.adaptive_filter_cache.GetAdaptiveFilter();
+	auto &adaptive_filter = state.FilterOrder();
 	auto filter_state = adaptive_filter.BeginFilter();
 	const auto &permutation = adaptive_filter.GetPermutation();
 	for (idx_t i = 0; i < state.scan_filters.size(); i++) {

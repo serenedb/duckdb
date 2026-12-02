@@ -105,3 +105,26 @@ statement error
 SELECT id, num FROM read_json('{TEMP_DIR}/pushdown_errors.json', columns = {'id': 'INTEGER', 'name': 'VARCHAR', 'num': 'INTEGER'}) WHERE id >= 1
 ----
 <REGEX>:.*JSON transform error.*line 2.*
+
+statement ok
+COPY (SELECT * FROM expected WHERE id < 2000) TO '{TEMP_DIR}/pushdown_part_0.json' (FORMAT json);
+
+statement ok
+COPY (SELECT * FROM expected WHERE id >= 2000 AND id < 3500) TO '{TEMP_DIR}/pushdown_part_1.json' (FORMAT json);
+
+statement ok
+COPY (SELECT * FROM expected WHERE id >= 3500) TO '{TEMP_DIR}/pushdown_part_2.json' (FORMAT json);
+
+query I
+SELECT count(*) FROM (
+	(SELECT * FROM read_json('{TEMP_DIR}/pushdown_part_*.json') WHERE grp <> 3 AND id % 11 = 4 AND name LIKE 'name2%' EXCEPT ALL SELECT * FROM expected WHERE grp <> 3 AND id % 11 = 4 AND name LIKE 'name2%')
+	UNION ALL
+	(SELECT * FROM expected WHERE grp <> 3 AND id % 11 = 4 AND name LIKE 'name2%' EXCEPT ALL SELECT * FROM read_json('{TEMP_DIR}/pushdown_part_*.json') WHERE grp <> 3 AND id % 11 = 4 AND name LIKE 'name2%')
+)
+----
+0
+
+query I
+SELECT count(*) FROM read_single_json_file('{TEMP_DIR}/pushdown.json') WHERE grp <> 3 AND id % 11 = 4 AND name LIKE 'name2%'
+----
+86

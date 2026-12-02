@@ -104,11 +104,6 @@ struct AvroTarget {
 	ValidityMask *validity = nullptr;
 };
 
-struct AvroReaderFilter {
-	idx_t output_column;
-	reference<const TableFilter> filter;
-};
-
 struct AvroReaderColumn {
 	idx_t file_column;
 	idx_t output_column;
@@ -116,7 +111,7 @@ struct AvroReaderColumn {
 
 struct AvroReaderColumns {
 	vector<AvroReaderColumn> reads;
-	vector<AvroReaderFilter> filters;
+	optional_ptr<const TableFilterSet> filters;
 	idx_t file_row_number = DConstants::INVALID_INDEX;
 };
 
@@ -159,6 +154,9 @@ private:
 class AvroReader {
 public:
 	explicit AvroReader(AvroReaderGlobal &global);
+	void UseFilterOrder(optional_ptr<AdaptiveFilter> order) {
+		pushed_filters.UseOrder(order);
+	}
 	~AvroReader();
 
 	bool Claim();

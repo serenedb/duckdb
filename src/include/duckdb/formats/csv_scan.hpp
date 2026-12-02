@@ -204,6 +204,9 @@ struct CsvLookupRun {
 class CsvScan {
 public:
 	explicit CsvScan(CsvScanGlobal &global);
+	void UseFilterOrder(optional_ptr<AdaptiveFilter> order) {
+		pushed_filters.UseOrder(order);
+	}
 	~CsvScan();
 
 	void Start(idx_t range);
