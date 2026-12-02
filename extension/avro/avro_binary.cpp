@@ -1,5 +1,6 @@
 #include "avro_binary.hpp"
 
+#include "duckdb/formats/byte_cursor.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
@@ -12,46 +13,25 @@ namespace duckdb {
 
 namespace {
 
-class HeaderReader {
-public:
-	HeaderReader(const char *data, idx_t size) : pos(data), end(data + size) {
+struct AvroHeaderErrors {
+	[[noreturn]] static void Throw(const char *) {
+		throw InvalidInputException("Avro file header has an invalid number");
 	}
-
-	bool Long(int64_t &value) {
-		const auto available = static_cast<idx_t>(end - pos);
-		uint64_t raw;
-		const auto size = EncodingUtil::TryDecodeUnsignedLEB128(const_data_ptr_cast(pos), available, raw);
-		if (size == 0) {
-			if (available < AVRO_MAX_VARINT_SIZE) {
-				return false;
-			}
-			throw InvalidInputException("Avro file header has an invalid number");
-		}
-		pos += size;
-		value = EncodingUtil::ZigZagDecode(raw);
-		return true;
-	}
-
-	bool Bytes(string &out) {
-		int64_t length;
-		if (!Long(length)) {
-			return false;
-		}
-		if (length < 0) {
-			throw InvalidInputException("Avro file header has a negative length");
-		}
-		if (static_cast<idx_t>(end - pos) < static_cast<idx_t>(length)) {
-			return false;
-		}
-		out.assign(pos, static_cast<idx_t>(length));
-		pos += length;
-		return true;
-	}
-
-public:
-	const char *pos;
-	const char *end;
 };
+
+using HeaderCursor = ByteCursor<AvroHeaderErrors>;
+
+int64_t ReadHeaderLong(HeaderCursor &reader) {
+	return EncodingUtil::ZigZagDecode(reader.ReadVarint());
+}
+
+string ReadHeaderBytes(HeaderCursor &reader) {
+	const auto length = ReadHeaderLong(reader);
+	if (length < 0) {
+		throw InvalidInputException("Avro file header has a negative length");
+	}
+	return string(reader.ReadBytes(static_cast<uint64_t>(length)));
+}
 
 void AppendLong(string &out, int64_t value) {
 	uint8_t bytes[AVRO_MAX_VARINT_SIZE];
@@ -129,39 +109,39 @@ bool AvroParseHeader(const char *data, idx_t size, AvroHeader &header) {
 	if (size < AVRO_MAGIC_SIZE) {
 		return false;
 	}
-	HeaderReader reader(data + AVRO_MAGIC_SIZE, size - AVRO_MAGIC_SIZE);
+	HeaderCursor reader(const_data_ptr_cast(data + AVRO_MAGIC_SIZE), size - AVRO_MAGIC_SIZE);
 	header.metadata.clear();
-	while (true) {
-		int64_t count;
-		if (!reader.Long(count)) {
+	try {
+		while (true) {
+			auto count = ReadHeaderLong(reader);
+			if (count == 0) {
+				break;
+			}
+			if (count < 0) {
+				if (count == NumericLimits<int64_t>::Minimum()) {
+					throw InvalidInputException("Avro file header has an invalid metadata count");
+				}
+				count = -count;
+				ReadHeaderLong(reader);
+			}
+			for (int64_t i = 0; i < count; i++) {
+				AvroMetadataEntry entry;
+				entry.key = ReadHeaderBytes(reader);
+				entry.value = ReadHeaderBytes(reader);
+				header.metadata.push_back(std::move(entry));
+			}
+		}
+	} catch (InvalidInputException &) {
+		if (reader.RanOut()) {
 			return false;
 		}
-		if (count == 0) {
-			break;
-		}
-		if (count < 0) {
-			if (count == NumericLimits<int64_t>::Minimum()) {
-				throw InvalidInputException("Avro file header has an invalid metadata count");
-			}
-			count = -count;
-			int64_t bytes;
-			if (!reader.Long(bytes)) {
-				return false;
-			}
-		}
-		for (int64_t i = 0; i < count; i++) {
-			AvroMetadataEntry entry;
-			if (!reader.Bytes(entry.key) || !reader.Bytes(entry.value)) {
-				return false;
-			}
-			header.metadata.push_back(std::move(entry));
-		}
+		throw;
 	}
-	if (static_cast<idx_t>(reader.end - reader.pos) < AVRO_SYNC_SIZE) {
+	if (reader.Remaining() < AVRO_SYNC_SIZE) {
 		return false;
 	}
-	memcpy(header.sync, reader.pos, AVRO_SYNC_SIZE);
-	header.size = static_cast<idx_t>(reader.pos - data) + AVRO_SYNC_SIZE;
+	memcpy(header.sync, reader.Data() + reader.Position(), AVRO_SYNC_SIZE);
+	header.size = AVRO_MAGIC_SIZE + reader.Position() + AVRO_SYNC_SIZE;
 	bool has_schema = false;
 	header.codec = AvroCodec::NONE;
 	for (auto &entry : header.metadata) {
