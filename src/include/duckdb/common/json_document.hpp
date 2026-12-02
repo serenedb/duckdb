@@ -308,32 +308,9 @@ private:
 		memcpy(Reserve(n), text, n);
 		used += n;
 	}
-	static void CopyShort(char *out, const char *text, idx_t n) {
-		if (n >= 8 && n <= 16) {
-			uint64_t first;
-			uint64_t last;
-			memcpy(&first, text, 8);
-			memcpy(&last, text + n - 8, 8);
-			memcpy(out, &first, 8);
-			memcpy(out + n - 8, &last, 8);
-		} else if (n >= 4 && n < 8) {
-			uint32_t first;
-			uint32_t last;
-			memcpy(&first, text, 4);
-			memcpy(&last, text + n - 4, 4);
-			memcpy(out, &first, 4);
-			memcpy(out + n - 4, &last, 4);
-		} else if (n > 0 && n < 4) {
-			out[0] = text[0];
-			out[n >> 1] = text[n >> 1];
-			out[n - 1] = text[n - 1];
-		} else if (n > 16) {
-			memcpy(out, text, n);
-		}
-	}
 	static char *WriteQuoted(char *out, std::string_view text) {
 		out[0] = '"';
-		CopyShort(out + 1, text.data(), text.size());
+		memcpy(out + 1, text.data(), text.size());
 		out[text.size() + 1] = '"';
 		return out + text.size() + 2;
 	}
