@@ -38,4 +38,21 @@ inline bool TryGetParquetBlockCodec(duckdb_parquet::CompressionCodec::type codec
 	}
 }
 
+inline duckdb_parquet::CompressionCodec::type ParquetCompressionCodec(BlockCodec codec) {
+	switch (codec) {
+	case BlockCodec::GZIP:
+		return duckdb_parquet::CompressionCodec::GZIP;
+	case BlockCodec::LZ4:
+		return duckdb_parquet::CompressionCodec::LZ4_RAW;
+	case BlockCodec::SNAPPY:
+		return duckdb_parquet::CompressionCodec::SNAPPY;
+	case BlockCodec::ZSTD:
+		return duckdb_parquet::CompressionCodec::ZSTD;
+	case BlockCodec::BROTLI:
+		return duckdb_parquet::CompressionCodec::BROTLI;
+	default:
+		throw InternalException("Parquet writes no blocks with this codec");
+	}
+}
+
 } // namespace duckdb

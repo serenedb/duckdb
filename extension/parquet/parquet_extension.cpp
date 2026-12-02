@@ -188,26 +188,11 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			                      StringUtil::Upper(option_name.GetIdentifierName()));
 		}
 		if (option_name == "compression" || option_name == "codec") {
-			const auto roption = StringUtil::Lower(option_values[0].ToString());
-			if (roption == "uncompressed") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::UNCOMPRESSED;
-			} else if (roption == "snappy") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::SNAPPY;
-			} else if (roption == "gzip") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::GZIP;
-			} else if (roption == "zstd") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::ZSTD;
-			} else if (roption == "brotli") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::BROTLI;
-			} else if (roption == "lz4" || roption == "lz4_raw") {
-				/* LZ4 is technically another compression scheme, but deprecated and arrow also uses them
-				 * interchangeably */
-				bind_data->codec = duckdb_parquet::CompressionCodec::LZ4_RAW;
-			} else {
-				throw BinderException(
-				    "Expected %s argument to be any of [uncompressed, brotli, gzip, snappy, lz4, lz4_raw or zstd]",
-				    option_name);
-			}
+			const auto codec = ParseBlockCodecOption(
+			    option_values[0].ToString(),
+			    {BlockCodec::SNAPPY, BlockCodec::GZIP, BlockCodec::ZSTD, BlockCodec::BROTLI, BlockCodec::LZ4},
+			    "Parquet");
+			bind_data->codec = codec ? ParquetCompressionCodec(*codec) : duckdb_parquet::CompressionCodec::UNCOMPRESSED;
 		} else if (option_name == "field_ids") {
 			if (option_values[0].type().id() == LogicalTypeId::VARCHAR &&
 			    StringUtil::Lower(StringValue::Get(option_values[0])) == "auto") {
@@ -365,11 +350,9 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 
 	if (compression_level_set) {
 		BlockCodec block_codec;
-		if (!TryGetParquetBlockCodec(bind_data->codec, block_codec) || !BlockCompressor::TakesLevel(block_codec)) {
-			throw BinderException(
-			    "Compression level is only supported for the ZSTD, GZIP, BROTLI and LZ4 compression codecs");
-		}
-		BlockCompressor::CheckLevel(block_codec, bind_data->compression_level);
+		ParseBlockLevelOption(TryGetParquetBlockCodec(bind_data->codec, block_codec) ? block_codec
+		                                                                             : optional<BlockCodec>(),
+		                      bind_data->compression_level);
 	} else if (bind_data->codec != CompressionCodec::ZSTD) {
 		bind_data->compression_level = BlockCompressor::DEFAULT_LEVEL;
 	}

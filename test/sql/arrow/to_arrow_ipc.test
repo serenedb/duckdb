@@ -80,12 +80,12 @@ endloop
 statement error
 FROM to_arrow_ipc((FROM compressible), compression := 'snappy');
 ----
-Unsupported compression type "snappy"
+Unsupported COMPRESSION 'snappy' for Arrow IPC
 
 statement error
 FROM to_arrow_ipc((FROM compressible), compression_level := 3);
 ----
-COMPRESSION_LEVEL requires COMPRESSION
+COMPRESSION_LEVEL is only supported
 
 statement error
 FROM to_arrow_ipc((FROM compressible), compression := 'lz4', compression_level := 13);

@@ -116,17 +116,17 @@ endloop
 statement error
 COPY test TO '{DATA_PATH}/test_error.arrows' (FORMAT ARROWS, COMPRESSION 'snappy');
 ----
-Unsupported compression type "snappy"
+Unsupported COMPRESSION 'snappy' for Arrow IPC, expected one of: uncompressed, lz4_frame, lz4, zstd, zstandard
 
 statement error
 COPY test TO '{DATA_PATH}/test_error.arrows' (FORMAT ARROWS, COMPRESSION_LEVEL 3);
 ----
-COMPRESSION_LEVEL requires COMPRESSION
+COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli compressions
 
 statement error
 COPY test TO '{DATA_PATH}/test_error.arrows' (FORMAT ARROWS, COMPRESSION 'uncompressed', COMPRESSION_LEVEL 3);
 ----
-COMPRESSION_LEVEL requires COMPRESSION
+COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli compressions
 
 statement error
 COPY test TO '{DATA_PATH}/test_error.arrows' (FORMAT ARROWS, COMPRESSION 'zstd', COMPRESSION_LEVEL 1000);

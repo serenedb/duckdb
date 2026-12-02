@@ -31,6 +31,7 @@ enum class AvroCodec : uint8_t { NONE, DEFLATE, SNAPPY, ZSTANDARD };
 
 AvroCodec AvroCodecFromName(std::string_view name);
 std::string_view AvroCodecName(AvroCodec codec);
+AvroCodec AvroCodecOption(const string &value);
 int AvroCompressionLevel(AvroCodec codec, optional<int64_t> level);
 
 inline bool AvroReadLong(const char *&pos, int64_t &value) {

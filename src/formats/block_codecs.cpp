@@ -1,7 +1,9 @@
 #include "duckdb/formats/block_codecs.hpp"
+#include <algorithm>
 
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -446,6 +448,59 @@ bool BlockDecompressor::Brotli(const_data_ptr_t src, idx_t src_size, Output &out
 			return false;
 		}
 	}
+}
+
+namespace {
+
+struct BlockCodecName {
+	const char *name;
+	BlockCodec codec;
+};
+
+constexpr BlockCodecName BLOCK_CODEC_NAMES[] = {{"gzip", BlockCodec::GZIP},           {"deflate", BlockCodec::DEFLATE},
+                                                {"snappy", BlockCodec::SNAPPY},       {"zstd", BlockCodec::ZSTD},
+                                                {"zstandard", BlockCodec::ZSTD},      {"lz4_raw", BlockCodec::LZ4},
+                                                {"lz4_frame", BlockCodec::LZ4_FRAME}, {"lz4", BlockCodec::LZ4},
+                                                {"lz4", BlockCodec::LZ4_FRAME},       {"brotli", BlockCodec::BROTLI}};
+
+bool Allowed(BlockCodec codec, std::initializer_list<BlockCodec> allowed) {
+	return std::find(allowed.begin(), allowed.end(), codec) != allowed.end();
+}
+
+} // namespace
+
+optional<BlockCodec> ParseBlockCodecOption(const string &value, std::initializer_list<BlockCodec> allowed,
+                                           const string &format) {
+	const auto name = StringUtil::Lower(value);
+	if (name == "uncompressed" || name == "none" || name == "null") {
+		return nullopt;
+	}
+	for (const auto &entry : BLOCK_CODEC_NAMES) {
+		if (name == entry.name && Allowed(entry.codec, allowed)) {
+			return entry.codec;
+		}
+	}
+	vector<string> names {"uncompressed"};
+	for (const auto codec : allowed) {
+		for (const auto &entry : BLOCK_CODEC_NAMES) {
+			if (entry.codec == codec && std::find(names.begin(), names.end(), entry.name) == names.end()) {
+				names.push_back(entry.name);
+			}
+		}
+	}
+	throw BinderException("Unsupported COMPRESSION '%s' for %s, expected one of: %s", value, format,
+	                      StringUtil::Join(names, ", "));
+}
+
+int ParseBlockLevelOption(optional<BlockCodec> codec, optional<int64_t> level) {
+	if (!level) {
+		return BlockCompressor::DEFAULT_LEVEL;
+	}
+	if (!codec || !BlockCompressor::TakesLevel(*codec)) {
+		throw BinderException(
+		    "COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli compressions");
+	}
+	return BlockCompressor::CheckLevel(*codec, level);
 }
 
 bool BlockCompressor::TakesLevel(BlockCodec codec) {
