@@ -41,12 +41,11 @@ private:
 	static optional_ptr<LogicalGet> FindLogicalGet(LogicalOperator &child, const BoundColumnRefExpression &key,
 	                                               ColumnIndex &column_index);
 	// row_limit, row_offset, primary_order, logical_get, logical_limit
-	unique_ptr<RowGroupOrderOptions> CreateRowGroupReordererOptions(optional_idx row_limit, optional_idx row_offset,
-	                                                                const BoundOrderByNode &primary_order,
-	                                                                const LogicalGet &logical_get,
-	                                                                const StorageIndex &storage_index,
-	                                                                LogicalLimit &logical_limit,
-	                                                                const bool single_order_key) const;
+	unique_ptr<RowGroupOrderOptions>
+	CreateRowGroupReordererOptions(optional_idx row_limit, optional_idx row_offset,
+	                               const BoundOrderByNode &primary_order, const LogicalGet &logical_get,
+	                               const StorageIndex &storage_index, LogicalLimit &logical_limit,
+	                               const bool single_order_key, const bool push_limit) const;
 };
 
 } // namespace duckdb

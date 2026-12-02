@@ -1,5 +1,8 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
+#include <absl/time/clock.h>
+
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
@@ -34,6 +37,7 @@ StatisticsPropagator::StatisticsPropagator(Optimizer &optimizer_p, unique_ptr<Lo
 
 void StatisticsPropagator::ReplaceWithEmptyResult(unique_ptr<LogicalOperator> &node) {
 	node = make_uniq<LogicalEmptyResult>(std::move(node));
+	node->ResolveOperatorTypes();
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateChildren(LogicalOperator &node,
@@ -103,10 +107,11 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 		result = PropagateChildren(node, node_ptr);
 	}
 
-	if (mode == StatisticsPropagationMode::FULL &&
+	if (mode == StatisticsPropagationMode::FULL && uncompressed.get() != &node &&
 	    !optimizer.OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
 		// compress data based on statistics for materializing operators
-		CompressedMaterialization compressed_materialization(optimizer, *root, statistics_map);
+		CompressedMaterialization compressed_materialization(optimizer, *root, statistics_map, types_resolved,
+		                                                     removed_expressions, path);
 		compressed_materialization.Compress(node_ptr);
 	}
 
@@ -114,7 +119,14 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr) {
-	return PropagateStatistics(*node_ptr, node_ptr);
+	path.push_back(node_ptr);
+	auto result = PropagateStatistics(*node_ptr, node_ptr);
+	path.pop_back();
+	SDB_IF_FAILURE("slow_statistics_propagation") {
+		absl::SleepFor(absl::Milliseconds(10));
+	}
+	context.InterruptCheck();
+	return result;
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalCopyToFile &op,

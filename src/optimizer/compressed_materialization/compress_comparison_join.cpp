@@ -236,19 +236,13 @@ void CompressedMaterialization::CompressComparisonJoin(unique_ptr<LogicalOperato
 	PopulateBindingMap(info, bindings_out, types, right_child);
 
 	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update join statistics
-	UpdateComparisonJoinStats(op);
+	if (CreateProjections(op, info)) {
+		UpdateComparisonJoinStats(join);
+	}
 }
 
-void CompressedMaterialization::UpdateComparisonJoinStats(unique_ptr<LogicalOperator> &op) {
-	if (op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return;
-	}
-
-	// Update join stats if compressed
-	auto &compressed_join = op->children[0]->Cast<LogicalComparisonJoin>();
+void CompressedMaterialization::UpdateComparisonJoinStats(LogicalOperator &join) {
+	auto &compressed_join = join.Cast<LogicalComparisonJoin>();
 	for (idx_t condition_idx = 0; condition_idx < compressed_join.conditions.size(); condition_idx++) {
 		auto &condition = compressed_join.conditions[condition_idx];
 		if (!condition.IsComparison() || condition.GetLHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||

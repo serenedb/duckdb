@@ -14,14 +14,14 @@ DistributivityRule::DistributivityRule(ExpressionRewriter &rewriter) : Rule(rewr
 	root->expr_type = make_uniq<SpecificExpressionTypeMatcher>(ExpressionType::CONJUNCTION_OR);
 }
 
-void DistributivityRule::AddExpressionSet(Expression &expr, expression_set_t &set) {
+void DistributivityRule::AddExpressionSet(Expression &expr, hashed_expression_set_t<Expression> &set) {
 	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &and_expr = expr.Cast<BoundConjunctionExpression>();
 		for (auto &child : and_expr.GetChildrenMutable()) {
-			set.insert(*child);
+			set.insert({*child, child->Hash()});
 		}
 	} else {
-		set.insert(expr);
+		set.insert({expr, expr.Hash()});
 	}
 }
 
@@ -57,20 +57,27 @@ unique_ptr<Expression> DistributivityRule::ExtractExpression(BoundConjunctionExp
 unique_ptr<Expression> DistributivityRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                  bool &changes_made, bool is_root) {
 	auto &initial_or = bindings[0].get().Cast<BoundConjunctionExpression>();
+	if (initial_or.GetRewriteGuard() == RewriteGuard::FIXED_CHILDREN) {
+		return nullptr;
+	}
 
 	// we want to find expressions that occur in each of the children of the OR
 	// i.e. (X AND A) OR (X AND B) => X occurs in all branches
 	// first, for the initial child, we create an expression set of which expressions occur
 	// this is our initial candidate set (in the example: [X, A])
-	expression_set_t candidate_set;
+	hashed_expression_set_t<Expression> candidate_set;
 	AddExpressionSet(*initial_or.GetChildrenMutable()[0], candidate_set);
+	idx_t smallest = candidate_set.size();
+	idx_t largest = candidate_set.size();
 	// now for each of the remaining children, we create a set again and intersect them
 	// in our example: the second set would be [X, B]
 	// the intersection would leave [X]
 	for (idx_t i = 1; i < initial_or.GetChildrenMutable().size(); i++) {
-		expression_set_t next_set;
+		hashed_expression_set_t<Expression> next_set;
 		AddExpressionSet(*initial_or.GetChildrenMutable()[i], next_set);
-		expression_set_t intersect_result;
+		smallest = MinValue<idx_t>(smallest, next_set.size());
+		largest = MaxValue<idx_t>(largest, next_set.size());
+		hashed_expression_set_t<Expression> intersect_result;
 		for (auto &expr : candidate_set) {
 			if (next_set.find(expr) != next_set.end()) {
 				intersect_result.insert(expr);
@@ -82,6 +89,19 @@ unique_ptr<Expression> DistributivityRule::Apply(LogicalOperator &op, vector<ref
 		// nothing found: abort
 		return nullptr;
 	}
+	if (largest != candidate_set.size()) {
+		if (smallest == candidate_set.size()) {
+			if (initial_or.IsScored()) {
+				return nullptr;
+			}
+		} else {
+			erase_if(candidate_set,
+			         [](const HashedExpression<Expression> &expr) { return expr.expr.get().IsScored(); });
+			if (candidate_set.empty()) {
+				return nullptr;
+			}
+		}
+	}
 	// now for each of the remaining expressions in the candidate set we know that it is contained in all branches of
 	// the OR
 	auto new_root = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
@@ -89,7 +109,7 @@ unique_ptr<Expression> DistributivityRule::Apply(LogicalOperator &op, vector<ref
 		D_ASSERT(initial_or.GetChildrenMutable().size() > 0);
 
 		// extract the expression from the first child of the OR
-		auto result = ExtractExpression(initial_or, 0, expr.get());
+		auto result = ExtractExpression(initial_or, 0, expr.expr.get());
 		// now for the subsequent expressions, simply remove the expression
 		for (idx_t i = 1; i < initial_or.GetChildrenMutable().size(); i++) {
 			ExtractExpression(initial_or, i, *result);

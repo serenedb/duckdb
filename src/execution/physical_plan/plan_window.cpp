@@ -29,8 +29,8 @@ bool HasDegenerateFrameCase1(ClientContext &client, BoundWindowExpression &wexpr
 	if (!start_expr || !start_expr->IsFoldable()) {
 		return false;
 	}
-	const auto start_val = ExpressionExecutor::EvaluateScalar(client, *start_expr);
-	if (start_val.GetValue<int64_t>()) {
+	Value start_val;
+	if (!ExpressionExecutor::TryEvaluateFoldable(client, *start_expr, start_val) || start_val.GetValue<int64_t>()) {
 		return false;
 	}
 
@@ -38,8 +38,8 @@ bool HasDegenerateFrameCase1(ClientContext &client, BoundWindowExpression &wexpr
 	if (!end_expr || !end_expr->IsFoldable()) {
 		return false;
 	}
-	const auto end_val = ExpressionExecutor::EvaluateScalar(client, *end_expr);
-	if (end_val.GetValue<int64_t>()) {
+	Value end_val;
+	if (!ExpressionExecutor::TryEvaluateFoldable(client, *end_expr, end_val) || end_val.GetValue<int64_t>()) {
 		return false;
 	}
 
@@ -300,6 +300,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	}
 
 	// Put everything back into place if it moved
+	if (degenerate_frames.empty() && plan.get().types.size() == op.types.size() &&
+	    std::all_of(projection_map.begin(), projection_map.end(),
+	                [](const pair<const idx_t, idx_t> &entry) { return entry.first == entry.second; })) {
+		return plan;
+	}
 	vector<unique_ptr<Expression>> select_list(op.types.size());
 	// The inputs don't move
 	for (idx_t i = 0; i < input_width; ++i) {

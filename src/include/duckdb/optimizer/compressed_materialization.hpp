@@ -17,9 +17,11 @@ namespace duckdb {
 class Optimizer;
 class ClientContext;
 class LogicalOperator;
+class LogicalProjection;
 class Expression;
 class BoundColumnRefExpression;
 class BoundFunctionExpression;
+class ColumnBindingReplacer;
 struct JoinCondition;
 
 enum class CompressedMaterializationType : uint8_t {
@@ -41,7 +43,7 @@ public:
 	//! Whether the input binding is eligible for compression
 	vector<bool> can_compress;
 
-	//! Bindings after compressing (projection on top)
+	//! Bindings after compressing
 	vector<ColumnBinding> bindings_after;
 };
 
@@ -104,7 +106,9 @@ private:
 	static constexpr double JOIN_CARDINALITY_RATIO_THRESHOLD = 8;
 
 public:
-	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root, statistics_map_t &statistics_map);
+	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root, statistics_map_t &statistics_map,
+	                          bool &types_resolved, bool &removed_expressions,
+	                          const vector<reference<unique_ptr<LogicalOperator>>> &path);
 
 	void Compress(unique_ptr<LogicalOperator> &op);
 
@@ -118,9 +122,8 @@ private:
 	void CompressOrder(unique_ptr<LogicalOperator> &op);
 
 	//! Update statistics after compressing
-	void UpdateAggregateStats(unique_ptr<LogicalOperator> &op);
-	void UpdateComparisonJoinStats(unique_ptr<LogicalOperator> &op);
-	void UpdateOrderStats(unique_ptr<LogicalOperator> &op);
+	void UpdateComparisonJoinStats(LogicalOperator &join);
+	void UpdateOrderStats(LogicalOperator &order);
 
 	//! Adds bindings referenced in expression to referenced_bindings
 	static void GetReferencedBindings(const Expression &expression, column_binding_set_t &referenced_bindings);
@@ -132,12 +135,20 @@ private:
 	optional_ptr<BaseStatistics> GetVariantWrapperStats(const Expression &expr);
 
 	//! Create (de)compress projections around the operator
-	void CreateProjections(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
+	bool CreateProjections(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
 	bool TryCompressChild(CompressedMaterializationInfo &info, const CMChildInfo &child_info,
 	                      vector<unique_ptr<CompressExpression>> &compress_expressions);
-	void CreateCompressProjection(unique_ptr<LogicalOperator> &child_op,
+	void CreateCompressProjection(LogicalOperator &materializing_op, unique_ptr<LogicalOperator> &child_op,
 	                              vector<unique_ptr<CompressExpression>> compress_exprs,
 	                              CompressedMaterializationInfo &info, CMChildInfo &child_info);
+	bool CompressIntoChildProjection(LogicalOperator &aggregate, ColumnBinding binding, CompressExpression &compress);
+	bool CompressColumn(LogicalProjection &projection, idx_t column, unique_ptr<Expression> compress,
+	                    const BaseStatistics &stats);
+	bool CancelRestoreBelow(LogicalProjection &holder, idx_t column, const BoundFunctionExpression &compress,
+	                        const BaseStatistics &stats);
+	void InlinePassThroughChildren(LogicalProjection &projection);
+	void ReplaceAbove(ColumnBindingReplacer &replacer, optional_ptr<LogicalOperator> first,
+	                  LogicalOperator &replaced_subtree);
 	void CreateDecompressProjection(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
 	unique_ptr<Expression> CreateRestoreExpression(unique_ptr<Expression> input, const CMBindingInfo &binding_info,
 	                                               const BaseStatistics &stats);
@@ -176,6 +187,10 @@ private:
 	optional_ptr<LogicalOperator> root;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	statistics_map_t &statistics_map;
+	bool &types_resolved;
+	bool &removed_expressions;
+	const vector<reference<unique_ptr<LogicalOperator>>> &path;
+	optional_ptr<LogicalOperator> materializing_parent;
 	column_binding_set_t bucketed_groups;
 };
 

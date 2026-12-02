@@ -31,12 +31,16 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 using ExpressionValueInformation = FilterCombiner::ExpressionValueInformation;
 
 static ValueComparisonResult CompareValueInformation(ExpressionValueInformation &left,
                                                      ExpressionValueInformation &right);
+static bool IsGreaterThan(ExpressionType type);
+static bool IsLessThan(ExpressionType type);
 
 FilterCombiner::FilterCombiner(ClientContext &context) : context(context) {
 }
@@ -73,11 +77,68 @@ idx_t FilterCombiner::GetEquivalenceSet(Expression &expr) {
 	}
 }
 
+FilterResult FilterCombiner::AddConstantComparison(idx_t equivalence_set, ExpressionValueInformation info) {
+	D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
+	return AddConstantComparison(constant_values.find(equivalence_set)->second, constant_indexes[equivalence_set],
+	                             std::move(info));
+}
+
+void FilterCombiner::AddWrittenConstant(Expression &node, const ExpressionValueInformation &info) {
+	auto &written = written_constants[node];
+	AddConstantComparison(written.constants, written.index, info);
+}
+
 FilterResult FilterCombiner::AddConstantComparison(vector<ExpressionValueInformation> &info_list,
-                                                   ExpressionValueInformation info) {
+                                                   ConstantComparisonIndex &index, ExpressionValueInformation info) {
+	static constexpr idx_t INDEXED_LIST_SIZE = 16;
 	if (info.constant.IsNull()) {
 		return FilterResult::UNSATISFIABLE;
 	}
+	if (info.comparison_type == ExpressionType::COMPARE_NOTEQUAL && info_list.size() >= INDEXED_LIST_SIZE) {
+		if (!index.valid) {
+			index = ConstantComparisonIndex();
+			for (auto &entry : info_list) {
+				if (entry.comparison_type == ExpressionType::COMPARE_NOTEQUAL) {
+					index.not_equal.insert(entry.constant);
+				} else if (entry.comparison_type == ExpressionType::COMPARE_EQUAL) {
+					index.equal = entry;
+				} else if (IsGreaterThan(entry.comparison_type)) {
+					index.lower = entry;
+				} else {
+					D_ASSERT(IsLessThan(entry.comparison_type));
+					index.upper = entry;
+				}
+			}
+			index.valid = true;
+		}
+		for (auto existing : {index.equal, index.lower, index.upper}) {
+			if (!existing) {
+				continue;
+			}
+			switch (CompareValueInformation(*existing, info)) {
+			case ValueComparisonResult::PRUNE_RIGHT:
+				return FilterResult::SUCCESS;
+			case ValueComparisonResult::UNSATISFIABLE_CONDITION:
+				info_list.push_back(info);
+				index.valid = false;
+				return FilterResult::UNSATISFIABLE;
+			default:
+				break;
+			}
+		}
+		if (!index.not_equal.insert(info.constant).second) {
+			for (idx_t i = 0; i < info_list.size(); i++) {
+				if (info_list[i].comparison_type == ExpressionType::COMPARE_NOTEQUAL &&
+				    info_list[i].constant == info.constant) {
+					info_list.erase_at(i);
+					break;
+				}
+			}
+		}
+		info_list.push_back(info);
+		return FilterResult::SUCCESS;
+	}
+	index.valid = false;
 	for (idx_t i = 0; i < info_list.size(); i++) {
 		auto comparison = CompareValueInformation(info_list[i], info);
 		switch (comparison) {
@@ -155,7 +216,9 @@ void FilterCombiner::GenerateEquivalentFilters(const Expression &filter,
 				// substituting the column with itself would just duplicate the original filter
 				continue;
 			}
-			callback(ExpressionIterator::ReplaceExpression(filter, col, item.get()));
+			auto equivalent = ExpressionIterator::ReplaceExpression(filter, col, item.get());
+			equivalent->SetRewriteGuard(RewriteGuard::DERIVED);
+			callback(std::move(equivalent));
 		}
 	}
 }
@@ -179,69 +242,102 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 				                                                    entries[i].get().Copy(), entries[k].get().Copy());
 				callback(std::move(comparison));
 			}
-			// for each entry also create a comparison with each constant
-			auto lower_index = optional_idx::Invalid();
-			auto upper_index = optional_idx::Invalid();
-			bool lower_inclusive = false;
-			bool upper_inclusive = false;
-			for (idx_t k = 0; k < constant_list.size(); k++) {
-				auto &info = constant_list[k];
-				if (info.comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
-				    info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO) {
-					lower_index = k;
-					lower_inclusive = info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
-				} else if (info.comparison_type == ExpressionType::COMPARE_LESSTHAN ||
-				           info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
-					upper_index = k;
-					upper_inclusive = info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-				} else {
-					auto constant = make_uniq<BoundConstantExpression>(info.constant);
-					auto comparison = BoundComparisonExpression::Create(info.comparison_type, entries[i].get().Copy(),
-					                                                    std::move(constant));
-					// column refs are already covered above
-					if (entries[i].get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-						GenerateEquivalentFilters(*comparison, callback);
-					}
-					callback(std::move(comparison));
+			auto &node = entries[i].get();
+			const auto written = written_constants.find(node);
+			if (written == written_constants.end()) {
+				GenerateConstantFilters(node, constant_list, true, callback);
+				continue;
+			}
+			auto &own = written->second.constants;
+			value_set_t own_not_equal;
+			for (auto &info : own) {
+				if (info.comparison_type == ExpressionType::COMPARE_NOTEQUAL) {
+					own_not_equal.insert(info.constant);
 				}
 			}
-			if (lower_index.IsValid() && upper_index.IsValid()) {
-				auto &lower_value = constant_list[lower_index.GetIndex()].constant;
-				auto &upper_value = constant_list[upper_index.GetIndex()].constant;
-				if (lower_inclusive && upper_inclusive && lower_value == upper_value) {
-					auto constant = make_uniq<BoundConstantExpression>(lower_value);
-					auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL,
-					                                                    entries[i].get().Copy(), std::move(constant));
-					callback(std::move(comparison));
-				} else {
-					auto lower_constant = make_uniq<BoundConstantExpression>(lower_value);
-					auto upper_constant = make_uniq<BoundConstantExpression>(upper_value);
-					auto between =
-					    BoundBetweenExpression::Create(entries[i].get().Copy(), std::move(lower_constant),
-					                                   std::move(upper_constant), lower_inclusive, upper_inclusive);
-					callback(std::move(between));
+			vector<ExpressionValueInformation> carried;
+			for (auto &info : constant_list) {
+				const bool is_own = info.comparison_type == ExpressionType::COMPARE_NOTEQUAL
+				                        ? own_not_equal.find(info.constant) != own_not_equal.end()
+				                        : absl::c_any_of(own, [&](const ExpressionValueInformation &own_info) {
+					                          return own_info.comparison_type == info.comparison_type &&
+					                                 own_info.constant == info.constant;
+				                          });
+				if (!is_own) {
+					carried.push_back(info);
 				}
-			} else if (lower_index.IsValid()) {
-				// only lower index found, create simple comparison expression
-				auto constant = make_uniq<BoundConstantExpression>(constant_list[lower_index.GetIndex()].constant);
-				auto comparison =
-				    BoundComparisonExpression::Create(constant_list[lower_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
-			} else if (upper_index.IsValid()) {
-				// only upper index found, create simple comparison expression
-				auto constant = make_uniq<BoundConstantExpression>(constant_list[upper_index.GetIndex()].constant);
-				auto comparison =
-				    BoundComparisonExpression::Create(constant_list[upper_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
+			}
+			if (carried.empty()) {
+				GenerateConstantFilters(node, constant_list, false, callback);
+			} else {
+				GenerateConstantFilters(node, own, false, callback);
+				GenerateConstantFilters(node, carried, true, callback);
 			}
 		}
 	}
+	written_constants.clear();
 	stored_expressions.clear();
 	equivalence_set_map.clear();
 	constant_values.clear();
+	constant_indexes.clear();
 	equivalence_map.clear();
+}
+
+void FilterCombiner::GenerateConstantFilters(Expression &node, const vector<ExpressionValueInformation> &constants,
+                                             bool derived,
+                                             const std::function<void(unique_ptr<Expression> filter)> &callback) {
+	auto emit = [&](unique_ptr<Expression> filter) {
+		if (derived) {
+			filter->SetRewriteGuard(RewriteGuard::DERIVED);
+		}
+		callback(std::move(filter));
+	};
+	// create a comparison of the node with each constant
+	auto lower_index = optional_idx::Invalid();
+	auto upper_index = optional_idx::Invalid();
+	bool lower_inclusive = false;
+	bool upper_inclusive = false;
+	for (idx_t k = 0; k < constants.size(); k++) {
+		auto &info = constants[k];
+		if (info.comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
+		    info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO) {
+			lower_index = k;
+			lower_inclusive = info.comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+		} else if (info.comparison_type == ExpressionType::COMPARE_LESSTHAN ||
+		           info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO) {
+			upper_index = k;
+			upper_inclusive = info.comparison_type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+		} else {
+			auto constant = make_uniq<BoundConstantExpression>(info.constant);
+			auto comparison = BoundComparisonExpression::Create(info.comparison_type, node.Copy(), std::move(constant));
+			// column refs are already covered by the equalities between the entries
+			if (node.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				GenerateEquivalentFilters(*comparison, callback);
+			}
+			emit(std::move(comparison));
+		}
+	}
+	if (lower_index.IsValid() && upper_index.IsValid()) {
+		auto &lower_value = constants[lower_index.GetIndex()].constant;
+		auto &upper_value = constants[upper_index.GetIndex()].constant;
+		if (lower_inclusive && upper_inclusive && lower_value == upper_value) {
+			auto constant = make_uniq<BoundConstantExpression>(lower_value);
+			emit(BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, node.Copy(), std::move(constant)));
+		} else {
+			auto lower_constant = make_uniq<BoundConstantExpression>(lower_value);
+			auto upper_constant = make_uniq<BoundConstantExpression>(upper_value);
+			emit(BoundBetweenExpression::Create(node.Copy(), std::move(lower_constant), std::move(upper_constant),
+			                                    lower_inclusive, upper_inclusive));
+		}
+	} else if (lower_index.IsValid()) {
+		auto &info = constants[lower_index.GetIndex()];
+		auto constant = make_uniq<BoundConstantExpression>(info.constant);
+		emit(BoundComparisonExpression::Create(info.comparison_type, node.Copy(), std::move(constant)));
+	} else if (upper_index.IsValid()) {
+		auto &info = constants[upper_index.GetIndex()];
+		auto constant = make_uniq<BoundConstantExpression>(info.constant);
+		emit(BoundComparisonExpression::Create(info.comparison_type, node.Copy(), std::move(constant)));
+	}
 }
 
 bool FilterCombiner::HasFilters() {
@@ -467,8 +563,7 @@ FilterPushdownResult FilterCombiner::TryPushdownGenericExpression(LogicalGet &ge
 		}
 	}
 	if (has_multiple_bindings) {
-		auto table = get.GetTable();
-		if (table && table->IsDuckTable() && ExpressionFilter::CanPropagateExpressionStatistics(expr)) {
+		if (get.function.multi_column_filter_pushdown && ExpressionFilter::CanPropagateExpressionStatistics(expr)) {
 			auto filter = TryCreateMultiColumnExpressionFilter(get, expr, bindings);
 			if (filter) {
 				get.table_filters.PushMultiColumnFilter(std::move(filter));
@@ -976,7 +1071,7 @@ FilterPushdownResult FilterCombiner::TryPushdownTemporalCastFilter(TableFilterSe
 	// evaluate the constant side
 	Value constant_value;
 	string error_msg;
-	if (!ExpressionExecutor::TryEvaluateScalar(context, const_side, constant_value)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, const_side, constant_value)) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
 	if (constant_value.IsNull()) {
@@ -1024,10 +1119,6 @@ FilterPushdownResult FilterCombiner::TryPushdownExpression(TableFilterSet &table
 		return pushdown_result;
 	}
 	pushdown_result = TryPushdownInFilter(table_filters, column_ids, expr);
-	if (pushdown_result != FilterPushdownResult::NO_PUSHDOWN) {
-		return pushdown_result;
-	}
-	pushdown_result = TryPushdownOrClause(table_filters, column_ids, expr);
 	if (pushdown_result != FilterPushdownResult::NO_PUSHDOWN) {
 		return pushdown_result;
 	}
@@ -1112,12 +1203,14 @@ FilterResult FilterCombiner::AddBoundComparisonFilter(Expression &expr) {
 
 		// get the current bucket of constant values
 		D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
-		auto &info_list = constant_values.find(equivalence_set)->second;
 		if (node.GetReturnType() != info.constant.type()) {
 			return FilterResult::UNSUPPORTED;
 		}
+		if (comparison.GetRewriteGuard() != RewriteGuard::DERIVED) {
+			AddWrittenConstant(node, info);
+		}
 		// check the existing constant comparisons to see if we can do any pruning
-		auto ret = AddConstantComparison(info_list, info);
+		auto ret = AddConstantComparison(equivalence_set, info);
 
 		auto &non_scalar = left_is_scalar ? *right : *left;
 		auto transitive_filter = FindTransitiveFilter(non_scalar);
@@ -1166,13 +1259,15 @@ FilterResult FilterCombiner::AddBoundComparisonFilter(Expression &expr) {
 			// add the node to the left bucket
 			left_bucket.push_back(right_expr);
 		}
+		equivalence_map.erase(right_equivalence_set);
 		// now add all constant values from the right bucket to the left bucket
 		D_ASSERT(constant_values.find(left_equivalence_set) != constant_values.end());
 		D_ASSERT(constant_values.find(right_equivalence_set) != constant_values.end());
-		auto &left_constant_bucket = constant_values.find(left_equivalence_set)->second;
-		auto &right_constant_bucket = constant_values.find(right_equivalence_set)->second;
+		auto right_constant_bucket = std::move(constant_values.find(right_equivalence_set)->second);
+		constant_values.erase(right_equivalence_set);
+		constant_indexes.erase(right_equivalence_set);
 		for (auto &right_constant : right_constant_bucket) {
-			if (AddConstantComparison(left_constant_bucket, right_constant) == FilterResult::UNSATISFIABLE) {
+			if (AddConstantComparison(left_equivalence_set, right_constant) == FilterResult::UNSATISFIABLE) {
 				return FilterResult::UNSATISFIABLE;
 			}
 		}
@@ -1187,7 +1282,7 @@ FilterResult FilterCombiner::AddFilter(Expression &expr) {
 	if (expr.IsFoldable()) {
 		// scalar condition, evaluate it
 		Value result;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, expr, result)) {
+		if (!ExpressionExecutor::TryEvaluateFoldable(context, expr, result)) {
 			return FilterResult::UNSUPPORTED;
 		}
 		result = result.DefaultCastAs(LogicalType::BOOLEAN);
@@ -1215,6 +1310,7 @@ FilterResult FilterCombiner::AddFilter(Expression &expr) {
 			//! comparison with scalar - break apart
 			auto &node = GetNode(*BoundBetweenExpression::InputMutable(between));
 			idx_t equivalence_set = GetEquivalenceSet(node);
+			const bool written = between.GetRewriteGuard() != RewriteGuard::DERIVED;
 			auto result = FilterResult::UNSATISFIABLE;
 
 			if (lower_is_scalar) {
@@ -1232,12 +1328,14 @@ FilterResult FilterCombiner::AddFilter(Expression &expr) {
 					info.comparison_type = ExpressionType::COMPARE_GREATERTHAN;
 				}
 				info.constant = constant_value;
+				if (written) {
+					AddWrittenConstant(node, info);
+				}
 
 				// get the current bucket of constant values
 				D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
-				auto &info_list = constant_values.find(equivalence_set)->second;
 				// check the existing constant comparisons to see if we can do any pruning
-				result = AddConstantComparison(info_list, info);
+				result = AddConstantComparison(equivalence_set, info);
 			} else {
 				D_ASSERT(upper_is_scalar);
 				const auto type = lower_inclusive ? ExpressionType::COMPARE_GREATERTHANOREQUALTO
@@ -1268,11 +1366,14 @@ FilterResult FilterCombiner::AddFilter(Expression &expr) {
 					info.comparison_type = ExpressionType::COMPARE_LESSTHAN;
 				}
 				info.constant = constant_value;
+				if (written) {
+					AddWrittenConstant(node, info);
+				}
 
 				// get the current bucket of constant values
 				D_ASSERT(constant_values.find(equivalence_set) != constant_values.end());
 				// check the existing constant comparisons to see if we can do any pruning
-				result = AddConstantComparison(constant_values.find(equivalence_set)->second, info);
+				result = AddConstantComparison(equivalence_set, info);
 			} else {
 				D_ASSERT(lower_is_scalar);
 				const auto type =
@@ -1352,7 +1453,6 @@ FilterResult FilterCombiner::AddTransitiveFilters(BoundFunctionExpression &compa
 	}
 	D_ASSERT(constant_values.find(left_equivalence_set) != constant_values.end());
 	D_ASSERT(constant_values.find(right_equivalence_set) != constant_values.end());
-	vector<ExpressionValueInformation> &left_constants = constant_values.find(left_equivalence_set)->second;
 	vector<ExpressionValueInformation> &right_constants = constant_values.find(right_equivalence_set)->second;
 	bool is_successful = false;
 	bool is_inserted = false;
@@ -1405,7 +1505,7 @@ FilterResult FilterCombiner::AddTransitiveFilters(BoundFunctionExpression &compa
 			continue;
 		}
 		// Add the new filer into the left set
-		if (AddConstantComparison(left_constants, info) == FilterResult::UNSATISFIABLE) {
+		if (AddConstantComparison(left_equivalence_set, info) == FilterResult::UNSATISFIABLE) {
 			return FilterResult::UNSATISFIABLE;
 		}
 		is_successful = true;

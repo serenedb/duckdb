@@ -404,6 +404,7 @@ bool LateMaterialization::TryLookupJoin(unique_ptr<LogicalOperator> &op, Logical
 	}
 	proj->children.push_back(std::move(join));
 	op = std::move(proj);
+	final_projections.insert(final_index);
 
 	RemoveUnusedColumns unused_optimizer(optimizer);
 	unused_optimizer.VisitOperator(op);
@@ -619,6 +620,7 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 		proj->children.push_back(std::move(order));
 
 		op = std::move(proj);
+		final_projections.insert(proj_index);
 	}
 
 	// run the RemoveUnusedColumns optimizer to prune the (now) unused columns the plan
@@ -708,6 +710,7 @@ unique_ptr<LogicalOperator> LateMaterialization::Optimize(unique_ptr<LogicalOper
 	for (auto &child : op->children) {
 		child = Optimize(std::move(child));
 	}
+	LogicalProjection::TryInlineChild(*op, final_projections);
 	return op;
 }
 

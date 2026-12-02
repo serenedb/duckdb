@@ -9,6 +9,13 @@
 
 namespace duckdb {
 
+static optional_ptr<const Expression> SemanticInput(optional_ptr<const Expression> expression) {
+	while (auto wrapped = CMUtils::GetWrappedInput(*expression)) {
+		expression = wrapped;
+	}
+	return expression;
+}
+
 bool LogicalPlanSQLExportHelpers::HasSimpleGroups(const LogicalAggregate &aggregate) {
 	if (!aggregate.grouping_functions.empty() || aggregate.grouping_sets.size() > 1) {
 		return false;
@@ -18,10 +25,11 @@ bool LogicalPlanSQLExportHelpers::HasSimpleGroups(const LogicalAggregate &aggreg
 	}
 	column_binding_set_t bindings;
 	for (auto &group : aggregate.groups) {
-		if (group->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		auto &semantic = *SemanticInput(group.get());
+		if (semantic.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			return false;
 		}
-		auto &column = group->Cast<BoundColumnRefExpression>();
+		auto &column = semantic.Cast<BoundColumnRefExpression>();
 		if (column.Depth() || !bindings.insert(column.Binding()).second) {
 			return false;
 		}
@@ -66,13 +74,6 @@ static void MoveScope(SelectNode &target, SelectNode &source) {
 	target.sample = std::move(source.sample);
 	target.modifiers = std::move(source.modifiers);
 	target.aggregate_handling = source.aggregate_handling;
-}
-
-static optional_ptr<const Expression> SemanticInput(optional_ptr<const Expression> expression) {
-	while (auto wrapped = CMUtils::GetWrappedInput(*expression)) {
-		expression = wrapped;
-	}
-	return expression;
 }
 
 struct CompositionProperties {

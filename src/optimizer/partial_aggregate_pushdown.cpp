@@ -1088,6 +1088,9 @@ void PartialAggregatePushdown::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	if (TryDoubleEagerPushdown(op) || TryOwnerOuterCountPushdown(op) || TryPushdownAggregate(op)) {
 		// Revisit rewritten subtrees so nested aggregate-over-join shapes can be pushed too.
 		LogicalOperatorVisitor::VisitOperator(op);
+		final_projections.insert(op->Cast<LogicalProjection>().table_index);
+	} else {
+		LogicalProjection::TryInlineChild(*op, final_projections);
 	}
 }
 
