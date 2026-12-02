@@ -41,6 +41,43 @@ static bool TryParseOffsetSuffix(const char *buf, idx_t len, idx_t &pos, int32_t
 	return OnlySpaceRemains(buf, len, pos);
 }
 
+static idx_t TimeFieldsEnd(const char *buf, idx_t len) {
+	idx_t end = 0;
+	while (end < len && StringUtil::CharacterIsSpace(buf[end])) {
+		end++;
+	}
+	while (end < len && (StringUtil::CharacterIsDigit(buf[end]) || buf[end] == ':' || buf[end] == '.')) {
+		end++;
+	}
+	return end;
+}
+
+bool Time::TryParseMeridiem(const char *buf, idx_t len, idx_t &pos, dtime_t &time) {
+	auto word = pos;
+	while (word < len && StringUtil::CharacterIsSpace(buf[word])) {
+		word++;
+	}
+	if (len - word < 2 || StringUtil::CharacterToLower(buf[word + 1]) != 'm' ||
+	    (word + 2 < len && StringUtil::CharacterIsAlpha(buf[word + 2]))) {
+		return true;
+	}
+	const auto meridiem = StringUtil::CharacterToLower(buf[word]);
+	if (meridiem != 'a' && meridiem != 'p') {
+		return true;
+	}
+	const auto hour = time.value / Interval::MICROS_PER_HOUR;
+	if (hour > 12) {
+		return false;
+	}
+	if (meridiem == 'a' && hour == 12) {
+		time.value -= 12 * Interval::MICROS_PER_HOUR;
+	} else if (meridiem == 'p' && hour != 12) {
+		time.value += 12 * Interval::MICROS_PER_HOUR;
+	}
+	pos = word + 2;
+	return true;
+}
+
 // string format is hh:mm:ss.microsecondsZ
 // microseconds and Z are optional
 // ISO 8601
@@ -166,7 +203,7 @@ bool Time::TryConvertInterval(const char *buf, idx_t len, idx_t &pos, dtime_t &r
 
 bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
                           optional_ptr<int32_t> nanos) {
-	if (!Time::TryConvertInternal(buf, len, pos, result, strict, nanos)) {
+	if (!Time::TryConvertInternal(buf, strict ? len : TimeFieldsEnd(buf, len), pos, result, strict, nanos)) {
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
 			timestamp_t timestamp;
@@ -178,6 +215,9 @@ bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &resul
 				return true;
 			}
 		}
+		return false;
+	}
+	if (!TryParseMeridiem(buf, len, pos, result)) {
 		return false;
 	}
 	// a TIME drops a UTC offset, as the TIMESTAMP cast does; a strict parse has already rejected one
@@ -193,7 +233,7 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
                             optional_ptr<int32_t> nanos) {
 	dtime_t time_part;
 	has_offset = false;
-	if (!Time::TryConvertInternal(buf, len, pos, time_part, false, nanos)) {
+	if (!Time::TryConvertInternal(buf, TimeFieldsEnd(buf, len), pos, time_part, false, nanos)) {
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
 			timestamp_t timestamp;
@@ -210,6 +250,10 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 
 	//	Interval parsing accepts larger hour counts, but we must limit ourselves to <= 24:00:00
 	if (time_part.value > Interval::MICROS_PER_DAY) {
+		return false;
+	}
+
+	if (!TryParseMeridiem(buf, len, pos, time_part)) {
 		return false;
 	}
 

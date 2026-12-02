@@ -88,6 +88,9 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 			return TimestampCastResult::ERROR_RANGE;
 		}
 		pos += time_pos;
+		if (!Time::TryParseMeridiem(str, len, pos, time)) {
+			return TimestampCastResult::ERROR_RANGE;
+		}
 	}
 	if (!Timestamp::TryFromDatetime(date, time, result)) {
 		return TimestampCastResult::ERROR_RANGE;
