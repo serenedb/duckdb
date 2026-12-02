@@ -1,4 +1,5 @@
 #include "json_scan.hpp"
+#include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/enum_util.hpp"
@@ -161,28 +162,7 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		return true;
 	}
 	if (key == "columns") {
-		auto &child_type = value.type();
-		if (child_type.id() != LogicalTypeId::STRUCT) {
-			throw BinderException("read_json \"columns\" parameter requires a struct as input.");
-		}
-		auto &struct_children = StructValue::GetChildren(value);
-		D_ASSERT(StructType::GetChildCount(child_type) == struct_children.size());
-		for (idx_t i = 0; i < struct_children.size(); i++) {
-			auto &name = StructType::GetChildName(child_type, i);
-			auto &val = struct_children[i];
-			if (val.IsNull()) {
-				throw BinderException("read_json \"columns\" parameter type specification cannot be NULL.");
-			}
-			options.name_list.emplace_back(name);
-			if (val.type().id() != LogicalTypeId::VARCHAR) {
-				throw BinderException("read_json \"columns\" parameter type specification must be VARCHAR.");
-			}
-			options.sql_type_list.emplace_back(TransformStringToLogicalType(StringValue::Get(val), context));
-		}
-		D_ASSERT(options.name_list.size() == options.sql_type_list.size());
-		if (options.name_list.empty()) {
-			throw BinderException("read_json \"columns\" parameter needs at least one column.");
-		}
+		ParseColumnsParameter(context, value, "read_json", options.name_list, options.sql_type_list);
 		return true;
 	}
 	if (key == "auto_detect") {

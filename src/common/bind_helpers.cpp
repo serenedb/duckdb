@@ -76,6 +76,28 @@ vector<bool> ParseColumnList(const Value &value, const vector<Identifier> &names
 	return ParseColumnList(children, names, option_name);
 }
 
+void ParseColumnsParameter(ClientContext &context, const Value &value, const string &function,
+                           vector<Identifier> &names, vector<LogicalType> &types) {
+	auto &type = value.type();
+	if (type.id() != LogicalTypeId::STRUCT) {
+		throw BinderException("%s \"columns\" requires a struct of column names and type names", function);
+	}
+	auto &children = StructValue::GetChildren(value);
+	for (idx_t i = 0; i < children.size(); i++) {
+		auto &name = StructType::GetChildName(type, i);
+		auto &child = children[i];
+		if (child.IsNull() || child.type().id() != LogicalTypeId::VARCHAR) {
+			throw BinderException("%s requires a type specification as string for column \"%s\"", function,
+			                      name.GetIdentifierName());
+		}
+		names.emplace_back(name);
+		types.push_back(TransformStringToLogicalType(StringValue::Get(child), context));
+	}
+	if (names.empty()) {
+		throw BinderException("%s \"columns\" needs at least one column", function);
+	}
+}
+
 vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identifier> &names,
                                   const Identifier &option_name) {
 	vector<idx_t> result;
