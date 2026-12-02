@@ -132,6 +132,10 @@ const CatalogSearchPath &CatalogEntryRetriever::GetSearchPath() const {
 	return *ClientData::Get(context).catalog_search_path;
 }
 
+bool CatalogEntryRetriever::SkipsTemporaryRoutines() const {
+	return GetSearchPath().HidesTemporaryRoutines() || (acting && (acting->security_definer || acting->trigger_body));
+}
+
 static vector<CatalogSearchEntry> SearchEntriesOfCatalogs(ClientContext &context, vector<CatalogSearchEntry> entries) {
 	vector<CatalogSearchEntry> new_path;
 	auto &db_manager = DatabaseManager::Get(context);

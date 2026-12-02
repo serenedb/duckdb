@@ -112,9 +112,7 @@ public:
 	void SetAtClause(optional_ptr<BoundAtClause> at_clause);
 
 	DUCKDB_API const RoleAccess &LookupRole() const;
-	bool SkipsTemporaryRoutines() const {
-		return acting && (acting->security_definer || acting->trigger_body);
-	}
+	DUCKDB_API bool SkipsTemporaryRoutines() const;
 	DUCKDB_API bool Shows(const CatalogEntry &entry) const;
 	DUCKDB_API bool Shows(const CatalogEntry &entry, const SchemaView &schema) const;
 	DUCKDB_API bool ShowsOverload(const MacroCatalogEntry &macro, const MacroFunction &overload) const;
