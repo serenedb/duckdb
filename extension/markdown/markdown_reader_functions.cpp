@@ -7,6 +7,7 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/formats/pushed_filters.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
@@ -21,20 +22,25 @@ struct MarkdownFileBindData : public TableFunctionData {
 };
 
 struct MarkdownFileGlobalState : public GlobalTableFunctionState {
-	bool loaded = false;
 	MarkdownReader::MarkdownText content;
 	vector<markdown_utils::MarkdownSection> sections;
 	vector<markdown_utils::MarkdownBlock> blocks;
 	idx_t rows = 0;
-	idx_t position = 0;
 	vector<optional_idx> outputs;
 	optional_idx file_row_number;
 	bool renders_content = false;
+	bool loaded = false;
+	idx_t position = 0;
+	optional_ptr<const TableFilterSet> filter_set;
+	bool filters_ready = false;
+	PushedFilters filters;
+	vector<bool> writing;
 };
 
-static optional_ptr<Vector> Projected(const MarkdownFileGlobalState &state, DataChunk &output, idx_t column) {
+static optional_ptr<Vector> Projected(const MarkdownFileGlobalState &state, const vector<bool> &writing,
+                                      DataChunk &output, idx_t column) {
 	const auto output_idx = state.outputs[column];
-	if (!output_idx.IsValid()) {
+	if (!output_idx.IsValid() || !writing[output_idx.GetIndex()]) {
 		return nullptr;
 	}
 	return &output.data[output_idx.GetIndex()];
@@ -339,6 +345,8 @@ static unique_ptr<GlobalTableFunctionState> MarkdownFileInitGlobal(ClientContext
 			result->renders_content = true;
 		}
 	}
+	result->writing.assign(input.column_ids.size(), true);
+	result->filter_set = input.filters.get();
 	return std::move(result);
 }
 
@@ -406,13 +414,13 @@ static void LoadMarkdownFile(ClientContext &context, const MarkdownFileBindData 
 	}
 }
 
-static void WriteDocumentRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state, DataChunk &output,
-                             idx_t output_idx) {
+static void WriteDocumentRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state,
+                             const vector<bool> &writing, DataChunk &output, idx_t output_idx) {
 	const auto &options = bind.options;
 	const auto content = state.content.text;
 	idx_t column_idx = 0;
 	auto next = [&]() {
-		return Projected(state, output, column_idx++);
+		return Projected(state, writing, output, column_idx++);
 	};
 	if (auto target = next()) {
 		FlatVector::GetDataMutable<string_t>(*target)[output_idx] =
@@ -448,11 +456,12 @@ static void WriteDocumentRow(const MarkdownFileBindData &bind, const MarkdownFil
 }
 
 static void WriteSectionRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state,
-                            const markdown_utils::MarkdownSection &section, DataChunk &output, idx_t output_idx) {
+                            const vector<bool> &writing, const markdown_utils::MarkdownSection &section,
+                            DataChunk &output, idx_t output_idx) {
 	const auto &options = bind.options;
 	idx_t column_idx = 0;
 	auto next = [&]() {
-		return Projected(state, output, column_idx++);
+		return Projected(state, writing, output, column_idx++);
 	};
 	if (auto target = next()) {
 		markdown_writer::WriteString(*target, output_idx, section.id);
@@ -501,11 +510,12 @@ static void WriteSectionRow(const MarkdownFileBindData &bind, const MarkdownFile
 }
 
 static void WriteBlockRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state,
-                          const markdown_utils::MarkdownBlock &block, DataChunk &output, idx_t output_idx) {
+                          const vector<bool> &writing, const markdown_utils::MarkdownBlock &block, DataChunk &output,
+                          idx_t output_idx) {
 	const auto &options = bind.options;
 	idx_t column_idx = 0;
 	auto next = [&]() {
-		return Projected(state, output, column_idx++);
+		return Projected(state, writing, output, column_idx++);
 	};
 	// kind ('block', or 'inline' for structured rich-text children)
 	if (auto target = next()) {
@@ -548,20 +558,20 @@ static void WriteBlockRow(const MarkdownFileBindData &bind, const MarkdownFileGl
 }
 
 template <MarkdownReadKind KIND>
-static void WriteRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state, idx_t row,
-                     DataChunk &output, idx_t output_idx) {
+static void WriteRow(const MarkdownFileBindData &bind, const MarkdownFileGlobalState &state,
+                     const vector<bool> &writing, idx_t row, DataChunk &output, idx_t output_idx) {
 	switch (KIND) {
 	case MarkdownReadKind::DOCUMENTS:
-		WriteDocumentRow(bind, state, output, output_idx);
+		WriteDocumentRow(bind, state, writing, output, output_idx);
 		break;
 	case MarkdownReadKind::SECTIONS:
-		WriteSectionRow(bind, state, state.sections[row], output, output_idx);
+		WriteSectionRow(bind, state, writing, state.sections[row], output, output_idx);
 		break;
 	case MarkdownReadKind::BLOCKS:
-		WriteBlockRow(bind, state, state.blocks[row], output, output_idx);
+		WriteBlockRow(bind, state, writing, state.blocks[row], output, output_idx);
 		break;
 	}
-	if (state.file_row_number.IsValid()) {
+	if (state.file_row_number.IsValid() && writing[state.file_row_number.GetIndex()]) {
 		FlatVector::GetDataMutable<int64_t>(output.data[state.file_row_number.GetIndex()])[output_idx] =
 		    NumericCast<int64_t>(row);
 	}
@@ -581,24 +591,60 @@ template <MarkdownReadKind KIND>
 static void MarkdownFileScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &bind = input.bind_data->Cast<MarkdownFileBindData>();
 	auto &state = LoadedState<KIND>(context, input);
-	idx_t output_idx = 0;
-	for (; state.position < state.rows && output_idx < STANDARD_VECTOR_SIZE; state.position++, output_idx++) {
-		WriteRow<KIND>(bind, state, state.position, output, output_idx);
+	if (!state.filters_ready) {
+		state.filters_ready = true;
+		state.filters.Initialize(context, state.filter_set);
 	}
-	output.SetChildCardinality(output_idx);
+	state.filters.UseOrder(input.filter_order);
+	auto &writing = state.writing;
+	while (state.position < state.rows) {
+		const idx_t first = state.position;
+		const idx_t count = MinValue<idx_t>(state.rows - first, STANDARD_VECTOR_SIZE);
+		state.position += count;
+		const auto write = [&](const SelectionVector *rows, idx_t n) {
+			for (idx_t i = 0; i < n; i++) {
+				WriteRow<KIND>(bind, state, writing, first + (rows ? rows->get_index(i) : i), output, i);
+			}
+		};
+		if (state.filters.Empty()) {
+			write(nullptr, count);
+			output.SetChildCardinality(count);
+			return;
+		}
+		const auto kept = state.filters.Scan(output, count, [&](idx_t column, const SelectionVector *rows, idx_t n) {
+			writing.assign(writing.size(), false);
+			writing[column] = true;
+			write(rows, n);
+		});
+		for (idx_t column = 0; column < writing.size(); column++) {
+			writing[column] = !state.filters.Filters(column);
+		}
+		if (kept > 0) {
+			write(kept < count ? &state.filters.Rows() : nullptr, kept);
+		}
+		writing.assign(writing.size(), true);
+		if (kept == 0) {
+			output.Reset();
+			continue;
+		}
+		output.SetChildCardinality(kept);
+		return;
+	}
+	output.SetChildCardinality(0);
 }
 
 template <MarkdownReadKind KIND>
 static void MarkdownFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &bind = input.bind_data->Cast<MarkdownFileBindData>();
 	auto &state = LoadedState<KIND>(context, input);
+	const vector<bool> writing(state.writing.size(), true);
 	idx_t found = 0;
 	for (idx_t i = 0; i < input.pk_lookups.size(); i++) {
 		const auto row = input.pk_lookups[i];
 		if (row < 0 || static_cast<idx_t>(row) >= state.rows) {
 			continue;
 		}
-		WriteRow<KIND>(bind, state, static_cast<idx_t>(row), output, found);
+		WriteRow<KIND>(bind, state, writing, static_cast<idx_t>(row), output, found);
 		input.pk_survivors[found++] = i;
 	}
 	output.SetChildCardinality(found);
@@ -635,6 +681,7 @@ static TableFunction MarkdownKindFunction(const char *name, const vector<Markdow
 		}
 	});
 	function.projection_pushdown = true;
+	function.filter_pushdown = true;
 	function.get_virtual_columns = MarkdownFileVirtualColumns;
 	return function;
 }
