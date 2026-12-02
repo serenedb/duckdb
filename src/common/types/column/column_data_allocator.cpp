@@ -1,4 +1,6 @@
 #include "duckdb/common/types/column/column_data_allocator.hpp"
+
+#include <algorithm>
 #include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/radix_partitioning.hpp"
@@ -346,6 +348,24 @@ void ColumnDataAllocator::InitializeChunkState(ChunkManagementState &state, Chun
 			continue;
 		}
 		state.handles[block_id] = Pin(block_id);
+	}
+}
+
+void ColumnDataAllocator::InitializeChunkState(ChunkManagementState &state, const vector<uint32_t> &sorted_block_ids) {
+	if (type != ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR && type != ColumnDataAllocatorType::HYBRID) {
+		return;
+	}
+	for (auto it = state.handles.begin(); it != state.handles.end();) {
+		if (std::binary_search(sorted_block_ids.begin(), sorted_block_ids.end(), NumericCast<uint32_t>(it->first))) {
+			++it;
+		} else {
+			state.handles.erase(it++);
+		}
+	}
+	for (const auto block_id : sorted_block_ids) {
+		if (state.handles.find(block_id) == state.handles.end()) {
+			state.handles[block_id] = Pin(block_id);
+		}
 	}
 }
 
