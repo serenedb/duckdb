@@ -972,7 +972,7 @@ private:
 		if (constants.empty()) {
 			return nullptr;
 		}
-		unique_ptr<Expression> result;
+		auto result = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR);
 		for (auto &constant : constants) {
 			Bounds bounds;
 			const auto guess = search->Guess(constant);
@@ -984,9 +984,12 @@ private:
 			if (!range) {
 				return nullptr;
 			}
-			result = result ? Disjoin(std::move(result), std::move(range)) : std::move(range);
+			result->GetChildrenMutable().push_back(std::move(range));
 		}
-		return result;
+		if (result->GetChildren().size() == 1) {
+			return std::move(result->GetChildrenMutable()[0]);
+		}
+		return std::move(result);
 	}
 
 	ClientContext &context;
@@ -1026,10 +1029,35 @@ unique_ptr<Expression> RewriteConjunction(Rewriter &rewriter, BoundConjunctionEx
 	return copy;
 }
 
+class MonotonePredicateMatcher : public ExpressionMatcher {
+public:
+	bool Match(Expression &expr, vector<reference<Expression>> &bindings) override {
+		if (!CanMatch(expr.GetExpressionClass(), expr.GetExpressionType(), nullptr)) {
+			return false;
+		}
+		bindings.push_back(expr);
+		return true;
+	}
+	bool CanMatch(ExpressionClass expression_class, ExpressionType expression_type,
+	              optional_ptr<const Identifier> function_name) const override {
+		switch (expression_class) {
+		case ExpressionClass::BOUND_FUNCTION:
+			return BoundComparisonExpression::IsComparison(expression_type) ||
+			       expression_type == ExpressionType::COMPARE_BETWEEN;
+		case ExpressionClass::BOUND_OPERATOR:
+			return expression_type == ExpressionType::COMPARE_IN;
+		case ExpressionClass::BOUND_CONJUNCTION:
+			return true;
+		default:
+			return false;
+		}
+	}
+};
+
 } // namespace
 
 MonotonePredicateRule::MonotonePredicateRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
-	root = make_uniq<ExpressionMatcher>();
+	root = make_uniq<MonotonePredicateMatcher>();
 }
 
 unique_ptr<Expression> MonotonePredicateRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
