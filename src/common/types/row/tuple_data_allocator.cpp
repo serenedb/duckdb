@@ -243,12 +243,21 @@ void TupleDataAllocator::Build(TupleDataSegment &segment, TupleDataPinState &pin
 	segment.Verify();
 }
 
+unsafe_arena_ptr<TupleDataChunkPart> TupleDataAllocator::NewChunkPart(TupleDataSegment &segment, mutex &lock) {
+	if (segment.spare_chunk_part) {
+		auto part = std::move(segment.spare_chunk_part);
+		part->lock = lock;
+		return part;
+	}
+	return stl_allocator->MakeUnsafePtr<TupleDataChunkPart>(lock);
+}
+
 unsafe_arena_ptr<TupleDataChunkPart>
 TupleDataAllocator::BuildChunkPart(TupleDataSegment &segment, TupleDataPinState &pin_state,
                                    TupleDataChunkState &chunk_state, const idx_t append_offset,
                                    const idx_t append_count, TupleDataChunk &chunk) {
 	D_ASSERT(append_count != 0);
-	auto result_ptr = stl_allocator->MakeUnsafePtr<TupleDataChunkPart>(chunk.lock.get());
+	auto result_ptr = NewChunkPart(segment, chunk.lock.get());
 	auto &result = *result_ptr;
 	const auto block_size = buffer_manager.GetBlockSize();
 

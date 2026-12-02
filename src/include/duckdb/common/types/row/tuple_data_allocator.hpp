@@ -112,6 +112,7 @@ public:
 	void DestroyHeapBlocks(idx_t heap_block_begin, idx_t heap_block_end);
 
 private:
+	unsafe_arena_ptr<TupleDataChunkPart> NewChunkPart(TupleDataSegment &segment, mutex &lock);
 	//! Builds out a single part (grabs the lock)
 	unsafe_arena_ptr<TupleDataChunkPart> BuildChunkPart(TupleDataSegment &segment, TupleDataPinState &pin_state,
 	                                                    TupleDataChunkState &chunk_state, const idx_t append_offset,
