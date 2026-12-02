@@ -207,7 +207,7 @@ void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) cons
 
 static unique_ptr<ParsedExpression> NextvalOf(const Identifier &sequence) {
 	vector<unique_ptr<ParsedExpression>> arguments;
-	arguments.push_back(ConstantExpression::String(QualifiedName(sequence).ToString()));
+	arguments.push_back(ConstantExpression::String(Binder::SequenceText(QualifiedName(sequence))));
 	return make_uniq<FunctionExpression>(Identifier("nextval"), std::move(arguments));
 }
 
