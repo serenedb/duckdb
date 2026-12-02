@@ -365,7 +365,7 @@ void CaseMap::ToLower(CaseLocale locale, const uint32_t *text, size_t size, size
                       CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
-	output.reserve(end - begin);
+	ReserveCodePoints(output, end - begin);
 	bool ascii = locale != CaseLocale::TURKISH && locale != CaseLocale::LITHUANIAN;
 	for (size_t i = begin; i < end; i++) {
 		auto c = text[i];
@@ -380,7 +380,7 @@ void CaseMap::ToLower(CaseLocale locale, const uint32_t *text, size_t size, size
 void CaseMap::ToUpper(CaseLocale locale, const uint32_t *input, size_t size, CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
-	output.reserve(size);
+	ReserveCodePoints(output, size);
 	if (locale == CaseLocale::GREEK) {
 		GreekToUpper(data, input, size, output);
 		return;
@@ -399,7 +399,7 @@ void CaseMap::ToUpper(CaseLocale locale, const uint32_t *input, size_t size, Cod
 void CaseMap::Fold(CaseFolding folding, const uint32_t *input, size_t size, CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
-	output.reserve(size);
+	ReserveCodePoints(output, size);
 	for (size_t i = 0; i < size; i++) {
 		auto c = input[i];
 		if (folding == CaseFolding::TURKIC) {

@@ -15,11 +15,18 @@
 #include <vector>
 
 #include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/helper.hpp"
 
 namespace duckdb {
 namespace text {
 
 using CodePoints = unsafe_arena_vector<uint32_t>;
+
+inline void ReserveCodePoints(CodePoints &code_points, size_t size) {
+	if (size > code_points.capacity()) {
+		code_points.reserve(MaxValue(size, 2 * code_points.capacity()));
+	}
+}
 
 static constexpr uint32_t REPLACEMENT_CHARACTER = 0xFFFD;
 
@@ -103,7 +110,7 @@ inline uint32_t EncodeUtf8(uint32_t c, uint8_t *out) {
 
 inline void DecodeUtf8(std::string_view input, CodePoints &output) {
 	output.clear();
-	output.reserve(input.size());
+	ReserveCodePoints(output, input.size());
 	auto data = reinterpret_cast<const uint8_t *>(input.data());
 	size_t position = 0;
 	while (position < input.size()) {

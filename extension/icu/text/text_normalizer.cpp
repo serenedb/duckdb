@@ -289,7 +289,7 @@ void AppendSegment(const NormalizationData &data, NormalizationForm form, const 
 void Normalizer::Normalize(NormalizationForm form, const uint32_t *input, size_t size, CodePoints &output) {
 	auto &data = GetData();
 	output.clear();
-	output.reserve(size);
+	ReserveCodePoints(output, size);
 	size_t starter = size;
 	size_t position = 0;
 	while (position < size) {

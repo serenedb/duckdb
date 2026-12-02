@@ -923,6 +923,7 @@ int32_t DictionaryEngines::DivideCj(EngineText &text, int32_t range_start, int32
 
 	auto code_points = static_cast<int32_t>(cj_chars.size());
 	constexpr auto UNREACHED = std::numeric_limits<uint32_t>::max();
+	ReserveCodePoints(cj_best, static_cast<size_t>(code_points) + 1);
 	cj_best.assign(static_cast<size_t>(code_points) + 1, UNREACHED);
 	cj_best[0] = 0;
 	cj_previous.assign(static_cast<size_t>(code_points) + 1, -1);
