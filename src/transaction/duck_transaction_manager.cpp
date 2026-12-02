@@ -6,6 +6,7 @@
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -499,6 +500,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				wal_written = true;
 			}
 		}
+		SDB_PARK_ONCE_ON_FAILURE("commit_appended");
 
 		// after we finish writing we grab the transaction lock again
 		t_lock.lock();
