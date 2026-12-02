@@ -18,8 +18,7 @@ insert into t(ts_start, ts_stop, id)
   select d.x, null, i.y from dates d, ids i;
 
 
-# the probe side (serialized first) is the sequential scan, the build side is the projection
-# whose child is the window over the sequential scan
+# the probe side (serialized first) is the sequential scan, the build side is the window over the sequential scan
 # use json format so the child order is checked independently of the rendered box layout
 query II
 explain (format json) update t as this
@@ -31,4 +30,4 @@ from t
 ) as next
 where this.id=next.id and this.ts_start=next.ts_start;
 ----
-physical_plan	<REGEX>:.*HASH_JOIN.*SEQ_SCAN.*PROJECTION.*WINDOW.*SEQ_SCAN.*
+physical_plan	<REGEX>:.*HASH_JOIN.*SEQ_SCAN.*WINDOW.*SEQ_SCAN.*

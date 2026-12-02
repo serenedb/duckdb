@@ -52,7 +52,7 @@ sql	<!REGEX>:.*TINYINT.*
 query TT
 EXPLAIN SELECT id FROM cast_source ORDER BY id;
 ----
-physical_plan	<REGEX>:.*Projections: CAST[(]#0 AS TINYINT[)].*
+physical_plan	<REGEX>:.*Projections: CAST[(](#0|id) AS TINYINT[)].*
 
 statement ok
 INSERT INTO cast_source VALUES (1000000);

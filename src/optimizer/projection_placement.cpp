@@ -424,6 +424,19 @@ static optional_ptr<unique_ptr<LogicalOperator>> FindOperator(unique_ptr<Logical
 	return nullptr;
 }
 
+static optional_ptr<LogicalOperator> FindParent(LogicalOperator &op, const LogicalOperator &target) {
+	for (auto &child : op.children) {
+		if (child.get() == &target) {
+			return op;
+		}
+		auto result = FindParent(*child, target);
+		if (result) {
+			return result;
+		}
+	}
+	return nullptr;
+}
+
 static ColumnBinding ResolveBinding(const ColumnBinding &binding,
                                     const vector<pair<ColumnBinding, ColumnBinding>> &replacements) {
 	auto result = binding;
@@ -442,6 +455,17 @@ static ColumnBinding ResolveBinding(const ColumnBinding &binding,
 		}
 	}
 	throw InternalException("Projection placement encountered a cyclic binding replacement");
+}
+
+static void ReplaceRebuiltBindings(LogicalOperator &root,
+                                   const vector<pair<ColumnBinding, ColumnBinding>> &replacements,
+                                   optional_ptr<LogicalOperator> lowest_rebuilt) {
+	ColumnBindingReplacer replacer;
+	for (auto &replacement : replacements) {
+		replacer.replacement_bindings.emplace_back(replacement.first, ResolveBinding(replacement.first, replacements));
+	}
+	replacer.stop_operator = lowest_rebuilt;
+	replacer.VisitOperator(root);
 }
 
 static void RemapParentProjectionMap(optional_ptr<LogicalOperator> parent, idx_t child_index,
@@ -627,6 +651,13 @@ static void ApplyLiftPlacement(Optimizer &optimizer, column_binding_map_t<unique
 	}
 	auto &target = **target_ptr;
 	target.ResolveOperatorTypes();
+	if (LogicalProjection::TryInline(
+	        FindParent(*root, target), std::span(&expression, 1), [&](const BoundColumnRefExpression &ref) {
+		        return placement.result_bindings.contains(ref.Binding()) ? optional_idx(0) : optional_idx();
+	        })) {
+		ReplaceRebuiltBindings(*root, binding_replacements, lowest_rebuilt);
+		return;
+	}
 	auto current_target_bindings = target.GetColumnBindings();
 
 	vector<unique_ptr<Expression>> compute_expressions;
@@ -695,15 +726,7 @@ static void ApplyLiftPlacement(Optimizer &optimizer, column_binding_map_t<unique
 	// now that the restore projection reproduces the target's original column layout, every projection map in the
 	// plan is consistent again: replace the references to the bindings of the rebuilt projections (resolved through
 	// the chain of rebuilds) everywhere above the lowest rebuilt projection
-	ColumnBindingReplacer rebuild_replacer;
-	for (auto &replacement : binding_replacements) {
-		auto final_binding = ResolveBinding(replacement.first, binding_replacements);
-		if (final_binding != replacement.first) {
-			rebuild_replacer.replacement_bindings.emplace_back(replacement.first, final_binding);
-		}
-	}
-	rebuild_replacer.stop_operator = lowest_rebuilt;
-	rebuild_replacer.VisitOperator(*root);
+	ReplaceRebuiltBindings(*root, binding_replacements, lowest_rebuilt);
 
 	ColumnBindingReplacer replacer;
 	for (idx_t target_idx = 0; target_idx < placement.target_bindings.size(); target_idx++) {

@@ -525,6 +525,7 @@ void CompressedMaterialization::BucketDateTruncGroups(unique_ptr<LogicalOperator
 		auto &alias = aliases[group.group_idx];
 		if (group.provider.IsValid()) {
 			removed[group.group_idx] = true;
+			removed_expressions = true;
 			for (auto &definition : alias.definitions) {
 				*definition = make_uniq<BoundConstantExpression>(Value((*definition)->GetReturnType()));
 				projection_changed = true;

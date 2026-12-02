@@ -12,16 +12,12 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	const auto filtered_group =
 	    group_limit.filter ? optional_idx(group_limit.columns.empty() ? 0 : group_limit.columns[0]) : optional_idx();
 	auto &groups = aggregate.groups;
-	column_binding_set_t group_binding_set;
-	for (const auto &group : groups) {
-		if (group->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-			continue;
-		}
-		auto &colref = group->Cast<BoundColumnRefExpression>();
-		if (group_binding_set.find(colref.Binding()) != group_binding_set.end()) {
+	column_binding_map_t<idx_t> colref_groups;
+	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+		if (groups[group_idx]->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
+		    !colref_groups.emplace(groups[group_idx]->Cast<BoundColumnRefExpression>().Binding(), group_idx).second) {
 			return; // Duplicate group - don't compress
 		}
-		group_binding_set.insert(colref.Binding());
 	}
 	auto &group_stats = aggregate.group_stats;
 
@@ -31,55 +27,17 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	}
 	D_ASSERT(groups.size() == group_stats.size());
 
-	// Find all bindings referenced by non-colref expressions in the groups
-	// These are excluded from compression by projection
-	// But we can try to compress the expression directly
-	column_binding_set_t referenced_bindings;
-	vector<ColumnBinding> group_bindings(groups.size(), ColumnBinding());
-	vector<CompressedMaterializationType> materialization_types(groups.size(), CompressedMaterializationType::INVALID);
-	vector<unique_ptr<BaseStatistics>> stored_group_stats;
-	stored_group_stats.resize(groups.size());
 	const auto bindings_out = aggregate.GetColumnBindings();
-	auto try_compress_group = [&](idx_t group_idx, Expression &group_expr, optional_ptr<BaseStatistics> stats) {
-		if (!stats) {
-			return false;
-		}
-		auto compress_expr = GetCompressExpression(group_expr.Copy(), *stats);
-		if (!compress_expr) {
-			return false;
-		}
-		materialization_types[group_idx] = compress_expr->materialization_type;
-		stored_group_stats[group_idx] = stats->ToUnique();
-		groups[group_idx] = std::move(compress_expr->expression);
-		group_stats[group_idx] = std::move(compress_expr->stats);
-		return true;
+	auto keep = [&](idx_t group_idx) {
+		return bucketed_groups.contains(bindings_out[group_idx]) ||
+		       (filtered_group.IsValid() && filtered_group.GetIndex() == group_idx);
 	};
+	column_binding_set_t referenced_bindings;
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
-		auto &group_expr = *groups[group_idx];
-		const bool keep = bucketed_groups.contains(bindings_out[group_idx]) ||
-		                  (filtered_group.IsValid() && filtered_group.GetIndex() == group_idx);
-		if (group_expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
-			auto &colref = group_expr.Cast<BoundColumnRefExpression>();
-			if (keep) {
-				referenced_bindings.insert(colref.Binding());
-			} else {
-				group_bindings[group_idx] = colref.Binding();
-			}
-			continue; // Will be compressed generically
+		const auto &group_expr = *groups[group_idx];
+		if (group_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF || keep(group_idx)) {
+			GetReferencedBindings(group_expr, referenced_bindings);
 		}
-
-		// Mark the bindings referenced by the non-colref expression so they won't be modified
-		GetReferencedBindings(group_expr, referenced_bindings);
-
-		if (keep) {
-			continue;
-		}
-
-		// The non-colref expression won't be compressed generically, so try to compress it here
-		if (try_compress_group(group_idx, group_expr, GetVariantWrapperStats(group_expr))) {
-			continue;
-		}
-		try_compress_group(group_idx, group_expr, group_stats[group_idx].get());
 	}
 
 	// Anything referenced in the aggregate functions is also excluded
@@ -94,70 +52,75 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 			GetReferencedBindings(*aggr_expr.GetFilter(), referenced_bindings);
 		}
 		if (aggr_expr.GetOrderBys()) {
+			const auto exported = aggr_expr.StateExportMode() == AggregateStateExportMode::STATE_EXPORT;
 			for (const auto &order : aggr_expr.GetOrderBys()->orders) {
 				const auto &order_expr = *order.expression;
-				if (order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				if (exported || order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 					GetReferencedBindings(order_expr, referenced_bindings);
 				}
 			}
 		}
 	}
 
-	// Create info for compression
-	CompressedMaterializationInfo info(*op, {0}, referenced_bindings);
-
-	// Create binding mapping
-	const auto &types = aggregate.types;
+	CompressedMaterializationInfo info(*op, {}, {});
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
-		// Aggregate changes bindings as it has a table idx
-		CMBindingInfo binding_info(bindings_out[group_idx], types[group_idx]);
-		if (!aggregate.grouping_sets.empty() && group_stats[group_idx]) {
-			binding_info.stats = group_stats[group_idx]->ToUnique();
-		}
-		binding_info.materialization_type = materialization_types[group_idx];
-		if (materialization_types[group_idx] != CompressedMaterializationType::INVALID) {
-			// Compressed non-generically
-			auto entry = info.binding_map.emplace(bindings_out[group_idx], std::move(binding_info));
-			entry.first->second.stats = std::move(stored_group_stats[group_idx]);
-		} else if (group_bindings[group_idx] != ColumnBinding()) {
-			info.binding_map.emplace(group_bindings[group_idx], std::move(binding_info));
-		}
-	}
-
-	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update aggregate statistics
-	UpdateAggregateStats(op);
-}
-
-void CompressedMaterialization::UpdateAggregateStats(unique_ptr<LogicalOperator> &op) {
-	if (op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return;
-	}
-
-	// Update aggregate group stats if compressed
-	auto &compressed_aggregate = op->children[0]->Cast<LogicalAggregate>();
-	auto &groups = compressed_aggregate.groups;
-	auto &group_stats = compressed_aggregate.group_stats;
-	const auto bindings = compressed_aggregate.GetColumnBindings();
-
-	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
-		auto &group_expr = *groups[group_idx];
-		if (!group_stats[group_idx]) {
+		auto &group_expr = groups[group_idx];
+		if (keep(group_idx) || (group_expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
+		                        referenced_bindings.contains(group_expr->Cast<BoundColumnRefExpression>().Binding()))) {
 			continue;
 		}
-		if (group_expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF &&
-		    group_expr.GetReturnType() != group_stats[group_idx]->GetType()) {
-			auto &colref = group_expr.Cast<BoundColumnRefExpression>();
-			auto it = statistics_map.find(colref.Binding());
-			if (it != statistics_map.end() && it->second) {
-				group_stats[group_idx] = it->second->ToUnique();
+		optional_ptr<BaseStatistics> stats = GetVariantWrapperStats(*group_expr);
+		auto compress_expr = stats ? GetCompressExpression(group_expr->Copy(), *stats) : nullptr;
+		if (!compress_expr) {
+			stats = group_stats[group_idx].get();
+			compress_expr = stats ? GetCompressExpression(group_expr->Copy(), *stats) : nullptr;
+		}
+		if (!compress_expr) {
+			continue;
+		}
+		CMBindingInfo binding_info(bindings_out[group_idx], group_expr->GetReturnType());
+		binding_info.materialization_type = compress_expr->materialization_type;
+		binding_info.stats = stats->ToUnique();
+		info.binding_map.emplace(bindings_out[group_idx], std::move(binding_info));
+		if (group_expr->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+		    !CompressIntoChildProjection(*op, group_expr->Cast<BoundColumnRefExpression>().Binding(), *compress_expr)) {
+			group_expr = std::move(compress_expr->expression);
+		}
+		group_stats[group_idx] = std::move(compress_expr->stats);
+		statistics_map[bindings_out[group_idx]] = group_stats[group_idx]->ToUnique();
+	}
+	for (auto &expression : aggregate.expressions) {
+		auto &order_bys = expression->Cast<BoundAggregateExpression>().GetOrderBysMutable();
+		if (!order_bys) {
+			continue;
+		}
+		for (auto &order : order_bys->orders) {
+			auto &key = order.expression;
+			if (key->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				continue;
+			}
+			const auto binding = key->Cast<BoundColumnRefExpression>().Binding();
+			const auto group = colref_groups.find(binding);
+			if (group != colref_groups.end()) {
+				key = groups[group->second]->Copy();
+				continue;
+			}
+			const auto stats = statistics_map.find(binding);
+			auto compress_expr = stats == statistics_map.end() || referenced_bindings.contains(binding)
+			                         ? nullptr
+			                         : GetCompressExpression(key->Copy(), *stats->second);
+			if (!compress_expr) {
+				continue;
+			}
+			if (CompressIntoChildProjection(aggregate, binding, *compress_expr)) {
+				referenced_bindings.insert(binding);
+			} else {
+				key = std::move(compress_expr->expression);
 			}
 		}
-		if (group_stats[group_idx]->GetType() == group_expr.GetReturnType()) {
-			statistics_map[bindings[group_idx]] = group_stats[group_idx]->ToUnique();
-		}
+	}
+	if (!info.binding_map.empty()) {
+		CreateDecompressProjection(op, info);
 	}
 }
 

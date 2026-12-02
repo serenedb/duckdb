@@ -300,6 +300,11 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalWindow &op) {
 	}
 
 	// Put everything back into place if it moved
+	if (degenerate_frames.empty() && plan.get().types.size() == op.types.size() &&
+	    std::all_of(projection_map.begin(), projection_map.end(),
+	                [](const pair<const idx_t, idx_t> &entry) { return entry.first == entry.second; })) {
+		return plan;
+	}
 	vector<unique_ptr<Expression>> select_list(op.types.size());
 	// The inputs don't move
 	for (idx_t i = 0; i < input_width; ++i) {

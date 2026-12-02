@@ -293,9 +293,9 @@ private:
 	};
 
 public:
-	void Optimize(unique_ptr<LogicalOperator> &op) {
+	void Optimize(unique_ptr<LogicalOperator> &op, optional_ptr<LogicalOperator> parent = nullptr) {
 		if (op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			RewriteAggregates(op);
+			RewriteAggregates(op, parent);
 		}
 		VisitOperator(*op);
 	}
@@ -320,7 +320,7 @@ public:
 private:
 	void StandardVisitOperator(LogicalOperator &op) {
 		for (auto &child : op.children) {
-			Optimize(child);
+			Optimize(child, op);
 		}
 		if (!aggregate_map.empty()) {
 			VisitOperatorExpressions(op);
@@ -335,7 +335,7 @@ private:
 		return nullptr;
 	}
 
-	void RewriteAggregates(unique_ptr<LogicalOperator> &op) {
+	void RewriteAggregates(unique_ptr<LogicalOperator> &op, optional_ptr<LogicalOperator> parent) {
 		auto &aggr = op->Cast<LogicalAggregate>();
 		if (rule.ShouldSkip(aggr)) {
 			return;
@@ -375,32 +375,19 @@ private:
 			return;
 		}
 
-		// Push a projection that re-computes the original result expressions
-		auto proj_index = optimizer.binder.GenerateTableIndex();
 		const auto group_count = aggr.groups.size();
 		vector<unique_ptr<Expression>> projection_expressions;
-
-		// Pass group bindings through and register them in the aggregate_map
-		for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
-			ColumnBinding aggregate_binding(aggr.group_index, ProjectionIndex(group_idx));
-			aggregate_map[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_idx));
-			auto group_ref =
-			    make_uniq<BoundColumnRefExpression>(aggr.groups[group_idx]->GetReturnType(), aggregate_binding);
-			projection_expressions.push_back(std::move(group_ref));
-		}
-
+		projection_expressions.reserve(group_count + aggr_count + aggr.grouping_functions.size());
+		projection_expressions.resize(group_count);
 		for (idx_t i = 0; i < aggr_count; i++) {
-			ColumnBinding aggregate_binding(aggr.aggregate_index, ProjectionIndex(i));
-			aggregate_map[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_count + i));
-			auto &aggr_type = aggr.expressions[i]->GetReturnType();
-			auto aggr_ref = make_uniq<BoundColumnRefExpression>(aggr_type, aggregate_binding);
-
 			const auto rewrite_entry = rewrites.find(i);
 			if (rewrite_entry == rewrites.end()) {
-				// Not rewritten — pass through as-is
-				projection_expressions.push_back(std::move(aggr_ref));
+				projection_expressions.emplace_back();
 				continue;
 			}
+			ColumnBinding aggregate_binding(aggr.aggregate_index, ProjectionIndex(i));
+			auto aggr_ref =
+			    make_uniq<BoundColumnRefExpression>(aggr.expressions[i]->GetReturnType(), aggregate_binding);
 
 			auto &rewrite_info = rewrite_entry->second;
 			ColumnBinding count_binding(aggr.aggregate_index, ProjectionIndex(rewrite_info.count_idx));
@@ -408,9 +395,33 @@ private:
 			    aggr.expressions[rewrite_info.count_idx]->GetReturnType(), count_binding);
 
 			rewrite_info.additional_expressions.push_back(std::move(count_ref));
-			auto final_result = rule.CreateProjectionExpression(rewrite_info.return_type, std::move(aggr_ref),
-			                                                    std::move(rewrite_info.additional_expressions));
-			projection_expressions.push_back(std::move(final_result));
+			projection_expressions.push_back(rule.CreateProjectionExpression(
+			    rewrite_info.return_type, std::move(aggr_ref), std::move(rewrite_info.additional_expressions)));
+		}
+		if (LogicalProjection::TryInline(parent, std::span(projection_expressions).subspan(group_count),
+		                                 aggr.aggregate_index)) {
+			return;
+		}
+
+		// Push a projection that re-computes the original result expressions
+		auto proj_index = optimizer.binder.GenerateTableIndex();
+
+		// Pass group bindings through and register them in the aggregate_map
+		for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
+			ColumnBinding aggregate_binding(aggr.group_index, ProjectionIndex(group_idx));
+			aggregate_map[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_idx));
+			projection_expressions[group_idx] =
+			    make_uniq<BoundColumnRefExpression>(aggr.groups[group_idx]->GetReturnType(), aggregate_binding);
+		}
+		for (idx_t i = 0; i < aggr_count; i++) {
+			ColumnBinding aggregate_binding(aggr.aggregate_index, ProjectionIndex(i));
+			aggregate_map[aggregate_binding] = ColumnBinding(proj_index, ProjectionIndex(group_count + i));
+			auto &expression = projection_expressions[group_count + i];
+			if (!expression) {
+				// Not rewritten — pass through as-is
+				expression =
+				    make_uniq<BoundColumnRefExpression>(aggr.expressions[i]->GetReturnType(), aggregate_binding);
+			}
 		}
 
 		// Pass grouping-function bindings through after the original aggregates. Any helper aggregates added by the

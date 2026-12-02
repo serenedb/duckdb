@@ -1,7 +1,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 #include "duckdb/main/config.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 namespace duckdb {
 
@@ -67,6 +67,71 @@ const Expression &LogicalProjection::GetExpression(ColumnBinding binding) const 
 
 const Expression &LogicalProjection::GetExpression(ProjectionIndex proj_index) const {
 	return GetExpression(ColumnBinding(table_index, proj_index));
+}
+
+optional_ptr<LogicalProjection> LogicalProjection::Writable(optional_ptr<LogicalOperator> op) {
+	if (!op || op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return nullptr;
+	}
+	auto &projection = op->Cast<LogicalProjection>();
+	if (projection.ReachesExpressionPushdown()) {
+		return nullptr;
+	}
+	return projection;
+}
+
+bool LogicalProjection::IsComputed(const Expression &expression) {
+	const auto expression_class = expression.GetExpressionClass();
+	return expression_class != ExpressionClass::BOUND_COLUMN_REF && expression_class != ExpressionClass::BOUND_CONSTANT;
+}
+
+bool LogicalProjection::TryInline(optional_ptr<LogicalOperator> op, std::span<unique_ptr<Expression>> inputs,
+                                  TableIndex table) {
+	return TryInline(op, inputs, [&](const BoundColumnRefExpression &ref) {
+		const auto &binding = ref.Binding();
+		const auto column = binding.column_index.GetIndex();
+		return binding.table_index == table && column < inputs.size() ? optional_idx(column) : optional_idx();
+	});
+}
+
+bool LogicalProjection::TryInlineChild(LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	    op.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return false;
+	}
+	auto &child = op.children[0]->Cast<LogicalProjection>();
+	if (!TryInline(op, child.expressions, child.table_index)) {
+		return false;
+	}
+	op.children[0] = std::move(child.children[0]);
+	return true;
+}
+
+bool LogicalProjection::TryInlineChild(LogicalOperator &op, const unordered_set<TableIndex> &children) {
+	return op.children.size() == 1 && op.children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+	       children.contains(op.children[0]->Cast<LogicalProjection>().table_index) && TryInlineChild(op);
+}
+
+/**
+ * A GET reachable through a single-child chain of projections. A join or any
+ * other multi-child operator breaks the chain.
+ *
+ * LOGICAL_FILTER also breaks the chain. In SELECT CAST/TRY_CAST(x) WHERE g(x)
+ * we can't push down cast if g(x) isn't pushed. If g(x) filters some rows
+ * on which cast would fail, the query passed by default but fails if cast is pushed
+ * and runs before g(x).
+ *
+ * See test/sql/copy/csv/test_insert_into_types.test in duckdb (cast not pushed past a join)
+ */
+bool LogicalProjection::ReachesExpressionPushdown() const {
+	for (const LogicalOperator *op = children[0].get();; op = op->children[0].get()) {
+		if (op->type == LogicalOperatorType::LOGICAL_GET) {
+			return op->Cast<LogicalGet>().function.projection_expression_pushdown != nullptr;
+		}
+		if (op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			return false;
+		}
+	}
 }
 
 } // namespace duckdb

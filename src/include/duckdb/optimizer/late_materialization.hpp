@@ -59,6 +59,7 @@ private:
 	//! The row-id columns
 	vector<TableColumn> row_id_columns;
 	bool lookups = true;
+	unordered_set<TableIndex> final_projections;
 };
 
 } // namespace duckdb

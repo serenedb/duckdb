@@ -115,33 +115,6 @@ optional<GetBinding> Resolve(ColumnBinding binding, Analyses &analyses, const Pr
 	return nullopt;
 }
 
-/**
- * A GET reachable through a single-child chain of projections. A join or any
- * other multi-child operator breaks the chain.
- *
- * LOGICAL_FILTER also breaks the chain. In SELECT CAST/TRY_CAST(x) WHERE g(x)
- * we can't push down cast if g(x) isn't pushed. If g(x) filters some rows
- * on which cast would fail, the query passed by default but fails if cast is pushed
- * and runs before g(x).
- *
- * See test/sql/copy/csv/test_insert_into_types.test in duckdb (cast not pushed past a join)
- */
-static bool ReachesPushdownGet(const LogicalOperator &op) {
-	const LogicalOperator *cur = &op;
-	while (cur->children.size() == 1) {
-		cur = cur->children[0].get();
-		switch (cur->type) {
-		case LogicalOperatorType::LOGICAL_GET:
-			return cur->Cast<LogicalGet>().function.projection_expression_pushdown != nullptr;
-		case LogicalOperatorType::LOGICAL_PROJECTION:
-			continue;
-		default:
-			return false;
-		}
-	}
-	return false;
-}
-
 void CastCollect::VisitOperator(LogicalOperator &op) {
 	/*
 	 * Logical projection expressions are columns which reference underlying
@@ -164,7 +137,7 @@ void CastCollect::VisitOperator(LogicalOperator &op) {
 	// See test/sql/copy/csv/test_csv_error_message_type.test (top-level cast
 	// to VARCHAR must still push) and test_large_integer_detection.test (a
 	// nested cast to VARCHAR must not).
-	bool clean = ReachesPushdownGet(projection);
+	bool clean = projection.ReachesExpressionPushdown();
 	for (const auto &e : projection.expressions) {
 		if (e->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || BoundCastExpression::IsCast(*e)) {
 			continue;

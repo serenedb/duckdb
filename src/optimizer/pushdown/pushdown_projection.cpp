@@ -163,10 +163,14 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 	}
 	child_pushdown.GenerateFilters();
 	// now push into children
+	const auto filter_below = op->children[0]->type == LogicalOperatorType::LOGICAL_FILTER;
 	op->children[0] = child_pushdown.Rewrite(std::move(op->children[0]));
 	if (op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
 		// child returns an empty result: generate an empty result here too
 		return make_uniq<LogicalEmptyResult>(std::move(op));
+	}
+	if (filter_below && split_expressions.empty()) {
+		LogicalProjection::TryInlineChild(proj);
 	}
 	if (!split_expressions.empty()) {
 		op = SplitProjection(std::move(op), std::move(split_expressions));

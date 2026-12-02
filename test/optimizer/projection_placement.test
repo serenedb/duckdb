@@ -179,7 +179,7 @@ EXPLAIN SELECT n
 FROM (SELECT i, i + 1 AS n FROM placement_dimension) d
 JOIN placement_fact USING (i);
 ----
-logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,]n[ ,│].*
+logical_opt	<REGEX>:.*JOIN.*PROJECTION.*Expressions:([^\n]*\n){0,8}[^\n]*[ ,(]n[ ,│)].*
 
 # A selective join must not cause expensive work to move to its larger input
 query II

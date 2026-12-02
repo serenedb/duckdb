@@ -8,6 +8,13 @@
 
 #pragma once
 
+#include <absl/container/inlined_vector.h>
+#include <span>
+
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
@@ -40,8 +47,58 @@ public:
 
 	const Expression &GetExpression(ColumnBinding binding) const;
 	const Expression &GetExpression(ProjectionIndex proj_index) const;
+	bool ReachesExpressionPushdown() const;
+
+	static optional_ptr<LogicalProjection> Writable(optional_ptr<LogicalOperator> op);
+	template <class F>
+	static bool TryInline(optional_ptr<LogicalOperator> op, std::span<unique_ptr<Expression>> inputs, F &&input_of);
+	static bool TryInline(optional_ptr<LogicalOperator> op, std::span<unique_ptr<Expression>> inputs, TableIndex table);
+	static bool TryInlineChild(LogicalOperator &op);
+	static bool TryInlineChild(LogicalOperator &op, const unordered_set<TableIndex> &children);
 
 protected:
 	void ResolveTypes() override;
+	static bool IsComputed(const Expression &expression);
 };
+
+template <class F>
+bool LogicalProjection::TryInline(optional_ptr<LogicalOperator> op, std::span<unique_ptr<Expression>> inputs,
+                                  F &&input_of) {
+	auto projection = Writable(op);
+	if (!projection) {
+		return false;
+	}
+	absl::InlinedVector<idx_t, 16> uses(inputs.size(), 0);
+	for (auto &expr : projection->expressions) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*expr, [&](const BoundColumnRefExpression &ref) {
+			const optional_idx input = input_of(ref);
+			if (input.IsValid()) {
+				D_ASSERT(input.GetIndex() < inputs.size());
+				uses[input.GetIndex()]++;
+			}
+		});
+	}
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		if (inputs[i] && IsComputed(*inputs[i]) && (uses[i] > 1 || inputs[i]->IsVolatile())) {
+			return false;
+		}
+	}
+	for (auto &expr : projection->expressions) {
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    expr, [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &slot) {
+			    const optional_idx input = input_of(ref);
+			    if (!input.IsValid() || !inputs[input.GetIndex()]) {
+				    return;
+			    }
+			    auto &source = inputs[input.GetIndex()];
+			    auto replacement = --uses[input.GetIndex()] == 0 ? std::move(source) : source->Copy();
+			    if (!ref.GetAlias().empty() && !IsComputed(*replacement)) {
+				    replacement->SetAlias(ref.GetAlias());
+			    }
+			    slot = std::move(replacement);
+		    });
+	}
+	return true;
+}
+
 } // namespace duckdb

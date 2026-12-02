@@ -35,19 +35,13 @@ void CompressedMaterialization::CompressOrder(unique_ptr<LogicalOperator> &op) {
 	}
 
 	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update order statistics
-	UpdateOrderStats(op);
+	if (CreateProjections(op, info)) {
+		UpdateOrderStats(order);
+	}
 }
 
-void CompressedMaterialization::UpdateOrderStats(unique_ptr<LogicalOperator> &op) {
-	if (op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return;
-	}
-
-	// Update order stats if compressed
-	auto &compressed_order = op->children[0]->Cast<LogicalOrder>();
+void CompressedMaterialization::UpdateOrderStats(LogicalOperator &order) {
+	auto &compressed_order = order.Cast<LogicalOrder>();
 	for (idx_t order_node_idx = 0; order_node_idx < compressed_order.orders.size(); order_node_idx++) {
 		auto &bound_order = compressed_order.orders[order_node_idx];
 		auto &order_expression = *bound_order.expression;
