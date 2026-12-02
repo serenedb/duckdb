@@ -639,6 +639,11 @@ unique_ptr<BaseStatistics> AveragePropagateStats(ClientContext &context, BoundAg
 
 AggregateFunction GetAverageAggregate(PhysicalType type) {
 	switch (type) {
+	case PhysicalType::INT8: {
+		return NameXParameter(
+		    AggregateFunction::UnaryAggregate<AvgState<int64_t>, int8_t, double, IntegerAverageOperation>(
+		        LogicalType::TINYINT, LogicalType::DOUBLE));
+	}
 	case PhysicalType::INT16: {
 		return NameXParameter(
 		    AggregateFunction::UnaryAggregate<AvgState<int64_t>, int16_t, double, IntegerAverageOperation>(
@@ -668,6 +673,11 @@ AggregateFunction GetAverageAggregate(PhysicalType type) {
 		        LogicalType::INTERVAL, LogicalType::INTERVAL);
 		function.SetFallible(); // interval addition throws on overflow of any field
 		return NameXParameter(std::move(function));
+	}
+	case PhysicalType::FLOAT: {
+		return NameXParameter(
+		    AggregateFunction::UnaryAggregate<AvgState<double>, float, double, NumericAverageOperation>(
+		        LogicalType::FLOAT, LogicalType::DOUBLE));
 	}
 	case PhysicalType::DOUBLE: {
 		return NameXParameter(
@@ -743,12 +753,14 @@ AggregateFunctionSet AvgFun::GetFunctions() {
 	                              FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr, BindDecimalAvg);
 	decimal_avg.GetSignature().AddParameter("x", LogicalTypeId::DECIMAL);
 	avg.AddFunction(decimal_avg);
+	avg.AddFunction(GetAverageAggregate(PhysicalType::INT8));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT16));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT32));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT64));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT128));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INTERVAL));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::DOUBLE));
+	avg.AddFunction(GetAverageAggregate(PhysicalType::FLOAT));
 
 	avg.AddFunction(GetTimestampAverage());
 	for (auto &type : {LogicalType::TIMESTAMP_S, LogicalType::TIMESTAMP_MS, LogicalType::DATE}) {

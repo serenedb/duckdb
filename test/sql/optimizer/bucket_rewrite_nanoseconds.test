@@ -1,0 +1,56 @@
+# name: test/sql/optimizer/bucket_rewrite_nanoseconds.test
+# description: Grouping by a calendar function of a nanosecond timestamp gives each group the value of its rows, also across an offset change and for a group that starts before the first nanosecond timestamp
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE edge AS SELECT
+	CAST(TIMESTAMP '1677-12-01 00:00:00' + INTERVAL (i) HOUR AS TIMESTAMP_NS) AS naive,
+	CAST(TIMESTAMPTZ '1677-12-01 00:00:00+00' + INTERVAL (i) HOUR AS TIMESTAMPTZ_NS) AS zoned
+FROM range(1000) t(i);
+
+query II
+SELECT strftime(naive, '%Y') AS y, count(*) FROM edge GROUP BY y ORDER BY y;
+----
+1677	744
+1678	256
+
+query II
+SELECT strftime(zoned, '%Y') AS y, count(*) FROM edge GROUP BY y ORDER BY y;
+----
+1677	744
+1678	256
+
+query II
+SELECT date_trunc('month', zoned) AS m, count(*) FROM edge GROUP BY m ORDER BY m;
+----
+1677-12-01 00:00:00+00	744
+1678-01-01 00:00:00+00	256
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+statement ok
+CREATE TABLE fall_back AS SELECT CAST(TIMESTAMPTZ '2021-11-06 00:00:00-04' + INTERVAL (i) HOUR AS TIMESTAMPTZ_NS) AS z FROM range(72) t(i);
+
+query II
+SELECT date_trunc('day', z) AS d, count(*) FROM fall_back GROUP BY d ORDER BY d;
+----
+2021-11-06 00:00:00-04	24
+2021-11-07 00:00:00-04	25
+2021-11-08 00:00:00-05	23
+
+query II
+SELECT h, n FROM (SELECT date_part('hour', z) AS h, count(*) AS n FROM fall_back GROUP BY h) WHERE n <> 3 ORDER BY h;
+----
+1	4
+23	2
+
+query II
+SELECT count(*), max(n) FROM (SELECT strftime(z, '%Y-%m-%d %H') AS h, count(*) AS n FROM fall_back GROUP BY h);
+----
+71	2

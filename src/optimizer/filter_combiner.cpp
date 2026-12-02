@@ -1177,12 +1177,10 @@ static int64_t GetTemporalCastMargin(LogicalTypeId source, LogicalTypeId target)
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		// native unit: nanoseconds
 		switch (target) {
-		// ICU does not override these, so they only lose precision
-		case LogicalTypeId::TIMESTAMP_MS:
-		case LogicalTypeId::TIMESTAMP_SEC:
-			return Interval::MICROS_PER_SEC * 1000LL;
 		case LogicalTypeId::TIMESTAMP:
 		case LogicalTypeId::DATE:
+		case LogicalTypeId::TIMESTAMP_MS:
+		case LogicalTypeId::TIMESTAMP_SEC:
 			return TIME_ZONE_MARGIN * 1000LL;
 		default:
 			return -1;
