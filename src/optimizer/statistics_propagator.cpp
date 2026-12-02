@@ -1,5 +1,8 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
+#include <absl/time/clock.h>
+
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
@@ -139,10 +142,11 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 
 	// Children have been propagated; only this operator's output types need refreshing.
 	node_ptr->ResolveOperatorTypesFromChildren();
-	if (mode == StatisticsPropagationMode::FULL &&
+	if (mode == StatisticsPropagationMode::FULL && uncompressed.get() != &node &&
 	    !optimizer.OptimizerDisabled(OptimizerType::COMPRESSED_MATERIALIZATION)) {
 		// compress data based on statistics for materializing operators
-		CompressedMaterialization compressed_materialization(optimizer, *root, propagation_path, statistics_map);
+		CompressedMaterialization compressed_materialization(optimizer, *root, propagation_path, statistics_map,
+		                                                     removed_expressions);
 		compressed_materialization.Compress(node_ptr);
 	}
 
@@ -156,6 +160,10 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(unique_ptr<
 		// Check our bottom-up invariant before the ordinary plan verifier can repair stale types.
 		node_ptr->VerifyOperatorTypes();
 	}
+	SDB_IF_FAILURE("slow_statistics_propagation") {
+		absl::SleepFor(absl::Milliseconds(10));
+	}
+	context.InterruptCheck();
 	return result;
 }
 

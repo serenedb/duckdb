@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -52,10 +53,9 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		// have to stay on top as well, so that they are evaluated after it
 		return;
 	}
-	// only push into a table scan we control the filter order of - external scans may evaluate a pushed-down
-	// expression against values (e.g. partition constants) that no surviving row ever has
-	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable()) {
+	// only push into a scan that keeps the filter order - external scans may evaluate a pushed-down expression against
+	// values (e.g. partition constants) that no surviving row ever has
+	if (!get.function.ordered_filter_pushdown) {
 		return;
 	}
 	for (idx_t i = 0; i < barrier_filters.size(); i++) {
@@ -202,15 +202,23 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
 			continue;
 		}
-		// An existing scan filter may guard a throwing expression that arrived in this later pass.
-		if (expr.CanThrow() && (filters.size() > 1 || has_existing_filters)) {
+		if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR &&
+		    expr.Cast<BoundConjunctionExpression>().GetChildren().size() == 2 &&
+		    combiner.TryPushdownOrClause(get.table_filters, column_ids, expr) != FilterPushdownResult::NO_PUSHDOWN) {
 			continue;
 		}
-		pushdown_result = combiner.TryPushdownGenericExpression(get, expr);
-		if (pushdown_result == FilterPushdownResult::PUSHED_DOWN_FULLY) {
-			filters.erase_at(i);
-			pushdown_results.erase_at(i);
-			i--;
+		// An existing scan filter may guard a throwing expression that arrived in this later pass.
+		if (!expr.CanThrow() || (filters.size() == 1 && !has_existing_filters)) {
+			pushdown_result = combiner.TryPushdownGenericExpression(get, expr);
+			if (pushdown_result == FilterPushdownResult::PUSHED_DOWN_FULLY) {
+				filters.erase_at(i);
+				pushdown_results.erase_at(i);
+				i--;
+				continue;
+			}
+		}
+		if (pushdown_result == FilterPushdownResult::NO_PUSHDOWN) {
+			combiner.TryPushdownOrClause(get.table_filters, column_ids, expr);
 		}
 	}
 

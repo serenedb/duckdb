@@ -151,7 +151,7 @@ unique_ptr<Expression> LikeOptimizationRule::Apply(LogicalOperator &op, vector<r
 	}
 
 	Value constant_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), constant_expr, constant_value)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), constant_expr, constant_value)) {
 		return nullptr;
 	}
 	D_ASSERT(constant_value.type() == constant_expr.GetReturnType());

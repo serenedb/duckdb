@@ -11,17 +11,33 @@ namespace duckdb {
 //! The ConstantFoldingExpressionMatcher matches on any scalar expression (i.e. Expression::IsFoldable is true)
 class ConstantFoldingExpressionMatcher : public FoldableConstantMatcher {
 public:
+	explicit ConstantFoldingExpressionMatcher(optional_ptr<ExpressionRewriter> rewriter = nullptr)
+	    : rewriter(rewriter) {
+	}
+
 	bool Match(Expression &expr, vector<reference<Expression>> &bindings) override {
 		// we also do not match on ConstantExpressions, because we cannot fold those any further
 		if (expr.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
 			return false;
 		}
+		if (rewriter && (rewriter->ChildNotFoldable() || !expr.IsFoldable())) {
+			rewriter->MarkNotFoldable();
+			return false;
+		}
 		return FoldableConstantMatcher::Match(expr, bindings);
 	}
+	bool CanMatch(ExpressionClass expression_class, ExpressionType expression_type,
+	              optional_ptr<const Identifier> function_name) const override {
+		return expression_type != ExpressionType::VALUE_CONSTANT &&
+		       FoldableConstantMatcher::CanMatch(expression_class, expression_type, function_name);
+	}
+
+private:
+	optional_ptr<ExpressionRewriter> rewriter;
 };
 
 ConstantFoldingRule::ConstantFoldingRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
-	auto op = make_uniq<ConstantFoldingExpressionMatcher>();
+	auto op = make_uniq<ConstantFoldingExpressionMatcher>(&rewriter);
 	root = std::move(op);
 }
 
@@ -34,7 +50,7 @@ unique_ptr<Expression> ConstantFoldingRule::TryFold(ClientContext &context, Expr
 
 	// use an ExpressionExecutor to execute the expression
 	Value result_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(context, expr, result_value)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, expr, result_value)) {
 		return nullptr;
 	}
 	D_ASSERT(result_value.type().InternalType() == expr.GetReturnType().InternalType());

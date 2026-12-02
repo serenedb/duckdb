@@ -2155,7 +2155,7 @@ void DatePartFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 unique_ptr<Expression> DatePartBindExpression(FunctionBindExpressionInput &input) {
 	auto &part = *input.children[0];
 	Value part_value;
-	if (!part.IsFoldable() || !ExpressionExecutor::TryEvaluateScalar(input.context, part, part_value) ||
+	if (!part.IsFoldable() || !ExpressionExecutor::TryEvaluateFoldable(input.context, part, part_value) ||
 	    part_value.IsNull()) {
 		return nullptr;
 	}

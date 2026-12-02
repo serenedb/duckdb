@@ -280,6 +280,8 @@ static bool BuildSideHasMultipleSources(const PhysicalOperator &op) {
 	case PhysicalOperatorType::RIGHT_DELIM_JOIN:
 		// The output flows out of the wrapped join, which is not among the children.
 		return BuildSideHasMultipleSources(op.Cast<PhysicalDelimJoin>().join);
+	case PhysicalOperatorType::HASH_JOIN:
+		return op.Cast<PhysicalHashJoin>().HasMultipleSources();
 	default:
 		break;
 	}
@@ -293,6 +295,17 @@ static bool BuildSideHasMultipleSources(const PhysicalOperator &op) {
 		}
 	}
 	return false;
+}
+
+bool PhysicalHashJoin::HasMultipleSources() const {
+	auto state = multiple_sources.load(std::memory_order_relaxed);
+	if (state == 0) {
+		const bool result =
+		    BuildSideHasMultipleSources(children[0].get()) || BuildSideHasMultipleSources(children[1].get());
+		state = result ? 2 : 1;
+		multiple_sources.store(state, std::memory_order_relaxed);
+	}
+	return state == 2;
 }
 
 //! Whether a column of the build side may arrive as a dictionary for some chunks only, e.g. when a projection computes

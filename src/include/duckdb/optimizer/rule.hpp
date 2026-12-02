@@ -25,6 +25,7 @@ public:
 	ExpressionRewriter &rewriter;
 	//! The expression matcher of the rule
 	unique_ptr<ExpressionMatcher> root;
+	bool derives_filters = false;
 
 	ClientContext &GetContext() const;
 	virtual unique_ptr<Expression> Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,

@@ -154,33 +154,78 @@ void ColumnBindingReplacer::AddReplacements(const vector<ColumnBinding> &old_bin
 	}
 }
 
-void ColumnBindingReplacer::BuildIndex() {
-	D_ASSERT(!replacement_graph);
-	replacement_index.clear();
-	use_index = false;
-	column_binding_map_t<idx_t> index;
-	index.reserve(replacement_bindings.size());
-	for (idx_t i = 0; i < replacement_bindings.size(); i++) {
-		// Sequential application takes the first match, so keep the first slot for duplicate old bindings
-		index.emplace(replacement_bindings[i].old_binding, i);
+ColumnBindingReplacer::IndexScope::IndexScope(ColumnBindingReplacer &replacer) : replacer(replacer) {
+	if (replacer.index_depth++ == 0) {
+		replacer.scope_lookups = 0;
 	}
-	for (auto &replacement : replacement_bindings) {
-		if (index.find(replacement.new_binding) != index.end()) {
-			// Sequential application could chain through this new binding; an indexed lookup could not
-			return;
-		}
-	}
-	replacement_index = std::move(index);
-	use_index = true;
 }
 
-optional_ptr<const ReplacementBinding> ColumnBindingReplacer::FindReplacement(ColumnBinding binding) const {
-	D_ASSERT(use_index);
-	auto entry = replacement_index.find(binding);
-	if (entry == replacement_index.end()) {
-		return nullptr;
+ColumnBindingReplacer::IndexScope::~IndexScope() {
+	if (--replacer.index_depth > 0) {
+		return;
 	}
-	return replacement_bindings[entry->second];
+	if (replacer.index_built && !replacer.index_pinned) {
+		replacer.first_replacement.clear();
+		replacer.next_replacement.clear();
+		replacer.index_built = false;
+	}
+}
+
+void ColumnBindingReplacer::BuildReplacementIndex() const {
+	first_replacement.clear();
+	first_replacement.reserve(replacement_bindings.size());
+	next_replacement.assign(replacement_bindings.size(), DConstants::INVALID_INDEX);
+	for (idx_t i = replacement_bindings.size(); i > 0; i--) {
+		auto position = i - 1;
+		auto entry = first_replacement.emplace(replacement_bindings[position].old_binding, position);
+		if (!entry.second) {
+			next_replacement[position] = entry.first->second;
+			entry.first->second = position;
+		}
+	}
+	index_built = true;
+}
+
+void ColumnBindingReplacer::BuildIndex() {
+	D_ASSERT(!replacement_graph);
+	BuildReplacementIndex();
+	index_pinned = true;
+}
+
+template <class F>
+void ColumnBindingReplacer::ApplyReplacements(ColumnBinding binding, F &&apply) const {
+	static constexpr idx_t LINEAR_LOOKUPS = 8;
+	if (!index_built &&
+	    (index_depth == 0 || replacement_bindings.size() <= LINEAR_LOOKUPS || ++scope_lookups <= LINEAR_LOOKUPS)) {
+		for (auto &replacement : replacement_bindings) {
+			if (binding == replacement.old_binding) {
+				apply(replacement);
+				binding = replacement.new_binding;
+			}
+		}
+		return;
+	}
+	if (!index_built) {
+		BuildReplacementIndex();
+	}
+	idx_t position = 0;
+	while (true) {
+		auto entry = first_replacement.find(binding);
+		if (entry == first_replacement.end()) {
+			return;
+		}
+		auto next = entry->second;
+		while (next != DConstants::INVALID_INDEX && next < position) {
+			next = next_replacement[next];
+		}
+		if (next == DConstants::INVALID_INDEX) {
+			return;
+		}
+		auto &replacement = replacement_bindings[next];
+		apply(replacement);
+		binding = replacement.new_binding;
+		position = next + 1;
+	}
 }
 
 void ColumnBindingReplacer::Replace(ColumnBinding &binding) const {
@@ -189,18 +234,7 @@ void ColumnBindingReplacer::Replace(ColumnBinding &binding) const {
 		binding = replacement_graph->Resolve(binding);
 		return;
 	}
-	if (use_index) {
-		auto replacement = FindReplacement(binding);
-		if (replacement) {
-			binding = replacement->new_binding;
-		}
-		return;
-	}
-	for (auto &replacement : replacement_bindings) {
-		if (binding == replacement.old_binding) {
-			binding = replacement.new_binding;
-		}
-	}
+	ApplyReplacements(binding, [&](const ReplacementBinding &replacement) { binding = replacement.new_binding; });
 }
 
 void ColumnBindingReplacer::Replace(ColumnBinding &binding, LogicalType &type) const {
@@ -213,25 +247,12 @@ void ColumnBindingReplacer::Replace(ColumnBinding &binding, LogicalType &type) c
 		}
 		return;
 	}
-	if (use_index) {
-		auto replacement = FindReplacement(binding);
-		if (replacement) {
-			binding = replacement->new_binding;
-			if (replacement->replace_type) {
-				type = replacement->new_type;
-			}
-		}
-		return;
-	}
-	for (auto &replacement : replacement_bindings) {
-		if (binding != replacement.old_binding) {
-			continue;
-		}
+	ApplyReplacements(binding, [&](const ReplacementBinding &replacement) {
 		binding = replacement.new_binding;
 		if (replacement.replace_type) {
 			type = replacement.new_type;
 		}
-	}
+	});
 }
 
 static void ReplaceCorrelatedColumns(CorrelatedColumns &columns, const ColumnBindingReplacer &replacer) {
@@ -244,6 +265,7 @@ void ColumnBindingReplacer::VisitOperator(LogicalOperator &op) {
 	if (stop_operator && stop_operator.get() == &op) {
 		return;
 	}
+	IndexScope scope(*this);
 	// Binding replacement keeps child layouts intact, so projection maps are left untouched
 	for (auto &child : op.children) {
 		VisitOperator(*child);
@@ -252,6 +274,7 @@ void ColumnBindingReplacer::VisitOperator(LogicalOperator &op) {
 }
 
 void ColumnBindingReplacer::VisitOperatorBindings(LogicalOperator &op) {
+	IndexScope scope(*this);
 	if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
 		auto &view = op.Cast<LogicalSecureView>();
 		for (auto &binding : view.output_bindings) {
@@ -262,6 +285,7 @@ void ColumnBindingReplacer::VisitOperatorBindings(LogicalOperator &op) {
 }
 
 void ColumnBindingReplacer::VisitExpression(unique_ptr<Expression> *expression) {
+	IndexScope scope(*this);
 	VisitExpressionIteratively(expression);
 }
 
@@ -278,30 +302,17 @@ unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpress
 		}
 		return expr.WithBinding(replacement.new_binding);
 	}
-	if (use_index) {
-		auto replacement = FindReplacement(expr.Binding());
-		if (!replacement) {
-			return nullptr;
-		}
-		if (replacement->replace_type) {
-			return expr.WithBinding(replacement->new_binding, replacement->new_type);
-		}
-		return expr.WithBinding(replacement->new_binding);
-	}
 	// replacements are applied in order, so a later replacement can apply to the result of an earlier one
 	auto binding = expr.Binding();
 	optional_ptr<const LogicalType> new_type;
 	bool replaced = false;
-	for (auto &replacement : replacement_bindings) {
-		if (binding != replacement.old_binding) {
-			continue;
-		}
+	ApplyReplacements(binding, [&](const ReplacementBinding &replacement) {
 		binding = replacement.new_binding;
 		replaced = true;
 		if (replacement.replace_type) {
 			new_type = replacement.new_type;
 		}
-	}
+	});
 	if (!replaced) {
 		return nullptr;
 	}
@@ -312,6 +323,7 @@ unique_ptr<Expression> ColumnBindingReplacer::VisitReplace(BoundColumnRefExpress
 }
 
 void CorrelatedColumnBindingReplacer::VisitOperatorBindings(LogicalOperator &op) {
+	IndexScope scope(*this);
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN: {
 		auto &dependent_join = op.Cast<LogicalDependentJoin>();
@@ -338,35 +350,55 @@ unique_ptr<Expression> CorrelatedColumnBindingReplacer::VisitReplace(BoundSubque
 }
 
 void ColumnBindingRewrite::RemapProjectionMapStrict(vector<ProjectionIndex> &projection_map,
+                                                    const vector<ColumnBinding> &original_child_bindings,
                                                     const vector<ColumnBinding> &child_bindings_before,
                                                     const vector<ColumnBinding> &child_bindings_after) {
 	vector<ColumnBinding> selected_bindings;
+	column_binding_map_t<ColumnBinding> selected_origins;
+	auto select_binding = [&](idx_t position) {
+		auto &binding = child_bindings_before[position];
+		auto &origin = original_child_bindings[position];
+		auto entry = selected_origins.emplace(binding, origin);
+		if (entry.second || entry.first->second == origin) {
+			selected_bindings.push_back(binding);
+		}
+	};
 	if (projection_map.empty()) {
-		selected_bindings = child_bindings_before;
+		selected_bindings.reserve(child_bindings_before.size());
+		selected_origins.reserve(child_bindings_before.size());
+		for (idx_t position = 0; position < child_bindings_before.size(); position++) {
+			select_binding(position);
+		}
 	} else {
 		selected_bindings.reserve(projection_map.size());
+		selected_origins.reserve(projection_map.size());
 		for (auto projection_index : projection_map) {
 			if (projection_index.GetIndex() >= child_bindings_before.size()) {
 				throw InternalException("Projection map references column %llu in a child with %llu columns",
 				                        projection_index.GetIndex(), child_bindings_before.size());
 			}
-			selected_bindings.push_back(child_bindings_before[projection_index.GetIndex()]);
+			select_binding(projection_index.GetIndex());
 		}
 	}
 	if (selected_bindings == child_bindings_after) {
 		projection_map.clear();
 		return;
 	}
+	column_binding_map_t<idx_t> after_positions;
+	after_positions.reserve(child_bindings_after.size());
+	for (idx_t i = 0; i < child_bindings_after.size(); i++) {
+		after_positions.emplace(child_bindings_after[i], i);
+	}
 	vector<ProjectionIndex> new_projection_map;
 	new_projection_map.reserve(selected_bindings.size());
 	for (auto &binding : selected_bindings) {
-		auto entry = std::find(child_bindings_after.begin(), child_bindings_after.end(), binding);
-		if (entry == child_bindings_after.end()) {
+		auto entry = after_positions.find(binding);
+		if (entry == after_positions.end()) {
 			throw InternalException("Binding rewrite lost projected child binding %s (selected %s, child output %s)",
 			                        binding.ToString(), LogicalOperator::ColumnBindingsToString(selected_bindings),
 			                        LogicalOperator::ColumnBindingsToString(child_bindings_after));
 		}
-		new_projection_map.emplace_back(NumericCast<idx_t>(entry - child_bindings_after.begin()));
+		new_projection_map.emplace_back(entry->second);
 	}
 	projection_map = std::move(new_projection_map);
 }
@@ -440,34 +472,90 @@ void LayoutPreservingRewriter::RewritePlan(unique_ptr<LogicalOperator> &op) {
 	}
 }
 
-static bool TryResolveToOutput(ColumnBinding binding, const column_binding_set_t &new_bindings,
-                               const BindingReplacementGraph &replacements, ReplacementBinding &result) {
-	result = ReplacementBinding(binding, binding);
-	column_binding_set_t visited;
-	while (new_bindings.find(result.new_binding) == new_bindings.end()) {
-		if (!visited.insert(result.new_binding).second) {
-			throw InternalException("Cyclic column binding replacements");
-		}
-		auto next = replacements.Find(result.new_binding);
-		if (!next) {
-			return false;
-		}
-		result.new_binding = next->new_binding;
-		if (next->replace_type) {
-			result.replace_type = true;
-			result.new_type = next->new_type;
-		}
+namespace {
+
+class OutputBindingResolver {
+public:
+	OutputBindingResolver(const column_binding_set_t &new_bindings, const BindingReplacementGraph &replacements)
+	    : new_bindings(new_bindings), replacements(replacements) {
 	}
-	return true;
-}
+
+	bool TryResolve(ColumnBinding binding, ReplacementBinding &result) {
+		auto &resolution = Resolve(binding);
+		if (resolution.replace_type) {
+			result = ReplacementBinding(binding, resolution.target, resolution.new_type);
+		} else {
+			result = ReplacementBinding(binding, resolution.target);
+		}
+		return resolution.resolved;
+	}
+
+private:
+	struct Resolution {
+		bool resolved = false;
+		ColumnBinding target;
+		bool replace_type = false;
+		LogicalType new_type;
+	};
+
+	const Resolution &Resolve(ColumnBinding binding) {
+		vector<ColumnBinding> path;
+		vector<reference<const ReplacementBinding>> steps;
+		column_binding_set_t on_path;
+		Resolution tail;
+		auto current = binding;
+		while (true) {
+			if (new_bindings.find(current) != new_bindings.end()) {
+				tail.resolved = true;
+				tail.target = current;
+				break;
+			}
+			auto memoized = resolutions.find(current);
+			if (memoized != resolutions.end()) {
+				tail = memoized->second;
+				break;
+			}
+			if (!on_path.insert(current).second) {
+				throw InternalException("Cyclic column binding replacements");
+			}
+			auto next = replacements.Find(current);
+			if (!next) {
+				tail.target = current;
+				break;
+			}
+			path.push_back(current);
+			steps.push_back(*next);
+			current = next->new_binding;
+		}
+		if (path.empty()) {
+			return resolutions.emplace(binding, std::move(tail)).first->second;
+		}
+		for (idx_t i = path.size(); i > 0; i--) {
+			auto &step = steps[i - 1].get();
+			if (!tail.replace_type && step.replace_type) {
+				tail.replace_type = true;
+				tail.new_type = step.new_type;
+			}
+			resolutions[path[i - 1]] = tail;
+		}
+		return resolutions.find(binding)->second;
+	}
+
+	const column_binding_set_t &new_bindings;
+	const BindingReplacementGraph &replacements;
+	column_binding_map_t<Resolution> resolutions;
+};
+
+} // namespace
 
 BindingReplacementGraph BindingReplacementGraph::ScopedToBoundary(const vector<ColumnBinding> &boundary) const {
 	column_binding_set_t boundary_bindings(boundary.begin(), boundary.end());
+	OutputBindingResolver resolver(boundary_bindings, *this);
 	BindingReplacementGraph result;
 	for (auto &replacement : replacement_bindings) {
 		// Resolve from the edge target so that edges departing from a boundary binding keep their continuation
 		ReplacementBinding resolved(replacement.old_binding, replacement.old_binding);
-		if (!TryResolveToOutput(replacement.new_binding, boundary_bindings, *this, resolved)) {
+		if (!resolver.TryResolve(replacement.new_binding, resolved)) {
 			continue;
 		}
 		resolved.old_binding = replacement.old_binding;
@@ -483,7 +571,8 @@ BindingReplacementGraph BindingReplacementGraph::ScopedToBoundary(const vector<C
 	return result;
 }
 
-static vector<ReplacementBinding> ScopeToOutput(const column_binding_set_t &new_bindings,
+static vector<ReplacementBinding> ScopeToOutput(OutputBindingResolver &resolver,
+                                                const column_binding_set_t &new_bindings,
                                                 const BindingReplacementGraph &replacements) {
 	vector<ReplacementBinding> result;
 	for (auto &replacement : replacements) {
@@ -492,7 +581,7 @@ static vector<ReplacementBinding> ScopeToOutput(const column_binding_set_t &new_
 		}
 
 		ReplacementBinding output_replacement(replacement.old_binding, replacement.old_binding);
-		if (!TryResolveToOutput(replacement.old_binding, new_bindings, replacements, output_replacement)) {
+		if (!resolver.TryResolve(replacement.old_binding, output_replacement)) {
 			continue;
 		}
 		result.push_back(std::move(output_replacement));
@@ -504,9 +593,10 @@ void ColumnBindingRewrite::ValidateOutput(const vector<ColumnBinding> &old_outpu
                                           const vector<ColumnBinding> &new_output,
                                           const BindingReplacementGraph &replacements) {
 	column_binding_set_t new_bindings(new_output.begin(), new_output.end());
+	OutputBindingResolver resolver(new_bindings, replacements);
 	for (auto &binding : old_output) {
 		ReplacementBinding resolved(binding, binding);
-		if (!TryResolveToOutput(binding, new_bindings, replacements, resolved)) {
+		if (!resolver.TryResolve(binding, resolved)) {
 			throw InternalException("Binding rewrite lost output binding %s (resolved to %s, output %s)",
 			                        binding.ToString(), resolved.new_binding.ToString(),
 			                        LogicalOperator::ColumnBindingsToString(new_output));
@@ -520,8 +610,9 @@ void ColumnBindingRewrite::RewriteChild(
 	if (child_index >= op->children.size()) {
 		throw InternalException("Binding rewrite child index %llu out of range", child_index);
 	}
-	auto old_child_bindings = op->children[child_index]->GetColumnBindings();
 	auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
+	auto old_child_bindings =
+	    projection_map ? op->children[child_index]->GetColumnBindings() : CaptureChildBindings(*op, child_index);
 	if (projection_map && projection_map->empty()) {
 		// Freeze the implicit selection before the callback can change the child's output layout.
 		for (idx_t i = 0; i < old_child_bindings.size(); i++) {
@@ -539,6 +630,15 @@ void ColumnBindingRewrite::RewriteChild(
 	ApplyToChild(op, child_index, std::move(old_child_bindings), replacements);
 }
 
+vector<ColumnBinding> ColumnBindingRewrite::CaptureChildBindings(LogicalOperator &op, idx_t child_index) {
+#ifndef D_ASSERT_IS_ENABLED
+	if (!op.HasProjectionMap()) {
+		return {};
+	}
+#endif
+	return op.children[child_index]->GetColumnBindings();
+}
+
 void ColumnBindingRewrite::ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t child_index,
                                         vector<ColumnBinding> old_child_bindings,
                                         const BindingReplacementGraph &replacements) {
@@ -549,42 +649,100 @@ void ColumnBindingRewrite::ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t c
 		if (op->HasProjectionMap()) {
 			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
 			D_ASSERT(projection_map);
-			RemapProjectionMapStrict(*projection_map, old_child_bindings,
+			RemapProjectionMapStrict(*projection_map, old_child_bindings, old_child_bindings,
 			                         op->children[child_index]->GetColumnBindings());
 		}
 		return;
 	}
 	auto new_child_bindings = op->children[child_index]->GetColumnBindings();
 	column_binding_set_t new_bindings(new_child_bindings.begin(), new_child_bindings.end());
-	auto boundary_replacements = ScopeToOutput(new_bindings, replacements);
-	CorrelatedColumnBindingReplacer replacer;
-	replacer.replacement_bindings = std::move(boundary_replacements);
-	replacer.BuildIndex();
+	OutputBindingResolver resolver(new_bindings, replacements);
+	auto boundary_replacements = ScopeToOutput(resolver, new_bindings, replacements);
+	auto original_child_bindings = old_child_bindings;
 	for (auto &binding : old_child_bindings) {
-		if (new_bindings.find(binding) == new_bindings.end() && replacements.Find(binding)) {
-			ReplacementBinding resolved(binding, binding);
-			if (!TryResolveToOutput(binding, new_bindings, replacements, resolved)) {
-				throw InternalException("Binding rewrite moved child binding %s outside rewritten child output %s",
-				                        binding.ToString(),
-				                        LogicalOperator::ColumnBindingsToString(new_child_bindings));
-			}
+		if (new_bindings.find(binding) != new_bindings.end() || !replacements.Find(binding)) {
+			continue;
 		}
-		replacer.Replace(binding);
+		ReplacementBinding resolved(binding, binding);
+		if (!resolver.TryResolve(binding, resolved)) {
+			throw InternalException("Binding rewrite moved child binding %s outside rewritten child output %s",
+			                        binding.ToString(), LogicalOperator::ColumnBindingsToString(new_child_bindings));
+		}
+		binding = resolved.new_binding;
 	}
 	if (op->HasProjectionMap()) {
 		auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, child_index);
 		D_ASSERT(projection_map);
-		RemapProjectionMapStrict(*projection_map, old_child_bindings, new_child_bindings);
+		RemapProjectionMapStrict(*projection_map, original_child_bindings, old_child_bindings, new_child_bindings);
 	}
-	if (replacer.replacement_bindings.empty()) {
+	if (boundary_replacements.empty()) {
 		return;
 	}
+	CorrelatedColumnBindingReplacer replacer;
+	replacer.replacement_bindings = std::move(boundary_replacements);
 	if (op->type == LogicalOperatorType::LOGICAL_DEPENDENT_JOIN && child_index == 0) {
 		replacer.stop_operator = *op->children[child_index];
 		replacer.VisitOperator(*op);
 	} else {
 		replacer.VisitOperatorBindings(*op);
 	}
+}
+
+#ifdef D_ASSERT_IS_ENABLED
+namespace {
+
+class ReplacedBindingVerifier : public LogicalOperatorVisitor {
+public:
+	ReplacedBindingVerifier(const vector<ReplacementBinding> &replacements, LogicalOperator &replaced_subtree_p)
+	    : replaced_subtree(replaced_subtree_p) {
+		for (auto &replacement : replacements) {
+			old_bindings.insert(replacement.old_binding);
+		}
+	}
+
+	void VisitOperator(LogicalOperator &op) override {
+		if (&op != &replaced_subtree) {
+			LogicalOperatorVisitor::VisitOperator(op);
+		}
+	}
+
+protected:
+	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override {
+		D_ASSERT(old_bindings.find(expr.Binding()) == old_bindings.end());
+		return nullptr;
+	}
+
+private:
+	LogicalOperator &replaced_subtree;
+	column_binding_set_t old_bindings;
+};
+
+} // namespace
+#endif
+
+AncestorBindingReplacer::AncestorBindingReplacer(ColumnBindingReplacer &replacer_p) : replacer(replacer_p) {
+	for (auto &replacement : replacer.replacement_bindings) {
+		new_bindings.insert(replacement.new_binding);
+	}
+}
+
+bool AncestorBindingReplacer::Replace(LogicalOperator &ancestor) {
+	replacer.VisitOperatorBindings(ancestor);
+	for (auto &binding : ancestor.GetColumnBindings()) {
+		if (new_bindings.find(binding) != new_bindings.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void AncestorBindingReplacer::Verify([[maybe_unused]] LogicalOperator &root,
+                                     [[maybe_unused]] LogicalOperator &replaced_subtree) const {
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
+	ReplacedBindingVerifier verifier(replacer.replacement_bindings, replaced_subtree);
+	verifier.VisitOperator(root);
+#endif
 }
 
 } // namespace duckdb
