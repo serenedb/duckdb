@@ -118,6 +118,8 @@ public:
 	void ExpandSqlFunctionBody(DummyBinding &binding, vector<unique_ptr<ParsedExpression>> &arguments,
 	                           unique_ptr<ParsedExpression> &expr, optional_ptr<const ExpressionBinder> caller);
 	BindResult BindMacroArgumentType(unique_ptr<ParsedExpression> &argument, idx_t depth);
+	bool PrefersShadowedRoutine(FunctionExpression &function, const EntryLookupInfo &lookup,
+	                            const CatalogEntry &builtin, CatalogEntry &routine, idx_t depth);
 	unique_ptr<TableRef> BindTableMacroArguments(QueryNode &body, DummyBinding &binding,
 	                                             vector<unique_ptr<ParsedExpression>> &arguments);
 	bool BindsAnywhere(const ParsedExpression &argument);
@@ -317,7 +319,7 @@ protected:
 
 	BindResult BindUnsupportedExpression(ParsedExpression &expr, idx_t depth, const string &message);
 
-	CatalogEntry &BindFunction(FunctionExpression &function);
+	CatalogEntryLookup BindFunction(FunctionExpression &function);
 
 protected:
 	virtual BindResult BindGroupingFunction(OperatorExpression &op, idx_t depth);

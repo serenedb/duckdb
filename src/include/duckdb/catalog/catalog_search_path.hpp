@@ -83,6 +83,9 @@ public:
 	const vector<CatalogSearchEntry> &GetSetPaths() const {
 		return set_paths;
 	}
+	bool PostgresMode() const {
+		return postgres_mode;
+	}
 	bool HidesTemporaryRoutines() const {
 		return postgres_mode && temporary_first;
 	}

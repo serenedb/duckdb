@@ -1452,6 +1452,11 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 	ErrorData error_data;
 	CatalogEntryLookup result;
 	CatalogEntryLookup other_arguments;
+	CatalogEntryLookup builtin;
+	const auto type = lookup_info.GetCatalogType();
+	const bool shadowing = (IsScalarFunction(type) || IsTableFunction(type)) &&
+	                       IsInvalidCatalog(lookup_info.GetCatalog()) && IsInvalidSchema(lookup_info.GetSchema()) &&
+	                       !role.IsSystem() && retriever.GetSearchPath().PostgresMode();
 	for (auto &lookup : lookups) {
 		auto transaction = lookup.catalog.GetCatalogTransaction(context);
 		result = lookup.catalog.TryLookupEntryInternal(transaction, lookup.lookup_info);
@@ -1474,7 +1479,12 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 			continue;
 		}
 		if (result.Found()) {
-			break;
+			if (!shadowing || builtin.Found() || !result.entry->ParentCatalog().IsSystemCatalog()) {
+				break;
+			}
+			builtin = std::move(result);
+			result = {nullptr, nullptr, ErrorData()};
+			continue;
 		}
 		if (result.schema) {
 			schemas.insert(*result.schema);
@@ -1493,6 +1503,14 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogEntryRetriever &retriever, con
 		} else {
 			error_data = std::move(result.error);
 		}
+	}
+	if (builtin.Found()) {
+		if (result.Found() &&
+		    (result.entry->type == CatalogType::MACRO_ENTRY || result.entry->type == CatalogType::TABLE_MACRO_ENTRY) &&
+		    !result.entry->ParentCatalog().IsSystemCatalog()) {
+			builtin.shadowed = result.entry;
+		}
+		result = std::move(builtin);
 	}
 
 	// Special case for tables: we do a second lookup searching for catalogs with default tables that also match this

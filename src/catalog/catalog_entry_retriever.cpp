@@ -47,6 +47,13 @@ CatalogEntryLookup CatalogEntryRetriever::Find(AclMode use, const EntryLookupInf
 	return found;
 }
 
+void CatalogEntryRetriever::Adopt(const EntryLookupInfo &lookup_info, CatalogEntry &entry) {
+	if (recorded_bindings) {
+		RecordBinding(lookup_info, entry);
+	}
+	ReturnAndCallback(&entry);
+}
+
 LogicalType CatalogEntryRetriever::GetType(AclMode use, const QualifiedName &name, OnEntryNotFound on_entry_not_found) {
 	EntryLookupInfo lookup_info(CatalogType::TYPE_ENTRY, name);
 	auto result = GetEntry(use, lookup_info, on_entry_not_found);

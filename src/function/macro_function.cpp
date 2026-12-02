@@ -48,11 +48,38 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 }
 
 static int64_t ArgumentCastCost(ClientContext &context, const LogicalType &argument, const LogicalType &parameter) {
+	if (parameter.id() == LogicalTypeId::UNKNOWN) {
+		return 1000000;
+	}
 	if (argument.id() == LogicalTypeId::INTEGER_LITERAL && parameter.IsIntegral() && parameter.IsSigned() &&
 	    !parameter.HasAlias()) {
 		return CastFunctionSet::ImplicitCastCost(context, IntegerLiteral::GetType(argument), parameter);
 	}
 	return CastFunctionSet::ImplicitCastCost(context, argument, parameter);
+}
+
+optional_idx MacroFunction::Cost(ClientContext &context, const MacroCatalogEntry &macro,
+                                 const vector<LogicalType> &arguments) {
+	optional_idx result;
+	for (auto &function : macro.macros) {
+		auto &parameters = function->parameters;
+		if (arguments.size() > parameters.size() ||
+		    arguments.size() + function->default_parameters.size() < parameters.size()) {
+			continue;
+		}
+		idx_t cost = 0;
+		bool castable = true;
+		for (idx_t i = 0; castable && i < arguments.size(); i++) {
+			const auto cast_cost = ArgumentCastCost(
+			    context, arguments[i], i < function->types.size() ? function->types[i] : LogicalType::UNKNOWN);
+			castable = cast_cost >= 0;
+			cost += castable ? NumericCast<idx_t>(cast_cost) : 0;
+		}
+		if (castable && (!result.IsValid() || cost < result.GetIndex())) {
+			result = cost;
+		}
+	}
+	return result;
 }
 
 MacroBindResult MacroFunction::BindMacroFunction(
@@ -186,17 +213,13 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				bail = true;
 				break;
 			}
-			const auto &param_type = parameter_types[param_idx];
-			if (param_type == LogicalType::UNKNOWN) {
-				macro_cost += 1000000;
-			} else {
-				const auto cast_cost = ArgumentCastCost(binder.context, positional_arg_types[param_idx], param_type);
-				if (cast_cost < 0) {
-					bail = true;
-					break;
-				}
-				macro_cost += NumericCast<idx_t>(cast_cost);
+			const auto cast_cost =
+			    ArgumentCastCost(binder.context, positional_arg_types[param_idx], parameter_types[param_idx]);
+			if (cast_cost < 0) {
+				bail = true;
+				break;
 			}
+			macro_cost += NumericCast<idx_t>(cast_cost);
 		}
 		if (bail) {
 			continue; // Couldn't find one of the supplied named arguments, or one of the casts is not possible
@@ -215,16 +238,12 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			}
 
 			// Supplied arg, add cost
-			const auto &param_type = parameter_types[param_idx];
-			if (param_type == LogicalType::UNKNOWN) {
-				macro_cost += 1000000;
-			} else {
-				const auto cast_cost = ArgumentCastCost(binder.context, named_arg_types[param_name], param_type);
-				if (cast_cost < 0) {
-					break; // No cast possible
-				}
-				macro_cost += NumericCast<idx_t>(cast_cost);
+			const auto cast_cost =
+			    ArgumentCastCost(binder.context, named_arg_types[param_name], parameter_types[param_idx]);
+			if (cast_cost < 0) {
+				break; // No cast possible
 			}
+			macro_cost += NumericCast<idx_t>(cast_cost);
 		}
 
 		if (param_idx == function->parameters.size() && macro_cost <= lowest_cost) {
