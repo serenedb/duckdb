@@ -54,44 +54,48 @@ struct ReadSingleCSVFileLocalState : public LocalTableFunctionState {
 	unique_ptr<CsvScan> scan;
 };
 
-//! The columns "force_not_null" was given, looked up the way column names are compared
-static identifier_set_t GetForceNotNullNames(const CSVReaderOptions &options) {
+static identifier_set_t ColumnNames(const unordered_set<string> &names) {
 	identifier_set_t result;
-	for (auto &force_name : options.force_not_null_names) {
-		result.insert(Identifier(force_name));
+	for (auto &name : names) {
+		result.insert(Identifier(name));
 	}
 	return result;
 }
 
-//! "force_not_null" names columns of the scan, so it is verified against the schema of the scan rather than
-//! against the columns of any single file of it
-static void VerifyForceNotNull(const CSVReaderOptions &options, const vector<Identifier> &schema) {
-	if (options.force_not_null_names.empty()) {
+static void VerifyColumnOption(const char *option, const unordered_set<string> &names,
+                               const vector<Identifier> &schema) {
+	if (names.empty()) {
 		return;
 	}
-	identifier_set_t column_names;
-	for (auto &name : schema) {
-		column_names.insert(name);
-	}
-	for (auto &force_name : GetForceNotNullNames(options)) {
-		if (column_names.find(force_name) == column_names.end()) {
-			throw BinderException("\"force_not_null\" expected to find %s, but it was not found in the table",
-			                      force_name.GetIdentifierName());
+	identifier_set_t column_names(schema.begin(), schema.end());
+	for (auto &name : ColumnNames(names)) {
+		if (column_names.find(name) == column_names.end()) {
+			throw BinderException("\"%s\" expected to find %s, but it was not found in the table", option,
+			                      name.GetIdentifierName());
 		}
 	}
 }
 
-//! The equivalent of MultiFileReaderInterface::FinalizeBindData - mark the columns of this file that
-//! "force_not_null" names. A file of a multi-file scan only has some of the columns of the scan
-static void ApplyForceNotNull(CSVReaderOptions &options, const vector<Identifier> &names) {
-	if (options.force_not_null_names.empty()) {
+static void VerifyColumnOptions(const CSVReaderOptions &options, const vector<Identifier> &schema) {
+	VerifyColumnOption("force_not_null", options.force_not_null_names, schema);
+	VerifyColumnOption("force_null", options.force_null_names, schema);
+}
+
+static void ApplyColumnOption(const unordered_set<string> &names, const vector<Identifier> &columns,
+                              vector<bool> &flags) {
+	if (names.empty()) {
 		return;
 	}
-	const auto force_not_null = GetForceNotNullNames(options);
-	options.force_not_null.clear();
-	for (auto &name : names) {
-		options.force_not_null.push_back(force_not_null.find(name) != force_not_null.end());
+	const auto lookup = ColumnNames(names);
+	flags.clear();
+	for (auto &column : columns) {
+		flags.push_back(lookup.find(column) != lookup.end());
 	}
+}
+
+static void ApplyColumnOptions(CSVReaderOptions &options, const vector<Identifier> &names) {
+	ApplyColumnOption(options.force_not_null_names, names, options.force_not_null);
+	ApplyColumnOption(options.force_null_names, names, options.force_null);
 }
 
 //! Sniff this file - the dialect that is detected is stored in the options of the bind data. When a schema is given
@@ -199,7 +203,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	// when the schema of the scan is known upfront the options are verified against it before this file is
 	// sniffed, so that an option that does not match it is reported before any error in the file itself
 	if (file_input.HasExpectedSchema()) {
-		VerifyForceNotNull(options, *file_input.expected_names);
+		VerifyColumnOptions(options, *file_input.expected_names);
 	} else if (!file_input.multi_file_scan) {
 		// this file is the whole scan, so its own columns are the schema the options are verified against
 		verify_against_file = true;
@@ -232,11 +236,19 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 		                      names.size(), return_types.size());
 	}
 	options.dialect_options.num_cols = names.size();
+	if (options.escape_sequences) {
+		auto &dialect = options.dialect_options.state_machine_options;
+		if (dialect.quote.GetValue() != '\0' || dialect.escape.GetValue() != '\\' ||
+		    dialect.delimiter.GetValue().size() != 1 || options.null_str.size() > 1) {
+			throw BinderException("read_csv: escape_sequences reads PostgreSQL text and needs quote := '', "
+			                      "escape := '\\', a single-byte delimiter and at most one nullstr");
+		}
+	}
 
 	if (verify_against_file) {
-		VerifyForceNotNull(options, names);
+		VerifyColumnOptions(options, names);
 	}
-	ApplyForceNotNull(options, names);
+	ApplyColumnOptions(options, names);
 	if (!file_options.union_by_name) {
 		for (auto &type : return_types) {
 			if (type.id() == LogicalTypeId::SQLNULL) {
@@ -260,7 +272,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	if (input.union_by_name) {
 		// the columns of the files were unified by name - the options that name columns apply to the result of that
 		auto &options = input.bind_data[0].get().Cast<ReadSingleCSVFileData>().options;
-		VerifyForceNotNull(options, names);
+		VerifyColumnOptions(options, names);
 		if (!options.sql_types_per_column.empty()) {
 			const auto exception = CSVError::ColumnTypesError(options.sql_types_per_column, names);
 			if (!exception.error_message.empty()) {
@@ -284,7 +296,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	}
 	auto &first = input.bind_data[0].get().Cast<ReadSingleCSVFileData>();
 	if (!first.options.auto_detect) {
-		VerifyForceNotNull(first.options, names);
+		VerifyColumnOptions(first.options, names);
 		auto result = make_uniq<ReadSingleCSVFileData>();
 		result->options = first.options;
 		result->buffer_manager = first.buffer_manager;
@@ -326,7 +338,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 	best_schema.ReplaceNullWithVarchar();
 	names = StringsToIdentifiers(best_schema.GetNames());
 	return_types = best_schema.GetTypes();
-	VerifyForceNotNull(first_file->options, names);
+	VerifyColumnOptions(first_file->options, names);
 
 	auto result = make_uniq<ReadSingleCSVFileData>();
 	// the options that were sniffed on the first file are the starting point for every file of the scan. The

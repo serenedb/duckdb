@@ -56,6 +56,7 @@ struct CsvScanColumn {
 	LogicalType parse_type;
 	bool validate_utf8;
 	bool force_not_null;
+	bool quoted_null = true;
 	bool match_null = true;
 };
 
@@ -186,6 +187,8 @@ public:
 	idx_t start = 0;
 	idx_t start_lines = 0;
 	optional_ptr<const CopyFromRules> copy;
+	shared_ptr<const CopyFromRules> text_rules;
+	bool protocol = false;
 	vector<string> no_null_strings;
 	atomic<idx_t> copy_marker_range {DConstants::INVALID_INDEX};
 	atomic<idx_t> copy_data_range {0};
@@ -273,7 +276,7 @@ private:
 	bool TextValid(idx_t from, idx_t to) const;
 	bool ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, idx_t position,
 	                Vector &vector, idx_t row, CsvRowError &error);
-	bool IsNull(const CsvField &field, const char *value, idx_t size) const;
+	bool IsNull(const CsvScanColumn &column, const CsvField &field, const char *value, idx_t size) const;
 	std::string_view RawField(idx_t file_column, idx_t row) const;
 	idx_t CopyEndMarker(idx_t first, idx_t count, idx_t &tail);
 	void ReportCopyTail(idx_t row);

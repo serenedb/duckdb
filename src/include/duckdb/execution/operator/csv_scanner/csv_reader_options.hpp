@@ -109,6 +109,9 @@ struct CSVReaderOptions {
 	unordered_set<string> force_not_null_names;
 	//! True, if column with that index must skip null check
 	vector<bool> force_not_null;
+	unordered_set<string> force_null_names;
+	vector<bool> force_null;
+	bool escape_sequences = false;
 	//! Result size of sniffing phases
 	static constexpr idx_t sniff_size = 2048;
 

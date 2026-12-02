@@ -1387,6 +1387,19 @@
         "type": "ValueRendering",
         "property": "options.rendering",
         "default": "ValueRendering::NATIVE"
+      },
+      {
+        "id": 16530,
+        "name": "force_null",
+        "type": "vector<bool>",
+        "property": "options.force_null"
+      },
+      {
+        "id": 16531,
+        "name": "escape_sequences",
+        "type": "bool",
+        "property": "options.escape_sequences",
+        "default": "false"
       }
     ],
     "constructor": [

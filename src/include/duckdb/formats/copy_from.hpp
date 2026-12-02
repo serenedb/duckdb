@@ -29,6 +29,7 @@ struct CopyFromRules {
 	vector<bool> force_not_null;
 	vector<bool> force_null;
 	vector<unique_ptr<Expression>> defaults;
+	bool protocol = true;
 
 	bool Text() const {
 		return options.format == CopyFormat::TEXT;

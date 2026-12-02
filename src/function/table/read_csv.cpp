@@ -87,6 +87,8 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("rejects_limit", LogicalType::BIGINT)
 		    .Add("rejects_line_size_limit", LogicalType::BIGINT)
 		    .Add("force_not_null", LogicalType::LIST(LogicalType::VARCHAR))
+		    .Add("force_null", LogicalType::LIST(LogicalType::VARCHAR))
+		    .Add("escape_sequences", LogicalType::BOOLEAN)
 		    .Add("buffer_size", LogicalType::BIGINT)
 		    .Add("decimal_separator", LogicalType::VARCHAR)
 		    .Add("parallel", LogicalType::BOOLEAN)

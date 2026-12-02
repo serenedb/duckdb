@@ -375,6 +375,19 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	auto &state_machine = *source.state_machine;
 	grammar = CsvGrammar::For(state_machine);
 	copy = options.copy_rules.get();
+	if (!copy && options.escape_sequences) {
+		auto rules = make_shared_ptr<CopyFromRules>();
+		rules->options.format = CopyFormat::TEXT;
+		rules->options.delimiter = options.dialect_options.state_machine_options.delimiter.GetValue()[0];
+		rules->options.null_str = options.null_str.empty() ? string() : options.null_str[0];
+		for (auto &name : source.names) {
+			rules->names.push_back(name);
+		}
+		rules->protocol = false;
+		text_rules = std::move(rules);
+		copy = text_rules.get();
+	}
+	protocol = copy && copy->protocol;
 
 	const bool icu_loaded = context.db->ExtensionIsLoaded("icu");
 	for (idx_t i = 0; i < source.projection.size(); i++) {
@@ -394,6 +407,8 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 		}
 		column.force_not_null =
 		    column.file_column < options.force_not_null.size() && options.force_not_null[column.file_column];
+		column.quoted_null = options.allow_quoted_nulls ||
+		                     (column.file_column < options.force_null.size() && options.force_null[column.file_column]);
 		column.match_null = !copy || copy->force_not_null.empty() || !copy->force_not_null[column.file_column];
 		columns.push_back(std::move(column));
 	}
@@ -436,7 +451,7 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 		skip_bom = skip_rows + state_machine.dialect_options.header.GetValue() == 0;
 	} else {
 		skip_rows = options.GetSkipRows() + options.dialect_options.header.GetValue();
-		skip_bom = skip_rows == 0 && !copy;
+		skip_bom = skip_rows == 0 && !protocol;
 	}
 
 	auto &manager = *source.buffer_manager;
@@ -715,7 +730,7 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			}
 			const idx_t count = MinValue(reader.Ready(), max_rows);
 			idx_t tail = DConstants::INVALID_INDEX;
-			const idx_t rows = global.copy && global.copy->Text() ? CopyEndMarker(0, count, tail) : count;
+			const idx_t rows = global.protocol && global.copy->Text() ? CopyEndMarker(0, count, tail) : count;
 			if (rows > 0) {
 				DecodeLean(rows, output);
 			} else {
@@ -747,8 +762,9 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 		if (result == RowReadResult::ROWS) {
 			const idx_t limit = MinValue(reader.Ready(), max_rows);
 			idx_t tail = DConstants::INVALID_INDEX;
-			const idx_t rows = global.copy && global.copy->Text() ? CopyEndMarker(chunk_rows, limit - chunk_rows, tail)
-			                                                      : limit - chunk_rows;
+			const idx_t rows = global.protocol && global.copy->Text()
+			                       ? CopyEndMarker(chunk_rows, limit - chunk_rows, tail)
+			                       : limit - chunk_rows;
 			if (rows > 0) {
 				DecodeLeanBatch(chunk_rows, rows, output);
 				chunk_decoded = chunk_rows + rows;
@@ -970,9 +986,9 @@ void CsvScan::DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output)
 	FinishLeanChunk(count, output);
 }
 
-bool CsvScan::IsNull(const CsvField &field, const char *value, idx_t size) const {
+bool CsvScan::IsNull(const CsvScanColumn &column, const CsvField &field, const char *value, idx_t size) const {
 	const bool quoted = field.flags & CSV_FIELD_QUOTED;
-	if (quoted && !options.allow_quoted_nulls) {
+	if (quoted && !column.quoted_null) {
 		return false;
 	}
 	const bool escaped_null = !grammar.strict_mode && (field.flags & CSV_FIELD_ESCAPED) && !quoted && size == 1;
@@ -1004,7 +1020,7 @@ bool CsvScan::DecodeValue(const CsvScanColumn &column, const CsvField &field, Ve
 		value = unescaped.GetData();
 		size = unescaped.GetSize();
 	}
-	if (IsNull(field, value, size)) {
+	if (IsNull(column, field, value, size)) {
 		if (column.force_not_null) {
 			if (parse_id != LogicalTypeId::VARCHAR) {
 				error = {CSVErrorType::CAST_ERROR, column.file_column, base + field.start, string()};
@@ -1220,7 +1236,7 @@ CSVError CsvScan::CopyRowError(const CsvRow &row, const CsvRowError &error) {
 }
 
 void CsvScan::ReportRow(idx_t row_idx, const CsvRow &row, vector<CsvRowError> &errors) {
-	if (global.copy) {
+	if (global.protocol) {
 		const auto order = [](const CsvRowError &error) -> std::pair<int, idx_t> {
 			switch (error.type) {
 			case CSVErrorType::INVALID_ENCODING:
@@ -1361,7 +1377,7 @@ void CsvScan::FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, 
 				continue;
 			}
 			const idx_t row = SourceRow(i);
-			if (global.copy) {
+			if (global.protocol) {
 				const auto value = FlatVector::GetData<string_t>(parse)[i];
 				CsvRowError row_error {CSVErrorType::CAST_ERROR, column.file_column, 0, decode_error.RawMessage()};
 				auto &extra_info = decode_error.ExtraInfo();
@@ -1478,7 +1494,7 @@ LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool
 	source.padded = cursor.padded;
 	source.spaced = global.lean->Dialect().quoted_spaces;
 	source.pad_empty = column.force_not_null;
-	source.allow_quoted_nulls = options.allow_quoted_nulls;
+	source.allow_quoted_nulls = column.quoted_null;
 	source.empty_only_null = global.empty_only_null;
 	source.null_strings = &global.null_strings;
 	source.selected = selected_only ? &selected : nullptr;
@@ -1795,7 +1811,7 @@ void CsvScan::LeanReport(idx_t first, idx_t count) {
 		}
 		failed[row] = true;
 		rows_failed = true;
-		if (!global.ignore_errors || global.copy) {
+		if (!global.ignore_errors || global.protocol) {
 			auto csv_row = LeanRow(row);
 			csv_row.lines = LeanLinesAt(csv_row.start);
 			ReportRow(row, csv_row, row_errors);
@@ -1935,7 +1951,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 			}
 		}
 	}
-	if (global.copy) {
+	if (global.protocol) {
 		FlushCasts(0, emitted, output, late, false);
 		LeanReport(0, count);
 		ApplyCopyDefaults(output);
@@ -1968,7 +1984,7 @@ void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 		}
 	}
 	held = bytes.get();
-	if (global.copy) {
+	if (global.protocol) {
 		FlushCasts(first, count, output, false, false);
 		LeanReport(first, count);
 		ApplyCopyDefaults(output);
