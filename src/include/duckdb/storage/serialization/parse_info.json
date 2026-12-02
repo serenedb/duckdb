@@ -923,6 +923,12 @@
         "id": 324,
         "name": "members",
         "type": "vector<RoleSpec>"
+      },
+      {
+        "id": 325,
+        "name": "grantor_specific",
+        "type": "bool",
+        "default": "false"
       }
     ]
   },
