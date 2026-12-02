@@ -18,8 +18,8 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"
-#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/storage/external_file_cache/cache_validation.hpp"
 
 namespace duckdb {
 struct CachingFileHandle;
@@ -80,8 +80,8 @@ public:
 	ParquetCacheValidity IsValid(const OpenFileInfo &info, ClientContext &context) const;
 
 private:
-	timestamp_t last_modified;
-	string version_tag;
+	//! The version of the file the metadata belongs to: another size is another one, whatever the validators say
+	CacheValidationInfo version;
 };
 
 } // namespace duckdb
