@@ -1003,11 +1003,13 @@ vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 	return result;
 }
 
-TempBufferPoolReservation StandardBufferManager::ReserveMemory(MemoryTag tag, idx_t size) {
+void StandardBufferManager::ReserveMemory(MemoryTag tag, idx_t size) {
 	if (size == 0) {
-		return TempBufferPoolReservation(tag, buffer_pool, 0);
+		return;
 	}
-	return EvictBlocksOrThrow(QueryContext(), tag, size, nullptr, "failed to reserve memory data of size %s%s");
+	auto reservation =
+	    EvictBlocksOrThrow(QueryContext(), tag, size, nullptr, "failed to reserve memory data of size %s%s");
+	reservation.size = 0;
 }
 
 void StandardBufferManager::FreeReservedMemory(MemoryTag tag, idx_t size) {

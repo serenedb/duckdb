@@ -77,7 +77,7 @@ Allocator &BufferManager::GetBufferAllocator() {
 	throw NotImplementedException("This type of BufferManager does not have an Allocator");
 }
 
-TempBufferPoolReservation BufferManager::ReserveMemory(MemoryTag tag, idx_t size) {
+void BufferManager::ReserveMemory(MemoryTag tag, idx_t size) {
 	throw NotImplementedException("This type of BufferManager can not reserve memory");
 }
 
