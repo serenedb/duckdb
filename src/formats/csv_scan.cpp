@@ -783,7 +783,7 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			for (idx_t row = 0; row < chunk_decoded; row++) {
 				selected[row] = true;
 			}
-			Filter(chunk_decoded, output, false);
+			Filter(chunk_decoded, output);
 		}
 		FinishLeanChunk(chunk_decoded, output);
 		reader.Emit(chunk_rows);
@@ -976,7 +976,7 @@ void CsvScan::DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output)
 		for (idx_t row = 0; row < count; row++) {
 			selected[row] = true;
 		}
-		Filter(count, output, false);
+		Filter(count, output);
 	}
 	FinishLeanChunk(count, output);
 }
@@ -1345,13 +1345,14 @@ bool CsvScan::EvaluatesOnFieldBytes(const Expression &expr) {
 	return CollectRawPattern(expr, false, predicates);
 }
 
-void CsvScan::FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, bool filter_pass) {
+void CsvScan::FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, bool filter_pass, idx_t only) {
 	const auto &names = source.names;
 	const String path(source.path);
 	const idx_t end = from + count;
 	for (idx_t i = 0; i < global.columns.size(); i++) {
 		auto &column = global.columns[i];
-		if (!NeedsFlushCast(column) || column.output_column >= output.ColumnCount()) {
+		if (!NeedsFlushCast(column) || column.output_column >= output.ColumnCount() ||
+		    (only != DConstants::INVALID_INDEX && i != only)) {
 			continue;
 		}
 		if (late && global.filtered[i] != filter_pass) {
@@ -1431,7 +1432,54 @@ Vector &CsvScan::Target(idx_t column, DataChunk &output) {
 	return scratch_chunk.data[0];
 }
 
-idx_t CsvScan::Filter(idx_t count, DataChunk &output, bool slice) {
+idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, bool utf8_valid) {
+	idx_t approved = 0;
+	for (idx_t row = 0; row < count; row++) {
+		if (selected[row]) {
+			filter_candidates.set_index(approved++, row);
+		}
+	}
+	filter_selection.Initialize(filter_candidates);
+	for (auto &filter : global.filters) {
+		FlatVector::SetSize(output.data[filter.output_column], count_t(count));
+	}
+	const bool numbered_filter = pushed_filters.Filters(source.file_row_number);
+	approved = pushed_filters.Apply(
+	    filter_selection, output, count, approved, [&](idx_t column, const SelectionVector &rows, idx_t candidates) {
+		    if (column == source.file_row_number) {
+			    LeanRowNumbers(count, output);
+			    return;
+		    }
+		    const bool all = candidates == count;
+		    if (!all) {
+			    std::fill(selected.begin(), selected.begin() + NumericCast<int64_t>(count), false);
+			    for (idx_t i = 0; i < candidates; i++) {
+				    selected[rows.get_index(i)] = true;
+			    }
+		    }
+		    for (idx_t i = 0; i < global.columns.size(); i++) {
+			    if (global.filtered[i] && global.columns[i].output_column == column) {
+				    DecodeLeanColumn(i, 0, count, output, !all, utf8_valid, bytes, true);
+				    FlushCasts(0, count, output, true, true, i);
+				    if (global.copy) {
+					    ApplyCopyDefaults(output, i);
+				    }
+			    }
+		    }
+	    });
+	if (approved != count) {
+		for (auto &filter : global.filters) {
+			output.data[filter.output_column].Slice(filter_selection, approved);
+		}
+		survivors = &filter_selection;
+	}
+	if (!numbered_filter) {
+		LeanRowNumbers(approved, output);
+	}
+	return approved;
+}
+
+idx_t CsvScan::Filter(idx_t count, DataChunk &output) {
 	idx_t approved = 0;
 	for (idx_t row = 0; row < count; row++) {
 		if (selected[row]) {
@@ -1440,15 +1488,6 @@ idx_t CsvScan::Filter(idx_t count, DataChunk &output, bool slice) {
 	}
 	for (auto &filter : global.filters) {
 		FlatVector::SetSize(output.data[filter.output_column], count_t(count));
-	}
-	if (slice) {
-		const bool narrowed = approved != count;
-		const auto kept = narrowed ? pushed_filters.Scan(output, count, &filter_candidates, approved)
-		                           : pushed_filters.Scan(output, count);
-		if (narrowed || kept != count) {
-			survivors = &pushed_filters.Rows();
-		}
-		return kept;
 	}
 	filter_selection.Initialize(filter_candidates);
 	approved = pushed_filters.Apply(filter_selection, output, count, approved);
@@ -1723,10 +1762,10 @@ void CsvScan::ReportCopyTail(idx_t row) {
 	Report(row, csv_error, false);
 }
 
-void CsvScan::ApplyCopyDefaults(DataChunk &output) {
+void CsvScan::ApplyCopyDefaults(DataChunk &output, idx_t only) {
 	for (idx_t i = 0; i < copy_defaulted.size(); i++) {
 		auto &rows = copy_defaulted[i];
-		if (rows.empty()) {
+		if (rows.empty() || (only != DConstants::INVALID_INDEX && i != only)) {
 			continue;
 		}
 		auto &column = global.columns[i];
@@ -1920,26 +1959,14 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 		selected[row] = true;
 	}
 	ClearRowState(0, count);
-	const bool raw = late && LeanRawFilter(count);
-	for (idx_t i = 0; i < global.columns.size(); i++) {
-		if (!late || global.filtered[i]) {
-			DecodeLeanColumn(i, 0, count, output, raw, utf8_valid, bytes, true);
-		}
-	}
 	idx_t emitted = count;
-	if (late) {
-		FlushCasts(0, count, output, true, true);
-		if (global.copy) {
-			ApplyCopyDefaults(output);
+	if (!late) {
+		for (idx_t i = 0; i < global.columns.size(); i++) {
+			DecodeLeanColumn(i, 0, count, output, false, utf8_valid, bytes, true);
 		}
-		const bool numbered_filter = pushed_filters.Filters(source.file_row_number);
-		if (numbered_filter) {
-			LeanRowNumbers(count, output);
-		}
-		emitted = Filter(count, output, true);
-		if (!numbered_filter) {
-			LeanRowNumbers(emitted, output);
-		}
+	} else {
+		LeanRawFilter(count);
+		emitted = FilterLazily(count, output, utf8_valid);
 		for (idx_t i = 0; i < global.columns.size(); i++) {
 			if (!global.filtered[i]) {
 				DecodeLeanColumn(i, 0, emitted, output, false, utf8_valid, bytes, true);
@@ -1957,7 +1984,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 	if (!late) {
 		LeanRowNumbers(count, output);
 		if (!global.filters.empty()) {
-			Filter(count, output, false);
+			Filter(count, output);
 		}
 	}
 	FinishLeanChunk(emitted, output);

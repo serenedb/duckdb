@@ -269,7 +269,8 @@ private:
 	void LeanReport(idx_t first, idx_t count);
 	void ClearRowState(idx_t first, idx_t count);
 	Vector &Target(idx_t column, DataChunk &output);
-	idx_t Filter(idx_t count, DataChunk &output, bool slice);
+	idx_t Filter(idx_t count, DataChunk &output);
+	idx_t FilterLazily(idx_t count, DataChunk &output, bool utf8_valid);
 	idx_t SourceRow(idx_t row) const {
 		return survivors ? survivors->get_index(row) : row;
 	}
@@ -283,11 +284,12 @@ private:
 	std::string_view RawField(idx_t file_column, idx_t row) const;
 	idx_t CopyEndMarker(idx_t first, idx_t count, idx_t &tail);
 	void ReportCopyTail(idx_t row);
-	void ApplyCopyDefaults(DataChunk &output);
+	void ApplyCopyDefaults(DataChunk &output, idx_t only = DConstants::INVALID_INDEX);
 	CSVError CopyRowError(const CsvRow &row, const CsvRowError &error);
 	void ReportRow(idx_t row_idx, const CsvRow &row, vector<CsvRowError> &errors);
 	void Report(idx_t row, CSVError &error, bool force);
-	void FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, bool filter_pass);
+	void FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, bool filter_pass,
+	                idx_t only = DConstants::INVALID_INDEX);
 	string LineText(const CsvRow &row, bool &first_nl) const;
 
 private:
