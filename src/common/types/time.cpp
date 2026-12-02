@@ -36,9 +36,6 @@ static bool TryParseOffsetSuffix(const char *buf, idx_t len, idx_t &pos, int32_t
 
 	//	Offsets are in seconds in the open interval (-16:00:00, +16:00:00)
 	offset = ((hh * Interval::MINS_PER_HOUR) + mm) * Interval::SECS_PER_MINUTE + ss;
-	if (offset < dtime_tz_t::MIN_OFFSET || offset > dtime_tz_t::MAX_OFFSET) {
-		return false;
-	}
 	return OnlySpaceRemains(buf, len, pos);
 }
 
@@ -268,9 +265,6 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 					return false;
 				}
 				const auto offset = (local.value - instant.value) / Interval::MICROS_PER_SEC;
-				if (offset < dtime_tz_t::MIN_OFFSET || offset > dtime_tz_t::MAX_OFFSET) {
-					return false;
-				}
 				result = dtime_tz_t(time_of_day, UnsafeNumericCast<int32_t>(offset));
 				return true;
 			}
