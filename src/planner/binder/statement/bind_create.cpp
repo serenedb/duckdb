@@ -1519,7 +1519,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		if (table_catalog.Compatibility() == SqlCompatibility::POSTGRES) {
 			QualifyUserFunctions(table_schema, create_info);
 		}
-		auto bound_info = BindCreateTableInfo(std::move(stmt.info), table_schema);
+		auto bound_info = BindCreateTableInfo(std::move(stmt.info), table_schema, AlterBindMode::BIND_ON_CREATE);
 		RequireStoredTypes(bound_info->Base(), bound_info->schema.ParentCatalog());
 		auto &base = bound_info->Base();
 		if (base.on_conflict != OnCreateConflict::IGNORE_ON_CONFLICT ||

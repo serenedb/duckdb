@@ -1,3 +1,4 @@
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -675,7 +676,7 @@ unique_ptr<BoundConstraint> Binder::BindConstraint(const Constraint &constraint,
 	}
 }
 
-void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
+void Binder::BindGeneratedColumns(BoundCreateTableInfo &info, bool creates) {
 	auto &base = info.base->Cast<CreateTableInfo>();
 
 	vector<Identifier> names;
@@ -737,7 +738,10 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 			throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
 			                      col.Name());
 		}
-		const bool computed_by_readers = postgres && col.Category() == TableColumnType::GENERATED_VIRTUAL;
+		bool computed_by_readers = postgres && creates && col.Category() == TableColumnType::GENERATED_VIRTUAL;
+		SDB_IF_FAILURE("generated_column_unchecked") {
+			computed_by_readers = false;
+		}
 		if (computed_by_readers && (!bound_expression->IsConsistent() || properties.always_require_rebind)) {
 			throw BinderException("generation expression is not immutable");
 		}
@@ -1331,7 +1335,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		CreateColumnDependencyManager(*result);
 		if (bind_mode != AlterBindMode::SKIP_BINDING) {
 			// bind the generated column expressions
-			BindGeneratedColumns(*result);
+			BindGeneratedColumns(*result, bind_mode == AlterBindMode::BIND_ON_CREATE);
 		}
 		// bind any constraints
 		if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
@@ -1387,7 +1391,7 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateInfo> info) {
 	auto &base = info->Cast<CreateTableInfo>();
 	auto &schema = BindCreateSchema(base);
-	return BindCreateTableInfo(std::move(info), schema);
+	return BindCreateTableInfo(std::move(info), schema, AlterBindMode::BIND_ON_CREATE);
 }
 
 } // namespace duckdb
