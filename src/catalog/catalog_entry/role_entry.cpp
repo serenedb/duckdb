@@ -42,7 +42,8 @@ unique_ptr<CatalogEntry> RoleEntry::Copy(ClientContext &context) const {
 static void ApplyMembership(ClientContext &context, const Identifier &member, const AlterRoleInfo &alter,
                             CreateRoleInfo &next) {
 	const auto granted = [&](const Membership &edge) {
-		return edge.role == alter.grant_role_id && (!alter.grantor_id || edge.grantor == alter.grantor_id);
+		return edge.role == alter.grant_role_id &&
+		       (!alter.grantor_specific || !alter.grantor_id || edge.grantor == alter.grantor_id);
 	};
 	const auto notify = [&](std::string_view subtype, std::string_view verb) {
 		auto roles = context.security.snapshot ? context.security.snapshot : context.db->GetSecurity();
@@ -53,7 +54,7 @@ static void ApplyMembership(ClientContext &context, const Identifier &member, co
 		                 subtype);
 	};
 	auto it = absl::c_find_if(next.member_of, granted);
-	if (alter.revoke && !alter.grantor_id) {
+	if (alter.revoke && (!alter.grantor_id || (!alter.grantor_specific && !alter.option_only))) {
 		std::erase_if(next.member_of, granted);
 	} else if (it == next.member_of.end()) {
 		if (alter.revoke) {
