@@ -11,8 +11,22 @@
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"
+#include "duckdb/common/unique_ptr.hpp"
+
+#include <span>
 
 namespace duckdb {
+
+struct FileRange {
+	idx_t offset = 0;
+	idx_t size = 0;
+};
+
+struct FileSlice {
+	idx_t file = 0;
+	idx_t offset = 0;
+	idx_t size = 0;
+};
 
 //! How the mapping is read, which sets the kernel's read-ahead on page faults
 enum class MappedFileAccess : uint8_t { NORMAL, SEQUENTIAL, RANDOM };
@@ -50,6 +64,11 @@ public:
 	DUCKDB_API virtual void Prefetch(idx_t location, idx_t nr_bytes);
 	//! Drops the whole pages of [location, location + nr_bytes) from the mapping and the page cache
 	DUCKDB_API virtual void Evict(idx_t location, idx_t nr_bytes);
+	DUCKDB_API virtual int Descriptor() const {
+		return -1;
+	}
+	DUCKDB_API static unique_ptr<MemoryMappedFile> MapSlices(std::span<const MemoryMappedFile *const> files,
+	                                                         std::span<const FileSlice> slices, idx_t slot);
 
 	DUCKDB_API idx_t Size() const {
 		return size;

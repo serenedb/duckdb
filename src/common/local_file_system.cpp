@@ -1132,9 +1132,38 @@ public:
 	void Advise(MappedFileAccess access) override;
 	void Prefetch(idx_t location, idx_t nr_bytes) override;
 	void Evict(idx_t location, idx_t nr_bytes) override;
+	int Descriptor() const override {
+		return flags.OpenForWriting() ? -1 : fd;
+	}
 
 private:
 	int fd;
+};
+
+class UnixSlicedMappedFile : public MemoryMappedFile {
+public:
+	UnixSlicedMappedFile(string path_p, vector<int> fds_p, data_ptr_t data_p, idx_t size_p, idx_t reserved_p,
+	                     vector<FileSlice> slices_p, idx_t slot_p);
+	~UnixSlicedMappedFile() override;
+
+	void Sync() override {
+	}
+	bool Trim(idx_t offset, idx_t length) override {
+		return false;
+	}
+	void Close() override;
+	void Advise(MappedFileAccess access) override;
+	void Prefetch(idx_t location, idx_t nr_bytes) override;
+	void Evict(idx_t location, idx_t nr_bytes) override;
+
+private:
+	template <class FUNC>
+	void ForEachPiece(idx_t location, idx_t nr_bytes, FUNC &&callback) const;
+
+	vector<int> fds;
+	idx_t reserved;
+	vector<FileSlice> slices;
+	idx_t slot;
 };
 
 namespace {
@@ -1235,6 +1264,149 @@ void UnixMemoryMappedFile::Evict(idx_t location, idx_t nr_bytes) {
 #ifndef __APPLE__
 	::posix_fadvise(fd, NumericCast<off_t>(begin), NumericCast<off_t>(end - begin), POSIX_FADV_DONTNEED);
 #endif
+}
+
+unique_ptr<MemoryMappedFile> MemoryMappedFile::MapSlices(std::span<const MemoryMappedFile *const> files,
+                                                         std::span<const FileSlice> slices, idx_t slot) {
+	static const auto page = NumericCast<idx_t>(sysconf(_SC_PAGESIZE));
+	if (files.empty() || slices.empty() || slot == 0 || slot % page != 0) {
+		return nullptr;
+	}
+	vector<idx_t> ends;
+	for (const auto *file : files) {
+		struct stat st;
+		if (!file || file->Descriptor() == -1 || fstat(file->Descriptor(), &st) != 0) {
+			return nullptr;
+		}
+		ends.push_back(AlignValue(NumericCast<idx_t>(st.st_size), page));
+	}
+	for (const auto &slice : slices) {
+		if (slice.file >= files.size() || slice.offset % page != 0 || slice.size == 0 || slice.size > slot ||
+		    slice.offset + slice.size > ends[slice.file]) {
+			return nullptr;
+		}
+	}
+	const auto size_p = (slices.size() - 1) * slot + slices.back().size;
+	const auto reserved_p = slices.size() * slot + page;
+	auto reservation = mmap(nullptr, reserved_p, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (reservation == MAP_FAILED) {
+		return nullptr;
+	}
+	const auto base = data_ptr_cast(reservation);
+	for (idx_t first = 0; first < slices.size();) {
+		auto last = first;
+		while (last + 1 < slices.size() && slices[last].size == slot && slices[last + 1].file == slices[first].file &&
+		       slices[last + 1].offset == slices[last].offset + slot) {
+			last++;
+		}
+		const auto &slice = slices[first];
+		const auto length = (last - first) * slot + slices[last].size;
+		const auto room = (last + 1 == slices.size() ? reserved_p : (last + 1) * slot) - first * slot;
+		const auto mapped = MinValue(MinValue(AlignValue(length, page) + page, room), ends[slice.file] - slice.offset);
+		if (mmap(base + first * slot, mapped, PROT_READ, MAP_SHARED | MAP_FIXED, files[slice.file]->Descriptor(),
+		         NumericCast<off_t>(slice.offset)) == MAP_FAILED) {
+			munmap(reservation, reserved_p);
+			return nullptr;
+		}
+		first = last + 1;
+	}
+	vector<int> fds;
+	for (const auto *file : files) {
+		fds.push_back(dup(file->Descriptor()));
+		if (fds.back() == -1) {
+			fds.pop_back();
+			for (const auto fd : fds) {
+				close(fd);
+			}
+			munmap(reservation, reserved_p);
+			return nullptr;
+		}
+	}
+	return make_uniq<UnixSlicedMappedFile>(files.front()->GetPath(), std::move(fds), base, size_p, reserved_p,
+	                                       vector<FileSlice>(slices.begin(), slices.end()), slot);
+}
+
+UnixSlicedMappedFile::UnixSlicedMappedFile(string path_p, vector<int> fds_p, data_ptr_t data_p, idx_t size_p,
+                                           idx_t reserved_p, vector<FileSlice> slices_p, idx_t slot_p)
+    : MemoryMappedFile(std::move(path_p), FileFlags::FILE_FLAGS_READ, data_p, size_p), fds(std::move(fds_p)),
+      reserved(reserved_p), slices(std::move(slices_p)), slot(slot_p) {
+}
+
+UnixSlicedMappedFile::~UnixSlicedMappedFile() {
+	UnixSlicedMappedFile::Close();
+}
+
+void UnixSlicedMappedFile::Close() {
+	if (data != nullptr) {
+		munmap(data, reserved);
+		data = nullptr;
+		size = 0;
+	}
+	for (const auto fd : fds) {
+		close(fd);
+	}
+	fds.clear();
+}
+
+template <class FUNC>
+void UnixSlicedMappedFile::ForEachPiece(idx_t location, idx_t nr_bytes, FUNC &&callback) const {
+	const auto end = MinValue(location + nr_bytes, size);
+	while (location < end) {
+		const auto index = location / slot;
+		const auto in_slot = location - index * slot;
+		const auto next = MinValue(end, (index + 1) * slot);
+		const auto &slice = slices[index];
+		if (in_slot < slice.size) {
+			callback(location, fds[slice.file], slice.offset + in_slot,
+			         MinValue(next, index * slot + slice.size) - location);
+		}
+		location = next;
+	}
+}
+
+void UnixSlicedMappedFile::Advise(MappedFileAccess access) {
+	if (data == nullptr) {
+		return;
+	}
+	int advice = MADV_NORMAL;
+	if (access == MappedFileAccess::SEQUENTIAL) {
+		advice = MADV_SEQUENTIAL;
+	} else if (access == MappedFileAccess::RANDOM) {
+		advice = MADV_RANDOM;
+	}
+	::madvise(data, reserved, advice);
+}
+
+void UnixSlicedMappedFile::Prefetch(idx_t location, idx_t nr_bytes) {
+	ForEachPiece(location, nr_bytes, [&](idx_t, int fd, idx_t offset, idx_t length) {
+		for (idx_t at = 0; at < length; at += WILL_NEED_CHUNK) {
+			const auto chunk = MinValue(WILL_NEED_CHUNK, length - at);
+#ifdef __APPLE__
+			radvisory advice;
+			advice.ra_offset = NumericCast<off_t>(offset + at);
+			advice.ra_count = NumericCast<int>(chunk);
+			::fcntl(fd, F_RDADVISE, &advice);
+#else
+			::posix_fadvise(fd, NumericCast<off_t>(offset + at), NumericCast<off_t>(chunk), POSIX_FADV_WILLNEED);
+#endif
+		}
+	});
+}
+
+void UnixSlicedMappedFile::Evict(idx_t location, idx_t nr_bytes) {
+	static const auto page = NumericCast<idx_t>(sysconf(_SC_PAGESIZE));
+	ForEachPiece(location, nr_bytes, [&](idx_t at, int fd, idx_t offset, idx_t length) {
+		const auto begin = AlignValue(at, page);
+		const auto end = (at + length) / page * page;
+		if (begin >= end) {
+			return;
+		}
+		::madvise(data + begin, end - begin, MADV_DONTNEED);
+#ifndef __APPLE__
+		::posix_fadvise(fd, NumericCast<off_t>(offset + begin - at), NumericCast<off_t>(end - begin),
+		                POSIX_FADV_DONTNEED);
+#endif
+	});
 }
 
 unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(const OpenFileInfo &path_info, FileOpenFlags flags,
@@ -2183,6 +2355,11 @@ void WindowsMemoryMappedFile::Close() {
 		CloseHandle(file_handle);
 		file_handle = nullptr;
 	}
+}
+
+unique_ptr<MemoryMappedFile> MemoryMappedFile::MapSlices(std::span<const MemoryMappedFile *const> files,
+                                                         std::span<const FileSlice> slices, idx_t slot) {
+	return nullptr;
 }
 
 unique_ptr<MemoryMappedFile> LocalFileSystem::MemoryMapFile(const OpenFileInfo &path_info, FileOpenFlags flags,
