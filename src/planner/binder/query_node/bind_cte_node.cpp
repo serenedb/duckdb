@@ -9,7 +9,6 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/parser/query_node/list.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
-#include "duckdb/main/query_result.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -150,9 +149,6 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
 		names[i] = aliases[i];
 	}
-
-	// Rename columns if duplicate names are detected
-	QueryResult::DeduplicateColumns(names);
 }
 
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement, bool continues_chain) {

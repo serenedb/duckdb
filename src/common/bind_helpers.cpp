@@ -96,7 +96,7 @@ vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identif
 
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto entry = option_map.find(names[i]);
-		if (entry != option_map.end()) {
+		if (entry != option_map.end() && !entry->second.first) {
 			result[entry->second.second] = i;
 			entry->second.first = true;
 		}
