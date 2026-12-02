@@ -204,7 +204,6 @@ private:
 	RowWindow window;
 	AvroDecompressor decompressor;
 	PushedFilters pushed_filters;
-	SelectionVector filter_selection;
 	idx_t range = 0;
 	idx_t range_end = 0;
 	idx_t next_block = 0;
