@@ -33,6 +33,18 @@ static idx_t TimestampTimeLength(const char *str, idx_t len) {
 	return suffix_pos;
 }
 
+static bool TryCutEra(const char *str, idx_t &len, bool &bc) {
+	auto end = len;
+	while (end > 0 && StringUtil::CharacterIsSpace(str[end - 1])) {
+		end--;
+	}
+	if (end < 3 || !StringUtil::CharacterIsSpace(str[end - 3]) || !Date::TryParseEra(str + end - 2, 2, bc)) {
+		return false;
+	}
+	len = end - 3;
+	return true;
+}
+
 // timestamp/datetime uses 64 bits, high 32 bits for date and low 32 bits for time
 // string format is YYYY-MM-DDThh:mm:ssZ
 // T may be a space
@@ -49,6 +61,8 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (nanos) {
 		*nanos = 0;
 	}
+	bool bc = false;
+	TryCutEra(str, len, bc);
 	switch (Date::TryConvertDate(str, len, pos, date, has_offset, false, strict)) {
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
@@ -56,6 +70,19 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		return TimestampCastResult::ERROR_RANGE;
 	default:
 		break;
+	}
+	if (bc) {
+		int32_t year, month, day;
+		if (!date.IsFinite()) {
+			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+		}
+		Date::Convert(date, year, month, day);
+		if (year <= 0) {
+			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+		}
+		if (!Date::TryFromDate(1 - year, month, day, date)) {
+			return TimestampCastResult::ERROR_RANGE;
+		}
 	}
 	if (pos == len) {
 		// no time: only a date or special
