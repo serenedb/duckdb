@@ -1629,15 +1629,10 @@ void JSONStringWriter::Grow(idx_t n) {
 }
 
 void JSONStringWriter::Indent(idx_t depth) {
-	static constexpr char SPACES[] = "                                                                ";
 	const idx_t spaces = depth * 4;
 	auto out = Reserve(1 + spaces);
 	*out = '\n';
-	if (spaces <= sizeof(SPACES) - 1) {
-		CopyShort(out + 1, SPACES, spaces);
-	} else {
-		memset(out + 1, ' ', spaces);
-	}
+	memset(out + 1, ' ', spaces);
 	used += 1 + spaces;
 }
 
