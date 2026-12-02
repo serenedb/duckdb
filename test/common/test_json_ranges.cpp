@@ -355,7 +355,6 @@ TEST_CASE("JSON array ranges resolve their starts through the chain and own disj
 		const auto range_end = [&](idx_t range) {
 			return MinValue((range + 1) * range_bytes, size);
 		};
-		mutex lock;
 		JsonChain chain;
 		chain.Assign(count, JsonRangeStart());
 		for (idx_t range = 0; range < count; range++) {
@@ -374,16 +373,11 @@ TEST_CASE("JSON array ranges resolve their starts through the chain and own disj
 		vector<idx_t> owned;
 		for (idx_t range = 1; range < count; range++) {
 			const idx_t begin = range_begin(range);
-			const auto start = chain.StartState(
-			    lock, range,
-			    [&](idx_t missing, uint8_t origin) {
-				    const idx_t from = range_begin(missing);
-				    return JsonRangeTransfer(text.data() + from, range_end(missing) - from,
-				                             static_cast<JsonRangeOrigin>(origin), missing == 0);
-			    },
-			    [&](idx_t missing, uint8_t origin, const JsonRangeEntry &entry) {
-				    chain.Publish(missing, origin, entry, count);
-			    });
+			const auto start = chain.StartState(range, count, [&](idx_t missing, const JsonRangeStart &from_start) {
+				const idx_t from = range_begin(missing);
+				return JsonRangeTransfer(text.data() + from, range_end(missing) - from, from_start.origin,
+				                         missing == 0);
+			});
 			REQUIRE(SameStart(start, document.states[begin]));
 			const idx_t separator = JsonArraySeparator(text.data() + begin, range_end(range) - begin, start);
 			REQUIRE(separator == ReferenceSeparator(document, begin, range_end(range)));
@@ -432,7 +426,6 @@ TEST_CASE("JSON unstructured ranges resolve their starts through the chain", "[f
 		const auto range_end = [&](idx_t range) {
 			return MinValue((range + 1) * range_bytes, size);
 		};
-		mutex lock;
 		JsonChain chain;
 		chain.Assign(count, JsonRangeStart {JsonRangeOrigin::OUTSIDE, 0});
 		for (idx_t range = 0; range < count; range++) {
@@ -445,16 +438,10 @@ TEST_CASE("JSON unstructured ranges resolve their starts through the chain", "[f
 		}
 		for (idx_t range = 1; range < count; range++) {
 			const idx_t begin = range_begin(range);
-			const auto start = chain.StartState(
-			    lock, range,
-			    [&](idx_t missing, uint8_t origin) {
-				    const idx_t from = range_begin(missing);
-				    return JsonRangeTransfer(text.data() + from, range_end(missing) - from,
-				                             static_cast<JsonRangeOrigin>(origin), false);
-			    },
-			    [&](idx_t missing, uint8_t origin, const JsonRangeEntry &entry) {
-				    chain.Publish(missing, origin, entry, count);
-			    });
+			const auto start = chain.StartState(range, count, [&](idx_t missing, const JsonRangeStart &from_start) {
+				const idx_t from = range_begin(missing);
+				return JsonRangeTransfer(text.data() + from, range_end(missing) - from, from_start.origin, false);
+			});
 			REQUIRE(SameStart(start, document.states[begin]));
 			REQUIRE(JsonValueStart(text.data() + begin, range_end(range) - begin, start) ==
 			        ReferenceSeparator(document, begin, range_end(range)));
