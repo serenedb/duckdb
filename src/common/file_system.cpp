@@ -482,7 +482,9 @@ void FileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t 
 
 void FileSystem::ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) {
 	if (targets.size() == 1) {
-		Read(handle, targets[0].data, NumericCast<int64_t>(targets[0].size), location);
+		if (targets[0].data) {
+			Read(handle, targets[0].data, NumericCast<int64_t>(targets[0].size), location);
+		}
 		return;
 	}
 	FileReadTargetWriter writer(targets);

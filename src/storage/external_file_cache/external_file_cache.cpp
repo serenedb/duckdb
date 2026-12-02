@@ -57,6 +57,220 @@ void ReleaseClaims(std::span<optional_ptr<BlockMemory>> claimed) {
 	}
 }
 
+class SliceFileHandle final : public FileHandle {
+public:
+	SliceFileHandle(ExternalFileCache &cache_p, FileSystem &fs, const string &path, vector<shared_ptr<InputFile>> files_p,
+	                vector<shared_ptr<FileHandle>> sources_p, vector<FileSlice> slices_p, idx_t slot_p)
+	    : FileHandle(fs, path, FileFlags::FILE_FLAGS_READ), cache(cache_p), files(std::move(files_p)),
+	      sources(std::move(sources_p)), slices(std::move(slices_p)), slot(slot_p) {
+		D_ASSERT(files.size() == sources.size());
+		track_io = false;
+	}
+
+	void Close() override {
+	}
+
+	idx_t Size() const {
+		return (slices.size() - 1) * slot + slices.back().size;
+	}
+	bool OnDisk() const {
+		for (const auto &file : files) {
+			if (!file->IsMapped() && !file->Info().on_disk) {
+				return false;
+			}
+		}
+		return true;
+	}
+	//! Reads the bytes at [location] into [targets]. The bytes of a file that lie close together come through its
+	//! cache in one request, which keeps the chunks between them, of the other streams of the file, for their
+	//! readers; the others come from its source, a read per run of slices next to each other in the file
+	void Read(std::span<const FileReadTarget> targets, idx_t location) const {
+		const auto nr_bytes = FileReadTarget::TotalSize(targets);
+		if (location > Size() || nr_bytes > Size() - location) {
+			InputFile::ThrowPastEnd(nullptr, location, Size());
+		}
+		vector<Piece> pieces;
+		idx_t target = 0;
+		idx_t in_target = 0;
+		const auto take = [&](idx_t nr_take, const auto &receive) {
+			while (nr_take != 0) {
+				const auto &next = targets[target];
+				const auto bytes = MinValue(nr_take, next.size - in_target);
+				if (bytes != 0) {
+					receive(FileReadTarget {next.data ? next.data + in_target : nullptr, bytes});
+				}
+				in_target += bytes;
+				nr_take -= bytes;
+				if (in_target == next.size) {
+					target++;
+					in_target = 0;
+				}
+			}
+		};
+		for (idx_t done = 0; done < nr_bytes;) {
+			const auto at = location + done;
+			const auto index = at / slot;
+			const auto in_slot = at - index * slot;
+			const auto piece = MinValue(nr_bytes - done, slot - in_slot);
+			const auto &slice = slices[index];
+			const auto stored = in_slot < slice.size ? MinValue(piece, slice.size - in_slot) : 0;
+			if (stored != 0) {
+				auto offset = slice.offset + in_slot;
+				take(stored, [&](FileReadTarget bytes) {
+					pieces.push_back({slice.file, offset, bytes});
+					offset += bytes.size;
+				});
+			}
+			if (piece != stored) {
+				take(piece - stored, [](FileReadTarget hole) {
+					if (hole.data) {
+						memset(hole.data, 0, hole.size);
+					}
+				});
+			}
+			done += piece;
+		}
+		for (idx_t file = 0; file < files.size(); file++) {
+			auto low = NumericLimits<idx_t>::Maximum();
+			idx_t high = 0;
+			idx_t needed = 0;
+			for (const auto &piece : pieces) {
+				if (piece.file == file && piece.target.data) {
+					low = MinValue(low, piece.offset);
+					high = MaxValue(high, piece.offset + piece.target.size);
+					needed += piece.target.size;
+				}
+			}
+			if (needed == 0) {
+				continue;
+			}
+			if (files[file]->Data()) {
+				ReadMapped(file, pieces);
+			} else if (!sources[file] || high - low <= COVER_FACTOR * needed) {
+				ReadCovered(file, low, high, pieces);
+			} else {
+				ReadRuns(file, pieces);
+			}
+		}
+	}
+
+private:
+	//! A read of a file whose bytes lie at most this many times as far apart as their size reads all of them at once
+	static constexpr idx_t COVER_FACTOR = 4;
+
+	struct Piece {
+		idx_t file;
+		idx_t offset;
+		FileReadTarget target;
+	};
+
+	void ReadMapped(idx_t file, std::span<const Piece> pieces) const {
+		const auto *data = files[file]->Data();
+		for (const auto &piece : pieces) {
+			if (piece.file == file && piece.target.data) {
+				memcpy(piece.target.data, data + piece.offset, piece.target.size);
+			}
+		}
+	}
+
+	void ReadCovered(idx_t file, idx_t low, idx_t high, std::span<const Piece> pieces) const {
+		const auto pins = cache.PinRangeForSlices(*files[file], low, high - low);
+		vector<idx_t> starts;
+		starts.reserve(pins.size());
+		for (idx_t at = low; const auto &pin : pins) {
+			starts.push_back(at);
+			at += pin.Size();
+		}
+		for (const auto &piece : pieces) {
+			if (piece.file != file || !piece.target.data) {
+				continue;
+			}
+			auto pin = static_cast<idx_t>(std::upper_bound(starts.begin(), starts.end(), piece.offset) - starts.begin());
+			D_ASSERT(pin != 0);
+			pin--;
+			for (idx_t copied = 0; copied < piece.target.size; pin++) {
+				const auto in_pin = piece.offset + copied - starts[pin];
+				const auto bytes = MinValue(piece.target.size - copied, pins[pin].Size() - in_pin);
+				memcpy(piece.target.data + copied, pins[pin].Ptr() + in_pin, bytes);
+				copied += bytes;
+			}
+		}
+	}
+
+	void ReadRuns(idx_t file, std::span<const Piece> pieces) const {
+		auto &source = *sources[file];
+		vector<FileReadTarget> run;
+		idx_t run_offset = 0;
+		idx_t run_end = 0;
+		const auto flush = [&]() {
+			std::span<const FileReadTarget> read {run};
+			while (!read.empty() && !read.front().data) {
+				run_offset += read.front().size;
+				read = read.subspan(1);
+			}
+			while (!read.empty() && !read.back().data) {
+				read = read.first(read.size() - 1);
+			}
+			if (!read.empty()) {
+				source.file_system.ReadScattered(source, read, run_offset);
+			}
+			run.clear();
+		};
+		for (const auto &piece : pieces) {
+			if (piece.file != file) {
+				continue;
+			}
+			if (run.empty() || run_end != piece.offset) {
+				flush();
+				run_offset = piece.offset;
+			}
+			run_end = piece.offset + piece.target.size;
+			const bool joins = !run.empty() && (run.back().data ? run.back().data + run.back().size == piece.target.data
+			                                                    : !piece.target.data);
+			if (joins) {
+				run.back().size += piece.target.size;
+			} else {
+				run.push_back(piece.target);
+			}
+		}
+		flush();
+	}
+
+	ExternalFileCache &cache;
+	const vector<shared_ptr<InputFile>> files;
+	const vector<shared_ptr<FileHandle>> sources;
+	const vector<FileSlice> slices;
+	const idx_t slot;
+};
+
+class SliceFileSystem final : public FileSystem {
+public:
+	static SliceFileSystem &Get() {
+		static SliceFileSystem fs;
+		return fs;
+	}
+
+	string GetName() const override {
+		return "SliceFileSystem";
+	}
+	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override {
+		const FileReadTarget target {static_cast<data_ptr_t>(buffer), NumericCast<idx_t>(nr_bytes)};
+		handle.Cast<SliceFileHandle>().Read(std::span(&target, 1), location);
+	}
+	void ReadScattered(FileHandle &handle, std::span<const FileReadTarget> targets, idx_t location) override {
+		handle.Cast<SliceFileHandle>().Read(targets, location);
+	}
+	int64_t GetFileSize(FileHandle &handle) override {
+		return NumericCast<int64_t>(handle.Cast<SliceFileHandle>().Size());
+	}
+	bool OnDiskFile(FileHandle &handle) override {
+		return handle.Cast<SliceFileHandle>().OnDisk();
+	}
+	bool CanSeek() override {
+		return true;
+	}
+};
+
 idx_t BlockBytesOf(const ExternalFileCacheBlocks &blocks, idx_t file_size, idx_t block) {
 	const auto start = blocks.BlockStart(block);
 	return start >= file_size ? 0 : MinValue(blocks.BlockSize(), file_size - start);
@@ -750,6 +964,50 @@ shared_ptr<InputFile> ExternalFileCache::CreateUnbackedFile(const string &path) 
 	                                  make_shared_ptr<ExternalFileCacheBlocks>(DEFAULT_BLOCK_SIZE, 0));
 }
 
+shared_ptr<InputFile> ExternalFileCache::OpenSlices(std::span<const shared_ptr<InputFile>> files,
+                                                    std::span<const FileSlice> slices, idx_t slot, const string &path) {
+	D_ASSERT(!files.empty() && !slices.empty() && slot != 0);
+	for (const auto &slice : slices) {
+		if (slice.file >= files.size()) {
+			throw InternalException("Slice of file %llu of %llu files", slice.file, files.size());
+		}
+		const auto &file = *files[slice.file];
+		if (slice.size > slot || slice.offset > file.GetSize() || slice.size > file.GetSize() - slice.offset) {
+			throw IOException("Slice of %llu bytes at %llu does not fit in a slot of %llu bytes of \"%s\" of %llu bytes",
+			                  slice.size, slice.offset, slot, file.GetPath(), file.GetSize());
+		}
+	}
+	vector<const MemoryMappedFile *> mappings;
+	for (const auto &file : files) {
+		mappings.push_back(file->Mapping().get());
+	}
+	if (auto sliced = MemoryMappedFile::MapSlices(mappings, slices, slot)) {
+		return make_shared_ptr<InputFile>(std::move(sliced));
+	}
+	vector<shared_ptr<FileHandle>> sources;
+	sources.reserve(files.size());
+	for (const auto &file : files) {
+		sources.push_back(file->HasSource() ? file->Source() : nullptr);
+	}
+	auto source = make_shared_ptr<SliceFileHandle>(
+	    *this, SliceFileSystem::Get(), path, vector<shared_ptr<InputFile>>(files.begin(), files.end()),
+	    std::move(sources), vector<FileSlice>(slices.begin(), slices.end()), slot);
+	ExternalFileCacheFileInfo info;
+	info.validation.file_size = source->Size();
+	info.on_disk = source->OnDisk();
+	const auto size = info.validation.file_size;
+	auto blocks = make_shared_ptr<ExternalFileCacheBlocks>(NewBlockSize(), size);
+	{
+		annotated_lock_guard<annotated_mutex> guard(file_lock);
+		if (slice_blocks.size() >= slice_sweep_at) {
+			std::erase_if(slice_blocks, [](const weak_ptr<ExternalFileCacheBlocks> &held) { return held.expired(); });
+			slice_sweep_at = MaxValue<idx_t>(MIN_SWEEP_RECORDS, 2 * slice_blocks.size());
+		}
+		slice_blocks.push_back(blocks);
+	}
+	return make_shared_ptr<InputFile>(*this, path, false, std::move(info), std::move(source), std::move(blocks));
+}
+
 shared_ptr<InputFile> ExternalFileCache::CreateWrittenFile(const string &path) {
 	const ExternalFileCacheFileInfo info;
 	shared_ptr<InputFile> created;
@@ -1189,7 +1447,8 @@ FilePin ExternalFileCache::Pin(InputFile &file, idx_t block) {
 }
 
 template <class ADMIT>
-ExternalFileCache::RunPlan ExternalFileCache::PlanRun(InputFile &file, idx_t block, idx_t end, ADMIT &&admit) {
+ExternalFileCache::RunPlan ExternalFileCache::PlanRun(InputFile &file, idx_t block, idx_t end, ADMIT &&admit,
+                                                      bool miss) {
 	const auto &blocks = *file.blocks;
 	const auto piece = PieceBlocks(file);
 	const auto pieces = [&](idx_t count) {
@@ -1258,12 +1517,22 @@ ExternalFileCache::RunPlan ExternalFileCache::PlanRun(InputFile &file, idx_t blo
 	for (auto &memory : plan.claimed) {
 		fetched += memory ? 1 : 0;
 	}
-	misses.fetch_add(fetched, std::memory_order_relaxed);
+	if (miss) {
+		misses.fetch_add(fetched, std::memory_order_relaxed);
+	}
 	std::move(abandon).Cancel();
 	return plan;
 }
 
 vector<FilePin> ExternalFileCache::PinRange(InputFile &file, idx_t offset, idx_t size) {
+	return PinRange(file, offset, size, true);
+}
+
+vector<FilePin> ExternalFileCache::PinRangeForSlices(InputFile &file, idx_t offset, idx_t size) {
+	return PinRange(file, offset, size, false);
+}
+
+vector<FilePin> ExternalFileCache::PinRange(InputFile &file, idx_t offset, idx_t size, bool miss) {
 	vector<FilePin> result;
 	const auto range = BlocksOf(*file.blocks, file.GetSize(), offset, size);
 	if (range.first == range.end) {
@@ -1287,7 +1556,7 @@ vector<FilePin> ExternalFileCache::PinRange(InputFile &file, idx_t offset, idx_t
 				block++;
 				continue;
 			}
-			auto plan = PlanRun(file, block, range.end, [](idx_t, idx_t) { return true; });
+			auto plan = PlanRun(file, block, range.end, [](idx_t, idx_t) { return true; }, miss);
 			block = plan.next;
 			if (!plan.claimed.empty()) {
 				plans.push_back(std::move(plan));
@@ -1635,6 +1904,11 @@ void ExternalFileCache::SetEnabled(bool enabled_p) {
 		for (auto &file : files) {
 			if (!file.second.blocks->writing.load(std::memory_order_relaxed)) {
 				versions.push_back(file.second.blocks);
+			}
+		}
+		for (auto &held : slice_blocks) {
+			if (auto blocks = held.lock()) {
+				versions.push_back(std::move(blocks));
 			}
 		}
 	}

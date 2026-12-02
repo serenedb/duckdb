@@ -212,11 +212,6 @@ private:
 //! Whether a prefetch is a guess at what a reader may read next or the blocks it will read
 enum class ExternalFileCachePrefetch : uint8_t { HINT, NEED };
 
-struct FileRange {
-	idx_t offset = 0;
-	idx_t size = 0;
-};
-
 //! An open file that readers read from memory. A remote or an in-memory file lies in blocks the cache holds, which
 //! opens of the same path and version share. A file on local disk is mapped: its bytes lie in one piece that the
 //! kernel pages in, and the file remembers which pages it saw in memory, so that it asks the kernel once
@@ -491,6 +486,8 @@ public:
 	void ForbidReuse(InputFile &file);
 	//! A file whose blocks exist only in the cache and its temporary files
 	shared_ptr<InputFile> CreateUnbackedFile(const string &path);
+	DUCKDB_API shared_ptr<InputFile> OpenSlices(std::span<const shared_ptr<InputFile>> files,
+	                                            std::span<const FileSlice> slices, idx_t slot, const string &path);
 	//! A file the caller writes under [path], replacing earlier opens of [path]: its writer creates the blocks, which
 	//! evictions keep in temporary files until its ExternalFileCacheAppender finishes, and opens of [path] share them
 	//! like fetched blocks from then on
@@ -507,6 +504,8 @@ public:
 	//! Pins the bytes of [offset, offset + size) of [file] that lie inside it, a pin per block they span, fetching the
 	//! missing blocks together
 	vector<FilePin> PinRange(InputFile &file, idx_t offset, idx_t size);
+	//! PinRange for a slice view of OpenSlices reading [file], whose own miss counted the reader's
+	vector<FilePin> PinRangeForSlices(InputFile &file, idx_t offset, idx_t size);
 	//! PinRange for a reader that comes back for other bytes of [file] and cannot tell which: a miss in a file that
 	//! fits in one request fetches all of it, and its later reads find it in memory
 	vector<FilePin> PinRangeOfWhole(InputFile &file, idx_t offset, idx_t size);
@@ -613,9 +612,10 @@ private:
 	//! Plans a run of [file] from [block] up to [end]: a claimed block for each missing block while [admit] accepts
 	//! the block and the run's bytes with it. A gap of up to MERGE_GAP of blocks it does not fetch is bridged when one
 	//! request for the blocks on both sides takes fewer pieces than a request for each side, the rule of Prefetch for
-	//! ranges; the run takes at most MAX_REQUEST and never ends in a gap
+	//! ranges; the run takes at most MAX_REQUEST and never ends in a gap. Its claims count as misses when [miss]
 	template <class ADMIT>
-	RunPlan PlanRun(InputFile &file, idx_t block, idx_t end, ADMIT &&admit);
+	RunPlan PlanRun(InputFile &file, idx_t block, idx_t end, ADMIT &&admit, bool miss = true);
+	vector<FilePin> PinRange(InputFile &file, idx_t offset, idx_t size, bool miss);
 	//! Reads the [claimed] blocks of the run of [file] from [first_block] with one request and gives back their
 	//! claims, clearing each entry, also when it throws; when [pins] is not empty, pins each block read there. Null
 	//! entries are blocks the run does not fetch. A block is handed out once its bytes are in, where the source tells
@@ -657,6 +657,10 @@ private:
 	static constexpr idx_t MIN_SWEEP_RECORDS = 1024;
 	//! The record count at which the next open sweeps the records
 	idx_t sweep_at DUCKDB_GUARDED_BY(file_lock) = MIN_SWEEP_RECORDS;
+	//! The blocks of the slice views OpenSlices made, which no path names, kept to drop them with the others
+	vector<weak_ptr<ExternalFileCacheBlocks>> slice_blocks DUCKDB_GUARDED_BY(file_lock);
+	//! The count of slice_blocks at which the next view forgets the views that went
+	idx_t slice_sweep_at DUCKDB_GUARDED_BY(file_lock) = MIN_SWEEP_RECORDS;
 	atomic<bool> enabled {true};
 
 	//! Background fetches: their executor is made by the first of them and goes when fetching stops, since the cache
