@@ -18,6 +18,7 @@ class Optimizer;
 class ClientContext;
 class ColumnBindingReplacer;
 class LogicalOperator;
+class LogicalProjection;
 class Expression;
 class BoundColumnRefExpression;
 class BoundFunctionExpression;
@@ -42,7 +43,7 @@ public:
 	//! Whether the input binding is eligible for compression
 	vector<bool> can_compress;
 
-	//! Bindings after compressing (projection on top)
+	//! Bindings after compressing
 	vector<ColumnBinding> bindings_after;
 };
 
@@ -107,7 +108,7 @@ private:
 public:
 	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root,
 	                          vector<reference<unique_ptr<LogicalOperator>>> &ancestors,
-	                          statistics_map_t &statistics_map);
+	                          statistics_map_t &statistics_map, bool &removed_expressions);
 
 	//! Compress an operator after statistics propagation has resolved its input and output types.
 	void Compress(unique_ptr<LogicalOperator> &op);
@@ -120,9 +121,9 @@ private:
 	void CompressOrder(unique_ptr<LogicalOperator> &op);
 
 	//! Update statistics after compressing
-	void UpdateAggregateStats(unique_ptr<LogicalOperator> &op);
-	void UpdateComparisonJoinStats(unique_ptr<LogicalOperator> &op);
-	void UpdateOrderStats(unique_ptr<LogicalOperator> &op);
+	void UpdateAggregateStats(LogicalOperator &aggregate);
+	void UpdateComparisonJoinStats(LogicalOperator &join);
+	void UpdateOrderStats(LogicalOperator &order);
 
 	//! Adds bindings referenced in expression to referenced_bindings
 	static void GetReferencedBindings(const Expression &expression, column_binding_set_t &referenced_bindings);
@@ -134,15 +135,22 @@ private:
 	optional_ptr<BaseStatistics> GetVariantWrapperStats(const Expression &expr);
 
 	//! Create (de)compress projections around the operator
-	void CreateProjections(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
+	bool CreateProjections(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
 	bool TryCompressChild(CompressedMaterializationInfo &info, const CMChildInfo &child_info,
 	                      vector<unique_ptr<CompressExpression>> &compress_expressions);
-	void CreateCompressProjection(unique_ptr<LogicalOperator> &child_op,
+	void CreateCompressProjection(LogicalOperator &materializing_op, unique_ptr<LogicalOperator> &child_op,
 	                              vector<unique_ptr<CompressExpression>> compress_exprs,
 	                              CompressedMaterializationInfo &info, CMChildInfo &child_info);
+	bool CompressColumn(LogicalProjection &projection, idx_t column, unique_ptr<Expression> compress,
+	                    const BaseStatistics &stats, column_binding_map_t<idx_t> &reference_counts);
+	bool CancelRestoreBelow(LogicalProjection &holder, idx_t column, const BoundFunctionExpression &compress,
+	                        const BaseStatistics &stats, column_binding_map_t<idx_t> &reference_counts);
+	void InlinePassThroughChildren(LogicalProjection &projection);
+	//! Rebind references to replaced bindings, which can only occur in the consumer of compressed values and in the
+	//! ancestors of the compressed operator, as long as their output passes the bindings through
+	void ReplaceAbove(ColumnBindingReplacer &replacer, optional_ptr<LogicalOperator> consumer,
+	                  LogicalOperator &replaced_subtree);
 	void CreateDecompressProjection(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
-	//! Rebind references to compressed bindings, which can only occur in the ancestors of the compressed operator
-	void RebindAncestors(ColumnBindingReplacer &replacer);
 	unique_ptr<Expression> CreateRestoreExpression(unique_ptr<Expression> input, const CMBindingInfo &binding_info,
 	                                               const BaseStatistics &stats);
 
@@ -182,6 +190,7 @@ private:
 	vector<reference<unique_ptr<LogicalOperator>>> &ancestors;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	statistics_map_t &statistics_map;
+	bool &removed_expressions;
 	column_binding_set_t bucketed_groups;
 };
 

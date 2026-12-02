@@ -15,6 +15,13 @@ namespace duckdb {
 class BaseStatistics;
 class ClientContext;
 
+enum class RewriteGuard : uint8_t {
+	NONE,
+	SCORED,
+	FIXED_CHILDREN,
+	DERIVED,
+};
+
 //!  The Expression class represents a bound Expression with a return type
 class Expression : public BaseExpression {
 public:
@@ -24,6 +31,7 @@ public:
 protected:
 	//! The return type of the expression
 	LogicalType return_type;
+	RewriteGuard rewrite_guard = RewriteGuard::NONE;
 
 protected:
 	//! Expression statistics (if any) - ONLY USED FOR VERIFICATION
@@ -36,6 +44,14 @@ public:
 	virtual void SetReturnType(LogicalType type) {
 		return_type = std::move(type);
 	}
+
+	RewriteGuard GetRewriteGuard() const {
+		return rewrite_guard;
+	}
+	void SetRewriteGuard(RewriteGuard guard) {
+		rewrite_guard = guard;
+	}
+	bool IsScored() const;
 
 	//! Preserve the SQL result type when replacing an expression with an equivalent value.
 	static unique_ptr<Expression> PreserveReturnType(const LogicalType &type, unique_ptr<Expression> replacement);
@@ -51,17 +67,22 @@ public:
 	bool IsScalar() const override;
 	bool HasParameter() const override;
 
-	virtual bool IsVolatile() const;
+	bool IsVolatile() const;
+	template <class F>
+	bool IsVolatile(F &&child_is_volatile) const;
 	//! Whether the expression returns the same result for the same input within a query
 	virtual bool IsConsistent() const;
 	virtual bool PropagatesNullValues() const;
 	virtual bool IsFoldable() const;
+	static bool IsNeverFoldable(ExpressionClass expression_class);
 	virtual bool CanThrow() const;
 	//! Whether a function or a cast of the expression can return another result in another query, so a statement that
 	//! contains it must be bound again
 	virtual bool RequiresRebind() const;
 
-	hash_t Hash() const override;
+	hash_t Hash() const;
+	template <class F>
+	hash_t Hash(F &&child_hash) const;
 
 	bool Equals(const BaseExpression &other) const override {
 		if (!BaseExpression::Equals(other)) {
@@ -81,6 +102,11 @@ public:
 	static unique_ptr<Expression> Deserialize(Deserializer &deserializer);
 
 protected:
+	virtual bool IsNodeVolatile() const {
+		return false;
+	}
+	hash_t NodeHash() const override;
+
 	//! Copy base Expression properties from another expression to this one,
 	//! used in Copy method
 	void CopyProperties(const Expression &other) {
@@ -88,6 +114,7 @@ protected:
 		expression_class = other.expression_class;
 		alias = other.alias;
 		SetReturnType(other.return_type);
+		rewrite_guard = other.rewrite_guard;
 		query_location = other.query_location;
 	}
 };

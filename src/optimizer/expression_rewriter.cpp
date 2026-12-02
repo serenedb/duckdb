@@ -17,14 +17,17 @@
 #include "duckdb/optimizer/rule/monotone_preimage.hpp"
 #include "duckdb/optimizer/rule/predicate_factoring.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+
+#include <absl/cleanup/cleanup.h>
 
 namespace duckdb {
 
 vector<unique_ptr<Rule>> ExpressionRewriter::CreateDefaultRules(ExpressionRewriter &rewriter) {
 	vector<unique_ptr<Rule>> rules;
-	rules.push_back(make_uniq<ConstantOrderNormalizationRule>(rewriter));
 	rules.push_back(make_uniq<ConstantFoldingRule>(rewriter));
 	rules.push_back(make_uniq<StructExtractStructPackFoldingRule>(rewriter));
+	rules.push_back(make_uniq<ListExtractListValueFoldingRule>(rewriter));
 	rules.push_back(make_uniq<DistributivityRule>(rewriter));
 	rules.push_back(make_uniq<ArithmeticSimplificationRule>(rewriter));
 	rules.push_back(make_uniq<LeastGreatestSimplificationRule>(rewriter));
@@ -89,44 +92,51 @@ const vector<unique_ptr<Rule>> &ExpressionRewriter::GetRules() {
 void ExpressionRewriter::AddRule(unique_ptr<Rule> rule) {
 	D_ASSERT(rule->root);
 	rules.push_back(std::move(rule));
+	rule_sets.clear();
 }
 
 struct RewriteFrame {
 	reference<unique_ptr<Expression>> expr;
 	bool is_root;
 	bool children_visited;
+	bool frozen = false;
+	optional_idx parent_frame;
+	RewriteState state;
 };
 
-static unique_ptr<Expression> ApplyRule(LogicalOperator &op, const vector<unique_ptr<Rule>> &rules,
-                                        unique_ptr<Expression> expr, bool &changes_made, bool is_root) {
+static bool ApplyRule(LogicalOperator &op, const vector<reference<Rule>> &rules, unique_ptr<Expression> &expr,
+                      bool is_root, RewriteState &state) {
+	vector<reference<Expression>> bindings;
 	for (auto &rule : rules) {
-		vector<reference<Expression>> bindings;
-		if (rule->root->Match(*expr, bindings)) {
+		if (rule.get().folds_constants && (state.child_not_foldable || !expr->IsFoldable())) {
+			state.not_foldable = true;
+			continue;
+		}
+		bindings.clear();
+		if (rule.get().root->Match(*expr, bindings)) {
 			// the rule matches! try to apply it
 			bool rule_made_change = false;
-			auto alias = expr->GetAlias();
 #ifdef D_ASSERT_IS_ENABLED
 			auto return_type = expr->GetReturnType();
 #endif
-			auto result = rule->Apply(op, bindings, rule_made_change, is_root);
+			auto result = rule.get().Apply(op, bindings, rule_made_change, is_root, state);
 			if (result) {
 				D_ASSERT(result->GetReturnType() != return_type ||
 				         result->GetReturnType().EqualsIncludingCollation(return_type));
-				changes_made = true;
 				// the base node changed: the rule applied changes
-				if (!alias.empty()) {
-					result->SetAlias(std::move(alias));
+				if (expr->HasAlias()) {
+					result->SetAlias(expr->GetAlias());
 				}
-				return result;
-			} else if (rule_made_change) {
-				changes_made = true;
-				return expr;
+				expr = std::move(result);
+				return true;
+			}
+			if (rule_made_change) {
+				return true;
 			}
 			// else nothing changed, continue to the next rule
-			continue;
 		}
 	}
-	return expr;
+	return false;
 }
 
 static void CollectChildren(Expression &expr, vector<reference<unique_ptr<Expression>>> &children) {
@@ -134,7 +144,49 @@ static void CollectChildren(Expression &expr, vector<reference<unique_ptr<Expres
 	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) { children.push_back(child); });
 }
 
-unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, const vector<unique_ptr<Rule>> &rules,
+static bool FreezesChildren(const vector<rewrite_barrier_t> &barriers, const Expression &parent, bool parent_frozen) {
+	for (auto barrier : barriers) {
+		if (barrier(parent, parent_frozen)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+vector<reference<Rule>> ExpressionRewriter::SelectRules(ExpressionClass expression_class,
+                                                        ExpressionType expression_type,
+                                                        optional_ptr<const Identifier> function_name) {
+	vector<reference<Rule>> result;
+	for (auto &rule : GetRules()) {
+		if ((derives_filters || !rule->derives_filters) &&
+		    rule->root->CanMatch(expression_class, expression_type, function_name)) {
+			result.push_back(*rule);
+		}
+	}
+	return result;
+}
+
+const vector<reference<Rule>> &ExpressionRewriter::RulesFor(const Expression &expr) {
+	const auto expression_class = expr.GetExpressionClass();
+	const auto expression_type = expr.GetExpressionType();
+	auto [rule_set, inserted] =
+	    rule_sets.try_emplace(static_cast<uint32_t>(derives_filters) << 16 |
+	                          static_cast<uint32_t>(expression_class) << 8 | static_cast<uint32_t>(expression_type));
+	if (expression_class != ExpressionClass::BOUND_FUNCTION) {
+		if (inserted) {
+			rule_set->second.rules = SelectRules(expression_class, expression_type, nullptr);
+		}
+		return rule_set->second.rules;
+	}
+	auto &name = expr.Cast<BoundFunctionExpression>().Function().GetName();
+	auto [function_rules, function_inserted] = rule_set->second.function_rules.try_emplace(name);
+	if (function_inserted) {
+		function_rules->second = SelectRules(expression_class, expression_type, name);
+	}
+	return function_rules->second;
+}
+
+unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, const vector<rewrite_barrier_t> &barriers,
                                                       unique_ptr<Expression> expr, bool &changes_made, bool is_root) {
 	vector<RewriteFrame> stack;
 	vector<reference<unique_ptr<Expression>>> children;
@@ -146,19 +198,30 @@ unique_ptr<Expression> ExpressionRewriter::ApplyRules(LogicalOperator &op, const
 		D_ASSERT(current_expr);
 		if (!frame.children_visited) {
 			frame.children_visited = true;
+			frame.state = RewriteState {frame.state.parent};
 			// Rewrite the subtree bottom-up so parent rules see already-simplified children.
 			CollectChildren(*current_expr, children);
+			const bool children_frozen = FreezesChildren(barriers, *current_expr, frame.frozen);
+			const RewriteState child_state {frame.frozen ? nullptr : current_expr.get()};
+			const optional_idx parent_frame(stack.size() - 1);
 			for (idx_t i = children.size(); i > 0; i--) {
-				stack.push_back({children[i - 1], false, false});
+				stack.push_back({children[i - 1], false, false, children_frozen, parent_frame, child_state});
 			}
 			continue;
 		}
-		bool node_made_change = false;
-		current_expr = ApplyRule(op, rules, std::move(current_expr), node_made_change, frame.is_root);
-		if (node_made_change) {
+		if (frame.frozen) {
+			stack.pop_back();
+			continue;
+		}
+		if (ApplyRule(op, RulesFor(*current_expr), current_expr, frame.is_root, frame.state)) {
 			changes_made = true;
 			frame.children_visited = false;
 			continue;
+		}
+		if (frame.parent_frame.IsValid()) {
+			auto &parent_state = stack[frame.parent_frame.GetIndex()].state;
+			parent_state.child_not_foldable |= frame.state.not_foldable;
+			parent_state.child_throws |= frame.state.throws;
 		}
 		stack.pop_back();
 	}
@@ -189,6 +252,13 @@ void ExpressionRewriter::VisitOperator(LogicalOperator &op) {
 	VisitOperatorChildren(op);
 	this->op = &op;
 
+	to_apply_barriers.clear();
+	for (auto &extension : OptimizerExtension::Iterate(context)) {
+		if (extension.rewrite_barrier) {
+			to_apply_barriers.push_back(extension.rewrite_barrier);
+		}
+	}
+
 	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
 		// For FILTER we want to ensure we always visit the split predicates
 		// Rewrites can add more predicates, so we need to loop
@@ -205,9 +275,17 @@ void ExpressionRewriter::VisitOperator(LogicalOperator &op) {
 	}
 }
 
+void ExpressionRewriter::VisitOperatorWithoutDerivation(LogicalOperator &op) {
+	derives_filters = false;
+	absl::Cleanup restore = [&] {
+		derives_filters = true;
+	};
+	VisitOperator(op);
+}
+
 void ExpressionRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 	bool changes_made = false;
-	*expression = ExpressionRewriter::ApplyRules(*op, GetRules(), std::move(*expression), changes_made, true);
+	*expression = ApplyRules(*op, to_apply_barriers, std::move(*expression), changes_made, true);
 }
 
 ClientContext &Rule::GetContext() const {

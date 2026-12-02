@@ -6,7 +6,7 @@ namespace duckdb {
 
 JoinBuildProperties JoinBuildProperties::Extract(LogicalOperator &op) {
 	JoinBuildProperties result;
-	result.repeatable = ClassifyLogicalOperatorRepeatability(op) == LogicalOperatorRepeatability::REPEATABLE;
+	result.repeatable = ClassifyLogicalOperatorLocalRepeatability(op) == LogicalOperatorRepeatability::REPEATABLE;
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_DELIM_GET:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:

@@ -661,19 +661,21 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 	if (!(input.row_retention > 0 && input.row_retention <= 1 && keys.row_retention > 0 && keys.row_retention <= 1)) {
 		return {};
 	}
+	RelationColumnStatsLookup input_lookup(input);
+	RelationColumnStatsLookup key_lookup(keys);
 	vector<idx_t> input_columns;
 	vector<idx_t> key_columns;
 	vector<DistinctCount> total_domains;
 	CardinalityValue marginal_fraction(1);
 	for (auto &condition : restriction.conditions) {
 		D_ASSERT(condition.IsComparison());
-		auto input_index = input.FindColumn(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
-		auto key_index = keys.FindColumn(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding());
-		if (!input_index.IsValid() || !key_index.IsValid()) {
+		auto input_position = input_lookup.FindPosition(condition.GetLHS().Cast<BoundColumnRefExpression>().Binding());
+		auto key_position = key_lookup.FindPosition(condition.GetRHS().Cast<BoundColumnRefExpression>().Binding());
+		if (!input_position || !key_position) {
 			return {};
 		}
-		auto &input_column = input.columns[input_index.GetIndex()];
-		auto &key_column = keys.columns[key_index.GetIndex()];
+		auto &input_column = input.columns[input_position->column];
+		auto &key_column = keys.columns[key_position->column];
 		auto total = SelectTotalDomain({input_column.total_domain, key_column.total_domain});
 		if (!total || !total->CanEstimateCoverage() || total->distinct_count == 0) {
 			return {};
@@ -682,8 +684,8 @@ RelationStatisticsHelper::EstimateTupleDomainRestriction(LogicalComparisonJoin &
 		if (supported) {
 			marginal_fraction = MinValue(marginal_fraction, *supported / total->distinct_count);
 		}
-		input_columns.push_back(input_index.GetIndex());
-		key_columns.push_back(key_index.GetIndex());
+		input_columns.push_back(input_position->column);
+		key_columns.push_back(key_position->column);
 		total_domains.push_back(*total);
 	}
 	auto input_groups = EstimateGroupCardinality(*restriction.children[0], input, std::move(input_columns), extractor);
