@@ -10,6 +10,7 @@
 
 #include "duckdb/common/arrow/appender/append_data.hpp"
 #include "duckdb/common/arrow/appender/scalar_data.hpp"
+#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/uuid.hpp"
 
@@ -19,6 +20,8 @@ namespace duckdb {
 // Varchar
 //===--------------------------------------------------------------------===//
 struct ArrowVarcharConverter {
+	static constexpr idx_t WRITE_SLACK = 64;
+
 	template <class SRC>
 	static idx_t GetLength(const SRC &input) {
 		return input.GetSize();
@@ -26,11 +29,20 @@ struct ArrowVarcharConverter {
 
 	template <class SRC>
 	static void WriteData(data_ptr_t target, const SRC &input) {
-		memcpy(target, input.GetData(), input.GetSize());
+		const auto size = input.GetSize();
+		if (input.IsInlined()) {
+			memcpy(target, input.GetData(), string_t::INLINE_LENGTH);
+		} else if (size <= WRITE_SLACK && ReadableWithinPage(input.GetData(), WRITE_SLACK)) {
+			memcpy(target, input.GetData(), WRITE_SLACK);
+		} else {
+			memcpy(target, input.GetData(), size);
+		}
 	}
 };
 
 struct ArrowUUIDConverter {
+	static constexpr idx_t WRITE_SLACK = 0;
+
 	template <class SRC>
 	static idx_t GetLength(SRC input) {
 		return UUID::STRING_SIZE;
@@ -102,7 +114,7 @@ struct ArrowVarcharData {
 			}
 			offset_data[offset_idx] = UnsafeNumericCast<BUFTYPE>(current_offset);
 
-			aux_buffer.reserve(current_offset);
+			aux_buffer.reserve(current_offset + OP::WRITE_SLACK);
 			OP::WriteData(aux_buffer.data() + last_offset, data[source_idx]);
 
 			last_offset = UnsafeNumericCast<BUFTYPE>(current_offset);
@@ -179,7 +191,7 @@ struct ArrowVarcharToStringViewData {
 				arrow_data[result_idx] = arrow_string_view_t(UnsafeNumericCast<int32_t>(string_length), string_data, 0,
 				                                             UnsafeNumericCast<int32_t>(append_data.offset));
 				auto current_offset = append_data.offset + string_length;
-				aux_buffer.reserve(current_offset);
+				aux_buffer.reserve(current_offset + ArrowVarcharConverter::WRITE_SLACK);
 				ArrowVarcharConverter::WriteData(aux_buffer.data() + append_data.offset, data[source_idx]);
 				append_data.offset = current_offset;
 			}
