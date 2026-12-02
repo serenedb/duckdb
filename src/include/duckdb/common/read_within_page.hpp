@@ -34,17 +34,4 @@ inline bool ReadableWithinPage(const void *data, idx_t count) {
 	       (reinterpret_cast<uintptr_t>(data) & (READ_WITHIN_PAGE_BYTES - 1)) <= READ_WITHIN_PAGE_BYTES - count;
 }
 
-template <idx_t SLACK>
-inline void CopyPaddedWithSlack(void *out, const void *data, idx_t size) {
-	static constexpr idx_t BLOCK = 16;
-	static_assert(SLACK % BLOCK == 0, "the slack is a whole number of blocks");
-	if (size <= SLACK) {
-		for (idx_t i = 0; i < SLACK; i += BLOCK) {
-			memcpy(static_cast<char *>(out) + i, static_cast<const char *>(data) + i, BLOCK);
-		}
-	} else {
-		memcpy(out, data, size);
-	}
-}
-
 } // namespace duckdb
