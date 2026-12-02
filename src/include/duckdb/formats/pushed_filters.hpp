@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types/selection_vector.hpp"
+#include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
@@ -36,6 +37,7 @@ public:
 private:
 	vector<idx_t> columns;
 	vector<unique_ptr<TableFilterState>> states;
+	unique_ptr<AdaptiveFilter> adaptive;
 };
 
 } // namespace duckdb
