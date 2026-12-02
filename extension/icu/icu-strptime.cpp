@@ -12,6 +12,9 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "include/icu-bucket.hpp"
+#include "include/icu-scalar-fast.hpp"
+#include "include/icu-zone-lut-casts.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -38,8 +41,14 @@ TimestampComponents ICUHelpers::GetComponents(timestamp_tz_t ts, Calendar *calen
 
 TimestampComponents ICUHelpers::GetComponents(timestamp_tz_ns_t tsns, Calendar *calendar) {
 	// Get the parts in the given time zone
-	auto ts_data = GetComponents(timestamp_tz_t(tsns.value / Interval::NANOS_PER_MICRO), calendar);
-	ts_data.nanosecond = UnsafeNumericCast<int16_t>(tsns.value % Interval::NANOS_PER_MICRO);
+	int64_t us = tsns.value / Interval::NANOS_PER_MICRO;
+	int64_t ns = tsns.value % Interval::NANOS_PER_MICRO;
+	if (ns < 0) {
+		ns += Interval::NANOS_PER_MICRO;
+		--us;
+	}
+	auto ts_data = GetComponents(timestamp_tz_t(us), calendar);
+	ts_data.nanosecond = UnsafeNumericCast<int16_t>(ns);
 	return ts_data;
 }
 
@@ -385,7 +394,7 @@ struct ICUStrptime : public ICUDateFunc {
 		const auto len = input.GetSize();
 		string_t tz(nullptr, 0);
 		bool has_offset = false;
-		auto success = Timestamp::TryConvertTimestampTZ(str, len, us, true, has_offset, tz, nanos);
+		auto success = Timestamp::TryConvertTimestampTZ(str, len, us, true, has_offset, tz, nanos, parameters.strict);
 		if (success != TimestampCastResult::SUCCESS) {
 			string msg;
 			if (success == TimestampCastResult::ERROR_RANGE) {
@@ -613,21 +622,32 @@ struct ICUStrftime : public ICUDateFunc {
 			StrfTimeFormat format;
 			ParseFormatSpecifier(*ConstantVector::GetData<string_t>(fmt_arg), format);
 
+			auto row = [&](T input) {
+				return Operation(calendar.get(), input, tz_name, format, result);
+			};
+			if (ICUScalarFast::TryStrftime<T>(info, src_arg, args.size(), format, tz_name, result, row)) {
+				return;
+			}
 			UnaryExecutor::Execute<T, string_t>(src_arg, result, [&](T input) {
 				if (input.IsFinite()) {
-					return Operation(calendar.get(), input, tz_name, format, result);
+					return row(input);
 				} else {
 					return StringVector::AddString(result, Date::ToInfinity(input));
 				}
 			});
 		} else {
+			auto row = [&](T input, string_t format_specifier) {
+				StrfTimeFormat format;
+				ParseFormatSpecifier(format_specifier, format);
+				return Operation(calendar.get(), input, tz_name, format, result);
+			};
+			if (ICUScalarFast::TryStrftimeDynamic<T>(info, src_arg, fmt_arg, args.size(), tz_name, result, row)) {
+				return;
+			}
 			BinaryExecutor::Execute<T, string_t, string_t>(
 			    src_arg, fmt_arg, result, [&](T input, string_t format_specifier) {
 				    if (input.IsFinite()) {
-					    StrfTimeFormat format;
-					    ParseFormatSpecifier(format_specifier, format);
-
-					    return Operation(calendar.get(), input, tz_name, format, result);
+					    return row(input, format_specifier);
 				    } else {
 					    return StringVector::AddString(result, Date::ToInfinity(input));
 				    }
@@ -641,22 +661,55 @@ struct ICUStrftime : public ICUDateFunc {
 		tstz_fun.GetSignature()
 		    .AddParameter("data", LogicalType::TIMESTAMP_TZ)
 		    .AddParameter("format", LogicalType::VARCHAR);
+		tstz_fun.SetBucketRewriteCallback(ICUStrfTimeBucketRewrite);
 		set.AddFunction(tstz_fun);
 		ScalarFunction tstz_ns_fun({}, LogicalType::VARCHAR, ICUStrftimeFunction<timestamp_tz_ns_t>, Bind);
 		tstz_ns_fun.GetSignature()
 		    .AddParameter("data", LogicalType::TIMESTAMP_TZ_NS)
 		    .AddParameter("format", LogicalType::VARCHAR);
+		tstz_ns_fun.SetBucketRewriteCallback(ICUStrfTimeBucketRewrite);
 		set.AddFunction(tstz_ns_fun);
 		// throws for unsupported format specifiers
 		set.SetFallible();
 		loader.RegisterFunction(set);
 	}
 
+	static idx_t WriteZoneOffset(int64_t offset_msecs, char *data) {
+		const auto offset = offset_msecs / Interval::MSECS_PER_SEC / Interval::SECS_PER_MINUTE;
+		return Time::WriteUTCOffset(UnsafeNumericCast<int>(offset / Interval::MINS_PER_HOUR),
+		                            UnsafeNumericCast<int>(offset % Interval::MINS_PER_HOUR), data);
+	}
+
+	static bool TryFormatInZone(const ZoneLUT &lut, timestamp_tz_t input, char *data, idx_t &length) {
+		timestamp_t local;
+		if (!ICUZoneCasts::Try(lut, input, local)) {
+			return false;
+		}
+		length = TimestampToStringCast::Write(local, data);
+		length += WriteZoneOffset((local.value - input.value) / Interval::MICROS_PER_MSEC, data + length);
+		return true;
+	}
+
+	static bool TryFormatInZone(const ZoneLUT &lut, timestamp_tz_ns_t input, char *data, idx_t &length) {
+		timestamp_ns_t local;
+		if (!ICUZoneCasts::Try(lut, input, local)) {
+			return false;
+		}
+		length = TimestampToStringCast::Write(local, data);
+		length += WriteZoneOffset((local.value - input.value) / Interval::NANOS_PER_MSEC, data + length);
+		return true;
+	}
+
 	template <typename T>
-	static string_t CastOperation(Calendar *calendar, T input, Vector &result) {
+	static string_t CastOperation(const ZoneLUT *lut, Calendar *calendar, T input, Vector &result) {
 		// Infinity is always formatted the same way
 		if (!input.IsFinite()) {
 			return StringVector::AddString(result, Date::ToInfinity(input));
+		}
+		char text[TimestampToStringCast::MAX_LENGTH + Time::UTC_OFFSET_MAX_LENGTH];
+		idx_t text_length;
+		if (lut && TryFormatInZone(*lut, input, text, text_length)) {
+			return StringVector::AddString(result, text, text_length);
 		}
 
 		// decompose the timestamp
@@ -669,13 +722,9 @@ struct ICUStrftime : public ICUDateFunc {
 		char micro_buffer[9];
 		const auto time_len = TimeToStringCast::MicrosLength(ts_data.microsecond, micro_buffer, ts_data.nanosecond);
 
-		auto offset = ExtractField(calendar, CAL_ZONE_OFFSET) + ExtractField(calendar, CAL_DST_OFFSET);
-		offset /= Interval::MSECS_PER_SEC;
-		offset /= Interval::SECS_PER_MINUTE;
-		int hour_offset = offset / 60;
-		int minute_offset = offset % 60;
-		auto offset_str = Time::ToUTCOffset(hour_offset, minute_offset);
-		const auto offset_len = offset_str.size();
+		char offset_text[Time::UTC_OFFSET_MAX_LENGTH];
+		const auto offset_len = WriteZoneOffset(
+		    ExtractField(calendar, CAL_ZONE_OFFSET) + ExtractField(calendar, CAL_DST_OFFSET), offset_text);
 
 		const auto len = date_len + 1 + time_len + offset_len;
 		string_t target = StringVector::EmptyString(result, len);
@@ -688,7 +737,7 @@ struct ICUStrftime : public ICUDateFunc {
 		TimeToStringCast::Format(buffer, time_len, ts_data.hour, ts_data.minute, ts_data.second, 0, micro_buffer);
 		buffer += time_len;
 
-		memcpy(buffer, offset_str.c_str(), offset_len);
+		memcpy(buffer, offset_text, offset_len);
 		buffer += offset_len;
 
 		target.Finalize();
@@ -701,9 +750,10 @@ struct ICUStrftime : public ICUDateFunc {
 		auto &cast_data = parameters.cast_data->Cast<CastData>();
 		auto &info = cast_data.info->Cast<BindData>();
 		CalendarPtr calendar(info.calendar->Copy());
+		const auto lut = info.lut.get();
 
-		UnaryExecutor::Execute<T, string_t>(source, result, count,
-		                                    [&](T input) { return CastOperation<T>(calendar.get(), input, result); });
+		UnaryExecutor::Execute<T, string_t>(
+		    source, result, count, [&](T input) { return CastOperation<T>(lut, calendar.get(), input, result); });
 		return true;
 	}
 

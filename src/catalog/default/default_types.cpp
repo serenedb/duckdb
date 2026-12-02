@@ -103,6 +103,25 @@ void RegisterTimestampConstructors(TypeConstructorSet &set) {
 	set.AddFunction(TypeConstructor(std::move(signature), BindTimestampType));
 }
 
+LogicalType BindDefaultTimestampTzType(BindLogicalTypeInput &input) {
+	return LogicalType::TIMESTAMP_TZ;
+}
+
+LogicalType BindTimestampTzType(BindLogicalTypeInput &input) {
+	if (input.modifiers[0].GetValue().GetValue<uint8_t>() > 9) {
+		throw BinderException(input.GetLocation(0), "TIMESTAMP only supports until nano-second precision (9)");
+	}
+	return LogicalType::TIMESTAMP_TZ;
+}
+
+void RegisterTimestampTzConstructors(TypeConstructorSet &set) {
+	set.AddFunction(TypeConstructor(TypeConstructor::Signature(), BindDefaultTimestampTzType));
+
+	auto signature = TypeConstructor::Signature();
+	signature.AddParameter("precision", LogicalType::UTINYINT);
+	set.AddFunction(TypeConstructor(std::move(signature), BindTimestampTzType));
+}
+
 //----------------------------------------------------------------------------------------------------------------------
 // VARCHAR Type
 //----------------------------------------------------------------------------------------------------------------------

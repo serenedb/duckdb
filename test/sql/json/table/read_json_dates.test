@@ -380,7 +380,7 @@ copy (select '2026-01-01 12:00:00+05:00'::TIMESTAMPTZ as ts) to '{TEMP_DIR}/my_f
 query I
 select ts from '{TEMP_DIR}/my_file.json';
 ----
-2026-01-01 +00
+2026-01-01 00:00:00+00
 
 # issue #23152: COPY JSON dateformat/timestampformat should apply inside nested JSON values
 statement ok
@@ -551,3 +551,11 @@ statement error
 SELECT * FROM read_json('{DATA_DIR}/json/simple_timestamp.json', timestampformat='%Q')
 ----
 Unrecognized format for strftime/strptime: %Q
+
+statement ok
+COPY (SELECT '{"d": "2023-02-29"}' AS line) TO '{TEMP_DIR}/bad_iso_date.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT d FROM read_ndjson('{TEMP_DIR}/bad_iso_date.ndjson', columns := {d: 'DATE'}, dateformat := '%Y-%m-%d');
+----
+<REGEX>:.*2023-02-29.*

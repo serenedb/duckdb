@@ -15,20 +15,9 @@
 namespace duckdb {
 
 namespace {
-void AssignInvalidInputErrorOrThrow(const string &message, string *error_message) {
-	if (error_message) {
-		HandleCastError::AssignError(message, error_message);
-		return;
-	}
-	throw InvalidInputException(message);
-}
-
-void AssignOutOfRangeErrorOrThrow(const string &message, string *error_message) {
-	if (error_message) {
-		HandleCastError::AssignError(message, error_message);
-		return;
-	}
-	throw OutOfRangeException(message);
+void AssignFieldOverflowErrorOrThrow(std::string_view input, string *error_message) {
+	HandleCastError::AssignError(StringUtil::Format("interval field value out of range: \"%s\"", string(input)),
+	                             error_message, nullptr, QueryLocation(), "INTERVAL_FIELD_OVERFLOW");
 }
 } // namespace
 
@@ -38,29 +27,30 @@ bool Interval::FromString(const string &str, interval_t &result) {
 }
 
 template <class T>
-bool IntervalTryAddition(T &target, int64_t input, int64_t multiplier, string *error_message, double fraction = 0) {
+bool IntervalTryAddition(std::string_view input, T &target, int64_t value, int64_t multiplier, string *error_message,
+                         double fraction = 0) {
 	int64_t addition;
-	if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(input, multiplier, addition)) {
-		AssignOutOfRangeErrorOrThrow("interval value is out of range", error_message);
+	if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(value, multiplier, addition)) {
+		AssignFieldOverflowErrorOrThrow(input, error_message);
 		return false;
 	}
 	T addition_base;
 	if (!TryCast::Operation<int64_t, T>(addition, addition_base)) {
-		AssignInvalidInputErrorOrThrow(CastExceptionText<int64_t, T>(addition), error_message);
+		AssignFieldOverflowErrorOrThrow(input, error_message);
 		return false;
 	}
 	if (!TryAddOperator::Operation<T, T, T>(target, addition_base, target)) {
-		AssignOutOfRangeErrorOrThrow("interval value is out of range", error_message);
+		AssignFieldOverflowErrorOrThrow(input, error_message);
 		return false;
 	}
 	if (std::fabs(fraction) > 1e-10) {
 		addition = static_cast<int64_t>(round(fraction * static_cast<double>(multiplier)));
 		if (!TryCast::Operation<int64_t, T>(addition, addition_base)) {
-			AssignInvalidInputErrorOrThrow(CastExceptionText<int64_t, T>(addition), error_message);
+			AssignFieldOverflowErrorOrThrow(input, error_message);
 			return false;
 		}
 		if (!TryAddOperator::Operation<T, T, T>(target, addition_base, target)) {
-			AssignOutOfRangeErrorOrThrow("interval fraction is out of range", error_message);
+			AssignFieldOverflowErrorOrThrow(input, error_message);
 			return false;
 		}
 	}
@@ -68,6 +58,7 @@ bool IntervalTryAddition(T &target, int64_t input, int64_t multiplier, string *e
 }
 
 bool Interval::FromCString(const char *str, idx_t len, interval_t &result, string *error_message, bool strict) {
+	const std::string_view input(str, len);
 	idx_t pos = 0;
 	idx_t start_pos;
 	bool negative;
@@ -107,9 +98,8 @@ standard_interval:
 			// start parsing a positive number
 			negative = false;
 			goto interval_parse_number;
-		} else if (c == '-') {
-			// negative number
-			negative = true;
+		} else if (c == '-' || c == '+') {
+			negative = c == '-';
 			pos++;
 			goto interval_parse_number;
 		} else if (c == 'a' || c == 'A') {
@@ -141,7 +131,7 @@ interval_parse_number:
 		}
 		string_t nr_string(str + start_pos, UnsafeNumericCast<uint32_t>(pos - start_pos));
 		if (!TryCast::Operation<string_t, int64_t>(nr_string, number)) {
-			AssignInvalidInputErrorOrThrow(CastExceptionText<string_t, int64_t>(nr_string), error_message);
+			AssignFieldOverflowErrorOrThrow(input, error_message);
 			return false;
 		}
 		fraction = 0;
@@ -170,7 +160,7 @@ interval_parse_time : {
 	if (!Time::TryConvertInterval(str + start_pos, len - start_pos, pos, time)) {
 		return false;
 	}
-	if (!IntervalTryAddition<int64_t>(result.micros, negative ? -time.value : time.value, 1, error_message)) {
+	if (!IntervalTryAddition<int64_t>(input, result.micros, negative ? -time.value : time.value, 1, error_message)) {
 		return false;
 	}
 	found_any = true;
@@ -201,8 +191,8 @@ interval_parse_identifier:
 
 	// Special case SS[.FFFFFF] - implied SECONDS/MICROSECONDS
 	if (specifier_str.empty() && !found_any) {
-		if (!IntervalTryAddition<int64_t>(result.micros, number, MICROS_PER_SEC, error_message) ||
-		    !IntervalTryAddition<int64_t>(result.micros, 0, MICROS_PER_SEC, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, number, MICROS_PER_SEC, error_message) ||
+		    !IntervalTryAddition<int64_t>(input, result.micros, 0, MICROS_PER_SEC, error_message, fraction)) {
 			return false;
 		}
 		found_any = true;
@@ -226,97 +216,98 @@ interval_parse_identifier:
 	// add the specifier to the interval
 	switch (specifier) {
 	case DatePartSpecifier::MILLENNIUM:
-		if (!IntervalTryAddition<int32_t>(result.months, number, MONTHS_PER_MILLENIUM, error_message, fraction)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, number, MONTHS_PER_MILLENIUM, error_message,
+		                                  fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::CENTURY:
-		if (!IntervalTryAddition<int32_t>(result.months, number, MONTHS_PER_CENTURY, error_message, fraction)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, number, MONTHS_PER_CENTURY, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::DECADE:
-		if (!IntervalTryAddition<int32_t>(result.months, number, MONTHS_PER_DECADE, error_message, fraction)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, number, MONTHS_PER_DECADE, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::YEAR:
-		if (!IntervalTryAddition<int32_t>(result.months, number, MONTHS_PER_YEAR, error_message, fraction)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, number, MONTHS_PER_YEAR, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::QUARTER: {
-		if (!IntervalTryAddition<int32_t>(result.months, number, MONTHS_PER_QUARTER, error_message)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, number, MONTHS_PER_QUARTER, error_message)) {
 			return false;
 		}
 		// Reduce to fraction of a month
 		int32_t month = static_cast<int32_t>(fraction * MONTHS_PER_QUARTER);
-		if (!IntervalTryAddition<int32_t>(result.months, month, 1, error_message)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, month, 1, error_message)) {
 			return false;
 		}
 		fraction = fraction * MONTHS_PER_QUARTER - month;
-		if (!IntervalTryAddition<int32_t>(result.days, 0, DAYS_PER_MONTH, error_message, fraction)) {
+		if (!IntervalTryAddition<int32_t>(input, result.days, 0, DAYS_PER_MONTH, error_message, fraction)) {
 			return false;
 		}
 		break;
 	}
 	case DatePartSpecifier::MONTH: {
-		if (!IntervalTryAddition<int32_t>(result.months, number, 1, error_message)) {
+		if (!IntervalTryAddition<int32_t>(input, result.months, number, 1, error_message)) {
 			return false;
 		}
 		int32_t day = static_cast<int32_t>(fraction * DAYS_PER_MONTH);
-		if (!IntervalTryAddition<int32_t>(result.days, day, 1, error_message)) {
+		if (!IntervalTryAddition<int32_t>(input, result.days, day, 1, error_message)) {
 			return false;
 		}
 		fraction = fraction * DAYS_PER_MONTH - day;
-		if (!IntervalTryAddition<int64_t>(result.micros, 0, MICROS_PER_DAY, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, 0, MICROS_PER_DAY, error_message, fraction)) {
 			return false;
 		}
 		break;
 	}
 	case DatePartSpecifier::DAY:
-		if (!IntervalTryAddition<int32_t>(result.days, number, 1, error_message) ||
-		    !IntervalTryAddition<int64_t>(result.micros, 0, MICROS_PER_DAY, error_message, fraction)) {
+		if (!IntervalTryAddition<int32_t>(input, result.days, number, 1, error_message) ||
+		    !IntervalTryAddition<int64_t>(input, result.micros, 0, MICROS_PER_DAY, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::WEEK: {
-		if (!IntervalTryAddition<int32_t>(result.days, number, DAYS_PER_WEEK, error_message)) {
+		if (!IntervalTryAddition<int32_t>(input, result.days, number, DAYS_PER_WEEK, error_message)) {
 			return false;
 		}
 		// Reduce to fraction of a day
 		int32_t day = static_cast<int32_t>(fraction * DAYS_PER_WEEK);
-		if (!IntervalTryAddition<int32_t>(result.days, day, 1, error_message)) {
+		if (!IntervalTryAddition<int32_t>(input, result.days, day, 1, error_message)) {
 			return false;
 		}
 		fraction = fraction * DAYS_PER_WEEK - day;
-		if (!IntervalTryAddition<int64_t>(result.micros, 0, MICROS_PER_DAY, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, 0, MICROS_PER_DAY, error_message, fraction)) {
 			return false;
 		}
 		break;
 	}
 	case DatePartSpecifier::MICROSECONDS:
-		if (!IntervalTryAddition<int64_t>(result.micros, number, 1, error_message)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, number, 1, error_message)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::MILLISECONDS:
-		if (!IntervalTryAddition<int64_t>(result.micros, number, MICROS_PER_MSEC, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, number, MICROS_PER_MSEC, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::SECOND:
-		if (!IntervalTryAddition<int64_t>(result.micros, number, MICROS_PER_SEC, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, number, MICROS_PER_SEC, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::MINUTE:
-		if (!IntervalTryAddition<int64_t>(result.micros, number, MICROS_PER_MINUTE, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, number, MICROS_PER_MINUTE, error_message, fraction)) {
 			return false;
 		}
 		break;
 	case DatePartSpecifier::HOUR:
-		if (!IntervalTryAddition<int64_t>(result.micros, number, MICROS_PER_HOUR, error_message, fraction)) {
+		if (!IntervalTryAddition<int64_t>(input, result.micros, number, MICROS_PER_HOUR, error_message, fraction)) {
 			return false;
 		}
 		break;
@@ -354,7 +345,7 @@ interval_parse_ago:
 	// invert all the values
 	if (result.months == NumericLimits<int32_t>::Minimum() || result.days == NumericLimits<int32_t>::Minimum() ||
 	    result.micros == NumericLimits<int64_t>::Minimum()) {
-		AssignOutOfRangeErrorOrThrow("AGO interval value is out of range", error_message);
+		AssignFieldOverflowErrorOrThrow(input, error_message);
 		return false;
 	}
 
@@ -369,7 +360,98 @@ end_of_string:
 	}
 	return true;
 posix_interval:
-	return false;
+	// ISO 8601 duration: P[n]Y[n]M[n]W[n]D[T[n]H[n]M[n]S]
+	// M before T = months, M after T = minutes.
+	{
+		bool in_time_section = false;
+		bool parsed_any = false;
+		while (pos < len) {
+			char c = str[pos];
+			if (c == 'T' || c == 't') {
+				in_time_section = true;
+				pos++;
+				continue;
+			}
+			// parse a signed number (optionally with fractional part)
+			bool neg = false;
+			if (c == '-') {
+				neg = true;
+				pos++;
+			} else if (c == '+') {
+				pos++;
+			}
+			if (pos >= len || !StringUtil::CharacterIsDigit(str[pos])) {
+				return false;
+			}
+			int64_t num = 0;
+			while (pos < len && StringUtil::CharacterIsDigit(str[pos])) {
+				num = num * 10 + (str[pos] - '0');
+				pos++;
+			}
+			// fractional part (only meaningful for seconds, but we allow it everywhere)
+			int64_t frac_micros = 0;
+			if (pos < len && str[pos] == '.') {
+				pos++;
+				int32_t mult = 100000;
+				while (pos < len && StringUtil::CharacterIsDigit(str[pos])) {
+					if (mult > 0) {
+						frac_micros += int64_t(str[pos] - '0') * mult;
+						mult /= 10;
+					}
+					pos++;
+				}
+			}
+			if (neg) {
+				num = -num;
+				frac_micros = -frac_micros;
+			}
+			if (pos >= len) {
+				return false;
+			}
+			char designator = str[pos];
+			pos++;
+			switch (designator) {
+			case 'Y':
+			case 'y':
+				result.months += UnsafeNumericCast<int32_t>(num * Interval::MONTHS_PER_YEAR);
+				break;
+			case 'M':
+			case 'm':
+				if (in_time_section) {
+					result.micros += num * Interval::MICROS_PER_MINUTE + frac_micros * 60;
+				} else {
+					result.months += UnsafeNumericCast<int32_t>(num);
+				}
+				break;
+			case 'W':
+			case 'w':
+				result.days += UnsafeNumericCast<int32_t>(num * Interval::DAYS_PER_WEEK);
+				break;
+			case 'D':
+			case 'd':
+				result.days += UnsafeNumericCast<int32_t>(num);
+				break;
+			case 'H':
+			case 'h':
+				if (!in_time_section) {
+					return false;
+				}
+				result.micros += num * Interval::MICROS_PER_HOUR + frac_micros * 3600;
+				break;
+			case 'S':
+			case 's':
+				if (!in_time_section) {
+					return false;
+				}
+				result.micros += num * Interval::MICROS_PER_SEC + frac_micros;
+				break;
+			default:
+				return false;
+			}
+			parsed_any = true;
+		}
+		return parsed_any;
+	}
 }
 
 string Interval::ToString(const interval_t &interval) {

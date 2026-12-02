@@ -133,7 +133,7 @@ void Date::Convert(date_t d, int32_t &year, int32_t &month, int32_t &day) {
 	D_ASSERT(month > 0 && month <= 12);
 }
 
-bool Date::TryFromDate(int32_t year, int32_t month, int32_t day, date_t &result) {
+bool Date::TryFromDateSlow(int32_t year, int32_t month, int32_t day, date_t &result) {
 	int32_t n = 0;
 	if (!Date::IsValid(year, month, day)) {
 		return false;
@@ -187,6 +187,17 @@ bool Date::ParseDoubleDigit(const char *buf, idx_t len, idx_t &pos, int32_t &res
 	return false;
 }
 
+bool Date::IsSpecialText(const char *buf, idx_t len) {
+	idx_t pos = 0;
+	while (pos < len && StringUtil::CharacterIsSpace(buf[pos])) {
+		pos++;
+	}
+	if (pos < len && buf[pos] == '-') {
+		pos++;
+	}
+	return pos < len && StringUtil::CharacterIsAlpha(buf[pos]);
+}
+
 bool Date::TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const DateSpecial &s) {
 	auto p = pos;
 	auto special = s.str;
@@ -203,8 +214,31 @@ bool Date::TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const D
 	return true;
 }
 
-DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result, bool &special,
-                                    bool strict) {
+bool Date::TryParseEra(const char *buf, idx_t len, bool &bc) {
+	if (len < 2 || (len > 2 && StringUtil::CharacterIsAlpha(buf[2]))) {
+		return false;
+	}
+	const auto first = StringUtil::CharacterToLower(buf[0]);
+	const auto second = StringUtil::CharacterToLower(buf[1]);
+	bc = first == 'b' && second == 'c';
+	return bc || (first == 'a' && second == 'd');
+}
+
+bool Date::TryCutEra(const char *buf, idx_t &len, bool &bc) {
+	auto end = len;
+	while (end > 0 && StringUtil::CharacterIsSpace(buf[end - 1])) {
+		end--;
+	}
+	if (end < 3 || !StringUtil::CharacterIsSpace(buf[end - 3]) || !TryParseEra(buf + end - 2, 2, bc)) {
+		return false;
+	}
+	len = end - 3;
+	return true;
+}
+
+DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result, bool &special, bool strict,
+                                    bool canonical, bool bc) {
+	canonical = canonical || strict;
 	special = false;
 	pos = 0;
 	if (len == 0) {
@@ -257,55 +291,73 @@ DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date
 		year = (buf[pos] - '0') + year * 10;
 		year_length++;
 	}
-	if (year_length < 2 && strict) {
+	if (year_length < 2 && canonical) {
 		return DateCastResult::ERROR_INCORRECT_FORMAT;
 	}
 	if (yearneg) {
 		year = -year;
 	}
 
-	if (pos >= len) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
+	if (year_length == 8 && !yearneg && !canonical) {
+		day = year % 100;
+		month = year / 100 % 100;
+		year /= 10000;
+	} else {
+		if (pos >= len) {
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
+
+		// fetch the separator
+		sep = buf[pos++];
+		if (sep != ' ' && sep != '-' && sep != '/' && sep != '\\') {
+			// invalid separator
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
+
+		// parse the month
+		if (!Date::ParseDoubleDigit(buf, len, pos, month)) {
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
+
+		if (pos >= len) {
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
+
+		if (buf[pos++] != sep) {
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
+
+		if (pos >= len) {
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
+
+		// now parse the day
+		if (!Date::ParseDoubleDigit(buf, len, pos, day)) {
+			return DateCastResult::ERROR_INCORRECT_FORMAT;
+		}
 	}
 
-	// fetch the separator
-	sep = buf[pos++];
-	if (sep != ' ' && sep != '-' && sep != '/' && sep != '\\') {
-		// invalid separator
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-
-	// parse the month
-	if (!Date::ParseDoubleDigit(buf, len, pos, month)) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-
-	if (pos >= len) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-
-	if (buf[pos++] != sep) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-
-	if (pos >= len) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-
-	// now parse the day
-	if (!Date::ParseDoubleDigit(buf, len, pos, day)) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-
-	// check for an optional trailing " (BC)""
+	// check for an optional trailing " (BC)", or a " BC" or " AD"
+	bool era = false;
+	bool era_bc = false;
 	if (len - pos >= 5 && StringUtil::CharacterIsSpace(buf[pos]) && buf[pos + 1] == '(' &&
 	    StringUtil::CharacterToLower(buf[pos + 2]) == 'b' && StringUtil::CharacterToLower(buf[pos + 3]) == 'c' &&
 	    buf[pos + 4] == ')') {
+		era = era_bc = true;
+		pos += 5;
+	} else if (len - pos >= 3 && StringUtil::CharacterIsSpace(buf[pos]) &&
+	           TryParseEra(buf + pos + 1, len - pos - 1, era_bc)) {
+		era = true;
+		pos += 3;
+	}
+	if (era && bc) {
+		return DateCastResult::ERROR_INCORRECT_FORMAT;
+	}
+	if (era_bc || bc) {
 		if (yearneg || year == 0) {
 			return DateCastResult::ERROR_INCORRECT_FORMAT;
 		}
 		year = -year + 1;
-		pos += 5;
 	}
 
 	// in strict mode, check remaining string for non-space characters
@@ -366,20 +418,8 @@ date_t Date::FromString(const string &str, bool strict) {
 }
 
 string Date::ToString(date_t date) {
-	// PG displays temporal infinities in lowercase,
-	// but numerics in Titlecase.
-	if (!date.IsFinite()) {
-		return ToInfinity(date);
-	}
-	int32_t date_units[3];
-	idx_t year_length;
-	bool add_bc;
-	Date::Convert(date, date_units[0], date_units[1], date_units[2]);
-
-	auto length = DateToStringCast::Length(date_units, year_length, add_bc);
-	auto buffer = make_unsafe_uniq_array_uninitialized<char>(length);
-	DateToStringCast::Format(buffer.get(), date_units, year_length, add_bc);
-	return string(buffer.get(), length);
+	char buffer[DateToStringCast::MAX_LENGTH];
+	return string(buffer, DateToStringCast::Write(date, buffer));
 }
 
 string Date::Format(int32_t year, int32_t month, int32_t day) {

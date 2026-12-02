@@ -1867,13 +1867,16 @@ bool TryCastToGeometry::Operation(string_t input, string_t &result, Vector &resu
 static DateCastResult TryConvertDateCast(string_t input, date_t &result, bool strict) {
 	idx_t pos = 0;
 	bool special = false;
-	auto date_result = Date::TryConvertDate(input.GetData(), input.GetSize(), pos, result, special, strict);
+	auto len = input.GetSize();
+	bool bc = false;
+	Date::TryCutEra(input.GetData(), len, bc);
+	auto date_result = Date::TryConvertDate(input.GetData(), len, pos, result, special, strict, false, bc);
 	auto timestamp_suffix_pos = pos;
 	if (date_result == DateCastResult::SUCCESS) {
-		while (pos < input.GetSize() && StringUtil::CharacterIsSpace(input.GetData()[pos])) {
+		while (pos < len && StringUtil::CharacterIsSpace(input.GetData()[pos])) {
 			pos++;
 		}
-		if (pos == input.GetSize()) {
+		if (pos == len) {
 			return date_result;
 		}
 	}
@@ -2026,7 +2029,8 @@ dtime_tz_t Cast::Operation(string_t input) {
 //===--------------------------------------------------------------------===//
 template <>
 bool TryCastErrorMessage::Operation(string_t input, timestamp_t &result, CastParameters &parameters) {
-	switch (Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false)) {
+	switch (
+	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, nullptr, parameters.strict)) {
 	case TimestampCastResult::SUCCESS:
 	case TimestampCastResult::STRICT_UTC:
 		return true;
@@ -2046,7 +2050,7 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_t &result, CastPar
 template <>
 bool TryCastErrorMessage::Operation(string_t input, timestamp_tz_t &result, CastParameters &parameters) {
 	timestamp_t us;
-	switch (Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), us, true)) {
+	switch (Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), us, true, nullptr, parameters.strict)) {
 	case TimestampCastResult::SUCCESS:
 	case TimestampCastResult::STRICT_UTC:
 		return TryCastTimestampBase<timestamp_t, timestamp_tz_t>(us, result, true);
@@ -2067,7 +2071,7 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_tz_t &result, Cast
 template <>
 bool TryCastErrorMessage::Operation(string_t input, timestamp_tz_ns_t &result, CastParameters &parameters) {
 	timestamp_ns_t ns;
-	switch (Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), ns, true)) {
+	switch (Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), ns, true, parameters.strict)) {
 	case TimestampCastResult::SUCCESS:
 	case TimestampCastResult::STRICT_UTC:
 		return TryCastTimestampBase<timestamp_ns_t, timestamp_tz_ns_t>(ns, result, true);
@@ -2084,29 +2088,33 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_tz_ns_t &result, C
 	return false;
 }
 
+static bool TimestampParsed(TimestampCastResult result) {
+	return result == TimestampCastResult::SUCCESS || result == TimestampCastResult::STRICT_UTC;
+}
+
 template <>
 bool TryCast::Operation(string_t input, timestamp_t &result, bool strict) {
-	return Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false) ==
-	       TimestampCastResult::SUCCESS;
+	return TimestampParsed(
+	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, nullptr, strict));
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_ns_t &result, bool strict) {
-	return Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false) ==
-	       TimestampCastResult::SUCCESS;
+	return TimestampParsed(Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, strict));
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_tz_t &result, bool strict) {
 	timestamp_t us;
-	return Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), us, true) == TimestampCastResult::SUCCESS &&
+	return TimestampParsed(
+	           Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), us, true, nullptr, strict)) &&
 	       TryCastTimestampBase<timestamp_t, timestamp_tz_t>(us, result, strict);
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_tz_ns_t &result, bool strict) {
 	timestamp_ns_t ns;
-	return Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), ns, true) == TimestampCastResult::SUCCESS &&
+	return TimestampParsed(Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), ns, true, strict)) &&
 	       TryCastTimestampBase<timestamp_ns_t, timestamp_tz_ns_t>(ns, result, strict);
 }
 
@@ -3338,6 +3346,89 @@ template <>
 bool TryCastFromDecimal::Operation(hugeint_t input, double &result, CastParameters &parameters, uint8_t width,
                                    uint8_t scale) {
 	return TryCastDecimalToFloatingPoint<hugeint_t, double>(input, result, width, scale);
+}
+
+template <>
+bool TryCast::Operation(dtime_ns_t input, dtime_tz_t &result, bool strict) {
+	dtime_t micros;
+	return TryCast::Operation(input, micros, strict) && TryCast::Operation(micros, result, strict);
+}
+
+template <>
+bool TryCast::Operation(dtime_t input, interval_t &result, bool strict) {
+	result.months = 0;
+	result.days = 0;
+	result.micros = input.value;
+	return true;
+}
+
+template <>
+bool TryCast::Operation(dtime_tz_t input, dtime_ns_t &result, bool strict) {
+	return TryCast::Operation(input.time(), result, strict);
+}
+
+template <>
+bool TryCast::Operation(interval_t input, dtime_t &result, bool strict) {
+	// The fractional-day portion; months/days are ignored and negatives wrap
+	// forward (PG semantics: '-2 hours' becomes '22:00:00').
+	auto micros = input.micros % Interval::MICROS_PER_DAY;
+	if (micros < 0) {
+		micros += Interval::MICROS_PER_DAY;
+	}
+	result = dtime_t(micros);
+	return true;
+}
+
+template <>
+bool TryCast::Operation(timestamp_ms_t input, dtime_ns_t &result, bool strict) {
+	if (!input.IsFinite()) {
+		return false;
+	}
+	return TryCast::Operation(Cast::Operation<timestamp_ms_t, dtime_t>(input), result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_ms_t input, dtime_tz_t &result, bool strict) {
+	timestamp_t micros;
+	return TryCast::Operation(input, micros, strict) && TryCast::Operation(micros, result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_ns_t input, dtime_tz_t &result, bool strict) {
+	timestamp_t micros;
+	return TryCast::Operation(input, micros, strict) && TryCast::Operation(micros, result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_ns_t input, timestamp_sec_t &result, bool strict) {
+	return TryCastTimestampBase<timestamp_ns_t, timestamp_sec_t>(input, result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_sec_t input, dtime_ns_t &result, bool strict) {
+	if (!input.IsFinite()) {
+		return false;
+	}
+	return TryCast::Operation(Cast::Operation<timestamp_sec_t, dtime_t>(input), result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_sec_t input, dtime_tz_t &result, bool strict) {
+	timestamp_t micros;
+	return TryCast::Operation(input, micros, strict) && TryCast::Operation(micros, result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_t input, dtime_ns_t &result, bool strict) {
+	if (!input.IsFinite()) {
+		return false;
+	}
+	return TryCast::Operation(Cast::Operation<timestamp_t, dtime_t>(input), result, strict);
+}
+
+template <>
+bool TryCast::Operation(timestamp_tz_t input, timestamp_tz_ns_t &result, bool strict) {
+	return TryCastTimestampBase<timestamp_tz_t, timestamp_tz_ns_t>(input, result, strict);
 }
 
 } // namespace duckdb

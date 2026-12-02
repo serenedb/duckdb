@@ -116,6 +116,7 @@ struct CastStatisticsInput {
 
 	//! Replace the execution function while preserving the callback for later propagation passes
 	DUCKDB_API void SetFunction(cast_function_t new_function);
+	DUCKDB_API optional_ptr<BoundCastData> CastData() const;
 
 	const LogicalType &source_type;
 	const LogicalType &target_type;
@@ -135,6 +136,8 @@ struct BoundCastInfo {
 	BoundCastInfo( // NOLINT: allow explicit cast from cast_function_t
 	    cast_function_t function, unique_ptr<BoundCastData> cast_data = nullptr,
 	    init_cast_local_state_t init_local_state = nullptr);
+
+	bucket_rewrite_t bucket_rewrite = nullptr;
 
 	bool Cast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) const {
 		auto all_ok = function(source, result, count, parameters);
