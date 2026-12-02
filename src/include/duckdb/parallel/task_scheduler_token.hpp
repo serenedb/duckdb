@@ -22,7 +22,7 @@ struct ProducerToken;
 struct SchedulerAccountTasks;
 struct SchedulerProducerTasks;
 
-enum class SchedulerClass : uint8_t { FOREGROUND, BACKGROUND };
+enum class SchedulerClass : uint8_t { FOREGROUND, BACKGROUND, DRIVER };
 
 class SchedulerAccount : public enable_shared_from_this<SchedulerAccount> {
 public:

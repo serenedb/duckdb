@@ -291,7 +291,8 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 		physical_plan = &plan;
 
 		this->profiler = ClientData::Get(context).profiler;
-		this->producer = scheduler.CreateProducer(context.GetSchedulerAccount());
+		this->producer = scheduler.CreateProducer(driver_only ? scheduler.CreateAccount(SchedulerClass::DRIVER)
+		                                                      : context.GetSchedulerAccount());
 
 		auto verify_progress = Settings::Get<DebugVerifyProgressSetting>(context);
 		if (verify_progress != DebugProgressVerification::NONE) {
@@ -631,6 +632,9 @@ QueryResultState Executor::IdleState(std::function<void()> on_reschedule_arg) {
 			// around instead of parking past it.
 			return QueryResultState::NOT_READY;
 		}
+	}
+	if (driver_only && TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) != 0) {
+		return QueryResultState::NOT_READY;
 	}
 	if (to_be_rescheduled_tasks.empty()) {
 		if (completed_pipelines >= total_pipelines || HasError()) {

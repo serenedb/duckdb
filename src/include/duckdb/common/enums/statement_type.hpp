@@ -138,6 +138,7 @@ struct StatementProperties {
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
 	bool executes_prepared_statement = false;
+	bool parallel_unsafe = false;
 	idx_t binding_generation = 0;
 	vector<FileGrant> file_grants;
 	vector<string> storage_locations;
