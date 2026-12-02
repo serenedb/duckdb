@@ -1532,19 +1532,21 @@ const StringUtil::EnumStringLiteral *GetCompressionTypeValues() {
 		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DELTA_LZ4), "DELTA_LZ4" },
 		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_RLE_LZ4), "RLE_LZ4" },
 		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_DELTA_ZSTD), "DELTA_ZSTD" },
-		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_RLE_ZSTD), "RLE_ZSTD" }
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_COL_RLE_ZSTD), "RLE_ZSTD" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_BEST_SPEED), "BEST_SPEED" },
+		{ static_cast<uint32_t>(CompressionType::COMPRESSION_BEST_SIZE), "BEST_SIZE" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<CompressionType>(CompressionType value) {
-	return StringUtil::EnumToString(GetCompressionTypeValues(), 33, "CompressionType", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetCompressionTypeValues(), 35, "CompressionType", static_cast<uint32_t>(value));
 }
 
 template<>
 CompressionType EnumUtil::FromString<CompressionType>(std::string_view value) {
-	return static_cast<CompressionType>(StringUtil::StringToEnum(GetCompressionTypeValues(), 33, "CompressionType", value));
+	return static_cast<CompressionType>(StringUtil::StringToEnum(GetCompressionTypeValues(), 35, "CompressionType", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCompressionValidityValues() {
