@@ -102,8 +102,8 @@ public:
 	void Prefetch(Context &context, vector<shared_ptr<BlockHandle>> &handles) override {
 		return Inner().Prefetch(context, handles);
 	}
-	void Unpin(shared_ptr<BlockHandle> &handle) override {
-		return Inner().Unpin(handle);
+	void Unpin(BlockMemory &memory) override {
+		return Inner().Unpin(memory);
 	}
 
 	idx_t GetUsedMemory() const override {
@@ -174,7 +174,7 @@ public:
 	vector<TemporaryFileInformation> GetTemporaryFiles() override {
 		return Inner().GetTemporaryFiles();
 	}
-	const string &GetTemporaryDirectory() const override {
+	string GetTemporaryDirectory() const override {
 		return Inner().GetTemporaryDirectory();
 	}
 	void SetTemporaryDirectory(const string &new_dir) override {
@@ -204,14 +204,28 @@ public:
 		return Inner().GetTemporaryMemoryManager();
 	}
 
-	void PurgeQueue(const BlockHandle &handle) override {
-		return Inner().PurgeQueue(handle);
+	shared_ptr<BlockHandle> RegisterUnloadedMemory(idx_t block_size, DestroyBufferUpon destroy_buffer_upon,
+	                                               const BlockCopyName &copy_name) override {
+		return Inner().RegisterUnloadedMemory(block_size, destroy_buffer_upon, copy_name);
 	}
-	void AddToEvictionQueue(shared_ptr<BlockHandle> &handle) override {
-		return Inner().AddToEvictionQueue(handle);
+	BufferHandle LoadClaimed(Context &context, shared_ptr<BlockHandle> &handle) override {
+		return Inner().LoadClaimed(context, handle);
+	}
+	BlockLoad PrepareLoad(BlockMemory &memory, idx_t block_size) override {
+		return Inner().PrepareLoad(memory, block_size);
+	}
+	BufferHandle CompleteLoad(BlockMemory &memory, BlockLoad load) override {
+		return Inner().CompleteLoad(memory, std::move(load));
+	}
+	void Discard(BlockMemory &memory) override {
+		return Inner().Discard(memory);
 	}
 	void WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) override {
 		return Inner().WriteTemporaryBuffer(context, tag, block_id, buffer);
+	}
+	bool TryWriteTemporaryCopy(Context &context, MemoryTag tag, block_id_t block_id, const BlockCopyName &copy_name,
+	                           FileBuffer &buffer) override {
+		return Inner().TryWriteTemporaryCopy(context, tag, block_id, copy_name, buffer);
 	}
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer) override {

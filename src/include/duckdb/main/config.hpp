@@ -107,6 +107,9 @@ struct DBConfigOptions {
 #endif
 	//! The maximum size of the 'temp_directory' folder when set (in bytes). Default: 90% of available disk space.
 	idx_t maximum_swap_space = DConstants::INVALID_INDEX;
+	//! The disk space copies of evicted external file cache blocks may take (in bytes). Default: all of the swap space.
+	idx_t external_file_cache_spill_size = DConstants::INVALID_INDEX;
+	idx_t external_file_cache_min_memory = DConstants::INVALID_INDEX;
 	//! HTTP client limit derived from thread counts unless configured
 	idx_t http_client_pool_capacity = DConstants::INVALID_INDEX;
 	//! Whether or not to create and use a temporary directory to store intermediates that do not fit in memory

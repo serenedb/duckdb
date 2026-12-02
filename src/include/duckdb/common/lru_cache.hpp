@@ -10,6 +10,7 @@
 
 #include <functional>
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/list.hpp"
@@ -74,7 +75,7 @@ public:
 		new_entry.payload_weight = payload_weight;
 
 		entry_map.emplace(std::cref(lru_list.front()), std::move(new_entry));
-		current_total_weight += payload_weight;
+		StoreRacy(current_total_weight, current_total_weight + payload_weight);
 	}
 
 	// Delete the entry with key `key`.
@@ -106,7 +107,7 @@ public:
 	void Clear() {
 		entry_map.clear();
 		lru_list.clear();
-		current_total_weight = 0;
+		StoreRacy(current_total_weight, idx_t(0));
 	}
 
 	//! Evict the least recently used entry. Return false if the cache is empty.
@@ -131,11 +132,22 @@ public:
 		return initial_weight - current_total_weight;
 	}
 
+	void SetCapacity(idx_t new_max_total_weight) {
+		StoreRacy(max_total_weight, new_max_total_weight);
+		EvictIfNeeded(0);
+	}
+
 	idx_t Capacity() const {
 		return max_total_weight;
 	}
 	idx_t CurrentTotalWeight() const {
 		return current_total_weight;
+	}
+	idx_t CapacityRacy() const {
+		return LoadRacy(max_total_weight);
+	}
+	idx_t CurrentTotalWeightRacy() const {
+		return LoadRacy(current_total_weight);
 	}
 	size_t Size() const {
 		return entry_map.size();
@@ -188,7 +200,7 @@ private:
 
 	void DeleteImpl(typename EntryMap::iterator iter) {
 		auto lru_iterator = iter->second.lru_iterator;
-		current_total_weight -= iter->second.payload_weight;
+		StoreRacy(current_total_weight, current_total_weight - iter->second.payload_weight);
 		entry_map.erase(iter);
 		lru_list.erase(lru_iterator);
 	}
@@ -206,7 +218,7 @@ private:
 		}
 	}
 
-	const idx_t max_total_weight;
+	idx_t max_total_weight;
 	idx_t current_total_weight;
 	EntryMap entry_map;
 	list<Key> lru_list;

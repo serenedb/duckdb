@@ -173,7 +173,7 @@ static bool ShouldReadChunkWhole(CachingFileHandle &handle, idx_t chunk_start, i
 	}
 	bool all_cached = true;
 	for (auto &range : ranges) {
-		if (!handle.IsCached(range.offset, range.length)) {
+		if (!handle.IsCached(range.offset, range.size)) {
 			all_cached = false;
 			break;
 		}
@@ -238,7 +238,7 @@ void ColumnReader::RegisterPrefetch(ThriftFileTransport &transport, bool allow_m
 	}
 	prefetch_offset = first_page_offset;
 	for (auto &range : ranges) {
-		transport.RegisterPrefetch(range.offset, range.length, allow_merge);
+		transport.RegisterPrefetch(range.offset, range.size, allow_merge);
 	}
 }
 
@@ -558,6 +558,18 @@ void ColumnReader::ReadData(const data_ptr_t buffer, const uint32_t buffer_size,
 	}
 }
 
+const_data_ptr_t ColumnReader::BorrowData(uint32_t size) {
+	if (reader.parquet_options.encryption_config) {
+		return nullptr;
+	}
+	auto &trans = reinterpret_cast<ThriftFileTransport &>(*protocol->getTransport());
+	const auto data = trans.Borrow(size);
+	if (data) {
+		trans.consume(size);
+	}
+	return data;
+}
+
 void ColumnReader::PrepareRead(optional_ptr<const TableFilter> filter, optional_ptr<TableFilterState> filter_state,
                                idx_t rows_to_skip) {
 	encoding = ColumnEncoding::INVALID;
@@ -693,9 +705,13 @@ void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 
 	// only the values are compressed, and an encrypted page body is a single module, so the body is read at once
 	ResizeableBuffer page_buffer;
-	page_buffer.Resize(GetAllocator(), page_body_size + 1);
-	ReadData(page_buffer.GetCurrentLoc(), page_body_size, page_hdr.type);
-	memcpy(block->GetCurrentLoc(), page_buffer.GetCurrentLoc(), uncompressed_bytes);
+	auto page_body = BorrowData(page_body_size);
+	if (!page_body) {
+		page_buffer.Resize(GetAllocator(), page_body_size + 1);
+		ReadData(page_buffer.GetCurrentLoc(), page_body_size, page_hdr.type);
+		page_body = page_buffer.GetCurrentLoc();
+	}
+	memcpy(block->GetCurrentLoc(), page_body, uncompressed_bytes);
 
 	auto compressed_bytes = page_body_size - uncompressed_bytes;
 
@@ -709,7 +725,7 @@ void ColumnReader::PreparePageV2(PageHeader &page_hdr) {
 	}
 
 	if (compressed_bytes > 0) {
-		DecompressInternal(chunk->meta_data.codec, page_buffer.GetCurrentLoc() + uncompressed_bytes, compressed_bytes,
+		DecompressInternal(chunk->meta_data.codec, page_body + uncompressed_bytes, compressed_bytes,
 		                   block->GetCurrentLoc() + uncompressed_bytes,
 		                   page_hdr.uncompressed_page_size - uncompressed_bytes);
 	}
@@ -775,11 +791,14 @@ void ColumnReader::PreparePage(PageHeader &page_hdr) {
 	}
 
 	ResizeableBuffer compressed_buffer;
-	compressed_buffer.Resize(GetAllocator(), compressed_page_size + 1);
-	ReadData(compressed_buffer.GetCurrentLoc(), compressed_page_size, page_hdr.type);
-
-	DecompressInternal(chunk->meta_data.codec, compressed_buffer.GetCurrentLoc(), compressed_page_size,
-	                   block->GetCurrentLoc(), page_hdr.uncompressed_page_size);
+	auto compressed = BorrowData(compressed_page_size);
+	if (!compressed) {
+		compressed_buffer.Resize(GetAllocator(), compressed_page_size + 1);
+		ReadData(compressed_buffer.GetCurrentLoc(), compressed_page_size, page_hdr.type);
+		compressed = compressed_buffer.GetCurrentLoc();
+	}
+	DecompressInternal(chunk->meta_data.codec, compressed, compressed_page_size, block->GetCurrentLoc(),
+	                   page_hdr.uncompressed_page_size);
 }
 
 static bool TryDecompressLZ4Hadoop(const_data_ptr_t src, idx_t src_size, data_ptr_t dst, idx_t dst_size) {
