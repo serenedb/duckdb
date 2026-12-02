@@ -9,6 +9,8 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 
+#include <algorithm>
+
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -329,6 +331,69 @@ void ColumnDataCollectionSegment::InitializeChunkState(idx_t chunk_index, ChunkM
 	allocator->InitializeChunkState(state, chunk);
 }
 
+void ColumnDataCollectionSegment::CollectBlocks(const LogicalType &type, VectorDataIndex vector_index,
+                                                vector<uint32_t> &blocks) {
+	auto &head = GetVectorData(vector_index);
+	if (head.count == 0) {
+		return;
+	}
+	if (head.representation == ColumnDataRepresentation::CONSTANT) {
+		if (head.constant.heap_index.IsValid()) {
+			blocks.push_back(GetVectorData(head.constant.heap_index).block_id);
+		}
+		return;
+	}
+	if (head.representation == ColumnDataRepresentation::DICTIONARY) {
+		auto &dictionary_blocks = dictionaries[head.dictionary_slot].block_ids;
+		blocks.push_back(head.block_id);
+		blocks.insert(blocks.end(), dictionary_blocks.begin(), dictionary_blocks.end());
+		return;
+	}
+	for (auto index = vector_index; index.IsValid(); index = GetVectorData(index).next_data) {
+		auto &vdata = GetVectorData(index);
+		if (vdata.is_allocated) {
+			blocks.push_back(vdata.block_id);
+		}
+		for (auto &swizzle : vdata.swizzle_data) {
+			blocks.push_back(GetVectorData(swizzle.child_index).block_id);
+		}
+	}
+	switch (type.InternalType()) {
+	case PhysicalType::LIST:
+		CollectBlocks(ListType::GetChildType(type), GetChildIndex(head.child_index), blocks);
+		break;
+	case PhysicalType::ARRAY:
+		CollectBlocks(ArrayType::GetChildType(type), GetChildIndex(head.child_index), blocks);
+		break;
+	case PhysicalType::STRUCT: {
+		auto &children = StructType::GetChildTypes(type);
+		for (idx_t child = 0; child < children.size(); child++) {
+			CollectBlocks(children[child].second, GetChildIndex(head.child_index, child), blocks);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void ColumnDataCollectionSegment::InitializeChunkState(idx_t chunk_index, ChunkManagementState &state,
+                                                       const vector<column_t> &column_ids) {
+	auto &chunk = chunk_data[chunk_index];
+	if (column_ids.size() == types.size() || allocator->GetType() == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
+		allocator->InitializeChunkState(state, chunk);
+		return;
+	}
+	auto &needed = state.needed;
+	needed.clear();
+	for (const auto column : column_ids) {
+		CollectBlocks(types[column], chunk.vector_data[column], needed);
+	}
+	std::sort(needed.begin(), needed.end());
+	needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
+	allocator->InitializeChunkState(state, needed);
+}
+
 VectorDataIndex ColumnDataCollectionSegment::GetChildIndex(VectorChildIndex index, idx_t child_entry) {
 	D_ASSERT(index.IsValid());
 	D_ASSERT(index.index + child_entry < child_indices.size());
@@ -598,7 +663,7 @@ void ColumnDataCollectionSegment::ReadChunk(idx_t chunk_index, ChunkManagementSt
 	D_ASSERT(chunk.ColumnCount() == column_ids.size());
 	D_ASSERT(state.properties != ColumnDataScanProperties::INVALID);
 	chunk.Reset();
-	InitializeChunkState(chunk_index, state);
+	InitializeChunkState(chunk_index, state, column_ids);
 	auto &chunk_meta = chunk_data[chunk_index];
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		auto vector_idx = column_ids[i];

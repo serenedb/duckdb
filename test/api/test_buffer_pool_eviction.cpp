@@ -3,8 +3,6 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
-#include "duckdb/main/config.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
@@ -272,14 +270,6 @@ TEST_CASE("Test buffer pool eviction: failed to allocate space if every page and
 
 namespace {
 
-idx_t SumDeadNodes(const vector<EvictionQueueInformation> &info) {
-	idx_t total = 0;
-	for (const auto &q : info) {
-		total += q.dead_nodes;
-	}
-	return total;
-}
-
 idx_t SumApproxSize(const vector<EvictionQueueInformation> &info) {
 	idx_t total = 0;
 	for (const auto &q : info) {
@@ -288,32 +278,36 @@ idx_t SumApproxSize(const vector<EvictionQueueInformation> &info) {
 	return total;
 }
 
+idx_t SumInsertions(const vector<EvictionQueueInformation> &info) {
+	idx_t total = 0;
+	for (const auto &q : info) {
+		total += q.total_insertions;
+	}
+	return total;
+}
+
 } // namespace
 
-TEST_CASE("Hash buffers reuse live eviction entries without changing tracked or storage-page recency",
-          "[storage][buffer_pool]") {
+TEST_CASE("Repinned buffers keep their one entry in the eviction queue", "[storage][buffer_pool]") {
 	const auto tag = GENERATE(MemoryTag::HASH_TABLE, MemoryTag::EXTENSION);
-	const auto track_timestamps = GENERATE(false, true);
-	DBConfig config;
-	config.SetOption(BufferManagerTrackEvictionTimestampsSetting::SettingIndex, Value::BOOLEAN(track_timestamps));
-	DuckDB db(nullptr, &config);
+	DuckDB db;
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &pool = manager.GetBufferPool();
+	const auto queued = SumApproxSize(pool.GetEvictionQueueInfo());
+	const auto inserted = SumInsertions(pool.GetEvictionQueueInfo());
 	auto pin = manager.Allocate(tag, manager.GetBlockSize(), true);
 	auto block = pin.GetBlockHandle();
 	pin.Destroy();
-	const auto sequence = block->GetMemory().GetEvictionSequenceNumber();
 	for (idx_t i = 0; i < 100; i++) {
 		auto repinned = manager.Pin(block);
 	}
-	const auto final_sequence = block->GetMemory().GetEvictionSequenceNumber();
-	REQUIRE(final_sequence == sequence + ((!track_timestamps && tag == MemoryTag::HASH_TABLE) ? 0 : 100));
-	const auto dead_before = SumDeadNodes(pool.GetEvictionQueueInfo());
+	REQUIRE(SumApproxSize(pool.GetEvictionQueueInfo()) == queued + 1);
+	REQUIRE(SumInsertions(pool.GetEvictionQueueInfo()) == inserted + 1);
 	block.reset();
-	REQUIRE(SumDeadNodes(pool.GetEvictionQueueInfo()) == dead_before + 1);
+	REQUIRE(SumApproxSize(pool.GetEvictionQueueInfo()) == queued);
 }
 
-TEST_CASE("Hash buffer eviction entries survive reuse and queue purging", "[storage][buffer_pool]") {
+TEST_CASE("Hash buffers stay evictable through reuse and the churn of other buffers", "[storage][buffer_pool]") {
 	DuckDB db;
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &pool = manager.GetBufferPool();
@@ -322,25 +316,19 @@ TEST_CASE("Hash buffer eviction entries survive reuse and queue purging", "[stor
 	auto pin = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
 	auto block = pin.GetBlockHandle();
 	pin.Destroy();
-	const auto sequence = block->GetMemory().GetEvictionSequenceNumber();
 	for (idx_t i = 0; i < 100; i++) {
 		auto repinned = manager.Pin(block);
 	}
-	REQUIRE(block->GetMemory().GetEvictionSequenceNumber() == sequence);
 	pin = manager.Pin(block);
-	// Exceed the 32768-entry purge threshold while keeping this live entry pinned.
 	for (idx_t i = 0; i < 40000; i++) {
 		auto transient = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
 	}
-	const auto info = pool.GetEvictionQueueInfo();
-	REQUIRE(SumApproxSize(info) < 40000);
-	REQUIRE(SumDeadNodes(info) < SumApproxSize(info));
 	pin.Destroy();
 	pool.SetLimit(db.instance->GetContext(), initial_memory, EXCEPTION_POSTSCRIPT);
 	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
 }
 
-TEST_CASE("Hash buffer unpin restores an entry consumed while pinned", "[storage][buffer_pool]") {
+TEST_CASE("A hash buffer that eviction passed while it was pinned is evicted once unpinned", "[storage][buffer_pool]") {
 	DuckDB db;
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto &pool = manager.GetBufferPool();
@@ -354,15 +342,8 @@ TEST_CASE("Hash buffer unpin restores an entry consumed while pinned", "[storage
 	pin = manager.Pin(block);
 	REQUIRE_THROWS_WITH(manager.Allocate(MemoryTag::HASH_TABLE, size, true),
 	                    Catch::Matchers::Contains("could not allocate block"));
-	{
-		auto lock = block->GetMemory().GetLock();
-		REQUIRE_FALSE(block->GetMemory().HasLiveQueueEntry(lock));
-	}
+	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
 	pin.Destroy();
-	{
-		auto lock = block->GetMemory().GetLock();
-		REQUIRE(block->GetMemory().HasLiveQueueEntry(lock));
-	}
 	auto replacement = manager.Allocate(MemoryTag::HASH_TABLE, size, true);
 	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
 }
@@ -383,10 +364,7 @@ TEST_CASE("Hash buffer eviction can retry a failed spill without another unpin",
 		auto repinned = manager.Pin(block);
 	}
 	REQUIRE_THROWS(pool.SetLimit(db.instance->GetContext(), initial_memory, EXCEPTION_POSTSCRIPT));
-	{
-		auto lock = block->GetMemory().GetLock();
-		REQUIRE(block->GetMemory().HasLiveQueueEntry(lock));
-	}
+	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
 	manager.SetSwapLimit(32 * 1024 * 1024);
 	pool.SetLimit(db.instance->GetContext(), initial_memory, EXCEPTION_POSTSCRIPT);
 	REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
@@ -400,13 +378,40 @@ TEST_CASE("Hash buffer eviction can retry a failed spill without another unpin",
 	REQUIRE(mismatches == 0);
 }
 
-// Regression test for eviction-queue dead-node accounting.
-//
-// Only blocks with a live queue entry (has_queue_entry == true) should increment dead_nodes on
-// destruction. Blocks that were evicted via IterateUnloadableBlocks had their live entry consumed
-// (has_queue_entry cleared) — they must NOT inflate the counter.
-TEST_CASE("Test eviction queue: dead_nodes is incremented only for blocks with live queue entries",
+TEST_CASE("Eviction takes the buffer unused since it last passed before the ones used again",
           "[storage][buffer_pool]") {
+	const auto unused = GENERATE(idx_t(0), idx_t(1), idx_t(2));
+	DuckDB db;
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &pool = manager.GetBufferPool();
+	vector<shared_ptr<BlockHandle>> blocks;
+	for (idx_t i = 0; i < 4; i++) {
+		blocks.push_back(manager.Allocate(MemoryTag::EXTENSION, manager.GetBlockSize(), true).GetBlockHandle());
+	}
+	const auto evict_one = [&]() {
+		pool.SetLimit(db.instance->GetContext(), pool.GetUsedMemory() - blocks[0]->GetMemory().GetMemoryUsage(),
+		              EXCEPTION_POSTSCRIPT);
+		vector<shared_ptr<BlockHandle>> loaded;
+		for (auto &block : blocks) {
+			if (!block->GetMemory().IsUnloaded()) {
+				loaded.push_back(block);
+			}
+		}
+		return loaded;
+	};
+	blocks = evict_one();
+	REQUIRE(blocks.size() == 3);
+	for (idx_t i = 0; i < blocks.size(); i++) {
+		if (i != unused) {
+			auto used_again = manager.Pin(blocks[i]);
+		}
+	}
+	REQUIRE(evict_one().size() == 2);
+	REQUIRE(blocks[unused]->GetMemory().IsUnloaded());
+}
+
+// A block is in the eviction queue while it is loaded: evicting or destroying it takes it out.
+TEST_CASE("Test eviction queue: blocks leave the queue when they are evicted or destroyed", "[storage][buffer_pool]") {
 	DuckDB db;
 	Connection con(db);
 	auto &context = *con.context;
@@ -447,24 +452,18 @@ TEST_CASE("Test eviction queue: dead_nodes is incremented only for blocks with l
 	REQUIRE(evicted_observed == total_buffers - held_buffers);
 	REQUIRE(loaded_observed == held_buffers);
 
-	const idx_t dead_before = SumDeadNodes(buffer_pool.GetEvictionQueueInfo());
+	const idx_t queued_before = SumApproxSize(buffer_pool.GetEvictionQueueInfo());
 
-	// Drop all BlockHandles. Only the still-loaded blocks (which still have a live queue entry,
-	// has_queue_entry == true) should increment dead_nodes. Evicted blocks had their entries
-	// consumed by IterateUnloadableBlocks, which cleared has_queue_entry.
+	// Dropping the blocks takes the loaded ones out of the queue; the evicted ones left it already.
 	handles.clear();
 
-	const idx_t dead_after = SumDeadNodes(buffer_pool.GetEvictionQueueInfo());
+	const idx_t queued_after = SumApproxSize(buffer_pool.GetEvictionQueueInfo());
 
-	REQUIRE(dead_after - dead_before == held_buffers);
+	REQUIRE(queued_before - queued_after == held_buffers);
 }
 
-// Sanity check the dead_nodes counter never exceeds the queue size and never decrements past
-// zero across a destroyable-block churn workload. This indirectly exercises PurgeIteration:
-// before the fix, pinned-but-current entries dequeued during purge would be both dropped from
-// the queue AND wrongly subtracted from the dead-node counter, leading to underflow on the
-// unsigned counter (observable as an absurdly large dead_nodes value).
-TEST_CASE("Test eviction queue: dead_nodes invariants hold under destroyable block churn", "[storage][buffer_pool]") {
+// Blocks that come and go leave no entries behind: the queue holds the loaded blocks only.
+TEST_CASE("Test eviction queue: block churn leaves only the loaded blocks queued", "[storage][buffer_pool]") {
 	DuckDB db;
 	Connection con(db);
 	auto &context = *con.context;
@@ -474,41 +473,24 @@ TEST_CASE("Test eviction queue: dead_nodes invariants hold under destroyable blo
 
 	constexpr idx_t buffer_size = 64 * 1024; // 64 KiB - smaller buffers so we can churn many of them
 	constexpr idx_t resident_buffers = 32;
-	constexpr idx_t churn_iterations = 20000; // > INSERT_INTERVAL (4096) to trigger purges
+	constexpr idx_t churn_iterations = 20000;
 	const idx_t actual_alloc_size = BufferManager::GetAllocSize(buffer_size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 
 	const idx_t memory_limit = initial_memory + resident_buffers * actual_alloc_size;
 	buffer_pool.SetLimit(db.instance->GetContext(), memory_limit, EXCEPTION_POSTSCRIPT);
 
 	// Keep a small set of pinned buffers that stay resident throughout the test.
-	// Their queue entries (after each unpin/repin cycle below) are alive, latest-version,
-	// and currently unevictable - exactly the case the old PurgeIteration mishandled.
 	vector<BufferHandle> pinned_resident;
 	pinned_resident.reserve(resident_buffers / 4);
 	for (idx_t i = 0; i < resident_buffers / 4; ++i) {
 		pinned_resident.emplace_back(buffer_manager.Allocate(MemoryTag::EXTENSION, buffer_size, /*can_destroy=*/true));
 	}
 
-	// Drive churn: allocate, briefly hold, release. Each unpin enqueues a node; many of
-	// them go stale immediately when the BlockHandle is dropped, generating dead nodes.
+	const idx_t queued_before = SumApproxSize(buffer_pool.GetEvictionQueueInfo());
 	for (idx_t i = 0; i < churn_iterations; ++i) {
 		auto pin = buffer_manager.Allocate(MemoryTag::EXTENSION, buffer_size, /*can_destroy=*/true);
-		// pin destroyed -> enqueue; BlockHandle dropped -> BlockMemory destroyed -> dead++
 	}
-
-	const auto info = buffer_pool.GetEvictionQueueInfo();
-	const idx_t dead = SumDeadNodes(info);
-	const idx_t approx_size = SumApproxSize(info);
-
-	// Underflow check: total_dead_nodes is an unsigned atomic. If the old PurgeIteration
-	// over-decremented (treating pinned-but-current entries as dead), the counter would wrap
-	// to a value far larger than any plausible queue size.
-	REQUIRE(dead < approx_size + churn_iterations);
-
-	// Every queue must individually satisfy dead_nodes <= total_insertions.
-	for (const auto &q : info) {
-		REQUIRE(q.dead_nodes <= q.total_insertions);
-	}
+	REQUIRE(SumApproxSize(buffer_pool.GetEvictionQueueInfo()) == queued_before);
 }
 
 TEST_CASE("Test buffer pool eviction: SetLimit evicts object cache", "[storage][buffer_pool]") {
@@ -608,52 +590,6 @@ TEST_CASE("Temporary buffer cleanup after spill and destruction policy changes",
 }
 
 #ifndef DUCKDB_NO_THREADS
-TEST_CASE("Eviction consumes purge survivors before recently unpinned buffers", "[storage][buffer_pool]") {
-	DuckDB db;
-	auto &manager = BufferManager::GetBufferManager(*db.instance);
-	auto &pool = manager.GetBufferPool();
-	const idx_t size = 64 * 1024;
-	auto old_pin = manager.Allocate(MemoryTag::EXTENSION, size, true);
-	auto old_block = old_pin.GetBlockHandle();
-	old_pin.Destroy();
-
-	// Move the old live entry into the purge producer's queue among dead entries.
-	for (idx_t i = 0; i < 40000; i++) {
-		auto transient = manager.Allocate(MemoryTag::EXTENSION, size, true);
-	}
-	REQUIRE(SumApproxSize(pool.GetEvictionQueueInfo()) < 40000);
-
-	constexpr idx_t worker_count = 3;
-	vector<BufferHandle> recent_pins;
-	vector<shared_ptr<BlockHandle>> recent_blocks;
-	for (idx_t i = 0; i < worker_count; i++) {
-		recent_pins.emplace_back(manager.Allocate(MemoryTag::EXTENSION, size, true));
-		recent_blocks.emplace_back(recent_pins.back().GetBlockHandle());
-	}
-	atomic<idx_t> ready {0};
-	vector<thread> workers;
-	for (idx_t i = 0; i < worker_count; i++) {
-		workers.emplace_back([&, i]() {
-			recent_pins[i].Destroy();
-			ready++;
-			// Keep the producers distinct until every worker has enqueued its buffer.
-			while (ready.load() != worker_count) {
-				std::this_thread::yield();
-			}
-		});
-	}
-	for (auto &worker : workers) {
-		worker.join();
-	}
-
-	pool.SetLimit(db.instance->GetContext(), pool.GetUsedMemory() - old_block->GetMemory().GetMemoryUsage(),
-	              EXCEPTION_POSTSCRIPT);
-	REQUIRE(old_block->GetMemory().GetState() == BlockState::BLOCK_UNLOADED);
-	for (const auto &block : recent_blocks) {
-		REQUIRE(block->GetMemory().GetState() == BlockState::BLOCK_LOADED);
-	}
-}
-
 TEST_CASE("Concurrent first spills and temporary buffer cleanup", "[storage][buffer_pool]") {
 	DuckDB db;
 	auto &bm = BufferManager::GetBufferManager(*db.instance);
