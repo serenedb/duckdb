@@ -71,8 +71,10 @@ public:
 	                                           optional_ptr<const FunctionData> bind_data);
 	static unique_ptr<FunctionLocalState> InitCastLocalState(CastLocalStateParameters &parameters);
 	static JSONFunctionLocalState &ResetAndGet(ExpressionState &state);
+	void Reset();
 
 public:
+	Allocator &allocator;
 	shared_ptr<JSONAllocator> json_allocator;
 };
 

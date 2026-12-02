@@ -203,11 +203,12 @@ template <class OP, bool INCLUSIVE_BOUND>
 void ListRangeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	D_ASSERT(result.GetType().id() == LogicalTypeId::LIST);
 
+	static constexpr idx_t RANGE_CHECK_ELEMENTS = 1 << 20;
 	auto &context = state.GetContext();
 	RangeInfoStruct<OP, INCLUSIVE_BOUND> info(args);
 	auto args_size = args.size();
 	auto list_writer = FlatVector::Writer<VectorListType<typename OP::TYPE>>(result, args_size);
-	idx_t written_since_check = 0;
+	idx_t written = 0;
 	for (idx_t i = 0; i < args_size; i++) {
 		if (!info.RowIsValid(i)) {
 			list_writer.WriteNull();
@@ -225,12 +226,11 @@ void ListRangeFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 			}
 			child_writer.WriteValue(range_value);
 			seen_value = true;
-		}
-		// writing long lists can take billions of steps
-		written_since_check += length;
-		if (written_since_check >= STANDARD_VECTOR_SIZE) {
-			context.FastInterruptCheck();
-			written_since_check = 0;
+			// writing long lists can take billions of steps
+			if (++written == RANGE_CHECK_ELEMENTS) {
+				context.InterruptCheck();
+				written = 0;
+			}
 		}
 	}
 }

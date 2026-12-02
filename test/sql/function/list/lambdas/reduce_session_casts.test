@@ -1,0 +1,17 @@
+# name: test/sql/function/list/lambdas/reduce_session_casts.test
+# description: list_reduce casts the only element of a list as it casts the first one of a longer list
+# group: [lambdas]
+
+require icu
+
+statement ok
+SET TimeZone = 'America/New_York'
+
+query I
+SELECT list_reduce(l, lambda a, b: a::VARCHAR || ', ' || b::VARCHAR)
+FROM (VALUES
+	(['2024-01-01 12:00:00+00'::TIMESTAMPTZ]),
+	(['2024-01-01 12:00:00+00'::TIMESTAMPTZ, '2024-01-02 12:00:00+00'::TIMESTAMPTZ])) t(l)
+----
+2024-01-01 07:00:00-05
+2024-01-01 07:00:00-05, 2024-01-02 07:00:00-05

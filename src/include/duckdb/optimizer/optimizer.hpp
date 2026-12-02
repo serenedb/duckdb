@@ -41,6 +41,7 @@ public:
 
 	//! Pre-binder statement-level optimization pass
 	static void OptimizeStatement(Binder &binder, ClientContext &context, unique_ptr<SQLStatement> &statement);
+	static unique_ptr<Expression> OptimizeExpression(ClientContext &context, unique_ptr<Expression> expr);
 	static void OptimizeExpressions(ClientContext &context, vector<unique_ptr<Expression>> &expressions);
 
 public:

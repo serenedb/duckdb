@@ -1,0 +1,13 @@
+# name: test/sql/cast/tuple_union_variant_to_varchar_quoting.test
+# description: String values of UNION and VARIANT children are quoted and escaped when an unnamed struct is cast to VARCHAR
+# group: [cast]
+
+query II
+SELECT ('a, b'::UNION(s VARCHAR, i INT), 'c, d'::VARIANT)::VARCHAR, ('a, b', 'c, d')::VARCHAR
+----
+('a, b', 'c, d')	('a, b', 'c, d')
+
+query II
+SELECT (1::UNION(s VARCHAR, i INT), 'x'::VARIANT)::VARCHAR, ([1, 2]::UNION(l INT[], s VARCHAR), {'a': 1}::VARIANT)::VARCHAR
+----
+(1, x)	([1, 2], {'a': 1})

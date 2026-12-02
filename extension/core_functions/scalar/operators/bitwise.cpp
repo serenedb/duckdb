@@ -294,6 +294,7 @@ void BitwiseShiftLeftOperation(DataChunk &args, ExpressionState &state, Vector &
 		    Bit::LeftShift(input, UnsafeNumericCast<idx_t>(shift), target);
 		    return target;
 	    });
+	StringVector::AddHeapReference(result, args.data[0]);
 }
 } // namespace
 
@@ -343,6 +344,7 @@ void BitwiseShiftRightOperation(DataChunk &args, ExpressionState &state, Vector 
 		    Bit::RightShift(input, UnsafeNumericCast<idx_t>(shift), target);
 		    return target;
 	    });
+	StringVector::AddHeapReference(result, args.data[0]);
 }
 
 } // namespace

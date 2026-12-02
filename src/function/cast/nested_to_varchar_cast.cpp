@@ -47,16 +47,18 @@ const bool NestedToVarcharCast::LOOKUP_TABLE[256] = {
 namespace {
 
 struct QuotedChildCastData : public BoundCastData {
-	QuotedChildCastData(BoundCastInfo child_cast_p, LogicalType child_type_p)
-	    : child_cast(std::move(child_cast_p)), child_type(std::move(child_type_p)) {
+	QuotedChildCastData(BoundCastInfo child_cast_p, LogicalType child_type_p, vector<bool> own_text_p)
+	    : child_cast(std::move(child_cast_p)), child_type(std::move(child_type_p)), own_text(std::move(own_text_p)) {
 	}
 
 	BoundCastInfo child_cast;
 	LogicalType child_type;
+	//! The UNION members that write their own text
+	vector<bool> own_text;
 
 public:
 	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<QuotedChildCastData>(child_cast.Copy(), child_type);
+		return make_uniq<QuotedChildCastData>(child_cast.Copy(), child_type, own_text);
 	}
 };
 
@@ -69,10 +71,12 @@ unique_ptr<FunctionLocalState> InitQuotedChildLocalState(CastLocalStateParameter
 	return cast_data.child_cast.InitLocalState(child_parameters);
 }
 
-//! Marks the rows that are written as they are: NULL values, and nested values (a nested UNION member, or a VARIANT
-//! OBJECT or ARRAY)
-void GetUnquotedRows(const Vector &source, idx_t count, vector<bool> &is_unquoted) {
-	is_unquoted.assign(count, true);
+enum class RowText : uint8_t { AS_IS, ESCAPED, OWN_TEXT };
+
+//! NULL values and nested values (a nested UNION member that doesn't write its own text, or a VARIANT OBJECT or ARRAY)
+//! are written as they are
+void GetRowTexts(const Vector &source, const vector<bool> &own_text, idx_t count, vector<RowText> &row_texts) {
+	row_texts.assign(count, RowText::AS_IS);
 	auto &type = source.GetType();
 	if (type.id() == LogicalTypeId::UNION) {
 		vector<unique_ptr<VectorValidityIterator>> member_validity;
@@ -86,8 +90,14 @@ void GetUnquotedRows(const Vector &source, idx_t count, vector<bool> &is_unquote
 				continue;
 			}
 			auto member_idx = tag.GetValue();
-			is_unquoted[i] =
-			    UnionType::GetMemberType(type, member_idx).IsNested() || !member_validity[member_idx]->IsValid(i);
+			if (!member_validity[member_idx]->IsValid(i)) {
+				continue;
+			}
+			if (own_text[member_idx]) {
+				row_texts[i] = RowText::OWN_TEXT;
+			} else if (!UnionType::GetMemberType(type, member_idx).IsNested()) {
+				row_texts[i] = RowText::ESCAPED;
+			}
 		}
 		return;
 	}
@@ -102,7 +112,9 @@ void GetUnquotedRows(const Vector &source, idx_t count, vector<bool> &is_unquote
 			continue;
 		}
 		auto type_id = value.GetTypeId();
-		is_unquoted[i] = type_id == LogicalTypeId::STRUCT || type_id == LogicalTypeId::LIST;
+		if (type_id != LogicalTypeId::STRUCT && type_id != LogicalTypeId::LIST) {
+			row_texts[i] = RowText::ESCAPED;
+		}
 	}
 }
 
@@ -112,8 +124,8 @@ bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters
 	CastParameters child_parameters(parameters, cast_data.child_cast.GetCastData(), parameters.local_state);
 	auto all_ok = cast_data.child_cast.Cast(source, varchar_values, count, child_parameters);
 
-	vector<bool> is_unquoted;
-	GetUnquotedRows(source, count, is_unquoted);
+	vector<RowText> row_texts;
+	GetRowTexts(source, cast_data.own_text, count, row_texts);
 
 	auto values = varchar_values.Values<string_t>();
 	auto writer = FlatVector::Writer<string_t>(result, count);
@@ -124,12 +136,14 @@ bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters
 			continue;
 		}
 		auto &value = entry.GetValue();
-		if (is_unquoted[i]) {
+		if (row_texts[i] == RowText::AS_IS) {
 			writer.WriteValue(value);
 			continue;
 		}
 		bool needs_quotes;
-		auto length = VectorCastHelpers::CalculateEscapedStringLength<false>(value, needs_quotes);
+		auto length = row_texts[i] == RowText::OWN_TEXT
+		                  ? VectorCastHelpers::CalculateOwnTextLength(value, needs_quotes)
+		                  : VectorCastHelpers::CalculateEscapedStringLength<false>(value, needs_quotes);
 		auto &result_str = writer.WriteEmptyString(length);
 		VectorCastHelpers::WriteEscapedString<false>(result_str.GetDataWriteable(), value, needs_quotes);
 		result_str.Finalize();
@@ -139,13 +153,25 @@ bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters
 
 } // namespace
 
-void NestedToVarcharCast::WrapChildCast(BoundCastInfo &child_cast, const LogicalType &child_type) {
+void NestedToVarcharCast::WrapChildCast(BindCastInput &input, BoundCastInfo &child_cast,
+                                        const LogicalType &child_type) {
 	if (child_type.id() != LogicalTypeId::UNION && child_type.id() != LogicalTypeId::VARIANT) {
 		return;
 	}
+	if (VectorCastHelpers::WritesOwnText(input, child_type)) {
+		return;
+	}
+	vector<bool> own_text;
+	if (child_type.id() == LogicalTypeId::UNION) {
+		for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(child_type); member_idx++) {
+			own_text.push_back(
+			    VectorCastHelpers::WritesOwnText(input, UnionType::GetMemberType(child_type, member_idx)));
+		}
+	}
 	auto stability = child_cast.GetStability();
 	auto fallible = child_cast.IsFallible();
-	child_cast = BoundCastInfo(QuotedChildCast, make_uniq<QuotedChildCastData>(std::move(child_cast), child_type),
+	child_cast = BoundCastInfo(QuotedChildCast,
+	                           make_uniq<QuotedChildCastData>(std::move(child_cast), child_type, std::move(own_text)),
 	                           InitQuotedChildLocalState);
 	child_cast.SetStability(stability);
 	if (fallible) {

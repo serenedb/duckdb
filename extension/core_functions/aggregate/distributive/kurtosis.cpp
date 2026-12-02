@@ -1,4 +1,5 @@
 #include "duckdb/common/operator/add.hpp"
+#include "core_functions/aggregate/algebraic/batch_moments.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -54,6 +55,20 @@ struct KurtosisOperation {
 		state.m4 += term1 * delta_n2 * (n * n - 3 * n + 3) + 6 * delta_n2 * state.m2 - 4 * delta_n * state.m3;
 		state.m3 += term1 * delta_n * (n - 2) - 3 * delta_n * state.m2;
 		state.m2 += term1;
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void ClusteredOp(STATE &state, const INPUT_TYPE *vals, AggregateUnaryInput &unary_input, const sel_t *sel,
+	                        const SelectionVector &isel, const ValidityMask &validity, idx_t pos, idx_t end) {
+		RunMoments<4> moments;
+		moments.Compute(vals, sel, isel, validity, pos, end);
+		STATE run;
+		run.n = moments.count;
+		run.mean = moments.mean;
+		run.m2 = moments.m2;
+		run.m3 = moments.m3;
+		run.m4 = moments.m4;
+		Combine<STATE, OP>(run, state, unary_input.input);
 	}
 
 	template <class STATE, class OP>

@@ -1,0 +1,31 @@
+# name: test/sql/function/timestamp/test_icu_cast_naive_fixed_offset_range.test
+# description: Casts from TIMESTAMPTZ to TIMESTAMP_S and TIMESTAMP_MS under a fixed offset fail when they round past the largest timestamp
+# group: [timestamp]
+
+require icu
+
+foreach zone,offset Etc/UTC,0 Etc/GMT-3,10800000000
+
+statement ok
+SET TimeZone = '{zone}'
+
+statement ok
+CREATE OR REPLACE TABLE largest AS SELECT make_timestamptz(micros - {offset}) AS t FROM (VALUES (0), (9223372036854400000), (9223372036854775806)) v(micros)
+
+query II
+SELECT TRY_CAST(t AS TIMESTAMP_S), TRY_CAST(t AS TIMESTAMP_MS) FROM largest ORDER BY t
+----
+1970-01-01 00:00:00	1970-01-01 00:00:00
+294247-01-10 04:00:54	294247-01-10 04:00:54.4
+NULL	NULL
+
+foreach type TIMESTAMP_S TIMESTAMP_MS
+
+statement error
+SELECT t::{type} FROM largest
+----
+Could not convert Timestamp to higher precision
+
+endloop
+
+endloop

@@ -33,6 +33,29 @@ struct CorrOperation {
 		STDDevBaseOperation::Execute<B_TYPE, StddevState>(state.dev_pop_y, y);
 	}
 
+	template <class A_TYPE, class B_TYPE, class STATE>
+	static void BatchUpdate(STATE &state, const A_TYPE *y, const B_TYPE *x, const SelectionVector &ysel,
+	                        const SelectionVector &xsel, const ValidityMask &yvalidity, const ValidityMask &xvalidity,
+	                        idx_t count, AggregateInputData &aggr_input_data) {
+		BatchMoments moments;
+		moments.Compute(y, x, ysel, xsel, yvalidity, xvalidity, count);
+		if (moments.count == 0) {
+			return;
+		}
+		STATE chunk;
+		chunk.cov_pop.count = moments.count;
+		chunk.cov_pop.meanx = moments.mean_b;
+		chunk.cov_pop.meany = moments.mean_a;
+		chunk.cov_pop.co_moment = moments.co_moment;
+		chunk.dev_pop_x.count = moments.count;
+		chunk.dev_pop_x.mean = moments.mean_b;
+		chunk.dev_pop_x.dsquared = moments.m2_b;
+		chunk.dev_pop_y.count = moments.count;
+		chunk.dev_pop_y.mean = moments.mean_a;
+		chunk.dev_pop_y.dsquared = moments.m2_a;
+		Combine<STATE, CorrOperation>(chunk, state, aggr_input_data);
+	}
+
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &aggr_input_data) {
 		CovarOperation::Combine<CovarState, OP>(source.cov_pop, target.cov_pop, aggr_input_data);
@@ -42,14 +65,14 @@ struct CorrOperation {
 
 	template <class T, class STATE>
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (state.cov_pop.count == 0 || state.dev_pop_x.count == 0 || state.dev_pop_y.count == 0) {
+		if (state.cov_pop.count == 0 || state.dev_pop_x.dsquared == 0 || state.dev_pop_y.dsquared == 0) {
 			finalize_data.ReturnNull();
-		} else {
-			auto cov = state.cov_pop.co_moment / state.cov_pop.count;
-			auto std_x = state.dev_pop_x.count > 1 ? sqrt(state.dev_pop_x.dsquared / state.dev_pop_x.count) : 0;
-			auto std_y = state.dev_pop_y.count > 1 ? sqrt(state.dev_pop_y.dsquared / state.dev_pop_y.count) : 0;
-			target = std_x * std_y != 0 ? cov / (std_x * std_y) : NAN;
+			return;
 		}
+		auto cov = state.cov_pop.co_moment / state.cov_pop.count;
+		auto std_x = sqrt(state.dev_pop_x.dsquared / state.dev_pop_x.count);
+		auto std_y = sqrt(state.dev_pop_y.dsquared / state.dev_pop_y.count);
+		target = cov / (std_x * std_y);
 	}
 
 	static bool IgnoreNull() {
