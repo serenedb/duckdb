@@ -209,27 +209,17 @@ bool PlainString(std::string_view content) {
 	}
 }
 
-void KeyWords(std::string_view key, uint64_t words[2]) {
-	memcpy(words, key.data(), 2 * sizeof(uint64_t));
-	const idx_t size = key.size();
-	words[0] &= size >= 8 ? ~uint64_t(0) : (uint64_t(1) << (8 * size)) - 1;
-	words[1] &= size >= 16 ? ~uint64_t(0) : size <= 8 ? 0 : (uint64_t(1) << (8 * (size - 8))) - 1;
-}
-
 void JsonKeyMap::Add(const string &name, idx_t column) {
 	keys.emplace(name, column);
 	folded_keys.emplace(name, column);
 }
 
-optional_ptr<const JsonKeyHint> JsonKeyMap::Match(vector<JsonKeyHint> &hints, idx_t position,
+optional_ptr<const JsonKeyHint> JsonKeyMap::Learn(vector<JsonKeyHint> &hints, idx_t position,
                                                   std::string_view key) const {
 	if (position == hints.size()) {
 		hints.emplace_back();
 	}
 	auto &hint = hints[position];
-	if (hint.strength != 0 && SameKey(hint, key)) {
-		return hint;
-	}
 	if (memchr(key.data(), '\\', key.size())) {
 		return nullptr;
 	}
@@ -249,18 +239,6 @@ optional_ptr<const JsonKeyHint> JsonKeyMap::Match(vector<JsonKeyHint> &hints, id
 		}
 	}
 	return hint;
-}
-
-bool SameKey(const JsonKeyHint &hint, std::string_view key) {
-	if (hint.key.size() != key.size()) {
-		return false;
-	}
-	if (key.size() > 16) {
-		return memcmp(hint.key.data(), key.data(), key.size()) == 0;
-	}
-	uint64_t words[2];
-	KeyWords(key, words);
-	return words[0] == hint.words[0] && words[1] == hint.words[1];
 }
 
 idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optional_ptr<const ColumnIndex> index) {
@@ -388,19 +366,6 @@ void JsonDirectDecoder::Refresh(idx_t id, idx_t from, idx_t capacity) {
 		break;
 	}
 	InvalidateRows(*state.validity, from, capacity);
-}
-
-bool JsonDirectDecoder::Decode(idx_t id, simdjson::ondemand::value &value, idx_t row) {
-	switch (nodes[id].kind) {
-	case JsonDirectKind::STRUCT:
-		return Struct(id, value, row);
-	case JsonDirectKind::LIST:
-		return List(id, value, row);
-	case JsonDirectKind::MAP:
-		return Map(id, value, row);
-	default:
-		return Leaf(id, value, row);
-	}
 }
 
 bool JsonDirectDecoder::Struct(idx_t id, simdjson::ondemand::value &value, idx_t row) {
@@ -548,25 +513,6 @@ bool JsonDirectDecoder::Map(idx_t id, simdjson::ondemand::value &value, idx_t ro
 	entry.offset = offset;
 	entry.length = state.list_size - offset;
 	return true;
-}
-
-bool JsonDirectDecoder::Leaf(idx_t id, simdjson::ondemand::value &value, idx_t row) {
-	auto &node = nodes[id];
-	auto &state = states[id];
-	if (node.kind == JsonDirectKind::TREE) {
-		std::string_view raw;
-		if (value.raw_json().get(raw)) {
-			return false;
-		}
-		state.raw[row] = raw;
-		return true;
-	}
-	state.validity->SetValid(row);
-	if (DecodeFastJson(node.fast, value, state.data, row, readable_end)) {
-		return true;
-	}
-	auto &strings = state.strings ? *state.strings : *state.target;
-	return Value(node.kind, state.data, *state.validity, strings, *state.target, value, row);
 }
 
 void JsonDirectDecoder::Null(idx_t id, idx_t row) {

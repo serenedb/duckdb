@@ -142,6 +142,7 @@ private:
 	void Fill(idx_t bytes);
 	void SkipBlank();
 	void HoldWindow(Vector &vector);
+	void HoldStrings(idx_t id);
 	bool NextRecords();
 	void SkipSpace(bool may_idle = false);
 	bool FrameRecord(idx_t &record_end, bool may_idle);
@@ -209,10 +210,6 @@ private:
 	simdjson::ondemand::parser direct_parser;
 	simdjson::ondemand::parser walk_parser;
 	SelectionVector candidates;
-	vector<Vector> direct_strings;
-	vector<data_ptr_t> direct_data;
-	vector<ValidityMask *> direct_validity;
-	vector<vector<std::string_view>> direct_raw;
 	JsonFlags direct_found;
 	vector<JsonKeyHint> key_hints;
 	JsonDirectDecoder decoder;

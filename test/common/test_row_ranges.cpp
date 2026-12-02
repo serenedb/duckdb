@@ -1101,6 +1101,46 @@ TEST_CASE("read_json reads a live host stream as it arrives, however it is split
 	}
 }
 
+TEST_CASE("read_json holds the window for strings inside the structs and lists of a live host stream", "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads = 8"));
+	std::mt19937_64 rng(73);
+	string lines;
+	for (idx_t row = 0; row < 30000; row++) {
+		const auto text = "\"" + string(13 + rng() % 40, 'x') + "\"";
+		lines += "{\"s\": {\"b\": " + text + "}, \"l\": [" + text + "]}\n";
+	}
+	const auto path = TestCreatePath("live_nested_stream.json");
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << "{}\n";
+	}
+	for (idx_t round = 0; round < 3; round++) {
+		auto live = make_shared_ptr<LiveRowStream>();
+		con.context->registered_state->Insert(RowStreamKey(path), make_shared_ptr<RowStreamState>(live));
+		std::thread writer([&]() {
+			std::mt19937_64 writer_rng(round);
+			for (idx_t at = 0; at < lines.size();) {
+				const idx_t piece = MinValue<idx_t>(1 + writer_rng() % 100000, lines.size() - at);
+				live->Append(std::string_view(lines).substr(at, piece));
+				at += piece;
+			}
+			live->Close();
+		});
+		auto result =
+		    con.Query("SELECT count(*), count(DISTINCT s.b), count(DISTINCT l[1]) FROM read_json('" + path +
+		              "', format = 'newline_delimited', columns = {'s': 'STRUCT(b VARCHAR)', 'l': 'VARCHAR[]'})"
+		              " WHERE s.b LIKE 'x%' AND l[1] LIKE 'x%'");
+		writer.join();
+		con.context->registered_state->Remove(RowStreamKey(path));
+		INFO("round " << round);
+		REQUIRE(CHECK_COLUMN(result, 0, {30000}));
+		REQUIRE(CHECK_COLUMN(result, 1, {40}));
+		REQUIRE(CHECK_COLUMN(result, 2, {40}));
+	}
+}
+
 namespace {
 
 string AvroLong(int64_t value) {
