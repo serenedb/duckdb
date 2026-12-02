@@ -6,6 +6,7 @@
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -145,6 +146,9 @@ DuckTransactionManager::CanCheckpoint(DuckTransaction &transaction, unique_ptr<S
 	if (db.IsSystem()) {
 		return CheckpointDecision("system transaction");
 	}
+	if (db.GetCatalog().IsDropped()) {
+		return CheckpointDecision("database is being dropped");
+	}
 	if (transaction.IsReadOnly()) {
 		return CheckpointDecision("transaction is read-only");
 	}
@@ -222,12 +226,14 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	auto current = Transaction::TryGet(context, db);
 	if (current) {
 		if (force) {
-			throw TransactionException(
-			    "Cannot FORCE CHECKPOINT: the current transaction has been started for this database");
+			throw TransactionException(Exception::InitializeExtraInfo("TRANSACTION_LOCAL_CHANGES", optional_idx()),
+			                           "Cannot FORCE CHECKPOINT: the current transaction has been started for this "
+			                           "database");
 		} else {
 			auto &duck_transaction = current->Cast<DuckTransaction>();
 			if (duck_transaction.ChangesMade()) {
-				throw TransactionException("Cannot CHECKPOINT: the current transaction has transaction local changes");
+				throw TransactionException(Exception::InitializeExtraInfo("TRANSACTION_LOCAL_CHANGES", optional_idx()),
+				                           "Cannot CHECKPOINT: the current transaction has transaction local changes");
 			}
 		}
 	}
@@ -324,6 +330,32 @@ void DuckTransactionManager::WaitForDurability() {
 	transaction_lock.Await(absl::Condition(&durable));
 }
 
+void DuckTransactionManager::RefreshStartTime(Transaction &transaction_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (transaction.ChangesMade()) {
+		// the transaction has local changes; moving its snapshot would mix
+		// visibility domains
+		return;
+	}
+	AdvanceStartTime(transaction);
+}
+
+void DuckTransactionManager::AdvanceStartTime(DuckTransaction &transaction) {
+	// transaction_lock (not start_transaction_lock) guards current_start_timestamp increments
+	// (see GetCommitTimestamp) and reads of peer snapshots (see RemoveTransaction).
+	lock_guard<mutex> lock(transaction_lock);
+	// the refreshed snapshot is a snapshot acquisition like StartTransaction: bound it at the durable horizon so a
+	// per-statement refresh never observes a commit that is not yet durable
+	auto start_time = current_start_timestamp++;
+	auto durable = GetDurableSnapshot();
+	transaction.start_time = start_time;
+	transaction.view.visibility_bound =
+	    VisibilityBound::Min(VisibilityBound::Before(start_time), durable.visibility_bound);
+	if (transaction.catalog_version < TRANSACTION_ID_START) {
+		transaction.catalog_version = MinValue<idx_t>(last_committed_version, durable.catalog_version);
+	}
+}
+
 void DuckTransactionManager::CleanupTransactions() {
 	lock_guard<mutex> c_lock(cleanup_lock);
 	while (true) {
@@ -350,10 +382,49 @@ void DuckTransactionManager::CleanupTransactions() {
 	}
 }
 
+ErrorData DuckTransactionManager::PrepareTransaction(ClientContext &context, Transaction &transaction_p,
+                                                     WriteAheadLog &catalog_log, const hugeint_t &txid,
+                                                     vector<pair<idx_t, idx_t>> &participants) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (!transaction.ChangesMade() || !db.HasStorageManager() || !transaction.ShouldWriteToWAL(db)) {
+		return ErrorData();
+	}
+	auto error = transaction.PreFlushOptimisticBlocks(db);
+	if (error.HasError()) {
+		return error;
+	}
+	auto prepared = make_uniq<DuckTransaction::PreparedCommit>();
+	auto &storage_manager = db.GetStorageManager();
+	if (&catalog_log.GetStorageManager() != &storage_manager) {
+		prepared->commit_lock = storage_manager.GetCommitLock();
+	}
+	error = transaction.AppendLocalStorage(context, db, prepared->commit_state);
+	if (!error.HasError()) {
+		error = transaction.WriteToWAL(context, db, prepared->commit_state, catalog_log);
+	}
+	if (error.HasError()) {
+		return error;
+	}
+	if (prepared->commit_state) {
+		try {
+			auto prepared_offset = prepared->commit_state->PrepareCommit(txid);
+			if (prepared_offset > 0) {
+				participants.emplace_back(db.oid, storage_manager.GetBlockManager().GetCheckpointIteration());
+				storage_manager.GetWAL()->SyncUpTo(prepared_offset);
+			}
+		} catch (std::exception &ex) {
+			return ErrorData(ex);
+		}
+	}
+	transaction.prepared = std::move(prepared);
+	return ErrorData();
+}
+
 ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	auto prepared = std::move(transaction.prepared);
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
-	ErrorData error = transaction.PreFlushOptimisticBlocks(db);
+	ErrorData error = prepared ? ErrorData() : transaction.PreFlushOptimisticBlocks(db);
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -367,13 +438,19 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// check if we can checkpoint
 	unique_ptr<StorageLockKey> lock;
 	auto undo_properties = transaction.GetUndoProperties();
-	auto checkpoint_decision = CanCheckpoint(transaction, lock, undo_properties);
+	auto checkpoint_decision =
+	    prepared ? CheckpointDecision("the commit is prepared") : CanCheckpoint(transaction, lock, undo_properties);
 	// orders this commit's append and commit or revert against checkpoints; read-only transactions commit without it
 	unique_lock<mutex> held_commit_lock;
 	unique_ptr<StorageCommitState> commit_state;
 	optional_ptr<WriteAheadLog> commit_wal;
 	bool skip_wal_write_due_to_checkpoint = false;
 	bool wal_written = false;
+	if (prepared) {
+		held_commit_lock = std::move(prepared->commit_lock);
+		commit_state = std::move(prepared->commit_state);
+		wal_written = commit_state != nullptr;
+	}
 	if (checkpoint_decision.can_checkpoint) {
 		// we can perform an automatic checkpoint
 		// we have two options:
@@ -387,7 +464,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			skip_wal_write_due_to_checkpoint = true;
 		}
 	}
-	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
+	bool has_changes = !prepared && !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
@@ -405,6 +482,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				wal_written = true;
 			}
 		}
+		SDB_PARK_ONCE_ON_FAILURE("commit_appended");
 
 		// after we finish writing we grab the transaction lock again
 		t_lock.lock();
@@ -587,6 +665,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 
 void DuckTransactionManager::RollbackTransaction(Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	transaction.prepared.reset();
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
