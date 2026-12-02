@@ -26,7 +26,6 @@ namespace duckdb {
 namespace {
 
 constexpr idx_t HEADER_READ_BYTES = 64 * 1024;
-constexpr idx_t LOOKUP_BYTES = 64 * 1024;
 constexpr idx_t READ_BYTES = 1024 * 1024;
 constexpr idx_t MIN_RANGE_BYTES = 1024 * 1024;
 constexpr idx_t MAX_RANGE_BYTES = 8 * 1024 * 1024;
@@ -1327,13 +1326,13 @@ bool AvroReader::LookupBlock(RowLookup &lookup, idx_t block, idx_t &records) {
 	if (block < global.ranges->start) {
 		return false;
 	}
-	const auto found = lookup.Find(block, block, LOOKUP_BYTES);
+	const auto found = lookup.Find(block, block, ROW_LOOKUP_BYTES);
 	if (!found.IsValid()) {
 		return false;
 	}
 	const idx_t base = found.GetIndex();
 	if (lookup.End() - base < 2 * AVRO_MAX_VARINT_SIZE && !lookup.Eof()) {
-		lookup.Extend(LOOKUP_BYTES);
+		lookup.Extend(ROW_LOOKUP_BYTES);
 	}
 	const char *begin = lookup.At(base);
 	const char *pos = begin;

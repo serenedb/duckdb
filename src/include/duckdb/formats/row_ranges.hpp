@@ -78,6 +78,10 @@ public:
 	virtual idx_t Read(char *data, idx_t count, idx_t offset) = 0;
 };
 
+constexpr idx_t ROW_STREAM_READ_BYTES = idx_t(1) << 16;
+constexpr idx_t ROW_PREFETCH_BYTES = idx_t(1) << 22;
+constexpr idx_t ROW_LOOKUP_BYTES = idx_t(1) << 13;
+
 class RowSource {
 public:
 	virtual ~RowSource() = default;
@@ -285,7 +289,6 @@ class RowWindow {
 public:
 	static constexpr idx_t PADDING = 64;
 	static constexpr idx_t PIECE = 1 << 16;
-	static constexpr idx_t PREFETCH_BYTES = 1 << 22;
 	static constexpr idx_t PREFETCH_STEP = 1 << 20;
 	static constexpr idx_t STITCH_BYTES = 1 << 7;
 
@@ -378,7 +381,6 @@ private:
 class RowLookup {
 public:
 	static constexpr idx_t SEGMENT_BYTES = idx_t(1) << 20;
-	static constexpr idx_t STREAM_READ_BYTES = idx_t(1) << 16;
 
 	explicit RowLookup(RowRanges &ranges);
 

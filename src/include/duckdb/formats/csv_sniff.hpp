@@ -94,7 +94,7 @@ public:
 	CSVStateMachine &GetStateMachine() const {
 		return *state_machine;
 	}
-	unique_ptr<CsvSniffScanner> UpgradeToStringValueScanner() const;
+	unique_ptr<CsvSniffScanner> SniffScanner() const;
 	bool FinishedFile() const;
 	const RowDialect &Dialect() const {
 		return lexer.Dialect();

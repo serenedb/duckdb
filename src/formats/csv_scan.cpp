@@ -32,7 +32,6 @@ namespace duckdb {
 
 namespace {
 
-constexpr idx_t LOOKUP_BYTES = 1 << 13;
 constexpr idx_t PROBE_BYTES = 1 << 6;
 constexpr idx_t RANGE_MIN = 1 << 20;
 constexpr idx_t RANGE_MAX = 1 << 23;
@@ -822,19 +821,22 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_
 		if (offsets[i] < 0 || offset < global.start) {
 			continue;
 		}
-		const auto found = lookup.Find(offset > global.start ? offset - 1 : offset, offset, LOOKUP_BYTES);
+		const auto found = lookup.Find(offset > global.start ? offset - 1 : offset, offset, ROW_LOOKUP_BYTES);
 		if (!found.IsValid()) {
 			continue;
 		}
 		const idx_t position = found.GetIndex();
 		const bool file_start = offset == global.start && global.skip_rows == 0;
 		const bool after_cr = offset > global.start && grammar.carry_on_newline && *lookup.At(position - 1) == '\r';
+		const auto new_run = [&](idx_t at) {
+			return lookup_runs.empty() || lookup_runs.back().bytes != lookup.bytes ||
+			       position < lookup_runs.back().anchor || at - lookup_runs.back().anchor > ROW_FIELD_MASK;
+		};
+		const auto new_run_anchor = [&]() {
+			return lookup_runs.empty() && position >= anchor ? anchor : position;
+		};
 		const auto run_anchor_for = [&](idx_t at) {
-			if (lookup_runs.empty() || lookup_runs.back().bytes != lookup.bytes ||
-			    position < lookup_runs.back().anchor || at - lookup_runs.back().anchor > ROW_FIELD_MASK) {
-				return lookup_runs.empty() && position >= anchor ? anchor : position;
-			}
-			return lookup_runs.back().anchor;
+			return new_run(at) ? new_run_anchor() : lookup_runs.back().anchor;
 		};
 		const idx_t rows_before = fields.row_count;
 		const idx_t ends_before = fields.end_count;
@@ -847,7 +849,7 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_
 		row_cursor.after_cr = after_cr;
 		bool fed = true;
 		idx_t probe_bytes = PROBE_BYTES;
-		const idx_t stop = lookup.ReadUntil(LOOKUP_BYTES, [&]() {
+		const idx_t stop = lookup.ReadUntil(ROW_LOOKUP_BYTES, [&]() {
 			const idx_t arena_end = lookup.End();
 			while (fed) {
 				const idx_t feed_end = MaxValue(row_cursor.pos, MinValue(arena_end, position + probe_bytes));
@@ -882,9 +884,8 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_
 			return optional_idx(end);
 		});
 		const bool eof = lookup.Eof() && stop == lookup.End();
-		if (lookup_runs.empty() || lookup_runs.back().bytes != lookup.bytes || position < lookup_runs.back().anchor ||
-		    stop - lookup_runs.back().anchor > ROW_FIELD_MASK) {
-			const idx_t run_anchor = lookup_runs.empty() && position >= anchor ? anchor : position;
+		if (new_run(stop)) {
+			const idx_t run_anchor = new_run_anchor();
 			if (!lookup_runs.empty() && lookup_runs.back().first == rows_before) {
 				lookup_runs.back() = {rows_before, lookup.bytes, run_anchor};
 			} else {

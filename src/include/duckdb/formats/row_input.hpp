@@ -52,8 +52,6 @@ public:
 	idx_t size = 0;
 
 private:
-	static constexpr idx_t STREAM_READ_BYTES = idx_t(1) << 16;
-
 	void ReadStream(ClientContext &context, FileHandle &handle);
 
 	unique_ptr<MemoryMappedFile> mapping;
@@ -92,8 +90,6 @@ private:
 
 class PiecedRowSource : public RowSource {
 public:
-	static constexpr idx_t PREFETCH_BYTES = idx_t(1) << 22;
-
 	static shared_ptr<PiecedRowSource> Open(ClientContext &context, const string &path,
 	                                        const FileCompressionType &compression, bool on_disk, idx_t size);
 	PiecedRowSource(shared_ptr<MemoryMappedFile> mapping, CompressedFileSystem &compressed, vector<PieceSpan> pieces);

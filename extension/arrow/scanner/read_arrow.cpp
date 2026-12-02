@@ -19,19 +19,6 @@
 #include "ipc/stream_reader/base_stream_reader.hpp"
 #include "table_function/arrow_ipc_function_data.hpp"
 
-// read_arrow() implementation
-//
-// This version uses the ArrowIpcDecoder directly. instead of nanoarrow's
-// ArrowArrayStream wrapper. This lets it use DuckDB's allocator at the
-// expense of a bit more verbosity. Because we can apply the projection
-// it reduces some of the verbosity of the actual DuckDB part (although the
-// ArrayStreamReader from nanoarrow could support a projection, which
-// would handle that too).
-//
-// I like this version better than the simpler one, and there are more parts
-// that could get optimized here (whereas with the array stream version you
-// don't have much control).
-
 namespace duckdb {
 
 namespace ext_arrow {

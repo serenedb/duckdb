@@ -1779,7 +1779,7 @@ TEST_CASE("Ranges of a file in memory ask for the bytes ahead of their reader an
 	for (auto &want : wants) {
 		REQUIRE(want.first < want.second);
 		REQUIRE(want.second <= data.size());
-		REQUIRE(want.second - want.first <= RowWindow::PREFETCH_BYTES + RowWindow::PIECE);
+		REQUIRE(want.second - want.first <= ROW_PREFETCH_BYTES + RowWindow::PIECE);
 		REQUIRE(want.first <= covered);
 		covered = MaxValue(covered, want.second);
 	}
