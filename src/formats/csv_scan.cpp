@@ -150,30 +150,32 @@ void LeanValues(const LeanSource &source, idx_t count, bool force_not_null, Vect
 	const LeanFields fields(source);
 	const bool doubled = source.doubled;
 	const idx_t first = source.first;
-	for (idx_t row = first; row < first + count; row++) {
+	const sel_t *const rows = source.rows;
+	for (idx_t i = first; i < first + count; i++) {
+		const idx_t row = rows ? rows[i] : i;
 		const char *value;
 		idx_t size;
 		bool quoted;
 		switch (fields.Locate(row, value, size, quoted)) {
 		case LeanField::VALUE:
-			if ((quoted && doubled && memchr(value, source.escape_probe, size)) || !parse(value, size, out[row])) {
-				retry.push_back(row);
-				FlatVector::SetNull(vector, row, true);
+			if ((quoted && doubled && memchr(value, source.escape_probe, size)) || !parse(value, size, out[i])) {
+				retry.push_back(i);
+				FlatVector::SetNull(vector, i, true);
 			}
 			break;
 		case LeanField::NULL_VALUE:
 			if (force_not_null) {
-				retry.push_back(row);
+				retry.push_back(i);
 			}
-			FlatVector::SetNull(vector, row, true);
+			FlatVector::SetNull(vector, i, true);
 			break;
 		case LeanField::RETRY:
-			retry.push_back(row);
-			FlatVector::SetNull(vector, row, true);
+			retry.push_back(i);
+			FlatVector::SetNull(vector, i, true);
 			break;
 		case LeanField::SKIPPED:
 		case LeanField::EMPTY:
-			FlatVector::SetNull(vector, row, true);
+			FlatVector::SetNull(vector, i, true);
 			break;
 		}
 	}
@@ -237,7 +239,9 @@ void LeanStrings(const LeanSource &source, idx_t count, const CsvScanColumn &col
 	const LeanFields fields(source);
 	const char *const limit = source.limit;
 	const idx_t first = source.first;
-	for (idx_t row = first; row < first + count; row++) {
+	const sel_t *const rows = source.rows;
+	for (idx_t i = first; i < first + count; i++) {
+		const idx_t row = rows ? rows[i] : i;
 		const char *value;
 		idx_t size;
 		bool quoted;
@@ -245,38 +249,38 @@ void LeanStrings(const LeanSource &source, idx_t count, const CsvScanColumn &col
 		case LeanField::VALUE:
 			break;
 		case LeanField::SKIPPED:
-			FlatVector::SetNull(vector, row, true);
+			FlatVector::SetNull(vector, i, true);
 			continue;
 		case LeanField::EMPTY:
 			if (source.pad_empty) {
-				out[row] = string_t();
+				out[i] = string_t();
 			} else {
-				FlatVector::SetNull(vector, row, true);
+				FlatVector::SetNull(vector, i, true);
 			}
 			continue;
 		case LeanField::RETRY:
-			retry.push_back(row);
-			out[row] = string_t();
+			retry.push_back(i);
+			out[i] = string_t();
 			continue;
 		case LeanField::NULL_VALUE:
 			if (column.force_not_null) {
-				out[row] = string_t();
+				out[i] = string_t();
 			} else {
-				FlatVector::SetNull(vector, row, true);
+				FlatVector::SetNull(vector, i, true);
 			}
 			continue;
 		}
 		if (validate && (!Utf8Proc::IsValid(value, UnsafeNumericCast<uint32_t>(size)) ||
 		                 (source.reject_nul && memchr(value, '\0', size)))) {
-			retry.push_back(row);
-			out[row] = string_t();
+			retry.push_back(i);
+			out[i] = string_t();
 			continue;
 		}
 		if (quoted && source.doubled && memchr(value, source.escape_probe, size)) {
-			out[row] = CsvRemoveEscape(value, size, grammar.escape, grammar.quote, grammar.strict_mode, vector);
+			out[i] = CsvRemoveEscape(value, size, grammar.escape, grammar.quote, grammar.strict_mode, vector);
 			continue;
 		}
-		MakeString(value, size, limit, out[row]);
+		MakeString(value, size, limit, out[i]);
 	}
 }
 
@@ -770,7 +774,7 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			for (idx_t row = 0; row < chunk_decoded; row++) {
 				selected[row] = true;
 			}
-			Filter(chunk_decoded, output);
+			Filter(chunk_decoded, output, false);
 		}
 		FinishLeanChunk(chunk_decoded, output);
 		reader.Emit(chunk_rows);
@@ -781,7 +785,7 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 	}
 }
 
-idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivors, DataChunk &output) {
+idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_rows, DataChunk &output) {
 	D_ASSERT(offsets.size() <= STANDARD_VECTOR_SIZE);
 	if (!row_lookup) {
 		row_lookup = make_uniq<RowLookup>(*global.ranges);
@@ -918,11 +922,8 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivo
 	idx_t found = 0;
 	if (count > 0) {
 		DecodeLookupRuns(count, merged, output);
-		const bool filters = !global.filters.empty();
-		for (idx_t row = 0; row < count; row++) {
-			if ((!filters || selected[row]) && !failed[row]) {
-				survivors[found++] = lookup_rows[row];
-			}
+		for (; found < output.size(); found++) {
+			result_rows[found] = lookup_rows[SourceRow(kept_sliced ? keep.get_index(found) : found)];
 		}
 	}
 	output.SetCardinality(found);
@@ -964,7 +965,7 @@ void CsvScan::DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output)
 		for (idx_t row = 0; row < count; row++) {
 			selected[row] = true;
 		}
-		Filter(count, output);
+		Filter(count, output, false);
 	}
 	FinishLeanChunk(count, output);
 }
@@ -1028,7 +1029,7 @@ std::string_view CsvScan::RawField(idx_t file_column, idx_t row) const {
 	return {bytes->data + begin, end - begin};
 }
 
-bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, bool utf8_valid,
+bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, bool utf8_valid,
                               CsvRowError &error) {
 	const auto raw = RawField(column.file_column, row);
 	const idx_t position = static_cast<idx_t>(raw.data() - bytes->data) + bytes->offset;
@@ -1052,12 +1053,12 @@ bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &ve
 		return false;
 	}
 	if (kind == CopyFieldKind::NULL_VALUE) {
-		FlatVector::SetNull(vector, row, true);
+		FlatVector::SetNull(vector, target, true);
 		return true;
 	}
 	if (kind == CopyFieldKind::DEFAULT_VALUE) {
 		const auto column_idx = static_cast<idx_t>(&column - global.columns.data());
-		FlatVector::SetNull(vector, row, true);
+		FlatVector::SetNull(vector, target, true);
 		if (!copy_defaults[column_idx]) {
 			error = {CSVErrorType::INVALID_STATE, column.file_column, position,
 			         "unexpected default marker in COPY data"};
@@ -1066,10 +1067,10 @@ bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &ve
 			error.line_value = true;
 			return false;
 		}
-		copy_defaulted[column_idx].push_back(row);
+		copy_defaulted[column_idx].push_back(target);
 		return true;
 	}
-	return ParseField(column, value.data(), value.size(), value.data() != raw.data(), position, vector, row, error);
+	return ParseField(column, value.data(), value.size(), value.data() != raw.data(), position, vector, target, error);
 }
 
 bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, idx_t position,
@@ -1355,12 +1356,13 @@ void CsvScan::FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, 
 		auto &parse_validity = FlatVector::Validity(parse);
 		bool first = true;
 		idx_t lines_now = DConstants::INVALID_INDEX;
-		for (idx_t row = from; row < end; row++) {
-			if (result_validity.RowIsValid(row) || !parse_validity.RowIsValid(row)) {
+		for (idx_t i = from; i < end; i++) {
+			if (result_validity.RowIsValid(i) || !parse_validity.RowIsValid(i)) {
 				continue;
 			}
+			const idx_t row = SourceRow(i);
 			if (global.copy) {
-				const auto value = FlatVector::GetData<string_t>(parse)[row];
+				const auto value = FlatVector::GetData<string_t>(parse)[i];
 				CsvRowError row_error {CSVErrorType::CAST_ERROR, column.file_column, 0, decode_error.RawMessage()};
 				auto &extra_info = decode_error.ExtraInfo();
 				const auto extra = [&](const char *key) {
@@ -1382,20 +1384,21 @@ void CsvScan::FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, 
 			failed[row] = true;
 			rows_failed = true;
 			if (!global.ignore_errors) {
+				const idx_t last_row = SourceRow(end - 1);
 				if (lines_now == DConstants::INVALID_INDEX) {
-					lines_now = LeanLinesAt(LeanRow(end - 1).end + 1);
+					lines_now = LeanLinesAt(LeanRow(last_row).end + 1);
 				}
 				const auto csv_row = LeanRow(row);
 				bool first_nl = false;
 				auto line = LineText(csv_row, first_nl);
-				auto value = FlatVector::GetData<string_t>(parse)[row];
+				auto value = FlatVector::GetData<string_t>(parse)[i];
 				auto message = CastMessage(value.GetData(), value.GetSize(),
 				                           first ? column.type.ToString() : LogicalTypeIdToString(column.type.id()));
 				idx_t row_position = csv_row.begin + first_nl;
 				if (first && csv_row.begin == csv_row.end) {
 					row_position = 0;
 				}
-				const LinesPerBoundary lines(range, lines_now - end + row);
+				const LinesPerBoundary lines(range, lines_now - (last_row + 1) + row);
 				auto csv_error =
 				    CSVError::CastError(options, names[column.file_column], message, column.file_column, line, lines,
 				                        row_position, optional_idx::Invalid(), column.type.id(), path);
@@ -1417,17 +1420,26 @@ Vector &CsvScan::Target(idx_t column, DataChunk &output) {
 	return scratch_chunk.data[0];
 }
 
-void CsvScan::Filter(idx_t count, DataChunk &output) {
+idx_t CsvScan::Filter(idx_t count, DataChunk &output, bool slice) {
 	idx_t approved = 0;
 	for (idx_t row = 0; row < count; row++) {
 		if (selected[row]) {
 			filter_candidates.set_index(approved++, row);
 		}
 	}
-	filter_selection.Initialize(filter_candidates);
 	for (auto &filter : global.filters) {
 		FlatVector::SetSize(output.data[filter.output_column], count_t(count));
 	}
+	if (slice) {
+		const bool narrowed = approved != count;
+		const auto kept = narrowed ? pushed_filters.Scan(output, count, &filter_candidates, approved)
+		                           : pushed_filters.Scan(output, count);
+		if (narrowed || kept != count) {
+			survivors = &pushed_filters.Rows();
+		}
+		return kept;
+	}
+	filter_selection.Initialize(filter_candidates);
 	approved = pushed_filters.Apply(filter_selection, output, count, approved);
 	for (idx_t row = 0; row < count; row++) {
 		selected[row] = false;
@@ -1435,6 +1447,7 @@ void CsvScan::Filter(idx_t count, DataChunk &output) {
 	for (idx_t i = 0; i < approved; i++) {
 		selected[filter_selection.get_index(i)] = true;
 	}
+	return count;
 }
 
 LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only,
@@ -1469,6 +1482,7 @@ LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool
 	source.empty_only_null = global.empty_only_null;
 	source.null_strings = &global.null_strings;
 	source.selected = selected_only ? &selected : nullptr;
+	source.rows = survivors ? survivors->data() : nullptr;
 	if (global.copy) {
 		auto &copy_options = global.copy->options;
 		source.quotes = false;
@@ -1515,9 +1529,10 @@ void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 		LeanStrings(source, count, column, column.validate_utf8 && !utf8_valid, grammar, vector, retry);
 	} else if (!LeanDecodes(column.parse_type) || options.thousands_separator != '\0') {
 		const idx_t columns = global.num_columns;
-		for (idx_t row = first; row < first + count; row++) {
+		for (idx_t i = first; i < first + count; i++) {
+			const idx_t row = SourceRow(i);
 			if (selected_only && !selected[row]) {
-				FlatVector::SetNull(vector, row, true);
+				FlatVector::SetNull(vector, i, true);
 				continue;
 			}
 			const idx_t index = row * columns + column.file_column;
@@ -1526,10 +1541,10 @@ void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 			                        ? fields.rows[row]
 			                        : (fields.ends[index - 1] & ROW_FIELD_MASK) + grammar.delimiter_size;
 			if ((end_bits & ROW_FIELD_FLAG) && begin > (end_bits & ROW_FIELD_MASK)) {
-				FlatVector::SetNull(vector, row, true);
+				FlatVector::SetNull(vector, i, true);
 				continue;
 			}
-			retry.push_back(row);
+			retry.push_back(i);
 		}
 	} else {
 		const ValueParseContext context {&global.date_format, &global.timestamp_format, source.limit,
@@ -1574,13 +1589,14 @@ CsvField CsvScan::LeanField(const CsvScanColumn &column, idx_t row) const {
 void CsvScan::LeanRetry(const CsvScanColumn &column, Vector &vector, bool utf8_valid) {
 	base = bytes->offset;
 	auto &validity = FlatVector::ValidityMutable(vector);
-	for (const auto row : retry) {
-		validity.SetValid(row);
+	for (const auto target : retry) {
+		const idx_t row = SourceRow(target);
+		validity.SetValid(target);
 		CsvRowError error;
-		const bool decoded = global.copy ? DecodeCopyValue(column, row, vector, utf8_valid, error)
-		                                 : DecodeValue(column, LeanField(column, row), vector, row, error);
+		const bool decoded = global.copy ? DecodeCopyValue(column, row, vector, target, utf8_valid, error)
+		                                 : DecodeValue(column, LeanField(column, row), vector, target, error);
 		if (!decoded) {
-			FlatVector::SetNull(vector, row, true);
+			FlatVector::SetNull(vector, target, true);
 			if (value_errors.empty()) {
 				value_errors.resize(STANDARD_VECTOR_SIZE);
 			}
@@ -1725,6 +1741,7 @@ void CsvScan::ClearRowState(idx_t first, idx_t count) {
 		rows.clear();
 	}
 	lean_errors = false;
+	survivors = nullptr;
 	reader.ResetLines();
 	base = bytes->offset;
 }
@@ -1857,9 +1874,10 @@ void CsvScan::LeanRowNumbers(idx_t count, DataChunk &output) {
 		return;
 	}
 	auto data = FlatVector::GetDataMutable<int64_t>(output.data[source.file_row_number]);
-	for (idx_t row = 0; row < count; row++) {
-		data[row] = lookup_offsets.empty() ? static_cast<int64_t>(cursor.anchor + fields.rows[row])
-		                                   : lookup_offsets[lookup_rows[row]];
+	for (idx_t i = 0; i < count; i++) {
+		const idx_t row = SourceRow(i);
+		data[i] = lookup_offsets.empty() ? static_cast<int64_t>(cursor.anchor + fields.rows[row])
+		                                 : lookup_offsets[lookup_rows[row]];
 	}
 }
 
@@ -1897,31 +1915,41 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 			DecodeLeanColumn(i, 0, count, output, raw, utf8_valid, bytes, true);
 		}
 	}
+	idx_t emitted = count;
 	if (late) {
 		FlushCasts(0, count, output, true, true);
-		LeanRowNumbers(count, output);
-		Filter(count, output);
+		if (global.copy) {
+			ApplyCopyDefaults(output);
+		}
+		const bool numbered_filter = pushed_filters.Filters(source.file_row_number);
+		if (numbered_filter) {
+			LeanRowNumbers(count, output);
+		}
+		emitted = Filter(count, output, true);
+		if (!numbered_filter) {
+			LeanRowNumbers(emitted, output);
+		}
 		for (idx_t i = 0; i < global.columns.size(); i++) {
 			if (!global.filtered[i]) {
-				DecodeLeanColumn(i, 0, count, output, true, utf8_valid, bytes, true);
+				DecodeLeanColumn(i, 0, emitted, output, false, utf8_valid, bytes, true);
 			}
 		}
 	}
 	if (global.copy) {
-		FlushCasts(0, count, output, late, false);
+		FlushCasts(0, emitted, output, late, false);
 		LeanReport(0, count);
 		ApplyCopyDefaults(output);
 	} else {
 		LeanReport(0, count);
-		FlushCasts(0, count, output, late, false);
+		FlushCasts(0, emitted, output, late, false);
 	}
 	if (!late) {
 		LeanRowNumbers(count, output);
 		if (!global.filters.empty()) {
-			Filter(count, output);
+			Filter(count, output, false);
 		}
 	}
-	FinishLeanChunk(count, output);
+	FinishLeanChunk(emitted, output);
 }
 
 void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
@@ -1952,16 +1980,19 @@ void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 
 void CsvScan::FinishLeanChunk(idx_t count, DataChunk &output) {
 	output.SetChildCardinality(count);
-	const bool filters = !global.filters.empty();
-	if (filters || rows_failed) {
+	const bool flags = !global.filters.empty() && !survivors;
+	kept_sliced = false;
+	if (flags || rows_failed) {
 		idx_t kept = 0;
-		for (idx_t row = 0; row < count; row++) {
-			if ((!filters || selected[row]) && !failed[row]) {
-				keep.set_index(kept++, row);
+		for (idx_t i = 0; i < count; i++) {
+			const idx_t row = SourceRow(i);
+			if ((!flags || selected[row]) && !failed[row]) {
+				keep.set_index(kept++, i);
 			}
 		}
 		if (kept != count) {
 			output.Slice(keep, kept);
+			kept_sliced = true;
 		}
 		output.SetChildCardinality(kept);
 	}

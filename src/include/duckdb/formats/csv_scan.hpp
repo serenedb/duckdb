@@ -128,6 +128,7 @@ struct LeanSource {
 	const vector<string> *null_strings;
 	const string *default_marker = nullptr;
 	const vector<bool> *selected;
+	const sel_t *rows = nullptr;
 	idx_t first;
 	idx_t open_end = DConstants::INVALID_INDEX;
 };
@@ -211,7 +212,7 @@ public:
 
 	void Start(idx_t range);
 	bool Scan(DataChunk &output, idx_t max_rows = STANDARD_VECTOR_SIZE);
-	idx_t Lookup(std::span<const int64_t> offsets, std::span<idx_t> survivors, DataChunk &output);
+	idx_t Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_rows, DataChunk &output);
 	bool Done() const {
 		return done;
 	}
@@ -262,9 +263,13 @@ private:
 	void LeanReport(idx_t first, idx_t count);
 	void ClearRowState(idx_t first, idx_t count);
 	Vector &Target(idx_t column, DataChunk &output);
-	void Filter(idx_t count, DataChunk &output);
+	idx_t Filter(idx_t count, DataChunk &output, bool slice);
+	idx_t SourceRow(idx_t row) const {
+		return survivors ? survivors->get_index(row) : row;
+	}
 	bool DecodeValue(const CsvScanColumn &column, const CsvField &field, Vector &vector, idx_t row, CsvRowError &error);
-	bool DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, bool utf8_valid, CsvRowError &error);
+	bool DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, bool utf8_valid,
+	                     CsvRowError &error);
 	bool TextValid(idx_t from, idx_t to) const;
 	bool ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, idx_t position,
 	                Vector &vector, idx_t row, CsvRowError &error);
@@ -314,6 +319,8 @@ private:
 	SelectionVector filter_selection;
 	SelectionVector filter_candidates;
 	SelectionVector keep;
+	optional_ptr<const SelectionVector> survivors;
+	bool kept_sliced = false;
 	vector<CsvRowError> row_errors;
 	DataChunk parse_chunk;
 	DataChunk scratch_chunk;
