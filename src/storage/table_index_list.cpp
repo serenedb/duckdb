@@ -588,14 +588,15 @@ private:
 
 } // namespace
 
-vector<shared_ptr<const IndexStorageInfo>> TableIndexList::Checkpoint(TableIndexWriter &writer) {
-	vector<shared_ptr<const IndexStorageInfo>> infos;
+IndexCheckpointInfos TableIndexList::Checkpoint(TableIndexWriter &writer) {
+	IndexCheckpointInfos infos;
 	for (auto entry : BuiltIndexEntries()) {
 		auto checkpoint = entry->Checkpoint(writer);
 		if (checkpoint.shadow_index) {
 			writer.AddPendingPublication(make_uniq<PendingIndexPublication>(entry, std::move(checkpoint.shadow_index)));
 		}
-		infos.push_back(std::move(checkpoint.storage_info));
+		infos.storage_infos.push_back(std::move(checkpoint.storage_info));
+		infos.entries.push_back(std::move(entry));
 	}
 
 	return infos;

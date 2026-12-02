@@ -42,6 +42,7 @@
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/main/profiler/metrics.hpp"
@@ -98,9 +99,11 @@ public:
 	      deserializer(stream_p), deserialize_only(deserialize_only) {
 		deserializer.Set<Catalog &>(catalog);
 	}
-	WriteAheadLogDeserializer(ReplayState &state_p, AllocatedData data_p, idx_t size, bool deserialize_only = false)
+	WriteAheadLogDeserializer(ReplayState &state_p, AllocatedData data_p, idx_t size, idx_t entry_offset_p,
+	                          bool deserialize_only = false)
 	    : state(state_p), db(state.db), context(state.context), catalog(state.catalog), data(std::move(data_p)),
-	      stream(data.get(), size), deserializer(stream), deserialize_only(deserialize_only) {
+	      stream(data.get(), size), deserializer(stream), deserialize_only(deserialize_only),
+	      entry_offset(entry_offset_p) {
 		deserializer.Set<Catalog &>(catalog);
 	}
 
@@ -146,7 +149,7 @@ public:
 				    offset, computed_checksum, stored_checksum);
 			}
 
-			return WriteAheadLogDeserializer(state_p, std::move(buffer), size, deserialize_only);
+			return WriteAheadLogDeserializer(state_p, std::move(buffer), size, offset, deserialize_only);
 		}
 
 		if (state_p.wal_version == 3) {
@@ -228,14 +231,14 @@ public:
 				    offset, computed_checksum, stored_checksum);
 			}
 
-			return WriteAheadLogDeserializer(state_p, std::move(out_buffer), size, deserialize_only);
+			return WriteAheadLogDeserializer(state_p, std::move(out_buffer), size, offset, deserialize_only);
 		}
 
 		throw IOException("Failed to read WAL of version %llu - can only read version 1, 2 and 3 (encrypted)",
 		                  state_p.wal_version);
 	}
 
-	bool ReplayEntry() {
+	bool ReplayEntry() try {
 		deserializer.Begin();
 		auto wal_type = deserializer.ReadProperty<WALType>(100, "wal_type");
 		if (wal_type == WALType::WAL_FLUSH) {
@@ -251,6 +254,14 @@ public:
 		}
 		deserializer.End();
 		return false;
+	} catch (SerializationException &ex) {
+		if (!entry_offset.IsValid()) {
+			throw;
+		}
+		ErrorData error(ex);
+		throw IOException("The WAL entry at byte position %llu matches its checksum but could not be replayed, it "
+		                  "may have been written by a newer version of DuckDB: %s",
+		                  entry_offset.GetIndex(), error.RawMessage());
 	}
 
 	bool DeserializeOnly() const {
@@ -348,6 +359,7 @@ private:
 	MemoryStream stream;
 	BinaryDeserializer deserializer;
 	bool deserialize_only;
+	optional_idx entry_offset;
 	optional_idx expected_checkpoint_id;
 };
 
@@ -652,6 +664,14 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	// we need to recover from the WAL: actually set up the replay state
 	ReplayState state(database, *con.context, replay_state);
 
+	auto &duck_manager = DuckTransactionManager::Get(database);
+	struct ReplayOffsetGuard {
+		DuckTransactionManager &manager;
+		~ReplayOffsetGuard() {
+			manager.ResetReplayCommitOffset();
+		}
+	} replay_offset_guard {duck_manager};
+
 	// reset the reader - we are going to read the WAL from the beginning again
 	auto &wal_reader = truncated_wal_reader ? *truncated_wal_reader : reader;
 	wal_reader.Reset();
@@ -663,6 +683,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	bool all_succeeded = false;
 	try {
 		while (wal_reader.CurrentOffset() < last_wal_flush_end) {
+			duck_manager.SetReplayCommitOffset(wal_reader.CurrentOffset());
 			// read the current entry
 			auto deserializer = WriteAheadLogDeserializer::GetEntryDeserializer(state, wal_reader);
 			if (deserializer.ReplayEntry()) {

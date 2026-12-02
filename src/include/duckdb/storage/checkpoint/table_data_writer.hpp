@@ -22,6 +22,7 @@ class SingleFileCheckpointWriter;
 class RowGroupCollection;
 class PendingPublication;
 struct RowGroupPointer;
+struct IndexCheckpointInfos;
 
 //! The table data writer is responsible for writing the data of a table to storage.
 //
@@ -41,8 +42,7 @@ public:
 	                                 idx_t total_rows, idx_t next_row_id) = 0;
 	//! global_stats is empty when reusing existing table metadata.
 	virtual void FinalizeTable(const TableStatistics &global_stats, DataTableInfo &info, RowGroupCollection &collection,
-	                           const vector<shared_ptr<const IndexStorageInfo>> &index_infos,
-	                           Serializer &serializer) = 0;
+	                           const IndexCheckpointInfos &index_infos, Serializer &serializer) = 0;
 
 	virtual unique_ptr<RowGroupWriter> GetRowGroupWriter() = 0;
 	virtual unique_ptr<TableIndexWriter> GetTableIndexWriter(StorageVersion version) = 0;
@@ -113,7 +113,7 @@ public:
 	void WriteUnchangedTable(MetaBlockPointer pointer, const vector<MetaBlockPointer> &metadata_pointers,
 	                         idx_t total_rows, idx_t next_row_id) override;
 	void FinalizeTable(const TableStatistics &global_stats, DataTableInfo &info, RowGroupCollection &collection,
-	                   const vector<shared_ptr<const IndexStorageInfo>> &index_infos, Serializer &serializer) override;
+	                   const IndexCheckpointInfos &index_infos, Serializer &serializer) override;
 
 	unique_ptr<RowGroupWriter> GetRowGroupWriter() override;
 	unique_ptr<TableIndexWriter> GetTableIndexWriter(StorageVersion version) override;

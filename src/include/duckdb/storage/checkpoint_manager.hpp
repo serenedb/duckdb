@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/storage/metadata/metadata_writer.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -189,5 +190,7 @@ private:
 	//! Owns prepared state in publication order.
 	vector<unique_ptr<PendingPublication>> pending_publications;
 };
+
+void WriteCatalogEntries(WriteAheadLog &log, DuckCatalog &catalog);
 
 } // namespace duckdb

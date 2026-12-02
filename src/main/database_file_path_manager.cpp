@@ -28,6 +28,23 @@ InsertDatabasePathResult DatabaseFilePathManager::InsertDatabasePath(DatabaseMan
 	auto entry = db_paths.emplace(path, DatabasePathInfo(manager, name, options.access_mode));
 	if (!entry.second) {
 		auto &existing = entry.first->second;
+		if (existing.reuse_claimed) {
+			// a re-attach of this path is in flight: wait for it to register the database (or to give the
+			// claim back), rather than handing the same database out twice
+			return InsertDatabasePathResult::ALREADY_EXISTS;
+		}
+		if (existing.attached_databases.empty() || (options.borrow_open_database && existing.name == name)) {
+			options.reused_database = existing.database.lock();
+			if (options.reused_database) {
+				// whether the database is still usable can only be checked while holding a reference to
+				// it rather than this lock, so the caller decides and gives the claim back if it does not
+				// go through with the re-attach
+				existing.reuse_claimed = true;
+				return InsertDatabasePathResult::REUSE_EXISTING;
+			}
+			return existing.attached_databases.empty() ? InsertDatabasePathResult::CLOSING
+			                                           : InsertDatabasePathResult::ALREADY_EXISTS;
+		}
 		bool already_exists = false;
 		bool attached_in_this_system = false;
 		if (on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT && existing.name == name) {
@@ -41,6 +58,7 @@ InsertDatabasePathResult DatabaseFilePathManager::InsertDatabasePath(DatabaseMan
 			// all attaches are in read-only mode - there is no conflict, just increase the reference count
 			existing.attached_databases.insert(manager);
 			existing.reference_count++;
+			path_released.notify_all();
 		} else {
 			if (already_exists) {
 				if (attached_in_this_system) {
@@ -66,6 +84,38 @@ bool DatabaseFilePathManager::IsDatabasePath(const string &path) const {
 	return db_paths.find(path) != db_paths.end();
 }
 
+void DatabaseFilePathManager::CommitReuse(DatabaseManager &manager, const string &path, const Identifier &name) {
+	lock_guard<mutex> path_lock(db_paths_lock);
+	auto entry = db_paths.find(path);
+	if (entry == db_paths.end()) {
+		return;
+	}
+	entry->second.name = name.GetIdentifierName();
+	entry->second.attached_databases.insert(manager);
+	entry->second.reuse_claimed = false;
+	path_released.notify_all();
+}
+
+void DatabaseFilePathManager::ReleaseReuse(const string &path) {
+	lock_guard<mutex> path_lock(db_paths_lock);
+	auto entry = db_paths.find(path);
+	if (entry == db_paths.end()) {
+		return;
+	}
+	entry->second.reuse_claimed = false;
+}
+
+void DatabaseFilePathManager::SetDatabase(const string &path, shared_ptr<AttachedDatabase> database) {
+	if (path.empty() || path == IN_MEMORY_PATH) {
+		return;
+	}
+	lock_guard<mutex> path_lock(db_paths_lock);
+	auto entry = db_paths.find(path);
+	if (entry != db_paths.end()) {
+		entry->second.database = std::move(database);
+	}
+}
+
 void DatabaseFilePathManager::EraseDatabasePath(const string &path) {
 	if (path.empty() || path == IN_MEMORY_PATH) {
 		return;
@@ -75,9 +125,21 @@ void DatabaseFilePathManager::EraseDatabasePath(const string &path) {
 	if (entry != db_paths.end()) {
 		if (entry->second.reference_count <= 1) {
 			db_paths.erase(entry);
+			path_released.notify_all();
 		} else {
 			entry->second.reference_count--;
 		}
+	}
+}
+
+void DatabaseFilePathManager::WaitForRelease(const string &path, ClientContext &context) {
+	unique_lock<mutex> path_lock(db_paths_lock);
+	auto released = [&] {
+		auto entry = db_paths.find(path);
+		return entry == db_paths.end() || !entry->second.attached_databases.empty();
+	};
+	while (!path_released.wait_for(path_lock, std::chrono::milliseconds(100), released)) {
+		context.InterruptCheck();
 	}
 }
 

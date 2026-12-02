@@ -122,6 +122,19 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	// whether the statement that finished, or an earlier statement of a query that expands, modifies a database
 	const bool statement_wrote =
 	    active_query->Wrote() || (active_query->prepared && !active_query->prepared->properties.IsReadOnly());
+	ErrorData error;
+	if (success && transaction.HasActiveTransaction()) {
+		try {
+			OnStatementEnd();
+		} catch (std::exception &ex) {
+			error = ErrorData(ex);
+			ProcessError(error, active_query->query);
+			success = false;
+			invalidate_transaction =
+			    invalidate_transaction || statement_wrote || ErrorInvalidatesQueryTransaction(error.Type());
+			previous_error = &error;
+		}
+	}
 	auto statement_error = EndStatementInternal(lock, previous_error);
 	// a statement that a state failed to end did not succeed, the failure is the query's error unless it has one
 	const bool report_statement_error = statement_error.HasError() && !previous_error;
@@ -139,7 +152,6 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	active_query.reset();
 	query_deadline.SetInvalid();
 	query_progress.Initialize();
-	ErrorData error;
 	try {
 		if (transaction.HasActiveTransaction()) {
 			transaction.ResetActiveQuery();
