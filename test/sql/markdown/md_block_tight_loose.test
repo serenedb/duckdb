@@ -1,4 +1,4 @@
-# name: test/sql/markdown/duck_block_tight_loose.test
+# name: test/sql/markdown/md_block_tight_loose.test
 # description: tight and loose lists are distinguishable on read and on write (#60)
 # group: [markdown]
 
@@ -47,7 +47,7 @@ require markdown
 # run, and 6.0's content rule folds a single text child onto the container.
 query I
 SELECT string_agg(b.element_order || ':' || b.kind || '/' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- alpha\n- beta')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- alpha\n- beta')) AS t(b);
 ----
 0:block/list:~ | 1:block/list_item:alpha | 2:block/list_item:beta
 
@@ -55,21 +55,21 @@ FROM unnest(parse_markdown_to_duck_blocks(E'- alpha\n- beta')) AS t(b);
 # never folded -- the paragraph survives as an explicit child.
 query I
 SELECT string_agg(b.element_order || ':' || b.kind || '/' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- alpha\n\n- beta')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- alpha\n\n- beta')) AS t(b);
 ----
 0:block/list:~ | 1:block/list_item:~ | 2:block/paragraph:alpha | 3:block/list_item:~ | 4:block/paragraph:beta
 
 # The whole point, stated directly.
 query I
-SELECT parse_markdown_to_duck_blocks(E'- alpha\n- beta')::VARCHAR
-     = parse_markdown_to_duck_blocks(E'- alpha\n\n- beta')::VARCHAR;
+SELECT parse_markdown_to_md_blocks(E'- alpha\n- beta')::VARCHAR
+     = parse_markdown_to_md_blocks(E'- alpha\n\n- beta')::VARCHAR;
 ----
 false
 
 # Ordered lists take the same rule; the fix is not bullet-specific.
 query I
 SELECT string_agg(b.element_order || ':' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'1. a\n2. b')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'1. a\n2. b')) AS t(b);
 ----
 0:list:~ | 1:list_item:a | 2:list_item:b
 
@@ -85,7 +85,7 @@ FROM unnest(parse_markdown_to_duck_blocks(E'1. a\n2. b')) AS t(b);
 
 query I
 SELECT string_agg(b.element_order || ':' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- a\n  - b')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- a\n  - b')) AS t(b);
 ----
 0:list:~ | 1:list_item:~ | 2:plain:a | 3:list:~ | 4:list_item:b
 
@@ -101,7 +101,7 @@ FROM unnest(parse_markdown_to_duck_blocks(E'- a\n  - b')) AS t(b);
 # corpus caught it, on seven real documents in this repo.
 query I
 SELECT string_agg(b.element_order || ':' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- **bold** text')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- **bold** text')) AS t(b);
 ----
 0:list:~ | 1:list_item:~ | 2:bold:bold | 3:text: text
 
@@ -117,14 +117,14 @@ FROM unnest(parse_markdown_to_duck_blocks(E'- **bold** text')) AS t(b);
 
 query I
 SELECT string_agg(b.element_order || ':' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'> quoted')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'> quoted')) AS t(b);
 ----
 0:blockquote:~ | 1:paragraph:quoted
 
 # Unchanged: more than one block child was never folded.
 query I
 SELECT string_agg(b.element_order || ':' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'> one\n>\n> two')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'> one\n>\n> two')) AS t(b);
 ----
 0:blockquote:~ | 1:paragraph:one | 2:paragraph:two
 
@@ -138,14 +138,14 @@ FROM unnest(parse_markdown_to_duck_blocks(E'> one\n>\n> two')) AS t(b);
 # An item with two block children is loose, and the fix is a no-op here.
 query I
 SELECT string_agg(b.element_order || ':' || b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- a\n\n  second')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- a\n\n  second')) AS t(b);
 ----
 0:list:~ | 1:list_item:~ | 2:paragraph:a | 3:paragraph:second
 
 # A top-level paragraph is a Para and never becomes a plain.
 query I
 SELECT string_agg(b.element_type || ':' || coalesce(b.content,'~'), ' | ' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'just a paragraph')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'just a paragraph')) AS t(b);
 ----
 paragraph:just a paragraph
 
@@ -153,31 +153,31 @@ paragraph:just a paragraph
 # 5. The WRITER half
 #
 # The reader collapsed tight onto loose; the writer collapsed loose onto tight.
-# They cancelled for tight input, so duck_block_roundtrip.test was green while
+# They cancelled for tight input, so md_block_roundtrip.test was green while
 # both were broken. Fixing only one turns that file red, and the red is
 # CORRECT -- it is the two errors ceasing to agree.
 # =============================================================================
 
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(E'- alpha\n- beta'))::VARCHAR = E'- alpha\n- beta\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'- alpha\n- beta'))::VARCHAR = E'- alpha\n- beta\n\n';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(E'- alpha\n\n- beta'))::VARCHAR = E'- alpha\n\n- beta\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'- alpha\n\n- beta'))::VARCHAR = E'- alpha\n\n- beta\n\n';
 ----
 true
 
 # Round-trip through the blocks must preserve which list it was.
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(E'- alpha\n- beta'))::VARCHAR
-     = duck_blocks_to_md(parse_markdown_to_duck_blocks(E'- alpha\n\n- beta'))::VARCHAR;
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'- alpha\n- beta'))::VARCHAR
+     = md_blocks_to_md(parse_markdown_to_md_blocks(E'- alpha\n\n- beta'))::VARCHAR;
 ----
 false
 
 # A hand-built TIGHT item (content on the item) renders tight.
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
   {kind:'block', element_type:'list', content:NULL, level:1, encoding:'text', attributes:MAP{'list_type':'bullet'}, element_order:0},
   {kind:'block', element_type:'list_item', content:'alpha', level:2, encoding:'text', attributes:MAP{}, element_order:1},
   {kind:'block', element_type:'list_item', content:'beta', level:2, encoding:'text', attributes:MAP{}, element_order:2}
@@ -189,12 +189,12 @@ true
 # <li>a<ul><li>b</li></ul></li> has no blank line, and a `plain` child is what
 # lets the writer know that.
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(E'- a\n  - b'))::VARCHAR = E'- a\n  - b\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'- a\n  - b'))::VARCHAR = E'- a\n  - b\n\n';
 ----
 true
 
 # A loose item holding two blocks keeps both, with the blank line between them.
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(E'- a\n\n  second'))::VARCHAR = E'- a\n\n  second\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(E'- a\n\n  second'))::VARCHAR = E'- a\n\n  second\n\n';
 ----
 true

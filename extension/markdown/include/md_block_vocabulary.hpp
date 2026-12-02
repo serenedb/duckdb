@@ -2,17 +2,17 @@
 
 // VENDORED COPY -- do not edit by hand without re-syncing from upstream.
 //
-// Source: teaguesterling/duckdb_duck_block_utils, src/include/duck_block_vocabulary.hpp
+// Source: teaguesterling/duckdb_md_block_utils, src/include/md_block_vocabulary.hpp
 // Vendored at upstream commit: 95a84e6 (SPEC_VERSION 1.4)
 //
 // Replace that line on every re-vendor. Provenance has to travel WITH the file:
 // a fork, a copy, a grep or a squash sees this header and not the commit that
 // introduced it, so a sha recorded only in a commit message is a sha the next
-// reader cannot reach. scripts/check_duck_block_vocabulary.py verifies this line
+// reader cannot reach. scripts/check_md_block_vocabulary.py verifies this line
 // against the header at that sha, so a stamp left stale is a failure, not a note.
 
 // ============================================================================
-// The duck_block vocabulary -- PUBLISHED INTERFACE.
+// The md_block vocabulary -- PUBLISHED INTERFACE.
 //
 // Header-only and link-free ON PURPOSE. Sibling extensions (panduck, webbed,
 // duckdb_markdown, sitting_duck) consume this by VENDORING a copy -- see
@@ -28,11 +28,11 @@
 // and say so. Consumers should assert agreement at test time rather than
 // trusting that their copy is current:
 //
-//     SELECT duck_block_kind_names();        -- ['block', 'inline', 'value']
-//     SELECT duck_block_type_names();        -- every element_type name
-//     SELECT duck_block_spec_version();
+//     SELECT md_block_kind_names();        -- ['block', 'inline', 'value']
+//     SELECT md_block_type_names();        -- every element_type name
+//     SELECT md_block_spec_version();
 //
-// See docs/duck_blocks_spec.md for what each name means.
+// See docs/md_blocks_spec.md for what each name means.
 //
 // ---------------------------------------------------------------------------
 // VENDORING THIS FILE
@@ -42,11 +42,11 @@
 // already pull it from `src/include/` and moving it to buy tidiness would break their
 // tooling for no gain. The others:
 //
-//     vendor/duck_block_conformance.sql   validity, error detail, declared kind /
+//     vendor/md_block_conformance.sql   validity, error detail, declared kind /
 //                                         type / encoding lists -- pure DuckDB SQL
-//     vendor/duck_block_normalize.hpp     the content rule as a transform
+//     vendor/md_block_normalize.hpp     the content rule as a transform
 //
-// PATHS MOVE. `duck_block_conformance.sql` lived at `conformance/` until 2026-09-01.
+// PATHS MOVE. `md_block_conformance.sql` lived at `conformance/` until 2026-09-01.
 // A consumer re-syncing by URL got a 404 -- and duckdb_markdown pointed out how that
 // fails: `curl -sS -o file URL` writes GitHub's 404 page INTO the vendored file, and
 // `curl -sSf` leaves the stale copy in place while the consumer believes they
@@ -57,7 +57,7 @@
 // would refuse to print OK from an undatable fetch (below). A vendored file that
 // silently did not update is the failure this whole block exists to prevent.
 //
-// Copy it. Do NOT add duck_block_utils as a submodule: the DuckDB extension CI
+// Copy it. Do NOT add md_block_utils as a submodule: the DuckDB extension CI
 // templates check out with submodules: 'recursive' and this repo carries its
 // own duckdb submodule, so a pin drags a ~290 MB nested DuckDB clone into your
 // CI to deliver 12 KB. This file needs none of it -- <cstdint> only.
@@ -98,9 +98,9 @@
 //      Resolve the branch to a commit sha first, then fetch the SHA-PINNED url,
 //      which is immutable and therefore cannot be stale:
 //
-//        https://api.github.com/repos/teaguesterling/duckdb_duck_block_utils/commits/main
+//        https://api.github.com/repos/teaguesterling/duckdb_md_block_utils/commits/main
 //        https://raw.githubusercontent.com/teaguesterling/
-//          duckdb_duck_block_utils/<sha>/src/include/duck_block_vocabulary.hpp
+//          duckdb_md_block_utils/<sha>/src/include/md_block_vocabulary.hpp
 //
 //      Print the sha alongside the verdict, so the output says what it actually
 //      compared against. And when the sha lookup fails -- rate limit, outage,
@@ -128,14 +128,14 @@
 //
 //      duckdb_markdown has a working implementation of exactly this, which
 //      looks in both a vendored and a submodule location:
-//      scripts/check_duck_block_vocabulary.py (`make check-vocabulary`).
+//      scripts/check_md_block_vocabulary.py (`make check-vocabulary`).
 //
 //   3. Assert the RUNTIME vocabulary too, which no file comparison can see --
 //      the installed extension may be older than any header:
 //
-//        SELECT duck_block_type_names();   -- every element_type
-//        SELECT duck_block_kind_names();   -- ['block','inline','value']
-//        SELECT duck_block_spec_version(); -- major equality + minor floor;
+//        SELECT md_block_type_names();   -- every element_type
+//        SELECT md_block_kind_names();   -- ['block','inline','value']
+//        SELECT md_block_spec_version(); -- major equality + minor floor;
 //                                          see SPEC_VERSION below for why not
 //                                          plain equality
 //
@@ -159,8 +159,8 @@
 
 namespace duckdb {
 
-struct DuckBlockVocabulary {
-	// Field indices for duck_block struct
+struct MdBlockVocabulary {
+	// Field indices for md_block struct
 	static constexpr uint64_t KIND_IDX = 0;
 	static constexpr uint64_t ELEMENT_TYPE_IDX = 1;
 	static constexpr uint64_t CONTENT_IDX = 2;
@@ -175,7 +175,7 @@ struct DuckBlockVocabulary {
 	// ADOPTION order: a later one takes index 8. Reserving slots ahead of adoption is
 	// what put `source_format` at 7 and `file_path` at 8 for a type nothing ever
 	// produced, and that reservation is why the first real optional field could not
-	// simply take the next index. Those two constants are gone; `duck_block_ext`
+	// simply take the next index. Those two constants are gone; `md_block_ext`
 	// itself stays registered, deprecated, for one release.
 	static constexpr uint64_t FILENAME_IDX = 7;
 	static constexpr const char *FIELD_FILENAME = "filename";
@@ -203,12 +203,12 @@ struct DuckBlockVocabulary {
 	static constexpr const char *VALUE_MAP = "map";
 	static constexpr const char *VALUE_INLINES = "inlines";
 	static constexpr const char *VALUE_BLOCKS = "blocks";
-	// Stream metadata, not document metadata: records which duck_block spec a
+	// Stream metadata, not document metadata: records which md_block spec a
 	// persisted or exchanged block list was written against. Carries no
 	// attributes['key'], which is what keeps it out of a document's Pandoc `meta`.
 	static constexpr const char *VALUE_VERSION = "version";
 
-	// The duck_block spec version this build implements, as MAJOR.MINOR.
+	// The md_block spec version this build implements, as MAJOR.MINOR.
 	//
 	//   MAJOR bumps for a BREAKING change -- a shape or vocabulary change that a
 	//         conforming consumer must migrate for.
@@ -219,7 +219,7 @@ struct DuckBlockVocabulary {
 	// Equality goes red on every release including ones that cannot affect you,
 	// and a check that cries wolf gets muted:
 	//
-	//     major(duck_block_spec_version()) == 1   AND   minor(...) >= <what you need>
+	//     major(md_block_spec_version()) == 1   AND   minor(...) >= <what you need>
 	//
 	// (Asked by panduck, who noticed the guidance said "compare against
 	// SPEC_VERSION" without saying compare HOW, and whose readers are untouched by
@@ -248,7 +248,7 @@ struct DuckBlockVocabulary {
 	//   2.0 -> 3.0  every element carries an EXPLICIT level; no NULLs, one scale for
 	//               blocks and inlines, and `level` is never semantic. Breaking.
 	//               The NULL-at-top-level convention 1.x and 2.0 documented was
-	//               never approved -- see docs/duck_blocks_spec.md.
+	//               never approved -- see docs/md_blocks_spec.md.
 	//   3.0 -> 4.0  `plain` added: Pandoc's Plain constructor, which this reader had
 	//               been collapsing onto `paragraph`, losing the tight vs loose list
 	//               distinction. BREAKING by this contract's own rule -- a consumer
@@ -287,7 +287,7 @@ struct DuckBlockVocabulary {
 	//               that already read the container's `content` -- which the rule has
 	//               required since v1 -- needs no change.
 	//
-	//   6.0 -> 6.1  ADDITIVE. `duck_blocks_normalize(blocks)` applies 6.0's content
+	//   6.0 -> 6.1  ADDITIVE. `md_blocks_normalize(blocks)` applies 6.0's content
 	//               rule to a finished block vector, so a producer can emit the naive
 	//               shape and fix it up afterwards instead of implementing the rule.
 	//
@@ -320,7 +320,7 @@ struct DuckBlockVocabulary {
 	//               Nothing renamed, nothing removed; a consumer on 6.1 is unaffected.
 	//
 	//   6.3 -> 6.4  ADDITIVE for the shape, with ONE REMOVAL and ONE DEPRECATION.
-	//               duck_block gains an optional trailing 8th field, `filename VARCHAR`,
+	//               md_block gains an optional trailing 8th field, `filename VARCHAR`,
 	//               so a reader can say which file each row came from without breaking
 	//               the `list(b)` idiom. Consumers MUST accept both the 7-field and the
 	//               8-field shape; producers MAY emit the 8th, opt-in behind
@@ -329,18 +329,18 @@ struct DuckBlockVocabulary {
 	//               named or differently placed extra field stays a binder error.
 	//               Functions that RETURN blocks return the 7-field shape: provenance
 	//               lives on the reader's rows and survives GROUP BY filename, not
-	//               duck_blocks_merge.
+	//               md_blocks_merge.
 	//
 	//               ROLLOUT ORDER, which is why the rule is stated: land acceptance in
 	//               every consumer BEFORE any reader emits, or every
-	//               `duck_blocks_toc(list(b))` in the field breaks with the binder
+	//               `md_blocks_toc(list(b))` in the field breaks with the binder
 	//               error the day the reader ships.
 	//
 	//               REMOVED: SOURCE_FORMAT_IDX (7) and FILE_PATH_IDX (8), the offsets
-	//               of a `duck_block_ext` type no function ever produced or consumed.
+	//               of a `md_block_ext` type no function ever produced or consumed.
 	//               `filename` at 7 would otherwise contradict a published constant.
-	//               DEPRECATED: the `duck_block_ext` catalog type stays registered
-	//               for one release because a user's own `CAST(x AS duck_block_ext)`
+	//               DEPRECATED: the `md_block_ext` catalog type stays registered
+	//               for one release because a user's own `CAST(x AS md_block_ext)`
 	//               is invisible to any grep of ours; it goes in 6.5.
 	//
 	//               A consumer on 6.3 that never referenced the two offsets is
@@ -350,19 +350,19 @@ struct DuckBlockVocabulary {
 	//               Retrieval returns blocks, and a suffix names what the ORIGINAL
 	//               returned, so nobody is stranded:
 	//
-	//               * duck_blocks_get_section and duck_blocks_get_pages return
-	//                 LIST(duck_block) instead of VARCHAR; duck_blocks_sections_like's
-	//                 third column is `blocks` LIST(duck_block) instead of `content`
+	//               * md_blocks_get_section and md_blocks_get_pages return
+	//                 LIST(md_block) instead of VARCHAR; md_blocks_sections_like's
+	//                 third column is `blocks` LIST(md_block) instead of `content`
 	//                 VARCHAR, rows unchanged; named parameters removed entirely
 	//                 (output_format was the only one, on all three); page_rows gains
 	//                 a `blocks` column beside its existing four. The originals live
-	//                 on as duck_blocks_get_section_text, duck_blocks_get_pages_text,
-	//                 duck_blocks_sections_like_text -- defined as duck_blocks_to_text
+	//                 on as md_blocks_get_section_text, md_blocks_get_pages_text,
+	//                 md_blocks_sections_like_text -- defined as md_blocks_to_text
 	//                 over the blocks form, which is byte-identical to the old default
 	//                 because that is literally what the old default computed.
-	//               * duck_blocks_headings, _toc, _code_blocks, _links return
-	//                 LIST(duck_block); today's projections live on, byte-for-byte and
-	//                 permanently, as duck_blocks_headings_structs, _toc_structs,
+	//               * md_blocks_headings, _toc, _code_blocks, _links return
+	//                 LIST(md_block); today's projections live on, byte-for-byte and
+	//                 permanently, as md_blocks_headings_structs, _toc_structs,
 	//                 _code_blocks_structs, _links_structs. toc_rows and page_rows keep
 	//                 their row shapes.
 	//               * ATTR_OUTLINE and ATTR_INDENT: the first attributes a function here
@@ -377,8 +377,8 @@ struct DuckBlockVocabulary {
 	//               * Restated, because producers asked: `level` is never NULL (a flat
 	//                 format emits 1 everywhere); `filename` is opt-in and boolean-only.
 	//
-	//               Migration: a caller reading a projection field off duck_blocks_toc
-	//               (panduck's doc_toc) renames to duck_blocks_toc_structs; a caller
+	//               Migration: a caller reading a projection field off md_blocks_toc
+	//               (panduck's doc_toc) renames to md_blocks_toc_structs; a caller
 	//               wanting text renames to the _text sibling. Failure to migrate is a
 	//               binder error, never a wrong answer.
 	//
@@ -389,13 +389,13 @@ struct DuckBlockVocabulary {
 	//               repos. Four things:
 	//               * Fragments are legal input. ImplicitParentOf() below declares the
 	//                 wrapper a fragment gets (list_item -> list, caption -> figure,
-	//                 inline -> plain). duck_blocks_to_pandoc_ast used to return [] for an
-	//                 orphan inline run that duck_blocks_validate called valid.
+	//                 inline -> plain). md_blocks_to_pandoc_ast used to return [] for an
+	//                 orphan inline run that md_blocks_validate called valid.
 	//               * List-level validation (field = 'list'): element_order dense from 0,
 	//                 shallowest level 1, no level jump, required ancestors present.
-	//               * duck_blocks_repair(blocks): the deterministic fixes for those rules,
+	//               * md_blocks_repair(blocks): the deterministic fixes for those rules,
 	//                 idempotent, never touching an existing element's content, attributes
-	//                 or element_type. Composes with duck_blocks_normalize.
+	//                 or element_type. Composes with md_blocks_normalize.
 	//               * ONE shape per element_type binds EVERY producer. First instance: a
 	//                 tight list item carries content (Pandoc Plain); a loose one has a
 	//                 paragraph child (Para). markdown emitted loose for both (markdown#60)
@@ -409,7 +409,7 @@ struct DuckBlockVocabulary {
 	//               with the internal numbering." The 6.x line was this repo's internal
 	//               count of spec revisions, one per ruling, and it had climbed to a
 	//               number that says "sixth major redesign" about a vocabulary whose
-	//               public name has been duck_blocks 1.1 throughout. The public name
+	//               public name has been md_blocks 1.1 throughout. The public name
 	//               is now the number: 1.2 is 6.6 with a different label. Nothing
 	//               renamed, removed, or reshaped between them.
 	//
@@ -426,7 +426,7 @@ struct DuckBlockVocabulary {
 	//   1.2 -> 1.3  `IsBody(kind, element_type)`: the document's BODY is kind IN
 	//               (block, inline) AND element_type <> metadata. Additive: a new
 	//               predicate stating a rule the prose implied but never wrote down,
-	//               so every consumer wrote its own. It changes duck_blocks_to_text's
+	//               so every consumer wrote its own. It changes md_blocks_to_text's
 	//               OUTPUT for a document carrying a frontmatter or tailmatter blob:
 	//               the blob no longer renders as prose. That is a fix to the
 	//               reference tool, not a shape change; a consumer that copied
@@ -438,11 +438,11 @@ struct DuckBlockVocabulary {
 	//               Pandoc-derived readers (docx, odt, org, epub, rtf, tex) emit
 	//               metadata as kind='value' rows whose text lives in kind='inline'
 	//               children, so a row filter leaked "Test Author" into body while
-	//               duck_blocks_to_text, which walks the tree, stayed clean (panduck
+	//               md_blocks_to_text, which walks the tree, stayed clean (panduck
 	//               #54 fixture, 2026-09-14). The definition is now: a row is body iff
 	//               kind IN (block, inline), element_type <> metadata, AND no ancestor
 	//               by level is a value or metadata row. IsBody() is kept, unchanged,
-	//               as the NECESSARY per-row test; duck_blocks_body(blocks) applies the
+	//               as the NECESSARY per-row test; md_blocks_body(blocks) applies the
 	//               subtree rule to a list. The value-tree level contract is stated
 	//               (descendants strictly deeper than their root) and validated (L6).
 	//               PREDICATE_REVISION added (see below). Additive.
@@ -521,7 +521,7 @@ struct DuckBlockVocabulary {
 	//
 	// A fragment -- the items of one list, the inline run of one paragraph --
 	// is legal input everywhere. When an element that REQUIRES an ancestor has
-	// none, this is the wrapper it gets, declared once so duck_blocks_repair,
+	// none, this is the wrapper it gets, declared once so md_blocks_repair,
 	// the exporter and a sibling's vendored copy agree. Empty string = none.
 	// Constexpr and std-free so the header stays <cstdint>-only.
 	// ========================================================================
@@ -557,7 +557,7 @@ struct DuckBlockVocabulary {
 	// position and a level), but it is no more body than the kind='value' tree is.
 	// Found when duckeye's text renderer printed a markdown file's frontmatter above
 	// its first heading while the same metadata from a .docx (kind='value') stayed
-	// out, and duck_blocks_to_text did the same (markdown and duckeye sessions,
+	// out, and md_blocks_to_text did the same (markdown and duckeye sessions,
 	// 2026-09-11): two conformant producers, consumers diverging, the #29 shape again.
 	// `raw` IS body -- document content in its source format -- and merely has no
 	// text rendering, which is a renderer's decision, not this predicate's.
@@ -565,7 +565,7 @@ struct DuckBlockVocabulary {
 	// NECESSARY, NOT SUFFICIENT (1.4). This is a per-row test and cannot see an ancestor:
 	// the inline leaves of a kind='value' metadata tree answer TRUE here. Body is a
 	// SUBTREE property: a row is body iff this predicate holds AND no ancestor by level
-	// is a value or metadata row. Filter a LIST with duck_blocks_body(blocks), which
+	// is a value or metadata row. Filter a LIST with md_blocks_body(blocks), which
 	// applies both; use this alone only where the row is already known to be under a
 	// block. The value-tree contract that makes the walk correct: a value tree's
 	// descendants sit strictly deeper than their root (validated as L6).
@@ -645,8 +645,8 @@ struct DuckBlockVocabulary {
 	static constexpr const char *ATTR_LIST_TYPE = "list_type";
 	static constexpr const char *ATTR_SOURCE_TYPE = "source_type";
 	static constexpr const char *ATTR_PANDOC_AST = "pandoc_ast";
-	// COMPUTED attributes -- set only by duck_block_utils' heading constructions
-	// (duck_blocks_headings / duck_blocks_toc), never emitted by a reader as if
+	// COMPUTED attributes -- set only by md_block_utils' heading constructions
+	// (md_blocks_headings / md_blocks_toc), never emitted by a reader as if
 	// sourced. `outline` is the heading's position in the outline ("1.2.1"):
 	// positions, not the heading's own digit, so h1 -> h3 -> h2 reads 1, 1.1, 1.2.
 	// `indent` is heading level minus the document's minimum heading level.

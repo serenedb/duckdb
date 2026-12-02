@@ -263,7 +263,7 @@ SELECT content LIKE '%| 1 | test |%' FROM read_text('{TEST_DIR}/query_copy.md');
 true
 
 # =============================================================================
-# Test: Blocks Mode - Basic Export (uses duck_block shape)
+# Test: Blocks Mode - Basic Export (uses md_block shape)
 # =============================================================================
 
 statement ok
@@ -370,7 +370,7 @@ SELECT content LIKE '%---%' FROM read_text('{TEST_DIR}/blocks_hr.md');
 true
 
 # =============================================================================
-# Test: Blocks Mode - Round-trip with duck_block shape
+# Test: Blocks Mode - Round-trip with md_block shape
 # =============================================================================
 
 # Read blocks from a file and write them back

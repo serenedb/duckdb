@@ -215,12 +215,12 @@ static bool SectionMatchesFilter(const string &section_id, const string &section
 
 static void AddTrailingColumns(const MarkdownReader::MarkdownReadOptions &options, vector<LogicalType> &return_types,
                                vector<Identifier> &names) {
-	// Provenance, trailing. duck_block spec 6.4 puts `filename` after the canonical
+	// Provenance, trailing. md_block spec 6.4 puts `filename` after the canonical
 	// fields and consumers accept the exact 8-field struct with it LAST, so a leading
 	// field would put the path at index 0 where index-based consumers expect `kind`.
 	// DuckDB core (read_csv/read_json/read_parquet) also names it `filename` and
 	// appends it. Only the boolean form is accepted: a renamed column produces a
-	// struct no duck_block consumer accepts.
+	// struct no md_block consumer accepts.
 	if (options.include_filepath) {
 		names.emplace_back("filename");
 		return_types.emplace_back(LogicalType(LogicalTypeId::VARCHAR));
@@ -291,7 +291,7 @@ static void MarkdownSchema(MarkdownReadKind kind, const MarkdownReader::Markdown
 		}
 		break;
 	case MarkdownReadKind::BLOCKS:
-		// Uses duck_block shape: kind, element_type, content, level, encoding, attributes, element_order
+		// Uses md_block shape: kind, element_type, content, level, encoding, attributes, element_order
 		names.emplace_back("kind");
 		return_types.emplace_back(LogicalType(LogicalTypeId::VARCHAR));
 		names.emplace_back("element_type");

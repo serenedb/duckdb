@@ -1,12 +1,12 @@
 # name: test/sql/markdown/markdown_pandoc_depth_fallible.test
-# description: The duck_block -> Markdown converters' Pandoc depth cap stays an Invalid Input Error on DuckDB v2.0
+# description: The md_block -> Markdown converters' Pandoc depth cap stays an Invalid Input Error on DuckDB v2.0
 # group: [markdown]
 
 require markdown
 
 # =============================================================================
-# duck_block_to_md, duck_blocks_to_md and duck_blocks_to_sections all reach
-# ExtractPandocTextFromVal (src/duck_block_functions.cpp), which throws
+# md_block_to_md, md_blocks_to_md and md_blocks_to_sections all reach
+# ExtractPandocTextFromVal (src/md_block_functions.cpp), which throws
 # InvalidInputException past MAX_PANDOC_DEPTH. All three declare SetFallible().
 #
 # WHY THE CLASS PREFIX IS PINNED, and not just the message:
@@ -21,7 +21,7 @@ require markdown
 # So an expectation matching only "Pandoc inline nesting exceeds ..." matches the
 # rewritten form too, and passes whether or not the function is marked. It cannot
 # detect a lost SetFallible(). Only the "Invalid Input Error: " prefix does.
-# Measured on duck_block_utils' throwaway run 34860157025 (2026-09-14): with the
+# Measured on md_block_utils' throwaway run 34860157025 (2026-09-14): with the
 # mark removed, the 2.0 leg produced the INTERNAL form and the class-prefixed
 # expectation rejected it. Same technique as
 # test/sql/markdown/markdown_table_extraction_fallible.test, which covers the other
@@ -74,17 +74,17 @@ require markdown
 # ---- below pin an input-dependent throw rather than a function that always fails.
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 3) || '{"t":"Str","c":"x"}' || repeat(']}', 3) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '> ***x***%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 3) || '{"t":"Str","c":"x"}' || repeat(']}', 3) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '> ***x***%';
 ----
 true
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 3) || '{"t":"Str","c":"x"}' || repeat(']}', 3) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}) LIKE '> ***x***%';
+SELECT md_block_to_md({kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 3) || '{"t":"Str","c":"x"}' || repeat(']}', 3) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}) LIKE '> ***x***%';
 ----
 true
 
 query I
-SELECT len(duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 3) || '{"t":"Str","c":"x"}' || repeat(']}', 3) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
+SELECT len(md_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 3) || '{"t":"Str","c":"x"}' || repeat(']}', 3) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
 ----
 1
 
@@ -97,17 +97,17 @@ SELECT len(duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', 
 # ---- side. Measured at 100 Emph: exactly 205 chars, opening '> ' then asterisks.
 
 query I
-SELECT len(duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 100) || '{"t":"Str","c":"x"}' || repeat(']}', 100) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
+SELECT len(md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 100) || '{"t":"Str","c":"x"}' || repeat(']}', 100) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
 ----
 205
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 100) || '{"t":"Str","c":"x"}' || repeat(']}', 100) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}) LIKE '> ***%';
+SELECT md_block_to_md({kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 100) || '{"t":"Str","c":"x"}' || repeat(']}', 100) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}) LIKE '> ***%';
 ----
 true
 
 query I
-SELECT len(duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 100) || '{"t":"Str","c":"x"}' || repeat(']}', 100) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
+SELECT len(md_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 100) || '{"t":"Str","c":"x"}' || repeat(']}', 100) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
 ----
 1
 
@@ -115,17 +115,17 @@ SELECT len(duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', 
 # ---- Invalid Input on every line, on all three marked surfaces.
 
 statement error
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 101) || '{"t":"Str","c":"x"}' || repeat(']}', 101) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 101) || '{"t":"Str","c":"x"}' || repeat(']}', 101) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
 statement error
-SELECT duck_block_to_md({kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 101) || '{"t":"Str","c":"x"}' || repeat(']}', 101) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 101) || '{"t":"Str","c":"x"}' || repeat(']}', 101) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0});
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
 statement error
-SELECT duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 101) || '{"t":"Str","c":"x"}' || repeat(']}', 101) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
+SELECT md_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: '[' || repeat('{"t":"Emph","c":[', 101) || '{"t":"Str","c":"x"}' || repeat(']}', 101) || ']', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
@@ -135,12 +135,12 @@ Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 # ---- The control first: 100 array levels are inside the cap and still render.
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 100) || '{"t":"Str","c":"x"}' || repeat(']', 100), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '> x%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 100) || '{"t":"Str","c":"x"}' || repeat(']', 100), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '> x%';
 ----
 true
 
 query I
-SELECT len(duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: repeat('[', 100) || '{"t":"Str","c":"x"}' || repeat(']', 100), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
+SELECT len(md_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: repeat('[', 100) || '{"t":"Str","c":"x"}' || repeat(']', 100), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]));
 ----
 1
 
@@ -150,17 +150,17 @@ SELECT len(duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', 
 # ---- ~200 frames are ever on the stack -- this case cannot itself overflow.
 
 statement error
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
 statement error
-SELECT duck_block_to_md({kind: 'block', element_type: 'blockquote', content: repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'block', element_type: 'blockquote', content: repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0});
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
 statement error
-SELECT duck_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
+SELECT md_blocks_to_sections([{kind: 'block', element_type: 'blockquote', content: repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
@@ -169,12 +169,12 @@ Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 # ---- neither can see a one-off shift in the array arm's counting.
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 201) || '{"t":"Str","c":"x"}' || repeat(']', 201), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '> x%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 201) || '{"t":"Str","c":"x"}' || repeat(']', 201), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '> x%';
 ----
 true
 
 statement error
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 202) || '{"t":"Str","c":"x"}' || repeat(']', 202), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: repeat('[', 202) || '{"t":"Str","c":"x"}' || repeat(']', 202), level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
@@ -182,7 +182,7 @@ Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 # ---- It was not: it reached the walker whatever encoding the block declared, so
 # ---- text-encoded content that happened to parse as [[[term],[defs]],...] was
 # ---- silently reinterpreted instead of emitted as written. The gate matches the
-# ---- PRODUCER's contract rather than being ours: duck_block_utils pairs deflist
+# ---- PRODUCER's contract rather than being ours: md_block_utils pairs deflist
 # ---- with encoding='json' and checks for it before treating it as Pandoc
 # ---- (pandoc_block_convert.cpp:1941-42 and :2484-85).
 # ----
@@ -191,17 +191,17 @@ Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 # ---- pinned -- a gate covering only one would leave the other silently wrong.
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 50) || '{"t":"Str","c":"x"}' || repeat(']', 50) || ',[]]]', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}]) LIKE '[[%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 50) || '{"t":"Str","c":"x"}' || repeat(']', 50) || ',[]]]', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}]) LIKE '[[%';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}]) LIKE '[[%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}]) LIKE '[[%';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'markdown', attributes: MAP{}, element_order: 0}]) LIKE '[[%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'markdown', attributes: MAP{}, element_order: 0}]) LIKE '[[%';
 ----
 true
 
@@ -212,12 +212,12 @@ true
 # ---- wearing the fix's clothes.
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 50) || '{"t":"Str","c":"x"}' || repeat(']', 50) || ',[]]]', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE 'x%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 50) || '{"t":"Str","c":"x"}' || repeat(']', 50) || ',[]]]', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE 'x%';
 ----
 true
 
 statement error
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'deflist', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]);
 ----
 Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 
@@ -227,7 +227,7 @@ Invalid Input Error: Pandoc inline nesting exceeds maximum supported depth (200)
 # ---- distinguished "deflist ignores encoding" from "encoding is ignored anywhere".
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}]) LIKE '> [[%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[[' || repeat('[', 5000) || '{"t":"Str","c":"x"}' || repeat(']', 5000) || ',[]]]', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}]) LIKE '> [[%';
 ----
 true
 
@@ -237,6 +237,6 @@ true
 # ---- stop being about blockquote.
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'paragraph', content: '[{"t":"Str","c":"hello"}]', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '[{"t":"Str","c":"hello"}]%';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'paragraph', content: '[{"t":"Str","c":"hello"}]', level: 1, encoding: 'json', attributes: MAP{}, element_order: 0}]) LIKE '[{"t":"Str","c":"hello"}]%';
 ----
 true

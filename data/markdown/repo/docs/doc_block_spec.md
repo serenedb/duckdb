@@ -2,11 +2,11 @@
 
 > **This document is no longer normative. Do not implement against it.**
 >
-> The canonical duck_block specification is owned by `duck_block_utils`:
-> `docs/duck_blocks_spec.md` in `teaguesterling/duckdb_duck_block_utils`,
-> with the machine-readable vocabulary in `src/include/duck_block_vocabulary.hpp`
+> The canonical md_block specification is owned by `md_block_utils`:
+> `docs/md_blocks_spec.md` in `teaguesterling/duckdb_md_block_utils`,
+> with the machine-readable vocabulary in `src/include/md_block_vocabulary.hpp`
 > (`SPEC_VERSION`, currently 1.4). This repository vendors that header at
-> `src/include/duck_block_vocabulary.hpp` and checks it for drift with
+> `src/include/md_block_vocabulary.hpp` and checks it for drift with
 > `make check-vocabulary`.
 >
 > **Why this matters rather than being tidiness.** This document said `kind` is
@@ -21,10 +21,10 @@
 > anything. Corrections are marked inline below where a claim is actively
 > wrong; the rest is retained as history, not as instruction.
 >
-> Superseded 2026-09-01, against duck_block spec 6.1.
+> Superseded 2026-09-01, against md_block spec 6.1.
 
-**Version**: 2.0 (superseded — unrelated to duck_block `SPEC_VERSION`, now 1.4;
-the duck_block line was renumbered from the retired internal 6.x, so 1.2 here is
+**Version**: 2.0 (superseded — unrelated to md_block `SPEC_VERSION`, now 1.4;
+the md_block line was renumbered from the retired internal 6.x, so 1.2 here is
 NEWER than 6.6, not older)
 **Status**: Historical
 **Last Updated**: 2026-09-01
@@ -47,7 +47,7 @@ Documents are represented as ordered sequences of **blocks**. Each block is a ro
 3. **Lossless where possible**: Preserve source structure; note where normalization occurs
 4. **SQL-native**: Use DuckDB types naturally (VARCHAR, INTEGER, MAP, LIST)
 
-## Core Schema (duck_block shape)
+## Core Schema (md_block shape)
 
 All compliant extensions MUST produce rows with these columns:
 
@@ -99,7 +99,7 @@ Document nesting depth or heading level:
 - Frontmatter/metadata: 0
 - Not applicable: NULL
 
-**OUTDATED.** Since duck_block spec 3.0 `level` is explicit structural depth on
+**OUTDATED.** Since md_block spec 3.0 `level` is explicit structural depth on
 *every* element and is **never semantic** — no NULLs, top level 1, children at
 parent+1. A consumer reading `level` to decide how deeply to nest a quote, or
 how far to indent a list, over-nests by however many containers sit above it.
@@ -251,7 +251,7 @@ Inline elements for rich text composition:
 
 ```sql
 -- Compose rich text from inline elements
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'Check out ', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'inline', element_type: 'link', content: 'our docs', level: NULL, encoding: 'text', attributes: MAP{'href': 'https://example.com'}, element_order: 1},
     {kind: 'inline', element_type: 'text', content: ' for ', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 2},
@@ -308,7 +308,7 @@ Extensions providing COPY TO functionality MUST:
 ### Reading and Writing
 
 ```sql
--- Read markdown into duck_block rows
+-- Read markdown into md_block rows
 SELECT * FROM read_markdown_blocks('doc.md');
 
 -- Round-trip: read, transform, write
@@ -324,11 +324,11 @@ COPY (
 
 ```sql
 -- Convert blocks back to markdown string
-SELECT duck_blocks_to_md(list(b ORDER BY element_order))
+SELECT md_blocks_to_md(list(b ORDER BY element_order))
 FROM read_markdown_blocks('doc.md') b;
 
 -- Build document programmatically
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'heading', content: 'Title', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Body text.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 1}
 ]);
@@ -340,7 +340,7 @@ SELECT duck_blocks_to_md([
 -- Get hierarchical sections from blocks
 SELECT s.section_id, s.level, s.title
 FROM (
-    SELECT unnest(duck_blocks_to_sections(list(b ORDER BY element_order))) as s
+    SELECT unnest(md_blocks_to_sections(list(b ORDER BY element_order))) as s
     FROM read_markdown_blocks('doc.md') b
 );
 ```
@@ -360,20 +360,20 @@ The DuckDB Markdown extension (`duckdb_markdown`) serves as the reference implem
 - Documentation: https://duckdb-markdown.readthedocs.io/
 - Reader: `read_markdown_blocks()`
 - Writer: `COPY TO ... (FORMAT MARKDOWN, markdown_mode 'blocks')`
-- Converters: `duck_block_to_md()`, `duck_blocks_to_md()`, `duck_blocks_to_sections()`
+- Converters: `md_block_to_md()`, `md_blocks_to_md()`, `md_blocks_to_sections()`
 
 #### Two things that surprise people writing blocks by hand
 
-**The converters emit trailing newlines.** A paragraph with content `hi` renders as `hi\n\n`, not `hi`. DuckDB's `trim()` strips spaces only, so `trim(duck_block_to_md(...)) = 'hi'` is false; use `rtrim(x, chr(10))`.
+**The converters emit trailing newlines.** A paragraph with content `hi` renders as `hi\n\n`, not `hi`. DuckDB's `trim()` strips spaces only, so `trim(md_block_to_md(...)) = 'hi'` is false; use `rtrim(x, chr(10))`.
 
 **The widened 8-field shape needs its `attributes` child typed.** Acceptance of the optional trailing `filename` is keyed on an exact source type, so an untyped `MAP{}` -- which infers `MAP("NULL", "NULL")` -- is not that type, no registered cast matches, and the call is refused:
 
 ```sql
 -- refused: MAP{} is MAP("NULL", "NULL")
-SELECT duck_block_to_md({..., element_order: 0, filename: 'a.md'});
+SELECT md_block_to_md({..., element_order: 0, filename: 'a.md'});
 
 -- binds
-SELECT duck_block_to_md({..., attributes: MAP{}::MAP(VARCHAR, VARCHAR),
+SELECT md_block_to_md({..., attributes: MAP{}::MAP(VARCHAR, VARCHAR),
                          element_order: 0, filename: 'a.md'});
 ```
 

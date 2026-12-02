@@ -1,4 +1,4 @@
-# name: test/sql/markdown/duck_block_list_type.test
+# name: test/sql/markdown/md_block_list_type.test
 # description: list_type is the canonical attribute; `ordered` is the tolerated legacy alias
 # group: [markdown]
 
@@ -14,7 +14,7 @@ require markdown
 # PRODUCER: a bullet list carries the canonical attribute AND the legacy alias
 query II
 SELECT e.attributes['list_type'], e.attributes['ordered']
-FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'- a\n- b\n')) AS e)
+FROM (SELECT unnest(parse_markdown_to_md_blocks(e'- a\n- b\n')) AS e)
 WHERE e.element_type = 'list';
 ----
 bullet	false
@@ -22,7 +22,7 @@ bullet	false
 # PRODUCER: an ordered list, with its start preserved
 query III
 SELECT e.attributes['list_type'], e.attributes['ordered'], e.attributes['start']
-FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'3. x\n4. y\n')) AS e)
+FROM (SELECT unnest(parse_markdown_to_md_blocks(e'3. x\n4. y\n')) AS e)
 WHERE e.element_type = 'list';
 ----
 ordered	true	3
@@ -31,14 +31,14 @@ ordered	true	3
 # having a canonical attribute -- without it, which one wins is whichever the
 # code happened to read first.
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
                            attributes: MAP{'list_type': 'ordered', 'ordered': 'false'}, element_order: 0}])
      = E'1. a\n\n';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
                            attributes: MAP{'list_type': 'bullet', 'ordered': 'true'}, element_order: 0}])
      = E'- a\n\n';
 ----
@@ -47,7 +47,7 @@ true
 # CONSUMER: legacy-only input still renders. Data written before the rule does
 # not rewrite itself, which is why the alias is tolerated rather than dropped.
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
                            attributes: MAP{'ordered': 'true'}, element_order: 0}])
      = E'1. a\n\n';
 ----
@@ -55,7 +55,7 @@ true
 
 # A list with NEITHER attribute is a bullet list, not an error
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
                            attributes: MAP{}::MAP(VARCHAR, VARCHAR), element_order: 0}])
      = E'- a\n\n';
 ----
@@ -63,14 +63,14 @@ true
 
 # ROUND-TRIP: both list kinds survive, start included
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(e'- a\n- b\n\n3. x\n4. y\n'))
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(e'- a\n- b\n\n3. x\n4. y\n'))
      = E'- a\n- b\n\n3. x\n4. y\n\n';
 ----
 true
 
 # `definition` is the third list_type, and is not orderedness at all
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: NULL, level: 1, encoding: 'text', attributes: MAP{'list_type': 'definition'}, element_order: 0},
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: NULL, level: 1, encoding: 'text', attributes: MAP{'list_type': 'definition'}, element_order: 0},
                           {kind: 'block', element_type: 'list_item', content: NULL, level: 2, encoding: 'text', attributes: MAP{'role': 'term'}, element_order: 1},
                           {kind: 'block', element_type: 'paragraph', content: 'Term', level: 3, encoding: 'text', attributes: MAP{}, element_order: 2},
                           {kind: 'block', element_type: 'list_item', content: NULL, level: 2, encoding: 'text', attributes: MAP{'role': 'definition'}, element_order: 3},
@@ -81,14 +81,14 @@ true
 
 # A definition list must NOT be read as ordered just because the legacy alias says so
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: '["a"]', level: 1, encoding: 'json',
                            attributes: MAP{'list_type': 'definition', 'ordered': 'true'}, element_order: 0}])
      NOT LIKE '1.%';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md([{kind: 'block', element_type: 'list', content: NULL, level: 1, encoding: 'text', attributes: MAP{'list_type': 'definition'}, element_order: 0},
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'list', content: NULL, level: 1, encoding: 'text', attributes: MAP{'list_type': 'definition'}, element_order: 0},
                           {kind: 'block', element_type: 'paragraph', content: 'stray', level: 3, encoding: 'text', attributes: MAP{}, element_order: 1},
                           {kind: 'block', element_type: 'list_item', content: 'Term', level: 2, encoding: 'text', attributes: MAP{'role': 'term'}, element_order: 2},
                           {kind: 'block', element_type: 'list_item', content: 'Def', level: 2, encoding: 'text', attributes: MAP{'role': 'definition'}, element_order: 3}])

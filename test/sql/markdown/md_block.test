@@ -1,89 +1,89 @@
-# name: test/sql/markdown/duck_block.test
-# description: Test duck_block conversion functions
+# name: test/sql/markdown/md_block.test
+# description: Test md_block conversion functions
 # group: [markdown]
 
 require markdown
 
 # =============================================================================
-# Test: duck_block_to_md - Single block conversion
-# Uses duck_block shape: STRUCT(kind, element_type, content, level, encoding, attributes, element_order)
+# Test: md_block_to_md - Single block conversion
+# Uses md_block shape: STRUCT(kind, element_type, content, level, encoding, attributes, element_order)
 # =============================================================================
 
 # Heading
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'heading', content: 'Test Heading', level: 2, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '## Test Heading%';
+SELECT md_block_to_md({kind: 'block', element_type: 'heading', content: 'Test Heading', level: 2, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '## Test Heading%';
 ----
 true
 
 # Paragraph
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'paragraph', content: 'This is a paragraph.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE 'This is a paragraph.%';
+SELECT md_block_to_md({kind: 'block', element_type: 'paragraph', content: 'This is a paragraph.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE 'This is a paragraph.%';
 ----
 true
 
 # Code block
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'code', content: 'print("hello")', level: NULL, encoding: 'text', attributes: MAP{'language': 'python'}, element_order: 0}) LIKE '%```python%print("hello")%```%';
+SELECT md_block_to_md({kind: 'block', element_type: 'code', content: 'print("hello")', level: NULL, encoding: 'text', attributes: MAP{'language': 'python'}, element_order: 0}) LIKE '%```python%print("hello")%```%';
 ----
 true
 
 # Blockquote
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'blockquote', content: 'A quote', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%> A quote%';
+SELECT md_block_to_md({kind: 'block', element_type: 'blockquote', content: 'A quote', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%> A quote%';
 ----
 true
 
 # List (unordered)
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'list', content: '["Item 1", "Item 2"]', level: 1, encoding: 'json', attributes: MAP{'ordered': 'false'}, element_order: 0}) LIKE '%- Item 1%- Item 2%';
+SELECT md_block_to_md({kind: 'block', element_type: 'list', content: '["Item 1", "Item 2"]', level: 1, encoding: 'json', attributes: MAP{'ordered': 'false'}, element_order: 0}) LIKE '%- Item 1%- Item 2%';
 ----
 true
 
 # List (ordered)
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'list', content: '["First", "Second"]', level: 1, encoding: 'json', attributes: MAP{'ordered': 'true'}, element_order: 0}) LIKE '%1. First%2. Second%';
+SELECT md_block_to_md({kind: 'block', element_type: 'list', content: '["First", "Second"]', level: 1, encoding: 'json', attributes: MAP{'ordered': 'true'}, element_order: 0}) LIKE '%1. First%2. Second%';
 ----
 true
 
 # Horizontal rule
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'hr', content: '', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%---%';
+SELECT md_block_to_md({kind: 'block', element_type: 'hr', content: '', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%---%';
 ----
 true
 
 # Image
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'image', content: '', level: NULL, encoding: 'text', attributes: MAP{'src': 'image.png', 'alt': 'My Image'}, element_order: 0}) LIKE '%![My Image](image.png)%';
+SELECT md_block_to_md({kind: 'block', element_type: 'image', content: '', level: NULL, encoding: 'text', attributes: MAP{'src': 'image.png', 'alt': 'My Image'}, element_order: 0}) LIKE '%![My Image](image.png)%';
 ----
 true
 
 # Metadata/frontmatter
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'metadata', content: 'title: Test', level: 0, encoding: 'yaml', attributes: MAP{}, element_order: 0}) LIKE '%---%title: Test%---%';
+SELECT md_block_to_md({kind: 'block', element_type: 'metadata', content: 'title: Test', level: 0, encoding: 'yaml', attributes: MAP{}, element_order: 0}) LIKE '%---%title: Test%---%';
 ----
 true
 
 query I
-SELECT duck_block_to_md({kind: 'container', element_type: 'paragraph', content: 'hello', level: 0, encoding: 'text', attributes: MAP{}, element_order: 0}) = E'hello\n\n';
+SELECT md_block_to_md({kind: 'container', element_type: 'paragraph', content: 'hello', level: 0, encoding: 'text', attributes: MAP{}, element_order: 0}) = E'hello\n\n';
 ----
 true
 
 query I
-SELECT duck_block_to_md({kind: 'container', element_type: 'bold', content: 'hello', level: 0, encoding: 'text', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'container', element_type: 'bold', content: 'hello', level: 0, encoding: 'text', attributes: MAP{}, element_order: 0});
 ----
 **hello**
 
 query I
-SELECT duck_blocks_to_md([{kind: NULL, element_type: 'heading', content: 'Legacy', level: 1, encoding: 'text', attributes: MAP{'heading_level': '2'}, element_order: 0}]) = E'## Legacy\n\n';
+SELECT md_blocks_to_md([{kind: NULL, element_type: 'heading', content: 'Legacy', level: 1, encoding: 'text', attributes: MAP{'heading_level': '2'}, element_order: 0}]) = E'## Legacy\n\n';
 ----
 true
 
 # =============================================================================
-# Test: duck_blocks_to_md - List of blocks to Markdown
+# Test: md_blocks_to_md - List of blocks to Markdown
 # =============================================================================
 
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'heading', content: 'Title', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Body text.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 1}
 ]) LIKE '%# Title%Body text.%';
@@ -92,22 +92,22 @@ true
 
 # Empty list
 query I
-SELECT duck_blocks_to_md([]);
+SELECT md_blocks_to_md([]);
 ----
 (empty)
 
 # NULL handling
 query I
-SELECT duck_blocks_to_md(NULL) IS NULL;
+SELECT md_blocks_to_md(NULL) IS NULL;
 ----
 true
 
 # =============================================================================
-# Test: duck_blocks_to_sections - Convert blocks to sections
+# Test: md_blocks_to_sections - Convert blocks to sections
 # =============================================================================
 
 query I
-SELECT len(duck_blocks_to_sections([
+SELECT len(md_blocks_to_sections([
     {kind: 'block', element_type: 'heading', content: 'Section One', level: 1, encoding: 'text', attributes: MAP{'id': 'section-one'}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Content here.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 1},
     {kind: 'block', element_type: 'heading', content: 'Section Two', level: 1, encoding: 'text', attributes: MAP{}, element_order: 2}
@@ -123,7 +123,7 @@ SELECT
     s.title,
     length(s.content) > 0 as has_content
 FROM (
-    SELECT unnest(duck_blocks_to_sections([
+    SELECT unnest(md_blocks_to_sections([
         {kind: 'block', element_type: 'heading', content: 'Introduction', level: 1, encoding: 'text', attributes: MAP{'id': 'intro'}, element_order: 0},
         {kind: 'block', element_type: 'paragraph', content: 'Welcome.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 1}
     ])) as s
@@ -132,7 +132,7 @@ FROM (
 intro	1	Introduction	true
 
 # =============================================================================
-# Test: COPY with duck_block mode
+# Test: COPY with md_block mode
 # =============================================================================
 
 statement ok
@@ -144,11 +144,11 @@ SELECT * FROM (VALUES
 ) AS t(kind, element_type, content, level, encoding, attributes, element_order);
 
 statement ok
-COPY test_blocks TO '{TEST_DIR}/duck_block_test.md' (FORMAT MARKDOWN, markdown_mode 'duck_block');
+COPY test_blocks TO '{TEST_DIR}/md_block_test.md' (FORMAT MARKDOWN, markdown_mode 'md_block');
 
 # Verify the file was created and contains expected content
 query I
-SELECT content LIKE '%# My Document%' FROM read_markdown('{TEST_DIR}/duck_block_test.md');
+SELECT content LIKE '%# My Document%' FROM read_markdown('{TEST_DIR}/md_block_test.md');
 ----
 true
 
@@ -157,7 +157,7 @@ true
 # =============================================================================
 
 query I
-SELECT count(*) FROM read_markdown_blocks('{TEST_DIR}/duck_block_test.md');
+SELECT count(*) FROM read_markdown_blocks('{TEST_DIR}/md_block_test.md');
 ----
 3
 
@@ -169,7 +169,7 @@ DROP TABLE test_blocks;
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["Name", "Age"], "rows": [["Alice", "30"], ["Bob", "25"]]}',
@@ -187,42 +187,42 @@ true
 
 # heading_level attribute should be used when present
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: 1, encoding: 'text', attributes: MAP{'heading_level': '3'}, element_order: 0}) LIKE '### Test%';
+SELECT md_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: 1, encoding: 'text', attributes: MAP{'heading_level': '3'}, element_order: 0}) LIKE '### Test%';
 ----
 true
 
 # level field is fallback when heading_level attribute is missing
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: 2, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '## Test%';
+SELECT md_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: 2, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '## Test%';
 ----
 true
 
 # heading_level attribute with NULL level field
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '4'}, element_order: 0}) LIKE '#### Test%';
+SELECT md_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '4'}, element_order: 0}) LIKE '#### Test%';
 ----
 true
 
 # Level clamping: heading_level > 6 should clamp to 6
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '10'}, element_order: 0}) LIKE '###### Test%';
+SELECT md_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '10'}, element_order: 0}) LIKE '###### Test%';
 ----
 true
 
 # Level clamping: heading_level < 1 should clamp to 1
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '0'}, element_order: 0}) LIKE '# Test%';
+SELECT md_block_to_md({kind: 'block', element_type: 'heading', content: 'Test', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '0'}, element_order: 0}) LIKE '# Test%';
 ----
 true
 
 # =============================================================================
-# Test: duck_blocks_to_sections with heading_level attribute
+# Test: md_blocks_to_sections with heading_level attribute
 # =============================================================================
 
 query II
 SELECT s.level, s.title
 FROM (
-    SELECT unnest(duck_blocks_to_sections([
+    SELECT unnest(md_blocks_to_sections([
         {kind: 'block', element_type: 'heading', content: 'Top Level', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '1'}, element_order: 0},
         {kind: 'block', element_type: 'heading', content: 'Subsection', level: NULL, encoding: 'text', attributes: MAP{'heading_level': '2'}, element_order: 1}
     ])) as s
@@ -236,17 +236,17 @@ FROM (
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'raw', content: '<div class="custom">Content</div>', level: NULL, encoding: 'html', attributes: MAP{}, element_order: 0}) LIKE '%<div class="custom">Content</div>%';
+SELECT md_block_to_md({kind: 'block', element_type: 'raw', content: '<div class="custom">Content</div>', level: NULL, encoding: 'html', attributes: MAP{}, element_order: 0}) LIKE '%<div class="custom">Content</div>%';
 ----
 true
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'html', content: '<p>HTML paragraph</p>', level: NULL, encoding: 'html', attributes: MAP{}, element_order: 0}) LIKE '%<p>HTML paragraph</p>%';
+SELECT md_block_to_md({kind: 'block', element_type: 'html', content: '<p>HTML paragraph</p>', level: NULL, encoding: 'html', attributes: MAP{}, element_order: 0}) LIKE '%<p>HTML paragraph</p>%';
 ----
 true
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'md:html_block', content: '<script>alert("hi")</script>', level: NULL, encoding: 'html', attributes: MAP{}, element_order: 0}) LIKE '%<script>alert("hi")</script>%';
+SELECT md_block_to_md({kind: 'block', element_type: 'md:html_block', content: '<script>alert("hi")</script>', level: NULL, encoding: 'html', attributes: MAP{}, element_order: 0}) LIKE '%<script>alert("hi")</script>%';
 ----
 true
 
@@ -255,7 +255,7 @@ true
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'blockquote', content: 'Line one
+SELECT md_block_to_md({kind: 'block', element_type: 'blockquote', content: 'Line one
 Line two
 Line three', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%> Line one%> Line two%> Line three%';
 ----
@@ -266,13 +266,13 @@ true
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'image', content: '', level: NULL, encoding: 'text', attributes: MAP{'src': 'photo.jpg', 'alt': 'A photo', 'title': 'My vacation photo'}, element_order: 0}) LIKE '%![A photo](photo.jpg "My vacation photo")%';
+SELECT md_block_to_md({kind: 'block', element_type: 'image', content: '', level: NULL, encoding: 'text', attributes: MAP{'src': 'photo.jpg', 'alt': 'A photo', 'title': 'My vacation photo'}, element_order: 0}) LIKE '%![A photo](photo.jpg "My vacation photo")%';
 ----
 true
 
 # Image with alt in content (fallback)
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'image', content: 'Alt from content', level: NULL, encoding: 'text', attributes: MAP{'src': 'img.png'}, element_order: 0}) LIKE '%![Alt from content](img.png)%';
+SELECT md_block_to_md({kind: 'block', element_type: 'image', content: 'Alt from content', level: NULL, encoding: 'text', attributes: MAP{'src': 'img.png'}, element_order: 0}) LIKE '%![Alt from content](img.png)%';
 ----
 true
 
@@ -281,7 +281,7 @@ true
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'list', content: '["First", "Second", "Third"]', level: 1, encoding: 'json', attributes: MAP{'ordered': 'true', 'start': '5'}, element_order: 0}) LIKE '%5. First%6. Second%7. Third%';
+SELECT md_block_to_md({kind: 'block', element_type: 'list', content: '["First", "Second", "Third"]', level: 1, encoding: 'json', attributes: MAP{'ordered': 'true', 'start': '5'}, element_order: 0}) LIKE '%5. First%6. Second%7. Third%';
 ----
 true
 
@@ -290,7 +290,7 @@ true
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'code', content: 'plain code here', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%```%plain code here%```%';
+SELECT md_block_to_md({kind: 'block', element_type: 'code', content: 'plain code here', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0}) LIKE '%```%plain code here%```%';
 ----
 true
 
@@ -299,38 +299,38 @@ true
 # =============================================================================
 
 query I
-SELECT duck_block_to_md({kind: 'block', element_type: 'frontmatter', content: 'title: My Doc
+SELECT md_block_to_md({kind: 'block', element_type: 'frontmatter', content: 'title: My Doc
 author: Jane', level: 0, encoding: 'yaml', attributes: MAP{}, element_order: 0}) LIKE '%---%title: My Doc%author: Jane%---%';
 ----
 true
 
 # =============================================================================
-# Test: Cast LIST(duck_block shape) to markdown
+# Test: Cast LIST(md_block shape) to markdown
 # =============================================================================
 
 # Cast using explicit type (MAP(VARCHAR, VARCHAR) required for proper type matching)
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'heading', content: 'Title', level: 1, encoding: 'text', attributes: MAP{'id': 'title'}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Hello world.', level: NULL, encoding: 'text', attributes: MAP{'id': 'p1'}, element_order: 1}
 ]) LIKE '%# Title%Hello world.%';
 ----
 true
 
-# Empty list with explicit duck_block type
+# Empty list with explicit md_block type
 query I
-SELECT duck_blocks_to_md([]::STRUCT(kind VARCHAR, element_type VARCHAR, content VARCHAR, level INTEGER, encoding VARCHAR, attributes MAP(VARCHAR, VARCHAR), element_order INTEGER)[]);
+SELECT md_blocks_to_md([]::STRUCT(kind VARCHAR, element_type VARCHAR, content VARCHAR, level INTEGER, encoding VARCHAR, attributes MAP(VARCHAR, VARCHAR), element_order INTEGER)[]);
 ----
 (empty)
 
 query I
-SELECT parse_markdown_to_duck_blocks('# Title')::markdown = E'# Title\n\n';
+SELECT parse_markdown_to_md_blocks('# Title')::markdown = E'# Title\n\n';
 ----
 true
 
 query I
-SELECT parse_markdown_to_duck_blocks(E'# Title\n\nSome **bold** text.')::markdown
-     = duck_blocks_to_md(parse_markdown_to_duck_blocks(E'# Title\n\nSome **bold** text.'));
+SELECT parse_markdown_to_md_blocks(E'# Title\n\nSome **bold** text.')::markdown
+     = md_blocks_to_md(parse_markdown_to_md_blocks(E'# Title\n\nSome **bold** text.'));
 ----
 true
 
@@ -340,52 +340,52 @@ true
 
 # Bold/strong
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'bold', content: 'important', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'bold', content: 'important', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
 ----
 **important**
 
 # Italic/emphasis
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'italic', content: 'emphasized', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'italic', content: 'emphasized', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
 ----
 *emphasized*
 
 # Inline code
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'code', content: 'code_here', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'code', content: 'code_here', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
 ----
 `code_here`
 
 # Link
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'link', content: 'Click here', level: 1, encoding: 'text', attributes: MAP{'href': 'https://example.com'}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'link', content: 'Click here', level: 1, encoding: 'text', attributes: MAP{'href': 'https://example.com'}, element_order: 0});
 ----
 [Click here](https://example.com)
 
 # Link with title
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'link', content: 'Example', level: 1, encoding: 'text', attributes: MAP{'href': 'https://example.com', 'title': 'Visit Example'}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'link', content: 'Example', level: 1, encoding: 'text', attributes: MAP{'href': 'https://example.com', 'title': 'Visit Example'}, element_order: 0});
 ----
 [Example](https://example.com "Visit Example")
 
 # Inline image
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'image', content: 'Logo', level: 1, encoding: 'text', attributes: MAP{'src': 'logo.png'}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'image', content: 'Logo', level: 1, encoding: 'text', attributes: MAP{'src': 'logo.png'}, element_order: 0});
 ----
 ![Logo](logo.png)
 
 # Strikethrough
 query I
-SELECT duck_block_to_md({kind: 'inline', element_type: 'strikethrough', content: 'deleted', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
+SELECT md_block_to_md({kind: 'inline', element_type: 'strikethrough', content: 'deleted', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0});
 ----
 ~~deleted~~
 
 # =============================================================================
-# Test: Multiple inline elements (duck_blocks_to_md)
+# Test: Multiple inline elements (md_blocks_to_md)
 # =============================================================================
 
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'Check out ', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'inline', element_type: 'link', content: 'our docs', level: 1, encoding: 'text', attributes: MAP{'href': 'https://docs.example.com'}, element_order: 1},
     {kind: 'inline', element_type: 'text', content: ' for ', level: 1, encoding: 'text', attributes: MAP{}, element_order: 2},
@@ -395,26 +395,26 @@ SELECT duck_blocks_to_md([
 Check out [our docs](https://docs.example.com) for **more info**
 
 # =============================================================================
-# Test: read_markdown_blocks returns duck_block shape
+# Test: read_markdown_blocks returns md_block shape
 # =============================================================================
 
 # Verify that read_markdown_blocks returns the new column names
 query I
-SELECT kind FROM read_markdown_blocks('{TEST_DIR}/duck_block_test.md') LIMIT 1;
+SELECT kind FROM read_markdown_blocks('{TEST_DIR}/md_block_test.md') LIMIT 1;
 ----
 block
 
 query I
-SELECT element_type FROM read_markdown_blocks('{TEST_DIR}/duck_block_test.md') WHERE element_type = 'heading' LIMIT 1;
+SELECT element_type FROM read_markdown_blocks('{TEST_DIR}/md_block_test.md') WHERE element_type = 'heading' LIMIT 1;
 ----
 heading
 
 # element_order is dense from 0 (#59). Note this assertion is self-referential --
 # it selects the column it filters on, so it returns 1 under either origin and
 # never tested the origin at all. Kept as a smoke check that the column binds;
-# duck_block_element_order_origin.test is what actually pins the contract.
+# md_block_element_order_origin.test is what actually pins the contract.
 query I
-SELECT element_order FROM read_markdown_blocks('{TEST_DIR}/duck_block_test.md') WHERE element_order = 1 LIMIT 1;
+SELECT element_order FROM read_markdown_blocks('{TEST_DIR}/md_block_test.md') WHERE element_order = 1 LIMIT 1;
 ----
 1
 
@@ -425,7 +425,7 @@ SELECT element_order FROM read_markdown_blocks('{TEST_DIR}/duck_block_test.md') 
 # Simple Pandoc table with headers and one row
 # Structure: [caption, alignments, widths, headers, body]
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"},{"t":"AlignDefault"}],[0,0],[[{"t":"Plain","c":[{"t":"Str","c":"Col1"}]}],[{"t":"Plain","c":[{"t":"Str","c":"Col2"}]}]],[[[[{"t":"Plain","c":[{"t":"Str","c":"A"}]}],[{"t":"Plain","c":[{"t":"Str","c":"B"}]}]]]]]',
@@ -439,7 +439,7 @@ true
 
 # Pandoc table with spaces in cell text
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"}],[0],[[{"t":"Plain","c":[{"t":"Str","c":"Hello"},{"t":"Space"},{"t":"Str","c":"World"}]}]],[[[[{"t":"Plain","c":[{"t":"Str","c":"Test"},{"t":"Space"},{"t":"Str","c":"Value"}]}]]]]]',
@@ -453,7 +453,7 @@ true
 
 # Standard JSON table format still works ({"headers": [...], "rows": [...]})
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["Name", "Age"], "rows": [["Alice", "30"], ["Bob", "25"]]}',
@@ -467,7 +467,7 @@ true
 
 # Pandoc table with rich formatting (bold, emphasis)
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"},{"t":"AlignDefault"}],[0,0],[[{"t":"Plain","c":[{"t":"Str","c":"Feature"}]}],[{"t":"Plain","c":[{"t":"Str","c":"Status"}]}]],[[[{"t":"Plain","c":[{"t":"Strong","c":[{"t":"Str","c":"Bold"}]}]}],[{"t":"Plain","c":[{"t":"Str","c":"Done"}]}]],[[{"t":"Plain","c":[{"t":"Str","c":"Text"},{"t":"Space"},{"t":"Str","c":"with"},{"t":"Space"},{"t":"Emph","c":[{"t":"Str","c":"emphasis"}]}]}],[{"t":"Plain","c":[{"t":"Str","c":"Pending"}]}]]]]',
@@ -481,7 +481,7 @@ true
 
 # Pandoc table with inline code
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"}],[0],[[{"t":"Plain","c":[{"t":"Str","c":"Col"}]}]],[[[[{"t":"Plain","c":[{"t":"Code","c":[["",[],""],"print()"]}]}]]]]]',
@@ -495,7 +495,7 @@ true
 
 # Pandoc table with link
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"}],[0],[[{"t":"Plain","c":[{"t":"Str","c":"Col"}]}]],[[[[{"t":"Plain","c":[{"t":"Link","c":[["",[],""],[ {"t":"Str","c":"Example"}],["http://example.com",""]]}]}]]]]]',
@@ -509,7 +509,7 @@ true
 
 # Pandoc table with multiple rows
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"},{"t":"AlignDefault"}],[0,0],[[{"t":"Plain","c":[{"t":"Str","c":"Name"}]}],[{"t":"Plain","c":[{"t":"Str","c":"Value"}]}]],[[[{"t":"Plain","c":[{"t":"Str","c":"Row1A"}]}],[{"t":"Plain","c":[{"t":"Str","c":"Row1B"}]}]],[[{"t":"Plain","c":[{"t":"Str","c":"Row2A"}]}],[{"t":"Plain","c":[{"t":"Str","c":"Row2B"}]}]],[[{"t":"Plain","c":[{"t":"Str","c":"Row3A"}]}],[{"t":"Plain","c":[{"t":"Str","c":"Row3B"}]}]]]]',
@@ -523,7 +523,7 @@ true
 
 # Pandoc table with nested formatting (bold inside italic)
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"}],[0],[[{"t":"Plain","c":[{"t":"Str","c":"Col"}]}]],[[[[{"t":"Plain","c":[{"t":"Emph","c":[{"t":"Str","c":"italic"},{"t":"Space"},{"t":"Strong","c":[{"t":"Str","c":"and bold"}]}]}]}]]]]]',
@@ -537,7 +537,7 @@ true
 
 # Pandoc table 3 columns
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '[[],[{"t":"AlignDefault"},{"t":"AlignDefault"},{"t":"AlignDefault"}],[0,0,0],[[{"t":"Plain","c":[{"t":"Str","c":"A"}]}],[{"t":"Plain","c":[{"t":"Str","c":"B"}]}],[{"t":"Plain","c":[{"t":"Str","c":"C"}]}]],[[[[{"t":"Plain","c":[{"t":"Str","c":"1"}]}],[{"t":"Plain","c":[{"t":"Str","c":"2"}]}],[{"t":"Plain","c":[{"t":"Str","c":"3"}]}]]]]]',
@@ -550,48 +550,48 @@ SELECT duck_block_to_md({
 true
 
 # =============================================================================
-# Test: parse_markdown_to_duck_blocks - markdown -> canonical structured blocks
+# Test: parse_markdown_to_md_blocks - markdown -> canonical structured blocks
 # Rich text becomes kind='inline' children, NOT markdown syntax in content.
 # =============================================================================
 
 # a plain heading keeps its text in content (single plain-text child)
 query TTT
 SELECT b.kind, b.element_type, b.content
-FROM (SELECT unnest(parse_markdown_to_duck_blocks('# Title')) AS b);
+FROM (SELECT unnest(parse_markdown_to_md_blocks('# Title')) AS b);
 ----
 block	heading	Title
 
 # a formatted paragraph decomposes into structured inline children in order
 query T
 SELECT string_agg(b.element_type, ',' ORDER BY b.element_order)
-FROM (SELECT unnest(parse_markdown_to_duck_blocks('Plain **bold** and *em* and `code`.')) AS b);
+FROM (SELECT unnest(parse_markdown_to_md_blocks('Plain **bold** and *em* and `code`.')) AS b);
 ----
 paragraph,text,bold,text,italic,text,code,text
 
 # the paragraph container has NULL content; children carry the literal text
 query I
 SELECT b.content IS NULL
-FROM (SELECT unnest(parse_markdown_to_duck_blocks('a **b**')) AS b) WHERE b.element_type = 'paragraph';
+FROM (SELECT unnest(parse_markdown_to_md_blocks('a **b**')) AS b) WHERE b.element_type = 'paragraph';
 ----
 true
 
 # no markdown syntax leaks into inline content (bold child is 'bold', not '**bold**')
 query T
 SELECT b.content
-FROM (SELECT unnest(parse_markdown_to_duck_blocks('**bold**')) AS b) WHERE b.element_type = 'bold';
+FROM (SELECT unnest(parse_markdown_to_md_blocks('**bold**')) AS b) WHERE b.element_type = 'bold';
 ----
 bold
 
 # links carry href in attributes and the label in content
 query TT
 SELECT b.content, b.attributes['href']
-FROM (SELECT unnest(parse_markdown_to_duck_blocks('[site](https://x.io)')) AS b) WHERE b.element_type = 'link';
+FROM (SELECT unnest(parse_markdown_to_md_blocks('[site](https://x.io)')) AS b) WHERE b.element_type = 'link';
 ----
 site	https://x.io
 
 # inline children are at level 2 (parent block is level 1)
 query I
 SELECT DISTINCT b.level
-FROM (SELECT unnest(parse_markdown_to_duck_blocks('a **b**')) AS b) WHERE b.kind = 'inline';
+FROM (SELECT unnest(parse_markdown_to_md_blocks('a **b**')) AS b) WHERE b.kind = 'inline';
 ----
 2

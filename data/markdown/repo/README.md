@@ -107,7 +107,7 @@ Reads Markdown files and returns one row per file.
 
 **Parameters:**
 - `files` (required) - File path, glob pattern, directory, or list of mixed patterns
-- `filename := false` - Append a trailing `filename` column naming the source file (deprecated alias: `include_filepath`). Boolean only: the string form that renames the column is deliberately not accepted, because a renamed column produces a struct no duck_block consumer accepts.
+- `filename := false` - Append a trailing `filename` column naming the source file (deprecated alias: `include_filepath`). Boolean only: the string form that renames the column is deliberately not accepted, because a renamed column produces a struct no md_block consumer accepts.
 - `content_as_varchar := false` - Return content as VARCHAR instead of MARKDOWN type
 - `maximum_file_size := 16777216` - Maximum file size in bytes (16MB default)
 - `extract_metadata := true` - Extract frontmatter into the `metadata` column. This uses the same **line-split key/value** reader as [`md_extract_metadata`](#content-extraction-functions) — each line split on the first `:` (or the first `=` inside a `+++` TOML block), typed as `MAP(VARCHAR, VARCHAR)` — **not** a full YAML parser (nested maps, lists, and multiline `|`/`>` scalars are not interpreted). For real YAML, use the `yaml` extension's `read_yaml_frontmatter` — see [Frontmatter Handling](#frontmatter-handling).
@@ -122,7 +122,7 @@ Reads Markdown files and parses them into block-level elements (headings, paragr
 
 **Parameters:**
 - `files` (required) - File path, glob pattern, or list of patterns
-- `filename := false` - Append a trailing `filename` column naming the source file (deprecated alias: `include_filepath`). Boolean only: the string form that renames the column is deliberately not accepted, because a renamed column produces a struct no duck_block consumer accepts.
+- `filename := false` - Append a trailing `filename` column naming the source file (deprecated alias: `include_filepath`). Boolean only: the string form that renames the column is deliberately not accepted, because a renamed column produces a struct no md_block consumer accepts.
 - `extract_extensions := NULL` - Opt-in add-on extractors (see [Optional Add-On Extractors](#optional-add-on-extractors-extract_extensions)). When set, adds per-block `wikilinks` and/or `tags` columns extracted from each block's content.
 - `extract_metadata := true` - Emit the frontmatter as its `metadata` block; `false` leaves it out, and `element_order` counts the body's blocks from 0.
 
@@ -132,7 +132,7 @@ Reads Markdown files and parses them into block-level elements (headings, paragr
 
 **Element Types:** `heading`, `paragraph`, `code`, `blockquote`, `list`, `table`, `hr`, `metadata`
 
-Frontmatter is emitted as `element_type = 'metadata'` with `attributes['role'] = 'frontmatter'`, carrying the raw text between the fences. The block keeps the position the source gave it, so a `---` fence at the head of a file is the **first** element with `role = 'frontmatter'`. (The role is a positional claim: `tailmatter` if the author placed it after the body, `document` if the blob is the whole document, and *no role at all* when the format supplied metadata with no position — pandoc's `meta`, an EPUB's OPF — in which case the producer appends it and claims nothing.) `duck_blocks_to_md` finds the block by type wherever it sits and always writes it at the top, because markdown has nowhere else to put it: a fence at the bottom of a file is a thematic break, not metadata. Both dialects are recognised: `---` fences give `encoding = 'yaml'`, and Hugo-style `+++` fences give `encoding = 'toml'`. The fence is restored from the encoding on write, so a TOML document round-trips as TOML rather than being relabelled YAML. The type says it is a verbatim metadata blob; the role says which source construct produced it. (Before spec 6.2 this was `element_type = 'frontmatter'`, which was never a declared duck_block type. `duck_blocks_to_md` still accepts the old name so stored data keeps rendering.)
+Frontmatter is emitted as `element_type = 'metadata'` with `attributes['role'] = 'frontmatter'`, carrying the raw text between the fences. The block keeps the position the source gave it, so a `---` fence at the head of a file is the **first** element with `role = 'frontmatter'`. (The role is a positional claim: `tailmatter` if the author placed it after the body, `document` if the blob is the whole document, and *no role at all* when the format supplied metadata with no position — pandoc's `meta`, an EPUB's OPF — in which case the producer appends it and claims nothing.) `md_blocks_to_md` finds the block by type wherever it sits and always writes it at the top, because markdown has nowhere else to put it: a fence at the bottom of a file is a thematic break, not metadata. Both dialects are recognised: `---` fences give `encoding = 'yaml'`, and Hugo-style `+++` fences give `encoding = 'toml'`. The fence is restored from the encoding on write, so a TOML document round-trips as TOML rather than being relabelled YAML. The type says it is a verbatim metadata blob; the role says which source construct produced it. (Before spec 6.2 this was `element_type = 'frontmatter'`, which was never a declared md_block type. `md_blocks_to_md` still accepts the old name so stored data keeps rendering.)
 
 **Encoding:** `text` for plain content, `json` for table content, `yaml`/`toml` for frontmatter.
 
@@ -169,7 +169,7 @@ Reads Markdown files and parses them into hierarchical sections.
 - `max_content_length := 0` - Maximum content length for 'smart' mode (0 = auto, uses 2000 chars)
 - `include_empty_sections := true` - Include sections without content; `false` leaves out every section whose content is empty, such as a heading followed directly by another in `minimal` mode
 - `include_stats := false` - Add a `stats` column after `end_line`: each section's statistics, as `md_stats(content)` gives them
-- `filename := false` - Append a trailing `filename` column naming the source file (deprecated alias: `include_filepath`). Boolean only: the string form that renames the column is deliberately not accepted, because a renamed column produces a struct no duck_block consumer accepts.
+- `filename := false` - Append a trailing `filename` column naming the source file (deprecated alias: `include_filepath`). Boolean only: the string form that renames the column is deliberately not accepted, because a renamed column produces a struct no md_block consumer accepts.
 - `extract_metadata := true` - Include frontmatter as a special section (level=0)
 - `extract_extensions := NULL` - Opt-in add-on extractors (see [Optional Add-On Extractors](#optional-add-on-extractors-extract_extensions)). When set, adds per-section `wikilinks` and/or `tags` columns extracted from each section's content.
 - Plus all `read_markdown` parameters
@@ -379,13 +379,13 @@ Use `read_yaml_frontmatter` when the frontmatter is real YAML.
 
 ### Duck Block Functions
 
-Convert document blocks to/from Markdown. These functions work with the `duck_block` structure for in-memory document transformations:
+Convert document blocks to/from Markdown. These functions work with the `md_block` structure for in-memory document transformations:
 
-- **`duck_block_to_md(block)`** - Convert a single block or inline element to Markdown string
-- **`duck_blocks_to_md(blocks[])`** - Convert a list of blocks to a complete Markdown document
-- **`duck_blocks_to_sections(blocks[])`** - Convert blocks to a list of sections with hierarchy
+- **`md_block_to_md(block)`** - Convert a single block or inline element to Markdown string
+- **`md_blocks_to_md(blocks[])`** - Convert a list of blocks to a complete Markdown document
+- **`md_blocks_to_sections(blocks[])`** - Convert blocks to a list of sections with hierarchy
 
-**duck_block structure:**
+**md_block structure:**
 ```sql
 STRUCT(
     kind          VARCHAR,              -- 'block', 'inline' or 'value' (metadata)
@@ -404,17 +404,17 @@ STRUCT(
 
 ```sql
 -- Convert blocks back to markdown
-SELECT duck_blocks_to_md(list(b ORDER BY element_order))
+SELECT md_blocks_to_md(list(b ORDER BY element_order))
 FROM read_markdown_blocks('source.md') b;
 
 -- Build document programmatically
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'heading', content: 'Title', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Body text.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 1}
 ]);
 
 -- Compose inline elements
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'Check out ', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'inline', element_type: 'link', content: 'our docs', level: NULL, encoding: 'text', attributes: MAP{'href': 'https://example.com'}, element_order: 1},
     {kind: 'inline', element_type: 'text', content: ' for details.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 2}
@@ -424,7 +424,7 @@ SELECT duck_blocks_to_md([
 -- Convert blocks to sections
 SELECT s.section_id, s.level, s.title
 FROM (
-    SELECT unnest(duck_blocks_to_sections(list(b ORDER BY element_order))) as s
+    SELECT unnest(md_blocks_to_sections(list(b ORDER BY element_order))) as s
     FROM read_markdown_blocks('doc.md') b
 );
 ```
@@ -506,7 +506,7 @@ Export query results to Markdown files. Three modes support different use cases:
 |------|----------|---------------|
 | `table` (default) | Export any query as a markdown table | Any columns |
 | `document` | Reconstruct markdown from sections | `level`, `title`, `content` |
-| `blocks` / `duck_block` | Round-trip block-level representation | `kind`, `element_type`, `content`, `level`, `encoding`, `attributes` |
+| `blocks` / `md_block` | Round-trip block-level representation | `kind`, `element_type`, `content`, `level`, `encoding`, `attributes` |
 
 ### Table Mode (Default)
 
@@ -856,9 +856,9 @@ The extension is designed for high-performance document processing:
 - **COPY TO markdown** with table, document, and blocks modes (including inline element support)
 - All 5 extraction functions (`md_extract_code_blocks`, `md_extract_links`, `md_extract_images`, `md_extract_table_rows`, `md_extract_tables_json`)
 - Document processing functions (`md_to_html`, `md_to_text`, `md_valid`, `md_stats`, `md_extract_metadata`, `md_extract_section`, `md_section_breadcrumb`)
-- **Block-level document representation** with `read_markdown_blocks()` and `markdown_mode 'blocks'` / `'duck_block'`
-- **Duck block conversion functions** (`duck_block_to_md`, `duck_blocks_to_md`, `duck_blocks_to_sections`)
-- **Unified duck_block shape** with `kind` field for block/inline differentiation
+- **Block-level document representation** with `read_markdown_blocks()` and `markdown_mode 'blocks'` / `'md_block'`
+- **Duck block conversion functions** (`md_block_to_md`, `md_blocks_to_md`, `md_blocks_to_sections`)
+- **Unified md_block shape** with `kind` field for block/inline differentiation
 - **Content modes** for flexible section extraction: `'minimal'` (default), `'full'`, `'smart'`
 - **Fragment syntax** for filtering sections: `'file.md#section-id'`
 - **Section hierarchy** with `section_path` column for navigation

@@ -1,5 +1,5 @@
 #include "markdown_utils.hpp"
-#include "duck_block_vocabulary.hpp"
+#include "md_block_vocabulary.hpp"
 #include <mutex>
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception.hpp"
@@ -18,7 +18,7 @@
 
 namespace duckdb {
 
-using Vocab = DuckBlockVocabulary;
+using Vocab = MdBlockVocabulary;
 
 namespace markdown_utils {
 
@@ -457,7 +457,7 @@ std::string MarkdownToHTML(const std::string &markdown_str, MarkdownFlavor flavo
 	// fences do not vanish, they render. The block came out as `<hr />` plus an
 	// `<h2>` holding the metadata -- so this did not merely leak text, it
 	// FABRICATED A HEADING out of document metadata, and a heading is structure.
-	// Fed back through html_to_duck_blocks that heading returns as a block,
+	// Fed back through html_to_md_blocks that heading returns as a block,
 	// promoting kind='value' metadata into kind='block' content. No mainstream
 	// renderer does this: Jekyll and Hugo consume the block, GitHub renders it
 	// as a table; none of them underline it into a heading.
@@ -1678,7 +1678,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool struc
 
 	// 0, not 1. The recovery contract is normative: "element_order is dense from
 	// 0 over the list a reader EMITS, synthetic markers included" (see
-	// duck_block_vocabulary.hpp) and docs/doc_block_spec.md calls the column
+	// md_block_vocabulary.hpp) and docs/doc_block_spec.md calls the column
 	// 0-indexed. This initializer is the only origin -- every ++ below and the
 	// counters threaded into EmitBlockChildren and EmitListStructural derive from
 	// it -- so it was the whole of the bug (#59).
@@ -1686,7 +1686,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool struc
 	// No validator could have caught this and none ever will: Block Validation
 	// rule 3 says "element_order is non-negative integer", which 1 satisfies.
 	// "Dense from 0" is a property of the LIST, and every validation predicate in
-	// the spec is about a single duck_block. webbed and panduck's native readers
+	// the spec is about a single md_block. webbed and panduck's native readers
 	// already emitted 0, so this reader was the outlier.
 	int32_t block_order = 0;
 
@@ -1699,7 +1699,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool struc
 	std::string frontmatter(fm_match.found ? markdown_str.substr(fm_match.body_start, fm_match.body_len)
 	                                       : std::string_view());
 	if (with_frontmatter && !frontmatter.empty()) {
-		// LEVEL 1, ruled by duck_block_utils at 2771e9e (they coordinate the spec;
+		// LEVEL 1, ruled by md_block_utils at 2771e9e (they coordinate the spec;
 		// Teague routed the question there). `level` is depth, and 1 means NOT
 		// NESTED -- it is not a claim of depth inside something. A frontmatter blob
 		// sits at the top level of its document exactly as the first paragraph
@@ -1715,7 +1715,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool struc
 		//                            on a different function -- unaffected, still 0
 		//   COPY document mode       "level = 0 as frontmatter" is that mode's own
 		//                            convention over (level, title, content)
-		//   duck_block writer        keys on element_type, not level: `metadata`
+		//   md_block writer        keys on element_type, not level: `metadata`
 		//                            renders as frontmatter at 0 and at 1 alike
 		//
 		// So nothing documented reads this column's 0. The block reader's `level`
@@ -1803,7 +1803,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool struc
 			// Until 2026-09-01 only the flattened form existed, so `# **Bold** t`
 			// and `# Bold t` produced byte-identical output and a round trip
 			// rewrote the first as the second. A distinction the source makes,
-			// removed silently and irreversibly -- which the duck_block ruling on
+			// removed silently and irreversibly -- which the md_block ruling on
 			// pandoc fidelity leaves forbidden even where enhancement is allowed.
 			// This repo's own README lost the backticks off four API headings.
 			block.content = GetInlineText(child);

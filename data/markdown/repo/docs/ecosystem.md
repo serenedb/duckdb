@@ -8,7 +8,7 @@ The DuckDB Markdown extension is part of a planned document processing ecosystem
 |-----------|---------|--------|
 | [duckdb_markdown](https://github.com/teaguesterling/duckdb_markdown) | Markdown processing | **Released** |
 | [duckdb_webbed](https://github.com/teaguesterling/duckdb_webbed) | HTML/XML processing | *Planned* |
-| [duckdb_duck_block_utils](https://github.com/teaguesterling/duckdb_duck_block_utils) | Block manipulation utilities | *Planned* |
+| [duckdb_md_block_utils](https://github.com/teaguesterling/duckdb_md_block_utils) | Block manipulation utilities | *Planned* |
 
 ## Current Capabilities (duckdb_markdown)
 
@@ -17,15 +17,15 @@ The markdown extension provides complete block-level document processing:
 ```sql
 LOAD markdown;
 
--- Read markdown into duck_block rows
+-- Read markdown into md_block rows
 SELECT * FROM read_markdown_blocks('README.md');
 
 -- Convert blocks back to markdown
-SELECT duck_blocks_to_md(list(b ORDER BY element_order))
+SELECT md_blocks_to_md(list(b ORDER BY element_order))
 FROM read_markdown_blocks('doc.md') b;
 
 -- Convert blocks to hierarchical sections
-SELECT unnest(duck_blocks_to_sections(list(b ORDER BY element_order)))
+SELECT unnest(md_blocks_to_sections(list(b ORDER BY element_order)))
 FROM read_markdown_blocks('doc.md') b;
 ```
 
@@ -33,7 +33,7 @@ FROM read_markdown_blocks('doc.md') b;
 
 ```sql
 -- Filter and transform blocks
-SELECT duck_blocks_to_md(list(b ORDER BY element_order))
+SELECT md_blocks_to_md(list(b ORDER BY element_order))
 FROM read_markdown_blocks('doc.md') b
 WHERE element_type IN ('heading', 'paragraph', 'code');
 
@@ -54,7 +54,7 @@ COPY (
 
 ## Planned: Cross-Format Conversion
 
-When `webbed` and `duck_block_utils` are available, cross-format workflows will be possible:
+When `webbed` and `md_block_utils` are available, cross-format workflows will be possible:
 
 ### Markdown to HTML (Planned)
 
@@ -63,7 +63,7 @@ When `webbed` and `duck_block_utils` are available, cross-format workflows will 
 LOAD markdown;
 LOAD webbed;
 
-SELECT duck_blocks_to_html(
+SELECT md_blocks_to_html(
     list(b ORDER BY element_order)
 )
 FROM read_markdown_blocks('README.md') b;
@@ -72,52 +72,52 @@ FROM read_markdown_blocks('README.md') b;
 ### HTML to Markdown (Planned)
 
 ```sql
--- Future: Convert HTML to markdown via duck_block
+-- Future: Convert HTML to markdown via md_block
 LOAD markdown;
 LOAD webbed;
 
-SELECT duck_blocks_to_md(
-    html_to_duck_blocks('<h1>Title</h1><p>Content</p>')
+SELECT md_blocks_to_md(
+    html_to_md_blocks('<h1>Title</h1><p>Content</p>')
 );
 ```
 
 ## Planned: Block Utilities
 
-The `duck_block_utils` extension will provide format-agnostic block manipulation:
+The `md_block_utils` extension will provide format-agnostic block manipulation:
 
-### Consuming markdown's blocks from duck_block_utils
+### Consuming markdown's blocks from md_block_utils
 
-These are no longer planned — `duck_blocks_filter`, `_exclude`, `_to_text`,
-`_toc`, `_validate` and `_stats` all ship in `duck_block_utils` today, and
+These are no longer planned — `md_blocks_filter`, `_exclude`, `_to_text`,
+`_toc`, `_validate` and `_stats` all ship in `md_block_utils` today, and
 markdown's blocks feed them directly.
 
 **This document does not reproduce their signatures.** They live in another
 repository, on its own release cadence, and a copy here goes stale silently:
 internal spec 6.5 (retired; the line was later renumbered, and public 1.2
-supersedes internal 6.6) reshaped four extractors so that `duck_blocks_headings`, `_links`,
-`_code_blocks` and `_toc` return **duck_blocks** rather than bespoke projection
+supersedes internal 6.6) reshaped four extractors so that `md_blocks_headings`, `_links`,
+`_code_blocks` and `_toc` return **md_blocks** rather than bespoke projection
 structs, with the previous shapes preserved as `_structs` siblings
-(`duck_blocks_toc_structs` and so on). An example pinned here would have been
+(`md_blocks_toc_structs` and so on). An example pinned here would have been
 wrong the day that landed, and this one was.
 
-For the current surface, read `duck_block_utils`' own documentation — it is the
+For the current surface, read `md_block_utils`' own documentation — it is the
 authority, and `make check-vocabulary` in this repo verifies only the vendored
 *vocabulary constants*, not the function signatures.
 
 ```sql
 LOAD markdown;
-LOAD duck_block_utils;
+LOAD md_block_utils;
 
--- markdown produces blocks; duck_block_utils consumes them. Whatever the
+-- markdown produces blocks; md_block_utils consumes them. Whatever the
 -- consuming function's current return shape is, this is the handoff:
-SELECT duck_blocks_to_text(
+SELECT md_blocks_to_text(
     (SELECT list(b ORDER BY element_order) FROM read_markdown_blocks('README.md') b)
 );
 ```
 
-## The duck_block Specification
+## The md_block Specification
 
-All ecosystem extensions share the common `duck_block` structure:
+All ecosystem extensions share the common `md_block` structure:
 
 ```sql
 STRUCT(

@@ -1,4 +1,4 @@
-# name: test/sql/markdown/duck_block_element_order_origin.test
+# name: test/sql/markdown/md_block_element_order_origin.test
 # description: element_order is dense from 0 over the list a reader emits (#59)
 # group: [markdown]
 
@@ -11,7 +11,7 @@ require markdown
 #   docs/doc_block_spec.md:60
 #     | element_order | INTEGER | Yes | Sequential position in document (0-indexed) |
 #
-#   src/include/duck_block_vocabulary.hpp:347
+#   src/include/md_block_vocabulary.hpp:347
 #     RECOVERY CONTRACT, now normative: element_order is dense from 0 over the
 #     list a reader EMITS, synthetic markers included.
 #
@@ -25,10 +25,10 @@ require markdown
 # WHY NO VALIDATOR CAUGHT IT, which is the more useful half. Block Validation
 # rule 3 is "element_order is non-negative integer", and 1 satisfies it.
 # "Starts at 0" is a property of a LIST, while every validation predicate in the
-# spec is about a SINGLE duck_block -- so duck_blocks_validate() returned
+# spec is about a SINGLE md_block -- so md_blocks_validate() returned
 # valid:true for this output and always would. Not a check that was skipped: a
 # rule that is unenforceable as the spec is structured. That is the argument of
-# duck_block_utils#29, and this was its first worked example.
+# md_block_utils#29, and this was its first worked example.
 #
 # So the assertions below are deliberately LIST-shaped -- min, density,
 # uniqueness over the whole emitted list -- because a per-block predicate
@@ -43,27 +43,27 @@ require markdown
 # =============================================================================
 
 query I
-SELECT min(b.element_order) FROM unnest(parse_markdown_to_duck_blocks('just a paragraph')) AS t(b);
+SELECT min(b.element_order) FROM unnest(parse_markdown_to_md_blocks('just a paragraph')) AS t(b);
 ----
 0
 
 query I
-SELECT min(b.element_order) FROM unnest(parse_markdown_to_duck_blocks(E'# H\n\nbody')) AS t(b);
+SELECT min(b.element_order) FROM unnest(parse_markdown_to_md_blocks(E'# H\n\nbody')) AS t(b);
 ----
 0
 
 query I
-SELECT min(b.element_order) FROM unnest(parse_markdown_to_duck_blocks(E'- a\n- b')) AS t(b);
+SELECT min(b.element_order) FROM unnest(parse_markdown_to_md_blocks(E'- a\n- b')) AS t(b);
 ----
 0
 
 query I
-SELECT min(b.element_order) FROM unnest(parse_markdown_to_duck_blocks(E'```sh\nls\n```')) AS t(b);
+SELECT min(b.element_order) FROM unnest(parse_markdown_to_md_blocks(E'```sh\nls\n```')) AS t(b);
 ----
 0
 
 query I
-SELECT min(b.element_order) FROM unnest(parse_markdown_to_duck_blocks(E'> quoted\n')) AS t(b);
+SELECT min(b.element_order) FROM unnest(parse_markdown_to_md_blocks(E'> quoted\n')) AS t(b);
 ----
 0
 
@@ -76,7 +76,7 @@ SELECT min(b.element_order) FROM unnest(parse_markdown_to_duck_blocks(E'> quoted
 
 query III
 SELECT min(b.element_order), max(b.element_order) - count(*) + 1, count(*) - count(DISTINCT b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'# H\n\npara\n\n- a\n- b\n\n> q\n\n```sh\nls\n```\n')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'# H\n\npara\n\n- a\n- b\n\n> q\n\n```sh\nls\n```\n')) AS t(b);
 ----
 0	0	0
 
@@ -84,7 +84,7 @@ FROM unnest(parse_markdown_to_duck_blocks(E'# H\n\npara\n\n- a\n- b\n\n> q\n\n``
 # share the origin, not just the top-level one.
 query III
 SELECT min(b.element_order), max(b.element_order) - count(*) + 1, count(*) - count(DISTINCT b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'> - a\n>   - b\n>     - c\n>\n> after\n')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'> - a\n>   - b\n>     - c\n>\n> after\n')) AS t(b);
 ----
 0	0	0
 
@@ -102,7 +102,7 @@ FROM unnest(parse_markdown_to_duck_blocks(E'> - a\n>   - b\n>     - c\n>\n> afte
 
 query II
 SELECT b.element_order, b.kind || '/' || b.element_type
-FROM unnest(parse_markdown_to_duck_blocks(E'---\ntitle: T\n---\n\n# H\n\nbody\n')) AS t(b)
+FROM unnest(parse_markdown_to_md_blocks(E'---\ntitle: T\n---\n\n# H\n\nbody\n')) AS t(b)
 ORDER BY b.element_order;
 ----
 0	block/metadata
@@ -112,7 +112,7 @@ ORDER BY b.element_order;
 # =============================================================================
 # 4. The table function agrees with the scalar
 #
-# read_markdown_blocks and parse_markdown_to_duck_blocks are separate emit
+# read_markdown_blocks and parse_markdown_to_md_blocks are separate emit
 # paths. Both are readers, so the contract binds both, and they must not
 # disagree with each other either.
 # =============================================================================
@@ -137,7 +137,7 @@ FROM read_markdown_blocks('{TEST_DIR}/eo.md');
 
 query II
 SELECT min(b.level), max(b.level)
-FROM unnest(parse_markdown_to_duck_blocks(E'# H\n\npara\n')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'# H\n\npara\n')) AS t(b);
 ----
 1	1
 
@@ -146,12 +146,12 @@ FROM unnest(parse_markdown_to_duck_blocks(E'# H\n\npara\n')) AS t(b);
 # rule folds the run onto the item itself (#60). A loose list still has three.
 query I
 SELECT string_agg(b.level::VARCHAR, ',' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- a')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- a')) AS t(b);
 ----
 1,2
 
 query I
 SELECT string_agg(b.level::VARCHAR, ',' ORDER BY b.element_order)
-FROM unnest(parse_markdown_to_duck_blocks(E'- a\n\n- b')) AS t(b);
+FROM unnest(parse_markdown_to_md_blocks(E'- a\n\n- b')) AS t(b);
 ----
 1,2,3,2,3

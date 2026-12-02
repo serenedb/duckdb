@@ -1,6 +1,6 @@
 #include "markdown_copy.hpp"
-#include "duck_block_vocabulary.hpp"
-#include "duck_block_functions.hpp"
+#include "md_block_vocabulary.hpp"
+#include "md_block_functions.hpp"
 #include "markdown_types.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -14,7 +14,7 @@
 
 namespace duckdb {
 
-using Vocab = DuckBlockVocabulary;
+using Vocab = MdBlockVocabulary;
 
 //===--------------------------------------------------------------------===//
 // Registration
@@ -62,7 +62,7 @@ void MarkdownCopyFunction::CopyOptions(ClientContext &context, CopyOptionsInput 
 	input.options["level_column"] = CopyOption(LogicalType::VARCHAR);
 	input.options["blank_lines"] = CopyOption(LogicalType::INTEGER);
 
-	// Blocks mode options (uses duck_block naming)
+	// Blocks mode options (uses md_block naming)
 	input.options["kind_column"] = CopyOption(LogicalType::VARCHAR);
 	input.options["element_type_column"] = CopyOption(LogicalType::VARCHAR);
 	input.options["encoding_column"] = CopyOption(LogicalType::VARCHAR);
@@ -100,11 +100,11 @@ unique_ptr<FunctionData> MarkdownCopyFunction::Bind(ClientContext &context, Copy
 				result->markdown_mode = WriteMarkdownBindData::MarkdownMode::TABLE;
 			} else if (mode_str == "document") {
 				result->markdown_mode = WriteMarkdownBindData::MarkdownMode::DOCUMENT;
-			} else if (mode_str == "blocks" || mode_str == "duck_block") {
+			} else if (mode_str == "blocks" || mode_str == "md_block") {
 				result->markdown_mode = WriteMarkdownBindData::MarkdownMode::BLOCKS;
 			} else {
 				throw InvalidInputException(
-				    "Invalid markdown_mode: '%s'. Expected 'table', 'document', 'blocks', or 'duck_block'", mode_str);
+				    "Invalid markdown_mode: '%s'. Expected 'table', 'document', 'blocks', or 'md_block'", mode_str);
 			}
 		} else if (loption == "null_value") {
 			result->null_value = StringValue::Get(value[0]);
@@ -171,7 +171,7 @@ unique_ptr<FunctionData> MarkdownCopyFunction::Bind(ClientContext &context, Copy
 		// content_column is optional - sections can have empty content
 	}
 
-	// For blocks mode, resolve column indices (uses duck_block naming)
+	// For blocks mode, resolve column indices (uses md_block naming)
 	if (result->markdown_mode == WriteMarkdownBindData::MarkdownMode::BLOCKS) {
 		for (idx_t i = 0; i < names.size(); i++) {
 			auto lower_name = StringUtil::Lower(names[i].GetIdentifierName());
@@ -342,7 +342,7 @@ unique_ptr<WriteMarkdownLocalState> MarkdownCopyFunction::CreateLocalState(const
 	for (const auto &type : bind_data.column_types) {
 		result->cell_columns.push_back(CellColumn(type));
 	}
-	result->block_type = MarkdownTypes::DuckBlockType();
+	result->block_type = MarkdownTypes::MdBlockType();
 	const auto &null_value = bind_data.null_value;
 	result->escaped_null.resize_and_overwrite(null_value.size() * MAX_ESCAPED_BYTE, [&](char *data, size_t) {
 		return static_cast<size_t>(WriteEscapedCell(data, null_value, bind_data) - data);
@@ -575,12 +575,12 @@ void MarkdownCopyFunction::Combine(ExecutionContext &context, FunctionData &bind
 	auto &lstate = lstate_p.Cast<WriteMarkdownLocalState>();
 
 	if (!lstate.elements.empty()) {
-		// ONE renderer for duck_blocks, shared with duck_blocks_to_md. This path
+		// ONE renderer for md_blocks, shared with md_blocks_to_md. This path
 		// used to have its own row-at-a-time walk, which could not absorb inline
 		// runs and rendered `# H` + empty paragraph + inlines with two spurious
 		// blank lines between heading and body.
 		JSONTreeParser parser;
-		lstate.buffer += DuckBlockFunctions::RenderDuckBlocksToMarkdown(
+		lstate.buffer += MdBlockFunctions::RenderMdBlocksToMarkdown(
 		    parser, Value::LIST(lstate.block_type, std::move(lstate.elements)));
 		lstate.elements.clear();
 	}
@@ -604,8 +604,8 @@ void MarkdownCopyFunction::Finalize(ClientContext &context, FunctionData &bind_d
 	auto &gstate = gstate_p.Cast<WriteMarkdownGlobalState>();
 	if (!gstate.elements.empty()) {
 		JSONTreeParser parser;
-		const auto text = DuckBlockFunctions::RenderDuckBlocksToMarkdown(
-		    parser, Value::LIST(MarkdownTypes::DuckBlockType(), std::move(gstate.elements)));
+		const auto text = MdBlockFunctions::RenderMdBlocksToMarkdown(
+		    parser, Value::LIST(MarkdownTypes::MdBlockType(), std::move(gstate.elements)));
 		gstate.file.WriteRows(const_data_ptr_cast(text.data()), text.size());
 	}
 	gstate.file.Close();
@@ -834,12 +834,12 @@ string MarkdownCopyFunction::RenderSection(int32_t level, const string &title, c
 
 // The blocks-mode renderer that lived here -- RenderInlineElement,
 // RenderBlockElement and RenderElement, ~340 lines -- is GONE. It was a second
-// implementation of duck_block rendering, and it had drifted: rendering one
+// implementation of md_block rendering, and it had drifted: rendering one
 // element at a time, it could not absorb a block's inline run, so a paragraph
 // with NULL content and its inline children came out as separate blocks with
-// spurious blank lines between them. Sink now rebuilds the duck_block and
-// Combine calls DuckBlockFunctions::RenderDuckBlocksToMarkdown -- the same
-// renderer duck_blocks_to_md uses.
+// spurious blank lines between them. Sink now rebuilds the md_block and
+// Combine calls MdBlockFunctions::RenderMdBlocksToMarkdown -- the same
+// renderer md_blocks_to_md uses.
 //
 // Worth recording what deleting it FOUND: routing this path through the shared
 // renderer immediately failed a test this path had always passed, because the

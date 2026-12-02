@@ -102,7 +102,7 @@ SELECT strpos((md_extract_code_blocks(
 # A paragraph split by a CRLF blank line is two blocks with clean content.
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
   'para' || chr(13) || chr(10) || chr(13) || chr(10) || 'para2')) b)
 WHERE b.element_order = 0;
 ----
@@ -236,7 +236,7 @@ SELECT len(md_extract_tables_json(repeat('|', 10000)));
 # 2 000 headings: every one is found, by both the section extractor and the
 # block parser.
 query II
-SELECT len(md_extract_sections(md)), len(parse_markdown_to_duck_blocks(md))
+SELECT len(md_extract_sections(md)), len(parse_markdown_to_md_blocks(md))
 FROM (SELECT string_agg('# H' || i, chr(10) ORDER BY i) AS md FROM range(0, 2000) t(i));
 ----
 2000	2000
@@ -268,8 +268,8 @@ true
 # so it is a tight item with a single text child and 6.0's content rule folds the
 # run onto it -- 2 blocks, not 3 (#60). 499*3 + 2 = 1499.
 query II
-SELECT len(parse_markdown_to_duck_blocks(md)),
-       length(duck_blocks_to_md(parse_markdown_to_duck_blocks(md))) > 0
+SELECT len(parse_markdown_to_md_blocks(md)),
+       length(md_blocks_to_md(parse_markdown_to_md_blocks(md))) > 0
 FROM (SELECT string_agg(repeat('  ', i) || '- i', chr(10) ORDER BY i) AS md
       FROM range(0, 500) t(i));
 ----
@@ -278,13 +278,13 @@ FROM (SELECT string_agg(repeat('  ', i) || '- i', chr(10) ORDER BY i) AS md
 # 200 nested emphasis delimiters on each side: GetInlineText walks this with a
 # depth guard (MAX_INLINE_DEPTH) rather than recursing without bound.
 query I
-SELECT len(parse_markdown_to_duck_blocks(repeat('*', 200) || 'x' || repeat('*', 200))) > 0;
+SELECT len(parse_markdown_to_md_blocks(repeat('*', 200) || 'x' || repeat('*', 200))) > 0;
 ----
 true
 
 # 1 000 levels of blockquote through the block parser.
 query I
-SELECT len(parse_markdown_to_duck_blocks(repeat('> ', 1000) || 'deep')) > 0;
+SELECT len(parse_markdown_to_md_blocks(repeat('> ', 1000) || 'deep')) > 0;
 ----
 true
 

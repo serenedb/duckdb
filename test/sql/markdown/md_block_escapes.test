@@ -1,4 +1,4 @@
-# name: test/sql/markdown/duck_block_escapes.test
+# name: test/sql/markdown/md_block_escapes.test
 # description: backslash escapes survive a round trip; the document keeps its meaning
 # group: [markdown]
 
@@ -20,25 +20,25 @@ require markdown
 query II
 SELECT
   (SELECT string_agg(e.element_type, ',' ORDER BY e.element_order)
-   FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'\\# not a heading\n')) AS e) WHERE e.kind = 'block'),
+   FROM (SELECT unnest(parse_markdown_to_md_blocks(e'\\# not a heading\n')) AS e) WHERE e.kind = 'block'),
   (SELECT string_agg(e.element_type, ',' ORDER BY e.element_order)
-   FROM (SELECT unnest(parse_markdown_to_duck_blocks(
-           duck_blocks_to_md(parse_markdown_to_duck_blocks(e'\\# not a heading\n')))) AS e) WHERE e.kind = 'block');
+   FROM (SELECT unnest(parse_markdown_to_md_blocks(
+           md_blocks_to_md(parse_markdown_to_md_blocks(e'\\# not a heading\n')))) AS e) WHERE e.kind = 'block');
 ----
 paragraph	paragraph
 
 # An escaped emphasis marker does not become emphasis
 query II
 SELECT
-  (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'a \\*x\\* b\n')) AS e) WHERE e.element_type = 'italic'),
-  (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_duck_blocks(
-     duck_blocks_to_md(parse_markdown_to_duck_blocks(e'a \\*x\\* b\n')))) AS e) WHERE e.element_type = 'italic');
+  (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_md_blocks(e'a \\*x\\* b\n')) AS e) WHERE e.element_type = 'italic'),
+  (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_md_blocks(
+     md_blocks_to_md(parse_markdown_to_md_blocks(e'a \\*x\\* b\n')))) AS e) WHERE e.element_type = 'italic');
 ----
 0	0
 
 # Escapes survive in every position they can appear
 query II
-SELECT c, duck_blocks_to_md(parse_markdown_to_duck_blocks(md)) = expected
+SELECT c, md_blocks_to_md(parse_markdown_to_md_blocks(md)) = expected
 FROM (VALUES
   ('hash',        e'\\# not a heading\n',   E'\\# not a heading\n\n'),
   ('gt',          e'\\> not a quote\n',     E'\\> not a quote\n\n'),
@@ -59,7 +59,7 @@ in heading	true
 
 # REAL markup is untouched -- the escaper must not eat the document's own syntax
 query II
-SELECT c, duck_blocks_to_md(parse_markdown_to_duck_blocks(md)) = expected
+SELECT c, md_blocks_to_md(parse_markdown_to_md_blocks(md)) = expected
 FROM (VALUES
   ('italic',      e'a *x* b\n',        E'a *x* b\n\n'),
   ('bold',        e'a **x** b\n',      E'a **x** b\n\n'),
@@ -81,14 +81,14 @@ inline html	true
 # Intraword underscores do not open emphasis in CommonMark, so an identifier
 # keeps its bytes rather than growing backslashes
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(e'a snake_case_id b\n')) = E'a snake_case_id b\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(e'a snake_case_id b\n')) = E'a snake_case_id b\n\n';
 ----
 true
 
 # Everything above is STABLE, not merely correct once
 query I
-SELECT bool_and(duck_blocks_to_md(parse_markdown_to_duck_blocks(duck_blocks_to_md(parse_markdown_to_duck_blocks(md))))
-              = duck_blocks_to_md(parse_markdown_to_duck_blocks(md)))
+SELECT bool_and(md_blocks_to_md(parse_markdown_to_md_blocks(md_blocks_to_md(parse_markdown_to_md_blocks(md))))
+              = md_blocks_to_md(parse_markdown_to_md_blocks(md)))
 FROM (VALUES (e'\\# h\n'), (e'a \\*x\\* b\n'), (e'**a \\*x\\* b**\n'), (e'a *x* b\n'),
              (e'# real\n'), (e'a snake_case_id b\n'), (e'a <span>b</span> c\n')) v(md);
 ----

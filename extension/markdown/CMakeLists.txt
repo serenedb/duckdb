@@ -7,7 +7,7 @@ set_extension_version_sources(markdown markdown_extension.cpp)
 include_directories(include)
 
 set(MARKDOWN_EXTENSION_FILES
-    duck_block_functions.cpp
+    md_block_functions.cpp
     markdown_copy.cpp
     markdown_extension.cpp
     markdown_extraction_functions.cpp
