@@ -356,7 +356,7 @@ unique_ptr<CompressExpression> CMHelper::CreateIntegralFunctionCompress(unique_p
 // CompressedMaterialization
 //===--------------------------------------------------------------------===//
 CompressedMaterialization::CompressedMaterialization(Optimizer &optimizer_p, LogicalOperator &root_p,
-                                                     const vector<reference<unique_ptr<LogicalOperator>>> &ancestors_p,
+                                                     vector<reference<unique_ptr<LogicalOperator>>> &ancestors_p,
                                                      statistics_map_t &statistics_map_p)
     : optimizer(optimizer_p), context(optimizer.context), root(&root_p), ancestors(ancestors_p),
       statistics_map(statistics_map_p) {
@@ -456,7 +456,14 @@ void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op) {
 
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
-		CompressAggregate(op);
+		BucketDateTruncGroups(op);
+		if (op->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			ancestors.emplace_back(op->children[0]);
+			CompressAggregate(op->children[0]);
+			ancestors.pop_back();
+		} else {
+			CompressAggregate(op);
+		}
 		break;
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 		CompressComparisonJoin(op);

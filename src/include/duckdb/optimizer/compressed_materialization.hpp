@@ -106,7 +106,7 @@ private:
 
 public:
 	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root,
-	                          const vector<reference<unique_ptr<LogicalOperator>>> &ancestors,
+	                          vector<reference<unique_ptr<LogicalOperator>>> &ancestors,
 	                          statistics_map_t &statistics_map);
 
 	//! Compress an operator after statistics propagation has resolved its input and output types.
@@ -114,6 +114,7 @@ public:
 
 private:
 	//! Compress materializing operators
+	void BucketDateTruncGroups(unique_ptr<LogicalOperator> &op);
 	void CompressAggregate(unique_ptr<LogicalOperator> &op);
 	void CompressComparisonJoin(unique_ptr<LogicalOperator> &op);
 	void CompressOrder(unique_ptr<LogicalOperator> &op);
@@ -178,9 +179,10 @@ private:
 	//! The root of the query plan
 	optional_ptr<LogicalOperator> root;
 	//! The chain of operators from the root down to the operator being compressed
-	const vector<reference<unique_ptr<LogicalOperator>>> &ancestors;
+	vector<reference<unique_ptr<LogicalOperator>>> &ancestors;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	statistics_map_t &statistics_map;
+	column_binding_set_t bucketed_groups;
 };
 
 } // namespace duckdb
