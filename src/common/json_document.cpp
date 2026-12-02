@@ -983,27 +983,12 @@ static optional_idx JSONParseFailure(JSONParseError &error, const char *message,
 }
 
 static optional_idx RootContainerEnd(const char *data, idx_t len) {
-	idx_t pos = 0;
-	while (pos < len && IsJsonSpace(data[pos])) {
-		pos++;
-	}
+	const idx_t pos = JsonSkipSpace(data, len, 0);
 	if (pos == len || (data[pos] != '[' && data[pos] != '{')) {
 		return optional_idx();
 	}
-	idx_t depth = 0;
-	for (; pos < len; pos++) {
-		const char c = data[pos];
-		if (c == '"') {
-			for (pos++; pos < len && data[pos] != '"'; pos++) {
-				pos += data[pos] == '\\';
-			}
-		} else if (c == '[' || c == '{') {
-			depth++;
-		} else if ((c == ']' || c == '}') && --depth == 0) {
-			return pos + 1;
-		}
-	}
-	return optional_idx();
+	const idx_t end = JsonContainerEnd(data + pos, len - pos);
+	return end == DConstants::INVALID_INDEX ? optional_idx() : optional_idx(pos + end);
 }
 
 static void FindJSONLenientTokens(const char *data, idx_t len, vector<idx_t> &commas, vector<idx_t> *words,

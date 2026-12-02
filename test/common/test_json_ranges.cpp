@@ -519,3 +519,27 @@ TEST_CASE("Trailing commas are found outside strings, across block boundaries", 
 		REQUIRE(commas == expected);
 	}
 }
+
+TEST_CASE("A JSON string ends at its first unescaped quote, across block boundaries", "[formats][json]") {
+	const auto reference = [](const string &text) -> idx_t {
+		idx_t pos = 1;
+		while (pos < text.size() && text[pos] != '"') {
+			pos += text[pos] == '\\' ? 2 : 1;
+		}
+		return pos < text.size() ? pos + 1 : DConstants::INVALID_INDEX;
+	};
+	std::mt19937 rng(11);
+	const char alphabet[] = {'a', '\\', '"', ' '};
+	for (idx_t round = 0; round < 3000; round++) {
+		string text = "\"";
+		const idx_t size = rng() % 200;
+		for (idx_t i = 0; i < size; i++) {
+			text += alphabet[rng() % sizeof(alphabet)];
+		}
+		INFO("text " << text);
+		REQUIRE(JsonStringEnd(text.data(), text.size()) == reference(text));
+	}
+	REQUIRE(JsonStringEnd("\"abc", 4) == DConstants::INVALID_INDEX);
+	REQUIRE(JsonStringEnd("\"a\\\\\"b", 6) == 5);
+	REQUIRE(JsonStringEnd("\"a\\\"b\"", 6) == 6);
+}
