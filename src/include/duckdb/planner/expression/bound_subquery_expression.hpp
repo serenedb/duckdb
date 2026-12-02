@@ -78,7 +78,7 @@ public:
 	bool IsFoldable() const override {
 		return false;
 	}
-	bool IsVolatile() const override;
+	using Expression::IsVolatile;
 
 	//! Whether errors captured inside this TRY subquery are re-raised at the use site after flattening
 	bool RethrowsTryErrors() const {
@@ -95,6 +95,9 @@ public:
 	unique_ptr<Expression> Copy() const override;
 
 	bool PropagatesNullValues() const override;
+
+protected:
+	bool IsNodeVolatile() const override;
 
 private:
 	//! The binder used to bind the subquery node

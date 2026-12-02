@@ -750,13 +750,14 @@ static bool DEEstimateCollapse(RelationStatsExtractor &extractor, LogicalCompari
 		if (!join_retains_rows || cardinality == 0) {
 			return false;
 		}
+		RelationColumnStatsLookup columns(*stats);
 		vector<idx_t> groups;
 		for (auto &group : sides[side].groups) {
-			auto column = stats->FindColumn(group->Cast<BoundColumnRefExpression>().Binding());
-			if (!column.IsValid()) {
+			auto position = columns.FindPosition(group->Cast<BoundColumnRefExpression>().Binding());
+			if (!position) {
 				return false;
 			}
-			groups.push_back(column.GetIndex());
+			groups.push_back(position->column);
 		}
 		const auto lower_cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*join.children[side], *stats,
 		                                                                                  std::move(groups), extractor);
@@ -1291,6 +1292,9 @@ void PartialAggregatePushdown::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	if (TryDoubleEagerPushdown(op) || TryOwnerOuterCountPushdown(op) || TryPushdownAggregate(op)) {
 		// Revisit rewritten subtrees so nested aggregate-over-join shapes can be pushed too.
 		LogicalOperatorVisitor::VisitOperator(op);
+		final_projections.insert(op->Cast<LogicalProjection>().table_index);
+	} else {
+		LogicalProjection::TryInlineChild(*op, final_projections);
 	}
 }
 

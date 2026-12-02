@@ -17,6 +17,8 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/optimizer/relation_statistics/cardinality_value.hpp"
 
+#include <absl/container/inlined_vector.h>
+
 namespace duckdb {
 
 class BaseStatistics;
@@ -124,15 +126,27 @@ public:
 //! Looks up column statistics by binding, the first relation and column with a binding wins
 class RelationColumnStatsLookup {
 public:
+	struct Position {
+		idx_t relation;
+		idx_t column;
+	};
+
 	RelationColumnStatsLookup() = default;
 	explicit RelationColumnStatsLookup(const RelationStats &stats);
 
 public:
 	void AddRelation(const RelationStats &stats);
 	optional_ptr<const RelationColumnStats> Find(ColumnBinding binding) const;
+	optional<Position> FindPosition(ColumnBinding binding) const;
 
 private:
-	column_binding_map_t<reference<const RelationColumnStats>> columns;
+	static constexpr idx_t MAX_SCANNED_COLUMNS = 8;
+	static constexpr idx_t MAX_SCANS = 8;
+
+	absl::InlinedVector<reference<const RelationStats>, 2> relations;
+	idx_t column_count = 0;
+	mutable idx_t scans = 0;
+	mutable column_binding_map_t<Position> positions;
 };
 
 } // namespace duckdb

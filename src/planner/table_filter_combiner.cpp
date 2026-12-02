@@ -41,8 +41,13 @@ struct ScanBound : ConstantComparison {
 	bool required;
 };
 
+struct ScanBounds {
+	vector<ScanBound> required;
+	ConstantComparisonIndex index;
+};
+
 static FilterResult CombineScanComparison(const Expression &candidate, optional_ptr<const Expression> optional_child,
-                                          expression_map_t<vector<ScanBound>> &bounds,
+                                          expression_map_t<ScanBounds> &bounds,
                                           reference_set_t<const Expression> &removed) {
 	auto &expr = optional_child ? *optional_child : candidate;
 	if (!ConstantFilterCombiner::IsSupportedComparison(expr.GetExpressionType())) {
@@ -68,7 +73,8 @@ static FilterResult CombineScanComparison(const Expression &candidate, optional_
 	                       !ExpressionFilter::SupportsConstantFilterPushdown(constant.type()) || constant.IsNull())) {
 		return FilterResult::SUCCESS;
 	}
-	auto &required_bounds = bounds[target];
+	auto &target_bounds = bounds[target];
+	auto &required_bounds = target_bounds.required;
 	if (optional_child && required_bounds.empty()) {
 		return FilterResult::SUCCESS;
 	}
@@ -76,11 +82,12 @@ static FilterResult CombineScanComparison(const Expression &candidate, optional_
 	bound.constant = constant;
 	bound.comparison_type =
 	    flipped ? FlipComparisonExpression(comparison.GetExpressionType()) : comparison.GetExpressionType();
-	auto result = ConstantFilterCombiner::AddComparison(
-	    required_bounds, std::move(bound), [&removed](ScanBound &retained, const ScanBound &removed_bound) {
-		    retained.required |= removed_bound.required;
-		    removed.insert(removed_bound.source);
-	    });
+	auto result =
+	    ConstantFilterCombiner::AddComparison(required_bounds, target_bounds.index, std::move(bound),
+	                                          [&removed](ScanBound &retained, const ScanBound &removed_bound) {
+		                                          retained.required |= removed_bound.required;
+		                                          removed.insert(removed_bound.source);
+	                                          });
 	if (result == FilterResult::SUCCESS && !required_bounds.back().required) {
 		// This optional bound did not replace a required bound. Leave it optional and out of the solver.
 		required_bounds.pop_back();
@@ -91,7 +98,7 @@ static FilterResult CombineScanComparison(const Expression &candidate, optional_
 static FilterResult CombineScanComparisons(const vector<reference<const Expression>> &candidates,
                                            reference_set_t<const Expression> &removed,
                                            reference_set_t<const Expression> &promoted) {
-	expression_map_t<vector<ScanBound>> bounds;
+	expression_map_t<ScanBounds> bounds;
 	// Establish the required bounds first; optional predicates only join this set when they replace one.
 	for (bool optional : {false, true}) {
 		for (auto &candidate_ref : candidates) {
@@ -119,7 +126,7 @@ static FilterResult CombineScanComparisons(const vector<reference<const Expressi
 		if (entry == bounds.end()) {
 			continue;
 		}
-		auto &required_bounds = entry->second;
+		auto &required_bounds = entry->second.required;
 		for (idx_t i = 0; i < required_bounds.size(); i++) {
 			if (ScanInImpliesComparison(in, required_bounds[i])) {
 				removed.insert(required_bounds[i].source);
@@ -128,7 +135,7 @@ static FilterResult CombineScanComparisons(const vector<reference<const Expressi
 		}
 	}
 	for (auto &entry : bounds) {
-		for (auto &bound : entry.second) {
+		for (auto &bound : entry.second.required) {
 			auto &candidate = bound.source.get();
 			if (ExpressionFilter::GetOptionalFilterChild(candidate)) {
 				promoted.insert(candidate);

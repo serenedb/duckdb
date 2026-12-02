@@ -58,7 +58,7 @@ static bool FilterRemovesNull(ClientContext &context, ExpressionRewriter &rewrit
 		}
 		// we flattened the result into a scalar, check if it is FALSE or NULL
 		Value val;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, *filter->expressions[i], val)) {
+		if (!ExpressionExecutor::TryEvaluateFoldable(context, *filter->expressions[i], val)) {
 			// an error does not show that the NULL rows are filtered out: it may never be evaluated
 			continue;
 		}
