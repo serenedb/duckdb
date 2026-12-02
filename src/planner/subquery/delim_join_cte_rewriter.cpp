@@ -573,14 +573,10 @@ static bool HasScanSelection(const LogicalGet &get) {
 	return selected;
 }
 
-static bool HasSelection(const LogicalOperator &op) {
+static bool NodeHasSelection(const LogicalOperator &op) {
 	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_GET: {
-		if (HasScanSelection(op.Cast<LogicalGet>())) {
-			return true;
-		}
-		break;
-	}
+	case LogicalOperatorType::LOGICAL_GET:
+		return HasScanSelection(op.Cast<LogicalGet>());
 	case LogicalOperatorType::LOGICAL_FILTER: {
 		auto &filter = op.Cast<LogicalFilter>();
 		for (auto &expr : filter.expressions) {
@@ -588,18 +584,11 @@ static bool HasSelection(const LogicalOperator &op) {
 				return true;
 			}
 		}
-		break;
+		return false;
 	}
 	default:
-		break;
+		return false;
 	}
-
-	for (auto &child : op.children) {
-		if (HasSelection(*child)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 static bool HasDelimiterDomainSelection(const LogicalOperator &op, const set<TableIndex> &marker_indexes,
@@ -1386,12 +1375,11 @@ ReadGeneratedDomainRef(LogicalOperator &op,
 	return nullptr;
 }
 
-static unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op,
-                                                           const vector<TableIndex> &dedup_cte_indexes,
+template <class IS_DEDUP_CTE>
+static unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op, IS_DEDUP_CTE &&is_dedup_cte,
                                                            bool collect_filters, bool allow_projection) {
 	auto resolve = [&](LogicalCTERef &cteref) -> unique_ptr<GeneratedDomainRef> {
-		if (std::find(dedup_cte_indexes.begin(), dedup_cte_indexes.end(), cteref.cte_index) ==
-		    dedup_cte_indexes.end()) {
+		if (!is_dedup_cte(cteref.cte_index)) {
 			return nullptr;
 		}
 		auto result = make_uniq<GeneratedDomainRef>();
@@ -1410,7 +1398,8 @@ static unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op,
 unique_ptr<GeneratedDomainRef> GeneratedDedupRefEliminator::GetGeneratedDedupRef(LogicalOperator &op,
                                                                                  bool collect_filters,
                                                                                  bool allow_projection) const {
-	return duckdb::GetGeneratedDedupRef(op, {dedup_cte_index}, collect_filters, allow_projection);
+	return duckdb::GetGeneratedDedupRef(
+	    op, [&](TableIndex cte_index) { return cte_index == dedup_cte_index; }, collect_filters, allow_projection);
 }
 
 bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op, bool preserve_selected_domain,
@@ -1430,7 +1419,7 @@ bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op
 	bool rewritten = false;
 	auto child_under_aggregate = under_aggregate || op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
-		auto old_child_bindings = op->children[child_idx]->GetColumnBindings();
+		auto old_child_bindings = ColumnBindingRewrite::CaptureChildBindings(*op, child_idx);
 		BindingReplacementGraph child_replacements;
 		consumer_path.emplace_back(*op, child_idx);
 		auto child_rewritten = RewriteSubtree(op->children[child_idx], preserve_selected_domain, child_replacements,
@@ -1790,15 +1779,16 @@ public:
 private:
 	void CollectCTEs(LogicalOperator &op);
 	optional_ptr<LogicalCTE> FindCTE(TableIndex cte_index) const;
-	bool TryRewriteOnce(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
-	                    bool under_aggregate = false, bool under_evidence_side = false,
-	                    bool negated_marker_filter_above = false);
+	bool IsGeneratedDedupCTE(TableIndex cte_index) const;
+	bool TryRewrite(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
+	                bool under_aggregate = false, bool under_evidence_side = false,
+	                bool negated_marker_filter_above = false);
 
 	unique_ptr<GeneratedDomainRef> GetGeneratedDedupRef(LogicalOperator &op, bool collect_filters = false,
 	                                                    bool allow_projection = false) const;
 	unique_ptr<GeneratedDomainRef> GetGeneratedDomainRef(LogicalOperator &op) const;
-	bool CTEHasSelection(TableIndex cte_index, vector<TableIndex> &seen_ctes) const;
-	bool OperatorHasSelection(LogicalOperator &op, vector<TableIndex> &seen_ctes) const;
+	bool CTEHasSelection(TableIndex cte_index, unordered_set<TableIndex> &seen_ctes) const;
+	bool OperatorHasSelection(LogicalOperator &op, unordered_set<TableIndex> &seen_ctes) const;
 	bool GeneratedDedupRefHasSelection(const GeneratedDomainRef &dedup_ref) const;
 
 	bool ContainsRecursiveCTERef(LogicalOperator &op) const;
@@ -1811,22 +1801,26 @@ private:
 private:
 	Binder &binder;
 	unique_ptr<LogicalOperator> &rewrite_root;
-	const vector<TableIndex> &generated_dedup_cte_indexes;
+	unordered_set<TableIndex> generated_dedup_ctes;
 	const set<TableIndex> &preserve_marker_indexes;
-	vector<reference<LogicalCTE>> ctes;
+	unordered_map<TableIndex, reference<LogicalCTE>> ctes;
+	bool has_recursive_cte = false;
 };
 
 GeneratedDomainJoinEliminator::GeneratedDomainJoinEliminator(Binder &binder, unique_ptr<LogicalOperator> &rewrite_root,
                                                              const vector<TableIndex> &generated_dedup_cte_indexes,
                                                              const set<TableIndex> &preserve_marker_indexes)
-    : binder(binder), rewrite_root(rewrite_root), generated_dedup_cte_indexes(generated_dedup_cte_indexes),
+    : binder(binder), rewrite_root(rewrite_root),
+      generated_dedup_ctes(generated_dedup_cte_indexes.begin(), generated_dedup_cte_indexes.end()),
       preserve_marker_indexes(preserve_marker_indexes) {
 }
 
 void GeneratedDomainJoinEliminator::CollectCTEs(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 	    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		ctes.push_back(op.Cast<LogicalCTE>());
+		auto &cte = op.Cast<LogicalCTE>();
+		ctes.emplace(cte.table_index, cte);
+		has_recursive_cte = has_recursive_cte || op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 	}
 	for (auto &child : op.children) {
 		CollectCTEs(*child);
@@ -1834,19 +1828,21 @@ void GeneratedDomainJoinEliminator::CollectCTEs(LogicalOperator &op) {
 }
 
 optional_ptr<LogicalCTE> GeneratedDomainJoinEliminator::FindCTE(TableIndex cte_index) const {
-	for (auto &cte : ctes) {
-		if (cte.get().table_index == cte_index) {
-			return cte.get();
-		}
+	auto entry = ctes.find(cte_index);
+	if (entry == ctes.end()) {
+		return nullptr;
 	}
-	return nullptr;
+	return entry->second.get();
 }
 
-bool GeneratedDomainJoinEliminator::CTEHasSelection(TableIndex cte_index, vector<TableIndex> &seen_ctes) const {
-	if (std::find(seen_ctes.begin(), seen_ctes.end(), cte_index) != seen_ctes.end()) {
+bool GeneratedDomainJoinEliminator::IsGeneratedDedupCTE(TableIndex cte_index) const {
+	return generated_dedup_ctes.find(cte_index) != generated_dedup_ctes.end();
+}
+
+bool GeneratedDomainJoinEliminator::CTEHasSelection(TableIndex cte_index, unordered_set<TableIndex> &seen_ctes) const {
+	if (!seen_ctes.insert(cte_index).second) {
 		return false;
 	}
-	seen_ctes.push_back(cte_index);
 	auto cte = FindCTE(cte_index);
 	if (!cte || cte->children.empty()) {
 		return false;
@@ -1854,8 +1850,9 @@ bool GeneratedDomainJoinEliminator::CTEHasSelection(TableIndex cte_index, vector
 	return OperatorHasSelection(*cte->children[0], seen_ctes);
 }
 
-bool GeneratedDomainJoinEliminator::OperatorHasSelection(LogicalOperator &op, vector<TableIndex> &seen_ctes) const {
-	if (HasSelection(op)) {
+bool GeneratedDomainJoinEliminator::OperatorHasSelection(LogicalOperator &op,
+                                                         unordered_set<TableIndex> &seen_ctes) const {
+	if (NodeHasSelection(op)) {
 		return true;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -1873,20 +1870,20 @@ bool GeneratedDomainJoinEliminator::GeneratedDedupRefHasSelection(const Generate
 	if (!dedup_ref.cte_ref) {
 		return false;
 	}
-	vector<TableIndex> seen_ctes;
+	unordered_set<TableIndex> seen_ctes;
 	return CTEHasSelection(dedup_ref.cte_ref->cte_index, seen_ctes);
 }
 
 unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDedupRef(LogicalOperator &op,
                                                                                    bool collect_filters,
                                                                                    bool allow_projection) const {
-	return duckdb::GetGeneratedDedupRef(op, generated_dedup_cte_indexes, collect_filters, allow_projection);
+	return duckdb::GetGeneratedDedupRef(
+	    op, [&](TableIndex cte_index) { return IsGeneratedDedupCTE(cte_index); }, collect_filters, allow_projection);
 }
 
 unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDomainRef(LogicalOperator &op) const {
 	auto resolve = [&](LogicalCTERef &cteref) -> unique_ptr<GeneratedDomainRef> {
-		if (std::find(generated_dedup_cte_indexes.begin(), generated_dedup_cte_indexes.end(), cteref.cte_index) !=
-		    generated_dedup_cte_indexes.end()) {
+		if (IsGeneratedDedupCTE(cteref.cte_index)) {
 			return nullptr;
 		}
 
@@ -1904,7 +1901,7 @@ unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDomain
 
 		result->cte_ref = cteref;
 		result->output_bindings = cteref.GetColumnBindings();
-		vector<TableIndex> seen_ctes;
+		unordered_set<TableIndex> seen_ctes;
 		result->has_selection = CTEHasSelection(cteref.cte_index, seen_ctes);
 		return result;
 	};
@@ -1912,12 +1909,13 @@ unique_ptr<GeneratedDomainRef> GeneratedDomainJoinEliminator::GetGeneratedDomain
 }
 
 bool GeneratedDomainJoinEliminator::ContainsRecursiveCTERef(LogicalOperator &op) const {
+	if (!has_recursive_cte) {
+		return false;
+	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-		auto &cteref = op.Cast<LogicalCTERef>();
-		for (auto &cte : ctes) {
-			if (cte.get().table_index == cteref.cte_index) {
-				return cte.get().type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
-			}
+		auto cte = FindCTE(op.Cast<LogicalCTERef>().cte_index);
+		if (cte) {
+			return cte->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		}
 	}
 	for (auto &child : op.children) {
@@ -2008,13 +2006,14 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDomainJoin(unique_ptr<Logical
 	return true;
 }
 
-bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &op,
-                                                   BindingReplacementGraph &replacements, bool under_aggregate,
-                                                   bool under_evidence_side, bool negated_marker_filter_above) {
+bool GeneratedDomainJoinEliminator::TryRewrite(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
+                                               bool under_aggregate, bool under_evidence_side,
+                                               bool negated_marker_filter_above) {
+	bool changed = false;
 	auto child_under_aggregate = under_aggregate || op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 		auto &child = op->children[child_idx];
-		auto old_child_bindings = child->GetColumnBindings();
+		auto old_child_bindings = ColumnBindingRewrite::CaptureChildBindings(*op, child_idx);
 		auto child_under_evidence_side = under_evidence_side;
 		if (negated_marker_filter_above && IsEvidenceSide(*op, child_idx)) {
 			child_under_evidence_side = true;
@@ -2039,31 +2038,33 @@ bool GeneratedDomainJoinEliminator::TryRewriteOnce(unique_ptr<LogicalOperator> &
 		}
 
 		BindingReplacementGraph child_replacements;
-		if (TryRewriteOnce(child, child_replacements, child_under_aggregate, child_under_evidence_side,
-		                   child_negated_marker_filter_above)) {
+		if (TryRewrite(child, child_replacements, child_under_aggregate, child_under_evidence_side,
+		               child_negated_marker_filter_above)) {
 			ColumnBindingRewrite::ApplyToChild(op, child_idx, std::move(old_child_bindings), child_replacements);
 			replacements.Merge(child_replacements.ScopedToBoundary(op->children[child_idx]->GetColumnBindings()));
-			return true;
+			changed = true;
 		}
 	}
 	if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		return false;
+		return changed;
 	}
 	return RemoveGeneratedDomainJoin(op, replacements, under_aggregate, under_evidence_side) ||
-	       RemoveGeneratedDedupJoin(op, replacements, under_aggregate, under_evidence_side);
+	       RemoveGeneratedDedupJoin(op, replacements, under_aggregate, under_evidence_side) || changed;
 }
 
 bool GeneratedDomainJoinEliminator::Rewrite() {
-	if (generated_dedup_cte_indexes.empty()) {
+	if (generated_dedup_ctes.empty()) {
 		return false;
 	}
 
 	bool changed = false;
 	while (true) {
+		binder.context.InterruptCheck();
 		ctes.clear();
+		has_recursive_cte = false;
 		CollectCTEs(*rewrite_root);
 		BindingReplacementGraph replacements;
-		if (!TryRewriteOnce(rewrite_root, replacements)) {
+		if (!TryRewrite(rewrite_root, replacements)) {
 			break;
 		}
 		changed = true;
@@ -2376,7 +2377,7 @@ BindingReplacementGraph DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr
 	}
 	for (idx_t child_idx = 0; child_idx < plan->children.size(); child_idx++) {
 		auto &child = plan->children[child_idx];
-		auto old_child_bindings = child->GetColumnBindings();
+		auto old_child_bindings = ColumnBindingRewrite::CaptureChildBindings(*plan, child_idx);
 		bool child_null_rejecting_filter_above = false;
 		bool child_preserve_evidence_side = false;
 		if (plan->type == LogicalOperatorType::LOGICAL_FILTER &&

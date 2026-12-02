@@ -1,3 +1,5 @@
+#include <absl/algorithm/container.h>
+
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
@@ -459,8 +461,8 @@ static bool PerformDelimOnType(const LogicalType &type) {
 }
 
 static bool PerformDuplicateElimination(Binder &binder, CorrelatedColumns &correlated_columns,
-                                        optional_ptr<LogicalOperator> dependent_plan = nullptr) {
-	bool perform_delim = !dependent_plan || !HasVolatileExpressionsIgnoringError(*dependent_plan);
+                                        bool dependent_plan_is_volatile) {
+	bool perform_delim = !dependent_plan_is_volatile;
 	if (perform_delim && !Settings::Get<EnableOptimizerSetting>(binder.context)) {
 		// if optimizations are disabled we always do a delim join
 		return true;
@@ -492,9 +494,10 @@ static unique_ptr<Expression> PlanCorrelatedSubquery(Binder &binder, BoundSubque
 	// Preserve the existing duplicate-elimination path for deterministic ANY queries. Volatile ANY queries require
 	// row identity for the same reason as other correlated subqueries: sharing one result between equal outer values
 	// changes their evaluation cardinality.
-	bool perform_delim = expr.GetSubqueryType() == SubqueryType::ANY && !HasVolatileExpressionsIgnoringError(*plan)
+	const bool plan_is_volatile = HasVolatileExpressionsIgnoringError(*plan);
+	bool perform_delim = expr.GetSubqueryType() == SubqueryType::ANY && !plan_is_volatile
 	                         ? true
-	                         : PerformDuplicateElimination(binder, correlated_columns, plan);
+	                         : PerformDuplicateElimination(binder, correlated_columns, plan_is_volatile);
 	D_ASSERT(expr.IsCorrelated());
 	// correlated subquery
 	// for a more in-depth explanation of this code, read the paper "Unnesting Arbitrary Subqueries"
@@ -622,6 +625,71 @@ static unique_ptr<LogicalOperator> &GetJoinSideRoot(LogicalJoin &join, JoinSide 
 	throw NotImplementedException("Correlated subquery in a non-inner join condition cannot reference both sides of "
 	                              "the join");
 }
+
+namespace {
+
+class OutputValidation {
+public:
+	explicit OutputValidation([[maybe_unused]] LogicalOperator &op) {
+#ifdef D_ASSERT_IS_ENABLED
+		old_output = op.GetColumnBindings();
+#endif
+	}
+
+	void Validate([[maybe_unused]] LogicalOperator &op,
+	              [[maybe_unused]] const BindingReplacementGraph &replacements) const {
+#ifdef D_ASSERT_IS_ENABLED
+		ColumnBindingRewrite::ValidateOutput(old_output, op.GetColumnBindings(), replacements);
+#endif
+	}
+
+private:
+	vector<ColumnBinding> old_output;
+};
+
+template <class PLAN_EXPRESSION>
+bool PlanSubqueryConjunctsSeparately(LogicalFilter &filter, PLAN_EXPRESSION &&plan_expression) {
+	if (!filter.projection_map.empty() || absl::c_count_if(filter.expressions, [](const unique_ptr<Expression> &expr) {
+		                                      return expr->HasSubquery();
+	                                      }) < 2) {
+		return false;
+	}
+	auto child = std::move(filter.children[0]);
+	const auto input_bindings = child->GetColumnBindings();
+	vector<unique_ptr<Expression>> remaining;
+	for (auto &expr : filter.expressions) {
+		if (!expr->HasSubquery()) {
+			remaining.push_back(std::move(expr));
+			continue;
+		}
+		plan_expression(expr, child);
+#ifdef D_ASSERT_IS_ENABLED
+		const auto planned_bindings = child->GetColumnBindings();
+		D_ASSERT(planned_bindings.size() >= input_bindings.size());
+		D_ASSERT(std::equal(input_bindings.begin(), input_bindings.end(), planned_bindings.begin()));
+#endif
+		auto conjunct_filter = make_uniq<LogicalFilter>();
+		conjunct_filter->projection_map.reserve(input_bindings.size());
+		for (idx_t i = 0; i < input_bindings.size(); i++) {
+			conjunct_filter->projection_map.emplace_back(i);
+		}
+		conjunct_filter->expressions.push_back(std::move(expr));
+		conjunct_filter->children.push_back(std::move(child));
+		child = std::move(conjunct_filter);
+	}
+	if (remaining.empty()) {
+		auto &top = child->Cast<LogicalFilter>();
+		filter.expressions = std::move(top.expressions);
+		filter.projection_map = std::move(top.projection_map);
+		filter.children[0] = std::move(top.children[0]);
+	} else {
+		filter.expressions = std::move(remaining);
+		filter.children[0] = std::move(child);
+	}
+	return true;
+}
+
+} // namespace
 
 static bool HasJoinConditionExpressions(LogicalOperatorType type) {
 	switch (type) {
@@ -787,6 +855,12 @@ void RecursiveDependentJoinPlanner::PlanJoinChildFilters(LogicalOperator &op) {
 		}
 		auto &filter = child->Cast<LogicalFilter>();
 		D_ASSERT(filter.children.size() == 1);
+		if (PlanSubqueryConjunctsSeparately(
+		        filter, [&](unique_ptr<Expression> &expr, unique_ptr<LogicalOperator> &filter_child) {
+			        binder.PlanSubqueries(expr, filter_child);
+		        })) {
+			continue;
+		}
 		for (auto &expr : filter.expressions) {
 			binder.PlanSubqueries(expr, filter.children[0]);
 		}
@@ -996,12 +1070,13 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 }
 
 BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<LogicalOperator> &op_ptr) {
+	needs_planning.erase(*op_ptr);
 	PlanJoinChildFilters(*op_ptr);
 	if (op_ptr->type == LogicalOperatorType::LOGICAL_ANY_JOIN &&
 	    op_ptr->Cast<LogicalAnyJoin>().condition->HasSubquery()) {
 		return PlanAnyJoinCondition(op_ptr);
 	}
-	auto old_output = op_ptr->GetColumnBindings();
+	const OutputValidation output_validation(*op_ptr);
 	BindingReplacementGraph operator_replacements;
 	if (!op_ptr->children.empty()) {
 		// Collect all recursive CTEs during recursive descend
@@ -1010,9 +1085,15 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<L
 			auto &rec_cte = op_ptr->Cast<LogicalCTE>();
 			binder.recursive_ctes[rec_cte.table_index] = op_ptr.get();
 		}
+		auto plan_conjunct = [&](unique_ptr<Expression> &expr, unique_ptr<LogicalOperator> &filter_child) {
+			root = std::move(filter_child);
+			VisitExpression(&expr);
+			filter_child = std::move(root);
+		};
 		if (HasJoinConditionExpressions(op_ptr->type)) {
 			PlanJoinExpressions(*op_ptr);
-		} else {
+		} else if (op_ptr->type != LogicalOperatorType::LOGICAL_FILTER ||
+		           !PlanSubqueryConjunctsSeparately(op_ptr->Cast<LogicalFilter>(), plan_conjunct)) {
 			for (idx_t i = 0; i < op_ptr->children.size(); i++) {
 				root = std::move(op_ptr->children[i]);
 				D_ASSERT(root);
@@ -1023,6 +1104,10 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<L
 
 		for (idx_t i = 0; i < op_ptr->children.size(); i++) {
 			D_ASSERT(op_ptr->children[i]);
+			if (!NeedsPlanning(*op_ptr->children[i])) {
+				SkipPlanning(*op_ptr->children[i]);
+				continue;
+			}
 			ColumnBindingRewrite::RewriteChild(
 			    op_ptr, i, [&](unique_ptr<LogicalOperator> &child, BindingReplacementGraph &child_replacements) {
 				    child_replacements = PlanOperator(child);
@@ -1034,12 +1119,64 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<L
 		operator_replacements.Merge(NormalizeJoinConditionOperands(op_ptr));
 	}
 	operator_replacements.Merge(PlanLateralUnnest(binder, op_ptr));
-	ColumnBindingRewrite::ValidateOutput(old_output, op_ptr->GetColumnBindings(), operator_replacements);
+	output_validation.Validate(*op_ptr, operator_replacements);
 	return operator_replacements;
 }
 
+static bool HasCorrelatedComparisonOperand(LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN && op.type != LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+		return false;
+	}
+	return absl::c_any_of(op.Cast<LogicalComparisonJoin>().conditions, [](const JoinCondition &cond) {
+		return cond.IsComparison() && (OperandIsCorrelated(cond.GetLHS()) || OperandIsCorrelated(cond.GetRHS()));
+	});
+}
+
+static bool OperatorNeedsPlanning(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_DEPENDENT_JOIN || HasCorrelatedComparisonOperand(op)) {
+		return true;
+	}
+	bool result = false;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](unique_ptr<Expression> *expr) { result = result || (*expr)->HasSubquery(); });
+	return result;
+}
+
+#ifdef D_ASSERT_IS_ENABLED
+static bool SubtreeNeedsPlanning(LogicalOperator &op) {
+	return OperatorNeedsPlanning(op) || absl::c_any_of(op.children, [](const unique_ptr<LogicalOperator> &child) {
+		       return SubtreeNeedsPlanning(*child);
+	       });
+}
+#endif
+
+bool RecursiveDependentJoinPlanner::NeedsPlanning(LogicalOperator &op) {
+	auto entry = needs_planning.find(op);
+	if (entry != needs_planning.end()) {
+		D_ASSERT_V(entry->second || !SubtreeNeedsPlanning(op));
+		return entry->second;
+	}
+	bool result = OperatorNeedsPlanning(op);
+	for (auto &child : op.children) {
+		result = result || NeedsPlanning(*child);
+	}
+	needs_planning.emplace(op, result);
+	return result;
+}
+
+void RecursiveDependentJoinPlanner::SkipPlanning(LogicalOperator &op) {
+	needs_planning.erase(op);
+	if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE ||
+	    op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		binder.recursive_ctes[op.Cast<LogicalCTE>().table_index] = &op;
+	}
+	for (auto &child : op.children) {
+		SkipPlanning(*child);
+	}
+}
+
 BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(unique_ptr<LogicalOperator> &op_ptr) {
-	auto old_output = op_ptr->GetColumnBindings();
+	const OutputValidation output_validation(*op_ptr);
 	BindingReplacementGraph operator_replacements;
 
 	for (idx_t child_index = 0; child_index < op_ptr->children.size(); child_index++) {
@@ -1055,7 +1192,7 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(uniq
 		operator_replacements.Merge(pair_replacements);
 		auto recursive_replacements = PlanOperator(op_ptr);
 		operator_replacements.Merge(recursive_replacements);
-		ColumnBindingRewrite::ValidateOutput(old_output, op_ptr->GetColumnBindings(), operator_replacements);
+		output_validation.Validate(*op_ptr, operator_replacements);
 		return operator_replacements;
 	}
 
@@ -1069,7 +1206,7 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(uniq
 			    operator_replacements.Merge(child_replacements);
 		    });
 	}
-	ColumnBindingRewrite::ValidateOutput(old_output, op_ptr->GetColumnBindings(), operator_replacements);
+	output_validation.Validate(*op_ptr, operator_replacements);
 	return operator_replacements;
 }
 
@@ -1181,7 +1318,7 @@ unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> 
 		}
 	}
 
-	auto perform_delim = PerformDuplicateElimination(*this, correlated, right);
+	auto perform_delim = PerformDuplicateElimination(*this, correlated, HasVolatileExpressionsIgnoringError(*right));
 	auto delim_join = CreateDuplicateEliminatedJoin(correlated, join_type, std::move(left), perform_delim);
 
 	// Store all information required to perform UNNESTING later.

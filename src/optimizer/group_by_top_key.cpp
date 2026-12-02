@@ -211,7 +211,7 @@ bool UncompressKeys(const LogicalOperator &input, vector<BoundOrderByNode> &keys
 		return false;
 	}
 	for (auto &expr : input.expressions) {
-		if (!IsInputColumn(*expr) && !IsCompressedColumn(*expr)) {
+		if (!IsInputColumn(*expr) && !IsCompressedColumn(*expr) && (expr->IsVolatile() || expr->CanThrow())) {
 			return false;
 		}
 	}
@@ -219,7 +219,7 @@ bool UncompressKeys(const LogicalOperator &input, vector<BoundOrderByNode> &keys
 	bool compressed = false;
 	for (auto &key : keys) {
 		auto projected = ProjectedExpression(input, *key.expression);
-		if (!projected) {
+		if (!projected || (!IsInputColumn(*projected) && !IsCompressedColumn(*projected))) {
 			return false;
 		}
 		auto &expr = *projected;

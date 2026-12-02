@@ -23,6 +23,8 @@
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
+#include <absl/algorithm/container.h>
+
 namespace duckdb {
 
 PartialAggregatePushdown::PartialAggregatePushdown(Optimizer &optimizer_p) : optimizer(optimizer_p) {
@@ -750,13 +752,14 @@ static bool DEEstimateCollapse(RelationStatsExtractor &extractor, LogicalCompari
 		if (!join_retains_rows || cardinality == 0) {
 			return false;
 		}
+		RelationColumnStatsLookup columns(*stats);
 		vector<idx_t> groups;
 		for (auto &group : sides[side].groups) {
-			auto column = stats->FindColumn(group->Cast<BoundColumnRefExpression>().Binding());
-			if (!column.IsValid()) {
+			auto position = columns.FindPosition(group->Cast<BoundColumnRefExpression>().Binding());
+			if (!position) {
 				return false;
 			}
-			groups.push_back(column.GetIndex());
+			groups.push_back(position->column);
 		}
 		const auto lower_cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*join.children[side], *stats,
 		                                                                                  std::move(groups), extractor);
@@ -1258,14 +1261,26 @@ bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op) {
 		return false;
 	}
 	// Projection inlining would duplicate volatile expressions.
-	for (auto &proj : projections) {
-		for (auto &expr : proj.get().expressions) {
-			if (expr->IsVolatile()) {
+	bool input_can_throw = false;
+	for (idx_t i = projections.size(); i > 0; i--) {
+		auto &expressions = projections[i - 1].get().expressions;
+		for (auto &expr : expressions) {
+			if (expr->IsVolatile() || (input_can_throw && ExpressionIterator::CapturesErrors(*expr))) {
 				return false;
 			}
 		}
+		input_can_throw = input_can_throw || absl::c_any_of(expressions, [](const unique_ptr<Expression> &expr) {
+			                  return expr->CanThrow();
+		                  });
 	}
 	auto &aggr = op.Cast<LogicalAggregate>();
+	const auto captures_errors = [](const unique_ptr<Expression> &expr) {
+		return ExpressionIterator::CapturesErrors(*expr);
+	};
+	if (input_can_throw &&
+	    (absl::c_any_of(aggr.groups, captures_errors) || absl::c_any_of(aggr.expressions, captures_errors))) {
+		return false;
+	}
 	auto inline_all = [&](unique_ptr<Expression> &e) {
 		for (auto &proj : projections) {
 			DEInlineProjection(e, proj.get());
@@ -1291,6 +1306,9 @@ void PartialAggregatePushdown::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	if (TryDoubleEagerPushdown(op) || TryOwnerOuterCountPushdown(op) || TryPushdownAggregate(op)) {
 		// Revisit rewritten subtrees so nested aggregate-over-join shapes can be pushed too.
 		LogicalOperatorVisitor::VisitOperator(op);
+		final_projections.insert(op->Cast<LogicalProjection>().table_index);
+	} else {
+		LogicalProjection::TryInlineChild(*op, final_projections);
 	}
 }
 
