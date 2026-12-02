@@ -1795,32 +1795,29 @@ static void ArrowScanColumnToDuckDB(ArrowScanLocalState &scan_state, const arrow
 idx_t ArrowTableFunction::ArrowToDuckDBFiltered(ArrowScanLocalState &scan_state,
                                                 const arrow_column_map_t &arrow_convert_data, DataChunk &output,
                                                 idx_t size, optional_ptr<const SelectionVector> rows, idx_t count) {
+	const auto source = [&](const SelectionVector *kept, idx_t n) -> optional_ptr<const SelectionVector> {
+		if (!kept) {
+			return rows;
+		}
+		if (!rows) {
+			return kept;
+		}
+		for (idx_t i = 0; i < n; i++) {
+			scan_state.filter_rows.set_index(i, rows->get_index(kept->get_index(i)));
+		}
+		return &scan_state.filter_rows;
+	};
 	auto &filters = scan_state.scan_filters;
-	for (idx_t i = 0; i < filters.Count(); i++) {
-		ArrowScanColumnToDuckDB(scan_state, arrow_convert_data, output, filters.Column(i), size, rows, count);
-	}
-	auto &selection = scan_state.filter_selection;
-	selection.Initialize(nullptr);
-	const auto approved = filters.Apply(selection, output, count, count);
+	const auto approved = filters.Scan(output, count, [&](idx_t column, const SelectionVector *kept, idx_t n) {
+		ArrowScanColumnToDuckDB(scan_state, arrow_convert_data, output, column, size, source(kept, n), n);
+	});
 	if (approved == 0) {
 		return 0;
 	}
-	if (approved < count) {
-		for (idx_t i = 0; i < filters.Count(); i++) {
-			output.data[filters.Column(i)].Slice(selection, approved);
-		}
-		if (rows) {
-			for (idx_t i = 0; i < approved; i++) {
-				scan_state.filter_rows.set_index(i, rows->get_index(selection.get_index(i)));
-			}
-			rows = scan_state.filter_rows;
-		} else {
-			rows = selection;
-		}
-	}
+	const auto remaining = source(approved < count ? &filters.Rows() : nullptr, approved);
 	for (idx_t idx = 0; idx < output.ColumnCount(); idx++) {
 		if (!scan_state.filtered_columns[idx]) {
-			ArrowScanColumnToDuckDB(scan_state, arrow_convert_data, output, idx, size, rows, approved);
+			ArrowScanColumnToDuckDB(scan_state, arrow_convert_data, output, idx, size, remaining, approved);
 		}
 	}
 	output.SetChildCardinality(approved);
