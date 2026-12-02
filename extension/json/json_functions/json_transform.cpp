@@ -1374,13 +1374,6 @@ bool TransformDirect(const UnifiedVectorFormat &input_data, const string_t *inpu
 		if (code || document.get_value().get(value) || !decoder.Decode(lstate.root, value, i) || !document.at_end()) {
 			return false;
 		}
-		if (decoder.skipped) {
-			decoder.skipped = false;
-			document.rewind();
-			if (document.validate()) {
-				return false;
-			}
-		}
 		document_data += size + padding;
 	}
 	if (!decoder.Finish(lstate.root, count, scratch, lstate.documents.data() + total)) {
