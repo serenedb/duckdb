@@ -3,7 +3,7 @@
 
 #include "duckdb/common/arrow/arrow_appender.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
-#include "file_scanner/arrow_multi_file_info.hpp"
+#include "file_scanner/arrow_file_scan.hpp"
 
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -352,7 +352,7 @@ void RegisterArrowStreamCopyFunction(ExtensionLoader &loader) {
 	function.copy_to_finalize = ArrowWriteFinalize;
 	function.copy_to_get_written_statistics = ArrowWriteGetWrittenStatistics;
 	function.execution_mode = CopyFunction::ParallelUnlessOrdered;
-	function.copy_from_bind = MultiFileFunction<ArrowMultiFileInfo>::MultiFileBindCopy;
+	function.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	function.copy_from_function = ReadArrowStreamFunction();
 	function.prepare_batch = ArrowWritePrepareBatch;
 	function.flush_batch = ArrowWriteFlushBatch;

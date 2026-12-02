@@ -1,151 +1,150 @@
-#include "file_scanner/arrow_multi_file_info.hpp"
-
-#include "duckdb/common/bind_helpers.hpp"
 #include "file_scanner/arrow_file_scan.hpp"
-#include "ipc/stream_factory.hpp"
+
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 
 namespace duckdb {
 namespace ext_arrow {
 
-unique_ptr<BaseFileReaderOptions> ArrowMultiFileInfo::InitializeOptions(ClientContext &context,
-                                                                        optional_ptr<TableFunctionInfo> info) {
-	return make_uniq<ArrowFileReaderOptions>();
-}
+namespace {
 
-bool ArrowMultiFileInfo::ParseCopyOption(ClientContext &context, const Identifier &key, const vector<Value> &values,
-                                         BaseFileReaderOptions &options_p, vector<Identifier> &expected_names,
-                                         vector<LogicalType> &expected_types) {
-	// We currently do not have any options for the scanner, so we always return false
-	return false;
-}
-
-unique_ptr<MultiFileReaderInterface> ArrowMultiFileInfo::CreateInterface(ClientContext &context) {
-	return make_uniq<ArrowMultiFileInfo>();
-}
-
-bool ArrowMultiFileInfo::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
-                                     MultiFileOptions &file_options, BaseFileReaderOptions &options) {
-	// We currently do not have any options for the scanner, so we always return false
-	return false;
-}
-
-void ArrowMultiFileInfo::FinalizeCopyBind(ClientContext &context, BaseFileReaderOptions &options_p,
-                                          const vector<Identifier> &expected_names,
-                                          const vector<LogicalType> &expected_types) {
-}
-
-struct ArrowMultiFileData final : public TableFunctionData {
-	ArrowMultiFileData() = default;
+struct ReadArrowFileData final : public TableFunctionData {
+	shared_ptr<ArrowFile> TakeFile() const {
+		lock_guard<mutex> guard(file_lock);
+		return std::move(file);
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<ArrowMultiFileData>();
-		result->initial_file_claims = initial_file_claims;
-		result->initial_file_footer = initial_file_footer;
+		auto result = make_uniq<ReadArrowFileData>();
+		result->path = path;
+		result->estimated_rows = estimated_rows;
+		result->has_footer = has_footer;
 		return std::move(result);
 	}
 
-	unique_ptr<ArrowFileScan> file_scan;
-	//! How many scans the first file allows, which bounds the threads of a one file scan
-	idx_t initial_file_claims = 1;
-	bool initial_file_footer = false;
+	bool Equals(const FunctionData &other) const override {
+		return path.path == other.Cast<ReadArrowFileData>().path.path;
+	}
+
+	OpenFileInfo path;
+	idx_t estimated_rows = 0;
+	bool has_footer = false;
+	mutable mutex file_lock;
+	mutable shared_ptr<ArrowFile> file;
 };
 
-unique_ptr<TableFunctionData> ArrowMultiFileInfo::InitializeBindData(MultiFileBindData &multi_file_data,
-                                                                     unique_ptr<BaseFileReaderOptions> options_p) {
-	return make_uniq<ArrowMultiFileData>();
-}
-
-void ArrowMultiFileInfo::BindReader(ClientContext &context, vector<LogicalType> &return_types,
-                                    vector<Identifier> &names, MultiFileBindData &bind_data) {
-	ArrowFileReaderOptions options;
-	auto &multi_file_list = *bind_data.file_list;
-	if (!bind_data.file_options.union_by_name) {
-		bind_data.reader_bind = bind_data.multi_file_reader->BindReader(
-		    context, return_types, names, *bind_data.file_list, bind_data, options, bind_data.file_options);
-
-	} else {
-		bind_data.reader_bind = bind_data.multi_file_reader->BindUnionReader(
-		    context, return_types, names, multi_file_list, bind_data, options, bind_data.file_options);
+struct ReadArrowFileGlobalState final : public GlobalTableFunctionState {
+	explicit ReadArrowFileGlobalState(shared_ptr<ArrowFile> file_p) : file(std::move(file_p)) {
 	}
-	D_ASSERT(names.size() == return_types.size());
-}
 
-void ArrowMultiFileInfo::FinalizeBindData(MultiFileBindData &multi_file_data) {
-	if (multi_file_data.initial_reader) {
-		auto &bind_data = multi_file_data.bind_data->Cast<ArrowMultiFileData>();
-		auto &file_scan = multi_file_data.initial_reader->Cast<ArrowFileScan>();
-		bind_data.initial_file_claims = file_scan.ClaimCount();
-		bind_data.initial_file_footer = file_scan.HasFooter();
+	idx_t MaxThreads() const override {
+		return file->ClaimCount();
 	}
-}
 
-void ArrowMultiFileInfo::GetBindInfo(const TableFunctionData &bind_data, BindInfo &info) {
-}
+	shared_ptr<ArrowFile> file;
+};
 
-bool ArrowMultiFileInfo::SupportsLookup(const MultiFileBindData &bind_data, TableFunctionLookupInfo &info) const {
-	return bind_data.bind_data->Cast<ArrowMultiFileData>().initial_file_footer;
-}
-
-void ArrowMultiFileInfo::GetVirtualColumns(ClientContext &context, MultiFileBindData &bind_data,
-                                           virtual_column_map_t &result) {
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
-}
-
-optional_idx ArrowMultiFileInfo::MaxThreads(const MultiFileBindData &bind_data_p,
-                                            const MultiFileGlobalState &global_state, FileExpandResult expand_result) {
-	if (expand_result == FileExpandResult::MULTIPLE_FILES) {
-		// always launch max threads if we are reading multiple files
-		return {};
+unique_ptr<FunctionData> ReadArrowFileBind(ClientContext &context, TableFunctionBindInput &input,
+                                           vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &file_input = TableFunctionFileBindInput::Get(input);
+	auto result = make_uniq<ReadArrowFileData>();
+	result->path = TableFunctionFileBindInput::GetFile(input);
+	shared_ptr<ArrowFile> file;
+	if (file_input.file_bind_data) {
+		file = file_input.file_bind_data->Cast<ReadArrowFileData>().TakeFile();
 	}
-	return bind_data_p.bind_data->Cast<ArrowMultiFileData>().initial_file_claims;
+	if (!file) {
+		file = make_shared_ptr<ArrowFile>(context, result->path);
+	}
+	for (auto &name : file->GetNames()) {
+		names.emplace_back(name);
+	}
+	return_types = file->GetTypes();
+	result->estimated_rows = file->EstimatedRowCount();
+	result->has_footer = file->HasFooter();
+	result->file = std::move(file);
+	return std::move(result);
 }
 
-unique_ptr<GlobalTableFunctionState> ArrowMultiFileInfo::InitializeGlobalState(ClientContext &context,
-                                                                               MultiFileBindData &bind_data,
-                                                                               MultiFileGlobalState &global_state) {
-	return make_uniq<ArrowFileGlobalState>(context, bind_data.file_list->GetTotalFileCount(), bind_data, global_state);
+unique_ptr<GlobalTableFunctionState> ReadArrowFileInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+	auto &data = input.bind_data->Cast<ReadArrowFileData>();
+	auto file = data.TakeFile();
+	if (!file) {
+		file = make_shared_ptr<ArrowFile>(context, data.path);
+	}
+	file->InitializeScan(input);
+	return make_uniq<ReadArrowFileGlobalState>(std::move(file));
 }
 
-unique_ptr<LocalTableFunctionState> ArrowMultiFileInfo::InitializeLocalState(ClientContext &context,
-                                                                             GlobalTableFunctionState &function_state) {
+unique_ptr<LocalTableFunctionState> ReadArrowFileInitLocal(ExecutionContext &, TableFunctionInitInput &,
+                                                           GlobalTableFunctionState *) {
 	return make_uniq<ArrowFileLocalState>();
 }
 
-shared_ptr<BaseFileReader> ArrowMultiFileInfo::CreateReader(ClientContext &context, GlobalTableFunctionState &gstate_p,
-                                                            BaseUnionData &union_data,
-                                                            const MultiFileBindData &bind_data) {
-	return make_shared_ptr<ArrowFileScan>(context, OpenFileInfo(union_data.GetFileName()));
+ArrowFile &FileOf(TableFunctionInput &input) {
+	return *input.global_state->Cast<ReadArrowFileGlobalState>().file;
 }
 
-shared_ptr<BaseFileReader> ArrowMultiFileInfo::CreateReader(ClientContext &context, GlobalTableFunctionState &gstate_p,
-                                                            const OpenFileInfo &file_info, idx_t file_idx,
-                                                            const MultiFileBindData &bind_data) {
-	return make_shared_ptr<ArrowFileScan>(context, file_info);
+bool ReadArrowFileClaim(ClientContext &, TableFunctionInput &input) {
+	return FileOf(input).Claim(input.local_state->Cast<ArrowFileLocalState>());
 }
 
-shared_ptr<BaseFileReader> ArrowMultiFileInfo::CreateReader(ClientContext &context, const OpenFileInfo &file,
-                                                            BaseFileReaderOptions &options,
-                                                            const MultiFileOptions &file_options) {
-	return make_shared_ptr<ArrowFileScan>(context, file);
-}
-
-void ArrowMultiFileInfo::FinishReading(ClientContext &context, GlobalTableFunctionState &global_state,
-                                       LocalTableFunctionState &local_state) {
-}
-
-unique_ptr<NodeStatistics> ArrowMultiFileInfo::GetCardinality(ClientContext &context,
-                                                              const MultiFileBindData &bind_data, idx_t file_count) {
-	// Without an estimate every Arrow scan looks like one row and joins build on it
-	if (!bind_data.initial_reader) {
-		return make_uniq<NodeStatistics>();
+AsyncResult ReadArrowFileScheduleIO(ClientContext &context, TableFunctionInput &input) {
+	auto &file = FileOf(input);
+	auto &lstate = input.local_state->Cast<ArrowFileLocalState>();
+	if (!lstate.prepared) {
+		file.PrepareScan(context, lstate);
 	}
-	auto rows = bind_data.initial_reader->Cast<ArrowFileScan>().EstimatedRowCount();
-	if (rows == 0) {
-		return make_uniq<NodeStatistics>();
-	}
-	// The first file stands in for the rest, as the parquet reader also does
-	return make_uniq<NodeStatistics>(rows * (file_count > 0 ? file_count : 1));
+	return file.ScheduleIO(lstate);
+}
+
+void ReadArrowFileScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	FileOf(input).Scan(context, input.local_state->Cast<ArrowFileLocalState>(), input.filter_order, output);
+}
+
+void ReadArrowFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	FileOf(input).Lookup(context, input.local_state->Cast<ArrowFileLocalState>(), input.filter_order, input.pk_lookups,
+	                     input.pk_survivors, output);
+}
+
+} // namespace
+
+TableFunction ReadArrowSingleFileFunction() {
+	TableFunction function("read_single_arrow_file",
+	                       FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR), ReadArrowFileScan,
+	                       ReadArrowFileBind, ReadArrowFileInitGlobal, ReadArrowFileInitLocal);
+	function.projection_pushdown = true;
+	function.filter_pushdown = true;
+	function.filter_prune = true;
+	function.get_virtual_columns = [](ClientContext &, optional_ptr<FunctionData>) {
+		virtual_column_map_t result;
+		result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
+		               TableColumn("file_row_number", LogicalType::BIGINT));
+		return result;
+	};
+	function.table_scan_progress = [](ClientContext &, const FunctionData *, const GlobalTableFunctionState *state) {
+		return state ? state->Cast<ReadArrowFileGlobalState>().file->Progress() : 0.0;
+	};
+	function.cardinality = [](ClientContext &, const FunctionData *bind_data) {
+		const auto rows = bind_data->Cast<ReadArrowFileData>().estimated_rows;
+		return rows == 0 ? make_uniq<NodeStatistics>() : make_uniq<NodeStatistics>(rows);
+	};
+	return function;
+}
+
+TableFunctionMultiFileSettings ReadArrowMultiFileSettings() {
+	TableFunctionMultiFileSettings settings;
+	settings.reader_type = "ARROW";
+	settings.claim_batch = ReadArrowFileClaim;
+	settings.schedule_io = ReadArrowFileScheduleIO;
+	settings.supports_read_ahead = [](optional_ptr<const FunctionData>) {
+		return true;
+	};
+	settings.lookup = ReadArrowFileLookup;
+	settings.supports_lookup = [](optional_ptr<const FunctionData> bind_data) {
+		return bind_data && bind_data->Cast<ReadArrowFileData>().has_footer;
+	};
+	settings.row_id_names = {"file_index", "file_row_number"};
+	return settings;
 }
 
 } // namespace ext_arrow
