@@ -42,7 +42,9 @@
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
+#include "duckdb/storage/external_file_cache/external_file_cache_util.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb/storage/shared_object_cache.hpp"
 #include "duckdb/storage/standard_buffer_manager.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -101,6 +103,10 @@ DatabaseInstance::~DatabaseInstance() {
 	// destroy child elements
 	connection_manager.reset();
 	object_cache.reset();
+	shared_object_cache.reset();
+	if (external_file_cache) {
+		external_file_cache->StopFetching();
+	}
 	scheduler.reset();
 	db_manager.reset();
 
@@ -373,13 +379,15 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 
 	metrics_manager = make_uniq<MetricsManager>();
 
-	bool enable_external_file_cache = Settings::Get<EnableExternalFileCacheSetting>(config);
-	external_file_cache = make_uniq<ExternalFileCache>(*this, enable_external_file_cache);
+	external_file_cache = make_uniq<ExternalFileCache>(*this);
+	external_file_cache->SetEnabled(Settings::Get<EnableExternalFileCacheSetting>(config));
 	result_set_manager = make_uniq<ResultSetManager>(*this);
 
 	scheduler = make_uniq<TaskScheduler>(*this);
-	object_cache = make_uniq<ObjectCache>(*config.buffer_pool);
+	object_cache =
+	    make_uniq<ObjectCache>(ObjectCache::DefaultMaxMemory(config.options.maximum_memory), *config.buffer_pool);
 	config.buffer_pool->SetObjectCache(object_cache.get());
+	shared_object_cache = make_uniq<SharedObjectCache>(config.buffer_pool);
 	connection_manager = make_uniq<ConnectionManager>();
 	extension_manager = make_uniq<ExtensionManager>(*this);
 
@@ -460,6 +468,10 @@ DatabaseManager &DatabaseManager::Get(ClientContext &db) {
 
 TaskScheduler &DatabaseInstance::GetScheduler() {
 	return *scheduler;
+}
+
+SharedObjectCache &DatabaseInstance::GetSharedObjectCache() {
+	return *shared_object_cache;
 }
 
 ObjectCache &DatabaseInstance::GetObjectCache() {
@@ -873,8 +885,8 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		config.buffer_pool = std::move(new_config.buffer_pool);
 	} else {
 		config.buffer_pool = make_shared_ptr<BufferPool>(*config.block_allocator, config.options.maximum_memory,
-		                                                 config.options.buffer_manager_track_eviction_timestamps,
-		                                                 config.options.allocator_bulk_deallocation_flush_threshold);
+		                                                 config.options.allocator_bulk_deallocation_flush_threshold,
+		                                                 config.options.external_file_cache_min_memory);
 	}
 	config.db_cache_entry = std::move(new_config.db_cache_entry);
 	config.path_manager = std::move(new_config.path_manager);

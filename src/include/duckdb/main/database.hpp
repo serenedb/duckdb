@@ -36,6 +36,7 @@ class ExtensionManager;
 class FileSystem;
 class TaskScheduler;
 class ObjectCache;
+class SharedObjectCache;
 struct AttachInfo;
 struct AttachOptions;
 class DatabaseFileSystem;
@@ -71,6 +72,7 @@ public:
 	DUCKDB_API ResultSetManager &GetResultSetManager();
 	DUCKDB_API TaskScheduler &GetScheduler();
 	DUCKDB_API ObjectCache &GetObjectCache();
+	DUCKDB_API SharedObjectCache &GetSharedObjectCache();
 	DUCKDB_API ConnectionManager &GetConnectionManager();
 	DUCKDB_API ExtensionManager &GetExtensionManager();
 	DUCKDB_API ValidChecker &GetValidChecker();
@@ -127,6 +129,7 @@ private:
 	unique_ptr<ExternalResourcesManager> external_resources_manager;
 	unique_ptr<TaskScheduler> scheduler;
 	unique_ptr<ObjectCache> object_cache;
+	unique_ptr<SharedObjectCache> shared_object_cache;
 	unique_ptr<ConnectionManager> connection_manager;
 	unique_ptr<ExtensionManager> extension_manager;
 	ValidChecker db_validity;
@@ -136,6 +139,9 @@ private:
 	unique_ptr<LogManager> log_manager;
 	unique_ptr<MetricsManager> metrics_manager;
 	unique_ptr<ExternalFileCache> external_file_cache;
+	//! The memory:// filesystem registered with the default virtual filesystem, whose files live in the
+	//! external file cache
+	optional_ptr<MemoryFileSystem> memory_file_system;
 	unique_ptr<ResultSetManager> result_set_manager;
 	mutable mutex security_lock;
 	shared_ptr<const SecuritySnapshot> security;
