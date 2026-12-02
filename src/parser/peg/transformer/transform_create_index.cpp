@@ -1,5 +1,6 @@
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 
 namespace duckdb {
@@ -145,10 +146,10 @@ PEGTransformerFactory::TransformIndexOpclass(PEGTransformer &transformer, const 
                                              const optional<string> &dot_col_label,
                                              optional<case_insensitive_map_t<Value>> index_opclass_options) {
 	IndexOpclassDefinition result;
-	result.name = identifier.GetIdentifierName();
+	result.name = KeywordHelper::WriteOptionallyQuoted(identifier.GetIdentifierName(), '"', false);
 	if (dot_col_label) {
 		result.name += ".";
-		result.name += *dot_col_label;
+		result.name += KeywordHelper::WriteOptionallyQuoted(*dot_col_label, '"', false);
 	}
 	result.options = std::move(index_opclass_options);
 	return result;
