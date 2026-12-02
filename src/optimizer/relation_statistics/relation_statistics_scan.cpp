@@ -17,6 +17,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -27,6 +28,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
+#include <absl/algorithm/container.h>
+#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -451,43 +454,53 @@ static void ApplyFilterDomainCap(RelationColumnStats &column, optional_idx cap) 
 	column.semi_anti_join_domain_evidence.TightenDomainBound(cap.GetIndex());
 }
 
+static absl::InlinedVector<idx_t, 4>
+GetFilterColumns(const Expression &expression, const RelationColumnStatsLookup &columns, optional_idx scan_column) {
+	if (scan_column.IsValid()) {
+		return {scan_column.GetIndex()};
+	}
+	absl::InlinedVector<idx_t, 4> result;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expression, [&](const BoundColumnRefExpression &ref) {
+		auto position = columns.FindPosition(ref.Binding());
+		if (position) {
+			result.push_back(position->column);
+		}
+	});
+	absl::c_sort(result);
+	result.erase(std::unique(result.begin(), result.end()), result.end());
+	return result;
+}
+
 static void ApplyDirectFilterDomain(RelationStats &stats, const Expression &expression,
-                                    optional<ColumnBinding> scan_binding,
+                                    const RelationColumnStatsLookup &columns, optional_idx scan_column,
                                     optional_ptr<const BaseStatistics> scan_statistics) {
 	// Collect literals once, rather than once per output column.
 	ConstantFilterValues filter;
 	if ((expression.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expression.GetExpressionType() == ExpressionType::CONJUNCTION_OR) &&
 	    filter.Extract(expression)) {
-		if (!scan_binding && filter.column->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return;
-		}
-		auto binding = scan_binding ? *scan_binding : filter.column->Cast<BoundColumnRefExpression>().Binding();
-		auto index = stats.FindColumn(binding);
-		if (index.IsValid()) {
-			auto &column = stats.columns[index.GetIndex()];
+		for (auto index : GetFilterColumns(*filter.column, columns, scan_column)) {
+			auto &column = stats.columns[index];
 			filter.ExcludeImpossibleValues(scan_statistics ? scan_statistics : column.value_bounds.get());
 			ApplyFilterDomainCap(column, optional_idx(filter.values.size()));
 		}
 		return;
 	}
 	// A conservative bound admits more expressions than a finite row estimate, including bounded conjunctions.
-	for (auto &column : stats.columns) {
-		if (scan_binding && column.binding != *scan_binding) {
-			continue;
-		}
+	for (auto index : GetFilterColumns(expression, columns, scan_column)) {
+		auto &column = stats.columns[index];
 		auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
 		ApplyFilterDomainCap(column, RelationStatisticsHelper::EstimateDirectFilterDomain(
-		                                 expression, scan_binding ? optional<ColumnBinding>() : column.binding,
+		                                 expression, scan_column.IsValid() ? optional<ColumnBinding>() : column.binding,
 		                                 bound.IsValid() ? bound.GetIndex() : NumericLimits<idx_t>::Maximum()));
 	}
 }
 
 static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &expression,
-                                     optional<ColumnBinding> scan_binding = {},
+                                     const RelationColumnStatsLookup &columns, optional_idx scan_column = {},
                                      optional_ptr<const BaseStatistics> scan_statistics = nullptr) {
 	if (expression.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
-		ApplyDirectFilterDomain(stats, expression, scan_binding, scan_statistics);
+		ApplyDirectFilterDomain(stats, expression, columns, scan_column, scan_statistics);
 		return;
 	}
 	vector<reference<const Expression>> pending {expression};
@@ -499,7 +512,7 @@ static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &exp
 				pending.emplace_back(*child);
 			}
 		} else {
-			ApplyDirectFilterDomain(stats, expr, scan_binding, scan_statistics);
+			ApplyDirectFilterDomain(stats, expr, columns, scan_column, scan_statistics);
 		}
 	}
 }
@@ -667,8 +680,8 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 			continue;
 		}
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ExtractGetStats");
-		ApplyDirectFilterDomains(result, *filter.expr, ColumnBinding(get.table_index, entry.GetIndex()),
-		                         scan_statistics[entry.GetIndex().GetIndex()]);
+		auto column = entry.GetIndex().GetIndex();
+		ApplyDirectFilterDomains(result, *filter.expr, columns, column, scan_statistics[column]);
 	}
 	vector<RelationColumnStats> output_columns;
 	for (auto binding : get.GetColumnBindings()) {
@@ -727,7 +740,7 @@ static RelationStats ConditionFilterStatsInternal(const RelationStats &child_sta
 	}
 	ApplyFilterEstimate(result, estimate);
 	for (auto &expression : expressions) {
-		ApplyDirectFilterDomains(result, GetFilterExpression(expression));
+		ApplyDirectFilterDomains(result, GetFilterExpression(expression), columns);
 	}
 	return result;
 }

@@ -20,9 +20,8 @@ bool TryEvaluateAtConstants(ClientContext &context, const BoundFunctionExpressio
 		children.push_back(make_uniq<BoundConstantExpression>(v));
 	}
 	// Functions such as alias() inspect expression metadata during execution.
-	auto clone = func.Copy();
-	clone->Cast<BoundFunctionExpression>().GetChildrenMutable() = std::move(children);
-	return ExpressionExecutor::TryEvaluateScalar(context, *clone, result);
+	auto clone = func.CopyWithChildren(std::move(children));
+	return ExpressionExecutor::TryEvaluateFoldable(context, *clone, result);
 }
 
 // Whether [lo, hi] holds -infinity and another value. The smallest finite DATE or TIMESTAMP sorts below -infinity.
@@ -111,7 +110,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateConstantInputs(ClientC
 		auto &stats = child_stats[idx];
 		Value value;
 		if (child.IsFoldable()) {
-			if (!ExpressionExecutor::TryEvaluateScalar(context, child, value)) {
+			if (!ExpressionExecutor::TryEvaluateFoldable(context, child, value)) {
 				return nullptr;
 			}
 		} else if (!TryInferConstantBounds(stats, value)) {
@@ -155,7 +154,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateMonotoneBounds(ClientC
 
 		if (child.IsFoldable()) {
 			Value v;
-			if (!ExpressionExecutor::TryEvaluateScalar(context, child, v) || v.IsNull()) {
+			if (!ExpressionExecutor::TryEvaluateFoldable(context, child, v) || v.IsNull()) {
 				return nullptr;
 			}
 			lo_args[i] = v;

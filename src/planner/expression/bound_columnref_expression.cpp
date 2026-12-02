@@ -38,11 +38,13 @@ unique_ptr<Expression> BoundColumnRefExpression::WithDepth(idx_t new_depth) cons
 }
 
 unique_ptr<Expression> BoundColumnRefExpression::Copy() const {
-	return make_uniq<BoundColumnRefExpression>(alias, return_type, binding, depth);
+	auto copy = make_uniq<BoundColumnRefExpression>(alias, return_type, binding, depth);
+	copy->rewrite_guard = rewrite_guard;
+	return std::move(copy);
 }
 
-hash_t BoundColumnRefExpression::Hash() const {
-	auto result = Expression::Hash();
+hash_t BoundColumnRefExpression::NodeHash() const {
+	auto result = Expression::NodeHash();
 	result = CombineHash(result, duckdb::Hash<ProjectionIndex>(binding.column_index));
 	result = CombineHash(result, duckdb::Hash<TableIndex>(binding.table_index));
 	return CombineHash(result, duckdb::Hash<uint64_t>(depth));

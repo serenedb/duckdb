@@ -159,6 +159,7 @@ public:
 
 	//! Clears the batch and restores owned storage, retaining reusable allocations.
 	DUCKDB_API void Reset();
+	DUCKDB_API void ResetColumn(idx_t column_idx);
 
 	DUCKDB_API void Serialize(Serializer &serializer, bool compressed_serialization = true) const;
 	DUCKDB_API void Deserialize(Deserializer &source);
