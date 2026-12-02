@@ -42,7 +42,7 @@ enum class AlterType : uint8_t {
 	ALTER_DATABASE_SETTINGS = 209
 };
 
-enum class AlterBindMode { BIND_ON_ALTER, SKIP_BINDING };
+enum class AlterBindMode { BIND_ON_ALTER, SKIP_BINDING, BIND_ON_CREATE };
 
 struct AlterEntryData {
 	AlterEntryData() {
