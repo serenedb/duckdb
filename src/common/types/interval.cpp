@@ -10,6 +10,7 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/limits.hpp"
 
 namespace duckdb {
@@ -385,7 +386,12 @@ posix_interval:
 			}
 			int64_t num = 0;
 			while (pos < len && StringUtil::CharacterIsDigit(str[pos])) {
-				num = num * 10 + (str[pos] - '0');
+				const int64_t digit = str[pos] - '0';
+				if (DUCKDB_UNLIKELY(num > (NumericLimits<int64_t>::Maximum() - digit) / 10)) {
+					AssignFieldOverflowErrorOrThrow(input, error_message);
+					return false;
+				}
+				num = num * 10 + digit;
 				pos++;
 			}
 			// fractional part (only meaningful for seconds, but we allow it everywhere)
@@ -410,42 +416,53 @@ posix_interval:
 			}
 			char designator = str[pos];
 			pos++;
+			bool added;
 			switch (designator) {
 			case 'Y':
 			case 'y':
-				result.months += UnsafeNumericCast<int32_t>(num * Interval::MONTHS_PER_YEAR);
+				added =
+				    IntervalTryAddition<int32_t>(input, result.months, num, Interval::MONTHS_PER_YEAR, error_message);
 				break;
 			case 'M':
 			case 'm':
 				if (in_time_section) {
-					result.micros += num * Interval::MICROS_PER_MINUTE + frac_micros * 60;
+					added = IntervalTryAddition<int64_t>(input, result.micros, num, Interval::MICROS_PER_MINUTE,
+					                                     error_message) &&
+					        IntervalTryAddition<int64_t>(input, result.micros, frac_micros, 60, error_message);
 				} else {
-					result.months += UnsafeNumericCast<int32_t>(num);
+					added = IntervalTryAddition<int32_t>(input, result.months, num, 1, error_message);
 				}
 				break;
 			case 'W':
 			case 'w':
-				result.days += UnsafeNumericCast<int32_t>(num * Interval::DAYS_PER_WEEK);
+				added = IntervalTryAddition<int32_t>(input, result.days, num, Interval::DAYS_PER_WEEK, error_message);
 				break;
 			case 'D':
 			case 'd':
-				result.days += UnsafeNumericCast<int32_t>(num);
+				added = IntervalTryAddition<int32_t>(input, result.days, num, 1, error_message);
 				break;
 			case 'H':
 			case 'h':
 				if (!in_time_section) {
 					return false;
 				}
-				result.micros += num * Interval::MICROS_PER_HOUR + frac_micros * 3600;
+				added =
+				    IntervalTryAddition<int64_t>(input, result.micros, num, Interval::MICROS_PER_HOUR, error_message) &&
+				    IntervalTryAddition<int64_t>(input, result.micros, frac_micros, 3600, error_message);
 				break;
 			case 'S':
 			case 's':
 				if (!in_time_section) {
 					return false;
 				}
-				result.micros += num * Interval::MICROS_PER_SEC + frac_micros;
+				added =
+				    IntervalTryAddition<int64_t>(input, result.micros, num, Interval::MICROS_PER_SEC, error_message) &&
+				    IntervalTryAddition<int64_t>(input, result.micros, frac_micros, 1, error_message);
 				break;
 			default:
+				return false;
+			}
+			if (!added) {
 				return false;
 			}
 			parsed_any = true;
