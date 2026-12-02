@@ -128,16 +128,17 @@ void RelationManager::PrepareUniqueKeys(SingleJoinRelation &relation, RelationPr
 	auto &unique_sets = properties.GetUniqueSets(relation.op);
 	auto &unique_keys = relation.stats.unique_keys;
 	unique_keys.reserve(MinValue<idx_t>(unique_sets.size(), RelationProperties::MAX_UNIQUE_SETS));
+	RelationColumnStatsLookup columns(relation.stats);
 	for (auto &bindings : unique_sets) {
 		vector<idx_t> key;
 		key.reserve(bindings.size());
 		for (auto &binding : bindings) {
-			auto column = relation.stats.FindColumn(binding);
-			if (!column.IsValid()) {
+			auto position = columns.FindPosition(binding);
+			if (!position) {
 				key.clear();
 				break;
 			}
-			key.push_back(column.GetIndex());
+			key.push_back(position->column);
 		}
 		if (!key.empty()) {
 			unique_keys.push_back(std::move(key));
@@ -183,7 +184,7 @@ void RelationManager::PrepareRelationBindings(SingleJoinRelation &relation, Rela
 	operator_relations[op] = relation_id;
 }
 
-static bool HasStableJoinInputs(LogicalComparisonJoin &join);
+static bool HasStableJoinInputs(LogicalComparisonJoin &join, bool in_recursive_cte);
 
 static bool HasVisibleEstimationInputs(LogicalOperator &op) {
 	column_binding_map_t<idx_t> input_bindings;
@@ -271,7 +272,7 @@ bool RelationManager::ExtractJoinRelationsForEstimation(RelationStatsExtractor &
 		               current.Cast<LogicalComparisonJoin>().join_type == JoinType::LEFT;
 		if (!item.leaf && (is_inner || is_left || current.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT)) {
 			if (!HasVisibleEstimationInputs(current) ||
-			    (is_left && !HasStableJoinInputs(current.Cast<LogicalComparisonJoin>()))) {
+			    (is_left && !HasStableJoinInputs(current.Cast<LogicalComparisonJoin>(), false))) {
 				return false;
 			}
 			if (is_inner || is_left) {
@@ -444,7 +445,7 @@ static bool ContainsRecurringCTERef(const LogicalOperator &op) {
 	return false;
 }
 
-static bool HasStableJoinInputs(LogicalComparisonJoin &join) {
+static bool HasStableJoinInputs(LogicalComparisonJoin &join, bool in_recursive_cte) {
 	// Preserve the input rows on which volatile condition operands are evaluated.
 	for (auto &cond : join.conditions) {
 		bool is_volatile = cond.IsComparison() ? cond.GetLHS().IsVolatile() || cond.GetRHS().IsVolatile()
@@ -453,11 +454,12 @@ static bool HasStableJoinInputs(LogicalComparisonJoin &join) {
 			return false;
 		}
 	}
-	return (join.join_type != JoinType::LEFT && join.join_type != JoinType::SEMI && join.join_type != JoinType::ANTI) ||
+	return !in_recursive_cte ||
+	       (join.join_type != JoinType::LEFT && join.join_type != JoinType::SEMI && join.join_type != JoinType::ANTI) ||
 	       !ContainsRecurringCTERef(*join.children[1]);
 }
 
-static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate) {
+static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate, bool in_recursive_cte) {
 	if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 		return true;
 	}
@@ -491,7 +493,7 @@ static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate) 
 				return false;
 			}
 		}
-		if (!HasStableJoinInputs(join)) {
+		if (!HasStableJoinInputs(join, in_recursive_cte)) {
 			return false;
 		}
 		switch (join.join_type) {
@@ -515,6 +517,9 @@ static bool JoinIsReorderable(LogicalOperator &op, bool has_throwing_predicate) 
 }
 
 static bool IsProjectedRecursiveCTERef(const LogicalOperator &op, const JoinOrderOptimizer &optimizer) {
+	if (optimizer.recursive_cte_indexes.empty()) {
+		return false;
+	}
 	optional_ptr<const LogicalOperator> source = op;
 	while (source->children.size() == 1) {
 		if (OperatorIsNonReorderable(*source) ||
@@ -693,7 +698,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	}
 
 	// Filters inside a leaf are already priced by its statistics and stay with that relation.
-	if (JoinIsReorderable(*op, has_throwing_predicate)) {
+	if (JoinIsReorderable(*op, has_throwing_predicate, !active_recursive_ctes.empty())) {
 		filter_operators.insert(filter_operators.end(), unary_filters.begin(), unary_filters.end());
 		if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			filter_operators.push_back(*op);
@@ -898,12 +903,17 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			definition = *op->children[0];
 		}
-		rhs_optimizer.AddMaterializedCTEStats(table_index, std::move(lhs_stats), definition);
-		if (op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-			rhs_optimizer.recursive_cte_indexes.insert(op->Cast<LogicalCTE>().table_index);
-		}
+		const auto added_stats = rhs_optimizer.AddMaterializedCTEStats(table_index, std::move(lhs_stats), definition);
+		const auto added_recursive = op->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE &&
+		                             rhs_optimizer.recursive_cte_indexes.insert(table_index).second;
 		RelationStats rhs_stats;
 		OptimizeChild(rhs_optimizer, *op, 1, &rhs_stats);
+		if (added_stats) {
+			rhs_optimizer.RemoveMaterializedCTEStats(table_index);
+		}
+		if (added_recursive) {
+			rhs_optimizer.recursive_cte_indexes.erase(table_index);
+		}
 
 		// create the stats for the CTE
 		auto child_2_card = rhs_stats.stats_initialized ? rhs_stats.cardinality : 0;

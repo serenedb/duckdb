@@ -50,7 +50,20 @@ static unique_ptr<FunctionLocalState> BetweenInitLocalState(ExpressionState &sta
 	return make_uniq<BetweenLocalState>(state.GetContext(), bind_data->Cast<BetweenFunctionData>());
 }
 
+#if !DUCKDB_SMALLER_BINARY(between_select)
+static bool TryBetweenExecute(const Vector &input, const Vector &lower, const Vector &upper, Vector &result,
+                              bool lower_inclusive, bool upper_inclusive);
+#endif
+
 void BetweenFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+#if !DUCKDB_SMALLER_BINARY(between_select)
+	auto &between_expr = state.expr.Cast<BoundFunctionExpression>();
+	if (TryBetweenExecute(args.data[0], args.data[1], args.data[2], result,
+	                      BoundBetweenExpression::LowerInclusive(between_expr),
+	                      BoundBetweenExpression::UpperInclusive(between_expr))) {
+		return;
+	}
+#endif
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<BetweenLocalState>();
 	lstate.executor.ExecuteExpression(args, result);
 }
@@ -154,6 +167,80 @@ static idx_t BetweenLoopTypeSwitch(BetweenLocalState &lstate, DataChunk &args, o
 		    result, sel.get(), count, [](bool value) { return value; }, true_sel.get(), false_sel.get());
 	}
 	}
+}
+
+template <class T, class OP>
+static void BetweenExecute(const Vector &input, const Vector &lower, const Vector &upper, Vector &result) {
+	TernaryExecutor::Execute<T, T, T, bool>(input, lower, upper, result, [](T value, T lower_bound, T upper_bound) {
+		return OP::template Operation<T>(value, lower_bound, upper_bound);
+	});
+}
+
+template <class OP>
+static bool BetweenExecuteTypeSwitch(const Vector &input, const Vector &lower, const Vector &upper, Vector &result) {
+	switch (input.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+	case PhysicalType::INT8:
+		BetweenExecute<int8_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::INT16:
+		BetweenExecute<int16_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::INT32:
+		BetweenExecute<int32_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::INT64:
+		BetweenExecute<int64_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::INT128:
+		BetweenExecute<hugeint_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::UINT8:
+		BetweenExecute<uint8_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::UINT16:
+		BetweenExecute<uint16_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::UINT32:
+		BetweenExecute<uint32_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::UINT64:
+		BetweenExecute<uint64_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::UINT128:
+		BetweenExecute<uhugeint_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::FLOAT:
+		BetweenExecute<float, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::DOUBLE:
+		BetweenExecute<double, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::VARCHAR:
+		BetweenExecute<string_t, OP>(input, lower, upper, result);
+		return true;
+	case PhysicalType::INTERVAL:
+		BetweenExecute<interval_t, OP>(input, lower, upper, result);
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool TryBetweenExecute(const Vector &input, const Vector &lower, const Vector &upper, Vector &result,
+                              bool lower_inclusive, bool upper_inclusive) {
+	if (!input.Validity().CannotHaveNull() || !lower.Validity().CannotHaveNull() ||
+	    !upper.Validity().CannotHaveNull()) {
+		return false;
+	}
+	if (upper_inclusive && lower_inclusive) {
+		return BetweenExecuteTypeSwitch<BothInclusiveBetweenOperator>(input, lower, upper, result);
+	} else if (lower_inclusive) {
+		return BetweenExecuteTypeSwitch<LowerInclusiveBetweenOperator>(input, lower, upper, result);
+	} else if (upper_inclusive) {
+		return BetweenExecuteTypeSwitch<UpperInclusiveBetweenOperator>(input, lower, upper, result);
+	}
+	return BetweenExecuteTypeSwitch<ExclusiveBetweenOperator>(input, lower, upper, result);
 }
 
 idx_t BetweenSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,

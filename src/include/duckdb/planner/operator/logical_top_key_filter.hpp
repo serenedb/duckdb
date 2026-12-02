@@ -60,7 +60,7 @@ public:
 
 public:
 	vector<ColumnBinding> GetColumnBindings() override {
-		return children[0]->GetColumnBindings();
+		return GetDerivedColumnBindings();
 	}
 
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
@@ -71,6 +71,9 @@ public:
 protected:
 	void ResolveTypes() override {
 		types = children[0]->types;
+	}
+	optional_ptr<LogicalOperator> GetBindingChild() override {
+		return children[0].get();
 	}
 };
 } // namespace duckdb

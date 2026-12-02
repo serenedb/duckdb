@@ -191,6 +191,7 @@ static bool GetExpressionWidth(const Expression &expression,
                                const column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
                                idx_t &input_width, vector<ExpressionBindingWidth> &binding_widths) {
 	vector<pair<ColumnBinding, LogicalType>> bindings;
+	column_binding_set_t seen;
 	bool valid = true;
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 	    expression, [&](const BoundColumnRefExpression &colref) {
@@ -198,12 +199,9 @@ static bool GetExpressionWidth(const Expression &expression,
 			    valid = false;
 			    return;
 		    }
-		    for (auto &entry : bindings) {
-			    if (entry.first == colref.Binding()) {
-				    return;
-			    }
+		    if (seen.insert(colref.Binding()).second) {
+			    bindings.emplace_back(colref.Binding(), colref.GetReturnType());
 		    }
-		    bindings.emplace_back(colref.Binding(), colref.GetReturnType());
 	    });
 	if (!valid || bindings.empty()) {
 		return false;
@@ -367,7 +365,6 @@ static bool FindLiftPlacement(LogicalProjection &projection, idx_t expression_in
 	if (!GetExpressionWidth(expression, statistics_map, input_width, dependencies)) {
 		return false;
 	}
-	auto exclusive_input_width = GetExclusiveInputWidth(reading_expressions, dependencies);
 
 	column_binding_set_t current_bindings;
 	current_bindings.insert(source_binding);
@@ -404,6 +401,13 @@ static bool FindLiftPlacement(LogicalProjection &projection, idx_t expression_in
 			break;
 		}
 
+#ifdef D_ASSERT_IS_ENABLED
+		if (DUCKDB_DEBUG_VERIFY_ENABLED()) {
+			const auto resolved_types = op.types;
+			op.ResolveOperatorTypes();
+			D_ASSERT(resolved_types == op.types);
+		}
+#endif
 		LiftPathStep step {op, ancestor.child_index, op.GetColumnBindings(), current_bindings};
 		path.push_back(std::move(step));
 		if (!IsEligibleJoin(op)) {
@@ -429,6 +433,7 @@ static bool FindLiftPlacement(LogicalProjection &projection, idx_t expression_in
 	if (!has_output_width) {
 		return false;
 	}
+	auto exclusive_input_width = GetExclusiveInputWidth(reading_expressions, dependencies);
 	auto evaluation_width = static_cast<double>(input_width) + static_cast<double>(output_width) +
 	                        static_cast<double>(ExpressionHeuristics::Cost(expression));
 	const auto source_cardinality = static_cast<double>(projection.children[0]->estimated_cardinality);
@@ -468,11 +473,29 @@ static bool FindLiftPlacement(LogicalProjection &projection, idx_t expression_in
 	return true;
 }
 
+static bool HasLiftTarget(const vector<PathStep> &ancestors) {
+	for (idx_t ancestor_idx = ancestors.size(); ancestor_idx > 0; ancestor_idx--) {
+		auto &op = ancestors[ancestor_idx - 1].op.get();
+		if (IsEligibleJoin(op)) {
+			return op.has_estimated_cardinality;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		    (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1)) {
+			continue;
+		}
+		return false;
+	}
+	return false;
+}
+
 static LiftPlacementGroup
 FindLiftPlacementGroup(LogicalProjection &projection, const vector<PathStep> &ancestors,
                        const column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map) {
-	auto reading_expressions = CountReadingExpressions(projection);
 	LiftPlacementGroup group;
+	if (!HasLiftTarget(ancestors)) {
+		return group;
+	}
+	auto reading_expressions = CountReadingExpressions(projection);
 	for (idx_t expression_idx = 0; expression_idx < projection.expressions.size(); expression_idx++) {
 		LiftPlacement placement;
 		if (FindLiftPlacement(projection, expression_idx, ancestors, statistics_map, reading_expressions, placement)) {
@@ -492,21 +515,9 @@ static void RemapParentProjectionMap(LogicalOperator &parent, idx_t child_index,
                                      const vector<ColumnBinding> &old_bindings,
                                      const vector<ColumnBinding> &new_bindings) {
 	auto projection_map = LogicalOperatorVisitor::GetProjectionMap(parent, child_index);
-	if (!projection_map || projection_map->empty() || old_bindings == new_bindings) {
-		return;
+	if (projection_map) {
+		LogicalOperatorVisitor::RemapProjectionMap(*projection_map, old_bindings, new_bindings);
 	}
-	vector<ProjectionIndex> remapped;
-	remapped.reserve(projection_map->size());
-	for (auto projection_index : *projection_map) {
-		auto &desired_binding = old_bindings[projection_index.GetIndex()];
-		auto entry = std::find(new_bindings.begin(), new_bindings.end(), desired_binding);
-		if (entry == new_bindings.end()) {
-			projection_map->clear();
-			return;
-		}
-		remapped.emplace_back(NumericCast<idx_t>(entry - new_bindings.begin()));
-	}
-	*projection_map = std::move(remapped);
 }
 
 static void ExposeBinding(LogicalOperator &op, idx_t child_index, const ColumnBinding &binding) {
@@ -701,22 +712,34 @@ struct LiftRewriteResult {
 	vector<PathStep> path_to_source;
 };
 
-static LiftRewriteResult RestoreLiftedOutputs(Optimizer &optimizer,
-                                              column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
-                                              unique_ptr<LogicalOperator> &target, const LiftPlacementGroup &group,
-                                              const BindingReplacementGraph &binding_replacements,
-                                              vector<unique_ptr<Expression>> expressions,
-                                              const vector<LogicalType> &target_types) {
+static LiftRewriteResult
+RestoreLiftedOutputs(Optimizer &optimizer, column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
+                     unique_ptr<LogicalOperator> &target, optional_ptr<LogicalOperator> parent,
+                     const LiftPlacementGroup &group, const BindingReplacementGraph &binding_replacements,
+                     vector<unique_ptr<Expression>> expressions, const vector<LogicalType> &target_types) {
 	LiftRewriteResult result;
 	for (idx_t path_idx = group.path.size(); path_idx > 0; path_idx--) {
 		auto &step = group.path[path_idx - 1];
 		result.path_to_source.push_back({step.op, step.child_index});
 	}
 	auto &result_indexes = group.result_indexes;
-	auto current_target_bindings = target->GetColumnBindings();
+	if (LogicalProjection::TryInline(parent, expressions, [&](const BoundColumnRefExpression &ref) {
+		    auto entry = result_indexes.find(ref.Binding());
+		    return entry == result_indexes.end() ? optional_idx() : optional_idx(entry->second);
+	    })) {
+		for (auto &old_binding : group.target_bindings) {
+			if (result_indexes.find(old_binding) == result_indexes.end()) {
+				result.output_replacements.Add(old_binding, binding_replacements.Resolve(old_binding));
+			}
+		}
+		return result;
+	}
+	const auto target_output = target->GetColumnBindings();
+	const column_binding_set_t current_target_bindings(target_output.begin(), target_output.end());
 
 	vector<unique_ptr<Expression>> compute_expressions;
 	vector<ColumnBinding> compute_inputs;
+	column_binding_map_t<idx_t> compute_indexes;
 	vector<idx_t> restore_indexes;
 	restore_indexes.reserve(group.target_bindings.size());
 	for (idx_t target_idx = 0; target_idx < group.target_bindings.size(); target_idx++) {
@@ -726,21 +749,16 @@ static LiftRewriteResult RestoreLiftedOutputs(Optimizer &optimizer,
 			continue;
 		}
 		auto current_binding = binding_replacements.Resolve(old_binding);
-		auto current_entry = std::find(current_target_bindings.begin(), current_target_bindings.end(), current_binding);
-		if (current_entry == current_target_bindings.end()) {
+		if (current_target_bindings.find(current_binding) == current_target_bindings.end()) {
 			throw InternalException("Projection placement lost target binding %s", current_binding.ToString());
 		}
-		auto compute_entry = std::find(compute_inputs.begin(), compute_inputs.end(), current_binding);
-		idx_t compute_idx;
-		if (compute_entry == compute_inputs.end()) {
-			compute_idx = compute_inputs.size();
+		auto compute_entry = compute_indexes.emplace(current_binding, compute_inputs.size());
+		if (compute_entry.second) {
 			compute_inputs.push_back(current_binding);
 			compute_expressions.push_back(
 			    make_uniq<BoundColumnRefExpression>(target_types[target_idx], current_binding));
-		} else {
-			compute_idx = NumericCast<idx_t>(compute_entry - compute_inputs.begin());
 		}
-		restore_indexes.push_back(compute_idx);
+		restore_indexes.push_back(compute_entry.first->second);
 	}
 
 	auto first_candidate_idx = compute_expressions.size();
@@ -792,7 +810,8 @@ static LiftRewriteResult RestoreLiftedOutputs(Optimizer &optimizer,
 
 static LiftRewriteResult RewriteLiftPlacementGroup(Optimizer &optimizer,
                                                    column_binding_map_t<unique_ptr<BaseStatistics>> &statistics_map,
-                                                   unique_ptr<LogicalOperator> &target, LiftPlacementGroup &group) {
+                                                   unique_ptr<LogicalOperator> &target,
+                                                   optional_ptr<LogicalOperator> parent, LiftPlacementGroup &group) {
 	D_ASSERT(!group.expressions.empty());
 	D_ASSERT(RefersToSameObject(*target, group.path.back().op.get()));
 	auto &source = group.path.front().op.get().children[group.path.front().child_index]->Cast<LogicalProjection>();
@@ -807,7 +826,7 @@ static LiftRewriteResult RewriteLiftPlacementGroup(Optimizer &optimizer,
 	for (auto &expression : expressions) {
 		RewriteLiftedExpression(expression, group.dependencies);
 	}
-	return RestoreLiftedOutputs(optimizer, statistics_map, target, group, replacements, std::move(expressions),
+	return RestoreLiftedOutputs(optimizer, statistics_map, target, parent, group, replacements, std::move(expressions),
 	                            target_types);
 }
 
@@ -920,7 +939,11 @@ void LiftTraversal::Apply(LiftPlacementGroup &group) {
 		completed.erase(step.op);
 	}
 	auto &target = GetOperator(target_depth);
-	auto result = RewriteLiftPlacementGroup(optimizer, statistics_map, target, group);
+	optional_ptr<LogicalOperator> target_parent;
+	if (target_depth > 0) {
+		target_parent = ancestors[target_depth - 1].op.get();
+	}
+	auto result = RewriteLiftPlacementGroup(optimizer, statistics_map, target, target_parent, group);
 	for (auto &rewrite : rewrites) {
 		auto &parent = GetOperator(rewrite.depth);
 		ColumnBindingRewrite::ApplyToChild(parent, ancestors[rewrite.depth].child_index,
@@ -1079,6 +1102,9 @@ static bool FindPlacement(LogicalProjection &projection, idx_t expression_index,
 		candidate.input_transport_savings_cardinality = input_transport_savings_cardinality;
 		candidates.push_back(std::move(candidate));
 		current = child;
+	}
+	if (candidates.empty()) {
+		return false;
 	}
 
 	const double current_cost =

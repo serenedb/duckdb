@@ -97,8 +97,7 @@ public:
 	void VisitExpression(unique_ptr<Expression> *expression) override;
 	//! Add binding replacements by position
 	void AddReplacements(const vector<ColumnBinding> &old_bindings, const vector<ColumnBinding> &new_bindings);
-	//! Index replacement_bindings by old_binding for O(1) lookup. Only takes effect for replacement lists that
-	//! sequential application cannot chain (no new_binding occurs as an old_binding); otherwise lookups stay linear.
+	//! Keep replacement_bindings indexed by old_binding for every lookup that follows, not only within one visit.
 	//! Call after the replacement list is complete; later list changes invalidate the index.
 	void BuildIndex();
 	//! Apply the replacement list to a single binding (and optionally its type)
@@ -107,8 +106,18 @@ public:
 
 protected:
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
-	//! Find the applicable replacement, using the index if one was built
-	optional_ptr<const ReplacementBinding> FindReplacement(ColumnBinding binding) const;
+
+	class IndexScope {
+	public:
+		explicit IndexScope(ColumnBindingReplacer &replacer);
+		~IndexScope();
+
+	private:
+		ColumnBindingReplacer &replacer;
+	};
+
+	template <class F>
+	void ApplyReplacements(ColumnBinding binding, F &&apply) const;
 
 public:
 	//! Do not recurse further than this operator (optional)
@@ -118,9 +127,15 @@ public:
 	vector<ReplacementBinding> replacement_bindings;
 
 private:
+	void BuildReplacementIndex() const;
+
 	optional_ptr<const BindingReplacementGraph> replacement_graph;
-	column_binding_map_t<idx_t> replacement_index;
-	bool use_index = false;
+	bool index_pinned = false;
+	idx_t index_depth = 0;
+	mutable idx_t scope_lookups = 0;
+	mutable bool index_built = false;
+	mutable column_binding_map_t<idx_t> first_replacement;
+	mutable vector<idx_t> next_replacement;
 };
 
 //! Like ColumnBindingReplacer, but also updates correlated-column metadata and nested subquery plans.
@@ -151,6 +166,7 @@ public:
 	//! Apply the output-boundary view of a complete replacement graph to one parent-child edge.
 	static void ApplyToChild(unique_ptr<LogicalOperator> &op, idx_t child_index,
 	                         vector<ColumnBinding> old_child_bindings, const BindingReplacementGraph &replacements);
+	static vector<ColumnBinding> CaptureChildBindings(LogicalOperator &op, idx_t child_index);
 	static void ApplyToOperatorBindings(LogicalOperator &op, const BindingReplacementGraph &replacements);
 	//! Verify that every previous public output binding is still reachable at the rewritten output boundary.
 	static void ValidateOutput(const vector<ColumnBinding> &old_output, const vector<ColumnBinding> &new_output,
@@ -158,6 +174,7 @@ public:
 
 private:
 	static void RemapProjectionMapStrict(vector<ProjectionIndex> &projection_map,
+	                                     const vector<ColumnBinding> &original_child_bindings,
 	                                     const vector<ColumnBinding> &child_bindings_before,
 	                                     const vector<ColumnBinding> &child_bindings_after);
 };
@@ -181,6 +198,21 @@ protected:
 	//! Preserve public output values/types by position and record their renames for original consumers.
 	//! Mutate only this subtree, preserve repeated binding identities and resolve new/modified operator types.
 	virtual void RewriteOperator(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements) = 0;
+};
+
+//! Replaces bindings in the ancestors of a replaced subtree, which the caller visits bottom-up
+class AncestorBindingReplacer {
+public:
+	explicit AncestorBindingReplacer(ColumnBindingReplacer &replacer);
+
+	//! Update the bindings owned by the ancestor and return whether its output still carries a new binding
+	bool Replace(LogicalOperator &ancestor);
+	//! Verify that no operator outside the replaced subtree still references a replaced binding
+	void Verify(LogicalOperator &root, LogicalOperator &replaced_subtree) const;
+
+private:
+	ColumnBindingReplacer &replacer;
+	column_binding_set_t new_bindings;
 };
 
 } // namespace duckdb

@@ -58,6 +58,11 @@ public:
 
 protected:
 	void ResolveTypes() override;
+	optional_ptr<LogicalOperator> GetBindingChild() override;
+	void DeriveColumnBindings(vector<ColumnBinding> &bindings) override;
+
+private:
+	void DeriveJoinBindings(vector<ColumnBinding> &bindings, optional_ptr<const vector<ColumnBinding>> right);
 };
 
 } // namespace duckdb

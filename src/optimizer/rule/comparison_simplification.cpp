@@ -222,7 +222,8 @@ unique_ptr<Expression> BetweenNullSimplificationRule::Apply(LogicalOperator &op,
 		return nullptr;
 	}
 	Value input_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), bindings[1].get(), input_value) || !input_value.IsNull()) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), bindings[1].get(), input_value) ||
+	    !input_value.IsNull()) {
 		return nullptr;
 	}
 	// both bound comparisons are NULL whatever the bounds are, so they need not be evaluated
@@ -284,7 +285,7 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 	// use an ExpressionExecutor to execute the expression
 	D_ASSERT(constant_expr.IsFoldable());
 	Value constant_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), constant_expr, constant_value)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), constant_expr, constant_value)) {
 		return nullptr;
 	}
 	if (constant_value.IsNull() && column_ref_expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {

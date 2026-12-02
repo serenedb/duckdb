@@ -3,6 +3,7 @@
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 namespace duckdb {
 
@@ -64,16 +65,17 @@ void LogicalOperatorVisitor::RemapProjectionMap(vector<ProjectionIndex> &project
 	if (projection_map.empty() || child_bindings_before == child_bindings_after) {
 		return;
 	}
+	const ColumnBindingLayout layout(child_bindings_after, "projection map",
+	                                 ColumnBindingLayout::DuplicatePosition::FIRST);
 	vector<ProjectionIndex> new_projection_map;
 	new_projection_map.reserve(projection_map.size());
 	for (auto projection_index : projection_map) {
-		auto &desired_binding = child_bindings_before[projection_index.GetIndex()];
-		auto entry = std::find(child_bindings_after.begin(), child_bindings_after.end(), desired_binding);
-		if (entry == child_bindings_after.end()) {
+		const auto position = layout.TryGetPosition(child_bindings_before[projection_index.GetIndex()]);
+		if (!position.IsValid()) {
 			projection_map.clear();
 			return;
 		}
-		new_projection_map.emplace_back(NumericCast<idx_t>(entry - child_bindings_after.begin()));
+		new_projection_map.emplace_back(position.GetIndex());
 	}
 	projection_map = std::move(new_projection_map);
 }
