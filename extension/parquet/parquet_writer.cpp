@@ -18,6 +18,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -745,14 +746,20 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 		};
 		std::stable_sort(order.begin(), order.end(), [&](idx_t a, idx_t b) { return width(a) > width(b); });
 	}
+	atomic<idx_t> next {0};
+	const auto write_columns = [&]() {
+		for (auto i = next.fetch_add(1, std::memory_order_relaxed); i < order.size();
+		     i = next.fetch_add(1, std::memory_order_relaxed)) {
+			write_column(order[i]);
+		}
+	};
+	const auto workers = MinValue<idx_t>(TaskScheduler::QueryThreads(context), order.size());
 	TaskExecutor executor(context);
-	for (idx_t i = 1; i < order.size(); i++) {
-		executor.ScheduleTask([&write_column, col_idx = order[i]]() { write_column(col_idx); }, "ParquetColumnTask");
+	for (idx_t worker = 1; worker < workers; worker++) {
+		executor.ScheduleTask(write_columns, "ParquetColumnTask");
 	}
 	TaskExecutor::JoinGuard join(executor);
-	if (!order.empty()) {
-		write_column(order[0]);
-	}
+	write_columns();
 	executor.WorkOnTasks();
 }
 
