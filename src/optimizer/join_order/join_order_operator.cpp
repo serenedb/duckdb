@@ -2,6 +2,7 @@
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -312,12 +313,16 @@ static bool ConditionsAreIndependent(const JoinOrderOperator &op, JoinRelationSe
 
 void JoinOrderConflictDetector::Build(vector<unique_ptr<JoinOrderOperator>> &operators,
                                       JoinRelationSetManager &set_manager,
-                                      const unordered_map<TableIndex, RelationIndex> &relation_mapping) {
+                                      const unordered_map<TableIndex, RelationIndex> &relation_mapping,
+                                      optional_ptr<ClientContext> context) {
 	bool has_left_join = false;
 	for (auto &op : operators) {
 		has_left_join |= op->type == JoinOrderOperatorType::LEFT;
 	}
 	for (auto &op : operators) {
+		if (context) {
+			context->InterruptCheck();
+		}
 		D_ASSERT(!JoinRelationSet::Intersects(op->left_relations, op->right_relations));
 		BuildConflictRules(*op, set_manager, relation_mapping);
 		auto has_conflicts = !op->conflict_rules.empty();

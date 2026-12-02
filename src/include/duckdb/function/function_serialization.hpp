@@ -406,6 +406,7 @@ public:
 		auto named_arguments = deserializer.ReadPropertyWithDefault<vector<Identifier>>(509, "named_arguments");
 
 		const bool legacy_without_original_arguments = original_arguments.empty() && positional_count == 0;
+		const auto call_argument_count = positional_count;
 		RestoreErasedArguments(arguments, original_arguments);
 
 		if (arguments.empty() && !children.empty()) {
@@ -472,6 +473,15 @@ public:
 		optional_idx overload;
 		if (func_idx.IsSuccess()) {
 			overload = func_idx.GetBinding().GetOverloadIndex();
+		} else if (has_serialize && named_arguments.empty() && call_argument_count != 0 &&
+		           call_argument_count < arguments.size()) {
+			positional_types.resize(call_argument_count);
+			const auto call_idx = FunctionBinder::SelectFunction(context, functions, positional_types, false,
+			                                                     binder.FixedDecimalWidthLimit());
+			if (call_idx.IsSuccess()) {
+				overload = call_idx.GetBinding().GetOverloadIndex();
+				positional_count = call_argument_count;
+			}
 		} else if (catalog_type == CatalogType::AGGREGATE_FUNCTION_ENTRY && legacy_without_original_arguments &&
 		           named_arguments.empty() && !arguments.empty()) {
 			overload = SelectByLeadingArguments(functions, arguments, return_type);

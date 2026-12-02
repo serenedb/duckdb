@@ -178,7 +178,7 @@ public:
 
 private:
 	static bool IsComputed(const Expression &expr);
-	static bool CapturesErrors(const Expression &expr);
+	static bool CapturesErrors(const Expression &expr, bool lazy_arguments = false);
 
 	template <class F>
 	static void Invoke(F &callback, unique_ptr<Expression> &child) {

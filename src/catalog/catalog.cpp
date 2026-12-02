@@ -112,6 +112,22 @@ optional_ptr<Catalog> Catalog::GetCatalogEntry(ClientContext &context, const Ide
 	return GetCatalogEntry(entry_retriever, catalog_name);
 }
 
+SqlCompatibility Catalog::DefaultCompatibility(ClientContext &context) {
+	auto &db_manager = DatabaseManager::Get(context);
+	const auto name = DatabaseManager::TryGetDefaultDatabase(context);
+	if (!context.transaction.HasActiveTransaction()) {
+		auto database = db_manager.GetDatabase(name);
+		return database ? database->GetCatalog().Compatibility() : SqlCompatibility::DUCK;
+	}
+	auto database = db_manager.GetDatabase(context, name);
+	return database ? database->GetCatalog().Compatibility() : SqlCompatibility::DUCK;
+}
+
+SqlCompatibility Catalog::DefaultCompatibility(Context &context) {
+	auto client = context.TryGetClientContext();
+	return client ? DefaultCompatibility(*client) : SqlCompatibility::DUCK;
+}
+
 Catalog &Catalog::GetCatalog(CatalogEntryRetriever &retriever, const Identifier &catalog_name) {
 	auto catalog = Catalog::GetCatalogEntry(retriever, catalog_name);
 	if (!catalog) {

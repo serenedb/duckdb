@@ -199,7 +199,7 @@ def is_container(type):
 
 
 def is_pointer(type):
-    return type.endswith("*") or type.startswith("shared_ptr<")
+    return type.endswith("*") or type.startswith(("shared_ptr<", "cow_ptr<"))
 
 
 def is_zeroable(type):

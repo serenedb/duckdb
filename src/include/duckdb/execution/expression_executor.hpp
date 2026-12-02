@@ -21,6 +21,12 @@ class Context;
 class DatabaseInstance;
 class ExecutionContext;
 
+class LazyColumns {
+public:
+	virtual ~LazyColumns() = default;
+	virtual bool Load(DataChunk &chunk, idx_t column, const SelectionVector *sel, idx_t count, Vector &result) = 0;
+};
+
 //! ExpressionExecutor is responsible for executing a set of expressions and storing the result in a data chunk
 class ExpressionExecutor {
 	friend class BoundIndex;
@@ -123,6 +129,11 @@ public:
 
 	DUCKDB_API vector<unique_ptr<ExpressionExecutorState>> &GetStates();
 
+	DUCKDB_API void ExecuteArgument(ExpressionState &state, idx_t child, const SelectionVector *sel, idx_t count,
+	                                Vector &result);
+
+	optional_ptr<LazyColumns> lazy_columns;
+
 protected:
 	void Initialize(const Expression &expr, ExpressionExecutorState &state);
 
@@ -166,6 +177,7 @@ protected:
 	//! value, or NULL for a failing row, and error_flags (if given) flags the failing rows.
 	bool ExecuteErrorCapture(const Expression &child, ExpressionState &child_state, const SelectionVector *sel,
 	                         idx_t count, Vector &values, optional_ptr<Vector> error_flags);
+	static bool CapturesError(const ErrorData &error);
 	void Execute(const BoundReferenceExpression &expr, ExpressionState *state, const SelectionVector *sel, idx_t count,
 	             Vector &result);
 

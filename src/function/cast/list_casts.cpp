@@ -130,11 +130,10 @@ static bool ListToVarcharCast(Vector &source, Vector &result, idx_t count, CastP
 
 	// now construct the actual varchar vector
 	auto &child_vec = ListVector::GetChild(source);
-	auto child_is_nested = child_vec.GetType().IsNested();
-	auto string_length_func = child_is_nested ? VectorCastHelpers::CalculateStringLength
-	                                          : VectorCastHelpers::CalculateEscapedStringLength<false>;
-	auto write_string_func =
-	    child_is_nested ? VectorCastHelpers::WriteString : VectorCastHelpers::WriteEscapedString<false>;
+	const auto &own_text = parameters.cast_data->Cast<ListBoundCastData>().own_text;
+	const auto child_text = VectorCastHelpers::ChildText(child_vec.GetType(), !own_text.empty() && own_text[0]);
+	auto string_length_func = child_text.length;
+	auto write_string_func = child_text.write;
 
 	auto values = varchar_list.Values<VectorListType<string_t>>();
 
@@ -341,8 +340,10 @@ BoundCastInfo DefaultCasts::ListCastSwitch(BindCastInput &input, const LogicalTy
 		                     ListBoundCastData::InitListLocalState);
 	case LogicalTypeId::VARCHAR: {
 		auto cast_data = ListBoundCastData::BindListToListCast(input, source, LogicalType::LIST(LogicalType::VARCHAR));
-		NestedToVarcharCast::WrapChildCast(cast_data->Cast<ListBoundCastData>().child_cast_info,
-		                                   ListType::GetChildType(source));
+		auto &list_cast_data = cast_data->Cast<ListBoundCastData>();
+		auto &child_type = ListType::GetChildType(source);
+		list_cast_data.own_text = {VectorCastHelpers::WritesOwnText(input, child_type)};
+		NestedToVarcharCast::WrapChildCast(input, list_cast_data.child_cast_info, child_type);
 		return BoundCastInfo(ListToVarcharCast, std::move(cast_data), ListBoundCastData::InitListLocalState);
 	}
 	case LogicalTypeId::ARRAY:

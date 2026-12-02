@@ -641,6 +641,7 @@ public:
 	bool requires_expression_names = false;
 	//! Whether calls to this function must follow input order
 	bool requires_ordered_execution = false;
+	bool lazy_arguments = false;
 	//! Generic properties by name, e.g. "duckdb.collation.combinable"
 	unordered_map<string, Value> generic_properties;
 };
@@ -766,11 +767,12 @@ public:
 	//! caller wrote for "**kwargs", and an empty name for "*args"
 	DUCKDB_API const Identifier &GetArgumentName(idx_t arg_idx) const;
 
-	//! Get the constant value of an argument.
+	//! Get the constant value of an argument, as the type of its parameter.
 	//! Throws ParameterNotResolvedException if unresolved, and BinderException for non-constant arguments.
 	//! When 'accept_null' is false, also throws if the (constant) value is NULL.
 	DUCKDB_API Value GetConstant(idx_t arg_idx, bool accept_null = true) const;
 	DUCKDB_API Value GetConstant(const Identifier &name, bool accept_null = true) const;
+	DUCKDB_API Value GetUncastConstant(idx_t arg_idx, bool accept_null = true) const;
 
 	//! Shorthand for GetConstant(<arg>, false)
 	DUCKDB_API Value GetNonNullConstant(idx_t index) const {
@@ -791,6 +793,8 @@ public:
 	DUCKDB_API optional<Value> TryGetConstant(const Identifier &name) const;
 
 private:
+	Value EvaluateConstant(idx_t arg_idx, bool accept_null, bool cast_to_parameter) const;
+	unique_ptr<Expression> CastToParameter(idx_t arg_idx) const;
 	//! Resolve a named argument to its position, or an empty optional_idx if no argument with that name was provided.
 	optional_idx GetArgumentIndex(const Identifier &name) const;
 

@@ -51,6 +51,7 @@ StackChecker<ExpressionBinder> ExpressionBinder::StackCheck(const ParsedExpressi
 
 BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
 	auto stack_checker = StackCheck(*expr);
+	context.FastInterruptCheck();
 
 	if (binder.HasEnclosingScope()) {
 		// an expression an enclosing query groups by is a reference to that group, e.g. `(SELECT x::DATE)`

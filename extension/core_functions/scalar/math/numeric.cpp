@@ -26,6 +26,7 @@ static unique_ptr<FunctionData> BindIEEEFloatingUnary(BindScalarFunctionInput &i
 	auto &bound_function = input.GetBoundFunction();
 	if (Settings::Get<IeeeFloatingPointOpsSetting>(input.GetClientContext())) {
 		bound_function.SetFunctionCallback(ScalarFunction::UnaryFunction<double, double, IEEE_OP>);
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	} else {
 		bound_function.SetFunctionCallback(ScalarFunction::UnaryFunction<double, double, ERROR_OP>);
 	}
@@ -37,6 +38,7 @@ static unique_ptr<FunctionData> BindIEEEFloatingBinary(BindScalarFunctionInput &
 	auto &bound_function = input.GetBoundFunction();
 	if (Settings::Get<IeeeFloatingPointOpsSetting>(input.GetClientContext())) {
 		bound_function.SetFunctionCallback(ScalarFunction::BinaryFunction<double, double, double, IEEE_OP>);
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	} else {
 		bound_function.SetFunctionCallback(ScalarFunction::BinaryFunction<double, double, double, ERROR_OP>);
 	}
@@ -1007,11 +1009,15 @@ static double ProductError(double a, double b, double product) {
 
 template <class ROUND_POLICY>
 struct RoundOperatorPrecision {
-	template <class TA, class TB, class TR>
-	static inline TR Operation(TA input, TB precision) {
+	template <class TA>
+	static inline double Modifier(int32_t precision) {
+		return precision < 0 ? std::pow(10, -TA(precision)) : std::pow(10, TA(precision));
+	}
+
+	template <class TA>
+	static inline TA Round(TA input, int32_t precision, double modifier) {
 		double rounded_value;
 		if (precision < 0) {
-			double modifier = std::pow(10, -TA(precision));
 			if (std::isinf(modifier)) {
 				// every finite value rounds to zero
 				return Value::IsFinite(input) ? 0 : input;
@@ -1022,7 +1028,6 @@ struct RoundOperatorPrecision {
 				return input;
 			}
 		} else {
-			double modifier = std::pow(10, TA(precision));
 			double scaled = input * modifier;
 			double nearest;
 			// the product can round onto a midpoint that the input itself is not on, as 2.675 * 100 becomes 267.5
@@ -1041,9 +1046,28 @@ struct RoundOperatorPrecision {
 				return input;
 			}
 		}
-		return LossyNumericCast<TR>(rounded_value);
+		return LossyNumericCast<TA>(rounded_value);
+	}
+
+	template <class TA, class TB, class TR>
+	static inline TR Operation(TA input, TB precision) {
+		return Round<TA>(input, precision, Modifier<TA>(precision));
 	}
 };
+
+template <class T, class ROUND_POLICY>
+void RoundPrecisionFunction(DataChunk &input, ExpressionState &state, Vector &result) {
+	using OP = RoundOperatorPrecision<ROUND_POLICY>;
+	auto &precision_vector = input.data[1];
+	if (precision_vector.GetVectorType() != VectorType::CONSTANT_VECTOR || ConstantVector::IsNull(precision_vector)) {
+		BinaryExecutor::ExecuteStandard<T, int32_t, T, OP>(input.data[0], precision_vector, result);
+		return;
+	}
+	const auto precision = ConstantVector::GetData<int32_t>(precision_vector)[0];
+	const auto modifier = OP::template Modifier<T>(precision);
+	UnaryExecutor::Execute<T, T>(input.data[0], result,
+	                             [&](T value) { return OP::template Round<T>(value, precision, modifier); });
+}
 
 struct RoundOperator {
 	template <class TA, class TR>
@@ -1103,13 +1127,11 @@ ScalarFunctionSet RoundFun::GetFunctions() {
 		switch (type.id()) {
 		case LogicalTypeId::FLOAT:
 			round_func = ScalarFunction::UnaryFunction<float, float, RoundOperator>;
-			round_prec_func =
-			    ScalarFunction::BinaryFunction<float, int32_t, float, RoundOperatorPrecision<RoundHalfAwayFromZero>>;
+			round_prec_func = RoundPrecisionFunction<float, RoundHalfAwayFromZero>;
 			break;
 		case LogicalTypeId::DOUBLE:
 			round_func = ScalarFunction::UnaryFunction<double, double, RoundOperator>;
-			round_prec_func =
-			    ScalarFunction::BinaryFunction<double, int32_t, double, RoundOperatorPrecision<RoundHalfAwayFromZero>>;
+			round_prec_func = RoundPrecisionFunction<double, RoundHalfAwayFromZero>;
 			break;
 		case LogicalTypeId::DECIMAL:
 			resolve_func =
@@ -1186,12 +1208,10 @@ ScalarFunctionSet RoundEvenFun::GetFunctions() {
 		resolve_scalar_types_t resolve_prec_func = nullptr;
 		switch (type.id()) {
 		case LogicalTypeId::FLOAT:
-			round_prec_func =
-			    ScalarFunction::BinaryFunction<float, int32_t, float, RoundOperatorPrecision<RoundHalfToEven>>;
+			round_prec_func = RoundPrecisionFunction<float, RoundHalfToEven>;
 			break;
 		case LogicalTypeId::DOUBLE:
-			round_prec_func =
-			    ScalarFunction::BinaryFunction<double, int32_t, double, RoundOperatorPrecision<RoundHalfToEven>>;
+			round_prec_func = RoundPrecisionFunction<double, RoundHalfToEven>;
 			break;
 		case LogicalTypeId::DECIMAL:
 			bind_prec_func =
@@ -1253,6 +1273,23 @@ namespace {
 struct ExpOperator {
 	template <class TA, class TR>
 	static inline TR Operation(TA left) {
+		auto result = std::exp(left);
+		if (result != 0 && Value::IsFinite(result)) {
+			return result;
+		}
+		if (Value::IsFinite(left)) {
+			if (result == 0) {
+				throw OutOfRangeException("value out of range: underflow");
+			}
+			throw OutOfRangeException("value out of range: overflow");
+		}
+		return result;
+	}
+};
+
+struct IEEEExpOperator {
+	template <class TA, class TR>
+	static inline TR Operation(TA left) {
 		return std::exp(left);
 	}
 };
@@ -1261,9 +1298,11 @@ struct ExpOperator {
 
 ScalarFunction ExpFun::GetFunction() {
 	// not annotated monotone: libm exp is not monotone on every platform (Apple libm inverts adjacent doubles)
-	return NameXArgument(
-	    ScalarFunction({}, LogicalType::DOUBLE, ScalarFunction::UnaryFunction<double, double, ExpOperator>),
+	auto func = NameXArgument(
+	    ScalarFunction({}, LogicalType::DOUBLE, nullptr, BindIEEEFloatingUnary<ExpOperator, IEEEExpOperator>),
 	    LogicalType::DOUBLE);
+	func.SetFallible();
+	return func;
 }
 
 //===--------------------------------------------------------------------===//
@@ -1277,7 +1316,20 @@ struct PowOperator {
 		if (base == 0.0 && exponent < 0.0) {
 			throw OutOfRangeException("zero raised to a negative power is undefined");
 		}
-		return std::pow(base, exponent);
+		auto result = std::pow(base, exponent);
+		if (result != 0.0 && Value::IsFinite(result)) {
+			return result;
+		}
+		if (Value::IsFinite(base) && Value::IsFinite(exponent)) {
+			if (result == 0.0) {
+				if (base != 0.0) {
+					throw OutOfRangeException("value out of range: underflow");
+				}
+			} else if (!Value::IsNan(result)) {
+				throw OutOfRangeException("value out of range: overflow");
+			}
+		}
+		return result;
 	}
 };
 
