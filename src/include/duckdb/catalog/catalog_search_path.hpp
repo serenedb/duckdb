@@ -83,6 +83,9 @@ public:
 	const vector<CatalogSearchEntry> &GetSetPaths() const {
 		return set_paths;
 	}
+	bool HidesTemporaryRoutines() const {
+		return postgres_mode && temporary_first;
+	}
 	DUCKDB_API string SettingValue() const;
 	//! Like GetSetPaths() but with the "$user" placeholder resolved via the
 	//! session_user. Entries that fail to resolve are dropped.
