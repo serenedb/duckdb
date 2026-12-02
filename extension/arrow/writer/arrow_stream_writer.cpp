@@ -157,7 +157,7 @@ void ArrowStreamWriter::InitOutputFile(FileSystem &fs, const string &file_path) 
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
 	}
 	// Remote outputs upload parts at once through the async writer, local ones buffer
-	if (size_metadata || !FileSystem::IsRemoteFile(file_path)) {
+	if (size_metadata) {
 		writer = make_uniq<BufferedFileWriter>(fs, file_path.c_str(), flags);
 		// WriteFooter patches offset 8 of a new regular file, fsspec needs OnDiskFile first
 		if (size_metadata &&
@@ -181,8 +181,8 @@ void ArrowStreamWriter::WriteSchema() {
 }
 
 unique_ptr<ColumnDataCollectionSerializer> ArrowStreamWriter::NewSerializer() const {
-	auto serializer = make_uniq<ColumnDataCollectionSerializer>(
-	    options, allocator, compression, size_metadata || written_stats, async_writer != nullptr);
+	auto serializer = make_uniq<ColumnDataCollectionSerializer>(options, allocator, compression,
+	                                                            size_metadata || written_stats, false);
 	serializer->Init(schema.get(), logical_types);
 	return serializer;
 }
