@@ -34,6 +34,7 @@ struct ActingRoles {
 	optional_ptr<const RoleAccess> lookups;
 	optional_ptr<const RoleAccess> privileges;
 	optional_ptr<const RoleAccess> current_user;
+	bool unchecked = false;
 	bool security_definer = false;
 	bool restricted = false;
 	bool trigger_body = false;

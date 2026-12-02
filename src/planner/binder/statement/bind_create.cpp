@@ -537,8 +537,8 @@ void Binder::BindView(ClientContext &context, const RoleAccess &lookups, const S
                       bool as_owner, const vector<Identifier> &aliases, vector<LogicalType> &result_types,
                       vector<Identifier> &result_names) {
 	auto view_binder = Binder::CreateBinder(context);
+	view_binder->BindAsFunctionBody(lookups);
 	view_binder->BindUnchecked();
-	view_binder->acting.lookups = &lookups;
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {

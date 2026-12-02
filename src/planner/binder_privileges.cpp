@@ -29,6 +29,10 @@
 namespace duckdb {
 
 const RoleAccess &Binder::CheckAs() const {
+	return acting.unchecked ? RoleAccess::System() : ActsAs();
+}
+
+const RoleAccess &Binder::ActsAs() const {
 	return acting.privileges ? *acting.privileges : duckdb::Role(context);
 }
 
@@ -55,7 +59,7 @@ const RoleAccess &Binder::FunctionBodyRole(optional_idx owner, const CatalogEntr
 
 void Binder::BindAsFunctionBody(const RoleAccess &role) {
 	acting.lookups = &role;
-	if (CheckAs().IsSystem()) {
+	if (ActsAs().IsSystem()) {
 		return;
 	}
 	acting.privileges = &role;
@@ -63,8 +67,7 @@ void Binder::BindAsFunctionBody(const RoleAccess &role) {
 }
 
 void Binder::BindUnchecked() {
-	acting.privileges = &RoleAccess::System();
-	acting.current_user = &RoleAccess::System();
+	acting.unchecked = true;
 }
 
 void Binder::BindStoredDefinition() {
@@ -72,10 +75,16 @@ void Binder::BindStoredDefinition() {
 }
 
 void Binder::Execute(const CatalogEntry &function) {
+	if (acting.unchecked && PermissionsOf(function).owner) {
+		return;
+	}
 	Check<AclMode::Execute>(context, Role(), function).Require();
 }
 
 void Binder::Execute(const MacroCatalogEntry &function, const MacroFunction &overload) {
+	if (acting.unchecked && function.OverloadPermissions(overload).owner) {
+		return;
+	}
 	const StatementNaming procedure {"procedure", {&function.name, 1}};
 	Check<AclMode::Execute>(context, Role(), function.OverloadTarget(overload))
 	    .Require(overload.is_procedure ? &procedure : nullptr);

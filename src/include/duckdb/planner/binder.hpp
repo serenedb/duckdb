@@ -270,7 +270,8 @@ struct GlobalBinderState {
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
 	unordered_map<const MacroFunction *, MacroBodyUse> macro_body_uses;
-	unordered_map<const ScalarMacroCatalogEntry *, Value> constant_macros;
+	unordered_map<pair<const ScalarMacroCatalogEntry *, const RoleAccess *>, Value> constant_macros;
+	unordered_map<pair<const ScalarMacroCatalogEntry *, const RoleAccess *>, Value> unchecked_constant_macros;
 	qualified_name_map_t<MacroFunctionLookup> macro_functions;
 	idx_t shared_macro_arguments = 0;
 	identifier_map_t<BoundMacroArgument> bound_macro_arguments;
@@ -446,6 +447,7 @@ public:
 	ActingRoles acting;
 	bool binds_function_body = false;
 	const RoleAccess &CheckAs() const;
+	const RoleAccess &ActsAs() const;
 	const RoleAccess &Role() const;
 	optional_idx BoundRole() const;
 	shared_ptr<const vector<CatalogSearchEntry>> BoundSearchPath() const;
