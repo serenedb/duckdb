@@ -12,8 +12,13 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/formats/row_ranges.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 
 namespace duckdb {
+
+inline unique_ptr<NodeStatistics> EstimateRows(idx_t file_size, idx_t bytes_per_row) {
+	return make_uniq<NodeStatistics>(MaxValue<idx_t>(file_size / MaxValue<idx_t>(bytes_per_row, 1), 1));
+}
 
 class FileRowSource : public RowSource {
 public:

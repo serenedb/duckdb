@@ -1,3 +1,4 @@
+#include "duckdb/formats/row_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
@@ -601,12 +602,10 @@ static double ReadSingleCSVFileProgress(ClientContext &context, const FunctionDa
 static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &context, const FunctionData *bind_data) {
 	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
 	// determined through the scientific method as the average amount of rows in a CSV file
-	idx_t per_file_cardinality = 42;
 	if (csv_data.buffer_manager && csv_data.buffer_manager->file_handle) {
-		auto estimated_row_width = csv_data.csv_types.size() * 5;
-		per_file_cardinality = csv_data.buffer_manager->file_handle->FileSize() / estimated_row_width;
+		return EstimateRows(csv_data.buffer_manager->file_handle->FileSize(), csv_data.csv_types.size() * 5);
 	}
-	return make_uniq<NodeStatistics>(per_file_cardinality);
+	return make_uniq<NodeStatistics>(42);
 }
 
 static virtual_column_map_t ReadSingleCSVFileGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {

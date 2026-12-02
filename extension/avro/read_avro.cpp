@@ -20,6 +20,8 @@ struct ReadSingleAvroFileData : public TableFunctionData {
 	OpenFileInfo file;
 	AvroSchema schema;
 	bool seekable = false;
+	idx_t file_size = 0;
+	idx_t schema_columns = 0;
 
 	shared_ptr<AvroSource> TakeSource() const {
 		lock_guard<mutex> guard(source_lock);
@@ -84,6 +86,8 @@ unique_ptr<FunctionData> ReadSingleAvroFileBind(ClientContext &context, TableFun
 		input.file_info->columns = std::move(columns);
 	}
 	result->seekable = !source->Stream();
+	result->file_size = source->FileSize();
+	result->schema_columns = names.size();
 	if (!file_input.schema_only || source->Stream()) {
 		result->SetSource(std::move(source));
 	}
@@ -179,6 +183,10 @@ TableFunction ReadAvro::GetSingleFileFunction() {
 	                       ReadSingleAvroFileFunction, ReadSingleAvroFileBind, ReadSingleAvroFileInitGlobal,
 	                       ReadSingleAvroFileInitLocal);
 	function.table_scan_progress = ReadSingleAvroFileProgress;
+	function.cardinality = [](ClientContext &, const FunctionData *bind_data) {
+		auto &data = bind_data->Cast<ReadSingleAvroFileData>();
+		return EstimateRows(data.file_size, MaxValue<idx_t>(data.schema_columns, 1) * 5);
+	};
 	function.get_virtual_columns = ReadSingleAvroFileVirtualColumns;
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;

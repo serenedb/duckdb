@@ -50,3 +50,8 @@ query I
 SELECT count(*) FROM read_markdown_sections('{TEMP_DIR}/pushdown_*.md') WHERE title = 'Nothing'
 ----
 0
+
+query II
+EXPLAIN SELECT title FROM read_markdown_sections('{TEMP_DIR}/pushdown_*.md')
+----
+physical_plan	<REGEX>:.*READ_MARKDOWN_SECTIONS.*~[0-9,]{3,} rows.*
