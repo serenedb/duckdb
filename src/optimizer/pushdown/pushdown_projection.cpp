@@ -14,44 +14,22 @@ static bool CanPushProjectionFilter(LogicalProjection &proj, const FilterPushdow
 	if (filter.filter->CanThrow() && !filter.has_barrier) {
 		return false;
 	}
-	bool can_push = true;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-	    *filter.filter, [&](const BoundColumnRefExpression &colref) {
-		    D_ASSERT(colref.Depth() == 0);
-		    auto &proj_expr = proj.GetExpression(colref.Binding());
-		    if (proj_expr.IsVolatile()) {
-			    can_push = false;
-		    }
-	    });
-	return can_push;
+	return !FilterPushdown::ReferencesVolatileExpression(proj, *filter.filter);
 }
 
 // A compress expression only holds where it was placed, so a filter must not inline it into a position below
 static bool ReferencesCompressExpression(LogicalProjection &proj, const Expression &expr) {
-	bool references_compress_expression = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &colref) {
-		D_ASSERT(colref.Depth() == 0);
-		if (CMUtils::CompressesInput(proj.GetExpression(colref.Binding()))) {
-			references_compress_expression = true;
-		}
-	});
-	return references_compress_expression;
+	return FilterPushdown::ReferencesExpression(
+	    proj, expr, [](const Expression &proj_expr) { return CMUtils::CompressesInput(proj_expr); });
 }
 
 static bool NeedsProjectionSplit(LogicalProjection &proj, const FilterPushdown::Filter &filter,
                                  FilterPushdown::ProjectionMode projection_mode) {
-	bool needs_split = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-	    *filter.filter, [&](const BoundColumnRefExpression &colref) {
-		    D_ASSERT(colref.Depth() == 0);
-		    auto &proj_expr = proj.GetExpression(colref.Binding());
-		    if ((!filter.has_barrier && proj_expr.CanThrow()) ||
-		        (projection_mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
-		         proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF)) {
-			    needs_split = true;
-		    }
-	    });
-	return needs_split;
+	return FilterPushdown::ReferencesExpression(proj, *filter.filter, [&](const Expression &proj_expr) {
+		return (!filter.has_barrier && proj_expr.CanThrow()) ||
+		       (projection_mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
+		        proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF);
+	});
 }
 
 static unique_ptr<Expression> CreateColumnReference(const Expression &expr, ColumnBinding binding) {
@@ -198,25 +176,37 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 			// so pushing them through it does not change which rows they are evaluated on - unless another filter
 			// stays behind, see above.
 			remain_expressions.push_back(std::move(f.filter));
-		} else if (splits_off(f)) {
+			continue;
+		}
+		const bool splits = splits_off(f);
+		auto result = FilterResult::UNSUPPORTED;
+		if (!splits || projection_mode == ProjectionMode::REWRITE_COMPUTED_EXPRESSIONS) {
+			bool composes_expression = projection_mode != ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS &&
+			                           ReferencesComputedExpression(proj, *f.filter);
+			// rewrite the bindings within this subquery
+			auto composed = ReplaceProjectionBindings(proj, splits ? f.filter->Copy() : std::move(f.filter));
+			// add the filter to the child pushdown
+			result = composes_expression ? child_pushdown.RewriteAndAddFilter(std::move(composed), splits)
+			                             : child_pushdown.AddFilter(std::move(composed));
+		}
+		if (result == FilterResult::UNSUPPORTED) {
 			// Compute filter-dependent projection expressions once, below the filter.
 			split_expressions.push_back(std::move(f.filter));
-		} else {
-			// rewrite the bindings within this subquery
-			f.filter = ReplaceProjectionBindings(proj, std::move(f.filter));
-			// add the filter to the child pushdown
-			if (child_pushdown.AddFilter(std::move(f.filter)) == FilterResult::UNSATISFIABLE) {
-				// filter statically evaluates to false, strip tree
-				return make_uniq<LogicalEmptyResult>(std::move(op));
-			}
+		} else if (result == FilterResult::UNSATISFIABLE) {
+			// filter statically evaluates to false, strip tree
+			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 	}
 	child_pushdown.GenerateFilters();
 	// now push into children
+	const auto filter_below = op->children[0]->type == LogicalOperatorType::LOGICAL_FILTER;
 	op->children[0] = child_pushdown.Rewrite(std::move(op->children[0]));
 	if (op->children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
 		// child returns an empty result: generate an empty result here too
 		return make_uniq<LogicalEmptyResult>(std::move(op));
+	}
+	if (filter_below && split_expressions.empty()) {
+		LogicalProjection::TryInlineChild(proj);
 	}
 	if (!split_expressions.empty()) {
 		op = SplitProjection(std::move(op), std::move(split_expressions));

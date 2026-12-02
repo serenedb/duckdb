@@ -387,22 +387,29 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 	if (expressions.empty()) {
 		return child;
 	}
+	reference<PhysicalOperator> input = child;
+	if (child.type == PhysicalOperatorType::PROJECTION &&
+	    ExpressionIterator::TryInline<BoundReferenceExpression>(
+	        expressions, child.Cast<PhysicalProjection>().select_list,
+	        [](const BoundReferenceExpression &ref) { return optional_idx(ref.Index()); })) {
+		input = child.children[0];
+	}
 	// Skip the projection when it is an identity over the child's output: every
 	// expression is a positional reference to its own column and all columns are
 	// covered. The aggregate then reads the child directly instead of copying it
 	// through a no-op projection (e.g. min(x) over a scan that already emits x).
-	if (expressions.size() == child.types.size()) {
+	if (expressions.size() == input.get().types.size()) {
 		idx_t pos = 0;
 		const bool identity = absl::c_all_of(expressions, [&](const unique_ptr<Expression> &expr) {
 			return expr->GetExpressionType() == ExpressionType::BOUND_REF &&
 			       expr->Cast<BoundReferenceExpression>().Index() == pos++;
 		});
 		if (identity) {
-			return child;
+			return input.get();
 		}
 	}
 	auto &proj = Make<PhysicalProjection>(std::move(types), std::move(expressions), child.estimated_cardinality);
-	proj.children.push_back(child);
+	proj.children.push_back(input);
 	return proj;
 }
 

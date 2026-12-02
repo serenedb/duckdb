@@ -155,13 +155,9 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		result.cardinality = grouping_sets_cardinality;
 	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
 	           cardinality_counts.size() == aggregate.groups.size()) {
-		column_binding_map_t<idx_t> positions;
-		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
-			positions.emplace(child_stats.columns[index].binding, index);
-		}
 		vector<idx_t> groups;
 		for (auto &group : aggregate.groups) {
-			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
+			groups.push_back(child_columns.FindPosition(group->Cast<BoundColumnRefExpression>().Binding())->column);
 		}
 		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, properties);
 		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,

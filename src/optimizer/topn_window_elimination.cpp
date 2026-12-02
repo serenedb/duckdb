@@ -28,6 +28,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/aggregate/minmax_n_helpers.hpp"
 #include "duckdb/main/database.hpp"
@@ -756,7 +757,8 @@ vector<unique_ptr<Expression>> TopNWindowElimination::GenerateAggregatePayload(c
 
 	window.children[0]->ResolveOperatorTypes();
 	const auto &window_child_types = window.children[0]->types;
-	const auto window_child_bindings = window.children[0]->GetColumnBindings();
+	const ColumnBindingLayout window_child_layout(window.children[0]->GetColumnBindings(), "window input",
+	                                              ColumnBindingLayout::DuplicatePosition::FIRST);
 	auto &window_expr = window.expressions[0]->Cast<BoundWindowExpression>();
 
 	// Remember order of group columns to recreate that order in new bindings later.
@@ -784,18 +786,8 @@ vector<unique_ptr<Expression>> TopNWindowElimination::GenerateAggregatePayload(c
 		}
 
 		auto column_id = binding.ToString();
-		if (window.children[0]->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-			// The column index points to the correct column binding
-			aggregate_args.push_back(make_uniq<BoundColumnRefExpression>(
-			    Identifier(column_id), window_child_types[binding.column_index], binding));
-		} else {
-			// The child operator could have multiple or no table indexes. Therefore, we must find the right type first
-			const auto child_column_idx =
-			    static_cast<idx_t>(std::find(window_child_bindings.begin(), window_child_bindings.end(), binding) -
-			                       window_child_bindings.begin());
-			aggregate_args.push_back(make_uniq<BoundColumnRefExpression>(
-			    Identifier(column_id), window_child_types[child_column_idx], binding));
-		}
+		aggregate_args.push_back(make_uniq<BoundColumnRefExpression>(
+		    Identifier(column_id), window_child_types[window_child_layout.GetPosition(binding)], binding));
 	}
 
 	if (aggregate_args.size() == 1) {

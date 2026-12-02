@@ -184,7 +184,7 @@ public:
 
 	bool Equals(const BaseExpression &other) const override;
 	virtual bool Equals(const ParsedExpression &other) const;
-	hash_t Hash() const override;
+	hash_t Hash() const;
 
 	//! Create a copy of this expression
 	virtual unique_ptr<ParsedExpression> Copy() const = 0;
@@ -206,6 +206,9 @@ public:
 	static bool Equals(const unique_ptr<ParsedExpression> &left, const unique_ptr<ParsedExpression> &right);
 	static bool ListEquals(const vector<unique_ptr<ParsedExpression>> &left,
 	                       const vector<unique_ptr<ParsedExpression>> &right);
+
+protected:
+	hash_t NodeHash() const override;
 };
 
 } // namespace duckdb

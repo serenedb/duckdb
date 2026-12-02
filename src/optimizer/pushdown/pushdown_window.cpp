@@ -110,8 +110,9 @@ unique_ptr<Filter> CreateAuxiliaryFilter(ClientContext &context, const Expressio
 	c_b->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] = children[const_idx]->Copy();
 	//	e can be NULL for a non-NULL argument (e.g. year(infinity)), which leaves nothing to compare e(b) with
 	Value c_value, e_c_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(context, *children[const_idx], c_value) ||
-	    !ExpressionExecutor::TryEvaluateScalar(context, *c_b, e_c_value) || (e_c_value.IsNull() && !c_value.IsNull())) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, *children[const_idx], c_value) ||
+	    !ExpressionExecutor::TryEvaluateFoldable(context, *c_b, e_c_value) ||
+	    (e_c_value.IsNull() && !c_value.IsNull())) {
 		return nullptr;
 	}
 	//	and the rows where e(b) is NULL form a partition that has to be kept whole
