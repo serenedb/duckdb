@@ -598,32 +598,17 @@ idx_t JsonScanGlobal::BufferCapacity() const {
 	return options.maximum_object_size * 2;
 }
 
-void JsonScanGlobal::Computing(idx_t range, bool value) {
-	lock_guard<mutex> guard(lock);
-	if (value) {
-		chain.computing[range]++;
-	} else {
-		chain.computing[range]--;
-	}
-}
-
 void JsonScanGlobal::Publish(idx_t range, JsonRangeOrigin origin, const JsonRangeEntry &entry) {
-	lock_guard<mutex> guard(lock);
 	chain.Publish(range, static_cast<uint8_t>(origin), entry, ranges->RangeCount());
 }
 
 JsonRangeStart JsonScanGlobal::StartState(idx_t range) {
-	return chain.StartState(
-	    lock, range,
-	    [&](idx_t missing, uint8_t origin) {
-		    RowBytes bytes;
-		    const idx_t begin = ranges->RangeBegin(missing);
-		    ranges->ReadInto(bytes, begin, ranges->RangeEnd(missing) - begin);
-		    return JsonRangeTransfer(bytes.data, bytes.size, static_cast<JsonRangeOrigin>(origin), missing == 0);
-	    },
-	    [&](idx_t missing, uint8_t origin, const JsonRangeEntry &entry) {
-		    chain.Publish(missing, origin, entry, ranges->RangeCount());
-	    });
+	return chain.StartState(range, ranges->RangeCount(), [&](idx_t missing, const JsonRangeStart &start) {
+		RowBytes bytes;
+		const idx_t begin = ranges->RangeBegin(missing);
+		ranges->ReadInto(bytes, begin, ranges->RangeEnd(missing) - begin);
+		return JsonRangeTransfer(bytes.data, bytes.size, start.origin, missing == 0);
+	});
 }
 
 bool JsonScanGlobal::Claim(idx_t &unit, idx_t &begin) {
@@ -777,13 +762,13 @@ void JsonScan::LoadValueRange() {
 	cursor = 0;
 	count = 0;
 	if (publish) {
-		global.Computing(unit, true);
+		global.chain.Computing(unit, true);
 	}
 	idx_t span;
 	{
 		absl::Cleanup stop = [&] {
 			if (publish) {
-				global.Computing(unit, false);
+				global.chain.Computing(unit, false);
 			}
 		};
 		ReadWindow(begin, limit - begin);

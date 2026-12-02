@@ -387,10 +387,8 @@ void RowRanges::PublishEmpty(idx_t range, const RowBytes &bytes) {
 	for (idx_t origin = 0; origin < CSV_RANGE_ORIGINS; origin++) {
 		transfer[origin] = LexTransfer(bytes, end, end, static_cast<CSVState>(origin));
 	}
-	const absl::MutexLock guard(&lock);
 	for (idx_t origin = 0; origin < CSV_RANGE_ORIGINS; origin++) {
-		chain.Publish(range, static_cast<uint8_t>(origin), transfer[origin],
-		              range_count.load(std::memory_order_relaxed));
+		Publish(range, static_cast<CSVState>(origin), transfer[origin]);
 	}
 }
 
@@ -679,36 +677,26 @@ bool RowRanges::AllFinished() const {
 }
 
 void RowRanges::Computing(idx_t range, bool value) {
-	const absl::MutexLock guard(&lock);
-	if (value) {
-		chain.computing[range]++;
-		return;
-	}
-	D_ASSERT(chain.computing[range] > 0);
-	chain.computing[range]--;
+	chain.Computing(range, value);
 }
 
 void RowRanges::Publish(idx_t range, CSVState origin, const CsvRangeEntry &entry) {
-	const absl::MutexLock guard(&lock);
 	chain.Publish(range, static_cast<uint8_t>(origin), entry, range_count.load(std::memory_order_relaxed));
 }
 
 CsvRangeEntry RowRanges::Entry(idx_t range, CSVState origin) const {
-	const absl::MutexLock guard(&lock);
-	return chain.transfers[range][static_cast<uint8_t>(origin)];
+	return chain.Entry(range, static_cast<uint8_t>(origin));
 }
 
 bool RowRanges::KnownStart(idx_t range, CsvRangeStart &start) const {
-	const absl::MutexLock guard(&lock);
 	return chain.Known(range, start);
 }
 
 CsvRangeStart RowRanges::StartState(idx_t range) {
-	return chain.StartState(
-	    lock, range, [&](idx_t missing, uint8_t origin) { return Transfer(missing, static_cast<CSVState>(origin)); },
-	    [&](idx_t missing, uint8_t origin, const CsvRangeEntry &entry) {
-		    chain.Publish(missing, origin, entry, range_count.load(std::memory_order_relaxed));
-	    });
+	return chain.StartState(range, range_count.load(std::memory_order_relaxed),
+	                        [&](idx_t missing, const CsvRangeStart &start) {
+		                        return Transfer(missing, static_cast<CSVState>(start.Origin()));
+	                        });
 }
 
 RowWindow::RowWindow(RowRanges &ranges_p) : ranges(ranges_p) {

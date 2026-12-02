@@ -74,7 +74,6 @@ public:
 	void AddError(idx_t unit, idx_t record, string message);
 	[[noreturn]] void ThrowObjectSizeError(idx_t object_size) const;
 	idx_t BufferCapacity() const;
-	void Computing(idx_t range, bool value);
 	void Publish(idx_t range, JsonRangeOrigin origin, const JsonRangeEntry &entry);
 	JsonRangeStart StartState(idx_t range);
 
@@ -89,6 +88,7 @@ public:
 	bool parallel_values = false;
 	idx_t stream_bytes = 0;
 	unique_ptr<RowRanges> ranges;
+	RowChain<JsonRangeStart, JsonRangeEntry, JSON_RANGE_ORIGINS> chain;
 	JSONReadFlags read_flags;
 	bool validate_only = false;
 	bool direct = false;
@@ -109,7 +109,6 @@ private:
 
 private:
 	mutable mutex lock;
-	RowChain<JsonRangeStart, JsonRangeEntry, JSON_RANGE_ORIGINS> chain;
 	RangeLines lines;
 	RangeFailure failure;
 	string error_message;
