@@ -555,15 +555,23 @@ ArrowIpcSchema ArrowIpcDecodeSchema(FlatBufferTable schema) {
 	return result;
 }
 
-ArrowIpcFooter ArrowIpcDecodeFooter(const_data_ptr_t data, idx_t size) {
-	auto footer = FlatBufferTable::Root(data, size);
-	ArrowIpcFooter result;
-	result.version = footer.Scalar<int16_t>(FOOTER_VERSION, 0);
+static ArrowIpcSchema DecodeFooterSchema(const FlatBufferTable &footer) {
 	auto schema = footer.Table(FOOTER_SCHEMA);
 	if (!schema.Exists()) {
 		ThrowIpc("the footer has no schema");
 	}
-	result.schema = ArrowIpcDecodeSchema(schema);
+	return ArrowIpcDecodeSchema(schema);
+}
+
+ArrowIpcSchema ArrowIpcDecodeFooterSchema(const_data_ptr_t data, idx_t size) {
+	return DecodeFooterSchema(FlatBufferTable::Root(data, size));
+}
+
+ArrowIpcFooter ArrowIpcDecodeFooter(const_data_ptr_t data, idx_t size) {
+	auto footer = FlatBufferTable::Root(data, size);
+	ArrowIpcFooter result;
+	result.version = footer.Scalar<int16_t>(FOOTER_VERSION, 0);
+	result.schema = DecodeFooterSchema(footer);
 	result.dictionaries = DecodeBlocks(footer.Vector(FOOTER_DICTIONARIES, sizeof(ArrowIpcBlock)));
 	result.record_batches = DecodeBlocks(footer.Vector(FOOTER_RECORD_BATCHES, sizeof(ArrowIpcBlock)));
 	return result;

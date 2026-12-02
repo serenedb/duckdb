@@ -139,6 +139,8 @@ struct ArrowIpcFooter {
 
 //! Decodes a file's footer FlatBuffer
 ArrowIpcFooter ArrowIpcDecodeFooter(const_data_ptr_t data, idx_t size);
+//! Decodes only the schema of a file's footer FlatBuffer, without its block lists
+ArrowIpcSchema ArrowIpcDecodeFooterSchema(const_data_ptr_t data, idx_t size);
 
 //! The physical layout of a field's array
 enum class ArrowIpcLayout : uint8_t {
