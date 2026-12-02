@@ -1059,7 +1059,7 @@ TEST_CASE("BufferPool reclaims retained backing on small reservations and memory
 	const idx_t freed_size = cached ? 512 * 1024 : MEMORY_LIMIT / 16 + 4096;
 	Allocator fallback;
 	BlockAllocator allocator(fallback, 65536, 0);
-	TestBufferPool pool(allocator, MEMORY_LIMIT, false, MEMORY_LIMIT);
+	TestBufferPool pool(allocator, MEMORY_LIMIT, MEMORY_LIMIT, 0);
 	DuckDB buffer_pool_db(nullptr);
 	auto &services = buffer_pool_db.instance->GetContext();
 	auto pointer = allocator.AllocateData(freed_size);
@@ -1189,7 +1189,7 @@ TEST_CASE("BlockAllocator bounds fallback pressure using available footprint sta
 	Allocator fallback(mapped_statistics ? Allocator::DefaultAllocate : allocate, Allocator::DefaultFree,
 	                   Allocator::DefaultReallocate, nullptr);
 	if (!mapped_statistics) {
-		CHECK_FALSE(fallback.GetMappedMemory().IsValid());
+		CHECK_FALSE(fallback.GetUnpurgedMemory().IsValid());
 		BlockAllocator allocator(fallback, BLOCK_SIZE, 0);
 		for (idx_t i = 0; i < 4; i++) {
 			auto pointer = allocator.AllocateData(BLOCK_SIZE);
@@ -1199,7 +1199,7 @@ TEST_CASE("BlockAllocator bounds fallback pressure using available footprint sta
 		CHECK(BlockAllocatorTestHelper::Deallocated(allocator) == (Allocator::SupportsFlush() ? 0 : 4 * BLOCK_SIZE));
 		return;
 	}
-	if (!fallback.GetMappedMemory().IsValid()) {
+	if (!fallback.GetUnpurgedMemory().IsValid()) {
 		return;
 	}
 	BlockAllocator allocator(fallback, BLOCK_SIZE, BLOCK_SIZE);
@@ -1207,7 +1207,7 @@ TEST_CASE("BlockAllocator bounds fallback pressure using available footprint sta
 	pooled[0] = 42;
 	allocator.FreeData(pooled, BLOCK_SIZE);
 	// Allow room for arena initialization while repeatedly reusing the same small allocation.
-	const auto headroom = 2 * fallback.GetMappedMemory().GetIndex() + 64 * FALLBACK_SIZE;
+	const auto headroom = 2 * fallback.GetUnpurgedMemory().GetIndex() + 64 * FALLBACK_SIZE;
 	for (idx_t freed = 0; freed <= headroom; freed += FALLBACK_SIZE) {
 		auto pointer = allocator.AllocateData(FALLBACK_SIZE);
 		pointer[0] = 42;
@@ -1855,7 +1855,7 @@ TEST_CASE("BlockAllocator padding follows the selected shared BufferPool lifetim
 	const auto BACKING = SizeClassBacking(SIZE, CAPACITY);
 	Allocator fallback;
 	BlockAllocator pool_allocator(fallback, DEFAULT_BLOCK_ALLOC_SIZE, 0);
-	auto shared_pool = make_shared_ptr<BufferPool>(pool_allocator, 64 * CAPACITY, false, 0);
+	auto shared_pool = make_shared_ptr<BufferPool>(pool_allocator, 64 * CAPACITY, 0, 0);
 	{
 		DBConfig config;
 		Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
@@ -3388,7 +3388,8 @@ TEST_CASE("Native scan affinity routes jobs by distinct loaded pool blocks", "[a
 	}
 	REQUIRE(shards[0].size() >= 2);
 	REQUIRE(shards[1].size() >= 2);
-	auto unloaded = make_shared_ptr<BlockHandle>(block_manager, next_id++, MemoryTag::BASE_TABLE);
+	auto unloaded = make_shared_ptr<BlockHandle>(block_manager, next_id++, MemoryTag::BASE_TABLE,
+	                                             block_manager.GetBlockAllocSize());
 	PrefetchState unknown;
 	unknown.blocks = {unloaded, outside_pool};
 	REQUIRE_FALSE(unknown.GetCachedShard(allocator).IsValid());

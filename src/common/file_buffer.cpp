@@ -27,6 +27,16 @@ FileBuffer::FileBuffer(BlockAllocator &allocator, FileBufferType type, BlockMana
 	Resize(block_manager);
 }
 
+FileBuffer::FileBuffer(BlockAllocator &allocator, FileBufferType type, MemoryMappedFile &handle, uint64_t location,
+                       uint64_t user_size, idx_t block_header_size)
+    : allocator(allocator), type(type) {
+	Init();
+	auto req = CalculateMemory(user_size, block_header_size);
+	internal_size = req.alloc_size;
+	size = internal_size - req.header_size;
+	AdoptMapping(handle, location);
+}
+
 void FileBuffer::Init() {
 	buffer = nullptr;
 	size = 0;
@@ -128,6 +138,10 @@ void FileBuffer::ReadFromMemory(const_data_ptr_t source, uint64_t location) {
 }
 
 void FileBuffer::Read(Context &context, MemoryMappedFile &handle, uint64_t location) {
+	AdoptMapping(handle, location);
+}
+
+void FileBuffer::AdoptMapping(MemoryMappedFile &handle, uint64_t location) {
 	D_ASSERT(type != FileBufferType::TINY_BUFFER);
 	// Zero-copy: adopt a pointer into the mapping.
 	auto src = handle.GetDataMutable(location, internal_size);

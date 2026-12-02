@@ -124,6 +124,7 @@ set(TEST_API_OBJECTS
     test_block_allocator_tls.cpp
     test_rollback_delete_checkpoint_flag.cpp
     test_constant_vector_reference.cpp
+    test_allocator_unpurged.cpp
     test_group_commit_bound.cpp
     test_wal_sync_parallelism.cpp
     test_deferred_checkpoint_publication.cpp
