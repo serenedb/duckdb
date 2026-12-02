@@ -171,48 +171,63 @@ idx_t ColumnDataCollectionSerializer::Serialize(const ColumnDataCollection &buff
 }
 
 namespace {
-//! Keeps an encoded buffer alive while the async writer writes a slice of it
-class ArrowWriteBuffer final : public AsyncWriteBuffer {
+
+struct ArrowBodyHolder {
+	ArrowArrayWrapper array;
+	vector<ArrowIpcCompressedBuffer> compressed;
+};
+
+class ArrowBodyPiece final : public AsyncWriteBuffer {
 public:
-	ArrowWriteBuffer(shared_ptr<ArrowIpcBytes> buffer_p, idx_t offset, idx_t size)
-	    : buffer(std::move(buffer_p)), offset(offset), size(size) {
+	ArrowBodyPiece(shared_ptr<ArrowBodyHolder> holder_p, const_data_ptr_t data, idx_t size)
+	    : holder(std::move(holder_p)), data(data), size(size) {
 	}
 
 	data_ptr_t Ptr() override {
-		return buffer->data.get() + offset;
+		return const_cast<data_ptr_t>(data);
 	}
 	idx_t Size() const override {
 		return size;
 	}
 
 private:
-	shared_ptr<ArrowIpcBytes> buffer;
-	idx_t offset;
+	shared_ptr<ArrowBodyHolder> holder;
+	const_data_ptr_t data;
 	idx_t size;
 };
 
-//! Slices sized like parquet pages keep the async writer draining several at once
-constexpr idx_t kAsyncWriteSliceBytes = 4 * 1024 * 1024;
+constexpr idx_t kOwnedPieceBytes = 64 * 1024;
+constexpr uint8_t kPadding[8] = {};
 
-void WriteSlices(AsyncFileWriter &writer, ArrowIpcBytes buffer) {
-	const auto size = buffer.size;
-	auto shared = make_shared_ptr<ArrowIpcBytes>(std::move(buffer));
-	for (idx_t offset = 0; offset < size; offset += kAsyncWriteSliceBytes) {
-		writer.WriteData(
-		    make_uniq<ArrowWriteBuffer>(shared, offset, MinValue<idx_t>(kAsyncWriteSliceBytes, size - offset)));
-	}
-}
 } // namespace
 
 ArrowIpcBlock ColumnDataCollectionSerializer::Flush(AsyncFileWriter &writer) {
 	ArrowIpcBlock block {NumericCast<int64_t>(writer.GetTotalWritten()), NumericCast<int32_t>(header.size), 0,
-	                     NumericCast<int64_t>(body.size)};
-	// The message registers as one batch, so backpressure applies once, as parquet does
+	                     NumericCast<int64_t>(contiguous_body ? body.size : body_length)};
 	auto batch = writer.StartBatch();
-	WriteSlices(writer, GetHeader());
-	if (body.size > 0) {
-		WriteSlices(writer, GetBody());
+	writer.WriteData(header.data.get(), header.size);
+	if (contiguous_body) {
+		if (body.size > 0) {
+			writer.WriteData(body.data.get(), body.size);
+		}
+		batch.Finish();
+		return block;
 	}
+	auto holder = make_shared_ptr<ArrowBodyHolder>();
+	holder->array = std::move(array);
+	holder->compressed = std::move(compressed);
+	for (const auto &piece : body_pieces) {
+		if (piece.size >= kOwnedPieceBytes) {
+			writer.WriteData(make_uniq<ArrowBodyPiece>(holder, piece.data, piece.size));
+		} else if (piece.size > 0) {
+			writer.WriteData(piece.data, piece.size);
+		}
+		if (piece.padded_size > piece.size) {
+			writer.WriteData(kPadding, piece.padded_size - piece.size);
+		}
+	}
+	body_pieces.clear();
+	compressed.clear();
 	batch.Finish();
 	return block;
 }
@@ -227,13 +242,12 @@ ArrowIpcBlock ColumnDataCollectionSerializer::Flush(BufferedFileWriter &writer) 
 		}
 		return block;
 	}
-	static constexpr uint8_t padding[8] = {};
 	for (const auto &piece : body_pieces) {
 		if (piece.size > 0) {
 			writer.WriteData(piece.data, piece.size);
 		}
 		if (piece.padded_size > piece.size) {
-			writer.WriteData(padding, piece.padded_size - piece.size);
+			writer.WriteData(kPadding, piece.padded_size - piece.size);
 		}
 	}
 	body_pieces.clear();
