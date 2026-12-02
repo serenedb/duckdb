@@ -16,7 +16,7 @@
 #include "parquet_bss_decoder.hpp"
 #include "parquet_statistics.hpp"
 #include "parquet_types.h"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "thrift_tools.hpp"
 #include "decoder/byte_stream_split_decoder.hpp"
@@ -55,12 +55,12 @@ class RleBpDecoder;
 class ThriftFileTransport;
 class Vector;
 
+using duckdb_parquet::ColumnChunk;
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::FieldRepetitionType;
+using duckdb_parquet::PageHeader;
+using duckdb_parquet::SchemaElement;
 using duckdb_parquet::Type;
-using duckdb_parquet_view::ColumnChunk;
-using duckdb_parquet_view::PageHeader;
-using duckdb_parquet_view::SchemaElement;
 
 enum class ColumnEncoding {
 	INVALID,
@@ -142,7 +142,7 @@ public:
 	//! Whether every value in the current row group's column chunk is NULL (according to its statistics)
 	bool AllValuesAreNull() const;
 
-	void InitializeCryptoMetadata(const duckdb_parquet_view::EncryptionAlgorithm &encryption_algorithm,
+	void InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
 	                              idx_t row_group_ordinal_p) {
 		aad_crypto_metadata.Initialize(ParquetCrypto::UniqueFileIdentifier(encryption_algorithm), row_group_ordinal_p,
 		                               ColumnIndex());

@@ -86,10 +86,12 @@ void PrimitiveColumnWriter::RegisterToRowGroup(duckdb_parquet::RowGroup &row_gro
 	duckdb_parquet::ColumnChunk column_chunk;
 	column_chunk.__isset.meta_data = true;
 	column_chunk.meta_data.codec = writer.GetCodec();
-	column_chunk.meta_data.path_in_schema = IdentifiersToStrings(schema_path);
+	for (auto &part : schema_path) {
+		writer.Append(column_chunk.meta_data.path_in_schema, writer.KeepString(part.GetIdentifierName()));
+	}
 	column_chunk.meta_data.num_values = 0;
 	column_chunk.meta_data.type = writer.GetType(SchemaIndex());
-	row_group.columns.push_back(std::move(column_chunk));
+	writer.Append(row_group.columns, column_chunk);
 }
 
 unique_ptr<ColumnWriterPageState> PrimitiveColumnWriter::InitializePageState(PrimitiveColumnWriterState &state,
@@ -331,7 +333,7 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 				return;
 			}
 		}
-		column_chunk.meta_data.encodings.push_back(encoding);
+		writer.Append(column_chunk.meta_data.encodings, encoding);
 	};
 
 	auto add_encoding_stat = [&](duckdb_parquet::PageType::type page_type, duckdb_parquet::Encoding::type encoding) {
@@ -345,7 +347,7 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 		stat.page_type = page_type;
 		stat.encoding = encoding;
 		stat.count = 1;
-		column_chunk.meta_data.encoding_stats.push_back(stat);
+		writer.Append(column_chunk.meta_data.encoding_stats, stat);
 	};
 
 	for (const auto &write_info : state.write_info) {
@@ -391,25 +393,25 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 		// this code is not going to win any beauty contests, but well
 		auto min = state.stats_state->GetMin();
 		if (!min.empty()) {
-			column_chunk.meta_data.statistics.min = std::move(min);
+			column_chunk.meta_data.statistics.min = writer.KeepString(min);
 			column_chunk.meta_data.statistics.__isset.min = true;
 			column_chunk.meta_data.__isset.statistics = true;
 		}
 		auto max = state.stats_state->GetMax();
 		if (!max.empty()) {
-			column_chunk.meta_data.statistics.max = std::move(max);
+			column_chunk.meta_data.statistics.max = writer.KeepString(max);
 			column_chunk.meta_data.statistics.__isset.max = true;
 			column_chunk.meta_data.__isset.statistics = true;
 		}
 
 		if (state.stats_state->HasStats()) {
-			column_chunk.meta_data.statistics.min_value = state.stats_state->GetMinValue();
+			column_chunk.meta_data.statistics.min_value = writer.KeepString(state.stats_state->GetMinValue());
 			column_chunk.meta_data.statistics.__isset.min_value = true;
 			column_chunk.meta_data.__isset.statistics = true;
 			column_chunk.meta_data.statistics.is_min_value_exact = state.stats_state->MinIsExact();
 			column_chunk.meta_data.statistics.__isset.is_min_value_exact = true;
 
-			column_chunk.meta_data.statistics.max_value = state.stats_state->GetMaxValue();
+			column_chunk.meta_data.statistics.max_value = writer.KeepString(state.stats_state->GetMaxValue());
 			column_chunk.meta_data.statistics.__isset.max_value = true;
 			column_chunk.meta_data.__isset.statistics = true;
 			column_chunk.meta_data.statistics.is_max_value_exact = state.stats_state->MaxIsExact();
@@ -433,7 +435,7 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 		if (has_real_stats) {
 			// Write the parquet native geospatial statistics
 			column_chunk.meta_data.__isset.geospatial_statistics = true;
-			state.stats_state->WriteGeoStats(column_chunk.meta_data.geospatial_statistics);
+			state.stats_state->WriteGeoStats(writer, column_chunk.meta_data.geospatial_statistics);
 		}
 		if (has_json_stats) {
 			// Add the geospatial statistics to the extra GeoParquet metadata
@@ -581,13 +583,13 @@ idx_t PrimitiveColumnWriter::FinalizeSchema(vector<duckdb_parquet::SchemaElement
 	schema_element.__isset.num_children = false;
 	schema_element.__isset.type = true;
 	schema_element.__isset.repetition_type = true;
-	schema_element.name = name;
+	schema_element.name = writer.KeepString(name);
 	if (field_id.IsValid()) {
 		schema_element.__isset.field_id = true;
 		schema_element.field_id = NumericCast<int32_t>(field_id.GetIndex());
 	}
-	ParquetWriter::SetSchemaProperties(type, schema_element, allow_geometry, writer.GetContext(),
-	                                   writer.WriteTimestampAsInt96(), writer.TimestampIsAdjustedToUTC());
+	writer.SetSchemaProperties(type, schema_element, allow_geometry, writer.GetContext(),
+	                           writer.WriteTimestampAsInt96(), writer.TimestampIsAdjustedToUTC());
 	schemas.push_back(std::move(schema_element));
 
 	D_ASSERT(child_writers.empty());

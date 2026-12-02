@@ -28,7 +28,7 @@ namespace duckdb {
 class ClientContext;
 } // namespace duckdb
 
-using duckdb_parquet_view::ColumnChunk;
+using duckdb_parquet::ColumnChunk;
 
 namespace duckdb {
 
@@ -314,8 +314,7 @@ uint32_t ParquetCrypto::WriteData(WriteStream &out, const const_data_ptr_t buffe
 	return ParquetCrypto::LENGTH_BYTES + total_length;
 }
 
-std::string_view
-ParquetCrypto::UniqueFileIdentifier(const duckdb_parquet_view::EncryptionAlgorithm &encryption_algorithm) {
+std::string_view ParquetCrypto::UniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm) {
 	if (encryption_algorithm.__isset.AES_GCM_V1) {
 		return encryption_algorithm.AES_GCM_V1.aad_file_unique;
 	}

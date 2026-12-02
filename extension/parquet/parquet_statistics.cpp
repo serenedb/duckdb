@@ -59,9 +59,9 @@ namespace duckdb {
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::Type;
 
-unique_ptr<BaseStatistics>
-ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                           const duckdb_parquet_view::Statistics &parquet_stats) {
+unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type,
+                                                                      const ParquetColumnSchema &schema_ele,
+                                                                      const duckdb_parquet::Statistics &parquet_stats) {
 	auto stats = NumericStats::CreateUnknown(type);
 
 	// for reasons unknown to science, Parquet defines *both* `min` and `min_value` as well as `max` and
@@ -89,7 +89,7 @@ ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type, const Parque
 
 static unique_ptr<BaseStatistics> CreateFloatingPointStats(const LogicalType &type,
                                                            const ParquetColumnSchema &schema_ele,
-                                                           const duckdb_parquet_view::Statistics &parquet_stats) {
+                                                           const duckdb_parquet::Statistics &parquet_stats) {
 	auto stats = NumericStats::CreateUnknown(type);
 
 	// floating point values can always have NaN values - hence we cannot use the max value from the file
@@ -108,7 +108,7 @@ static unique_ptr<BaseStatistics> CreateFloatingPointStats(const LogicalType &ty
 	return stats.ToUnique();
 }
 
-bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet_view::Statistics &parquet_stats, bool can_have_nan) {
+bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan) {
 	if (parquet_stats.__isset.nan_count) {
 		return parquet_stats.nan_count != 0;
 	}
@@ -451,8 +451,8 @@ static bool TryGetStringStats(std::string_view value, bool has_value, std::strin
 
 unique_ptr<BaseStatistics>
 ParquetStatisticsUtils::TransformParquetStatistics(const LogicalType &type, const ParquetColumnSchema &schema,
-                                                   const duckdb_parquet_view::Statistics &parquet_stats,
-                                                   bool can_have_nan, optional_ptr<const ColumnChunk> column_chunk) {
+                                                   const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan,
+                                                   optional_ptr<const ColumnChunk> column_chunk) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::UTINYINT:
@@ -1018,7 +1018,7 @@ static bool ApplyBloomFilter(const TableFilter &duckdb_filter, ParquetBloomFilte
 }
 
 ParquetIntervalBloomFilterVersion
-ParquetStatisticsUtils::GetIntervalBloomFilterVersion(const duckdb_parquet_view::FileMetaData &file_meta_data) {
+ParquetStatisticsUtils::GetIntervalBloomFilterVersion(const duckdb_parquet::FileMetaData &file_meta_data) {
 	if (!file_meta_data.__isset.key_value_metadata) {
 		return ParquetIntervalBloomFilterVersion::NONE;
 	}
@@ -1111,7 +1111,7 @@ ParquetStatisticsUtils::GetBloomFilterHashStrategy(const ParquetColumnSchema &sc
 }
 
 bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filter,
-                                                 const duckdb_parquet_view::ColumnMetaData &column_meta_data,
+                                                 const duckdb_parquet::ColumnMetaData &column_meta_data,
                                                  ThriftFileTransport &transport, Allocator &allocator,
                                                  const ParquetColumnSchema &schema,
                                                  ParquetBloomFilterHashStrategy hash_strategy) {
@@ -1141,7 +1141,7 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filte
 		transport.Prefetch(bloom_filter_start, bloom_filter_length);
 	}
 
-	duckdb_parquet_view::BloomFilterHeader filter_header;
+	duckdb_parquet::BloomFilterHeader filter_header;
 	// TODO the bloom filter could be encrypted, too, so need to double check that this is NOT the case
 	ArenaAllocator header_arena(allocator);
 	ResizeableBuffer header_copy;

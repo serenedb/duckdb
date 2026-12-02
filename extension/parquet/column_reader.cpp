@@ -282,7 +282,7 @@ bool ColumnReader::PageIsFilteredOut(PageHeader &page_hdr, optional_ptr<const Ta
 		page_is_filtered_out = true;
 	} else if (filter) {
 		// try to use page statistics to skip this page if could.
-		const duckdb_parquet_view::Statistics *page_stats = nullptr;
+		const duckdb_parquet::Statistics *page_stats = nullptr;
 		if (is_v1 && v1_header.__isset.statistics) {
 			page_stats = &v1_header.statistics;
 		} else if (!is_v1 && v2_header.__isset.statistics) {

@@ -2,16 +2,20 @@
 
 #pragma once
 
-#include "duckdb/common/vector.hpp"
+#include "duckdb/formats/arena_span.hpp"
 #include "thrift_compact_writer.hpp"
+#include "thrift_view.hpp"
 #include "windows_compatibility.h"
 
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <string_view>
 
 namespace duckdb_parquet {
 
+using duckdb::ArenaAllocator;
+using duckdb::ArenaSpan;
 using duckdb::ThriftCompactReader;
 using duckdb::ThriftCompactWriter;
 
@@ -142,6 +146,141 @@ struct BoundaryOrder {
 std::ostream &operator<<(std::ostream &out, const BoundaryOrder::type &value);
 std::string to_string(const BoundaryOrder::type &value);
 
+inline Type::type ReadType(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+	case 4:
+	case 5:
+	case 6:
+	case 7:
+		return static_cast<Type::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("Type", value);
+	}
+}
+
+inline ConvertedType::type ReadConvertedType(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+	case 4:
+	case 5:
+	case 6:
+	case 7:
+	case 8:
+	case 9:
+	case 10:
+	case 11:
+	case 12:
+	case 13:
+	case 14:
+	case 15:
+	case 16:
+	case 17:
+	case 18:
+	case 19:
+	case 20:
+	case 21:
+	case 24:
+		return static_cast<ConvertedType::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("ConvertedType", value);
+	}
+}
+
+inline FieldRepetitionType::type ReadFieldRepetitionType(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+		return static_cast<FieldRepetitionType::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("FieldRepetitionType", value);
+	}
+}
+
+inline EdgeInterpolationAlgorithm::type ReadEdgeInterpolationAlgorithm(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+	case 4:
+		return static_cast<EdgeInterpolationAlgorithm::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("EdgeInterpolationAlgorithm", value);
+	}
+}
+
+inline Encoding::type ReadEncoding(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 2:
+	case 3:
+	case 4:
+	case 5:
+	case 6:
+	case 7:
+	case 8:
+	case 9:
+		return static_cast<Encoding::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("Encoding", value);
+	}
+}
+
+inline CompressionCodec::type ReadCompressionCodec(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+	case 4:
+	case 5:
+	case 6:
+	case 7:
+		return static_cast<CompressionCodec::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("CompressionCodec", value);
+	}
+}
+
+inline PageType::type ReadPageType(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+		return static_cast<PageType::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("PageType", value);
+	}
+}
+
+inline BoundaryOrder::type ReadBoundaryOrder(ThriftCompactReader &reader) {
+	const auto value = reader.ReadI32();
+	switch (value) {
+	case 0:
+	case 1:
+	case 2:
+		return static_cast<BoundaryOrder::type>(value);
+	default:
+		ThriftCompactReader::ThrowEnum("BoundaryOrder", value);
+	}
+}
+
 struct StringType {
 };
 
@@ -158,10 +297,10 @@ struct DecimalType {
 	int32_t scale {};
 	int32_t precision {};
 	void __set_scale(int32_t value_p) {
-		scale = std::move(value_p);
+		scale = value_p;
 	}
 	void __set_precision(int32_t value_p) {
-		precision = std::move(value_p);
+		precision = value_p;
 	}
 };
 
@@ -187,15 +326,15 @@ struct TimeUnit {
 		bool NANOS = false;
 	} __isset;
 	void __set_MILLIS(MilliSeconds value_p) {
-		MILLIS = std::move(value_p);
+		MILLIS = value_p;
 		__isset.MILLIS = true;
 	}
 	void __set_MICROS(MicroSeconds value_p) {
-		MICROS = std::move(value_p);
+		MICROS = value_p;
 		__isset.MICROS = true;
 	}
 	void __set_NANOS(NanoSeconds value_p) {
-		NANOS = std::move(value_p);
+		NANOS = value_p;
 		__isset.NANOS = true;
 	}
 };
@@ -204,10 +343,10 @@ struct TimeType {
 	bool isAdjustedToUTC {};
 	TimeUnit unit;
 	void __set_isAdjustedToUTC(bool value_p) {
-		isAdjustedToUTC = std::move(value_p);
+		isAdjustedToUTC = value_p;
 	}
 	void __set_unit(TimeUnit value_p) {
-		unit = std::move(value_p);
+		unit = value_p;
 	}
 };
 
@@ -215,10 +354,10 @@ struct TimestampType {
 	bool isAdjustedToUTC {};
 	TimeUnit unit;
 	void __set_isAdjustedToUTC(bool value_p) {
-		isAdjustedToUTC = std::move(value_p);
+		isAdjustedToUTC = value_p;
 	}
 	void __set_unit(TimeUnit value_p) {
-		unit = std::move(value_p);
+		unit = value_p;
 	}
 };
 
@@ -226,10 +365,10 @@ struct IntType {
 	int8_t bitWidth {};
 	bool isSigned {};
 	void __set_bitWidth(int8_t value_p) {
-		bitWidth = std::move(value_p);
+		bitWidth = value_p;
 	}
 	void __set_isSigned(bool value_p) {
-		isSigned = std::move(value_p);
+		isSigned = value_p;
 	}
 };
 
@@ -254,35 +393,35 @@ struct VariantType {
 		bool specification_version = false;
 	} __isset;
 	void __set_specification_version(int8_t value_p) {
-		specification_version = std::move(value_p);
+		specification_version = value_p;
 		__isset.specification_version = true;
 	}
 };
 
 struct GeometryType {
-	std::string crs;
+	std::string_view crs {};
 	struct Isset {
 		bool crs = false;
 	} __isset;
-	void __set_crs(std::string value_p) {
-		crs = std::move(value_p);
+	void __set_crs(std::string_view value_p) {
+		crs = value_p;
 		__isset.crs = true;
 	}
 };
 
 struct GeographyType {
-	std::string crs;
+	std::string_view crs {};
 	EdgeInterpolationAlgorithm::type algorithm {};
 	struct Isset {
 		bool crs = false;
 		bool algorithm = false;
 	} __isset;
-	void __set_crs(std::string value_p) {
-		crs = std::move(value_p);
+	void __set_crs(std::string_view value_p) {
+		crs = value_p;
 		__isset.crs = true;
 	}
 	void __set_algorithm(EdgeInterpolationAlgorithm::type value_p) {
-		algorithm = std::move(value_p);
+		algorithm = value_p;
 		__isset.algorithm = true;
 	}
 };
@@ -325,71 +464,71 @@ struct LogicalType {
 		bool GEOGRAPHY = false;
 	} __isset;
 	void __set_STRING(StringType value_p) {
-		STRING = std::move(value_p);
+		STRING = value_p;
 		__isset.STRING = true;
 	}
 	void __set_MAP(MapType value_p) {
-		MAP = std::move(value_p);
+		MAP = value_p;
 		__isset.MAP = true;
 	}
 	void __set_LIST(ListType value_p) {
-		LIST = std::move(value_p);
+		LIST = value_p;
 		__isset.LIST = true;
 	}
 	void __set_ENUM(EnumType value_p) {
-		ENUM = std::move(value_p);
+		ENUM = value_p;
 		__isset.ENUM = true;
 	}
 	void __set_DECIMAL(DecimalType value_p) {
-		DECIMAL = std::move(value_p);
+		DECIMAL = value_p;
 		__isset.DECIMAL = true;
 	}
 	void __set_DATE(DateType value_p) {
-		DATE = std::move(value_p);
+		DATE = value_p;
 		__isset.DATE = true;
 	}
 	void __set_TIME(TimeType value_p) {
-		TIME = std::move(value_p);
+		TIME = value_p;
 		__isset.TIME = true;
 	}
 	void __set_TIMESTAMP(TimestampType value_p) {
-		TIMESTAMP = std::move(value_p);
+		TIMESTAMP = value_p;
 		__isset.TIMESTAMP = true;
 	}
 	void __set_INTEGER(IntType value_p) {
-		INTEGER = std::move(value_p);
+		INTEGER = value_p;
 		__isset.INTEGER = true;
 	}
 	void __set_UNKNOWN(NullType value_p) {
-		UNKNOWN = std::move(value_p);
+		UNKNOWN = value_p;
 		__isset.UNKNOWN = true;
 	}
 	void __set_JSON(JsonType value_p) {
-		JSON = std::move(value_p);
+		JSON = value_p;
 		__isset.JSON = true;
 	}
 	void __set_BSON(BsonType value_p) {
-		BSON = std::move(value_p);
+		BSON = value_p;
 		__isset.BSON = true;
 	}
 	void __set_UUID(UUIDType value_p) {
-		UUID = std::move(value_p);
+		UUID = value_p;
 		__isset.UUID = true;
 	}
 	void __set_FLOAT16(Float16Type value_p) {
-		FLOAT16 = std::move(value_p);
+		FLOAT16 = value_p;
 		__isset.FLOAT16 = true;
 	}
 	void __set_VARIANT(VariantType value_p) {
-		VARIANT = std::move(value_p);
+		VARIANT = value_p;
 		__isset.VARIANT = true;
 	}
 	void __set_GEOMETRY(GeometryType value_p) {
-		GEOMETRY = std::move(value_p);
+		GEOMETRY = value_p;
 		__isset.GEOMETRY = true;
 	}
 	void __set_GEOGRAPHY(GeographyType value_p) {
-		GEOGRAPHY = std::move(value_p);
+		GEOGRAPHY = value_p;
 		__isset.GEOGRAPHY = true;
 	}
 };
@@ -398,7 +537,7 @@ struct SchemaElement {
 	Type::type type {};
 	int32_t type_length {};
 	FieldRepetitionType::type repetition_type {};
-	std::string name;
+	std::string_view name {};
 	int32_t num_children {};
 	ConvertedType::type converted_type {};
 	int32_t scale {};
@@ -417,68 +556,68 @@ struct SchemaElement {
 		bool logicalType = false;
 	} __isset;
 	void __set_type(Type::type value_p) {
-		type = std::move(value_p);
+		type = value_p;
 		__isset.type = true;
 	}
 	void __set_type_length(int32_t value_p) {
-		type_length = std::move(value_p);
+		type_length = value_p;
 		__isset.type_length = true;
 	}
 	void __set_repetition_type(FieldRepetitionType::type value_p) {
-		repetition_type = std::move(value_p);
+		repetition_type = value_p;
 		__isset.repetition_type = true;
 	}
-	void __set_name(std::string value_p) {
-		name = std::move(value_p);
+	void __set_name(std::string_view value_p) {
+		name = value_p;
 	}
 	void __set_num_children(int32_t value_p) {
-		num_children = std::move(value_p);
+		num_children = value_p;
 		__isset.num_children = true;
 	}
 	void __set_converted_type(ConvertedType::type value_p) {
-		converted_type = std::move(value_p);
+		converted_type = value_p;
 		__isset.converted_type = true;
 	}
 	void __set_scale(int32_t value_p) {
-		scale = std::move(value_p);
+		scale = value_p;
 		__isset.scale = true;
 	}
 	void __set_precision(int32_t value_p) {
-		precision = std::move(value_p);
+		precision = value_p;
 		__isset.precision = true;
 	}
 	void __set_field_id(int32_t value_p) {
-		field_id = std::move(value_p);
+		field_id = value_p;
 		__isset.field_id = true;
 	}
 	void __set_logicalType(LogicalType value_p) {
-		logicalType = std::move(value_p);
+		logicalType = value_p;
 		__isset.logicalType = true;
 	}
 };
 
 struct KeyValue {
-	std::string key;
-	std::string value;
+	std::string_view key {};
+	std::string_view value {};
 	struct Isset {
 		bool value = false;
 	} __isset;
-	void __set_key(std::string value_p) {
-		key = std::move(value_p);
+	void __set_key(std::string_view value_p) {
+		key = value_p;
 	}
-	void __set_value(std::string value_p) {
-		value = std::move(value_p);
+	void __set_value(std::string_view value_p) {
+		value = value_p;
 		__isset.value = true;
 	}
 };
 
 struct Statistics {
-	std::string max;
-	std::string min;
+	std::string_view max {};
+	std::string_view min {};
 	int64_t null_count {};
 	int64_t distinct_count {};
-	std::string max_value;
-	std::string min_value;
+	std::string_view max_value {};
+	std::string_view min_value {};
 	bool is_max_value_exact {};
 	bool is_min_value_exact {};
 	int64_t nan_count {};
@@ -493,40 +632,40 @@ struct Statistics {
 		bool is_min_value_exact = false;
 		bool nan_count = false;
 	} __isset;
-	void __set_max(std::string value_p) {
-		max = std::move(value_p);
+	void __set_max(std::string_view value_p) {
+		max = value_p;
 		__isset.max = true;
 	}
-	void __set_min(std::string value_p) {
-		min = std::move(value_p);
+	void __set_min(std::string_view value_p) {
+		min = value_p;
 		__isset.min = true;
 	}
 	void __set_null_count(int64_t value_p) {
-		null_count = std::move(value_p);
+		null_count = value_p;
 		__isset.null_count = true;
 	}
 	void __set_distinct_count(int64_t value_p) {
-		distinct_count = std::move(value_p);
+		distinct_count = value_p;
 		__isset.distinct_count = true;
 	}
-	void __set_max_value(std::string value_p) {
-		max_value = std::move(value_p);
+	void __set_max_value(std::string_view value_p) {
+		max_value = value_p;
 		__isset.max_value = true;
 	}
-	void __set_min_value(std::string value_p) {
-		min_value = std::move(value_p);
+	void __set_min_value(std::string_view value_p) {
+		min_value = value_p;
 		__isset.min_value = true;
 	}
 	void __set_is_max_value_exact(bool value_p) {
-		is_max_value_exact = std::move(value_p);
+		is_max_value_exact = value_p;
 		__isset.is_max_value_exact = true;
 	}
 	void __set_is_min_value_exact(bool value_p) {
-		is_min_value_exact = std::move(value_p);
+		is_min_value_exact = value_p;
 		__isset.is_min_value_exact = true;
 	}
 	void __set_nan_count(int64_t value_p) {
-		nan_count = std::move(value_p);
+		nan_count = value_p;
 		__isset.nan_count = true;
 	}
 };
@@ -536,35 +675,35 @@ struct PageEncodingStats {
 	Encoding::type encoding {};
 	int32_t count {};
 	void __set_page_type(PageType::type value_p) {
-		page_type = std::move(value_p);
+		page_type = value_p;
 	}
 	void __set_encoding(Encoding::type value_p) {
-		encoding = std::move(value_p);
+		encoding = value_p;
 	}
 	void __set_count(int32_t value_p) {
-		count = std::move(value_p);
+		count = value_p;
 	}
 };
 
 struct SizeStatistics {
 	int64_t unencoded_byte_array_data_bytes {};
-	duckdb::vector<int64_t> repetition_level_histogram;
-	duckdb::vector<int64_t> definition_level_histogram;
+	ArenaSpan<int64_t> repetition_level_histogram {};
+	ArenaSpan<int64_t> definition_level_histogram {};
 	struct Isset {
 		bool unencoded_byte_array_data_bytes = false;
 		bool repetition_level_histogram = false;
 		bool definition_level_histogram = false;
 	} __isset;
 	void __set_unencoded_byte_array_data_bytes(int64_t value_p) {
-		unencoded_byte_array_data_bytes = std::move(value_p);
+		unencoded_byte_array_data_bytes = value_p;
 		__isset.unencoded_byte_array_data_bytes = true;
 	}
-	void __set_repetition_level_histogram(duckdb::vector<int64_t> value_p) {
-		repetition_level_histogram = std::move(value_p);
+	void __set_repetition_level_histogram(ArenaSpan<int64_t> value_p) {
+		repetition_level_histogram = value_p;
 		__isset.repetition_level_histogram = true;
 	}
-	void __set_definition_level_histogram(duckdb::vector<int64_t> value_p) {
-		definition_level_histogram = std::move(value_p);
+	void __set_definition_level_histogram(ArenaSpan<int64_t> value_p) {
+		definition_level_histogram = value_p;
 		__isset.definition_level_histogram = true;
 	}
 };
@@ -585,66 +724,66 @@ struct BoundingBox {
 		bool mmax = false;
 	} __isset;
 	void __set_xmin(double value_p) {
-		xmin = std::move(value_p);
+		xmin = value_p;
 	}
 	void __set_xmax(double value_p) {
-		xmax = std::move(value_p);
+		xmax = value_p;
 	}
 	void __set_ymin(double value_p) {
-		ymin = std::move(value_p);
+		ymin = value_p;
 	}
 	void __set_ymax(double value_p) {
-		ymax = std::move(value_p);
+		ymax = value_p;
 	}
 	void __set_zmin(double value_p) {
-		zmin = std::move(value_p);
+		zmin = value_p;
 		__isset.zmin = true;
 	}
 	void __set_zmax(double value_p) {
-		zmax = std::move(value_p);
+		zmax = value_p;
 		__isset.zmax = true;
 	}
 	void __set_mmin(double value_p) {
-		mmin = std::move(value_p);
+		mmin = value_p;
 		__isset.mmin = true;
 	}
 	void __set_mmax(double value_p) {
-		mmax = std::move(value_p);
+		mmax = value_p;
 		__isset.mmax = true;
 	}
 };
 
 struct GeospatialStatistics {
 	BoundingBox bbox;
-	duckdb::vector<int32_t> geospatial_types;
+	ArenaSpan<int32_t> geospatial_types {};
 	struct Isset {
 		bool bbox = false;
 		bool geospatial_types = false;
 	} __isset;
 	void __set_bbox(BoundingBox value_p) {
-		bbox = std::move(value_p);
+		bbox = value_p;
 		__isset.bbox = true;
 	}
-	void __set_geospatial_types(duckdb::vector<int32_t> value_p) {
-		geospatial_types = std::move(value_p);
+	void __set_geospatial_types(ArenaSpan<int32_t> value_p) {
+		geospatial_types = value_p;
 		__isset.geospatial_types = true;
 	}
 };
 
 struct ColumnMetaData {
 	Type::type type {};
-	duckdb::vector<Encoding::type> encodings;
-	duckdb::vector<std::string> path_in_schema;
+	ArenaSpan<Encoding::type> encodings {};
+	ArenaSpan<std::string_view> path_in_schema {};
 	CompressionCodec::type codec {};
 	int64_t num_values {};
 	int64_t total_uncompressed_size {};
 	int64_t total_compressed_size {};
-	duckdb::vector<KeyValue> key_value_metadata;
+	ArenaSpan<KeyValue> key_value_metadata {};
 	int64_t data_page_offset {};
 	int64_t index_page_offset {};
 	int64_t dictionary_page_offset {};
 	Statistics statistics;
-	duckdb::vector<PageEncodingStats> encoding_stats;
+	ArenaSpan<PageEncodingStats> encoding_stats {};
 	int64_t bloom_filter_offset {};
 	int32_t bloom_filter_length {};
 	SizeStatistics size_statistics;
@@ -661,63 +800,63 @@ struct ColumnMetaData {
 		bool geospatial_statistics = false;
 	} __isset;
 	void __set_type(Type::type value_p) {
-		type = std::move(value_p);
+		type = value_p;
 	}
-	void __set_encodings(duckdb::vector<Encoding::type> value_p) {
-		encodings = std::move(value_p);
+	void __set_encodings(ArenaSpan<Encoding::type> value_p) {
+		encodings = value_p;
 	}
-	void __set_path_in_schema(duckdb::vector<std::string> value_p) {
-		path_in_schema = std::move(value_p);
+	void __set_path_in_schema(ArenaSpan<std::string_view> value_p) {
+		path_in_schema = value_p;
 	}
 	void __set_codec(CompressionCodec::type value_p) {
-		codec = std::move(value_p);
+		codec = value_p;
 	}
 	void __set_num_values(int64_t value_p) {
-		num_values = std::move(value_p);
+		num_values = value_p;
 	}
 	void __set_total_uncompressed_size(int64_t value_p) {
-		total_uncompressed_size = std::move(value_p);
+		total_uncompressed_size = value_p;
 	}
 	void __set_total_compressed_size(int64_t value_p) {
-		total_compressed_size = std::move(value_p);
+		total_compressed_size = value_p;
 	}
-	void __set_key_value_metadata(duckdb::vector<KeyValue> value_p) {
-		key_value_metadata = std::move(value_p);
+	void __set_key_value_metadata(ArenaSpan<KeyValue> value_p) {
+		key_value_metadata = value_p;
 		__isset.key_value_metadata = true;
 	}
 	void __set_data_page_offset(int64_t value_p) {
-		data_page_offset = std::move(value_p);
+		data_page_offset = value_p;
 	}
 	void __set_index_page_offset(int64_t value_p) {
-		index_page_offset = std::move(value_p);
+		index_page_offset = value_p;
 		__isset.index_page_offset = true;
 	}
 	void __set_dictionary_page_offset(int64_t value_p) {
-		dictionary_page_offset = std::move(value_p);
+		dictionary_page_offset = value_p;
 		__isset.dictionary_page_offset = true;
 	}
 	void __set_statistics(Statistics value_p) {
-		statistics = std::move(value_p);
+		statistics = value_p;
 		__isset.statistics = true;
 	}
-	void __set_encoding_stats(duckdb::vector<PageEncodingStats> value_p) {
-		encoding_stats = std::move(value_p);
+	void __set_encoding_stats(ArenaSpan<PageEncodingStats> value_p) {
+		encoding_stats = value_p;
 		__isset.encoding_stats = true;
 	}
 	void __set_bloom_filter_offset(int64_t value_p) {
-		bloom_filter_offset = std::move(value_p);
+		bloom_filter_offset = value_p;
 		__isset.bloom_filter_offset = true;
 	}
 	void __set_bloom_filter_length(int32_t value_p) {
-		bloom_filter_length = std::move(value_p);
+		bloom_filter_length = value_p;
 		__isset.bloom_filter_length = true;
 	}
 	void __set_size_statistics(SizeStatistics value_p) {
-		size_statistics = std::move(value_p);
+		size_statistics = value_p;
 		__isset.size_statistics = true;
 	}
 	void __set_geospatial_statistics(GeospatialStatistics value_p) {
-		geospatial_statistics = std::move(value_p);
+		geospatial_statistics = value_p;
 		__isset.geospatial_statistics = true;
 	}
 };
@@ -726,16 +865,16 @@ struct EncryptionWithFooterKey {
 };
 
 struct EncryptionWithColumnKey {
-	duckdb::vector<std::string> path_in_schema;
-	std::string key_metadata;
+	ArenaSpan<std::string_view> path_in_schema {};
+	std::string_view key_metadata {};
 	struct Isset {
 		bool key_metadata = false;
 	} __isset;
-	void __set_path_in_schema(duckdb::vector<std::string> value_p) {
-		path_in_schema = std::move(value_p);
+	void __set_path_in_schema(ArenaSpan<std::string_view> value_p) {
+		path_in_schema = value_p;
 	}
-	void __set_key_metadata(std::string value_p) {
-		key_metadata = std::move(value_p);
+	void __set_key_metadata(std::string_view value_p) {
+		key_metadata = value_p;
 		__isset.key_metadata = true;
 	}
 };
@@ -748,17 +887,17 @@ struct ColumnCryptoMetaData {
 		bool ENCRYPTION_WITH_COLUMN_KEY = false;
 	} __isset;
 	void __set_ENCRYPTION_WITH_FOOTER_KEY(EncryptionWithFooterKey value_p) {
-		ENCRYPTION_WITH_FOOTER_KEY = std::move(value_p);
+		ENCRYPTION_WITH_FOOTER_KEY = value_p;
 		__isset.ENCRYPTION_WITH_FOOTER_KEY = true;
 	}
 	void __set_ENCRYPTION_WITH_COLUMN_KEY(EncryptionWithColumnKey value_p) {
-		ENCRYPTION_WITH_COLUMN_KEY = std::move(value_p);
+		ENCRYPTION_WITH_COLUMN_KEY = value_p;
 		__isset.ENCRYPTION_WITH_COLUMN_KEY = true;
 	}
 };
 
 struct ColumnChunk {
-	std::string file_path;
+	std::string_view file_path {};
 	int64_t file_offset = 0;
 	ColumnMetaData meta_data;
 	int64_t offset_index_offset {};
@@ -766,7 +905,7 @@ struct ColumnChunk {
 	int64_t column_index_offset {};
 	int32_t column_index_length {};
 	ColumnCryptoMetaData crypto_metadata;
-	std::string encrypted_column_metadata;
+	std::string_view encrypted_column_metadata {};
 	struct Isset {
 		bool file_path = false;
 		bool meta_data = false;
@@ -777,39 +916,39 @@ struct ColumnChunk {
 		bool crypto_metadata = false;
 		bool encrypted_column_metadata = false;
 	} __isset;
-	void __set_file_path(std::string value_p) {
-		file_path = std::move(value_p);
+	void __set_file_path(std::string_view value_p) {
+		file_path = value_p;
 		__isset.file_path = true;
 	}
 	void __set_file_offset(int64_t value_p) {
-		file_offset = std::move(value_p);
+		file_offset = value_p;
 	}
 	void __set_meta_data(ColumnMetaData value_p) {
-		meta_data = std::move(value_p);
+		meta_data = value_p;
 		__isset.meta_data = true;
 	}
 	void __set_offset_index_offset(int64_t value_p) {
-		offset_index_offset = std::move(value_p);
+		offset_index_offset = value_p;
 		__isset.offset_index_offset = true;
 	}
 	void __set_offset_index_length(int32_t value_p) {
-		offset_index_length = std::move(value_p);
+		offset_index_length = value_p;
 		__isset.offset_index_length = true;
 	}
 	void __set_column_index_offset(int64_t value_p) {
-		column_index_offset = std::move(value_p);
+		column_index_offset = value_p;
 		__isset.column_index_offset = true;
 	}
 	void __set_column_index_length(int32_t value_p) {
-		column_index_length = std::move(value_p);
+		column_index_length = value_p;
 		__isset.column_index_length = true;
 	}
 	void __set_crypto_metadata(ColumnCryptoMetaData value_p) {
-		crypto_metadata = std::move(value_p);
+		crypto_metadata = value_p;
 		__isset.crypto_metadata = true;
 	}
-	void __set_encrypted_column_metadata(std::string value_p) {
-		encrypted_column_metadata = std::move(value_p);
+	void __set_encrypted_column_metadata(std::string_view value_p) {
+		encrypted_column_metadata = value_p;
 		__isset.encrypted_column_metadata = true;
 	}
 };
@@ -819,21 +958,21 @@ struct SortingColumn {
 	bool descending {};
 	bool nulls_first {};
 	void __set_column_idx(int32_t value_p) {
-		column_idx = std::move(value_p);
+		column_idx = value_p;
 	}
 	void __set_descending(bool value_p) {
-		descending = std::move(value_p);
+		descending = value_p;
 	}
 	void __set_nulls_first(bool value_p) {
-		nulls_first = std::move(value_p);
+		nulls_first = value_p;
 	}
 };
 
 struct RowGroup {
-	duckdb::vector<ColumnChunk> columns;
+	ArenaSpan<ColumnChunk> columns {};
 	int64_t total_byte_size {};
 	int64_t num_rows {};
-	duckdb::vector<SortingColumn> sorting_columns;
+	ArenaSpan<SortingColumn> sorting_columns {};
 	int64_t file_offset {};
 	int64_t total_compressed_size {};
 	int16_t ordinal {};
@@ -843,29 +982,29 @@ struct RowGroup {
 		bool total_compressed_size = false;
 		bool ordinal = false;
 	} __isset;
-	void __set_columns(duckdb::vector<ColumnChunk> value_p) {
-		columns = std::move(value_p);
+	void __set_columns(ArenaSpan<ColumnChunk> value_p) {
+		columns = value_p;
 	}
 	void __set_total_byte_size(int64_t value_p) {
-		total_byte_size = std::move(value_p);
+		total_byte_size = value_p;
 	}
 	void __set_num_rows(int64_t value_p) {
-		num_rows = std::move(value_p);
+		num_rows = value_p;
 	}
-	void __set_sorting_columns(duckdb::vector<SortingColumn> value_p) {
-		sorting_columns = std::move(value_p);
+	void __set_sorting_columns(ArenaSpan<SortingColumn> value_p) {
+		sorting_columns = value_p;
 		__isset.sorting_columns = true;
 	}
 	void __set_file_offset(int64_t value_p) {
-		file_offset = std::move(value_p);
+		file_offset = value_p;
 		__isset.file_offset = true;
 	}
 	void __set_total_compressed_size(int64_t value_p) {
-		total_compressed_size = std::move(value_p);
+		total_compressed_size = value_p;
 		__isset.total_compressed_size = true;
 	}
 	void __set_ordinal(int16_t value_p) {
-		ordinal = std::move(value_p);
+		ordinal = value_p;
 		__isset.ordinal = true;
 	}
 };
@@ -879,53 +1018,53 @@ struct ColumnOrder {
 		bool TYPE_ORDER = false;
 	} __isset;
 	void __set_TYPE_ORDER(TypeDefinedOrder value_p) {
-		TYPE_ORDER = std::move(value_p);
+		TYPE_ORDER = value_p;
 		__isset.TYPE_ORDER = true;
 	}
 };
 
 struct AesGcmV1 {
-	std::string aad_prefix;
-	std::string aad_file_unique;
+	std::string_view aad_prefix {};
+	std::string_view aad_file_unique {};
 	bool supply_aad_prefix {};
 	struct Isset {
 		bool aad_prefix = false;
 		bool aad_file_unique = false;
 		bool supply_aad_prefix = false;
 	} __isset;
-	void __set_aad_prefix(std::string value_p) {
-		aad_prefix = std::move(value_p);
+	void __set_aad_prefix(std::string_view value_p) {
+		aad_prefix = value_p;
 		__isset.aad_prefix = true;
 	}
-	void __set_aad_file_unique(std::string value_p) {
-		aad_file_unique = std::move(value_p);
+	void __set_aad_file_unique(std::string_view value_p) {
+		aad_file_unique = value_p;
 		__isset.aad_file_unique = true;
 	}
 	void __set_supply_aad_prefix(bool value_p) {
-		supply_aad_prefix = std::move(value_p);
+		supply_aad_prefix = value_p;
 		__isset.supply_aad_prefix = true;
 	}
 };
 
 struct AesGcmCtrV1 {
-	std::string aad_prefix;
-	std::string aad_file_unique;
+	std::string_view aad_prefix {};
+	std::string_view aad_file_unique {};
 	bool supply_aad_prefix {};
 	struct Isset {
 		bool aad_prefix = false;
 		bool aad_file_unique = false;
 		bool supply_aad_prefix = false;
 	} __isset;
-	void __set_aad_prefix(std::string value_p) {
-		aad_prefix = std::move(value_p);
+	void __set_aad_prefix(std::string_view value_p) {
+		aad_prefix = value_p;
 		__isset.aad_prefix = true;
 	}
-	void __set_aad_file_unique(std::string value_p) {
-		aad_file_unique = std::move(value_p);
+	void __set_aad_file_unique(std::string_view value_p) {
+		aad_file_unique = value_p;
 		__isset.aad_file_unique = true;
 	}
 	void __set_supply_aad_prefix(bool value_p) {
-		supply_aad_prefix = std::move(value_p);
+		supply_aad_prefix = value_p;
 		__isset.supply_aad_prefix = true;
 	}
 };
@@ -938,25 +1077,25 @@ struct EncryptionAlgorithm {
 		bool AES_GCM_CTR_V1 = false;
 	} __isset;
 	void __set_AES_GCM_V1(AesGcmV1 value_p) {
-		AES_GCM_V1 = std::move(value_p);
+		AES_GCM_V1 = value_p;
 		__isset.AES_GCM_V1 = true;
 	}
 	void __set_AES_GCM_CTR_V1(AesGcmCtrV1 value_p) {
-		AES_GCM_CTR_V1 = std::move(value_p);
+		AES_GCM_CTR_V1 = value_p;
 		__isset.AES_GCM_CTR_V1 = true;
 	}
 };
 
 struct FileMetaData {
 	int32_t version {};
-	duckdb::vector<SchemaElement> schema;
+	ArenaSpan<SchemaElement> schema {};
 	int64_t num_rows {};
-	duckdb::vector<RowGroup> row_groups;
-	duckdb::vector<KeyValue> key_value_metadata;
-	std::string created_by;
-	duckdb::vector<ColumnOrder> column_orders;
+	ArenaSpan<RowGroup> row_groups {};
+	ArenaSpan<KeyValue> key_value_metadata {};
+	std::string_view created_by {};
+	ArenaSpan<ColumnOrder> column_orders {};
 	EncryptionAlgorithm encryption_algorithm;
-	std::string footer_signing_key_metadata;
+	std::string_view footer_signing_key_metadata {};
 	struct Isset {
 		bool key_value_metadata = false;
 		bool created_by = false;
@@ -965,50 +1104,50 @@ struct FileMetaData {
 		bool footer_signing_key_metadata = false;
 	} __isset;
 	void __set_version(int32_t value_p) {
-		version = std::move(value_p);
+		version = value_p;
 	}
-	void __set_schema(duckdb::vector<SchemaElement> value_p) {
-		schema = std::move(value_p);
+	void __set_schema(ArenaSpan<SchemaElement> value_p) {
+		schema = value_p;
 	}
 	void __set_num_rows(int64_t value_p) {
-		num_rows = std::move(value_p);
+		num_rows = value_p;
 	}
-	void __set_row_groups(duckdb::vector<RowGroup> value_p) {
-		row_groups = std::move(value_p);
+	void __set_row_groups(ArenaSpan<RowGroup> value_p) {
+		row_groups = value_p;
 	}
-	void __set_key_value_metadata(duckdb::vector<KeyValue> value_p) {
-		key_value_metadata = std::move(value_p);
+	void __set_key_value_metadata(ArenaSpan<KeyValue> value_p) {
+		key_value_metadata = value_p;
 		__isset.key_value_metadata = true;
 	}
-	void __set_created_by(std::string value_p) {
-		created_by = std::move(value_p);
+	void __set_created_by(std::string_view value_p) {
+		created_by = value_p;
 		__isset.created_by = true;
 	}
-	void __set_column_orders(duckdb::vector<ColumnOrder> value_p) {
-		column_orders = std::move(value_p);
+	void __set_column_orders(ArenaSpan<ColumnOrder> value_p) {
+		column_orders = value_p;
 		__isset.column_orders = true;
 	}
 	void __set_encryption_algorithm(EncryptionAlgorithm value_p) {
-		encryption_algorithm = std::move(value_p);
+		encryption_algorithm = value_p;
 		__isset.encryption_algorithm = true;
 	}
-	void __set_footer_signing_key_metadata(std::string value_p) {
-		footer_signing_key_metadata = std::move(value_p);
+	void __set_footer_signing_key_metadata(std::string_view value_p) {
+		footer_signing_key_metadata = value_p;
 		__isset.footer_signing_key_metadata = true;
 	}
 };
 
 struct FileCryptoMetaData {
 	EncryptionAlgorithm encryption_algorithm;
-	std::string key_metadata;
+	std::string_view key_metadata {};
 	struct Isset {
 		bool key_metadata = false;
 	} __isset;
 	void __set_encryption_algorithm(EncryptionAlgorithm value_p) {
-		encryption_algorithm = std::move(value_p);
+		encryption_algorithm = value_p;
 	}
-	void __set_key_metadata(std::string value_p) {
-		key_metadata = std::move(value_p);
+	void __set_key_metadata(std::string_view value_p) {
+		key_metadata = value_p;
 		__isset.key_metadata = true;
 	}
 };
@@ -1023,19 +1162,19 @@ struct DataPageHeader {
 		bool statistics = false;
 	} __isset;
 	void __set_num_values(int32_t value_p) {
-		num_values = std::move(value_p);
+		num_values = value_p;
 	}
 	void __set_encoding(Encoding::type value_p) {
-		encoding = std::move(value_p);
+		encoding = value_p;
 	}
 	void __set_definition_level_encoding(Encoding::type value_p) {
-		definition_level_encoding = std::move(value_p);
+		definition_level_encoding = value_p;
 	}
 	void __set_repetition_level_encoding(Encoding::type value_p) {
-		repetition_level_encoding = std::move(value_p);
+		repetition_level_encoding = value_p;
 	}
 	void __set_statistics(Statistics value_p) {
-		statistics = std::move(value_p);
+		statistics = value_p;
 		__isset.statistics = true;
 	}
 };
@@ -1051,13 +1190,13 @@ struct DictionaryPageHeader {
 		bool is_sorted = false;
 	} __isset;
 	void __set_num_values(int32_t value_p) {
-		num_values = std::move(value_p);
+		num_values = value_p;
 	}
 	void __set_encoding(Encoding::type value_p) {
-		encoding = std::move(value_p);
+		encoding = value_p;
 	}
 	void __set_is_sorted(bool value_p) {
-		is_sorted = std::move(value_p);
+		is_sorted = value_p;
 		__isset.is_sorted = true;
 	}
 };
@@ -1076,29 +1215,29 @@ struct DataPageHeaderV2 {
 		bool statistics = false;
 	} __isset;
 	void __set_num_values(int32_t value_p) {
-		num_values = std::move(value_p);
+		num_values = value_p;
 	}
 	void __set_num_nulls(int32_t value_p) {
-		num_nulls = std::move(value_p);
+		num_nulls = value_p;
 	}
 	void __set_num_rows(int32_t value_p) {
-		num_rows = std::move(value_p);
+		num_rows = value_p;
 	}
 	void __set_encoding(Encoding::type value_p) {
-		encoding = std::move(value_p);
+		encoding = value_p;
 	}
 	void __set_definition_levels_byte_length(int32_t value_p) {
-		definition_levels_byte_length = std::move(value_p);
+		definition_levels_byte_length = value_p;
 	}
 	void __set_repetition_levels_byte_length(int32_t value_p) {
-		repetition_levels_byte_length = std::move(value_p);
+		repetition_levels_byte_length = value_p;
 	}
 	void __set_is_compressed(bool value_p) {
-		is_compressed = std::move(value_p);
+		is_compressed = value_p;
 		__isset.is_compressed = true;
 	}
 	void __set_statistics(Statistics value_p) {
-		statistics = std::move(value_p);
+		statistics = value_p;
 		__isset.statistics = true;
 	}
 };
@@ -1120,32 +1259,32 @@ struct PageHeader {
 		bool data_page_header_v2 = false;
 	} __isset;
 	void __set_type(PageType::type value_p) {
-		type = std::move(value_p);
+		type = value_p;
 	}
 	void __set_uncompressed_page_size(int32_t value_p) {
-		uncompressed_page_size = std::move(value_p);
+		uncompressed_page_size = value_p;
 	}
 	void __set_compressed_page_size(int32_t value_p) {
-		compressed_page_size = std::move(value_p);
+		compressed_page_size = value_p;
 	}
 	void __set_crc(int32_t value_p) {
-		crc = std::move(value_p);
+		crc = value_p;
 		__isset.crc = true;
 	}
 	void __set_data_page_header(DataPageHeader value_p) {
-		data_page_header = std::move(value_p);
+		data_page_header = value_p;
 		__isset.data_page_header = true;
 	}
 	void __set_index_page_header(IndexPageHeader value_p) {
-		index_page_header = std::move(value_p);
+		index_page_header = value_p;
 		__isset.index_page_header = true;
 	}
 	void __set_dictionary_page_header(DictionaryPageHeader value_p) {
-		dictionary_page_header = std::move(value_p);
+		dictionary_page_header = value_p;
 		__isset.dictionary_page_header = true;
 	}
 	void __set_data_page_header_v2(DataPageHeaderV2 value_p) {
-		data_page_header_v2 = std::move(value_p);
+		data_page_header_v2 = value_p;
 		__isset.data_page_header_v2 = true;
 	}
 };
@@ -1159,7 +1298,7 @@ struct BloomFilterAlgorithm {
 		bool BLOCK = false;
 	} __isset;
 	void __set_BLOCK(SplitBlockAlgorithm value_p) {
-		BLOCK = std::move(value_p);
+		BLOCK = value_p;
 		__isset.BLOCK = true;
 	}
 };
@@ -1173,7 +1312,7 @@ struct BloomFilterHash {
 		bool XXHASH = false;
 	} __isset;
 	void __set_XXHASH(XxHash value_p) {
-		XXHASH = std::move(value_p);
+		XXHASH = value_p;
 		__isset.XXHASH = true;
 	}
 };
@@ -1187,7 +1326,7 @@ struct BloomFilterCompression {
 		bool UNCOMPRESSED = false;
 	} __isset;
 	void __set_UNCOMPRESSED(Uncompressed value_p) {
-		UNCOMPRESSED = std::move(value_p);
+		UNCOMPRESSED = value_p;
 		__isset.UNCOMPRESSED = true;
 	}
 };
@@ -1198,73 +1337,238 @@ struct BloomFilterHeader {
 	BloomFilterHash hash;
 	BloomFilterCompression compression;
 	void __set_numBytes(int32_t value_p) {
-		numBytes = std::move(value_p);
+		numBytes = value_p;
 	}
 	void __set_algorithm(BloomFilterAlgorithm value_p) {
-		algorithm = std::move(value_p);
+		algorithm = value_p;
 	}
 	void __set_hash(BloomFilterHash value_p) {
-		hash = std::move(value_p);
+		hash = value_p;
 	}
 	void __set_compression(BloomFilterCompression value_p) {
-		compression = std::move(value_p);
+		compression = value_p;
 	}
 };
 
 void ThriftWrite(ThriftCompactWriter &writer, const StringType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, StringType &value);
+void ThriftPrint(std::ostream &out, const StringType &value);
+std::ostream &operator<<(std::ostream &out, const StringType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const MapType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MapType &value);
+void ThriftPrint(std::ostream &out, const MapType &value);
+std::ostream &operator<<(std::ostream &out, const MapType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const ListType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ListType &value);
+void ThriftPrint(std::ostream &out, const ListType &value);
+std::ostream &operator<<(std::ostream &out, const ListType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const EnumType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EnumType &value);
+void ThriftPrint(std::ostream &out, const EnumType &value);
+std::ostream &operator<<(std::ostream &out, const EnumType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const DecimalType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DecimalType &value);
+void ThriftPrint(std::ostream &out, const DecimalType &value);
+std::ostream &operator<<(std::ostream &out, const DecimalType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const DateType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DateType &value);
+void ThriftPrint(std::ostream &out, const DateType &value);
+std::ostream &operator<<(std::ostream &out, const DateType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const MilliSeconds &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MilliSeconds &value);
+void ThriftPrint(std::ostream &out, const MilliSeconds &value);
+std::ostream &operator<<(std::ostream &out, const MilliSeconds &value);
 void ThriftWrite(ThriftCompactWriter &writer, const MicroSeconds &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, MicroSeconds &value);
+void ThriftPrint(std::ostream &out, const MicroSeconds &value);
+std::ostream &operator<<(std::ostream &out, const MicroSeconds &value);
 void ThriftWrite(ThriftCompactWriter &writer, const NanoSeconds &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, NanoSeconds &value);
+void ThriftPrint(std::ostream &out, const NanoSeconds &value);
+std::ostream &operator<<(std::ostream &out, const NanoSeconds &value);
 void ThriftWrite(ThriftCompactWriter &writer, const TimeUnit &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimeUnit &value);
+void ThriftPrint(std::ostream &out, const TimeUnit &value);
+std::ostream &operator<<(std::ostream &out, const TimeUnit &value);
 void ThriftWrite(ThriftCompactWriter &writer, const TimeType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimeType &value);
+void ThriftPrint(std::ostream &out, const TimeType &value);
+std::ostream &operator<<(std::ostream &out, const TimeType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const TimestampType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TimestampType &value);
+void ThriftPrint(std::ostream &out, const TimestampType &value);
+std::ostream &operator<<(std::ostream &out, const TimestampType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const IntType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, IntType &value);
+void ThriftPrint(std::ostream &out, const IntType &value);
+std::ostream &operator<<(std::ostream &out, const IntType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const NullType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, NullType &value);
+void ThriftPrint(std::ostream &out, const NullType &value);
+std::ostream &operator<<(std::ostream &out, const NullType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const JsonType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, JsonType &value);
+void ThriftPrint(std::ostream &out, const JsonType &value);
+std::ostream &operator<<(std::ostream &out, const JsonType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const BsonType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BsonType &value);
+void ThriftPrint(std::ostream &out, const BsonType &value);
+std::ostream &operator<<(std::ostream &out, const BsonType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const UUIDType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, UUIDType &value);
+void ThriftPrint(std::ostream &out, const UUIDType &value);
+std::ostream &operator<<(std::ostream &out, const UUIDType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const Float16Type &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Float16Type &value);
+void ThriftPrint(std::ostream &out, const Float16Type &value);
+std::ostream &operator<<(std::ostream &out, const Float16Type &value);
 void ThriftWrite(ThriftCompactWriter &writer, const VariantType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, VariantType &value);
+void ThriftPrint(std::ostream &out, const VariantType &value);
+std::ostream &operator<<(std::ostream &out, const VariantType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const GeometryType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeometryType &value);
+void ThriftPrint(std::ostream &out, const GeometryType &value);
+std::ostream &operator<<(std::ostream &out, const GeometryType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const GeographyType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeographyType &value);
+void ThriftPrint(std::ostream &out, const GeographyType &value);
+std::ostream &operator<<(std::ostream &out, const GeographyType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const LogicalType &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, LogicalType &value);
+void ThriftPrint(std::ostream &out, const LogicalType &value);
+std::ostream &operator<<(std::ostream &out, const LogicalType &value);
 void ThriftWrite(ThriftCompactWriter &writer, const SchemaElement &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SchemaElement &value);
+void ThriftPrint(std::ostream &out, const SchemaElement &value);
+std::ostream &operator<<(std::ostream &out, const SchemaElement &value);
 void ThriftWrite(ThriftCompactWriter &writer, const KeyValue &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, KeyValue &value);
+void ThriftPrint(std::ostream &out, const KeyValue &value);
+std::ostream &operator<<(std::ostream &out, const KeyValue &value);
 void ThriftWrite(ThriftCompactWriter &writer, const Statistics &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Statistics &value);
+void ThriftPrint(std::ostream &out, const Statistics &value);
+std::ostream &operator<<(std::ostream &out, const Statistics &value);
 void ThriftWrite(ThriftCompactWriter &writer, const PageEncodingStats &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageEncodingStats &value);
+void ThriftPrint(std::ostream &out, const PageEncodingStats &value);
+std::ostream &operator<<(std::ostream &out, const PageEncodingStats &value);
 void ThriftWrite(ThriftCompactWriter &writer, const SizeStatistics &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SizeStatistics &value);
+void ThriftPrint(std::ostream &out, const SizeStatistics &value);
+std::ostream &operator<<(std::ostream &out, const SizeStatistics &value);
 void ThriftWrite(ThriftCompactWriter &writer, const BoundingBox &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BoundingBox &value);
+void ThriftPrint(std::ostream &out, const BoundingBox &value);
+std::ostream &operator<<(std::ostream &out, const BoundingBox &value);
 void ThriftWrite(ThriftCompactWriter &writer, const GeospatialStatistics &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, GeospatialStatistics &value);
+void ThriftPrint(std::ostream &out, const GeospatialStatistics &value);
+std::ostream &operator<<(std::ostream &out, const GeospatialStatistics &value);
 void ThriftWrite(ThriftCompactWriter &writer, const ColumnMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnMetaData &value);
+void ThriftPrint(std::ostream &out, const ColumnMetaData &value);
+std::ostream &operator<<(std::ostream &out, const ColumnMetaData &value);
 void ThriftWrite(ThriftCompactWriter &writer, const EncryptionWithFooterKey &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionWithFooterKey &value);
+void ThriftPrint(std::ostream &out, const EncryptionWithFooterKey &value);
+std::ostream &operator<<(std::ostream &out, const EncryptionWithFooterKey &value);
 void ThriftWrite(ThriftCompactWriter &writer, const EncryptionWithColumnKey &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionWithColumnKey &value);
+void ThriftPrint(std::ostream &out, const EncryptionWithColumnKey &value);
+std::ostream &operator<<(std::ostream &out, const EncryptionWithColumnKey &value);
 void ThriftWrite(ThriftCompactWriter &writer, const ColumnCryptoMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnCryptoMetaData &value);
+void ThriftPrint(std::ostream &out, const ColumnCryptoMetaData &value);
+std::ostream &operator<<(std::ostream &out, const ColumnCryptoMetaData &value);
 void ThriftWrite(ThriftCompactWriter &writer, const ColumnChunk &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnChunk &value);
+void ThriftPrint(std::ostream &out, const ColumnChunk &value);
+std::ostream &operator<<(std::ostream &out, const ColumnChunk &value);
 void ThriftWrite(ThriftCompactWriter &writer, const SortingColumn &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SortingColumn &value);
+void ThriftPrint(std::ostream &out, const SortingColumn &value);
+std::ostream &operator<<(std::ostream &out, const SortingColumn &value);
 void ThriftWrite(ThriftCompactWriter &writer, const RowGroup &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, RowGroup &value);
+void ThriftPrint(std::ostream &out, const RowGroup &value);
+std::ostream &operator<<(std::ostream &out, const RowGroup &value);
 void ThriftWrite(ThriftCompactWriter &writer, const TypeDefinedOrder &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, TypeDefinedOrder &value);
+void ThriftPrint(std::ostream &out, const TypeDefinedOrder &value);
+std::ostream &operator<<(std::ostream &out, const TypeDefinedOrder &value);
 void ThriftWrite(ThriftCompactWriter &writer, const ColumnOrder &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, ColumnOrder &value);
+void ThriftPrint(std::ostream &out, const ColumnOrder &value);
+std::ostream &operator<<(std::ostream &out, const ColumnOrder &value);
 void ThriftWrite(ThriftCompactWriter &writer, const AesGcmV1 &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, AesGcmV1 &value);
+void ThriftPrint(std::ostream &out, const AesGcmV1 &value);
+std::ostream &operator<<(std::ostream &out, const AesGcmV1 &value);
 void ThriftWrite(ThriftCompactWriter &writer, const AesGcmCtrV1 &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, AesGcmCtrV1 &value);
+void ThriftPrint(std::ostream &out, const AesGcmCtrV1 &value);
+std::ostream &operator<<(std::ostream &out, const AesGcmCtrV1 &value);
 void ThriftWrite(ThriftCompactWriter &writer, const EncryptionAlgorithm &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, EncryptionAlgorithm &value);
+void ThriftPrint(std::ostream &out, const EncryptionAlgorithm &value);
+std::ostream &operator<<(std::ostream &out, const EncryptionAlgorithm &value);
 void ThriftWrite(ThriftCompactWriter &writer, const FileMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, FileMetaData &value);
+void ThriftPrint(std::ostream &out, const FileMetaData &value);
+std::ostream &operator<<(std::ostream &out, const FileMetaData &value);
 void ThriftWrite(ThriftCompactWriter &writer, const FileCryptoMetaData &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, FileCryptoMetaData &value);
+void ThriftPrint(std::ostream &out, const FileCryptoMetaData &value);
+std::ostream &operator<<(std::ostream &out, const FileCryptoMetaData &value);
 void ThriftWrite(ThriftCompactWriter &writer, const DataPageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DataPageHeader &value);
+void ThriftPrint(std::ostream &out, const DataPageHeader &value);
+std::ostream &operator<<(std::ostream &out, const DataPageHeader &value);
 void ThriftWrite(ThriftCompactWriter &writer, const IndexPageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, IndexPageHeader &value);
+void ThriftPrint(std::ostream &out, const IndexPageHeader &value);
+std::ostream &operator<<(std::ostream &out, const IndexPageHeader &value);
 void ThriftWrite(ThriftCompactWriter &writer, const DictionaryPageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DictionaryPageHeader &value);
+void ThriftPrint(std::ostream &out, const DictionaryPageHeader &value);
+std::ostream &operator<<(std::ostream &out, const DictionaryPageHeader &value);
 void ThriftWrite(ThriftCompactWriter &writer, const DataPageHeaderV2 &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, DataPageHeaderV2 &value);
+void ThriftPrint(std::ostream &out, const DataPageHeaderV2 &value);
+std::ostream &operator<<(std::ostream &out, const DataPageHeaderV2 &value);
 void ThriftWrite(ThriftCompactWriter &writer, const PageHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, PageHeader &value);
+void ThriftPrint(std::ostream &out, const PageHeader &value);
+std::ostream &operator<<(std::ostream &out, const PageHeader &value);
 void ThriftWrite(ThriftCompactWriter &writer, const SplitBlockAlgorithm &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, SplitBlockAlgorithm &value);
+void ThriftPrint(std::ostream &out, const SplitBlockAlgorithm &value);
+std::ostream &operator<<(std::ostream &out, const SplitBlockAlgorithm &value);
 void ThriftWrite(ThriftCompactWriter &writer, const BloomFilterAlgorithm &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterAlgorithm &value);
+void ThriftPrint(std::ostream &out, const BloomFilterAlgorithm &value);
+std::ostream &operator<<(std::ostream &out, const BloomFilterAlgorithm &value);
 void ThriftWrite(ThriftCompactWriter &writer, const XxHash &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, XxHash &value);
+void ThriftPrint(std::ostream &out, const XxHash &value);
+std::ostream &operator<<(std::ostream &out, const XxHash &value);
 void ThriftWrite(ThriftCompactWriter &writer, const BloomFilterHash &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterHash &value);
+void ThriftPrint(std::ostream &out, const BloomFilterHash &value);
+std::ostream &operator<<(std::ostream &out, const BloomFilterHash &value);
 void ThriftWrite(ThriftCompactWriter &writer, const Uncompressed &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, Uncompressed &value);
+void ThriftPrint(std::ostream &out, const Uncompressed &value);
+std::ostream &operator<<(std::ostream &out, const Uncompressed &value);
 void ThriftWrite(ThriftCompactWriter &writer, const BloomFilterCompression &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterCompression &value);
+void ThriftPrint(std::ostream &out, const BloomFilterCompression &value);
+std::ostream &operator<<(std::ostream &out, const BloomFilterCompression &value);
 void ThriftWrite(ThriftCompactWriter &writer, const BloomFilterHeader &value);
+void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, BloomFilterHeader &value);
+void ThriftPrint(std::ostream &out, const BloomFilterHeader &value);
+std::ostream &operator<<(std::ostream &out, const BloomFilterHeader &value);
 
 } // namespace duckdb_parquet

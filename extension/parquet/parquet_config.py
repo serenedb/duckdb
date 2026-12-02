@@ -34,7 +34,6 @@ source_files += [
     os.path.sep.join(x.split('/'))
     for x in [
         'third_party/parquet/parquet_types.cpp',
-        'third_party/parquet/parquet_thrift_view.cpp',
         'third_party/snappy/snappy.cc',
         'third_party/snappy/snappy-sinksource.cc',
     ]

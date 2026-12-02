@@ -13,7 +13,7 @@
 #include <unordered_map>
 
 #include "parquet_types.h"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/encryption_functions.hpp"
@@ -157,18 +157,16 @@ public:
 	static uint32_t WriteData(WriteStream &out, const const_data_ptr_t buffer, const uint32_t buffer_size,
 	                          const string &key, const EncryptionUtil &encryption_util_p);
 	//! The unique file identifier of the algorithm a file is encrypted with
-	static std::string_view UniqueFileIdentifier(const duckdb_parquet_view::EncryptionAlgorithm &encryption_algorithm);
+	static std::string_view UniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm);
 
 public:
 	static void AddKey(ClientContext &context, const FunctionParameters &parameters);
 	static bool ValidKey(const std::string &key);
 
 public:
-	static int8_t GetModuleHeader(const duckdb_parquet_view::ColumnChunk &chunk, uint16_t page_ordinal);
-	static int8_t GetModule(const duckdb_parquet_view::ColumnChunk &chunk, PageType::type page_type,
-	                        uint16_t page_ordinal);
-	static int16_t GetFinalPageOrdinal(const duckdb_parquet_view::ColumnChunk &chunk, uint8_t module,
-	                                   uint16_t page_ordinal);
+	static int8_t GetModuleHeader(const duckdb_parquet::ColumnChunk &chunk, uint16_t page_ordinal);
+	static int8_t GetModule(const duckdb_parquet::ColumnChunk &chunk, PageType::type page_type, uint16_t page_ordinal);
+	static int16_t GetFinalPageOrdinal(const duckdb_parquet::ColumnChunk &chunk, uint8_t module, uint16_t page_ordinal);
 	static void GenerateAdditionalAuthenticatedData(Allocator &allocator, CryptoMetaData &aad_crypto_metadata);
 	static unique_ptr<ParquetAdditionalAuthenticatedData> GenerateFooterAAD(Allocator &allocator,
 	                                                                        const std::string &unique_file_identifier);

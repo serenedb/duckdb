@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 # Writes the parquet structs of parquet.thrift, read and written with Thrift's compact protocol without a Thrift
-# library:
-# - parquet_types.{h,cpp}: the enums, the structs a writer fills (strings and vectors it owns) and their writers;
-# - parquet_thrift_view.{hpp,cpp}: a view of each struct, its strings pointing into the bytes it was decoded from and
-#   its lists into an ArenaAllocator, its reader, and its printer, which prints as Thrift's printTo did.
+# library, into parquet_types.{h,cpp}: the enums, and each struct with its strings as views and its lists in an
+# ArenaAllocator, its reader, its writer, and its printer, which prints as Thrift's printTo did. A reader's strings
+# point into the bytes it decoded; a writer's into an arena it keeps.
 # `generate.py --check` reports the outputs that are stale.
 import os
 import re
@@ -76,18 +75,6 @@ def struct_order(structs):
     return order
 
 
-def owned_type(ftype, enums):
-    if ftype.startswith("list<"):
-        return f"duckdb::vector<{owned_type(ftype[5:-1], enums)}>"
-    if ftype in SCALAR:
-        return SCALAR[ftype]
-    if ftype in ("string", "binary"):
-        return "std::string"
-    if ftype in enums:
-        return f"{ftype}::type"
-    return ftype
-
-
 def view_type(ftype, enums):
     if ftype.startswith("list<"):
         return f"ArenaSpan<{view_type(ftype[5:-1], enums)}>"
@@ -96,7 +83,7 @@ def view_type(ftype, enums):
     if ftype in ("string", "binary"):
         return "std::string_view"
     if ftype in enums:
-        return f"duckdb_parquet::{ftype}::type"
+        return f"{ftype}::type"
     return ftype
 
 
@@ -151,33 +138,16 @@ def enum_definition(name, values):
 
 
 def enum_reader(name, values):
-    lines = [f"inline duckdb_parquet::{name}::type Read{name}(ThriftCompactReader &reader) {{",
+    lines = [f"inline {name}::type Read{name}(ThriftCompactReader &reader) {{",
              "\tconst auto value = reader.ReadI32();", "\tswitch (value) {"]
     for value in sorted({value for _, value in values}):
         lines.append(f"\tcase {value}:")
-    lines += [f"\t\treturn static_cast<duckdb_parquet::{name}::type>(value);", "\tdefault:",
+    lines += [f"\t\treturn static_cast<{name}::type>(value);", "\tdefault:",
               f'\t\tThriftCompactReader::ThrowEnum("{name}", value);', "\t}", "}"]
     return lines
 
 
-# --- owned structs and their writers -------------------------------------------------------------------------------
-
-
-def owned_struct(name, fields, enums, structs):
-    lines = [f"struct {name} {{"]
-    for field in fields:
-        init = initializer(name, field, structs, lambda t: t in SCALAR or t in enums)
-        lines.append(f"\t{owned_type(field['type'], enums)} {field['name']}{init};")
-    lines += isset_struct(name, fields)
-    for field in fields:
-        ftype = owned_type(field["type"], enums)
-        lines.append(f"\tvoid __set_{field['name']}({ftype} value_p) {{")
-        lines.append(f"\t\t{field['name']} = std::move(value_p);")
-        if not field["required"]:
-            lines.append(f"\t\t__isset.{field['name']} = true;")
-        lines.append("\t}")
-    lines.append("};")
-    return lines
+# --- structs, their writers, readers and printers ---------------------------------------------------------------
 
 
 def write_value(ftype, expr, enums, indent):
@@ -216,15 +186,18 @@ def struct_writer(name, fields, enums):
     return lines
 
 
-# --- views, their readers and printers -----------------------------------------------------------------------------
-
-
 def view_struct(name, fields, enums, structs):
     lines = [f"struct {name} {{"]
     for field in fields:
         init = initializer(name, field, structs, lambda t: not t in structs)
         lines.append(f"\t{view_type(field['type'], enums)} {field['name']}{init};")
     lines += isset_struct(name, fields)
+    for field in fields:
+        lines.append(f"\tvoid __set_{field['name']}({view_type(field['type'], enums)} value_p) {{")
+        lines.append(f"\t\t{field['name']} = value_p;")
+        if not field["required"]:
+            lines.append(f"\t\t__isset.{field['name']} = true;")
+        lines.append("\t}")
     lines.append("};")
     return lines
 
@@ -319,51 +292,38 @@ def struct_printer(name, fields, enums):
 
 def outputs(enums, structs):
     order = struct_order(structs)
-    types_h = BANNER + ["#pragma once", "", '#include "duckdb/common/vector.hpp"', '#include "thrift_compact_writer.hpp"',
+    types_h = BANNER + ["#pragma once", "", '#include "duckdb/formats/arena_span.hpp"',
+                        '#include "thrift_compact_writer.hpp"', '#include "thrift_view.hpp"',
                         '#include "windows_compatibility.h"', "", "#include <cstdint>", "#include <ostream>",
-                        "#include <string>", "", "namespace duckdb_parquet {", "",
-                        "using duckdb::ThriftCompactReader;", "using duckdb::ThriftCompactWriter;", ""]
+                        "#include <string>", "#include <string_view>", "", "namespace duckdb_parquet {", "",
+                        "using duckdb::ArenaAllocator;", "using duckdb::ArenaSpan;", "using duckdb::ThriftCompactReader;",
+                        "using duckdb::ThriftCompactWriter;", ""]
     for name, values in enums.items():
         types_h += enum_declaration(name, values) + [""]
+    for name, values in enums.items():
+        types_h += enum_reader(name, values) + [""]
     for name in order:
-        types_h += owned_struct(name, structs[name], enums, structs) + [""]
+        types_h += view_struct(name, structs[name], enums, structs) + [""]
     for name in order:
-        types_h.append(f"void ThriftWrite(ThriftCompactWriter &writer, const {name} &value);")
+        types_h += [f"void ThriftWrite(ThriftCompactWriter &writer, const {name} &value);",
+                    f"void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, {name} &value);",
+                    f"void ThriftPrint(std::ostream &out, const {name} &value);",
+                    f"std::ostream &operator<<(std::ostream &out, const {name} &value);"]
     types_h += ["", "} // namespace duckdb_parquet", ""]
 
-    types_cpp = BANNER + ['#include "parquet_types.h"', "", "namespace duckdb_parquet {", ""]
+    types_cpp = BANNER + ['#include "parquet_types.h"', "", "#include <iomanip>", "", "namespace duckdb_parquet {", "",
+                          "//! Prints a double as Thrift's to_string did, with the digits that tell any two apart",
+                          "static void PrintDouble(std::ostream &out, double value) {",
+                          "\tconst auto precision = out.precision(17);", "\tout << value;", "\tout.precision(precision);",
+                          "}", ""]
     for name, values in enums.items():
         types_cpp += enum_definition(name, values) + [""]
     for name in order:
         types_cpp += struct_writer(name, structs[name], enums) + [""]
+        types_cpp += struct_reader(name, structs[name], enums) + [""]
+        types_cpp += struct_printer(name, structs[name], enums) + [""]
     types_cpp += ["} // namespace duckdb_parquet", ""]
-
-    view_h = BANNER + ["#pragma once", "", '#include "parquet_types.h"', '#include "thrift_view.hpp"', "",
-                       "#include <ostream>", "", "namespace duckdb_parquet_view {", "",
-                       "using duckdb::ArenaAllocator;", "using duckdb::ArenaSpan;", "using duckdb::ThriftCompactReader;",
-                       ""]
-    for name, values in enums.items():
-        view_h += enum_reader(name, values) + [""]
-    for name in order:
-        view_h += view_struct(name, structs[name], enums, structs) + [""]
-    for name in order:
-        view_h += [f"void ThriftRead(ThriftCompactReader &reader, ArenaAllocator &arena, {name} &value);",
-                   f"void ThriftPrint(std::ostream &out, const {name} &value);",
-                   f"std::ostream &operator<<(std::ostream &out, const {name} &value);"]
-    view_h += ["", "} // namespace duckdb_parquet_view", ""]
-
-    view_cpp = BANNER + ['#include "parquet_thrift_view.hpp"', "", "#include <iomanip>", "",
-                         "namespace duckdb_parquet_view {", "",
-                         "//! Prints a double as Thrift's to_string did, with the digits that tell any two apart",
-                         "static void PrintDouble(std::ostream &out, double value) {",
-                         "\tconst auto precision = out.precision(17);", "\tout << value;", "\tout.precision(precision);",
-                         "}", ""]
-    for name in order:
-        view_cpp += struct_reader(name, structs[name], enums) + [""]
-        view_cpp += struct_printer(name, structs[name], enums) + [""]
-    view_cpp += ["} // namespace duckdb_parquet_view", ""]
-    return {"parquet_types.h": types_h, "parquet_types.cpp": types_cpp, "parquet_thrift_view.hpp": view_h,
-            "parquet_thrift_view.cpp": view_cpp}
+    return {"parquet_types.h": types_h, "parquet_types.cpp": types_cpp}
 
 
 def main():

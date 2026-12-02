@@ -14,7 +14,7 @@
 #include "duckdb/storage/object_cache.hpp"
 #include "parquet_geometry.hpp"
 #include "parquet_types.h"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -44,10 +44,10 @@ struct ParquetFooterView {
 	const_data_ptr_t data = nullptr;
 	idx_t size = 0;
 	ArenaAllocator arena;
-	duckdb_parquet_view::FileMetaData root;
+	duckdb_parquet::FileMetaData root;
 	//! The crypto metadata of an encrypted footer, and the bytes it points into
 	ResizeableBuffer crypto_bytes;
-	duckdb_parquet_view::FileCryptoMetaData crypto;
+	duckdb_parquet::FileCryptoMetaData crypto;
 };
 
 class ParquetFileMetadataCache : public ObjectCacheEntry {
@@ -59,13 +59,13 @@ public:
 
 	//! The decoded footer, and its root
 	unique_ptr<const ParquetFooterView> footer;
-	const duckdb_parquet_view::FileMetaData *metadata;
+	const duckdb_parquet::FileMetaData *metadata;
 
 	//! GeoParquet metadata
 	unique_ptr<GeoParquetFileMetadata> geo_metadata;
 
 	//! The crypto metadata of an encrypted footer, nullptr otherwise
-	const duckdb_parquet_view::FileCryptoMetaData *crypto_metadata;
+	const duckdb_parquet::FileCryptoMetaData *crypto_metadata;
 	//! SHA256 fingerprint of the footer encryption key used to decrypt the cached metadata
 	//! Here we store the hash of the key to avoid key leak
 	string encryption_key_hash;
