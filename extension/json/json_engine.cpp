@@ -29,7 +29,7 @@ namespace {
 constexpr idx_t JSON_MIN_RANGE_BYTES = 1024 * 1024;
 constexpr idx_t JSON_MAX_RANGE_BYTES = 8 * 1024 * 1024;
 constexpr idx_t JSON_READ_BYTES = 8 * 1024 * 1024;
-constexpr idx_t JSON_LOOKUP_BYTES = 64 * 1024;
+constexpr idx_t JSON_TAIL_BYTES = 64 * 1024;
 constexpr idx_t JSON_PADDING = RowWindow::PADDING;
 static_assert(JSON_PADDING >= JSONTreeParser::PADDING);
 
@@ -828,7 +828,7 @@ bool JsonScan::ReadMore(bool may_idle) {
 		idle = true;
 		return false;
 	}
-	const idx_t rest = limit > window.read_to ? MinValue(limit - window.read_to, JSON_READ_BYTES) : JSON_LOOKUP_BYTES;
+	const idx_t rest = limit > window.read_to ? MinValue(limit - window.read_to, JSON_READ_BYTES) : JSON_TAIL_BYTES;
 	return ReadWindow(file_offset + keep, MaxValue(rest, size - cursor));
 }
 
@@ -1752,12 +1752,12 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 			continue;
 		}
 		const auto offset = UnsafeNumericCast<idx_t>(offsets[i]);
-		const auto position = lookup.Find(offset, offset, JSON_LOOKUP_BYTES);
+		const auto position = lookup.Find(offset, offset, ROW_LOOKUP_BYTES);
 		if (!position.IsValid()) {
 			continue;
 		}
 		const idx_t begin = position.GetIndex();
-		const idx_t record_end = lookup.ReadUntil(JSON_LOOKUP_BYTES, [&]() {
+		const idx_t record_end = lookup.ReadUntil(ROW_LOOKUP_BYTES, [&]() {
 			const char *start = lookup.At(begin);
 			const idx_t available = lookup.End() - begin;
 			const char *end = global.format == JSONFormat::NEWLINE_DELIMITED ? NextNewline(start, available)

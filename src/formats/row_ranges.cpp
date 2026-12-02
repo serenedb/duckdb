@@ -730,12 +730,15 @@ void RowWindow::Prepare(idx_t keep_from, idx_t need) {
 	const idx_t kept = read_to - keep_from;
 	const bool owned = window.owned.IsSet();
 	const bool fits = owned && Lead(window) + (read_to - window.offset) + need <= window.capacity;
+	const auto to_front = [&]() {
+		memmove(OwnedData(window), window.data + (keep_from - window.offset), kept);
+		window.data = OwnedData(window);
+		window.offset = keep_from;
+		window.size = kept;
+	};
 	if (bytes.use_count() == 1 && owned && window.capacity >= kept + need) {
 		if (!fits || (keep_from > window.offset && kept <= PIECE)) {
-			memmove(OwnedData(window), window.data + (keep_from - window.offset), kept);
-			window.data = OwnedData(window);
-			window.offset = keep_from;
-			window.size = kept;
+			to_front();
 		}
 		return;
 	}
@@ -744,10 +747,7 @@ void RowWindow::Prepare(idx_t keep_from, idx_t need) {
 	}
 	if (bytes.use_count() == 1 && owned) {
 		if (keep_from > window.offset) {
-			memmove(OwnedData(window), window.data + (keep_from - window.offset), kept);
-			window.data = OwnedData(window);
-			window.offset = keep_from;
-			window.size = kept;
+			to_front();
 		}
 		const idx_t lead = Lead(window);
 		const idx_t capacity = MaxValue(WINDOW_BYTES, lead + kept * 2 + need);
@@ -877,7 +877,7 @@ void RowWindow::Read(idx_t keep_from, idx_t piece) {
 		read_to = end - read_to > piece ? read_to + piece : end;
 		bytes->size = read_to - bytes->offset;
 		ranges.source.ReadInPlace(before, read_to);
-		const idx_t ahead = end - read_to > PREFETCH_BYTES ? read_to + PREFETCH_BYTES : end;
+		const idx_t ahead = end - read_to > ROW_PREFETCH_BYTES ? read_to + ROW_PREFETCH_BYTES : end;
 		if (ahead >= wanted_to + PREFETCH_STEP || (ahead == end && ahead > wanted_to)) {
 			ranges.source.Want(wanted_to, ahead);
 			wanted_to = ahead;
@@ -1176,7 +1176,7 @@ void RowLookup::Read(idx_t from, idx_t want) {
 		window_eof = end - from < want;
 		return;
 	}
-	const idx_t request = MaxValue(want, STREAM_READ_BYTES);
+	const idx_t request = MaxValue(want, ROW_STREAM_READ_BYTES);
 	if (bytes->size + request > bytes->capacity) {
 		const bool carry = from == window_end && window_end > window_begin;
 		const idx_t keep = MinValue(row_begin, window_end);

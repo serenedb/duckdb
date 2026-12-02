@@ -100,7 +100,7 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	options.dialect_options.num_cols = sniffed_column_counts[0].number_of_columns;
 
 	// First figure out the number of columns on this configuration
-	auto scanner = count_scanner.UpgradeToStringValueScanner();
+	auto scanner = count_scanner.SniffScanner();
 	scanner->error_handler->SetIgnoreErrors(true);
 	// Parse chunk and read csv with info candidate
 	auto &data_chunk = scanner->ParseChunk().ToChunk();

@@ -440,7 +440,7 @@ void CSVSniffer::DetectTypes() {
 		return_types.assign(max_columns_found, LogicalType::VARCHAR);
 
 		// Reset candidate for parsing
-		auto candidate = candidate_cc->UpgradeToStringValueScanner();
+		auto candidate = candidate_cc->SniffScanner();
 		SetUserDefinedDateTimeFormat(*candidate->state_machine);
 		// Parse chunk and read csv with info-candidate
 		auto &data_chunk = candidate->ParseChunk().ToChunk();

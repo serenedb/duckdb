@@ -122,7 +122,7 @@ idx_t CsvColumnCounter::SkipRows(CSVBufferManager &buffer_manager, const CSVStat
 	}
 }
 
-unique_ptr<CsvSniffScanner> CsvColumnCounter::UpgradeToStringValueScanner() const {
+unique_ptr<CsvSniffScanner> CsvColumnCounter::SniffScanner() const {
 	return make_uniq<CsvSniffScanner>(buffer_manager, state_machine, error_handler, result.result_size);
 }
 

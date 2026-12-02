@@ -83,7 +83,7 @@ shared_ptr<WholeFile> WholeFile::Read(ClientContext &context, FileHandle &handle
 
 void WholeFile::ReadStream(ClientContext &context, FileHandle &handle) {
 	auto &allocator = Allocator::DefaultAllocator();
-	idx_t capacity = MaxValue<idx_t>(NextPowerOfTwo(handle.GetFileSize()), STREAM_READ_BYTES);
+	idx_t capacity = MaxValue<idx_t>(NextPowerOfTwo(handle.GetFileSize()), ROW_STREAM_READ_BYTES);
 	owned = allocator.Allocate(capacity);
 	while (true) {
 		if (size == capacity) {
@@ -200,8 +200,8 @@ public:
 			D_ASSERT(take > 0);
 			const auto target = data_ptr_cast(out + done);
 			if (!begun) {
-				source.mapping->PrefetchMissing(
-				    span.offset, MinValue(PiecedRowSource::PREFETCH_BYTES, source.mapping->Size() - span.offset));
+				source.mapping->PrefetchMissing(span.offset,
+				                                MinValue(ROW_PREFETCH_BYTES, source.mapping->Size() - span.offset));
 				if (position == span.output_offset && take == span.output_size) {
 					decompressor->DecompressAll(source.data + span.offset, span, target);
 					done += take;
