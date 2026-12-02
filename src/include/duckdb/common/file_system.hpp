@@ -118,6 +118,9 @@ public:
 	void FileSync(FileHandle &handle) {
 		handle.file_system.FileSync(handle);
 	}
+	FileSyncParallelism SyncParallelism(FileHandle &handle) {
+		return handle.file_system.SyncParallelism(handle);
+	}
 
 	//! Path-level operations: the access is verified, then forwarded together with the context
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const string &path, const FileOpenFlags &flags);

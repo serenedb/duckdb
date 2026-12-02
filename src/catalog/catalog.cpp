@@ -463,6 +463,10 @@ struct CatalogLookup {
 //===--------------------------------------------------------------------===//
 // Generic
 //===--------------------------------------------------------------------===//
+Catalog &Catalog::ReplayUseCatalog(ClientContext &context, idx_t catalog_oid) {
+	throw InternalException("Catalog %s has no catalog log to replay catalog %llu from", GetName(), catalog_oid);
+}
+
 void Catalog::DropEntry(ClientContext &context, DropInfo &info) {
 	if (info.type == CatalogType::SCHEMA_ENTRY) {
 		// DROP SCHEMA
