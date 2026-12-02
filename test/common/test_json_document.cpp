@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -87,4 +88,54 @@ TEST_CASE("JSON parsers, documents and writers keep working after a move", "[jso
 	JSONWriter assigned_writer;
 	assigned_writer = std::move(moved_writer);
 	REQUIRE(assigned_writer.ToString() == "{\"k\":\"v\"}");
+}
+
+TEST_CASE("A raw JSON read returns slices of the original text, also when it retries without trailing commas",
+          "[json]") {
+	std::string buffer;
+	const std::string text = "{\"a\": [1,  2,], \"b\": 3,}";
+	const auto padded = PadJSON(text, buffer);
+	REQUIRE(std::string_view(padded.data(), padded.length()) == text);
+	REQUIRE(padded.capacity() >= text.size() + JSONTreeParser::PADDING);
+
+	JSONRawReader reader;
+	idx_t attempts = 0;
+	std::string raw;
+	std::string token;
+	reader.Read(text, [&] {
+		if (++attempts == 1) {
+			throw std::runtime_error("strict");
+		}
+		simdjson::ondemand::document document;
+		if (reader.Iterate().get(document)) {
+			throw std::runtime_error("iterate");
+		}
+		simdjson::ondemand::object object;
+		if (document.get_object().get(object)) {
+			throw std::runtime_error("object");
+		}
+		simdjson::ondemand::value value;
+		if (object.find_field("a").get(value)) {
+			throw std::runtime_error("field");
+		}
+		std::string_view slice;
+		if (value.raw_json().get(slice)) {
+			throw std::runtime_error("raw");
+		}
+		raw = std::string(reader.Original(slice));
+		simdjson::ondemand::value b;
+		if (object.find_field("b").get(b)) {
+			throw std::runtime_error("b");
+		}
+		token = std::string(reader.Token(b.raw_json_token()));
+	});
+	REQUIRE(attempts == 2);
+	REQUIRE(reader.Retried());
+	REQUIRE(raw == "[1,  2,]");
+	REQUIRE(token == "3");
+
+	attempts = 0;
+	reader.Read(std::string_view("[1, 2]"), [&] { attempts++; });
+	REQUIRE(attempts == 1);
+	REQUIRE(!reader.Retried());
 }
