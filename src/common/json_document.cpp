@@ -1,4 +1,5 @@
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
 #include "duckdb/common/json_parser_buffers.hpp"
 
 #include "duckdb/common/error_data.hpp"
@@ -1355,6 +1356,32 @@ static simdjson::error_code CheckAndIterateJSON(JSONTreeParserState &st, JSONRea
 	return HasFlag(flags, JSONReadFlags::VALIDATE_PATHS) ? document.validate() : simdjson::SUCCESS;
 }
 
+simdjson::error_code FindJSONMember(ondemand::object &object, std::string_view key, bool escaped,
+                                    ondemand::value &value, bool &found) {
+	found = false;
+	for (auto member : object) {
+		ondemand::field field;
+		if (auto error = std::move(member).get(field)) {
+			return error;
+		}
+		const auto raw = field.escaped_key();
+		bool equal = raw.size() == key.size() && raw == key && !escaped;
+		if (raw.size() > key.size() && memchr(raw.data(), '\\', raw.size())) {
+			std::string_view unescaped;
+			if (auto error = field.unescaped_key().get(unescaped)) {
+				return error;
+			}
+			equal = unescaped == key;
+		}
+		if (equal) {
+			value = field.value();
+			found = true;
+			return simdjson::SUCCESS;
+		}
+	}
+	return simdjson::SUCCESS;
+}
+
 template <class VALUE>
 static simdjson::error_code StepJSONPath(VALUE &value, const JSONPathStep &step, ondemand::value &child, bool &found) {
 	found = false;
@@ -1370,27 +1397,7 @@ static simdjson::error_code StepJSONPath(VALUE &value, const JSONPathStep &step,
 		if (auto error = value.get_object().get(object)) {
 			return error;
 		}
-		for (auto member : object) {
-			ondemand::field field;
-			if (auto error = std::move(member).get(field)) {
-				return error;
-			}
-			const auto raw = field.escaped_key();
-			bool equal = raw.size() == step.key.size() && raw == step.key && !step.escaped;
-			if (raw.size() > step.key.size() && memchr(raw.data(), '\\', raw.size())) {
-				std::string_view key;
-				if (auto error = field.unescaped_key().get(key)) {
-					return error;
-				}
-				equal = key == step.key;
-			}
-			if (equal) {
-				child = field.value();
-				found = true;
-				return simdjson::SUCCESS;
-			}
-		}
-		return simdjson::SUCCESS;
+		return FindJSONMember(object, step.key, step.escaped, child, found);
 	}
 	if (type != ondemand::json_type::array) {
 		return simdjson::SUCCESS;
