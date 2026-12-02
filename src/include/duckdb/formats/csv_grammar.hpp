@@ -76,6 +76,9 @@ struct CsvRangeStart {
 	uint8_t Origin() const {
 		return static_cast<uint8_t>(states[1]);
 	}
+	bool Accepts(const CsvRangeEntry &) const {
+		return true;
+	}
 	CsvRangeStart Next(const CsvRangeEntry &entry) const;
 };
 

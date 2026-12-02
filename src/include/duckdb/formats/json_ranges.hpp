@@ -134,6 +134,9 @@ struct JsonRangeStart {
 	uint8_t Origin() const {
 		return static_cast<uint8_t>(origin);
 	}
+	bool Accepts(const JsonRangeEntry &) const {
+		return true;
+	}
 	JsonRangeStart Next(const JsonRangeEntry &entry) const;
 };
 
