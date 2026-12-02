@@ -176,11 +176,7 @@ IpcBytes IPCFileStreamReader::FooterWindow() const {
 }
 
 void IPCFileStreamReader::LoadFooter(IpcBytes window) {
-	auto footer = DecodeFooter(window);
-	if (!footer) {
-		throw InternalException("LoadFooter needs a footer that TryReadFooter decoded");
-	}
-	SetSchema(std::move(footer->schema));
+	SetSchema(ArrowIpcDecodeFooterSchema(window.data, window.size - kArrowIPCFileFooterTailSize));
 }
 
 bool IPCFileStreamReader::TryIndexStream() {
