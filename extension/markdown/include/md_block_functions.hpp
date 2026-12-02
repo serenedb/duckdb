@@ -7,28 +7,28 @@
 namespace duckdb {
 
 /**
- * @brief Duck Block conversion functions for converting duck_block types to Markdown
+ * @brief Duck Block conversion functions for converting md_block types to Markdown
  *
  * This class provides functions for:
- * - Converting a single duck_block to Markdown (duck_block_to_md)
- * - Converting a list of duck_blocks to Markdown (duck_blocks_to_md)
- * - Converting duck_blocks to sections format (duck_blocks_to_sections)
+ * - Converting a single md_block to Markdown (md_block_to_md)
+ * - Converting a list of md_blocks to Markdown (md_blocks_to_md)
+ * - Converting md_blocks to sections format (md_blocks_to_sections)
  *
- * Duck block type (from duck_block_utils):
+ * Duck block type (from md_block_utils):
  *   STRUCT(kind, element_type, content, level, encoding, attributes, element_order)
  *
  * These functions enable round-trip document processing:
- *   read_markdown_blocks() -> manipulate -> duck_blocks_to_md()
+ *   read_markdown_blocks() -> manipulate -> md_blocks_to_md()
  */
-class DuckBlockFunctions {
+class MdBlockFunctions {
 public:
 	/**
-	 * @brief Register all duck_block functions with DuckDB
+	 * @brief Register all md_block functions with DuckDB
 	 */
 	static void Register(ExtensionLoader &loader);
 
 	/**
-	 * @brief Render a single duck_block to Markdown string
+	 * @brief Render a single md_block to Markdown string
 	 *
 	 * @param kind 'block' or 'inline'
 	 * @param element_type The type (heading, paragraph, bold, link, etc.)
@@ -38,27 +38,27 @@ public:
 	 * @param attributes The element attributes as a MAP value
 	 * @return The rendered Markdown string
 	 */
-	static string RenderDuckBlockToMarkdown(JSONTreeParser &parser, const string &kind, const string &element_type,
-	                                        const string &content, int32_t level, const string &encoding,
-	                                        const Value &attributes);
+	static string RenderMdBlockToMarkdown(JSONTreeParser &parser, const string &kind, const string &element_type,
+	                                      const string &content, int32_t level, const string &encoding,
+	                                      const Value &attributes);
 
 	/**
-	 * @brief Render a list of duck_block structs to Markdown string
+	 * @brief Render a list of md_block structs to Markdown string
 	 *
-	 * @param blocks_value A LIST of duck_block structs
+	 * @param blocks_value A LIST of md_block structs
 	 * @return The concatenated Markdown string
 	 */
-	static string RenderDuckBlocksToMarkdown(JSONTreeParser &parser, const Value &blocks_value);
+	static string RenderMdBlocksToMarkdown(JSONTreeParser &parser, const Value &blocks_value);
 
 	/**
-	 * @brief Look up a key in a duck_block's attributes MAP, or "" when absent
+	 * @brief Look up a key in a md_block's attributes MAP, or "" when absent
 	 */
 	static string GetAttribute(const Value &attributes, const string &key);
 
 private:
-	static void RegisterDuckBlockToMdFunction(ExtensionLoader &loader);
-	static void RegisterDuckBlocksToMdFunction(ExtensionLoader &loader);
-	static void RegisterDuckBlocksToSectionsFunction(ExtensionLoader &loader);
+	static void RegisterMdBlockToMdFunction(ExtensionLoader &loader);
+	static void RegisterMdBlocksToMdFunction(ExtensionLoader &loader);
+	static void RegisterMdBlocksToSectionsFunction(ExtensionLoader &loader);
 
 	// Render block-level element to markdown
 	static string RenderBlockElementToMarkdown(JSONTreeParser &parser, const string &element_type,

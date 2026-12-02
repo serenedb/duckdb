@@ -19,7 +19,7 @@ statement ok
 COPY (SELECT kind, element_type, content, level, encoding, attributes FROM blk ORDER BY ord) TO '{TEST_DIR}/blocks_chunks.md' (FORMAT MARKDOWN, markdown_mode 'blocks');
 
 query II
-SELECT content = (SELECT duck_blocks_to_md(list({kind: kind, element_type: element_type, content: content, level: level, encoding: encoding, attributes: attributes, element_order: NULL::INTEGER} ORDER BY ord)) FROM blk),
+SELECT content = (SELECT md_blocks_to_md(list({kind: kind, element_type: element_type, content: content, level: level, encoding: encoding, attributes: attributes, element_order: NULL::INTEGER} ORDER BY ord)) FROM blk),
        content LIKE '%' || chr(10) || '# The `fn()` call 409' || chr(10) || '%'
 FROM read_text('{TEST_DIR}/blocks_chunks.md');
 ----
@@ -35,13 +35,13 @@ statement ok
 COPY (SELECT kind, element_type, content, level, encoding, attributes, ord % 2 AS part FROM blk ORDER BY ord) TO '{TEST_DIR}/blocks_partitioned' (FORMAT MARKDOWN, markdown_mode 'blocks', PARTITION_BY (part));
 
 query II
-SELECT count(*), bool_and(content = (SELECT duck_blocks_to_md(list({kind: kind, element_type: element_type, content: content, level: level, encoding: encoding, attributes: attributes, element_order: NULL::INTEGER} ORDER BY ord)) FROM blk))
+SELECT count(*), bool_and(content = (SELECT md_blocks_to_md(list({kind: kind, element_type: element_type, content: content, level: level, encoding: encoding, attributes: attributes, element_order: NULL::INTEGER} ORDER BY ord)) FROM blk))
 FROM read_text('{TEST_DIR}/blocks_per_thread/*.md');
 ----
 1	true
 
 query III
-SELECT part, count(*), bool_and(content = (SELECT duck_blocks_to_md(list({kind: kind, element_type: element_type, content: content, level: level, encoding: encoding, attributes: attributes, element_order: NULL::INTEGER} ORDER BY ord)) FROM blk WHERE ord % 2 = part))
+SELECT part, count(*), bool_and(content = (SELECT md_blocks_to_md(list({kind: kind, element_type: element_type, content: content, level: level, encoding: encoding, attributes: attributes, element_order: NULL::INTEGER} ORDER BY ord)) FROM blk WHERE ord % 2 = part))
 FROM (SELECT content, CAST(regexp_extract(filename, 'part=([0-9]+)', 1) AS BIGINT) AS part FROM read_text('{TEST_DIR}/blocks_partitioned/*/*.md'))
 GROUP BY part ORDER BY part;
 ----

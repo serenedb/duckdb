@@ -1,11 +1,11 @@
 # name: test/sql/markdown/markdown_blocks.test
-# description: Test read_markdown_blocks functionality with duck_block shape
+# description: Test read_markdown_blocks functionality with md_block shape
 # group: [markdown]
 
 require markdown
 
 # =============================================================================
-# Test: duck_block shape returned by read_markdown_blocks
+# Test: md_block shape returned by read_markdown_blocks
 # =============================================================================
 
 # Verify the new column structure (kind, element_type, element_order)
@@ -97,7 +97,7 @@ list	text
 # list -> list_item -> paragraph for every item, which was the collapse: the
 # reader labelled every run `paragraph` and a tight list was indistinguishable
 # from a loose one. The loose form still descends three levels -- see
-# duck_block_tight_loose.test.
+# md_block_tight_loose.test.
 query III
 SELECT element_type, level, content FROM read_markdown_blocks('data/markdown/data/blocks_list.md') ORDER BY element_order;
 ----
@@ -174,7 +174,7 @@ SELECT filename LIKE '%blocks_basic.md' FROM read_markdown_blocks('data/markdown
 true
 
 # Provenance is TRAILING, and that is load-bearing rather than cosmetic.
-# duck_block spec 6.4 keys acceptance on the exact 8-field struct with
+# md_block spec 6.4 keys acceptance on the exact 8-field struct with
 # `filename` LAST. Consumers read struct children BY INDEX, so a leading field
 # puts the file path at index 0 where every consumer expects `kind` -- shifting
 # every canonical field by one. Asserted as an exact type string so a
@@ -193,7 +193,7 @@ FROM read_markdown_blocks('data/markdown/data/blocks_basic.md', include_filepath
 ----
 true
 
-# Without provenance the shape is the canonical 7-field duck_block.
+# Without provenance the shape is the canonical 7-field md_block.
 query I
 SELECT typeof(list(b)) = 'STRUCT(kind VARCHAR, element_type VARCHAR, "content" VARCHAR, "level" INTEGER, "encoding" VARCHAR, attributes MAP(VARCHAR, VARCHAR), element_order INTEGER)[]'
 FROM read_markdown_blocks('data/markdown/data/blocks_basic.md') b;
@@ -370,7 +370,7 @@ true
 # which is what "properly extracted" has to mean if the shape is to survive.
 query II
 SELECT b.element_type, b.content
-FROM unnest(parse_markdown_to_duck_blocks((SELECT content FROM read_text('data/markdown/data/blocks_basic.md')))) AS t(b)
+FROM unnest(parse_markdown_to_md_blocks((SELECT content FROM read_text('data/markdown/data/blocks_basic.md')))) AS t(b)
 WHERE b.element_type IN ('blockquote', 'paragraph') AND b.level >= 1 AND b.element_order >= 3
 ORDER BY b.element_order;
 ----

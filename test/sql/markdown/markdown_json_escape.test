@@ -20,7 +20,7 @@ require markdown
 # Tab in a table cell -> \t, never a raw 0x09 byte.
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x' || chr(9) || 'y | z |')) b)
 WHERE b.element_type = 'table';
@@ -32,7 +32,7 @@ WHERE b.element_type = 'table';
 # lines, not a cell containing a CR:
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x' || chr(13) || 'y | z |')) b)
 WHERE b.element_type = 'table';
@@ -40,9 +40,9 @@ WHERE b.element_type = 'table';
 {"headers": ["a", "b"], "rows": [["x", ""], ["y", "z"]]}
 
 # CR is still escaped correctly when it does occur (blocks can also be built by
-# hand and handed to duck_block_to_md), and must decode back to a real CR.
+# hand and handed to md_block_to_md), and must decode back to a real CR.
 query I
-SELECT duck_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
+SELECT md_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
         '{"headers": ["a"], "rows": [["x' || chr(92) || 'ry"]]}', 'level': 1,
         'encoding': 'json', 'attributes': MAP{}::MAP(VARCHAR, VARCHAR),
         'element_order': 1}) LIKE '%x' || chr(13) || 'y%';
@@ -52,7 +52,7 @@ true
 # Control character (0x01) in a table cell -> \u0001, not a raw byte.
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x' || chr(1) || 'y | z |')) b)
 WHERE b.element_type = 'table';
@@ -62,7 +62,7 @@ WHERE b.element_type = 'table';
 # Quote and backslash in a table cell.
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| he said "hi" | c:' || chr(92) || chr(92) || 'tmp |')) b)
 WHERE b.element_type = 'table';
@@ -83,7 +83,7 @@ WHERE b.element_type = 'table';
 # one level up.
 query II
 SELECT b.element_type, replace(replace(b.content, chr(9), '<TAB>'), chr(1), '<SOH>')
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '- x' || chr(9) || 'y' || chr(10) || '- z' || chr(1) || 'w')) b)
 WHERE b.content IS NOT NULL AND b.element_type <> 'list';
 ----
@@ -91,7 +91,7 @@ list_item	x<TAB>y
 list_item	z<SOH>w
 
 # =============================================================================
-# UNESCAPE side: the mirror-image gap. duck_blocks_to_md has to read those
+# UNESCAPE side: the mirror-image gap. md_blocks_to_md has to read those
 # JSON strings back. ParseJsonListItems handles \n \t \r; ParseJsonTable did
 # not decode anything -- it dropped the backslash and kept the letter, so a
 # tab in a cell round-tripped as a literal 't'. Same class of bug as #21, on
@@ -100,7 +100,7 @@ list_item	z<SOH>w
 
 # Tab survives a blocks -> markdown round trip through the table path.
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x' || chr(9) || 'y | z |')) LIKE '%x' || chr(9) || 'y%';
 ----
@@ -108,7 +108,7 @@ true
 
 # ... and is not mangled into a literal 't'.
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x' || chr(9) || 'y | z |')) LIKE '%xty%';
 ----
@@ -116,7 +116,7 @@ false
 
 # Backslash and quote survive the table round trip.
 query I
-SELECT contains(duck_blocks_to_md(parse_markdown_to_duck_blocks(
+SELECT contains(md_blocks_to_md(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| he said "hi" | c:' || chr(92) || chr(92) || 'tmp |')), 'c:' || chr(92) || 'tmp');
 ----
@@ -125,7 +125,7 @@ true
 # A control character round trips through \u0001 rather than being dropped or
 # turned into the letter 'u'.
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x' || chr(1) || 'y | z |')) LIKE '%x' || chr(1) || 'y%';
 ----
@@ -133,14 +133,14 @@ true
 
 # The list path round trips too (regression guard for the shared decoder).
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(
         '- x' || chr(9) || 'y')) LIKE '%x' || chr(9) || 'y%';
 ----
 true
 
 # \u escapes above the BMP-ASCII range decode to UTF-8, not to bytes.
 query I
-SELECT duck_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
+SELECT md_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
         '{"headers": ["a"], "rows": [["caf\u00e9"]]}', 'level': 1,
         'encoding': 'json', 'attributes': MAP{}::MAP(VARCHAR, VARCHAR),
         'element_order': 1}) LIKE '%café%';

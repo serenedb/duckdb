@@ -32,7 +32,7 @@ require markdown
 # nothing. Only the "Invalid Input Error: " prefix fails on an unmarked v2.0
 # build. That is also why the case below is an InvalidInputException: an
 # IOException passes through ThrowNonFallibleFunctionError unchanged, so it
-# cannot tell the two apart (duck_block_utils, measured on v2.0-cyanoptera,
+# cannot tell the two apart (md_block_utils, measured on v2.0-cyanoptera,
 # 2026-09-14).
 #
 # THE INPUT IS NESTED IMAGES. Each `![` opens an image node that GetInlineText

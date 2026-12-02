@@ -77,11 +77,11 @@ true
 # path disappearing from coverage, not proof the race is gone.
 # =============================================================================
 query I
-SELECT count(*) FROM (SELECT parse_markdown_to_duck_blocks('# H' || i) AS b FROM range(200) t(i)), unnest(b);
+SELECT count(*) FROM (SELECT parse_markdown_to_md_blocks('# H' || i) AS b FROM range(200) t(i)), unnest(b);
 ----
 200
 
 query I
-SELECT count(*) > 0 FROM (SELECT parse_markdown_to_duck_blocks('# H' || i || E'\n\ntext **b**\n') AS b FROM range(100) t(i)), unnest(b);
+SELECT count(*) > 0 FROM (SELECT parse_markdown_to_md_blocks('# H' || i || E'\n\ntext **b**\n') AS b FROM range(100) t(i)), unnest(b);
 ----
 true

@@ -1,4 +1,4 @@
-# name: test/sql/markdown/duck_block_heading_children.test
+# name: test/sql/markdown/md_block_heading_children.test
 # description: a heading carries both a flattened title and its formatted inline children
 # group: [markdown]
 
@@ -15,25 +15,25 @@ require markdown
 
 # The formatting survives a round trip
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(e'# **Bold** title\n')) = E'# **Bold** title\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(e'# **Bold** title\n')) = E'# **Bold** title\n\n';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(e'## The `fn()` call\n')) = E'## The `fn()` call\n\n';
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(e'## The `fn()` call\n')) = E'## The `fn()` call\n\n';
 ----
 true
 
 # A plain heading is unchanged and gains no children
 query II
-SELECT (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'# Plain\n')) AS e) WHERE e.kind = 'inline'),
-       duck_blocks_to_md(parse_markdown_to_duck_blocks(e'# Plain\n')) = E'# Plain\n\n';
+SELECT (SELECT count(*) FROM (SELECT unnest(parse_markdown_to_md_blocks(e'# Plain\n')) AS e) WHERE e.kind = 'inline'),
+       md_blocks_to_md(parse_markdown_to_md_blocks(e'# Plain\n')) = E'# Plain\n\n';
 ----
 0	true
 
 # CONTENT IS STILL THE FLATTENED TITLE -- every existing consumer reads this
 query I
-SELECT e.content FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'## The `fn()` call\n')) AS e)
+SELECT e.content FROM (SELECT unnest(parse_markdown_to_md_blocks(e'## The `fn()` call\n')) AS e)
 WHERE e.element_type = 'heading';
 ----
 The fn() call
@@ -41,7 +41,7 @@ The fn() call
 # ...and the children carry the structure, one level deeper
 query III
 SELECT e.kind, e.element_type, e.content
-FROM (SELECT unnest(parse_markdown_to_duck_blocks(e'## The `fn()` call\n')) AS e)
+FROM (SELECT unnest(parse_markdown_to_md_blocks(e'## The `fn()` call\n')) AS e)
 WHERE e.kind = 'inline';
 ----
 inline	text	The 
@@ -59,7 +59,7 @@ The fn() call	the-fn-call
 # run as the title and destroy the real one -- the `hr` defect in another costume.
 # Caught by an existing COPY test, not by reasoning.
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
   {kind: 'block', element_type: 'heading', content: 'Real Title', level: 1, encoding: 'text', attributes: MAP{}::MAP(VARCHAR, VARCHAR), element_order: 0},
   {kind: 'inline', element_type: 'text', content: 'separate prose', level: 1, encoding: 'text', attributes: MAP{}::MAP(VARCHAR, VARCHAR), element_order: 1}])
      = E'# Real Title\n\nseparate prose';
@@ -68,8 +68,8 @@ true
 
 # Round trip is stable, not merely lossless once
 query I
-SELECT duck_blocks_to_md(parse_markdown_to_duck_blocks(
-         duck_blocks_to_md(parse_markdown_to_duck_blocks(e'### A **bold** and `code` heading\n'))))
-     = duck_blocks_to_md(parse_markdown_to_duck_blocks(e'### A **bold** and `code` heading\n'));
+SELECT md_blocks_to_md(parse_markdown_to_md_blocks(
+         md_blocks_to_md(parse_markdown_to_md_blocks(e'### A **bold** and `code` heading\n'))))
+     = md_blocks_to_md(parse_markdown_to_md_blocks(e'### A **bold** and `code` heading\n'));
 ----
 true

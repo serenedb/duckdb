@@ -4,9 +4,9 @@ This extension adds Markdown processing capabilities to DuckDB, enabling structu
 
 ## Documentation
 
-- [Markdown duck_block Implementation](markdown_doc_block.md) - what this extension emits and accepts
+- [Markdown md_block Implementation](markdown_doc_block.md) - what this extension emits and accepts
 - ~~[Duck Block Specification](doc_block_spec.md)~~ - SUPERSEDED, kept for history only. The canonical
-  vocabulary is the vendored `src/include/duck_block_vocabulary.hpp`, checked against upstream by
+  vocabulary is the vendored `src/include/md_block_vocabulary.hpp`, checked against upstream by
   `make check-vocabulary`
 - [Markdown Implementation](markdown_doc_block.md) - Markdown-specific implementation details
 - [Ecosystem Integration](ecosystem.md) - Related extensions and cross-format workflows
@@ -54,18 +54,18 @@ Convert blocks to/from Markdown:
 
 ```sql
 -- Convert blocks back to markdown
-SELECT duck_blocks_to_md(list(b ORDER BY element_order))
+SELECT md_blocks_to_md(list(b ORDER BY element_order))
 FROM read_markdown_blocks('doc.md') b;
 
 -- Build inline content
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'Check out ', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'inline', element_type: 'link', content: 'our docs', level: NULL, encoding: 'text', attributes: MAP{'href': 'https://example.com'}, element_order: 1}
 ]);
 -- Returns: 'Check out [our docs](https://example.com)'
 
 -- Convert blocks to sections
-SELECT unnest(duck_blocks_to_sections(list(b ORDER BY element_order)))
+SELECT unnest(md_blocks_to_sections(list(b ORDER BY element_order)))
 FROM read_markdown_blocks('doc.md') b;
 ```
 

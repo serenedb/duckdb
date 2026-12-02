@@ -1,14 +1,14 @@
 #include "markdown_types.hpp"
 #include "markdown_utils.hpp"
-#include "duck_block_functions.hpp"
-#include "duck_block_vocabulary.hpp"
+#include "md_block_functions.hpp"
+#include "md_block_vocabulary.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
 namespace duckdb {
 
-using Vocab = DuckBlockVocabulary;
+using Vocab = MdBlockVocabulary;
 
 //===--------------------------------------------------------------------===//
 // Markdown Type Definition
@@ -27,11 +27,11 @@ LogicalType MarkdownTypes::MarkdownType() {
 // Duck Block Type Definition (Unified Block/Inline)
 //===--------------------------------------------------------------------===//
 
-LogicalType MarkdownTypes::DuckBlockType() {
-	// Create the STRUCT type for duck_block - unified block/inline representation
+LogicalType MarkdownTypes::MdBlockType() {
+	// Create the STRUCT type for md_block - unified block/inline representation
 	// STRUCT(kind VARCHAR, element_type VARCHAR, content VARCHAR, level INTEGER,
 	//        encoding VARCHAR, attributes MAP(VARCHAR, VARCHAR), element_order INTEGER)
-	// Note: This type is defined by duck_block_utils extension; we just use the shape
+	// Note: This type is defined by md_block_utils extension; we just use the shape
 	child_list_t<LogicalType> struct_children;
 	struct_children.push_back(make_pair("kind", LogicalType::VARCHAR));         // 'block' or 'inline'
 	struct_children.push_back(make_pair("element_type", LogicalType::VARCHAR)); // 'heading', 'bold', etc.
@@ -116,9 +116,9 @@ static bool MarkdownToVarcharCast(Vector &source, Vector &result, idx_t count, C
 // List-to-Markdown Cast Functions
 //===--------------------------------------------------------------------===//
 
-static bool DuckBlockListToMarkdownCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	// Cast LIST(duck_block) to markdown
-	// duck_block struct: kind, element_type, content, level, encoding, attributes, element_order
+static bool MdBlockListToMarkdownCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	// Cast LIST(md_block) to markdown
+	// md_block struct: kind, element_type, content, level, encoding, attributes, element_order
 	JSONTreeParser parser;
 	for (idx_t i = 0; i < count; i++) {
 		auto list_value = source.GetValue(i);
@@ -128,7 +128,7 @@ static bool DuckBlockListToMarkdownCast(Vector &source, Vector &result, idx_t co
 			continue;
 		}
 
-		string markdown = DuckBlockFunctions::RenderDuckBlocksToMarkdown(parser, list_value);
+		string markdown = MdBlockFunctions::RenderMdBlocksToMarkdown(parser, list_value);
 		result.SetValue(i, Value(markdown));
 	}
 
@@ -136,13 +136,13 @@ static bool DuckBlockListToMarkdownCast(Vector &source, Vector &result, idx_t co
 }
 
 //===--------------------------------------------------------------------===//
-// duck_block 6.4: accepting the widened shape
+// md_block 6.4: accepting the widened shape
 //===--------------------------------------------------------------------===//
 
-// The one accepted widened shape: duck_block plus a trailing `filename VARCHAR`,
-// exactly. Registration and shape supplied by duck_block_utils, who own the spec.
-static LogicalType DuckBlockWithFilenameType() {
-	auto children = StructType::GetChildTypes(MarkdownTypes::DuckBlockType());
+// The one accepted widened shape: md_block plus a trailing `filename VARCHAR`,
+// exactly. Registration and shape supplied by md_block_utils, who own the spec.
+static LogicalType MdBlockWithFilenameType() {
+	auto children = StructType::GetChildTypes(MarkdownTypes::MdBlockType());
 	children.push_back(make_pair(Vocab::FIELD_FILENAME, LogicalType::VARCHAR));
 	return LogicalType::STRUCT(std::move(children));
 }
@@ -154,8 +154,8 @@ static LogicalType DuckBlockWithFilenameType() {
 // The only thing refusing the implicit path is the child-count rule in
 // cast_rules.cpp, and the binder consults registered casts before that rule --
 // which is why registering it at all is what makes the shape bind.
-static BoundCastInfo BindDefaultDuckBlockCast(BindCastInput &input, const LogicalType &source,
-                                              const LogicalType &target) {
+static BoundCastInfo BindDefaultMdBlockCast(BindCastInput &input, const LogicalType &source,
+                                            const LogicalType &target) {
 	return DefaultCasts::GetDefaultCastFunction(input, source, target);
 }
 
@@ -177,28 +177,28 @@ void MarkdownTypes::Register(ExtensionLoader &loader) {
 	loader.RegisterCastFunction(markdown_type, LogicalType(LogicalTypeId::VARCHAR), MarkdownToVarcharCast,
 	                            0); // Implicit cast cost 0
 
-	// Note: duck_block type is owned by duck_block_utils extension
+	// Note: md_block type is owned by md_block_utils extension
 	// We use the shape but don't register the type name
 
-	// Register LIST(duck_block shape) -> markdown cast
-	const auto duck_block_type = DuckBlockType();
-	const auto duck_block_list_type = LogicalType::LIST(duck_block_type);
-	loader.RegisterCastFunction(duck_block_list_type, markdown_type, DuckBlockListToMarkdownCast, 1);
+	// Register LIST(md_block shape) -> markdown cast
+	const auto md_block_type = MdBlockType();
+	const auto md_block_list_type = LogicalType::LIST(md_block_type);
+	loader.RegisterCastFunction(md_block_list_type, markdown_type, MdBlockListToMarkdownCast, 1);
 
-	// Accept the 6.4 widened shape wherever a duck_block is taken. Both registrations
+	// Accept the 6.4 widened shape wherever a md_block is taken. Both registrations
 	// are needed and neither is reached through the other by the implicit-cost rule:
-	// the LIST one covers LIST(duck_block) parameters (duck_blocks_to_md,
-	// duck_blocks_to_sections), the struct one covers functions taking a bare block
-	// (duck_block_to_md).
+	// the LIST one covers LIST(md_block) parameters (md_blocks_to_md,
+	// md_blocks_to_sections), the struct one covers functions taking a bare block
+	// (md_block_to_md).
 	//
 	// Cost 10: positive so it never beats an exact 7-field match, small so it beats
 	// any to-VARCHAR fallback. Checked before adopting it that nothing here is
 	// overloaded on its block argument -- each of the three takes exactly one
 	// signature -- which is the condition that makes a single cost safe.
-	const auto duck_block_with_filename = DuckBlockWithFilenameType();
-	loader.RegisterCastFunction(duck_block_with_filename, duck_block_type, BindDefaultDuckBlockCast, 10);
-	loader.RegisterCastFunction(LogicalType::LIST(duck_block_with_filename), duck_block_list_type,
-	                            BindDefaultDuckBlockCast, 10);
+	const auto md_block_with_filename = MdBlockWithFilenameType();
+	loader.RegisterCastFunction(md_block_with_filename, md_block_type, BindDefaultMdBlockCast, 10);
+	loader.RegisterCastFunction(LogicalType::LIST(md_block_with_filename), md_block_list_type, BindDefaultMdBlockCast,
+	                            10);
 }
 
 } // namespace duckdb

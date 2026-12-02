@@ -24,11 +24,11 @@ require markdown
 # It matters because it reintroduces metadata into extracted text through a
 # chain in which every individual step is correct:
 #
-#   html_to_duck_blocks  -> emits kind='value' metadata, correctly separated
-#   duck_blocks_to_md    -> correctly serialises kind='value' as frontmatter
+#   html_to_md_blocks  -> emits kind='value' metadata, correctly separated
+#   md_blocks_to_md    -> correctly serialises kind='value' as frontmatter
 #   md_to_text           -> reads the frontmatter back as body prose   <- leak
 #
-# duck_blocks_to_sections already drops kind='value' (8a63a45, v1.7.1), so
+# md_blocks_to_sections already drops kind='value' (8a63a45, v1.7.1), so
 # `blocks -> sections -> text` was clean while `blocks -> md -> text` was not:
 # two routes that look equivalent gave different text. For an embedding
 # workload the cost is the SHAPE of the noise, not its size -- the injected
@@ -58,7 +58,7 @@ Body text.
 # The full chain from the issue: parse -> md -> text. This is the route a
 # caller reaching for md_to_text on rendered markdown actually takes.
 query I
-SELECT regexp_replace(trim(md_to_text(duck_blocks_to_md(parse_markdown_to_duck_blocks(E'---\ntitle: T\nviewport: "width=device-width"\n---\n\nBody text.\n'))), E' \n\t'), E'\n+', ' | ', 'g');
+SELECT regexp_replace(trim(md_to_text(md_blocks_to_md(parse_markdown_to_md_blocks(E'---\ntitle: T\nviewport: "width=device-width"\n---\n\nBody text.\n'))), E' \n\t'), E'\n+', ' | ', 'g');
 ----
 Body text.
 
@@ -209,7 +209,7 @@ true
 # In HTML the fences do not vanish -- they render. The block came out as
 # `<hr />` plus an `<h2>` holding the metadata, so the leak was not merely
 # text: it FABRICATED A HEADING out of document metadata, and that heading is
-# structure. Fed back through html_to_duck_blocks it returns as a heading
+# structure. Fed back through html_to_md_blocks it returns as a heading
 # block, promoting kind='value' metadata into kind='block' content. No
 # mainstream renderer does this -- Jekyll and Hugo consume the block, GitHub
 # renders it as a table -- and no test asserted the old shape.

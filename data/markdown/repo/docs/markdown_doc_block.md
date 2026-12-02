@@ -1,28 +1,28 @@
 # Markdown Document Block Implementation
 
-This document describes the Markdown-specific implementation of the duck_block specification.
-The canonical vocabulary is the vendored header at `src/include/duck_block_vocabulary.hpp`
-(`DuckBlockVocabulary::SPEC_VERSION`), checked against upstream by `make check-vocabulary`.
+This document describes the Markdown-specific implementation of the md_block specification.
+The canonical vocabulary is the vendored header at `src/include/md_block_vocabulary.hpp`
+(`MdBlockVocabulary::SPEC_VERSION`), checked against upstream by `make check-vocabulary`.
 `docs/doc_block_spec.md` in this repo is SUPERSEDED and kept only for history.
 
 **Extension**: duckdb_markdown
 **Namespace**: `md`
-**Spec Version**: 1.4 (duck_block; renumbered from the retired internal 6.x line,
+**Spec Version**: 1.4 (md_block; renumbered from the retired internal 6.x line,
 so the 1.x line supersedes 6.6 rather than preceding it)
 
 ## Overview
 
-The markdown extension implements the duck_block spec for CommonMark and GitHub Flavored Markdown documents. It provides:
+The markdown extension implements the md_block spec for CommonMark and GitHub Flavored Markdown documents. It provides:
 
-- `read_markdown_blocks()` - Parse markdown into block rows (duck_block shape)
-- `COPY TO` with `markdown_mode 'blocks'` or `'duck_block'` - Render blocks to markdown files
-- `duck_block_to_md()` - Convert single duck_block to markdown string
-- `duck_blocks_to_md()` - Convert list of duck_blocks to markdown string
-- `duck_blocks_to_sections()` - Convert blocks to hierarchical sections
+- `read_markdown_blocks()` - Parse markdown into block rows (md_block shape)
+- `COPY TO` with `markdown_mode 'blocks'` or `'md_block'` - Render blocks to markdown files
+- `md_block_to_md()` - Convert single md_block to markdown string
+- `md_blocks_to_md()` - Convert list of md_blocks to markdown string
+- `md_blocks_to_sections()` - Convert blocks to hierarchical sections
 
 ## Duck Block Type
 
-The extension uses the `duck_block` struct shape from the `duck_block_utils` specification:
+The extension uses the `md_block` struct shape from the `md_block_utils` specification:
 
 ```sql
 STRUCT(
@@ -36,7 +36,7 @@ STRUCT(
 )
 ```
 
-**Note:** The `duck_block` type is defined by the `duck_block_utils` extension. This extension uses the shape but does not register the type name.
+**Note:** The `md_block` type is defined by the `md_block_utils` extension. This extension uses the shape but does not register the type name.
 
 ## Supported Element Types
 
@@ -52,7 +52,7 @@ STRUCT(
 | `table` | GFM tables | JSON `{headers, rows}` |
 | `hr` | `---`, `***`, `___` | Normalized to `---` on output |
 | `metadata` | Frontmatter block (raw text, not parsed) | `attributes['role'] = 'frontmatter'`, level 1, encoding `yaml` for `---` fences or `toml` for `+++`. Keeps its SOURCE position, and the role is the positional claim: `frontmatter` = before the body (this reader), `tailmatter` = the author placed it after the body, `document` = the blob IS the whole document, and NO role = the format supplied it with no position at all (pandoc `meta`, EPUB OPF), so the producer appends it and claims nothing. The writer finds the block by TYPE wherever it sits and always writes it at the top, because markdown has nowhere else: a fence at the bottom is a thematic break |
-| ~~`frontmatter`~~ | — | RETIRED. Never a declared duck_block type; `metadata` + role replaced it in spec 6.2. Still ACCEPTED on write so stored data keeps rendering, never emitted |
+| ~~`frontmatter`~~ | — | RETIRED. Never a declared md_block type; `metadata` + role replaced it in spec 6.2. Still ACCEPTED on write so stored data keeps rendering, never emitted |
 | `image` | `![alt](src "title")` | Details in attributes |
 | `raw` | Raw HTML | Preserved HTML in markdown |
 | `html` | Raw HTML | Alias for raw |
@@ -93,7 +93,7 @@ read_markdown_blocks(
 
 ### Output Schema
 
-Returns rows with duck_block shape:
+Returns rows with md_block shape:
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -104,9 +104,9 @@ Returns rows with duck_block shape:
 | `encoding` | VARCHAR | `text`, `json` (tables), `yaml`/`toml` (frontmatter) |
 | `attributes` | MAP(VARCHAR, VARCHAR) | Block metadata (heading_level, language, id, etc.) |
 | `element_order` | INTEGER | Position in document (0-indexed, dense) |
-| `filename` | VARCHAR | Source file (when enabled). Trailing: duck_block spec 6.4 puts it after `element_order`. |
+| `filename` | VARCHAR | Source file (when enabled). Trailing: md_block spec 6.4 puts it after `element_order`. |
 
-**Note on heading levels:** For headings, the actual H1-H6 level is stored in `attributes['heading_level']`, while `level` indicates document nesting depth (always 1 for top-level blocks). This matches the duck_block_utils convention.
+**Note on heading levels:** For headings, the actual H1-H6 level is stored in `attributes['heading_level']`, while `level` indicates document nesting depth (always 1 for top-level blocks). This matches the md_block_utils convention.
 
 ### Examples
 
@@ -136,7 +136,7 @@ GROUP BY filename, element_type;
 ```sql
 COPY query TO 'output.md' (
     FORMAT MARKDOWN,
-    markdown_mode 'blocks',  -- or 'duck_block'
+    markdown_mode 'blocks',  -- or 'md_block'
     -- Column mapping (defaults shown)
     kind_column 'kind',                -- column holding the kind (default: 'kind')
     element_type_column 'element_type',
@@ -206,12 +206,12 @@ COPY (
 
 Convert blocks back to Markdown without writing to files. These functions enable in-memory document transformation pipelines.
 
-### duck_block_to_md(block)
+### md_block_to_md(block)
 
-Converts a single `duck_block` struct to a Markdown string.
+Converts a single `md_block` struct to a Markdown string.
 
 ```sql
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'heading',
     content: 'Hello World',
@@ -223,29 +223,29 @@ SELECT duck_block_to_md({
 -- Returns: '# Hello World\n\n'
 ```
 
-### duck_blocks_to_md(blocks[])
+### md_blocks_to_md(blocks[])
 
 Converts a list of blocks to a complete Markdown document string.
 
 ```sql
 -- Using the function
-SELECT duck_blocks_to_md(list(b ORDER BY element_order))
+SELECT md_blocks_to_md(list(b ORDER BY element_order))
 FROM read_markdown_blocks('source.md') b;
 
 -- Transform and render in one query
-SELECT duck_blocks_to_md(
+SELECT md_blocks_to_md(
     list(b ORDER BY element_order)
 )
 FROM read_markdown_blocks('source.md') b;
 
 -- Build document programmatically
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'heading', content: 'Title', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Body.', level: NULL, encoding: 'text', attributes: MAP{}, element_order: 1}
 ]);
 ```
 
-### duck_blocks_to_sections(blocks[])
+### md_blocks_to_sections(blocks[])
 
 Converts blocks to a list of section structs with hierarchy information.
 
@@ -254,7 +254,7 @@ Converts blocks to a list of section structs with hierarchy information.
 |--------|------|-------------|
 | `section_id` | VARCHAR | Section identifier (from `id` attribute or generated) |
 | `section_path` | VARCHAR | Hierarchical path (`"Parent > Child > Grandchild"`) |
-| `level` | INTEGER | Heading RANK: 0 for frontmatter, 1-6 for headings. Deliberately NOT the duck_block `level`, which is depth |
+| `level` | INTEGER | Heading RANK: 0 for frontmatter, 1-6 for headings. Deliberately NOT the md_block `level`, which is depth |
 | `title` | VARCHAR | Section heading text |
 | `content` | MARKDOWN | Rendered content until next heading |
 
@@ -262,7 +262,7 @@ Converts blocks to a list of section structs with hierarchy information.
 -- Extract sections from blocks
 SELECT s.section_id, s.level, s.title, length(s.content) as len
 FROM (
-    SELECT unnest(duck_blocks_to_sections(
+    SELECT unnest(md_blocks_to_sections(
         list(b ORDER BY element_order)
     )) as s
     FROM read_markdown_blocks('doc.md') b
@@ -271,7 +271,7 @@ FROM (
 -- Pipeline: read blocks -> filter -> convert to sections
 SELECT s.*
 FROM (
-    SELECT unnest(duck_blocks_to_sections(
+    SELECT unnest(md_blocks_to_sections(
         list(b ORDER BY element_order)
     )) as s
     FROM read_markdown_blocks('tutorial.md') b
@@ -281,11 +281,11 @@ FROM (
 
 ## Inline Elements in Blocks
 
-The `duck_block_to_md` and `duck_blocks_to_md` functions support both block and inline elements. Use `kind: 'inline'` for inline formatting:
+The `md_block_to_md` and `md_blocks_to_md` functions support both block and inline elements. Use `kind: 'inline'` for inline formatting:
 
 ```sql
 -- Compose rich inline content
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'Check out ', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'inline', element_type: 'link', content: 'our docs', level: 1, encoding: 'text', attributes: MAP{'href': 'https://docs.example.com'}, element_order: 1},
     {kind: 'inline', element_type: 'text', content: ' for ', level: 1, encoding: 'text', attributes: MAP{}, element_order: 2},
@@ -300,10 +300,10 @@ Combine inline rendering with block functions for rich document generation:
 
 ```sql
 -- Paragraph with formatted content
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'paragraph',
-    content: duck_blocks_to_md([
+    content: md_blocks_to_md([
         {kind: 'inline', element_type: 'text', content: 'Visit ', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
         {kind: 'inline', element_type: 'link', content: 'GitHub', level: 1, encoding: 'text', attributes: MAP{'href': 'https://github.com'}, element_order: 1},
         {kind: 'inline', element_type: 'text', content: ' for projects.', level: 1, encoding: 'text', attributes: MAP{}, element_order: 2}
@@ -354,10 +354,10 @@ The extension provides two document representations:
 
 | Version | Date | Changes |
 |---------|------|---------|
-| 6.2 | 2026-09 | Tracks the vendored `duck_block_vocabulary.hpp` rather than a local number. Frontmatter is `metadata` + `role`, level 1, `yaml` or `toml` by fence. Lists and blockquotes are structural. Headings carry a flattened title AND inline children. `list_type` is canonical over the legacy `ordered`. |
+| 6.2 | 2026-09 | Tracks the vendored `md_block_vocabulary.hpp` rather than a local number. Frontmatter is `metadata` + `role`, level 1, `yaml` or `toml` by fence. Lists and blockquotes are structural. Headings carry a flattened title AND inline children. `list_type` is canonical over the legacy `ordered`. |
 | 2.1 | 2025-01 | Fixed level/heading_level: `level` is now document depth (1 for top-level), heading H1-H6 stored in `attributes['heading_level']`. Added `list_item` element type support. Fixed inline-to-block transitions. Added `filename` parameter alias. |
-| 2.0 | 2025-01 | Unified on `duck_block` shape, removed `markdown_doc_block` type |
+| 2.0 | 2025-01 | Unified on `md_block` shape, removed `markdown_doc_block` type |
 | 1.3 | 2025-01 | Added unified `doc_element` type with conversion functions |
-| 1.2 | 2024-12 | Added duck_block conversion functions, `duck_block` COPY mode alias |
+| 1.2 | 2024-12 | Added md_block conversion functions, `md_block` COPY mode alias |
 | 1.1 | 2024-12 | Aligned with doc_block_spec v1.0, added metadata type |
 | 1.0 | 2024 | Initial implementation |

@@ -36,7 +36,7 @@ struct WriteMarkdownBindData : public TableFunctionData {
 	string level_column = "level";
 	int32_t blank_lines = 1;
 
-	// Blocks mode column names (configurable) - uses duck_block naming
+	// Blocks mode column names (configurable) - uses md_block naming
 	string kind_column = "kind";
 	string element_type_column = "element_type";
 	string encoding_column = "encoding";
@@ -209,10 +209,10 @@ private:
 	//===--------------------------------------------------------------------===//
 	// Blocks Mode
 	//
-	// No render helpers here: blocks mode uses the SHARED duck_block renderer
-	// (DuckBlockFunctions::RenderDuckBlocksToMarkdown), called once per local
+	// No render helpers here: blocks mode uses the SHARED md_block renderer
+	// (MdBlockFunctions::RenderMdBlocksToMarkdown), called once per local
 	// state in Combine, or once over every batch's rows in Finalize. Sink only
-	// rebuilds each row into a duck_block struct.
+	// rebuilds each row into a md_block struct.
 };
 
 } // namespace duckdb

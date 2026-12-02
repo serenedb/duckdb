@@ -59,7 +59,7 @@ statement ok
 CREATE TEMPORARY TABLE regenerated_docs AS
 SELECT
     filename,
-    duck_blocks_to_md(blocks) as md_content
+    md_blocks_to_md(blocks) as md_content
 FROM doc_blocks;
 
 # Verify all docs were regenerated (same count as original)

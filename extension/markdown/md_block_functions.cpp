@@ -1,4 +1,4 @@
-#include "duck_block_functions.hpp"
+#include "md_block_functions.hpp"
 #include "markdown_types.hpp"
 #include "markdown_utils.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -7,7 +7,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "fast_float/fast_float.h"
 #include "duckdb/common/json_document.hpp"
-#include "duck_block_vocabulary.hpp"
+#include "md_block_vocabulary.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include <sstream>
 
@@ -26,11 +26,11 @@ static const JSONNode *ReadJson(JSONTreeParser &parser, const string &content) {
 // Neither was careless, so "be more careful" would not have prevented either.
 // A date and a source are actionable; a better sentence is not.
 
-// The duck_block vocabulary, consumed from duck_block_utils as a submodule.
+// The md_block vocabulary, consumed from md_block_utils as a submodule.
 // Spelling these as constants rather than string literals is what makes a
 // renamed or removed element type a compile error here instead of output that
 // silently stops matching.
-using Vocab = DuckBlockVocabulary;
+using Vocab = MdBlockVocabulary;
 
 // Defined below, used by both the inline and the block renderer.
 static string EscapeMarkdownText(const string &content, bool at_line_start);
@@ -57,12 +57,12 @@ static int ParseIntAttribute(const char *name, const string &value) {
 	const char *end = value.data() + value.size();
 	auto parsed = fast_float::from_chars(value.data(), end, result);
 	if (parsed.ec != std::errc() || parsed.ptr != end) {
-		throw InvalidInputException("duck_block attribute %s is not an integer: '%s'", name, value);
+		throw InvalidInputException("md_block attribute %s is not an integer: '%s'", name, value);
 	}
 	return result;
 }
 
-string DuckBlockFunctions::GetAttribute(const Value &attributes, const string &key) {
+string MdBlockFunctions::GetAttribute(const Value &attributes, const string &key) {
 	if (attributes.IsNull() || attributes.type().id() != LogicalTypeId::MAP) {
 		return "";
 	}
@@ -78,7 +78,7 @@ string DuckBlockFunctions::GetAttribute(const Value &attributes, const string &k
 	return "";
 }
 
-vector<string> DuckBlockFunctions::ParseJsonListItems(JSONTreeParser &parser, const string &content) {
+vector<string> MdBlockFunctions::ParseJsonListItems(JSONTreeParser &parser, const string &content) {
 	vector<string> items;
 	if (content.empty()) {
 		return items;
@@ -97,8 +97,8 @@ vector<string> DuckBlockFunctions::ParseJsonListItems(JSONTreeParser &parser, co
 	return items;
 }
 
-void DuckBlockFunctions::ParseJsonTable(JSONTreeParser &parser, const string &content, vector<string> &headers,
-                                        vector<vector<string>> &rows) {
+void MdBlockFunctions::ParseJsonTable(JSONTreeParser &parser, const string &content, vector<string> &headers,
+                                      vector<vector<string>> &rows) {
 	if (content.empty()) {
 		return;
 	}
@@ -351,7 +351,7 @@ static string SanitizeForHtmlComment(const string &text) {
 	return safe;
 }
 
-bool DuckBlockFunctions::IsPandocTableFormat(JSONTreeParser &parser, const string &content) {
+bool MdBlockFunctions::IsPandocTableFormat(JSONTreeParser &parser, const string &content) {
 	if (content.empty()) {
 		return false;
 	}
@@ -391,8 +391,8 @@ static string ExtractPandocCellText(const JSONNode *cell_val) {
 	return ExtractPandocTextFromVal(cell_val, 0);
 }
 
-void DuckBlockFunctions::ParsePandocTable(JSONTreeParser &parser, const string &content, vector<string> &headers,
-                                          vector<vector<string>> &rows) {
+void MdBlockFunctions::ParsePandocTable(JSONTreeParser &parser, const string &content, vector<string> &headers,
+                                        vector<vector<string>> &rows) {
 	if (content.empty()) {
 		return;
 	}
@@ -524,8 +524,8 @@ void DuckBlockFunctions::ParsePandocTable(JSONTreeParser &parser, const string &
 // worse for the bytes: prose containing an ordinary `*` would grow a backslash
 // that was never in the source.
 
-string DuckBlockFunctions::RenderInlineElementToMarkdown(const string &element_type, const string &content,
-                                                         const Value &attributes) {
+string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_type, const string &content,
+                                                       const Value &attributes) {
 	if (element_type == Vocab::INLINE_LINK) {
 		// [text](href "title")
 		string href = GetAttribute(attributes, "href");
@@ -685,10 +685,10 @@ static string EscapeMarkdownText(const string &content, bool at_line_start) {
 // vocabulary name -- "em"/"emphasis" for italic, "strong" for bold, "del" for
 // strikethrough, and so on.
 //
-// MEASURED 2026-08-31 against duck_block_utils spec 6.1, because this was
+// MEASURED 2026-08-31 against md_block_utils spec 6.1, because this was
 // previously described here and to other consumers
 // as "legacy names this extension's own parser emits", and that is false: it
-// emits none of them. Nor does duck_block_utils, nor webbed -- webbed MAPS the
+// emits none of them. Nor does md_block_utils, nor webbed -- webbed MAPS the
 // HTML tags `em`/`strong`/`del` onto the canonical names and carries the same
 // accepting aliases in its own writer, so two consumers hold identical
 // leniency that no observed producer exercises.
@@ -698,9 +698,9 @@ static string EscapeMarkdownText(const string &content, bool at_line_start) {
 // acceptance, not compatibility with anything known, and the difference
 // matters if someone later reasons from its presence.
 
-string DuckBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, const string &element_type,
-                                                        const string &content, int32_t level, const string &encoding,
-                                                        const Value &attributes) {
+string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, const string &element_type,
+                                                      const string &content, int32_t level, const string &encoding,
+                                                      const Value &attributes) {
 	string result;
 
 	if (element_type == "frontmatter" || element_type == Vocab::TYPE_METADATA) {
@@ -753,7 +753,7 @@ string DuckBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, 
 	} else if (element_type == Vocab::TYPE_BLOCKQUOTE) {
 		// Block quote - add > prefix to each line.
 		// Producers emit the quote's blocks as a Pandoc array rather than as text
-		// (the released duck_block_utils and its main both do), and prefixing that
+		// (the released md_block_utils and its main both do), and prefixing that
 		// verbatim put raw AST into the document behind a '>'.
 		string source = content;
 		if (encoding == Vocab::ENCODING_JSON) {
@@ -938,7 +938,7 @@ string DuckBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, 
 		// extracted text instead of emitted as written (#77).
 		//
 		// The gate matches the PRODUCER's own contract rather than being our
-		// invention: duck_block_utils checks the same thing before treating a deflist
+		// invention: md_block_utils checks the same thing before treating a deflist
 		// as Pandoc (pandoc_block_convert.cpp:1941-42 and :2484-85, both
 		// `... == BlockTypes::TYPE_DEFLIST && GetElementStringField(...) ==
 		// BlockTypes::ENCODING_JSON`). So nothing a real producer emits stops being
@@ -990,12 +990,12 @@ string DuckBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, 
 }
 
 //===--------------------------------------------------------------------===//
-// RenderDuckBlockToMarkdown (unified block/inline rendering)
+// RenderMdBlockToMarkdown (unified block/inline rendering)
 //===--------------------------------------------------------------------===//
 
-string DuckBlockFunctions::RenderDuckBlockToMarkdown(JSONTreeParser &parser, const string &kind,
-                                                     const string &element_type, const string &content, int32_t level,
-                                                     const string &encoding, const Value &attributes) {
+string MdBlockFunctions::RenderMdBlockToMarkdown(JSONTreeParser &parser, const string &kind, const string &element_type,
+                                                 const string &content, int32_t level, const string &encoding,
+                                                 const Value &attributes) {
 	if (kind == Vocab::KIND_BLOCK) {
 		// Delegate to block rendering
 		return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes);
@@ -1018,10 +1018,10 @@ string DuckBlockFunctions::RenderDuckBlockToMarkdown(JSONTreeParser &parser, con
 }
 
 //===--------------------------------------------------------------------===//
-// Kind filtering (duck_block `kind` is an open discriminator)
+// Kind filtering (md_block `kind` is an open discriminator)
 //===--------------------------------------------------------------------===//
 
-// The seven core duck_block fields. Two optional trailing fields (source_format,
+// The seven core md_block fields. Two optional trailing fields (source_format,
 // file_path) may follow, so this is a minimum, not an exact width.
 static constexpr idx_t DUCK_BLOCK_FIELD_COUNT = Vocab::ELEMENT_ORDER_IDX + 1;
 
@@ -1043,7 +1043,7 @@ static bool BlockAbsorbsInlineRun(const string &element_type) {
 	return !(element_type == Vocab::TYPE_HR || element_type == Vocab::TYPE_PAGE || element_type == Vocab::TYPE_GENERIC);
 }
 
-static string DuckBlockKind(const Value &block_value) {
+static string MdBlockKind(const Value &block_value) {
 	if (block_value.IsNull()) {
 		return "";
 	}
@@ -1061,7 +1061,7 @@ static string DuckBlockKind(const Value &block_value) {
 // reads as its child rather than its sibling.
 static constexpr int32_t DUCK_BLOCK_TOP_LEVEL = 1;
 
-static int32_t DuckBlockLevel(const Value &block_value) {
+static int32_t MdBlockLevel(const Value &block_value) {
 	if (block_value.IsNull()) {
 		return DUCK_BLOCK_TOP_LEVEL;
 	}
@@ -1088,9 +1088,9 @@ static bool IsRenderableKind(const string &kind) {
 // ones. Skipping only the marker leaves them to render as stray prose.
 // Returns the index just past the scope opened at `marker_index`, never past `end`.
 static idx_t SkipElementScope(const vector<Value> &children, idx_t marker_index, idx_t end) {
-	const int32_t scope_level = DuckBlockLevel(children[marker_index]);
+	const int32_t scope_level = MdBlockLevel(children[marker_index]);
 	idx_t i = marker_index + 1;
-	while (i < end && DuckBlockLevel(children[i]) > scope_level) {
+	while (i < end && MdBlockLevel(children[i]) > scope_level) {
 		i++;
 	}
 	return i;
@@ -1103,10 +1103,10 @@ static idx_t SkipElementScope(const vector<Value> &children, idx_t marker_index,
 static constexpr int MAX_DUCK_BLOCK_NESTING = 64;
 
 //===--------------------------------------------------------------------===//
-// RenderDuckBlocksToMarkdown (list of duck_blocks)
+// RenderMdBlocksToMarkdown (list of md_blocks)
 //===--------------------------------------------------------------------===//
 
-static string DuckBlockElementType(const Value &block_value) {
+static string MdBlockElementType(const Value &block_value) {
 	if (block_value.IsNull()) {
 		return "";
 	}
@@ -1119,7 +1119,7 @@ static string DuckBlockElementType(const Value &block_value) {
 
 // Read an element's own content, for the walk. Absent is spelled two ways --
 // the builders write NULL, the Pandoc reader writes an empty string.
-static string DuckBlockContent(const Value &block_value) {
+static string MdBlockContent(const Value &block_value) {
 	if (block_value.IsNull()) {
 		return "";
 	}
@@ -1130,7 +1130,7 @@ static string DuckBlockContent(const Value &block_value) {
 	return fields[Vocab::CONTENT_IDX].ToString();
 }
 
-// Read an attribute straight off a duck_block Value, for the walk, which has the
+// Read an attribute straight off a md_block Value, for the walk, which has the
 // element rather than its already-extracted attributes map.
 static string GetAttributeOf(const Value &block_value, const string &key) {
 	if (block_value.IsNull()) {
@@ -1140,7 +1140,7 @@ static string GetAttributeOf(const Value &block_value, const string &key) {
 	if (fields.size() < DUCK_BLOCK_FIELD_COUNT) {
 		return "";
 	}
-	return DuckBlockFunctions::GetAttribute(fields[Vocab::ATTRIBUTES_IDX], key);
+	return MdBlockFunctions::GetAttribute(fields[Vocab::ATTRIBUTES_IDX], key);
 }
 
 // Ordered-list markers. Pandoc carries the style and delimiter separately from
@@ -1217,11 +1217,11 @@ static string IndentContinuation(const string &text, const string &marker) {
 	return out;
 }
 
-// Render [begin, end) of a duck_block list. Recursive, because a `caption` has to
+// Render [begin, end) of a md_block list. Recursive, because a `caption` has to
 // be rendered as a unit before it can be decorated -- markdown has no caption
 // syntax, so the alternative is prose no reader can tell from body text.
-static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &list_children, idx_t begin, idx_t end,
-                                   int depth) {
+static string RenderMdBlockRange(JSONTreeParser &parser, const vector<Value> &list_children, idx_t begin, idx_t end,
+                                 int depth) {
 	string result;
 	bool last_was_inline = false;
 
@@ -1238,7 +1238,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 			continue;
 		}
 
-		// duck_block: kind, element_type, content, level, encoding, attributes, element_order
+		// md_block: kind, element_type, content, level, encoding, attributes, element_order
 		string kind = struct_children[Vocab::KIND_IDX].IsNull() ? "" : struct_children[Vocab::KIND_IDX].ToString();
 
 		// Metadata and any future kind are not document content; drop the whole scope.
@@ -1278,7 +1278,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 					if (!start_attr.empty()) {
 						number = ParseIntAttribute("start", start_attr);
 					}
-					const int32_t item_level = DuckBlockLevel(list_children[i]) + 1;
+					const int32_t item_level = MdBlockLevel(list_children[i]) + 1;
 					if (last_was_inline) {
 						result += "\n\n";
 					}
@@ -1289,21 +1289,21 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 					// term. One term may own several definitions, which is distinct
 					// from one definition of several blocks -- many items versus one
 					// item with children. Measured 2026-08-31 off the live producer
-					// (duck_block_utils spec 6.1) rather than
+					// (md_block_utils spec 6.1) rather than
 					// taken from its description.
 					if (list_type == Vocab::LIST_TYPE_DEFINITION) {
 						bool first_term = true;
 						for (idx_t j = i + 1; j < scope_end;) {
-							if (DuckBlockLevel(list_children[j]) != item_level) {
+							if (MdBlockLevel(list_children[j]) != item_level) {
 								const idx_t stray_end = SkipElementScope(list_children, j, scope_end);
-								result += RenderDuckBlockRange(parser, list_children, j, stray_end, depth + 1);
+								result += RenderMdBlockRange(parser, list_children, j, stray_end, depth + 1);
 								j = stray_end;
 								continue;
 							}
 							const idx_t item_end = SkipElementScope(list_children, j, scope_end);
 							string text = item_end > j + 1
-							                  ? RenderDuckBlockRange(parser, list_children, j + 1, item_end, depth + 1)
-							                  : DuckBlockContent(list_children[j]);
+							                  ? RenderMdBlockRange(parser, list_children, j + 1, item_end, depth + 1)
+							                  : MdBlockContent(list_children[j]);
 							StringUtil::Trim(text);
 							// Anything not marked a definition is a label: an item whose
 							// role is missing reads as a term rather than disappearing.
@@ -1339,15 +1339,15 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 					// suite green while both halves were broken.
 					bool loose = false;
 					for (idx_t j = i + 1; j < scope_end && !loose; j++) {
-						if (DuckBlockLevel(list_children[j]) == item_level + 1 &&
-						    DuckBlockElementType(list_children[j]) == Vocab::TYPE_PARAGRAPH) {
+						if (MdBlockLevel(list_children[j]) == item_level + 1 &&
+						    MdBlockElementType(list_children[j]) == Vocab::TYPE_PARAGRAPH) {
 							loose = true;
 						}
 					}
 
 					bool first_item = true;
 					for (idx_t j = i + 1; j < scope_end;) {
-						if (DuckBlockLevel(list_children[j]) != item_level) {
+						if (MdBlockLevel(list_children[j]) != item_level) {
 							// Not an item -- a producer we do not recognise, or a
 							// shape from a spec we have not seen. Render it anyway
 							// rather than advancing past it: this decides whether
@@ -1355,7 +1355,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 							// matching a shape we know. Losing the list structure
 							// costs formatting; dropping it costs the text.
 							const idx_t stray_end = SkipElementScope(list_children, j, scope_end);
-							result += RenderDuckBlockRange(parser, list_children, j, stray_end, depth + 1);
+							result += RenderMdBlockRange(parser, list_children, j, stray_end, depth + 1);
 							j = stray_end;
 							continue;
 						}
@@ -1365,8 +1365,8 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 						// child scope dropped the text of every item that carried it
 						// directly, which is the shape the live producer emits.
 						string inner = item_end > j + 1
-						                   ? RenderDuckBlockRange(parser, list_children, j + 1, item_end, depth + 1)
-						                   : DuckBlockContent(list_children[j]);
+						                   ? RenderMdBlockRange(parser, list_children, j + 1, item_end, depth + 1)
+						                   : MdBlockContent(list_children[j]);
 						StringUtil::Trim(inner);
 						// TIGHT ITEM: the run and its first sibling have no blank line
 						// between them -- that is what `- a\n  - b` means, and a `plain`
@@ -1382,7 +1382,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 						//
 						//       - y
 						if (!loose && item_end > j + 1 &&
-						    DuckBlockElementType(list_children[j + 1]) == Vocab::TYPE_PLAIN) {
+						    MdBlockElementType(list_children[j + 1]) == Vocab::TYPE_PLAIN) {
 							const auto brk = inner.find("\n\n");
 							if (brk != string::npos) {
 								inner.replace(brk, 2, "\n");
@@ -1406,7 +1406,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 				// than dropping the blocks it holds.
 				const idx_t scope_end = SkipElementScope(list_children, i, end);
 				if (scope_end > i + 1) {
-					string inner = RenderDuckBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
+					string inner = RenderMdBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
 					StringUtil::Trim(inner);
 					if (last_was_inline) {
 						result += "\n\n";
@@ -1419,7 +1419,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 			} else if (element_type == Vocab::TYPE_BLOCKQUOTE) {
 				const idx_t scope_end = SkipElementScope(list_children, i, end);
 				if (scope_end > i + 1) {
-					string inner = RenderDuckBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
+					string inner = RenderMdBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
 					StringUtil::Trim(inner);
 					if (last_was_inline) {
 						result += "\n\n";
@@ -1451,34 +1451,34 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 		if (kind == Vocab::KIND_BLOCK && element_type == Vocab::TYPE_FIGURE && content.empty() &&
 		    depth < MAX_DUCK_BLOCK_NESTING) {
 			const idx_t scope_end = SkipElementScope(list_children, i, end);
-			const int32_t child_level = DuckBlockLevel(list_children[i]) + 1;
+			const int32_t child_level = MdBlockLevel(list_children[i]) + 1;
 			idx_t caption_begin = scope_end, caption_end = scope_end;
 			string alt;
 			for (idx_t j = i + 1; j < scope_end; j++) {
-				const string child_type = DuckBlockElementType(list_children[j]);
-				if (child_type == Vocab::TYPE_CAPTION && DuckBlockLevel(list_children[j]) == child_level &&
+				const string child_type = MdBlockElementType(list_children[j]);
+				if (child_type == Vocab::TYPE_CAPTION && MdBlockLevel(list_children[j]) == child_level &&
 				    caption_begin == scope_end) {
 					caption_begin = j;
 					caption_end = SkipElementScope(list_children, j, scope_end);
 				} else if (alt.empty() && child_type == Vocab::TYPE_IMAGE) {
 					alt = GetAttributeOf(list_children[j], "alt");
 					if (alt.empty()) {
-						alt = DuckBlockContent(list_children[j]);
+						alt = MdBlockContent(list_children[j]);
 					}
 				}
 			}
 			if (caption_begin < scope_end && !alt.empty()) {
 				string caption_text =
 				    caption_end > caption_begin + 1
-				        ? RenderDuckBlockRange(parser, list_children, caption_begin + 1, caption_end, depth + 1)
-				        : DuckBlockContent(list_children[caption_begin]);
+				        ? RenderMdBlockRange(parser, list_children, caption_begin + 1, caption_end, depth + 1)
+				        : MdBlockContent(list_children[caption_begin]);
 				StringUtil::Trim(caption_text);
 				if (caption_text == alt) {
 					if (last_was_inline) {
 						result += "\n\n";
 					}
-					result += RenderDuckBlockRange(parser, list_children, i + 1, caption_begin, depth + 1);
-					result += RenderDuckBlockRange(parser, list_children, caption_end, scope_end, depth + 1);
+					result += RenderMdBlockRange(parser, list_children, i + 1, caption_begin, depth + 1);
+					result += RenderMdBlockRange(parser, list_children, caption_end, scope_end, depth + 1);
 					last_was_inline = false;
 					i = scope_end;
 					continue;
@@ -1496,8 +1496,8 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 			// its text when it does not. Without the fallback this branch consumed
 			// a childless caption and emitted nothing, which also shadowed the leaf
 			// renderer -- so the text was lost twice over.
-			string inner = scope_end > i + 1 ? RenderDuckBlockRange(parser, list_children, i + 1, scope_end, depth + 1)
-			                                 : DuckBlockContent(list_children[i]);
+			string inner = scope_end > i + 1 ? RenderMdBlockRange(parser, list_children, i + 1, scope_end, depth + 1)
+			                                 : MdBlockContent(list_children[i]);
 			StringUtil::Trim(inner);
 			if (!inner.empty()) {
 				if (last_was_inline) {
@@ -1526,7 +1526,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 		// Blocks and inlines sit on SEPARATE level scales: the spec puts a
 		// top-level inline at level 1 while a top-level block records NULL. And
 		// producers disagree about where a block's inline run begins -- the
-		// builders emit level 1 (MEASURED 2026-08-31, duck_block_utils spec 6.1);
+		// builders emit level 1 (MEASURED 2026-08-31, md_block_utils spec 6.1);
 		// panduck reported the same of its four readers -- RELAYED 2026-08-31,
 		// never verified from this side. The Pandoc path
 		// emits 2. So a block takes the whole contiguous inline run that follows
@@ -1536,7 +1536,7 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 		idx_t scope_end;
 		if (kind == Vocab::KIND_BLOCK && BlockAbsorbsInlineRun(element_type)) {
 			scope_end = i + 1;
-			while (scope_end < end && DuckBlockKind(list_children[scope_end]) == Vocab::KIND_INLINE) {
+			while (scope_end < end && MdBlockKind(list_children[scope_end]) == Vocab::KIND_INLINE) {
 				scope_end++;
 			}
 		} else if (kind == Vocab::KIND_BLOCK) {
@@ -1561,10 +1561,10 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 		// existing COPY test rather than by reasoning, which is why this condition
 		// is here and not in the first version.
 		const bool heading_with_children = element_type == Vocab::TYPE_HEADING && i + 1 < end &&
-		                                   DuckBlockLevel(list_children[i + 1]) > DuckBlockLevel(list_children[i]);
+		                                   MdBlockLevel(list_children[i + 1]) > MdBlockLevel(list_children[i]);
 		if ((content.empty() || heading_with_children) && scope_end > i + 1 && depth < MAX_DUCK_BLOCK_NESTING &&
-		    DuckBlockKind(list_children[i + 1]) == Vocab::KIND_INLINE) {
-			content = RenderDuckBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
+		    MdBlockKind(list_children[i + 1]) == Vocab::KIND_INLINE) {
+			content = RenderMdBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
 			consumed_children = true;
 		}
 
@@ -1575,8 +1575,8 @@ static string RenderDuckBlockRange(JSONTreeParser &parser, const vector<Value> &
 			result += "\n\n";
 		}
 
-		result += DuckBlockFunctions::RenderDuckBlockToMarkdown(parser, kind, element_type, content, level, encoding,
-		                                                        attributes);
+		result +=
+		    MdBlockFunctions::RenderMdBlockToMarkdown(parser, kind, element_type, content, level, encoding, attributes);
 		last_was_inline = is_inline;
 		i = consumed_children ? scope_end : i + 1;
 	}
@@ -1661,7 +1661,7 @@ static idx_t RenderMetaValue(JSONTreeParser &parser, const vector<Value> &childr
 	const string element_type =
 	    fields[Vocab::ELEMENT_TYPE_IDX].IsNull() ? "" : fields[Vocab::ELEMENT_TYPE_IDX].ToString();
 	const string content = fields[Vocab::CONTENT_IDX].IsNull() ? "" : fields[Vocab::CONTENT_IDX].ToString();
-	const string key = DuckBlockFunctions::GetAttribute(fields[Vocab::ATTRIBUTES_IDX], "key");
+	const string key = MdBlockFunctions::GetAttribute(fields[Vocab::ATTRIBUTES_IDX], "key");
 
 	// The version marker deliberately carries no key, which is what keeps a
 	// storage/exchange stamp out of the document's own metadata on export.
@@ -1677,7 +1677,7 @@ static idx_t RenderMetaValue(JSONTreeParser &parser, const vector<Value> &childr
 		const bool children_in_sequence = (element_type == Vocab::VALUE_LIST);
 		idx_t j = i + 1;
 		while (j < scope_end) {
-			if (DuckBlockKind(children[j]) != Vocab::KIND_VALUE) {
+			if (MdBlockKind(children[j]) != Vocab::KIND_VALUE) {
 				j++;
 				continue;
 			}
@@ -1691,11 +1691,11 @@ static idx_t RenderMetaValue(JSONTreeParser &parser, const vector<Value> &childr
 		// The one value type emitted bare rather than quoted.
 		scalar = (content == "true") ? "true" : "false";
 	} else if (element_type == Vocab::VALUE_INLINES) {
-		string rendered = RenderDuckBlockRange(parser, children, i + 1, scope_end, 0);
+		string rendered = RenderMdBlockRange(parser, children, i + 1, scope_end, 0);
 		StringUtil::Trim(rendered);
 		scalar = YamlQuote(rendered);
 	} else if (element_type == Vocab::VALUE_BLOCKS) {
-		string rendered = RenderDuckBlockRange(parser, children, i + 1, scope_end, 0);
+		string rendered = RenderMdBlockRange(parser, children, i + 1, scope_end, 0);
 		StringUtil::Trim(rendered);
 		out += prefix + (label.empty() ? string("-") : label) + " " + YamlBlockScalar(rendered, indent);
 		return scope_end;
@@ -1718,7 +1718,7 @@ static idx_t RenderMetaValue(JSONTreeParser &parser, const vector<Value> &childr
 static string RenderDocumentFrontmatter(JSONTreeParser &parser, const vector<Value> &children) {
 	string body;
 	for (idx_t i = 0; i < children.size();) {
-		if (DuckBlockKind(children[i]) != Vocab::KIND_VALUE) {
+		if (MdBlockKind(children[i]) != Vocab::KIND_VALUE) {
 			i++;
 			continue;
 		}
@@ -1734,7 +1734,7 @@ static string RenderDocumentFrontmatter(JSONTreeParser &parser, const vector<Val
 // synthesising a second block would produce a document with two.
 static bool HasFrontmatterBlock(const vector<Value> &children) {
 	for (const auto &child : children) {
-		if (DuckBlockKind(child) != Vocab::KIND_BLOCK) {
+		if (MdBlockKind(child) != Vocab::KIND_BLOCK) {
 			continue;
 		}
 		auto &fields = StructValue::GetChildren(child);
@@ -1747,13 +1747,13 @@ static bool HasFrontmatterBlock(const vector<Value> &children) {
 	return false;
 }
 
-string DuckBlockFunctions::RenderDuckBlocksToMarkdown(JSONTreeParser &parser, const Value &blocks_value) {
+string MdBlockFunctions::RenderMdBlocksToMarkdown(JSONTreeParser &parser, const Value &blocks_value) {
 	if (blocks_value.IsNull() || blocks_value.type().id() != LogicalTypeId::LIST) {
 		return "";
 	}
 	auto &raw_children = ListValue::GetChildren(blocks_value);
 
-	// METADATA IS TAILMATTER in duck_blocks: both metadata homes sit AFTER every
+	// METADATA IS TAILMATTER in md_blocks: both metadata homes sit AFTER every
 	// body block, and there is no frontmatter position in the vocabulary (ruled
 	// 2026-09-02). Markdown is the one output format with a place to put it, and
 	// that place is the TOP of the file -- so the block is found by TYPE and
@@ -1768,8 +1768,8 @@ string DuckBlockFunctions::RenderDuckBlocksToMarkdown(JSONTreeParser &parser, co
 	reordered.reserve(raw_children.size());
 	idx_t metadata_at = raw_children.size();
 	for (idx_t i = 0; i < raw_children.size(); i++) {
-		const string type = DuckBlockElementType(raw_children[i]);
-		if (metadata_at == raw_children.size() && DuckBlockKind(raw_children[i]) == Vocab::KIND_BLOCK &&
+		const string type = MdBlockElementType(raw_children[i]);
+		if (metadata_at == raw_children.size() && MdBlockKind(raw_children[i]) == Vocab::KIND_BLOCK &&
 		    (type == Vocab::TYPE_METADATA || type == "frontmatter")) {
 			metadata_at = i;
 		}
@@ -1791,22 +1791,21 @@ string DuckBlockFunctions::RenderDuckBlocksToMarkdown(JSONTreeParser &parser, co
 	if (!HasFrontmatterBlock(list_children)) {
 		result = RenderDocumentFrontmatter(parser, list_children);
 	}
-	result += RenderDuckBlockRange(parser, list_children, 0, list_children.size(), 0);
+	result += RenderMdBlockRange(parser, list_children, 0, list_children.size(), 0);
 	return result;
 }
 
 //===--------------------------------------------------------------------===//
-// duck_block_to_md - Single duck_block to Markdown
+// md_block_to_md - Single md_block to Markdown
 //===--------------------------------------------------------------------===//
 
-void DuckBlockFunctions::RegisterDuckBlockToMdFunction(ExtensionLoader &loader) {
-	auto duck_block_type = MarkdownTypes::DuckBlockType();
+void MdBlockFunctions::RegisterMdBlockToMdFunction(ExtensionLoader &loader) {
+	auto md_block_type = MarkdownTypes::MdBlockType();
 	auto markdown_type = MarkdownTypes::MarkdownType();
 
-	// duck_block_to_md(block) -> MARKDOWN
-	ScalarFunction duck_block_to_md(
-	    "duck_block_to_md", {duck_block_type}, markdown_type,
-	    [](DataChunk &args, ExpressionState &state, Vector &result) {
+	// md_block_to_md(block) -> MARKDOWN
+	ScalarFunction md_block_to_md(
+	    "md_block_to_md", {md_block_type}, markdown_type, [](DataChunk &args, ExpressionState &state, Vector &result) {
 		    auto &block_vector = args.data[0];
 		    JSONTreeParser parser;
 
@@ -1825,7 +1824,7 @@ void DuckBlockFunctions::RegisterDuckBlockToMdFunction(ExtensionLoader &loader) 
 				    continue;
 			    }
 
-			    // duck_block: kind, element_type, content, level, encoding, attributes, element_order
+			    // md_block: kind, element_type, content, level, encoding, attributes, element_order
 			    string kind =
 			        struct_children[Vocab::KIND_IDX].IsNull() ? "" : struct_children[Vocab::KIND_IDX].ToString();
 			    string element_type = struct_children[Vocab::ELEMENT_TYPE_IDX].IsNull()
@@ -1842,7 +1841,7 @@ void DuckBlockFunctions::RegisterDuckBlockToMdFunction(ExtensionLoader &loader) 
 			    Value attributes = struct_children[Vocab::ATTRIBUTES_IDX];
 
 			    string markdown =
-			        RenderDuckBlockToMarkdown(parser, kind, element_type, content, level, encoding, attributes);
+			        RenderMdBlockToMarkdown(parser, kind, element_type, content, level, encoding, attributes);
 			    result.SetValue(i, Value(markdown));
 		    }
 	    });
@@ -1852,14 +1851,14 @@ void DuckBlockFunctions::RegisterDuckBlockToMdFunction(ExtensionLoader &loader) 
 	// would defeat the guard, whose whole purpose is to turn unbounded recursion
 	// into a readable message. Found by following the throwing HELPERS, not the
 	// literal throws: the guard is two files away from every one of these.
-	duck_block_to_md.SetFallible();
+	md_block_to_md.SetFallible();
 	{
-		CreateScalarFunctionInfo info(std::move(duck_block_to_md));
+		CreateScalarFunctionInfo info(std::move(md_block_to_md));
 		info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 		FunctionDescription desc;
 		desc.parameter_names = {"block"};
-		desc.description = "Convert a single duck_block struct to Markdown text.";
-		desc.examples = {"duck_block_to_md({'kind': 'container', 'element_type': 'paragraph', 'content': 'hello', "
+		desc.description = "Convert a single md_block struct to Markdown text.";
+		desc.examples = {"md_block_to_md({'kind': 'container', 'element_type': 'paragraph', 'content': 'hello', "
 		                 "'level': 0, 'encoding': 'text', 'attributes': map(), 'element_order': 0})"};
 		desc.categories = {"markdown"};
 		info.descriptions.push_back(desc);
@@ -1868,41 +1867,41 @@ void DuckBlockFunctions::RegisterDuckBlockToMdFunction(ExtensionLoader &loader) 
 }
 
 //===--------------------------------------------------------------------===//
-// duck_blocks_to_md - List of duck_blocks to Markdown
+// md_blocks_to_md - List of md_blocks to Markdown
 //===--------------------------------------------------------------------===//
 
-void DuckBlockFunctions::RegisterDuckBlocksToMdFunction(ExtensionLoader &loader) {
-	auto duck_block_type = MarkdownTypes::DuckBlockType();
-	auto duck_block_list_type = LogicalType::LIST(duck_block_type);
+void MdBlockFunctions::RegisterMdBlocksToMdFunction(ExtensionLoader &loader) {
+	auto md_block_type = MarkdownTypes::MdBlockType();
+	auto md_block_list_type = LogicalType::LIST(md_block_type);
 	auto markdown_type = MarkdownTypes::MarkdownType();
 
-	// duck_blocks_to_md(blocks LIST) -> MARKDOWN
-	ScalarFunction duck_blocks_to_md("duck_blocks_to_md", {duck_block_list_type}, markdown_type,
-	                                 [](DataChunk &args, ExpressionState &state, Vector &result) {
-		                                 auto &blocks_vector = args.data[0];
-		                                 JSONTreeParser parser;
+	// md_blocks_to_md(blocks LIST) -> MARKDOWN
+	ScalarFunction md_blocks_to_md("md_blocks_to_md", {md_block_list_type}, markdown_type,
+	                               [](DataChunk &args, ExpressionState &state, Vector &result) {
+		                               auto &blocks_vector = args.data[0];
+		                               JSONTreeParser parser;
 
-		                                 for (idx_t i = 0; i < args.size(); i++) {
-			                                 auto blocks_value = blocks_vector.GetValue(i);
+		                               for (idx_t i = 0; i < args.size(); i++) {
+			                               auto blocks_value = blocks_vector.GetValue(i);
 
-			                                 if (blocks_value.IsNull()) {
-				                                 result.SetValue(i, Value());
-				                                 continue;
-			                                 }
+			                               if (blocks_value.IsNull()) {
+				                               result.SetValue(i, Value());
+				                               continue;
+			                               }
 
-			                                 string markdown = RenderDuckBlocksToMarkdown(parser, blocks_value);
-			                                 result.SetValue(i, Value(markdown));
-		                                 }
-	                                 });
+			                               string markdown = RenderMdBlocksToMarkdown(parser, blocks_value);
+			                               result.SetValue(i, Value(markdown));
+		                               }
+	                               });
 
-	duck_blocks_to_md.SetFallible();
+	md_blocks_to_md.SetFallible();
 	{
-		CreateScalarFunctionInfo info(std::move(duck_blocks_to_md));
+		CreateScalarFunctionInfo info(std::move(md_blocks_to_md));
 		info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 		FunctionDescription desc;
 		desc.parameter_names = {"blocks"};
-		desc.description = "Convert a list of duck_blocks to Markdown text.";
-		desc.examples = {"duck_blocks_to_md([])"};
+		desc.description = "Convert a list of md_blocks to Markdown text.";
+		desc.examples = {"md_blocks_to_md([])"};
 		desc.categories = {"markdown"};
 		info.descriptions.push_back(desc);
 		loader.RegisterFunction(std::move(info));
@@ -1910,12 +1909,12 @@ void DuckBlockFunctions::RegisterDuckBlocksToMdFunction(ExtensionLoader &loader)
 }
 
 //===--------------------------------------------------------------------===//
-// duck_blocks_to_sections - Convert duck_blocks to sections format
+// md_blocks_to_sections - Convert md_blocks to sections format
 //===--------------------------------------------------------------------===//
 
-void DuckBlockFunctions::RegisterDuckBlocksToSectionsFunction(ExtensionLoader &loader) {
-	auto duck_block_type = MarkdownTypes::DuckBlockType();
-	auto duck_block_list_type = LogicalType::LIST(duck_block_type);
+void MdBlockFunctions::RegisterMdBlocksToSectionsFunction(ExtensionLoader &loader) {
+	auto md_block_type = MarkdownTypes::MdBlockType();
+	auto md_block_list_type = LogicalType::LIST(md_block_type);
 	auto markdown_type = MarkdownTypes::MarkdownType();
 
 	// Section struct type: (section_id, level, title, content)
@@ -1929,9 +1928,9 @@ void DuckBlockFunctions::RegisterDuckBlocksToSectionsFunction(ExtensionLoader &l
 	auto section_struct_type = LogicalType::STRUCT(section_struct_types);
 	auto section_list_type = LogicalType::LIST(section_struct_type);
 
-	// duck_blocks_to_sections(blocks LIST) -> LIST(section)
-	ScalarFunction duck_blocks_to_sections(
-	    "duck_blocks_to_sections", {duck_block_list_type}, section_list_type,
+	// md_blocks_to_sections(blocks LIST) -> LIST(section)
+	ScalarFunction md_blocks_to_sections(
+	    "md_blocks_to_sections", {md_block_list_type}, section_list_type,
 	    [](DataChunk &args, ExpressionState &state, Vector &result) {
 		    auto &blocks_vector = args.data[0];
 		    JSONTreeParser parser;
@@ -1959,10 +1958,10 @@ void DuckBlockFunctions::RegisterDuckBlocksToSectionsFunction(ExtensionLoader &l
 			    // list items, blockquote nesting, caption emphasis, a block's inline
 			    // children -- lives in that renderer. Walking elements individually
 			    // here produced a bullet with no text followed by loose prose, while
-			    // duck_blocks_to_md produced "- LISTWORD" from the same input.
+			    // md_blocks_to_md produced "- LISTWORD" from the same input.
 			    idx_t content_begin = 0;
 			    auto render_range = [&](idx_t begin, idx_t end) -> string {
-				    return end > begin ? RenderDuckBlockRange(parser, list_children, begin, end, 0) : string();
+				    return end > begin ? RenderMdBlockRange(parser, list_children, begin, end, 0) : string();
 			    };
 
 			    auto flush_section = [&](const string &body) {
@@ -1999,7 +1998,7 @@ void DuckBlockFunctions::RegisterDuckBlocksToSectionsFunction(ExtensionLoader &l
 					    continue;
 				    }
 
-				    // duck_block: kind, element_type, content, level, encoding, attributes, element_order
+				    // md_block: kind, element_type, content, level, encoding, attributes, element_order
 				    string kind =
 				        struct_children[Vocab::KIND_IDX].IsNull() ? "" : struct_children[Vocab::KIND_IDX].ToString();
 
@@ -2086,14 +2085,14 @@ void DuckBlockFunctions::RegisterDuckBlocksToSectionsFunction(ExtensionLoader &l
 		    }
 	    });
 
-	duck_blocks_to_sections.SetFallible();
+	md_blocks_to_sections.SetFallible();
 	{
-		CreateScalarFunctionInfo info(std::move(duck_blocks_to_sections));
+		CreateScalarFunctionInfo info(std::move(md_blocks_to_sections));
 		info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 		FunctionDescription desc;
 		desc.parameter_names = {"blocks"};
-		desc.description = "Convert a list of duck_blocks into structured sections.";
-		desc.examples = {"duck_blocks_to_sections([])"};
+		desc.description = "Convert a list of md_blocks into structured sections.";
+		desc.examples = {"md_blocks_to_sections([])"};
 		desc.categories = {"markdown"};
 		info.descriptions.push_back(desc);
 		loader.RegisterFunction(std::move(info));
@@ -2104,9 +2103,9 @@ void DuckBlockFunctions::RegisterDuckBlocksToSectionsFunction(ExtensionLoader &l
 // Register All Functions
 //===--------------------------------------------------------------------===//
 
-// Build a duck_block STRUCT Value from a parsed MarkdownBlock. Empty content
+// Build a md_block STRUCT Value from a parsed MarkdownBlock. Empty content
 // becomes NULL (the spec's convention for containers with structured children).
-static Value MakeDuckBlockValue(const markdown_utils::MarkdownBlock &b) {
+static Value MakeMdBlockValue(const markdown_utils::MarkdownBlock &b) {
 	child_list_t<Value> fields;
 	fields.emplace_back("kind", Value(b.kind));
 	fields.emplace_back("element_type", Value(b.block_type));
@@ -2123,17 +2122,17 @@ static Value MakeDuckBlockValue(const markdown_utils::MarkdownBlock &b) {
 	return Value::STRUCT(fields);
 }
 
-// parse_markdown_to_duck_blocks(md VARCHAR) -> LIST(duck_block)
+// parse_markdown_to_md_blocks(md VARCHAR) -> LIST(md_block)
 // Scalar counterpart of read_markdown_blocks that emits the canonical structured
 // representation: rich text as kind='inline' children, not markdown-in-content.
-static void RegisterParseMarkdownToDuckBlocks(ExtensionLoader &loader) {
-	auto duck_block_type = MarkdownTypes::DuckBlockType();
-	auto duck_block_list_type = LogicalType::LIST(duck_block_type);
+static void RegisterParseMarkdownToMdBlocks(ExtensionLoader &loader) {
+	auto md_block_type = MarkdownTypes::MdBlockType();
+	auto md_block_list_type = LogicalType::LIST(md_block_type);
 
-	ScalarFunction fn("parse_markdown_to_duck_blocks", {LogicalType::VARCHAR}, duck_block_list_type,
+	ScalarFunction fn("parse_markdown_to_md_blocks", {LogicalType::VARCHAR}, md_block_list_type,
 	                  [](DataChunk &args, ExpressionState &state, Vector &result) {
 		                  auto &in = args.data[0];
-		                  auto dtype = MarkdownTypes::DuckBlockType();
+		                  auto dtype = MarkdownTypes::MdBlockType();
 		                  for (idx_t i = 0; i < args.size(); i++) {
 			                  auto v = in.GetValue(i);
 			                  if (v.IsNull()) {
@@ -2144,7 +2143,7 @@ static void RegisterParseMarkdownToDuckBlocks(ExtensionLoader &loader) {
 			                  vector<Value> vals;
 			                  vals.reserve(blocks.size());
 			                  for (const auto &b : blocks) {
-				                  vals.push_back(MakeDuckBlockValue(b));
+				                  vals.push_back(MakeMdBlockValue(b));
 			                  }
 			                  result.SetValue(i, Value::LIST(dtype, vals));
 		                  }
@@ -2155,19 +2154,19 @@ static void RegisterParseMarkdownToDuckBlocks(ExtensionLoader &loader) {
 		info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 		FunctionDescription desc;
 		desc.parameter_names = {"markdown"};
-		desc.description = "Parse Markdown text into a list of canonical duck_block structs.";
-		desc.examples = {"parse_markdown_to_duck_blocks('# Hello')"};
+		desc.description = "Parse Markdown text into a list of canonical md_block structs.";
+		desc.examples = {"parse_markdown_to_md_blocks('# Hello')"};
 		desc.categories = {"markdown"};
 		info.descriptions.push_back(desc);
 		loader.RegisterFunction(std::move(info));
 	}
 }
 
-void DuckBlockFunctions::Register(ExtensionLoader &loader) {
-	RegisterDuckBlockToMdFunction(loader);
-	RegisterDuckBlocksToMdFunction(loader);
-	RegisterDuckBlocksToSectionsFunction(loader);
-	RegisterParseMarkdownToDuckBlocks(loader);
+void MdBlockFunctions::Register(ExtensionLoader &loader) {
+	RegisterMdBlockToMdFunction(loader);
+	RegisterMdBlocksToMdFunction(loader);
+	RegisterMdBlocksToSectionsFunction(loader);
+	RegisterParseMarkdownToMdBlocks(loader);
 }
 
 } // namespace duckdb

@@ -1,5 +1,5 @@
-# name: test/sql/markdown/duck_block_table_json_brackets.test
-# description: duck_block_to_md must not split the JSON rows array on brackets inside cells (#21)
+# name: test/sql/markdown/md_block_table_json_brackets.test
+# description: md_block_to_md must not split the JSON rows array on brackets inside cells (#21)
 # group: [markdown]
 
 require markdown
@@ -15,7 +15,7 @@ require markdown
 
 # A ']' in a body cell: the row keeps both cells, and the following row survives.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["a]b", "c"], ["d", "e"]]}',
@@ -29,7 +29,7 @@ true
 
 # A '[' in a body cell.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["a[b", "c"], ["d", "e"]]}',
@@ -44,7 +44,7 @@ true
 # ']' in one cell and '[' in the next: the ']' used to end the row early and the
 # '[' was then read as the start of a phantom row, losing a real row entirely.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["a]b", "c[d"], ["e", "f"]]}',
@@ -59,7 +59,7 @@ true
 # A ']' in a HEADER cell: headers came back empty, so nothing was rendered as a
 # table at all and the raw JSON was emitted verbatim.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["a]b", "Age"], "rows": [["Alice", "30"]]}',
@@ -73,7 +73,7 @@ true
 
 # Both brackets plus an escaped quote in the same cell.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["x", "arr[0] = \"y\""], ["p", "q"]]}',
@@ -89,7 +89,7 @@ true
 # substring search would find the one inside the cell; the key lookup has to
 # honour string boundaries too.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["x", "], \"rows\": [[\"phantom\""], ["p", "q"]]}',
@@ -103,7 +103,7 @@ true
 
 # ...and the phantom cell must not appear as a row of its own.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["x", "], \"rows\": [[\"phantom\""], ["p", "q"]]}',
@@ -117,7 +117,7 @@ true
 
 # Escaped backslash before a quote must not be read as escaping the quote.
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block',
     element_type: 'table',
     content: '{"headers": ["A", "B"], "rows": [["back\\slash", "c]d"], ["e", "f"]]}',

@@ -57,7 +57,7 @@ true
 # =============================================================================
 # One parser (#21). md_extract_tables_json / md_extract_table_rows used to go
 # through a hand-rolled pipe-table line scanner while read_markdown_blocks /
-# parse_markdown_to_duck_blocks used cmark-gfm's GFM table extension, so the
+# parse_markdown_to_md_blocks used cmark-gfm's GFM table extension, so the
 # same document could yield different tables depending on which function was
 # called. Both now use cmark. The assertions below pin the cases where that
 # actually changes the answer.
@@ -75,7 +75,7 @@ FROM (SELECT UNNEST(md_extract_tables_json(
 # ... and the two surfaces now agree on that cell.
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| x ' || chr(92) || '| z | y |')) b)
 WHERE b.element_type = 'table';
@@ -152,7 +152,7 @@ FROM (SELECT UNNEST(md_extract_tables_json(
 ----
 1	[['', '']]
 
-# Inline markup in a cell is flattened to text, matching the duck_blocks table
+# Inline markup in a cell is flattened to text, matching the md_blocks table
 # JSON exactly -- except for URL-bearing nodes, which are written back out in
 # markdown so the URL is not lost. See the dedicated section at the end of
 # this file.
@@ -166,7 +166,7 @@ FROM (SELECT UNNEST(md_extract_tables_json(
 
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a | b |' || chr(10) || '|---|---|' || chr(10) ||
         '| **bold** | [text](http://example.com) |')) b)
 WHERE b.element_type = 'table';
@@ -382,11 +382,11 @@ WHERE r.row_type = 'data';
 ----
 [D](https://duckdb.org)
 
-# ... and the duck_blocks table JSON still agrees cell for cell, which is the
+# ... and the md_blocks table JSON still agrees cell for cell, which is the
 # invariant the consolidation exists to establish.
 query I
 SELECT b.content
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks(
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a |' || chr(10) || '|---|' || chr(10) || '| [D](https://duckdb.org) |')) b)
 WHERE b.element_type = 'table';
 ----
@@ -399,7 +399,7 @@ WHERE b.element_type = 'table';
 # a link anywhere else. Tables still flatten, because a cell has no child slot.
 query III
 SELECT b.kind, b.element_type, coalesce(b.attributes['href'], b.content)
-FROM (SELECT UNNEST(parse_markdown_to_duck_blocks('- see [D](https://duckdb.org)')) b)
+FROM (SELECT UNNEST(parse_markdown_to_md_blocks('- see [D](https://duckdb.org)')) b)
 WHERE b.kind = 'inline';
 ----
 inline	text	see 

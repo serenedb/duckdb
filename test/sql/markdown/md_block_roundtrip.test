@@ -1,11 +1,11 @@
-# name: test/sql/markdown/duck_block_roundtrip.test
-# description: Test duck_block round-trip: create blocks, render to markdown, parse back
+# name: test/sql/markdown/md_block_roundtrip.test
+# description: Test md_block round-trip: create blocks, render to markdown, parse back
 # group: [markdown]
 
 require markdown
 
 # =============================================================================
-# Setup: Create temporary tables with complex duck_block structures
+# Setup: Create temporary tables with complex md_block structures
 # =============================================================================
 
 statement ok
@@ -91,54 +91,54 @@ SELECT doc_id, doc_name FROM test_blocks ORDER BY doc_id;
 6	deep_nesting_tutorial
 
 # =============================================================================
-# Test: duck_blocks_to_md renders correctly
+# Test: md_blocks_to_md renders correctly
 # =============================================================================
 
 # Simple document renders with correct heading levels
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%# Introduction%## Details%'
+SELECT md_blocks_to_md(blocks) LIKE '%# Introduction%## Details%'
 FROM test_blocks WHERE doc_id = 1;
 ----
 true
 
 # Code blocks render with language
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%```sql%SELECT * FROM users;%```%'
+SELECT md_blocks_to_md(blocks) LIKE '%```sql%SELECT * FROM users;%```%'
 FROM test_blocks WHERE doc_id = 2;
 ----
 true
 
 # Blockquotes render correctly
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%> This is important.%'
+SELECT md_blocks_to_md(blocks) LIKE '%> This is important.%'
 FROM test_blocks WHERE doc_id = 2;
 ----
 true
 
 # List items render as bullet points
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%- Fast execution%- Easy to use%- Well documented%'
+SELECT md_blocks_to_md(blocks) LIKE '%- Fast execution%- Easy to use%- Well documented%'
 FROM test_blocks WHERE doc_id = 3;
 ----
 true
 
 # Nested sections have correct heading levels (including level 4)
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%# Chapter 1%## Section 1.1%### Subsection 1.1.1%#### Sub-subsection 1.1.1.1%## Section 1.2%'
+SELECT md_blocks_to_md(blocks) LIKE '%# Chapter 1%## Section 1.1%### Subsection 1.1.1%#### Sub-subsection 1.1.1.1%## Section 1.2%'
 FROM test_blocks WHERE doc_id = 4;
 ----
 true
 
 # Deep nesting API doc has all 4 levels
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%# API Reference%## Authentication%### OAuth 2.0%#### Token Refresh%### JWT Tokens%#### Token Structure%'
+SELECT md_blocks_to_md(blocks) LIKE '%# API Reference%## Authentication%### OAuth 2.0%#### Token Refresh%### JWT Tokens%#### Token Structure%'
 FROM test_blocks WHERE doc_id = 5;
 ----
 true
 
 # Tutorial doc has all 4 levels with mixed content
 query I
-SELECT duck_blocks_to_md(blocks) LIKE '%# Tutorial%## Getting Started%### Installation%#### Windows Setup%#### Linux Setup%### Configuration%'
+SELECT md_blocks_to_md(blocks) LIKE '%# Tutorial%## Getting Started%### Installation%#### Windows Setup%#### Linux Setup%### Configuration%'
 FROM test_blocks WHERE doc_id = 6;
 ----
 true
@@ -149,7 +149,7 @@ true
 
 # When heading_level attribute is set, it should be used
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block', element_type: 'heading', content: 'Test',
     level: 5,  -- This should be ignored
     encoding: 'text',
@@ -161,7 +161,7 @@ true
 
 # When heading_level is missing, level field is used as fallback
 query I
-SELECT duck_block_to_md({
+SELECT md_block_to_md({
     kind: 'block', element_type: 'heading', content: 'Test',
     level: 3,  -- This should be used as fallback
     encoding: 'text',
@@ -177,7 +177,7 @@ true
 
 # Write simple_doc to temp file and read back
 statement ok
-COPY (SELECT duck_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 1)
+COPY (SELECT md_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 1)
 TO '{TEST_DIR}/test_simple_doc.md' (FORMAT CSV, HEADER false, QUOTE '');
 
 # Parse back and verify levels
@@ -196,7 +196,7 @@ paragraph	1	NULL
 # =============================================================================
 
 statement ok
-COPY (SELECT duck_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 4)
+COPY (SELECT md_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 4)
 TO '{TEST_DIR}/test_nested_sections.md' (FORMAT CSV, HEADER false, QUOTE '');
 
 # All blocks should have level=1, headings should have heading_level attribute (including H4)
@@ -217,7 +217,7 @@ heading	1	2
 # =============================================================================
 
 statement ok
-COPY (SELECT duck_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 5)
+COPY (SELECT md_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 5)
 TO '{TEST_DIR}/test_deep_api.md' (FORMAT CSV, HEADER false, QUOTE '');
 
 # Verify all heading levels 1-4 are preserved
@@ -239,7 +239,7 @@ Token Structure	4
 # =============================================================================
 
 statement ok
-COPY (SELECT duck_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 6)
+COPY (SELECT md_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 6)
 TO '{TEST_DIR}/test_deep_tutorial.md' (FORMAT CSV, HEADER false, QUOTE '');
 
 # Verify heading levels including two H4s at same level
@@ -261,7 +261,7 @@ Configuration	3
 # =============================================================================
 
 statement ok
-COPY (SELECT duck_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 2)
+COPY (SELECT md_blocks_to_md(blocks)::VARCHAR as content FROM test_blocks WHERE doc_id = 2)
 TO '{TEST_DIR}/test_with_code.md' (FORMAT CSV, HEADER false, QUOTE '');
 
 query III
@@ -279,7 +279,7 @@ blockquote	1	NULL
 
 # Inline followed by block should have paragraph break
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'Some text ', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'inline', element_type: 'bold', content: 'bold', level: 1, encoding: 'text', attributes: MAP{}, element_order: 1},
     {kind: 'block', element_type: 'heading', content: 'Next', level: 1, encoding: 'text', attributes: MAP{'heading_level': '2'}, element_order: 2}
@@ -289,7 +289,7 @@ true
 
 # Multiple transitions should all have breaks
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'inline', element_type: 'text', content: 'First inline', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'First block', level: 1, encoding: 'text', attributes: MAP{}, element_order: 1},
     {kind: 'inline', element_type: 'text', content: 'Second inline', level: 1, encoding: 'text', attributes: MAP{}, element_order: 2},
@@ -304,7 +304,7 @@ true
 
 # Unordered list items
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'list_item', content: 'Item A', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0},
     {kind: 'block', element_type: 'list_item', content: 'Item B', level: 1, encoding: 'text', attributes: MAP{}, element_order: 1},
     {kind: 'block', element_type: 'list_item', content: 'Item C', level: 1, encoding: 'text', attributes: MAP{}, element_order: 2}
@@ -314,7 +314,7 @@ true
 
 # Ordered list items
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'list_item', content: 'First', level: 1, encoding: 'text', attributes: MAP{'ordered': 'true', 'item_number': '1'}, element_order: 0},
     {kind: 'block', element_type: 'list_item', content: 'Second', level: 1, encoding: 'text', attributes: MAP{'ordered': 'true', 'item_number': '2'}, element_order: 1},
     {kind: 'block', element_type: 'list_item', content: 'Third', level: 1, encoding: 'text', attributes: MAP{'ordered': 'true', 'item_number': '3'}, element_order: 2}
@@ -324,7 +324,7 @@ true
 
 # Mixed ordered attribute (defaults to unordered when not 'true')
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'list_item', content: 'Unordered', level: 1, encoding: 'text', attributes: MAP{'ordered': 'false'}, element_order: 0}
 ]) LIKE '- Unordered%';
 ----
@@ -336,13 +336,13 @@ true
 
 # All test documents produce valid markdown
 query I
-SELECT bool_and(md_valid(duck_blocks_to_md(blocks))) FROM test_blocks;
+SELECT bool_and(md_valid(md_blocks_to_md(blocks))) FROM test_blocks;
 ----
 true
 
 # Complex nested structure produces valid markdown
 query I
-SELECT md_valid(duck_blocks_to_md([
+SELECT md_valid(md_blocks_to_md([
     {kind: 'block', element_type: 'heading', content: 'Main Title', level: 1, encoding: 'text', attributes: MAP{'heading_level': '1'}, element_order: 0},
     {kind: 'block', element_type: 'paragraph', content: 'Introduction paragraph.', level: 1, encoding: 'text', attributes: MAP{}, element_order: 1},
     {kind: 'block', element_type: 'heading', content: 'Section A', level: 1, encoding: 'text', attributes: MAP{'heading_level': '2'}, element_order: 2},
@@ -375,14 +375,14 @@ date: 2024-01-01', level: 0, encoding: 'yaml', attributes: MAP{}, element_order:
 
 # Frontmatter renders with --- delimiters
 query I
-SELECT duck_blocks_to_md(blocks) LIKE E'---\ntitle: Test Document%---\n\n# Content%'
+SELECT md_blocks_to_md(blocks) LIKE E'---\ntitle: Test Document%---\n\n# Content%'
 FROM frontmatter_doc;
 ----
 true
 
 # Frontmatter produces valid markdown
 query I
-SELECT md_valid(duck_blocks_to_md(blocks)) FROM frontmatter_doc;
+SELECT md_valid(md_blocks_to_md(blocks)) FROM frontmatter_doc;
 ----
 true
 
@@ -391,14 +391,14 @@ true
 # =============================================================================
 
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'code', content: 'print("hello")', level: 1, encoding: 'text', attributes: MAP{'language': 'python'}, element_order: 0}
 ]) LIKE E'```python\nprint("hello")\n```%';
 ----
 true
 
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'code', content: 'SELECT 1;', level: 1, encoding: 'text', attributes: MAP{'language': 'sql'}, element_order: 0}
 ]) LIKE E'```sql\nSELECT 1;\n```%';
 ----
@@ -406,7 +406,7 @@ true
 
 # Code block without language
 query I
-SELECT duck_blocks_to_md([
+SELECT md_blocks_to_md([
     {kind: 'block', element_type: 'code', content: 'plain code', level: 1, encoding: 'text', attributes: MAP{}, element_order: 0}
 ]) LIKE E'```\nplain code\n```%';
 ----

@@ -12,7 +12,7 @@
 #include "markdown_types.hpp"
 #include "markdown_scalar_functions.hpp"
 #include "markdown_extraction_functions.hpp"
-#include "duck_block_functions.hpp"
+#include "md_block_functions.hpp"
 
 #include <cmark-gfm-core-extensions.h>
 
@@ -30,8 +30,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// Register Markdown extraction functions
 	MarkdownExtractionFunctions::Register(loader);
 
-	// Register duck_block conversion functions
-	DuckBlockFunctions::Register(loader);
+	// Register md_block conversion functions
+	MdBlockFunctions::Register(loader);
 
 	// Register Markdown types
 	MarkdownTypes::Register(loader);
