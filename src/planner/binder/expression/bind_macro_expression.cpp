@@ -354,6 +354,7 @@ void ExpressionBinder::AnalyzeMacroBody(ParsedExpression &expr, bool shareable, 
 		parameter->second.shareable &= shareable;
 		parameter->second.aggregated |= aggregated;
 		parameter->second.caller_aggregated |= aggregated && !in_subquery;
+		parameter->second.caller_plain |= !aggregated || in_subquery;
 		for (auto &names : lambda_params) {
 			parameter->second.lambda_names.insert(names.begin(), names.end());
 		}
@@ -1077,7 +1078,8 @@ vector<bool> ExpressionBinder::BindSubqueryBodyArguments(const MacroBodyUse &use
 		D_ASSERT(parameter != use.parameters.end());
 		auto &argument = arguments[i];
 		const auto argument_class = argument->GetExpressionClass();
-		if (parameter->second.references == 0 || parameter->second.caller_aggregated ||
+		const bool aggregated = parameter->second.caller_aggregated;
+		if (parameter->second.references == 0 || (aggregated && parameter->second.caller_plain) ||
 		    (argument_class != ExpressionClass::COLUMN_REF && argument_class != ExpressionClass::FUNCTION &&
 		     IsTrivialMacroArgument(*argument))) {
 			continue;
@@ -1098,7 +1100,8 @@ vector<bool> ExpressionBinder::BindSubqueryBodyArguments(const MacroBodyUse &use
 			bound = std::move(prebound[i]);
 		} else {
 			ErrorData error;
-			bound = BindSubqueryArgument(*argument, depth, error);
+			bound = aggregated ? BindAggregateInput(*argument, depth, error)
+			                   : BindSubqueryArgument(*argument, depth, error);
 			if (!bound) {
 				continue;
 			}
@@ -1115,7 +1118,7 @@ vector<bool> ExpressionBinder::BindSubqueryBodyArguments(const MacroBodyUse &use
 				continue;
 			}
 		}
-		values[i] = bound->IsVolatile() && parameter->second.references > 1;
+		values[i] = !aggregated && bound->IsVolatile() && parameter->second.references > 1;
 		Identifier name("0_macro_bound_" + to_string(bound_arguments.size()));
 		bound_arguments.emplace(name, BoundMacroArgument {std::move(bound), *this});
 		argument = ColumnRefExpression::MacroArgument(std::move(name));
@@ -1180,6 +1183,26 @@ unique_ptr<Expression> ExpressionBinder::BindSubqueryArgument(const ParsedExpres
 	};
 	auto parsed = argument.Copy();
 	return BindChild(parsed, depth, error);
+}
+
+unique_ptr<Expression> ExpressionBinder::BindAggregateInput(const ParsedExpression &input, idx_t depth,
+                                                            ErrorData &error) {
+	return BindSubqueryArgument(input, depth, error);
+}
+
+void ExpressionBinder::BindInCaller(unique_ptr<ParsedExpression> &expr, idx_t depth, bool aggregated) {
+	if (!expr || BindsAnywhere(*expr)) {
+		return;
+	}
+	ErrorData error;
+	auto bound = aggregated ? BindAggregateInput(*expr, depth, error) : BindSubqueryArgument(*expr, depth, error);
+	if (!bound) {
+		error.Throw();
+	}
+	auto &bound_arguments = binder.global_binder_state->bound_macro_arguments;
+	Identifier name("0_macro_bound_" + to_string(bound_arguments.size()));
+	bound_arguments.emplace(name, BoundMacroArgument {std::move(bound), *this});
+	expr = ColumnRefExpression::MacroArgument(std::move(name));
 }
 
 bool ExpressionBinder::BindsAnywhere(const ParsedExpression &argument) {
@@ -1561,12 +1584,26 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 	// replace current expression with stored macro expression
 	// special case: If this is a window function, then we need to return a window expression
 	const bool is_window = expr->GetExpressionClass() == ExpressionClass::WINDOW;
-	if (is_window && owner.IsValid()) {
-		throw NotImplementedException("a SECURITY DEFINER function cannot be called as a window function");
-	}
 	const bool own_search_path = binder.OwnsSearchPath(macro_def.config, macro_func.ParentCatalog(), owner);
-	if (is_window && own_search_path) {
-		throw NotImplementedException("a function with SET search_path cannot be called as a window function");
+	if (is_window && (owner.IsValid() || own_search_path)) {
+		auto &window = expr->Cast<WindowExpression>();
+		for (auto &argument : positional_arguments) {
+			BindInCaller(argument, depth, false);
+		}
+		for (auto &partition : window.PartitionsMutable()) {
+			BindInCaller(partition, depth, false);
+		}
+		for (auto &order : window.OrderByMutable()) {
+			BindInCaller(order.expression, depth, false);
+		}
+		for (auto &order : window.ArgOrdersMutable()) {
+			BindInCaller(order.expression, depth, false);
+		}
+		BindInCaller(window.FilterMutable(), depth, false);
+		BindInCaller(window.StartExprMutable(), depth, false);
+		BindInCaller(window.EndExprMutable(), depth, false);
+		body_role = owner.IsValid() ? &binder.FunctionBodyRole(owner, macro_func) : nullptr;
+		body_search_path = own_search_path;
 	}
 	const bool distinct = !is_window && function.Distinct();
 	optional_ptr<const MacroBodyUse> use;
@@ -1611,7 +1648,24 @@ ScalarMacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression 
 	ExpressionBinder::QualifyColumnNames(*dummy_binder, expr);
 
 	if ((owner.IsValid() || own_search_path) && call_modifiers) {
-		throw modifiers_error();
+		if (!use) {
+			throw modifiers_error();
+		}
+		auto &names = new_macro_binding->GetColumnNames();
+		for (idx_t i = 0; i < positional_arguments.size(); i++) {
+			auto parameter = use->parameters.find(names[i]);
+			const bool aggregated = parameter != use->parameters.end() && parameter->second.caller_aggregated;
+			if (aggregated && parameter->second.caller_plain) {
+				throw modifiers_error();
+			}
+			BindInCaller(positional_arguments[i], depth, aggregated);
+		}
+		BindInCaller(filter, depth, true);
+		for (idx_t i = 0; ordered && i < order_by->orders.size(); i++) {
+			BindInCaller(order_by->orders[i].expression, depth, true);
+		}
+		body_role = owner.IsValid() ? &binder.FunctionBodyRole(owner, macro_func) : nullptr;
+		body_search_path = own_search_path;
 	}
 	optional_ptr<const RoleAccess> role;
 	if (owned && use && !call_modifiers && !duckdb::Role(context).IsSystem()) {

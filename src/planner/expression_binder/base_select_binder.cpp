@@ -12,10 +12,24 @@
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
 BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node)
     : ExpressionBinder(binder, context), node(node) {
+}
+
+unique_ptr<Expression> BaseSelectBinder::BindAggregateInput(const ParsedExpression &input, idx_t depth,
+                                                            ErrorData &error) {
+	const bool aggregate = inside_aggregate;
+	const auto bound_columns = GetBoundColumns().size();
+	inside_aggregate = true;
+	absl::Cleanup restore = [&] {
+		inside_aggregate = aggregate;
+		TruncateBoundColumns(bound_columns);
+	};
+	return ExpressionBinder::BindAggregateInput(input, depth, error);
 }
 
 BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {

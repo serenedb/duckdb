@@ -53,6 +53,7 @@ protected:
 	                          bool root_expression = false) override;
 
 	BindResult BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function, idx_t depth) override;
+	unique_ptr<Expression> BindAggregateInput(const ParsedExpression &input, idx_t depth, ErrorData &error) override;
 
 	BindResult BindGroupingFunction(OperatorExpression &op, idx_t depth) override;
 

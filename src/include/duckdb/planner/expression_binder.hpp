@@ -369,6 +369,8 @@ protected:
 	bool ResolvesInScope(ParsedExpression &argument);
 	void LiftCallerExpressions(unique_ptr<ParsedExpression> &expr, idx_t depth);
 	unique_ptr<Expression> BindSubqueryArgument(const ParsedExpression &argument, idx_t depth, ErrorData &error);
+	virtual unique_ptr<Expression> BindAggregateInput(const ParsedExpression &input, idx_t depth, ErrorData &error);
+	void BindInCaller(unique_ptr<ParsedExpression> &expr, idx_t depth, bool aggregated);
 	void ScanMacroArgument(ParsedExpression &argument, MacroArgumentScan &scan);
 	const MacroArgumentScan &ScanMacroArgument(ParsedExpression &argument, std::optional<MacroArgumentScan> &scan);
 
