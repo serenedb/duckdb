@@ -10,6 +10,7 @@ add_library_unity(
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
+  test_civil_date.cpp
   test_column_data_allocator.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
@@ -37,6 +38,7 @@ add_library_unity(
   test_buffer_pool_reservation.cpp
   test_storage_fuzz.cpp
   test_strftime.cpp
+  test_string_size_limit.cpp
   test_string_type.cpp
   test_string_util.cpp
   test_substring_oob.cpp

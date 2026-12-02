@@ -605,6 +605,7 @@ public:
 	bool requires_expression_names = false;
 	//! Whether calls to this function must follow input order
 	bool requires_ordered_execution = false;
+	bool lazy_arguments = false;
 };
 
 class BoundSimpleFunction {
@@ -736,6 +737,7 @@ public:
 	DUCKDB_API optional<Value> TryGetConstant(const Identifier &name) const;
 
 private:
+	unique_ptr<Expression> CastToParameter(idx_t arg_idx) const;
 	//! Resolve a named argument to its position, or an empty optional_idx if no argument with that name was provided.
 	optional_idx GetArgumentIndex(const Identifier &name) const;
 

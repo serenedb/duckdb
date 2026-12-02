@@ -125,7 +125,6 @@ static const DefaultMacro internal_macros[] = {
     {"pg_catalog", "pg_size_pretty", "(bytes) AS format_bytes(bytes)"},
     {"pg_catalog", "pg_sleep", "(seconds) AS sleep_ms(CAST(seconds * 1000 AS BIGINT))"},
 
-    {DEFAULT_SCHEMA, "nullif", "(a, b) AS CASE WHEN a=b THEN NULL ELSE a END"},
     {DEFAULT_SCHEMA, "if", "(a, b, c) AS CASE WHEN a THEN b ELSE c END"},
     {DEFAULT_SCHEMA, "assert_true",
      "(condition) AS CASE WHEN condition THEN NULL ELSE error('Assertion failed') END, "
@@ -140,18 +139,20 @@ static const DefaultMacro internal_macros[] = {
     {DEFAULT_SCHEMA, "array_push_back", "(arr, e) AS list_concat(arr, list_value(e))"},
     {DEFAULT_SCHEMA, "array_push_front", "(arr, e) AS list_concat(list_value(e), arr)"},
     {DEFAULT_SCHEMA, "array_to_string",
-     "(arr, sep) AS case len(arr::varchar[]) when 0 then '' else list_aggr(arr::varchar[], 'string_agg', sep) end"},
+     "(arr, sep) AS case len(arr::varchar[]) when 0 then '' else list_aggr(arr::varchar[], 'string_agg', sep) end, "
+     "(arr, sep, null_string) AS case when arr is null or sep is null then null else "
+     "coalesce(list_aggr(list_transform(arr::varchar[], lambda x: coalesce(x, null_string)), 'string_agg', sep), '') "
+     "end"},
     // Test default parameters
     {DEFAULT_SCHEMA, "array_to_string_comma_default",
      "(arr, sep := ',') AS case len(arr::varchar[]) when 0 then '' else list_aggr(arr::varchar[], 'string_agg', sep) "
      "end"},
 
-    {DEFAULT_SCHEMA, "generate_subscripts", "(arr, dim := 1) AS unnest(generate_series(1, array_length(arr, dim)))"},
+    {DEFAULT_SCHEMA, "generate_subscripts",
+     "(arr, dim := 1, reverse := false) AS unnest(CASE WHEN reverse THEN generate_series(array_length(arr, dim), 1, "
+     "-1) ELSE generate_series(1, array_length(arr, dim)) END)"},
     {DEFAULT_SCHEMA, "fdiv", "(x, y) AS floor(x/y)"},
     {DEFAULT_SCHEMA, "fmod", "(x, y) AS (x-y*floor(x/y))"},
-    {DEFAULT_SCHEMA, "split_part",
-     "(string, delimiter, \"position\") AS if(string IS NOT NULL AND delimiter IS NOT NULL AND position IS NOT NULL, "
-     "coalesce(string_split(string, delimiter)[position],''), NULL)"},
     {DEFAULT_SCHEMA, "geomean", "(x) AS exp(avg(ln(x)))"},
     {DEFAULT_SCHEMA, "geometric_mean", "(x) AS geomean(x)"},
 

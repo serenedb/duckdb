@@ -16,6 +16,7 @@
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/main/settings.hpp"
 
@@ -150,12 +151,13 @@ ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, idx_t
 		auto rebind_child_types = function_child_types;
 		rebind_child_types[2] = accumulator_type;
 
-		auto lambda_expr_rebind_copy = lambda_expr_copy->Copy();
-		auto &lambda_expr_rebind = lambda_expr_rebind_copy->Cast<LambdaExpression>();
-		bind_lambda_result = bind_lambda_expression(lambda_expr_rebind, depth, rebind_child_types,
-		                                            &bind_lambda_function, bind_lambda_context);
-		if (bind_lambda_result.HasError()) {
-			bind_lambda_result.error.Throw();
+		if (accumulator_type != function_child_types[2]) {
+			auto &lambda_expr_rebind = lambda_expr_copy->Cast<LambdaExpression>();
+			bind_lambda_result = bind_lambda_expression(lambda_expr_rebind, depth, rebind_child_types,
+			                                            &bind_lambda_function, bind_lambda_context);
+			if (bind_lambda_result.HasError()) {
+				bind_lambda_result.error.Throw();
+			}
 		}
 
 		auto &rebound_lambda_expr = bind_lambda_result.expression->Cast<BoundLambdaExpression>();
@@ -165,13 +167,13 @@ ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, idx_t
 		    TypeContainsDecimal(rebound_lambda_expr.LambdaExpr()->GetReturnType())) {
 			if (rebound_lambda_expr.LambdaExpr()->GetReturnType() != accumulator_type) {
 				const auto old_return_type = rebound_lambda_expr.LambdaExpr()->GetReturnType();
-				auto cast_expr = BoundCastExpression::AddCastToType(
-				    context, std::move(rebound_lambda_expr.LambdaExprMutable()), accumulator_type);
+				auto cast_expr = BoundCastExpression::AddCastToType(context, rebound_lambda_expr.LambdaExpr()->Copy(),
+				                                                    accumulator_type);
 				if (!cast_expr) {
 					throw BinderException("Could not cast lambda return type %s to accumulator type %s",
 					                      old_return_type.ToString(), accumulator_type.ToString());
 				}
-				rebound_lambda_expr.LambdaExprMutable() = std::move(cast_expr);
+				rebound_lambda_expr.SetLambdaExpr(std::move(cast_expr));
 			}
 		}
 		result.did_rebind = true;
@@ -518,8 +520,54 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 
 	// capture the (lambda) columns
 	auto &bound_lambda_expr = children[lambda_expr_idx]->Cast<BoundLambdaExpression>();
-	CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(), capture_bind_lambda,
-	                     override_bind_lambda_context, capture_child_types);
+	auto captured_body = CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(),
+	                                          capture_bind_lambda, override_bind_lambda_context, capture_child_types);
+	if (captured_body) {
+		bound_lambda_expr.SetLambdaExpr(std::move(captured_body));
+	}
+	vector<bool> used_parameters;
+	if (lambda_bindings) {
+		const auto parameter_count = bound_lambda_expr.ParameterCount();
+		idx_t enclosing_count = 0;
+		for (auto &binding : *lambda_bindings) {
+			enclosing_count += binding.GetColumnCount();
+		}
+		used_parameters.resize(enclosing_count, false);
+		auto &body = bound_lambda_expr.LambdaExprMutable();
+		const auto visit_references = [&](auto &&callback) {
+			if (body.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				callback(body.Cast<BoundReferenceExpression>());
+				return;
+			}
+			ExpressionIterator::EnumerateChildren(body, [&](unique_ptr<Expression> &child) {
+				ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+				    child, [&](BoundReferenceExpression &reference, unique_ptr<Expression> &) { callback(reference); });
+			});
+		};
+		visit_references([&](BoundReferenceExpression &reference) {
+			const auto index = reference.Index();
+			if (index >= parameter_count && index < parameter_count + enclosing_count) {
+				used_parameters[index - parameter_count] = true;
+			}
+		});
+		vector<idx_t> kept_index(enclosing_count);
+		idx_t kept = 0;
+		for (idx_t i = 0; i < enclosing_count; i++) {
+			kept_index[i] = kept;
+			kept += used_parameters[i];
+		}
+		if (kept != enclosing_count) {
+			visit_references([&](BoundReferenceExpression &reference) {
+				auto &index = reference.IndexMutable();
+				if (index < parameter_count) {
+					return;
+				}
+				index = index < parameter_count + enclosing_count
+				            ? parameter_count + kept_index[index - parameter_count]
+				            : index - (enclosing_count - kept);
+			});
+		}
+	}
 
 	FunctionBinder function_binder(binder);
 	unique_ptr<Expression> result =
@@ -548,10 +596,11 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 			D_ASSERT(column_names.size() == column_types.size());
 
 			for (idx_t column_idx = column_names.size(); column_idx > 0; column_idx--) {
-				auto bound_lambda_param = make_uniq<BoundReferenceExpression>(column_names[column_idx - 1],
-				                                                              column_types[column_idx - 1], offset);
+				if (used_parameters[offset]) {
+					bound_function_expr.GetChildrenMutable().push_back(make_uniq<BoundReferenceExpression>(
+					    column_names[column_idx - 1], column_types[column_idx - 1], offset));
+				}
 				offset++;
-				bound_function_expr.GetChildrenMutable().push_back(std::move(bound_lambda_param));
 			}
 		}
 	}
