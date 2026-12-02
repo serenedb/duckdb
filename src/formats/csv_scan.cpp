@@ -290,13 +290,6 @@ string CastMessage(const char *value, idx_t size, const string &type) {
 	return message;
 }
 
-idx_t SkipBom(const char *data, idx_t size) {
-	if (size >= 3 && data[0] == '\xEF' && data[1] == '\xBB' && data[2] == '\xBF') {
-		return 3;
-	}
-	return 0;
-}
-
 } // namespace
 
 bool CsvDecodesDirectly(const LogicalType &type, bool icu_loaded) {
@@ -528,7 +521,10 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 void CsvScanGlobal::FindStart(idx_t size, const RowSource &rows) {
 	if (skip_rows == 0) {
 		char head[3];
-		start = skip_bom ? SkipBom(head, rows.ReadFully(head, sizeof(head), 0)) : 0;
+		start = 0;
+		if (skip_bom) {
+			StringUtil::SkipBOM(head, rows.ReadFully(head, sizeof(head), 0), start);
+		}
 		start_lines = 0;
 		return;
 	}
