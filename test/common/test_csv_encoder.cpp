@@ -93,4 +93,31 @@ TEST_CASE("CSV fields are quoted with their escapes, copied or in place", "[csv]
 		REQUIRE(CsvQuoteInPlace(&in_place[0], test.field.size(), test.quote, test.escape) == test.quoted.size());
 		REQUIRE(in_place == test.quoted);
 	}
+	std::mt19937 rng(7);
+	const char alphabet[] = {'a', '"', '\\', '\0', ','};
+	for (idx_t round = 0; round < 2000; round++) {
+		const char quote = rng() % 2 ? '"' : '\'';
+		const char escape = rng() % 3 == 0 ? '\0' : (rng() % 2 ? quote : '\\');
+		string field(rng() % 300, 'a');
+		for (auto &c : field) {
+			c = alphabet[rng() % sizeof(alphabet)];
+		}
+		string quoted(1, quote);
+		for (const char c : field) {
+			if (escape != '\0' && (c == quote || c == escape)) {
+				quoted += escape;
+			}
+			quoted += c;
+		}
+		quoted += quote;
+		INFO("round " << round);
+		REQUIRE(field.size() + CsvEscapes(field, quote, escape) + 2 == quoted.size());
+		string copied(quoted.size(), '\0');
+		REQUIRE(CsvWriteQuoted(&copied[0], field, quote, escape) == quoted.size());
+		REQUIRE(copied == quoted);
+		string in_place = field;
+		in_place.resize(quoted.size());
+		REQUIRE(CsvQuoteInPlace(&in_place[0], field.size(), quote, escape) == quoted.size());
+		REQUIRE(in_place == quoted);
+	}
 }
