@@ -194,14 +194,24 @@ idx_t AvroDecompressor::Decompress(AvroCodec codec, const char *data, idx_t size
 	return length;
 }
 
+AvroCodec AvroCodecOption(const string &value) {
+	const auto codec =
+	    ParseBlockCodecOption(value, {BlockCodec::DEFLATE, BlockCodec::SNAPPY, BlockCodec::ZSTD}, "Avro");
+	if (!codec) {
+		return AvroCodec::NONE;
+	}
+	switch (*codec) {
+	case BlockCodec::DEFLATE:
+		return AvroCodec::DEFLATE;
+	case BlockCodec::SNAPPY:
+		return AvroCodec::SNAPPY;
+	default:
+		return AvroCodec::ZSTANDARD;
+	}
+}
+
 int AvroCompressionLevel(AvroCodec codec, optional<int64_t> level) {
-	if (!level) {
-		return BlockCompressor::DEFAULT_LEVEL;
-	}
-	if (codec == AvroCodec::NONE || !BlockCompressor::TakesLevel(AvroBlockCodec(codec))) {
-		throw InvalidInputException("COMPRESSION_LEVEL is only supported for the deflate and zstandard codecs");
-	}
-	return BlockCompressor::CheckLevel(AvroBlockCodec(codec), level);
+	return ParseBlockLevelOption(codec == AvroCodec::NONE ? optional<BlockCodec>() : AvroBlockCodec(codec), level);
 }
 
 AvroCompressor::AvroCompressor(Allocator &allocator_p, AvroCodec codec_p, int level)

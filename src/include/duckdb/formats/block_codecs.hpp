@@ -9,6 +9,8 @@
 #pragma once
 
 #include "duckdb/common/mutex.hpp"
+#include <initializer_list>
+#include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 
 #include "duckdb/common/allocator.hpp"
@@ -28,6 +30,10 @@ struct LZ4F_cctx_s;
 namespace duckdb {
 
 enum class BlockCodec : uint8_t { DEFLATE, GZIP, SNAPPY, ZSTD, LZ4, LZ4_FRAME, BROTLI, LZ4_HADOOP };
+
+optional<BlockCodec> ParseBlockCodecOption(const string &value, std::initializer_list<BlockCodec> allowed,
+                                           const string &format);
+int ParseBlockLevelOption(optional<BlockCodec> codec, optional<int64_t> level);
 
 class BlockDecompressor {
 public:

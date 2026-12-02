@@ -546,18 +546,9 @@ optional<int64_t> ParseCompressionLevel(const identifier_map_t<vector<Value>> &o
 	return it->second[0].GetValue<int64_t>();
 }
 
-string AvroCodecSpelling(string name) {
-	if (name == "zstd") {
-		return "zstandard";
-	}
-	if (name == "none" || name == "uncompressed") {
-		return "null";
-	}
-	return name;
-}
-
-string ParseCodec(const identifier_map_t<vector<Value>> &options, identifier_set_t &recognized) {
-	string codec;
+AvroCodec ParseCodec(const identifier_map_t<vector<Value>> &options, identifier_set_t &recognized) {
+	optional<AvroCodec> codec;
+	string named_by;
 	for (const char *option : {"COMPRESSION", "CODEC"}) {
 		auto it = options.find(option);
 		if (it == options.end()) {
@@ -571,13 +562,15 @@ string ParseCodec(const identifier_map_t<vector<Value>> &options, identifier_set
 			throw InvalidInputException("'%s' is expected to be provided as VARCHAR (e.g. 'deflate', 'null')", option);
 		}
 		recognized.insert(it->first);
-		auto name = AvroCodecSpelling(StringUtil::Lower(value.GetValue<string>()));
-		if (!codec.empty() && codec != name) {
-			throw InvalidInputException("COMPRESSION '%s' and CODEC '%s' name different codecs", codec, name);
+		const auto name = value.GetValue<string>();
+		const auto named = AvroCodecOption(name);
+		if (codec && *codec != named) {
+			throw InvalidInputException("COMPRESSION '%s' and CODEC '%s' name different codecs", named_by, name);
 		}
-		codec = std::move(name);
+		codec = named;
+		named_by = name;
 	}
-	return codec;
+	return codec ? *codec : AvroCodec::NONE;
 }
 
 void VerifyRecognizedOptions(const identifier_map_t<vector<Value>> &options, const identifier_set_t &recognized) {
@@ -1295,12 +1288,11 @@ unique_ptr<FunctionData> WriteAvroBind(ClientContext &context, CopyFunctionBindI
 	generator.ParseRootName(options, recognized);
 	generator.ParseSanitizeFieldNames(options, recognized);
 	auto root = generator.Generate();
-	auto codec_name = ParseCodec(options, recognized);
+	auto codec = ParseCodec(options, recognized);
 	auto compression_level = ParseCompressionLevel(options, recognized);
 	VerifyRecognizedOptions(options, recognized);
 	VerifyFieldNames(root);
 	auto json_schema = CreateJSONSchema(root);
-	auto codec = codec_name.empty() ? AvroCodec::NONE : AvroCodecFromName(codec_name);
 	auto level = AvroCompressionLevel(codec, compression_level);
 
 	vector<AvroMetadataEntry> metadata;

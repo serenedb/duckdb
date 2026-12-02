@@ -15,19 +15,11 @@ namespace ext_arrow {
 namespace {
 
 ArrowIpcCodec ParseArrowIpcCodec(const string &name) {
-	const auto lname = StringUtil::Lower(name);
-	if (lname == "uncompressed" || lname == "none") {
+	const auto codec = ParseBlockCodecOption(name, {BlockCodec::LZ4_FRAME, BlockCodec::ZSTD}, "Arrow IPC");
+	if (!codec) {
 		return ArrowIpcCodec::NONE;
 	}
-	if (lname == "lz4" || lname == "lz4_frame") {
-		return ArrowIpcCodec::LZ4_FRAME;
-	}
-	if (lname == "zstd") {
-		return ArrowIpcCodec::ZSTD;
-	}
-	throw BinderException("Unsupported compression type \"%s\" for Arrow IPC, expected one of "
-	                      "'uncompressed', 'zstd' or 'lz4'",
-	                      name);
+	return *codec == BlockCodec::ZSTD ? ArrowIpcCodec::ZSTD : ArrowIpcCodec::LZ4_FRAME;
 }
 
 constexpr idx_t kParallelCompressBytes = 256 * 1024;
@@ -46,13 +38,7 @@ bool ArrowIpcCompressionOptions::TrySetOption(const string &name, const Value &v
 }
 
 void ArrowIpcCompressionOptions::Validate() const {
-	if (!level) {
-		return;
-	}
-	if (type == ArrowIpcCodec::NONE) {
-		throw BinderException("COMPRESSION_LEVEL requires COMPRESSION to be set to 'zstd' or 'lz4'");
-	}
-	BlockCompressor::CheckLevel(ArrowIpcBlockCodec(type), level);
+	ParseBlockLevelOption(type == ArrowIpcCodec::NONE ? optional<BlockCodec>() : ArrowIpcBlockCodec(type), level);
 }
 
 ArrowIpcBodyCompressor::ArrowIpcBodyCompressor(optional_ptr<ClientContext> context, Allocator &allocator,

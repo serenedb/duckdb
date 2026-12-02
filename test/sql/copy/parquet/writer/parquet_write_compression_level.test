@@ -51,7 +51,7 @@ SELECT * FROM '{TEST_DIR}/compress_level2.parquet'
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC SNAPPY, COMPRESSION_LEVEL 1);
 ----
-only supported for the ZSTD, GZIP, BROTLI and LZ4 compression codecs
+COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli compressions
 
 statement error
 COPY integers TO '{TEST_DIR}/compress_level.parquet' (FORMAT 'parquet', CODEC GZIP, COMPRESSION_LEVEL 10);

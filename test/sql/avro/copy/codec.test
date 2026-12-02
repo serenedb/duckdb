@@ -65,7 +65,7 @@ select a from read_avro('{TEST_DIR}/codec_ci.avro');
 statement error
 COPY (select 1 a) TO '{TEST_DIR}/codec_bad.avro' (FORMAT AVRO, CODEC 'nope');
 ----
-Unknown codec
+Unsupported COMPRESSION 'nope' for Avro
 
 statement error
 COPY (select 1 a) TO '{TEST_DIR}/codec_empty.avro' (FORMAT AVRO, CODEC);
@@ -119,12 +119,12 @@ Compression level for zstd must be between -131072 and 22
 statement error
 COPY src TO '{TEST_DIR}/codec_level_bad.avro' (FORMAT AVRO, CODEC 'snappy', COMPRESSION_LEVEL 1);
 ----
-COMPRESSION_LEVEL is only supported for the deflate and zstandard codecs
+COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli compressions
 
 statement error
 COPY src TO '{TEST_DIR}/codec_level_bad.avro' (FORMAT AVRO, COMPRESSION_LEVEL 1);
 ----
-COMPRESSION_LEVEL is only supported for the deflate and zstandard codecs
+COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli compressions
 
 statement error
 COPY src TO '{TEST_DIR}/codec_level_bad.avro' (FORMAT AVRO, CODEC 'deflate', COMPRESSION_LEVEL);
@@ -211,7 +211,7 @@ COMPRESSION 'deflate' and CODEC 'snappy' name different codecs
 statement error
 COPY src TO '{TEST_DIR}/compression_gzip.avro' (FORMAT AVRO, COMPRESSION 'gzip');
 ----
-Unknown codec gzip, the supported codecs are null, deflate, snappy and zstandard
+Unsupported COMPRESSION 'gzip' for Avro, expected one of: uncompressed, deflate, snappy, zstd, zstandard
 
 statement ok
 COPY src TO '{TEST_DIR}/compression_container.avro.gz' (FORMAT AVRO, COMPRESSION 'zstd');
