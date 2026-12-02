@@ -14,9 +14,217 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/stack_depth.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/query_node/set_operation_node.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
+
+#include <absl/strings/str_cat.h>
 
 namespace duckdb {
+
+namespace {
+
+enum class RecursionContext : uint8_t { ALLOWED, NON_RECURSIVE_TERM, SUBQUERY, OUTER_JOIN, INTERSECT, EXCEPT };
+
+class RecursionChecker {
+public:
+	explicit RecursionChecker(const Identifier &ctename) : ctename(ctename) {
+	}
+
+	void Check(QueryNode &node, RecursionContext term) {
+		context = term;
+		references = 0;
+		CheckNode(node);
+	}
+
+private:
+	void CheckNode(QueryNode &node) {
+		StackDepth::Check();
+		const auto shadowed_outside = shadowed;
+		if (node.type == QueryNodeType::RECURSIVE_CTE_NODE && node.Cast<RecursiveCTENode>().ctename == ctename) {
+			shadowed = true;
+		}
+		for (auto &cte : node.cte_map.map) {
+			CheckNode(*cte.second->query_node);
+			shadowed = shadowed || cte.first == ctename;
+		}
+		switch (node.type) {
+		case QueryNodeType::SELECT_NODE: {
+			auto &select = node.Cast<SelectNode>();
+			for (auto &expr : select.select_list) {
+				CheckExpression(*expr);
+			}
+			CheckRef(*select.from_table);
+			if (select.where_clause) {
+				CheckExpression(*select.where_clause);
+			}
+			for (auto &group : select.groups.group_expressions) {
+				CheckExpression(*group);
+			}
+			if (select.having) {
+				CheckExpression(*select.having);
+			}
+			if (select.qualify) {
+				CheckExpression(*select.qualify);
+			}
+			break;
+		}
+		case QueryNodeType::SET_OPERATION_NODE: {
+			auto &setop = node.Cast<SetOperationNode>();
+			const auto outside = context;
+			for (idx_t arm = 0; arm < setop.children.size(); arm++) {
+				if (outside == RecursionContext::ALLOWED && setop.setop_type == SetOperationType::INTERSECT &&
+				    setop.setop_all) {
+					context = RecursionContext::INTERSECT;
+				}
+				if (outside == RecursionContext::ALLOWED && setop.setop_type == SetOperationType::EXCEPT &&
+				    (setop.setop_all || arm > 0)) {
+					context = RecursionContext::EXCEPT;
+				}
+				CheckNode(*setop.children[arm]);
+			}
+			context = outside;
+			break;
+		}
+		case QueryNodeType::RECURSIVE_CTE_NODE: {
+			auto &recursive = node.Cast<RecursiveCTENode>();
+			CheckNode(*recursive.left);
+			CheckNode(*recursive.right);
+			break;
+		}
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateQueryNodeModifiers(
+		    node, [&](unique_ptr<ParsedExpression> &child) { CheckExpression(*child); });
+		shadowed = shadowed_outside;
+	}
+
+	void CheckRef(TableRef &ref) {
+		StackDepth::Check();
+		switch (ref.type) {
+		case TableReferenceType::BASE_TABLE:
+			CheckReference(ref.Cast<BaseTableRef>());
+			break;
+		case TableReferenceType::SUBQUERY:
+			CheckNode(*ref.Cast<SubqueryRef>().subquery->node);
+			break;
+		case TableReferenceType::JOIN: {
+			auto &join = ref.Cast<JoinRef>();
+			const auto outside = context;
+			const auto nullable = outside == RecursionContext::ALLOWED ? RecursionContext::OUTER_JOIN : outside;
+			context = join.type == JoinType::RIGHT || join.type == JoinType::OUTER ? nullable : outside;
+			CheckRef(*join.left);
+			context = join.type == JoinType::LEFT || join.type == JoinType::OUTER ? nullable : outside;
+			CheckRef(*join.right);
+			context = outside;
+			if (join.condition) {
+				CheckExpression(*join.condition);
+			}
+			break;
+		}
+		case TableReferenceType::TABLE_FUNCTION:
+		case TableReferenceType::EXPRESSION_LIST:
+			ParsedExpressionIterator::EnumerateTableRefChildren(
+			    ref, [&](unique_ptr<ParsedExpression> &child) { CheckExpression(*child); });
+			break;
+		default:
+			break;
+		}
+	}
+
+	void CheckExpression(ParsedExpression &expr) {
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			const auto outside = context;
+			context = RecursionContext::SUBQUERY;
+			CheckNode(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node);
+			context = outside;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { CheckExpression(child); });
+	}
+
+	void CheckReference(const BaseTableRef &ref) {
+		if (shadowed || ref.GetQualifiedName().Path().size() != 1 || ref.Table() != ctename) {
+			return;
+		}
+		std::string_view placement;
+		switch (context) {
+		case RecursionContext::ALLOWED:
+			if (++references == 1) {
+				return;
+			}
+			placement = "more than once";
+			break;
+		case RecursionContext::NON_RECURSIVE_TERM:
+			placement = "within its non-recursive term";
+			break;
+		case RecursionContext::SUBQUERY:
+			placement = "within a subquery";
+			break;
+		case RecursionContext::OUTER_JOIN:
+			placement = "within an outer join";
+			break;
+		case RecursionContext::INTERSECT:
+			placement = "within INTERSECT";
+			break;
+		case RecursionContext::EXCEPT:
+			placement = "within EXCEPT";
+			break;
+		}
+		throw BinderException(Exception::InitializeExtraInfo("INVALID_RECURSION", ref.query_location),
+		                      absl::StrCat("recursive reference to query \"", ctename.GetIdentifierName(),
+		                                   "\" must not appear ", placement));
+	}
+
+	const Identifier &ctename;
+	RecursionContext context = RecursionContext::ALLOWED;
+	idx_t references = 0;
+	bool shadowed = false;
+};
+
+optional_ptr<Expression> FindAggregateOverReference(LogicalOperator &op, TableIndex cte_index,
+                                                    optional_ptr<Expression> aggregate) {
+	StackDepth::Check();
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &ref = op.Cast<LogicalCTERef>();
+		if (ref.cte_index == cte_index && !ref.is_recurring) {
+			return aggregate;
+		}
+		return nullptr;
+	}
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		aggregate = nullptr;
+		break;
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		for (auto &expr : op.expressions) {
+			if (expr->GetAlias() != "__collated_group") {
+				aggregate = expr.get();
+				break;
+			}
+		}
+		break;
+	default:
+		break;
+	}
+	for (auto &child : op.children) {
+		auto found = FindAggregateOverReference(*child, cte_index, aggregate);
+		if (found) {
+			return found;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
 
 BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// first recursively visit the recursive CTE operations
@@ -25,6 +233,15 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	D_ASSERT(statement.right);
 
 	auto is_using_key = !statement.key_targets.empty();
+	auto postgres_recursion = !is_using_key && Catalog::DefaultCompatibility(context) == SqlCompatibility::POSTGRES;
+	if (postgres_recursion) {
+		RecursionChecker checker(statement.ctename);
+		for (auto &cte : statement.cte_map.map) {
+			checker.Check(*cte.second->query_node, RecursionContext::SUBQUERY);
+		}
+		checker.Check(*statement.left, RecursionContext::NON_RECURSIVE_TERM);
+		checker.Check(*statement.right, RecursionContext::ALLOWED);
+	}
 
 	auto ctename = statement.ctename;
 	auto union_all = statement.union_all;
@@ -230,6 +447,13 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	right_binder->bind_context.AddCTEBinding(setop_index, std::move(recurring_alias), result.names, result.types);
 
 	auto right = right_binder->BindNode(*statement.right);
+	if (postgres_recursion) {
+		auto aggregate = FindAggregateOverReference(*right.plan, setop_index, nullptr);
+		if (aggregate) {
+			throw BinderException(Exception::InitializeExtraInfo("INVALID_RECURSION", aggregate->GetQueryLocation()),
+			                      "aggregate functions are not allowed in a recursive query's recursive term");
+		}
+	}
 	for (auto &c : left_binder->correlated_columns) {
 		right_binder->AddCorrelatedColumn(c);
 	}
