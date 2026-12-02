@@ -10,6 +10,7 @@
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/function/replacement_scan.hpp"
+#include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
@@ -370,7 +371,7 @@ static bool StartsArrayLiteral(const string_t &input) {
 	const auto data = input.GetData();
 	const auto size = input.GetSize();
 	idx_t pos = 0;
-	while (pos < size && StringUtil::CharacterIsSpace(data[pos])) {
+	while (pos < size && IsJsonSpace(data[pos])) {
 		pos++;
 	}
 	return pos < size && data[pos] == '{';

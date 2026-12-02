@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -41,7 +42,7 @@ struct JSONParserBuffers {
 };
 
 inline std::string_view TrimJSONToken(std::string_view token) {
-	while (!token.empty() && StringUtil::CharacterIsSpace(token.back())) {
+	while (!token.empty() && IsJsonSpace(token.back())) {
 		token.remove_suffix(1);
 	}
 	return token;

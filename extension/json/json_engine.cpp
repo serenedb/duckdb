@@ -4,6 +4,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/formats/csv_simd.hpp"
@@ -33,9 +34,7 @@ constexpr idx_t JSON_PADDING = RowWindow::PADDING;
 static_assert(JSON_PADDING >= JSONTreeParser::PADDING);
 
 void SkipWhitespace(const char *data, idx_t &offset, idx_t size) {
-	while (offset < size && StringUtil::CharacterIsSpace(data[offset])) {
-		offset++;
-	}
+	offset = JsonSkipSpace(data, size, offset);
 }
 
 const char *NextNewline(const char *ptr, idx_t size) {
@@ -92,7 +91,7 @@ bool SkipJSONValue(const char *data, idx_t size, idx_t &pos) {
 		pos += end;
 		return true;
 	}
-	while (pos < size && data[pos] != ',' && data[pos] != '}' && !StringUtil::CharacterIsSpace(data[pos])) {
+	while (pos < size && data[pos] != ',' && data[pos] != '}' && !IsJsonSpace(data[pos])) {
 		pos++;
 	}
 	return true;
@@ -988,7 +987,7 @@ bool JsonScan::FrameRecord(idx_t &record_end, bool may_idle) {
 
 void JsonScan::SkipSpace(bool may_idle) {
 	while (true) {
-		while (cursor < size && StringUtil::CharacterIsSpace(data[cursor])) {
+		while (cursor < size && IsJsonSpace(data[cursor])) {
 			if (data[cursor++] == '\n') {
 				line_start = file_offset + cursor;
 				if (line_start >= limit && global.format == JSONFormat::NEWLINE_DELIMITED) {
@@ -1062,7 +1061,7 @@ bool JsonScan::NextRecords() {
 		lengths[count] = json_size;
 		idx_t trimmed_begin = begin;
 		idx_t trimmed_end = record_end;
-		while (trimmed_end > trimmed_begin && StringUtil::CharacterIsSpace(data[trimmed_end - 1])) {
+		while (trimmed_end > trimmed_begin && IsJsonSpace(data[trimmed_end - 1])) {
 			trimmed_end--;
 		}
 		starts[count] = trimmed_begin;
@@ -1921,7 +1920,7 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 			continue;
 		}
 		idx_t trimmed = record_end - begin;
-		while (trimmed != 0 && StringUtil::CharacterIsSpace(start[trimmed - 1])) {
+		while (trimmed != 0 && IsJsonSpace(start[trimmed - 1])) {
 			trimmed--;
 		}
 		if (lookup_segments.empty() || lookup_segments.back() != lookup.bytes) {
