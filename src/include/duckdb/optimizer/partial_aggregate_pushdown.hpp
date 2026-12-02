@@ -38,5 +38,6 @@ private:
 	Optimizer &optimizer;
 	unordered_map<idx_t, reference<LogicalMaterializedCTE>> cte_definitions;
 	column_binding_map_t<ColumnBinding> replacement_map;
+	unordered_set<TableIndex> final_projections;
 };
 } // namespace duckdb

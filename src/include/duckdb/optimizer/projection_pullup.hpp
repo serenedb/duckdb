@@ -16,8 +16,8 @@ public:
 
 private:
 	ProjectionPullup(Optimizer &optimizer_p, unique_ptr<LogicalOperator> &root_p,
-	                 BindingReplacementGraph &replacements_p)
-	    : optimizer(optimizer_p), root(root_p), replacements(replacements_p) {
+	                 BindingReplacementGraph &replacements_p, vector<reference<unique_ptr<LogicalOperator>>> &path_p)
+	    : optimizer(optimizer_p), root(root_p), replacements(replacements_p), path(path_p) {
 	}
 
 	Optimizer &optimizer;
@@ -25,13 +25,19 @@ private:
 	//! Borrowed from OptimizeSubtree and shared by nested pullup scopes within the same binding boundary.
 	BindingReplacementGraph &replacements;
 	vector<reference<LogicalOperator>> parents;
-	static void OptimizeSubtree(Optimizer &optimizer, unique_ptr<LogicalOperator> &root,
-	                            unique_ptr<LogicalOperator> &op);
+	vector<reference<unique_ptr<LogicalOperator>>> &path;
+	optional_ptr<LogicalOperator> known_output_of;
+	optional_ptr<const vector<ColumnBinding>> known_output;
+	void OptimizeSubtree(unique_ptr<LogicalOperator> &barrier,
+	                     optional_ptr<const vector<ColumnBinding>> child_bindings);
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
+	void VisitPathOperator(unique_ptr<LogicalOperator> &op);
 	void FlushReplacements();
 	optional_ptr<LogicalOperator> FindParent(LogicalOperator &target, LogicalOperator &current);
 	void PopParents(const LogicalOperator &op);
-	void InsertProjectionBelowOp(unique_ptr<LogicalOperator> &op, unique_ptr<LogicalOperator> &child, bool stop_at_op);
+	void ReplaceAbove(ColumnBindingReplacer &replacer, LogicalOperator &replaced);
+	void InsertProjectionBelowOp(unique_ptr<LogicalOperator> &op, unique_ptr<LogicalOperator> &child,
+	                             bool reads_by_position);
 	void CanPullThrough(column_binding_map_t<unique_ptr<Expression>> &projection_map, const LogicalProjection &proj,
 	                    bool &can_pull_through);
 	void RemoveProjection(unique_ptr<LogicalOperator> &op, LogicalProjection &proj,

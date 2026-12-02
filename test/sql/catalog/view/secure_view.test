@@ -113,6 +113,15 @@ SELECT other.i, other.k, l.b FROM other, LATERAL (SELECT b FROM v2 WHERE v2.a = 
 1	100	10
 3	300	30
 
+# a TRY in a filter captures the errors of the filter, not those of the view's columns
+statement ok
+CREATE SECURE VIEW v5 AS SELECT i, ('x' || i)::INTEGER AS x FROM integers
+
+statement error
+SELECT count(*) FROM v5 WHERE coalesce(TRY(x), ('1' || i)::INTEGER) > 0
+----
+Conversion Error
+
 # secure views are visible as such in the catalog
 query I
 SELECT sql FROM duckdb_views() WHERE view_name = 'v2'
