@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/cow_ptr.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
@@ -17,15 +18,18 @@ public:
 	static constexpr const ExpressionClass TYPE = ExpressionClass::BOUND_LAMBDA;
 
 public:
-	BoundLambdaExpression(ExpressionType type_p, LogicalType return_type_p, unique_ptr<Expression> lambda_expr_p,
+	BoundLambdaExpression(ExpressionType type_p, LogicalType return_type_p, cow_ptr<Expression> lambda_expr_p,
 	                      idx_t parameter_count_p);
 
 public:
-	const unique_ptr<Expression> &LambdaExpr() const {
+	const cow_ptr<Expression> &LambdaExpr() const {
 		return lambda_expr;
 	}
-	unique_ptr<Expression> &LambdaExprMutable() {
-		return lambda_expr;
+	Expression &LambdaExprMutable() {
+		return lambda_expr.write();
+	}
+	void SetLambdaExpr(cow_ptr<Expression> expr) {
+		lambda_expr = std::move(expr);
 	}
 	const vector<unique_ptr<Expression>> &Captures() const {
 		return captures;
@@ -55,7 +59,7 @@ public:
 
 private:
 	//! The lambda expression that we'll use in the expression executor during execution
-	unique_ptr<Expression> lambda_expr;
+	cow_ptr<Expression> lambda_expr;
 	//! Non-lambda constants, column references, and outer lambda parameters that we need to pass
 	//! into the execution chunk
 	vector<unique_ptr<Expression>> captures;

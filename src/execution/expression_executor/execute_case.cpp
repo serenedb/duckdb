@@ -63,6 +63,21 @@ void ExpressionExecutor::Execute(const BoundCaseExpression &expr, ExpressionStat
 	};
 	OperandScope scope {*this, chunk, state.root, state.root.case_operand};
 	auto &saved = state.intermediate_chunk.data.back();
+	if (sel && lazy_columns) {
+		Execute(*expr.Operand(), state.child_states.back().get(), sel, count, saved);
+		const auto rows = chunk->size();
+		SelectionVector positions(rows);
+		for (idx_t row = 0; row < rows; row++) {
+			positions.set_index(row, 0);
+		}
+		for (idx_t i = 0; i < count; i++) {
+			positions.set_index(sel->get_index(i), i);
+		}
+		Vector operand(saved, positions, rows);
+		state.root.case_operand = &operand;
+		ExecuteCaseChecks(expr, state, sel, count, result);
+		return;
+	}
 	if (sel && chunk && chunk->ColumnCount()) {
 		if (!state.selected_input) {
 			state.selected_input = make_uniq<DataChunk>();

@@ -1,0 +1,160 @@
+# name: test/optimizer/pushdown/invoke_predicate_pushdown.test
+# description: Predicates that share computed operands are planned like the comparisons they stand for
+# group: [pushdown]
+
+statement ok
+CREATE TABLE points AS SELECT i AS x FROM range(1000) t(i)
+
+statement ok
+CREATE TABLE ranges AS SELECT i * 20 AS a, i * 20 + 10 AS b FROM range(50) t(i)
+
+statement ok
+SET merge_join_threshold = 0
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON x BETWEEN SYMMETRIC b + 1 AND a
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON x BETWEEN SYMMETRIC b + 1 AND a
+----
+600
+
+query II
+EXPLAIN SELECT count(*) FROM points LEFT JOIN ranges ON x BETWEEN SYMMETRIC b + 1 AND a
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query II
+SELECT count(*), count(a) FROM points LEFT JOIN ranges ON x BETWEEN SYMMETRIC b + 1 AND a
+----
+1000	600
+
+# an operand that is used several times is computed once per comparison
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON x BETWEEN SYMMETRIC b + 977 AND a
+----
+physical_plan	<!REGEX>:.*977.*977.*977.*977.*977.*
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON invoke(lambda p, lo: p BETWEEN lo AND lo + 9, x, a + 1)
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON invoke(lambda p, lo: p BETWEEN lo AND lo + 9, x, a + 1)
+----
+500
+
+statement ok
+CREATE MACRO m_near(p, lo) AS p >= lo AND p <= lo + 2
+
+statement ok
+CREATE MACRO m_shifted(p, lo) AS m_near(p, lo + 1) AND lo > 5
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON m_shifted(x, a * 2)
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON m_shifted(x, a * 2)
+----
+72
+
+query I
+SELECT count(*) FROM points JOIN ranges ON x BETWEEN SYMMETRIC (SELECT max(a) - 970 FROM ranges) AND a WHERE a = 40
+----
+31
+
+query II
+SELECT count(*), count(a) FROM points LEFT JOIN ranges ON (x BETWEEN SYMMETRIC (SELECT max(a) - 970 FROM ranges) AND a) AND a = 40
+----
+1000	31
+
+# volatile operands are evaluated once per row
+statement ok
+CREATE SEQUENCE texts
+
+query I
+SELECT count(*) FROM range(10) WHERE nextval('texts')::VARCHAR LIKE ANY (ARRAY['1%', '2', '%3'])
+----
+4
+
+query I
+SELECT currval('texts')
+----
+10
+
+query I
+SELECT count(*) FROM range(10) WHERE '15' LIKE ANY (ARRAY['a', nextval('texts')::VARCHAR, 'b'])
+----
+1
+
+query I
+SELECT currval('texts')
+----
+20
+
+statement ok
+CREATE SEQUENCE bounds
+
+query I
+SELECT count(*) FROM range(10) t(i) WHERE i BETWEEN SYMMETRIC nextval('bounds') AND 0
+----
+10
+
+query I
+SELECT currval('bounds')
+----
+10
+
+# a NULL operand makes the predicate unknown
+statement ok
+CREATE TABLE bounded(id INTEGER, n INTEGER, lo INTEGER, hi INTEGER)
+
+statement ok
+INSERT INTO bounded VALUES (1, 5, 1, 10), (2, 5, 10, 1), (3, 50, 10, 1), (4, 5, NULL, 10), (5, 50, 10, NULL), (6, NULL, 1, 10)
+
+query I
+SELECT id FROM bounded WHERE n BETWEEN SYMMETRIC hi + 1 AND lo - 1 ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM bounded WHERE n NOT BETWEEN SYMMETRIC hi + 1 AND lo - 1 ORDER BY id
+----
+3
+
+query I
+SELECT id FROM bounded WHERE (n BETWEEN SYMMETRIC hi + 1 AND lo - 1) IS NULL ORDER BY id
+----
+4
+5
+6
+
+statement ok
+CREATE TABLE matched(id INTEGER, name VARCHAR, patterns VARCHAR[])
+
+statement ok
+INSERT INTO matched VALUES (1, 'Abc', ['x%', 'a%']), (2, 'Abc', ['x%', NULL]), (3, 'Abc', NULL), (4, NULL, ['a%']), (5, 'Abc', ['x%']), (6, 'Abc', []), (7, NULL, [])
+
+query I
+SELECT id FROM matched WHERE lower(name) LIKE ANY (patterns) ORDER BY id
+----
+1
+
+query I
+SELECT id FROM matched WHERE NOT lower(name) LIKE ANY (patterns) ORDER BY id
+----
+5
+6
+7
+
+query I
+SELECT id FROM matched WHERE lower(name) LIKE ALL (patterns) ORDER BY id
+----
+6
+7

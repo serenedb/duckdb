@@ -129,4 +129,15 @@ struct StringVector {
 	}
 };
 
+class ResultArena {
+public:
+	DUCKDB_API explicit ResultArena(Allocator &allocator);
+
+	DUCKDB_API ArenaAllocator &Next(Vector &result);
+
+private:
+	Allocator &allocator;
+	buffer_ptr<ArenaAllocator> arena;
+};
+
 } // namespace duckdb

@@ -149,7 +149,7 @@ public:
 		return ptr;
 	}
 	uint64_t use_count() const noexcept { // NOLINT: mimic std casing
-		return control ? control->references.load(std::memory_order_relaxed) : 0;
+		return control ? control->references.load(std::memory_order_acquire) : 0;
 	}
 	explicit operator bool() const noexcept {
 		return ptr != nullptr;

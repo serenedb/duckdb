@@ -1,0 +1,34 @@
+# name: test/sql/function/generic/result_strings_kept.test
+# description: A result keeps the strings it refers to when the functions that wrote them run again
+# group: [generic]
+
+query I
+SELECT len(list_distinct(list_transform(range(5000), lambda i: lpad(bin(i), 100, '0')::BIT << 0)))
+----
+5000
+
+query I
+SELECT len(list_distinct(list_transform(range(5000), lambda i: lpad(bin(i), 100, '0')::BIT >> 0)))
+----
+5000
+
+query I
+SELECT len(list_distinct(list_transform(states, lambda s: finalize(s))))
+FROM (SELECT list(st) AS states FROM (
+	SELECT string_agg('customer number ' || i, ',' ORDER BY i) EXPORT_STATE AS st FROM range(5000) t(i) GROUP BY i))
+----
+5000
+
+query I
+SELECT len(list_distinct(list_transform(states, lambda s: finalize(combine(s, s)))))
+FROM (SELECT list(st) AS states FROM (
+	SELECT string_agg('customer number ' || i, ',') EXPORT_STATE AS st FROM range(5000) t(i) GROUP BY i))
+----
+5000
+
+query I
+SELECT len(list_distinct(list_transform(states, lambda s: finalize(s))))
+FROM (SELECT list(st) AS states FROM (
+	SELECT sum(('1' || lpad(i::VARCHAR, 40, '0'))::BIGNUM) EXPORT_STATE AS st FROM range(5000) t(i) GROUP BY i))
+----
+5000

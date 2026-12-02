@@ -146,9 +146,11 @@ bool ApproxQuantileCoding::Decode(const double &source, dtime_tz_t &target) {
 		micros = (micros % Interval::MICROS_PER_DAY + Interval::MICROS_PER_DAY) % Interval::MICROS_PER_DAY;
 		target = dtime_tz_t(dtime_t(micros), 0);
 	} else if (source < 0) {
-		target = Value::MinimumValue(LogicalTypeId::TIME_TZ).GetValue<dtime_tz_t>();
+		static const auto minimum = Value::MinimumValue(LogicalTypeId::TIME_TZ).GetValue<dtime_tz_t>();
+		target = minimum;
 	} else {
-		target = Value::MaximumValue(LogicalTypeId::TIME_TZ).GetValue<dtime_tz_t>();
+		static const auto maximum = Value::MaximumValue(LogicalTypeId::TIME_TZ).GetValue<dtime_tz_t>();
+		target = maximum;
 	}
 
 	return decoded;

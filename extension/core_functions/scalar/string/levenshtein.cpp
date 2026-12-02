@@ -1,6 +1,8 @@
 #include "core_functions/scalar/string_functions.hpp"
+#include "core_functions/scalar/bit_parallel_levenshtein.hpp"
 #include "core_functions/scalar/string_characters.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -14,6 +16,9 @@ namespace duckdb {
 // Note: A first implementation using the array algorithm version resulted in an error raised by duckdb
 // (too muach memory usage)
 
+static constexpr idx_t LEVENSHTEIN_UNTRACKED_BYTES = 64 * 1024;
+static constexpr idx_t LEVENSHTEIN_CHECK_CELLS = 1 << 20;
+
 template <class T>
 static idx_t LevenshteinDistance(Context &context, const T *txt_str, idx_t txt_len, const T *tgt_str, idx_t tgt_len) {
 	// If one string is empty, the distance equals the length of the other string
@@ -23,9 +28,26 @@ static idx_t LevenshteinDistance(Context &context, const T *txt_str, idx_t txt_l
 		return txt_len;
 	}
 
+	if (tgt_len <= BitParallelLevenshtein::MAX_PATTERN_SIZE) {
+		return BitParallelLevenshtein::Distance(context, tgt_str, tgt_len, txt_str, txt_len);
+	}
+	if (txt_len <= BitParallelLevenshtein::MAX_PATTERN_SIZE) {
+		return BitParallelLevenshtein::Distance(context, txt_str, txt_len, tgt_str, tgt_len);
+	}
+
 	// Create two working vectors
-	vector<idx_t> distances0(tgt_len + 1, 0);
-	vector<idx_t> distances1(tgt_len + 1, 0);
+	const idx_t row_size = tgt_len + 1;
+	vector<idx_t> small_rows;
+	AllocatedData large_rows;
+	idx_t *distances0;
+	if (2 * row_size * sizeof(idx_t) <= LEVENSHTEIN_UNTRACKED_BYTES) {
+		small_rows.resize(2 * row_size);
+		distances0 = small_rows.data();
+	} else {
+		large_rows = BufferAllocator::Get(context).Allocate(2 * row_size * sizeof(idx_t));
+		distances0 = reinterpret_cast<idx_t *>(large_rows.get());
+	}
+	auto distances1 = distances0 + row_size;
 
 	idx_t cost_substitution = 0;
 	idx_t cost_insertion = 0;
@@ -37,8 +59,13 @@ static idx_t LevenshteinDistance(Context &context, const T *txt_str, idx_t txt_l
 		distances0[pos_tgt] = pos_tgt;
 	}
 
+	idx_t unchecked_cells = 0;
 	for (idx_t pos_txt = 0; pos_txt < txt_len; pos_txt++) {
-		context.FastInterruptCheck();
+		unchecked_cells += tgt_len;
+		if (unchecked_cells >= LEVENSHTEIN_CHECK_CELLS) {
+			unchecked_cells = 0;
+			context.InterruptCheck();
+		}
 		// calculate distances1 (current raw distances) from the previous row
 
 		distances1[0] = pos_txt + 1;
@@ -54,26 +81,11 @@ static idx_t LevenshteinDistance(Context &context, const T *txt_str, idx_t txt_l
 
 			distances1[pos_tgt + 1] = MinValue(cost_deletion, MinValue(cost_substitution, cost_insertion));
 		}
-		// copy distances1 (current row) to distances0 (previous row) for next iteration
 		// since data in distances1 is always invalidated, a swap without copy is more efficient
-		distances0 = distances1;
+		std::swap(distances0, distances1);
 	}
 
 	return distances0[tgt_len];
-}
-
-//! The distance between the characters of the strings - not their bytes
-static idx_t LevenshteinDistance(Context &context, const string_t &txt, const string_t &tgt) {
-	if (StringIsAscii(txt) && StringIsAscii(tgt)) {
-		return LevenshteinDistance(context, txt.GetData(), txt.GetSize(), tgt.GetData(), tgt.GetSize());
-	}
-	auto txt_chars = GetStringCharacters(txt);
-	auto tgt_chars = GetStringCharacters(tgt);
-	return LevenshteinDistance(context, txt_chars.data(), txt_chars.size(), tgt_chars.data(), tgt_chars.size());
-}
-
-static int64_t LevenshteinScalarFunction(Context &context, const string_t str, string_t tgt) {
-	return (int64_t)LevenshteinDistance(context, str, tgt);
 }
 
 static void LevenshteinFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -81,8 +93,18 @@ static void LevenshteinFunction(DataChunk &args, ExpressionState &state, Vector 
 	const auto &tgt_vec = args.data[1];
 
 	auto &context = state.GetContext();
+	vector<int32_t> str_chars;
+	vector<int32_t> tgt_chars;
 	BinaryExecutor::Execute<string_t, string_t, int64_t>(str_vec, tgt_vec, result, [&](string_t str, string_t tgt) {
-		return LevenshteinScalarFunction(context, str, tgt);
+		// the distance between the characters of the strings - not their bytes
+		if (StringIsAscii(str) && StringIsAscii(tgt)) {
+			return UnsafeNumericCast<int64_t>(
+			    LevenshteinDistance(context, str.GetData(), str.GetSize(), tgt.GetData(), tgt.GetSize()));
+		}
+		GetStringCharacters(str, str_chars);
+		GetStringCharacters(tgt, tgt_chars);
+		return UnsafeNumericCast<int64_t>(
+		    LevenshteinDistance(context, str_chars.data(), str_chars.size(), tgt_chars.data(), tgt_chars.size()));
 	});
 }
 

@@ -289,6 +289,12 @@ protected:
 		self.WriteValue(ptr.get());
 	}
 
+	// Copy-On-Write Pointer Ref
+	template <typename T>
+	void WriteValue(this auto &self, const cow_ptr<T> &ptr) {
+		self.WriteValue(ptr.get());
+	}
+
 	// Optional Pointer Ref
 	template <typename T>
 	void WriteValue(const optional_ptr<T> &ptr) {

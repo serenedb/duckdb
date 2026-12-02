@@ -1,0 +1,47 @@
+# name: test/sql/function/array/vector_norm_extreme.test
+# description: Norms and normalization of vectors whose squares overflow or underflow
+# group: [array]
+
+foreach type FLOAT[] FLOAT[2]
+
+query IIII
+SELECT l2_norm([1e20, 0]::{type}), l2_norm([3e20, -4e20]::{type}), l2_norm([1e-25, 0]::{type}) = 1e-25::FLOAT, round(l2_norm([3e-25, -4e-25]::{type}) / 5e-25, 6)
+----
+1e20	5e20	true	1.0
+
+query IIII
+SELECT l2_normalize([1e20, 0]::{type}), l2_normalize([1e-25, 0]::{type}), l1_normalize([1e-39, 0]::{type}), l1_normalize([3e38, 3e38]::{type})
+----
+[1.0, 0.0]	[1.0, 0.0]	[1.0, 0.0]	[0.5, 0.5]
+
+query II
+SELECT round(v[1], 6), round(v[2], 6) FROM (SELECT unnest([l2_normalize([3e38, -3e38]::{type}), l2_normalize([1.4e-45, -1.4e-45]::{type})]) AS v)
+----
+0.707107	-0.707107
+0.707107	-0.707107
+
+query IIII
+SELECT l2_norm(['inf'::FLOAT, 1]::{type}), isnan(l2_norm(['nan'::FLOAT, 1]::{type})), isnan(v[1]), v[2] FROM (SELECT l2_normalize(['inf'::FLOAT, 1]::{type}) AS v)
+----
+inf	true	true	0.0
+
+endloop
+
+foreach type DOUBLE[] DOUBLE[2]
+
+query IIII
+SELECT l2_norm([1e200, 0]::{type}), l2_norm([3e200, -4e200]::{type}), l2_norm([1e-200, 0]::{type}) = 1e-200, round(l2_norm([3e-200, -4e-200]::{type}) / 5e-200, 6)
+----
+1e200	5e200	true	1.0
+
+query IIII
+SELECT l2_normalize([1e200, 0]::{type}), l2_normalize([1e-200, 0]::{type}), l1_normalize([1e-310, 0]::{type}), l1_normalize([1.5e308, 1.5e308]::{type})
+----
+[1.0, 0.0]	[1.0, 0.0]	[1.0, 0.0]	[0.5, 0.5]
+
+endloop
+
+query II
+SELECT l2_norm(list_transform(range(1000), lambda i: 1e20)::FLOAT[]), l2_norm(list_transform(range(1000), lambda i: 1e-25)::FLOAT[]) / 1e-25
+----
+3.1622776e21	31.622776

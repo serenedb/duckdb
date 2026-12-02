@@ -34,11 +34,46 @@ SELECT decimal_division(1.00, 0.25);
 ----
 4.000000
 
-# Division by zero raises an error
+# Division by zero raises the error of the other divisions
 statement error
 SELECT decimal_division(1.00, 0.00);
 ----
-decimal_division: division by zero
+<REGEX>:Invalid Input Error: Division by zero in expression .*decimal_division.*
+
+# and returns NULL with the same setting
+statement ok
+CREATE TABLE divisors AS SELECT i::DECIMAL(9,2) AS x, (i % 3)::DECIMAL(4,0) AS y FROM range(6) t(i);
+
+statement error
+SELECT decimal_division(x, y, 2) FROM divisors;
+----
+<REGEX>:Invalid Input Error: Division by zero in expression .*decimal_division.*
+
+statement ok
+SET error_on_division_by_zero = false;
+
+query I
+SELECT decimal_division(1.00, 0.00);
+----
+NULL
+
+query III
+SELECT x, y, decimal_division(x, y, 2) FROM divisors ORDER BY x;
+----
+0.00	0	NULL
+1.00	1	1.00
+2.00	2	1.00
+3.00	0	NULL
+4.00	1	4.00
+5.00	2	2.50
+
+query I
+SELECT count(*) FROM divisors WHERE decimal_division(x, y, 2) IS NULL;
+----
+2
+
+statement ok
+RESET error_on_division_by_zero;
 
 # INT16 inputs (p<=4) -> DECIMAL(10, 7), INT64 result physical type
 # p1=4 s1=2 p2=4 s2=1: result_scale=max(6,2+4+1)=7, result_width=4-2+1+7=10
