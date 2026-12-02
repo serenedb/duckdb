@@ -208,6 +208,7 @@ struct MacroParameterUse {
 	bool shareable = true;
 	bool aggregated = false;
 	bool caller_aggregated = false;
+	bool caller_plain = false;
 	identifier_set_t lambda_names;
 };
 
