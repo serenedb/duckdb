@@ -1,5 +1,6 @@
 
 #include "parquet_geometry.hpp"
+#include "parquet_writer.hpp"
 
 #include <unordered_set>
 #include <utility>
@@ -33,8 +34,8 @@ namespace duckdb {
 //------------------------------------------------------------------------------
 // GeoParquetFileMetadata
 //------------------------------------------------------------------------------
-unique_ptr<GeoParquetFileMetadata>
-GeoParquetFileMetadata::TryRead(const duckdb_parquet_view::FileMetaData &file_meta_data, ClientContext &context) {
+unique_ptr<GeoParquetFileMetadata> GeoParquetFileMetadata::TryRead(const duckdb_parquet::FileMetaData &file_meta_data,
+                                                                   ClientContext &context) {
 	// Conversion not enabled, or spatial is not loaded!
 	if (!IsGeoParquetConversionEnabled(context)) {
 		return nullptr;
@@ -209,7 +210,7 @@ void GeoParquetFileMetadata::AddGeoParquetStats(ClientContext &context, const st
 	}
 }
 
-void GeoParquetFileMetadata::Write(duckdb_parquet::FileMetaData &file_meta_data) {
+bool GeoParquetFileMetadata::MetadataEntry(ParquetWriter &parquet_writer, duckdb_parquet::KeyValue &kv) {
 	// GeoParquet does not support M or ZM coordinates. So remove any columns that have them.
 	unordered_set<string> invalid_columns;
 	for (auto &column : geometry_columns) {
@@ -222,7 +223,7 @@ void GeoParquetFileMetadata::Write(duckdb_parquet::FileMetaData &file_meta_data)
 	}
 	// No columns remaining, nothing to write
 	if (geometry_columns.empty()) {
-		return;
+		return false;
 	}
 
 	// Find the primary geometry column
@@ -323,12 +324,9 @@ void GeoParquetFileMetadata::Write(duckdb_parquet::FileMetaData &file_meta_data)
 	writer.EndObject();
 
 	// Create a string from the JSON
-	duckdb_parquet::KeyValue kv;
 	kv.__set_key("geo");
-	kv.__set_value(writer.ToString());
-
-	file_meta_data.key_value_metadata.push_back(kv);
-	file_meta_data.__isset.key_value_metadata = true;
+	kv.__set_value(parquet_writer.KeepString(writer.ToString()));
+	return true;
 }
 
 bool GeoParquetFileMetadata::IsGeometryColumn(std::string_view column_name) const {

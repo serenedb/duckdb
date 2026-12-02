@@ -21,7 +21,7 @@
 #include "reader/variant_column_reader.hpp"
 #include "reader/struct_column_reader.hpp"
 #include "thrift_tools.hpp"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "parquet_prefetch_cost_model.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/helper.hpp"
@@ -105,7 +105,7 @@ ParquetPrefetchStrategyOption ParquetPrefetchStrategyOptionFromString(const stri
 	throw BinderException("Unrecognized prefetch_strategy '%s' (supported: 'auto', 'whole_group')", value);
 }
 
-static idx_t ParquetColumnChunkFileOffset(const duckdb_parquet_view::ColumnChunk &chunk) {
+static idx_t ParquetColumnChunkFileOffset(const duckdb_parquet::ColumnChunk &chunk) {
 	idx_t offset = NumericCast<idx_t>(chunk.meta_data.data_page_offset);
 	if (chunk.meta_data.__isset.dictionary_page_offset) {
 		offset = MinValue<idx_t>(offset, NumericCast<idx_t>(chunk.meta_data.dictionary_page_offset));
@@ -116,9 +116,9 @@ static idx_t ParquetColumnChunkFileOffset(const duckdb_parquet_view::ColumnChunk
 	return offset;
 }
 
-void ParquetLoggerPrefetchMetrics::GeneratePrefetchGroup(
-    ThriftFileTransport &trans, vector<ParquetPrefetchColumn> &requested_columns,
-    const ArenaSpan<duckdb_parquet_view::ColumnChunk> &all_chunks) {
+void ParquetLoggerPrefetchMetrics::GeneratePrefetchGroup(ThriftFileTransport &trans,
+                                                         vector<ParquetPrefetchColumn> &requested_columns,
+                                                         const ArenaSpan<duckdb_parquet::ColumnChunk> &all_chunks) {
 	if (requested_columns.empty()) {
 		return;
 	}
@@ -198,14 +198,14 @@ static void LogRowGroupPrefetch(ClientContext &context, const string &file_path,
 	           state.prefetch_metrics.logger.accepted_column_gap);
 }
 
+using duckdb_parquet::ColumnChunk;
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::FieldRepetitionType;
-using duckdb_parquet_view::ColumnChunk;
-using duckdb_parquet_view::FileMetaData;
-using ParquetRowGroup = duckdb_parquet_view::RowGroup;
+using duckdb_parquet::FileMetaData;
+using ParquetRowGroup = duckdb_parquet::RowGroup;
+using duckdb_parquet::SchemaElement;
+using duckdb_parquet::Statistics;
 using duckdb_parquet::Type;
-using duckdb_parquet_view::SchemaElement;
-using duckdb_parquet_view::Statistics;
 
 static unique_ptr<ThriftFileTransport>
 CreateThriftFileTransport(QueryContext context, CachingFileHandle &file_handle, bool prefetch_mode,
@@ -1955,14 +1955,14 @@ void ParquetReader::GetPartitionStats(vector<PartitionStatistics> &result) {
 }
 
 struct ParquetPartitionRowGroup : public PartitionRowGroup {
-	ParquetPartitionRowGroup(const duckdb_parquet_view::FileMetaData &metadata_p,
+	ParquetPartitionRowGroup(const duckdb_parquet::FileMetaData &metadata_p,
 	                         optional_ptr<ParquetColumnSchema> root_schema_p,
 	                         optional_ptr<ParquetOptions> parquet_options_p, const idx_t row_group_idx_p)
 	    : metadata(metadata_p), root_schema(root_schema_p), parquet_options(parquet_options_p),
 	      row_group_idx(row_group_idx_p) {
 	}
 
-	const duckdb_parquet_view::FileMetaData &metadata;
+	const duckdb_parquet::FileMetaData &metadata;
 	const optional_ptr<ParquetColumnSchema> root_schema;
 	const optional_ptr<ParquetOptions> parquet_options;
 	const idx_t row_group_idx;
@@ -2038,8 +2038,7 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 	}
 };
 
-void ParquetReader::GetPartitionStats(const duckdb_parquet_view::FileMetaData &metadata,
-                                      vector<PartitionStatistics> &result,
+void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
                                       optional_ptr<ParquetColumnSchema> root_schema,
                                       optional_ptr<ParquetOptions> parquet_options) {
 	idx_t offset = 0;
@@ -2075,7 +2074,7 @@ CollectIOTasks(ThriftFileTransport &trans, const shared_ptr<CachingFileHandle> &
 }
 
 ParquetPrefetchStrategy ParquetReader::WholeGroupPrefetch(ParquetReaderScanState &state, ThriftFileTransport &trans,
-                                                          const duckdb_parquet_view::RowGroup &group,
+                                                          const duckdb_parquet::RowGroup &group,
                                                           uint64_t total_row_group_span, bool log_prefetch) {
 	auto total_compressed_size = GetGroupCompressedSize(state);
 	if (total_compressed_size > 0) {
@@ -2096,7 +2095,7 @@ ParquetPrefetchStrategy ParquetReader::WholeGroupPrefetch(ParquetReaderScanState
 }
 
 ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState &state, ThriftFileTransport &trans,
-                                                          const duckdb_parquet_view::RowGroup &group,
+                                                          const duckdb_parquet::RowGroup &group,
                                                           bool filters_look_unselective, bool log_prefetch) const {
 	bool has_non_optional_filter = false;
 	if (filters) {

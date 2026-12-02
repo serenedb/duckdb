@@ -6,6 +6,7 @@
 #include "column_writer.hpp"
 #include "parquet_column_schema.hpp"
 #include "parquet_types.h"
+#include "parquet_writer.hpp"
 #include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -79,7 +80,7 @@ idx_t VariantColumnWriter::FinalizeSchema(vector<duckdb_parquet::SchemaElement> 
 	top_element.__isset.logicalType = true;
 	top_element.__isset.num_children = true;
 	top_element.__isset.repetition_type = true;
-	top_element.name = name;
+	top_element.name = writer.KeepString(name);
 	if (field_id.IsValid()) {
 		top_element.__isset.field_id = true;
 		top_element.field_id = NumericCast<int32_t>(field_id.GetIndex());

@@ -14,7 +14,7 @@
 #include "duckdb.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "parquet_types.h"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -48,34 +48,33 @@ struct ParquetStatisticsUtils {
 	static constexpr const char *INTERVAL_BLOOM_FILTER_KEY = "duckdb.interval_bloom_filter";
 	static constexpr const char *INTERVAL_BLOOM_FILTER_VALUE = "normalized-v1";
 
-	static unique_ptr<BaseStatistics>
-	TransformColumnStatistics(const ParquetColumnSchema &reader,
-	                          const ArenaSpan<duckdb_parquet_view::ColumnChunk> &columns, bool can_have_nan);
+	static unique_ptr<BaseStatistics> TransformColumnStatistics(const ParquetColumnSchema &reader,
+	                                                            const ArenaSpan<duckdb_parquet::ColumnChunk> &columns,
+	                                                            bool can_have_nan);
 
 	static unique_ptr<BaseStatistics>
 	TransformParquetStatistics(const LogicalType &type, const ParquetColumnSchema &schema,
-	                           const duckdb_parquet_view::Statistics &parquet_stats, bool can_have_nan,
-	                           optional_ptr<const duckdb_parquet_view::ColumnChunk> column_chunk = nullptr);
+	                           const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan,
+	                           optional_ptr<const duckdb_parquet::ColumnChunk> column_chunk = nullptr);
 
 	//! Whether the column can contain NaN values - uses nan_count if present, otherwise the can_have_nan option
-	static bool CanHaveNaN(const duckdb_parquet_view::Statistics &parquet_stats, bool can_have_nan);
+	static bool CanHaveNaN(const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan);
 
 	static Value ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele, std::string_view stats);
 
 	static ParquetIntervalBloomFilterVersion
-	GetIntervalBloomFilterVersion(const duckdb_parquet_view::FileMetaData &file_meta_data);
+	GetIntervalBloomFilterVersion(const duckdb_parquet::FileMetaData &file_meta_data);
 
 	static optional<ParquetBloomFilterHashStrategy>
 	GetBloomFilterHashStrategy(const ParquetColumnSchema &schema,
 	                           ParquetIntervalBloomFilterVersion interval_bloom_filter_version);
 
-	static bool BloomFilterExcludes(const TableFilter &filter,
-	                                const duckdb_parquet_view::ColumnMetaData &column_meta_data,
+	static bool BloomFilterExcludes(const TableFilter &filter, const duckdb_parquet::ColumnMetaData &column_meta_data,
 	                                ThriftFileTransport &transport, Allocator &allocator,
 	                                const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy);
 
 	static unique_ptr<BaseStatistics> CreateNumericStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-	                                                     const duckdb_parquet_view::Statistics &parquet_stats);
+	                                                     const duckdb_parquet::Statistics &parquet_stats);
 
 private:
 	static Value ConvertValueInternal(const LogicalType &type, const ParquetColumnSchema &schema_ele,

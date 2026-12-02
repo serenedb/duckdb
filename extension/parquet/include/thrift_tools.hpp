@@ -12,7 +12,7 @@
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 
 namespace duckdb {

@@ -29,6 +29,7 @@
 #include "column_writer.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 #include "parquet_types.h"
 #include "thrift_compact_writer.hpp"
 #include "parquet_geometry.hpp"
@@ -200,18 +201,34 @@ public:
 
 	static duckdb_parquet::Type::type DuckDBTypeToParquetType(const LogicalType &duckdb_type,
 	                                                          bool write_timestamp_as_int96);
-	static void SetSchemaProperties(const LogicalType &duckdb_type, duckdb_parquet::SchemaElement &schema_ele,
-	                                bool allow_geometry, ClientContext &context, bool write_timestamp_as_int96,
-	                                TimeStampIsAdjustedToUTC timestamp_is_adjusted_to_utc);
+	void SetSchemaProperties(const LogicalType &duckdb_type, duckdb_parquet::SchemaElement &schema_ele,
+	                         bool allow_geometry, ClientContext &context, bool write_timestamp_as_int96,
+	                         TimeStampIsAdjustedToUTC timestamp_is_adjusted_to_utc);
 
 	ClientContext &GetContext() {
 		return context;
+	}
+	std::string_view KeepString(std::string_view value) {
+		lock_guard<mutex> guard(arena_lock);
+		return ArenaString(arena, value);
+	}
+	template <class T>
+	void Append(ArenaSpan<T> &list, const T &value) {
+		lock_guard<mutex> guard(arena_lock);
+		list.push_back(arena, value);
+	}
+	template <class T>
+	ArenaSpan<T> KeepList(const vector<T> &values) {
+		lock_guard<mutex> guard(arena_lock);
+		auto result = ArenaSpan<T>::Allocate(arena, values.size());
+		std::copy(values.begin(), values.end(), result.begin());
+		return result;
 	}
 	duckdb_parquet::CompressionCodec::type GetCodec() {
 		return options.codec;
 	}
 	duckdb_parquet::Type::type GetType(idx_t schema_idx) {
-		return file_meta_data.schema[schema_idx].type;
+		return schema[schema_idx].type;
 	}
 	LogicalType GetSQLType(idx_t schema_idx) const {
 		return options.sql_types[schema_idx];
@@ -241,7 +258,7 @@ public:
 		return options.compression_level;
 	}
 	idx_t NumberOfRowGroups() const {
-		return file_meta_data.row_groups.size();
+		return row_groups.size();
 	}
 	ParquetVersion GetParquetVersion() const {
 		return options.parquet_version;
@@ -310,7 +327,12 @@ private:
 
 	unique_ptr<AsyncFileWriter> writer;
 	duckdb_parquet::FileMetaData file_meta_data;
+	vector<duckdb_parquet::SchemaElement> schema;
+	vector<duckdb_parquet::RowGroup> row_groups;
+	vector<duckdb_parquet::KeyValue> key_values;
 	mutex lock;
+	mutex arena_lock;
+	ArenaAllocator arena;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
 

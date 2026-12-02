@@ -36,9 +36,8 @@ set(PARQUET_EXTENSION_FILES
 
 if(NOT CLANG_TIDY)
   # parquet
-  set(PARQUET_EXTENSION_FILES
-      ${PARQUET_EXTENSION_FILES} ../../third_party/parquet/parquet_types.cpp
-      ../../third_party/parquet/parquet_thrift_view.cpp)
+  set(PARQUET_EXTENSION_FILES ${PARQUET_EXTENSION_FILES}
+                              ../../third_party/parquet/parquet_types.cpp)
 endif()
 
 build_extension_library(parquet ${PARQUET_EXTENSION_FILES})

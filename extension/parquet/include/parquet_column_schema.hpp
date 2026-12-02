@@ -12,7 +12,7 @@
 
 #include "duckdb.hpp"
 #include "parquet_types.h"
-#include "parquet_thrift_view.hpp"
+#include "parquet_types.h"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -109,7 +109,7 @@ public:
 
 public:
 	//! Reader constructors
-	static ParquetColumnSchema FromSchemaElement(const duckdb_parquet_view::SchemaElement &element, idx_t max_define,
+	static ParquetColumnSchema FromSchemaElement(const duckdb_parquet::SchemaElement &element, idx_t max_define,
 	                                             idx_t max_repeat, idx_t schema_index, idx_t column_index,
 	                                             ParquetColumnSchemaType type, const ParquetOptions &options);
 	static ParquetColumnSchema FromParentSchema(ParquetColumnSchema parent, LogicalType result_type,
@@ -122,10 +122,10 @@ public:
 	static ParquetColumnSchema FileRowGroupNumber();
 
 public:
-	unique_ptr<BaseStatistics> Stats(const duckdb_parquet_view::FileMetaData &file_meta_data,
+	unique_ptr<BaseStatistics> Stats(const duckdb_parquet::FileMetaData &file_meta_data,
 	                                 const ParquetOptions &parquet_options, idx_t row_group_idx_p,
-	                                 const ArenaSpan<duckdb_parquet_view::ColumnChunk> &columns) const;
-	void ValidateColumnMetadata(const duckdb_parquet_view::ColumnChunk &column, int64_t row_group_num_rows,
+	                                 const ArenaSpan<duckdb_parquet::ColumnChunk> &columns) const;
+	void ValidateColumnMetadata(const duckdb_parquet::ColumnChunk &column, int64_t row_group_num_rows,
 	                            bool validate_row_count, const char *file_name = nullptr) const;
 
 public:

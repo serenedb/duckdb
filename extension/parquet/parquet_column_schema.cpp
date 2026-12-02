@@ -82,7 +82,7 @@ ParquetColumnSchema ParquetColumnSchema::FromLogicalType(const Identifier &name,
 
 //! Reader constructors
 
-ParquetColumnSchema ParquetColumnSchema::FromSchemaElement(const duckdb_parquet_view::SchemaElement &element,
+ParquetColumnSchema ParquetColumnSchema::FromSchemaElement(const duckdb_parquet::SchemaElement &element,
                                                            idx_t max_define, idx_t max_repeat, idx_t schema_index,
                                                            idx_t column_index, ParquetColumnSchemaType schema_type,
                                                            const ParquetOptions &options) {
@@ -153,7 +153,7 @@ ParquetColumnSchema ParquetColumnSchema::FileRowGroupNumber() {
 	return res;
 }
 
-unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const duckdb_parquet_view::FileMetaData &file_meta_data,
+unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const duckdb_parquet::FileMetaData &file_meta_data,
                                                       const ParquetOptions &parquet_options, idx_t row_group_idx_p,
                                                       const ArenaSpan<ColumnChunk> &columns) const {
 	if (schema_type == ParquetColumnSchemaType::EXPRESSION) {

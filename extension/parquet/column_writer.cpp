@@ -107,8 +107,36 @@ optional_ptr<GeometryStatsData> ColumnWriterStatistics::GetGeoStats() {
 	return nullptr;
 }
 
-void ColumnWriterStatistics::WriteGeoStats(duckdb_parquet::GeospatialStatistics &stats) {
+void ColumnWriterStatistics::WriteGeoStats(ParquetWriter &writer, duckdb_parquet::GeospatialStatistics &stats) {
 	D_ASSERT(false); // this should never be called
+}
+
+void GeoStatisticsState::WriteGeoStats(ParquetWriter &writer, duckdb_parquet::GeospatialStatistics &stats) {
+	const auto &types = geo_stats.types;
+	const auto &bbox = geo_stats.extent;
+
+	if (bbox.HasXY()) {
+		stats.__isset.bbox = true;
+		stats.bbox.xmin = bbox.x_min;
+		stats.bbox.xmax = bbox.x_max;
+		stats.bbox.ymin = bbox.y_min;
+		stats.bbox.ymax = bbox.y_max;
+
+		if (bbox.HasZ()) {
+			stats.bbox.__isset.zmin = true;
+			stats.bbox.__isset.zmax = true;
+			stats.bbox.zmin = bbox.z_min;
+			stats.bbox.zmax = bbox.z_max;
+		}
+		if (bbox.HasM()) {
+			stats.bbox.__isset.mmin = true;
+			stats.bbox.__isset.mmax = true;
+			stats.bbox.mmin = bbox.m_min;
+			stats.bbox.mmax = bbox.m_max;
+		}
+	}
+
+	stats.__set_geospatial_types(writer.KeepList(types.ToWKBList()));
 }
 
 //===--------------------------------------------------------------------===//
