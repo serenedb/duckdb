@@ -146,7 +146,7 @@ LogicalOperatorRepeatability ClassifyLogicalOperatorRepeatability(LogicalOperato
 }
 
 bool LogicalSubtreeIsRepeatable(LogicalOperator &op) {
-	if (ClassifyLogicalOperatorRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
+	if (ClassifyLogicalOperatorLocalRepeatability(op) != LogicalOperatorRepeatability::REPEATABLE) {
 		return false;
 	}
 	for (auto &child : op.children) {

@@ -114,17 +114,44 @@ RelationColumnStatsLookup::RelationColumnStatsLookup(const RelationStats &stats)
 }
 
 void RelationColumnStatsLookup::AddRelation(const RelationStats &stats) {
-	for (auto &column : stats.columns) {
-		columns.emplace(column.binding, column);
-	}
+	relations.push_back(stats);
+	column_count += stats.columns.size();
+	positions.clear();
 }
 
 optional_ptr<const RelationColumnStats> RelationColumnStatsLookup::Find(ColumnBinding binding) const {
-	auto entry = columns.find(binding);
-	if (entry == columns.end()) {
+	auto position = FindPosition(binding);
+	if (!position) {
 		return nullptr;
 	}
-	return entry->second.get();
+	return relations[position->relation].get().columns[position->column];
+}
+
+optional<RelationColumnStatsLookup::Position> RelationColumnStatsLookup::FindPosition(ColumnBinding binding) const {
+	if (column_count <= MAX_SCANNED_COLUMNS || scans < MAX_SCANS) {
+		scans++;
+		for (idx_t relation = 0; relation < relations.size(); relation++) {
+			auto column = relations[relation].get().FindColumn(binding);
+			if (column.IsValid()) {
+				return Position {relation, column.GetIndex()};
+			}
+		}
+		return {};
+	}
+	if (positions.empty()) {
+		positions.reserve(column_count);
+		for (idx_t relation = 0; relation < relations.size(); relation++) {
+			auto &columns = relations[relation].get().columns;
+			for (idx_t column = 0; column < columns.size(); column++) {
+				positions.emplace(columns[column].binding, Position {relation, column});
+			}
+		}
+	}
+	auto entry = positions.find(binding);
+	if (entry == positions.end()) {
+		return {};
+	}
+	return entry->second;
 }
 
 void RelationStats::Verify(const vector<ColumnBinding> &bindings) const {

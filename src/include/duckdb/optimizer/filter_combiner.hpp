@@ -81,8 +81,14 @@ public:
 	                              vector<FilterPushdownResult> &pushdown_results);
 
 	FilterPushdownResult TryPushdownGenericExpression(LogicalGet &get, Expression &expr);
+	FilterPushdownResult TryPushdownOrClause(LogicalGet &get, Expression &expr);
 
 private:
+	struct WrittenConstants {
+		vector<ExpressionValueInformation> constants;
+		ConstantComparisonIndex index;
+	};
+
 	void AddProjectionEqualities(const vector<unique_ptr<Expression>> &filters);
 	void GenerateEquivalentKeyFilters(const Expression &filter,
 	                                  const std::function<void(unique_ptr<Expression> filter)> &callback);
@@ -92,6 +98,10 @@ private:
 	unique_ptr<Expression> FindTransitiveFilter(const Expression &expr);
 	Expression &GetNode(Expression &expr);
 	idx_t GetEquivalenceSet(Expression &expr);
+	FilterResult AddConstantComparison(idx_t equivalence_set, ExpressionValueInformation info);
+	void AddWrittenConstant(Expression &node, const ExpressionValueInformation &info);
+	void GenerateConstantFilters(Expression &node, const vector<ExpressionValueInformation> &constants, bool derived,
+	                             const std::function<void(unique_ptr<Expression> filter)> &callback);
 
 	FilterPushdownResult TryPushdownConstantFilter(TableFilterSet &table_filters, const vector<ColumnIndex> &column_ids,
 	                                               column_t column_id, vector<ExpressionValueInformation> &info_list);
@@ -103,8 +113,6 @@ private:
 	                                           Expression &expr);
 	FilterPushdownResult TryPushdownInFilter(TableFilterSet &table_filters, const vector<ColumnIndex> &column_ids,
 	                                         Expression &expr);
-	FilterPushdownResult TryPushdownOrClause(TableFilterSet &table_filters, const vector<ColumnIndex> &column_ids,
-	                                         Expression &expr);
 	FilterPushdownResult TryPushdownTemporalCastFilter(TableFilterSet &table_filters,
 	                                                   const vector<ColumnIndex> &column_ids, Expression &expr);
 	void TryPushdownRelaxedFilter(TableFilterSet &table_filters, const vector<ColumnIndex> &column_ids,
@@ -115,10 +123,13 @@ private:
 	vector<unique_ptr<Expression>> remaining_filters;
 
 	expression_map_t<unique_ptr<Expression>> stored_expressions;
+	expression_map_t<WrittenConstants> written_constants;
 	expression_map_t<idx_t> equivalence_set_map;
 	map<idx_t, vector<ExpressionValueInformation>> constant_values;
 	map<idx_t, vector<reference<Expression>>> equivalence_map;
 	idx_t set_index = 0;
+
+	unordered_map<idx_t, ConstantComparisonIndex> constant_indexes;
 };
 
 } // namespace duckdb

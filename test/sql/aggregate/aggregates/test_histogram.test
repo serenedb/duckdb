@@ -186,7 +186,7 @@ query II
 EXPLAIN (FORMAT JSON)
 SELECT histogram(g), mode(g), entropy(g) FROM hist_data;
 ----
-logical_opt	<REGEX>:.*"Groups":\s*"g".*count_star\(\).*row.*arg_max.*sum\(.*map_from_entries.*list_sort.*
+logical_opt	<REGEX>:.*"Groups":\s*"([A-Za-z_]+\()?g( AS [A-Z]+)?\)?".*count_star\(\).*row.*arg_max.*sum\(.*map_from_entries.*list_sort.*
 
 statement ok
 SET enable_optimizer=false;

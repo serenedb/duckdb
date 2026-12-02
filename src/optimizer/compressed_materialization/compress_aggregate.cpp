@@ -49,6 +49,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		stored_group_stats[group_idx] = stats->ToUnique();
 		groups[group_idx] = std::move(compress_expr->expression);
 		group_stats[group_idx] = std::move(compress_expr->stats);
+		statistics_map[bindings_out[group_idx]] = group_stats[group_idx]->ToUnique();
 		return true;
 	};
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
@@ -90,9 +91,10 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 			GetReferencedBindings(*aggr_expr.GetFilter(), referenced_bindings);
 		}
 		if (aggr_expr.GetOrderBys()) {
+			const auto exported = aggr_expr.StateExportMode() == AggregateStateExportMode::STATE_EXPORT;
 			for (const auto &order : aggr_expr.GetOrderBys()->orders) {
 				const auto &order_expr = *order.expression;
-				if (order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				if (exported || order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 					GetReferencedBindings(order_expr, referenced_bindings);
 				}
 			}
@@ -119,6 +121,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 
 	// Create binding mapping
 	const auto &types = aggregate.types;
+	bool compressed_inline = false;
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
 		// Aggregate changes bindings as it has a table idx
 		CMBindingInfo binding_info(bindings_out[group_idx], types[group_idx]);
@@ -130,27 +133,26 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 			// Compressed non-generically
 			auto entry = info.binding_map.emplace(bindings_out[group_idx], std::move(binding_info));
 			entry.first->second.stats = std::move(stored_group_stats[group_idx]);
+			compressed_inline = true;
 		} else if (group_bindings[group_idx] != ColumnBinding()) {
 			info.binding_map.emplace(group_bindings[group_idx], std::move(binding_info));
 		}
 	}
 
 	// Now try to compress
-	CreateProjections(op, info);
-
-	// Update aggregate statistics
-	UpdateAggregateStats(op);
+	if (CreateProjections(op, info)) {
+		UpdateAggregateStats(aggregate);
+	} else if (compressed_inline) {
+		CreateDecompressProjection(op, info);
+	}
 }
 
-void CompressedMaterialization::UpdateAggregateStats(unique_ptr<LogicalOperator> &op) {
-	if (op->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return;
-	}
-
+void CompressedMaterialization::UpdateAggregateStats(LogicalOperator &aggregate) {
 	// Update aggregate group stats if compressed
-	auto &compressed_aggregate = op->children[0]->Cast<LogicalAggregate>();
+	auto &compressed_aggregate = aggregate.Cast<LogicalAggregate>();
 	auto &groups = compressed_aggregate.groups;
 	auto &group_stats = compressed_aggregate.group_stats;
+	const auto bindings_out = compressed_aggregate.GetColumnBindings();
 
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
 		auto &group_expr = *groups[group_idx];
@@ -167,6 +169,7 @@ void CompressedMaterialization::UpdateAggregateStats(unique_ptr<LogicalOperator>
 		auto it = statistics_map.find(colref.Binding());
 		if (it != statistics_map.end() && it->second) {
 			group_stats[group_idx] = it->second->ToUnique();
+			statistics_map[bindings_out[group_idx]] = it->second->ToUnique();
 		}
 	}
 }

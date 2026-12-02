@@ -16,7 +16,9 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/logical_operator_repeatability.hpp"
+#include "duckdb/planner/subquery/column_binding_layout.hpp"
 
+#include <absl/algorithm/container.h>
 #include <algorithm>
 
 namespace duckdb {
@@ -608,7 +610,7 @@ public:
 		if (RefersToSameObject(*this, other)) {
 			return true;
 		}
-		if (this->GetSignature() != other.GetSignature()) {
+		if (this->signature_hash != other.signature_hash || this->GetSignature() != other.GetSignature()) {
 			return false;
 		}
 		if (this->child_signatures.size() != other.child_signatures.size()) {
@@ -809,14 +811,16 @@ struct Subplan {
 
 struct SubplanInfo {
 	SubplanInfo(ArenaAllocator &allocator, unique_ptr<LogicalOperator> &op,
-	            arena_vector<idx_t> &&canonical_table_indices_p, arena_vector<ColumnBinding> &&canonical_bindings)
+	            arena_vector<idx_t> &&canonical_table_indices_p, arena_vector<ColumnBinding> &&canonical_bindings,
+	            idx_t discovery_order_p)
 	    : canonical_table_indices(std::move(canonical_table_indices_p)), subplans(allocator),
-	      lowest_common_ancestor(op) {
+	      lowest_common_ancestor(op), discovery_order(discovery_order_p) {
 		subplans.push_back({op, std::move(canonical_bindings)});
 	}
 	arena_vector<idx_t> canonical_table_indices;
 	arena_vector<Subplan> subplans;
 	reference<unique_ptr<LogicalOperator>> lowest_common_ancestor;
+	idx_t discovery_order;
 };
 
 using subplan_map_t =
@@ -874,16 +878,18 @@ public:
 
 private:
 	struct OperatorInfo {
-		OperatorInfo(unique_ptr<LogicalOperator> &parent_p, const idx_t &depth_p) : parent(parent_p), depth(depth_p) {
+		OperatorInfo(unique_ptr<LogicalOperator> &parent_p, idx_t visit_order_p)
+		    : parent(parent_p), visit_order(visit_order_p) {
 		}
 
 		unique_ptr<LogicalOperator> &parent;
-		const idx_t depth;
+		const idx_t visit_order;
 		optional_ptr<const PlanSignature> signature;
 	};
 
 	struct StackNode {
-		explicit StackNode(unique_ptr<LogicalOperator> &op_p) : op(op_p), child_index(0) {
+		StackNode(unique_ptr<LogicalOperator> &op_p, idx_t visit_order_p)
+		    : op(op_p), visit_order(visit_order_p), child_index(0) {
 		}
 
 		bool HasMoreChildren() const {
@@ -896,6 +902,7 @@ private:
 		};
 
 		unique_ptr<LogicalOperator> &op;
+		idx_t visit_order;
 		idx_t child_index;
 	};
 
@@ -985,8 +992,9 @@ private:
 	void CollectCommonSubplans(reference<unique_ptr<LogicalOperator>> root, subplan_stats_map_t &subplan_stats) {
 		// Recurse through query plan using stack-based recursion
 		arena_vector<StackNode> stack(state.allocator);
-		stack.emplace_back(root);
-		operator_infos.emplace(root, OperatorInfo(root, 0));
+		idx_t visit_order = 0;
+		stack.emplace_back(root, visit_order);
+		operator_infos.emplace(root, OperatorInfo(root, visit_order));
 
 		while (!stack.empty()) {
 			auto &current = stack.back();
@@ -994,8 +1002,9 @@ private:
 			// Depth-first
 			if (current.HasMoreChildren()) {
 				auto &child = current.GetNextChild();
-				operator_infos.emplace(child, OperatorInfo(current.op, stack.size()));
-				stack.emplace_back(child);
+				visit_order++;
+				operator_infos.emplace(child, OperatorInfo(current.op, visit_order));
+				stack.emplace_back(child, visit_order);
 				continue;
 			}
 
@@ -1027,7 +1036,7 @@ private:
 
 						// Add new subplan
 						SubplanInfo subplan_info(state.allocator, current.op, std::move(canonical_table_indices),
-						                         GetCanonicalBindings(*current.op));
+						                         GetCanonicalBindings(*current.op), subplans.size());
 						subplans.emplace(*signature, std::move(subplan_info));
 					} else {
 						auto &info = it->second;
@@ -1041,7 +1050,7 @@ private:
 
 						// Add subplan to existing
 						info.subplans.push_back({current.op, GetCanonicalBindings(*current.op)});
-						info.lowest_common_ancestor = LowestCommonAncestor(info.lowest_common_ancestor, current.op);
+						info.lowest_common_ancestor = LowestCommonAncestor(stack, info.lowest_common_ancestor);
 					}
 				}
 			}
@@ -1388,34 +1397,16 @@ private:
 		return GetCanonicalBindings(original_bindings);
 	}
 
-	unique_ptr<LogicalOperator> &LowestCommonAncestor(reference<unique_ptr<LogicalOperator>> a,
-	                                                  reference<unique_ptr<LogicalOperator>> b) {
-		auto a_it = operator_infos.find(a);
-		auto b_it = operator_infos.find(b);
-		D_ASSERT(a_it != operator_infos.end() && b_it != operator_infos.end());
-
-		// Get parents of a and b until they're at the same depth
-		while (a_it->second.depth > b_it->second.depth) {
-			a = a_it->second.parent;
-			a_it = operator_infos.find(a);
-			D_ASSERT(a_it != operator_infos.end());
-		}
-		while (b_it->second.depth > a_it->second.depth) {
-			b = b_it->second.parent;
-			b_it = operator_infos.find(b);
-			D_ASSERT(b_it != operator_infos.end());
-		}
-
-		// Move up one level at a time for both until ancestor is the same
-		while (!RefersToSameObject(a, b)) {
-			a_it = operator_infos.find(a);
-			b_it = operator_infos.find(b);
-			D_ASSERT(a_it != operator_infos.end() && b_it != operator_infos.end());
-			a = a_it->second.parent;
-			b = b_it->second.parent;
-		}
-
-		return a.get();
+	unique_ptr<LogicalOperator> &LowestCommonAncestor(const arena_vector<StackNode> &stack,
+	                                                  reference<unique_ptr<LogicalOperator>> op) {
+		auto op_it = operator_infos.find(op);
+		D_ASSERT(op_it != operator_infos.end());
+		auto ancestor =
+		    absl::c_upper_bound(stack, op_it->second.visit_order, [](idx_t visit_order, const StackNode &node) {
+			    return visit_order < node.visit_order;
+		    });
+		D_ASSERT(ancestor != stack.begin());
+		return std::prev(ancestor)->op;
 	}
 
 	ColumnBinding GetCanonicalBinding(const ColumnBinding &binding) {
@@ -1613,7 +1604,12 @@ private:
 		}
 		std::sort(subplan_infos.begin(), subplan_infos.end(),
 		          [](reference<subplan_map_t::value_type> lhs, reference<subplan_map_t::value_type> rhs) {
-			          return lhs.get().first.get().OperatorCount() < rhs.get().first.get().OperatorCount();
+			          auto lhs_count = lhs.get().first.get().OperatorCount();
+			          auto rhs_count = rhs.get().first.get().OperatorCount();
+			          if (lhs_count != rhs_count) {
+				          return lhs_count < rhs_count;
+			          }
+			          return lhs.get().second.discovery_order < rhs.get().second.discovery_order;
 		          });
 		return subplan_infos;
 	}
@@ -1850,13 +1846,10 @@ private:
 			scan = std::move(guard);
 			ExposeFilterColumns(*op);
 			op->SetEstimatedCardinality(cardinality);
-			auto new_bindings = op->GetColumnBindings();
+			const ColumnBindingLayout layout(op->GetColumnBindings(), "guarded subplan",
+			                                 ColumnBindingLayout::DuplicatePosition::FIRST);
 			auto residual = make_uniq<LogicalFilter>(predicates[i]->Copy());
-			for (auto &binding : old_bindings) {
-				auto entry = std::find(new_bindings.begin(), new_bindings.end(), binding);
-				D_ASSERT(entry != new_bindings.end());
-				residual->projection_map.emplace_back(NumericCast<idx_t>(entry - new_bindings.begin()));
-			}
+			residual->projection_map = layout.CreateProjectionMap(old_bindings);
 			residual->SetEstimatedCardinality(old_cardinality);
 			residual->children.push_back(std::move(op));
 			op = std::move(residual);

@@ -11,36 +11,59 @@ LogicalJoin::LogicalJoin(JoinType join_type, LogicalOperatorType logical_type)
     : LogicalOperator(logical_type), join_type(join_type) {
 }
 
+static bool ProjectsOnlyRight(JoinType join_type) {
+	return join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI;
+}
+
 vector<ColumnBinding> LogicalJoin::GetColumnBindings() {
-	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::MARK) {
-		return GetColumnBindings(children[0]->GetColumnBindings(), {});
-	}
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
-		return GetColumnBindings({}, children[1]->GetColumnBindings());
-	}
-	return GetColumnBindings(children[0]->GetColumnBindings(), children[1]->GetColumnBindings());
+	return GetDerivedColumnBindings();
 }
 
 vector<ColumnBinding> LogicalJoin::GetColumnBindings(const vector<ColumnBinding> &left,
                                                      const vector<ColumnBinding> &right) {
-	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
-		return MapBindings(right, right_projection_map);
+	auto bindings = ProjectsOnlyRight(join_type) ? right : left;
+	DeriveJoinBindings(bindings, right);
+	return bindings;
+}
+
+optional_ptr<LogicalOperator> LogicalJoin::GetBindingChild() {
+	if (ProjectsOnlyRight(join_type)) {
+		return children[1].get();
 	}
-	auto left_bindings = MapBindings(left, left_projection_map);
+	return children[0].get();
+}
+
+void LogicalJoin::DeriveColumnBindings(vector<ColumnBinding> &bindings) {
+	DeriveJoinBindings(bindings, nullptr);
+}
+
+void LogicalJoin::DeriveJoinBindings(vector<ColumnBinding> &bindings, optional_ptr<const vector<ColumnBinding>> right) {
+	if (ProjectsOnlyRight(join_type)) {
+		if (!right_projection_map.empty()) {
+			bindings = MapBindings(bindings, right_projection_map);
+		}
+		return;
+	}
+	if (!left_projection_map.empty()) {
+		bindings = MapBindings(bindings, left_projection_map);
+	}
 	if (join_type == JoinType::SEMI || join_type == JoinType::ANTI) {
 		// for SEMI and ANTI join we only project the left hand side
-		return left_bindings;
+		return;
 	}
-
 	if (join_type == JoinType::MARK) {
 		// for MARK join we project the left hand side plus the MARK column
-		left_bindings.emplace_back(mark_index, ProjectionIndex(0));
-		return left_bindings;
+		bindings.emplace_back(mark_index, ProjectionIndex(0));
+		return;
 	}
 	// for other join types we project both the LHS and the RHS
-	auto right_bindings = MapBindings(right, right_projection_map);
-	left_bindings.insert(left_bindings.end(), right_bindings.begin(), right_bindings.end());
-	return left_bindings;
+	vector<ColumnBinding> child_bindings;
+	if (!right) {
+		child_bindings = children[1]->GetColumnBindings();
+		right = child_bindings;
+	}
+	auto right_bindings = MapBindings(*right, right_projection_map);
+	bindings.insert(bindings.end(), right_bindings.begin(), right_bindings.end());
 }
 
 vector<TableIndex> LogicalJoin::GetTableIndex() const {
