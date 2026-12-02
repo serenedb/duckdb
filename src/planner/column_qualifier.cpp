@@ -234,14 +234,16 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 	});
 }
 
-optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
+CatalogEntryLookup ColumnQualifier::QualifyFunction(FunctionExpression &function) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
+	CatalogEntryLookup found;
 	if (function.IsBuiltin()) {
-		return binder.GetBuiltinEntry(
+		found.entry = binder.GetBuiltinEntry(
 		    EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()), error_context),
 		    OnEntryNotFound::RETURN_NULL);
+		return found;
 	}
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function.FunctionName()),
 	                                error_context);
@@ -249,28 +251,28 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	if (function.GetQualifiedName().Path().size() == 2 && !bound_name.Catalog().empty()) {
 		function.SetQualifiedName(bound_name);
 	}
-	auto func = binder.GetCatalogEntry(AclMode::NoRights,
-	                                   EntryLookupInfo(function_lookup, bound_name, function.PositionalArgumentCount()),
-	                                   OnEntryNotFound::RETURN_NULL);
-	if (func) {
+	found = binder.EntryRetriever().Find(
+	    AclMode::NoRights, EntryLookupInfo(function_lookup, bound_name, function.PositionalArgumentCount()),
+	    OnEntryNotFound::RETURN_NULL);
+	if (found.entry) {
 		// found the function - we are done
-		return func;
+		return found;
 	}
 	// not a table function - check if the schema is set
 	if (function.GetQualifiedName().Schema().empty()) {
 		// schema is not set - leave it as-is
-		return nullptr;
+		return found;
 	}
 	// the schema is set - check if we can turn this the schema into a column ref
 	// does this function exist in the system catalog?
-	func = binder.GetCatalogEntry(
+	auto func = binder.GetCatalogEntry(
 	    AclMode::NoRights,
 	    EntryLookupInfo(function_lookup, QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
 	                                                   function_lookup.GetEntryIdentifier())),
 	    OnEntryNotFound::RETURN_NULL);
 	if (!func) {
 		// we could not find the function - bail
-		return nullptr;
+		return found;
 	}
 	// the function exists in the system catalog - turn this into a dot call
 	ErrorData error;
@@ -290,7 +292,8 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	// i.e. "x.lower()" becomes "lower(x)"
 	function.GetArgumentsMutable().insert(function.GetArgumentsMutable().begin(), std::move(new_colref));
 	function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Name()));
-	return func;
+	found.entry = func;
+	return found;
 }
 
 void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,

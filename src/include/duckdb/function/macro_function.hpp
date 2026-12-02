@@ -92,6 +92,8 @@ public:
 	    idx_t depth, optional_ptr<vector<DummyBinding>> lambda_bindings = nullptr,
 	    optional_ptr<ExpressionBinder> argument_binder = nullptr,
 	    optional_ptr<MacroBoundArguments> bound_arguments = nullptr);
+	static optional_idx Cost(ClientContext &context, const MacroCatalogEntry &macro,
+	                         const vector<LogicalType> &arguments);
 	static unique_ptr<DummyBinding>
 	CreateDummyBinding(const MacroFunction &macro_def, const Identifier &name,
 	                   vector<unique_ptr<ParsedExpression>> &positional_arguments,

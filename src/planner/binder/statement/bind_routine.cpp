@@ -1,5 +1,9 @@
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/function/function_set.hpp"
 #include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -10,6 +14,36 @@
 
 namespace duckdb {
 
+template <class T>
+static bool AnyTakes(const FunctionSet<T> &functions, const vector<LogicalType> &types) {
+	return absl::c_any_of(functions.functions, [&](const shared_ptr<const T> &function) {
+		vector<LogicalType> parameters;
+		for (auto &parameter : function->GetSignature().GetParameters()) {
+			if (!parameter.IsVariadic()) {
+				parameters.push_back(parameter.GetType());
+			}
+		}
+		return parameters == types;
+	});
+}
+
+static bool TakesParameterTypes(const CatalogEntry &entry, const vector<LogicalType> &types) {
+	switch (entry.type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+		return AnyTakes(entry.Cast<ScalarFunctionCatalogEntry>().functions, types);
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+		return AnyTakes(entry.Cast<AggregateFunctionCatalogEntry>().functions, types);
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		return AnyTakes(entry.Cast<TableFunctionCatalogEntry>().functions, types);
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		return absl::c_any_of(entry.Cast<MacroCatalogEntry>().macros,
+		                      [&](const unique_ptr<MacroFunction> &macro) { return macro->HasParameterTypes(types); });
+	default:
+		return false;
+	}
+}
+
 optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, RoutineReference &routine, AclMode use,
                                                OnEntryNotFound if_not_found, CatalogType type, bool every_overload,
                                                bool named_by_statement) {
@@ -17,15 +51,31 @@ optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, Routin
 		BindLogicalType(parameter);
 	}
 	auto &routine_name = name.Name().GetIdentifierName();
+	const auto kind_keyword = [&]() {
+		return StringUtil::Lower(ParseInfo::RoutineKeyword(routine.include_functions, routine.include_procedures));
+	};
 	optional_ptr<CatalogEntry> entry;
+	optional_ptr<CatalogEntry> shadowed;
 	for (auto kind : {CatalogType::MACRO_ENTRY, CatalogType::TABLE_MACRO_ENTRY, CatalogType::PRAGMA_FUNCTION_ENTRY}) {
 		if (type == CatalogType::MACRO_ENTRY || kind == type) {
-			entry =
-			    entry_retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL);
+			auto found =
+			    entry_retriever.Find(AclMode::NoRights, EntryLookupInfo(kind, name), OnEntryNotFound::RETURN_NULL);
+			entry = found.entry;
+			shadowed = found.shadowed;
 		}
 		if (entry) {
 			break;
 		}
+	}
+	if (shadowed && !routine.has_func_args) {
+		const auto kind = kind_keyword();
+		auto extra_info = Exception::InitializeExtraInfo("AMBIGUOUS_FUNCTION", optional_idx());
+		extra_info["hint"] = StringUtil::Format("Specify the argument list to select the %s unambiguously.", kind);
+		throw CatalogException(extra_info, StringUtil::Format("%s name \"%s\" is not unique", kind, routine_name));
+	}
+	if (shadowed && !TakesParameterTypes(*entry, routine.func_parameters) &&
+	    TakesParameterTypes(*shadowed, routine.func_parameters)) {
+		entry = shadowed;
 	}
 	optional_ptr<MacroCatalogEntry> macro;
 	if (entry && (entry->type == CatalogType::MACRO_ENTRY || entry->type == CatalogType::TABLE_MACRO_ENTRY)) {
@@ -42,8 +92,7 @@ optional_ptr<CatalogEntry> Binder::BindRoutine(const QualifiedName &name, Routin
 				overload = found->get();
 			}
 		} else if (macro->macros.size() > 1) {
-			const auto kind =
-			    StringUtil::Lower(ParseInfo::RoutineKeyword(routine.include_functions, routine.include_procedures));
+			const auto kind = kind_keyword();
 			auto extra_info = Exception::InitializeExtraInfo("AMBIGUOUS_FUNCTION", optional_idx());
 			extra_info["hint"] = StringUtil::Format("Specify the argument list to select the %s unambiguously.", kind);
 			throw CatalogException(extra_info, StringUtil::Format("%s name \"%s\" is not unique", kind, routine_name));

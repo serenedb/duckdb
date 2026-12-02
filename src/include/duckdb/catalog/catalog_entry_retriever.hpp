@@ -71,6 +71,7 @@ public:
 	optional_ptr<CatalogEntry> GetEntry(AclMode use, const EntryLookupInfo &lookup_info,
 	                                    OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
 	CatalogEntryLookup Find(AclMode use, const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	void Adopt(const EntryLookupInfo &lookup_info, CatalogEntry &entry);
 	template <class T>
 	T &GetEntry(AclMode use, const QualifiedName &name) {
 		auto entry = GetEntry(AclMode::NoRights, EntryLookupInfo(T::Type, name), OnEntryNotFound::THROW_EXCEPTION);

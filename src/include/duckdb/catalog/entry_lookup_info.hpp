@@ -74,6 +74,7 @@ struct CatalogEntryLookup {
 	optional_ptr<CatalogEntry> entry;
 	ErrorData error;
 	bool hidden = false;
+	optional_ptr<CatalogEntry> shadowed;
 
 	DUCKDB_API bool Found() const {
 		return entry;

@@ -17,6 +17,7 @@
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -471,12 +472,20 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(fexpr.FunctionName()),
 	                                      error_context);
 	auto bound_name = BindTableName(fexpr.GetQualifiedName());
-	auto func_catalog_ptr =
-	    fexpr.IsBuiltin()
-	        ? GetBuiltinEntry(table_function_lookup, OnEntryNotFound::THROW_EXCEPTION)
-	        : GetCatalogEntry(AclMode::NoRights,
-	                          EntryLookupInfo(table_function_lookup, bound_name, fexpr.PositionalArgumentCount()),
-	                          OnEntryNotFound::RETURN_NULL);
+	optional_ptr<CatalogEntry> func_catalog_ptr;
+	if (fexpr.IsBuiltin()) {
+		func_catalog_ptr = GetBuiltinEntry(table_function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	} else {
+		auto found = entry_retriever.Find(
+		    AclMode::NoRights, EntryLookupInfo(table_function_lookup, bound_name, fexpr.PositionalArgumentCount()),
+		    OnEntryNotFound::RETURN_NULL);
+		func_catalog_ptr = found.entry;
+		if (found.shadowed &&
+		    ExpressionBinder(*this, context)
+		        .PrefersShadowedRoutine(fexpr, table_function_lookup, *found.entry, *found.shadowed, 0)) {
+			func_catalog_ptr = found.shadowed;
+		}
+	}
 
 	// DuckDB's typed catalog lookup can return a MACRO_ENTRY even when asked
 	// for TABLE_FUNCTION_ENTRY (internal fallback). If we found a MACRO_ENTRY
