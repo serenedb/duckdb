@@ -85,7 +85,7 @@ unique_ptr<ValueComparator> GetComparator(const Identifier &fun_name, const Logi
 		return GetComparator<StringStats>(fun_name);
 	} else if (BaseStatistics::GetStatsType(type) == StatisticsType::BIGNUM_STATS) {
 		return GetComparator<BignumStats>(fun_name);
-	} else if (type.IsNumeric() || type.IsTemporal()) {
+	} else if (type.IsNumeric() || (type.IsTemporal() && type.id() != LogicalTypeId::TIME_TZ)) {
 		return GetComparator<NumericStats>(fun_name);
 	}
 	return nullptr;

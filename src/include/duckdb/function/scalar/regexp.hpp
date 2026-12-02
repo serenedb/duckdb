@@ -30,6 +30,7 @@ void ParseGroupNameList(const string &function_name, const Value &list_val, cons
 idx_t AdvanceOneUTF8Basic(const duckdb_re2::StringPiece &input, idx_t base);
 //! Throws if a regex result is not valid UTF-8
 void VerifyUTF8Result(const char *data, idx_t size);
+[[noreturn]] void ThrowPatternError(const duckdb_re2::RE2 &pattern);
 
 inline duckdb_re2::StringPiece CreateStringPiece(const string_t &input) {
 	return duckdb_re2::StringPiece(input.GetData(), input.GetSize());
@@ -42,6 +43,10 @@ struct RegexpExtractAll {
 	static unique_ptr<FunctionData> Bind(BindScalarFunctionInput &input);
 	static unique_ptr<FunctionLocalState> InitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
 	                                                     optional_ptr<const FunctionData> bind_data);
+};
+
+struct RegexpSubstring {
+	static ScalarFunction GetFunction();
 };
 
 struct RegexpBaseBindData : public FunctionData {
@@ -171,12 +176,18 @@ public:
 	duckdb_re2::StringPiece *group_buffer;
 };
 
-struct RegexLocalState : public FunctionLocalState {
+struct RegexFunctionState : public FunctionLocalState {
+	bool postgres_rules = false;
+	std::string rewrite;
+	std::string replaced;
+};
+
+struct RegexLocalState : public RegexFunctionState {
 	explicit RegexLocalState(const RegexpBaseBindData &info, bool extract_all = false)
 	    : constant_pattern(duckdb_re2::StringPiece(info.constant_string.c_str(), info.constant_string.size()),
 	                       info.options) {
 		if (!constant_pattern.ok()) {
-			throw InvalidInputException(constant_pattern.error());
+			regexp_util::ThrowPatternError(constant_pattern);
 		}
 		if (extract_all) {
 			auto group_count_p = constant_pattern.NumberOfCapturingGroups();
@@ -192,8 +203,33 @@ struct RegexLocalState : public FunctionLocalState {
 	RegexStringPieceArgs group_buffer;
 };
 
+class RegexPatternCache {
+public:
+	explicit RegexPatternCache(duckdb_re2::RE2::Options options);
+
+	duckdb_re2::RE2 &Get(duckdb_re2::StringPiece pattern);
+
+private:
+	static constexpr idx_t CAPACITY = 8;
+
+	duckdb_re2::RE2::Options options;
+	vector<pair<string, unique_ptr<duckdb_re2::RE2>>> entries;
+	idx_t last_used = 0;
+	idx_t next_replaced = 0;
+};
+
+struct RegexPatternCacheState : public RegexFunctionState {
+	explicit RegexPatternCacheState(const RegexpBaseBindData &info) : cache(info.options) {
+		D_ASSERT(!info.constant_pattern);
+	}
+
+	RegexPatternCache cache;
+};
+
 unique_ptr<FunctionLocalState> RegexInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
                                                    optional_ptr<const FunctionData> bind_data);
+unique_ptr<FunctionLocalState> RegexInitCompatibilityState(ExpressionState &state, const BoundFunctionExpression &expr,
+                                                           optional_ptr<const FunctionData> bind_data);
 unique_ptr<FunctionData> RegexpMatchesBind(BindScalarFunctionInput &input);
 
 } // namespace duckdb

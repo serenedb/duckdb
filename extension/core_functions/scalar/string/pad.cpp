@@ -10,125 +10,83 @@
 
 namespace duckdb {
 
+static idx_t CharacterOffset(const char *data, idx_t size, idx_t chars) {
+	auto ascii = FirstNonAscii(data, MinValue(size, chars));
+	if (ascii == chars) {
+		return chars;
+	}
+	idx_t seen = ascii;
+	for (idx_t i = ascii; i < size; i++) {
+		if (IsCharacter(data[i])) {
+			if (seen == chars) {
+				return i;
+			}
+			seen++;
+		}
+	}
+	return size;
+}
+
 static pair<idx_t, idx_t> PadCountChars(const idx_t len, const char *data, const idx_t size) {
 	//  Count how much of str will fit in the output
-	idx_t nbytes = 0;
-	idx_t nchars = 0;
-	for (; nchars < len && nbytes < size; ++nchars) {
-		int32_t codepoint;
-		nbytes += DecodeCodepoint(data + nbytes, size - nbytes, codepoint);
+	if (size <= len) {
+		return pair<idx_t, idx_t>(size, Utf8CharacterCount(data, size));
 	}
-
-	return pair<idx_t, idx_t>(nbytes, nchars);
+	auto nbytes = CharacterOffset(data, size, len);
+	return pair<idx_t, idx_t>(nbytes, nbytes == size ? Utf8CharacterCount(data, size) : len);
 }
 
-//! The padding a call writes: whole copies of the pad, then the bytes of its first remainder characters. Decided from
-//! the pad's geometry, counted once per call, so that the output is copied rather than decoded character by character.
-struct PadPlan {
-	idx_t pad_bytes = 0;
-	idx_t pad_chars = 0;
-	idx_t copies = 0;
-	idx_t remainder_bytes = 0;
-
-	idx_t Bytes() const {
-		return copies * pad_bytes + remainder_bytes;
-	}
-};
-
-static PadPlan PlanPadding(const idx_t len, const string_t &pad) {
-	PadPlan plan;
-	plan.pad_bytes = pad.GetSize();
-	plan.pad_chars = PadCountChars(NumericLimits<idx_t>::Maximum(), pad.GetData(), plan.pad_bytes).second;
-	if (len == 0 || plan.pad_chars == 0) {
-		return plan;
-	}
-	plan.copies = len / plan.pad_chars;
-	plan.remainder_bytes = PadCountChars(len % plan.pad_chars, pad.GetData(), plan.pad_bytes).first;
-	return plan;
-}
-
-static void CheckPadResultSize(const idx_t written_bytes, const PadPlan &plan, const char *name) {
-	auto result_size = written_bytes + plan.Bytes();
-	if (result_size > string_t::MAX_STRING_SIZE) {
-		throw OutOfRangeException(
-		    "Cannot create a string of size: '%d' in %s, the maximum supported string size is: '%d'", result_size, name,
-		    string_t::MAX_STRING_SIZE);
-	}
-}
-
-static void InsertPadding(const string_t &pad, const PadPlan &plan, vector<char> &result) {
+static idx_t PaddingByteCount(const idx_t len, const string_t &pad) {
+	//  Count the bytes of len characters of padding
 	auto data = pad.GetData();
-	if (plan.pad_bytes == 1) {
-		result.insert(result.end(), plan.copies, data[0]);
-		return;
+	auto size = pad.GetSize();
+	auto pad_chars = PadCountChars(NumericLimits<idx_t>::Maximum(), data, size).second;
+	if (len == 0 || pad_chars == 0) {
+		return 0;
 	}
-	for (idx_t i = 0; i < plan.copies; i++) {
-		result.insert(result.end(), data, data + plan.pad_bytes);
-	}
-	result.insert(result.end(), data, data + plan.remainder_bytes);
+	auto remainder = PadCountChars(len % pad_chars, data, size).first;
+	return (len / pad_chars) * size + remainder;
 }
 
 template <bool LEFT>
-static string_t PadString(const string_t &str, const int32_t len, const string_t &pad, vector<char> &result,
-                          const char *name) {
-	//  Reuse the buffer
-	result.clear();
-
-	// Get information about the base string
+static string_t PadString(ExpressionState &state, Vector &result, const string_t &str, const idx_t len,
+                          const string_t &pad) {
+	const char *name = LEFT ? "LPAD" : "RPAD";
 	auto data_str = str.GetData();
-	auto size_str = str.GetSize();
-
-	//  Count how much of str will fit in the output, and pad by the number of characters still needed
-	auto written = PadCountChars(UnsafeNumericCast<idx_t>(len), data_str, size_str);
-	auto padding_chars = UnsafeNumericCast<idx_t>(len) - written.second;
-	auto plan = PlanPadding(padding_chars, pad);
-	CheckPadResultSize(written.first, plan, name);
-	if (padding_chars > 0 && plan.pad_chars == 0) {
+	auto written = PadCountChars(len, data_str, str.GetSize());
+	auto padding_chars = len - written.second;
+	auto padding_size = PaddingByteCount(padding_chars, pad);
+	if (padding_chars > 0 && padding_size == 0) {
 		throw InvalidInputException("Insufficient padding in %s.", name);
 	}
-	result.reserve(written.first + plan.Bytes());
-
-	if (LEFT) {
-		InsertPadding(pad, plan, result);
-		result.insert(result.end(), data_str, data_str + written.first);
-	} else {
-		result.insert(result.end(), data_str, data_str + written.first);
-		InsertPadding(pad, plan, result);
+	auto result_size = written.first + padding_size;
+	if (result_size > string_t::MAX_STRING_SIZE) {
+		throw ObjectSizeException(
+		    "Cannot create a string of size: '%d' in %s, the maximum supported string size is: '%d'", result_size, name,
+		    string_t::MAX_STRING_SIZE);
 	}
-	return string_t(result.data(), UnsafeNumericCast<uint32_t>(result.size()));
+	auto target = StringVector::EmptyString(result, result_size);
+	auto target_data = target.GetDataWriteable();
+	auto padding_data = LEFT ? target_data : target_data + written.first;
+	memcpy(LEFT ? target_data + padding_size : target_data, data_str, written.first);
+	if (padding_size > 0) {
+		memcpy(padding_data, pad.GetData(), MinValue<idx_t>(pad.GetSize(), padding_size));
+		FillRepeated(state, padding_data, pad.GetSize(), padding_size);
+	}
+	target.Finalize();
+	return target;
 }
 
-struct LeftPadOperator {
-	static inline string_t Operation(const string_t &str, const int32_t len, const string_t &pad,
-	                                 vector<char> &result) {
-		return PadString<true>(str, len, pad, result, "LPAD");
-	}
-};
-
-struct RightPadOperator {
-	static inline string_t Operation(const string_t &str, const int32_t len, const string_t &pad,
-	                                 vector<char> &result) {
-		return PadString<false>(str, len, pad, result, "RPAD");
-	}
-};
-
-template <class OP>
+template <bool LEFT>
 static void PadFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	const auto &str_vector = args.data[0];
-	const auto &len_vector = args.data[1];
-	const auto &pad_vector = args.data[2];
-
-	vector<char> buffer;
-	auto &heap = StringVector::GetStringHeap(result);
 	TernaryExecutor::Execute<string_t, int32_t, string_t, string_t>(
-	    str_vector, len_vector, pad_vector, result, [&](string_t str, int32_t len, string_t pad) {
-		    len = MaxValue<int32_t>(len, 0);
-		    return heap.AddString(OP::Operation(str, len, pad, buffer));
+	    args.data[0], args.data[1], args.data[2], result, [&](string_t str, int32_t len, string_t pad) {
+		    return PadString<LEFT>(state, result, str, UnsafeNumericCast<idx_t>(MaxValue<int32_t>(len, 0)), pad);
 	    });
 }
 
 ScalarFunction LpadFun::GetFunction() {
-	ScalarFunction func({}, LogicalType::VARCHAR, PadFunction<LeftPadOperator>);
+	ScalarFunction func({}, LogicalType::VARCHAR, PadFunction<true>);
 	func.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("count", LogicalType::INTEGER)
@@ -138,7 +96,7 @@ ScalarFunction LpadFun::GetFunction() {
 }
 
 ScalarFunction RpadFun::GetFunction() {
-	ScalarFunction func({}, LogicalType::VARCHAR, PadFunction<RightPadOperator>);
+	ScalarFunction func({}, LogicalType::VARCHAR, PadFunction<false>);
 	func.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("count", LogicalType::INTEGER)

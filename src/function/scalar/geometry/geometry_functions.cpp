@@ -131,7 +131,7 @@ static void ToWKBFunction(DataChunk &input, ExpressionState &state, Vector &resu
 		return geom;
 	});
 	// Add a heap reference to the input WKB to prevent it from being freed
-	StringVector::AddHeapReference(input.data[0], result);
+	StringVector::AddHeapReference(result, input.data[0]);
 }
 
 ScalarFunctionSet StAswkbFun::GetFunctions() {

@@ -158,16 +158,36 @@ SELECT decimal_division(NULL::DECIMAL(40,0), 8::DECIMAL(40,0), 2),
 ----
 NULL	NULL	NULL
 
-# division by zero raises an error
+# division by zero raises the error of the other divisions
 statement error
 SELECT decimal_division(1::DECIMAL(40,0), 0::DECIMAL(40,0));
 ----
-decimal_division: division by zero
+<REGEX>:Invalid Input Error: Division by zero in expression .*decimal_division.*
 
 statement error
 SELECT decimal_division(1.00::DECIMAL(18,2), 0.00::DECIMAL(18,2));
 ----
-decimal_division: division by zero
+<REGEX>:Invalid Input Error: Division by zero in expression .*decimal_division.*
+
+# and returns NULL with the same setting
+statement ok
+SET error_on_division_by_zero = false;
+
+query II
+SELECT decimal_division(1::DECIMAL(40,0), 0::DECIMAL(40,0)), decimal_division(1.00::DECIMAL(18,2), 0.00::DECIMAL(18,2));
+----
+NULL	NULL
+
+query I
+SELECT decimal_division(x::DECIMAL(40,0), y::DECIMAL(40,0), 1) FROM (VALUES (3, 2), (3, 0), (0, 0), (-3, 2)) t(x, y);
+----
+1.5
+NULL
+NULL
+-1.5
+
+statement ok
+RESET error_on_division_by_zero;
 
 # rounding can carry into an additional integer digit that does not fit the result width
 statement error
@@ -248,7 +268,7 @@ NULL	3	NULL
 statement error
 SELECT decimal_division(wa0, wb0 - wb0) FROM decimals;
 ----
-decimal_division: division by zero
+<REGEX>:Invalid Input Error: Division by zero in expression .*decimal_division.*
 
 # the result is bound within the width limit of the session, like the results of the other decimal operators
 statement ok

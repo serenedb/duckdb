@@ -1,0 +1,29 @@
+# name: test/sql/json/scalar/json_constant_document.test
+# description: A constant document is read only for rows that have a path
+# group: [scalar]
+
+require json
+
+statement ok
+CREATE TABLE paths AS SELECT i AS id, CASE i WHEN 1 THEN '$.a' WHEN 3 THEN '$.b' END AS path FROM range(5) t(i)
+
+query III
+SELECT json_extract('{"a": 1', path), json_extract_string('{"a": 1', path), json_type('{"a": 1', path) FROM paths WHERE id % 2 = 0
+----
+NULL	NULL	NULL
+NULL	NULL	NULL
+NULL	NULL	NULL
+
+statement error
+SELECT json_extract('{"a": 1', path) FROM paths
+----
+Malformed JSON
+
+query I
+SELECT json_extract('{"a": 1, "b": 2}', path) FROM paths ORDER BY id
+----
+NULL
+1
+NULL
+2
+NULL

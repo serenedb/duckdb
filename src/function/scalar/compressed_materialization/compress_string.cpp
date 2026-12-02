@@ -1,4 +1,5 @@
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
@@ -122,7 +123,7 @@ string StringDecompressFunctionName() {
 
 struct StringDecompressLocalState : public FunctionLocalState {
 public:
-	explicit StringDecompressLocalState(Context &context) : allocator(Allocator::Get(context.GetDatabase())) {
+	explicit StringDecompressLocalState(Context &context) : results(Allocator::Get(context.GetDatabase())) {
 	}
 
 	static unique_ptr<FunctionLocalState> Init(ExpressionState &state, const BoundFunctionExpression &expr,
@@ -131,11 +132,11 @@ public:
 	}
 
 public:
-	ArenaAllocator allocator;
+	ResultArena results;
 };
 
 template <class INPUT_TYPE>
-inline string_t StringDecompress(const INPUT_TYPE &input, ArenaAllocator &allocator) {
+inline string_t StringDecompress(const INPUT_TYPE &input, unsafe_optional_ptr<ArenaAllocator> allocator) {
 	const auto le_input = BSwapIfBE(input);
 	const auto le_input_str = const_data_ptr_cast(&le_input);
 	string_t result(le_input_str[0]);
@@ -148,7 +149,7 @@ inline string_t StringDecompress(const INPUT_TYPE &input, ArenaAllocator &alloca
 		const auto result_ptr = data_ptr_cast(result.GetPrefixWriteable());
 		TemplatedReverseMemCpy<string_t::INLINE_LENGTH>(result_ptr, le_input_str + REMAINDER);
 	} else {
-		result.SetPointer(char_ptr_cast(allocator.Allocate(sizeof(INPUT_TYPE))));
+		result.SetPointer(char_ptr_cast(allocator->Allocate(sizeof(INPUT_TYPE))));
 		TemplatedReverseMemCpy<sizeof(INPUT_TYPE)>(data_ptr_cast(result.GetPointer()), le_input_str);
 		memcpy(result.GetPrefixWriteable(), result.GetPointer(), string_t::PREFIX_LENGTH);
 	}
@@ -156,7 +157,7 @@ inline string_t StringDecompress(const INPUT_TYPE &input, ArenaAllocator &alloca
 }
 
 template <class INPUT_TYPE>
-inline string_t MiniStringDecompress(const INPUT_TYPE &input, ArenaAllocator &allocator) {
+inline string_t MiniStringDecompress(const INPUT_TYPE &input, unsafe_optional_ptr<ArenaAllocator> allocator) {
 	const auto le_input = BSwapIfBE(input);
 	if (le_input == 0) {
 		string_t result(uint32_t(0));
@@ -169,7 +170,7 @@ inline string_t MiniStringDecompress(const INPUT_TYPE &input, ArenaAllocator &al
 		memset(result.GetPrefixWriteable(), '\0', string_t::INLINE_BYTES);
 		*data_ptr_cast(result.GetPrefixWriteable()) = le_input - 1;
 	} else {
-		result.SetPointer(char_ptr_cast(allocator.Allocate(1)));
+		result.SetPointer(char_ptr_cast(allocator->Allocate(1)));
 		*data_ptr_cast(result.GetPointer()) = le_input - 1;
 		memset(result.GetPrefixWriteable(), '\0', string_t::PREFIX_LENGTH);
 		*result.GetPrefixWriteable() = *result.GetPointer();
@@ -178,14 +179,17 @@ inline string_t MiniStringDecompress(const INPUT_TYPE &input, ArenaAllocator &al
 }
 
 template <>
-inline string_t StringDecompress(const uint8_t &input, ArenaAllocator &allocator) {
+inline string_t StringDecompress(const uint8_t &input, unsafe_optional_ptr<ArenaAllocator> allocator) {
 	return MiniStringDecompress<uint8_t>(input, allocator);
 }
 
 template <class INPUT_TYPE>
 void StringDecompressFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &allocator = ExecuteFunctionState::GetFunctionState(state)->Cast<StringDecompressLocalState>().allocator;
-	allocator.Reset();
+	unsafe_optional_ptr<ArenaAllocator> allocator;
+	if (sizeof(INPUT_TYPE) > string_t::INLINE_LENGTH) {
+		auto &local_state = ExecuteFunctionState::GetFunctionState(state)->Cast<StringDecompressLocalState>();
+		allocator = local_state.results.Next(result);
+	}
 	UnaryExecutor::Execute<INPUT_TYPE, string_t>(
 	    args.data[0], result, [&](const INPUT_TYPE &input) { return StringDecompress<INPUT_TYPE>(input, allocator); },
 	    FunctionErrors::CANNOT_ERROR);

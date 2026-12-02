@@ -2,6 +2,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/types/list_segment.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
@@ -111,12 +112,12 @@ struct FinalizeState : public FunctionLocalState {
 	unsafe_unique_array<data_t> state_buffer;
 	Vector addresses;
 
-	ArenaAllocator allocator;
+	ResultArena results;
 
 	explicit FinalizeState(const ExportAggregateBindData &bind_data)
 	    : layout(GetLayout(bind_data.aggr, bind_data.bind_data.get())),
 	      state_buffer(make_unsafe_uniq_array<data_t>(STANDARD_VECTOR_SIZE * layout.total_state_size)),
-	      addresses(LogicalType::POINTER), allocator(Allocator::DefaultAllocator()) {
+	      addresses(LogicalType::POINTER), results(Allocator::DefaultAllocator()) {
 	}
 };
 
@@ -126,10 +127,25 @@ unique_ptr<FunctionLocalState> InitFinalizeState(ExpressionState &state, const B
 	return make_uniq<FinalizeState>(bind_data);
 }
 
+void HoldStateStrings(Vector &result, const Vector &states) {
+	switch (states.GetType().InternalType()) {
+	case PhysicalType::VARCHAR:
+		StringVector::AddHeapReference(result, states);
+		break;
+	case PhysicalType::STRUCT:
+		for (auto &entry : StructVector::GetEntries(states)) {
+			HoldStateStrings(result, entry);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
 void AggregateStateFinalize(DataChunk &input, ExpressionState &state_p, Vector &result) {
 	auto &bind_data = ExportAggregateBindData::GetFrom(state_p);
 	auto &local_state = ExecuteFunctionState::GetFunctionState(state_p)->Cast<FinalizeState>();
-	local_state.allocator.Reset();
+	auto &allocator = local_state.results.Next(result);
 
 	D_ASSERT(bind_data.state_size == bind_data.aggr.GetStateSize(bind_data.bind_data.get()));
 	D_ASSERT(input.data.size() == 1);
@@ -147,12 +163,15 @@ void AggregateStateFinalize(DataChunk &input, ExpressionState &state_p, Vector &
 	}
 
 	AggregateStateSerialization::DeserializeStates(bind_data.aggr, bind_data.bind_data.get(), layout, input.data[0],
-	                                               count, local_state.state_buffer.get(), local_state.allocator,
+	                                               count, local_state.state_buffer.get(), allocator,
 	                                               StateMemoryOwnership::BORROWED);
 
-	AggregateFinalizeInputData aggr_input_data(bind_data.aggr, bind_data.bind_data.get(), local_state.allocator);
+	AggregateFinalizeInputData aggr_input_data(bind_data.aggr, bind_data.bind_data.get(), allocator);
 	bind_data.aggr.GetStateFinalizeCallback()(local_state.addresses, aggr_input_data, result, count, 0);
-	DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses, count, local_state.allocator);
+	if (result.GetType().InternalType() == PhysicalType::VARCHAR) {
+		HoldStateStrings(result, input.data[0]);
+	}
+	DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses, count, allocator);
 
 	auto validity = input.data[0].Validity();
 	for (idx_t i = 0; i < count; i++) {

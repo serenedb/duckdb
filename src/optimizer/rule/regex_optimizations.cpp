@@ -33,15 +33,15 @@ struct LikeString {
 };
 
 static void AddCharacter(char chr, LikeString &ret, bool contains) {
-	// if we are not converting into a contains, and the string has LIKE special characters
-	// then don't return a possible LIKE match
-	// same if the character is a control character
-	if (iscntrl(static_cast<unsigned char>(chr)) || (!contains && (chr == '%' || chr == '_'))) {
+	// if the character is a control character, then don't return a possible LIKE match
+	if (iscntrl(static_cast<unsigned char>(chr))) {
 		ret.exists = false;
 		return;
 	}
-	auto run_as_str {chr};
-	ret.like_string += run_as_str;
+	if (!contains && (chr == '%' || chr == '_' || chr == '\\')) {
+		ret.like_string += '\\';
+	}
+	ret.like_string += chr;
 }
 
 static void AddCodepoint(int32_t codepoint, LikeString &ret, bool contains) {
@@ -236,14 +236,8 @@ unique_ptr<Expression> RegexOptimizationRule::Apply(LogicalOperator &op, vector<
 		D_ASSERT(root.GetChildren().size() == 2);
 	}
 
-	auto like_expression = BindBuiltinScalarFunction(GetContext(), LikeFun::Name, std::move(root.GetChildrenMutable()));
-
-	// Clear the bind info, as the LikeFun bind info is not valid for this new expression.
-	like_expression->BindInfoMutable().reset();
-
-	auto parameter = make_uniq<BoundConstantExpression>(Value(std::move(like_string.like_string)));
-	like_expression->GetChildrenMutable()[1] = std::move(parameter);
-	return std::move(like_expression);
+	root.GetChildrenMutable()[1] = make_uniq<BoundConstantExpression>(Value(std::move(like_string.like_string)));
+	return BindBuiltinScalarFunction(GetContext(), LikeFun::Name, std::move(root.GetChildrenMutable()));
 }
 
 RegexpReplaceExtractRule::RegexpReplaceExtractRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
@@ -291,7 +285,7 @@ unique_ptr<Expression> RegexpReplaceExtractRule::Apply(LogicalOperator &op, vect
 	int32_t group_index;
 	// Only a bare backreference can be represented by regexp_extract. Replacement literals or
 	// composites such as `x\1`, `\1x`, and `\1\2` must stay on regexp_replace.
-	if (replace_str.size() != 2 || replace_str[0] != '\\' || replace_str[1] < '0' || replace_str[1] > '9') {
+	if (replace_str.size() != 2 || replace_str[0] != '\\' || replace_str[1] < '1' || replace_str[1] > '9') {
 		return nullptr;
 	}
 	group_index = replace_str[1] - '0';

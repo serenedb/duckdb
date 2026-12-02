@@ -1,6 +1,7 @@
 #include "duckdb/common/enums/debug_verification_mode.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
@@ -17,38 +18,39 @@ ExecuteFunctionState::~ExecuteFunctionState() {
 
 void ExecuteFunctionState::ResolveDictionaryInput() {
 	dictionary_input_resolved = true;
-	// Check if the expression is eligible for dictionary optimization
-	if (!expr.IsConsistent() || expr.IsVolatile() || expr.CanThrow()) {
-		return; // Needs to be consistent, non-volatile, and non-throwing
-	}
-
-	if (expr.GetReturnType().InternalType() == PhysicalType::STRUCT) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION ||
+	    expr.GetReturnType().InternalType() == PhysicalType::STRUCT) {
 		return; // FIXME: get this working for STRUCT
+	}
+	auto &bound_function = expr.Cast<BoundFunctionExpression>();
+	auto &function = bound_function.Function();
+	if (function.GetStability() == FunctionStability::VOLATILE ||
+	    function.GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR) {
+		return;
+	}
+	if (function.HasBindLambdaCallback()) {
+		auto lambda_expr = bound_function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+		if (lambda_expr && (!lambda_expr->IsConsistent() || lambda_expr->IsVolatile() || lambda_expr->CanThrow())) {
+			return;
+		}
 	}
 
 	// Set input_col_idx accordingly, marking the expression as eligible for dictionary optimization
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::BOUND_FUNCTION: {
-		auto &bound_function = expr.Cast<BoundFunctionExpression>();
-		auto &children = bound_function.GetChildren();
-		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
-			auto &child = *children[child_idx];
-			if (child.IsFoldable()) {
-				continue; // Constant
-			}
-			if (input_col_idx.IsValid()) {
-				input_col_idx.SetInvalid(); // Found more than 1 non-constant
-				break;
-			}
-			if (child.GetReturnType().InternalType() == PhysicalType::STRUCT) {
-				break; // FIXME
-			}
-			input_col_idx = child_idx;
+	auto &children = bound_function.GetChildren();
+	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
+		auto &child = *children[child_idx];
+		if (child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
+		    child.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+			continue;
 		}
-		break;
-	}
-	default:
-		break;
+		if (input_col_idx.IsValid()) {
+			input_col_idx.SetInvalid(); // Found more than 1 non-constant
+			break;
+		}
+		if (child.GetReturnType().InternalType() == PhysicalType::STRUCT) {
+			break; // FIXME
+		}
+		input_col_idx = child_idx;
 	}
 }
 
@@ -157,7 +159,7 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundFunct
 			result->local_state = expr.Function().GetInitStateCallback()(*result, expr, expr.BindInfo().get());
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			if (!root.inside_try || !Exception::IsExecutionError(error.Type())) {
+			if (!root.inside_try || !CapturesError(error)) {
 				throw;
 			}
 			result->init_error = std::move(error);
@@ -242,10 +244,44 @@ static void ExecuteConstantSelectFunction(const BoundFunctionExpression &expr, D
 	*ConstantVector::GetData<bool>(result) = true_count == 1;
 }
 
+void ExpressionExecutor::ExecuteArgument(ExpressionState &state, idx_t child, const SelectionVector *sel, idx_t count,
+                                         Vector &result) {
+	auto &function = state.expr.Cast<BoundFunctionExpression>();
+	auto input_sel = state.Cast<ExecuteFunctionState>().input_sel;
+	if (!input_sel) {
+		Execute(*function.GetChildren()[child], state.child_states[child].get(), sel, count, result);
+		return;
+	}
+	if (!sel) {
+		Execute(*function.GetChildren()[child], state.child_states[child].get(), input_sel, count, result);
+		return;
+	}
+	SelectionVector rows(count);
+	for (idx_t i = 0; i < count; i++) {
+		rows.set_index(i, input_sel->get_index(sel->get_index(i)));
+	}
+	Execute(*function.GetChildren()[child], state.child_states[child].get(), &rows, count, result);
+}
+
+static void PrepareLazyArguments(ExecuteFunctionState &state, const SelectionVector *sel, idx_t count) {
+	if (state.init_error.HasError()) {
+		state.init_error.Throw();
+	}
+	state.input_sel = sel;
+	state.intermediate_chunk.SetCardinalityUnsafe(count);
+}
+
 void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, ExpressionState *state,
                                  const SelectionVector *sel, idx_t count, Vector &result) {
 	state->intermediate_chunk.Reset();
 	auto &arguments = state->intermediate_chunk;
+	auto &execute_function_state = state->Cast<ExecuteFunctionState>();
+	if (expr.Function().GetLazyArguments() || (lazy_columns && expr.Function().HasBindLambdaCallback())) {
+		PrepareLazyArguments(execute_function_state, sel, count);
+		expr.Function().GetFunctionCallback()(arguments, *state, result);
+		D_ASSERT(result.GetType() == expr.GetReturnType());
+		return;
+	}
 	// if the input is constant and there function is non-volatile we only need to run it on one value
 	bool all_constant = true;
 	if (expr.Function().GetStability() == FunctionStability::VOLATILE) {
@@ -266,7 +302,6 @@ void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, Expression
 			}
 		}
 	}
-	auto &execute_function_state = state->Cast<ExecuteFunctionState>();
 	if (execute_function_state.init_error.HasError()) {
 		execute_function_state.init_error.Throw();
 	}
@@ -309,6 +344,11 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 	}
 	state->intermediate_chunk.Reset();
 	auto &arguments = state->intermediate_chunk;
+	auto &execute_function_state = state->Cast<ExecuteFunctionState>();
+	if (expr.Function().GetLazyArguments()) {
+		PrepareLazyArguments(execute_function_state, sel, count);
+		return expr.Function().GetSelectCallback()(arguments, *state, sel, true_sel, false_sel);
+	}
 	bool all_constant = true;
 	if (expr.Function().GetStability() == FunctionStability::VOLATILE) {
 		all_constant = false;
@@ -325,7 +365,6 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 			return SelectBooleanResult(result, sel, count, true_sel, false_sel);
 		}
 	}
-	auto &execute_function_state = state->Cast<ExecuteFunctionState>();
 	if (execute_function_state.init_error.HasError()) {
 		execute_function_state.init_error.Throw();
 	}
