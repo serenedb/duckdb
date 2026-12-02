@@ -29,6 +29,7 @@
 #include "column_writer.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "parquet_types.h"
 #include "thrift_compact_writer.hpp"
@@ -257,6 +258,9 @@ public:
 	int64_t CompressionLevel() const {
 		return options.compression_level;
 	}
+	BlockCompressorPool &Compressors() {
+		return *compressors;
+	}
 	idx_t NumberOfRowGroups() const {
 		return row_groups.size();
 	}
@@ -333,6 +337,7 @@ private:
 	mutex lock;
 	mutex arena_lock;
 	ArenaAllocator arena;
+	unique_ptr<BlockCompressorPool> compressors;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
 
