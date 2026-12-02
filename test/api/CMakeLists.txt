@@ -26,7 +26,9 @@ set(TEST_API_OBJECTS
     test_state_layout_finalize.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
+    test_alias_type_overload.cpp
     test_aggregate_state_bind_data.cpp
+    test_cast_lookup.cpp
     test_function_transaction.cpp
     test_type_scoped_overload.cpp
     test_function_set_no_match_error.cpp
@@ -40,6 +42,7 @@ set(TEST_API_OBJECTS
     test_shared_transaction_concurrency.cpp
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
+    test_postgres_dialect.cpp
     test_remote_pushdown_macro_arguments.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp

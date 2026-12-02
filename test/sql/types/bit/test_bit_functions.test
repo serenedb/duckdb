@@ -197,3 +197,8 @@ query I
 SELECT bit_position('11'::BIT, '1'::BIT)
 ----
 0
+
+query III
+SELECT bit_position(''::BIT, '101'::BIT), bit_position('1'::BIT, ''::BIT), bit_position(''::BIT, ''::BIT)
+----
+1	0	0

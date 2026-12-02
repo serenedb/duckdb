@@ -141,7 +141,7 @@ unique_ptr<FunctionData> JSONReadManyFunctionData::Bind(BindScalarFunctionInput 
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator)
-    : json_allocator(make_shared_ptr<JSONAllocator>(allocator)) {
+    : allocator(allocator), json_allocator(make_shared_ptr<JSONAllocator>(allocator)) {
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Context &context)
@@ -160,8 +160,16 @@ unique_ptr<FunctionLocalState> JSONFunctionLocalState::InitCastLocalState(CastLo
 
 JSONFunctionLocalState &JSONFunctionLocalState::ResetAndGet(ExpressionState &state) {
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
+	lstate.Reset();
 	return lstate;
+}
+
+void JSONFunctionLocalState::Reset() {
+	if (json_allocator.use_count() == 1) {
+		json_allocator->Reset();
+	} else {
+		json_allocator = make_shared_ptr<JSONAllocator>(allocator);
+	}
 }
 
 vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
@@ -266,7 +274,7 @@ unique_ptr<TableRef> JSONFunctions::ReadJSONReplacement(ClientContext &context, 
 
 static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
+	lstate.Reset();
 	auto alc = lstate.json_allocator->GetYYAlc();
 
 	bool success = true;
@@ -349,7 +357,7 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 
 static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
+	lstate.Reset();
 	auto alc = lstate.json_allocator->GetYYAlc();
 
 	bool success = true;

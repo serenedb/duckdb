@@ -3,35 +3,17 @@
 #include "core_functions/scalar/string_functions.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
 namespace duckdb {
 
-// Doubles the repeated prefix until it reaches a cache-resident block, then copies that block forward.
-static void RepeatInto(char *result, const char *input, idx_t input_size, idx_t total_size) {
-	static constexpr idx_t REPEAT_BLOCK_SIZE = 16384;
-	if (input_size == 1) {
-		memset(result, input[0], total_size);
-		return;
-	}
-	memcpy(result, input, input_size);
-	idx_t filled = input_size;
-	while (filled < total_size && filled < REPEAT_BLOCK_SIZE) {
-		const auto next = MinValue<idx_t>(filled, total_size - filled);
-		memcpy(result + filled, result, next);
-		filled += next;
-	}
-	const auto block_size = filled;
-	while (filled < total_size) {
-		const auto next = MinValue<idx_t>(block_size, total_size - filled);
-		memcpy(result + filled, result, next);
-		filled += next;
-	}
-}
+static constexpr idx_t REPEAT_CHECK_ELEMENTS = 1 << 20;
 
-static void RepeatFunction(DataChunk &args, ExpressionState &, Vector &result) {
+static void RepeatFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	const auto &str_vector = args.data[0];
 	const auto &cnt_vector = args.data[1];
 
@@ -46,19 +28,20 @@ static void RepeatFunction(DataChunk &args, ExpressionState &, Vector &result) {
 			    auto result_str = StringVector::EmptyString(result, copy_size);
 			    auto result_data = result_str.GetDataWriteable();
 			    if (copy_size > 0) {
-				    RepeatInto(result_data, input_str, size_str, copy_size);
+				    memcpy(result_data, input_str, size_str);
+				    FillRepeated(state, result_data, size_str, copy_size);
 			    }
 			    result_str.Finalize();
 			    return result_str;
 		    } else {
-			    throw OutOfRangeException(
+			    throw ObjectSizeException(
 			        "Cannot create a string of size: '%d' * '%d', the maximum supported string size is: '%d'", size_str,
 			        copy_count, string_t::MAX_STRING_SIZE);
 		    }
 	    });
 }
 
-static void RepeatListFunction(DataChunk &args, ExpressionState &, Vector &result) {
+static void RepeatListFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &list_vector = args.data[0];
 	auto &cnt_vector = args.data[1];
 	auto &source_child = ListVector::GetChildMutable(list_vector);
@@ -68,6 +51,7 @@ static void RepeatListFunction(DataChunk &args, ExpressionState &, Vector &resul
 	auto cnt_entries = cnt_vector.Values<int64_t>();
 
 	auto result_writer = FlatVector::Writer<list_entry_t>(result, count);
+	idx_t appended = 0;
 	for (idx_t i = 0; i < count; i++) {
 		auto list_entry = list_entries[i];
 		auto cnt_entry = cnt_entries[i];
@@ -90,6 +74,11 @@ static void RepeatListFunction(DataChunk &args, ExpressionState &, Vector &resul
 		for (idx_t j = 0; j < copy_count; j++) {
 			list.Append(source_child, *FlatVector::IncrementalSelectionVector(), list_input.offset + list_input.length,
 			            list_input.offset, list_input.length);
+			appended += list_input.length;
+			if (appended >= REPEAT_CHECK_ELEMENTS) {
+				state.GetContext().InterruptCheck();
+				appended = 0;
+			}
 		}
 	}
 	result.Verify();

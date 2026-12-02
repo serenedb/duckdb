@@ -141,3 +141,36 @@ statement error
 SELECT s FROM strings WHERE s SIMILAR TO 'ab.*%' {escape ''}
 ----
 <REGEX>:.*Parser Error: syntax error.*
+
+# an empty escape string means no escape character
+query II
+SELECT 'a\b' SIMILAR TO 'a\b' ESCAPE '', 'ab' SIMILAR TO 'a\b' ESCAPE ''
+----
+true	false
+
+statement error
+SELECT 'abc' SIMILAR TO 'abc' ESCAPE '##'
+----
+<REGEX>:.*Syntax Error: invalid escape string.*
+
+statement error
+SELECT 'abc' SIMILAR TO 'a\"b\"c\"d'
+----
+<REGEX>:.*Invalid Input Error: SQL regular expression may not contain more than two escape-double-quote separators.*
+
+# the escape character starts the escapes of PostgreSQL's regular expressions
+query IIIIIIII
+SELECT '5' SIMILAR TO '#d' ESCAPE '#', ('a' || chr(8)) SIMILAR TO 'a#b' ESCAPE '#', chr(1) SIMILAR TO '#ca' ESCAPE '#', 'a\b' SIMILAR TO 'a#Bb' ESCAPE '#', 'ab cd' SIMILAR TO 'ab#y cd' ESCAPE '#', 'AB' SIMILAR TO '#x41#u0042' ESCAPE '#', chr(10) SIMILAR TO '#012' ESCAPE '#', 'abc' SIMILAR TO 'a"b"c"d' ESCAPE '"'
+----
+true	true	true	true	true	true	true	false
+
+query III
+SELECT 'a%' SIMILAR TO 'a§%' ESCAPE '§', 'abc' SIMILAR TO 'a§%' ESCAPE '§', 'a§' SIMILAR TO 'a§§' ESCAPE '§'
+----
+true	false	true
+
+# the substring is the part between the separators, or NULL if the pattern doesn't match
+query III
+SELECT substring('foobar' SIMILAR '%#"o_b#"%' ESCAPE '#'), substring('foobar' SIMILAR '#"o_b#"%' ESCAPE '#'), substring('foobar' SIMILAR 'f%' ESCAPE '#')
+----
+oob	NULL	foobar

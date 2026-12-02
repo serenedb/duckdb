@@ -1,6 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/types/bit.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -215,16 +216,38 @@ void ArrayOrListLengthResolveTypes(ResolveScalarFunctionTypesInput &input) {
 // ARRAY / LIST WITH DIMENSION
 //------------------------------------------------------------------
 void ListLengthBinaryFunction(DataChunk &args, ExpressionState &, Vector &result) {
-	auto type = args.data[0].GetType();
-	const auto &input = args.data[0];
-	const auto &dimension = args.data[1];
-	BinaryExecutor::Execute<list_entry_t, int64_t, int64_t>(
-	    input, dimension, result, [](list_entry_t input, int64_t dimension) {
-		    if (dimension != 1) {
-			    throw NotImplementedException("array_length for lists with dimensions other than 1 not implemented");
-		    }
-		    return UnsafeNumericCast<int64_t>(input.length);
-	    });
+	vector<VectorIterator<list_entry_t>> levels;
+	for (reference<const Vector> list = args.data[0]; list.get().GetType().id() == LogicalTypeId::LIST;
+	     list = ListVector::GetChild(list.get())) {
+		levels.emplace_back(list.get());
+	}
+	const auto count = args.size();
+	auto dimensions = args.data[1].Values<int64_t>();
+	auto writer = FlatVector::Writer<int64_t>(result, count);
+	for (idx_t i = 0; i < count; i++) {
+		auto dimension = dimensions[i];
+		idx_t length = 0;
+		if (dimension.IsValid() && dimension.GetValue() >= 1 &&
+		    dimension.GetValue() <= UnsafeNumericCast<int64_t>(levels.size())) {
+			// Walk down dim-1 levels of nesting to find the target list
+			const auto depth = UnsafeNumericCast<idx_t>(dimension.GetValue());
+			idx_t row = i;
+			for (idx_t level = 0; level < depth; level++) {
+				auto entry = levels[level][row];
+				length = entry.IsValid() ? entry.GetValue().length : 0;
+				if (length == 0) {
+					break;
+				}
+				// Descend into the first element of this list
+				row = entry.GetValue().offset;
+			}
+		}
+		if (length == 0) {
+			writer.WriteNull();
+		} else {
+			writer.WriteValue(UnsafeNumericCast<int64_t>(length));
+		}
+	}
 }
 
 struct ArrayLengthBinaryFunctionData : public FunctionData {
@@ -330,6 +353,11 @@ ScalarFunctionSet LengthFun::GetFunctions() {
 	list_fun.SetStatisticsCallback(ListLengthPropagateStats);
 	list_fun.GetSignature().AddParameter("list", LogicalType::LIST(LogicalType::ANY));
 	length.AddFunction(list_fun);
+
+	ScalarFunction blob_fun({}, LogicalType::BIGINT, ScalarFunction::UnaryFunction<string_t, int64_t, StrLenOperator>,
+	                        nullptr, ByteLengthPropagateStats);
+	blob_fun.GetSignature().AddParameter("blob", LogicalType::BLOB);
+	length.AddFunction(blob_fun);
 
 	return (length);
 }

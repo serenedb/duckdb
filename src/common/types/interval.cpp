@@ -713,9 +713,27 @@ bool Interval::TryAdd(date_t left, interval_t right, date_t &result) {
 	return result.IsFinite();
 }
 
+static bool TryAddWithoutMonths(timestamp_t left, interval_t right, timestamp_t &result) {
+	constexpr int64_t limit = int64_t(1) << 62;
+	int64_t delta;
+	int64_t value;
+	if (right.months != 0 ||
+	    !TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(right.days, Interval::MICROS_PER_DAY, delta) ||
+	    !TryAddOperator::Operation<int64_t, int64_t, int64_t>(delta, right.micros, delta) ||
+	    !TryAddOperator::Operation<int64_t, int64_t, int64_t>(left.value, delta, value) || value <= -limit ||
+	    value >= limit) {
+		return false;
+	}
+	result = timestamp_t(value);
+	return true;
+}
+
 bool Interval::TryAdd(timestamp_t left, interval_t right, timestamp_t &result) {
 	if (!left.IsFinite()) {
 		result = left;
+		return true;
+	}
+	if (TryAddWithoutMonths(left, right, result)) {
 		return true;
 	}
 	date_t date;
@@ -764,6 +782,10 @@ dtime_tz_t Interval::Add(dtime_tz_t left, interval_t right, date_t &date) {
 timestamp_t Interval::Add(timestamp_t left, interval_t right) {
 	if (!left.IsFinite()) {
 		return left;
+	}
+	timestamp_t result;
+	if (TryAddWithoutMonths(left, right, result)) {
+		return result;
 	}
 	date_t date;
 	dtime_t time;

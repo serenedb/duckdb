@@ -20,8 +20,12 @@ namespace duckdb {
 namespace {
 
 bool IsTargetListFunction(ClientContext &context, const BoundFunctionExpression &expr, const string &target_name) {
+	if (expr.GetChildren().size() < 2 || expr.GetChildren()[1]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+		return false;
+	}
 	if (expr.Function().GetName() == target_name) {
-		D_ASSERT(!expr.GetChildren().empty() && expr.GetChildren()[0]->GetReturnType().id() == LogicalTypeId::LIST);
+		D_ASSERT(expr.GetChildren()[0]->GetReturnType().id() == LogicalTypeId::LIST ||
+		         expr.GetChildren()[0]->GetReturnType().id() == LogicalTypeId::SQLNULL);
 		return true;
 	}
 
@@ -56,15 +60,9 @@ optional_ptr<const Expression> FindStructPackChildByName(const BoundFunctionExpr
 
 bool UsesIndexParameter(const Expression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto &ref = expr.Cast<BoundReferenceExpression>();
-		if (ref.Index() == 0) {
-			return true;
-		}
+		return expr.Cast<BoundReferenceExpression>().Index() == 0;
 	}
-	bool uses_index = false;
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&uses_index](const Expression &child) { uses_index = uses_index || UsesIndexParameter(child); });
-	return uses_index;
+	return ExpressionIterator::AnyChild(expr, [](const Expression &child) { return UsesIndexParameter(child); });
 }
 
 void RemoveIndexInputSlot(unique_ptr<Expression> &expr) {
@@ -264,8 +262,8 @@ unique_ptr<Expression> BuildListComprehensionRewrite(ClientContext &context, Lis
 			break;
 		}
 	}
-	auto filter_bind_info =
-	    make_uniq<ListLambdaBindData>(filter_return_type, std::move(filter_lambda), inner_bind.has_index);
+	auto filter_bind_info = make_uniq<ListLambdaBindData>(filter_return_type, std::move(filter_lambda),
+	                                                      inner_bind.has_index, false, inner_bind.index_offset);
 
 	auto new_func = list_filter_expr.Function();
 	new_func.SetReturnType(filter_return_type);
