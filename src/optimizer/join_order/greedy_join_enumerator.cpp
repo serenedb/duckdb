@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/join_order/greedy_join_enumerator.hpp"
 
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 
 #include <algorithm>
@@ -60,6 +61,7 @@ void GreedyJoinEnumerator::EmitCandidate(JoinOrderPlanMap &plans, idx_t left, id
 void GreedyJoinEnumerator::InitializeCandidates(JoinOrderPlanMap &plans) {
 	candidates.clear();
 	for (auto group : active_groups) {
+		query_graph_manager.context.InterruptCheck();
 		for (auto other_group : GetConnectedGroups(group)) {
 			if (other_group > group) {
 				EmitCandidate(plans, group, other_group);
@@ -74,6 +76,7 @@ bool GreedyJoinEnumerator::TryCrossProduct(JoinOrderPlanMap &plans, idx_t &left,
 	JoinPlanCost best_cost {NumericLimits<double>::Maximum(), NumericLimits<double>::Maximum()};
 	// Optimizer-introduced cross products are valid only inside an inner-join companion set (Section 6.2).
 	for (idx_t i = 0; i < active_groups.size(); i++) {
+		query_graph_manager.context.InterruptCheck();
 		auto left_group = active_groups[i];
 		auto &left_set = groups[left_group].get();
 		for (idx_t j = i + 1; j < active_groups.size(); j++) {
@@ -141,6 +144,7 @@ bool GreedyJoinEnumerator::Solve(JoinOrderPlanMap &plans) {
 
 	// Pair costs are deterministic while the graph is unchanged. Keep viable candidates until an input is merged.
 	while (active_groups.size() > 1) {
+		query_graph_manager.context.InterruptCheck();
 		optional_idx best;
 		for (idx_t i = 0; i < candidates.size(); i++) {
 			if (!best.IsValid() || candidates[i].cost < candidates[best.GetIndex()].cost) {

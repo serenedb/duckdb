@@ -14,6 +14,7 @@ add_library_unity(
   test_checksum.cpp
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
+  test_civil_date.cpp
   test_column_data_allocator.cpp
   test_column_data_append.cpp
   test_cow_ptr.cpp
@@ -69,6 +70,7 @@ add_library_unity(
   test_buffer_pool_reservation.cpp
   test_storage_fuzz.cpp
   test_strftime.cpp
+  test_string_size_limit.cpp
   test_string_type.cpp
   test_string_util.cpp
   test_substring_oob.cpp

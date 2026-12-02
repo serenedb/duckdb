@@ -34,6 +34,9 @@ struct MinMaxState {
 
 template <class OP>
 static AggregateFunction GetUnaryAggregate(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::TIME_TZ) {
+		return AggregateFunction::UnaryAggregate<MinMaxState<dtime_tz_t>, dtime_tz_t, dtime_tz_t, OP>(type, type);
+	}
 	switch (type.InternalType()) {
 	case PhysicalType::BOOL:
 		return AggregateFunction::UnaryAggregate<MinMaxState<int8_t>, int8_t, int8_t, OP>(type, type);
@@ -343,16 +346,16 @@ shared_ptr<const AggregateFunction> GetCollatedMinMaxFunction(ClientContext &con
 
 //! Whether min/max over the type are computed through arg_min/arg_max over the collated value
 static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input_type, CollationType collation_type) {
-	// The generic non-VARCHAR collation path is not ready yet (see internal #8704). BIT, TIMETZ and VARIANT use
-	// explicit binary-comparable keys so min/max follows the same logical order as comparisons and ORDER BY.
+	// The generic non-VARCHAR collation path is not ready yet (see internal #8704). BIT and VARIANT use explicit
+	// binary-comparable keys so min/max follows the same logical order as comparisons and ORDER BY.
 	const auto varchar_collation =
 	    input_type.id() == LogicalTypeId::VARCHAR &&
 	    (!StringType::GetCollation(input_type).empty() || (collation_type != CollationType::EXPLICIT_COLLATIONS &&
 	                                                       !Settings::Get<DefaultCollationSetting>(context).empty()));
 	const auto nested_collation = StructType::IsStruct(input_type) || input_type.id() == LogicalTypeId::LIST ||
 	                              input_type.id() == LogicalTypeId::ARRAY;
-	return input_type.id() == LogicalTypeId::BIT || input_type.id() == LogicalTypeId::TIME_TZ ||
-	       input_type.id() == LogicalTypeId::VARIANT || varchar_collation || nested_collation;
+	return input_type.id() == LogicalTypeId::BIT || input_type.id() == LogicalTypeId::VARIANT || varchar_collation ||
+	       nested_collation;
 }
 
 template <class OP, class OP_STRING, class OP_VECTOR>
@@ -549,8 +552,12 @@ void SpecializeMinMaxNFunction(BoundAggregateFunction &function) {
 }
 
 template <class COMPARATOR>
-void SpecializeMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction &function) {
-	switch (arg_type) {
+void SpecializeMinMaxNFunction(const LogicalType &arg_type, BoundAggregateFunction &function) {
+	if (arg_type.id() == LogicalTypeId::TIME_TZ) {
+		SpecializeMinMaxNFunction<MinMaxFixedValue<dtime_tz_t>, COMPARATOR>(function);
+		return;
+	}
+	switch (arg_type.InternalType()) {
 	case PhysicalType::VARCHAR:
 		SpecializeMinMaxNFunction<MinMaxStringValue, COMPARATOR>(function);
 		break;
@@ -610,11 +617,11 @@ unique_ptr<FunctionData> MinMaxNBind(BindAggregateFunctionInput &input) {
 		}
 	}
 
-	const auto val_type = arguments[0]->GetReturnType().InternalType();
+	const auto val_type = arguments[0]->GetReturnType();
 
 	// Specialize the function based on the input types
 	SpecializeMinMaxNFunction<COMPARATOR>(val_type, function);
-	function.GetArguments()[0] = arguments[0]->GetReturnType();
+	function.GetArguments()[0] = val_type;
 	if (arguments[1]->HasParameter()) {
 		// n is constant per execution: bind again once its value is known
 		throw ParameterNotResolvedException();
@@ -623,7 +630,7 @@ unique_ptr<FunctionData> MinMaxNBind(BindAggregateFunctionInput &input) {
 		MinMaxNOperation::BindPerRowN(function);
 	}
 
-	function.SetReturnType(LogicalType::LIST(arguments[0]->GetReturnType()));
+	function.SetReturnType(LogicalType::LIST(val_type));
 	return nullptr;
 }
 

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <atomic>
 
+#include "duckdb/common/cow_ptr.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/map.hpp"
@@ -141,6 +142,13 @@ struct is_shared_ptr<std::shared_ptr<T>> : std::true_type {
 };
 
 template <typename T>
+struct is_cow_ptr : std::false_type {};
+template <typename T>
+struct is_cow_ptr<cow_ptr<T>> : std::true_type {
+	typedef T ELEMENT_TYPE;
+};
+
+template <typename T>
 struct is_optional_ptr : std::false_type {};
 template <typename T>
 struct is_optional_ptr<optional_ptr<T>> : std::true_type {
@@ -258,6 +266,16 @@ struct SerializationDefaultValue {
 
 	template <typename T = void>
 	static inline bool IsDefault(const typename std::enable_if<is_shared_ptr<T>::value, T>::type &value) {
+		return !value;
+	}
+
+	template <typename T = void>
+	static inline typename std::enable_if<is_cow_ptr<T>::value, T>::type GetDefault() {
+		return T();
+	}
+
+	template <typename T = void>
+	static inline bool IsDefault(const typename std::enable_if<is_cow_ptr<T>::value, T>::type &value) {
 		return !value;
 	}
 

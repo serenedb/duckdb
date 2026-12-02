@@ -6,6 +6,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 
@@ -112,6 +113,9 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	const bool allow_user_variables = HasNamedParameters(*this);
 	if (properties.always_require_rebind) {
 		// this statement must always be re-bound
+		return true;
+	}
+	if (properties.integer_overflow && *properties.integer_overflow != Settings::Get<IntegerOverflowSetting>(context)) {
 		return true;
 	}
 	if (!properties.bound_all_parameters) {

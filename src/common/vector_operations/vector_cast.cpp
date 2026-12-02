@@ -18,6 +18,7 @@ bool VectorOperations::TryCast(CastFunctionSet &set, GetCastFunctionInput &input
 	}
 	CastParameters parameters(cast_function.GetCastData().get(), strict, error_message, local_state.get(),
 	                          nullify_parent);
+	parameters.context = input.client_context;
 	return cast_function.Cast(source, result, count, parameters);
 }
 

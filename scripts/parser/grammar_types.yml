@@ -546,6 +546,9 @@ Expression:
     - ZoneIdentifier
     - ZoneNumber
     - RoleSpec
+    - SetValue
+    - SetValueOn
+    - SetValueOff
     - DefArg
     - DefArgNull
     - DefArgKeyword

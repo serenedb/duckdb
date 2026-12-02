@@ -117,7 +117,8 @@ bool FunctionProperties::operator==(const FunctionProperties &rhs) const {
 	return stability == rhs.stability && null_handling == rhs.null_handling && errors == rhs.errors &&
 	       collation_handling == rhs.collation_handling && capture_argument_aliases == rhs.capture_argument_aliases &&
 	       requires_expression_names == rhs.requires_expression_names &&
-	       requires_ordered_execution == rhs.requires_ordered_execution && GenericPropertiesEqual(rhs);
+	       requires_ordered_execution == rhs.requires_ordered_execution && lazy_arguments == rhs.lazy_arguments &&
+	       GenericPropertiesEqual(rhs);
 }
 
 bool FunctionProperties::GenericPropertiesEqual(const FunctionProperties &rhs) const {
@@ -714,7 +715,24 @@ static bool IsUnresolvedArgument(const Expression &expr) {
 	return false;
 }
 
+unique_ptr<Expression> BindFunctionInput::CastToParameter(idx_t arg_idx) const {
+	auto &types = function.GetArguments();
+	auto &expr = *arguments[arg_idx];
+	if (arg_idx >= types.size() || !types[arg_idx].IsComplete() || expr.GetReturnType() == types[arg_idx]) {
+		return nullptr;
+	}
+	return BoundCastExpression::AddCastToType(context, expr.Copy(), types[arg_idx]);
+}
+
 Value BindFunctionInput::GetConstant(idx_t arg_idx, bool accept_null) const {
+	return EvaluateConstant(arg_idx, accept_null, true);
+}
+
+Value BindFunctionInput::GetUncastConstant(idx_t arg_idx, bool accept_null) const {
+	return EvaluateConstant(arg_idx, accept_null, false);
+}
+
+Value BindFunctionInput::EvaluateConstant(idx_t arg_idx, bool accept_null, bool cast_to_parameter) const {
 	if (arg_idx >= arguments.size()) {
 		throw InternalException("%s: Argument index %llu is out of range", function.GetName(), arg_idx);
 	}
@@ -735,7 +753,8 @@ Value BindFunctionInput::GetConstant(idx_t arg_idx, bool accept_null) const {
 		throw BinderException(expr, "%s in function %s must be a constant expression", argument_name,
 		                      function.GetName());
 	}
-	auto value = ExpressionExecutor::EvaluateScalar(context, expr);
+	const auto cast = cast_to_parameter ? CastToParameter(arg_idx) : nullptr;
+	auto value = ExpressionExecutor::EvaluateScalar(context, cast ? *cast : expr);
 	if (!accept_null && value.IsNull()) {
 		throw BinderException(expr, "%s in function %s must not be NULL", argument_name, function.GetName());
 	}
@@ -761,8 +780,9 @@ optional<Value> BindFunctionInput::TryGetConstant(idx_t arg_idx) const {
 	if (!expr.IsFoldable()) {
 		return {};
 	}
+	const auto cast = CastToParameter(arg_idx);
 	Value result;
-	if (!ExpressionExecutor::TryEvaluateFoldable(context, expr, result)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, cast ? *cast : expr, result)) {
 		return {};
 	}
 	return result;

@@ -244,7 +244,7 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 	join_operators = std::move(extraction.join_operators);
 	extracted_filter_expressions = std::move(extraction.extracted_filter_expressions);
 	inner_predicate_occurrences = std::move(extraction.inner_predicate_occurrences);
-	JoinOrderConflictDetector::Build(join_operators, set_manager, relation_manager.relation_mapping);
+	JoinOrderConflictDetector::Build(join_operators, set_manager, relation_manager.relation_mapping, context);
 	candidate_constraints.clear();
 	for (auto &join_operator : join_operators) {
 		if (join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT ||
