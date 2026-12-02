@@ -28,6 +28,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace duckdb {
@@ -113,6 +114,22 @@ bool Before(const KeyRow &a, const KeyRow &b) {
 	}
 	return a.input != b.input ? a.input < b.input : a.row < b.row;
 }
+
+class PartitionState : public PresortedPartitionState {
+public:
+	PartitionState(idx_t max_partitions_p, bool keep_equal_keys_p, idx_t inputs, bool sampling_p)
+	    : max_partitions(max_partitions_p), keep_equal_keys(keep_equal_keys_p), sampling(sampling_p), readers(inputs),
+	      sampled(inputs) {
+	}
+
+	const idx_t max_partitions;
+	const bool keep_equal_keys;
+	const bool sampling;
+	vector<unique_ptr<PresortedMergeReader>> readers;
+	vector<vector<KeyRow>> sampled;
+	vector<reference<const KeyRow>> splits;
+	vector<vector<idx_t>> located;
+};
 
 struct Cursor {
 	idx_t input;
@@ -360,60 +377,107 @@ PresortedMerge::~PresortedMerge() {
 }
 
 void PresortedMerge::Partition(idx_t max_partitions, bool keep_equal_keys) {
-	bounds.clear();
-	bounds.emplace_back(inputs.size(), 0);
+	const auto state = BeginPartition(max_partitions, keep_equal_keys);
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		Sample(*state, i);
+	}
+	Split(*state);
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		Locate(*state, i);
+	}
+	EndPartition(*state);
+}
+
+unique_ptr<PresortedPartitionState> PresortedMerge::BeginPartition(idx_t max_partitions, bool keep_equal_keys) const {
 	idx_t total = 0;
 	for (const auto &input : inputs) {
 		total += input->Count();
 	}
-	if (max_partitions > 1 && total != 0) {
-		KeyEncoder encoder(key_types, modifiers, byte_keys);
-		vector<unique_ptr<PresortedMergeReader>> readers(inputs.size());
-		const auto per_input = max_partitions * SAMPLES_PER_PARTITION;
-		vector<KeyRow> samples;
-		for (idx_t i = 0; i < inputs.size(); i++) {
-			const auto count = inputs[i]->Count();
-			if (count == 0) {
-				continue;
-			}
-			readers[i] = inputs[i]->CreateReader();
-			for (idx_t s = 0; s < per_input; s++) {
-				const auto row = (2 * s + 1) * count / (2 * per_input);
-				samples.push_back({encoder.Encode(*readers[i], row), i, row});
+	return make_uniq<PartitionState>(max_partitions, keep_equal_keys, inputs.size(), max_partitions > 1 && total != 0);
+}
+
+void PresortedMerge::Sample(PresortedPartitionState &state_p, idx_t input) const {
+	auto &state = state_p.Cast<PartitionState>();
+	const auto count = inputs[input]->Count();
+	if (!state.sampling || count == 0) {
+		return;
+	}
+	KeyEncoder encoder(key_types, modifiers, byte_keys);
+	auto &reader = state.readers[input];
+	reader = inputs[input]->CreateReader();
+	const auto samples = MinValue(state.max_partitions * SAMPLES_PER_PARTITION, count);
+	auto &sampled = state.sampled[input];
+	for (idx_t s = 0; s < samples; s++) {
+		const auto row = (2 * s + 1) * count / (2 * samples);
+		sampled.push_back({encoder.Encode(*reader, row), input, row});
+	}
+}
+
+void PresortedMerge::Split(PresortedPartitionState &state_p) const {
+	auto &state = state_p.Cast<PartitionState>();
+	if (!state.sampling) {
+		return;
+	}
+	idx_t total = 0;
+	vector<reference<const KeyRow>> samples;
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		total += inputs[i]->Count();
+		samples.insert(samples.end(), state.sampled[i].begin(), state.sampled[i].end());
+	}
+	std::sort(samples.begin(), samples.end(), [](const KeyRow &a, const KeyRow &b) { return Before(a, b); });
+	const auto step = static_cast<double>(total) / static_cast<double>(state.max_partitions);
+	auto next = step;
+	double weight = 0;
+	for (const KeyRow &sample : samples) {
+		weight += static_cast<double>(inputs[sample.input]->Count()) /
+		          static_cast<double>(state.sampled[sample.input].size());
+		if (weight < next || state.splits.size() + 1 == state.max_partitions) {
+			continue;
+		}
+		next += step;
+		state.splits.push_back(sample);
+	}
+	state.located.assign(state.splits.size(), vector<idx_t>(inputs.size(), 0));
+}
+
+void PresortedMerge::Locate(PresortedPartitionState &state_p, idx_t input) const {
+	auto &state = state_p.Cast<PartitionState>();
+	auto &reader = state.readers[input];
+	if (!reader) {
+		return;
+	}
+	KeyEncoder encoder(key_types, modifiers, byte_keys);
+	const auto &own = state.sampled[input];
+	idx_t lo = 0;
+	for (idx_t s = 0; s < state.splits.size(); s++) {
+		const KeyRow &split = state.splits[s];
+		const auto before = [&](const KeyRow &row) {
+			return state.keep_equal_keys ? CompareKeys(View(row.key), View(split.key)) < 0 : Before(row, split);
+		};
+		const auto first = std::partition_point(own.begin(), own.end(), before);
+		if (first != own.begin()) {
+			lo = MaxValue(lo, std::prev(first)->row + 1);
+		}
+		auto hi = first != own.end() ? first->row : inputs[input]->Count();
+		while (lo < hi) {
+			const auto mid = lo + (hi - lo) / 2;
+			if (before(KeyRow {encoder.Encode(*reader, mid), input, mid})) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
 			}
 		}
-		std::sort(samples.begin(), samples.end(), Before);
-		const auto step = static_cast<double>(total) / static_cast<double>(max_partitions);
-		auto next = step;
-		double weight = 0;
-		for (auto &sample : samples) {
-			weight += static_cast<double>(inputs[sample.input]->Count()) / static_cast<double>(per_input);
-			if (weight < next || bounds.size() == max_partitions) {
-				continue;
-			}
-			next += step;
-			vector<idx_t> positions(inputs.size(), 0);
-			for (idx_t i = 0; i < inputs.size(); i++) {
-				if (!readers[i]) {
-					continue;
-				}
-				auto lo = bounds.back()[i];
-				auto hi = inputs[i]->Count();
-				while (lo < hi) {
-					const auto mid = lo + (hi - lo) / 2;
-					KeyRow row {encoder.Encode(*readers[i], mid), i, mid};
-					const bool before =
-					    keep_equal_keys ? CompareKeys(View(row.key), View(sample.key)) < 0 : Before(row, sample);
-					if (before) {
-						lo = mid + 1;
-					} else {
-						hi = mid;
-					}
-				}
-				positions[i] = lo;
-			}
-			bounds.push_back(std::move(positions));
-		}
+		state.located[s][input] = lo;
+	}
+	reader.reset();
+}
+
+void PresortedMerge::EndPartition(PresortedPartitionState &state_p) {
+	auto &state = state_p.Cast<PartitionState>();
+	bounds.clear();
+	bounds.emplace_back(inputs.size(), 0);
+	for (auto &positions : state.located) {
+		bounds.push_back(std::move(positions));
 	}
 	vector<idx_t> last(inputs.size());
 	for (idx_t i = 0; i < inputs.size(); i++) {

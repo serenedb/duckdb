@@ -72,6 +72,17 @@ protected:
 	bool done = false;
 };
 
+class PresortedPartitionState {
+public:
+	virtual ~PresortedPartitionState() = default;
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
+};
+
 class PresortedMerge {
 public:
 	PresortedMerge(vector<LogicalType> key_types, vector<OrderModifiers> modifiers,
@@ -83,6 +94,11 @@ public:
 	PresortedMerge &operator=(const PresortedMerge &) = delete;
 
 	void Partition(idx_t max_partitions, bool keep_equal_keys = false);
+	unique_ptr<PresortedPartitionState> BeginPartition(idx_t max_partitions, bool keep_equal_keys = false) const;
+	void Sample(PresortedPartitionState &state, idx_t input) const;
+	void Split(PresortedPartitionState &state) const;
+	void Locate(PresortedPartitionState &state, idx_t input) const;
+	void EndPartition(PresortedPartitionState &state);
 	idx_t PartitionCount() const;
 	idx_t PartitionBegin(idx_t partition, idx_t input) const;
 	unique_ptr<PresortedMergeState> BeginMerge(idx_t partition) const;
