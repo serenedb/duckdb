@@ -43,7 +43,38 @@ public:
 	bool Filters(idx_t column) const {
 		return std::find(columns.begin(), columns.end(), column) != columns.end();
 	}
-	idx_t Apply(SelectionVector &selection, DataChunk &chunk, idx_t count, idx_t approved);
+	idx_t Apply(SelectionVector &selection, DataChunk &chunk, idx_t count, idx_t approved) {
+		return Apply(selection, chunk, count, approved, [](idx_t, const SelectionVector &, idx_t) {});
+	}
+
+	template <class DECODE>
+	idx_t Apply(SelectionVector &selection, DataChunk &chunk, idx_t count, idx_t approved, DECODE &&decode) {
+		decoded.clear();
+		const auto step = [&](idx_t filter) {
+			const auto column = columns[filter];
+			if (std::find(decoded.begin(), decoded.end(), column) == decoded.end()) {
+				decode(column, selection, approved);
+				decoded.push_back(column);
+			}
+			ColumnSegment::FilterSelection(selection, chunk.data[column], *states[filter], count, approved);
+		};
+		if (columns.size() < 2) {
+			if (!columns.empty() && approved > 0) {
+				step(0);
+			}
+			return approved;
+		}
+		auto &current = Order();
+		const auto state = current.BeginFilter();
+		for (const auto filter : current.GetPermutation()) {
+			if (approved == 0) {
+				break;
+			}
+			step(filter);
+		}
+		current.EndFilter(state);
+		return approved;
+	}
 
 	//! Filters the [count] rows of [chunk], decoding each filter's column only for the rows the filters before it
 	//! kept: DECODE(column, rows, n) writes column [column] of the source rows rows[0, n), or of the rows [0, n) when
