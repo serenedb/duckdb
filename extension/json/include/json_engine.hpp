@@ -195,7 +195,6 @@ private:
 	JSONStringWriter writer;
 	JSONTransformOptions transform_options;
 	PushedFilters pushed_filters;
-	SelectionVector filter_selection;
 	idx_t count = 0;
 	idx_t batch_bytes = 0;
 	idx_t starts[STANDARD_VECTOR_SIZE];
