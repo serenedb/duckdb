@@ -163,10 +163,7 @@ public:
 		return buffer_manager.GetBufferAllocator();
 	}
 	TempBufferPoolReservation ReserveMemory(MemoryTag tag, idx_t size) override {
-		return ReserveMemory(QueryContext(), tag, size);
-	}
-	TempBufferPoolReservation ReserveMemory(QueryContext query, MemoryTag tag, idx_t size) override {
-		return buffer_manager.ReserveMemory(Scoped(query), tag, size);
+		return buffer_manager.ReserveMemory(tag, size);
 	}
 	void FreeReservedMemory(MemoryTag tag, idx_t size) override {
 		return buffer_manager.FreeReservedMemory(tag, size);

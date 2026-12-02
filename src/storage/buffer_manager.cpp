@@ -81,10 +81,6 @@ TempBufferPoolReservation BufferManager::ReserveMemory(MemoryTag tag, idx_t size
 	throw NotImplementedException("This type of BufferManager can not reserve memory");
 }
 
-TempBufferPoolReservation BufferManager::ReserveMemory(QueryContext context, MemoryTag tag, idx_t size) {
-	return ReserveMemory(tag, size);
-}
-
 void BufferManager::FreeReservedMemory(MemoryTag tag, idx_t size) {
 	throw NotImplementedException("This type of BufferManager can not free reserved memory");
 }

@@ -128,7 +128,6 @@ public:
 	                                              FileBufferType type = FileBufferType::MANAGED_BUFFER) override;
 
 	DUCKDB_API TempBufferPoolReservation ReserveMemory(MemoryTag tag, idx_t size) final;
-	DUCKDB_API TempBufferPoolReservation ReserveMemory(QueryContext context, MemoryTag tag, idx_t size) final;
 	DUCKDB_API void FreeReservedMemory(MemoryTag tag, idx_t size) final;
 	bool HasTemporaryDirectory() const final;
 	bool HasFilesInTemporaryDirectory() const final;
