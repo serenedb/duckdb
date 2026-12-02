@@ -578,6 +578,13 @@ public:
 		requires_ordered_execution = value;
 	}
 
+	auto IsParallelUnsafe() const -> bool {
+		return parallel_unsafe;
+	}
+	auto SetParallelUnsafe(bool value) -> void {
+		parallel_unsafe = value;
+	}
+
 	// Helpers
 	auto SetFallible() -> void {
 		errors = FunctionErrors::CAN_THROW_RUNTIME_ERROR;
@@ -605,6 +612,7 @@ public:
 	bool requires_expression_names = false;
 	//! Whether calls to this function must follow input order
 	bool requires_ordered_execution = false;
+	bool parallel_unsafe = false;
 	bool lazy_arguments = false;
 };
 

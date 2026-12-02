@@ -291,6 +291,7 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	}
 	executor.SetResultBuffer(buffer);
 	executor.SetCallerDrives(parameters.caller_drives);
+	executor.SetDriverOnly(statement_data.properties.parallel_unsafe);
 
 	executor.Initialize(std::move(collector));
 

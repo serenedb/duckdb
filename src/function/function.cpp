@@ -109,7 +109,8 @@ bool FunctionProperties::operator==(const FunctionProperties &rhs) const {
 	return stability == rhs.stability && null_handling == rhs.null_handling && errors == rhs.errors &&
 	       collation_handling == rhs.collation_handling && capture_argument_aliases == rhs.capture_argument_aliases &&
 	       requires_expression_names == rhs.requires_expression_names &&
-	       requires_ordered_execution == rhs.requires_ordered_execution && lazy_arguments == rhs.lazy_arguments;
+	       requires_ordered_execution == rhs.requires_ordered_execution && parallel_unsafe == rhs.parallel_unsafe &&
+	       lazy_arguments == rhs.lazy_arguments;
 }
 
 bool FunctionProperties::operator!=(const FunctionProperties &rhs) const {

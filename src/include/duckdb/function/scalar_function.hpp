@@ -306,6 +306,9 @@ public: // Properties
 	auto RequiresOrderedExecution() const -> bool { return properties.requires_ordered_execution; }
 	auto SetRequiresOrderedExecution(bool value) -> void { properties.requires_ordered_execution = value; }
 
+	auto IsParallelUnsafe() const -> bool { return properties.parallel_unsafe; }
+	auto SetParallelUnsafe(bool value) -> void { properties.parallel_unsafe = value; }
+
 	auto GetLazyArguments() const -> bool { return properties.lazy_arguments; }
 	auto SetLazyArguments(bool value) -> void { properties.lazy_arguments = value; }
 

@@ -271,7 +271,7 @@ void TaskScheduler::Enqueue(ProducerToken &producer, shared_ptr<Task> *tasks, id
 	SDB_IF_FAILURE("scheduler_enqueue_finds_no_free_slot") {
 		return;
 	}
-	if (!keep_claim) {
+	if (!keep_claim && account->scheduler_class != SchedulerClass::DRIVER) {
 		Wake(count, account.get());
 	}
 }
