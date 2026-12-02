@@ -50,7 +50,8 @@ static inline void VERIFY(const string &filename, const string_t &content) {
 }
 
 AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-                                   LocalTableFunctionState &local_state, DataChunk &output) {
+                                   LocalTableFunctionState &local_state, DataChunk &output,
+                                   optional_ptr<const InterruptState>) {
 	auto &state = global_state.Cast<ReadFileGlobalState>();
 	if (done.load(std::memory_order_relaxed) || file_list_idx.GetIndex() >= state.file_list->GetTotalFileCount()) {
 		return AsyncResult(SourceResultType::FINISHED);
@@ -212,7 +213,7 @@ void DirectFileReader::Lookup(ClientContext &context, GlobalTableFunctionState &
 			continue;
 		}
 		done.store(false, std::memory_order_relaxed);
-		Scan(context, global_state, local_state, chunk);
+		Scan(context, global_state, local_state, chunk, nullptr);
 		if (chunk.size() != 0) {
 			survivors[0] = i;
 		}

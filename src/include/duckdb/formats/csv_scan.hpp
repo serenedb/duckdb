@@ -211,6 +211,9 @@ public:
 	void UseFilterOrder(optional_ptr<AdaptiveFilter> order) {
 		pushed_filters.UseOrder(order);
 	}
+	bool Park(TableFunctionInput &input) {
+		return reserved && !started && global.ranges->Park(range, input);
+	}
 	~CsvScan();
 
 	void Start(idx_t range);

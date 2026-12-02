@@ -369,7 +369,7 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 			// from an empty chunk
 			scanned.Reset();
 		}
-		auto scan_result = gstate.reader->Scan(context, gstate.state, lstate.state, scanned);
+		auto scan_result = gstate.reader->Scan(context, gstate.state, lstate.state, scanned, nullptr);
 		resuming_blocked_scan = scan_result.GetResultType() == AsyncResultType::BLOCKED;
 		switch (scan_result.GetResultType()) {
 		case AsyncResultType::BLOCKED:

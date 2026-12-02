@@ -348,13 +348,20 @@ AsyncResult TableFunctionFileReader::ScheduleIO(ClientContext &context, GlobalTa
 }
 
 AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
-                                          LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+                                          LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                                          optional_ptr<const InterruptState> interrupt_state) {
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
 	auto input = FunctionInput(lstate);
-	// the wrapped function is always run synchronously - the multi file reader drives the async results itself
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
+	if (interrupt_state) {
+		input.interrupt_state = interrupt_state;
+		input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+	}
 	function.function(context, input, chunk);
+	if (input.async_result.GetResultType() == AsyncResultType::BLOCKED) {
+		return std::move(input.async_result);
+	}
 	if (chunk.size() == 0) {
 		// the file may already have been finished while this batch was decoded - collect what decoding it counted
 		CollectMetrics(context, gstate);

@@ -394,7 +394,8 @@ public:
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
+	                 LocalTableFunctionState &local_state, DataChunk &chunk,
+	                 optional_ptr<const InterruptState> interrupt_state) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	//! Skip `num_rows` forward in the currently-open row group WITHOUT decoding them -- each column reader
 	//! walks page headers (ColumnReader::Skip) instead of decompressing -- and advance offset_in_group. Lets

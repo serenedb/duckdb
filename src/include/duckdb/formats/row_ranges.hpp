@@ -115,6 +115,11 @@ public:
 	virtual bool Available(idx_t offset) const {
 		return true;
 	}
+	virtual bool Park(idx_t offset, const InterruptState &state) {
+		return false;
+	}
+	virtual void Parked() {
+	}
 	virtual void IgnoreChecksums() {
 	}
 	virtual void Nudge() {
@@ -192,7 +197,7 @@ public:
 		return intake;
 	}
 	void FoundEnd(idx_t end);
-	bool Park(TableFunctionInput &input);
+	bool Park(idx_t range, TableFunctionInput &input);
 	idx_t RangeBegin(idx_t range, idx_t size_p) const {
 		return MinValue(Bound(range), size_p);
 	}
@@ -251,6 +256,7 @@ private:
 	atomic<idx_t> size;
 	atomic<idx_t> range_count;
 	vector<idx_t> bounds;
+	void WakeParked(vector<InterruptState> &wake) ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock);
 	vector<InterruptState> parked;
 	bool intake = false;
 	shared_ptr<RowBuffer> whole_buffer;

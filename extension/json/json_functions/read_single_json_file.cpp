@@ -246,6 +246,9 @@ static void ReadSingleJSONFileFunction(ClientContext &context, TableFunctionInpu
 		if (projected) {
 			target.Reset();
 		}
+		if (lstate.scan.Park(input)) {
+			return;
+		}
 		lstate.scan.UseFilterOrder(input.filter_order);
 		if (lstate.scan.Scan(target) != 0) {
 			if (projected) {

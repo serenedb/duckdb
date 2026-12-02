@@ -297,21 +297,34 @@ void RowRanges::FoundEnd(idx_t end) {
 	}
 }
 
-bool RowRanges::Park(TableFunctionInput &input) {
-	if (!stream || !source.Live() || !input.interrupt_state ||
+bool RowRanges::Park(idx_t range, TableFunctionInput &input) {
+	if (!intake || !stream || !input.interrupt_state ||
 	    input.results_execution_mode != AsyncResultsExecutionMode::TASK_EXECUTOR) {
 		return false;
 	}
 	{
 		const absl::MutexLock guard(&lock);
-		if (!intake || failed || size.load(std::memory_order_relaxed) != NumericLimits<idx_t>::Maximum() ||
-		    next_range <= reading) {
+		if (failed) {
 			return false;
 		}
-		parked.push_back(*input.interrupt_state);
+		if (reading != range || range > serving + INTAKE_AHEAD) {
+			parked.push_back(*input.interrupt_state);
+			input.async_result = AsyncResultType::BLOCKED;
+			return true;
+		}
+		const idx_t from = read_pos;
+		if ((serving == range && finished_ranges == range && idle_from < from) || !source.Live() ||
+		    source.Available(from) || !source.Park(from, *input.interrupt_state)) {
+			return false;
+		}
 	}
 	input.async_result = AsyncResultType::BLOCKED;
+	source.Parked();
 	return true;
+}
+
+void RowRanges::WakeParked(vector<InterruptState> &wake) {
+	wake.swap(parked);
 }
 
 void RowRanges::SetWholeFile(shared_ptr<RowBuffer> buffer, const char *data) {
@@ -498,10 +511,7 @@ void RowRanges::PassRead(idx_t to) {
 		read_pos = to;
 		reading++;
 		source.Release(to);
-		if (!parked.empty()) {
-			wake.push_back(std::move(parked.back()));
-			parked.pop_back();
-		}
+		WakeParked(wake);
 	}
 	for (auto &state : wake) {
 		state.Callback();
@@ -514,16 +524,23 @@ bool RowRanges::Idle(idx_t range, idx_t read_to) const {
 }
 
 bool RowRanges::ClaimCut(idx_t range, RowClaim &claim) {
+	vector<InterruptState> wake;
+	absl::Cleanup notify = [&wake] {
+		for (auto &state : wake) {
+			state.Callback();
+		}
+	};
 	const auto turn = [&]() {
 		return failed || serving == range;
 	};
-	const auto take = [&]() {
+	const auto take = [&]() ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock) {
 		if (failed) {
 			return false;
 		}
 		if (intake_begin >= size.load(std::memory_order_relaxed)) {
 			serving++;
 			finished_ranges++;
+			WakeParked(wake);
 			return false;
 		}
 		claim.begin = intake_begin;
@@ -561,6 +578,12 @@ void RowRanges::Cut(idx_t end, vector<RowView> rest, idx_t read_to, CSVState ori
 
 void RowRanges::PassCut(idx_t end, shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, CSVState origin,
                         idx_t line_end) {
+	vector<InterruptState> wake;
+	absl::Cleanup notify = [&wake] {
+		for (auto &state : wake) {
+			state.Callback();
+		}
+	};
 	const absl::MutexLock guard(&lock);
 	intake_begin = end;
 	intake_carry = std::move(rest);
@@ -573,6 +596,7 @@ void RowRanges::PassCut(idx_t end, shared_ptr<RowBytes> rest, vector<RowView> vi
 	intake_resumed = false;
 	idle_from = end;
 	serving++;
+	WakeParked(wake);
 }
 
 void RowRanges::CarryOn(shared_ptr<RowBytes> rest, idx_t read_to, const RowSearch &search, bool idle) {
@@ -585,6 +609,12 @@ void RowRanges::CarryOn(vector<RowView> rest, idx_t read_to, const RowSearch &se
 
 void RowRanges::PassCarry(shared_ptr<RowBytes> rest, vector<RowView> views, idx_t read_to, const RowSearch &search,
                           bool idle) {
+	vector<InterruptState> wake;
+	absl::Cleanup notify = [&wake] {
+		for (auto &state : wake) {
+			state.Callback();
+		}
+	};
 	const absl::MutexLock guard(&lock);
 	intake_carry = std::move(rest);
 	intake_views = std::move(views);
@@ -595,6 +625,7 @@ void RowRanges::PassCarry(shared_ptr<RowBytes> rest, vector<RowView> views, idx_
 		idle_from = read_to;
 	}
 	serving++;
+	WakeParked(wake);
 }
 
 void RowRanges::FailIntake() {
