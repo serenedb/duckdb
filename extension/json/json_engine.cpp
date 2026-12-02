@@ -41,14 +41,6 @@ const char *NextNewline(const char *ptr, idx_t size) {
 	return const_char_ptr_cast(memchr(ptr, '\n', size));
 }
 
-idx_t JsonStringEnd(const char *data, idx_t size) {
-	idx_t pos = 1;
-	while (pos < size && data[pos] != '"') {
-		pos += data[pos] == '\\' ? 2 : 1;
-	}
-	return pos < size ? pos + 1 : DConstants::INVALID_INDEX;
-}
-
 idx_t JsonValueEnd(const char *data, idx_t size) {
 	return *data == '"' ? JsonStringEnd(data, size) : JsonContainerEnd(data, size);
 }
