@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/rule/join_dependent_filter.hpp"
 
+#include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -52,7 +53,7 @@ static inline void ExtractConjunctedExpressions(Expression &expression,
 unique_ptr<Expression> JoinDependentFilterRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                       bool &changes_made, bool is_root) {
 	// Only applies to top-level expressions
-	if (!is_root) {
+	if (!is_root || !rewriter.DerivesFilters()) {
 		return nullptr;
 	}
 
@@ -109,6 +110,7 @@ unique_ptr<Expression> JoinDependentFilterRule::Apply(LogicalOperator &op, vecto
 	auto derived_filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (auto &entry : conjuncted_expressions[0]) {
 		auto derived_entry_filter = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR);
+		derived_entry_filter->SetRewriteGuard(RewriteGuard::DERIVED);
 		derived_entry_filter->GetChildrenMutable().push_back(entry.second->Copy());
 
 		bool found = true;

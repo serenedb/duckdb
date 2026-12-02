@@ -144,6 +144,14 @@ SELECT v FROM td ORDER BY payload LIMIT 3
 2020-01-02
 2020-01-03
 
+# the cast is written into the projection under the ORDER BY
+query I
+SELECT v FROM (SELECT td.v, td.payload + 1 AS p FROM td JOIN range(3) r(x) ON td.payload = r.x) ORDER BY p
+----
+2020-01-01
+2020-01-02
+2020-01-03
+
 query II
 SELECT v, count(*) FROM td GROUP BY v ORDER BY ALL
 ----

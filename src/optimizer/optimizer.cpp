@@ -75,9 +75,9 @@ Optimizer::Optimizer(Binder &binder, ClientContext &context)
     : context(context), binder(binder), rewriter(context),
       enable_optimizer(Settings::Get<EnableOptimizerSetting>(context)),
       optimizer_extensions(OptimizerExtension::Iterate(context)) {
-	rewriter.rules.push_back(make_uniq<ConstantOrderNormalizationRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<ConstantFoldingRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<StructExtractStructPackFoldingRule>(rewriter));
+	rewriter.rules.push_back(make_uniq<ListExtractListValueFoldingRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<DistributivityRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<ArithmeticSimplificationRule>(rewriter));
 	rewriter.rules.push_back(make_uniq<LeastGreatestSimplificationRule>(rewriter));
@@ -166,7 +166,29 @@ void Optimizer::RunOptimizer(OptimizerType type, const std::function<void()> &ca
 		if (profiler.IsEnabled()) {
 			optimizer_timer = profiler.StartTimerInternal("optimizer." + StringUtil::Lower(EnumUtil::ToString(type)));
 		}
+		// Fire anchored Before-rules registered for this built-in pass.
+		for (auto &ext : optimizer_extensions) {
+			if (!ext.rule || ext.anchor != type || ext.where != OptimizerHookPosition::Before) {
+				continue;
+			}
+			OptimizerExtensionInput input {GetContext(), *this, ext.optimizer_info.get()};
+			ext.rule(input, plan);
+			if (plan) {
+				Verify(*plan);
+			}
+		}
 		callback();
+		// Fire anchored After-rules registered for this built-in pass.
+		for (auto &ext : optimizer_extensions) {
+			if (!ext.rule || ext.anchor != type || ext.where != OptimizerHookPosition::After) {
+				continue;
+			}
+			OptimizerExtensionInput input {GetContext(), *this, ext.optimizer_info.get()};
+			ext.rule(input, plan);
+			if (plan) {
+				Verify(*plan);
+			}
+		}
 	}
 	if (plan) {
 		Verify(*plan);
@@ -273,17 +295,17 @@ static bool CTEContainsDML(const LogicalOperator &op) {
 	return false;
 }
 
-void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
-	if (!enable_optimizer) {
+void Optimizer::OptimizeStatement(Binder &binder, ClientContext &context, unique_ptr<SQLStatement> &statement) {
+	if (!Settings::Get<EnableOptimizerSetting>(context) || DatabaseManager::Get(context).GetRemoteCatalogCount() == 0) {
 		return;
 	}
-	if (DatabaseManager::Get(context).GetRemoteCatalogCount() > 0) {
-		// if we have any remote catalogs attached then pushdown into remote
-		RunOptimizer(OptimizerType::REMOTE_PUSHDOWN, [&]() {
-			RemotePushdownOptimizer optimizer(binder);
-			optimizer.Rewrite(statement);
-		});
-	}
+	// if we have any remote catalogs attached then pushdown into remote
+	Optimizer optimizer(binder, context);
+	optimizer.RunOptimizer(OptimizerType::REMOTE_PUSHDOWN, [&] {
+		RemotePushdownOptimizer pushdown(binder);
+		pushdown.Rewrite(statement);
+		pushdown.RevertUnshippedFolds();
+	});
 }
 
 void Optimizer::RunBuiltInOptimizers() {
@@ -335,7 +357,7 @@ void Optimizer::RunBuiltInOptimizers() {
 
 	// perform filter pushdown
 	RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
-		FilterPushdown filter_pushdown(*this);
+		FilterPushdown filter_pushdown(*this, true, FilterPushdown::ProjectionMode::REWRITE_COMPUTED_EXPRESSIONS);
 		unordered_set<TableIndex> top_bindings;
 		filter_pushdown.CheckMarkToSemi(*plan, top_bindings);
 		plan = filter_pushdown.Rewrite(std::move(plan));
@@ -400,6 +422,7 @@ void Optimizer::RunBuiltInOptimizers() {
 
 	// Pull up projection from joins
 	RunOptimizer(OptimizerType::PROJECTION_PULLUP, [&]() {
+		plan->ResolveOperatorTypes();
 		ProjectionPullup projection_pullup(*this, plan);
 		projection_pullup.Optimize(plan);
 	});
@@ -636,6 +659,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	});
 
 	for (auto &pre_optimizer_extension : optimizer_extensions) {
+		if (pre_optimizer_extension.anchor != OptimizerType::INVALID) {
+			continue; // anchored: fires inside RunOptimizer instead
+		}
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, pre_optimizer_extension.optimizer_info.get()};
 			if (pre_optimizer_extension.pre_optimize_function) {
@@ -648,6 +674,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	RunBuiltInOptimizers();
 
 	for (auto &optimizer_extension : optimizer_extensions) {
+		if (optimizer_extension.anchor != OptimizerType::INVALID) {
+			continue; // anchored: fires inside RunOptimizer instead
+		}
 		RunOptimizer(OptimizerType::EXTENSION, [&]() {
 			OptimizerExtensionInput input {GetContext(), *this, optimizer_extension.optimizer_info.get()};
 			if (optimizer_extension.optimize_function) {

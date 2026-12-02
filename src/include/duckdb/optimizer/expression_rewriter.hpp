@@ -10,7 +10,9 @@
 
 #include "duckdb/optimizer/rule.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/unordered_map.hpp"
 
 namespace duckdb {
 class ClientContext;
@@ -30,19 +32,46 @@ public:
 public:
 	void VisitOperator(LogicalOperator &op) override;
 	void VisitExpression(unique_ptr<Expression> *expression) override;
+	void VisitOperatorWithoutDerivation(LogicalOperator &op);
+	bool DerivesFilters() const {
+		return derives_filters;
+	}
 
 	// Generates either a constant_or_null(child) expression
 	static unique_ptr<Expression> ConstantOrNull(ClientContext &context, unique_ptr<Expression> child, Value value);
 	static unique_ptr<Expression> ConstantOrNull(ClientContext &context, vector<unique_ptr<Expression>> children,
 	                                             Value value);
 
+	optional_ptr<Expression> CurrentParent() const {
+		return current_parent;
+	}
+	bool ChildNotFoldable() const {
+		return child_not_foldable;
+	}
+	void MarkNotFoldable() {
+		not_foldable = true;
+	}
+
 private:
+	struct RuleSet {
+		vector<reference<Rule>> rules;
+		identifier_map_t<vector<reference<Rule>>> function_rules;
+	};
+
 	//! Apply a set of rules to a specific expression
-	static unique_ptr<Expression> ApplyRules(LogicalOperator &op, const vector<reference<Rule>> &rules,
-	                                         unique_ptr<Expression> expr, bool &changes_made, bool is_root = false);
+	unique_ptr<Expression> ApplyRules(LogicalOperator &op, const vector<rewrite_barrier_t> &barriers,
+	                                  unique_ptr<Expression> expr, bool &changes_made, bool is_root = false);
+	const vector<reference<Rule>> &RulesFor(const Expression &expr);
+	vector<reference<Rule>> SelectRules(ExpressionClass expression_class, ExpressionType expression_type,
+	                                    optional_ptr<const Identifier> function_name) const;
 
 	optional_ptr<LogicalOperator> op;
-	vector<reference<Rule>> to_apply_rules;
+	optional_ptr<Expression> current_parent;
+	bool child_not_foldable = false;
+	bool not_foldable = false;
+	bool derives_filters = true;
+	unordered_map<uint16_t, RuleSet> rule_sets;
+	idx_t rule_sets_rule_count = 0;
 };
 
 } // namespace duckdb

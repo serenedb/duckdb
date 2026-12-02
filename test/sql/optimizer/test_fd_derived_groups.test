@@ -71,24 +71,24 @@ SELECT i, datepart('day', i), count(*) FROM iv GROUP BY i, datepart('day', i) OR
 statement ok
 PRAGMA explain_output='optimized_only';
 
-# ----- Collapses (the AGGREGATE must end up with the single base group `x`) ----
+# ----- Collapses (the AGGREGATE must end up with the single base group `x`, which compressed materialization may wrap) ----
 
 query II
 EXPLAIN (FORMAT JSON) SELECT x, x-1, count(*) FROM t GROUP BY x, x-1;
 ----
-logical_opt	<REGEX>:.*"Groups":\s*"x".*
+logical_opt	<REGEX>:.*"Groups":\s*"([A-Za-z_]+\()?x( AS [A-Z]+)?\)?".*
 
 query II
 EXPLAIN (FORMAT JSON) SELECT x, x-1, x+2, x*3, count(*) FROM t GROUP BY x, x-1, x+2, x*3;
 ----
-logical_opt	<REGEX>:.*"Groups":\s*"x".*
+logical_opt	<REGEX>:.*"Groups":\s*"([A-Za-z_]+\()?x( AS [A-Z]+)?\)?".*
 
 # Nested expressions over a single base (cast over function, multi-ref).
 query II
 EXPLAIN (FORMAT JSON) SELECT x, (x-1)*2, CAST((x+5)*7 AS BIGINT), count(*)
                        FROM t GROUP BY x, (x-1)*2, CAST((x+5)*7 AS BIGINT);
 ----
-logical_opt	<REGEX>:.*"Groups":\s*"x".*
+logical_opt	<REGEX>:.*"Groups":\s*"([A-Za-z_]+\()?x( AS [A-Z]+)?\)?".*
 
 # ----- Negatives (Groups array must keep two entries) ---------------------
 

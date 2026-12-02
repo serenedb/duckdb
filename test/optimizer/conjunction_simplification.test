@@ -25,3 +25,18 @@ EXPLAIN SELECT X OR FALSE FROM test
 query I nosort conjnorm1
 EXPLAIN SELECT X FROM test
 ----
+
+statement ok
+SET disabled_optimizers = 'statistics_propagation';
+
+query I nosort conjnorm2
+EXPLAIN SELECT X FROM test
+----
+
+query I nosort conjnorm2
+EXPLAIN SELECT X AND TRUE AND TRUE FROM test
+----
+
+query I nosort conjnorm2
+EXPLAIN SELECT X OR FALSE OR FALSE FROM test
+----

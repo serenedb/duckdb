@@ -399,6 +399,9 @@ unique_ptr<FunctionData> LambdaFunctions::ListLambdaBind(ClientContext &context,
 	if (lambda_expr->IsVolatile()) {
 		bound_function.SetVolatile();
 	}
+	if (!bound_lambda_expr.LambdaExpr()->CanThrow()) {
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
 
 	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), std::move(lambda_expr), has_index);
 }

@@ -183,7 +183,7 @@ public:
 
 	bool Equals(const BaseExpression &other) const override;
 	virtual bool Equals(const ParsedExpression &other) const;
-	hash_t Hash() const override;
+	hash_t Hash() const;
 
 	//! Create a copy of this expression
 	virtual unique_ptr<ParsedExpression> Copy() const = 0;
