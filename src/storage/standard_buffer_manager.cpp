@@ -1004,19 +1004,11 @@ vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 }
 
 void StandardBufferManager::ReserveMemory(idx_t size) {
-	if (size == 0) {
-		return;
-	}
-	auto reservation = EvictBlocksOrThrow(QueryContext(), MemoryTag::EXTENSION, size, nullptr,
-	                                      "failed to reserve memory data of size %s%s");
-	reservation.size = 0;
+	buffer_pool.ReserveMemory(MemoryTag::EXTENSION, size);
 }
 
 void StandardBufferManager::FreeReservedMemory(idx_t size) {
-	if (size == 0) {
-		return;
-	}
-	buffer_pool.memory_usage.UpdateUsedMemory(MemoryTag::EXTENSION, -(int64_t)size);
+	buffer_pool.FreeReservedMemory(MemoryTag::EXTENSION, size);
 }
 
 //===--------------------------------------------------------------------===//

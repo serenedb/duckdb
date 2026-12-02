@@ -2,6 +2,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -237,6 +238,27 @@ EvictionQueue &BufferPool::GetEvictionQueueForBlockMemory(const BlockMemory &mem
 
 void BufferPool::UpdateUsedMemory(MemoryTag tag, int64_t size) {
 	memory_usage.UpdateUsedMemory(tag, size);
+}
+
+void BufferPool::ReserveMemory(MemoryTag tag, idx_t size) {
+	if (size == 0) {
+		return;
+	}
+	auto result = EvictBlocks(QueryContext(), tag, size, maximum_memory, nullptr);
+	if (!result.success) {
+		throw OutOfMemoryException("failed to reserve memory data of size %s (%s/%s used)",
+		                           StringUtil::BytesToHumanReadableString(size),
+		                           StringUtil::BytesToHumanReadableString(GetUsedMemory()),
+		                           StringUtil::BytesToHumanReadableString(GetMaxMemory()));
+	}
+	result.reservation.size = 0;
+}
+
+void BufferPool::FreeReservedMemory(MemoryTag tag, idx_t size) {
+	if (size == 0) {
+		return;
+	}
+	memory_usage.UpdateUsedMemory(tag, -UnsafeNumericCast<int64_t>(size));
 }
 
 idx_t BufferPool::GetUsedMemory(bool flush) const {

@@ -50,6 +50,11 @@ public:
 
 	void UpdateUsedMemory(MemoryTag tag, int64_t size);
 
+	//! Charge memory allocated outside the pool to tag, evicting blocks to make room; throws when it can't.
+	void ReserveMemory(MemoryTag tag, idx_t size);
+	//! Release memory charged by ReserveMemory.
+	void FreeReservedMemory(MemoryTag tag, idx_t size);
+
 	idx_t GetUsedMemory(bool flush = true) const;
 
 	idx_t GetMaxMemory() const;
