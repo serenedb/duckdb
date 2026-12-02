@@ -47,6 +47,7 @@ class LogicalGet;
 class TableFunction;
 class BoundTableFunction;
 class TableFilterSet;
+class AdaptiveFilter;
 class TableFunctionRef;
 class TableCatalogEntry;
 class SampleOptions;
@@ -227,6 +228,7 @@ public:
 	//! Interrupt state of the calling task, so the function might park and wake-up by returning a taskless Blocked res
 	optional_ptr<const InterruptState> interrupt_state;
 	optional_ptr<StateWithBlockableTasks> blockable;
+	optional_ptr<AdaptiveFilter> filter_order;
 
 	//! SereneDB inverted-index row-addressed lookup. `pk_lookups` are ascending
 	//! per-call file-row-numbers / byte-offsets to fetch (parquet: row-group skip

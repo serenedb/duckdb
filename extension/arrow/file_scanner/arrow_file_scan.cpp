@@ -297,7 +297,8 @@ private:
 	ArrowFileLocalState &lstate;
 };
 
-void ArrowFileScan::InitializeScanData(ArrowFileLocalState &lstate, shared_ptr<ArrowScanFactory> producer) {
+void ArrowFileScan::InitializeScanData(ClientContext &context, ArrowFileLocalState &lstate,
+                                       shared_ptr<ArrowScanFactory> producer) {
 	lstate.local_arrow_function_data = make_uniq<ArrowScanFunctionData>(std::move(producer));
 	// A memberwise copy shares the release pointer, so a second scan would free it twice
 	ArrowSchemaCopy(*(&schema_root.arrow_schema), *(&lstate.local_arrow_function_data->schema_root.arrow_schema));
@@ -320,20 +321,22 @@ void ArrowFileScan::InitializeScanData(ArrowFileLocalState &lstate, shared_ptr<A
 	const vector<idx_t> no_projection_ids;
 	lstate.init_input = make_uniq<TableFunctionInitInput>(*lstate.local_arrow_function_data,
 	                                                      std::move(local_column_indexes), no_projection_ids, filters);
+	lstate.file_input.expression_map = nullptr;
 	if (!expression_map.empty()) {
 		lstate.file_input.expression_map = expression_map;
-		lstate.init_input->multi_file_input = lstate.file_input;
 	}
+	lstate.scan_filter_order = filters ? &lstate.filter_order.InitializeAdaptiveFilter(context, *this) : nullptr;
+	lstate.init_input->multi_file_input = lstate.file_input;
 }
 
-void ArrowFileScan::OpenBlockReader(ArrowFileLocalState &lstate, bool read_columns) {
+void ArrowFileScan::OpenBlockReader(ClientContext &context, ArrowFileLocalState &lstate, bool read_columns) {
 	lstate.table_function_input.reset();
 	lstate.local_arrow_local_state.reset();
 	lstate.local_arrow_global_state.reset();
 	lstate.block_scan_id = 0;
 	lstate.block_reader = factory->OpenReader();
 	LoadIndex(*lstate.block_reader);
-	InitializeScanData(lstate, make_shared_ptr<BlockScanFactory>(*this, lstate));
+	InitializeScanData(context, lstate, make_shared_ptr<BlockScanFactory>(*this, lstate));
 	if (read_columns) {
 		vector<idx_t> projection;
 		for (const auto column_id : lstate.init_input->column_ids) {
@@ -373,6 +376,7 @@ void ArrowFileScan::StartScan(ClientContext &context, ArrowFileLocalState &lstat
 	lstate.table_function_input =
 	    make_uniq<TableFunctionInput>(lstate.local_arrow_function_data.get(), lstate.local_arrow_local_state.get(),
 	                                  lstate.local_arrow_global_state.get());
+	lstate.table_function_input->filter_order = lstate.scan_filter_order;
 }
 
 void ArrowFileScan::PrepareScan(ClientContext &context, GlobalTableFunctionState &gstate_p,
@@ -387,7 +391,7 @@ void ArrowFileScan::PrepareScan(ClientContext &context, GlobalTableFunctionState
 	const bool count_only = column_indexes.empty() && count_without_bodies;
 	if (StreamClaims()) {
 		if (lstate.block_scan_id != scan_id) {
-			OpenBlockReader(lstate, !count_only);
+			OpenBlockReader(context, lstate, !count_only);
 		}
 		lstate.block_reader->SetMessages(std::move(lstate.stream_messages));
 		if (count_only) {
@@ -406,12 +410,12 @@ void ArrowFileScan::PrepareScan(ClientContext &context, GlobalTableFunctionState
 			lstate.count_reader = lstate.count_owned_reader.get();
 			return;
 		}
-		InitializeScanData(lstate, factory);
+		InitializeScanData(context, lstate, factory);
 		return;
 	}
 	// A state keeps its reader for the next claim of the same file
 	if (lstate.block_scan_id != scan_id) {
-		OpenBlockReader(lstate, !count_only);
+		OpenBlockReader(context, lstate, !count_only);
 	}
 	const auto &claim = claims[lstate.claim_index];
 	const auto end = count_only && claim.part != 0 ? claim.begin : claim.end;
@@ -521,12 +525,13 @@ void ArrowFileScan::PrepareLookup(ClientContext &context, ArrowFileLocalState &l
 		lstate.local_arrow_local_state.reset();
 		lstate.local_arrow_global_state.reset();
 		lstate.block_reader.reset();
-		InitializeScanData(lstate, factory);
+		InitializeScanData(context, lstate, factory);
 		lstate.block_scan_id = scan_id;
 	} else {
-		OpenBlockReader(lstate, true);
+		OpenBlockReader(context, lstate, true);
 	}
 	lstate.local_arrow_local_state = ArrowTableFunction::ArrowScanCreateLocalState(context, *lstate.init_input);
+	lstate.local_arrow_local_state->Cast<ArrowScanLocalState>().scan_filters.UseOrder(lstate.scan_filter_order);
 	lstate.lookup_rows.Initialize(STANDARD_VECTOR_SIZE);
 	lstate.lookup_chunk.Destroy();
 	lstate.lookup_chunk.Initialize(context, chunk.GetTypes());

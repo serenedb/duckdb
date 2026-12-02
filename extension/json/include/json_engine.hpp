@@ -56,6 +56,7 @@ struct JsonScanColumns {
 	vector<JSONFeatureColumn> feature_columns;
 	idx_t file_row_number = DConstants::INVALID_INDEX;
 	vector<JsonScanFilter> filters;
+	optional_ptr<const TableFilterSet> filter_set;
 	JSONTransformOptions transform_options;
 };
 
@@ -117,6 +118,9 @@ private:
 class JsonScan {
 public:
 	explicit JsonScan(JsonScanGlobal &global);
+	void UseFilterOrder(optional_ptr<AdaptiveFilter> order) {
+		pushed_filters.UseOrder(order);
+	}
 	~JsonScan();
 
 	bool Claim();

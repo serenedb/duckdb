@@ -677,9 +677,7 @@ JsonScan::JsonScan(JsonScanGlobal &global_p)
       transform_options(global_p.columns.transform_options), direct_memory(BufferAllocator::Get(global_p.context)),
       decoder(global_p.nodes, transform_options, parser, writer) {
 	transform_options.parameters.context = &global.context;
-	for (auto &filter : global.columns.filters) {
-		pushed_filters.Add(global.context, filter.filter.get(), filter.output_column);
-	}
+	pushed_filters.Initialize(global.context, global.columns.filter_set);
 	if (global.direct) {
 		direct_parser.set_allocator(&direct_memory.callbacks);
 		walk_parser.set_allocator(&direct_memory.callbacks);

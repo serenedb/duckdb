@@ -559,6 +559,7 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 				return;
 			}
 		}
+		lstate.scan->UseFilterOrder(input.filter_order);
 		const bool file_done = lstate.scan->Scan(output);
 		if (output.size() != 0) {
 			return;
@@ -612,6 +613,7 @@ static void ReadSingleCSVFileLookup(ClientContext &context, TableFunctionInput &
 	if (!lstate.scan) {
 		lstate.scan = make_uniq<CsvScan>(*gstate.scan);
 	}
+	lstate.scan->UseFilterOrder(input.filter_order);
 	lstate.scan->Lookup(input.pk_lookups, input.pk_survivors, output);
 }
 

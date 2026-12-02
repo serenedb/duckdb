@@ -311,6 +311,7 @@ static void LoadClaimedRowGroup(ClientContext &context, ReadSingleParquetFileGlo
 static bool ReadSingleParquetFileClaimBatch(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	// our caller hands out the row groups, so we must not claim the next one ourselves
 	lstate.claimed_externally = true;
 	return ClaimNextRowGroup(context, gstate, lstate);
@@ -331,6 +332,7 @@ static bool ReadSingleParquetFileSupportsReadAhead(optional_ptr<const FunctionDa
 static AsyncResult ReadSingleParquetFileScheduleIO(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	if (!lstate.has_row_group) {
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
@@ -346,6 +348,7 @@ static void ReadSingleParquetFileFinishBatch(ClientContext &context, TableFuncti
 static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	auto &scanned = gstate.CanRemoveFilterColumns() ? lstate.all_columns : output;
 
 	bool resuming_blocked_scan = false;
@@ -401,6 +404,7 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 static void ReadSingleParquetFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	auto &reader = *gstate.reader;
 	if (!lstate.lookup) {
 		vector<idx_t> output_to_scan_col(output.ColumnCount());

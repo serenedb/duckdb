@@ -48,6 +48,8 @@ public:
 	unique_ptr<ArrowScanFunctionData> local_arrow_function_data;
 	unique_ptr<TableFunctionInitInput> init_input;
 	TableFunctionFileInitInput file_input;
+	MultiFileAdaptiveFilterCache filter_order;
+	optional_ptr<AdaptiveFilter> scan_filter_order;
 	unique_ptr<GlobalTableFunctionState> local_arrow_global_state;
 	unique_ptr<LocalTableFunctionState> local_arrow_local_state;
 	unique_ptr<TableFunctionInput> table_function_input;

@@ -774,17 +774,21 @@ AvroReaderGlobal::AvroReaderGlobal(ClientContext &context_p, shared_ptr<AvroSour
 		fields.push_back(AvroField {AvroNode::Plan(root)});
 	}
 	vector<bool> filtered;
-	for (auto &filter : columns.filters) {
-		if (filter.output_column >= filtered.size()) {
-			filtered.resize(filter.output_column + 1, false);
+	const bool has_filters = columns.filters && columns.filters->FilterCount() > 0;
+	if (columns.filters) {
+		for (auto &entry : *columns.filters) {
+			const auto column = entry.GetIndex().GetIndex();
+			if (column >= filtered.size()) {
+				filtered.resize(column + 1, false);
+			}
+			filtered[column] = true;
 		}
-		filtered[filter.output_column] = true;
 	}
 	for (auto &read : columns.reads) {
 		auto &field = fields[read.file_column];
 		field.output = read.output_column;
 		const bool filter = read.output_column < filtered.size() && filtered[read.output_column];
-		if (!columns.filters.empty() && !filter) {
+		if (has_filters && !filter) {
 			field.role = AvroFieldRole::DEFER;
 			field.deferred = deferred++;
 		} else {
@@ -846,9 +850,7 @@ idx_t AvroReaderGlobal::MaxThreads() const {
 AvroReader::AvroReader(AvroReaderGlobal &global_p)
     : global(global_p), header(global_p.source->header), window(*global_p.ranges),
       decompressor(BufferAllocator::Get(global_p.context)) {
-	for (auto &filter : global.columns.filters) {
-		pushed_filters.Add(global.context, filter.filter.get(), filter.output_column);
-	}
+	pushed_filters.Initialize(global.context, global.columns.filters);
 	positions.resize(global.deferred * STANDARD_VECTOR_SIZE);
 	targets.resize(global.fields.size());
 }
@@ -1254,7 +1256,7 @@ idx_t AvroReader::Complete(DataChunk &output, idx_t rows) {
 	}
 	output.SetChildCardinality(rows);
 	idx_t count = rows;
-	if (!global.columns.filters.empty()) {
+	if (!pushed_filters.Empty()) {
 		count = ApplyFilters(output, rows, false);
 		if (count == 0) {
 			return 0;
@@ -1455,7 +1457,7 @@ idx_t AvroReader::Lookup(std::span<const int64_t> rows, std::span<idx_t> survivo
 		}
 	}
 	output.SetChildCardinality(found);
-	if (!global.columns.filters.empty() && found != 0) {
+	if (!pushed_filters.Empty() && found != 0) {
 		const idx_t approved = ApplyFilters(output, found, true);
 		for (idx_t r = 0; r < approved && approved != found; r++) {
 			survivors[r] = survivors[pushed_filters.Rows().get_index(r)];
