@@ -327,10 +327,10 @@ void LookupRowGroup(ClientContext &context, ParquetReader &reader, ParquetReadGl
 		}
 		scan_state.lookup_rows = std::span<const sel_t>(cursor.selection.data(), selected);
 		cursor.scan_chunk.Reset();
-		auto result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk);
+		auto result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk, nullptr);
 		while (result.GetResultType() == AsyncResultType::BLOCKED) {
 			result.ExecuteTasksSynchronously();
-			result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk);
+			result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk, nullptr);
 		}
 		scan_state.lookup_rows = {};
 		const auto first = w;
@@ -785,7 +785,8 @@ void ParquetReader::FinishFile(ClientContext &context, GlobalTableFunctionState 
 }
 
 AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate_p,
-                                LocalTableFunctionState &local_state_p, DataChunk &chunk) {
+                                LocalTableFunctionState &local_state_p, DataChunk &chunk,
+                                optional_ptr<const InterruptState>) {
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 	{
 		AsyncResult test_result;

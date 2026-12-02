@@ -157,6 +157,7 @@ public:
 	void UseFilterOrder(optional_ptr<AdaptiveFilter> order) {
 		pushed_filters.UseOrder(order);
 	}
+	bool Park(TableFunctionInput &input);
 	~AvroReader();
 
 	bool Claim();

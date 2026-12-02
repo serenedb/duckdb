@@ -283,7 +283,7 @@ public:
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
-	                 DataChunk &chunk) override;
+	                 DataChunk &chunk, optional_ptr<const InterruptState> interrupt_state) override;
 	void Lookup(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
 	            std::span<const int64_t> rows, std::span<idx_t> survivors, DataChunk &chunk) override;
 	double GetProgressInFile(ClientContext &context) override;

@@ -572,6 +572,9 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 				return;
 			}
 		}
+		if (lstate.scan->Park(input)) {
+			return;
+		}
 		lstate.scan->UseFilterOrder(input.filter_order);
 		const bool file_done = lstate.scan->Scan(output);
 		if (output.size() != 0) {

@@ -861,6 +861,10 @@ AvroReader::~AvroReader() {
 	}
 }
 
+bool AvroReader::Park(TableFunctionInput &input) {
+	return claimed && !loaded && global.ranges->Intake() && global.ranges->Park(range, input);
+}
+
 bool AvroReader::Claim() {
 	claimed = false;
 	if (!global.Claim(range)) {

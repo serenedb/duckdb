@@ -692,6 +692,10 @@ JsonScan::~JsonScan() {
 	}
 }
 
+bool JsonScan::Park(TableFunctionInput &input) {
+	return claimed && !loaded && global.ranges->Intake() && global.ranges->Park(unit, input);
+}
+
 bool JsonScan::Claim() {
 	claimed = false;
 	done = false;

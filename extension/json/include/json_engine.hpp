@@ -121,6 +121,7 @@ public:
 	void UseFilterOrder(optional_ptr<AdaptiveFilter> order) {
 		pushed_filters.UseOrder(order);
 	}
+	bool Park(TableFunctionInput &input);
 	~JsonScan();
 
 	bool Claim();

@@ -141,6 +141,9 @@ void ReadSingleAvroFileFinishBatch(ClientContext &context, TableFunctionInput &i
 
 void ReadSingleAvroFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &scan = input.local_state->Cast<ReadSingleAvroFileLocalState>().scan;
+	if (scan.Park(input)) {
+		return;
+	}
 	scan.UseFilterOrder(input.filter_order);
 	scan.Scan(output);
 }
