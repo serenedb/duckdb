@@ -7,12 +7,15 @@ StandardAssignment <- SetVariableOrSetting SetAssignment
 SetVariableOrSetting <- SetVariable / SetSetting
 SetTimeZone <- 'TIME' 'ZONE' ZoneValue
 
-ZoneValue <- ZoneIntervalWithPrecision / ZoneIntervalWithInterval / ZoneLocal / ZoneDefault / ZoneStringLiteral / ZoneIdentifier / NumberLiteral
+ZoneValue <- ZoneIntervalWithPrecision / ZoneIntervalWithInterval / ZoneLocal / ZoneDefault / ZoneStringLiteral / ZoneIdentifier / ZoneNumber
+ZoneNumber <- ZoneSign? NumberLiteral
+ZoneSign <- '+' / '-'
 ZoneLocal <- 'LOCAL'
 ZoneDefault <- 'DEFAULT'
 ZoneStringLiteral <- StringLiteral
 ZoneIdentifier <- Identifier
-ZoneIntervalWithInterval <- 'INTERVAL' StringLiteral Interval?
+ZoneIntervalWithInterval <- 'INTERVAL' StringLiteral ZoneIntervalField?
+ZoneIntervalField <- IntervalToIntervalAsType / Interval
 ZoneIntervalWithPrecision <- 'INTERVAL' Parens(NumberLiteral) StringLiteral
 
 SetSetting <- SettingScope? SettingName

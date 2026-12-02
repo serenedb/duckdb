@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/time_zone_names.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -19,6 +20,8 @@
 #include "include/icu-table-range.hpp"
 #include "include/icu-timebucket.hpp"
 #include "include/icu-timezone.hpp"
+#include "include/icu-zone-transitions.hpp"
+#include "duckdb/optimizer/rule/monotone_predicate.hpp"
 #include "include/icu_extension.hpp"
 #include "icu-helpers.hpp"
 #include "collation_collator.hpp"
@@ -243,6 +246,18 @@ unique_ptr<TimeZone> GetNormalizedTimeZone(string &tz_str) {
 		return tz;
 	}
 
+	if (!tz_str.empty() && (tz_str[0] == '+' || tz_str[0] == '-')) {
+		string mapped = tz_str[0] == '+' ? "GMT-" : "GMT+";
+		mapped.append(tz_str.substr(1));
+		tz = GetKnownTimeZone(mapped);
+		if (tz) {
+			if (resolved) {
+				*resolved = std::move(mapped);
+			}
+			return tz;
+		}
+	}
+
 	//	Map UTC±NN00 to Etc/UTC±N
 	do {
 		if (tz_str.size() <= 4) {
@@ -339,6 +354,11 @@ unique_ptr<TimeZone> GetTimeZoneInternal(string &tz_str, vector<string> &candida
 	return nullptr;
 }
 
+unique_ptr<TimeZone> ICUHelpers::TryGetTimeZone(string &tz_str) {
+	vector<string> candidates;
+	return GetTimeZoneInternal(tz_str, candidates);
+}
+
 unique_ptr<TimeZone> ICUHelpers::GetTimeZone(string &tz_str, string *error_message) {
 	vector<string> candidates;
 	auto tz = GetTimeZoneInternal(tz_str, candidates);
@@ -354,6 +374,24 @@ unique_ptr<TimeZone> ICUHelpers::GetTimeZone(string &tz_str, string *error_messa
 		return nullptr;
 	}
 	throw NotImplementedException("Unknown TimeZone '%s'!\n%s", tz_str, candidate_str);
+}
+
+static unique_ptr<TimeZone> TryGetAbbreviationTimeZone(const TimeZoneAbbreviation &abbreviation) {
+	if (!abbreviation.zone.empty()) {
+		return TimeZone::TryCreate(abbreviation.zone);
+	}
+	const auto magnitude = abbreviation.utc_offset < 0 ? -abbreviation.utc_offset : abbreviation.utc_offset;
+	return TimeZone::TryCreate(StringUtil::Format("GMT%s%02d:%02d:%02d", abbreviation.utc_offset < 0 ? "-" : "+",
+	                                              magnitude / 3600, magnitude / 60 % 60, magnitude % 60));
+}
+
+unique_ptr<TimeZone> ICUHelpers::GetInputTimeZone(string &tz_str, string *error_message) {
+	if (const auto abbreviation = TimeZoneNames::FindAbbreviation(tz_str)) {
+		if (auto tz = TryGetAbbreviationTimeZone(*abbreviation)) {
+			return tz;
+		}
+	}
+	return GetTimeZone(tz_str, error_message);
 }
 
 static void SetICUTimeZone(ClientContext &context, SetScope scope, Value &parameter) {
@@ -416,6 +454,21 @@ static void SetICUCalendar(ClientContext &context, SetScope scope, Value &parame
 	throw NotImplementedException("Unknown Calendar '%s'!\n%s", name, candidate_str);
 }
 
+static bool IsTimeZoneName(std::string_view name) {
+	thread_local string known;
+	if (name == known) {
+		return true;
+	}
+	if (TimeZoneNames::FindAbbreviation(name)) {
+		return true;
+	}
+	if (!ICUHelpers::TryGetTimeZone(name)) {
+		return false;
+	}
+	known = name;
+	return true;
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	// iterate over all the collations
 	for (auto &collation : collation::Collator::GetCollations()) {
@@ -462,6 +515,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterICUStrptimeFunctions(loader);
 	RegisterICUTimeBucketFunctions(loader);
 	RegisterICUTimeZoneFunctions(loader);
+	MonotonePredicateRule::zone_transitions = ICUZoneTransitions::Collect;
+	TimeZoneNames::known = IsTimeZoneName;
 
 	// Calendars
 	config.AddExtensionOption("Calendar", "The current calendar", LogicalType::VARCHAR, Value("gregorian"),

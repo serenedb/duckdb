@@ -448,6 +448,7 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 			target_validity.SetInvalid(i);
 			if (success && options.strict_cast) {
 				options.object_index = i;
+				options.error_message = std::move(error_message);
 				success = false;
 			}
 		}

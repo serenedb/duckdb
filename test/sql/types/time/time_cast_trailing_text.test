@@ -1,5 +1,5 @@
 # name: test/sql/types/time/time_cast_trailing_text.test
-# description: A VARCHAR to TIME, TIME_NS or TIMETZ cast rejects text after the time and its offset
+# description: A VARCHAR to TIME, TIME_NS or TIMETZ cast rejects text after the time and its offset, except a zone name after a TIME or TIME_NS
 # group: [time]
 
 statement error
@@ -60,7 +60,7 @@ SELECT s, TRY_CAST(s AS TIME), TRY_CAST(s AS TIME_NS), TRY_CAST(s AS TIMETZ) FRO
 	(12, '12:00:00 12:00:00')
 ) v(i, s) ORDER BY i
 ----
-12:00:00 xyz	NULL	NULL	NULL
+12:00:00 xyz	12:00:00	12:00:00	NULL
 12:00:00a	NULL	NULL	NULL
 12:00:00.5xyz	NULL	NULL	NULL
 12:00:00.x	NULL	NULL	NULL
@@ -117,8 +117,6 @@ SELECT s, TRY_CAST(s AS TIME), TRY_CAST(s AS TIME_NS), TRY_CAST(s AS TIMETZ) FRO
 11/11/11	00:00:00	00:00:00	00:00:00+00
 2024-01-01 12:00:00	12:00:00	12:00:00	12:00:00+00
 
-# a TIME reads the offset a TIMETZ reads and drops it, as the TIMESTAMP cast does; a zone name or an offset the
-# TIMETZ cast rejects is rejected
 query IIII
 SELECT s, TRY_CAST(s AS TIME), TRY_CAST(s AS TIME_NS), TRY_CAST(s AS TIMETZ) FROM (VALUES
 	(1, '12:00:00+05:30'),
@@ -152,11 +150,11 @@ SELECT s, TRY_CAST(s AS TIME), TRY_CAST(s AS TIME_NS), TRY_CAST(s AS TIMETZ) FRO
 12:00:00.123456789+05:30	12:00:00.123456	12:00:00.123456789	12:00:00.123456+05:30
 12:00:00+16:00	NULL	NULL	NULL
 12:00:00+5	12:00:00	12:00:00	12:00:00+05
-12:00:00z	NULL	NULL	NULL
+12:00:00z	12:00:00	12:00:00	12:00:00+00
 12:00:00ZZ	NULL	NULL	NULL
 12:00:00Z+01	NULL	NULL	NULL
-12:00:00 UTC	NULL	NULL	NULL
-12:00:00 Europe/Amsterdam	NULL	NULL	NULL
+12:00:00 UTC	12:00:00	12:00:00	NULL
+12:00:00 Europe/Amsterdam	12:00:00	12:00:00	NULL
 
 # a text that does not start with a time is read as a date and time, with the suffix rule of the TIMESTAMP cast
 query IIII
@@ -183,7 +181,7 @@ SELECT i, TRY_CAST(s AS TIME), TRY_CAST(s AS TIMETZ) FROM times ORDER BY i
 2	NULL	NULL
 3	NULL	NULL
 4	13:30:00	13:30:00+01
-5	NULL	NULL
+5	14:00:00	NULL
 
 statement error
 SELECT CAST(s AS TIME) FROM times
@@ -208,6 +206,7 @@ SELECT t FROM read_csv('{TEST_DIR}/trailing_time.csv', columns = {'t': 'TIME'}, 
 12:00:00
 NULL
 13:30:00
+14:00:00
 
 statement ok
 SELECT * FROM read_csv('{TEST_DIR}/trailing_time.csv', columns = {'t': 'TIME'}, header = true, store_rejects = true)
@@ -216,7 +215,6 @@ query III
 SELECT line, column_name, error_type FROM reject_errors ORDER BY line
 ----
 4	t	CAST
-6	t	CAST
 
 # the sniffer does not read the column as TIME
 query I
