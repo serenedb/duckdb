@@ -12,6 +12,7 @@ add_library_unity(
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
+  test_civil_date.cpp
   test_copy_fields.cpp
   test_copy_from.cpp
   test_csv_encoder.cpp
