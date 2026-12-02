@@ -13,22 +13,26 @@ void RowOperations::InitializeStates(TupleDataLayout &layout, Vector &addresses,
 	if (count == 0) {
 		return;
 	}
-	auto pointers = FlatVector::GetData<data_ptr_t>(addresses);
-	auto &offsets = layout.GetOffsets();
+	const auto pointers = FlatVector::GetData<data_ptr_t>(addresses);
+	const auto &offsets = layout.GetOffsets();
 	auto aggr_idx = layout.ColumnCount();
-
+	data_ptr_t states[STANDARD_VECTOR_SIZE];
 	for (const auto &aggr : layout.GetAggregates()) {
 		AggregateStateInput state_input(aggr.function, aggr.GetFunctionData());
-		if (sel.IsSet()) {
-			for (idx_t i = 0; i < count; ++i) {
-				data_ptr_t state_ptr = pointers[sel.get_index_unsafe(i)] + offsets[aggr_idx];
-				aggr.function.GetStateInitCallback()(state_input, &state_ptr, 1);
+		const auto initialize = aggr.function.GetStateInitCallback();
+		const auto offset = offsets[aggr_idx];
+		for (idx_t begin = 0; begin < count; begin += STANDARD_VECTOR_SIZE) {
+			const auto batch = MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - begin);
+			if (sel.IsSet()) {
+				for (idx_t i = 0; i < batch; ++i) {
+					states[i] = pointers[sel.get_index_unsafe(begin + i)] + offset;
+				}
+			} else {
+				for (idx_t i = 0; i < batch; ++i) {
+					states[i] = pointers[begin + i] + offset;
+				}
 			}
-		} else {
-			for (idx_t i = 0; i < count; ++i) {
-				data_ptr_t state_ptr = pointers[i] + offsets[aggr_idx];
-				aggr.function.GetStateInitCallback()(state_input, &state_ptr, 1);
-			}
+			initialize(state_input, states, batch);
 		}
 		++aggr_idx;
 	}
