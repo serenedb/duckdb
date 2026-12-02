@@ -236,12 +236,20 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 	if (!Time::TryConvertInternal(buf, TimeFieldsEnd(buf, len), pos, time_part, false, nanos)) {
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
-			timestamp_t timestamp;
-			if (Timestamp::TryConvertTimestamp(buf, len, timestamp, true, nanos) == TimestampCastResult::SUCCESS) {
-				if (!timestamp.IsFinite()) {
+			timestamp_t local;
+			timestamp_t instant;
+			string_t zone(nullptr, 0);
+			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos) ==
+			        TimestampCastResult::SUCCESS &&
+			    Timestamp::TryConvertTimestamp(buf, len, instant, true, nanos) == TimestampCastResult::SUCCESS) {
+				if (!local.IsFinite()) {
 					return false;
 				}
-				result = dtime_tz_t(Timestamp::GetTime(timestamp), 0);
+				const auto offset = (local.value - instant.value) / Interval::MICROS_PER_SEC;
+				if (offset < dtime_tz_t::MIN_OFFSET || offset > dtime_tz_t::MAX_OFFSET) {
+					return false;
+				}
+				result = dtime_tz_t(Timestamp::GetTime(local), UnsafeNumericCast<int32_t>(offset));
 				return true;
 			}
 		}
