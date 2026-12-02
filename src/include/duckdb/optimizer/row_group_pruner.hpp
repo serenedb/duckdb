@@ -40,13 +40,13 @@ private:
 	optional_ptr<LogicalOrder> FindLogicalOrder(const LogicalLimit &logical_limit) const;
 	static optional_ptr<LogicalGet> FindLogicalGet(LogicalOperator &child, const BoundColumnRefExpression &key,
 	                                               ColumnIndex &column_index);
-	// row_limit, row_offset, primary_order, logical_get, logical_limit, has_secondary_order
+	// row_limit, row_offset, primary_order, logical_get, logical_limit, has_secondary_order, push_limit
 	unique_ptr<RowGroupOrderOptions> CreateRowGroupReordererOptions(optional_idx row_limit, optional_idx row_offset,
 	                                                                const BoundOrderByNode &primary_order,
 	                                                                const LogicalGet &logical_get,
 	                                                                const StorageIndex &storage_index,
 	                                                                LogicalLimit &logical_limit,
-	                                                                bool has_secondary_order) const;
+	                                                                bool has_secondary_order, bool push_limit) const;
 };
 
 } // namespace duckdb

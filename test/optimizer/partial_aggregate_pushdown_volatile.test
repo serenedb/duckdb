@@ -1,0 +1,42 @@
+# name: test/optimizer/partial_aggregate_pushdown_volatile.test
+# description: An aggregate with a volatile argument stays above the join, so the argument is evaluated once per joined row
+# group: [optimizer]
+
+statement ok
+CREATE TABLE fact AS SELECT i % 1000 AS dim_key, (i * 17) % 100 AS measure FROM range(100000) _(i);
+
+statement ok
+CREATE TABLE dim AS SELECT i % 1000 AS dim_key, i % 7 AS d_a, i % 11 AS d_b FROM range(2000) _(i);
+
+statement ok
+ANALYZE;
+
+query II
+EXPLAIN SELECT d_a, d_b, sum(measure) FROM fact JOIN dim USING (dim_key) GROUP BY d_a, d_b
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+query II
+EXPLAIN SELECT d_a, d_b, sum(measure + random()) FROM fact JOIN dim USING (dim_key) GROUP BY d_a, d_b
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+query II
+EXPLAIN SELECT d_a, d_b, sum(measure + random()) FROM fact LEFT JOIN dim USING (dim_key) GROUP BY d_a, d_b
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+statement ok
+CREATE SEQUENCE s;
+
+query I
+SELECT count(*) FROM (
+  SELECT d_a, d_b, sum(measure + nextval('s')) FROM fact LEFT JOIN dim USING (dim_key) GROUP BY d_a, d_b
+)
+----
+77
+
+query I
+SELECT currval('s')
+----
+200000

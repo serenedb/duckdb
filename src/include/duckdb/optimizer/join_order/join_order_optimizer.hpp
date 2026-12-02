@@ -33,8 +33,9 @@ public:
 	//! Perform join reordering inside a plan
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> plan, optional_ptr<RelationStats> stats = nullptr);
 	//! Materialized CTE statistics and borrowed definitions visible to this join-order scope.
-	void AddMaterializedCTEStats(TableIndex index, RelationStats &&stats,
+	bool AddMaterializedCTEStats(TableIndex index, RelationStats &&stats,
 	                             optional_ptr<LogicalOperator> definition = nullptr);
+	void RemoveMaterializedCTEStats(TableIndex index);
 	RelationStats GetMaterializedCTEStats(TableIndex index);
 	optional_ptr<LogicalOperator> GetMaterializedCTEDefinition(TableIndex index) const;
 	//! Adds/gets delim scan stats
@@ -53,8 +54,15 @@ private:
 		optional_ptr<LogicalOperator> definition;
 	};
 
-private:
+	struct CTEScopes {
+		unordered_map<TableIndex, MaterializedCTEStats> materialized_cte_stats;
+		unordered_set<TableIndex> recursive_cte_indexes;
+	};
+
+	JoinOrderOptimizer(ClientContext &context, shared_ptr<CTEScopes> cte_scopes);
+
 	ClientContext &context;
+	shared_ptr<CTEScopes> cte_scopes;
 
 	//! manages the query graph, relations, and edges between relations
 	QueryGraphManager query_graph_manager;
@@ -69,14 +77,13 @@ private:
 
 	unordered_set<std::string> join_nodes_in_full_plan;
 
-	unordered_map<TableIndex, MaterializedCTEStats> materialized_cte_stats;
 	//! Stats of Delim Scans of the Delim Join that is currently being optimized
 	optional_ptr<RelationStats> delim_scan_stats;
 	idx_t depth;
 	shared_ptr<const JoinOrderSourceStats> source_stats;
 
 public:
-	unordered_set<TableIndex> recursive_cte_indexes;
+	unordered_set<TableIndex> &recursive_cte_indexes;
 };
 
 } // namespace duckdb

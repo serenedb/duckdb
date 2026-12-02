@@ -36,11 +36,14 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
                                                             bool is_root) {
 	auto &conjunction = bindings[0].get().Cast<BoundConjunctionExpression>();
 	auto &constant_expr = bindings[1].get();
+	if (conjunction.GetRewriteGuard() == RewriteGuard::FIXED_CHILDREN) {
+		return nullptr;
+	}
 	// the constant_expr is a scalar expression that we have to fold
 	// use an ExpressionExecutor to execute the expression
 	D_ASSERT(constant_expr.IsFoldable());
 	Value constant_value;
-	if (!ExpressionExecutor::TryEvaluateScalar(GetContext(), constant_expr, constant_value)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(GetContext(), constant_expr, constant_value)) {
 		return nullptr;
 	}
 	constant_value = constant_value.CastAs(GetContext(), LogicalType::BOOLEAN);
@@ -60,14 +63,21 @@ unique_ptr<Expression> ConjunctionSimplificationRule::Apply(LogicalOperator &op,
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 		} else {
 			// TRUE in AND, remove the expression from the set
+			changes_made = true;
 			return RemoveExpression(conjunction, constant_expr);
 		}
 	} else {
 		D_ASSERT(conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_OR);
 		if (!BooleanValue::Get(constant_value)) {
 			// FALSE in OR, remove the expression from the set
+			changes_made = true;
 			return RemoveExpression(conjunction, constant_expr);
 		} else {
+			for (auto &child : conjunction.GetChildren()) {
+				if (child.get() != &constant_expr && child->IsScored()) {
+					return nullptr;
+				}
+			}
 			// TRUE in OR, result of expression is true
 			return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 		}

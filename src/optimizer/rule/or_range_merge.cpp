@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/rule/or_range_merge.hpp"
 
+#include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -32,8 +33,6 @@ struct RangePredicate {
 	reference<Expression> input;
 	RangeBound lower;
 	RangeBound upper;
-	//! Whether the predicate has been assigned to a group of predicates on the same input
-	bool grouped = false;
 };
 
 //! Types whose constants compare the same way through Value as through the comparison operators
@@ -298,6 +297,9 @@ OrRangeMergeRule::OrRangeMergeRule(ExpressionRewriter &rewriter) : Rule(rewriter
 unique_ptr<Expression> OrRangeMergeRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                bool &changes_made, bool is_root) {
 	auto &disjunction = bindings[0].get().Cast<BoundConjunctionExpression>();
+	if (disjunction.GetRewriteGuard() == RewriteGuard::FIXED_CHILDREN) {
+		return nullptr;
+	}
 	auto &children = disjunction.GetChildrenMutable();
 
 	// collect the children that are ranges with constant bounds
@@ -319,22 +321,22 @@ unique_ptr<Expression> OrRangeMergeRule::Apply(LogicalOperator &op, vector<refer
 		return nullptr;
 	}
 
+	expression_map_t<idx_t> group_of_input;
+	vector<vector<idx_t>> groups;
+	for (idx_t range_idx = 0; range_idx < ranges.size(); range_idx++) {
+		auto entry = group_of_input.emplace(ranges[range_idx].input.get(), groups.size());
+		if (entry.second) {
+			groups.emplace_back();
+		}
+		groups[entry.first->second].push_back(range_idx);
+	}
+
 	// merge the ranges on the same input: sorted by lower bound, every range that connects to the running range
 	// extends it; the merged range replaces the first of its members, the other members are dropped
 	vector<unique_ptr<Expression>> replacements(children.size());
 	vector<bool> dropped(children.size(), false);
 	bool merged_any = false;
-	for (idx_t i = 0; i < ranges.size(); i++) {
-		if (ranges[i].grouped) {
-			continue;
-		}
-		vector<idx_t> group;
-		for (idx_t j = i; j < ranges.size(); j++) {
-			if (!ranges[j].grouped && ranges[j].input.get().Equals(ranges[i].input.get())) {
-				ranges[j].grouped = true;
-				group.push_back(j);
-			}
-		}
+	for (auto &group : groups) {
 		if (group.size() < 2) {
 			continue;
 		}
@@ -371,7 +373,7 @@ unique_ptr<Expression> OrRangeMergeRule::Apply(LogicalOperator &op, vector<refer
 		}
 		flush();
 	}
-	if (!merged_any) {
+	if (!merged_any || disjunction.IsScored()) {
 		return nullptr;
 	}
 

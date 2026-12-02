@@ -77,7 +77,9 @@ void JoinElimination::OptimizeJoin(unique_ptr<LogicalOperator> &op) {
 			break;
 		}
 		OptimizeJoinChild(join, 0, *left_child);
+		left_child->ReleaseReferences();
 		OptimizeJoinChild(join, 1, *right_child);
+		right_child->ReleaseReferences();
 		removed_joins += left_child->removed_joins + right_child->removed_joins;
 		if (!TryEliminateJoin(op)) {
 			return;
@@ -100,6 +102,7 @@ void JoinElimination::OptimizeJoinChild(LogicalOperator &join, idx_t child_idx, 
 	auto nested = child.CreateChildren();
 	nested->pipe_info.ignores_duplicates = child.pipe_info.ignores_duplicates;
 	OptimizeChild(join, child_idx, *nested, true);
+	nested->ReleaseReferences();
 	child.removed_joins += nested->removed_joins;
 }
 
@@ -141,6 +144,7 @@ void JoinElimination::OptimizeOperator(unique_ptr<LogicalOperator> &op_ptr, bool
 	for (idx_t child_idx = 0; child_idx < op.children.size(); child_idx++) {
 		auto child_optimizer = CreateChildren();
 		OptimizeChild(op, child_idx, *child_optimizer, false);
+		child_optimizer->ReleaseReferences();
 		removed_joins += child_optimizer->removed_joins;
 	}
 }
@@ -148,7 +152,19 @@ void JoinElimination::OptimizeOperator(unique_ptr<LogicalOperator> &op_ptr, bool
 unique_ptr<LogicalOperator> JoinElimination::Optimize(unique_ptr<LogicalOperator> op) {
 	effects = make_shared_ptr<RemovedSubtreeEffects>(*op);
 	OptimizeOperator(op, false);
+	ReleaseReferences();
 	return op;
+}
+
+void JoinElimination::ReleaseReferences() {
+	for (auto table_index : references) {
+		auto entry = referenced_tables.find(table_index);
+		D_ASSERT(entry != referenced_tables.end());
+		if (--entry->second == 0) {
+			referenced_tables.erase(entry);
+		}
+	}
+	references.clear();
 }
 
 bool JoinElimination::RemovedJoin() const {
@@ -177,7 +193,7 @@ bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op) {
 	auto inner_bindings = join.children[inner_idx]->GetColumnBindings();
 	// ensure join output columns only contains outer table columns
 	for (auto &binding : inner_bindings) {
-		if (pipe_info.ref_table_ids.find(binding.table_index) != pipe_info.ref_table_ids.end()) {
+		if (referenced_tables.find(binding.table_index) != referenced_tables.end()) {
 			return false;
 		}
 	}
@@ -209,7 +225,8 @@ bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op) {
 }
 
 unique_ptr<Expression> JoinElimination::VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) {
-	pipe_info.ref_table_ids.insert(expr.Binding().table_index);
+	referenced_tables[expr.Binding().table_index]++;
+	references.push_back(expr.Binding().table_index);
 	return nullptr;
 }
 
