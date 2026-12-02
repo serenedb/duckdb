@@ -425,7 +425,7 @@ static void ArrowToDuckDBMapVerify(const Vector &vector, idx_t count) {
 }
 
 static void VerifyUtf8(const char *data, idx_t size) {
-	if (!simdutf::validate_utf8(data, size)) {
+	if (!Utf8Proc::IsValid(data, size)) {
 		throw InvalidInputException("Invalid string encoding found in Arrow data: value \"%s\" is not valid UTF8!",
 		                            Blob::ToString(string_t(data, UnsafeNumericCast<uint32_t>(size))));
 	}

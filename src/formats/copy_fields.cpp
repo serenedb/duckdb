@@ -3,6 +3,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/formats/csv_simd.hpp"
 #include "simdutf.h"
+#include "utf8proc_wrapper.hpp"
 
 #include <bit>
 #include <cstring>
@@ -358,7 +359,7 @@ idx_t Utf8ValidPrefix(std::string_view bytes) {
 }
 
 bool CopyValidText(std::string_view bytes) {
-	return simdutf::validate_utf8(bytes.data(), bytes.size()) && !memchr(bytes.data(), '\0', bytes.size());
+	return Utf8Proc::IsValid(bytes.data(), bytes.size()) && !memchr(bytes.data(), '\0', bytes.size());
 }
 
 string CopyInvalidUtf8(std::string_view bytes) {

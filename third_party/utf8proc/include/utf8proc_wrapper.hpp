@@ -24,12 +24,30 @@ enum class UnicodeInvalidReason { BYTE_MISMATCH, INVALID_UNICODE };
 
 class Utf8Proc {
 public:
+	static constexpr size_t SHORT_ASCII_BYTES = 64;
+
 	//! Distinguishes ASCII, Valid UTF8 and Invalid UTF8 strings
-	static UnicodeType Analyze(const char *s, size_t len, UnicodeInvalidReason *invalid_reason = nullptr, size_t *invalid_pos = nullptr);
+	static UnicodeType Analyze(const char *s, size_t len, UnicodeInvalidReason *invalid_reason = nullptr,
+	                           size_t *invalid_pos = nullptr);
 	//! Performs UTF NFC normalization of string, return value needs to be free'd
-	static char* Normalize(const char* s, size_t len);
+	static char *Normalize(const char *s, size_t len);
 	//! Returns whether or not the UTF8 string is valid
 	static bool IsValid(const char *s, size_t len) {
+		if (len <= SHORT_ASCII_BYTES) {
+			uint64_t bits = 0;
+			size_t i = 0;
+			for (; i + sizeof(uint64_t) <= len; i += sizeof(uint64_t)) {
+				uint64_t word;
+				memcpy(&word, s + i, sizeof(word));
+				bits |= word;
+			}
+			for (; i < len; i++) {
+				bits |= static_cast<uint8_t>(s[i]);
+			}
+			if ((bits & 0x8080808080808080ULL) == 0) {
+				return true;
+			}
+		}
 		return simdutf::validate_utf8(s, len);
 	}
 	static size_t ValidPrefixLength(const char *s, size_t len) {
@@ -63,8 +81,8 @@ public:
 	static bool CodepointToUtf8(int cp, int &sz, char *c);
 	//! Returns the codepoint length in bytes when encoded in UTF8
 	static int CodepointLength(int cp);
-	//! Transform a UTF8 string to a codepoint; returns the codepoint and writes the length of the codepoint (in UTF8) to sz
-	//! length is the number of bytes available at c, used to reject truncated multi-byte sequences
+	//! Transform a UTF8 string to a codepoint; returns the codepoint and writes the length of the codepoint (in UTF8)
+	//! to sz length is the number of bytes available at c, used to reject truncated multi-byte sequences
 	static int32_t UTF8ToCodepoint(const char *c, int &sz, size_t length);
 	//! Returns the render width of a single character in a string
 	static size_t RenderWidth(const char *s, size_t len, size_t pos);
@@ -78,8 +96,6 @@ public:
 
 	//! Returns the number of grapheme clusters in a string
 	static size_t GraphemeCount(const char *s, size_t len);
-
-
 };
 
 struct GraphemeCluster {
@@ -123,5 +139,4 @@ public:
 	}
 };
 
-
-}
+} // namespace duckdb

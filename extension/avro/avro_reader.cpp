@@ -19,6 +19,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "simdutf.h"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -105,22 +106,8 @@ inline idx_t ReadBranch(const AvroNode &node, const char *&pos, const char *end)
 	MakeString(pos, length, end, out);
 }
 
-[[gnu::always_inline]] inline bool IsAscii(const char *data, idx_t size) {
-	uint64_t bits = 0;
-	idx_t i = 0;
-	for (; i + sizeof(uint64_t) <= size; i += sizeof(uint64_t)) {
-		uint64_t word;
-		memcpy(&word, data + i, sizeof(word));
-		bits |= word;
-	}
-	for (; i < size; i++) {
-		bits |= static_cast<uint8_t>(data[i]);
-	}
-	return (bits & 0x8080808080808080ULL) == 0;
-}
-
 [[gnu::always_inline]] inline void CheckUtf8(const char *pos, idx_t length) {
-	if (!IsAscii(pos, length) && !simdutf::validate_utf8(pos, length)) {
+	if (!Utf8Proc::IsValid(pos, length)) {
 		ThrowData("a string is not valid UTF-8");
 	}
 }

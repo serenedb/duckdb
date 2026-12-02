@@ -1,0 +1,26 @@
+# name: test/sql/copy/parquet/parquet_plain_long_strings.test
+# description: plain string pages whose length prefixes have bytes past ASCII read as they were written
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT repeat('a', 130 + i % 300) || i::VARCHAR AS s FROM range(2000) t(i)) TO '{TEMP_DIR}/plain_long_ascii.parquet' (FORMAT parquet);
+
+query IIII
+SELECT count(*), sum(length(s)), length(max(s)), right(max(s), 3) FROM '{TEMP_DIR}/plain_long_ascii.parquet'
+----
+2000	555890	432	899
+
+statement ok
+COPY (SELECT repeat(CASE WHEN i % 7 = 0 THEN 'é' ELSE 'a' END, 130 + i % 300) || i::VARCHAR AS s FROM range(2000) t(i)) TO '{TEMP_DIR}/plain_long_utf8.parquet' (FORMAT parquet);
+
+query II
+SELECT count(*), sum(length(s)) FROM '{TEMP_DIR}/plain_long_utf8.parquet'
+----
+2000	555890
+
+query I
+SELECT count(*) FROM '{TEMP_DIR}/plain_long_utf8.parquet' WHERE s LIKE 'é%'
+----
+286
