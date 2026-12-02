@@ -177,7 +177,7 @@ public:
 		return true;
 	}
 
-	static bool CapturesErrors(const Expression &expr);
+	static bool CapturesErrors(const Expression &expr, bool lazy_arguments = false);
 
 private:
 	static bool IsComputed(const Expression &expr);

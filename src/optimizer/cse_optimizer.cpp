@@ -4,6 +4,7 @@
 
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -141,6 +142,10 @@ void CommonSubExpressionOptimizer::CountExpressions(Expression &expr, CSEReplace
 	const auto expression_type = expr.GetExpressionType();
 	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
 		state.inside_try = true;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().Function().GetLazyArguments()) {
+		state.short_circuited = true;
 	}
 	if (ShortCircuits(expr)) {
 		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {

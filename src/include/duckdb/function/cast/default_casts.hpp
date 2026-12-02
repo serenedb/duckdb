@@ -71,8 +71,10 @@ struct CastParameters {
 	CastParameters(CastParameters &parent, optional_ptr<BoundCastData> cast_data,
 	               optional_ptr<FunctionLocalState> local_state)
 	    : cast_data(cast_data), strict(parent.strict), error_message(parent.error_message), local_state(local_state),
-	      query_location(parent.query_location) {
+	      query_location(parent.query_location), context(parent.context) {
 	}
+
+	DUCKDB_API void InterruptCheck() const;
 
 	//! The bound cast data (if any)
 	optional_ptr<BoundCastData> cast_data;
@@ -90,6 +92,8 @@ struct CastParameters {
 	QueryLocation query_location;
 	//! In the case of a nested type, when facing a cast error, if we nullify the parent
 	bool nullify_parent = false;
+	//! The client context (if any)
+	optional_ptr<ClientContext> context;
 };
 
 struct CastLocalStateParameters {
@@ -175,6 +179,9 @@ public:
 	bool HasFunction() const {
 		return function;
 	}
+	bool UsesFunction(cast_function_t other) const {
+		return function == other;
+	}
 	bool IsNopCast() const;
 	//! Whether this is the fallback cast used when no cast exists between the types
 	//! It throws for any non-NULL value, regardless of the types involved
@@ -242,8 +249,9 @@ struct DefaultCasts {
 	//! Attaches a WideDecimalCastState to a cast whose source or target is a DECIMAL wider than 38 digits
 	DUCKDB_API static BoundCastInfo WideDecimalCast(BoundCastInfo info, const LogicalType &source,
 	                                                const LogicalType &target);
-	//! The client context of a cast with a WideDecimalCastState, null for a cast without one
-	DUCKDB_API static optional_ptr<ClientContext> WideDecimalCastContext(CastParameters &parameters);
+
+	DUCKDB_API static BoundCastInfo StringToListCast(BindCastInput &input, const LogicalType &target,
+	                                                 char array_delimiter);
 
 	DUCKDB_API static bool NopCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
 	DUCKDB_API static bool TryVectorNullCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
