@@ -32,6 +32,7 @@
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/in_memory_checkpoint.hpp"
+#include "duckdb/storage/table_storage_load.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
@@ -169,7 +170,8 @@ void StorageOptions::Initialize(Context &context, unordered_map<string, Value> &
 }
 
 StorageManager::StorageManager(AttachedDatabase &db, string path_p, AttachOptions &options)
-    : db(db), path(std::move(path_p)), read_only(options.access_mode == AccessMode::READ_ONLY), wal_size(0),
+    : defer_load(options.defer_storage_load), db(db), path(std::move(path_p)),
+      read_only(options.access_mode == AccessMode::READ_ONLY), wal_size(0),
       prefetched_file(std::move(options.prefetched)) {
 	if (path.empty()) {
 		path = IN_MEMORY_PATH;
@@ -596,6 +598,15 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 	// "wal" points to the checkpoint WAL
 	// first check if the checkpoint WAL has been written to
 	auto &fs = FileSystem::Get(db);
+	auto retired_generation = wal->GetCheckpointIteration() - 1;
+	auto needed = NeededWALGeneration();
+	RemoveRetainedWAL(needed.IsValid() ? needed.GetIndex() : retired_generation, retired_generation);
+	if (needed.IsValid() && needed.GetIndex() <= retired_generation) {
+		fs.MoveFile(wal_path, GetRetainedWALPath(retired_generation));
+		if (!retained_wal_start.IsValid()) {
+			retained_wal_start = retired_generation;
+		}
+	}
 	if (!wal->Initialized()) {
 		// the checkpoint WAL has not been written to
 		// this is the common scenario if there are no concurrent writes happening while checkpointing
@@ -603,6 +614,7 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 		fs.TryRemoveFile(wal_path);
 		ResetWALEntriesCount();
 		wal = make_uniq<WriteAheadLog>(*this, wal_path);
+		oldest_wal_generation = retained_wal_start.IsValid() ? retained_wal_start.GetIndex() : retired_generation + 1;
 		return;
 	}
 
@@ -613,14 +625,50 @@ void StorageManager::WALFinishCheckpoint(unique_lock<mutex> &) {
 	auto checkpoint_wal_path = wal->GetPath();
 	wal.reset();
 
+	if (Settings::Get<DebugCheckpointAbortSetting>(db.GetDatabase()) ==
+	    CheckpointAbort::DEBUG_ABORT_BEFORE_MOVING_CHECKPOINT_WAL) {
+		throw FatalException(
+		    "Checkpoint aborted before moving the checkpoint WAL because of PRAGMA checkpoint_abort flag");
+	}
+
 	// move the secondary WAL over the main WAL
 	fs.MoveFile(checkpoint_wal_path, wal_path);
 
 	// open what is now the main WAL again
 	wal = make_uniq<WriteAheadLog>(*this, wal_path);
 	wal->Initialize();
+	oldest_wal_generation = retained_wal_start.IsValid() ? retained_wal_start.GetIndex() : retired_generation + 1;
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Finish Checkpoint");
+}
+
+optional_idx StorageManager::NeededWALGeneration() {
+	auto extension = db.GetStorageExtension();
+	return extension ? extension->NeededWALGeneration(db) : optional_idx();
+}
+
+void StorageManager::RemoveRetainedWAL(idx_t end, idx_t chain_end) {
+	if (!retained_wal_start.IsValid()) {
+		return;
+	}
+	auto &fs = FileSystem::Get(db);
+	auto generation = retained_wal_start.GetIndex();
+	for (; generation < MinValue(end, chain_end); generation++) {
+		fs.TryRemoveFile(GetRetainedWALPath(generation));
+	}
+	retained_wal_start = generation < chain_end ? optional_idx(generation) : optional_idx();
+}
+
+void StorageManager::ReleaseRetainedWAL(unique_lock<mutex> &) {
+	auto main_generation = GetBlockManager().GetCheckpointIteration();
+	auto needed = NeededWALGeneration();
+	RemoveRetainedWAL(needed.IsValid() ? needed.GetIndex() : main_generation, main_generation);
+	oldest_wal_generation = retained_wal_start.IsValid() ? retained_wal_start.GetIndex() : main_generation;
+}
+
+void StorageManager::SetRetainedWALStart(optional_idx generation) {
+	retained_wal_start = generation;
+	oldest_wal_generation = generation.IsValid() ? generation.GetIndex() : GetBlockManager().GetCheckpointIteration();
 }
 
 unique_lock<mutex> StorageManager::GetCommitLock() {
@@ -637,6 +685,26 @@ string StorageManager::GetCheckpointWALPath() {
 
 string StorageManager::GetRecoveryWALPath() {
 	return GetWALPath(".wal.recovery");
+}
+
+string StorageManager::GetRetainedWALPath(idx_t generation) {
+	return GetWALPath(".wal.retained." + to_string(generation));
+}
+
+string StorageManager::GetWALGenerationPath(idx_t generation) {
+	if (!wal) {
+		return GetRetainedWALPath(generation);
+	}
+	auto live = wal->GetCheckpointIteration();
+	if (generation == live) {
+		return wal->GetPath();
+	}
+	// a checkpoint writes into a WAL of the next generation and only renames the one it closed when it finishes, so
+	// until then the generation it retired is still at the main path and has no retained name
+	if (generation + 1 == live && wal->GetPath() != wal_path) {
+		return wal_path;
+	}
+	return GetRetainedWALPath(generation);
 }
 
 bool StorageManager::InMemory() const {
@@ -849,14 +917,42 @@ void SingleFileStorageManager::LoadDatabase(Context &context) {
 			}
 		}
 
-		unique_ptr<MetricsTimer> timer = nullptr;
-
-		// Start timing the storage load step.
-		auto profiler = context.TryGetQueryProfiler();
-		if (profiler) {
-			timer = make_uniq<MetricsTimer>(profiler->StartTimer<MetricStorageAttachLoadStorageLatency>());
+		if (defer_load) {
+			deferred_storage = true;
+		} else {
+			LoadStorage(context);
 		}
+	}
 
+	//
+	if (row_group_size > 122880ULL && IsPriorToVersion(StorageVersion::V1_2_0, GetStorageVersion())) {
+		throw InvalidInputException("Unsupported row group size %llu - row group sizes >= 122_880 are only supported "
+		                            "with STORAGE_VERSION '1.2.0' or above.\nExplicitly specify a newer storage "
+		                            "version when creating the database to enable larger row groups",
+		                            row_group_size);
+	}
+
+	load_complete = !defer_load;
+}
+
+void SingleFileStorageManager::LoadStorage(Context &context) {
+	unique_ptr<MetricsTimer> timer = nullptr;
+
+	// Start timing the storage load step.
+	auto profiler = context.TryGetQueryProfiler();
+	if (profiler) {
+		timer = make_uniq<MetricsTimer>(profiler->StartTimer<MetricStorageAttachLoadStorageLatency>());
+	}
+
+	auto client_context = context.TryGetClientContext();
+	auto &catalog = db.GetCatalog();
+	if (catalog.UsesCatalogLog()) {
+		if (!client_context) {
+			throw InternalException("Loading the storage of a catalog-log database needs a client context");
+		}
+		table_storage_load = make_uniq<TableStorageLoad>(catalog.Cast<DuckCatalog>(), *client_context);
+	}
+	try {
 		// Load the checkpoint from storage.
 		auto checkpoint_reader = SingleFileCheckpointReader(*this);
 		checkpoint_reader.LoadFromStorage();
@@ -875,23 +971,35 @@ void SingleFileStorageManager::LoadDatabase(Context &context) {
 		wal_path = GetWALPath();
 		wal = WriteAheadLog::Replay(context, *this, wal_path);
 
-		// Timer will go out of scope here, if set.
+		if (table_storage_load) {
+			if (client_context->transaction.HasActiveTransaction()) {
+				table_storage_load->Install();
+			} else {
+				client_context->RunFunctionInTransaction([&]() { table_storage_load->Install(); });
+			}
+		}
+	} catch (...) {
+		table_storage_load.reset();
+		throw;
 	}
+	table_storage_load.reset();
+}
 
-	//
-	if (row_group_size > 122880ULL && IsPriorToVersion(StorageVersion::V1_2_0, GetStorageVersion())) {
-		throw InvalidInputException("Unsupported row group size %llu - row group sizes >= 122_880 are only supported "
-		                            "with STORAGE_VERSION '1.2.0' or above.\nExplicitly specify a newer storage "
-		                            "version when creating the database to enable larger row groups",
-		                            row_group_size);
+void StorageManager::FinishLoad(Context &context) {
+	if (!defer_load) {
+		return;
 	}
-
+	defer_load = false;
+	if (deferred_storage) {
+		deferred_storage = false;
+		LoadStorage(context);
+	}
 	load_complete = true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-enum class WALCommitState { IN_PROGRESS, FLUSHED, TRUNCATED };
+enum class WALCommitState { IN_PROGRESS, PREPARED, FLUSHED, TRUNCATED };
 
 struct OptimisticallyWrittenRowGroupData {
 	OptimisticallyWrittenRowGroupData(idx_t start, idx_t count, unique_ptr<PersistentCollectionData> row_group_data_p)
@@ -912,11 +1020,15 @@ public:
 	void RevertCommit() override;
 	// Make the commit persistent
 	idx_t FlushCommit(transaction_t commit_id, bool sync_now) override;
+	idx_t PrepareCommit(const hugeint_t &txid) override;
 
 	void AddRowGroupData(DataTable &table, idx_t start_index, idx_t count,
 	                     unique_ptr<PersistentCollectionData> row_group_data) override;
 	optional_ptr<PersistentCollectionData> GetRowGroupData(DataTable &table, idx_t start_index, idx_t &count) override;
 	bool HasRowGroupData() override;
+
+private:
+	void MarkBlocksAsCommitted(transaction_t commit_id);
 
 private:
 	StorageManager &storage;
@@ -974,6 +1086,11 @@ void SingleFileStorageCommitState::RevertCommit() {
 }
 
 idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sync_now) {
+	if (state == WALCommitState::PREPARED) {
+		state = WALCommitState::FLUSHED;
+		MarkBlocksAsCommitted(commit_id);
+		return 0;
+	}
 	if (state != WALCommitState::IN_PROGRESS) {
 		return 0;
 	}
@@ -998,6 +1115,11 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 		wal_sync_offset = wal.FlushMarker();
 	}
 	state = WALCommitState::FLUSHED;
+	MarkBlocksAsCommitted(commit_id);
+	return wal_sync_offset;
+}
+
+void SingleFileStorageCommitState::MarkBlocksAsCommitted(transaction_t commit_id) {
 	// checkpoints whose bound is past the commit include the blocks of its optimistically written row groups
 	auto &block_manager = storage.GetBlockManager();
 	for (auto &entry : optimistically_written_data) {
@@ -1009,7 +1131,15 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 			}
 		}
 	}
-	return wal_sync_offset;
+}
+
+idx_t SingleFileStorageCommitState::PrepareCommit(const hugeint_t &txid) {
+	D_ASSERT(state == WALCommitState::IN_PROGRESS);
+	state = WALCommitState::PREPARED;
+	if (wal.GetTotalWritten() == initial_written) {
+		return 0;
+	}
+	return wal.FlushMarker(&txid);
 }
 
 void SingleFileStorageCommitState::AddRowGroupData(DataTable &table, idx_t start_index, idx_t count,
@@ -1240,6 +1370,13 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 			throw IOException("Checkpoint failed for database %s. The database has been invalidated. Original "
 			                  "error: %s",
 			                  db.GetName(), error.RawMessage());
+		}
+	} else if (retained_wal_start.IsValid()) {
+		if (options.commit_lock) {
+			ReleaseRetainedWAL(*options.commit_lock);
+		} else {
+			auto commit_lock = GetCommitLock();
+			ReleaseRetainedWAL(commit_lock);
 		}
 	}
 

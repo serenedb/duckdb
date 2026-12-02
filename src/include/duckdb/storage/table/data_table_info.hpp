@@ -56,6 +56,12 @@ public:
 	const vector<Identifier> &GetSchemaPath() const;
 	Identifier GetTableName();
 	void SetTableName(Identifier name);
+	idx_t GetTableOid() const {
+		return table_oid;
+	}
+	void SetTableOid(idx_t oid) {
+		table_oid = oid;
+	}
 
 private:
 	//! The database instance of the table
@@ -68,6 +74,7 @@ private:
 	vector<Identifier> schema_path;
 	//! The name of the table
 	Identifier table;
+	atomic<idx_t> table_oid {0};
 	//! The physical list of indexes of this table
 	TableIndexList indexes;
 	//! Index storage information of the indexes created by this table

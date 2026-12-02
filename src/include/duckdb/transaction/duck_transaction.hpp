@@ -23,6 +23,7 @@ class RowVersionManager;
 class DuckTransactionManager;
 class StorageLockKey;
 class StorageCommitState;
+class TransactionLogWriter;
 struct UndoBufferProperties;
 struct WrittenRows;
 
@@ -53,6 +54,7 @@ public:
 	idx_t wal_sync_offset = 0;
 	//! The committed catalog version just before this commit published
 	idx_t catalog_version_before_commit = 0;
+	vector<shared_ptr<TransactionLogWriter>> log_writers;
 
 	atomic<idx_t> catalog_version;
 
@@ -60,6 +62,7 @@ public:
 	//! or (2) after they enter cleanup_queue.
 	//! Some (after rollback) enter cleanup_queue, but do not require Cleanup.
 	bool awaiting_cleanup;
+	idx_t active_index = 0;
 
 public:
 	static DuckTransaction &Get(ClientContext &context, AttachedDatabase &db);
@@ -79,8 +82,8 @@ public:
 	ErrorData AppendLocalStorage(ClientContext &context, AttachedDatabase &db,
 	                             unique_ptr<StorageCommitState> &commit_state) noexcept;
 	//! Writes the undo buffer to the WAL, with the commit state of AppendLocalStorage
-	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db,
-	                     unique_ptr<StorageCommitState> &commit_state) noexcept;
+	ErrorData WriteToWAL(ClientContext &context, AttachedDatabase &db, unique_ptr<StorageCommitState> &commit_state,
+	                     optional_ptr<WriteAheadLog> catalog_log = nullptr) noexcept;
 	//! Commit the current transaction with the given commit identifier. Returns an error message if the transaction
 	//! commit failed, or an empty string if the commit was successful
 	ErrorData Commit(ClientContext &context, AttachedDatabase &db, CommitInfo &commit_info,
@@ -89,12 +92,13 @@ public:
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
 
 	//! Rollback
-	ErrorData Rollback();
+	ErrorData Rollback(ClientContext &context);
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();
+	vector<unique_ptr<StorageLockKey>> LockModifiedTables();
 
 	//! Pushes the undo entry of a delete (DELETE_TUPLE) or of an update's markers (UPDATE_ROWS) in one vector
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
@@ -121,6 +125,13 @@ public:
 	bool IsCheckpointTransaction() const {
 		return is_checkpoint_transaction;
 	}
+
+	struct PreparedCommit {
+		vector<unique_ptr<StorageLockKey>> table_locks;
+		unique_lock<mutex> commit_lock;
+		unique_ptr<StorageCommitState> commit_state;
+	};
+	unique_ptr<PreparedCommit> prepared;
 
 private:
 	//! The undo buffer is used to store old versions of rows that are updated

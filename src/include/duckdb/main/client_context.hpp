@@ -430,7 +430,7 @@ private:
 	bool QueryDeadlinePassed() const;
 	//! Ends the statement that finished: releases its executor and plan and notifies every registered state, also
 	//! when one of them fails. Returns the first failure
-	ErrorData EndStatementInternal(ClientContextLock &lock, optional_ptr<ErrorData> error);
+	ErrorData EndStatementInternal(ClientContextLock &lock, bool success, optional_ptr<ErrorData> error);
 	void NotifyStatementBeginInternal(ClientContextLock &lock);
 	ErrorData EndQueryInternal(ClientContextLock &lock, bool success, bool invalidate_transaction,
 	                           optional_ptr<ErrorData> previous_error);

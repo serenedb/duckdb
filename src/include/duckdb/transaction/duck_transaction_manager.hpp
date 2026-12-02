@@ -27,6 +27,7 @@ struct DuckCleanupInfo {
 	//! All transactions in a cleanup info share the same lowest_visibility_bound.
 	VisibilityBound lowest_visibility_bound;
 	vector<unique_ptr<DuckTransaction>> transactions;
+	unique_ptr<DuckTransaction> discarded;
 
 	void Cleanup();
 	bool ScheduleCleanup() noexcept;
@@ -46,6 +47,8 @@ public:
 	Transaction &StartTransaction(Context &context, MetaTransaction &meta_transaction) override;
 	//! Commit the given transaction
 	ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) override;
+	ErrorData PrepareTransaction(ClientContext &context, Transaction &transaction, WriteAheadLog &catalog_log,
+	                             const hugeint_t &txid, vector<pair<idx_t, idx_t>> &participants);
 	//! Rollback the given transaction
 	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
 
@@ -56,6 +59,9 @@ public:
 	}
 	transaction_t GetLastCommit() const {
 		return last_commit;
+	}
+	idx_t GetLastCommittedCatalogVersion() const {
+		return last_committed_version;
 	}
 	//! Wait until every published commit is durable. Called under the commit lock, so no new commit can
 	//! enter its sync window and the wait is bounded by the syncs in flight
@@ -75,9 +81,27 @@ public:
 	//! The next start time, and the earliest of the active transactions: the same if none, 0 if a cleanup waits
 	void GetStartTimes(transaction_t &next_start, transaction_t &lowest_active_start);
 
+	//! Byte offset of the WAL entry currently being replayed (0 when not replaying).
+	idx_t GetReplayCommitOffset() const {
+		return replay_commit_offset;
+	}
+	idx_t GetReplayGeneration() const {
+		return replay_generation;
+	}
+	void SetReplayPosition(idx_t generation, idx_t offset) {
+		replay_generation = generation;
+		replay_commit_offset = offset;
+	}
+	void ResetReplayPosition() {
+		replay_generation = 0;
+		replay_commit_offset = 0;
+	}
+
 	bool IsDuckTransactionManager() override {
 		return true;
 	}
+	void RefreshStartTime(Transaction &transaction) override;
+	void AdvanceStartTime(DuckTransaction &transaction);
 
 	//! Obtains a shared lock to the checkpoint lock
 	unique_ptr<StorageLockKey> SharedCheckpointLock();
@@ -113,20 +137,22 @@ private:
 	//! transaction_lock held, immediately before RemoveTransaction, so that a failure to allocate is reported
 	//! while the transaction lists are still untouched.
 	unique_ptr<DuckCleanupInfo> CreateCleanupInfo();
+	void ReserveCleanup(DuckCleanupInfo &cleanup_info);
 	//! Remove the given transaction from the list of active transactions
 	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction,
 	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
 	//! Remove the given transaction from the list of active transactions
 	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
 	                                              unique_ptr<DuckCleanupInfo> cleanup_info) noexcept;
-	//! Recompute lowest_visibility_bound over the active transactions, leaving out `exclude`, and
-	//! return its index among them (their count when absent). Caller holds the transaction lock
-	idx_t UpdateLowestVisibilityBound(optional_ptr<DuckTransaction> exclude) noexcept;
+	void AcquireLowest(VisibilityBound bound) noexcept;
+	void ReleaseLowest(VisibilityBound bound) noexcept;
+	void RecomputeLowest() noexcept;
+	ErrorData CommitReadOnly(ClientContext &context, DuckTransaction &transaction);
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
 	//! Caller holds the transaction lock; must not allocate (see CreateCleanupInfo)
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;
 	//! Hand a cleanup to the background cleanup thread, if it has anything to do
-	void QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
+	unique_ptr<DuckCleanupInfo> QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info);
 
 	//! Whether or not we can checkpoint
 	CheckpointDecision CanCheckpoint(DuckTransaction &transaction, unique_ptr<StorageLockKey> &checkpoint_lock,
@@ -141,8 +167,16 @@ private:
 	//! The earliest start time of the active transactions, checkpoints aside. Caller holds the transaction lock
 	transaction_t LowestActiveStart();
 
-	//! Whether a commit that needed a WAL sync is still in its commit path, possibly inside SyncUpTo
-	bool HasUnsyncedCommits();
+	struct UnsyncedCommit {
+		reference<DuckTransaction> transaction;
+		optional_ptr<WriteAheadLog> wal;
+		bool store_transaction;
+		optional_ptr<atomic<bool>> retired;
+	};
+	void RetireSyncedCommits(WriteAheadLog &wal, idx_t synced_offset) noexcept;
+	void RetireSyncedCommitsInternal(WriteAheadLog &wal, idx_t synced_offset);
+	bool EraseUnsyncedCommit(DuckTransaction &transaction);
+	void LeaveSyncWindow();
 	struct DurableSnapshot {
 		//! Every commit before this bound is durable
 		VisibilityBound visibility_bound = VisibilityBound::IncludingUncommitted();
@@ -160,6 +194,7 @@ private:
 	//! The lowest bound any active transaction reads at. A version preceding it is visible to
 	//! every active transaction, so whatever it supersedes can be cleaned up or compacted
 	atomic<VisibilityBound> lowest_visibility_bound;
+	idx_t lowest_holders = 0;
 	//! Guards the dropped tables that are handed over to a checkpoint
 	mutex deferred_tables_lock;
 	//! The dropped tables that the running checkpoint frees once it has written its header
@@ -172,6 +207,9 @@ private:
 	atomic<idx_t> active_checkpoint;
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
+	//! Byte offset of the WAL entry currently being replayed (0 when not replaying)
+	atomic<idx_t> replay_commit_offset {0};
+	atomic<idx_t> replay_generation {0};
 	//! Set of currently running transactions
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions
@@ -185,15 +223,14 @@ private:
 	//! Lock necessary to start transactions only - used by FORCE CHECKPOINT to prevent new transactions from starting
 	mutex start_transaction_lock;
 
-	//! Every commit before this bound is durable; it only ever advances. A transaction stays in
-	//! active_transactions until its commit is durable, so new snapshots are bounded below commits
-	//! that are not yet durable
-	VisibilityBound durable_bound;
+	vector<UnsyncedCommit> unsynced_commits;
+	vector<pair<const DuckTransaction *, bool>> retiring;
+	atomic<int32_t> sync_window {0};
 	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync
 	std::condition_variable durability_cv;
 
 	atomic<idx_t> last_uncommitted_catalog_version = {TRANSACTION_ID_START};
-	idx_t last_committed_version = 0;
+	atomic<idx_t> last_committed_version = {0};
 
 	//! Only one cleanup can be active at any time.
 	mutex cleanup_lock;

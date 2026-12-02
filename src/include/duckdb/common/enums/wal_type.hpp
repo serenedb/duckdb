@@ -55,11 +55,18 @@ enum class WALType : uint8_t {
 
 	CREATE_TRIGGER = 30,
 	DROP_TRIGGER = 31,
+	USE_CATALOG = 208,
+	TRUNCATE_TABLE = 218,
+	ADOPT_SEGMENTS = 219,
+	DELETE_ROW_POSITIONS = 220,
+	ROW_POSITION_MAPS = 221,
 	// -----------------------------
 	// Flush
 	// -----------------------------
 	WAL_VERSION = 98,
 	CHECKPOINT = 99,
-	WAL_FLUSH = 100
+	WAL_FLUSH = 100,
+	WAL_PREPARED = 209,
+	COMMIT_PREPARED = 210
 };
 }

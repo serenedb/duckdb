@@ -18,6 +18,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/catalog/catalog.hpp"
 
 namespace duckdb {
 class AttachedDatabase;
@@ -117,13 +118,20 @@ public:
 	const vector<reference<AttachedDatabase>> &OpenedTransactions() const {
 		return all_transactions;
 	}
+	//! Refresh read visibility of all opened (writeless) transactions to the
+	//! present - statement-level snapshots for READ COMMITTED semantics.
+	void RefreshStartTime();
 	optional_ptr<AttachedDatabase> GetReferencedDatabase(const Identifier &name);
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
+	bool ReferencesDatabase(AttachedDatabase &database);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
 	void DetachDatabase(AttachedDatabase &database);
 
 private:
 	friend class SecretManager;
+
+	optional_ptr<Catalog> CatalogLogForCommit();
+	ErrorData CommitThroughCatalogLog(ClientContext &context, Catalog &catalog);
 
 	//! Lock to prevent all_transactions and transactions from getting out of sync.
 	mutex lock;

@@ -63,6 +63,23 @@ public:
 	}
 	virtual void TransactionBegin(MetaTransaction &transaction, ClientContext &context) {
 	}
+	//! Fires before `ClearTransaction()` and the underlying commit/rollback,
+	//! while the transaction is still active. Use this when the hook needs to
+	//! issue catalog/setting operations that require ActiveTransaction (e.g.
+	//! reverting SET LOCAL values for custom-impl settings like search_path).
+	virtual void TransactionPreCommit(MetaTransaction &transaction, ClientContext &context) {
+	}
+	virtual void TransactionDurable(AttachedDatabase &db, ClientContext &context) {
+	}
+	//! `commit_lock` is the held commit lock, or null where this fires without it: the prepared path takes it only
+	//! for a transaction the catalog does not own. A hook that reads the WAL needs the difference, because that lock
+	//! is what fixes which file a WAL path names, and it is not recursive.
+	virtual void TransactionPreWalWrite(AttachedDatabase &db, ClientContext &context,
+	                                    optional_ptr<unique_lock<mutex>> commit_lock) {
+	}
+	virtual void TransactionPreRollback(MetaTransaction &transaction, ClientContext &context,
+	                                    optional_ptr<ErrorData> error) {
+	}
 	virtual void TransactionCommit(MetaTransaction &transaction, ClientContext &context) {
 	}
 	virtual void TransactionRollback(MetaTransaction &transaction, ClientContext &context) {

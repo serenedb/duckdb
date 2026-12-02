@@ -13,10 +13,16 @@
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/common/enums/wal_type.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/storage/block.hpp"
 
-#include <condition_variable>
+#include <absl/functional/function_ref.h>
+
+namespace roaring::api {
+struct roaring_bitmap_s;
+typedef struct roaring_bitmap_s roaring_bitmap_t;
+} // namespace roaring::api
 
 namespace duckdb {
 
@@ -39,6 +45,37 @@ struct PersistentCollectionData;
 
 enum class WALInitState { NO_WAL, UNINITIALIZED, UNINITIALIZED_REQUIRES_TRUNCATE, INITIALIZED };
 
+struct WALRowPositionGroup {
+	uint64_t segment = 0;
+	const ::roaring::api::roaring_bitmap_t *docs = nullptr;
+};
+
+struct WALRowPositionMap {
+	uint64_t target = 0;
+	uint32_t base = 0;
+	uint32_t rank_begin = 0;
+	uint32_t rank_end = 0;
+	const ::roaring::api::roaring_bitmap_t *mask = nullptr;
+};
+
+class WALEntryBuffer {
+public:
+	WALEntryBuffer(AttachedDatabase &database, idx_t capacity);
+
+	void WriteInsert(DataChunk &chunk);
+	void WriteTruncateTable();
+	void WriteAdoptSegments(vector<string> segments);
+	void WriteDeleteRowPositions(idx_t count, absl::FunctionRef<WALRowPositionGroup(idx_t)> groups);
+	void WriteRowPositionMaps(uint64_t source, idx_t count, absl::FunctionRef<WALRowPositionMap(idx_t)> maps);
+
+private:
+	friend class WriteAheadLog;
+
+	AttachedDatabase &database;
+	MemoryStream stream;
+	idx_t entry_count = 0;
+};
+
 //! The WriteAheadLog (WAL) is a log that is used to provide durability. Prior
 //! to committing a transaction it writes the changes the transaction made to
 //! the database to the log, which can then be replayed upon startup in case the
@@ -54,6 +91,8 @@ public:
 public:
 	//! Replay and initialize the WAL, Context &is passed for metric collection purposes only!!
 	static unique_ptr<WriteAheadLog> Replay(Context &context, StorageManager &storage_manager, const string &wal_path);
+	static void ReplayCatalog(Context &context, StorageManager &storage_manager, const string &log_path,
+	                          idx_t catalog_oid);
 
 	AttachedDatabase &GetDatabase();
 	StorageManager &GetStorageManager();
@@ -91,7 +130,7 @@ public:
 	void WriteCreateTableMacro(const TableMacroCatalogEntry &entry);
 	void WriteDropTableMacro(const TableMacroCatalogEntry &entry);
 
-	void WriteCreateIndex(const IndexCatalogEntry &entry);
+	void WriteCreateIndex(const IndexCatalogEntry &entry, bool with_index_storage = true);
 	void WriteDropIndex(const IndexCatalogEntry &entry);
 
 	void WriteCreateType(const TypeCatalogEntry &entry);
@@ -101,13 +140,17 @@ public:
 	void WriteDropTrigger(const TriggerCatalogEntry &entry);
 	//! Sets the table used for subsequent insert/delete/update commands. The qualified name holds the (possibly
 	//! nested) schema path of the table followed by the table name.
-	void WriteSetTable(const QualifiedName &table);
+	void WriteSetTable(const QualifiedName &table, idx_t table_oid);
+	void WriteSetTable(const TableCatalogEntry &table);
+	void WriteUseCatalog(idx_t catalog_oid);
+	void WriteCommitPrepared(const hugeint_t &txid, const vector<pair<idx_t, idx_t>> &participants);
 
-	void WriteAlter(CatalogEntry &entry, const AlterInfo &info);
+	void WriteAlter(CatalogEntry &entry, const AlterInfo &info, bool with_index_storage = true);
 
 	void WriteInsert(DataChunk &chunk);
 	void WriteRowGroupData(const PersistentCollectionData &data);
 	void WriteDelete(DataChunk &chunk);
+	void WriteEntries(const WALEntryBuffer &entries);
 	//! Write a single (sub-) column update to the WAL. Chunk must be a pair of (COL, ROW_ID).
 	//! The column_path vector is a *path* towards a column within the table
 	//! i.e. if we have a table with a single column S STRUCT(A INT, B INT)
@@ -125,9 +168,10 @@ public:
 	void Flush();
 	//! Write a WAL_FLUSH marker and push the buffer to the OS without syncing it. Returns the
 	//! offset covering the marker, to be passed to SyncUpTo. Caller must hold the WAL lock
-	idx_t FlushMarker();
+	idx_t FlushMarker(optional_ptr<const hugeint_t> prepared_txid = nullptr);
 	//! Block until the WAL is durable up to the given offset
 	void SyncUpTo(idx_t offset);
+	void SyncUpTo(idx_t offset, absl::FunctionRef<void(idx_t)> on_synced);
 	//! Increment the WAL entry count, which is used for the auto-checkpoint threshold.
 	void IncrementWALEntriesCount();
 	void WriteCheckpoint(MetaBlockPointer meta_block);
@@ -140,19 +184,21 @@ protected:
 	atomic<WALInitState> init_state;
 	optional_idx checkpoint_iteration;
 
-	//! Shared-sync state (guarded by sync_lock, which is independent of the WAL lock)
-	mutex sync_lock;
-	std::condition_variable sync_cv;
 	//! Sync offsets are logical (BufferedFileWriter::GetTotalWritten), not file positions: a
 	//! truncation rewinds the file, so a file position can be reused but a logical one cannot
 	//! The WAL is durable up to this logical offset
-	idx_t durable_offset = 0;
+	atomic<idx_t> durable_offset {0};
 	//! The highest logical offset for which a sync has been requested
-	idx_t requested_sync_offset = 0;
-	//! Whether a sync is in flight; only one runs at a time
-	bool sync_in_flight = false;
+	atomic<idx_t> requested_sync_offset {0};
+	atomic<idx_t> syncs_in_flight {0};
+	atomic<idx_t> sync_lanes {1};
+	atomic<idx_t> syncing_offset {0};
+	atomic<int32_t> lane_epoch {0};
+	atomic<int32_t> durable_epoch {0};
 	//! Set when a sync has failed; every further sync of this WAL fails
-	bool sync_failed = false;
+	atomic<bool> sync_failed {false};
+	mutex sync_failure_lock;
+	string sync_failure;
 };
 
 } // namespace duckdb
