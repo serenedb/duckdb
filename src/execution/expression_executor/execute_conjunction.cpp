@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
 
@@ -12,7 +13,7 @@ namespace duckdb {
 
 struct ConjunctionState : public ExpressionState {
 	ConjunctionState(const Expression &expr, ExpressionExecutorState &root) : ExpressionState(expr, root) {
-		adaptive_filter = make_uniq<AdaptiveFilter>(expr);
+		adaptive_filter = make_uniq<AdaptiveFilter>(expr, Settings::Get<FilterReorderSetting>(GetContext()));
 		adaptive_filter->SetLogger(GetContext().GetLoggerPtr());
 	}
 	unique_ptr<AdaptiveFilter> adaptive_filter;
@@ -33,6 +34,12 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundConju
 	for (auto &child : expr.GetChildren()) {
 		result->AddChild(*child);
 	}
+	if (expr.GetChildren().size() > 1) {
+		for (idx_t i = 0; i < 2; i++) {
+			result->types.push_back(LogicalType::BOOLEAN);
+			result->initialize.push_back(true);
+		}
+	}
 
 	result->Finalize();
 	return std::move(result);
@@ -42,14 +49,17 @@ void ExpressionExecutor::Execute(const BoundConjunctionExpression &expr, Express
                                  const SelectionVector *sel, idx_t count, Vector &result) {
 	// execute the children
 	state->intermediate_chunk.Reset();
-	for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
+	const auto child_count = expr.GetChildren().size();
+	for (idx_t i = 0; i < child_count; i++) {
 		auto &current_result = state->intermediate_chunk.data[i];
 		Execute(*expr.GetChildren()[i], state->child_states[i].get(), sel, count, current_result);
 		if (i == 0) {
 			// move the result
 			result.Reference(current_result);
 		} else {
-			Vector intermediate(LogicalType::BOOLEAN);
+			const auto scratch = child_count + i % 2;
+			state->intermediate_chunk.ResetColumn(scratch);
+			auto &intermediate = state->intermediate_chunk.data[scratch];
 			// AND/OR together
 			switch (expr.GetExpressionType()) {
 			case ExpressionType::CONJUNCTION_AND:

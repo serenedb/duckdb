@@ -34,6 +34,7 @@ public:
 		case PhysicalType::STRUCT: {
 			auto &child_types = StructType::GetChildTypes(type);
 			vector<Vector> children;
+			children.reserve(child_types.size());
 			for (auto &child_type : child_types) {
 				child_caches.push_back(make_uniq<VectorCacheEntry>(allocator, child_type.second, capacity));
 				children.emplace_back(child_type.second, nullptr);

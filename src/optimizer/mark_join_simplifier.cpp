@@ -88,16 +88,16 @@ bool MarkJoinSimplifier::TrySimplifyConstantInput(unique_ptr<LogicalOperator> &o
 	}
 
 	Value constant;
-	if (!ExpressionExecutor::TryEvaluateScalar(optimizer.context, constant_expression, constant)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(optimizer.context, constant_expression, constant)) {
 		return false;
 	}
 
 	const auto &condition = join.conditions[0];
-	const auto &left_bindings = join.children[0]->GetColumnBindings();
+	const auto left_bindings = join.children[0]->GetColumnBindings();
+	const column_binding_set_t left_columns(left_bindings.begin(), left_bindings.end());
 	bool valid_left_expression = true;
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(condition.GetLHS(), [&](const auto &ref) {
-		if (ref.Depth() != 0 ||
-		    std::find(left_bindings.begin(), left_bindings.end(), ref.Binding()) == left_bindings.end()) {
+		if (ref.Depth() != 0 || left_columns.find(ref.Binding()) == left_columns.end()) {
 			valid_left_expression = false;
 		}
 	});
@@ -125,7 +125,7 @@ bool MarkJoinSimplifier::TrySimplifyConstantInput(unique_ptr<LogicalOperator> &o
 	}
 
 	for (idx_t i = 0; i + 1 < old_bindings.size(); ++i) {
-		if (std::find(left_bindings.begin(), left_bindings.end(), old_bindings[i]) == left_bindings.end()) {
+		if (left_columns.find(old_bindings[i]) == left_columns.end()) {
 			return false;
 		}
 	}
@@ -248,7 +248,7 @@ static MarkerPredicate AnalyzeMarkerPredicate(ClientContext &context, const Expr
 			    ref = make_uniq<BoundConstantExpression>(marker_value);
 		    });
 		Value evaluated;
-		if (!ExpressionExecutor::TryEvaluateScalar(context, *copy, evaluated)) {
+		if (!ExpressionExecutor::TryEvaluateFoldable(context, *copy, evaluated)) {
 			return false;
 		}
 		accepted = !evaluated.IsNull() && evaluated.GetValue<bool>();

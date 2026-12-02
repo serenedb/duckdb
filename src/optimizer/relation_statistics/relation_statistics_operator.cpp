@@ -8,6 +8,8 @@
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/list.hpp"
 
+#include <absl/container/flat_hash_set.h>
+
 namespace duckdb {
 
 static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
@@ -25,31 +27,26 @@ static optional<RelationStats> ProjectChildStats(LogicalOperator &op,
 		child_columns.AddRelation(child.get());
 	}
 	for (auto &binding : bindings) {
-		auto source = child_columns.Find(binding);
-		if (!source) {
+		auto position = child_columns.FindPosition(binding);
+		if (!position) {
 			return {};
 		}
-		result.columns.emplace_back(binding, source->total_domain, source->current_domain, source->name);
-		CardinalityValue source_cardinality = 0;
-		bool null_extended = false;
-		for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
-			if (children[child_idx].get().GetColumnStats(binding)) {
-				source_cardinality = children[child_idx].get().cardinality;
-				null_extended = child_idx < null_extended_children.size() && null_extended_children[child_idx];
-				break;
-			}
-		}
+		auto &child = children[position->relation].get();
+		auto &source = child.columns[position->column];
+		const bool null_extended =
+		    position->relation < null_extended_children.size() && null_extended_children[position->relation];
+		result.columns.emplace_back(binding, source.total_domain, source.current_domain, source.name);
 		// base stats do not account for NULLs added by an outer join
 		if (!null_extended) {
-			result.columns.back().base_stats = source->base_stats;
+			result.columns.back().base_stats = source.base_stats;
 		}
-		if (source->list_stats) {
+		if (source.list_stats) {
 			if (null_extended) {
 				// null-extended join sides grow through rows that hold no lists: keep the source total
-				result.columns.back().list_stats = source->list_stats;
+				result.columns.back().list_stats = source.list_stats;
 			} else {
 				result.columns.back().list_stats =
-				    RelationStatisticsHelper::ScaleListStats(source->list_stats, source_cardinality, cardinality);
+				    RelationStatisticsHelper::ScaleListStats(source.list_stats, child.cardinality, cardinality);
 			}
 		}
 	}
@@ -74,15 +71,17 @@ static CardinalityValue JoinCardinality(LogicalComparisonJoin &join, const Relat
 	}
 }
 
-static optional_ptr<const RelationColumnStats> GetJoinColumn(const Expression &expression, const RelationStats &stats) {
+static optional_ptr<const RelationColumnStats> GetJoinColumn(const Expression &expression,
+                                                             const RelationColumnStatsLookup &columns) {
 	auto binding = JoinOrderUtil::GetEquivalenceBinding(expression);
-	return binding.table_index.IsValid() ? stats.GetColumnStats(binding) : nullptr;
+	return binding.table_index.IsValid() ? columns.Find(binding) : nullptr;
 }
 
 static vector<SemiAntiJoinDomain> ExtractSemiAntiJoinDomains(LogicalComparisonJoin &join,
-                                                             const RelationStats &preserved, const RelationStats &rhs,
-                                                             bool &has_residual) {
+                                                             const RelationColumnStatsLookup &preserved,
+                                                             const RelationColumnStatsLookup &rhs, bool &has_residual) {
 	vector<SemiAntiJoinDomain> domains;
+	absl::flat_hash_set<std::pair<const RelationColumnStats *, const RelationColumnStats *>> seen_domains;
 	has_residual = false;
 	for (auto &condition : join.conditions) {
 		if (!condition.IsComparison() || (condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL &&
@@ -100,14 +99,7 @@ static vector<SemiAntiJoinDomain> ExtractSemiAntiJoinDomains(LogicalComparisonJo
 			has_residual = true;
 			continue;
 		}
-		bool seen_domain = false;
-		for (auto &domain : domains) {
-			if (domain.preserved_binding == lhs_preserved->binding && domain.rhs_binding == rhs_column->binding) {
-				seen_domain = true;
-				break;
-			}
-		}
-		if (seen_domain) {
+		if (!seen_domains.emplace(lhs_preserved.get(), rhs_column.get()).second) {
 			continue;
 		}
 		auto rhs_current_domain = rhs_column->GetSupportedSemiAntiDomainSize();
@@ -164,7 +156,8 @@ SemiAntiJoinCardinalityEstimate RelationStatisticsHelper::EstimateSemiAntiJoinCa
 	auto &preserved = preserve_right ? right : left;
 	auto &rhs = preserve_right ? left : right;
 	bool has_residual;
-	auto domains = ExtractSemiAntiJoinDomains(join, preserved, rhs, has_residual);
+	auto domains = ExtractSemiAntiJoinDomains(join, RelationColumnStatsLookup(preserved),
+	                                          RelationColumnStatsLookup(rhs), has_residual);
 	return EstimateSemiAntiJoin(join, preserved, rhs, domains, has_residual);
 }
 
@@ -176,25 +169,27 @@ void RelationStatisticsHelper::ApplySemiAntiJoinStats(LogicalComparisonJoin &joi
 	D_ASSERT(join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
 	         join.join_type == JoinType::RIGHT_SEMI || join.join_type == JoinType::RIGHT_ANTI);
 	bool has_residual;
-	auto domains = ExtractSemiAntiJoinDomains(join, preserved, rhs, has_residual);
+	RelationColumnStatsLookup preserved_columns(preserved);
+	auto domains = ExtractSemiAntiJoinDomains(join, preserved_columns, RelationColumnStatsLookup(rhs), has_residual);
 	auto estimate = EstimateSemiAntiJoin(join, preserved, rhs, domains, has_residual);
 	result.row_retention = preserved.row_retention;
 	result.cardinality = preserved.GetCardinality();
 	result.max_cardinality = JoinCardinalityBound(join.join_type, left.max_cardinality, right.max_cardinality);
 	for (auto &column : result.columns) {
-		auto source = preserved.GetColumnStats(column.binding);
+		auto source = preserved_columns.Find(column.binding);
 		if (source) {
 			column.semi_anti_join_domain_evidence = source->semi_anti_join_domain_evidence;
 		}
 	}
 	ApplyCardinality(result, estimate.cardinality);
 	if (join.join_type == JoinType::SEMI || join.join_type == JoinType::RIGHT_SEMI) {
+		RelationColumnStatsLookup result_columns(result);
 		for (auto &domain : domains) {
-			auto column_index = result.FindColumn(domain.preserved_binding);
-			if (!column_index.IsValid()) {
+			auto position = result_columns.FindPosition(domain.preserved_binding);
+			if (!position) {
 				continue;
 			}
-			auto &column = result.columns[column_index.GetIndex()];
+			auto &column = result.columns[position->column];
 			column.current_domain =
 			    DistinctCount(MinValue(column.current_domain.distinct_count, domain.rhs_current_domain),
 			                  DistinctCountSource::CARDINALITY);
