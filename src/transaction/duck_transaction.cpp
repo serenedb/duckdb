@@ -27,6 +27,9 @@
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/common/algorithm.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -168,6 +171,27 @@ UndoBufferProperties DuckTransaction::GetUndoProperties() {
 	return properties;
 }
 
+vector<unique_ptr<StorageLockKey>> DuckTransaction::LockModifiedTables() {
+	vector<reference<DataTableInfo>> tables;
+	for (auto &table : storage->GetTables()) {
+		tables.push_back(*table.get().GetDataTableInfo());
+	}
+	undo_buffer.AddModifiedTables(tables);
+	std::sort(tables.begin(), tables.end(), [](const DataTableInfo &left, const DataTableInfo &right) {
+		return std::less<const DataTableInfo *>()(&left, &right);
+	});
+	vector<unique_ptr<StorageLockKey>> locks;
+	optional_ptr<DataTableInfo> previous;
+	for (auto &table : tables) {
+		if (previous.get() == &table.get()) {
+			continue;
+		}
+		previous = table.get();
+		locks.push_back(table.get().alter_lock.GetSharedLock());
+	}
+	return locks;
+}
+
 bool DuckTransaction::AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties) {
 	if (is_checkpoint_transaction) {
 		return false;
@@ -289,7 +313,7 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 	if (db.HasStorageManager()) {
 		block_manager = db.GetStorageManager().GetBlockManager();
 	}
-	CommitDropState drop_state(block_manager);
+	CommitDropState drop_state(block_manager, context);
 	commit_info.drop_state = &drop_state;
 
 	ErrorData error_data;
@@ -339,10 +363,10 @@ ErrorData DuckTransaction::Commit(ClientContext &context, AttachedDatabase &db, 
 	return error_data;
 }
 
-ErrorData DuckTransaction::Rollback() {
+ErrorData DuckTransaction::Rollback(ClientContext &context) {
 	try {
 		storage->Rollback();
-		undo_buffer.Rollback();
+		undo_buffer.Rollback(context);
 		return ErrorData();
 	} catch (std::exception &ex) {
 		return ErrorData(ex);

@@ -197,18 +197,27 @@ ErrorData LocalTableStorage::AppendToIndexes(DuckTransaction &transaction, RowGr
 	table_chunk.InitializeEmpty(table_types);
 
 	ErrorData error;
-	for (auto &index_chunk : source.Chunks(transaction, mapped_column_ids)) {
-		D_ASSERT(index_chunk.ColumnCount() == mapped_column_ids.size());
-		for (idx_t i = 0; i < mapped_column_ids.size(); i++) {
-			auto col_id = mapped_column_ids[i].GetPrimaryIndex();
-			table_chunk.data[col_id].Reference(index_chunk.data[i]);
-		}
+	try {
+		for (auto &index_chunk : source.Chunks(transaction, mapped_column_ids)) {
+			D_ASSERT(index_chunk.ColumnCount() == mapped_column_ids.size());
+			for (idx_t i = 0; i < mapped_column_ids.size(); i++) {
+				auto col_id = mapped_column_ids[i].GetPrimaryIndex();
+				table_chunk.data[col_id].Reference(index_chunk.data[i]);
+			}
 
-		error = index_list.Append(GetDeleteIndexes(), table_chunk, start_row, index_append_mode, checkpoint_id);
-		if (error.HasError()) {
-			break;
+			error = index_list.Append(GetDeleteIndexes(), table_chunk, start_row, index_append_mode, checkpoint_id);
+			if (error.HasError()) {
+				break;
+			}
+			start_row += UnsafeNumericCast<row_t>(index_chunk.size());
 		}
-		start_row += UnsafeNumericCast<row_t>(index_chunk.size());
+	} catch (...) {
+		index_list.FinishAppend();
+		throw;
+	}
+	auto finished = index_list.FinishAppend();
+	if (!error.HasError()) {
+		error = std::move(finished);
 	}
 	return error;
 }
@@ -371,7 +380,8 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetStorage(const DataTable &tab
 	return entry == table_storage.end() ? nullptr : entry->second;
 }
 
-shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table) {
+shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &context, DataTable &table,
+                                                                    optional_ptr<DuckTableEntry> table_entry) {
 	lock_guard<mutex> l(table_storage_lock);
 	auto entry = table_storage.find(table);
 	if (entry == table_storage.end()) {
@@ -379,8 +389,10 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &con
 			throw TransactionException("The table was altered concurrently by a connection sharing the transaction");
 		}
 		auto new_storage = make_shared_ptr<LocalTableStorage>(context, table);
-		table_storage.insert(make_pair(reference<const DataTable>(table), new_storage));
-		return new_storage;
+		entry = table_storage.insert(make_pair(reference<const DataTable>(table), std::move(new_storage))).first;
+	}
+	if (table_entry) {
+		entry->second->table_entry = table_entry;
 	}
 	return entry->second;
 }
@@ -388,6 +400,15 @@ shared_ptr<LocalTableStorage> LocalTableManager::GetOrCreateStorage(Context &con
 bool LocalTableManager::IsEmpty() const {
 	lock_guard<mutex> l(table_storage_lock);
 	return table_storage.empty();
+}
+
+vector<reference<DataTable>> LocalTableManager::GetTables() const {
+	lock_guard<mutex> l(table_storage_lock);
+	vector<reference<DataTable>> tables;
+	for (auto &entry : table_storage) {
+		tables.push_back(entry.second->table_ref);
+	}
+	return tables;
 }
 
 shared_ptr<LocalTableStorage> LocalTableManager::MoveEntry(DataTable &table) {
@@ -522,17 +543,15 @@ optional_idx LocalStorage::NextParallelScan(ClientContext &context, DataTable &t
 void LocalStorage::InitializeAppend(Context &context, LocalAppendState &state, DataTable &table,
                                     DuckTableEntry &table_entry) {
 	state.context = &context;
-	state.storage = table_manager.GetOrCreateStorage(context, table);
+	state.storage = table_manager.GetOrCreateStorage(context, table, table_entry);
 	state.append_lock = state.storage->LockAppend();
-	state.storage->table_entry = &table_entry;
 	state.storage->GetCollection().InitializeAppend(TransactionData(transaction), state.append_state);
 }
 
 void LocalStorage::InitializeStorage(Context &context, LocalAppendState &state, DataTable &table,
                                      DuckTableEntry &table_entry) {
 	state.context = &context;
-	state.storage = table_manager.GetOrCreateStorage(context, table);
-	state.storage->table_entry = &table_entry;
+	state.storage = table_manager.GetOrCreateStorage(context, table, table_entry);
 }
 
 void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete_chunk) {
@@ -571,9 +590,8 @@ void LocalTableStorage::AppendToDeleteIndexes(Vector &row_ids, DataChunk &delete
 	GetDeleteIndexes().AppendToDeleteIndexes(committed_chunk, committed_row_ids);
 }
 
-void LocalStorage::Append(LocalAppendState &state, DuckTableEntry &table_entry, DataChunk &table_chunk) {
+void LocalStorage::Append(LocalAppendState &state, DataChunk &table_chunk) {
 	auto storage = state.storage;
-	storage->table_entry = &table_entry;
 	auto offset = NumericCast<idx_t>(MAX_ROW_ID) + storage->GetCollection().GetNextRowId();
 	idx_t base_id = offset + state.append_state.total_append_count;
 
@@ -602,10 +620,9 @@ void LocalStorage::FinalizeAppend(LocalAppendState &state) {
 
 void LocalStorage::LocalMerge(Context &context, DataTable &table, DuckTableEntry &table_entry,
                               OptimisticWriteCollection &collection) {
-	auto storage_ptr = table_manager.GetOrCreateStorage(context, table);
+	auto storage_ptr = table_manager.GetOrCreateStorage(context, table, table_entry);
 	auto &storage = *storage_ptr;
 	auto append_lock = storage.LockAppend();
-	storage.table_entry = &table_entry;
 	if (!storage.GetAppendIndexes().Empty()) {
 		// append data to indexes if required
 		row_t base_id = MAX_ROW_ID + NumericCast<row_t>(storage.GetCollection().GetNextRowId());
@@ -651,6 +668,10 @@ bool LocalStorage::ChangesMade() noexcept {
 
 bool LocalStorage::Find(DataTable &table) {
 	return table_manager.GetStorage(table) != nullptr;
+}
+
+vector<reference<DataTable>> LocalStorage::GetTables() const {
+	return table_manager.GetTables();
 }
 
 idx_t LocalStorage::EstimatedSize() {
@@ -761,7 +782,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			    Settings::Get<DebugForceFlushAppendFailureSetting>(table.db.GetDatabase())) {
 				throw IOException("Forced flush append failure (debug_force_flush_append_failure)");
 			}
-			// table_entry is set through the append path (InitializeAppend/Append/LocalMerge/Alter)
+			// table_entry is set through the append path (InitializeAppend/InitializeStorage/LocalMerge/Alter)
 			auto table_entry = storage.table_entry.load();
 			D_ASSERT(table_entry);
 			transaction.PushAppend(*table_entry, NumericCast<idx_t>(append_state.row_start), append_count);

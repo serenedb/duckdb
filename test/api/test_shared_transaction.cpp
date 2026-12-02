@@ -2,6 +2,7 @@
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 using namespace duckdb;
 
@@ -103,6 +104,19 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
 		auto share_id = ShareTransaction(con1);
 		REQUIRE(share_id == ShareTransaction(con1));
+		REQUIRE_NO_FAIL(con1.Query("COMMIT"));
+	}
+	SECTION("the snapshot moves forward only while one connection is in the transaction") {
+		REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
+		RequireValue(con1, "SELECT SUM(i) FROM tbl", 1);
+		auto share_id = ShareTransaction(con1);
+		REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
+		REQUIRE_NO_FAIL(con3.Query("INSERT INTO tbl VALUES (2)"));
+		MetaTransaction::Get(*con2.context).RefreshStartTime();
+		RequireValue(con1, "SELECT SUM(i) FROM tbl", 1);
+		REQUIRE_NO_FAIL(con2.Query("COMMIT"));
+		MetaTransaction::Get(*con1.context).RefreshStartTime();
+		RequireValue(con1, "SELECT SUM(i) FROM tbl", 3);
 		REQUIRE_NO_FAIL(con1.Query("COMMIT"));
 	}
 	SECTION("the owner closing the connection counts as a rollback, the others keep working") {

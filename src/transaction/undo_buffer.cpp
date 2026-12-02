@@ -14,6 +14,7 @@
 #include "duckdb/transaction/cleanup_state.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/delete_info.hpp"
+#include "duckdb/transaction/update_info.hpp"
 #include "duckdb/transaction/rollback_state.hpp"
 #include "duckdb/transaction/wal_write_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -107,6 +108,26 @@ bool UndoBuffer::ChangesMade() {
 	// statements of connections that share the transaction can add entries concurrently
 	lock_guard<mutex> guard(allocator.lock);
 	return allocator.head.get();
+}
+
+void UndoBuffer::AddModifiedTables(vector<reference<DataTableInfo>> &tables) {
+	if (!ChangesMade()) {
+		return;
+	}
+	IteratorState iterator_state;
+	IterateEntries(iterator_state, [&](UndoFlags entry_type, data_ptr_t data) {
+		switch (entry_type) {
+		case UndoFlags::DELETE_TUPLE:
+		case UndoFlags::UPDATE_ROWS:
+			tables.push_back(*reinterpret_cast<DeleteInfo *>(data)->table->GetStorage().GetDataTableInfo());
+			break;
+		case UndoFlags::UPDATE_TUPLE:
+			tables.push_back(*reinterpret_cast<UpdateInfo *>(data)->table->GetStorage().GetDataTableInfo());
+			break;
+		default:
+			break;
+		}
+	});
 }
 
 UndoBufferProperties UndoBuffer::GetProperties() {
@@ -205,10 +226,10 @@ void UndoBuffer::RevertCommit(UndoBuffer::IteratorState &end_state, transaction_
 	state.Verify();
 }
 
-void UndoBuffer::Rollback() {
+void UndoBuffer::Rollback(ClientContext &context) {
 	allocator.ReleaseHeadPin();
 	// rollback needs to be performed in reverse
-	RollbackState state(transaction);
+	RollbackState state(transaction, context);
 	ReverseIterateEntries([&](UndoFlags type, data_ptr_t data) { state.RollbackEntry(type, data); });
 }
 } // namespace duckdb

@@ -135,6 +135,7 @@ public:
 	//! Appends a chunk using delete indexes and deltas where required.
 	ErrorData Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
+	ErrorData FinishAppend();
 	//! Reverts an append to the physical index or its delta.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Appends deleted rows to the bound physical index if it enforces uniqueness.

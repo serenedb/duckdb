@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/transaction/undo_buffer.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -44,7 +45,7 @@ struct PendingIndexRemoval {
 //! if we need to rollback a transaction.
 class CommitDropState {
 public:
-	explicit CommitDropState(optional_ptr<BlockManager> block_manager);
+	explicit CommitDropState(optional_ptr<BlockManager> block_manager, optional_ptr<ClientContext> context = nullptr);
 
 public:
 	//! Register an on-disk block to mark as modified during FinalizeCommit.
@@ -57,6 +58,8 @@ public:
 	//! memory index data and also marks all blocks on disk as free blocks allowing for reclamation. Block marking for
 	//! indexes is handled implicitly along destruction paths for index memory.
 	void RemoveIndex(TableIndexList &indexes, idx_t index_oid);
+	void DropEntry(CatalogEntry &entry);
+	void CommitAttach(AttachedDatabase &db);
 	//! Finalize accumulated block marks and index removals.
 	void FinalizeCommit();
 	//! Finalize a commit: also frees the dropped tables, or hands them over to a running checkpoint.
@@ -66,9 +69,12 @@ public:
 
 private:
 	optional_ptr<BlockManager> block_manager;
+	optional_ptr<ClientContext> context;
 	vector<block_id_t> dropped_block_ids;
 	vector<PendingIndexRemoval> pending_index_removals;
 	vector<shared_ptr<DataTable>> dropped_tables;
+	vector<reference<CatalogEntry>> dropped_entries;
+	vector<reference<AttachedDatabase>> attached_databases;
 };
 
 struct IndexDataRemover {

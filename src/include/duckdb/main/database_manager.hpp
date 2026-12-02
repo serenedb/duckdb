@@ -73,6 +73,8 @@ public:
 	//! Rollback the attach of a database, given the database only when its name still refers to it
 	shared_ptr<AttachedDatabase> DetachInternal(const Identifier &name,
 	                                            optional_ptr<AttachedDatabase> database = nullptr);
+	void CommitAttach(optional_ptr<ClientContext> context, AttachedDatabase &db);
+	void RollbackAttach(optional_ptr<ClientContext> context, AttachedDatabase &db);
 	//! Returns a reference to the system catalog
 	Catalog &GetSystemCatalog();
 
@@ -138,8 +140,11 @@ public:
 	shared_ptr<AttachedDatabase> GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name);
 
 private:
-	optional_ptr<AttachedDatabase> FinalizeAttach(ClientContext &context, AttachInfo &info,
-	                                              shared_ptr<AttachedDatabase> database);
+	//! Register a database under `name`, renaming it to that name once it is claimed. Returns the database
+	//! that owns the name, which is a different one if IF NOT EXISTS lost a race for it
+	shared_ptr<AttachedDatabase> FinalizeAttach(ClientContext &context, AttachInfo &info,
+	                                            shared_ptr<AttachedDatabase> database, const Identifier &name);
+	shared_ptr<AttachedDatabase> ReattachDatabase(ClientContext &context, AttachInfo &info, AttachOptions &options);
 
 private:
 	DatabaseInstance &db;
