@@ -258,6 +258,43 @@ void DecodeDecimal(const AvroNode &node, const char *data, idx_t size, Vector &t
 	}
 }
 
+template <AvroDecode KIND>
+[[gnu::always_inline]] inline void DecodeScalar(const char *&pos, const char *end, data_ptr_t data, idx_t row) {
+	if constexpr (KIND == AvroDecode::BOOLEAN) {
+		Need(pos, end, 1);
+		reinterpret_cast<bool *>(data)[row] = *pos != 0;
+		pos++;
+	} else if constexpr (KIND == AvroDecode::INT) {
+		reinterpret_cast<int32_t *>(data)[row] = ReadInt(pos, end);
+	} else if constexpr (KIND == AvroDecode::TIME_MILLIS) {
+		reinterpret_cast<int64_t *>(data)[row] =
+		    TimeMicros(static_cast<int64_t>(ReadInt(pos, end)) * Interval::MICROS_PER_MSEC);
+	} else if constexpr (KIND == AvroDecode::TIME_MICROS) {
+		reinterpret_cast<int64_t *>(data)[row] = TimeMicros(ReadLong(pos, end));
+	} else if constexpr (KIND == AvroDecode::LONG) {
+		reinterpret_cast<int64_t *>(data)[row] = ReadLong(pos, end);
+	} else if constexpr (KIND == AvroDecode::TIMESTAMP_MILLIS) {
+		int64_t micros;
+		if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(ReadLong(pos, end), Interval::MICROS_PER_MSEC,
+		                                                               micros)) {
+			ThrowData("a timestamp-millis value is out of range");
+		}
+		reinterpret_cast<int64_t *>(data)[row] = micros;
+	} else if constexpr (KIND == AvroDecode::FLOAT || KIND == AvroDecode::DOUBLE) {
+		using T = std::conditional_t<KIND == AvroDecode::FLOAT, float, double>;
+		Need(pos, end, sizeof(T));
+		memcpy(data + row * sizeof(T), pos, sizeof(T));
+		pos += sizeof(T);
+	} else if constexpr (KIND == AvroDecode::STRING || KIND == AvroDecode::BYTES) {
+		const idx_t length = ReadLength(pos, end);
+		if constexpr (KIND == AvroDecode::STRING) {
+			CheckUtf8(pos, length);
+		}
+		StringRef(pos, length, end, reinterpret_cast<string_t *>(data)[row]);
+		pos += length;
+	}
+}
+
 void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &target, idx_t row);
 
 template <class DECODE_BLOCK>
@@ -344,50 +381,24 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 		SetNull(target, row);
 		return;
 	case AvroDecode::BOOLEAN:
-		Need(pos, end, 1);
-		FlatVector::GetDataMutableUnsafe<bool>(target)[row] = *pos != 0;
-		pos++;
-		return;
+		return DecodeScalar<AvroDecode::BOOLEAN>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::INT:
 	case AvroDecode::DATE:
-		FlatVector::GetDataMutableUnsafe<int32_t>(target)[row] = ReadInt(pos, end);
-		return;
+		return DecodeScalar<AvroDecode::INT>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::TIME_MILLIS:
-		FlatVector::GetDataMutableUnsafe<int64_t>(target)[row] =
-		    TimeMicros(static_cast<int64_t>(ReadInt(pos, end)) * Interval::MICROS_PER_MSEC);
-		return;
+		return DecodeScalar<AvroDecode::TIME_MILLIS>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::TIME_MICROS:
-		FlatVector::GetDataMutableUnsafe<int64_t>(target)[row] = TimeMicros(ReadLong(pos, end));
-		return;
+		return DecodeScalar<AvroDecode::TIME_MICROS>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::LONG:
-		FlatVector::GetDataMutableUnsafe<int64_t>(target)[row] = ReadLong(pos, end);
-		return;
-	case AvroDecode::TIMESTAMP_MILLIS: {
-		int64_t micros;
-		if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(ReadLong(pos, end), Interval::MICROS_PER_MSEC,
-		                                                               micros)) {
-			ThrowData("a timestamp-millis value is out of range");
-		}
-		FlatVector::GetDataMutableUnsafe<int64_t>(target)[row] = micros;
-		return;
-	}
+		return DecodeScalar<AvroDecode::LONG>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
+	case AvroDecode::TIMESTAMP_MILLIS:
+		return DecodeScalar<AvroDecode::TIMESTAMP_MILLIS>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::FLOAT:
-		Need(pos, end, sizeof(float));
-		memcpy(FlatVector::GetDataMutableUnsafe<float>(target) + row, pos, sizeof(float));
-		pos += sizeof(float);
-		return;
+		return DecodeScalar<AvroDecode::FLOAT>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::DOUBLE:
-		Need(pos, end, sizeof(double));
-		memcpy(FlatVector::GetDataMutableUnsafe<double>(target) + row, pos, sizeof(double));
-		pos += sizeof(double);
-		return;
-	case AvroDecode::STRING: {
-		const idx_t length = ReadLength(pos, end);
-		CheckUtf8(pos, length);
-		StringRef(pos, length, end, FlatVector::GetDataMutableUnsafe<string_t>(target)[row]);
-		pos += length;
-		return;
-	}
+		return DecodeScalar<AvroDecode::DOUBLE>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
+	case AvroDecode::STRING:
+		return DecodeScalar<AvroDecode::STRING>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::UUID_STRING: {
 		const idx_t length = ReadLength(pos, end);
 		hugeint_t value;
@@ -398,12 +409,8 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 		pos += length;
 		return;
 	}
-	case AvroDecode::BYTES: {
-		const idx_t length = ReadLength(pos, end);
-		StringRef(pos, length, end, FlatVector::GetDataMutableUnsafe<string_t>(target)[row]);
-		pos += length;
-		return;
-	}
+	case AvroDecode::BYTES:
+		return DecodeScalar<AvroDecode::BYTES>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::DECIMAL_BYTES: {
 		const idx_t length = ReadLength(pos, end);
 		DecodeDecimal(node, pos, length, target, row);
@@ -483,11 +490,6 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 	}
 }
 
-template <class T>
-[[gnu::always_inline]] inline void Store(const AvroTarget &target, idx_t row, T value) {
-	reinterpret_cast<T *>(target.data)[row] = value;
-}
-
 [[gnu::always_inline]] inline bool FastBranch(const AvroNode &node, const char *&pos, const char *end,
                                               const AvroTarget &target, idx_t row) {
 	if (node.decode != AvroDecode::NULLABLE) {
@@ -515,54 +517,25 @@ template <class T>
 	}
 	switch (node.fast) {
 	case AvroFast::BOOLEAN:
-		Need(pos, end, 1);
-		Store<bool>(target, row, *pos != 0);
-		pos++;
-		return;
+		return DecodeScalar<AvroDecode::BOOLEAN>(pos, end, target.data, row);
 	case AvroFast::INT:
-		Store<int32_t>(target, row, ReadInt(pos, end));
-		return;
+		return DecodeScalar<AvroDecode::INT>(pos, end, target.data, row);
 	case AvroFast::TIME_MILLIS:
-		Store<int64_t>(target, row, TimeMicros(static_cast<int64_t>(ReadInt(pos, end)) * Interval::MICROS_PER_MSEC));
-		return;
+		return DecodeScalar<AvroDecode::TIME_MILLIS>(pos, end, target.data, row);
 	case AvroFast::TIME_MICROS:
-		Store<int64_t>(target, row, TimeMicros(ReadLong(pos, end)));
-		return;
+		return DecodeScalar<AvroDecode::TIME_MICROS>(pos, end, target.data, row);
 	case AvroFast::LONG:
-		Store<int64_t>(target, row, ReadLong(pos, end));
-		return;
-	case AvroFast::TIMESTAMP_MILLIS: {
-		int64_t micros;
-		if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(ReadLong(pos, end), Interval::MICROS_PER_MSEC,
-		                                                               micros)) {
-			ThrowData("a timestamp-millis value is out of range");
-		}
-		Store<int64_t>(target, row, micros);
-		return;
-	}
+		return DecodeScalar<AvroDecode::LONG>(pos, end, target.data, row);
+	case AvroFast::TIMESTAMP_MILLIS:
+		return DecodeScalar<AvroDecode::TIMESTAMP_MILLIS>(pos, end, target.data, row);
 	case AvroFast::FLOAT:
-		Need(pos, end, sizeof(float));
-		memcpy(target.data + row * sizeof(float), pos, sizeof(float));
-		pos += sizeof(float);
-		return;
+		return DecodeScalar<AvroDecode::FLOAT>(pos, end, target.data, row);
 	case AvroFast::DOUBLE:
-		Need(pos, end, sizeof(double));
-		memcpy(target.data + row * sizeof(double), pos, sizeof(double));
-		pos += sizeof(double);
-		return;
-	case AvroFast::STRING: {
-		const idx_t length = ReadLength(pos, end);
-		CheckUtf8(pos, length);
-		StringRef(pos, length, end, reinterpret_cast<string_t *>(target.data)[row]);
-		pos += length;
-		return;
-	}
-	case AvroFast::BYTES: {
-		const idx_t length = ReadLength(pos, end);
-		StringRef(pos, length, end, reinterpret_cast<string_t *>(target.data)[row]);
-		pos += length;
-		return;
-	}
+		return DecodeScalar<AvroDecode::DOUBLE>(pos, end, target.data, row);
+	case AvroFast::STRING:
+		return DecodeScalar<AvroDecode::STRING>(pos, end, target.data, row);
+	case AvroFast::BYTES:
+		return DecodeScalar<AvroDecode::BYTES>(pos, end, target.data, row);
 	case AvroFast::NONE:
 		break;
 	}
