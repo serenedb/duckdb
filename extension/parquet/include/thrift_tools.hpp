@@ -15,7 +15,6 @@
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 
@@ -25,8 +24,11 @@ namespace duckdb {
 struct ReadHead {
 	ReadHead(idx_t location, uint64_t size) : location(location), size(size) {};
 	// The caller keeps borrowed bytes alive while the head exists.
-	ReadHead(idx_t location, uint64_t size, const_data_ptr_t data) : location(location), size(size), buffer_ptr(data) {
+	ReadHead(idx_t location, uint64_t size, const_data_ptr_t data) : location(location), size(size) {
 		D_ASSERT(data);
+		vector<FilePin> pins;
+		pins.emplace_back(data, size);
+		handle_group = FileBufferHandleGroup(std::move(pins));
 	}
 	// Hint info
 	idx_t location;
@@ -41,33 +43,21 @@ struct ReadHead {
 
 	// Inspect readiness during preparation or after the head's I/O has settled.
 	bool HasBacking() const {
-		return IsMaterialized() || !handle_group.GetHandles().empty();
-	}
-
-	bool IsMaterialized() const {
-		return buffer_ptr != nullptr;
-	}
-
-	const_data_ptr_t GetData() const {
-		D_ASSERT(IsMaterialized());
-		return buffer_ptr;
+		return !handle_group.GetHandles().empty();
 	}
 
 	void Fetch(CachingFileHandle &file_handle) {
 		lock_guard<mutex> guard(fetch_lock);
-		if (IsMaterialized()) {
+		if (HasBacking()) {
 			return;
 		}
-		if (!HasBacking()) {
-			if (GetEnd() > file_handle.GetFileSize()) {
-				throw std::runtime_error("Prefetch registered requested for bytes outside file");
-			}
-			handle_group = file_handle.Read(size, location, absorb_ranges);
+		if (GetEnd() > file_handle.GetFileSize()) {
+			throw std::runtime_error("Prefetch registered requested for bytes outside file");
 		}
-		Materialize(file_handle.GetBufferAllocator());
+		handle_group = file_handle.Read(size, location, absorb_ranges);
 	}
 
-	// Pin resident bytes without fetching or allocating a coalescing buffer. Fetch materializes them on demand.
+	// Pin resident bytes without fetching.
 	bool TryPinResident(CachingFileHandle &file_handle) {
 		unique_lock<mutex> guard(fetch_lock, std::defer_lock);
 		if (!guard.try_lock()) {
@@ -81,48 +71,69 @@ struct ReadHead {
 			return false;
 		}
 		handle_group = std::move(*resident);
-		if (handle_group.GetHandles().size() == 1) {
-			buffer_ptr = handle_group.Ptr();
-		}
 		return true;
 	}
 
-	// After preparation settles, count retained bytes by allocation shard without materializing pinned heads.
+	// After preparation settles, count retained bytes by allocation shard.
 	void AccumulateScanAffinity(BlockAllocator &allocator, vector<idx_t> &weights) const {
-		auto add = [&](const_data_ptr_t allocation, idx_t allocation_size, idx_t bytes) {
-			auto shard = allocator.GetAllocationShard(allocation, allocation_size);
-			if (shard.IsValid() && shard.GetIndex() < weights.size()) {
-				weights[shard.GetIndex()] += bytes;
+		for (auto &pin : handle_group.GetHandles()) {
+			auto buffer = pin.GetFileBuffer();
+			// Borrowed bytes have no owned allocation to inspect.
+			if (!buffer || !buffer->OwnsInternalBuffer()) {
+				continue;
 			}
-		};
-		if (local_buffer.get()) {
-			add(local_buffer.get(), local_buffer.GetSize(), size);
-		} else {
-			for (auto &entry : handle_group.GetHandles()) {
-				auto &buffer = entry.handle.GetFileBuffer();
-				if (buffer.OwnsInternalBuffer()) {
-					add(buffer.InternalBuffer(), buffer.AllocSize(), entry.length);
-				}
+			auto shard = allocator.GetAllocationShard(buffer->InternalBuffer(), buffer->AllocSize());
+			if (shard.IsValid() && shard.GetIndex() < weights.size()) {
+				weights[shard.GetIndex()] += pin.Size();
 			}
 		}
-		// Unfetched heads and borrowed bytes have no owned allocation to inspect.
+	}
+
+	//! The [len] bytes at [offset] of the head where one pin holds them all, nullptr where they span pins
+	const_data_ptr_t Borrow(idx_t offset, idx_t len) const {
+		D_ASSERT(HasBacking() && offset + len <= size);
+		const auto position = Seek(offset);
+		auto &pin = handle_group.GetHandles()[position.pin];
+		return position.offset + len <= pin.Size() ? pin.Ptr() + position.offset : nullptr;
+	}
+
+	//! Copies the [len] bytes at [offset] of the head, across its pins
+	void CopyTo(data_ptr_t dest, idx_t offset, idx_t len) const {
+		D_ASSERT(offset + len <= size);
+		while (len != 0) {
+			const auto position = Seek(offset);
+			auto &pin = handle_group.GetHandles()[position.pin];
+			const auto count = MinValue<idx_t>(len, pin.Size() - position.offset);
+			memcpy(dest, pin.Ptr() + position.offset, count);
+			dest += count;
+			offset += count;
+			len -= count;
+		}
 	}
 
 private:
-	void Materialize(Allocator &allocator) {
-		if (handle_group.GetHandles().size() == 1) {
-			buffer_ptr = handle_group.Ptr();
-		} else {
-			local_buffer = allocator.Allocate(size);
-			handle_group.CopyTo(local_buffer.get(), size);
-			handle_group = FileBufferHandleGroup();
-			buffer_ptr = local_buffer.get();
+	struct PinPosition {
+		idx_t pin;
+		idx_t offset;
+	};
+
+	//! The pin that holds [offset] and the offset in it. Several scans may read a head at the same time, so nothing
+	//! remembers the last position: the pins between the first and the last hold a whole block of the file each
+	PinPosition Seek(idx_t offset) const {
+		auto &pins = handle_group.GetHandles();
+		PinPosition result {0, offset};
+		if (pins.size() > 1 && offset >= pins[0].Size()) {
+			const auto behind_first = offset - pins[0].Size();
+			result = {1 + behind_first / pins[1].Size(), behind_first % pins[1].Size()};
 		}
+		if (result.pin >= pins.size() || result.offset >= pins[result.pin].Size()) {
+			throw InternalException("ReadHead: offset %llu is outside the %llu bytes read", offset, size);
+		}
+		return result;
 	}
 
+	// The pins that hold the head's bytes, in order
 	FileBufferHandleGroup handle_group;
-	AllocatedData local_buffer;
-	const_data_ptr_t buffer_ptr = nullptr;
 	mutex fetch_lock;
 };
 
@@ -235,7 +246,7 @@ struct ReadAheadBuffer {
 	// Prefetch all read heads
 	void Prefetch() {
 		for (auto &read_head : read_heads) {
-			if (!read_head->IsMaterialized()) {
+			if (!read_head->HasBacking()) {
 				read_head->Fetch(file_handle);
 			}
 		}
@@ -261,15 +272,39 @@ public:
 		return ra_buffer.merge_set.key_comp().accepted_column_gap;
 	}
 
+	//! The next [len] bytes where a prefetched head holds them in one pin, without moving past them; nullptr
+	//! otherwise
+	const_data_ptr_t Borrow(uint32_t len) {
+		auto head = ra_buffer.GetReadHead(location, len);
+		if (!head) {
+			return nullptr;
+		}
+		if (!head->HasBacking()) {
+			head->Fetch(file_handle);
+		}
+		return head->Borrow(location - head->location, len);
+	}
+
+	//! Thrift's protocols decode from borrowed bytes where they can, instead of reading them one by one. They ask for
+	//! the most they may need, so no head is fetched for them
+	const uint8_t *borrow(uint8_t *buf, uint32_t *len) {
+		auto head = ra_buffer.GetReadHead(location, *len);
+		return head && head->HasBacking() ? head->Borrow(location - head->location, *len) : nullptr;
+	}
+
+	void consume(uint32_t len) {
+		location += len;
+	}
+
 	uint32_t read(uint8_t *buf, uint32_t len) {
 		auto prefetch_buffer = ra_buffer.GetReadHead(location, len);
 		if (prefetch_buffer != nullptr && location - prefetch_buffer->location + len <= prefetch_buffer->size) {
 			D_ASSERT(location - prefetch_buffer->location + len <= prefetch_buffer->size);
 
-			if (!prefetch_buffer->IsMaterialized()) {
+			if (!prefetch_buffer->HasBacking()) {
 				prefetch_buffer->Fetch(file_handle);
 			}
-			memcpy(buf, prefetch_buffer->GetData() + location - prefetch_buffer->location, len);
+			prefetch_buffer->CopyTo(buf, location - prefetch_buffer->location, len);
 		} else if (prefetch_mode && len < PREFETCH_FALLBACK_BUFFERSIZE && len > 0) {
 			// Speculative prefetch must fit both the transport snapshot and the current file.
 			const auto file_size = MinValue(GetSize(), file_handle.GetFileSize());
@@ -286,7 +321,7 @@ public:
 				location += len;
 				return len;
 			}
-			memcpy(buf, prefetch_buffer_fallback->GetData() + location - prefetch_buffer_fallback->location, len);
+			prefetch_buffer_fallback->CopyTo(buf, location - prefetch_buffer_fallback->location, len);
 		} else {
 			// No prefetch, do a regular (non-caching) read
 			file_handle.GetFileHandle()->Read(context, buf, len, location);
@@ -303,7 +338,7 @@ public:
 
 	// Attach an immutable, fetched head without registering it for merging.
 	void AddFetchedReadHead(shared_ptr<ReadHead> read_head) {
-		D_ASSERT(read_head->IsMaterialized());
+		D_ASSERT(read_head->HasBacking());
 		ra_buffer.read_heads.insert(ra_buffer.read_heads.begin(), std::move(read_head));
 	}
 

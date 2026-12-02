@@ -4,6 +4,7 @@ add_library_unity(
   caching_test_utils.cpp
   test_arena_allocator.cpp
   test_async_file_writer.cpp
+  test_buffer_manager_pins.cpp
   test_managed_async_task_queue.cpp
   test_bloom_filter.cpp
   test_bit_utils.cpp

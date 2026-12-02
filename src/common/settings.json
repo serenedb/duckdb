@@ -220,16 +220,6 @@
         "default_value": "true"
     },
     {
-        "name": "buffer_manager_track_eviction_timestamps",
-        "description": "Record timestamps of buffer manager unpin() events. Usable by custom eviction policies.",
-        "type": "BOOLEAN",
-        "scope": "global",
-        "default_value": "false",
-        "on_callbacks": [
-            "set"
-        ]
-    },
-    {
         "name": "cache_local_files",
         "description": "Whether the external file cache also caches local files. Remote files are always cached.",
         "type": "BOOLEAN",
@@ -398,14 +388,6 @@
             "enable_caching_operators"
         ],
         "struct": "EnableCachingOperatorsSetting"
-    },
-    {
-        "name": "debug_eviction_queue_sleep_micro_seconds",
-        "description": "Set a time for the eviction queue to sleep before acquiring the shared ownership of some block memory.",
-        "type": "UBIGINT",
-        "scope": "global",
-        "default_value": "0",
-        "is_debug": true
     },
     {
         "name": "debug_file_descriptor_limit",
@@ -1054,10 +1036,10 @@
     },
     {
         "name": "external_file_cache_local_max_block_size",
-        "description": "Maximum size in bytes of an external file cache block for local (non-remote) files. Larger reads are split into blocks of this size, which are fetched in parallel.",
+        "description": "Size in bytes of the pieces a long read of a local file the external file cache caches (cache_local_files) is split into, which are fetched in parallel.",
         "type": "UBIGINT",
         "scope": "global",
-        "default_value": "16384",
+        "default_value": "4194304",
         "custom_implementation": [
             "set"
         ],
@@ -1066,11 +1048,18 @@
         ]
     },
     {
+        "name": "external_file_cache_min_memory",
+        "description": "The memory that external file cache blocks of remote files keep when queries need memory (e.g. 1GB), by default 5% of memory_limit; below it, queries spill to the temporary directory first.",
+        "type": "VARCHAR",
+        "scope": "global",
+        "custom_implementation": true
+    },
+    {
         "name": "external_file_cache_remote_max_block_size",
-        "description": "Maximum size in bytes of an external file cache block for remote files (e.g. HTTP/S3). Larger reads are split into blocks of this size, which are fetched in parallel.",
+        "description": "Size in bytes of the pieces a long read of a remote file (e.g. HTTP/S3) is split into, which are fetched in parallel.",
         "type": "UBIGINT",
         "scope": "global",
-        "default_value": "2097152",
+        "default_value": "4194304",
         "custom_implementation": [
             "set"
         ],
@@ -1080,10 +1069,10 @@
     },
     {
         "name": "external_file_cache_remote_min_block_size",
-        "description": "Reads of remote files are rounded out to aligned blocks of this size, so tiny reads do not each cost a request.",
+        "description": "Size in bytes of the blocks the external file cache keeps of the files it starts caching (32KB to 256KB): reads are rounded out to aligned blocks of this size, so tiny reads do not each cost a request.",
         "type": "UBIGINT",
         "scope": "global",
-        "default_value": "4096",
+        "default_value": "131072",
         "custom_implementation": [
             "set"
         ],
@@ -1093,17 +1082,24 @@
     },
     {
         "name": "external_file_cache_request_sizing",
-        "description": "How external file reads are sized: AUTO lets each reader choose, GRID aligns cached reads to cache block boundaries, and EXACT uses reader-sized ranges. When the external file cache is disabled, EXACT also skips splitting reads at the cache block size.",
+        "description": "How external file reads are sized: AUTO reads the cache blocks that hold the requested bytes and reads ahead in a file that is read in order, GRID widens a miss to the aligned pieces of the maximum block size around it, and EXACT reads nothing ahead. When the external file cache is disabled, EXACT also skips splitting reads into pieces of the maximum block size.",
         "type": "ENUM<ExternalFileCacheRequestSizing>",
         "scope": "global",
         "default_value": "AUTO"
     },
     {
         "name": "external_file_cache_spill",
-        "description": "Whether evicted external file cache blocks of remote files spill to the temporary directory instead of being dropped, so that they are re-read from there rather than re-fetched from the source.",
+        "description": "Whether evicted external file cache blocks of remote files keep a copy in the temporary directory, up to external_file_cache_spill_size, so that they are re-read from there rather than re-fetched from the source.",
         "type": "BOOLEAN",
         "scope": "global",
-        "default_value": "false"
+        "default_value": "true"
+    },
+    {
+        "name": "external_file_cache_spill_size",
+        "description": "The disk space in the temporary directory that copies of evicted external file cache blocks of remote files may take (e.g. 50GB), by default all of max_temp_directory_size; 0 drops evicted blocks instead.",
+        "type": "VARCHAR",
+        "scope": "global",
+        "custom_implementation": true
     },
     {
         "name": "external_threads",

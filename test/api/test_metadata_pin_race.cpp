@@ -83,7 +83,7 @@ TEST_CASE("Pinning a replaced metadata block handle does not read from disk", "[
 		// unload the stale handle so that pinning it would have to read from disk
 		{
 			auto lock = stale->GetMemory().GetLock();
-			if (stale->GetMemory().CanUnload() == CanUnloadResult::CAN_UNLOAD) {
+			if (stale->GetMemory().CanUnload()) {
 				stale->GetMemory().Unload(lock);
 			}
 		}
@@ -280,7 +280,7 @@ TEST_CASE("Stress stale metadata block handle pin against checkpoint rewrite", "
 						// unload the handle (if possible) so that pinning would read from disk
 						{
 							auto lock = handle->GetMemory().GetLock();
-							if (handle->GetMemory().CanUnload() == CanUnloadResult::CAN_UNLOAD) {
+							if (handle->GetMemory().CanUnload()) {
 								handle->GetMemory().Unload(lock);
 							}
 						}
