@@ -558,7 +558,7 @@ idx_t ArrowFileScan::LookupBatch(ArrowFileLocalState &lstate, shared_ptr<ArrowAr
 			VectorOperations::Copy(lstate.lookup_chunk.data[c], chunk.data[c], passed, 0, found);
 		}
 		for (idx_t r = 0; r < passed; r++) {
-			survivors[found + r] = i + (passed < count ? scan_state.filter_selection.get_index(r) : r);
+			survivors[found + r] = i + (passed < count ? scan_state.scan_filters.Rows().get_index(r) : r);
 		}
 		found += passed;
 		i = next;
