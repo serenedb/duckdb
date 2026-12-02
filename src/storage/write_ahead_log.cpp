@@ -127,7 +127,7 @@ public:
 		}
 	}
 
-	void WriteData(const_data_ptr_t buffer, idx_t write_size) override {
+	void Overflow(const_data_ptr_t buffer, idx_t write_size) override {
 		payload->WriteData(buffer, write_size);
 	}
 

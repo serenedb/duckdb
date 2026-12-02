@@ -16,8 +16,11 @@
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
+#include <absl/base/optimization.h>
+
 namespace duckdb {
 
+class BlockCopyStore;
 class BlockManager;
 class BufferPool;
 class TemporaryMemoryManager;
@@ -77,7 +80,13 @@ public:
 	void Prefetch(QueryContext context, vector<shared_ptr<BlockHandle>> &handles) final;
 	vector<unique_ptr<AsyncTask>> CreatePrefetchTasks(QueryContext context,
 	                                                  vector<shared_ptr<BlockHandle>> &handles) final;
-	void Unpin(shared_ptr<BlockHandle> &handle) final;
+	void Unpin(BlockMemory &memory) final;
+	shared_ptr<BlockHandle> RegisterUnloadedMemory(idx_t block_size, DestroyBufferUpon destroy_buffer_upon,
+	                                               const BlockCopyName &copy_name = BlockCopyName()) final;
+	BufferHandle LoadClaimed(const QueryContext &context, shared_ptr<BlockHandle> &handle) final;
+	BlockLoad PrepareLoad(BlockMemory &memory, idx_t block_size) final;
+	BufferHandle CompleteLoad(BlockMemory &memory, BlockLoad load) final;
+	void Discard(BlockMemory &memory) final;
 
 	//! Set a new memory limit to the buffer manager, throws an exception if the new limit is too low and not enough
 	//! blocks can be evicted
@@ -128,22 +137,31 @@ protected:
 	//! If we want to change this, e.g., to immediately destroy the buffer upon unpinning,
 	//! we can call BlockHandle::SetDestroyBufferUpon
 	//! The resulting buffer will already be allocated, but needs to be pinned in order to be used.
-	//! This needs to be private to prevent creating blocks without ever pinning them:
-	//! blocks that are never pinned are never added to the eviction queue
 	shared_ptr<BlockHandle> RegisterMemory(MemoryTag tag, idx_t block_size, idx_t block_header_size, bool can_destroy,
 	                                       QueryContext context = QueryContext());
 
+	//! Pins [block], a block RegisterMemory created, before the buffer pool may evict it
+	BufferHandle PinNew(shared_ptr<BlockHandle> &block);
+
 	//! Get allocated size for a block
 	idx_t GetBlockAllocSize(idx_t block_size) const;
-
-	//! Garbage collect eviction queue
-	void PurgeQueue(const BlockHandle &handle) final;
 
 	BufferPool &GetBufferPool() const final;
 	TemporaryMemoryManager &GetTemporaryMemoryManager() final;
 
 	//! Write a temporary buffer to disk
 	void WriteTemporaryBuffer(QueryContext context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) final;
+	bool TryWriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id, const BlockCopyName &copy_name,
+	                           FileBuffer &buffer) final;
+	//! The bytes the copies blocks keep may take in temporary files
+	idx_t CopyLimit();
+	//! Whether the temporary directory is set and the configuration does not disable its file system
+	bool TemporaryDirectoryReachable();
+	//! Whether blocks may keep copies in the temporary directory: it is reachable, which a copy is never worth failing
+	//! a read or an eviction over, and external_file_cache_spill is on
+	bool CopiesAllowed();
+	//! The copies that have a name, when the temporary directory has any: it is prepared for them on first use
+	optional_ptr<BlockCopyStore> FindCopies();
 	//! Read a temporary buffer from disk
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(QueryContext context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer = nullptr) final;
@@ -154,8 +172,6 @@ protected:
 
 	void RequireTemporaryDirectory();
 
-	void AddToEvictionQueue(shared_ptr<BlockHandle> &handle) final;
-
 	const char *InMemoryWarning();
 
 	static data_ptr_t BufferAllocatorAllocate(PrivateAllocatorData *private_data, idx_t size);
@@ -165,7 +181,7 @@ protected:
 
 	//! When the BlockHandle reaches 0 readers, this creates a new FileBuffer for this BlockHandle and
 	//! overwrites the data within with garbage. Any readers that do not hold the pin will notice
-	void VerifyZeroReaders(BlockLock &l, shared_ptr<BlockHandle> &handle);
+	void VerifyZeroReaders(BlockLock &l, BlockMemory &memory);
 
 	//! A run of handles with adjacent block ids starting at first_block
 	struct PrefetchRun {
@@ -204,13 +220,21 @@ protected:
 	//! The variables related to temporary file management
 	TemporaryFileData temporary_directory;
 	//! The temporary id used for managed buffers
-	atomic<block_id_t> temporary_id;
+	ABSL_CACHELINE_ALIGNED atomic<block_id_t> temporary_id;
 	//! Allocator associated with the buffer manager, that passes all allocations through this buffer manager
-	Allocator buffer_allocator;
+	ABSL_CACHELINE_ALIGNED Allocator buffer_allocator;
 	//! Block manager for temp data
 	unique_ptr<BlockManager> temp_block_manager;
 	//! Temporary evicted memory data per tag
 	atomic<CheckedInteger<idx_t, InternalException>> evicted_data_per_tag[MEMORY_TAG_COUNT];
+	//! Buffers written to and read back from temporary files per tag, since start
+	array<atomic<idx_t>, MEMORY_TAG_COUNT> temporary_writes_per_tag {};
+	array<atomic<idx_t>, MEMORY_TAG_COUNT> temporary_reads_per_tag {};
+	//! The bytes of the copies without a name that blocks keep in temporary files
+	atomic<idx_t> copy_bytes {0};
+	const uint64_t run_copy_names;
+	//! Set once the temporary directory was found without copies that have a name, before it was used
+	atomic<bool> no_copies {false};
 };
 
 } // namespace duckdb

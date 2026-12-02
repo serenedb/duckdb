@@ -51,6 +51,12 @@ private:
 	DatabaseInstance &db;
 };
 
+//! Remote files being written, and the bytes written to them so far
+struct PendingUploads {
+	idx_t files = 0;
+	idx_t bytes = 0;
+};
+
 class DatabaseFileSystem : public OpenerFileSystem {
 public:
 	//! Without [checks_access_p], for the files the database keeps itself, which enable_external_access does not

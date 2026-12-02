@@ -88,6 +88,7 @@ public:
 
 	void Initialize(ColumnDataAllocator &other);
 	void InitializeChunkState(ChunkManagementState &state, ChunkMetaData &meta_data);
+	void InitializeChunkState(ChunkManagementState &state, const vector<uint32_t> &sorted_block_ids);
 	data_ptr_t GetDataPointer(ChunkManagementState &state, uint32_t block_id, uint32_t offset);
 	void UnswizzlePointers(ChunkManagementState &state, Vector &result, SwizzleMetaData &swizzle_segment,
 	                       const VectorMetaData &string_heap_segment, const idx_t &v_offset, const bool &copied);
@@ -101,6 +102,8 @@ private:
 	void AllocateEmptyBlock(idx_t size);
 	BufferHandle AllocateBlock(idx_t size);
 	BufferHandle Pin(uint32_t block_id);
+	template <class BLOCK_IDS, class CONTAINS>
+	void PinOnly(ChunkManagementState &state, const BLOCK_IDS &block_ids, CONTAINS &&contains);
 
 	bool HasBlocks() const {
 		return !blocks.empty();
