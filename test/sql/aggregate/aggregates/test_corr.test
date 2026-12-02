@@ -15,7 +15,7 @@ NULL
 query I
 select corr(1,1)
 ----
-NAN
+NULL
 
 statement error
 select corr(*)
@@ -52,9 +52,9 @@ NULL
 query R
 SELECT corr(a,b) FROM (values (1e301, 0), (-1e301, 0)) tbl(a,b);
 ----
-nan
+NULL
 
 query R
 SELECT corr(b,a) FROM (values (1e301, 0), (-1e301, 0)) tbl(a,b);
 ----
-nan
+NULL

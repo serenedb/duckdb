@@ -107,11 +107,10 @@ static bool ArrayToVarcharCast(Vector &source, Vector &result, idx_t count, Cast
 	auto in_data = FlatVector::GetData<string_t>(child);
 
 	// string elements are quoted and escaped where required, as for lists
-	auto child_is_nested = ArrayType::GetChildType(source.GetType()).IsNested();
-	auto string_length_func = child_is_nested ? VectorCastHelpers::CalculateStringLength
-	                                          : VectorCastHelpers::CalculateEscapedStringLength<false>;
-	auto write_string_func =
-	    child_is_nested ? VectorCastHelpers::WriteString : VectorCastHelpers::WriteEscapedString<false>;
+	const auto child_text = VectorCastHelpers::ChildText(ArrayType::GetChildType(source.GetType()),
+	                                                     parameters.cast_data->Cast<ArrayBoundCastData>().own_text);
+	auto string_length_func = child_text.length;
+	auto write_string_func = child_text.write;
 	auto needs_quotes = make_unsafe_uniq_array_uninitialized<bool>(MaxValue<idx_t>(size, 1));
 
 	static constexpr idx_t SEP_LENGTH = 2;
@@ -208,8 +207,10 @@ BoundCastInfo DefaultCasts::ArrayCastSwitch(BindCastInput &input, const LogicalT
 		auto size = ArrayType::GetSize(source);
 		auto cast_data =
 		    ArrayBoundCastData::BindArrayToArrayCast(input, source, LogicalType::ARRAY(LogicalType::VARCHAR, size));
-		NestedToVarcharCast::WrapChildCast(cast_data->Cast<ArrayBoundCastData>().child_cast_info,
-		                                   ArrayType::GetChildType(source));
+		auto &array_cast_data = cast_data->Cast<ArrayBoundCastData>();
+		auto &child_type = ArrayType::GetChildType(source);
+		array_cast_data.own_text = VectorCastHelpers::WritesOwnText(input, child_type);
+		NestedToVarcharCast::WrapChildCast(input, array_cast_data.child_cast_info, child_type);
 		return BoundCastInfo(ArrayToVarcharCast, std::move(cast_data), ArrayBoundCastData::InitArrayLocalState);
 	}
 	case LogicalTypeId::ARRAY:

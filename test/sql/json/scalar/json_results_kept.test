@@ -1,0 +1,39 @@
+# name: test/sql/json/scalar/json_results_kept.test
+# description: JSON results keep their strings when the function or cast that wrote them runs again
+# group: [scalar]
+
+require json
+
+query I
+SELECT len(list_distinct(list_transform(range(5000), lambda i: json_object('customer', i))))
+----
+5000
+
+query I
+SELECT len(list_distinct(list_transform(range(5000), lambda i: {'customer': i}::JSON)))
+----
+5000
+
+query I
+SELECT invoke(lambda c, y: CASE WHEN c THEN y ELSE upper(y) END, i % 2 = 0, json_object('customer', i)::VARCHAR) FROM range(4) t(i)
+----
+{"customer":0}
+{"CUSTOMER":1}
+{"customer":2}
+{"CUSTOMER":3}
+
+query I
+SELECT invoke(lambda c, y: CASE WHEN c THEN y[1] ELSE upper(y[1]) END, i % 2 = 0, ('["customer number ' || i || '"]')::JSON::VARCHAR[]) FROM range(4) t(i)
+----
+customer number 0
+CUSTOMER NUMBER 1
+customer number 2
+CUSTOMER NUMBER 3
+
+query I
+SELECT invoke(lambda c, y: CASE WHEN c THEN y[1]::VARCHAR ELSE upper(y[1]::VARCHAR) END, i % 2 = 0, ('[{"customer":' || i || '}]')::JSON[]) FROM range(4) t(i)
+----
+{"customer":0}
+{"CUSTOMER":1}
+{"customer":2}
+{"CUSTOMER":3}

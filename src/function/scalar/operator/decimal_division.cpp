@@ -7,7 +7,9 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/operator_functions.hpp"
+#include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 namespace duckdb {
@@ -21,16 +23,19 @@ struct DecimalDivBindData : public FunctionData {
 	// >= 0: scale numerator up:   result_int = (a_int * 10^scale_exp) / b_int
 	// <  0: scale divisor up:     result_int =  a_int / (b_int * 10^|scale_exp|)
 	int64_t scale_exp;
+	bool null_on_zero;
 
-	explicit DecimalDivBindData(int64_t scale_exp_p) : scale_exp(scale_exp_p) {
+	DecimalDivBindData(int64_t scale_exp_p, bool null_on_zero_p)
+	    : scale_exp(scale_exp_p), null_on_zero(null_on_zero_p) {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<DecimalDivBindData>(scale_exp);
+		return make_uniq<DecimalDivBindData>(scale_exp, null_on_zero);
 	}
 
-	bool Equals(const FunctionData &other) const override {
-		return scale_exp == other.Cast<DecimalDivBindData>().scale_exp;
+	bool Equals(const FunctionData &other_p) const override {
+		auto &other = other_p.Cast<DecimalDivBindData>();
+		return scale_exp == other.scale_exp && null_on_zero == other.null_on_zero;
 	}
 };
 
@@ -93,13 +98,31 @@ static Vector &GetDecimalInput(Vector &input, idx_t count, unique_ptr<Vector> &w
 	return *widened;
 }
 
+template <class INPUT_TYPE, class IS_ZERO>
+static Vector &ZeroDivisorsToNull(Vector &divisors, idx_t count, unique_ptr<Vector> &nullable, IS_ZERO is_zero) {
+	nullable = make_uniq<Vector>(divisors.GetType(), count);
+	UnaryExecutor::Execute<INPUT_TYPE, INPUT_TYPE>(divisors, *nullable, count,
+	                                               [&](INPUT_TYPE divisor) -> optional<INPUT_TYPE> {
+		                                               if (is_zero(divisor)) {
+			                                               return nullopt;
+		                                               }
+		                                               return divisor;
+	                                               });
+	return *nullable;
+}
+
 template <class INPUT_TYPE, class RESULT_TYPE, class COMPUTE_TYPE>
 static void DecimalDivExecute(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &bind_data = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<DecimalDivBindData>();
 	unique_ptr<Vector> lhs_widened;
 	unique_ptr<Vector> rhs_widened;
+	unique_ptr<Vector> rhs_nullable;
 	auto &lhs = GetDecimalInput<INPUT_TYPE>(args.data[0], args.size(), lhs_widened);
-	auto &rhs = GetDecimalInput<INPUT_TYPE>(args.data[1], args.size(), rhs_widened);
+	reference<Vector> rhs = GetDecimalInput<INPUT_TYPE>(args.data[1], args.size(), rhs_widened);
+	if (bind_data.null_on_zero) {
+		rhs = ZeroDivisorsToNull<INPUT_TYPE>(rhs, args.size(), rhs_nullable,
+		                                     [](INPUT_TYPE divisor) { return divisor == INPUT_TYPE(0); });
+	}
 
 	bool scale_divisor = bind_data.scale_exp < 0;
 	uint32_t abs_exp = UnsafeNumericCast<uint32_t>(AbsValue(bind_data.scale_exp));
@@ -117,7 +140,7 @@ static void DecimalDivExecute(DataChunk &args, ExpressionState &state, Vector &r
 	BinaryExecutor::Execute<INPUT_TYPE, INPUT_TYPE, RESULT_TYPE>(
 	    lhs, rhs, result, args.size(), [&](INPUT_TYPE a, INPUT_TYPE b) -> RESULT_TYPE {
 		    if (b == INPUT_TYPE(0)) {
-			    throw InvalidInputException("decimal_division: division by zero");
+			    ThrowDivisionByZero(state);
 		    }
 
 		    COMPUTE_TYPE numerator, divisor;
@@ -263,8 +286,14 @@ static void WideDecimalDivExecute(DataChunk &args, ExpressionState &state, Vecto
 	auto &bind_data = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<DecimalDivBindData>();
 	unique_ptr<Vector> lhs_widened;
 	unique_ptr<Vector> rhs_widened;
+	unique_ptr<Vector> rhs_nullable;
 	auto &lhs = GetWideDecimalInput(args.data[0], args.size(), lhs_widened);
-	auto &rhs = GetWideDecimalInput(args.data[1], args.size(), rhs_widened);
+	reference<Vector> rhs = GetWideDecimalInput(args.data[1], args.size(), rhs_widened);
+	if (bind_data.null_on_zero) {
+		rhs = ZeroDivisorsToNull<string_t>(rhs, args.size(), rhs_nullable, [](string_t divisor) {
+			return DecimalHelper<bignum_t>::IsZero(bignum_t(divisor));
+		});
+	}
 
 	const auto scale_exp = bind_data.scale_exp;
 	const auto result_width = DecimalType::GetWidth(result.GetType());
@@ -277,7 +306,7 @@ static void WideDecimalDivExecute(DataChunk &args, ExpressionState &state, Vecto
 		    bignum_t quotient;
 		    if (!DecimalHelper<bignum_t>::TryDivide(scratch, a, b, scale_exp, DecimalRounding::HALF_TO_EVEN,
 		                                            quotient)) {
-			    throw InvalidInputException("decimal_division: division by zero");
+			    ThrowDivisionByZero(state);
 		    }
 		    // rounding can carry into a digit the result type does not have
 		    if (!DecimalHelper<bignum_t>::FitsWidth(quotient, result_width)) {
@@ -447,7 +476,8 @@ static unique_ptr<FunctionData> DecimalDivisionBind(BindScalarFunctionInput &inp
 	auto lhs_scale = DecimalType::GetScale(bound_function.GetArguments()[0]);
 	auto rhs_scale = DecimalType::GetScale(bound_function.GetArguments()[1]);
 	auto result_scale = DecimalType::GetScale(bound_function.GetReturnType());
-	return make_uniq<DecimalDivBindData>(int64_t(rhs_scale) + int64_t(result_scale) - int64_t(lhs_scale));
+	const auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(input.GetClientContext());
+	return make_uniq<DecimalDivBindData>(int64_t(rhs_scale) + int64_t(result_scale) - int64_t(lhs_scale), null_on_zero);
 }
 
 //===--------------------------------------------------------------------===//

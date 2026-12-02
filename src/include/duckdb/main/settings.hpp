@@ -34,6 +34,7 @@ enum class ExternalFileCacheRequestSizing : uint8_t;
 enum class FileSyncMode : uint8_t;
 enum class IdentifierCaseMode : uint8_t;
 enum class ImplicitLateralSubqueries : uint8_t;
+enum class IntegerOverflowMode : uint8_t;
 enum class LambdaSyntax : uint8_t;
 enum class OrderType : uint8_t;
 enum class PhysicalTableScanExecutionStrategy : uint8_t;
@@ -85,6 +86,10 @@ struct Settings {
 	static Value GetDefaultValue() {
 		return DefaultToValue<typename OP::RETURN_TYPE>(OP::DefaultValue);
 	}
+
+	//! Format a setting's Value as the text users see in SHOW / pg_settings.
+	//! PG-compliant: booleans render as "on"/"off", not "true"/"false".
+	DUCKDB_API static Value FormatDisplayValue(ClientContext &context, const Value &value);
 
 private:
 	//! The default of a setting with a default function

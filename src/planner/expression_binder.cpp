@@ -59,6 +59,7 @@ BindResult ExpressionBinder::BindChunkColumn(const Identifier &name, const Logic
 
 BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, idx_t depth, bool root_expression) {
 	StackDepth::Check();
+	context.FastInterruptCheck();
 	SDB_IF_FAILURE("slow_expression_bind") {
 		absl::SleepFor(absl::Milliseconds(1));
 	}

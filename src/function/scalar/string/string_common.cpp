@@ -3,12 +3,47 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
 namespace duckdb {
+
+void FillRepeated(ExpressionState &state, char *data, idx_t unit_size, idx_t size) {
+	static constexpr idx_t BLOCK_BYTES = 16384;
+	static constexpr idx_t CHECK_BYTES = 1 << 20;
+	if (unit_size == 1) {
+		for (idx_t filled = 1; filled < size;) {
+			auto chunk = MinValue(CHECK_BYTES, size - filled);
+			memset(data + filled, data[0], chunk);
+			filled += chunk;
+			if (filled < size) {
+				state.GetContext().InterruptCheck();
+			}
+		}
+		return;
+	}
+	// Doubles the repeated prefix until it reaches a cache-resident block, then copies that block forward.
+	idx_t filled = MinValue(unit_size, size);
+	idx_t period = filled;
+	idx_t unchecked = 0;
+	while (filled < size) {
+		auto chunk = MinValue(period, size - filled);
+		memcpy(data + filled, data, chunk);
+		filled += chunk;
+		unchecked += chunk;
+		if (period < BLOCK_BYTES) {
+			period = filled;
+		}
+		if (unchecked >= CHECK_BYTES) {
+			unchecked = 0;
+			state.GetContext().InterruptCheck();
+		}
+	}
+}
 
 FilterPropagateResult PrefixFilterPrune(const FunctionStatisticsPruneInput &input) {
 	auto &children = input.function.GetChildren();

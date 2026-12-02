@@ -1,10 +1,61 @@
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/immutable_strings.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/bit.hpp"
 
 namespace duckdb {
+
+namespace {
+
+class StringSliceHolder : public VectorBufferHolder {
+public:
+	StringSliceHolder(buffer_ptr<VectorBuffer> buffer_p, buffer_ptr<AuxiliaryDataSet> strings_p)
+	    : VectorBufferHolder(std::move(buffer_p)), strings(std::move(strings_p)) {
+	}
+
+private:
+	buffer_ptr<AuxiliaryDataSet> strings;
+};
+
+class ResultArenaHolder : public AuxiliaryDataHolder {
+public:
+	explicit ResultArenaHolder(buffer_ptr<ArenaAllocator> arena_p) : arena(std::move(arena_p)) {
+	}
+
+	idx_t GetAllocationSize() const override {
+		return arena->AllocationSize();
+	}
+
+private:
+	buffer_ptr<ArenaAllocator> arena;
+};
+
+void HoldArena(Vector &vector, const buffer_ptr<ArenaAllocator> &arena) {
+	switch (vector.GetType().InternalType()) {
+	case PhysicalType::VARCHAR:
+		StringVector::AddAuxiliaryData(vector, make_uniq<ResultArenaHolder>(arena));
+		break;
+	case PhysicalType::STRUCT:
+		for (auto &entry : StructVector::GetEntries(vector)) {
+			HoldArena(entry, arena);
+		}
+		break;
+	case PhysicalType::LIST:
+		HoldArena(ListVector::GetChildMutable(vector), arena);
+		break;
+	case PhysicalType::ARRAY:
+		HoldArena(ArrayVector::GetChildMutable(vector), arena);
+		break;
+	default:
+		break;
+	}
+}
+
+} // namespace
 
 void VectorWriter<string_t>::InitializeHeap() {
 	heap = StringVector::GetStringHeap(vector);
@@ -144,7 +195,7 @@ buffer_ptr<VectorBuffer> VectorStringBuffer::SliceInternal(const LogicalType &ty
 	auto count = count_t(end - offset);
 	auto result = make_buffer<VectorStringBuffer>(offset_ptr, count);
 	result->GetValidityMask().Slice(validity, offset, count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
+	result->AddAuxiliaryData(make_uniq<StringSliceHolder>(buffer_from_this(), auxiliary_data));
 	return result;
 }
 
@@ -154,7 +205,7 @@ buffer_ptr<VectorBuffer> VectorStringBuffer::ConstantSliceInternal(const Logical
 	result->GetValidityMask().Set(0, validity.RowIsValid(0));
 	result->SetVectorType(VectorType::CONSTANT_VECTOR);
 	result->SetVectorSize(count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
+	result->AddAuxiliaryData(make_uniq<StringSliceHolder>(buffer_from_this(), auxiliary_data));
 	return result;
 }
 
@@ -177,23 +228,25 @@ buffer_ptr<VectorBuffer> VectorStringBuffer::FlattenSliceInternal(const LogicalT
 }
 
 string_t StringVector::AddString(Vector &vector, std::string_view data) {
-	return StringVector::AddString(vector, string_t(data.data(), UnsafeNumericCast<uint32_t>(data.size())));
+	return StringVector::AddString(vector, data.data(), data.size());
 }
 
 string_t StringVector::AddString(Vector &vector, const char *data, idx_t len) {
-	return StringVector::AddString(vector, string_t(data, UnsafeNumericCast<uint32_t>(len)));
+	D_ASSERT(vector.GetType().id() == LogicalTypeId::VARCHAR || vector.GetType().id() == LogicalTypeId::BIT);
+	return GetStringHeap(vector).AddString(data, len);
 }
 
 string_t StringVector::AddStringOrBlob(Vector &vector, const char *data, idx_t len) {
-	return StringVector::AddStringOrBlob(vector, string_t(data, UnsafeNumericCast<uint32_t>(len)));
+	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
+	return GetStringHeap(vector).AddBlob(data, len);
 }
 
 string_t StringVector::AddString(Vector &vector, const char *data) {
-	return StringVector::AddString(vector, string_t(data, UnsafeNumericCast<uint32_t>(strlen(data))));
+	return StringVector::AddString(vector, data, strlen(data));
 }
 
 string_t StringVector::AddString(Vector &vector, const string &data) {
-	return StringVector::AddString(vector, string_t(data.c_str(), UnsafeNumericCast<uint32_t>(data.size())));
+	return StringVector::AddString(vector, data.data(), data.size());
 }
 
 VectorStringBuffer &StringVector::GetStringBuffer(Vector &vector) {
@@ -248,6 +301,19 @@ void StringVector::AddHandle(Vector &vector, BufferHandle handle) {
 
 void StringVector::AddHeapReference(Vector &vector, const Vector &other) {
 	vector.AddHeapReference(other);
+}
+
+ResultArena::ResultArena(Allocator &allocator) : allocator(allocator) {
+}
+
+ArenaAllocator &ResultArena::Next(Vector &result) {
+	if (arena && arena.use_count() == 1) {
+		arena->Reset();
+	} else {
+		arena = make_buffer<ArenaAllocator>(allocator);
+	}
+	HoldArena(result, arena);
+	return *arena;
 }
 
 } // namespace duckdb

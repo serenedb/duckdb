@@ -183,6 +183,9 @@ public:
 class OutOfRangeException : public Exception {
 public:
 	DUCKDB_API explicit OutOfRangeException(std::string_view msg);
+	OutOfRangeException(const unordered_map<string, string> &extra_info, std::string_view msg)
+	    : Exception(extra_info, ExceptionType::OUT_OF_RANGE, msg) {
+	}
 	[[noreturn]] DUCKDB_API static void Throw(const char *message);
 	[[noreturn]] DUCKDB_API static void ThrowConversion(double value, PhysicalType orig_type, PhysicalType new_type);
 
@@ -194,6 +197,16 @@ public:
 	DUCKDB_API OutOfRangeException(const hugeint_t value, const PhysicalType orig_type, const PhysicalType new_type);
 	DUCKDB_API OutOfRangeException(const double value, const PhysicalType orig_type, const PhysicalType new_type);
 	DUCKDB_API OutOfRangeException(const PhysicalType var_type, const idx_t length);
+};
+
+class ObjectSizeException : public Exception {
+public:
+	DUCKDB_API explicit ObjectSizeException(std::string_view msg);
+
+	template <typename... ARGS>
+	explicit ObjectSizeException(std::string_view msg, ARGS &&...params)
+	    : ObjectSizeException(ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+	}
 };
 
 class OutOfMemoryException : public Exception {
@@ -212,6 +225,7 @@ private:
 class SyntaxException : public Exception {
 public:
 	DUCKDB_API explicit SyntaxException(std::string_view msg);
+	DUCKDB_API explicit SyntaxException(const unordered_map<string, string> &extra_info, std::string_view msg);
 
 	template <typename... ARGS>
 	explicit SyntaxException(std::string_view msg, ARGS &&...params)

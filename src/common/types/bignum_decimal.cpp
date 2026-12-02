@@ -344,14 +344,7 @@ static string FormatScaled(const bignum_t &value, uint32_t scale, optional_ptr<C
 
 string DecimalHelper<bignum_t>::ToString(const bignum_t &value, uint32_t width, uint32_t scale,
                                          optional_ptr<ClientContext> context) {
-	auto result = FormatScaled(value, scale, context);
-	if (width == scale && scale > 0) {
-		// like the fixed-size decimals, a decimal without integer digits prints no leading zero: .100, -.100
-		auto point = result.find('.');
-		D_ASSERT(point != string::npos && point > 0 && result[point - 1] == '0');
-		result.erase(point - 1, 1);
-	}
-	return result;
+	return FormatScaled(value, scale, context);
 }
 
 bool DecimalHelper<bignum_t>::TryParse(const char *data, idx_t size, uint32_t width, uint32_t scale, string &result,

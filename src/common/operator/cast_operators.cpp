@@ -7,6 +7,7 @@
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/operator/coarsen_timestamp.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
+#include "fmt/compile.h"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -1125,34 +1127,16 @@ bool TryCast::Operation(dtime_tz_t input, dtime_t &result, bool strict) {
 //===--------------------------------------------------------------------===//
 template <typename SRC, typename DST>
 static bool TryCastTimestampBase(const SRC &input, DST &result, bool strict = true) {
+	if constexpr (SRC::PRECISION > DST::PRECISION) {
+		result = CoarsenTimestamp::Operation<SRC, DST>(input);
+		return CoarsenTimestamp::InRange<SRC>(result);
+	}
 	if (SRC::PRECISION == DST::PRECISION || !input.IsFinite()) {
 		result.value = input.value;
 		return true;
-	} else if (SRC::PRECISION < DST::PRECISION) {
-		const int64_t scaling = DST::PRECISION / SRC::PRECISION;
-		return TryMultiplyOperator::Operation(input.value, scaling, result.value);
-	} else {
-		//	Round away from the epoch.
-		//	Scale first so we don't overflow.
-		const int64_t power_of_ten = SRC::PRECISION / DST::PRECISION;
-		const int64_t scaling = power_of_ten / 2;
-		result.value = input.value / scaling; // NOLINT: power_of_ten >= 10 so scaling >= 5
-		if (result.value < 0) {
-			--result.value;
-		} else {
-			++result.value;
-		}
-		result.value /= 2;
-		// rounding can go past the largest (or smallest) timestamp - the result must still be a valid timestamp
-		if (DST::PRECISION < Interval::MICROS_PER_SEC) {
-			int64_t micros;
-			if (!TryMultiplyOperator::Operation(result.value, Interval::MICROS_PER_SEC / DST::PRECISION, micros) ||
-			    !timestamp_t(micros).IsFinite()) {
-				return false;
-			}
-		}
-		return true;
 	}
+	const int64_t scaling = DST::PRECISION / SRC::PRECISION;
+	return TryMultiplyOperator::Operation(input.value, scaling, result.value);
 }
 
 template <typename SRC, typename DST>
@@ -1636,10 +1620,6 @@ string_t CastFromBlob::Operation(string_t input, StringHeap &heap) {
 
 template <>
 bool TryCastBlobToBit::Operation(string_t input, string_t &result, Vector &result_vector, CastParameters &parameters) {
-	if (input.GetSize() == 0) {
-		HandleCastError::AssignError("Cannot cast empty BLOB to BIT", parameters);
-		return false;
-	}
 	result = StringVector::EmptyString(result_vector, input.GetSize() + 1);
 	Bit::BlobToBit(input, result);
 	result.Finalize();
@@ -1664,8 +1644,9 @@ string_t CastFromBitToString::Operation(string_t input, StringHeap &heap) {
 //===--------------------------------------------------------------------===//
 template <>
 string_t CastFromPointer::Operation(uintptr_t input, StringHeap &heap) {
-	std::string s = duckdb_fmt::format("0x{:x}", input);
-	return heap.AddString(s);
+	char buffer[2 + 2 * sizeof(uintptr_t)];
+	const auto result = duckdb_fmt::format_to_n(buffer, sizeof(buffer), FMT_COMPILE("0x{:x}"), input);
+	return heap.AddString(buffer, result.size);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1740,8 +1721,6 @@ bool TryCastToBit::Operation(string_t input, string_t &result, Vector &result_ve
 
 template <>
 bool CastFromBitToNumeric::Operation(string_t input, bool &result, CastParameters &parameters) {
-	D_ASSERT(input.GetSize() > 1);
-
 	uint8_t value;
 	bool success = CastFromBitToNumeric::Operation(input, value, parameters);
 	result = (value > 0);
@@ -1750,8 +1729,6 @@ bool CastFromBitToNumeric::Operation(string_t input, bool &result, CastParameter
 
 template <>
 bool CastFromBitToNumeric::Operation(string_t input, hugeint_t &result, CastParameters &parameters) {
-	D_ASSERT(input.GetSize() > 1);
-
 	if (input.GetSize() - 1 > sizeof(hugeint_t)) {
 		HandleCastError::AssignError("Bitstring doesn't fit inside of " + TypeIdToString(GetTypeId<hugeint_t>()),
 		                             parameters);
@@ -1763,8 +1740,6 @@ bool CastFromBitToNumeric::Operation(string_t input, hugeint_t &result, CastPara
 
 template <>
 bool CastFromBitToNumeric::Operation(string_t input, uhugeint_t &result, CastParameters &parameters) {
-	D_ASSERT(input.GetSize() > 1);
-
 	if (input.GetSize() - 1 > sizeof(uhugeint_t)) {
 		HandleCastError::AssignError("Bitstring doesn't fit inside of " + TypeIdToString(GetTypeId<uhugeint_t>()),
 		                             parameters);
@@ -2559,7 +2534,7 @@ bool TryCastBoolToDecimal(bool input, T &result, CastParameters &parameters, uin
 	// a decimal without integer digits cannot hold true
 	if (input && width <= scale) {
 		string error = StringUtil::Format("Could not cast value true to DECIMAL(%d,%d)", width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = UnsafeNumericCast<T>(input ? OP::POWERS_OF_TEN[scale] : 0);
@@ -2637,7 +2612,7 @@ bool StandardNumericToDecimalCast(SRC input, DST &result, CastParameters &parame
 	DST max_width = UnsafeNumericCast<DST>(NumericHelper::POWERS_OF_TEN[width - scale]);
 	if (OP::template Operation<SRC, DST>(input, max_width)) {
 		string error = StringUtil::Format("Could not cast value %d to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = UnsafeNumericCast<DST>(DST(input) * NumericHelper::POWERS_OF_TEN[scale]);
@@ -2652,7 +2627,7 @@ bool NumericToHugeDecimalCast(SRC input, hugeint_t &result, CastParameters &para
 	hugeint_t hinput = Hugeint::Convert(input);
 	if (hinput >= max_width || hinput <= -max_width) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", hinput.ToString(), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = hinput * Hugeint::POWERS_OF_TEN[scale];
@@ -2872,7 +2847,7 @@ bool HugeintToDecimalCast(hugeint_t input, DST &result, CastParameters &paramete
 	hugeint_t max_width = Hugeint::POWERS_OF_TEN[width - scale];
 	if (input >= max_width || input <= -max_width) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", input.ToString(), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = Hugeint::Cast<DST>(input * Hugeint::POWERS_OF_TEN[scale]);
@@ -2912,7 +2887,7 @@ bool UhugeintToDecimalCast(uhugeint_t input, DST &result, CastParameters &parame
 	uhugeint_t max_width = Uhugeint::POWERS_OF_TEN[width - scale];
 	if (input >= max_width) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", input.ToString(), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = Uhugeint::Cast<DST>(input * Uhugeint::POWERS_OF_TEN[scale]);
@@ -2953,7 +2928,9 @@ bool DoubleToDecimalCast(SRC input, DST &result, CastParameters &parameters, uin
 	if (roundedValue <= -NumericHelper::DOUBLE_POWERS_OF_TEN[width] ||
 	    roundedValue >= NumericHelper::DOUBLE_POWERS_OF_TEN[width] || !Value::IsFinite(roundedValue)) {
 		string error = StringUtil::Format("Could not cast value %f to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters,
+		                             Value::IsNan(input) ? HandleCastError::FEATURE_NOT_SUPPORTED
+		                                                 : HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	// For some reason PG does not use statistical rounding here (even though it _does_ for integers...)
@@ -3472,7 +3449,7 @@ static void IntegerToBignumBlob(SRC value, string &result) {
 template <class SRC>
 static bool TryCastIntegerToBignumDecimal(SRC input, bignum_t &result, Vector &result_vector,
                                           CastParameters &parameters, uint32_t width, uint32_t scale) {
-	WideDecimalCastState fallback(DefaultCasts::WideDecimalCastContext(parameters));
+	WideDecimalCastState fallback(parameters.context);
 	auto &state = parameters.local_state ? parameters.local_state->Cast<WideDecimalCastState>() : fallback;
 	IntegerToBignumBlob(input, state.unscaled_blob);
 	auto &rescale_state = state.GetRescaleState();
@@ -3481,7 +3458,7 @@ static bool TryCastIntegerToBignumDecimal(SRC input, bignum_t &result, Vector &r
 	if (!DecimalHelper<bignum_t>::FitsWidth(rescaled, width)) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)",
 		                                  ConvertToString::Operation(input), width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = bignum_t(StringVector::AddStringOrBlob(result_vector, rescaled.data));
@@ -3494,12 +3471,11 @@ static bool TryCastBignumToDecimal(bignum_t input, DST &result, CastParameters &
                                    uint32_t scale) {
 	string blob;
 	hugeint_t value;
-	if (!DecimalHelper<bignum_t>::TryRescale(input, 0, width, scale, blob,
-	                                         DefaultCasts::WideDecimalCastContext(parameters)) ||
+	if (!DecimalHelper<bignum_t>::TryRescale(input, 0, width, scale, blob, parameters.context) ||
 	    !DecimalHelper<bignum_t>::TryToHugeint(bignum_t(string_t(blob)), value)) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", Bignum::BignumToVarchar(input),
 		                                  width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = Cast::Operation<hugeint_t, DST>(value);
@@ -3510,10 +3486,11 @@ template <class SRC>
 static bool TryCastDoubleToBignumDecimal(SRC input, bignum_t &result, Vector &result_vector, CastParameters &parameters,
                                          uint32_t width, uint32_t scale) {
 	string blob;
-	if (!DecimalHelper<bignum_t>::TryFromDouble(static_cast<double>(input), width, scale, blob,
-	                                            DefaultCasts::WideDecimalCastContext(parameters))) {
+	if (!DecimalHelper<bignum_t>::TryFromDouble(static_cast<double>(input), width, scale, blob, parameters.context)) {
 		string error = StringUtil::Format("Could not cast value %f to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters,
+		                             Value::IsNan(input) ? HandleCastError::FEATURE_NOT_SUPPORTED
+		                                                 : HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = DecimalHelper<bignum_t>::Store(result_vector, blob);
@@ -3525,10 +3502,8 @@ static bool TryCastStringToBignumDecimal(string_t input, bignum_t &result, Vecto
                                          CastParameters &parameters, uint32_t width, uint32_t scale) {
 	string blob;
 	if (!DecimalHelper<bignum_t>::TryParse(input.GetData(), input.GetSize(), width, scale, blob, decimal_separator,
-	                                       DefaultCasts::WideDecimalCastContext(parameters))) {
-		string error = StringUtil::Format("Could not convert string \"%s\" to DECIMAL(%d,%d)", input.GetString(),
-		                                  (int)width, (int)scale);
-		HandleCastError::AssignError(error, parameters);
+	                                       parameters.context)) {
+		HandleCastError::AssignStringToDecimalError(input, width, scale, decimal_separator, parameters);
 		return false;
 	}
 	result = DecimalHelper<bignum_t>::Store(result_vector, blob);
@@ -3543,7 +3518,7 @@ static string RoundBignumDecimal(bignum_t input, uint32_t scale, optional_ptr<Cl
 template <class DST>
 static bool TryCastBignumDecimalToNumeric(bignum_t input, DST &result, CastParameters &parameters, uint32_t width,
                                           uint32_t scale) {
-	auto rounded = RoundBignumDecimal(input, scale, DefaultCasts::WideDecimalCastContext(parameters));
+	auto rounded = RoundBignumDecimal(input, scale, parameters.context);
 	bool strict = false;
 	if (!Bignum::BignumToInt<DST>(bignum_t(string_t(rounded)), result, strict)) {
 		string error = StringUtil::Format("Failed to cast decimal value %s to type %s",
@@ -3557,7 +3532,7 @@ static bool TryCastBignumDecimalToNumeric(bignum_t input, DST &result, CastParam
 template <class DST>
 static bool TryCastBignumDecimalToFloatingPoint(bignum_t input, DST &result, CastParameters &parameters, uint32_t width,
                                                 uint32_t scale) {
-	auto context = DefaultCasts::WideDecimalCastContext(parameters);
+	auto context = parameters.context;
 	auto state = parameters.local_state ? &parameters.local_state->Cast<WideDecimalCastState>() : nullptr;
 	const bool success = state ? DecimalHelper<bignum_t>::TryToFloating(state->GetFormattingState(), state->formatted,
 	                                                                    input, scale, result)
@@ -3701,11 +3676,10 @@ template <>
 bool TryCastToDecimal::Operation(bignum_t input, bignum_t &result, Vector &result_vector, CastParameters &parameters,
                                  uint32_t width, uint32_t scale) {
 	string blob;
-	if (!DecimalHelper<bignum_t>::TryRescale(input, 0, width, scale, blob,
-	                                         DefaultCasts::WideDecimalCastContext(parameters))) {
+	if (!DecimalHelper<bignum_t>::TryRescale(input, 0, width, scale, blob, parameters.context)) {
 		string error = StringUtil::Format("Could not cast value %s to DECIMAL(%d,%d)", Bignum::BignumToVarchar(input),
 		                                  width, scale);
-		HandleCastError::AssignError(error, parameters);
+		HandleCastError::AssignError(error, parameters, HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE);
 		return false;
 	}
 	result = DecimalHelper<bignum_t>::Store(result_vector, blob);

@@ -4,6 +4,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/arg_properties.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -362,6 +364,13 @@ static FilterPropagateResult CheckExpressionStatisticsInternal(optional_ptr<Clie
                                                                const Expression &expression,
                                                                const FilterStatisticsView &input_stats);
 
+static optional_ptr<const BoundLambdaExpression> TryGetInvokedLambda(const BoundFunctionExpression &func) {
+	if (func.Function().GetName() != InvokeFun::Name || !func.Function().HasBindLambdaCallback()) {
+		return nullptr;
+	}
+	return func.GetChildren()[0]->Cast<BoundLambdaExpression>();
+}
+
 static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<ClientContext> context_p,
                                                                 const Expression &expr,
                                                                 const FilterStatisticsView &input_stats,
@@ -379,6 +388,23 @@ static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<Cli
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &func = expr.Cast<BoundFunctionExpression>();
 
+		auto &children = func.GetChildren();
+		if (auto lambda = TryGetInvokedLambda(func)) {
+			const auto parameter_count = lambda->ParameterCount();
+			vector<optional_ptr<const BaseStatistics>> body_stats;
+			body_stats.reserve(children.size() - 1);
+			for (idx_t column = 0; column + 1 < children.size(); column++) {
+				auto &child = *children[column < parameter_count ? parameter_count - column : column + 1];
+				auto child_stats = TryGetExpressionStats(context_p, child, input_stats, owned_stats);
+				if (!child_stats) {
+					owned_stats.push_back(BaseStatistics::CreateUnknown(child.GetReturnType()).ToUnique());
+					child_stats = owned_stats.back().get();
+				}
+				body_stats.push_back(child_stats);
+			}
+			return TryGetExpressionStats(context_p, *lambda->LambdaExpr(), FilterStatisticsView(body_stats),
+			                             owned_stats);
+		}
 		if (ExpressionBarrier::IsBarrier(func)) {
 			// the barrier returns its argument unchanged
 			return TryGetExpressionStats(context_p, *func.GetChildren()[0], input_stats, owned_stats);
@@ -528,6 +554,14 @@ static bool CanDeriveExpressionStatistics(const Expression &expr) {
 		return !expr.Cast<BoundConstantExpression>().GetValue().IsNull();
 	case ExpressionClass::BOUND_FUNCTION: {
 		const auto &func = expr.Cast<BoundFunctionExpression>();
+		if (auto lambda = TryGetInvokedLambda(func)) {
+			for (idx_t child_idx = 1; child_idx < func.GetChildren().size(); ++child_idx) {
+				if (!CanDeriveExpressionStatistics(*func.GetChildren()[child_idx])) {
+					return false;
+				}
+			}
+			return CanDeriveExpressionStatistics(*lambda->LambdaExpr());
+		}
 		if (BoundCastExpression::IsCast(func)) {
 			return BoundCastExpression::GetBoundCast(func).HasStatisticsCallback() &&
 			       CanDeriveExpressionStatistics(BoundCastExpression::Child(func));
