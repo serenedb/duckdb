@@ -184,8 +184,7 @@ void LeanValues(const LeanSource &source, idx_t count, bool force_not_null, Vect
 void LeanRawPredicates(const LeanSource &source, idx_t count, const vector<RawPredicate> &predicates,
                        const RawContains *contains, vector<bool> &selected) {
 	D_ASSERT(count <= STANDARD_VECTOR_SIZE);
-	const uint32_t flag_test = source.quotes || source.padded || source.unquoted_escape ? ROW_FIELD_FLAG : 0;
-	const bool empty_only_null = source.empty_only_null && source.allow_quoted_nulls;
+	const LeanFields fields(source);
 	uint32_t starts[STANDARD_VECTOR_SIZE];
 	uint32_t ends[STANDARD_VECTOR_SIZE];
 	uint32_t rows[STANDARD_VECTOR_SIZE];
@@ -194,35 +193,34 @@ void LeanRawPredicates(const LeanSource &source, idx_t count, const vector<RawPr
 		if (!selected[row]) {
 			continue;
 		}
-		const uint32_t end_bits = source.ends[row * source.stride];
-		idx_t begin = (source.begins[row * source.begin_stride] & ROW_FIELD_MASK) + source.begin_bias + source.shift;
-		idx_t end = (end_bits & ROW_FIELD_MASK) + source.shift;
+		const char *value = nullptr;
+		idx_t size = 0;
 		bool quoted = false;
-		if (end_bits & flag_test) {
-			if (begin > end) {
-				selected[row] = RawPasses(predicates, nullptr, 0, true);
-				continue;
-			}
-			quoted =
-			    source.quotes && LeanUnquote(source.data, source.quote, source.open_end, source.spaced, begin, end);
-			if (!quoted && source.unquoted_escape && memchr(source.data + begin, source.unquoted_escape, end - begin)) {
-				continue;
-			}
+		switch (fields.Locate(row, value, size, quoted)) {
+		case LeanField::SKIPPED:
+		case LeanField::RETRY:
+			continue;
+		case LeanField::EMPTY:
+			selected[row] = RawPasses(predicates, nullptr, 0, true);
+			continue;
+		case LeanField::NULL_VALUE:
+			selected[row] = RawPasses(predicates, value, size, true);
+			continue;
+		case LeanField::VALUE:
+			break;
 		}
-		const char *value = source.data + begin;
-		const idx_t size = end - begin;
 		if (quoted && source.doubled && memchr(value, source.escape_probe, size)) {
 			continue;
 		}
-		const bool null = empty_only_null ? size == 0 : source.IsNull(value, size, quoted);
-		if (contains && !null) {
-			starts[gathered] = UnsafeNumericCast<uint32_t>(begin);
-			ends[gathered] = UnsafeNumericCast<uint32_t>(end);
+		if (contains) {
+			const auto begin = UnsafeNumericCast<uint32_t>(value - source.data);
+			starts[gathered] = begin;
+			ends[gathered] = begin + UnsafeNumericCast<uint32_t>(size);
 			rows[gathered++] = UnsafeNumericCast<uint32_t>(row);
 			selected[row] = false;
 			continue;
 		}
-		selected[row] = RawPasses(predicates, value, size, null);
+		selected[row] = RawPasses(predicates, value, size, false);
 	}
 	if (gathered > 0) {
 		uint32_t matches[STANDARD_VECTOR_SIZE];
