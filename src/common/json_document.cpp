@@ -857,7 +857,7 @@ const JSONNode *JSONTreeParser::ParsePrefix(const char *data, idx_t len, idx_t &
 static simdjson::error_code DiagnoseJSONRoot(const char *data, idx_t len, JSONReadFlags flags,
                                              simdjson::error_code code, idx_t &position) {
 	idx_t start = 0;
-	while (start < len && StringUtil::CharacterIsSpace(data[start])) {
+	while (start < len && IsJsonSpace(data[start])) {
 		start++;
 	}
 	if (start == len) {
@@ -984,7 +984,7 @@ static optional_idx JSONParseFailure(JSONParseError &error, const char *message,
 
 static optional_idx RootContainerEnd(const char *data, idx_t len) {
 	idx_t pos = 0;
-	while (pos < len && (data[pos] == ' ' || data[pos] == '\t' || data[pos] == '\n' || data[pos] == '\r')) {
+	while (pos < len && IsJsonSpace(data[pos])) {
 		pos++;
 	}
 	if (pos == len || (data[pos] != '[' && data[pos] != '{')) {
@@ -1271,8 +1271,7 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
 			}
 			st.nodes.resize(root);
 			idx_t next = root_end.GetIndex();
-			while (next < len &&
-			       (data[next] == ' ' || data[next] == '\t' || data[next] == '\n' || data[next] == '\r')) {
+			while (next < len && IsJsonSpace(data[next])) {
 				next++;
 			}
 			return JSONParseFailure(error, JSONErrorMessage(simdjson::TRAILING_CONTENT), next);
@@ -1284,8 +1283,7 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
 		const bool scalar_root = !root_token.empty() && root_token[0] != '[' && root_token[0] != '{';
 		if (code == simdjson::TRAILING_CONTENT && scalar_root) {
 			const char *after_root = root_token.data() + root_token.size();
-			while (after_root < data + len &&
-			       (*after_root == ' ' || *after_root == '\t' || *after_root == '\n' || *after_root == '\r')) {
+			while (after_root < data + len && IsJsonSpace(*after_root)) {
 				after_root++;
 			}
 			position = NumericCast<idx_t>(after_root - data);

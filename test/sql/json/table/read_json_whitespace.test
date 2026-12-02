@@ -1,0 +1,15 @@
+# name: test/sql/json/table/read_json_whitespace.test
+# group: [table]
+
+require json
+
+query I
+SELECT a FROM read_json('data/json/json_whitespace_between_records.ndjson', format='newline_delimited')
+----
+1
+2
+
+statement error
+SELECT a FROM read_json('data/json/form_feed_between_records.ndjson', format='newline_delimited')
+----
+at byte 1 in line 2: unexpected character, expected a JSON value

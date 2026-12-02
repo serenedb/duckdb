@@ -64,9 +64,12 @@ inline idx_t JsonContainerEnd(const char *data, idx_t size) {
 	return found;
 }
 
+inline bool IsJsonSpace(char c) {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
 inline idx_t JsonSkipSpace(const char *data, idx_t size, idx_t position) {
-	while (position < size &&
-	       (data[position] == ' ' || data[position] == '\t' || data[position] == '\n' || data[position] == '\r')) {
+	while (position < size && IsJsonSpace(data[position])) {
 		position++;
 	}
 	return position;

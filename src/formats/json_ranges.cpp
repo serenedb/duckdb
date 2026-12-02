@@ -77,7 +77,7 @@ JsonRangeEntry JsonRangeTransfer(const char *data, idx_t size, JsonRangeOrigin o
 		if (file_start) {
 			StringUtil::SkipBOM(data, size, position);
 		}
-		while (position < size && StringUtil::CharacterIsSpace(data[position])) {
+		while (position < size && IsJsonSpace(data[position])) {
 			position++;
 		}
 		if (position == size) {
@@ -95,7 +95,7 @@ idx_t JsonArraySeparator(const char *data, idx_t size, const JsonRangeStart &sta
 	uint64_t in_string =
 	    start.origin == JsonRangeOrigin::STRING || start.origin == JsonRangeOrigin::ESCAPED ? ~uint64_t(0) : 0;
 	if (start.origin == JsonRangeOrigin::BEFORE_ARRAY) {
-		while (position < size && StringUtil::CharacterIsSpace(data[position])) {
+		while (position < size && IsJsonSpace(data[position])) {
 			position++;
 		}
 		if (position == size || data[position] != '[') {
