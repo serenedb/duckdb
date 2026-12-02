@@ -10,7 +10,7 @@
 
 #include "duckdb/common/arrow/appender/append_data.hpp"
 #include "duckdb/common/arrow/appender/scalar_data.hpp"
-#include "duckdb/common/read_within_page.hpp"
+#include "duckdb/common/types/string_copy.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/uuid.hpp"
 
@@ -20,7 +20,7 @@ namespace duckdb {
 // Varchar
 //===--------------------------------------------------------------------===//
 struct ArrowVarcharConverter {
-	static constexpr idx_t WRITE_SLACK = 64;
+	static constexpr idx_t WRITE_SLACK = STRING_COPY_SLACK;
 
 	template <class SRC>
 	static idx_t GetLength(const SRC &input) {
@@ -29,14 +29,7 @@ struct ArrowVarcharConverter {
 
 	template <class SRC>
 	static void WriteData(data_ptr_t target, const SRC &input) {
-		const auto size = input.GetSize();
-		if (input.IsInlined()) {
-			memcpy(target, input.GetData(), string_t::INLINE_LENGTH);
-		} else if (size <= WRITE_SLACK && ReadableWithinPage(input.GetData(), WRITE_SLACK)) {
-			memcpy(target, input.GetData(), WRITE_SLACK);
-		} else {
-			memcpy(target, input.GetData(), size);
-		}
+		CopyStringWithSlack(target, input);
 	}
 };
 
