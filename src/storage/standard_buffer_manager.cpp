@@ -752,6 +752,25 @@ bool StandardBufferManager::TryWriteTemporaryCopy(QueryContext context, MemoryTa
 	return true;
 }
 
+void StandardBufferManager::WriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id,
+                                               const BlockCopyName &copy_name, FileBuffer &buffer) {
+	if (copy_name.IsSet()) {
+		RequireTemporaryDirectory();
+		temporary_directory.handle->GetCopies().WriteRequired(context, copy_name, buffer);
+		temporary_writes_per_tag[uint8_t(tag)].fetch_add(1, std::memory_order_relaxed);
+		return;
+	}
+	D_ASSERT(TemporaryFileManager::FitsGroupedFiles(buffer));
+	WriteTemporaryBuffer(context, tag, block_id, buffer);
+	copy_bytes.fetch_add(buffer.AllocSize(), std::memory_order_relaxed);
+}
+
+void StandardBufferManager::ReleaseRequiredCopy(const BlockCopyName &copy_name) {
+	if (auto copies = FindCopies()) {
+		copies->Unrequire(copy_name);
+	}
+}
+
 unique_ptr<FileBuffer> StandardBufferManager::ReadTemporaryBuffer(QueryContext context, MemoryTag tag,
                                                                   BlockHandle &block,
                                                                   unique_ptr<FileBuffer> reusable_buffer) {

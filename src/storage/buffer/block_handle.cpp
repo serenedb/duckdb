@@ -189,7 +189,7 @@ bool BlockMemory::CanUnload() const {
 	// The block memory cannot be destroyed upon eviction/unpinning.
 	// In order to unload this block we need to write it to a temporary buffer.
 	// However, without a temporary directory, we cannot unload.
-	return !MustWriteToTemporaryFile() || GetBufferManager().HasTemporaryDirectory();
+	return !(MustWriteToTemporaryFile() || RequiresCopy()) || GetBufferManager().HasTemporaryDirectory();
 }
 
 unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, QueryContext context) {
@@ -207,13 +207,16 @@ unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, QueryContex
 
 	if (MustWriteToTemporaryFile() || (KeepsCopy() && !has_temporary_file)) {
 		// A block that cannot be destroyed upon evict/unpin is written to a temporary file, and one that keeps a copy
-		// gets one while the copies have room.
+		// gets one while the copies have room, or whatever the room while it requires one.
 		absl::Cleanup restore = [&] {
 			SetState(BlockState::BLOCK_LOADED);
 		};
 		SDB_PARK_ONCE_ON_FAILURE("block_unload_before_temporary_write");
 		if (MustWriteToTemporaryFile()) {
 			buffer_manager.WriteTemporaryBuffer(context, GetMemoryTag(), BlockId(), *GetBuffer());
+			has_temporary_file = true;
+		} else if (RequiresCopy()) {
+			buffer_manager.WriteTemporaryCopy(context, GetMemoryTag(), BlockId(), copy_name, *GetBuffer());
 			has_temporary_file = true;
 		} else {
 			has_temporary_file =

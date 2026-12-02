@@ -46,6 +46,8 @@ public:
 	//! recently used first, while the copies would take more than [limit] bytes or than the temporary directory has
 	//! room for; false when that is not enough
 	bool TryWrite(QueryContext context, const BlockCopyName &name, FileBuffer &buffer, idx_t limit);
+	void WriteRequired(QueryContext context, const BlockCopyName &name, FileBuffer &buffer);
+	void Unrequire(const BlockCopyName &name);
 	//! The copy [name] in a buffer of [type] that allocates [alloc_size] bytes; null when it is missing or damaged,
 	//! and then it is gone
 	unique_ptr<FileBuffer> Read(QueryContext context, const BlockCopyName &name, FileBufferType type, idx_t alloc_size,
@@ -65,6 +67,7 @@ private:
 		idx_t write;
 		//! The place in the copies no block holds
 		list<BlockCopyName>::iterator unheld;
+		bool required = false;
 	};
 	using Entries = unordered_map<BlockCopyName, Entry, BlockCopyNameHash>;
 
@@ -77,6 +80,9 @@ private:
 	//! the lock, so a removal never takes the file of a later write of the same name
 	template <class FITS>
 	void MakeRoomLocked(FITS &&fits);
+	template <class FITS>
+	void MakeRoomOfHeldLocked(FITS &&fits);
+	bool Write(QueryContext context, const BlockCopyName &name, FileBuffer &buffer, idx_t limit, bool required);
 
 	DatabaseInstance &db;
 	TemporaryFileManager &files;

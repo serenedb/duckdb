@@ -500,9 +500,7 @@ void ExternalFileCacheAppender::Commit(idx_t count) {
 		return;
 	}
 	size += count;
-	if (file->IsUnbacked()) {
-		file->GetCache().SetUnbackedSize(*file, size);
-	}
+	file->GetCache().SetAppendedSize(*file, size);
 	if (offset + count == blocks.BlockSize()) {
 		current.Reset();
 	}
@@ -754,7 +752,7 @@ shared_ptr<InputFile> ExternalFileCache::CreateUnbackedFile(const string &path) 
 
 shared_ptr<InputFile> ExternalFileCache::CreateWrittenFile(const string &path) {
 	const ExternalFileCacheFileInfo info;
-	FileRecord created;
+	shared_ptr<InputFile> created;
 	optional<FileRecord> replaced;
 	bool sweep = false;
 	const auto block_size = NewBlockSize();
@@ -762,21 +760,38 @@ shared_ptr<InputFile> ExternalFileCache::CreateWrittenFile(const string &path) {
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
 		auto &record = files[path];
 		replaced = NewVersion(record, info, block_size, sweep);
-		created = record;
+		record.blocks->writing.store(true, std::memory_order_relaxed);
+		created = make_shared_ptr<InputFile>(*this, path, false, info, nullptr, record.blocks);
+		record.writer = created;
 	}
 	RetireRecord(std::move(replaced), sweep);
-	return make_shared_ptr<InputFile>(*this, path, false, info, nullptr, std::move(created.blocks));
+	return created;
+}
+
+shared_ptr<InputFile> ExternalFileCache::OpenWrittenFile(const string &path) {
+	annotated_lock_guard<annotated_mutex> guard(file_lock);
+	auto entry = files.find(path);
+	if (entry == files.end() || !entry->second.blocks->writing.load(std::memory_order_relaxed)) {
+		return nullptr;
+	}
+	return entry->second.writer.lock();
 }
 
 void ExternalFileCache::PublishWrittenFile(InputFile &file, const CacheValidationInfo &written) {
 	D_ASSERT(!file.IsUnbacked());
+	bool published = false;
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
 		auto entry = files.find(file.path);
-		if (entry == files.end() || entry->second.blocks != file.blocks) {
-			return;
+		if (entry != files.end() && entry->second.blocks == file.blocks) {
+			entry->second.info.validation = written;
+			entry->second.writer.reset();
+			published = true;
 		}
-		entry->second.info.validation = written;
+	}
+	{
+		annotated_lock_guard<annotated_mutex> guard(file.blocks->lock);
+		file.blocks->writing.store(false, std::memory_order_relaxed);
 	}
 	// the blocks the writer created take the name of the version it published, which their copies keep for later
 	// processes; a block that keeps a copy already keeps it without a name
@@ -788,8 +803,17 @@ void ExternalFileCache::PublishWrittenFile(InputFile &file, const CacheValidatio
 	});
 	for (auto &[block, memory] : created) {
 		auto &target = memory.get();
-		const auto name = CopyNameOf(file.path, written, file.BlockSize(), block);
 		auto lock = target.GetLock();
+		if (target.RequiresCopy()) {
+			target.SetRequiresCopy(false);
+			if (target.HasTemporaryFile() && target.GetCopyName().IsSet()) {
+				buffer_manager.ReleaseRequiredCopy(target.GetCopyName());
+			}
+		}
+		if (!published) {
+			continue;
+		}
+		const auto name = CopyNameOf(file.path, written, file.BlockSize(), block);
 		if (name.IsSet() && target.KeepsCopy() && !target.HasTemporaryFile() &&
 		    (!target.GetCopyName().IsSet() || target.GetCopyName().OfRun())) {
 			target.SetCopyName(name);
@@ -862,6 +886,9 @@ BlockMemory &ExternalFileCache::MemoryOf(const InputFile &file, ExternalFileCach
 		return *memory;
 	}
 	annotated_lock_guard<annotated_mutex> guard(file.blocks->lock);
+	if (file.blocks->writing.load(std::memory_order_relaxed)) {
+		created.SetRequiresCopy(true);
+	}
 	file.blocks->handles.push_back(std::move(handle));
 	return created;
 }
@@ -1594,8 +1621,7 @@ FilePin ExternalFileCache::CreateBlock(InputFile &file, idx_t block) {
 	return FilePin(std::move(buffer), file.BlockSize());
 }
 
-void ExternalFileCache::SetUnbackedSize(InputFile &file, idx_t size) {
-	D_ASSERT(file.IsUnbacked());
+void ExternalFileCache::SetAppendedSize(InputFile &file, idx_t size) {
 	file.size.store(size, std::memory_order_release);
 }
 
@@ -1607,7 +1633,9 @@ void ExternalFileCache::SetEnabled(bool enabled_p) {
 	{
 		annotated_lock_guard<annotated_mutex> guard(file_lock);
 		for (auto &file : files) {
-			versions.push_back(file.second.blocks);
+			if (!file.second.blocks->writing.load(std::memory_order_relaxed)) {
+				versions.push_back(file.second.blocks);
+			}
 		}
 	}
 	for (auto &blocks : versions) {

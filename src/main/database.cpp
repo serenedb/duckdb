@@ -500,23 +500,37 @@ void DatabaseFileSystem::ForgetRemoteFile(const string &path) {
 	}
 }
 
+namespace {
+
+FileOpenFlags RemoteReadFlags() {
+	return FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
+}
+
+unique_ptr<FileHandle> OpenVersion(FileSystem &fs, const string &path, const ExternalFileCacheFileInfo &known) {
+	OpenFileInfo file(path);
+	file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	auto &options = file.extended_info->options;
+	options.emplace("file_size", Value::UBIGINT(known.validation.file_size));
+	options.emplace("etag", Value(known.validation.version_tag));
+	options.emplace("last_modified", Value::TIMESTAMP(known.validation.last_modified));
+	return fs.OpenFile(file, RemoteReadFlags());
+}
+
+} // namespace
+
 shared_ptr<InputFile> DatabaseFileSystem::OpenBlockFile(const string &path) {
 	if (!IsRemote(path)) {
 		return OpenerFileSystem::OpenBlockFile(path);
 	}
 	auto &cache = ExternalFileCache::Get(db);
-	const auto flags = FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
+	if (auto written = cache.OpenWrittenFile(path)) {
+		return written;
+	}
 	ExternalFileCacheFileInfo known;
 	if (cache.TryGetFile(path, known) && !known.validation.version_tag.empty()) {
-		OpenFileInfo file(path);
-		file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
-		auto &options = file.extended_info->options;
-		options.emplace("file_size", Value::UBIGINT(known.validation.file_size));
-		options.emplace("etag", Value(known.validation.version_tag));
-		options.emplace("last_modified", Value::TIMESTAMP(known.validation.last_modified));
-		return cache.OpenFile(path, known, false, OpenFile(file, flags));
+		return cache.OpenFile(path, known, false, OpenVersion(*this, path, known));
 	}
-	shared_ptr<FileHandle> handle = OpenFile(path, flags);
+	shared_ptr<FileHandle> handle = OpenFile(path, RemoteReadFlags());
 	ExternalFileCacheFileInfo info;
 	info.validation = ExternalFileCacheUtil::GetValidationInfo(*handle);
 	info.can_seek = handle->CanSeek();
@@ -539,15 +553,13 @@ private:
 	FilePin pin;
 };
 
-//! Uploads a remote file. With [file] it keeps the bytes in the cache blocks they are written into, which the
-//! file's readers read once it closes; a window that gets no block uploads its bytes without the cache, as does the
-//! rest of the file
+//! Uploads a remote file from the cache blocks it is written into, which readers open while it is written and the
+//! cache keeps once it closes
 class RemoteFileWriter final : public FileWriter {
 public:
-	RemoteFileWriter(unique_ptr<FileHandle> handle_p, shared_ptr<InputFile> file) : handle(std::move(handle_p)) {
-		if (file) {
-			appender.emplace(std::move(file));
-		}
+	RemoteFileWriter(FileSystem &database_fs_p, unique_ptr<FileHandle> handle_p, shared_ptr<InputFile> file)
+	    : database_fs(database_fs_p), handle(std::move(handle_p)) {
+		appender.emplace(std::move(file));
 		pending_upload_files.fetch_add(1, std::memory_order_relaxed);
 	}
 	~RemoteFileWriter() override {
@@ -555,24 +567,12 @@ public:
 	}
 
 	FileWriteWindow Window() override {
-		if (appender) {
-			try {
-				SDB_IF_FAILURE("remote_write_cache_block") {
-					if (appender->Size() > 0) {
-						throw OutOfMemoryException("Injected failure to get an external file cache block");
-					}
-				}
-				window = appender->Window();
-				return window;
-			} catch (const OutOfMemoryException &) {
-				appender->Abandon();
-				appender.reset();
+		SDB_IF_FAILURE("remote_write_cache_block") {
+			if (appender->Size() > 0) {
+				throw OutOfMemoryException("Injected failure to get an external file cache block");
 			}
 		}
-		if (!buffer) {
-			buffer = make_unsafe_uniq_array_uninitialized<data_t>(ExternalFileCache::DEFAULT_BLOCK_SIZE);
-		}
-		window = {buffer.get(), ExternalFileCache::DEFAULT_BLOCK_SIZE};
+		window = appender->Window();
 		return window;
 	}
 
@@ -581,24 +581,15 @@ public:
 		if (nr_bytes == 0) {
 			return;
 		}
-		if (appender) {
-			handle->file_system.WriteHeld(*handle, window.data, nr_bytes, size, crc32c,
-			                              make_uniq<HeldBlock>(appender->ShareWindow(nr_bytes)));
-			appender->Commit(nr_bytes);
-		} else {
-			handle->Write(QueryContext(), window.data, nr_bytes, size);
-		}
+		handle->file_system.WriteHeld(*handle, window.data, nr_bytes, size, crc32c,
+		                              make_uniq<HeldBlock>(appender->ShareWindow(nr_bytes)));
+		appender->Commit(nr_bytes);
 		Written(nr_bytes);
 		window = {window.data + nr_bytes, window.size - nr_bytes};
 	}
 
-	bool Append(const_data_ptr_t data, idx_t nr_bytes) override {
-		if (appender) {
-			return false;
-		}
-		handle->Write(QueryContext(), const_cast<data_ptr_t>(data), nr_bytes, size); // NOLINT: wrong API in Write
-		Written(nr_bytes);
-		return true;
+	bool Append(const_data_ptr_t, idx_t) override {
+		return false;
 	}
 
 	void Close() override {
@@ -606,16 +597,24 @@ public:
 			return;
 		}
 		handle->Close();
-		if (appender) {
-			auto &fs = handle->file_system;
-			try {
-				appender->Finish(fs.GetVersionTag(*handle), fs.GetLastModifiedTime(*handle));
-			} catch (std::exception &) {
-				appender->Abandon();
-			}
-			appender.reset();
+		auto &fs = handle->file_system;
+		auto file = appender->File();
+		ExternalFileCacheFileInfo written;
+		written.validation.file_size = size;
+		bool finished = false;
+		try {
+			written.validation.version_tag = fs.GetVersionTag(*handle);
+			written.validation.last_modified = fs.GetLastModifiedTime(*handle);
+			appender->Finish(written.validation.version_tag, written.validation.last_modified);
+			finished = true;
+		} catch (std::exception &) {
+			appender->Abandon();
 		}
+		appender.reset();
 		Finished();
+		if (finished && file.use_count() > 1) {
+			file->SetSource(OpenVersion(database_fs, file->GetPath(), written));
+		}
 	}
 
 	void Abort() noexcept override {
@@ -623,9 +622,7 @@ public:
 			return;
 		}
 		try {
-			if (appender) {
-				appender->Abandon();
-			}
+			appender->Abandon();
 		} catch (std::exception &) { // NOLINT
 		}
 		appender.reset();
@@ -649,10 +646,9 @@ private:
 	}
 
 private:
+	FileSystem &database_fs;
 	unique_ptr<FileHandle> handle;
 	optional<ExternalFileCacheAppender> appender;
-	//! The window of a write that got no block
-	unsafe_unique_array<data_t> buffer;
 	FileWriteWindow window;
 	idx_t size = 0;
 };
@@ -664,12 +660,7 @@ unique_ptr<FileWriter> DatabaseFileSystem::OpenFileWriter(const string &path, op
 		return OpenerFileSystem::OpenFileWriter(path, opener);
 	}
 	auto handle = OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
-	auto &cache = ExternalFileCache::Get(db);
-	shared_ptr<InputFile> cached;
-	if (cache.IsEnabled()) {
-		cached = cache.CreateWrittenFile(path);
-	}
-	return make_uniq<RemoteFileWriter>(std::move(handle), std::move(cached));
+	return make_uniq<RemoteFileWriter>(*this, std::move(handle), ExternalFileCache::Get(db).CreateWrittenFile(path));
 }
 
 PendingUploads DatabaseFileSystem::GetPendingUploads() {

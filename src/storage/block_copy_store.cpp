@@ -3,6 +3,7 @@
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -113,23 +114,28 @@ void BlockCopyStore::MakeRoomLocked(FITS &&fits) {
 	}
 }
 
-void BlockCopyStore::MakeRoom(idx_t needed) {
+template <class FITS>
+void BlockCopyStore::MakeRoomOfHeldLocked(FITS &&fits) {
 	auto &fs = FileSystem::GetFileSystem(db);
-	lock_guard<mutex> guard(lock);
-	const auto max_swap = files.GetMaxSwapSpace().GetIndex();
-	const auto fits = [&] {
-		return files.GetTotalUsedSpaceInBytes() + needed <= max_swap;
-	};
-	MakeRoomLocked(fits);
 	for (auto entry = entries.begin(); entry != entries.end() && !fits();) {
 		const auto current = entry++;
-		if (current->second.write != 0) {
+		if (current->second.write != 0 || current->second.required) {
 			continue;
 		}
 		const auto path = PathOf(current->first);
 		EraseLocked(current);
 		fs.TryRemoveFile(path);
 	}
+}
+
+void BlockCopyStore::MakeRoom(idx_t needed) {
+	lock_guard<mutex> guard(lock);
+	const auto max_swap = files.GetMaxSwapSpace().GetIndex();
+	const auto fits = [&] {
+		return files.GetTotalUsedSpaceInBytes() + needed <= max_swap;
+	};
+	MakeRoomLocked(fits);
+	MakeRoomOfHeldLocked(fits);
 }
 
 bool BlockCopyStore::Hold(const BlockCopyName &name) {
@@ -160,6 +166,26 @@ void BlockCopyStore::Release(const BlockCopyName &name) {
 }
 
 bool BlockCopyStore::TryWrite(QueryContext context, const BlockCopyName &name, FileBuffer &buffer, idx_t limit) {
+	return Write(context, name, buffer, limit, false);
+}
+
+void BlockCopyStore::WriteRequired(QueryContext context, const BlockCopyName &name, FileBuffer &buffer) {
+	if (!Write(context, name, buffer, NumericLimits<idx_t>::Maximum(), true)) {
+		throw OutOfMemoryException("could not keep a copy of a block of a file being written: the temporary "
+		                           "directory has no room for it (max_temp_directory_size)");
+	}
+}
+
+void BlockCopyStore::Unrequire(const BlockCopyName &name) {
+	lock_guard<mutex> guard(lock);
+	const auto entry = entries.find(name);
+	if (entry != entries.end()) {
+		entry->second.required = false;
+	}
+}
+
+bool BlockCopyStore::Write(QueryContext context, const BlockCopyName &name, FileBuffer &buffer, idx_t limit,
+                           bool required) {
 	auto &fs = FileSystem::GetFileSystem(db);
 	const auto size = sizeof(CopyHeader) + buffer.AllocSize();
 	const auto max_swap = files.GetMaxSwapSpace().GetIndex();
@@ -170,12 +196,16 @@ bool BlockCopyStore::TryWrite(QueryContext context, const BlockCopyName &name, F
 		if (entry != entries.end()) {
 			// another block of the same bytes wrote them, or is writing them
 			HoldLocked(entry);
+			entry->second.required = entry->second.required || required;
 			return true;
 		}
 		const auto fits = [&] {
 			return bytes + size <= limit && files.GetTotalUsedSpaceInBytes() + size <= max_swap;
 		};
 		MakeRoomLocked(fits);
+		if (required) {
+			MakeRoomOfHeldLocked(fits);
+		}
 		if (!fits()) {
 			return false;
 		}
@@ -186,7 +216,7 @@ bool BlockCopyStore::TryWrite(QueryContext context, const BlockCopyName &name, F
 		files.ReserveSizeOnDisk(size);
 		bytes += size;
 		write = ++writes;
-		entries.emplace(name, Entry {size, 1, write, unheld.end()});
+		entries.emplace(name, Entry {size, 1, write, unheld.end(), required});
 	}
 	const auto path = PathOf(name);
 	const auto staging = fs.JoinPath(temp_directory, staging_prefix + "copy-" + to_string(write));

@@ -159,6 +159,9 @@ public:
 	//! whether it was written. A copy with a name [copy_name] outlives the block.
 	virtual bool TryWriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id,
 	                                   const BlockCopyName &copy_name, FileBuffer &buffer) = 0;
+	virtual void WriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id,
+	                                const BlockCopyName &copy_name, FileBuffer &buffer) = 0;
+	virtual void ReleaseRequiredCopy(const BlockCopyName &copy_name) = 0;
 	//! Read a temporary buffer.
 	virtual unique_ptr<FileBuffer> ReadTemporaryBuffer(QueryContext context, MemoryTag tag, BlockHandle &block,
 	                                                   unique_ptr<FileBuffer> buffer);

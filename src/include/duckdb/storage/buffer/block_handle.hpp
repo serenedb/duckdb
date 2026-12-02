@@ -260,6 +260,13 @@ public:
 	bool KeepsCopy() const {
 		return destroy_buffer_upon == DestroyBufferUpon::KEEP_COPY;
 	}
+	bool RequiresCopy() const {
+		return requires_copy.load(std::memory_order_acquire);
+	}
+	void SetRequiresCopy(bool requires_copy_p) {
+		D_ASSERT(KeepsCopy());
+		requires_copy.store(requires_copy_p, std::memory_order_release);
+	}
 	void SetHasTemporaryFile(bool has_temporary_file_p) {
 		has_temporary_file = has_temporary_file_p;
 	}
@@ -356,6 +363,7 @@ private:
 	shared_ptr<BlockMemory> orphan_owner;
 	atomic<bool> has_temporary_file {false};
 	BlockCopyName copy_name;
+	atomic<bool> requires_copy {false};
 	//! The memory usage of the block when loaded.
 	//! Determines the memory to reserve when pinning/loading an unloaded block.
 	atomic<idx_t> memory_usage;

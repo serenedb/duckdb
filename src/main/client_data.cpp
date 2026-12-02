@@ -229,6 +229,13 @@ public:
 	                           FileBuffer &buffer) override {
 		return buffer_manager.TryWriteTemporaryCopy(context, tag, block_id, copy_name, buffer);
 	}
+	void WriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id, const BlockCopyName &copy_name,
+	                        FileBuffer &buffer) override {
+		buffer_manager.WriteTemporaryCopy(context, tag, block_id, copy_name, buffer);
+	}
+	void ReleaseRequiredCopy(const BlockCopyName &copy_name) override {
+		buffer_manager.ReleaseRequiredCopy(copy_name);
+	}
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(QueryContext context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer) override {
 		return buffer_manager.ReadTemporaryBuffer(context, tag, block, std::move(buffer));

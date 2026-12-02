@@ -153,6 +153,9 @@ protected:
 	void WriteTemporaryBuffer(QueryContext context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) final;
 	bool TryWriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id, const BlockCopyName &copy_name,
 	                           FileBuffer &buffer) final;
+	void WriteTemporaryCopy(QueryContext context, MemoryTag tag, block_id_t block_id, const BlockCopyName &copy_name,
+	                        FileBuffer &buffer) final;
+	void ReleaseRequiredCopy(const BlockCopyName &copy_name) final;
 	//! The bytes the copies blocks keep may take in temporary files
 	idx_t CopyLimit();
 	//! Whether the temporary directory is set and the configuration does not disable its file system

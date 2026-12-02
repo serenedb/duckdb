@@ -3132,7 +3132,7 @@ TEST_CASE("The database filesystem uploads a remote file from the cache blocks i
 	REQUIRE(pending_files() == 0);
 	REQUIRE(pending_bytes() == 0);
 	REQUIRE(HoldsUploadedBytes(local_path, SIZE));
-	REQUIRE_FALSE(cache.TryGetFile(path, info));
+	REQUIRE(cache.TryGetFile(path, info));
 	cache.SetEnabled(true);
 	auto writer = fs.OpenFileWriter(path);
 	REQUIRE(writer);
@@ -3171,7 +3171,7 @@ TEST_CASE("The database filesystem uploads a remote file from the cache blocks i
 	REQUIRE(pending_bytes() == 0);
 	REQUIRE_FALSE(cache.TryGetFile(dropped, info));
 
-	// a stream writes into the blocks of a kept file, and hands the large writes of any other to the upload
+	// a stream writes into the blocks of the file, which the cache keeps whether it is enabled or not
 	vector<data_t> bytes(4 * BLOCK + 10);
 	for (idx_t i = 0; i < bytes.size(); i++) {
 		bytes[i] = ExpectedByte(i);
@@ -3187,7 +3187,7 @@ TEST_CASE("The database filesystem uploads a remote file from the cache blocks i
 		REQUIRE(pending_bytes() == bytes.size());
 		stream.Close();
 		REQUIRE(HoldsUploadedBytes(local_path, bytes.size()));
-		REQUIRE(cache.TryGetFile(path, info) == cached);
+		REQUIRE(cache.TryGetFile(path, info));
 	}
 	cache.SetEnabled(true);
 	{
@@ -3203,18 +3203,130 @@ TEST_CASE("The database filesystem uploads a remote file from the cache blocks i
 	WriteThrough(*disabled, 0, BLOCK);
 	disabled->Close();
 	REQUIRE(HoldsUploadedBytes(local_path, BLOCK));
-	REQUIRE_FALSE(cache.TryGetFile(path, info));
+	REQUIRE(cache.TryGetFile(path, info));
+	REQUIRE(info.validation.file_size == BLOCK);
 }
 
-#ifdef SDB_FAULT_INJECTION
-TEST_CASE("A remote file whose writer gets no cache block uploads every byte", "[external_file_cache]") {
+TEST_CASE("A remote file opens for reading while it is written, whether the external file cache is enabled or not",
+          "[external_file_cache]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto owned = make_uniq<RemoteTestFileSystem>();
+	auto &remote = *owned;
+	fs.RegisterSubSystem(std::move(owned));
+	auto &cache = ExternalFileCache::Get(*db.instance);
+	const auto local_path = TestCreatePath("database_fs_read_while_written.bin");
+	const string path = RemoteTestFileSystem::PREFIX + local_path;
+	constexpr idx_t SIZE = 2 * BLOCK + 10;
+	constexpr idx_t TOTAL = SIZE + BLOCK;
+
+	for (const bool enabled : {true, false}) {
+		cache.SetEnabled(enabled);
+		const auto opens = remote.versioned_opens.load();
+		auto writer = fs.OpenFileWriter(path);
+		WriteThrough(*writer, 0, SIZE);
+		auto reading = fs.OpenBlockFile(path);
+		REQUIRE(reading);
+		REQUIRE(reading->GetSize() == SIZE);
+		REQUIRE(HoldsExpectedBytesAt(reading->Pin(0, SIZE), 0));
+		WriteThrough(*writer, SIZE, TOTAL);
+		REQUIRE(reading->GetSize() == TOTAL);
+		REQUIRE(HoldsExpectedBytesAt(reading->Pin(SIZE, TOTAL - SIZE), SIZE));
+		REQUIRE(fs.OpenBlockFile(path) == reading);
+		REQUIRE_FALSE(reading->HasSource());
+		REQUIRE(remote.versioned_opens == opens);
+
+		writer->Close();
+		REQUIRE(HoldsUploadedBytes(local_path, TOTAL));
+		REQUIRE(reading->HasSource());
+		REQUIRE(remote.versioned_opens == opens + 1);
+		ExternalFileCacheFileInfo info;
+		REQUIRE(cache.TryGetFile(path, info));
+		REQUIRE(info.validation.file_size == TOTAL);
+		auto published = fs.OpenBlockFile(path);
+		REQUIRE(published != reading);
+		REQUIRE(cache.IsCached(*published, 0, TOTAL));
+		REQUIRE(HoldsExpectedBytesAt(published->Pin(BLOCK + 1, 2 * BLOCK), BLOCK + 1));
+	}
+
+	auto unread = fs.OpenFileWriter(path);
+	WriteThrough(*unread, 0, SIZE);
+	const auto opens = remote.versioned_opens.load();
+	unread->Close();
+	REQUIRE(remote.versioned_opens == opens);
+
+	auto aborted = fs.OpenFileWriter(path);
+	WriteThrough(*aborted, 0, SIZE);
+	REQUIRE(fs.OpenBlockFile(path)->GetSize() == SIZE);
+	aborted->Abort();
+	REQUIRE_THROWS(fs.OpenBlockFile(path));
+}
+
+TEST_CASE("Disabling the external file cache keeps the blocks of a remote file being written",
+          "[external_file_cache]") {
 	DuckDB db(nullptr);
 	auto &fs = FileSystem::GetFileSystem(*db.instance);
 	fs.RegisterSubSystem(make_uniq<RemoteTestFileSystem>());
 	auto &cache = ExternalFileCache::Get(*db.instance);
-	const auto local_path = TestCreatePath("database_fs_upload_uncached.bin");
-	const string path = RemoteTestFileSystem::PREFIX + local_path;
+	const string path = RemoteTestFileSystem::PREFIX + TestCreatePath("database_fs_disabled_while_written.bin");
 	constexpr idx_t SIZE = 3 * BLOCK + 10;
+
+	auto writer = fs.OpenFileWriter(path);
+	WriteThrough(*writer, 0, SIZE);
+	const auto used = cache.GetStatistics().used;
+	cache.SetEnabled(false);
+	REQUIRE(cache.GetStatistics().used == used);
+	auto reading = fs.OpenBlockFile(path);
+	REQUIRE(HoldsExpectedBytesAt(reading->Pin(0, SIZE), 0));
+	writer->Close();
+}
+
+TEST_CASE("A remote file being written keeps its evicted blocks in temporary files whatever the room of the copies",
+          "[external_file_cache]") {
+	const auto directory = TestCreatePath("external_file_cache_written_copies");
+	DBConfig config;
+	LimitMemory(config, 8, directory);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET external_file_cache_spill_size = 0"));
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	fs.RegisterSubSystem(make_uniq<RemoteTestFileSystem>());
+	auto &cache = ExternalFileCache::Get(*db.instance);
+	const auto local_path = TestCreatePath("external_file_cache_written_copies.bin");
+	const string path = RemoteTestFileSystem::PREFIX + local_path;
+	constexpr idx_t BLOCKS = 32;
+
+	auto writer = fs.OpenFileWriter(path);
+	WriteThrough(*writer, 0, BLOCKS * BLOCK);
+	REQUIRE(cache.GetStatistics().spilled > 0);
+	auto reading = fs.OpenBlockFile(path);
+	for (idx_t round = 0; round < 2; round++) {
+		for (idx_t block = 0; block < BLOCKS; block++) {
+			REQUIRE(HoldsExpectedBytes(reading->Pin(block * BLOCK, BLOCK), block));
+		}
+	}
+	REQUIRE(cache.GetStatistics().spill_reads > 0);
+
+	writer->Close();
+	REQUIRE(HoldsUploadedBytes(local_path, BLOCKS * BLOCK));
+	for (idx_t block = 0; block < BLOCKS; block++) {
+		REQUIRE(HoldsExpectedBytes(reading->Pin(block * BLOCK, BLOCK), block));
+	}
+	reading.reset();
+	cache.ForgetFile(path);
+	REQUIRE(BufferManager::GetBufferManager(*db.instance).GetUsedSwap() == 0);
+}
+
+#ifdef SDB_FAULT_INJECTION
+TEST_CASE("A remote file whose writer gets no cache block fails and leaves no file", "[external_file_cache]") {
+	DuckDB db(nullptr);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	auto owned = make_uniq<RemoteTestFileSystem>();
+	auto &remote = *owned;
+	fs.RegisterSubSystem(std::move(owned));
+	auto &cache = ExternalFileCache::Get(*db.instance);
+	const auto local_path = TestCreatePath("database_fs_upload_no_block.bin");
+	const string path = RemoteTestFileSystem::PREFIX + local_path;
 	absl::Cleanup clear = [] {
 		FaultPoints::Clear();
 	};
@@ -3222,9 +3334,11 @@ TEST_CASE("A remote file whose writer gets no cache block uploads every byte", "
 	auto writer = fs.OpenFileWriter(path);
 	WriteThrough(*writer, 0, BLOCK + 5);
 	REQUIRE(FaultPoints::Arm("remote_write_cache_block"));
-	WriteThrough(*writer, BLOCK + 5, SIZE);
-	writer->Close();
-	REQUIRE(HoldsUploadedBytes(local_path, SIZE));
+	REQUIRE_THROWS_AS(WriteThrough(*writer, BLOCK + 5, 3 * BLOCK), OutOfMemoryException);
+	writer.reset();
+	REQUIRE(remote.aborted_writes == 1);
+	LocalFileSystem local;
+	REQUIRE_FALSE(local.FileExists(local_path));
 	ExternalFileCacheFileInfo info;
 	REQUIRE_FALSE(cache.TryGetFile(path, info));
 }
@@ -3720,6 +3834,40 @@ TEST_CASE("External file cache copies make room for blocks that spill when the t
 		PinBlocks(db.cache, *second_cached, 16, forward);
 		REQUIRE(db.fs.ReadCount() > reads);
 	}
+}
+
+TEST_CASE("External file cache keeps the copies of a file being written when spills need room, until it is published",
+          "[external_file_cache]") {
+	const auto directory = EmptyTemporaryDirectory("external_file_cache_required_copies");
+	TestFile file("external_file_cache_required_copies.bin", 16 * BLOCK);
+	const string memory_path = "memory://external_file_cache_required_copies.bin";
+	const auto forward = [](idx_t i) {
+		return i;
+	};
+	const auto fill = [](idx_t block) {
+		return block + 1;
+	};
+	SmallDatabase db(directory, 0);
+	db.Buffers().SetSwapLimit(16 * COPY_SIZE);
+	auto written = db.cache.CreateWrittenFile(file.path);
+	ExternalFileCacheAppender appender(written);
+	WriteBlocks(appender, 16 * BLOCK);
+	REQUIRE(NamedCopies(directory).size() >= 8);
+
+	REQUIRE_THROWS_AS(AppendBlocks(db.cache.CreateUnbackedFile(memory_path), 16, fill), OutOfMemoryException);
+	PinBlocks(db.cache, *written, 16, forward);
+	REQUIRE(db.fs.ReadCount() == 0);
+
+	appender.Finish("v1", Timestamp::FromEpochSeconds(1700000000));
+	AppendBlocks(db.cache.CreateUnbackedFile(memory_path), 16, fill);
+	auto published = file.Open(db.cache, db.fs);
+	PinBlocks(db.cache, *published, 16, forward);
+	REQUIRE(db.fs.ReadCount() > 0);
+
+	const auto failing_path = TestCreatePath("external_file_cache_required_copies_failing.bin");
+	ExternalFileCacheAppender failing(db.cache.CreateWrittenFile(failing_path));
+	REQUIRE_THROWS_AS(WriteBlocks(failing, 32 * BLOCK), OutOfMemoryException);
+	failing.Abandon();
 }
 
 TEST_CASE("External file cache keeps the copies of blocks of a file without a version only while they live",

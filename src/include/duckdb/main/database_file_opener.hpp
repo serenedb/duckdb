@@ -80,10 +80,10 @@ public:
 	static bool IsRemote(std::string_view path);
 
 	//! A remote file opens in the external file cache, without asking the store for its metadata when the cache knows
-	//! a fresh version of it
+	//! a fresh version of it or a writer is writing it
 	shared_ptr<InputFile> OpenBlockFile(const string &path) override;
-	//! With the external file cache enabled, a remote file is uploaded through a writer that keeps the blocks it fills
-	//! in the cache for the file's readers
+	//! A remote file is uploaded through a writer that keeps the blocks it fills in the external file cache for the
+	//! file's readers, which open it while it is written too
 	unique_ptr<FileWriter> OpenFileWriter(const string &path, optional_ptr<FileOpener> opener = nullptr) override;
 	//! The remote files written through such writers whose upload has not completed
 	static PendingUploads GetPendingUploads();

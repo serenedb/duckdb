@@ -205,6 +205,8 @@ private:
 	atomic<idx_t> copy_count {0};
 	//! The earliest freshness deadline the responses to fetches of the blocks gave, in microseconds
 	atomic<int64_t> valid_until {NO_DEADLINE};
+	//! Whether a writer is writing the blocks, which nothing else can bring back; cleared under the lock
+	atomic<bool> writing {false};
 };
 
 //! Whether a prefetch is a guess at what a reader may read next or the blocks it will read
@@ -407,7 +409,7 @@ class ExternalFileCacheAppender {
 public:
 	explicit ExternalFileCacheAppender(shared_ptr<InputFile> file);
 
-	//! Appends [count] bytes of [data]; readers of an unbacked file see them once they are appended
+	//! Appends [count] bytes of [data], which readers of the file see once they are appended
 	void Append(const_data_ptr_t data, idx_t count);
 	//! The rest of the block the write has reached, created if needed, to fill in place and append with Commit
 	FileWriteWindow Window();
@@ -417,6 +419,9 @@ public:
 	//! The bytes appended
 	idx_t Size() const {
 		return size;
+	}
+	const shared_ptr<InputFile> &File() const {
+		return file;
 	}
 	//! Ends the write; a written file is published at the size appended, as the version [version_tag] of its source,
 	//! last modified at [last_modified]
@@ -486,9 +491,12 @@ public:
 	void ForbidReuse(InputFile &file);
 	//! A file whose blocks exist only in the cache and its temporary files
 	shared_ptr<InputFile> CreateUnbackedFile(const string &path);
-	//! A file the caller writes under [path], replacing earlier opens of [path]: its writer creates the blocks, and
-	//! once its ExternalFileCacheAppender finishes, opens of [path] share them like fetched blocks
+	//! A file the caller writes under [path], replacing earlier opens of [path]: its writer creates the blocks, which
+	//! evictions keep in temporary files until its ExternalFileCacheAppender finishes, and opens of [path] share them
+	//! like fetched blocks from then on
 	shared_ptr<InputFile> CreateWrittenFile(const string &path);
+	//! The file a writer is writing under [path] when there is one, which grows as it appends
+	shared_ptr<InputFile> OpenWrittenFile(const string &path);
 	//! Drops the blocks of every open of [path]; current pins keep their bytes
 	void ForgetFile(const string &path);
 	//! Drops the blocks of every open of a file below [directory]; current pins keep their bytes
@@ -555,8 +563,8 @@ private:
 	//! Pins a new block [block] of the unbacked or written [file] for its writer, holding whatever its buffer held
 	//! before; ExternalFileCacheAppender fills it up to the end of the file
 	FilePin CreateBlock(InputFile &file, idx_t block);
-	//! Extends the unbacked [file] to [size] bytes once its blocks are written
-	void SetUnbackedSize(InputFile &file, idx_t size);
+	//! Extends the unbacked or written [file] to [size] bytes once its blocks are written
+	void SetAppendedSize(InputFile &file, idx_t size);
 
 	struct RunPlan {
 		idx_t first_block;
@@ -571,6 +579,7 @@ private:
 		ExternalFileCacheFileInfo info;
 		//! The blocks of this version of the file, which its open files share
 		shared_ptr<ExternalFileCacheBlocks> blocks;
+		weak_ptr<InputFile> writer;
 	};
 
 	//! Pins the block in [slot] when it is in memory
