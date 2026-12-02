@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/common/exception/catalog_exception.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -32,7 +33,7 @@ MacroCatalogEntry::MacroCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schem
 	for (auto &macro : macros) {
 		if (macro->oid) {
 			manager.ClaimOid(macro->oid);
-		} else if (entry_oid_taken) {
+		} else if (entry_oid_taken && !info.oid) {
 			macro->oid = manager.NextOid();
 		} else {
 			entry_oid_taken = true;
@@ -150,7 +151,12 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transa
 	}
 	auto &definition = info.Cast<ReplaceDefinitionInfo>().definition->Cast<CreateMacroInfo>();
 	definition.permissions = permissions;
+	const auto entry_overload =
+	    absl::c_find_if(macros, [](const unique_ptr<MacroFunction> &macro) { return !macro->oid; });
 	for (auto &function : definition.macros) {
+		if (function->oid && info.bind_mode == AlterBindMode::SKIP_BINDING) {
+			continue;
+		}
 		auto existing = absl::c_find_if(macros, [&](const unique_ptr<MacroFunction> &macro) {
 			return macro->HasParameterTypes(function->ParameterTypes());
 		});
@@ -161,15 +167,25 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transa
 				                                          (*existing)->is_procedure ? "procedure" : "function");
 				throw CatalogException(extra_info, "cannot change routine kind");
 			}
-			function->oid = (*existing)->oid;
 			function->permissions = (*existing)->permissions;
-			function->comment = (*existing)->comment;
-		} else if (!function->oid && !catalog.IsSystemCatalog()) {
-			function->oid = catalog.GetDatabase().GetDatabaseManager().NextOid();
+			if ((*existing)->oid || existing == entry_overload) {
+				function->oid = (*existing)->oid;
+				function->comment = (*existing)->comment;
+				continue;
+			}
+			function->comment = comment;
 		}
+		if (function->oid || catalog.IsSystemCatalog() || info.bind_mode == AlterBindMode::SKIP_BINDING) {
+			continue;
+		}
+		SDB_IF_FAILURE("overload_oid_unassigned") {
+			continue;
+		}
+		function->oid = catalog.GetDatabase().GetDatabaseManager().NextOid();
 	}
 	auto replaced = definition.Copy();
 	auto &replaced_macro = replaced->Cast<CreateMacroInfo>();
+	replaced_macro.oid = oid;
 	replaced_macro.comment = comment;
 	replaced_macro.tags = tags;
 	if (replaced_macro.type == CatalogType::MACRO_ENTRY) {
