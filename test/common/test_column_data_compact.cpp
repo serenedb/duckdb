@@ -453,7 +453,7 @@ TEST_CASE("Compact string entries survive block relocation", "[column_data_compa
 		vector<BufferHandle> pins;
 		for (auto &handle : relocate_handles) {
 			auto lock = handle->GetMemory().GetLock();
-			REQUIRE(handle->GetMemory().CanUnload() == CanUnloadResult::CAN_UNLOAD);
+			REQUIRE(handle->GetMemory().CanUnload());
 			old_buffers.push_back(handle->GetMemory().UnloadAndTakeBlock(lock));
 		}
 		for (idx_t i = 0; i < relocate_handles.size(); i++) {

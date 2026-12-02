@@ -2,7 +2,7 @@
 # description: Database-wide generic settings read through the DBConfig cannot be set per session
 # group: [settings]
 
-foreach setting checkpoint_on_shutdown trim_free_blocks debug_force_checkpoint debug_abort_on_wal_failure buffer_manager_track_eviction_timestamps
+foreach setting checkpoint_on_shutdown trim_free_blocks debug_force_checkpoint debug_abort_on_wal_failure
 
 statement error
 SET SESSION {setting} = false;

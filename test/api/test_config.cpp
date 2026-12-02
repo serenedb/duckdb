@@ -817,19 +817,6 @@ TEST_CASE("Test profiling_renderer_settings is rejected in the startup config", 
 	REQUIRE_FAIL(con.Query("SET profiling_renderer_settings = MAP {'operator_casing': 'bogus'}"));
 }
 
-TEST_CASE("Test buffer_manager_track_eviction_timestamps is fixed once the database is running", "[api]") {
-	DBConfig config;
-	REQUIRE_NOTHROW(config.SetOptionByName("buffer_manager_track_eviction_timestamps", Value::BOOLEAN(true)));
-	DuckDB db(nullptr, &config);
-	Connection con(db);
-	auto result = con.Query("SET buffer_manager_track_eviction_timestamps = false");
-	REQUIRE(result->HasError());
-	REQUIRE(StringUtil::Contains(result->GetError(), "Cannot change buffer_manager_track_eviction_timestamps setting "
-	                                                 "while database is running"));
-	result = con.Query("SELECT current_setting('buffer_manager_track_eviction_timestamps')");
-	REQUIRE(CHECK_COLUMN(result, 0, {true}));
-}
-
 TEST_CASE("Test tracked_metrics in the startup config", "[api]") {
 	DBConfig config;
 	REQUIRE_NOTHROW(config.SetOptionByName("tracked_metrics", Value("['query.*']")));

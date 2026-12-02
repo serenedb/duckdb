@@ -23,18 +23,14 @@ enum class CachingMode : uint8_t {
 	NO_CACHING = 2,
 };
 
-enum class RequestSizing : uint8_t {
-	BY_CACHE = 0,
-	BY_READER = 1,
-};
-
-//! How reads of cached files are sized, overriding the RequestSizing of their readers.
+//! How reads of cached files are sized.
 enum class ExternalFileCacheRequestSizing : uint8_t {
-	// Each reader chooses through its RequestSizing.
+	// A read covers the cache blocks that hold its bytes, and a file that is read in order is read ahead.
 	AUTO = 0,
-	// Every read covers the aligned blocks of the cache block size around it.
+	// A read that misses covers the aligned pieces of the maximum block size around it.
 	GRID = 1,
-	// Every read covers exactly the bytes it requests.
+	// A read covers the cache blocks that hold its bytes, and nothing is read ahead.
+	// Reads are not split while the cache is disabled.
 	EXACT = 2,
 };
 

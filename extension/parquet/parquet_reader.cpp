@@ -368,11 +368,11 @@ LoadMetadata(ClientContext &context, Allocator &allocator, CachingFileHandle &fi
 		transport.SetLocation(metadata_pos);
 		transport.Prefetch(metadata_pos, total_footer_len);
 
-		auto read_head = transport.GetReadHead(metadata_pos);
-		auto data_ptr = read_head->GetData();
+		data_t footer_end[8];
+		transport.GetReadHead(metadata_pos, total_footer_len)->CopyTo(footer_end, footer_len, sizeof(footer_end));
 
 		idx_t read_footer_len;
-		ParseParquetFooter(data_ptr + footer_len, file_handle.GetPath(), file_size, encryption_config, read_footer_len,
+		ParseParquetFooter(footer_end, file_handle.GetPath(), file_size, encryption_config, read_footer_len,
 		                   footer_encrypted);
 		if (read_footer_len != footer_len) {
 			throw InvalidInputException("Parquet footer length stored in file is not equal to footer length provided");
@@ -1532,7 +1532,6 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
       allocator(BufferAllocator::Get(context_p)), buffer_manager(BufferManager::GetBufferManager(context_p)),
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
 	auto flags = FileFlags::FILE_FLAGS_READ;
-	flags.SetRequestSizing(RequestSizing::BY_READER);
 	file_handle = fs.OpenFile(context_p, file, flags);
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
@@ -2137,7 +2136,7 @@ bool ParquetReader::TryAttachPageIndexBuffer(ThriftFileTransport &transport) con
 		return false;
 	}
 	{
-		lock_guard<mutex> guard(page_index_buffer_lock);
+		const auto guard = ExternalFileCacheUtil::LockForIO(page_index_buffer_lock);
 		if (!page_index_buffer_loaded) {
 			auto buffer = allocator.Allocate(span_size);
 			auto handles = transport.GetCachingFileHandle().Read(span_size, page_index_span_begin);
@@ -2219,18 +2218,18 @@ ParquetReader::PlanBloomFilterReads(ClientContext &context, ThriftFileTransport 
 	const auto used_memory = buffer_manager.GetUsedMemory();
 	const auto available_memory = memory_limit - MinValue(memory_limit, used_memory);
 	const auto budget = MinValue<idx_t>(PrefetchCostModel::GAP_MAX, available_memory / 8);
+	// AddReadHead prepends heads; match them to the ranges in file order.
+	std::reverse(read_ahead.read_heads.begin(), read_ahead.read_heads.end());
 	idx_t retained_bytes = 0;
+	idx_t counted = 0;
 	for (auto &head : read_ahead.read_heads) {
-		// Include the block header and sector rounding in the retained-memory estimate.
-		const auto allocation_size = BufferManager::GetAllocSize(head->size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
+		const auto allocation_size = read_ahead.file_handle.GetPinnedMemory(head->location, head->size, counted);
 		if (allocation_size > budget - retained_bytes) {
 			read_ahead.read_heads.clear();
 			break;
 		}
 		retained_bytes += allocation_size;
 	}
-	// AddReadHead prepends heads; match them to the ranges in file order.
-	std::reverse(read_ahead.read_heads.begin(), read_ahead.read_heads.end());
 	BloomFilterReadPlan plan;
 	idx_t head_idx = 0;
 	for (auto &range : ranges) {
@@ -2554,7 +2553,6 @@ ParquetScanFilter::~ParquetScanFilter() {
 
 unique_ptr<CachingFileHandle> ParquetReader::OpenScanHandle(ClientContext &context) const {
 	auto flags = FileFlags::FILE_FLAGS_READ;
-	flags.SetRequestSizing(RequestSizing::BY_READER);
 	if (ShouldAndCanPrefetch(context, *file_handle)) {
 		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
 		if (file_handle->IsRemoteFile()) {
@@ -2780,20 +2778,27 @@ optional_idx ParquetReader::GetScanAffinity(ParquetReaderScanState &state) {
 // Pin resident read heads in [from, to), leaving other reads as async tasks.
 static AsyncResult PrepareReadHeads(ThriftFileTransport &trans, const shared_ptr<CachingFileHandle> &file_handle,
                                     idx_t from, idx_t to) {
-	auto &read_heads = trans.GetReadHeads();
+	vector<shared_ptr<ReadHead>> read_heads;
+	for (idx_t i = from; i < to; i++) {
+		auto &read_head = trans.GetReadHeads()[i];
+		if (!read_head->HasBacking()) {
+			read_heads.push_back(read_head);
+		}
+	}
+	// heads that lie in the same cached block pin it together: count it once
+	std::sort(read_heads.begin(), read_heads.end(),
+	          [](const shared_ptr<ReadHead> &a, const shared_ptr<ReadHead> &b) { return a->location < b->location; });
 	vector<unique_ptr<AsyncTask>> io_tasks;
 	idx_t prepared_bytes = 0;
-	for (idx_t i = from; i < to; i++) {
-		auto &read_head = read_heads[i];
-		if (read_head->HasBacking()) {
-			continue;
-		}
+	idx_t counted = 0;
+	for (auto &read_head : read_heads) {
+		const auto pinned_bytes = file_handle->GetPinnedMemory(read_head->location, read_head->size, counted);
 		if (read_head->TryPinResident(*file_handle)) {
-			prepared_bytes += read_head->size;
+			prepared_bytes += pinned_bytes;
 		} else {
 			// fetch the read head's bytes on the async pool
 			io_tasks.push_back(make_uniq<CallbackAsyncTask>(
-			    [read_head, file_handle] { read_head->Fetch(*file_handle); }, read_head->size));
+			    [read_head, file_handle] { read_head->Fetch(*file_handle); }, pinned_bytes));
 		}
 	}
 	return AsyncResult::FromTasks(std::move(io_tasks), TaskSchedulerType::ASYNC, prepared_bytes);

@@ -46,6 +46,7 @@ enum class ColumnDataCollectionLifetime {
 struct ChunkManagementState {
 	unordered_map<idx_t, BufferHandle> handles;
 	ColumnDataScanProperties properties = ColumnDataScanProperties::INVALID;
+	vector<uint32_t> needed;
 };
 
 struct ColumnDataAppendState {
