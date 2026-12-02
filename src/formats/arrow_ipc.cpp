@@ -807,7 +807,6 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 	out.dictionary = nullptr;
 	data->body = body.owner;
 
-	vector<pair<const_data_ptr_t, idx_t>> buffers;
 	const auto read_buffer = [&](idx_t swap) {
 		if (state.buffer >= message.BufferCount()) {
 			ThrowIpc("a record batch has fewer buffers than its schema needs");
@@ -859,18 +858,19 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 			pointer = copy.get();
 			data->owned.push_back(std::move(copy));
 		}
-		buffers.emplace_back(pointer, size);
+		data->buffers.push_back(pointer);
+		data->sizes.push_back(size);
 	};
 
 	const auto length = node.length;
 	if (HasValidity(field.layout)) {
 		read_buffer(0);
-		if (buffers.back().second == 0) {
+		if (data->sizes.back() == 0) {
 			if (node.null_count > 0) {
 				ThrowIpc("a field with nulls has no validity bitmap");
 			}
-			buffers.back().first = nullptr;
-		} else if (buffers.back().second < BitmapBytes(length)) {
+			data->buffers.back() = nullptr;
+		} else if (data->sizes.back() < BitmapBytes(length)) {
 			ThrowIpc("a validity bitmap is smaller than its field");
 		}
 	}
@@ -880,15 +880,15 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 	        ? 8
 	        : 4;
 	const auto offset_at = [&](idx_t buffer, idx_t i) -> int64_t {
-		return offset_width == 8 ? LoadValue<int64_t>(buffers[buffer].first, i)
-		                         : LoadValue<int32_t>(buffers[buffer].first, i);
+		return offset_width == 8 ? LoadValue<int64_t>(data->buffers[buffer], i)
+		                         : LoadValue<int32_t>(data->buffers[buffer], i);
 	};
 	//! Checks offsets [first, last] of a buffer of length + 1 offsets against the range they index
 	const auto check_offsets = [&](idx_t buffer, int64_t limit) {
 		if (length == 0) {
 			return;
 		}
-		if (buffers[buffer].second < static_cast<idx_t>(CheckedProduct(length + 1, offset_width))) {
+		if (data->sizes[buffer] < static_cast<idx_t>(CheckedProduct(length + 1, offset_width))) {
 			ThrowIpc("an offsets buffer is smaller than its field");
 		}
 		const auto first = offset_at(buffer, 0);
@@ -898,19 +898,19 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 		}
 	};
 
-	vector<idx_t> child_fields = field.children;
+	const auto &child_fields = field.children;
 	switch (field.layout) {
 	case ArrowIpcLayout::NULL_TYPE:
 		break;
 	case ArrowIpcLayout::BOOLEAN:
 		read_buffer(0);
-		if (buffers.back().second < BitmapBytes(length)) {
+		if (data->sizes.back() < BitmapBytes(length)) {
 			ThrowIpc("a boolean buffer is smaller than its field");
 		}
 		break;
 	case ArrowIpcLayout::FIXED:
 		read_buffer(field.swap);
-		if (buffers.back().second < static_cast<idx_t>(CheckedProduct(length, NumericCast<int64_t>(field.width)))) {
+		if (data->sizes.back() < static_cast<idx_t>(CheckedProduct(length, NumericCast<int64_t>(field.width)))) {
 			ThrowIpc("a values buffer is smaller than its field");
 		}
 		break;
@@ -918,11 +918,11 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 	case ArrowIpcLayout::LARGE_BINARY:
 		read_buffer(offset_width);
 		read_buffer(0);
-		check_offsets(1, NumericCast<int64_t>(buffers[2].second));
+		check_offsets(1, NumericCast<int64_t>(data->sizes[2]));
 		break;
 	case ArrowIpcLayout::VIEW: {
 		read_buffer(0);
-		if (buffers.back().second < static_cast<idx_t>(CheckedProduct(length, 16))) {
+		if (data->sizes.back() < static_cast<idx_t>(CheckedProduct(length, 16))) {
 			ThrowIpc("a views buffer is smaller than its field");
 		}
 		if (state.variadic >= message.variadic_counts.Size()) {
@@ -934,11 +934,11 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 		}
 		for (int64_t i = 0; i < count; i++) {
 			read_buffer(0);
-			data->variadic_sizes.push_back(NumericCast<int64_t>(buffers.back().second));
+			data->variadic_sizes.push_back(NumericCast<int64_t>(data->sizes.back()));
 		}
 		if (big_endian && length > 0) {
-			auto copy = allocator.Allocate(buffers[1].second);
-			memcpy(copy.get(), buffers[1].first, buffers[1].second);
+			auto copy = allocator.Allocate(data->sizes[1]);
+			memcpy(copy.get(), data->buffers[1], data->sizes[1]);
 			for (idx_t i = 0; i < static_cast<idx_t>(length); i++) {
 				auto view = copy.get() + i * 16;
 				SwapBytes(view, 4, 4);
@@ -948,7 +948,7 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 					SwapBytes(view + 8, 8, 4);
 				}
 			}
-			buffers[1].first = copy.get();
+			data->buffers[1] = copy.get();
 			data->owned.push_back(std::move(copy));
 		}
 		break;
@@ -962,7 +962,7 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 		read_buffer(offset_width);
 		read_buffer(offset_width);
 		for (idx_t b = 1; b <= 2; b++) {
-			if (buffers[b].second < static_cast<idx_t>(CheckedProduct(length, offset_width))) {
+			if (data->sizes[b] < static_cast<idx_t>(CheckedProduct(length, offset_width))) {
 				ThrowIpc("a list view buffer is smaller than its field");
 			}
 		}
@@ -973,12 +973,12 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 			ThrowIpc("unions are only supported with metadata version V5");
 		}
 		read_buffer(0);
-		if (buffers.back().second < static_cast<idx_t>(length)) {
+		if (data->sizes.back() < static_cast<idx_t>(length)) {
 			ThrowIpc("a union's type ids buffer is smaller than its field");
 		}
 		if (field.layout == ArrowIpcLayout::DENSE_UNION) {
 			read_buffer(4);
-			if (buffers.back().second < static_cast<idx_t>(CheckedProduct(length, 4))) {
+			if (data->sizes.back() < static_cast<idx_t>(CheckedProduct(length, 4))) {
 				ThrowIpc("a union's offsets buffer is smaller than its field");
 			}
 		}
@@ -987,12 +987,6 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 		break;
 	}
 
-	data->buffers.reserve(buffers.size() + 1);
-	data->sizes.reserve(buffers.size());
-	for (auto &buffer : buffers) {
-		data->buffers.push_back(buffer.first);
-		data->sizes.push_back(buffer.second);
-	}
 	if (field.layout == ArrowIpcLayout::VIEW) {
 		data->buffers.push_back(data->variadic_sizes.data());
 	}
