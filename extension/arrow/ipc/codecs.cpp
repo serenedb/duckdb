@@ -57,8 +57,10 @@ void ArrowIpcCompressionOptions::Validate() const {
 
 ArrowIpcBodyCompressor::ArrowIpcBodyCompressor(optional_ptr<ClientContext> context, Allocator &allocator,
                                                const ArrowIpcCompressionOptions &options)
-    : context(context), allocator(allocator), codec(ArrowIpcBlockCodec(options.type)),
-      level(BlockCompressor::CheckLevel(codec, options.level)), local(codec, level) {
+    : context(context), allocator(allocator),
+      pool(ArrowIpcBlockCodec(options.type),
+           BlockCompressor::CheckLevel(ArrowIpcBlockCodec(options.type), options.level)),
+      local(pool.Codec(), pool.Level()) {
 }
 
 ArrowIpcBodyCompressor::~ArrowIpcBodyCompressor() {
@@ -77,9 +79,8 @@ void ArrowIpcBodyCompressor::Add(const_data_ptr_t src, idx_t size, ArrowIpcCompr
 	}
 	executor->ScheduleTask(
 	    [this, src, size, &dst]() {
-		    auto compressor = Take();
+		    auto compressor = pool.Take();
 		    Compress(*compressor, src, size, dst);
-		    Return(std::move(compressor));
 	    },
 	    "ArrowCompressTask");
 }
@@ -107,23 +108,6 @@ void ArrowIpcBodyCompressor::Compress(BlockCompressor &compressor, const_data_pt
 		dst.size = sizeof(int64_t) + size;
 	}
 	memcpy(dst.data.get(), &prefix, sizeof(prefix));
-}
-
-unique_ptr<BlockCompressor> ArrowIpcBodyCompressor::Take() {
-	{
-		lock_guard<mutex> guard(lock);
-		if (!idle.empty()) {
-			auto compressor = std::move(idle.back());
-			idle.pop_back();
-			return compressor;
-		}
-	}
-	return make_uniq<BlockCompressor>(codec, level);
-}
-
-void ArrowIpcBodyCompressor::Return(unique_ptr<BlockCompressor> compressor) {
-	lock_guard<mutex> guard(lock);
-	idle.push_back(std::move(compressor));
 }
 
 } // namespace ext_arrow

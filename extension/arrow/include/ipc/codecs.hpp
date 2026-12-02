@@ -53,17 +53,12 @@ public:
 
 private:
 	void Compress(BlockCompressor &compressor, const_data_ptr_t src, idx_t size, ArrowIpcCompressedBuffer &dst);
-	unique_ptr<BlockCompressor> Take();
-	void Return(unique_ptr<BlockCompressor> compressor);
 
 	optional_ptr<ClientContext> context;
 	Allocator &allocator;
-	BlockCodec codec;
-	int level;
+	BlockCompressorPool pool;
 	BlockCompressor local;
 	unique_ptr<TaskExecutor> executor;
-	mutex lock;
-	vector<unique_ptr<BlockCompressor>> idle;
 };
 
 } // namespace ext_arrow

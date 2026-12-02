@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/vector.hpp"
+
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional.hpp"
@@ -83,6 +86,51 @@ private:
 	unique_ptr<z_stream_s> zlib;
 	ZSTD_CCtx_s *zstd = nullptr;
 	LZ4F_cctx_s *lz4f = nullptr;
+};
+
+class BlockCompressorPool {
+public:
+	class Lease {
+	public:
+		Lease(BlockCompressorPool &pool_p, unique_ptr<BlockCompressor> compressor_p)
+		    : pool(pool_p), compressor(std::move(compressor_p)) {
+		}
+		~Lease() {
+			pool.Return(std::move(compressor));
+		}
+		Lease(const Lease &) = delete;
+		Lease &operator=(const Lease &) = delete;
+
+		BlockCompressor &operator*() {
+			return *compressor;
+		}
+		BlockCompressor *operator->() {
+			return compressor.get();
+		}
+
+	private:
+		BlockCompressorPool &pool;
+		unique_ptr<BlockCompressor> compressor;
+	};
+
+	BlockCompressorPool(BlockCodec codec_p, int level_p) : codec(codec_p), level(level_p) {
+	}
+
+	BlockCodec Codec() const {
+		return codec;
+	}
+	int Level() const {
+		return level;
+	}
+	Lease Take();
+
+private:
+	void Return(unique_ptr<BlockCompressor> compressor);
+
+	const BlockCodec codec;
+	const int level;
+	mutex lock;
+	vector<unique_ptr<BlockCompressor>> idle;
 };
 
 } // namespace duckdb

@@ -198,11 +198,11 @@ void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_si
 		compressed_size = temp_writer.GetPosition();
 		compressed_data = temp_writer.GetData();
 	} else if (TryGetParquetBlockCodec(codec, block_codec)) {
-		BlockCompressor compressor(block_codec, NumericCast<int>(writer.CompressionLevel()));
-		const auto bound = compressor.MaxCompressedSize(temp_writer.GetPosition());
+		auto compressor = writer.Compressors().Take();
+		const auto bound = compressor->MaxCompressedSize(temp_writer.GetPosition());
 		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(bound);
 		compressed_size =
-		    compressor.Compress(temp_writer.GetData(), temp_writer.GetPosition(), compressed_buf.get(), bound);
+		    compressor->Compress(temp_writer.GetData(), temp_writer.GetPosition(), compressed_buf.get(), bound);
 		compressed_data = compressed_buf.get();
 	} else {
 		throw InternalException("Unsupported codec for Parquet Writer");

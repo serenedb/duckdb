@@ -1,4 +1,5 @@
 #include "parquet_writer.hpp"
+#include "parquet_codecs.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -490,6 +491,10 @@ ColumnDataCollection &ParquetWriteTransformData::ApplyTransform(ColumnDataCollec
 ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWriterOptions &&options_p,
                              const vector<pair<string, string>> &kv_metadata)
     : context(context), options(std::move(options_p)), arena(BufferAllocator::Get(context)) {
+	BlockCodec block_codec;
+	if (TryGetParquetBlockCodec(options.codec, block_codec)) {
+		compressors = make_uniq<BlockCompressorPool>(block_codec, NumericCast<int>(options.compression_level));
+	}
 	// initialize the file writer
 	writer = make_uniq<AsyncFileWriter>(context, fs, options.file_name.c_str(), options.open_flags);
 
