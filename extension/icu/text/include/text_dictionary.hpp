@@ -11,6 +11,8 @@
 #include "text_data.hpp"
 #include "text_utf8.hpp"
 
+#include "duckdb/storage/arena_allocator.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -97,7 +99,8 @@ public:
 private:
 	size_t Find(int32_t position) const;
 
-	CodePoints chars;
+	ArenaAllocator arena {Allocator::DefaultAllocator()};
+	CodePoints chars {arena};
 	std::vector<int32_t> native;
 	std::vector<size_t> bytes;
 	size_t count = 0;
@@ -134,13 +137,14 @@ private:
 	                             std::vector<int32_t> &breaks);
 	int32_t DivideCj(EngineText &text, int32_t range_start, int32_t range_end, std::vector<int32_t> &breaks);
 
-	CodePoints cj_chars;
+	ArenaAllocator arena {Allocator::DefaultAllocator()};
+	CodePoints cj_chars {arena};
 	std::vector<int32_t> cj_map;
-	CodePoints cj_normalized;
+	CodePoints cj_normalized {arena};
 	std::vector<int32_t> cj_normalized_map;
-	CodePoints cj_fragment;
-	CodePoints cj_fragment_normalized;
-	CodePoints cj_best;
+	CodePoints cj_fragment {arena};
+	CodePoints cj_fragment_normalized {arena};
+	CodePoints cj_best {arena};
 	std::vector<int32_t> cj_previous;
 	std::vector<int32_t> cj_values;
 	std::vector<int32_t> cj_lengths;

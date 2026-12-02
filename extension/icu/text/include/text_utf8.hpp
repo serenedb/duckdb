@@ -14,45 +14,12 @@
 #include <string_view>
 #include <vector>
 
-#include "duckdb/common/allocator.hpp"
+#include "duckdb/common/arena_containers/arena_vector.hpp"
 
 namespace duckdb {
 namespace text {
 
-template <class T>
-class BufferAllocator {
-public:
-	using value_type = T;
-
-	BufferAllocator() noexcept : allocator(&Allocator::DefaultAllocator()) {
-	}
-	explicit BufferAllocator(Allocator &allocator_p) noexcept : allocator(&allocator_p) {
-	}
-	template <class U>
-	BufferAllocator(const BufferAllocator<U> &other) noexcept : allocator(other.Get()) {
-	}
-
-	T *allocate(size_t n) {
-		return reinterpret_cast<T *>(allocator->AllocateData(n * sizeof(T)));
-	}
-	void deallocate(T *p, size_t n) noexcept {
-		allocator->FreeData(reinterpret_cast<data_ptr_t>(p), n * sizeof(T));
-	}
-
-	Allocator *Get() const noexcept {
-		return allocator;
-	}
-
-	template <class U>
-	bool operator==(const BufferAllocator<U> &other) const noexcept {
-		return allocator == other.Get();
-	}
-
-private:
-	Allocator *allocator;
-};
-
-using CodePoints = std::vector<uint32_t, BufferAllocator<uint32_t>>;
+using CodePoints = unsafe_arena_vector<uint32_t>;
 
 static constexpr uint32_t REPLACEMENT_CHARACTER = 0xFFFD;
 
