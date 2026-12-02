@@ -13,6 +13,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/checkpoint/table_data_reader.hpp"
 #include "duckdb/storage/index_storage_info.hpp"
@@ -113,8 +114,7 @@ void SingleFileTableDataWriter::FlushPartialBlocks() {
 }
 
 void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stats, DataTableInfo &info,
-                                              RowGroupCollection &collection,
-                                              const vector<shared_ptr<const IndexStorageInfo>> &index_infos,
+                                              RowGroupCollection &collection, const IndexCheckpointInfos &index_infos,
                                               Serializer &serializer) {
 	MetaBlockPointer pointer;
 	idx_t total_rows;
@@ -210,7 +210,7 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 	serializer.WriteProperty(102, "total_rows", total_rows);
 
 	if (debug_verify_blocks) {
-		for (const auto &index_info : index_infos) {
+		for (const auto &index_info : index_infos.storage_infos) {
 			for (const auto &allocator : index_info->allocator_infos) {
 				for (const auto &block : allocator.block_pointers) {
 					checkpoint_manager.verify_block_usage_count[block.block_id]++;
@@ -222,8 +222,8 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 	// write empty block pointers for forwards compatibility
 	const vector<BlockPointer> compat_block_pointers;
 	serializer.WriteProperty(103, "index_pointers", compat_block_pointers);
-	serializer.WriteList(104, "index_storage_infos", index_infos.size(),
-	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(*index_infos[i]); });
+	serializer.WriteList(104, "index_storage_infos", index_infos.storage_infos.size(),
+	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(*index_infos.storage_infos[i]); });
 
 	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 		serializer.WriteProperty(105, "next_row_id", next_row_id);

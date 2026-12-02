@@ -89,12 +89,13 @@ public:
 	bool AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties);
 
 	//! Rollback
-	ErrorData Rollback();
+	ErrorData Rollback(ClientContext &context);
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();
+	vector<unique_ptr<StorageLockKey>> LockModifiedTables();
 
 	//! Pushes the undo entry of a delete (DELETE_TUPLE) or of an update's markers (UPDATE_ROWS) in one vector
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,

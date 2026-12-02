@@ -50,6 +50,7 @@ public:
 	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
 
 	void Checkpoint(ClientContext &context, bool force = false) override;
+	void RefreshStartTime(Transaction &transaction) override;
 
 	VisibilityBound LowestVisibilityBound() const {
 		return lowest_visibility_bound;

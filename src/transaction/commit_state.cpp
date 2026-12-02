@@ -11,6 +11,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -32,7 +33,8 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // CommitDropState
 //===--------------------------------------------------------------------===//
-CommitDropState::CommitDropState(optional_ptr<BlockManager> block_manager) : block_manager(block_manager) {
+CommitDropState::CommitDropState(optional_ptr<BlockManager> block_manager, optional_ptr<ClientContext> context)
+    : block_manager(block_manager), context(context) {
 }
 
 void CommitDropState::DropBlock(block_id_t block_id) {
@@ -62,6 +64,14 @@ void CommitDropState::FinalizeCommit(DuckTransactionManager &transaction_manager
 	FinalizeCommit();
 }
 
+void CommitDropState::DropEntry(CatalogEntry &entry) {
+	dropped_entries.push_back(entry);
+}
+
+void CommitDropState::CommitAttach(AttachedDatabase &db) {
+	attached_databases.push_back(db);
+}
+
 void CommitDropState::FinalizeCommit() {
 	D_ASSERT(dropped_tables.empty());
 	if (block_manager) {
@@ -75,12 +85,21 @@ void CommitDropState::FinalizeCommit() {
 	for (auto &removal : pending_index_removals) {
 		removal.indexes.get().RemoveIndex(removal.index_oid);
 	}
+	for (auto &entry : dropped_entries) {
+		entry.get().OnDrop();
+	}
+	for (auto &db : attached_databases) {
+		DatabaseManager::Get(db.get().GetDatabase()).CommitAttach(context, db.get());
+	}
 	dropped_block_ids.clear();
 	pending_index_removals.clear();
+	dropped_entries.clear();
+	attached_databases.clear();
 }
 
 bool CommitDropState::Empty() const {
-	return dropped_block_ids.empty() && pending_index_removals.empty() && dropped_tables.empty();
+	return dropped_block_ids.empty() && pending_index_removals.empty() && dropped_tables.empty() &&
+	       dropped_entries.empty() && attached_databases.empty();
 }
 
 //===--------------------------------------------------------------------===//
@@ -319,6 +338,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 			}
 		} else if (new_entry.type == CatalogType::DELETED_ENTRY && old_entry.set) {
 			old_entry.set->CommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
+			commit_info.drop_state->DropEntry(old_entry);
 		} else if (old_entry.set && new_entry.InvalidatesDependents(old_entry)) {
 			// an alter that breaks what dependents rely on must not race a dependency created meanwhile, like a drop
 			old_entry.set->VerifyCommitDrop(commit_id, transaction.view.visibility_bound, old_entry);
@@ -427,6 +447,8 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		break;
 	}
 	case UndoFlags::ATTACHED_DATABASE:
+		commit_info.drop_state->CommitAttach(*Load<AttachedDatabase *>(data));
+		break;
 	case UndoFlags::SEQUENCE_VALUE: {
 		break;
 	}

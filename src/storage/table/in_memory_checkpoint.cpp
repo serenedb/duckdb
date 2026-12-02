@@ -128,8 +128,7 @@ void InMemoryTableDataWriter::WriteUnchangedTable(MetaBlockPointer pointer,
 }
 
 void InMemoryTableDataWriter::FinalizeTable(const TableStatistics &global_stats, DataTableInfo &info,
-                                            RowGroupCollection &collection,
-                                            const vector<shared_ptr<const IndexStorageInfo>> &index_infos,
+                                            RowGroupCollection &collection, const IndexCheckpointInfos &index_infos,
                                             Serializer &serializer) {
 	// nop: no need to write anything
 }
