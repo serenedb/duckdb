@@ -367,6 +367,13 @@
         "name": "column_acls",
         "type": "vector<ColumnAcl>",
         "default": "vector<ColumnAcl>()"
+      },
+      {
+        "id": 16589,
+        "name": "immutable_indexes",
+        "type": "bool",
+        "default": "false",
+        "version": "sdb_v1"
       }
     ],
     "constructor": [
