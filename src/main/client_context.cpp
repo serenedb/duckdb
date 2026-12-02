@@ -1120,7 +1120,7 @@ void ClientContext::CheckFileAccess(const string &requested, RoleCapability suff
 				if (!role.is_superuser && !properties->hide_secrets) {
 					properties->hide_secrets = true;
 				}
-				if (absl::c_none_of(properties->file_grants, granted)) {
+				if (&role != &security.CurrentRole() && absl::c_none_of(properties->file_grants, granted)) {
 					properties->file_grants.push_back(FileGrant {path, sufficient});
 				}
 			}

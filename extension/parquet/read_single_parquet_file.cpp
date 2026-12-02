@@ -106,7 +106,7 @@ static unique_ptr<FunctionData> ReadSingleParquetFileBind(ClientContext &context
 	if (input.inputs[0].IsNull()) {
 		throw BinderException("read_single_parquet_file requires a non-NULL file name");
 	}
-	result->file = TableFunctionFileBindInput::GetFile(input);
+	result->file = TableFunctionFileBindInput::GetFile(context, input);
 
 	// the named parameters of this function are those of the multi-file parquet reader
 	ParquetMultiFileInfo interface;
