@@ -1,0 +1,46 @@
+# name: test/sql/optimizer/temporal_cast_zonemap_icu_ns.test
+# description: Casts from TIMESTAMPTZ_NS to TIMESTAMP_MS and TIMESTAMP_S read the time zone, so their pushed filters keep the rows of both repeated hours of a fall-back
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET debug_verify_progress_ignore='STALLED:ORDER_BY'
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+statement ok
+CREATE TABLE tzns AS
+SELECT * FROM (
+	SELECT CAST(TIMESTAMPTZ '2021-11-01 12:00:00-04' AS TIMESTAMPTZ_NS) AS col FROM range(200000)
+	UNION ALL
+	SELECT CAST(TIMESTAMPTZ '2021-11-07 01:30:00-04' AS TIMESTAMPTZ_NS) AS col FROM range(200000)
+	UNION ALL
+	SELECT CAST(TIMESTAMPTZ '2021-11-07 01:30:00-05' AS TIMESTAMPTZ_NS) AS col FROM range(200000)
+) ORDER BY col;
+
+query II
+EXPLAIN SELECT count(*) FROM tzns WHERE CAST(col AS TIMESTAMP_MS) = TIMESTAMP_MS '2021-11-07 01:30:00';
+----
+physical_plan	<REGEX>:.*optional.*col.*
+
+query I
+SELECT count(*) FROM tzns WHERE CAST(col AS TIMESTAMP_MS) = TIMESTAMP_MS '2021-11-07 01:30:00';
+----
+400000
+
+query I
+SELECT count(*) FROM tzns WHERE CAST(col AS TIMESTAMP_MS) BETWEEN TIMESTAMP_MS '2021-11-07 01:00:00' AND TIMESTAMP_MS '2021-11-07 01:59:59';
+----
+400000
+
+query II
+EXPLAIN SELECT count(*) FROM tzns WHERE CAST(col AS TIMESTAMP_S) = TIMESTAMP_S '2021-11-07 01:30:00';
+----
+physical_plan	<REGEX>:.*optional.*col.*
+
+query I
+SELECT count(*) FROM tzns WHERE CAST(col AS TIMESTAMP_S) = TIMESTAMP_S '2021-11-07 01:30:00';
+----
+400000

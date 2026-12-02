@@ -145,9 +145,10 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 					plan = optimizer.Optimize(std::move(plan));
 				}
 
+				plan->ResolveOperatorTypes();
+
 				ColumnBindingResolver resolver;
 				LogicalPlanVerifier::Verify(context, *plan);
-				plan->ResolveOperatorTypes();
 				resolver.VisitOperator(*plan);
 
 				string operator_name;
