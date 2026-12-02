@@ -121,7 +121,8 @@ ValidChecker &ValidChecker::Get(AttachedDatabase &db) {
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType type)
     : CatalogEntry(CatalogType::DATABASE_ENTRY,
                    Identifier(type == AttachedDatabaseType::SYSTEM_DATABASE ? SYSTEM_CATALOG : TEMP_CATALOG), 0),
-      db(db), validity(db), type(type), close_lock(make_shared_ptr<mutex>()) {
+      db(db), validity(db, ValidChecker::Scope::DATABASE), type(type), opened_read_only(false),
+      close_lock(make_shared_ptr<mutex>()) {
 	// This database does not have storage, or uses temporary_objects for in-memory storage.
 	D_ASSERT(type == AttachedDatabaseType::TEMP_DATABASE || type == AttachedDatabaseType::SYSTEM_DATABASE);
 	if (type == AttachedDatabaseType::TEMP_DATABASE) {
@@ -138,13 +139,10 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType ty
 
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Identifier name_p, string file_path_p,
                                    AttachOptions &options)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db), validity(db),
+    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db),
+      validity(db, ValidChecker::Scope::DATABASE), opened_read_only(options.access_mode == AccessMode::READ_ONLY),
       parent_catalog(&catalog_p), close_lock(make_shared_ptr<mutex>()) {
-	if (options.access_mode == AccessMode::READ_ONLY) {
-		type = AttachedDatabaseType::READ_ONLY_DATABASE;
-	} else {
-		type = AttachedDatabaseType::READ_WRITE_DATABASE;
-	}
+	SetAccessMode(options.access_mode);
 	recovery_mode = options.recovery_mode;
 	visibility = options.visibility;
 	ephemeral = options.ephemeral;
@@ -167,13 +165,10 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Ide
 
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, StorageExtension &storage_extension_p,
                                    ClientContext &context, Identifier name_p, AttachInfo &info, AttachOptions &options)
-    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db), validity(db),
+    : CatalogEntry(CatalogType::DATABASE_ENTRY, catalog_p, std::move(name_p)), db(db),
+      validity(db, ValidChecker::Scope::DATABASE), opened_read_only(options.access_mode == AccessMode::READ_ONLY),
       parent_catalog(&catalog_p), storage_extension(&storage_extension_p), close_lock(make_shared_ptr<mutex>()) {
-	if (options.access_mode == AccessMode::READ_ONLY) {
-		type = AttachedDatabaseType::READ_ONLY_DATABASE;
-	} else {
-		type = AttachedDatabaseType::READ_WRITE_DATABASE;
-	}
+	SetAccessMode(options.access_mode);
 	recovery_mode = options.recovery_mode;
 	visibility = options.visibility;
 	ephemeral = options.ephemeral;
@@ -212,15 +207,15 @@ AttachedDatabase::~AttachedDatabase() {
 }
 
 bool AttachedDatabase::IsSystem() const {
-	D_ASSERT(!storage || type != AttachedDatabaseType::SYSTEM_DATABASE);
-	return type == AttachedDatabaseType::SYSTEM_DATABASE;
+	D_ASSERT(!storage || type.load(std::memory_order_relaxed) != AttachedDatabaseType::SYSTEM_DATABASE);
+	return type.load(std::memory_order_relaxed) == AttachedDatabaseType::SYSTEM_DATABASE;
 }
 
 bool AttachedDatabase::IsTemporary() const {
-	return type == AttachedDatabaseType::TEMP_DATABASE;
+	return type.load(std::memory_order_relaxed) == AttachedDatabaseType::TEMP_DATABASE;
 }
 bool AttachedDatabase::IsReadOnly() const {
-	return type == AttachedDatabaseType::READ_ONLY_DATABASE;
+	return type.load(std::memory_order_relaxed) == AttachedDatabaseType::READ_ONLY_DATABASE;
 }
 
 bool AttachedDatabase::NameIsReserved(const Identifier &name) {
@@ -303,6 +298,11 @@ shared_ptr<AttachedDatabase> AttachedDatabase::TryGetReference(const weak_ptr<At
 	return result;
 }
 
+bool AttachedDatabase::TryReuse() {
+	lock_guard<mutex> guard(*close_lock);
+	return !is_closing && !is_closed;
+}
+
 void AttachedDatabase::Initialize(optional_ptr<ClientContext> context) {
 	if (IsSystem()) {
 		catalog->Initialize(context, true);
@@ -369,8 +369,10 @@ void AttachedDatabase::SetInitialDatabase() {
 	is_initial_database = true;
 }
 
-void AttachedDatabase::SetReadOnlyDatabase() {
-	type = AttachedDatabaseType::READ_ONLY_DATABASE;
+void AttachedDatabase::SetAccessMode(AccessMode access_mode) {
+	type.store(access_mode == AccessMode::READ_ONLY ? AttachedDatabaseType::READ_ONLY_DATABASE
+	                                                : AttachedDatabaseType::READ_WRITE_DATABASE,
+	           std::memory_order_relaxed);
 }
 
 void AttachedDatabase::OnDetach(ClientContext &context) {
@@ -403,7 +405,7 @@ void AttachedDatabase::Close(const DatabaseCloseAction action) {
 		auto create_checkpoint = true;
 		if (action == DatabaseCloseAction::TRY_CHECKPOINT && Exception::UncaughtException()) {
 			create_checkpoint = false;
-		} else if (!storage || storage->InMemory() || ValidChecker::IsInvalidated(db) ||
+		} else if (!storage || storage->InMemory() || catalog->IsDropped() || ValidChecker::IsInvalidated(db) ||
 		           ValidChecker::IsInvalidated(*this)) {
 			create_checkpoint = false;
 		}

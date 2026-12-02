@@ -17,6 +17,7 @@
 #include "duckdb/transaction/delete_info.hpp"
 #include "duckdb/transaction/update_info.hpp"
 #include "duckdb/transaction/local_storage.hpp"
+#include "duckdb/transaction/transaction_log_writer.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -25,6 +26,9 @@
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/common/algorithm.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
@@ -167,13 +171,34 @@ void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const Se
 }
 
 bool DuckTransaction::ChangesMade() {
-	return undo_buffer.ChangesMade() || storage->ChangesMade();
+	return undo_buffer.ChangesMade() || storage->ChangesMade() || !log_writers.empty();
 }
 
 UndoBufferProperties DuckTransaction::GetUndoProperties() {
 	auto properties = undo_buffer.GetProperties();
 	properties.estimated_size += storage->EstimatedSize();
 	return properties;
+}
+
+vector<unique_ptr<StorageLockKey>> DuckTransaction::LockModifiedTables() {
+	vector<reference<DataTableInfo>> tables;
+	for (auto &table : storage->GetTables()) {
+		tables.push_back(*table.get().GetDataTableInfo());
+	}
+	undo_buffer.AddModifiedTables(tables);
+	std::sort(tables.begin(), tables.end(), [](const DataTableInfo &left, const DataTableInfo &right) {
+		return std::less<const DataTableInfo *>()(&left, &right);
+	});
+	vector<unique_ptr<StorageLockKey>> locks;
+	optional_ptr<DataTableInfo> previous;
+	for (auto &table : tables) {
+		if (previous.get() == &table.get()) {
+			continue;
+		}
+		previous = table.get();
+		locks.push_back(table.get().alter_lock.GetSharedLock());
+	}
+	return locks;
 }
 
 bool DuckTransaction::AutomaticCheckpoint(AttachedDatabase &db, const UndoBufferProperties &properties) {
@@ -207,7 +232,7 @@ bool DuckTransaction::ShouldWriteToWAL(AttachedDatabase &db) {
 	}
 	auto &storage_manager = db.GetStorageManager();
 	if (!storage_manager.HasWAL()) {
-		return false;
+		return storage_manager.InMemory() && db.GetCatalog().CatalogLog() != nullptr;
 	}
 	return true;
 }
@@ -242,11 +267,17 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 	try {
 		if (ShouldWriteToWAL(db)) {
 			auto &storage_manager = db.GetStorageManager();
-			commit_state = storage_manager.GenStorageCommitState(*storage_manager.GetWAL());
+			auto wal = storage_manager.GetWAL();
+			if (wal) {
+				commit_state = storage_manager.GenStorageCommitState(*wal);
+			}
 		}
 		auto &profiler = *context.client_data->profiler;
 		auto commit_timer = profiler.StartTimer<MetricStorageCommitLocalStorageLatency>();
 		storage->Commit(commit_state.get());
+		for (auto &writer : log_writers) {
+			writer->Append();
+		}
 		commit_timer.EndTimer();
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
@@ -259,20 +290,26 @@ ErrorData DuckTransaction::AppendLocalStorage(ClientContext &context, AttachedDa
 }
 
 ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &db,
-                                      unique_ptr<StorageCommitState> &commit_state) noexcept {
+                                      unique_ptr<StorageCommitState> &commit_state,
+                                      optional_ptr<WriteAheadLog> catalog_log) noexcept {
 	ErrorData error_data;
 	try {
 		// the append may have consumed the last local change: do not ask ShouldWriteToWAL again here
-		D_ASSERT(commit_state);
+		D_ASSERT(commit_state || catalog_log);
 		auto wal = db.GetStorageManager().GetWAL();
 		auto &profiler = *context.client_data->profiler;
 		auto wal_timer = profiler.StartTimer<MetricStorageWriteToWALLatency>();
-		undo_buffer.WriteToWAL(*wal, commit_state.get());
+		undo_buffer.WriteToWAL(wal, commit_state.get(), catalog_log);
+		if (wal) {
+			for (auto &writer : log_writers) {
+				writer->WriteToWAL(*wal);
+			}
+		}
 		wal_timer.EndTimer();
 
 		// no FileSync is required here: any optimistically written blocks that the WAL references
 		// have already been synced by FlushBulkAppendBlocksAndSync, before the commit locks were taken
-		D_ASSERT(!commit_state->HasRowGroupData() || storage->SyncedFlushedBlocks());
+		D_ASSERT(!commit_state || !commit_state->HasRowGroupData() || storage->SyncedFlushedBlocks());
 	} catch (std::exception &ex) {
 		// Call RevertCommit() outside this try-catch as it itself may throw
 		error_data = ErrorData(ex);

@@ -576,43 +576,51 @@ void DataTable::VacuumIndexes() {
 }
 
 void DataTable::RebuildIndexes() {
+	info->indexes.Rebuild(
+	    [&](const vector<column_t> &col_ids, const IndexRebuildAppend &append) { ScanIndexColumns(col_ids, append); });
+}
+
+void DataTable::RebuildIndex(IndexEntry &entry) {
+	entry.Rebuild(
+	    [&](const vector<column_t> &col_ids, const IndexRebuildAppend &append) { ScanIndexColumns(col_ids, append); });
+}
+
+void DataTable::ScanIndexColumns(const vector<column_t> &col_ids, const IndexRebuildAppend &append) {
 	auto &types = row_groups->GetTypes();
-	info->indexes.Rebuild([&](const vector<column_t> &col_ids, const IndexRebuildAppend &append) {
-		vector<StorageIndex> scan_column_ids;
-		vector<LogicalType> scan_types;
-		for (auto col_id : col_ids) {
-			scan_column_ids.emplace_back(col_id);
-			scan_types.push_back(types[col_id]);
+	vector<StorageIndex> scan_column_ids;
+	vector<LogicalType> scan_types;
+	for (auto col_id : col_ids) {
+		scan_column_ids.emplace_back(col_id);
+		scan_types.push_back(types[col_id]);
+	}
+	scan_column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	scan_types.push_back(LogicalType::ROW_TYPE);
+
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(Allocator::Get(db), scan_types);
+
+	CreateIndexScanState state;
+	auto scan_type = TableScanType::TABLE_SCAN_COMMITTED_ROWS;
+	state.Initialize(scan_column_ids, nullptr);
+	QueryContext context;
+	row_groups->InitializeScan(context, state.table_state, scan_column_ids, nullptr);
+	row_groups->InitializeCreateIndexScan(state);
+
+	DataChunk table_chunk;
+	table_chunk.InitializeEmpty(types);
+
+	while (true) {
+		scan_chunk.Reset();
+		state.table_state.Scan(scan_chunk, scan_type, state.segment_lock);
+		if (scan_chunk.size() == 0) {
+			break;
 		}
-		scan_column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
-		scan_types.push_back(LogicalType::ROW_TYPE);
-
-		DataChunk scan_chunk;
-		scan_chunk.Initialize(Allocator::Get(db), scan_types);
-
-		CreateIndexScanState state;
-		auto scan_type = TableScanType::TABLE_SCAN_COMMITTED_ROWS;
-		state.Initialize(scan_column_ids, nullptr);
-		QueryContext context;
-		row_groups->InitializeScan(context, state.table_state, scan_column_ids, nullptr);
-		row_groups->InitializeCreateIndexScan(state);
-
-		DataChunk table_chunk;
-		table_chunk.InitializeEmpty(types);
-
-		while (true) {
-			scan_chunk.Reset();
-			state.table_state.Scan(scan_chunk, scan_type, state.segment_lock);
-			if (scan_chunk.size() == 0) {
-				break;
-			}
-			for (idx_t i = 0; i < col_ids.size(); i++) {
-				table_chunk.data[col_ids[i]].Reference(scan_chunk.data[i]);
-			}
-			Vector &row_ids = scan_chunk.data[col_ids.size()];
-			append(table_chunk, row_ids);
+		for (idx_t i = 0; i < col_ids.size(); i++) {
+			table_chunk.data[col_ids[i]].Reference(scan_chunk.data[i]);
 		}
-	});
+		Vector &row_ids = scan_chunk.data[col_ids.size()];
+		append(table_chunk, row_ids);
+	}
 }
 
 void DataTable::VerifyIndexBuffers() const {
@@ -1136,8 +1144,7 @@ void DataTable::InitializeLocalStorage(LocalAppendState &state, DuckTableEntry &
 	state.constraint_state = InitializeConstraintState(table, bound_constraints);
 }
 
-void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry, ClientContext &context,
-                            DataChunk &chunk, bool unsafe) {
+void DataTable::LocalAppend(LocalAppendState &state, ClientContext &context, DataChunk &chunk, bool unsafe) {
 	if (chunk.size() == 0) {
 		return;
 	}
@@ -1156,14 +1163,14 @@ void DataTable::LocalAppend(LocalAppendState &state, DuckTableEntry &table_entry
 	}
 
 	// Append to the transaction-local data.
-	LocalStorage::Append(state, table_entry, chunk);
+	LocalStorage::Append(state, chunk);
 }
 
 void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataChunk &chunk,
                             const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool unsafe) {
 	LocalAppendState append_state;
 	InitializeLocalAppend(append_state, table, context, bound_constraints);
-	LocalAppend(append_state, table, context, chunk, unsafe);
+	LocalAppend(append_state, context, chunk, unsafe);
 	FinalizeLocalAppend(append_state);
 }
 
@@ -1204,7 +1211,7 @@ void DataTable::LocalWALAppend(DuckTableEntry &table, ClientContext &context, Da
 	auto &storage = table.GetStorage();
 	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
 
-	storage.LocalAppend(append_state, table, context, chunk, true);
+	storage.LocalAppend(append_state, context, chunk, true);
 	append_state.storage->index_append_mode = IndexAppendMode::INSERT_DUPLICATES;
 	storage.FinalizeLocalAppend(append_state);
 }
@@ -1217,7 +1224,7 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, DataC
 	storage.InitializeLocalAppend(append_state, table, context, bound_constraints);
 	append_state.storage->AppendToDeleteIndexes(row_ids, delete_chunk);
 
-	storage.LocalAppend(append_state, table, context, chunk, false);
+	storage.LocalAppend(append_state, context, chunk, false);
 	storage.FinalizeLocalAppend(append_state);
 }
 
@@ -1230,7 +1237,7 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 
 	if (!column_ids || column_ids->empty()) {
 		for (auto &chunk : collection.Chunks()) {
-			storage.LocalAppend(append_state, table, context, chunk, false);
+			storage.LocalAppend(append_state, context, chunk, false);
 		}
 		storage.FinalizeLocalAppend(append_state);
 		return;
@@ -1273,7 +1280,7 @@ void DataTable::LocalAppend(DuckTableEntry &table, ClientContext &context, Colum
 
 	for (auto &chunk : collection.Chunks()) {
 		expression_executor.Execute(chunk, result);
-		storage.LocalAppend(append_state, table, context, result, false);
+		storage.LocalAppend(append_state, context, result, false);
 		result.Reset();
 	}
 	storage.FinalizeLocalAppend(append_state);
@@ -1404,7 +1411,6 @@ void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommi
 
 void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx_t row_start, idx_t count,
                            optional_ptr<StorageCommitState> commit_state) {
-	log.WriteSetTable(QualifiedName(info->GetSchemaPath(), info->GetTableName()));
 	if (!commit_state) {
 		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;

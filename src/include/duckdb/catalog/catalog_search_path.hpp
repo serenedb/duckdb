@@ -69,6 +69,7 @@ public:
 	DUCKDB_API void Set(vector<CatalogSearchEntry> new_paths, CatalogSetPathType set_type);
 	DUCKDB_API void Reset();
 	DUCKDB_API void RefreshSetPaths();
+	DUCKDB_API void RestoreSetPaths(vector<CatalogSearchEntry> paths);
 
 	DUCKDB_API vector<CatalogSearchEntry> Get() const;
 	const vector<CatalogSearchEntry> &GetSetPaths() const {

@@ -50,6 +50,7 @@ public:
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
 
 	void SetAsRoot() override;
+	void ReplaceStorage(DuckTableEntry &source);
 	static vector<idx_t> SyncIndexColumnLayout(DataTableInfo &info, const ColumnList &columns,
 	                                           vector<idx_t> &logical_oids);
 	vector<column_t> StorageColumnIds(const IndexCatalogEntry &index) const;

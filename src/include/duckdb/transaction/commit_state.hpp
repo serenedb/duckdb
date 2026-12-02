@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/transaction/undo_buffer.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -52,6 +53,8 @@ public:
 	//! memory index data and also marks all blocks on disk as free blocks allowing for reclamation. Block marking for
 	//! indexes is handled implicitly along destruction paths for index memory.
 	void RemoveIndex(TableIndexList &indexes, idx_t index_oid);
+	void DropEntry(CatalogEntry &entry);
+	void CommitAttach(AttachedDatabase &db, shared_ptr<ClientContext> context);
 	//! Finalize accumulated block marks and index removals.
 	void FinalizeCommit();
 	//! True if no work has been queued.
@@ -61,6 +64,9 @@ private:
 	optional_ptr<BlockManager> block_manager;
 	vector<block_id_t> dropped_block_ids;
 	vector<PendingIndexRemoval> pending_index_removals;
+	vector<reference<CatalogEntry>> dropped_entries;
+	vector<reference<AttachedDatabase>> attached_databases;
+	shared_ptr<ClientContext> attach_context;
 };
 
 struct IndexDataRemover {
