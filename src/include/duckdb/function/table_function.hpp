@@ -40,6 +40,7 @@ enum class TableFunctionParallelism : uint8_t {
 };
 
 class BaseStatistics;
+struct BoundLimitNode;
 class LogicalDependencyList;
 class LogicalGet;
 class TableFunction;
@@ -406,6 +407,21 @@ typedef unique_ptr<MultiFileReader> (*table_function_get_multi_file_reader_t)(co
 
 typedef bool (*table_function_supports_pushdown_type_t)(const FunctionData &bind_data, idx_t col_idx);
 
+class TableFilter;
+//! Per-filter pushdown decision -- finer than supports_pushdown_type (which is per column).
+//! BeforeLimit: push into the scan, applied before any pushed row-limit (a pushed top-k stays valid).
+//! AfterLimit:  push into the scan, but only applied after the limit -> the scan must run unlimited.
+//! Reject:      do not push; the filter stays a Filter node above the scan.
+//! Drop:        the filter is redundant with what the scan itself enforces (e.g. the dynamic score
+//!              boundary TOP_N pushes back at a top-k collector) -- remove it from the plan entirely.
+enum class TableFilterPushdown : uint8_t { BeforeLimit, AfterLimit, Reject, Drop };
+
+//! (Optional) Decides pushdown per filter. When set, it takes precedence over supports_pushdown_type.
+//! The filter is mutable: the scan may rewrite it to consume the parts it enforces itself (e.g. strip a
+//! conjunct a top-k collector's threshold already guarantees) and return the verdict for the residue.
+typedef TableFilterPushdown (*table_function_supports_pushdown_filter_t)(cow_ptr<FunctionData> &bind_data,
+                                                                         idx_t col_idx, TableFilter &filter);
+
 typedef bool (*table_function_supports_pushdown_extract_t)(const FunctionData &bind_data, const LogicalIndex &col_idx);
 
 typedef double (*table_function_progress_t)(ClientContext &context, const FunctionData *bind_data,
@@ -456,8 +472,8 @@ typedef vector<column_t> (*table_function_get_row_id_columns)(ClientContext &con
 typedef void (*table_function_set_scan_order)(ClientContext &context, unique_ptr<RowGroupOrderOptions> order_options,
                                               cow_ptr<FunctionData> &bind_data);
 
-typedef bool (*table_function_consume_top_n_t)(ClientContext &context, cow_ptr<FunctionData> &bind_data, idx_t limit,
-                                               idx_t offset);
+typedef bool (*table_function_consume_top_n_t)(ClientContext &context, cow_ptr<FunctionData> &bind_data,
+                                               const BoundLimitNode &limit, const BoundLimitNode &offset);
 
 typedef void (*table_function_set_partitions_to_scan_t)(vector<idx_t> partition_indices,
                                                         cow_ptr<FunctionData> &bind_data);
@@ -592,6 +608,9 @@ public:
 	table_function_get_multi_file_reader_t get_multi_file_reader;
 	//! (Optional) If this scanner supports filter pushdown, but not to all data types
 	table_function_supports_pushdown_type_t supports_pushdown_type;
+	//! (Optional) Per-filter pushdown decision (see TableFilterPushdown); when set it takes precedence
+	//! over supports_pushdown_type (per column).
+	table_function_supports_pushdown_filter_t supports_pushdown_filter = nullptr;
 	//! (Optional) If this scanner supports projection pushdown of struct extracts
 	table_function_supports_pushdown_extract_t supports_pushdown_extract;
 	//! The declared stability of the scan's executions. The default CONSISTENT_WITHIN_QUERY guarantees that repeated
@@ -638,6 +657,13 @@ public:
 	bool sampling_pushdown;
 	//! Whether or not the table function supports late materialization
 	bool late_materialization;
+	//! Whether the table function prunes with filters over several of its columns (pushed for pruning only - they
+	//! are evaluated above it as well)
+	bool multi_column_filter_pushdown = false;
+	//! Whether the table function applies the filters pushed into it in their order, each to the rows the earlier ones
+	//! kept, and evaluates none on values of rows it does not produce - so filters behind a barrier (secure views)
+	//! can be pushed into it
+	bool ordered_filter_pushdown = false;
 	TableFunctionReturnType return_type;
 	//! The return type used when this function is invoked through a CALL statement
 	//! By default a CALL returns a query result - functions that only have side effects can use NOTHING instead

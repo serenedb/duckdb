@@ -1131,7 +1131,7 @@ static bool FoldConstantArgument(ClientContext &context, unique_ptr<Expression> 
 		binder->SetAlwaysRequireRebind();
 	}
 	Value result;
-	if (!ExpressionExecutor::TryEvaluateScalar(context, *child, result)) {
+	if (!ExpressionExecutor::TryEvaluateFoldable(context, *child, result)) {
 		// the argument cannot be evaluated: leave it in place so that the error surfaces at execution
 		return false;
 	}

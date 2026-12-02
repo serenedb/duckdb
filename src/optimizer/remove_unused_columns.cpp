@@ -44,6 +44,7 @@
 
 namespace duckdb {
 
+#ifdef D_ASSERT_IS_ENABLED
 static void GatherCTEScans(const TableIndex cte_index, const LogicalOperator &op,
                            unordered_set<TableIndex> &expected_readers) {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
@@ -55,6 +56,20 @@ static void GatherCTEScans(const TableIndex cte_index, const LogicalOperator &op
 	}
 	for (auto &child : op.children) {
 		GatherCTEScans(cte_index, *child, expected_readers);
+	}
+}
+#endif
+
+static void GatherCTEReaders(const LogicalOperator &op,
+                             unordered_map<TableIndex, unordered_set<TableIndex>> &cte_readers) {
+	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+		cte_readers[op.Cast<LogicalCTE>().table_index];
+	} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &cte_scan = op.Cast<LogicalCTERef>();
+		cte_readers[cte_scan.cte_index].insert(cte_scan.table_index);
+	}
+	for (auto &child : op.children) {
+		GatherCTEReaders(*child, cte_readers);
 	}
 }
 
@@ -229,6 +244,17 @@ idx_t BaseColumnPruner::ReplaceBinding(ColumnBinding current_binding, ColumnBind
 		created_bindings = 1;
 	}
 	return created_bindings;
+}
+
+void RemoveUnusedColumns::ReferenceVolatile(const vector<unique_ptr<Expression>> &expressions, TableIndex table_idx) {
+	if (everything_referenced) {
+		return;
+	}
+	for (idx_t i = 0; i < expressions.size(); i++) {
+		if (expressions[i]->IsVolatile()) {
+			column_references.emplace(ColumnBinding(table_idx, ProjectionIndex(i)), ReferencedColumn());
+		}
+	}
 }
 
 template <class T>
@@ -593,7 +619,47 @@ static bool IsDuplicateCondition(const vector<JoinCondition> &conditions, const 
 	return false;
 }
 
+void RemoveUnusedColumns::PruneCTEReferences(LogicalOperator &subtree,
+                                             const unordered_map<TableIndex, unordered_set<ProjectionIndex>> &pruned,
+                                             bool apply_secure_views) {
+	// After pruning the left-hand side of a CTE, we need to rewrite the CTE references to account for the
+	// removed columns.
+	CTERefPruner cte_ref_pruner(pruned);
+	cte_ref_pruner.VisitOperator(subtree);
+	for (auto &replacement : cte_ref_pruner.binding_replacements) {
+		root.projection_map_replacements[replacement.old_binding] = {replacement.new_binding};
+		RecordSecureViewReplacement(replacement.old_binding, replacement.new_binding);
+	}
+
+	if (apply_secure_views) {
+		ApplySecureViewReplacements();
+	}
+
+	// We also need to rewrite the column bindings that read the CTE to account for the removed columns on the
+	// left-hand side. Conveniently, the CTERefPruner already has the information about which columns were removed,
+	// so we can reuse it for the column binding replacement.
+	ColumnBindingReplacer column_binding_replacer;
+	column_binding_replacer.replacement_bindings = std::move(cte_ref_pruner.binding_replacements);
+	column_binding_replacer.VisitOperator(subtree);
+}
+
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
+	if (op_ref->type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE || root.cte_region ||
+	    mode != RemoveUnusedColumnsMode::APPLY ||
+	    root.cte_readers.find(op_ref->Cast<LogicalCTE>().table_index) != root.cte_readers.end()) {
+		PruneOperator(op_ref);
+		return;
+	}
+	root.cte_region = op_ref.get();
+	PruneOperator(op_ref);
+	root.cte_region = nullptr;
+	if (!root.pending_cte_ref_pruning.empty()) {
+		PruneCTEReferences(*op_ref, root.pending_cte_ref_pruning, false);
+		root.pending_cte_ref_pruning.clear();
+	}
+}
+
+void RemoveUnusedColumns::PruneOperator(unique_ptr<LogicalOperator> &op_ref) {
 	const bool analyze = mode == RemoveUnusedColumnsMode::ANALYZE;
 	auto &op = *op_ref;
 	vector<pair<ColumnBinding, idx_t>> join_key_replacements;
@@ -602,14 +668,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		auto &window = op.Cast<LogicalWindow>();
 		// Preserve volatile evaluation within the window expression, even when its output is unused.
 		// Column references do not propagate volatility from their producers.
-		if (!everything_referenced) {
-			for (idx_t i = 0; i < window.expressions.size(); i++) {
-				if (window.expressions[i]->IsVolatile()) {
-					column_references.emplace(ColumnBinding(window.window_index, ProjectionIndex(i)),
-					                          ReferencedColumn());
-				}
-			}
-		}
+		ReferenceVolatile(window.expressions, window.window_index);
 		if (analyze) {
 			// Windows also pass through child columns, so retain the existing references.
 			for (idx_t i = 0; i < window.expressions.size(); i++) {
@@ -669,6 +728,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
 		// aggregate
 		auto &aggr = op.Cast<LogicalAggregate>();
+		ReferenceVolatile(aggr.expressions, aggr.aggregate_index);
 		if (analyze) {
 			RemoveUnusedColumns remove(*this, everything_referenced);
 			for (auto &group : aggr.groups) {
@@ -888,6 +948,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION: {
 		auto &proj = op.Cast<LogicalProjection>();
+		ReferenceVolatile(proj.expressions, proj.table_index);
 		if (analyze) {
 			RemoveUnusedColumns remove(*this, false);
 			for (idx_t i = 0; i < proj.expressions.size(); i++) {
@@ -979,7 +1040,20 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		auto &cte_map_entry = cte_map_ref[cte.table_index];
 
 		// Gather all scans of this CTE in the query and mark them as expected readers of this CTE
-		GatherCTEScans(cte.table_index, *cte.children[1], cte_map_entry.expected_readers);
+		auto &cte_readers = root.cte_readers;
+		auto readers = cte_readers.find(cte.table_index);
+		if (readers == cte_readers.end()) {
+			GatherCTEReaders(op, cte_readers);
+			readers = cte_readers.find(cte.table_index);
+		}
+		cte_map_entry.expected_readers.insert(readers->second.begin(), readers->second.end());
+#ifdef D_ASSERT_IS_ENABLED
+		if (DUCKDB_DEBUG_VERIFY_ENABLED()) {
+			unordered_set<TableIndex> expected_readers;
+			GatherCTEScans(cte.table_index, *cte.children[1], expected_readers);
+			D_ASSERT(expected_readers == readers->second);
+		}
+#endif
 		cte_map_entry.everything_referenced = false;
 		auto output_bindings = cte.GetColumnBindings();
 		bool has_output_references = false;
@@ -1073,23 +1147,19 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 
 			lhs_child_optimizer.VisitOperator(cte.children[0]);
 
-			// After pruning the left-hand side of the CTE, we need to rewrite the CTE references to account for the
-			// removed columns.
-			CTERefPruner cte_ref_pruner(cte.table_index, referenced_columns_in_rhs);
-			cte_ref_pruner.VisitOperator(*cte.children[1]);
-			for (auto &replacement : cte_ref_pruner.binding_replacements) {
-				root.projection_map_replacements[replacement.old_binding] = {replacement.new_binding};
-				RecordSecureViewReplacement(replacement.old_binding, replacement.new_binding);
+			auto &pending = root.pending_cte_ref_pruning;
+			if (root.cte_region && root.active_secure_views.empty()) {
+				if (pending.find(cte.table_index) == pending.end()) {
+					ApplySecureViewReplacements();
+					pending.emplace(cte.table_index, std::move(referenced_columns_in_rhs));
+					return;
+				}
+				PruneCTEReferences(*root.cte_region, pending, false);
+				pending.clear();
 			}
-
-			ApplySecureViewReplacements();
-
-			// We also need to rewrite the column bindings in the right-hand side of the CTE to account for the removed
-			// columns on the left-hand side. Conveniently, the CTERefPruner already has the information about which
-			// columns were removed, so we can reuse it for the column binding replacement.
-			ColumnBindingReplacer column_binding_replacer;
-			column_binding_replacer.replacement_bindings = cte_ref_pruner.binding_replacements;
-			column_binding_replacer.VisitOperator(*cte.children[1]);
+			unordered_map<TableIndex, unordered_set<ProjectionIndex>> pruned;
+			pruned.emplace(cte.table_index, std::move(referenced_columns_in_rhs));
+			PruneCTEReferences(*cte.children[1], pruned, true);
 			return;
 		}
 	}
@@ -1590,6 +1660,15 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 				}
 			}
 		}
+		if (get.projection_ids.empty() && !col_sel.empty() && get.GetAnyColumn() == COLUMN_IDENTIFIER_EMPTY) {
+			// every remaining column only feeds a table filter (e.g. count(*) with a pushed
+			// filter): an empty projection_ids means "no pruning", so express the empty output
+			// explicitly through the empty virtual column. The scan then reads the filter
+			// columns without emitting them, and a filter later proven always-true leaves a
+			// pure count-only scan behind.
+			auto empty_idx = get.AddColumnId(COLUMN_IDENTIFIER_EMPTY);
+			get.projection_ids.push_back(empty_idx);
+		}
 	}
 
 	if (has_pushdown_extract && !filter_expressions.empty()) {
@@ -1631,16 +1710,23 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	}
 }
 
-CTERefPruner::CTERefPruner(const TableIndex cte_index, const unordered_set<ProjectionIndex> &referenced_columns)
-    : cte_index(cte_index), referenced_columns(referenced_columns) {
+CTERefPruner::CTERefPruner(const TableIndex cte_index, const unordered_set<ProjectionIndex> &columns)
+    : referenced_columns(own_referenced_columns) {
+	own_referenced_columns.emplace(cte_index, columns);
+}
+
+CTERefPruner::CTERefPruner(const unordered_map<TableIndex, unordered_set<ProjectionIndex>> &columns)
+    : referenced_columns(columns) {
 }
 
 void CTERefPruner::VisitOperator(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &cte_ref = op.Cast<LogicalCTERef>();
-		if (cte_ref.cte_index != cte_index) {
+		auto pruned_cte = referenced_columns.find(cte_ref.cte_index);
+		if (pruned_cte == referenced_columns.end()) {
 			return;
 		}
+		auto &kept_columns = pruned_cte->second;
 		// We have to regenerate the chunk_types of the CTE reference to only include the referenced columns/
 		// Otherwise, we would run into issues during execution.
 		vector<LogicalType> types;
@@ -1648,7 +1734,7 @@ void CTERefPruner::VisitOperator(LogicalOperator &op) {
 		// skipped.
 		idx_t skipped = 0;
 		for (idx_t i = 0; i < cte_ref.chunk_types.size(); i++) {
-			if (referenced_columns.find(ProjectionIndex(i)) != referenced_columns.end()) {
+			if (kept_columns.find(ProjectionIndex(i)) != kept_columns.end()) {
 				// This column is referenced, keep it and add any necessary binding replacements for the skipped columns
 				// if necessary.
 				types.push_back(cte_ref.chunk_types[i]);

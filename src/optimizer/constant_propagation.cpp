@@ -15,29 +15,38 @@ namespace duckdb {
 ConstantPropagation::ConstantPropagation(ClientContext &context) : context(context) {
 }
 
-bool ConstantPropagation::RewriteExpression(unique_ptr<Expression> &expr, const ConstantMap &constants) {
+ConstantPropagation::RewriteResult ConstantPropagation::RewriteExpression(unique_ptr<Expression> &expr,
+                                                                          const ConstantMap &constants) {
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto &colref = expr->Cast<BoundColumnRefExpression>();
 		auto entry = constants.find(colref.Binding());
 		if (colref.Depth() != 0 || entry == constants.end()) {
-			return false;
+			return {false, false};
 		}
 		auto replacement = make_uniq<BoundConstantExpression>(entry->second);
 		replacement->SetAlias(expr->GetAlias());
 		expr = std::move(replacement);
-		return true;
+		return {true, true};
 	}
-	bool changed = false;
-	ExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<Expression> &child) { changed |= RewriteExpression(child, constants); });
-	if (changed && !ExpressionBarrier::Contains(*expr)) {
-		auto replacement = ConstantFoldingRule::TryFold(context, *expr);
-		if (replacement) {
-			replacement->SetAlias(expr->GetAlias());
-			expr = std::move(replacement);
-		}
+	RewriteResult result;
+	ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) {
+		const auto child_result = RewriteExpression(child, constants);
+		result.changed |= child_result.changed;
+		result.can_fold &= child_result.can_fold;
+	});
+	if (!result.changed || !result.can_fold) {
+		return result;
 	}
-	return changed;
+	if (ExpressionBarrier::Contains(*expr) || !expr->IsFoldable()) {
+		result.can_fold = false;
+		return result;
+	}
+	auto replacement = ConstantFoldingRule::Fold(context, *expr);
+	if (replacement) {
+		replacement->SetAlias(expr->GetAlias());
+		expr = std::move(replacement);
+	}
+	return result;
 }
 
 static bool CanPropagateConstants(const LogicalOperator &op) {

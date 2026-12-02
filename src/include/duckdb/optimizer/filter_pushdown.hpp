@@ -12,6 +12,8 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/rule.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -22,7 +24,11 @@ class Optimizer;
 
 class FilterPushdown {
 public:
-	enum class ProjectionMode : uint8_t { ALLOW_COMPUTED_EXPRESSIONS, PRESERVE_COMPUTED_EXPRESSIONS };
+	enum class ProjectionMode : uint8_t {
+		ALLOW_COMPUTED_EXPRESSIONS,
+		REWRITE_COMPUTED_EXPRESSIONS,
+		PRESERVE_COMPUTED_EXPRESSIONS
+	};
 
 	explicit FilterPushdown(Optimizer &optimizer,
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
@@ -47,6 +53,25 @@ public:
 	static bool OnlyRanksWithoutArguments(const LogicalWindow &window);
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
+
+	template <class OP, class F>
+	static bool ReferencesExpression(OP &op, const Expression &filter, F &&predicate) {
+		return ExpressionIterator::AnyExpression<BoundColumnRefExpression>(
+		    filter, [&](const BoundColumnRefExpression &colref) {
+			    D_ASSERT(colref.Depth() == 0);
+			    return predicate(op.GetExpression(colref.Binding()));
+		    });
+	}
+	template <class OP>
+	static bool ReferencesVolatileExpression(OP &op, const Expression &filter) {
+		return ReferencesExpression(op, filter, [](const Expression &expr) { return expr.IsVolatile(); });
+	}
+	template <class OP>
+	static bool ReferencesComputedExpression(OP &op, const Expression &filter) {
+		return ReferencesExpression(op, filter, [](const Expression &expr) {
+			return expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF;
+		});
+	}
 
 	struct Filter {
 		unordered_set<TableIndex> bindings;
@@ -153,6 +178,7 @@ private:
 
 	unique_ptr<LogicalOperator> PushFiltersIntoDelimJoin(unique_ptr<LogicalOperator> op);
 	FilterResult AddFilter(unique_ptr<Expression> expr);
+	FilterResult RewriteAndAddFilter(unique_ptr<Expression> expr, bool require_infallible);
 	//! Extract filter bindings to compare them with expressions in an operator and determine if the filter
 	//! can be pushed down
 	void ExtractFilterBindings(const Expression &expr, vector<ColumnBinding> &bindings);
