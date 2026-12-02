@@ -78,3 +78,8 @@ query II
 SELECT count(*), sum(id) FROM read_avro('{TEST_DIR}/filter.avro') WHERE id % 3 = 1
 ----
 100000	14999950000
+
+query II
+EXPLAIN SELECT * FROM read_avro('{TEST_DIR}/filter.avro')
+----
+physical_plan	<REGEX>:.*READ_AVRO.*~[0-9]{2,3},[0-9]{3} rows.*

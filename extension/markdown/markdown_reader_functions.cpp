@@ -8,6 +8,7 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/formats/pushed_filters.hpp"
+#include "duckdb/formats/row_input.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
@@ -19,18 +20,20 @@ struct MarkdownFileBindData : public TableFunctionData {
 	MarkdownReader::MarkdownReadOptions options;
 	string file;
 	vector<string> names;
+	OpenFileInfo file_info;
+	idx_t bytes_per_row = 1;
 };
 
 struct MarkdownFileGlobalState : public GlobalTableFunctionState {
 	MarkdownReader::MarkdownText content;
 	vector<markdown_utils::MarkdownSection> sections;
 	vector<markdown_utils::MarkdownBlock> blocks;
-	idx_t rows = 0;
+	atomic<idx_t> rows {0};
 	vector<optional_idx> outputs;
 	optional_idx file_row_number;
 	bool renders_content = false;
-	bool loaded = false;
-	idx_t position = 0;
+	atomic<bool> loaded {false};
+	atomic<idx_t> position {0};
 	optional_ptr<const TableFilterSet> filter_set;
 	bool filters_ready = false;
 	PushedFilters filters;
@@ -314,7 +317,19 @@ static unique_ptr<FunctionData> MarkdownFileBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<MarkdownFileBindData>();
 	ParseMarkdownOptions(input.named_parameters, result->options);
-	result->file = TableFunctionFileBindInput::GetFile(input).path;
+	result->file_info = TableFunctionFileBindInput::GetFile(input);
+	result->file = result->file_info.path;
+	switch (KIND) {
+	case MarkdownReadKind::DOCUMENTS:
+		result->bytes_per_row = 0;
+		break;
+	case MarkdownReadKind::SECTIONS:
+		result->bytes_per_row = 400;
+		break;
+	case MarkdownReadKind::BLOCKS:
+		result->bytes_per_row = 60;
+		break;
+	}
 	MarkdownSchema(KIND, result->options, return_types, names);
 	for (auto &name : names) {
 		result->names.push_back(name.GetIdentifierName());
@@ -683,6 +698,31 @@ static TableFunction MarkdownKindFunction(const char *name, const vector<Markdow
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;
 	function.get_virtual_columns = MarkdownFileVirtualColumns;
+	function.cardinality = [](ClientContext &context, const FunctionData *bind_data) {
+		auto &bind = bind_data->Cast<MarkdownFileBindData>();
+		if (bind.bytes_per_row == 0) {
+			return make_uniq<NodeStatistics>(1);
+		}
+		idx_t size = 0;
+		if (!bind.file_info.extended_info || !bind.file_info.extended_info->TryGetOption("file_size", size)) {
+			try {
+				auto &fs = FileSystem::GetFileSystem(context);
+				size = NumericCast<idx_t>(fs.GetFileSize(*fs.OpenFile(bind.file_info, FileFlags::FILE_FLAGS_READ)));
+			} catch (std::exception &) {
+				return make_uniq<NodeStatistics>(1);
+			}
+		}
+		return EstimateRows(size, bind.bytes_per_row);
+	};
+	function.table_scan_progress = [](ClientContext &, const FunctionData *, const GlobalTableFunctionState *state) {
+		if (!state) {
+			return 0.0;
+		}
+		auto &file = state->Cast<MarkdownFileGlobalState>();
+		const idx_t rows = file.rows.load(std::memory_order_relaxed);
+		return rows == 0 ? (file.loaded.load(std::memory_order_relaxed) ? 100.0 : 0.0)
+		                 : 100.0 * double(file.position.load(std::memory_order_relaxed)) / double(rows);
+	};
 	return function;
 }
 
