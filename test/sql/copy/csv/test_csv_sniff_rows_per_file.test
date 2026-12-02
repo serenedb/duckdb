@@ -1,0 +1,37 @@
+# name: test/sql/copy/csv/test_csv_sniff_rows_per_file.test
+# description: csv_sniff_rows_per_file sets how many rows each later file of a scan is sniffed with
+# group: [csv]
+
+statement ok
+COPY (SELECT i AS id, 'name' || i AS name, i * 0.5 AS amount FROM range(3000) t(i)) TO '{TEMP_DIR}/sniff_rows_0.csv' (HEADER);
+
+statement ok
+COPY (SELECT i AS id, 'name' || i AS name, i * 0.5 AS amount FROM range(3000, 9000) t(i)) TO '{TEMP_DIR}/sniff_rows_1.csv' (HEADER);
+
+statement ok
+COPY (SELECT i AS id, 'name' || i AS name, i * 0.5 AS amount FROM range(9000, 9100) t(i)) TO '{TEMP_DIR}/sniff_rows_2.csv' (HEADER);
+
+query IIII
+SELECT count(*), sum(id), max(name), sum(amount) FROM read_csv('{TEMP_DIR}/sniff_rows_*.csv')
+----
+9100	41400450	name999	20700225.0
+
+foreach rows 1 2 64 2048 100000
+
+statement ok
+SET csv_sniff_rows_per_file = ${rows}
+
+query IIII
+SELECT count(*), sum(id), max(name), sum(amount) FROM read_csv('{TEMP_DIR}/sniff_rows_*.csv')
+----
+9100	41400450	name999	20700225.0
+
+endloop
+
+statement ok
+RESET csv_sniff_rows_per_file
+
+query I
+SELECT current_setting('csv_sniff_rows_per_file')
+----
+2048

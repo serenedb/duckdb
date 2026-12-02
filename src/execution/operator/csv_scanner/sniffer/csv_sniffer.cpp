@@ -1,3 +1,4 @@
+#include "duckdb/main/settings.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -84,7 +85,8 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	vector<LogicalType> return_types;
 	// Column Names detected
 	buffer_manager->sniffing = true;
-	constexpr idx_t result_size = STANDARD_VECTOR_SIZE;
+	const idx_t result_size = MinValue<idx_t>(
+	    MaxValue<idx_t>(Settings::Get<CsvSniffRowsPerFileSetting>(buffer_manager->context), 1), STANDARD_VECTOR_SIZE);
 
 	auto state_machine = make_shared_ptr<CSVStateMachine>(options, options.dialect_options.state_machine_options);
 	CsvColumnCounter count_scanner(buffer_manager, state_machine, error_handler, result_size);
