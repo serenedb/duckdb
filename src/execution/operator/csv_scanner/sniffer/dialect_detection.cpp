@@ -11,6 +11,7 @@ constexpr idx_t CSVReaderOptions::sniff_size;
 namespace {
 
 constexpr idx_t NEW_LINE_PIECE = 1 << 16;
+constexpr idx_t NEW_LINE_FIRST_PIECE = 1 << 10;
 
 class CandidateTask : public BaseExecutorTask {
 public:
@@ -712,8 +713,9 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 	RowCursor cursor;
 	lexer.Start(cursor, 0, true, false);
 	cursor.file_start = true;
-	for (idx_t end = 0; end < size && cursor.first_term == DConstants::INVALID_INDEX;) {
-		end = MinValue<idx_t>(size, end + NEW_LINE_PIECE);
+	for (idx_t end = 0, piece = NEW_LINE_FIRST_PIECE; end < size && cursor.first_term == DConstants::INVALID_INDEX;
+	     piece = MinValue(piece * 2, NEW_LINE_PIECE)) {
+		end = MinValue<idx_t>(size, end + piece);
 		lexer.Feed(cursor, data, 0, end, end == size, nullptr);
 	}
 	const idx_t first = cursor.first_term;
