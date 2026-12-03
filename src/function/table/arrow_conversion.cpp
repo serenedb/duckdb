@@ -12,6 +12,7 @@
 #include "duckdb/common/types/arrow_aux_data.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/blob.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 #include "duckdb/function/table/arrow.hpp"
@@ -623,7 +624,7 @@ static void TimestampTZConversion(Vector &vector, ArrowArray &array, idx_t chunk
 	    ArrowBufferData<int64_t>(array, 1) + GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset);
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			if (!TryMultiplyOperator::Operation(src_ptr[rows[row]], conversion, tgt_ptr[row].value)) {
+			if (!Timestamp::TryFromEpochUnits(src_ptr[rows[row]], conversion, tgt_ptr[row].value)) {
 				throw ConversionException("Could not convert TimestampTZ to Microsecond");
 			}
 		}
@@ -632,7 +633,7 @@ static void TimestampTZConversion(Vector &vector, ArrowArray &array, idx_t chunk
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			if (!TryMultiplyOperator::Operation(src_ptr[rows[row]], conversion, tgt_ptr[row].value)) {
+			if (!Timestamp::TryFromEpochUnits(src_ptr[rows[row]], conversion, tgt_ptr[row].value)) {
 				throw ConversionException("Could not convert TimestampTZ to Microsecond");
 			}
 		}

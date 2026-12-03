@@ -95,6 +95,14 @@ public:
 	//! Returns current timestamp
 	DUCKDB_API static timestamp_t GetCurrentTimestamp();
 
+	static bool TryFromEpochUnits(int64_t value, int64_t factor, int64_t &result) {
+		if (value == std::numeric_limits<int64_t>::max() || value == -std::numeric_limits<int64_t>::max()) {
+			result = value;
+			return true;
+		}
+		return !__builtin_mul_overflow(value, factor, &result);
+	}
+
 	//! Convert the epoch (in sec) to a timestamp
 	DUCKDB_API static timestamp_t FromEpochSecondsPossiblyInfinite(int64_t s);
 	DUCKDB_API static timestamp_t FromEpochSeconds(int64_t s);
