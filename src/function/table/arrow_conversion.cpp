@@ -18,6 +18,7 @@
 #include "duckdb/common/bswap.hpp"
 
 #include "simdutf.h"
+#include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
 
