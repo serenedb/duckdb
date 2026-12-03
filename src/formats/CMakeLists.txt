@@ -19,6 +19,7 @@ add_library_unity(
   row_input.cpp
   row_lexer.cpp
   row_ranges.cpp
+  text_rows.cpp
   utf8_validation.cpp
   value_codecs.cpp
   value_parsers.cpp)

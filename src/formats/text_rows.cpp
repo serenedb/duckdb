@@ -1,0 +1,130 @@
+#include "duckdb/formats/text_rows.hpp"
+
+#include "duckdb/common/numeric_utils.hpp"
+
+#include <cstring>
+
+namespace duckdb {
+
+TextColumn TextRenderedColumn::Bind(Render render_p, Bounds bounds_p, idx_t fixed_bound_p, const void *state_p) {
+	render = render_p;
+	bounds = bounds_p;
+	fixed_bound = fixed_bound_p;
+	state = state_p;
+	TextColumn column;
+	column.size = SizeRendered;
+	column.write = WriteRendered;
+	column.state = this;
+	return column;
+}
+
+void TextRenderedColumn::SizeRendered(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes_out) {
+	auto &rendered = *static_cast<TextRenderedColumn *>(const_cast<void *>(column.state));
+	rendered.first = begin;
+	rendered.offsets.assign(count + 1, rendered.fixed_bound);
+	if (rendered.bounds) {
+		rendered.bounds(rendered.state, begin, count, rendered.offsets.data());
+	}
+	idx_t total = 0;
+	for (idx_t i = 0; i < count; i++) {
+		const idx_t bound = rendered.offsets[i];
+		rendered.offsets[i] = total;
+		total += bound;
+	}
+	rendered.offsets[count] = total;
+	rendered.scratch.resize(total);
+	rendered.slots.resize(count);
+	for (idx_t i = 0; i < count; i++) {
+		rendered.slots[i] = rendered.scratch.data() + rendered.offsets[i];
+	}
+	rendered.render(rendered.state, begin, count, rendered.slots.data());
+	rendered.sizes.resize(count);
+	for (idx_t i = 0; i < count; i++) {
+		rendered.sizes[i] = NumericCast<uint32_t>(rendered.slots[i] - (rendered.scratch.data() + rendered.offsets[i]));
+	}
+	memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
+}
+
+void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	const auto &rendered = *static_cast<const TextRenderedColumn *>(column.state);
+	for (idx_t i = 0; i < count; i++) {
+		const idx_t slot = begin + i - rendered.first;
+		const auto size = rendered.sizes[slot];
+		memcpy(cursors[i], rendered.scratch.data() + rendered.offsets[slot], size);
+		cursors[i] += size;
+	}
+}
+
+void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t count_p, const TextRowShape &shape) {
+	begin = begin_p;
+	count = count_p;
+	const idx_t column_count = columns.size();
+	field_sizes.resize(column_count * count);
+	const idx_t fixed = (shape.tag != '\0' ? ROW_TAG_BYTES : 0) + (shape.field_count ? 2 : 0) + shape.before.size() +
+	                    shape.after.size() + (shape.delimiter != '\0' && column_count > 0 ? column_count - 1 : 0);
+	row_sizes.assign(count, fixed);
+	for (idx_t column = 0; column < column_count; column++) {
+		auto sizes = field_sizes.data() + column * count;
+		columns[column].size(columns[column], begin, count, sizes);
+		for (idx_t row = 0; row < count; row++) {
+			row_sizes[row] += sizes[row];
+		}
+	}
+	if (count > 0) {
+		row_sizes[0] += shape.first.size();
+		if (shape.first_without_before) {
+			row_sizes[0] -= shape.before.size();
+		}
+	}
+}
+
+idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t last,
+                      char *base) {
+	const idx_t rows = last - first;
+	cursors.resize(rows);
+	char *out = base;
+	for (idx_t i = 0; i < rows; i++) {
+		const idx_t row = first + i;
+		char *cursor = out;
+		if (shape.tag != '\0') {
+			*cursor++ = shape.tag;
+			const auto length = NumericCast<uint32_t>(row_sizes[row] - 1);
+			cursor[0] = static_cast<char>(length >> 24);
+			cursor[1] = static_cast<char>(length >> 16);
+			cursor[2] = static_cast<char>(length >> 8);
+			cursor[3] = static_cast<char>(length);
+			cursor += 4;
+		}
+		if (row == 0 && !shape.first.empty()) {
+			memcpy(cursor, shape.first.data(), shape.first.size());
+			cursor += shape.first.size();
+		}
+		if (shape.field_count) {
+			const auto fields = NumericCast<uint16_t>(columns.size());
+			cursor[0] = static_cast<char>(fields >> 8);
+			cursor[1] = static_cast<char>(fields);
+			cursor += 2;
+		}
+		const bool skip_before = row == 0 && shape.first_without_before;
+		if (!skip_before) {
+			memcpy(cursor, shape.before.data(), shape.before.size());
+			cursor += shape.before.size();
+		}
+		cursors[i] = cursor;
+		out += row_sizes[row];
+	}
+	for (idx_t column = 0; column < columns.size(); column++) {
+		if (column > 0 && shape.delimiter != '\0') {
+			for (idx_t i = 0; i < rows; i++) {
+				*cursors[i]++ = shape.delimiter;
+			}
+		}
+		columns[column].write(columns[column], begin + first, rows, cursors.data());
+	}
+	for (idx_t i = 0; i < rows; i++) {
+		memcpy(cursors[i], shape.after.data(), shape.after.size());
+	}
+	return NumericCast<idx_t>(out - base);
+}
+
+} // namespace duckdb
