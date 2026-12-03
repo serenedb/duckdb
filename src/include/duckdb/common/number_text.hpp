@@ -84,11 +84,6 @@ DUCKDB_IFMA_TARGET inline char *StoreUpToEight(char *out, uint64_t value) {
 } // namespace number_text_ifma
 #endif
 
-struct ShortestDecimal {
-	uint64_t significand;
-	int32_t exponent;
-};
-
 struct NumberText {
 	static constexpr idx_t SLACK = 64;
 	static constexpr char TWO_DIGITS[] =

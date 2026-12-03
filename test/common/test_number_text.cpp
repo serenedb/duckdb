@@ -83,6 +83,53 @@ void CheckFloatRoundTrip(T value) {
 	REQUIRE(parsed == value);
 }
 
+template <class FORM, class T>
+std::string FloatText(T value) {
+	char buffer[NumberText::SLACK];
+	return std::string(buffer, NumberText::WriteFloat<FORM>(value, buffer));
+}
+
+TEST_CASE("Every float layout writes its own notation", "[formats]") {
+	const double inf = std::numeric_limits<double>::infinity();
+	const double nan = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE(FloatText<NumberText::Postgres>(1.0) == "1");
+	REQUIRE(FloatText<NumberText::Postgres>(0.1) == "0.1");
+	REQUIRE(FloatText<NumberText::Postgres>(0.0001) == "0.0001");
+	REQUIRE(FloatText<NumberText::Postgres>(1.5e-5) == "1.5e-05");
+	REQUIRE(FloatText<NumberText::Postgres>(1e-7) == "1e-07");
+	REQUIRE(FloatText<NumberText::Postgres>(123456789012345.0) == "123456789012345");
+	REQUIRE(FloatText<NumberText::Postgres>(1e15) == "1e+15");
+	REQUIRE(FloatText<NumberText::Postgres>(1e20) == "1e+20");
+	REQUIRE(FloatText<NumberText::Postgres>(1.25e300) == "1.25e+300");
+	REQUIRE(FloatText<NumberText::Postgres>(-0.0) == "-0");
+	REQUIRE(FloatText<NumberText::Postgres>(nan) == "NaN");
+	REQUIRE(FloatText<NumberText::Postgres>(inf) == "Infinity");
+	REQUIRE(FloatText<NumberText::Postgres>(-inf) == "-Infinity");
+	REQUIRE(FloatText<NumberText::Postgres>(0.1f) == "0.1");
+	REQUIRE(FloatText<NumberText::Postgres>(123456.5f) == "123456.5");
+	REQUIRE(FloatText<NumberText::Postgres>(1e6f) == "1e+06");
+	REQUIRE(FloatText<NumberText::Postgres>(16777216.0f) == "1.6777216e+07");
+	REQUIRE(FloatText<NumberText::DuckDB>(1.0) == "1");
+	REQUIRE(FloatText<NumberText::DuckDB>(0.0001) == "0.0001");
+	REQUIRE(FloatText<NumberText::DuckDB>(1e-5) == "1e-05");
+	REQUIRE(FloatText<NumberText::DuckDB>(1234567890123456.0) == "1234567890123456");
+	REQUIRE(FloatText<NumberText::DuckDB>(1e16) == "1e+16");
+	REQUIRE(FloatText<NumberText::DuckDB>(-0.0) == "-0");
+	REQUIRE(FloatText<NumberText::DuckDB>(nan) == "nan");
+	REQUIRE(FloatText<NumberText::DuckDB>(-inf) == "-inf");
+	REQUIRE(FloatText<NumberText::DuckDB>(1234567.0f) == "1234567");
+	REQUIRE(FloatText<NumberText::DuckDB>(1e7f) == "1e+07");
+	REQUIRE(FloatText<NumberText::Json>(1.0) == "1.0");
+	REQUIRE(FloatText<NumberText::Json>(-0.0) == "-0.0");
+	REQUIRE(FloatText<NumberText::Json>(0.000001) == "0.000001");
+	REQUIRE(FloatText<NumberText::Json>(1e-7) == "1e-7");
+	REQUIRE(FloatText<NumberText::Json>(1e20) == "100000000000000000000.0");
+	REQUIRE(FloatText<NumberText::Json>(1e21) == "1e21");
+	REQUIRE(FloatText<NumberText::Json>(1.5e300) == "1.5e300");
+	REQUIRE(FloatText<NumberText::Json>(nan) == "NaN");
+	REQUIRE(FloatText<NumberText::Json>(-inf) == "-Infinity");
+}
+
 TEST_CASE("Every float layout round trips", "[formats]") {
 	std::mt19937_64 rng(11);
 	for (int i = 0; i < 100000; i++) {
