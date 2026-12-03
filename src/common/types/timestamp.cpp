@@ -83,7 +83,8 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	}
 	const auto zone_check = TimeZoneNames::Check();
 	auto time_len = Time::FieldsEnd(str + pos, len - pos);
-	if (time_len == 0 && pos < len && (str[pos] == '+' || str[pos] == '-')) {
+	if (time_len == 0 && pos < len &&
+	    (str[pos] == '+' || str[pos] == '-' || (zone_check && StringUtil::CharacterIsAlpha(str[pos])))) {
 		time = dtime_t(0);
 	} else {
 		idx_t time_pos = 0;
