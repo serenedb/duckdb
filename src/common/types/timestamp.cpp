@@ -69,7 +69,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (cut_era && DateTookEra(str, pos)) {
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	}
-	if (bc && !has_offset) {
+	if (bc && !special) {
 		switch (Date::TryConvertToBC(date)) {
 		case DateCastResult::ERROR_INCORRECT_FORMAT:
 			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
