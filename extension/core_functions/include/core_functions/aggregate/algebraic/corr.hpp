@@ -65,14 +65,14 @@ struct CorrOperation {
 
 	template <class T, class STATE>
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (state.cov_pop.count == 0 || state.dev_pop_x.count == 0 || state.dev_pop_y.count == 0) {
+		if (state.cov_pop.count == 0 || state.dev_pop_x.dsquared == 0 || state.dev_pop_y.dsquared == 0) {
 			finalize_data.ReturnNull();
-		} else {
-			auto cov = state.cov_pop.co_moment / state.cov_pop.count;
-			auto std_x = state.dev_pop_x.count > 1 ? sqrt(state.dev_pop_x.dsquared / state.dev_pop_x.count) : 0;
-			auto std_y = state.dev_pop_y.count > 1 ? sqrt(state.dev_pop_y.dsquared / state.dev_pop_y.count) : 0;
-			target = std_x * std_y != 0 ? cov / (std_x * std_y) : NAN;
+			return;
 		}
+		auto cov = state.cov_pop.co_moment / state.cov_pop.count;
+		auto std_x = sqrt(state.dev_pop_x.dsquared / state.dev_pop_x.count);
+		auto std_y = sqrt(state.dev_pop_y.dsquared / state.dev_pop_y.count);
+		target = cov / (std_x * std_y);
 	}
 
 	static bool IgnoreNull() {

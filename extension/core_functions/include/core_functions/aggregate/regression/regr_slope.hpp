@@ -35,13 +35,12 @@ struct RegrSlopeOperation {
 
 	template <class T, class STATE>
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (state.cov_pop.count == 0 || state.var_pop.count == 0) {
+		if (state.cov_pop.count == 0 || state.var_pop.dsquared == 0) {
 			finalize_data.ReturnNull();
-		} else {
-			auto cov = state.cov_pop.co_moment / state.cov_pop.count;
-			auto var_pop = state.var_pop.count > 1 ? (state.var_pop.dsquared / state.var_pop.count) : 0;
-			target = var_pop != 0 ? cov / var_pop : NAN;
+			return;
 		}
+		auto cov = state.cov_pop.co_moment / state.cov_pop.count;
+		target = cov / (state.var_pop.dsquared / state.var_pop.count);
 	}
 
 	static bool IgnoreNull() {
