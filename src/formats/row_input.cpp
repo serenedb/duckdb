@@ -290,11 +290,154 @@ void PiecedRowSource::Give(unique_ptr<PieceDecompressor> decompressor) const {
 	idle.push_back(std::move(decompressor));
 }
 
-FileRowSource::FileRowSource(CSVBufferManager &manager_p, idx_t size_p, optional_ptr<atomic<idx_t>> bytes_read_p)
-    : manager(manager_p), size(size_p), bytes_read(bytes_read_p) {
+class StreamAheadTask : public BaseExecutorTask {
+public:
+	StreamAheadTask(TaskExecutor &executor, const FileRowSource &source_p)
+	    : BaseExecutorTask(executor), source(source_p) {
+	}
+
+	void ExecuteTask() override {
+		source.Produce();
+	}
+	void Cancel() override {
+		annotated_lock_guard<annotated_mutex> guard(source.ahead_lock);
+		source.producing = false;
+	}
+
+private:
+	const FileRowSource &source;
+};
+
+FileRowSource::FileRowSource(CSVBufferManager &manager_p, idx_t size_p, optional_ptr<atomic<idx_t>> bytes_read_p,
+                             TaskScheduler &scheduler_p)
+    : manager(manager_p), size(size_p), bytes_read(bytes_read_p), stream(!manager_p.HasKnownBufferRanges()),
+      scheduler(scheduler_p) {
+}
+
+FileRowSource::~FileRowSource() {
+	if (executor) {
+		executor->CancelAndDrain();
+	}
+}
+
+void FileRowSource::Produce() const {
+	while (true) {
+		idx_t at;
+		{
+			annotated_lock_guard<annotated_mutex> guard(ahead_lock);
+			if (ended || produced_to >= wanted_to) {
+				producing = false;
+				return;
+			}
+			at = produced_to;
+		}
+		AllocatedData bytes;
+		idx_t got = 0;
+		ErrorData failure;
+		try {
+			bytes = BufferAllocator::Get(manager.context).Allocate(STREAM_CHUNK_BYTES + RowWindow::PADDING);
+			got = manager.ReadInOrder(char_ptr_cast(bytes.get()), STREAM_CHUNK_BYTES, at);
+			memset(bytes.get() + got, 0, RowWindow::PADDING);
+		} catch (std::exception &ex) {
+			failure = ErrorData(ex);
+		}
+		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
+		if (failure.HasError()) {
+			error = std::move(failure);
+			ended = true;
+			producing = false;
+			return;
+		}
+		if (got > 0) {
+			const auto data = const_char_ptr_cast(bytes.get());
+			chunks.push_back(StreamChunk {at, got, make_shared_ptr<OwnedRowBuffer>(std::move(bytes)), data});
+			produced_to = at + got;
+		}
+		if (got < STREAM_CHUNK_BYTES) {
+			ended = true;
+		}
+	}
+}
+
+void FileRowSource::Restart(idx_t offset) const {
+	chunks.clear();
+	produced_to = offset;
+	wanted_to = offset;
+	ended = false;
+	error = ErrorData();
+	started = true;
+}
+
+void FileRowSource::ProduceAhead(idx_t until) const {
+	wanted_to = MaxValue(wanted_to, until + STREAM_AHEAD_CHUNKS * STREAM_CHUNK_BYTES);
+	if (producing || ended || produced_to >= wanted_to) {
+		return;
+	}
+	producing = true;
+	if (!executor) {
+		executor = make_uniq<TaskExecutor>(scheduler, TaskSchedulerType::ASYNC);
+	}
+	executor->ScheduleTask(make_uniq<StreamAheadTask>(*executor, *this));
+}
+
+idx_t FileRowSource::View(idx_t offset, idx_t want, vector<RowView> &views) const {
+	annotated_unique_lock<annotated_mutex> guard(ahead_lock);
+	const auto idle = [&]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+		return !producing;
+	};
+	const idx_t kept_from = chunks.empty() ? produced_to : chunks.front().offset;
+	if (!started || offset < kept_from || (chunks.empty() && offset > produced_to)) {
+		guard.mutex()->Await(absl::Condition(&idle));
+		Restart(offset);
+	}
+	const auto ready = [&]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+		return produced_to > offset || ended;
+	};
+	const auto settled = [&]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+		return !producing || produced_to > offset || ended;
+	};
+	while (true) {
+		ProduceAhead(offset + MinValue(want, STREAM_CHUNK_BYTES));
+		if (ready()) {
+			break;
+		}
+		guard.unlock();
+		executor->Join();
+		guard.lock();
+		guard.mutex()->Await(absl::Condition(&settled));
+	}
+	if (error.HasError() && produced_to <= offset) {
+		error.Throw();
+	}
+	const idx_t end = offset + want;
+	idx_t covered = 0;
+	for (const auto &chunk : chunks) {
+		const idx_t from = MaxValue(chunk.offset, offset);
+		const idx_t to = MinValue(chunk.offset + chunk.size, end);
+		if (from < to) {
+			views.push_back(RowView {chunk.owner, chunk.data + (from - chunk.offset), from, to - from});
+			covered = to - offset;
+		}
+	}
+	return covered;
 }
 
 idx_t FileRowSource::Read(char *data, idx_t count, idx_t offset) const {
+	if (Viewable()) {
+		idx_t done = 0;
+		vector<RowView> views;
+		while (done < count) {
+			views.clear();
+			if (View(offset + done, count - done, views) == 0) {
+				break;
+			}
+			for (const auto &view : views) {
+				memcpy(data + done, view.data, view.size);
+				done += view.size;
+			}
+		}
+		return done;
+	}
 	if (manager.HasKnownBufferRanges()) {
 		const idx_t available = offset < size ? MinValue(count, size - offset) : 0;
 		if (available > 0) {
@@ -310,6 +453,14 @@ void FileRowSource::IgnoreChecksums() {
 }
 
 void FileRowSource::Release(idx_t position) {
+	if (stream) {
+		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
+		idx_t drop = 0;
+		while (drop < chunks.size() && chunks[drop].offset + chunks[drop].size <= position) {
+			drop++;
+		}
+		chunks.erase(chunks.begin(), chunks.begin() + NumericCast<int64_t>(drop));
+	}
 	const idx_t buffer_bytes = manager.GetBufferSize();
 	for (; released < position / buffer_bytes; released++) {
 		*bytes_read += buffer_bytes;
@@ -353,7 +504,7 @@ RowInput::RowInput(ClientContext &context, CSVBufferManager &manager, const stri
 		                                          TaskScheduler::GetScheduler(context));
 		return;
 	}
-	file = make_uniq<FileRowSource>(manager, size, bytes_read);
+	file = make_uniq<FileRowSource>(manager, size, bytes_read, TaskScheduler::GetScheduler(context));
 }
 
 ScanFile::ScanFile(ClientContext &context, OpenFileInfo file_p, shared_ptr<CSVBufferManager> manager_p)
