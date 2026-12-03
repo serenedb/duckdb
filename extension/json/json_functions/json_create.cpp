@@ -536,23 +536,18 @@ template <class ARCH, class T>
 	});
 }
 
-#if defined(__x86_64__)
-template <class T>
-DUCKDB_IFMA_TARGET static JSONTexts EncodeIntegersIfma(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                                       ArenaAllocator &text_arena) {
-	return EncodeIntegersWith<NumberText::Ifma, T>(ctx, value_v, count, text_arena);
-}
-#endif
-
 template <class T>
 static JSONTexts EncodeIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
                                 ArenaAllocator &text_arena) {
-#if defined(__x86_64__)
-	if (NumberText::HasIfma()) {
-		return EncodeIntegersIfma<T>(ctx, value_v, count, text_arena);
-	}
-#endif
-	return EncodeIntegersWith<NumberText::Portable, T>(ctx, value_v, count, text_arena);
+	UnifiedVectorFormat value_data;
+	value_v.ToUnifiedFormat(value_data);
+	const auto values = UnifiedVectorFormat::GetData<T>(value_data);
+	const auto choice =
+	    NumberText::ChooseIntegers<T>(count, [&](idx_t i) { return values[value_data.sel->get_index(i)]; });
+	return NumberText::WithIntegers<T>(
+	    choice, [&](auto arch) __attribute__((always_inline)) {
+		    return EncodeIntegersWith<decltype(arch), T>(ctx, value_v, count, text_arena);
+	    });
 }
 
 template <class T>

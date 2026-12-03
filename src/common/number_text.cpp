@@ -37,7 +37,7 @@ char *NumberText::WriteUnsigned(uint64_t value, char *out) {
 		return Ifma::WriteUnsignedOutOfLine(value, out);
 	}
 #endif
-	return Portable::WriteUnsigned(value, out);
+	return Default::WriteUnsigned(value, out);
 }
 
 char *NumberText::WriteSigned(int64_t value, char *out) {
@@ -46,7 +46,7 @@ char *NumberText::WriteSigned(int64_t value, char *out) {
 		return Ifma::WriteSignedOutOfLine(value, out);
 	}
 #endif
-	return Portable::WriteSigned(value, out);
+	return Default::WriteSigned(value, out);
 }
 
 char *NumberText::WriteUnsigned(uhugeint_t value, char *out) {

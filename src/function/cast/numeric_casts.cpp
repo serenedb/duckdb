@@ -44,12 +44,9 @@ static BoundCastInfo GetNumericCast() {
 }
 
 template <class ARCH, class SRC>
-[[gnu::always_inline]] static inline void IntegerToVarcharLoop(Vector &source, Vector &result, idx_t count) {
-	UnifiedVectorFormat data;
-	source.ToUnifiedFormat(count, data);
+[[gnu::always_inline]] static inline void IntegerToVarcharLoop(const UnifiedVectorFormat &data, bool constant,
+                                                               idx_t rows, Vector &result) {
 	const auto values = UnifiedVectorFormat::GetData<SRC>(data);
-	const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
-	const idx_t rows = constant ? 1 : count;
 	if (constant) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	} else {
@@ -65,13 +62,10 @@ template <class ARCH, class SRC>
 		}
 		const SRC value = values[idx];
 		bool negative = false;
-		uint64_t magnitude = static_cast<uint64_t>(value);
-		if constexpr (std::is_signed<SRC>::value) {
+		if constexpr (std::is_signed<SRC>::value && !ARCH::NON_NEGATIVE) {
 			negative = value < 0;
-			if (negative) {
-				magnitude = 0 - static_cast<uint64_t>(value);
-			}
 		}
+		const uint64_t magnitude = NumberText::Magnitude(value);
 		const uint32_t digits = NumberText::Digits(magnitude);
 		auto target = StringVector::EmptyString(result, digits + negative);
 		char *out = target.GetDataWriteable();
@@ -82,22 +76,19 @@ template <class ARCH, class SRC>
 	}
 }
 
-#if defined(__x86_64__)
-template <class SRC>
-DUCKDB_IFMA_TARGET static void IntegerToVarcharIfma(Vector &source, Vector &result, idx_t count) {
-	IntegerToVarcharLoop<NumberText::Ifma, SRC>(source, result, count);
-}
-#endif
-
 template <class SRC>
 static bool IntegerToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &) {
-#if defined(__x86_64__)
-	if (NumberText::HasIfma()) {
-		IntegerToVarcharIfma<SRC>(source, result, count);
-		return true;
-	}
-#endif
-	IntegerToVarcharLoop<NumberText::Portable, SRC>(source, result, count);
+	UnifiedVectorFormat data;
+	source.ToUnifiedFormat(count, data);
+	const auto values = UnifiedVectorFormat::GetData<SRC>(data);
+	const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const idx_t rows = constant ? 1 : count;
+	const auto choice =
+	    NumberText::ChooseIntegers<SRC>(rows, [&](idx_t row) { return values[data.sel->get_index(row)]; });
+	NumberText::WithIntegers<SRC>(
+	    choice, [&](auto arch) __attribute__((always_inline)) {
+		    IntegerToVarcharLoop<decltype(arch), SRC>(data, constant, rows, result);
+	    });
 	return true;
 }
 

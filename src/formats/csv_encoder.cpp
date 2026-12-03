@@ -164,7 +164,7 @@ idx_t CsvQuoteInPlace(char *data, idx_t size, char quote, char escape) {
 struct CsvColumnState {
 	const CsvEncoding *encoding = nullptr;
 	const void *classifier = nullptr;
-	const Vector *vector = nullptr;
+	const Vector *source = nullptr;
 	UnifiedVectorFormat data;
 	vector<uint8_t> quoting;
 	bool force = false;
@@ -179,13 +179,11 @@ namespace {
 
 template <class T>
 uint32_t IntegerTextSize(T value) {
+	uint32_t sign = 0;
 	if constexpr (std::is_signed<T>::value) {
-		const bool negative = value < 0;
-		const uint64_t magnitude = negative ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
-		return static_cast<uint32_t>(negative) + NumberText::Digits(magnitude);
-	} else {
-		return NumberText::Digits(static_cast<uint64_t>(value));
+		sign = value < 0;
 	}
+	return sign + NumberText::Digits(NumberText::Magnitude(value));
 }
 
 const CsvColumnState &StateOf(const TextColumn &column) {
@@ -200,7 +198,7 @@ void WriteNull(const CsvEncoding &encoding, char *&cursor) {
 void SizeStringColumn(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
 	auto &state = *static_cast<CsvColumnState *>(const_cast<void *>(column.state));
 	state.quoting.resize(count);
-	auto values = state.vector->Values<string_t>();
+	auto values = state.source->Values<string_t>();
 	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
 	for (idx_t row = 0; row < count; row++) {
 		auto entry = values[begin + row];
@@ -217,7 +215,7 @@ void SizeStringColumn(const TextColumn &column, idx_t begin, idx_t count, uint32
 
 void WriteStringColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
 	const auto &state = StateOf(column);
-	auto values = state.vector->Values<string_t>();
+	auto values = state.source->Values<string_t>();
 	for (idx_t row = 0; row < count; row++) {
 		const auto field = static_cast<CsvFieldQuoting>(state.quoting[row]);
 		if (field == FIELD_NULL) {
@@ -257,37 +255,27 @@ template <class ARCH, class T>
 			continue;
 		}
 		const T value = values[idx];
-		uint64_t magnitude = static_cast<uint64_t>(value);
-		if constexpr (std::is_signed<T>::value) {
-			if (value < 0) {
-				*dst++ = '-';
-				magnitude = 0 - static_cast<uint64_t>(value);
-			}
+		bool negative = false;
+		if constexpr (std::is_signed<T>::value && !ARCH::NON_NEGATIVE) {
+			negative = value < 0;
+			*dst = '-';
+			dst += negative;
 		}
+		const auto magnitude = NumberText::Magnitude(value);
 		cursors[row] = ARCH::WriteUnsignedExact(magnitude, NumberText::Digits(magnitude), dst);
 	}
 }
 
 template <class T>
-void WriteIntegerColumnPortable(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	WriteIntegerColumnLoop<NumberText::Portable, T>(column, begin, count, cursors);
-}
-
-#if defined(__x86_64__)
-template <class T>
-DUCKDB_IFMA_TARGET void WriteIntegerColumnIfma(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	WriteIntegerColumnLoop<NumberText::Ifma, T>(column, begin, count, cursors);
-}
-#endif
-
-template <class T>
-TextColumn::Write IntegerColumnWriter() {
-#if defined(__x86_64__)
-	if (NumberText::HasIfma()) {
-		return WriteIntegerColumnIfma<T>;
-	}
-#endif
-	return WriteIntegerColumnPortable<T>;
+void WriteIntegerColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	const auto &state = StateOf(column);
+	const auto values = UnifiedVectorFormat::GetData<T>(state.data);
+	const auto choice =
+	    NumberText::ChooseIntegers<T>(count, [&](idx_t row) { return values[state.data.sel->get_index(begin + row)]; });
+	NumberText::WithIntegers<T>(
+	    choice, [&](auto arch) __attribute__((always_inline)) {
+		    WriteIntegerColumnLoop<decltype(arch), T>(column, begin, count, cursors);
+	    });
 }
 
 template <class T>
@@ -376,7 +364,7 @@ auto DispatchInteger(PhysicalType type, FUNC &&func) {
 TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 	TextColumn column;
 	column.state = &state;
-	state.vector = &vector;
+	state.source = &vector;
 	const auto &type = vector.GetType();
 	if (type.id() == LogicalTypeId::VARCHAR) {
 		column.size = SizeStringColumn;
@@ -411,7 +399,7 @@ TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 	DispatchInteger(type.InternalType(), [&](auto value) {
 		using T = decltype(value);
 		column.size = SizeIntegerColumn<T>;
-		column.write = IntegerColumnWriter<T>();
+		column.write = WriteIntegerColumn<T>;
 	});
 	return column;
 }
