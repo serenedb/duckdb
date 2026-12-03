@@ -5,6 +5,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/time_zone_names.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/operator/add.hpp"
@@ -18,8 +19,11 @@ namespace duckdb {
 
 static_assert(sizeof(timestamp_t) == sizeof(int64_t), "timestamp_t was padded");
 
-static bool CanStartTimestampSuffix(char c) {
-	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c);
+atomic<TimeZoneNames::known_t> TimeZoneNames::known {nullptr};
+
+static bool CanStartTimestampSuffix(char c, bool zone_names) {
+	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c) ||
+	       (zone_names && StringUtil::CharacterIsAlpha(c));
 }
 
 static bool DateTookEra(const char *str, idx_t pos) {
@@ -76,6 +80,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (str[pos] == ' ' || str[pos] == 'T') {
 		pos++;
 	}
+	const auto zone_check = TimeZoneNames::Check();
 	auto time_len = Time::FieldsEnd(str + pos, len - pos);
 	if (time_len == 0 && pos < len && (str[pos] == '+' || str[pos] == '-')) {
 		time = dtime_t(0);
@@ -94,7 +99,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		if (!Time::TryParseMeridiem(str, len, pos, time)) {
 			return TimestampCastResult::ERROR_RANGE;
 		}
-		if (pos < len && !CanStartTimestampSuffix(str[pos])) {
+		if (pos < len && !CanStartTimestampSuffix(str[pos], zone_check != nullptr)) {
 			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 		}
 	}
@@ -112,8 +117,9 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		}
 		const bool spaced = zone_pos > pos;
 		const bool sign = zone_pos < len && (str[zone_pos] == '+' || str[zone_pos] == '-');
+		const bool name_after_z = zone_check && zone_pos + 1 < len && StringUtil::CharacterIsAlpha(str[zone_pos + 1]);
 		if (zone_pos < len && str[zone_pos] == 'Z' &&
-		    (!spaced || zone_pos + 1 == len || StringUtil::CharacterIsSpace(str[zone_pos + 1]))) {
+		    ((!spaced && !name_after_z) || zone_pos + 1 == len || StringUtil::CharacterIsSpace(str[zone_pos + 1]))) {
 			// skip a "Z" at the end (as per the ISO8601 specs)
 			pos = zone_pos + 1;
 			has_offset = true;
@@ -129,7 +135,9 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 		} else {
 			// Parse a time zone: / [A-Za-z0-9/_]+/
-			if (str[pos++] != ' ') {
+			if (zone_check) {
+				pos = zone_pos;
+			} else if (str[pos++] != ' ') {
 				return TimestampCastResult::ERROR_NON_UTC_TIMEZONE;
 			}
 			auto tz_name = str + pos;
@@ -181,13 +189,14 @@ TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, t
 		}
 	}
 	// We don't understand TZ without an extension, so fail if one was provided AND we were supposed to use it.
-	if (use_offset && !tz.Empty()) {
+	if (use_offset) {
 		return TimestampCastResult::ERROR_NON_UTC_TIMEZONE;
-	} else if (strict && !tz.Empty()) {
-		return TimestampCastResult::STRICT_UTC;
-	} else {
-		return TimestampCastResult::SUCCESS;
 	}
+	const auto zone_check = TimeZoneNames::Check();
+	if (zone_check && !zone_check(std::string_view(tz.GetData(), tz.GetSize()))) {
+		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
+	}
+	return strict ? TimestampCastResult::STRICT_UTC : TimestampCastResult::SUCCESS;
 }
 
 bool Timestamp::TryFromTimestampNanos(timestamp_t input, int32_t nanos, timestamp_ns_t &result) {

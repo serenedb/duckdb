@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/time_zone_names.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -444,6 +445,18 @@ static void SetICUCalendar(ClientContext &context, SetScope scope, Value &parame
 	throw NotImplementedException("Unknown Calendar '%s'!\n%s", name, candidate_str);
 }
 
+static bool IsICUTimeZoneName(std::string_view name) {
+	thread_local string known;
+	if (name == known) {
+		return true;
+	}
+	if (!ICUHelpers::TryGetTimeZone(name)) {
+		return false;
+	}
+	known = name;
+	return true;
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	// iterate over all the collations
 	for (auto &collation : collation::Collator::GetCollations()) {
@@ -491,6 +504,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterICUTimeBucketFunctions(loader);
 	RegisterICUTimeZoneFunctions(loader);
 	MonotonePredicateRule::zone_transitions = ICUZoneTransitions::Collect;
+	TimeZoneNames::known = IsICUTimeZoneName;
 
 	// Calendars
 	config.AddExtensionOption("Calendar", "The current calendar", LogicalType::VARCHAR, Value("gregorian"),
