@@ -138,35 +138,11 @@ void ArrowStreamWriter::InitSchema(const ArrowSchema &schema_p, const vector<pai
 	    &batch_stats, NumericCast<int64_t>(ArrowIpcEncoder(*schema.get()).Tree().Root().subtree_buffers), file_format);
 }
 
-ArrowStreamWriter::~ArrowStreamWriter() {
-	// Finalize closes the handle, so an open one here means the output is incomplete
-	// The async writer aborts its own unfinished output when it is destroyed
-	if (!writer || !writer->handle) {
-		return;
-	}
-	try {
-		writer->handle->AbortWrite();
-	} catch (...) {
-	}
-}
-
 void ArrowStreamWriter::InitOutputFile(FileSystem &fs, const string &file_path) {
-	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
-	// Only a path this COPY creates may be removed when the write is aborted
-	if (!fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
-		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
-	}
-	// Remote outputs upload parts at once through the async writer, local ones buffer
-	if (size_metadata) {
-		writer = make_uniq<BufferedFileWriter>(fs, file_path.c_str(), flags);
-		// WriteFooter patches offset 8 of a new regular file, fsspec needs OnDiskFile first
-		if (size_metadata &&
-		    (!writer->handle->OnDiskFile() || writer->handle->GetType() != FileType::FILE_TYPE_REGULAR ||
-		     writer->handle->GetFileSize() != 0)) {
-			throw IOException("SIZE_METADATA requires a seekable local output to update the schema");
-		}
-	} else {
-		async_writer = make_uniq<AsyncFileWriter>(*options.client_context, fs, file_path, flags);
+	file = make_uniq<CopyFileWriter>(*options.client_context, fs, file_path, FileCompressionType::UNCOMPRESSED,
+	                                 string(), nullopt, true);
+	if (size_metadata && !file->OverwritesInPlace()) {
+		throw IOException("SIZE_METADATA requires a seekable local output to update the schema");
 	}
 	if (file_format) {
 		WriteBytes(const_data_ptr_cast(kArrowIPCFileMagic), kArrowIPCFileHeaderSize);
@@ -176,8 +152,8 @@ void ArrowStreamWriter::InitOutputFile(FileSystem &fs, const string &file_path) 
 void ArrowStreamWriter::WriteSchema() {
 	auto serializer = NewSerializer();
 	serializer->SerializeSchema(schema.get());
-	schema_message_size = WriteMessage(*serializer).metadata_length;
-	file_size = TotalWritten();
+	schema_message_size = serializer->Flush(*file).metadata_length;
+	file_size = file->FileSize();
 }
 
 unique_ptr<ColumnDataCollectionSerializer> ArrowStreamWriter::NewSerializer() const {
@@ -189,7 +165,7 @@ unique_ptr<ColumnDataCollectionSerializer> ArrowStreamWriter::NewSerializer() co
 
 void ArrowStreamWriter::Flush(ColumnDataCollectionSerializer &serializer) {
 	lock_guard<mutex> guard(lock);
-	auto block = WriteMessage(serializer);
+	auto block = serializer.Flush(*file);
 	if (file_format) {
 		blocks.push_back(block);
 	}
@@ -198,7 +174,7 @@ void ArrowStreamWriter::Flush(ColumnDataCollectionSerializer &serializer) {
 		                   compression.type != ArrowIpcCodec::NONE);
 	}
 	++row_group_count;
-	file_size = TotalWritten();
+	file_size = file->FileSize();
 }
 
 void ArrowStreamWriter::Finalize() {
@@ -208,12 +184,7 @@ void ArrowStreamWriter::Finalize() {
 	if (file_format) {
 		WriteFooter();
 	}
-	file_size = TotalWritten();
-	if (async_writer) {
-		async_writer->Close();
-	} else {
-		writer->Close();
-	}
+	file_size = file->Close();
 	if (written_stats) {
 		// Reported by name, like row_group_count for parquet
 		written_stats->row_count = NumericCast<idx_t>(batch_stats.row_count);
@@ -230,19 +201,9 @@ void ArrowStreamWriter::Finalize() {
 }
 
 void ArrowStreamWriter::WriteBytes(const_data_ptr_t data, idx_t size) {
-	if (async_writer) {
-		async_writer->WriteData(data, size);
-	} else {
-		writer->WriteData(data, size);
-	}
-}
-
-ArrowIpcBlock ArrowStreamWriter::WriteMessage(ColumnDataCollectionSerializer &serializer) {
-	return async_writer ? serializer.Flush(*async_writer) : serializer.Flush(*writer);
-}
-
-idx_t ArrowStreamWriter::TotalWritten() const {
-	return async_writer ? async_writer->GetTotalWritten() : writer->GetTotalWritten();
+	auto batch = file->StartBatch();
+	batch.WriteData(data, size);
+	batch.Finish();
 }
 
 void ArrowStreamWriter::WriteFooter() {
@@ -256,18 +217,17 @@ void ArrowStreamWriter::WriteFooter() {
 		// Update the opening schema to match the footer without changing its reserved size
 		serializer->SerializeSchema(footer_schema.get(), schema_message_size);
 		auto opening_schema = serializer->GetHeader();
-		writer->Flush();
-		const auto end_offset = writer->GetTotalWritten();
-		writer->handle->Write(QueryContext(), opening_schema.data.get(), opening_schema.size, kArrowIPCFileHeaderSize);
-		writer->handle->Seek(end_offset);
+		file->Overwrite(opening_schema.data.get(), opening_schema.size, kArrowIPCFileHeaderSize);
 	}
 	serializer->SerializeFooter(std::move(footer_schema), blocks);
 	auto footer = serializer->GetHeader();
 	footer_size_bytes = Value::UBIGINT(NumericCast<uint64_t>(footer.size));
 	const auto footer_size = BSwapIfBE(NumericCast<int32_t>(footer.size));
-	WriteBytes(footer.data.get(), footer.size);
-	WriteBytes(const_data_ptr_cast(&footer_size), sizeof(footer_size));
-	WriteBytes(const_data_ptr_cast(kArrowIPCFileMagic), kArrowIPCFileMagicSize);
+	auto batch = file->StartBatch();
+	batch.WriteData(footer.data.get(), footer.size);
+	batch.WriteData(const_data_ptr_cast(&footer_size), sizeof(footer_size));
+	batch.WriteData(const_data_ptr_cast(kArrowIPCFileMagic), kArrowIPCFileMagicSize);
+	batch.Finish();
 }
 
 void ArrowStreamWriter::SetTypeMetadata(ArrowSchema &schema, const vector<LogicalType> &types,

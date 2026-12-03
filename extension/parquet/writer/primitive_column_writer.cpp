@@ -470,12 +470,11 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 	auto &state = state_p.Cast<PrimitiveColumnWriterState>();
 	auto &column_chunk = state.row_group.columns[state.col_idx];
 
-	auto &column_writer = writer.GetWriter();
-	auto start_offset = column_writer.GetTotalWritten();
+	auto start_offset = writer.GetTotalWritten();
 	if (HasDictionary(state)) {
 		column_chunk.meta_data.statistics.distinct_count = UnsafeNumericCast<int64_t>(DictionarySize(state));
 		column_chunk.meta_data.statistics.__isset.distinct_count = true;
-		column_chunk.meta_data.dictionary_page_offset = UnsafeNumericCast<int64_t>(column_writer.GetTotalWritten());
+		column_chunk.meta_data.dictionary_page_offset = UnsafeNumericCast<int64_t>(writer.GetTotalWritten());
 		column_chunk.meta_data.__isset.dictionary_page_offset = true;
 	}
 
@@ -489,7 +488,7 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 		// set the data page offset whenever we see the *first* data page
 		if (column_chunk.meta_data.data_page_offset == 0 && (write_info.page_header.type == PageType::DATA_PAGE ||
 		                                                     write_info.page_header.type == PageType::DATA_PAGE_V2)) {
-			column_chunk.meta_data.data_page_offset = UnsafeNumericCast<int64_t>(column_writer.GetTotalWritten());
+			column_chunk.meta_data.data_page_offset = UnsafeNumericCast<int64_t>(writer.GetTotalWritten());
 		}
 		D_ASSERT(write_info.page_header.uncompressed_page_size > 0);
 		D_ASSERT(write_info.prepared_header);
@@ -500,8 +499,7 @@ void PrimitiveColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 		writer.WriteData(std::move(write_info.prepared_header));
 		writer.WriteData(std::move(write_info.prepared_payload));
 	}
-	column_chunk.meta_data.total_compressed_size =
-	    UnsafeNumericCast<int64_t>(column_writer.GetTotalWritten() - start_offset);
+	column_chunk.meta_data.total_compressed_size = UnsafeNumericCast<int64_t>(writer.GetTotalWritten() - start_offset);
 	column_chunk.meta_data.total_uncompressed_size = UnsafeNumericCast<int64_t>(total_uncompressed_size);
 	state.row_group.total_byte_size += column_chunk.meta_data.total_uncompressed_size;
 

@@ -80,6 +80,8 @@ public:
 	DUCKDB_API void Sync();
 	//! Wait for all writes, then truncate the file to the requested logical size.
 	DUCKDB_API void Truncate(idx_t size);
+	DUCKDB_API void Overwrite(const_data_ptr_t buffer, idx_t size, idx_t offset);
+	DUCKDB_API bool OverwritesInPlace();
 
 	//! Return the logical file size, including writes that have been registered but not drained yet.
 	DUCKDB_API idx_t GetFileSize();

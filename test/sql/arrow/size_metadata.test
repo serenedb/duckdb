@@ -89,3 +89,16 @@ query II
 SELECT key, value FROM arrow_kv_metadata('__TEST_DIR__/sizes.arrows') WHERE field_path IS NULL;
 ----
 total_compressed_size	custom
+
+statement ok
+COPY (SELECT i::BIGINT AS i, repeat('x', 100) || i AS s FROM range(200000) t(i)) TO '__TEST_DIR__/sizes_large.arrow' (ROW_GROUP_SIZE 100000, SIZE_METADATA);
+
+query III
+SELECT count(*), sum(i), sum(length(s)) FROM read_arrow('__TEST_DIR__/sizes_large.arrow');
+----
+200000	19999900000	21088890
+
+query I
+SELECT count(*) FROM arrow_kv_metadata('__TEST_DIR__/sizes_large.arrow') WHERE field_path IS NULL AND key = 'total_uncompressed_size' AND value::VARCHAR::BIGINT > 20000000;
+----
+1

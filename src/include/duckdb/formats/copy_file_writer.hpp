@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
@@ -21,10 +22,35 @@ class CopyFileWriter {
 public:
 	static constexpr idx_t MAX_QUEUED_BYTES = idx_t(32) << 20;
 
+	class Batch final : public WriteStream {
+	public:
+		explicit Batch(CopyFileWriter &writer);
+		Batch(const Batch &) = delete;
+		Batch &operator=(const Batch &) = delete;
+		~Batch() override;
+
+		using WriteStream::WriteData;
+		void WriteData(unique_ptr<AsyncWritePayload> payload);
+		idx_t GetTotalWritten() const {
+			return writer.written.load(std::memory_order_relaxed);
+		}
+		void Finish();
+
+	protected:
+		void Overflow(const_data_ptr_t buffer, idx_t write_size) override;
+
+	private:
+		[[noreturn]] void Fail();
+
+		CopyFileWriter &writer;
+		unique_lock<mutex> guard;
+		unique_ptr<AsyncFileWriter::BatchGuard> file_batch;
+	};
+
 	CopyFileWriter(ClientContext &context, const string &path, const FileCompressionType &compression, string separator,
-	               optional<int64_t> level = nullopt);
+	               optional<int64_t> level = nullopt, bool async_local_writes = false);
 	CopyFileWriter(ClientContext &context, FileSystem &fs, const string &path, const FileCompressionType &compression,
-	               string separator, optional<int64_t> level = nullopt);
+	               string separator, optional<int64_t> level = nullopt, bool async_local_writes = false);
 	~CopyFileWriter();
 
 	bool Pieced() const {
@@ -37,10 +63,16 @@ public:
 	void WriteRows(vector<unique_ptr<AsyncWritePayload>> rows);
 	void WriteRows(const_data_ptr_t data, idx_t size);
 	void WriteRows(const_data_ptr_t data, idx_t size, unique_ptr<PieceCompressor> &rows_compressor);
+	Batch StartBatch() {
+		return Batch(*this);
+	}
+	bool OverwritesInPlace();
+	void Overwrite(const_data_ptr_t data, idx_t size, idx_t offset);
 	idx_t FileSize();
 	idx_t Close();
 
 private:
+	void AwaitIdle();
 	void Separate();
 	void Enqueue(unique_ptr<AsyncWritePayload> payload);
 	void EnqueueBytes(const_data_ptr_t data, idx_t size);
@@ -57,7 +89,7 @@ private:
 	const string separator;
 	vector<unique_ptr<AsyncWritePayload>> queued;
 	idx_t queued_bytes = 0;
-	idx_t written = 0;
+	atomic<idx_t> written {0};
 	bool writing = false;
 	bool wrote_rows = false;
 	std::exception_ptr error;

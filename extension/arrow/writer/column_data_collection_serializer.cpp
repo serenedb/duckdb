@@ -201,14 +201,14 @@ constexpr uint8_t kPadding[8] = {};
 
 } // namespace
 
-ArrowIpcBlock ColumnDataCollectionSerializer::Flush(AsyncFileWriter &writer) {
-	ArrowIpcBlock block {NumericCast<int64_t>(writer.GetTotalWritten()), NumericCast<int32_t>(header.size), 0,
+ArrowIpcBlock ColumnDataCollectionSerializer::Flush(CopyFileWriter &file) {
+	auto batch = file.StartBatch();
+	ArrowIpcBlock block {NumericCast<int64_t>(batch.GetTotalWritten()), NumericCast<int32_t>(header.size), 0,
 	                     NumericCast<int64_t>(contiguous_body ? body.size : body_length)};
-	auto batch = writer.StartBatch();
-	writer.WriteData(header.data.get(), header.size);
+	batch.WriteData(header.data.get(), header.size);
 	if (contiguous_body) {
 		if (body.size > 0) {
-			writer.WriteData(body.data.get(), body.size);
+			batch.WriteData(body.data.get(), body.size);
 		}
 		batch.Finish();
 		return block;
@@ -218,41 +218,17 @@ ArrowIpcBlock ColumnDataCollectionSerializer::Flush(AsyncFileWriter &writer) {
 	holder->compressed = std::move(compressed);
 	for (const auto &piece : body_pieces) {
 		if (piece.size >= kOwnedPieceBytes) {
-			writer.WriteData(make_uniq<ArrowBodyPiece>(holder, piece.data, piece.size));
+			batch.WriteData(make_uniq<ArrowBodyPiece>(holder, piece.data, piece.size));
 		} else if (piece.size > 0) {
-			writer.WriteData(piece.data, piece.size);
+			batch.WriteData(piece.data, piece.size);
 		}
 		if (piece.padded_size > piece.size) {
-			writer.WriteData(kPadding, piece.padded_size - piece.size);
+			batch.WriteData(kPadding, piece.padded_size - piece.size);
 		}
 	}
 	body_pieces.clear();
 	compressed.clear();
 	batch.Finish();
-	return block;
-}
-
-ArrowIpcBlock ColumnDataCollectionSerializer::Flush(BufferedFileWriter &writer) {
-	ArrowIpcBlock block {NumericCast<int64_t>(writer.GetTotalWritten()), NumericCast<int32_t>(header.size), 0,
-	                     NumericCast<int64_t>(body_length)};
-	writer.WriteData(header.data.get(), header.size);
-	if (contiguous_body) {
-		if (body.size > 0) {
-			writer.WriteData(body.data.get(), body.size);
-		}
-		return block;
-	}
-	for (const auto &piece : body_pieces) {
-		if (piece.size > 0) {
-			writer.WriteData(piece.data, piece.size);
-		}
-		if (piece.padded_size > piece.size) {
-			writer.WriteData(kPadding, piece.padded_size - piece.size);
-		}
-	}
-	body_pieces.clear();
-	compressed.clear();
-	array.reset();
 	return block;
 }
 
