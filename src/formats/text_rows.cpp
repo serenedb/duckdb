@@ -42,7 +42,9 @@ void TextRenderedColumn::SizeRendered(const TextColumn &column, idx_t begin, idx
 	for (idx_t i = 0; i < count; i++) {
 		rendered.sizes[i] = NumericCast<uint32_t>(rendered.slots[i] - (rendered.scratch.data() + rendered.offsets[i]));
 	}
-	memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
+	if (count > 0) {
+		memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
+	}
 }
 
 void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
@@ -50,6 +52,9 @@ void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, id
 	for (idx_t i = 0; i < count; i++) {
 		const idx_t slot = begin + i - rendered.first;
 		const auto size = rendered.sizes[slot];
+		if (size == 0) {
+			continue;
+		}
 		memcpy(cursors[i], rendered.scratch.data() + rendered.offsets[slot], size);
 		cursors[i] += size;
 	}
@@ -167,12 +172,14 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 		if (shape.tag != '\0') {
 			WriteTag(cursor, shape.tag, row_sizes[0]);
 		}
-		memcpy(cursor, shape.first.data(), shape.first.size());
-		cursor += shape.first.size();
+		if (!shape.first.empty()) {
+			memcpy(cursor, shape.first.data(), shape.first.size());
+			cursor += shape.first.size();
+		}
 		if (shape.field_count) {
 			WriteFieldCount(cursor, fields);
 		}
-		if (!shape.first_without_before) {
+		if (!shape.first_without_before && !shape.before.empty()) {
 			memcpy(cursor, shape.before.data(), shape.before.size());
 			cursor += shape.before.size();
 		}

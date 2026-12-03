@@ -555,6 +555,11 @@ private:
 			if (digit != base) {
 				if (__builtin_mul_overflow(magnitude, base, &magnitude) ||
 				    __builtin_add_overflow(magnitude, digit, &magnitude) || magnitude > bound) {
+					if constexpr (!POSTGRES && !STRICT) {
+						if (base == 10 && HasFraction(ptr, end)) {
+							return IntegerWithFraction<T>(value, size, out);
+						}
+					}
 					return Failed(TextFailure::RANGE, ptr - value);
 				}
 				ptr++;
@@ -590,6 +595,15 @@ private:
 		}
 		out = static_cast<T>(negative ? uint64_t(0) - magnitude : magnitude);
 		return Parsed(size);
+	}
+
+	static bool HasFraction(const char *ptr, const char *end) {
+		for (; ptr != end; ptr++) {
+			if (*ptr == '.' || (*ptr | 0x20) == 'e') {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	template <class T>
