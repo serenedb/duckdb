@@ -147,11 +147,11 @@ public:
 	DUCKDB_API static bool TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const DateSpecial &special);
 	DUCKDB_API static bool TryParseEra(const char *buf, idx_t len, bool &bc);
 	DUCKDB_API static bool TryCutEra(const char *buf, idx_t &len, bool &bc);
-	DUCKDB_API static DateCastResult TryConvertToBC(date_t &date);
 	//! Try to convert text in a buffer to a date; returns true if parsing was successful
 	//! If the date was a "special" value, the special flag will be set.
 	DUCKDB_API static DateCastResult TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result,
-	                                                bool &special, bool strict = false, bool canonical = false);
+	                                                bool &special, bool strict = false, bool canonical = false,
+	                                                bool bc = false);
 
 	//! Create a string "YYYY-MM-DD" from a specified (year, month, day)
 	//! combination

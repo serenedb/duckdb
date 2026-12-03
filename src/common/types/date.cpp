@@ -225,17 +225,8 @@ bool Date::TryCutEra(const char *buf, idx_t &len, bool &bc) {
 	return true;
 }
 
-DateCastResult Date::TryConvertToBC(date_t &date) {
-	int32_t year, month, day;
-	Date::Convert(date, year, month, day);
-	if (year <= 0) {
-		return DateCastResult::ERROR_INCORRECT_FORMAT;
-	}
-	return Date::TryFromDate(1 - year, month, day, date) ? DateCastResult::SUCCESS : DateCastResult::ERROR_RANGE;
-}
-
 DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result, bool &special, bool strict,
-                                    bool canonical) {
+                                    bool canonical, bool bc) {
 	canonical = canonical || strict;
 	special = false;
 	pos = 0;
@@ -336,25 +327,26 @@ DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date
 	}
 
 	// check for an optional trailing " (BC)", or a " BC" or " AD"
+	bool era = false;
+	bool era_bc = false;
 	if (len - pos >= 5 && StringUtil::CharacterIsSpace(buf[pos]) && buf[pos + 1] == '(' &&
 	    StringUtil::CharacterToLower(buf[pos + 2]) == 'b' && StringUtil::CharacterToLower(buf[pos + 3]) == 'c' &&
 	    buf[pos + 4] == ')') {
+		era = era_bc = true;
+		pos += 5;
+	} else if (len - pos >= 3 && StringUtil::CharacterIsSpace(buf[pos]) &&
+	           TryParseEra(buf + pos + 1, len - pos - 1, era_bc)) {
+		era = true;
+		pos += 3;
+	}
+	if (era && bc) {
+		return DateCastResult::ERROR_INCORRECT_FORMAT;
+	}
+	if (era_bc || bc) {
 		if (yearneg || year == 0) {
 			return DateCastResult::ERROR_INCORRECT_FORMAT;
 		}
 		year = -year + 1;
-		pos += 5;
-	} else if (len - pos >= 3 && StringUtil::CharacterIsSpace(buf[pos])) {
-		bool bc = false;
-		if (TryParseEra(buf + pos + 1, len - pos - 1, bc)) {
-			if (bc) {
-				if (yearneg || year == 0) {
-					return DateCastResult::ERROR_INCORRECT_FORMAT;
-				}
-				year = -year + 1;
-			}
-			pos += 3;
-		}
 	}
 
 	// in strict mode, check remaining string for non-space characters
