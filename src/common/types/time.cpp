@@ -4,6 +4,7 @@
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/time_zone_names.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
@@ -46,13 +47,15 @@ static bool TrySkipZoneName(const char *buf, idx_t len, idx_t &pos) {
 	while (pos < len && StringUtil::CharacterIsSpace(buf[pos])) {
 		pos++;
 	}
-	if (pos == start || pos == len || !StringUtil::CharacterIsAlpha(buf[pos])) {
+	const auto zone_check = TimeZoneNames::Check();
+	if ((pos == start && !zone_check) || pos == len || !StringUtil::CharacterIsAlpha(buf[pos])) {
 		return false;
 	}
+	const auto name = pos;
 	while (pos < len && Timestamp::CharacterIsTimeZone(buf[pos])) {
 		pos++;
 	}
-	return OnlySpaceRemains(buf, len, pos);
+	return (!zone_check || zone_check(std::string_view(buf + name, pos - name))) && OnlySpaceRemains(buf, len, pos);
 }
 
 idx_t Time::FieldsEnd(const char *buf, idx_t len) {
@@ -225,7 +228,9 @@ bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &resul
 			string_t zone(nullptr, 0);
 			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, false, has_offset, zone, nanos, false, &result) ==
 			    TimestampCastResult::SUCCESS) {
-				return timestamp.IsFinite();
+				const auto zone_check = TimeZoneNames::Check();
+				return timestamp.IsFinite() && (zone.GetSize() == 0 || !zone_check ||
+				                                zone_check(std::string_view(zone.GetData(), zone.GetSize())));
 			}
 		}
 		return false;
