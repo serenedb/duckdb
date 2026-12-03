@@ -1418,7 +1418,7 @@ idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, bool utf8_valid) {
 	}
 	const bool numbered_filter = pushed_filters.Filters(source.file_row_number);
 	approved = pushed_filters.Apply(
-	    filter_selection, output, count, approved, [&](idx_t column, const SelectionVector &rows, idx_t candidates) {
+	    filter_selection, output, count, approved, [&](idx_t column, const SelectionVector *rows, idx_t candidates) {
 		    if (column == source.file_row_number) {
 			    LeanRowNumbers(count, output);
 			    return;
@@ -1427,7 +1427,7 @@ idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, bool utf8_valid) {
 		    if (!all) {
 			    std::fill(selected.begin(), selected.begin() + NumericCast<int64_t>(count), false);
 			    for (idx_t i = 0; i < candidates; i++) {
-				    selected[rows.get_index(i)] = true;
+				    selected[rows->get_index(i)] = true;
 			    }
 		    }
 		    for (idx_t i = 0; i < global.columns.size(); i++) {
@@ -1441,9 +1441,6 @@ idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, bool utf8_valid) {
 		    }
 	    });
 	if (approved != count) {
-		for (auto &filter : global.filters) {
-			output.data[filter.output_column].Slice(filter_selection, approved);
-		}
 		survivors = &filter_selection;
 	}
 	if (!numbered_filter) {

@@ -1197,13 +1197,8 @@ idx_t JsonScan::ApplyFilters(DataChunk &output, idx_t rows, bool filtered_column
 	const bool narrowed = candidate_count.IsValid() && candidate_count.GetIndex() != rows;
 	const auto approved = narrowed ? pushed_filters.Scan(output, rows, &candidates, candidate_count.GetIndex())
 	                               : pushed_filters.Scan(output, rows);
-	if (approved == rows || filtered_columns_only) {
-		return approved;
-	}
-	for (idx_t i = 0; i < output.ColumnCount(); i++) {
-		if (!pushed_filters.Filters(i)) {
-			output.data[i].Slice(pushed_filters.Rows(), approved);
-		}
+	if (approved != rows && !filtered_columns_only) {
+		pushed_filters.SliceRest(output, approved);
 	}
 	return approved;
 }
@@ -1846,9 +1841,7 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 	if (!columns.filters.empty() && found != 0) {
 		const auto approved = ApplyFilters(output, found, false);
 		if (approved != found) {
-			for (idx_t r = 0; r < approved; r++) {
-				survivors[r] = survivors[pushed_filters.Rows().get_index(r)];
-			}
+			pushed_filters.Remap(survivors, approved);
 			found = approved;
 		}
 	}
