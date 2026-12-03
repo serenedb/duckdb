@@ -72,27 +72,33 @@ TEST_CASE("Every integer writer prints what std::to_chars prints", "[formats]") 
 	}
 }
 
-TEST_CASE("Shortest decimals round trip", "[formats]") {
+template <class FORM, class T>
+void CheckFloatRoundTrip(T value) {
+	char buffer[NumberText::SLACK];
+	const std::string text(buffer, NumberText::WriteFloat<FORM>(value, buffer));
+	T parsed;
+	const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
+	REQUIRE(result.ec == std::errc());
+	REQUIRE(result.ptr == text.data() + text.size());
+	REQUIRE(parsed == value);
+}
+
+TEST_CASE("Every float layout round trips", "[formats]") {
 	std::mt19937_64 rng(11);
 	for (int i = 0; i < 100000; i++) {
 		double value;
-		const uint64_t bits = rng() & ~(uint64_t(1) << 63);
+		const uint64_t bits = rng();
 		memcpy(&value, &bits, sizeof(value));
-		if (!std::isfinite(value) || value == 0) {
+		if (!std::isfinite(value)) {
 			continue;
 		}
-		const auto decimal = NumberText::Shortest(value);
-		const auto text = std::to_string(decimal.significand) + "e" + std::to_string(decimal.exponent);
-		double parsed;
-		std::from_chars(text.data(), text.data() + text.size(), parsed);
-		REQUIRE(parsed == value);
+		CheckFloatRoundTrip<NumberText::Postgres>(value);
+		CheckFloatRoundTrip<NumberText::DuckDB>(value);
+		CheckFloatRoundTrip<NumberText::Json>(value);
 		const auto single = static_cast<float>(value);
-		if (std::isfinite(single) && single != 0) {
-			const auto narrow = NumberText::Shortest(single);
-			const auto narrow_text = std::to_string(narrow.significand) + "e" + std::to_string(narrow.exponent);
-			float narrow_parsed;
-			std::from_chars(narrow_text.data(), narrow_text.data() + narrow_text.size(), narrow_parsed);
-			REQUIRE(narrow_parsed == single);
+		if (std::isfinite(single)) {
+			CheckFloatRoundTrip<NumberText::Postgres>(single);
+			CheckFloatRoundTrip<NumberText::DuckDB>(single);
 		}
 	}
 }

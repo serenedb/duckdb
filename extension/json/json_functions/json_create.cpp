@@ -508,8 +508,9 @@ static JSONTexts EncodeNulls(JSONEncodeContext &ctx, idx_t count, ArenaAllocator
 }
 
 template <class T, class WRITE>
-static JSONTexts EncodeScalars(JSONEncodeContext &ctx, const Vector &value_v, idx_t count, ArenaAllocator &text_arena,
-                               idx_t max_size, WRITE &&write) {
+[[gnu::always_inline]] static inline JSONTexts EncodeScalars(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
+                                                             ArenaAllocator &text_arena, idx_t max_size,
+                                                             WRITE &&write) {
 	UnifiedVectorFormat value_data;
 	value_v.ToUnifiedFormat(value_data);
 	const auto values = UnifiedVectorFormat::GetData<T>(value_data);
@@ -523,27 +524,46 @@ static JSONTexts EncodeScalars(JSONEncodeContext &ctx, const Vector &value_v, id
 	return texts.Texts();
 }
 
-template <class T>
-static JSONTexts EncodeSignedIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                      ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK,
-	                        [](char *out, T value) { return JSONStringWriter::WriteSignedInteger(out, value); });
+template <class ARCH, class T>
+[[gnu::always_inline]] static inline JSONTexts EncodeIntegersWith(JSONEncodeContext &ctx, const Vector &value_v,
+                                                                  idx_t count, ArenaAllocator &text_arena) {
+	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK, [](char *out, T value) {
+		if constexpr (std::is_signed<T>::value) {
+			return ARCH::WriteSigned(static_cast<int64_t>(value), out);
+		} else {
+			return ARCH::WriteUnsigned(static_cast<uint64_t>(value), out);
+		}
+	});
 }
 
+#if defined(__x86_64__)
 template <class T>
-static JSONTexts EncodeUnsignedIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                        ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK,
-	                        [](char *out, T value) { return JSONStringWriter::WriteUnsignedInteger(out, value); });
+DUCKDB_IFMA_TARGET static JSONTexts EncodeIntegersIfma(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
+                                                       ArenaAllocator &text_arena) {
+	return EncodeIntegersWith<NumberText::Ifma, T>(ctx, value_v, count, text_arena);
+}
+#endif
+
+template <class T>
+static JSONTexts EncodeIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
+                                ArenaAllocator &text_arena) {
+#if defined(__x86_64__)
+	if (NumberText::HasIfma()) {
+		return EncodeIntegersIfma<T>(ctx, value_v, count, text_arena);
+	}
+#endif
+	return EncodeIntegersWith<NumberText::Portable, T>(ctx, value_v, count, text_arena);
 }
 
 template <class T>
 static JSONTexts EncodeHugeIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
                                     ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, 41, [](char *out, const T &value) {
-		const auto text = value.ToString();
-		memcpy(out, text.data(), text.size());
-		return out + text.size();
+	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK, [](char *out, const T &value) {
+		if constexpr (std::is_same<T, uhugeint_t>::value) {
+			return NumberText::WriteUnsigned(value, out);
+		} else {
+			return NumberText::WriteSigned(value, out);
+		}
 	});
 }
 
@@ -970,25 +990,25 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	case LogicalTypeId::BOOLEAN:
 		return EncodeScalars<bool>(ctx, value_v, count, text_arena, 5, WriteBoolean);
 	case LogicalTypeId::TINYINT:
-		return EncodeSignedIntegers<int8_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<int8_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::SMALLINT:
-		return EncodeSignedIntegers<int16_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<int16_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::INTEGER:
-		return EncodeSignedIntegers<int32_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<int32_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::BIGINT:
-		return EncodeSignedIntegers<int64_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<int64_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::HUGEINT:
 		return EncodeHugeIntegers<hugeint_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UHUGEINT:
 		return EncodeHugeIntegers<uhugeint_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UTINYINT:
-		return EncodeUnsignedIntegers<uint8_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<uint8_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::USMALLINT:
-		return EncodeUnsignedIntegers<uint16_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<uint16_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UINTEGER:
-		return EncodeUnsignedIntegers<uint32_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<uint32_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UBIGINT:
-		return EncodeUnsignedIntegers<uint64_t>(ctx, value_v, count, text_arena);
+		return EncodeIntegers<uint64_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::FLOAT:
 		return EncodeFloatingPoints<float>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::DOUBLE:
