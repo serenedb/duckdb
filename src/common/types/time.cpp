@@ -44,8 +44,9 @@ static bool TrySkipZoneName(const char *buf, idx_t len, idx_t &pos) {
 	while (pos < len && StringUtil::CharacterIsSpace(buf[pos])) {
 		pos++;
 	}
+	D_ASSERT(pos < len);
 	const auto zone_check = TimeZoneNames::Check();
-	if ((pos == start && !zone_check) || pos == len || !StringUtil::CharacterIsAlpha(buf[pos])) {
+	if ((pos == start && !zone_check) || !StringUtil::CharacterIsAlpha(buf[pos])) {
 		return false;
 	}
 	const auto name = pos;
