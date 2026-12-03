@@ -186,6 +186,23 @@ uint32_t IntegerTextSize(T value) {
 	return sign + NumberText::Digits(NumberText::Magnitude(value));
 }
 
+class DirectRows {
+public:
+	explicit DirectRows(const UnifiedVectorFormat &data) : sel(data.sel->data()), validity(data.validity.GetData()) {
+	}
+	idx_t Index(idx_t row) const {
+		return sel ? sel[row] : row;
+	}
+	bool Valid(idx_t idx) const {
+		return !validity || ValidityMask::RowIsValid(validity[idx / ValidityMask::BITS_PER_VALUE],
+		                                             idx % ValidityMask::BITS_PER_VALUE);
+	}
+
+private:
+	const sel_t *sel;
+	const validity_t *validity;
+};
+
 const CsvColumnState &StateOf(const TextColumn &column) {
 	return *static_cast<const CsvColumnState *>(column.state);
 }
@@ -216,15 +233,16 @@ void SizeStringColumn(const TextColumn &column, idx_t begin, idx_t count, uint32
 void WriteStringColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
 	const auto &state = StateOf(column);
 	auto values = state.source->Values<string_t>();
+	const auto quoting = state.quoting.data();
+	const auto &classifier = *static_cast<const CsvClassifier *>(state.classifier);
 	for (idx_t row = 0; row < count; row++) {
-		const auto field = static_cast<CsvFieldQuoting>(state.quoting[row]);
+		const auto field = static_cast<CsvFieldQuoting>(quoting[row]);
 		if (field == FIELD_NULL) {
-			cursors[row] = static_cast<const CsvClassifier *>(state.classifier)->Write(cursors[row], nullptr, 0, field);
+			cursors[row] = classifier.Write(cursors[row], nullptr, 0, field);
 			continue;
 		}
 		auto value = values[begin + row].GetValue();
-		cursors[row] = static_cast<const CsvClassifier *>(state.classifier)
-		                   ->Write(cursors[row], value.GetData(), value.GetSize(), field);
+		cursors[row] = classifier.Write(cursors[row], value.GetData(), value.GetSize(), field);
 	}
 }
 
@@ -233,10 +251,11 @@ void SizeIntegerColumn(const TextColumn &column, idx_t begin, idx_t count, uint3
 	const auto &state = StateOf(column);
 	const auto &data = state.data;
 	const auto values = UnifiedVectorFormat::GetData<T>(data);
+	const DirectRows direct(data);
 	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
 	for (idx_t row = 0; row < count; row++) {
-		const auto idx = data.sel->get_index(begin + row);
-		sizes[row] = data.validity.RowIsValid(idx) ? IntegerTextSize(values[idx]) : null_size;
+		const auto idx = direct.Index(begin + row);
+		sizes[row] = direct.Valid(idx) ? IntegerTextSize(values[idx]) : null_size;
 	}
 }
 
@@ -246,10 +265,11 @@ template <class ARCH, class T>
 	const auto &state = StateOf(column);
 	const auto &data = state.data;
 	const auto values = UnifiedVectorFormat::GetData<T>(data);
+	const DirectRows direct(data);
 	for (idx_t row = 0; row < count; row++) {
-		const auto idx = data.sel->get_index(begin + row);
+		const auto idx = direct.Index(begin + row);
 		char *dst = cursors[row];
-		if (!data.validity.RowIsValid(idx)) {
+		if (!direct.Valid(idx)) {
 			WriteNull(*state.encoding, dst);
 			cursors[row] = dst;
 			continue;
@@ -283,11 +303,12 @@ void SizeDecimalColumn(const TextColumn &column, idx_t begin, idx_t count, uint3
 	const auto &state = StateOf(column);
 	const auto &data = state.data;
 	const auto values = UnifiedVectorFormat::GetData<T>(data);
+	const DirectRows direct(data);
 	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
 	for (idx_t row = 0; row < count; row++) {
-		const auto idx = data.sel->get_index(begin + row);
+		const auto idx = direct.Index(begin + row);
 		sizes[row] =
-		    data.validity.RowIsValid(idx)
+		    direct.Valid(idx)
 		        ? static_cast<uint32_t>(DecimalToString::DecimalLength<T>(values[idx], state.width, state.scale))
 		        : null_size;
 	}
@@ -298,10 +319,11 @@ void WriteDecimalColumn(const TextColumn &column, idx_t begin, idx_t count, char
 	const auto &state = StateOf(column);
 	const auto &data = state.data;
 	const auto values = UnifiedVectorFormat::GetData<T>(data);
+	const DirectRows direct(data);
 	for (idx_t row = 0; row < count; row++) {
-		const auto idx = data.sel->get_index(begin + row);
+		const auto idx = direct.Index(begin + row);
 		char *dst = cursors[row];
-		if (!data.validity.RowIsValid(idx)) {
+		if (!direct.Valid(idx)) {
 			WriteNull(*state.encoding, dst);
 			cursors[row] = dst;
 			continue;
@@ -316,10 +338,11 @@ void SizeBooleanColumn(const TextColumn &column, idx_t begin, idx_t count, uint3
 	const auto &state = StateOf(column);
 	const auto &data = state.data;
 	const auto values = UnifiedVectorFormat::GetData<bool>(data);
+	const DirectRows direct(data);
 	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
 	for (idx_t row = 0; row < count; row++) {
-		const auto idx = data.sel->get_index(begin + row);
-		sizes[row] = data.validity.RowIsValid(idx) ? (values[idx] ? 4 : 5) : null_size;
+		const auto idx = direct.Index(begin + row);
+		sizes[row] = direct.Valid(idx) ? (values[idx] ? 4 : 5) : null_size;
 	}
 }
 
@@ -327,9 +350,11 @@ void WriteBooleanColumn(const TextColumn &column, idx_t begin, idx_t count, char
 	const auto &state = StateOf(column);
 	const auto &data = state.data;
 	const auto values = UnifiedVectorFormat::GetData<bool>(data);
+	const DirectRows direct(data);
+	const std::string_view null_str = state.encoding->null_str;
 	for (idx_t row = 0; row < count; row++) {
-		const auto idx = data.sel->get_index(begin + row);
-		const std::string_view text = !data.validity.RowIsValid(idx) ? std::string_view(state.encoding->null_str)
+		const auto idx = direct.Index(begin + row);
+		const std::string_view text = !direct.Valid(idx) ? null_str
 		                              : values[idx]                  ? std::string_view("true")
 		                                                             : std::string_view("false");
 		memcpy(cursors[row], text.data(), text.size());
