@@ -4,6 +4,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -92,7 +93,7 @@ inline idx_t ReadBranch(const AvroNode &node, const char *&pos, const char *end)
 }
 
 [[gnu::always_inline]] inline int64_t TimeMicros(int64_t micros) {
-	if (micros < 0 || micros > Interval::MICROS_PER_DAY) {
+	if (!Time::InDay(micros, Interval::MICROS_PER_DAY)) {
 		ThrowData("a time value is outside of a day");
 	}
 	return micros;

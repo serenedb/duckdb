@@ -12,6 +12,7 @@
 #include "duckdb/common/types/arrow_aux_data.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/blob.hpp"
+#include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/formats/value_parsers.hpp"
@@ -544,7 +545,7 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
 			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (value < 0 || value > day) {
+			if (!Time::InDay(value, day)) {
 				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
 			tgt_writer.WriteValue(dtime_t(value * conversion));
@@ -556,7 +557,7 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 				continue;
 			}
 			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (value < 0 || value > day) {
+			if (!Time::InDay(value, day)) {
 				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
 			tgt_writer.WriteValue(dtime_t(value * conversion));
@@ -575,7 +576,7 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
 			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (value < 0 || value > day) {
+			if (!Time::InDay(value, day)) {
 				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
 			tgt_ptr[row].value = value * conversion;
@@ -586,7 +587,7 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 				continue;
 			}
 			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (value < 0 || value > day) {
+			if (!Time::InDay(value, day)) {
 				throw ConversionException("Arrow time %lld is outside of a day", value);
 			}
 			tgt_ptr[row].value = value * conversion;
@@ -1128,8 +1129,16 @@ static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chu
 			auto tgt_ptr = FlatVector::GetDataMutable<dtime_t>(vector);
 			auto src_ptr = ArrowBufferData<int64_t>(array, 1) +
 			               GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
+			auto &validity_mask = FlatVector::ValidityMutable(vector);
 			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].value = src_ptr[rows[row]] / 1000;
+				if (!validity_mask.RowIsValid(row)) {
+					continue;
+				}
+				const auto value = src_ptr[rows[row]];
+				if (!Time::InDay(value, Interval::NANOS_PER_DAY)) {
+					throw ConversionException("Arrow time %lld is outside of a day", value);
+				}
+				tgt_ptr[row].value = value / Interval::NANOS_PER_MICRO;
 			}
 			break;
 		}
