@@ -76,10 +76,13 @@ public:
 	virtual ~RowSourceCursor() = default;
 
 	virtual idx_t Read(char *data, idx_t count, idx_t offset) = 0;
+	virtual void ReadInPlace(idx_t begin, idx_t end) {
+	}
 };
 
 constexpr idx_t ROW_STREAM_READ_BYTES = idx_t(1) << 16;
 constexpr idx_t ROW_PREFETCH_BYTES = idx_t(1) << 22;
+constexpr idx_t ROW_PREFETCH_STEP = idx_t(1) << 20;
 constexpr idx_t ROW_LOOKUP_BYTES = idx_t(1) << 13;
 
 class RowSource {
@@ -87,9 +90,7 @@ public:
 	virtual ~RowSource() = default;
 
 	virtual idx_t Read(char *data, idx_t count, idx_t offset) const = 0;
-	virtual unique_ptr<RowSourceCursor> Cursor() const {
-		return nullptr;
-	}
+	virtual unique_ptr<RowSourceCursor> Cursor();
 	virtual RowMemory Memory() const {
 		return {};
 	}
@@ -288,7 +289,6 @@ class RowWindow {
 public:
 	static constexpr idx_t PADDING = 64;
 	static constexpr idx_t PIECE = 1 << 16;
-	static constexpr idx_t PREFETCH_STEP = 1 << 20;
 	static constexpr idx_t STITCH_BYTES = 1 << 7;
 
 	explicit RowWindow(RowRanges &ranges);
@@ -330,6 +330,7 @@ public:
 
 private:
 	void Prepare(idx_t keep_from, idx_t need);
+	RowSourceCursor &Cursor();
 	idx_t ReadSource(char *data, idx_t count, idx_t offset);
 	idx_t PartIndex(idx_t position) const;
 	void Present(idx_t index, idx_t from);
@@ -338,9 +339,7 @@ private:
 private:
 	shared_ptr<RowBytes> spare;
 	bool release = false;
-	idx_t wanted_to = 0;
 	unique_ptr<RowSourceCursor> cursor;
-	bool cursor_opened = false;
 	vector<RowView> parts;
 	idx_t parts_begin = 0;
 	idx_t parts_end = 0;

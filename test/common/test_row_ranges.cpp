@@ -1772,7 +1772,7 @@ TEST_CASE("Ranges of a file in memory ask for the bytes ahead of their reader an
 	for (idx_t i = 0; i < ranges.RangeCount(); i++) {
 		REQUIRE(source.dones[i] == make_pair(ranges.RangeBegin(i), ranges.RangeEnd(i)));
 	}
-	REQUIRE(source.wants.size() <= data.size() / RowWindow::PREFETCH_STEP + 2 * ranges.RangeCount());
+	REQUIRE(source.wants.size() <= data.size() / ROW_PREFETCH_STEP + 2 * ranges.RangeCount());
 	auto wants = source.wants;
 	std::sort(wants.begin(), wants.end());
 	idx_t covered = 0;
@@ -1805,6 +1805,33 @@ TEST_CASE("Ranges of a file in memory ask for the bytes ahead of their reader an
 	REQUIRE(bytes.size == 0);
 	REQUIRE(source.wants == vector<pair<idx_t, idx_t>> {{100, 150}});
 	REQUIRE(source.reads == vector<pair<idx_t, idx_t>> {{100, 150}});
+}
+
+TEST_CASE("A row source's cursor asks for the bytes ahead of its reader in steps and starts over where it jumps",
+          "[csv]") {
+	const string data(3 * ROW_PREFETCH_BYTES, 'x');
+	RecordingRowSource source(data);
+	auto cursor = source.Cursor();
+	REQUIRE(cursor);
+	cursor->ReadInPlace(0, RowWindow::PIECE);
+	REQUIRE(source.reads == vector<pair<idx_t, idx_t>> {{0, RowWindow::PIECE}});
+	REQUIRE(source.wants == vector<pair<idx_t, idx_t>> {{0, RowWindow::PIECE + ROW_PREFETCH_BYTES}});
+	for (idx_t at = RowWindow::PIECE; at <= ROW_PREFETCH_STEP; at += RowWindow::PIECE) {
+		cursor->ReadInPlace(at, at + RowWindow::PIECE);
+	}
+	REQUIRE(source.wants.size() == 2);
+	REQUIRE(source.wants[1] == make_pair(RowWindow::PIECE + ROW_PREFETCH_BYTES,
+	                                     ROW_PREFETCH_STEP + RowWindow::PIECE + ROW_PREFETCH_BYTES));
+
+	source.wants.clear();
+	const idx_t jump = 2 * ROW_PREFETCH_BYTES + 100;
+	cursor->ReadInPlace(jump, jump + RowWindow::PIECE);
+	REQUIRE(source.wants == vector<pair<idx_t, idx_t>> {{jump, data.size()}});
+	cursor->ReadInPlace(jump + RowWindow::PIECE, data.size());
+	REQUIRE(source.wants.size() == 1);
+
+	char out[16];
+	REQUIRE(cursor->Read(out, sizeof(out), data.size() - 4) == 4);
 }
 
 TEST_CASE("A row source over compressed pieces reads any span of what they decompress to", "[csv]") {

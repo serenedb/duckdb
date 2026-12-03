@@ -159,6 +159,44 @@ bool OpensRecord(const RowDialect &dialect, const char *bytes, idx_t base, idx_t
 
 } // namespace
 
+namespace {
+
+class RowAheadCursor final : public RowSourceCursor {
+public:
+	explicit RowAheadCursor(RowSource &source_p) : source(source_p) {
+	}
+
+	idx_t Read(char *data, idx_t count, idx_t offset) override {
+		return source.Read(data, count, offset);
+	}
+
+	void ReadInPlace(idx_t begin, idx_t end) override {
+		source.ReadInPlace(begin, end);
+		if (begin < low || begin > wanted_to) {
+			wanted_to = begin;
+		}
+		low = begin;
+		const auto known = source.End();
+		const idx_t size = known.IsValid() ? MaxValue(known.GetIndex(), end) : end;
+		const idx_t ahead = size - end > ROW_PREFETCH_BYTES ? end + ROW_PREFETCH_BYTES : size;
+		if (ahead >= wanted_to + ROW_PREFETCH_STEP || (ahead == size && ahead > wanted_to)) {
+			source.Want(wanted_to, ahead);
+			wanted_to = ahead;
+		}
+	}
+
+private:
+	RowSource &source;
+	idx_t low = 0;
+	idx_t wanted_to = 0;
+};
+
+} // namespace
+
+unique_ptr<RowSourceCursor> RowSource::Cursor() {
+	return make_uniq<RowAheadCursor>(*this);
+}
+
 idx_t RowSource::ReadFully(char *data, idx_t count, idx_t offset) const {
 	idx_t total = Read(data, count, offset);
 	while (total < count && Live()) {
@@ -707,7 +745,6 @@ void RowWindow::Start(idx_t from, bool release_p) {
 	if (ranges.WholeFile()) {
 		ranges.ViewWholeFile(*bytes, from);
 		read_to = bytes->offset;
-		wanted_to = read_to;
 		return;
 	}
 	if (bytes->buffer) {
@@ -870,12 +907,7 @@ void RowWindow::Read(idx_t keep_from, idx_t piece) {
 		const idx_t before = read_to;
 		read_to = end - read_to > piece ? read_to + piece : end;
 		bytes->size = read_to - bytes->offset;
-		ranges.source.ReadInPlace(before, read_to);
-		const idx_t ahead = end - read_to > ROW_PREFETCH_BYTES ? read_to + ROW_PREFETCH_BYTES : end;
-		if (ahead >= wanted_to + PREFETCH_STEP || (ahead == end && ahead > wanted_to)) {
-			ranges.source.Want(wanted_to, ahead);
-			wanted_to = ahead;
-		}
+		Cursor().ReadInPlace(before, read_to);
 		return;
 	}
 	const idx_t end = ranges.Size();
@@ -902,12 +934,15 @@ void RowWindow::Read(idx_t keep_from, idx_t piece) {
 	}
 }
 
-idx_t RowWindow::ReadSource(char *data, idx_t count, idx_t offset) {
-	if (!cursor_opened) {
+RowSourceCursor &RowWindow::Cursor() {
+	if (!cursor) {
 		cursor = ranges.source.Cursor();
-		cursor_opened = true;
 	}
-	return cursor ? cursor->Read(data, count, offset) : ranges.Read(data, count, offset);
+	return *cursor;
+}
+
+idx_t RowWindow::ReadSource(char *data, idx_t count, idx_t offset) {
+	return Cursor().Read(data, count, offset);
 }
 
 bool RowWindow::Waits() const {
