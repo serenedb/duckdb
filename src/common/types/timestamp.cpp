@@ -47,7 +47,7 @@ static bool DateTookEra(const char *str, idx_t pos) {
 
 TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, bool use_offset,
                                                      bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos,
-                                                     bool strict) {
+                                                     bool strict, optional_ptr<bool> month_range) {
 	idx_t pos;
 	date_t date;
 	dtime_t time;
@@ -58,7 +58,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	bool bc = false;
 	const bool cut_era = Date::TryCutEra(str, len, bc);
 	bool special = false;
-	switch (Date::TryConvertDate(str, len, pos, date, special, false, strict)) {
+	switch (Date::TryConvertDate(str, len, pos, date, special, false, strict, month_range)) {
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	case DateCastResult::ERROR_RANGE:
@@ -168,10 +168,11 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 }
 
 TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, timestamp_t &result, bool use_offset,
-                                                   optional_ptr<int32_t> nanos, bool strict) {
+                                                   optional_ptr<int32_t> nanos, bool strict,
+                                                   optional_ptr<bool> month_range) {
 	string_t tz(nullptr, 0);
 	bool has_offset = false;
-	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos, strict);
+	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos, strict, month_range);
 	if (success != TimestampCastResult::SUCCESS) {
 		return success;
 	}
@@ -213,10 +214,10 @@ bool Timestamp::TryFromTimestampNanos(timestamp_t input, int32_t nanos, timestam
 }
 
 TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, timestamp_ns_t &result, bool use_offset,
-                                                   bool strict) {
+                                                   bool strict, optional_ptr<bool> month_range) {
 	int32_t nanos = 0;
 	timestamp_t micros;
-	auto success = TryConvertTimestamp(str, len, micros, use_offset, &nanos, strict);
+	auto success = TryConvertTimestamp(str, len, micros, use_offset, &nanos, strict, month_range);
 	if (success != TimestampCastResult::SUCCESS && success != TimestampCastResult::STRICT_UTC) {
 		return success;
 	}

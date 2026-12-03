@@ -6,6 +6,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/common/types/string_type.hpp"
 
 #include "simdutf.h"
@@ -74,40 +75,32 @@ string Blob::ToString(string_t blob) {
 	return string(buffer.get(), str_len);
 }
 
-bool Blob::TryGetBlobSize(string_t str, idx_t &str_len, CastParameters &parameters) {
-	auto data = const_data_ptr_cast(str.GetData());
-	auto len = str.GetSize();
-	str_len = 0;
-	for (idx_t i = 0; i < len; i++) {
-		if (data[i] == '\\') {
-			if (i + 3 >= len) {
-				string error = StringUtil::Format("Invalid hex escape code encountered in string -> blob conversion of "
-				                                  "string \"%s\": unterminated escape code at end of blob",
-				                                  str.GetString());
-				HandleCastError::AssignError(error, parameters);
-				return false;
-			}
-			if (data[i + 1] != 'x' || Blob::HEX_MAP[data[i + 2]] < 0 || Blob::HEX_MAP[data[i + 3]] < 0) {
-				string error = StringUtil::Format(
-				    "Invalid hex escape code encountered in string -> blob conversion of string \"%s\": %s",
-				    str.GetString(), string(const_char_ptr_cast(data) + i, 4));
-				HandleCastError::AssignError(error, parameters);
-				return false;
-			}
-			str_len++;
-			i += 3;
-		} else if (data[i] <= 127) {
-			str_len++;
-		} else {
-			string error = StringUtil::Format(
-			    "Invalid byte encountered in STRING -> BLOB conversion of string \"%s\". All non-ascii characters "
-			    "must be escaped with hex codes (e.g. \\xAA)",
-			    str.GetString());
-			HandleCastError::AssignError(error, parameters);
-			return false;
-		}
+static string BlobTextError(string_t str, const TextParsed &parsed) {
+	switch (parsed.failure) {
+	case TextFailure::UNTERMINATED:
+		return StringUtil::Format("Invalid hex escape code encountered in string -> blob conversion of "
+		                          "string \"%s\": unterminated escape code at end of blob",
+		                          str.GetString());
+	case TextFailure::ESCAPE:
+		return StringUtil::Format(
+		    "Invalid hex escape code encountered in string -> blob conversion of string \"%s\": %s", str.GetString(),
+		    string(str.GetData() + parsed.position, 4));
+	default:
+		return StringUtil::Format(
+		    "Invalid byte encountered in STRING -> BLOB conversion of string \"%s\". All non-ascii characters "
+		    "must be escaped with hex codes (e.g. \\xAA)",
+		    str.GetString());
 	}
-	return true;
+}
+
+bool Blob::TryGetBlobSize(string_t str, idx_t &str_len, CastParameters &parameters) {
+	str_len = 0;
+	const auto parsed = TextParse::BlobSize<TextForm::DuckDB>(str.GetData(), str.GetSize(), str_len);
+	if (parsed.Ok()) {
+		return true;
+	}
+	HandleCastError::AssignError(BlobTextError(str, parsed), parameters);
+	return false;
 }
 
 idx_t Blob::GetBlobSize(string_t str) {
@@ -125,26 +118,11 @@ idx_t Blob::GetBlobSize(string_t str, CastParameters &parameters) {
 }
 
 void Blob::ToBlob(string_t str, data_ptr_t output) {
-	auto data = const_data_ptr_cast(str.GetData());
-	auto len = str.GetSize();
-	idx_t blob_idx = 0;
-	for (idx_t i = 0; i < len; i++) {
-		if (data[i] == '\\') {
-			int byte_a = Blob::HEX_MAP[data[i + 2]];
-			int byte_b = Blob::HEX_MAP[data[i + 3]];
-			D_ASSERT(i + 3 < len);
-			D_ASSERT(byte_a >= 0 && byte_b >= 0);
-			D_ASSERT(data[i + 1] == 'x');
-			output[blob_idx++] = UnsafeNumericCast<data_t>((byte_a << 4) + byte_b);
-			i += 3;
-		} else if (data[i] <= 127) {
-			output[blob_idx++] = data_t(data[i]);
-		} else {
-			throw ConversionException("Invalid byte encountered in STRING -> BLOB conversion. All non-ascii characters "
-			                          "must be escaped with hex codes (e.g. \\xAA)");
-		}
+	idx_t written = 0;
+	const auto parsed = TextParse::Blob<TextForm::DuckDB>(str.GetData(), str.GetSize(), char_ptr_cast(output), written);
+	if (!parsed.Ok()) {
+		throw ConversionException(BlobTextError(str, parsed));
 	}
-	D_ASSERT(blob_idx == GetBlobSize(str));
 }
 
 string Blob::ToBlob(string_t str) {
