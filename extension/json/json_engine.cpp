@@ -1752,24 +1752,19 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 			continue;
 		}
 		const auto offset = UnsafeNumericCast<idx_t>(offsets[i]);
-		const auto position = lookup.Find(offset, offset, ROW_LOOKUP_BYTES);
-		if (!position.IsValid()) {
-			continue;
-		}
-		const idx_t begin = position.GetIndex();
-		const idx_t record_end = lookup.ReadUntil(ROW_LOOKUP_BYTES, [&]() {
-			const char *start = lookup.At(begin);
-			const idx_t available = lookup.End() - begin;
+		idx_t record_end;
+		const auto position = lookup.Record(offset, record_end, [&](const char *start, idx_t available) {
 			const char *end = global.format == JSONFormat::NEWLINE_DELIMITED ? NextNewline(start, available)
 			                                                                 : NextJSON(start, available);
 			if (end) {
-				return optional_idx(begin + NumericCast<idx_t>(end - start));
+				return optional_idx(NumericCast<idx_t>(end - start));
 			}
-			return available > options.maximum_object_size ? optional_idx(lookup.End()) : optional_idx();
+			return available > options.maximum_object_size ? optional_idx(available) : optional_idx();
 		});
-		if (record_end == begin) {
+		if (!position.IsValid() || record_end == position.GetIndex()) {
 			continue;
 		}
+		const idx_t begin = position.GetIndex();
 		const char *start = lookup.At(begin);
 		JSONParseError error;
 		auto root = parser.ParseAppend(start, record_end - begin,
@@ -1786,9 +1781,7 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 		while (trimmed != 0 && IsJsonSpace(start[trimmed - 1])) {
 			trimmed--;
 		}
-		if (lookup_segments.empty() || lookup_segments.back() != lookup.bytes) {
-			lookup_segments.push_back(lookup.bytes);
-		}
+		lookup.Pin(lookup_segments);
 		roots[found] = root.GetIndex();
 		lookup_records[found] = start;
 		sizes[found] = trimmed;

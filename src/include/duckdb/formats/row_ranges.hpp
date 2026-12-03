@@ -414,6 +414,24 @@ public:
 			grow *= 2;
 		}
 	}
+	template <class RECORD_SIZE>
+	optional_idx Record(idx_t offset, idx_t &end, RECORD_SIZE &&record_size) {
+		const auto found = Find(offset, offset, ROW_LOOKUP_BYTES);
+		if (!found.IsValid()) {
+			return optional_idx();
+		}
+		const idx_t begin = found.GetIndex();
+		end = ReadUntil(ROW_LOOKUP_BYTES, [&]() {
+			const optional_idx size = record_size(At(begin), End() - begin);
+			return size.IsValid() ? optional_idx(begin + size.GetIndex()) : optional_idx();
+		});
+		return begin;
+	}
+	void Pin(vector<shared_ptr<RowBytes>> &held) const {
+		if (held.empty() || held.back() != bytes) {
+			held.push_back(bytes);
+		}
+	}
 
 public:
 	shared_ptr<RowBytes> bytes;
