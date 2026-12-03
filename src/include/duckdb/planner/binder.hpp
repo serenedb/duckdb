@@ -334,8 +334,12 @@ public:
 
 public:
 	DUCKDB_API BoundStatement Bind(SQLStatement &statement);
+	DUCKDB_API BoundStatement BindCopyTo(CopyStatement &stmt, const CopyFunction &function, CopyToType copy_to_type);
 	DUCKDB_API BoundStatement Bind(QueryNode &node);
 	void BindCopyOptions(CopyInfo &info);
+	static void AddGenericCopyOptions(identifier_map_t<CopyOption> &copy_options);
+	void CheckCopyOptions(const identifier_map_t<CopyOption> &copy_options, CopyInfo &info);
+	identifier_map_t<CopyOption> GetFullCopyOptionsList(const CopyFunction &function, CopyOptionMode mode);
 
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info);
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info, SchemaCatalogEntry &schema,
@@ -724,9 +728,7 @@ private:
 
 	unique_ptr<LogicalOperator> CreatePlan(BoundJoinRef &ref);
 
-	BoundStatement BindCopyTo(CopyStatement &stmt, const CopyFunction &function, CopyToType copy_to_type);
 	BoundStatement BindCopyFrom(CopyStatement &stmt, const CopyFunction &function);
-	identifier_map_t<CopyOption> GetFullCopyOptionsList(const CopyFunction &function, CopyOptionMode mode);
 
 	void PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, BoundQueryNode &result);
 	void BindModifiers(BoundQueryNode &result, TableIndex table_index, const vector<Identifier> &names,

@@ -96,9 +96,11 @@ public:
 	static ScalarFunction GetJSONCopyToJSONFunction();
 	static ScalarFunction GetJSONCopyToGeoJSONFunction();
 	static CopyFunction GetGeoJSONCopyFunction();
-	static unique_ptr<Expression> CreateJSONCopyToJSONExpression(ClientContext &context, unique_ptr<Expression> payload,
-	                                                             unique_ptr<Expression> date_format,
-	                                                             unique_ptr<Expression> timestamp_format);
+	static LogicalType GetJSONCopyPayloadType(ClientContext &context, const LogicalType &type);
+	static unique_ptr<FunctionData> BindJSONCopyFormats(ClientContext &context, const string &date_format,
+	                                                    const string &timestamp_format);
+	static void WriteJSONCopyRows(ClientContext &context, const FunctionData &formats, JSONFunctionLocalState &lstate,
+	                              Vector &payload, idx_t count, std::string_view separator, string &out);
 	//! Validation callback for the json_geometry_format setting, so an invalid value is rejected by SET rather
 	//! than by every subsequent conversion
 	static void ValidateGeometryFormat(ClientContext &context, SetScope scope, Value &parameter);
