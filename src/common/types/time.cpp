@@ -221,12 +221,11 @@ bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &resul
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
 			timestamp_t timestamp;
-			if (Timestamp::TryConvertTimestamp(buf, len, timestamp, false, nanos) == TimestampCastResult::SUCCESS) {
-				if (!timestamp.IsFinite()) {
-					return false;
-				}
-				result = Timestamp::GetTime(timestamp);
-				return true;
+			bool has_offset;
+			string_t zone(nullptr, 0);
+			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, false, has_offset, zone, nanos, false, &result) ==
+			    TimestampCastResult::SUCCESS) {
+				return timestamp.IsFinite();
 			}
 		}
 		return false;
@@ -256,8 +255,9 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 			timestamp_t local;
 			timestamp_t instant;
 			string_t zone(nullptr, 0);
-			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos) ==
-			        TimestampCastResult::SUCCESS &&
+			dtime_t time_of_day;
+			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos, false,
+			                                     &time_of_day) == TimestampCastResult::SUCCESS &&
 			    Timestamp::TryConvertTimestamp(buf, len, instant, true, nanos) == TimestampCastResult::SUCCESS) {
 				if (!local.IsFinite()) {
 					return false;
@@ -266,7 +266,7 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 				if (offset < dtime_tz_t::MIN_OFFSET || offset > dtime_tz_t::MAX_OFFSET) {
 					return false;
 				}
-				result = dtime_tz_t(Timestamp::GetTime(local), UnsafeNumericCast<int32_t>(offset));
+				result = dtime_tz_t(time_of_day, UnsafeNumericCast<int32_t>(offset));
 				return true;
 			}
 		}
