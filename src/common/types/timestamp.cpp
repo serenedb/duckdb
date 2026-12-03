@@ -36,13 +36,16 @@ static bool DateTookEra(const char *str, idx_t pos) {
 
 TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, bool use_offset,
                                                      bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos,
-                                                     bool strict) {
+                                                     bool strict, optional_ptr<dtime_t> time_of_day) {
 	idx_t pos;
 	date_t date;
 	dtime_t time;
 	has_offset = false;
 	if (nanos) {
 		*nanos = 0;
+	}
+	if (time_of_day) {
+		*time_of_day = dtime_t(0);
 	}
 	bool bc = false;
 	const bool cut_era = Date::TryCutEra(str, len, bc);
@@ -97,6 +100,9 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	}
 	if (!Timestamp::TryFromDatetime(date, time, result)) {
 		return TimestampCastResult::ERROR_RANGE;
+	}
+	if (time_of_day) {
+		*time_of_day = time;
 	}
 	if (pos < len) {
 		int hh, mm, ss;

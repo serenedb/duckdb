@@ -55,7 +55,8 @@ public:
 	DUCKDB_API static TimestampCastResult TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result,
 	                                                            const bool use_offset, bool &has_offset, string_t &tz,
 	                                                            optional_ptr<int32_t> nanos = nullptr,
-	                                                            bool strict = false);
+	                                                            bool strict = false,
+	                                                            optional_ptr<dtime_t> time_of_day = nullptr);
 	//! Strict Timestamp does not accept offsets.
 	DUCKDB_API static TimestampCastResult TryConvertTimestamp(const char *str, idx_t len, timestamp_t &result,
 	                                                          const bool use_offset,
