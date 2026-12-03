@@ -445,7 +445,10 @@ struct TextParse {
 		if constexpr (POSTGRES_FORM<FORM>) {
 			dtime_tz_t time;
 			bool has_offset = false;
-			if (!duckdb::Time::TryConvertTimeTZ(value, size, pos, time, has_offset, true, NANOS ? &nanos : nullptr)) {
+			string_t zone;
+			optional<timestamp_t> local;
+			if (!duckdb::Time::TryConvertTimeTZ(value, size, pos, time, has_offset, zone, local, true,
+			                                    NANOS ? &nanos : nullptr)) {
 				return Failed(TextFailure::SYNTAX, pos);
 			}
 			micros = time.time();
