@@ -120,6 +120,7 @@ static vector<unique_ptr<Expression>> CreateCastExpressions(WriteCSVData &bind_d
                                                             const vector<LogicalType> &sql_types) {
 	auto &options = bind_data.options;
 	auto &formats = options.write_date_format;
+	const CSVWriterOptions writer_options(options);
 
 	bool has_dateformat = !formats[LogicalTypeId::DATE].IsNull();
 	bool has_timestampformat = !formats[LogicalTypeId::TIMESTAMP].IsNull();
@@ -143,7 +144,11 @@ static vector<unique_ptr<Expression>> CreateCastExpressions(WriteCSVData &bind_d
 			FunctionBinder function_binder(context);
 			expr = function_binder.BindScalarFunction(Identifier::DefaultSchema(), "strftime", std::move(children));
 		} else {
-			// CAST <name> AS VARCHAR
+			const bool forced = i < options.force_quote.size() && options.force_quote[i];
+			if (!forced && CsvWritesDirectly(type, writer_options.specials, options.null_str[0])) {
+				expressions.push_back(std::move(column));
+				continue;
+			}
 			expr = std::move(column);
 		}
 		expressions.push_back(BoundCastExpression::AddCastToType(context, std::move(expr), LogicalType::VARCHAR));
@@ -291,10 +296,10 @@ static unique_ptr<LocalFunctionData> WriteCSVInitializeLocal(ExecutionContext &c
 	auto &csv_data = bind_data.Cast<WriteCSVData>();
 	auto local_data = make_uniq<LocalWriteCSVData>(context.client, csv_data.cast_expressions, csv_data.flush_size);
 
-	// create the chunk with VARCHAR types
 	vector<LogicalType> types;
-	types.resize(csv_data.options.name_list.size(), LogicalType::VARCHAR);
-
+	for (auto &expression : csv_data.cast_expressions) {
+		types.push_back(expression->GetReturnType());
+	}
 	local_data->cast_chunk.Initialize(Allocator::Get(context.client), types);
 	return std::move(local_data);
 }
@@ -377,14 +382,14 @@ unique_ptr<PreparedBatchData> WriteCSVPrepareBatch(ClientContext &context, Funct
                                                    unique_ptr<ColumnDataCollection> collection) {
 	auto &csv_data = bind_data.Cast<WriteCSVData>();
 
-	// create the cast chunk with VARCHAR types
-	vector<LogicalType> types;
-	types.resize(csv_data.options.name_list.size(), LogicalType::VARCHAR);
-	DataChunk cast_chunk;
-	cast_chunk.Initialize(Allocator::Get(context), types);
-
 	auto &original_types = collection->Types();
 	auto expressions = CreateCastExpressions(csv_data, context, csv_data.options.name_list, original_types);
+	vector<LogicalType> types;
+	for (auto &expression : expressions) {
+		types.push_back(expression->GetReturnType());
+	}
+	DataChunk cast_chunk;
+	cast_chunk.Initialize(Allocator::Get(context), types);
 	ExpressionExecutor executor(context, expressions);
 	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
 
