@@ -834,6 +834,10 @@ void SerializedCSVReaderOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(142, "multi_file_reader", options.multi_file_reader);
 	serializer.WriteProperty<CSVOption<idx_t>>(143, "buffer_size_option", options.buffer_size_option);
 	serializer.WritePropertyWithDefault<idx_t>(144, "rejects_line_size_limit", options.rejects_line_size_limit, 10000);
+	serializer.WritePropertyWithDefault<ValueRendering>(16529, "rendering", options.rendering, ValueRendering::NATIVE);
+	serializer.WritePropertyWithDefault<vector<bool>>(16530, "force_null", options.force_null);
+	serializer.WritePropertyWithDefault<bool>(16531, "escape_sequences", options.escape_sequences, false);
+	serializer.WritePropertyWithDefault<Utf8Validation>(16532, "utf8_validation", options.utf8_validation, Utf8Validation::STRICT_UTF8);
 }
 
 SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer &deserializer) {
@@ -920,6 +924,10 @@ SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithDefault<bool>(142, "multi_file_reader", result.options.multi_file_reader);
 	deserializer.ReadProperty<CSVOption<idx_t>>(143, "buffer_size_option", result.options.buffer_size_option);
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(144, "rejects_line_size_limit", result.options.rejects_line_size_limit, 10000);
+	deserializer.ReadPropertyWithExplicitDefault<ValueRendering>(16529, "rendering", result.options.rendering, ValueRendering::NATIVE);
+	deserializer.ReadPropertyWithDefault<vector<bool>>(16530, "force_null", result.options.force_null);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16531, "escape_sequences", result.options.escape_sequences, false);
+	deserializer.ReadPropertyWithExplicitDefault<Utf8Validation>(16532, "utf8_validation", result.options.utf8_validation, Utf8Validation::STRICT_UTF8);
 	return result;
 }
 
