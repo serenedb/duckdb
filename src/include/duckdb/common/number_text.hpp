@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/text_form.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 
@@ -364,9 +365,9 @@ struct NumberText {
 	    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
 	    "8081828384858687888990919293949596979899";
 
-	struct Postgres {};
-	struct DuckDB {};
-	struct Json {};
+	using Postgres = TextForm::Postgres;
+	using DuckDB = TextForm::DuckDB;
+	using Json = TextForm::Json;
 
 	static bool HasIfma();
 
