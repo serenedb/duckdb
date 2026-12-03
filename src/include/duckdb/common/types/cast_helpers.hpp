@@ -118,43 +118,12 @@ string_t NumericHelper::FormatSigned(hugeint_t value, StringHeap &heap);
 struct DecimalToString {
 	template <class SIGNED>
 	static int DecimalLength(SIGNED value, uint8_t width, uint8_t scale) {
-		using UNSIGNED = typename MakeUnsigned<SIGNED>::type;
-		if (scale == 0) {
-			// scale is 0: regular number
-			return NumericHelper::SignedLength<SIGNED, UNSIGNED>(value);
-		}
-		// PG-compatible: always print leading zero for values in (-1, 1).
-		// Length is max of:
-		//   scale + 2 ("0.XXX") — when |value| < 1
-		//   integer_length + 1 — when |value| >= 1 (digits + '.')
-		return MaxValue(scale + 2 + (value < 0 ? 1 : 0), NumericHelper::SignedLength<SIGNED, UNSIGNED>(value) + 1);
+		return static_cast<int>(NumberText::DecimalSize(value, scale));
 	}
 
 	template <class SIGNED>
 	static void FormatDecimal(SIGNED value, uint8_t width, uint8_t scale, char *dst, idx_t len) {
-		using UNSIGNED = typename MakeUnsigned<SIGNED>::type;
-		char *end = dst + len;
-		if (value < 0) {
-			value = static_cast<SIGNED>(-value);
-			*dst = '-';
-		}
-		auto digits = UnsafeNumericCast<UNSIGNED>(value);
-		if (scale == 0) {
-			NumericHelper::FormatUnsigned<UNSIGNED>(digits, end);
-			return;
-		}
-		idx_t fraction = scale;
-		for (; fraction >= 2; fraction -= 2) {
-			end -= 2;
-			memcpy(end, fmt::detail::digits2(NumericCast<size_t>(digits % 100)), 2);
-			digits /= 100;
-		}
-		if (fraction) {
-			*--end = NumericCast<char>('0' + digits % 10);
-			digits /= 10;
-		}
-		*--end = '.';
-		NumericHelper::FormatUnsigned<UNSIGNED>(digits, end);
+		NumberText::WriteDecimalWith<NumberText::Default>(value, scale, dst);
 	}
 
 	template <class SIGNED>
