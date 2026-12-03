@@ -13,6 +13,7 @@
 #include "duckdb/common/types/column/column_data_consumer.hpp"
 #include "duckdb/common/types/column/partitioned_column_data.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/types/row/packed_keys.hpp"
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
@@ -216,6 +217,8 @@ public:
 		Vector ht_offsets_and_salts_v;
 		Vector hashes_dense_v;
 		SelectionVector non_empty_sel;
+		unsafe_unique_array<data_t> key_images;
+		unsafe_unique_array<uint64_t> key_validity;
 		//! Allocated only when the operator gates the compressed-probe paths on; null otherwise
 		unique_ptr<ProbeDictionaryState> dict_state;
 	};
@@ -335,6 +338,9 @@ public:
 	bool NullValuesAreEqual(idx_t col_idx) const {
 		return null_values_are_equal[col_idx];
 	}
+	bool UsePackedKeys() const {
+		return packed_keys && !(join_type == JoinType::MARK && !mark_join_info.correlated_types.empty());
+	}
 
 	ClientContext &context;
 	const PhysicalOperator &op;
@@ -364,6 +370,7 @@ public:
 	//! Matches the equal condition rows during the build phase of the hash join to prevent
 	//! duplicates in a list because of hash-collisions
 	RowMatcher row_matcher_build;
+	unique_ptr<PackedKeys> packed_keys;
 	//! Efficiently matches the non-equi rows during the probing phase, only there if non_equality_predicates is not
 	//! empty
 	unique_ptr<RowMatcher> row_matcher_probe;
@@ -466,6 +473,9 @@ private:
 	void GetRowPointers(DataChunk &keys, TupleDataChunkState &key_state, ProbeState &state, Vector &hashes_v,
 	                    optional_ptr<const SelectionVector> sel, idx_t &count, Vector &pointers_result_v,
 	                    SelectionVector &match_sel, bool has_sel);
+	void GetPackedKeyRowPointers(TupleDataChunkState &key_state, ProbeState &state, optional_ptr<Vector> hashes_v,
+	                             optional_ptr<const SelectionVector> sel, idx_t &count, Vector &pointers_result_v,
+	                             SelectionVector &match_sel, bool has_sel);
 
 private:
 	//! Insert the given set of locations into the HT with the given set of hashes_v
