@@ -55,12 +55,7 @@ void ByteSet::Build(const Members &next) {
 }
 
 idx_t ByteSet::Find(std::string_view field, idx_t from) const {
-	for (idx_t block = from; block < field.size(); block += CSV_BLOCK_BYTES) {
-		if (const uint64_t bits = SpecialBits(field, block, *this)) {
-			return block + static_cast<idx_t>(std::countr_zero(bits));
-		}
-	}
-	return field.size();
+	return FindSpecial(field, from, *this);
 }
 
 } // namespace duckdb

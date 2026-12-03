@@ -70,6 +70,16 @@ uint64_t SpecialBits(std::string_view field, idx_t at, const MATCH &match) {
 	return match(CsvVector(block)) & ((uint64_t(1) << rest) - 1);
 }
 
+template <class MATCH>
+idx_t FindSpecial(std::string_view field, idx_t from, const MATCH &match) {
+	for (idx_t block = from; block < field.size(); block += CSV_BLOCK_BYTES) {
+		if (const uint64_t bits = SpecialBits(field, block, match)) {
+			return block + static_cast<idx_t>(std::countr_zero(bits));
+		}
+	}
+	return field.size();
+}
+
 template <class MATCH, class VISIT>
 void ForEachSpecial(std::string_view field, const MATCH &match, VISIT &&visit) {
 	idx_t next = 0;

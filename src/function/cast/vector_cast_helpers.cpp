@@ -1,4 +1,5 @@
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
+#include "duckdb/formats/array_tokenizer.hpp"
 #include "duckdb/common/stack.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -257,60 +258,17 @@ template <class OP, bool CUSTOM_DELIMITER>
 static bool SplitStringListInternal(const string_t &input, char array_delimiter, OP &state,
                                     const CastParameters &parameters) {
 	const char *buf = input.GetData();
-	idx_t len = input.GetSize();
-	idx_t pos = 0;
-	idx_t checked_pos = 0;
-
-	StringCastInputState input_state(buf, pos, len);
-
-	SkipWhitespace(input_state);
-	//! Accept DuckDB list syntax `[...]` and PostgreSQL array syntax `{...}`
-	if (pos == len || (buf[pos] != '[' && buf[pos] != '{')) {
-		//! Does not have a valid list start
-		return false;
-	}
-	const char close_bracket = buf[pos] == '[' ? ']' : '}';
-	const char delimiter = CUSTOM_DELIMITER && buf[pos] != '[' ? array_delimiter : ',';
-
-	//! Skip the opening bracket
-	pos++;
-	SkipWhitespace(input_state);
-	bool seen_value = false;
-	while (pos < len) {
-		optional_idx start_pos;
-		idx_t end_pos;
-
-		while (pos < len && (buf[pos] != delimiter && buf[pos] != close_bracket)) {
-			if (!ValueStateTransition(input_state, start_pos, end_pos)) {
-				return false;
-			}
-		}
-		if (pos == len) {
-			return false;
-		}
-		if (buf[pos] != close_bracket || start_pos.IsValid() || seen_value) {
-			if (!start_pos.IsValid()) {
-				state.HandleValue(buf, 0, 0);
-			} else {
-				auto start = start_pos.GetIndex();
-				state.HandleValue(buf, start, end_pos + 1);
-			}
-			seen_value = true;
-		}
-		if (buf[pos] == close_bracket) {
-			break;
-		}
-		if (pos - checked_pos >= NESTED_CAST_CHECK_BYTES) {
-			parameters.InterruptCheck();
-			checked_pos = pos;
-		}
-
-		pos++;
-		SkipWhitespace(input_state);
-	}
-	pos++;
-	SkipWhitespace(input_state);
-	return (pos == len);
+	return SplitDuckDBList(
+	    std::string_view(buf, input.GetSize()), CUSTOM_DELIMITER ? array_delimiter : ',',
+	    [&](std::string_view element) {
+		    if (element.empty()) {
+			    state.HandleValue(buf, 0, 0);
+			    return;
+		    }
+		    const auto start = static_cast<idx_t>(element.data() - buf);
+		    state.HandleValue(buf, start, start + element.size());
+	    },
+	    [&] { parameters.InterruptCheck(); });
 }
 
 bool VectorStringToList::SplitStringList(const string_t &input, string_t *child_data, idx_t &child_start, Vector &child,
