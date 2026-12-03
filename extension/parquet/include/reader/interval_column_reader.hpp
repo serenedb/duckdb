@@ -20,20 +20,12 @@ namespace duckdb {
 struct IntervalValueConversion {
 	static constexpr const idx_t PARQUET_INTERVAL_SIZE = 12;
 
-	static interval_t ReadParquetInterval(const_data_ptr_t input) {
-		interval_t result;
-		result.months = Load<int32_t>(input);
-		result.days = Load<int32_t>(input + sizeof(uint32_t));
-		result.micros = int64_t(Load<uint32_t>(input + sizeof(uint32_t) * 2)) * 1000;
-		return result;
-	}
-
 	template <bool CHECKED>
 	static interval_t PlainRead(ByteBuffer &plain_data, ColumnReader &reader) {
 		if (CHECKED) {
 			plain_data.available(PARQUET_INTERVAL_SIZE);
 		}
-		auto res = ReadParquetInterval(const_data_ptr_cast(plain_data.ptr));
+		auto res = Interval::FromMonthDayMillis(const_data_ptr_cast(plain_data.ptr));
 		plain_data.unsafe_inc(PARQUET_INTERVAL_SIZE);
 		return res;
 	}

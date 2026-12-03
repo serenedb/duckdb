@@ -447,18 +447,8 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 		return DecodeDecimal<hugeint_t, true>(node, pos, end, target, row);
 	case AvroDecode::DURATION: {
 		Need(pos, end, node.size);
-		const uint32_t months = LoadLE<uint32_t>(const_data_ptr_cast(pos));
-		const uint32_t days = LoadLE<uint32_t>(const_data_ptr_cast(pos + 4));
-		const uint32_t millis = LoadLE<uint32_t>(const_data_ptr_cast(pos + 8));
-		if (months > static_cast<uint32_t>(NumericLimits<int32_t>::Maximum()) ||
-		    days > static_cast<uint32_t>(NumericLimits<int32_t>::Maximum())) {
-			ThrowData("a duration is out of range");
-		}
-		interval_t value;
-		value.months = static_cast<int32_t>(months);
-		value.days = static_cast<int32_t>(days);
-		value.micros = static_cast<int64_t>(millis) * Interval::MICROS_PER_MSEC;
-		FlatVector::GetDataMutableUnsafe<interval_t>(target)[row] = value;
+		FlatVector::GetDataMutableUnsafe<interval_t>(target)[row] =
+		    Interval::FromMonthDayMillis(const_data_ptr_cast(pos));
 		pos += node.size;
 		return;
 	}
