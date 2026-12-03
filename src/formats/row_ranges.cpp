@@ -754,6 +754,11 @@ void RowWindow::Start(idx_t from, bool release_p) {
 	bytes->size = 0;
 	bytes->data = OwnedData(*bytes);
 	read_to = from;
+	if (!ranges.stream) {
+		const idx_t end = ranges.Size();
+		const idx_t span = ranges.range_bytes + PIECE;
+		Cursor().Expect(from, from < end && end - from > span ? from + span : end);
+	}
 }
 
 void RowWindow::Prepare(idx_t keep_from, idx_t need) {

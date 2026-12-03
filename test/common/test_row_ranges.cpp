@@ -10,6 +10,7 @@
 #include "duckdb/formats/row_ranges.hpp"
 #include "duckdb/formats/row_stream.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "test_helpers.hpp"
 
@@ -1805,6 +1806,60 @@ TEST_CASE("Ranges of a file in memory ask for the bytes ahead of their reader an
 	REQUIRE(bytes.size == 0);
 	REQUIRE(source.wants == vector<pair<idx_t, idx_t>> {{100, 150}});
 	REQUIRE(source.reads == vector<pair<idx_t, idx_t>> {{100, 150}});
+}
+
+TEST_CASE("A remote row source's cursor reads the file's bytes in order, after jumps, and past the span it expects",
+          "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto &fs = FileSystem::GetFileSystem(context);
+	const auto path = TestCreatePath("remote_cursor.bin");
+	string bytes(3 * RemoteRowSource::CHUNK_BYTES + 12345, '\0');
+	std::mt19937 random(7);
+	for (auto &byte : bytes) {
+		byte = static_cast<char>(random());
+	}
+	{
+		std::ofstream out(path, std::ios::binary);
+		out << bytes;
+	}
+	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS);
+	RemoteRowSource source(*handle, bytes.size(), Allocator::DefaultAllocator(), TaskScheduler::GetScheduler(context));
+	REQUIRE(source.End().GetIndex() == bytes.size());
+
+	string whole(bytes.size(), '\0');
+	REQUIRE(source.Read(&whole[0], whole.size() + 10, 0) == bytes.size());
+	REQUIRE(whole == bytes);
+
+	auto cursor = source.Cursor();
+	string streamed;
+	char step[100000];
+	for (idx_t offset = 0;;) {
+		const idx_t got = cursor->Read(step, sizeof(step), offset);
+		if (got == 0) {
+			break;
+		}
+		streamed.append(step, got);
+		offset += got;
+	}
+	REQUIRE(streamed == bytes);
+
+	for (idx_t jump = 0; jump < 50; jump++) {
+		const idx_t begin = random() % bytes.size();
+		const idx_t span = random() % (2 * RemoteRowSource::FIRST_BATCH_BYTES);
+		cursor->Expect(begin, begin + span);
+		const idx_t count = MinValue<idx_t>(span + RemoteRowSource::FIRST_BATCH_BYTES + 77, bytes.size() - begin);
+		string out(count, '\0');
+		for (idx_t done = 0; done < count;) {
+			const idx_t got = cursor->Read(&out[done], MinValue<idx_t>(count - done, 65536), begin + done);
+			REQUIRE(got > 0);
+			done += got;
+		}
+		CAPTURE(begin, span);
+		REQUIRE(out == bytes.substr(begin, count));
+	}
+	REQUIRE(cursor->Read(step, sizeof(step), bytes.size()) == 0);
 }
 
 TEST_CASE("A row source's cursor asks for the bytes ahead of its reader in steps and starts over where it jumps",

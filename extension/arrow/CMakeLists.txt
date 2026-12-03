@@ -14,7 +14,6 @@ set(ARROW_EXTENSION_FILES
     ipc/codecs.cpp
     ipc/stream_factory.cpp
     ipc/stream_reader/base_stream_reader.cpp
-    ipc/stream_reader/concurrent_reads.cpp
     ipc/stream_reader/ipc_buffer_stream_reader.cpp
     ipc/stream_reader/ipc_file_stream_reader.cpp
     scanner/arrow_kv_metadata.cpp
