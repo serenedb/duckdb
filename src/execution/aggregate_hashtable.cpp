@@ -1012,7 +1012,7 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, Vector &group_hashe
 #ifdef DEBUG
 	D_ASSERT(groups.ColumnCount() + 1 == layout_ptr->ColumnCount());
 	for (idx_t i = 0; i < groups.ColumnCount(); i++) {
-		D_ASSERT(groups.GetTypes()[i] == layout_ptr->GetTypes()[i]);
+		D_ASSERT(groups.data[i].GetType() == layout_ptr->GetTypes()[i]);
 	}
 #endif
 
