@@ -69,6 +69,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (cut_era && DateTookEra(str, pos)) {
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	}
+	has_offset = special;
 	if (bc && !special) {
 		switch (Date::TryConvertToBC(date)) {
 		case DateCastResult::ERROR_INCORRECT_FORMAT:
@@ -178,7 +179,7 @@ TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, t
 	}
 	if (tz.GetSize() == 0) {
 		// no timezone provided - success!
-		if (strict && has_offset) {
+		if (strict && has_offset && !Date::IsSpecialText(str, len)) {
 			return TimestampCastResult::STRICT_UTC;
 		}
 		return TimestampCastResult::SUCCESS;

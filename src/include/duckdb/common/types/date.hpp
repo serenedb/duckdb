@@ -144,6 +144,7 @@ public:
 	DUCKDB_API static string ToString(date_t date);
 	//! Try to convert the string as a give "special" date (e.g, PINF, ...)
 	//! Returns true if it was successful and updates the scan pos.
+	DUCKDB_API static bool IsSpecialText(const char *buf, idx_t len);
 	DUCKDB_API static bool TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const DateSpecial &special);
 	DUCKDB_API static bool TryParseEra(const char *buf, idx_t len, bool &bc);
 	DUCKDB_API static bool TryCutEra(const char *buf, idx_t &len, bool &bc);

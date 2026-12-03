@@ -195,6 +195,17 @@ bool Date::ParseDoubleDigit(const char *buf, idx_t len, idx_t &pos, int32_t &res
 	return false;
 }
 
+bool Date::IsSpecialText(const char *buf, idx_t len) {
+	idx_t pos = 0;
+	while (pos < len && StringUtil::CharacterIsSpace(buf[pos])) {
+		pos++;
+	}
+	if (pos < len && buf[pos] == '-') {
+		pos++;
+	}
+	return pos < len && StringUtil::CharacterIsAlpha(buf[pos]);
+}
+
 bool Date::TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const DateSpecial &s) {
 	auto p = pos;
 	auto special = s.str;
