@@ -40,6 +40,7 @@ public:
 	public:
 		//! Leave the batch and apply the writer's normal post-batch scheduling/backpressure policy.
 		DUCKDB_API void Finish();
+		DUCKDB_API void Abandon();
 
 	private:
 		friend class AsyncFileWriter;

@@ -108,6 +108,15 @@ void AsyncFileWriter::BatchGuard::Finish() {
 	}
 }
 
+void AsyncFileWriter::BatchGuard::Abandon() {
+	if (!writer) {
+		return;
+	}
+	auto &writer_ref = *writer;
+	writer = nullptr;
+	writer_ref.LeaveBatch();
+}
+
 idx_t AsyncFileWriter::GetFileSize() {
 	return GetTotalWritten();
 }

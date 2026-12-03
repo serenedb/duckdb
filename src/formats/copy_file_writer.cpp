@@ -46,10 +46,15 @@ CopyFileWriter::Batch::Batch(CopyFileWriter &writer_p) : writer(writer_p), guard
 	}
 }
 
-CopyFileWriter::Batch::~Batch() = default;
+CopyFileWriter::Batch::~Batch() {
+	if (file_batch) {
+		file_batch->Abandon();
+	}
+}
 
 void CopyFileWriter::Batch::Fail() {
 	writer.error = std::current_exception();
+	file_batch->Abandon();
 	file_batch.reset();
 	std::rethrow_exception(writer.error);
 }
