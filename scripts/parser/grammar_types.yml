@@ -187,6 +187,7 @@ SetStatement:
     - SetSessionCharacteristics
     - SetRole
     - SetSessionAuthorization
+    - SetScopedSessionAuthorization
 
 QueryNode:
   type: "unique_ptr<QueryNode>"

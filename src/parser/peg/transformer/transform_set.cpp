@@ -224,10 +224,16 @@ unique_ptr<SetStatement> PEGTransformerFactory::TransformSetRole(PEGTransformer 
 unique_ptr<SetStatement>
 PEGTransformerFactory::TransformSetSessionAuthorization(PEGTransformer &transformer,
                                                         unique_ptr<ParsedExpression> role_spec) {
+	return TransformSetScopedSessionAuthorization(transformer, SetScope::AUTOMATIC, std::move(role_spec));
+}
+
+unique_ptr<SetStatement>
+PEGTransformerFactory::TransformSetScopedSessionAuthorization(PEGTransformer &transformer, const SetScope &role_scope,
+                                                              unique_ptr<ParsedExpression> role_spec) {
 	if (role_spec->GetExpressionClass() == ExpressionClass::DEFAULT) {
-		return make_uniq<ResetVariableStatement>("session_authorization", SetScope::AUTOMATIC);
+		return make_uniq<ResetVariableStatement>("session_authorization", role_scope);
 	}
-	return make_uniq<SetVariableStatement>("session_authorization", std::move(role_spec), SetScope::AUTOMATIC);
+	return make_uniq<SetVariableStatement>("session_authorization", std::move(role_spec), role_scope);
 }
 
 // SetVariable <- VariableScope Identifier
