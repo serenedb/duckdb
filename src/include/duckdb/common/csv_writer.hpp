@@ -31,7 +31,7 @@ struct CSVWriterOptions {
 
 	//! The newline string to write
 	string newline = "\n";
-	CsvSpecials specials;
+	ByteSet specials;
 	//! How to write newlines
 	CSVNewLineMode newline_writing_mode = CSVNewLineMode::WRITE_BEFORE;
 
