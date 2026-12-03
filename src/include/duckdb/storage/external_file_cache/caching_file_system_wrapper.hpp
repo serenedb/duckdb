@@ -21,6 +21,8 @@ namespace duckdb {
 class DatabaseInstance;
 class CachingFileSystemWrapper;
 struct CachingFileHandle;
+class RemoteRowSource;
+class RowSourceCursor;
 
 //! CachingFileHandleWrapper wraps CachingFileHandle to conform to FileHandle API.
 class CachingFileHandleWrapper : public FileHandle {
@@ -40,6 +42,8 @@ private:
 	shared_ptr<CachingFileSystemWrapper> caching_file_system;
 
 	unique_ptr<CachingFileHandle> caching_handle;
+	unique_ptr<RemoteRowSource> ahead_source;
+	unique_ptr<RowSourceCursor> ahead;
 };
 
 //! [CachingFileSystemWrapper] is an adapter class, which wraps [CachingFileSystem] to conform to FileSystem API.
@@ -56,6 +60,8 @@ public:
 	DUCKDB_API ~CachingFileSystemWrapper() override;
 
 	DUCKDB_API std::string GetName() const override;
+
+	DUCKDB_API static optional_ptr<CachingFileHandle> CachingHandle(FileHandle &handle);
 
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags,
 	                                           optional_ptr<FileOpener> opener = nullptr) override;

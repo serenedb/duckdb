@@ -86,7 +86,9 @@ void FileIPCStreamFactory::InitReader() {
 }
 
 unique_ptr<IPCFileStreamReader> FileIPCStreamFactory::OpenReader() const {
-	unique_ptr<FileHandle> handle = fs.OpenFile(file, FileOpenFlags::FILE_FLAGS_READ);
+	FileOpenFlags flags = FileOpenFlags::FILE_FLAGS_READ;
+	flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+	unique_ptr<FileHandle> handle = fs.OpenFile(file, flags);
 	return make_uniq<IPCFileStreamReader>(fs, std::move(handle), allocator, &scheduler, rows, host);
 }
 
