@@ -1,4 +1,5 @@
 #include "json_direct.hpp"
+#include "json_scalar.hpp"
 
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
@@ -19,100 +20,69 @@ namespace duckdb {
 
 namespace {
 
-template <class T>
-bool DirectNumber(simdjson::ondemand::value &value, simdjson::ondemand::json_type type, bool strict, T &result,
-                  bool &cast) {
+bool DirectScalar(simdjson::ondemand::value &value, simdjson::ondemand::json_type type, bool raw_numbers,
+                  JsonScalar &scalar) {
 	namespace ondemand = simdjson::ondemand;
 	switch (type) {
-	case ondemand::json_type::boolean: {
-		bool boolean;
-		if (value.get_bool().get(boolean)) {
-			return false;
-		}
-		cast = TryCast::Operation<bool, T>(boolean, result, strict);
-		return true;
-	}
+	case ondemand::json_type::boolean:
+		scalar.kind = JsonScalar::Kind::BOOLEAN;
+		return !value.get_bool().get(scalar.boolean);
 	case ondemand::json_type::number: {
+		if (raw_numbers) {
+			scalar.kind = JsonScalar::Kind::TEXT;
+			scalar.text = TrimJSONToken(value.raw_json_token());
+			return true;
+		}
 		ondemand::number number;
 		if (value.get_number().get(number)) {
 			return false;
 		}
 		switch (number.get_number_type()) {
 		case ondemand::number_type::signed_integer:
-			cast = TryCast::Operation<int64_t, T>(number.get_int64(), result, strict);
+			scalar.kind = JsonScalar::Kind::SIGNED;
+			scalar.signed_integer = number.get_int64();
 			return true;
 		case ondemand::number_type::unsigned_integer:
-			cast = TryCast::Operation<uint64_t, T>(number.get_uint64(), result, strict);
+			scalar.kind = JsonScalar::Kind::UNSIGNED;
+			scalar.unsigned_integer = number.get_uint64();
 			return true;
 		case ondemand::number_type::floating_point_number:
-			cast = TryCast::Operation<double, T>(number.get_double(), result, strict);
+			scalar.kind = JsonScalar::Kind::DOUBLE;
+			scalar.real = number.get_double();
 			return true;
 		default:
 			return false;
 		}
 	}
-	case ondemand::json_type::string: {
-		std::string_view text;
-		if (value.get_string().get(text)) {
-			return false;
-		}
-		if constexpr (std::is_arithmetic<T>::value && !std::is_same<T, bool>::value) {
-			cast = TextParse::WithDuckDBForm(strict, [&](auto form) {
-				return TextParse::Number<decltype(form)>(text.data(), text.size(), text.data() + text.size(), '.',
-				                                         result)
-				    .Ok();
-			});
-		} else {
-			cast = TryCast::Operation<string_t, T>(string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size())),
-			                                       result, strict);
-		}
-		return true;
-	}
+	case ondemand::json_type::string:
+		scalar.kind = JsonScalar::Kind::TEXT;
+		return !value.get_string().get(scalar.text);
 	default:
-		cast = false;
+		scalar.kind = JsonScalar::Kind::OTHER;
 		return true;
 	}
 }
 
 template <class T>
-bool DecimalText(std::string_view text, CastParameters &parameters, uint8_t width, uint8_t scale, T &result) {
-	if (TextParse::Decimal(text.data(), text.size(), text.data() + text.size(), '.', width, scale, result).Ok()) {
-		return true;
+bool DirectNumber(simdjson::ondemand::value &value, simdjson::ondemand::json_type type, bool strict, T &result,
+                  bool &cast) {
+	JsonScalar scalar;
+	if (!DirectScalar(value, type, false, scalar)) {
+		return false;
 	}
-	HandleCastError::AssignStringToDecimalError(string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size())), width,
-	                                            scale, '.', parameters);
-	return false;
+	cast = JsonScalarNumber(scalar, strict, result);
+	return true;
 }
 
 template <class T>
 bool DirectDecimal(simdjson::ondemand::value &value, simdjson::ondemand::json_type type, CastParameters &parameters,
                    uint8_t width, uint8_t scale, T &result, bool &cast) {
-	namespace ondemand = simdjson::ondemand;
-	switch (type) {
-	case ondemand::json_type::boolean: {
-		bool boolean;
-		if (value.get_bool().get(boolean)) {
-			return false;
-		}
-		cast = TryCastToDecimal::Operation<bool, T>(boolean, result, parameters, width, scale);
-		return true;
+	JsonScalar scalar;
+	if (!DirectScalar(value, type, true, scalar)) {
+		return false;
 	}
-	case ondemand::json_type::number: {
-		cast = DecimalText(TrimJSONToken(value.raw_json_token()), parameters, width, scale, result);
-		return true;
-	}
-	case ondemand::json_type::string: {
-		std::string_view text;
-		if (value.get_string().get(text)) {
-			return false;
-		}
-		cast = DecimalText(text, parameters, width, scale, result);
-		return true;
-	}
-	default:
-		cast = false;
-		return true;
-	}
+	cast = JsonScalarDecimal(scalar, parameters, width, scale, result);
+	return true;
 }
 
 void InvalidateRows(ValidityMask &validity, idx_t from, idx_t capacity) {

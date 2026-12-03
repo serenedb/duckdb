@@ -6,6 +6,7 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "json_transform.hpp"
+#include "json_scalar.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -133,67 +134,50 @@ static inline bool IsNull(const JSONNode *val) {
 	return !val || val->type == JSONValueType::JSON_NULL;
 }
 
-template <class T, class OP = TryCast>
-static inline bool GetValueNumerical(const JSONNode &val, T &result, JSONTransformOptions &options) {
+static inline JsonScalar NodeScalar(const JSONNode &val) {
 	D_ASSERT(val.type != JSONValueType::JSON_NULL);
-	bool success;
+	JsonScalar scalar;
 	switch (val.type) {
 	case JSONValueType::STRING:
 	case JSONValueType::RAW:
-		success = OP::template Operation<string_t, T>(GetString(val), result, options.strict_cast);
+		scalar.kind = JsonScalar::Kind::TEXT;
+		scalar.text = std::string_view(val.str, val.size);
 		break;
 	case JSONValueType::ARRAY:
 	case JSONValueType::OBJECT:
-		success = false;
+		scalar.kind = JsonScalar::Kind::OTHER;
 		break;
 	case JSONValueType::BOOLEAN:
-		success = OP::template Operation<bool, T>(val.boolean, result, options.strict_cast);
+		scalar.kind = JsonScalar::Kind::BOOLEAN;
+		scalar.boolean = val.boolean;
 		break;
 	case JSONValueType::UNSIGNED_INTEGER:
-		success = OP::template Operation<uint64_t, T>(val.unsigned_integer, result, options.strict_cast);
+		scalar.kind = JsonScalar::Kind::UNSIGNED;
+		scalar.unsigned_integer = val.unsigned_integer;
 		break;
 	case JSONValueType::SIGNED_INTEGER:
-		success = OP::template Operation<int64_t, T>(val.signed_integer, result, options.strict_cast);
+		scalar.kind = JsonScalar::Kind::SIGNED;
+		scalar.signed_integer = val.signed_integer;
 		break;
 	case JSONValueType::DOUBLE:
-		success = OP::template Operation<double, T>(val.real, result, options.strict_cast);
+		scalar.kind = JsonScalar::Kind::DOUBLE;
+		scalar.real = val.real;
 		break;
 	default:
-		throw InternalException("Unknown JSON value type in GetValueNumerical");
+		throw InternalException("Unknown JSON value type");
 	}
-	return success;
+	return scalar;
 }
 
-template <class T, class OP = TryCastToDecimal>
+template <class T>
+static inline bool GetValueNumerical(const JSONNode &val, T &result, JSONTransformOptions &options) {
+	return JsonScalarNumber(NodeScalar(val), options.strict_cast, result);
+}
+
+template <class T>
 static inline bool GetValueDecimal(const JSONNode &val, T &result, uint8_t w, uint8_t s,
                                    JSONTransformOptions &options) {
-	D_ASSERT(val.type != JSONValueType::JSON_NULL);
-	bool success;
-	switch (val.type) {
-	case JSONValueType::STRING:
-	case JSONValueType::RAW:
-		success = OP::template Operation<string_t, T>(GetString(val), result, options.parameters, w, s);
-		break;
-	case JSONValueType::ARRAY:
-	case JSONValueType::OBJECT:
-		success = false;
-		break;
-	case JSONValueType::BOOLEAN:
-		success = OP::template Operation<bool, T>(val.boolean, result, options.parameters, w, s);
-		break;
-	case JSONValueType::UNSIGNED_INTEGER:
-		success = OP::template Operation<uint64_t, T>(val.unsigned_integer, result, options.parameters, w, s);
-		break;
-	case JSONValueType::SIGNED_INTEGER:
-		success = OP::template Operation<int64_t, T>(val.signed_integer, result, options.parameters, w, s);
-		break;
-	case JSONValueType::DOUBLE:
-		success = OP::template Operation<double, T>(val.real, result, options.parameters, w, s);
-		break;
-	default:
-		throw InternalException("Unknown JSON value type in GetValueDecimal");
-	}
-	return success;
+	return JsonScalarDecimal(NodeScalar(val), options.parameters, w, s, result);
 }
 
 static inline bool GetValueString(const JSONNode &val, JSONTransformScratch &scratch, string_t &result,
