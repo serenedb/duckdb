@@ -9,6 +9,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 
 #include "duckdb/common/types/null_value.hpp"
@@ -102,47 +103,6 @@ void HandleCastError::AssignError(const string &error_message, string *error_mes
 
 namespace {
 
-struct DecimalSyntaxOperation {
-	template <class T, bool NEGATIVE>
-	static bool HandleDigit(T &state, uint8_t digit) {
-		return true;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool HandleHexDigit(T &state, uint8_t digit) {
-		return false;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool HandleBinaryDigit(T &state, uint8_t digit) {
-		return false;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool HandleExponent(T &state, int32_t exponent) {
-		return true;
-	}
-
-	template <class T, bool NEGATIVE, bool ALLOW_EXPONENT>
-	static bool HandleDecimal(T &state, uint8_t digit) {
-		return true;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool Finalize(T &state) {
-		return true;
-	}
-};
-
-struct DecimalSyntaxData {};
-
-template <char decimal_separator>
-bool IsDecimalSyntax(string_t input) {
-	DecimalSyntaxData syntax;
-	return TryIntegerCast<DecimalSyntaxData, true, true, DecimalSyntaxOperation, false, decimal_separator>(
-	    input.GetData(), input.GetSize(), syntax, false);
-}
-
 std::string_view StringToDecimalErrorSubtype(string_t input, char decimal_separator) {
 	std::string_view text(input.GetData(), input.GetSize());
 	while (!text.empty() && StringUtil::CharacterIsSpace(text.front())) {
@@ -160,7 +120,7 @@ std::string_view StringToDecimalErrorSubtype(string_t input, char decimal_separa
 	if (StringUtil::CIEquals(text, "infinity") || StringUtil::CIEquals(text, "inf")) {
 		return HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE;
 	}
-	if (decimal_separator == ',' ? IsDecimalSyntax<','>(input) : IsDecimalSyntax<'.'>(input)) {
+	if (TextParse::DecimalSyntax(input.GetData(), input.GetSize(), decimal_separator)) {
 		return HandleCastError::NUMERIC_VALUE_OUT_OF_RANGE;
 	}
 	return std::string_view();

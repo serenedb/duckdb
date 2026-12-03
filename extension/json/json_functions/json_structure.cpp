@@ -388,7 +388,7 @@ static bool StringsParse(const LogicalType &type, Vector &string_vector, Vector 
 			continue;
 		}
 		const auto &value = strings[i];
-		const ValueParseContext context {&NO_FORMAT, &NO_FORMAT, value.GetData() + value.GetSize(), '.', true};
+		const ValueParseContext context {&NO_FORMAT, &NO_FORMAT, value.GetData() + value.GetSize(), '.'};
 		if (!ValueParses(type, value.GetData(), value.GetSize(), context)) {
 			return false;
 		}

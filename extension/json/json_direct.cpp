@@ -5,6 +5,7 @@
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swar.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
@@ -55,14 +56,32 @@ bool DirectNumber(simdjson::ondemand::value &value, simdjson::ondemand::json_typ
 		if (value.get_string().get(text)) {
 			return false;
 		}
-		cast = TryCast::Operation<string_t, T>(string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size())), result,
-		                                       strict);
+		if constexpr (std::is_arithmetic<T>::value && !std::is_same<T, bool>::value) {
+			cast = TextParse::WithDuckDBForm(strict, [&](auto form) {
+				return TextParse::Number<decltype(form)>(text.data(), text.size(), text.data() + text.size(), '.',
+				                                         result)
+				    .Ok();
+			});
+		} else {
+			cast = TryCast::Operation<string_t, T>(string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size())),
+			                                       result, strict);
+		}
 		return true;
 	}
 	default:
 		cast = false;
 		return true;
 	}
+}
+
+template <class T>
+bool DecimalText(std::string_view text, CastParameters &parameters, uint8_t width, uint8_t scale, T &result) {
+	if (TextParse::Decimal(text.data(), text.size(), text.data() + text.size(), '.', width, scale, result).Ok()) {
+		return true;
+	}
+	HandleCastError::AssignStringToDecimalError(string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size())), width,
+	                                            scale, '.', parameters);
+	return false;
 }
 
 template <class T>
@@ -79,9 +98,7 @@ bool DirectDecimal(simdjson::ondemand::value &value, simdjson::ondemand::json_ty
 		return true;
 	}
 	case ondemand::json_type::number: {
-		const auto token = TrimJSONToken(value.raw_json_token());
-		cast = TryCastToDecimal::Operation<string_t, T>(
-		    string_t(token.data(), UnsafeNumericCast<uint32_t>(token.size())), result, parameters, width, scale);
+		cast = DecimalText(TrimJSONToken(value.raw_json_token()), parameters, width, scale, result);
 		return true;
 	}
 	case ondemand::json_type::string: {
@@ -89,8 +106,7 @@ bool DirectDecimal(simdjson::ondemand::value &value, simdjson::ondemand::json_ty
 		if (value.get_string().get(text)) {
 			return false;
 		}
-		cast = TryCastToDecimal::Operation<string_t, T>(string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size())),
-		                                                result, parameters, width, scale);
+		cast = DecimalText(text, parameters, width, scale, result);
 		return true;
 	}
 	default:

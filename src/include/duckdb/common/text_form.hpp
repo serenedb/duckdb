@@ -13,6 +13,7 @@ namespace duckdb {
 struct TextForm {
 	struct Postgres {};
 	struct DuckDB {};
+	struct DuckDBStrict {};
 	struct Json {};
 };
 

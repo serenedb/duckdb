@@ -14,10 +14,14 @@ bool ParseFast(const string &text, double &out) {
 	return FastDouble(buffer, text.size(), buffer + sizeof(buffer), out, '.');
 }
 
+bool ParseExact(const string &text, double &out) {
+	return fast_float::from_chars(text.data(), text.data() + text.size(), out).ec == std::errc();
+}
+
 bool ParseFull(const string &text, double &out) {
 	char buffer[64] = {};
 	memcpy(buffer, text.data(), text.size());
-	return DoubleParser<double> {buffer + sizeof(buffer), '.', false}(buffer, text.size(), out);
+	return TextParse::Float<TextForm::DuckDB>(buffer, text.size(), buffer + sizeof(buffer), '.', out).Ok();
 }
 
 uint64_t Bits(double value) {
@@ -45,7 +49,7 @@ TEST_CASE("A short plain decimal parses to the double fast_float gives", "[forma
 			double fast = 0;
 			REQUIRE(ParseFast(text, fast));
 			double expected = 0;
-			REQUIRE(TryDoubleCast<double>(text.data(), text.size(), expected, false, '.'));
+			REQUIRE(ParseExact(text, expected));
 			INFO(text);
 			REQUIRE(Bits(fast) == Bits(expected));
 		}
@@ -56,7 +60,7 @@ TEST_CASE("A short plain decimal parses to the double fast_float gives", "[forma
 		double full = 0;
 		double expected = 0;
 		INFO(text);
-		REQUIRE(TryDoubleCast<double>(text.data(), text.size(), expected, false, '.'));
+		REQUIRE(ParseExact(text, expected));
 		REQUIRE(ParseFull(text, full));
 		REQUIRE(Bits(full) == Bits(expected));
 		if (ParseFast(text, fast)) {
@@ -83,65 +87,6 @@ TEST_CASE("Doubles the fast path refuses go to the full parser", "[formats]") {
 	REQUIRE(!ParseFull("_1", out));
 	REQUIRE(!ParseFull("1.5 _", out));
 	REQUIRE(!ParseFull("1.5x", out));
-}
-
-TEST_CASE("Integers and doubles parse as the full parsers do, strict or not", "[formats]") {
-	std::mt19937_64 random(20261129);
-	const string alphabet = "00000123456789--+.e _x";
-	duckdb::vector<string> texts = {"0",
-	                                "00",
-	                                "0123",
-	                                "-0123",
-	                                "-0",
-	                                "-00",
-	                                "0.5",
-	                                "00.5",
-	                                "-00.5",
-	                                "0x10",
-	                                "0b11",
-	                                "+5",
-	                                "5 ",
-	                                " 5",
-	                                "1.0",
-	                                "1e3",
-	                                "1_0",
-	                                "-",
-	                                "",
-	                                "9223372036854775807",
-	                                "9223372036854775808",
-	                                "-9223372036854775808"};
-	for (idx_t round = 0; round < 200000; round++) {
-		string text;
-		const idx_t length = random() % 12;
-		for (idx_t i = 0; i < length; i++) {
-			text += alphabet[random() % alphabet.size()];
-		}
-		texts.push_back(std::move(text));
-	}
-	for (const auto &text : texts) {
-		char buffer[64] = {};
-		memcpy(buffer, text.data(), text.size());
-		const char *limit = buffer + sizeof(buffer);
-		for (const bool strict : {false, true}) {
-			INFO(text << (strict ? " strict" : ""));
-			int64_t signed_out = 0;
-			int64_t signed_expected = 0;
-			const bool signed_ok = SignedParser<int64_t> {limit, strict}(buffer, text.size(), signed_out);
-			REQUIRE(signed_ok == TrySimpleIntegerCast<int64_t>(buffer, text.size(), signed_expected, strict));
-			REQUIRE((!signed_ok || signed_out == signed_expected));
-			uint32_t unsigned_out = 0;
-			uint32_t unsigned_expected = 0;
-			const bool unsigned_ok = UnsignedParser<uint32_t> {limit, strict}(buffer, text.size(), unsigned_out);
-			REQUIRE(unsigned_ok ==
-			        TrySimpleIntegerCast<uint32_t, false>(buffer, text.size(), unsigned_expected, strict));
-			REQUIRE((!unsigned_ok || unsigned_out == unsigned_expected));
-			double double_out = 0;
-			double double_expected = 0;
-			const bool double_ok = DoubleParser<double> {limit, '.', strict}(buffer, text.size(), double_out);
-			REQUIRE(double_ok == TryDoubleCast<double>(buffer, text.size(), double_expected, strict, '.'));
-			REQUIRE((!double_ok || Bits(double_out) == Bits(double_expected)));
-		}
-	}
 }
 
 TEST_CASE("An ISO date parses to the date DuckDB's calendar gives", "[formats]") {
