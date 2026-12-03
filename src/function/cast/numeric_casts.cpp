@@ -2,6 +2,7 @@
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/operator/numeric_cast.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/types/bignum.hpp"
@@ -42,6 +43,64 @@ static BoundCastInfo GetNumericCast() {
 	return result;
 }
 
+template <class ARCH, class SRC>
+[[gnu::always_inline]] static inline void IntegerToVarcharLoop(Vector &source, Vector &result, idx_t count) {
+	UnifiedVectorFormat data;
+	source.ToUnifiedFormat(count, data);
+	const auto values = UnifiedVectorFormat::GetData<SRC>(data);
+	const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const idx_t rows = constant ? 1 : count;
+	if (constant) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	} else {
+		result.SetVectorType(VectorType::FLAT_VECTOR);
+	}
+	auto strings = constant ? ConstantVector::GetData<string_t>(result) : FlatVector::GetDataMutable<string_t>(result);
+	auto &validity = constant ? ConstantVector::Validity(result) : FlatVector::ValidityMutable(result);
+	for (idx_t row = 0; row < rows; row++) {
+		const auto idx = data.sel->get_index(row);
+		if (!data.validity.RowIsValid(idx)) {
+			validity.SetInvalid(row);
+			continue;
+		}
+		const SRC value = values[idx];
+		bool negative = false;
+		uint64_t magnitude = static_cast<uint64_t>(value);
+		if constexpr (std::is_signed<SRC>::value) {
+			negative = value < 0;
+			if (negative) {
+				magnitude = 0 - static_cast<uint64_t>(value);
+			}
+		}
+		const uint32_t digits = NumberText::Digits(magnitude);
+		auto target = StringVector::EmptyString(result, digits + negative);
+		char *out = target.GetDataWriteable();
+		*out = '-';
+		ARCH::WriteUnsignedExact(magnitude, digits, out + negative);
+		target.Finalize();
+		strings[row] = target;
+	}
+}
+
+#if defined(__x86_64__)
+template <class SRC>
+DUCKDB_IFMA_TARGET static void IntegerToVarcharIfma(Vector &source, Vector &result, idx_t count) {
+	IntegerToVarcharLoop<NumberText::Ifma, SRC>(source, result, count);
+}
+#endif
+
+template <class SRC>
+static bool IntegerToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &) {
+#if defined(__x86_64__)
+	if (NumberText::HasIfma()) {
+		IntegerToVarcharIfma<SRC>(source, result, count);
+		return true;
+	}
+#endif
+	IntegerToVarcharLoop<NumberText::Portable, SRC>(source, result, count);
+	return true;
+}
+
 template <class SRC>
 static BoundCastInfo InternalNumericCastSwitch(const LogicalType &source, const LogicalType &target) {
 	// now switch on the result type
@@ -75,6 +134,9 @@ static BoundCastInfo InternalNumericCastSwitch(const LogicalType &source, const 
 	case LogicalTypeId::DECIMAL:
 		return BoundCastInfo(&VectorCastHelpers::ToDecimalCast<SRC>);
 	case LogicalTypeId::VARCHAR:
+		if constexpr (std::is_integral<SRC>::value && !std::is_same<SRC, bool>::value) {
+			return BoundCastInfo(&IntegerToVarchar<SRC>);
+		}
 		return BoundCastInfo(&VectorCastHelpers::StringCast<SRC, duckdb::StringCast>);
 	case LogicalTypeId::BIT:
 		return BoundCastInfo(&VectorCastHelpers::StringCast<SRC, duckdb::NumericTryCastToBit>);
