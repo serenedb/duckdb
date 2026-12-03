@@ -662,12 +662,12 @@ string MarkdownCopyFunction::RenderTableSeparator(const WriteMarkdownBindData &b
 	return result;
 }
 
-template <class T>
-static char *WriteInteger(char *out, T value) {
+template <class ARCH, class T>
+[[gnu::always_inline]] static inline char *WriteInteger(char *out, T value) {
 	if constexpr (std::is_signed<T>::value) {
-		return NumberText::WriteSigned(static_cast<int64_t>(value), out);
+		return ARCH::WriteSigned(static_cast<int64_t>(value), out);
 	} else {
-		return NumberText::WriteUnsigned(static_cast<uint64_t>(value), out);
+		return ARCH::WriteUnsigned(static_cast<uint64_t>(value), out);
 	}
 }
 
@@ -681,8 +681,10 @@ static const T &CellValue(const UnifiedVectorFormat &column, idx_t idx) {
 	return UnifiedVectorFormat::GetData<T>(column)[idx];
 }
 
-static char *WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedVectorFormat &column, idx_t idx,
-                       const WriteMarkdownLocalState &lstate, const WriteMarkdownBindData &bind_data) {
+template <class ARCH>
+[[gnu::always_inline]] static inline char *
+WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedVectorFormat &column, idx_t idx,
+          const WriteMarkdownLocalState &lstate, const WriteMarkdownBindData &bind_data) {
 	switch (cell.format) {
 	case MarkdownCellFormat::TEXT: {
 		const auto &text = CellValue<string_t>(column, idx);
@@ -700,21 +702,21 @@ static char *WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedV
 		memcpy(out, "false", 5);
 		return out + 5;
 	case MarkdownCellFormat::INT8:
-		return WriteInteger(out, CellValue<int8_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<int8_t>(column, idx));
 	case MarkdownCellFormat::INT16:
-		return WriteInteger(out, CellValue<int16_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<int16_t>(column, idx));
 	case MarkdownCellFormat::INT32:
-		return WriteInteger(out, CellValue<int32_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<int32_t>(column, idx));
 	case MarkdownCellFormat::INT64:
-		return WriteInteger(out, CellValue<int64_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<int64_t>(column, idx));
 	case MarkdownCellFormat::UINT8:
-		return WriteInteger(out, CellValue<uint8_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<uint8_t>(column, idx));
 	case MarkdownCellFormat::UINT16:
-		return WriteInteger(out, CellValue<uint16_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<uint16_t>(column, idx));
 	case MarkdownCellFormat::UINT32:
-		return WriteInteger(out, CellValue<uint32_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<uint32_t>(column, idx));
 	case MarkdownCellFormat::UINT64:
-		return WriteInteger(out, CellValue<uint64_t>(column, idx));
+		return WriteInteger<ARCH>(out, CellValue<uint64_t>(column, idx));
 	case MarkdownCellFormat::DECIMAL16:
 		return WriteDecimal(out, CellValue<int16_t>(column, idx), cell);
 	case MarkdownCellFormat::DECIMAL32:
@@ -742,6 +744,35 @@ static char *WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedV
 	throw InternalException("Unknown Markdown cell format");
 }
 
+template <class ARCH>
+[[gnu::always_inline]] static inline char *WriteTableRows(char *out, const WriteMarkdownLocalState &lstate,
+                                                          const vector<UnifiedVectorFormat> &columns, idx_t count,
+                                                          const WriteMarkdownBindData &bind_data) {
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		*out++ = '|';
+		for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
+			const auto &column = columns[col_idx];
+			const auto idx = column.sel->get_index(row_idx);
+			*out++ = ' ';
+			out = column.validity.RowIsValid(idx)
+			          ? WriteCell<ARCH>(out, lstate.cell_columns[col_idx], column, idx, lstate, bind_data)
+			          : CopyCell(out, lstate.escaped_null);
+			*out++ = ' ';
+			*out++ = '|';
+		}
+		*out++ = '\n';
+	}
+	return out;
+}
+
+#if defined(__x86_64__)
+DUCKDB_IFMA_TARGET static char *WriteTableRowsIfma(char *out, const WriteMarkdownLocalState &lstate,
+                                                   const vector<UnifiedVectorFormat> &columns, idx_t count,
+                                                   const WriteMarkdownBindData &bind_data) {
+	return WriteTableRows<NumberText::Ifma>(out, lstate, columns, count, bind_data);
+}
+#endif
+
 void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, const vector<UnifiedVectorFormat> &columns,
                                            idx_t count, const WriteMarkdownBindData &bind_data) {
 	idx_t bound = count * (2 + 3 * columns.size()) + NumberText::SLACK;
@@ -761,22 +792,13 @@ void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, cons
 	}
 	const auto old_size = lstate.buffer.size();
 	lstate.buffer.resize_and_overwrite(old_size + bound, [&](char *data, size_t) {
-		auto out = data + old_size;
-		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			*out++ = '|';
-			for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-				const auto &column = columns[col_idx];
-				const auto idx = column.sel->get_index(row_idx);
-				*out++ = ' ';
-				out = column.validity.RowIsValid(idx)
-				          ? WriteCell(out, lstate.cell_columns[col_idx], column, idx, lstate, bind_data)
-				          : CopyCell(out, lstate.escaped_null);
-				*out++ = ' ';
-				*out++ = '|';
-			}
-			*out++ = '\n';
+#if defined(__x86_64__)
+		if (NumberText::HasIfma()) {
+			return static_cast<size_t>(WriteTableRowsIfma(data + old_size, lstate, columns, count, bind_data) - data);
 		}
-		return static_cast<size_t>(out - data);
+#endif
+		return static_cast<size_t>(
+		    WriteTableRows<NumberText::Portable>(data + old_size, lstate, columns, count, bind_data) - data);
 	});
 }
 

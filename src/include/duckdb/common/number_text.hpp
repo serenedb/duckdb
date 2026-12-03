@@ -13,6 +13,7 @@
 #include "duckdb/common/types/uhugeint.hpp"
 
 #include <bit>
+#include <cstring>
 
 #if defined(__x86_64__)
 #include <immintrin.h>
@@ -21,10 +22,7 @@
 
 namespace duckdb {
 
-#if defined(__x86_64__)
-namespace number_text_ifma {
-
-static constexpr uint64_t FRACTION_ONE = uint64_t(1) << 52;
+namespace number_text_digits {
 
 struct DigitCountByLeadingZeros {
 	uint8_t digits[65];
@@ -54,6 +52,15 @@ inline uint32_t DigitCount(uint64_t value) {
 	return DIGIT_COUNT.digits[zeros] + static_cast<uint32_t>(value > DIGIT_COUNT.largest[zeros]);
 }
 
+} // namespace number_text_digits
+
+#if defined(__x86_64__)
+namespace number_text_ifma {
+
+using number_text_digits::DigitCount;
+
+static constexpr uint64_t FRACTION_ONE = uint64_t(1) << 52;
+
 DUCKDB_IFMA_TARGET inline __m512i EightDigits(uint64_t value) {
 	const __m512i scale = _mm512_setr_epi64(FRACTION_ONE / 100000000, FRACTION_ONE / 10000000, FRACTION_ONE / 1000000,
 	                                        FRACTION_ONE / 100000, FRACTION_ONE / 10000, FRACTION_ONE / 1000,
@@ -69,7 +76,8 @@ DUCKDB_IFMA_TARGET inline __m128i SixteenDigits(uint64_t value) {
 
 DUCKDB_IFMA_TARGET inline char *StoreUpToEight(char *out, uint64_t value) {
 	const uint32_t count = DigitCount(value);
-	_mm512_mask_cvtepi64_storeu_epi8(out + count - 8, static_cast<__mmask8>(0xFF00u >> count), EightDigits(value));
+	_mm_mask_storeu_epi8(out + count - 8, static_cast<__mmask16>((0xFF00u >> count) & 0xFFu),
+	                     _mm512_cvtepi64_epi8(EightDigits(value)));
 	return out + count;
 }
 
@@ -83,6 +91,10 @@ struct ShortestDecimal {
 
 struct NumberText {
 	static constexpr idx_t SLACK = 64;
+	static constexpr char TWO_DIGITS[] =
+	    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+	    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+	    "8081828384858687888990919293949596979899";
 
 	struct Postgres {};
 	struct DuckDB {};
@@ -90,8 +102,28 @@ struct NumberText {
 
 	static bool HasIfma();
 
+	static inline uint32_t Digits(uint64_t value) {
+		return number_text_digits::DigitCount(value);
+	}
+
 	struct Portable {
 		static char *WriteUnsigned(uint64_t value, char *out);
+		static inline char *WriteUnsignedExact(uint64_t value, uint32_t digits, char *out) {
+			char *end = out + digits;
+			char *pos = end;
+			while (value >= 100) {
+				pos -= 2;
+				memcpy(pos, TWO_DIGITS + (value % 100) * 2, 2);
+				value /= 100;
+			}
+			if (value >= 10) {
+				pos -= 2;
+				memcpy(pos, TWO_DIGITS + value * 2, 2);
+			} else {
+				*--pos = static_cast<char>('0' + value);
+			}
+			return end;
+		}
 		static inline char *WriteSigned(int64_t value, char *out) {
 			if (value < 0) {
 				*out++ = '-';
@@ -126,13 +158,13 @@ struct NumberText {
 			}
 			return WriteUnsigned(static_cast<uint64_t>(value), out);
 		}
+		DUCKDB_IFMA_TARGET static inline char *WriteUnsignedExact(uint64_t value, uint32_t, char *out) {
+			return WriteUnsigned(value, out);
+		}
 		static char *WriteUnsignedOutOfLine(uint64_t value, char *out);
 		static char *WriteSignedOutOfLine(int64_t value, char *out);
 	};
 #endif
-
-	static ShortestDecimal Shortest(double value);
-	static ShortestDecimal Shortest(float value);
 
 	static char *WriteUnsigned(uint64_t value, char *out);
 	static char *WriteSigned(int64_t value, char *out);
