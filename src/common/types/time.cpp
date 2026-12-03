@@ -55,7 +55,7 @@ static bool TrySkipZoneName(const char *buf, idx_t len, idx_t &pos) {
 	return OnlySpaceRemains(buf, len, pos);
 }
 
-static idx_t TimeFieldsEnd(const char *buf, idx_t len) {
+idx_t Time::FieldsEnd(const char *buf, idx_t len) {
 	idx_t end = 0;
 	while (end < len && StringUtil::CharacterIsSpace(buf[end])) {
 		end++;
@@ -217,7 +217,7 @@ bool Time::TryConvertInterval(const char *buf, idx_t len, idx_t &pos, dtime_t &r
 
 bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
                           optional_ptr<int32_t> nanos) {
-	if (!Time::TryConvertInternal(buf, strict ? len : TimeFieldsEnd(buf, len), pos, result, strict, nanos)) {
+	if (!Time::TryConvertInternal(buf, strict ? len : FieldsEnd(buf, len), pos, result, strict, nanos)) {
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
 			timestamp_t timestamp;
@@ -250,7 +250,7 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
                             optional_ptr<int32_t> nanos) {
 	dtime_t time_part;
 	has_offset = false;
-	if (!Time::TryConvertInternal(buf, TimeFieldsEnd(buf, len), pos, time_part, false, nanos)) {
+	if (!Time::TryConvertInternal(buf, FieldsEnd(buf, len), pos, time_part, false, nanos)) {
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
 			timestamp_t local;
