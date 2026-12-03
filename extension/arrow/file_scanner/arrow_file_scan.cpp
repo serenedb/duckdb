@@ -239,7 +239,17 @@ bool ArrowFile::Claim(ArrowFileLocalState &lstate) {
 	if (StreamClaims()) {
 		lock_guard<mutex> guard(claim_lock);
 		auto &reader = static_cast<IPCFileStreamReader &>(*factory->reader);
-		if (stream_done || !reader.ReadMessages(kMinClaimBodyBytes, lstate.stream_messages)) {
+		if (stream_done) {
+			return false;
+		}
+		bool read = false;
+		try {
+			read = reader.ReadMessages(kMinClaimBodyBytes, lstate.stream_messages);
+		} catch (...) {
+			stream_done = true;
+			throw;
+		}
+		if (!read) {
 			stream_done = true;
 			return false;
 		}
