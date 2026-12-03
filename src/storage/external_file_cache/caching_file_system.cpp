@@ -194,11 +194,17 @@ void CachingFileHandle::MapLocalFile() {
 	if (!client || CacheAllowed() || !OnDiskFile()) {
 		return;
 	}
-	mapping = shared_ptr<MemoryMappedFile>(MapForReading(*client, path.path, true, GetFileSize(), 0));
+	auto mapping = MapForReading(*client, path.path, true, GetFileSize(), 0);
+	if (mapping) {
+		rows = make_shared_ptr<MappedRowSource>(shared_ptr<MemoryMappedFile>(std::move(mapping)), *client, nullptr);
+	}
 }
 
 FileBufferHandleGroup CachingFileHandle::ReadMapped(idx_t nr_bytes, idx_t location) {
-	const auto data = mapping->ReadInPlace(*GetFileHandle(), context, location, nr_bytes);
+	const auto &mapping = rows->Mapping();
+	const auto data = mapping->GetData(location, nr_bytes);
+	rows->Want(location, location + nr_bytes);
+	GetFileHandle()->ReadInPlace(context, nr_bytes, location);
 	vector<FilePin> pins;
 	pins.emplace_back(make_shared_ptr<MappedRange>(mapping, location, location + nr_bytes), data, nr_bytes);
 	return FileBufferHandleGroup(std::move(pins));
@@ -208,7 +214,7 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 	if (nr_bytes == 0) {
 		return FileBufferHandleGroup();
 	}
-	if (mapping && nr_bytes >= MAPPED_READ_MIN_BYTES) {
+	if (rows && nr_bytes >= MAPPED_READ_MIN_BYTES) {
 		return ReadMapped(nr_bytes, location);
 	}
 	auto file = GetInputFile();

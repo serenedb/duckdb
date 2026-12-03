@@ -27,6 +27,7 @@ namespace duckdb {
 class ClientContext;
 class DatabaseInstance;
 class CachingFileSystem;
+class MappedRowSource;
 
 struct ReadThroughputEstimator {
 	//! Record a timed read.
@@ -119,7 +120,7 @@ private:
 
 	//! Current position (if non-seeking reads)
 	idx_t position;
-	shared_ptr<MemoryMappedFile> mapping;
+	shared_ptr<MappedRowSource> rows;
 
 	annotated_mutex ahead_lock;
 	//! Where the last read in order ended
