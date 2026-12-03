@@ -23,6 +23,7 @@
 #include "json_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "json_functions.hpp"
+#include "duckdb/formats/value_text.hpp"
 #include "json_geojson.hpp"
 
 namespace duckdb {
@@ -422,10 +423,6 @@ static inline char *WriteNull(char *out) {
 	return AppendText(out, "null");
 }
 
-static inline char *WriteBoolean(char *out, bool value) {
-	return value ? AppendText(out, "true") : AppendText(out, "false");
-}
-
 struct JSONTexts {
 	const char *data = nullptr;
 	const idx_t *offsets = nullptr;
@@ -507,103 +504,31 @@ static JSONTexts EncodeNulls(JSONEncodeContext &ctx, idx_t count, ArenaAllocator
 	return texts.Texts();
 }
 
-template <class T, class WRITE>
-[[gnu::always_inline]] static inline JSONTexts EncodeScalars(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                                             ArenaAllocator &text_arena, idx_t max_size,
-                                                             WRITE &&write) {
+static JSONTexts EncodeValueTexts(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
 	UnifiedVectorFormat value_data;
-	value_v.ToUnifiedFormat(value_data);
-	const auto values = UnifiedVectorFormat::GetData<T>(value_data);
-	const auto room = MaxValue<idx_t>(max_size, 4);
-	JSONTextsWriter texts(ctx.arena, text_arena, count, count * room);
+	value_v.ToUnifiedFormat(count, value_data);
+	ValueTextColumn value_text;
+	ValueTextFraming framing;
+	framing.null_text = "null";
+	const auto column = value_text.Bind(TextForm::JSON_TEXT, value_v.GetType(), value_data, framing);
+	auto sizes = reinterpret_cast<uint32_t *>(ctx.arena.AllocateAligned(sizeof(uint32_t) * MaxValue<idx_t>(count, 1)));
+	column.size(column, 0, count, sizes);
+	idx_t total = 0;
 	for (idx_t i = 0; i < count; i++) {
-		const auto idx = value_data.sel->get_index(i);
-		const auto out = texts.Reserve(room);
-		texts.EndRow(i, value_data.validity.RowIsValid(idx) ? write(out, values[idx]) : WriteNull(out));
+		total += sizes[i];
+	}
+	JSONTextsWriter texts(ctx.arena, text_arena, count, total);
+	auto cursors = reinterpret_cast<char **>(ctx.arena.AllocateAligned(sizeof(char *) * MaxValue<idx_t>(count, 1)));
+	char *out = texts.Reserve(total);
+	for (idx_t i = 0; i < count; i++) {
+		cursors[i] = out;
+		out += sizes[i];
+	}
+	column.write(column, 0, count, cursors);
+	for (idx_t i = 0; i < count; i++) {
+		texts.EndRow(i, cursors[i]);
 	}
 	return texts.Texts();
-}
-
-template <class ARCH, class T>
-[[gnu::always_inline]] static inline JSONTexts EncodeIntegersWith(JSONEncodeContext &ctx, const Vector &value_v,
-                                                                  idx_t count, ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK, [](char *out, T value) {
-		if constexpr (std::is_signed<T>::value) {
-			return ARCH::WriteSigned(static_cast<int64_t>(value), out);
-		} else {
-			return ARCH::WriteUnsigned(static_cast<uint64_t>(value), out);
-		}
-	});
-}
-
-template <class T>
-static JSONTexts EncodeIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                ArenaAllocator &text_arena) {
-	UnifiedVectorFormat value_data;
-	value_v.ToUnifiedFormat(value_data);
-	const auto values = UnifiedVectorFormat::GetData<T>(value_data);
-	const auto choice =
-	    NumberText::ChooseIntegers<T>(count, [&](idx_t i) { return values[value_data.sel->get_index(i)]; });
-	return NumberText::WithIntegers<T>(
-	    choice, [&](auto arch) __attribute__((always_inline)) {
-		    return EncodeIntegersWith<decltype(arch), T>(ctx, value_v, count, text_arena);
-	    });
-}
-
-template <class T>
-static JSONTexts EncodeHugeIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                    ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK, [](char *out, const T &value) {
-		if constexpr (std::is_same<T, uhugeint_t>::value) {
-			return NumberText::WriteUnsigned(value, out);
-		} else {
-			return NumberText::WriteSigned(value, out);
-		}
-	});
-}
-
-template <class T>
-static JSONTexts EncodeFloatingPoints(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                      ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(
-	    ctx, value_v, count, text_arena, JSONStringWriter::MAX_DOUBLE_LENGTH, [](char *out, T value) {
-		    return JSONStringWriter::WriteCheckedDouble(out, static_cast<double>(value), JSON_CREATE_FLAGS);
-	    });
-}
-
-template <class T>
-static JSONTexts EncodeDecimals(JSONEncodeContext &ctx, const Vector &value_v, idx_t count, ArenaAllocator &text_arena,
-                                uint8_t width, uint8_t scale) {
-	const int64_t fixed_min = scale > 4 ? NumericHelper::POWERS_OF_TEN[scale - 4] : 0;
-	return EncodeScalars<T>(
-	    ctx, value_v, count, text_arena, JSONStringWriter::MAX_DOUBLE_LENGTH, [&](char *out, T value) {
-		    if (value != 0 && value > -fixed_min && value < fixed_min) {
-			    double real;
-			    CastParameters parameters;
-			    TryCastFromDecimal::Operation<T, double>(value, real, parameters, width, scale);
-			    return JSONStringWriter::WriteCheckedDouble(out, real, JSON_CREATE_FLAGS);
-		    }
-		    const auto size = UnsafeNumericCast<idx_t>(DecimalToString::DecimalLength<T>(value, width, scale));
-		    DecimalToString::FormatDecimal<T>(value, width, scale, out, size);
-		    auto end = out + size;
-		    if (scale == 0) {
-			    return AppendText(end, ".0");
-		    }
-		    while (end[-1] == '0' && end[-2] != '.') {
-			    end--;
-		    }
-		    return end;
-	    });
-}
-
-template <class T>
-static JSONTexts EncodeDecimalTexts(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
-                                    ArenaAllocator &text_arena, uint8_t width, uint8_t scale) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, idx_t(width) + 3, [&](char *out, T value) {
-		const auto size = UnsafeNumericCast<idx_t>(DecimalToString::DecimalLength<T>(value, width, scale));
-		DecimalToString::FormatDecimal<T>(value, width, scale, out, size);
-		return out + size;
-	});
 }
 
 template <class WRITE>
@@ -682,22 +607,10 @@ static JSONTexts EncodeFormatted(JSONEncodeContext &ctx, Vector &value_v, idx_t 
 	return EncodeStrings(ctx, string_vector, count, text_arena);
 }
 
-template <class T, class WRITE>
-static JSONTexts EncodeQuoted(JSONEncodeContext &ctx, const Vector &value_v, idx_t count, ArenaAllocator &text_arena,
-                              idx_t max_size, WRITE &&write) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, max_size + 2, [&](char *out, T value) {
-		*out = '"';
-		out += 1 + write(value, out + 1);
-		*out = '"';
-		return out + 1;
-	});
-}
-
 static JSONTexts EncodeDates(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
 	const auto &options = ctx.options;
 	if (!options.date_format) {
-		return EncodeQuoted<date_t>(ctx, value_v, count, text_arena, DateToStringCast::MAX_LENGTH,
-		                            [](date_t value, char *out) { return DateToStringCast::Write(value, out); });
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
 	return EncodeFormatted(ctx, value_v, count, text_arena, true, [&](Vector &string_vector) {
 		options.date_format.get_mutable()->ConvertDateVector(value_v, string_vector);
@@ -712,9 +625,7 @@ static JSONTexts EncodeTimestamps(JSONEncodeContext &ctx, Vector &value_v, idx_t
 		return EncodeTimestamps(ctx, timestamp_vector, count, text_arena);
 	}
 	if (!options.timestamp_format && value_v.GetType().id() == LogicalTypeId::TIMESTAMP) {
-		return EncodeQuoted<timestamp_t>(
-		    ctx, value_v, count, text_arena, TimestampToStringCast::MAX_LENGTH,
-		    [](timestamp_t value, char *out) { return TimestampToStringCast::Write(value, out); });
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
 	return EncodeFormatted(ctx, value_v, count, text_arena, bool(options.timestamp_format), [&](Vector &string_vector) {
 		options.timestamp_format.get_mutable()->ConvertTimestampVector(value_v, string_vector);
@@ -724,9 +635,7 @@ static JSONTexts EncodeTimestamps(JSONEncodeContext &ctx, Vector &value_v, idx_t
 static JSONTexts EncodeTimestampsNS(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
 	const auto &options = ctx.options;
 	if (!options.timestamp_format) {
-		return EncodeQuoted<timestamp_ns_t>(
-		    ctx, value_v, count, text_arena, TimestampToStringCast::MAX_LENGTH,
-		    [](timestamp_ns_t value, char *out) { return TimestampToStringCast::Write(value, out); });
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
 	return EncodeFormatted(ctx, value_v, count, text_arena, true, [&](Vector &string_vector) {
 		options.timestamp_format.get_mutable()->ConvertTimestampNSVector(value_v, string_vector);
@@ -759,26 +668,6 @@ static JSONTexts EncodeTimestampsTZ(JSONEncodeContext &ctx, Vector &value_v, idx
 		ExpressionExecutor executor(*options.context.get_mutable(), *format_expression);
 		executor.ExecuteExpression(input, string_vector);
 	});
-}
-
-static JSONTexts EncodeDecimalValues(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
-	const auto &type = value_v.GetType();
-	const auto width = DecimalType::GetWidth(type);
-	const auto scale = DecimalType::GetScale(type);
-	if (width > 15) {
-		if (type.InternalType() == PhysicalType::INT64) {
-			return EncodeDecimalTexts<int64_t>(ctx, value_v, count, text_arena, width, scale);
-		}
-		return EncodeDecimalTexts<hugeint_t>(ctx, value_v, count, text_arena, width, scale);
-	}
-	switch (type.InternalType()) {
-	case PhysicalType::INT16:
-		return EncodeDecimals<int16_t>(ctx, value_v, count, text_arena, width, scale);
-	case PhysicalType::INT32:
-		return EncodeDecimals<int32_t>(ctx, value_v, count, text_arena, width, scale);
-	default:
-		return EncodeDecimals<int64_t>(ctx, value_v, count, text_arena, width, scale);
-	}
 }
 
 static std::string_view EncodeKey(JSONEncodeContext &ctx, const string &name, bool first) {
@@ -983,31 +872,24 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	case LogicalTypeId::SQLNULL:
 		return EncodeNulls(ctx, count, text_arena);
 	case LogicalTypeId::BOOLEAN:
-		return EncodeScalars<bool>(ctx, value_v, count, text_arena, 5, WriteBoolean);
 	case LogicalTypeId::TINYINT:
-		return EncodeIntegers<int8_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::SMALLINT:
-		return EncodeIntegers<int16_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::INTEGER:
-		return EncodeIntegers<int32_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::BIGINT:
-		return EncodeIntegers<int64_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::HUGEINT:
-		return EncodeHugeIntegers<hugeint_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UHUGEINT:
-		return EncodeHugeIntegers<uhugeint_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UTINYINT:
-		return EncodeIntegers<uint8_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::USMALLINT:
-		return EncodeIntegers<uint16_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UINTEGER:
-		return EncodeIntegers<uint32_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::UBIGINT:
-		return EncodeIntegers<uint64_t>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::FLOAT:
-		return EncodeFloatingPoints<float>(ctx, value_v, count, text_arena);
 	case LogicalTypeId::DOUBLE:
-		return EncodeFloatingPoints<double>(ctx, value_v, count, text_arena);
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::DECIMAL:
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	case LogicalTypeId::VARCHAR:
 		if (type.IsJSONType()) {
 			return EncodeJSONStrings(ctx, value_v, count, text_arena);
@@ -1036,23 +918,6 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return EncodeTimestampsTZ(ctx, value_v, count, text_arena);
-	case LogicalTypeId::TIME:
-		return EncodeQuoted<dtime_t>(ctx, value_v, count, text_arena, TimeToStringCast::MAX_LENGTH,
-		                             [](dtime_t value, char *out) { return TimeToStringCast::Write(value, out); });
-	case LogicalTypeId::TIME_NS:
-		return EncodeQuoted<dtime_ns_t>(
-		    ctx, value_v, count, text_arena, TimeToStringCast::MAX_LENGTH,
-		    [](dtime_ns_t value, char *out) { return TimeToStringCast::Write(value, out); });
-	case LogicalTypeId::INTERVAL:
-		return EncodeQuoted<interval_t>(
-		    ctx, value_v, count, text_arena, IntervalToStringCast::MAX_LENGTH,
-		    [](interval_t value, char *out) { return IntervalToStringCast::Format(value, out); });
-	case LogicalTypeId::UUID:
-		return EncodeQuoted<hugeint_t>(ctx, value_v, count, text_arena, UUID::STRING_SIZE,
-		                               [](hugeint_t value, char *out) {
-			                               UUID::ToString(value, out);
-			                               return UUID::STRING_SIZE;
-		                               });
 	case LogicalTypeId::BIT:
 	case LogicalTypeId::BLOB:
 	case LogicalTypeId::LEGACY_AGGREGATE_STATE:
@@ -1074,8 +939,6 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 		VectorOperations::DefaultCast(value_v, json_vector, count);
 		return EncodeJSONStrings(ctx, json_vector, count, text_arena);
 	}
-	case LogicalTypeId::DECIMAL:
-		return EncodeDecimalValues(ctx, value_v, count, text_arena);
 	case LogicalTypeId::INVALID:
 	case LogicalTypeId::UNKNOWN:
 	case LogicalTypeId::ANY:
