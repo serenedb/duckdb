@@ -3,6 +3,8 @@
 #include <mutex>
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/json_document.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -379,48 +381,11 @@ static FrontmatterMatch FindFrontmatter(std::string_view s) {
 	return FindFrontmatterDelimited(s, '+');
 }
 
-// JSON-escape a string per RFC 8259 for `encoding='json'` block content: the named short
-// escapes plus \u00XX for any remaining control character (< 0x20). Previously two divergent
-// copies existed — the table-cell path escaped only " \ \n, so a literal tab/CR in a cell
-// produced invalid JSON (issue #21). Single source of truth avoids that.
-static std::string EscapeJSONString(const std::string &s) {
-	static const char *kHex = "0123456789abcdef";
-	std::string out;
-	out.reserve(s.size() + 8);
-	for (unsigned char c : s) {
-		switch (c) {
-		case '"':
-			out += "\\\"";
-			break;
-		case '\\':
-			out += "\\\\";
-			break;
-		case '\n':
-			out += "\\n";
-			break;
-		case '\r':
-			out += "\\r";
-			break;
-		case '\t':
-			out += "\\t";
-			break;
-		case '\b':
-			out += "\\b";
-			break;
-		case '\f':
-			out += "\\f";
-			break;
-		default:
-			if (c < 0x20) {
-				out += "\\u00";
-				out += kHex[(c >> 4) & 0xF];
-				out += kHex[c & 0xF];
-			} else {
-				out += static_cast<char>(c);
-			}
-		}
-	}
-	return out;
+static void AppendJSONString(std::string &out, std::string_view text) {
+	const auto at = out.size();
+	out.resize(at + JSONStringWriter::MaxStringLength(text.size()));
+	const char *end = JSONStringWriter::WriteString(&out[at], text, JSONWriteFlags::ALLOW_INVALID_UNICODE);
+	out.resize(static_cast<size_t>(end - out.data()));
 }
 
 // NOTE: the hand-rolled pipe-table line scanner that used to live here
@@ -1276,6 +1241,24 @@ static std::string GetInlineText(cmark_node *node, int depth = 0) {
 	return result;
 }
 
+static const ByteSet MARKDOWN_SPECIALS("\\`*[]_<#>");
+
+static bool MarkdownEscapesAt(std::string_view text, idx_t i, bool at_line_start) {
+	switch (text[i]) {
+	case '_':
+		return i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])) || i + 1 >= text.size() ||
+		       !std::isalnum(static_cast<unsigned char>(text[i + 1]));
+	case '<':
+		return i + 1 < text.size() &&
+		       (std::isalpha(static_cast<unsigned char>(text[i + 1])) || text[i + 1] == '/' || text[i + 1] == '!');
+	case '#':
+	case '>':
+		return i == 0 ? at_line_start : text[i - 1] == '\n';
+	default:
+		return true;
+	}
+}
+
 // True if `container`'s inline content is a single plain-text run (or empty),
 // in which case `text` holds it and no structured decomposition is needed.
 // Whether a text run holds a character that would be re-parsed as markup.
@@ -1290,38 +1273,28 @@ static std::string GetInlineText(cmark_node *node, int depth = 0) {
 // `content`, which is compact and what most prose is. A run carrying a special
 // goes to an inline child instead, where the writer will escape it correctly.
 // Same information either way; only the representation differs.
-static bool NeedsMarkdownEscape(const std::string &text) {
-	for (size_t i = 0; i < text.size(); i++) {
-		switch (text[i]) {
-		case '\\':
-		case '`':
-		case '*':
-		case '[':
-		case ']':
+bool NeedsMarkdownEscape(std::string_view text) {
+	for (idx_t i = MARKDOWN_SPECIALS.Find(text, 0); i < text.size(); i = MARKDOWN_SPECIALS.Find(text, i + 1)) {
+		if (MarkdownEscapesAt(text, i, true)) {
 			return true;
-		case '_':
-			if (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])) || i + 1 >= text.size() ||
-			    !std::isalnum(static_cast<unsigned char>(text[i + 1]))) {
-				return true;
-			}
-			break;
-		case '<':
-			if (i + 1 < text.size() &&
-			    (std::isalpha(static_cast<unsigned char>(text[i + 1])) || text[i + 1] == '/' || text[i + 1] == '!')) {
-				return true;
-			}
-			break;
-		case '#':
-		case '>':
-			if (i == 0 || text[i - 1] == '\n') {
-				return true;
-			}
-			break;
-		default:
-			break;
 		}
 	}
 	return false;
+}
+
+std::string EscapeMarkdownText(std::string_view content, bool at_line_start) {
+	std::string out;
+	out.resize_and_overwrite(2 * content.size(), [&](char *data, size_t) {
+		const char *end = RewriteSpecials(data, content, MARKDOWN_SPECIALS, [&](char *&cursor, idx_t at) {
+			if (MarkdownEscapesAt(content, at, at_line_start)) {
+				*cursor++ = '\\';
+			}
+			*cursor++ = content[at];
+			return at + 1;
+		});
+		return static_cast<size_t>(end - data);
+	});
+	return out;
 }
 
 // Returns true when the container's text can live in a `content` field rather
@@ -1990,7 +1963,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool struc
 								first_cell = false;
 
 								std::string cell_text = GetInlineText(cell);
-								row_json += "\"" + EscapeJSONString(cell_text) + "\"";
+								AppendJSONString(row_json, cell_text);
 							}
 							cell = cmark_node_next(cell);
 						}

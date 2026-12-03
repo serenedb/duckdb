@@ -32,9 +32,6 @@ static const JSONNode *ReadJson(JSONTreeParser &parser, const string &content) {
 // silently stops matching.
 using Vocab = MdBlockVocabulary;
 
-// Defined below, used by both the inline and the block renderer.
-static string EscapeMarkdownText(const string &content, bool at_line_start);
-
 // Maximum Pandoc inline-nesting depth walked by ExtractPandocTextFromVal. Guards
 // against unbounded recursion (stack overflow) on adversarially nested JSON.
 // Sized so the guard is REACHABLE, which at 1000 it was not. Each frame of
@@ -568,7 +565,7 @@ string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_typ
 		// cost is a backslash on a `#` that begins a mid-paragraph run, which
 		// renders as `#` either way; the alternative is a paragraph that silently
 		// becomes a heading on the next parse.
-		return EscapeMarkdownText(content, true);
+		return markdown_utils::EscapeMarkdownText(content, true);
 	} else if (element_type == Vocab::INLINE_SPACE) {
 		// Word separator
 		return " ";
@@ -639,47 +636,6 @@ string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_typ
 //===--------------------------------------------------------------------===//
 // RenderBlockElementToMarkdown (helper for block elements)
 //===--------------------------------------------------------------------===//
-
-static string EscapeMarkdownText(const string &content, bool at_line_start) {
-	string out;
-	out.reserve(content.size());
-	for (size_t i = 0; i < content.size(); i++) {
-		const char c = content[i];
-		const bool line_start = (i == 0) ? at_line_start : (content[i - 1] == '\n');
-		bool escape = false;
-		switch (c) {
-		case '\\':
-		case '`':
-		case '*':
-		case '[':
-		case ']':
-			escape = true;
-			break;
-		case '_':
-			// Intraword underscores do not open emphasis in CommonMark, so a
-			// snake_case identifier keeps its bytes.
-			escape = (i == 0 || !isalnum(static_cast<unsigned char>(content[i - 1]))) ||
-			         (i + 1 >= content.size() || !isalnum(static_cast<unsigned char>(content[i + 1])));
-			break;
-		case '<':
-			// Only where it could open a tag or an autolink.
-			escape = i + 1 < content.size() && (isalpha(static_cast<unsigned char>(content[i + 1])) ||
-			                                    content[i + 1] == '/' || content[i + 1] == '!');
-			break;
-		case '#':
-		case '>':
-			escape = line_start;
-			break;
-		default:
-			break;
-		}
-		if (escape) {
-			out += '\\';
-		}
-		out += c;
-	}
-	return out;
-}
 
 // Several branches below accept an HTML-flavoured alias beside the canonical
 // vocabulary name -- "em"/"emphasis" for italic, "strong" for bold, "del" for

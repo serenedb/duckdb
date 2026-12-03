@@ -78,7 +78,6 @@ enum class MarkdownCellKind : uint8_t { TEXT, VALUE, RAW_TEXT };
 struct MarkdownTextCell {
 	const UnifiedVectorFormat *data = nullptr;
 	const ByteSet *specials = nullptr;
-	const WriteMarkdownBindData *bind_data = nullptr;
 	std::string_view null_text;
 	bool check = true;
 	vector<uint8_t> escaped;
