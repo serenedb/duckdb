@@ -269,7 +269,7 @@ StdOutLogStorage::StdOutLogStorage(DatabaseInstance &db) : CSVLogStorage(db, fal
 	GetCSVReaderOptions().dialect_options.state_machine_options.delimiter = CSVOption<string>("\t");
 
 	// Create and configure writer
-	auto writer = make_uniq<CSVWriter>(stdout_stream, GetColumnNames(target_table), false);
+	auto writer = make_uniq<CSVWriter>(stdout_stream, GetColumnNames(target_table));
 	SetWriterConfigs(*writer, GetColumnNames(target_table));
 
 	RegisterWriter(target_table, std::move(writer));
@@ -305,7 +305,7 @@ void FileLogStorage::InitializeFile(DatabaseInstance &db, LoggingTargetTable tab
 	auto column_names = GetColumnNames(table);
 
 	// Configure writer
-	auto csv_writer = make_uniq<CSVWriter>(*file_writer, column_names, false);
+	auto csv_writer = make_uniq<CSVWriter>(*file_writer, column_names);
 	SetWriterConfigs(*csv_writer, column_names);
 	bool should_write_header = file_writer->handle->GetFileSize() == 0;
 
@@ -361,9 +361,9 @@ void FileLogStorage::Truncate() {
 		file_writer->Truncate(0);
 		auto &writer = GetWriter(it.first);
 		// Reset writer and header option, then re-initialize
-		writer.Reset(nullptr);
+		writer.Reset();
 		writer.options.dialect_options.header = CSVOption<bool>(true);
-		writer.Initialize(true);
+		writer.Initialize();
 	}
 }
 

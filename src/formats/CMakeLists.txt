@@ -8,6 +8,7 @@ add_library_unity(
   copy_file_writer.cpp
   copy_from.cpp
   copy_options.cpp
+  copy_rows_writer.cpp
   csv_encoder.cpp
   csv_grammar.cpp
   csv_scan.cpp

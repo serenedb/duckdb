@@ -249,7 +249,7 @@ bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, con
 	return null_str.empty();
 }
 
-void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream &out, bool &written_anything,
+void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buffer &out, bool first_without_before,
                     CsvEncodeScratch &scratch) {
 	const idx_t count = input.size();
 	if (count == 0) {
@@ -270,7 +270,7 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream 
 	shape.delimiter = std::string_view(&encoding.delimiter, 1);
 	if (encoding.newline_before) {
 		shape.before = encoding.newline;
-		shape.first_without_before = !written_anything;
+		shape.first_without_before = first_without_before;
 	} else {
 		shape.after = encoding.newline;
 	}
@@ -279,12 +279,14 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream 
 	for (idx_t row = 0; row < count; row++) {
 		total += scratch.rows.RowSize(row);
 	}
-	auto base = char_ptr_cast(out.Alloc(total));
-	scratch.rows.Write(scratch.columns, shape, 0, count, base);
-	written_anything = true;
+	message::Writer writer(out);
+	writer.Write(total, [&](uint8_t *data) {
+		return scratch.rows.Write(scratch.columns, shape, 0, count, char_ptr_cast(data));
+	});
+	writer.Commit(false);
 }
 
-void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, MemoryStream &out) {
+void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, message::Buffer &out) {
 	const CsvClassifier classifier(encoding);
 	string line;
 	for (idx_t i = 0; i < names.size(); i++) {
@@ -298,7 +300,9 @@ void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &name
 		line.resize(offset + size);
 		classifier.Write(&line[offset], name.c_str(), name.size(), quoting);
 	}
-	out.WriteData(const_data_ptr_cast(line.data()), line.size());
+	message::Writer writer(out);
+	writer.Write(line);
+	writer.Commit(false);
 }
 
 } // namespace duckdb

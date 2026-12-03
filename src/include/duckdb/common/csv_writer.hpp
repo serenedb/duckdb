@@ -10,15 +10,11 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
-#include "duckdb/common/serializer/memory_stream.hpp"
-#include "duckdb/common/query_context.hpp"
+#include "duckdb/common/message_buffer.hpp"
+#include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/formats/csv_encoder.hpp"
 
 namespace duckdb {
-class CompressedPiece;
-class CopyFileWriter;
-class MemoryStream;
-class PieceCompressor;
 
 enum class CSVNewLineMode {
 	//! Newlines are written before writing out a new csv line. Ensures we don't write an empty line at the end of
@@ -35,101 +31,40 @@ struct CSVWriterOptions {
 
 	//! The newline string to write
 	string newline = "\n";
-	//! The size of the CSV file (in bytes) that we buffer before we flush it to disk
-	idx_t flush_size = 4096ULL * 8ULL;
 	CsvSpecials specials;
 	//! How to write newlines
 	CSVNewLineMode newline_writing_mode = CSVNewLineMode::WRITE_BEFORE;
-};
 
-struct CSVWriterState {
-	CSVWriterState(ClientContext &context, idx_t flush_size);
-	CSVWriterState(DatabaseInstance &db, idx_t flush_size);
-	CSVWriterState();
-	~CSVWriterState();
-
-	void Reset() {
-		stream->Rewind();
-		written_anything = false;
-	}
-
-	idx_t flush_size;
-	unique_ptr<MemoryStream> stream;
-	bool written_anything = false;
-
-	bool require_manual_flush = false;
-	CsvEncodeScratch scratch;
-	unique_ptr<PieceCompressor> compressor;
-	unique_ptr<CompressedPiece> piece;
+	CsvEncoding Encoding(const CSVReaderOptions &options) const;
 };
 
 class CSVWriter {
 public:
-	//! Create a CSVWriter that writes to a (non-owned) WriteStream
-	CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool shared = true);
-	CSVWriter(CSVReaderOptions &options, CopyFileWriter &copy_file, bool shared = true);
+	CSVWriter(WriteStream &stream, vector<Identifier> name_list);
 	~CSVWriter();
 
-	//! Writes header and prefix if necessary
-	void Initialize(bool force = false);
-
-	//! Writes the raw string directly into the output stream
-	void WriteRawString(const string &data);
-	//! Writes the header directly into the output stream
-	void WriteHeader();
-	//! Write the Raw String, using the local_state
-	void WriteRawString(const string &prefix, CSVWriterState &local_state);
-	//! Write a chunk of VARCHAR vectors to the CSV file (any casts are the responsibility of caller)
-	void WriteChunk(DataChunk &input, CSVWriterState &local_state);
-	//! (Non-shared only) variant of WriteChunk
+	//! Writes the prefix and the header unless HEADER false
+	void Initialize();
+	//! Writes a chunk of VARCHAR vectors (any casts are the responsibility of the caller)
 	void WriteChunk(DataChunk &input);
-
-	//! Flushes all data in the local write state
-	void Flush(CSVWriterState &local_state);
-	void Compress(CSVWriterState &local_state);
-	//! (Non-shared only) variant of Flush
 	void Flush();
 
-	//! Resets the state of the writer
-	void Reset(optional_ptr<CSVWriterState> local_state);
-
-	vector<unique_ptr<Expression>> string_casts;
-
-	bool WrittenAnything() {
-		return written_anything;
+	void Reset() {
+		buffer.Clear();
+		written_anything = false;
 	}
 	void SetWrittenAnything(bool val) {
-		if (shared) {
-			lock_guard<mutex> guard(lock);
-			written_anything = val;
-		} else {
-			written_anything = val;
-		}
+		written_anything = val;
 	}
 
 	CSVReaderOptions options;
 	CSVWriterOptions writer_options;
 
-protected:
-	void FlushInternal(CSVWriterState &local_state);
-	void ResetInternal(optional_ptr<CSVWriterState> local_state);
-
-	//! If we've written any rows yet, allows us to prevent a trailing comma when writing JSON ARRAY
+private:
+	WriteStream &write_stream;
 	bool written_anything = false;
-
-	optional_ptr<CopyFileWriter> copy_file;
-
-	//! The WriteStream to write the CSV data to
-	optional_ptr<WriteStream> write_stream;
-
-	bool should_initialize;
-
-	mutex lock;
-	bool shared;
-
-	unique_ptr<CSVWriterState> global_write_state;
-
-	CsvEncoding Encoding() const;
+	message::Buffer buffer;
+	CsvEncodeScratch scratch;
 };
 
 } // namespace duckdb

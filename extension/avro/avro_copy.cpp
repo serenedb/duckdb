@@ -20,7 +20,7 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
-#include "duckdb/formats/copy_file_writer.hpp"
+#include "duckdb/formats/copy_rows_writer.hpp"
 
 #include <algorithm>
 
@@ -593,11 +593,22 @@ void VerifyRecognizedOptions(const identifier_map_t<vector<Value>> &options, con
 	}
 }
 
-struct WriteAvroBindData : public TableFunctionData {
+struct WriteAvroBindData final : public CopyRowsBindData {
 public:
 	WriteAvroBindData(vector<AvroWriteSchema> columns_p, vector<AvroMetadataEntry> metadata_p, AvroCodec codec_p,
 	                  int level_p)
 	    : columns(std::move(columns_p)), metadata(std::move(metadata_p)), codec(codec_p), level(level_p) {
+		RandomEngine engine;
+		engine.RandomData(data_ptr_cast(sync), AVRO_SYNC_SIZE);
+	}
+
+	unique_ptr<CopyRowsEncoder> MakeEncoder(ClientContext &context) const final;
+	void WriteHeader(ClientContext &, message::Buffer &out) const final {
+		string header;
+		AvroWriteHeader(metadata, sync, header);
+		message::Writer writer(out);
+		writer.Write(header);
+		writer.Commit(false);
 	}
 
 public:
@@ -605,6 +616,7 @@ public:
 	vector<AvroMetadataEntry> metadata;
 	AvroCodec codec;
 	int level;
+	char sync[AVRO_SYNC_SIZE];
 };
 
 int64_t AvroLongValue(int32_t value) {
@@ -1100,18 +1112,16 @@ unique_ptr<AvroColumnEncoder> CreateAvroEncoder(Allocator &allocator, const Avro
 	}
 }
 
-class WriteAvroGlobalState;
-
-class WriteAvroLocalState : public LocalFunctionData {
+class AvroCopyEncoder final : public CopyRowsEncoder {
 public:
-	WriteAvroLocalState(Allocator &allocator, const WriteAvroBindData &bind_data)
-	    : block(allocator), compressor(allocator, bind_data.codec, bind_data.level), blocks(allocator) {
+	AvroCopyEncoder(Allocator &allocator, const WriteAvroBindData &bind_data)
+	    : bind_data(bind_data), block(allocator), compressor(allocator, bind_data.codec, bind_data.level) {
 		for (auto &column : bind_data.columns) {
 			columns.push_back(CreateAvroEncoder(allocator, column));
 		}
 	}
 
-	void Sink(DataChunk &chunk) {
+	void Encode(DataChunk &chunk, message::Buffer &out) final {
 		const auto count = chunk.size();
 		sizes.assign(count, 0);
 		for (idx_t i = 0; i < columns.size(); i++) {
@@ -1130,44 +1140,42 @@ public:
 					break;
 				}
 			}
-			auto out = block.Alloc(total + STRING_COPY_SLACK);
+			auto data = block.Alloc(total + STRING_COPY_SLACK);
 			block.SetPosition(start + total);
 			for (idx_t row = begin; row < end; row++) {
-				cursors[row - begin] = out;
-				out += sizes[row];
-				limits[row - begin] = out;
+				cursors[row - begin] = data;
+				data += sizes[row];
+				limits[row - begin] = data;
 			}
-			limits[end - begin - 1] = out + STRING_COPY_SLACK;
+			limits[end - begin - 1] = data + STRING_COPY_SLACK;
 			for (auto &column : columns) {
 				column->Write(begin, end, cursors.data(), limits.data());
 			}
 			block_rows += end - begin;
 			if (block.GetPosition() >= AVRO_BLOCK_SIZE) {
-				FinishBlock();
+				Finish(out);
 			}
 			begin = end;
 		}
 	}
 
-	void FinishBlock() {
+	void Finish(message::Buffer &out) final {
 		if (!block_rows) {
 			return;
 		}
 		const auto compressed = compressor.Compress(const_char_ptr_cast(block.GetData()), block.GetPosition());
-		auto out = blocks.Alloc(2 * AVRO_MAX_VARINT_SIZE + compressed.size() + AVRO_SYNC_SIZE);
-		out += AvroWriteLong(NumericCast<int64_t>(block_rows), out);
-		out += AvroWriteLong(NumericCast<int64_t>(compressed.size()), out);
-		memcpy(out, compressed.data(), compressed.size());
-		out += compressed.size();
-		const auto sync = NumericCast<idx_t>(out - blocks.GetData());
-		syncs.push_back(sync);
-		blocks.SetPosition(sync + AVRO_SYNC_SIZE);
-		blocks_rows += block_rows;
+		message::Writer writer(out);
+		writer.Write(2 * AVRO_MAX_VARINT_SIZE, [&](uint8_t *data) {
+			auto size = AvroWriteLong(NumericCast<int64_t>(block_rows), data);
+			size += AvroWriteLong(NumericCast<int64_t>(compressed.size()), data + size);
+			return size;
+		});
+		writer.Write(std::string_view(compressed.data(), compressed.size()));
+		writer.Write(std::string_view(bind_data.sync, AVRO_SYNC_SIZE));
+		writer.Commit(false);
 		block.Rewind();
 		block_rows = 0;
 	}
-
-	void Flush(WriteAvroGlobalState &global_state);
 
 private:
 	void ThrowRejected() const {
@@ -1186,6 +1194,7 @@ private:
 	}
 
 private:
+	const WriteAvroBindData &bind_data;
 	vector<unique_ptr<AvroColumnEncoder>> columns;
 	unsafe_vector<idx_t> sizes;
 	unsafe_vector<data_ptr_t> cursors;
@@ -1193,87 +1202,11 @@ private:
 	MemoryStream block;
 	idx_t block_rows = 0;
 	AvroCompressor compressor;
-	MemoryStream blocks;
-	unsafe_vector<idx_t> syncs;
-	idx_t blocks_rows = 0;
-	unique_ptr<PieceCompressor> file_compressor;
 };
 
-class WriteAvroGlobalState : public GlobalFunctionData {
-public:
-	WriteAvroGlobalState(ClientContext &context, const WriteAvroBindData &bind_data, const string &file_path)
-	    : file(context, file_path, FileCompressionType::AUTO_DETECT, string()) {
-		RandomEngine engine;
-		engine.RandomData(data_ptr_cast(sync), AVRO_SYNC_SIZE);
-		string header;
-		AvroWriteHeader(bind_data.metadata, sync, header);
-		file.WriteFrame(const_data_ptr_cast(header.data()), header.size());
-	}
-
-	void Write(const_data_ptr_t data, idx_t size, idx_t rows, unique_ptr<PieceCompressor> &rows_compressor) {
-		file.WriteRows(data, size, rows_compressor);
-		row_count += rows;
-	}
-
-	idx_t FileSize() {
-		return file.FileSize();
-	}
-
-	void Finalize() {
-		const auto size = file.Close();
-		if (written_stats) {
-			written_stats->file_size_bytes = size;
-			written_stats->row_count = row_count;
-		}
-	}
-
-	unique_ptr<WriteAvroLocalState> GetLocalState(ClientContext &context, const WriteAvroBindData &bind_data) {
-		{
-			lock_guard<mutex> guard(local_states_lock);
-			if (!local_states.empty()) {
-				auto result = std::move(local_states.back());
-				local_states.pop_back();
-				return result;
-			}
-		}
-		return make_uniq<WriteAvroLocalState>(Allocator::Get(context), bind_data);
-	}
-
-	void StoreLocalState(unique_ptr<WriteAvroLocalState> local_state) {
-		lock_guard<mutex> guard(local_states_lock);
-		local_states.push_back(std::move(local_state));
-	}
-
-public:
-	char sync[AVRO_SYNC_SIZE];
-	optional_ptr<CopyFunctionFileStatistics> written_stats;
-
-private:
-	CopyFileWriter file;
-	atomic<idx_t> row_count {0};
-	mutex local_states_lock;
-	vector<unique_ptr<WriteAvroLocalState>> local_states;
-};
-
-void WriteAvroLocalState::Flush(WriteAvroGlobalState &global_state) {
-	if (syncs.empty()) {
-		return;
-	}
-	for (auto offset : syncs) {
-		memcpy(blocks.GetData() + offset, global_state.sync, AVRO_SYNC_SIZE);
-	}
-	global_state.Write(blocks.GetData(), blocks.GetPosition(), blocks_rows, file_compressor);
-	blocks.Rewind();
-	syncs.clear();
-	blocks_rows = 0;
+unique_ptr<CopyRowsEncoder> WriteAvroBindData::MakeEncoder(ClientContext &context) const {
+	return make_uniq<AvroCopyEncoder>(Allocator::Get(context), *this);
 }
-
-struct WriteAvroBatchData : public PreparedBatchData {
-	explicit WriteAvroBatchData(unique_ptr<WriteAvroLocalState> local_state_p) : local_state(std::move(local_state_p)) {
-	}
-
-	unique_ptr<WriteAvroLocalState> local_state;
-};
 
 unique_ptr<FunctionData> WriteAvroBind(ClientContext &context, CopyFunctionBindInput &input,
                                        const vector<Identifier> &names, const vector<LogicalType> &sql_types) {
@@ -1302,62 +1235,6 @@ unique_ptr<FunctionData> WriteAvroBind(ClientContext &context, CopyFunctionBindI
 	return make_uniq<WriteAvroBindData>(std::move(root.children), std::move(metadata), codec, level);
 }
 
-unique_ptr<GlobalFunctionData> WriteAvroInitializeGlobal(ClientContext &context, FunctionData &bind_data,
-                                                         const string &file_path) {
-	return make_uniq<WriteAvroGlobalState>(context, bind_data.Cast<WriteAvroBindData>(), file_path);
-}
-
-unique_ptr<LocalFunctionData> WriteAvroInitializeLocal(ExecutionContext &context, FunctionData &bind_data) {
-	return make_uniq<WriteAvroLocalState>(Allocator::Get(context.client), bind_data.Cast<WriteAvroBindData>());
-}
-
-void WriteAvroGetWrittenStatistics(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                                   CopyFunctionFileStatistics &statistics) {
-	gstate.Cast<WriteAvroGlobalState>().written_stats = &statistics;
-}
-
-void WriteAvroSink(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                   LocalFunctionData &lstate, DataChunk &input) {
-	auto &local_state = lstate.Cast<WriteAvroLocalState>();
-	local_state.Sink(input);
-	local_state.Flush(gstate.Cast<WriteAvroGlobalState>());
-}
-
-void WriteAvroCombine(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                      LocalFunctionData &lstate) {
-	auto &local_state = lstate.Cast<WriteAvroLocalState>();
-	local_state.FinishBlock();
-	local_state.Flush(gstate.Cast<WriteAvroGlobalState>());
-}
-
-void WriteAvroFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate) {
-	gstate.Cast<WriteAvroGlobalState>().Finalize();
-}
-
-unique_ptr<PreparedBatchData> WriteAvroPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                    GlobalFunctionData &gstate,
-                                                    unique_ptr<ColumnDataCollection> collection) {
-	auto &global_state = gstate.Cast<WriteAvroGlobalState>();
-	auto local_state = global_state.GetLocalState(context, bind_data.Cast<WriteAvroBindData>());
-	for (auto &chunk : collection->Chunks()) {
-		local_state->Sink(chunk);
-	}
-	local_state->FinishBlock();
-	return make_uniq<WriteAvroBatchData>(std::move(local_state));
-}
-
-void WriteAvroFlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                         PreparedBatchData &batch) {
-	auto &avro_batch = batch.Cast<WriteAvroBatchData>();
-	auto &global_state = gstate.Cast<WriteAvroGlobalState>();
-	avro_batch.local_state->Flush(global_state);
-	global_state.StoreLocalState(std::move(avro_batch.local_state));
-}
-
-idx_t WriteAvroFileSizeBytes(GlobalFunctionData &gstate) {
-	return gstate.Cast<WriteAvroGlobalState>().FileSize();
-}
-
 unique_ptr<FunctionData> ReadAvroCopyBind(ClientContext &context, CopyFromFunctionBindInput &input,
                                           vector<Identifier> &expected_names, vector<LogicalType> &expected_types) {
 	auto info = input.info.Copy();
@@ -1380,17 +1257,7 @@ CopyFunction AvroCopyFunction::Create() {
 	function.copy_from_function = *ReadAvro::GetFunctionSet().functions[0];
 
 	function.copy_to_bind = WriteAvroBind;
-	function.copy_to_initialize_local = WriteAvroInitializeLocal;
-	function.copy_to_initialize_global = WriteAvroInitializeGlobal;
-	function.copy_to_get_written_statistics = WriteAvroGetWrittenStatistics;
-	function.copy_to_sink = WriteAvroSink;
-	function.copy_to_combine = WriteAvroCombine;
-	function.copy_to_finalize = WriteAvroFinalize;
-	function.execution_mode = CopyFunction::ParallelUnlessOrdered;
-	function.prepare_batch = WriteAvroPrepareBatch;
-	function.flush_batch = WriteAvroFlushBatch;
-	function.file_size_bytes = WriteAvroFileSizeBytes;
-	function.parallel_sink = true;
+	SetCopyRowsCallbacks(function);
 	return function;
 }
 

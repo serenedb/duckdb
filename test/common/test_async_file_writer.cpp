@@ -1,7 +1,6 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/compressed_file_system.hpp"
-#include "duckdb/common/csv_writer.hpp"
 #include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -1148,7 +1147,7 @@ TEST_CASE("AsyncFileWriter requires a client context", "[async_file_writer]") {
 	REQUIRE(!fs.FileExists(path));
 }
 
-TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_file_writer][csv_writer]") {
+TEST_CASE("CopyFileWriter applies backpressure on row writes", "[async_file_writer][copy_file_writer]") {
 	DuckDB db(nullptr);
 	auto con = make_uniq<Connection>(db);
 	REQUIRE_NO_FAIL(con->Query("SET threads=1"));
@@ -1158,19 +1157,11 @@ TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_f
 	REQUIRE(async_thread_blocker.WaitForStarted());
 
 	BlockingWriteFileSystem fs(FileWriteMode::POSITIONAL, false);
-	auto path = TestCreatePath("csv_writer_async_backpressure.tmp");
+	auto path = TestCreatePath("copy_file_writer_async_backpressure.tmp");
 	fs.TryRemoveFile(path);
 
 	CopyFileWriter copy_file(*con->context, fs, path, FileCompressionType::UNCOMPRESSED, "\n");
-	CSVReaderOptions options;
-	options.force_quote.push_back(false);
-	CSVWriter writer(options, copy_file);
-	CSVWriterState local_state(*con->context, writer.writer_options.flush_size);
-	string data(writer.writer_options.flush_size, 'x');
-	DataChunk input;
-	input.Initialize(Allocator::Get(*con->context), {LogicalType::VARCHAR});
-	input.SetChildCardinality(1);
-	input.data[0].SetValue(0, Value(data));
+	string data(32768, 'x');
 	auto &scheduler = TaskScheduler::GetScheduler(*con->context);
 	const auto regular_threads = MaxValue<idx_t>(NumericCast<idx_t>(scheduler.NumberOfThreads()), 1);
 	const auto max_pending_bytes = ManagedAsyncMemoryConfig::MAX_PENDING_BYTES_PER_THREAD * regular_threads;
@@ -1181,7 +1172,7 @@ TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_f
 	std::thread write_thread([&]() {
 		try {
 			for (idx_t write_idx = 0; write_idx < write_count; write_idx++) {
-				writer.WriteChunk(input, local_state);
+				copy_file.WriteRows(const_data_ptr_cast(data.data()), data.size());
 			}
 		} catch (...) {
 			write_error = std::current_exception();
