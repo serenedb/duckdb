@@ -18,6 +18,11 @@
 #include "json_transform.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/formats/copy_encoding.hpp"
+#include "duckdb/formats/copy_file_writer.hpp"
+#include "duckdb/formats/copy_options.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 
 namespace duckdb {
 
@@ -98,49 +103,6 @@ static unique_ptr<ParsedExpression> JSONCopyPartitionColumnExpression(const stri
 	}
 	result->SetAlias(Identifier(partition_column));
 	return result;
-}
-
-static unique_ptr<Expression> JSONCopyBoundFormatConstant(const string &format) {
-	if (format.empty()) {
-		return make_uniq<BoundConstantExpression>(Value(LogicalType::VARCHAR));
-	}
-	return make_uniq<BoundConstantExpression>(Value(format));
-}
-
-static void BindJSONCopyToJSONFunction(Binder &binder, BoundStatement &bound, const string &date_format,
-                                       const string &timestamp_format) {
-	if (date_format.empty() && timestamp_format.empty()) {
-		return;
-	}
-	if (!bound.plan || bound.plan->type != LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
-		throw InternalException("Expected JSON COPY rewrite to bind to a LogicalCopyToFile");
-	}
-	auto &copy = bound.plan->Cast<LogicalCopyToFile>();
-	if (copy.children.empty() || copy.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		throw InternalException("Expected JSON COPY rewrite to bind a top-level projection");
-	}
-	auto &projection = copy.children[0]->Cast<LogicalProjection>();
-	if (projection.expressions.empty()) {
-		throw InternalException("Expected JSON COPY rewrite projection to contain a JSON payload expression");
-	}
-
-	auto to_json = std::move(projection.expressions[0]);
-	if (to_json->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		throw InternalException("Expected JSON COPY payload expression to be a bound function");
-	}
-	auto &to_json_function = to_json->Cast<BoundFunctionExpression>();
-	if (to_json_function.Function().GetName() != "to_json" || to_json_function.GetChildren().size() != 1) {
-		throw InternalException("Expected JSON COPY payload expression to be to_json with one argument");
-	}
-
-	auto alias = to_json->GetAlias();
-	auto &to_json_children = to_json_function.GetChildrenMutable();
-	auto replacement = JSONFunctions::CreateJSONCopyToJSONExpression(binder.context, std::move(to_json_children[0]),
-	                                                                 JSONCopyBoundFormatConstant(date_format),
-	                                                                 JSONCopyBoundFormatConstant(timestamp_format));
-	replacement->SetAlias(std::move(alias));
-	projection.expressions[0] = std::move(replacement);
-	projection.ResolveOperatorTypes();
 }
 
 static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt, const JSONCopyToFormat format) {
@@ -246,9 +208,9 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 			                      SQLIdentifier(option_name));
 		}
 	}
-	if (array_output) {
-		csv_copy_options["prefix"] = {is_geojson ? "{\"type\":\"FeatureCollection\",\"features\":[\n\t" : "[\n\t"};
-		csv_copy_options["suffix"] = {is_geojson ? "\n]}\n" : "\n]\n"};
+	if (array_output && is_geojson) {
+		csv_copy_options["prefix"] = {"{\"type\":\"FeatureCollection\",\"features\":[\n\t"};
+		csv_copy_options["suffix"] = {"\n]}\n"};
 		csv_copy_options["new_line"] = {",\n\t"};
 	}
 	if (!write_partition_columns && !partition_columns.empty() &&
@@ -299,9 +261,7 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 		select_node.select_list.push_back(
 		    make_uniq<FunctionExpression>("__internal_json_copy_to_geojson", std::move(geojson_args)));
 	} else {
-		vector<unique_ptr<ParsedExpression>> to_json_args;
-		to_json_args.push_back(std::move(struct_pack));
-		select_node.select_list.push_back(make_uniq<FunctionExpression>("to_json", std::move(to_json_args)));
+		select_node.select_list.push_back(std::move(struct_pack));
 	}
 
 	// Keep the partition columns as separate columns so the COPY writer can partition on them. The writer routes rows
@@ -312,19 +272,36 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 		    JSONCopyPartitionColumnExpression(partition_column, date_format, timestamp_format));
 	}
 
-	// Now we can just use the CSV writer
+	if (!is_geojson) {
+		csv_copy_options["array"] = {Value::BOOLEAN(array_output)};
+		if (!date_format.empty()) {
+			csv_copy_options["dateformat"] = {Value(date_format)};
+		}
+		if (!timestamp_format.empty()) {
+			csv_copy_options["timestampformat"] = {Value(timestamp_format)};
+		}
+		copy_info.options = std::move(csv_copy_options);
+		identifier_map_t<CopyOption> known_options;
+		Binder::AddGenericCopyOptions(known_options);
+		known_options["array"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+		known_options["dateformat"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+		known_options["timestampformat"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+		known_options["compression"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+		known_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
+		known_options["encoding"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+		binder.CheckCopyOptions(known_options, copy_info);
+		auto rows_function = JSONFunctions::GetJSONCopyFunction();
+		rows_function.plan = nullptr;
+		return binder.BindCopyTo(stmt, rows_function, CopyToType::COPY_TO_FILE);
+	}
+
 	copy_info.format = "csv";
 	copy_info.options = std::move(csv_copy_options);
 	copy_info.options["quote"] = {""};
 	copy_info.options["escape"] = {""};
 	copy_info.options["delimiter"] = {"\n"};
 	copy_info.options["header"] = {{0}};
-
-	auto result = binder.Bind(stmt);
-	if (!is_geojson) {
-		BindJSONCopyToJSONFunction(binder, result, date_format, timestamp_format);
-	}
-	return result;
+	return binder.Bind(stmt);
 }
 
 static BoundStatement CopyToJSONPlan(Binder &binder, CopyStatement &stmt) {
@@ -344,6 +321,236 @@ static void SetJSONCopyFromFunction(CopyFunction &function, Identifier name) {
 	                                                   JSONRecordType::RECORDS, false));
 }
 
+namespace {
+
+static constexpr idx_t JSON_COPY_BUFFER_BYTES = idx_t(4) << 20;
+static constexpr const char *JSON_ARRAY_PREFIX = "[\n\t";
+static constexpr const char *JSON_ARRAY_SUFFIX = "\n]\n";
+static constexpr const char *JSON_ARRAY_SEPARATOR = ",\n\t";
+static constexpr const char *JSON_LINE_SEPARATOR = "\n";
+
+struct JSONCopyBindData : public TableFunctionData {
+	unique_ptr<FunctionData> formats;
+	bool array = false;
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
+	optional<int64_t> compression_level;
+	std::optional<TextEncoding> encoding;
+
+	std::string_view Separator() const {
+		return array ? JSON_ARRAY_SEPARATOR : JSON_LINE_SEPARATOR;
+	}
+
+	string Encode(std::string_view text) const {
+		if (!encoding) {
+			return string(text);
+		}
+		string encoded;
+		CopyEncoder encoder(*encoding);
+		encoder.Encode(text, encoded);
+		return encoded;
+	}
+};
+
+struct JSONCopyLocalState : public LocalFunctionData {
+	explicit JSONCopyLocalState(ClientContext &context) : json(context) {
+	}
+
+	JSONFunctionLocalState json;
+	string buffer;
+	string encoded;
+	unique_ptr<PieceCompressor> compressor;
+	unique_ptr<CompressedPiece> piece;
+};
+
+struct JSONCopyGlobalState : public GlobalFunctionData {
+	JSONCopyGlobalState(ClientContext &context, const string &file_path, const JSONCopyBindData &bind_data)
+	    : file(context, file_path, bind_data.compression, bind_data.Encode(bind_data.Separator()),
+	           bind_data.compression_level) {
+	}
+
+	void WriteFrame(const JSONCopyBindData &bind_data, std::string_view text) {
+		const auto frame = bind_data.Encode(text);
+		file.WriteFrame(const_data_ptr_cast(frame.data()), frame.size());
+	}
+
+	CopyFileWriter file;
+	atomic<bool> wrote_rows {false};
+	mutex local_states_lock;
+	vector<unique_ptr<JSONCopyLocalState>> local_states;
+};
+
+struct JSONCopyBatchData : public PreparedBatchData {
+	explicit JSONCopyBatchData(unique_ptr<JSONCopyLocalState> local_state_p) : local_state(std::move(local_state_p)) {
+	}
+
+	unique_ptr<JSONCopyLocalState> local_state;
+};
+
+std::string_view BufferedRows(const JSONCopyBindData &bind_data, JSONCopyLocalState &lstate) {
+	const auto separator = bind_data.Separator().size();
+	const std::string_view rows(lstate.buffer.data() + separator, lstate.buffer.size() - separator);
+	if (!bind_data.encoding) {
+		return rows;
+	}
+	lstate.encoded.clear();
+	CopyEncoder encoder(*bind_data.encoding);
+	encoder.Encode(rows, lstate.encoded);
+	return lstate.encoded;
+}
+
+void WriteBufferedRows(const JSONCopyBindData &bind_data, JSONCopyGlobalState &gstate, JSONCopyLocalState &lstate) {
+	if (lstate.piece) {
+		gstate.file.WriteRows(std::move(lstate.piece));
+		gstate.wrote_rows = true;
+	}
+	if (lstate.buffer.empty()) {
+		return;
+	}
+	const auto rows = BufferedRows(bind_data, lstate);
+	gstate.file.WriteRows(const_data_ptr_cast(rows.data()), rows.size(), lstate.compressor);
+	gstate.wrote_rows = true;
+	lstate.buffer.clear();
+}
+
+void EncodeRows(ClientContext &context, const JSONCopyBindData &bind_data, JSONCopyLocalState &lstate,
+                DataChunk &input) {
+	input.data[0].Flatten(input.size());
+	JSONFunctions::WriteJSONCopyRows(context, *bind_data.formats, lstate.json, input.data[0], input.size(),
+	                                 bind_data.Separator(), lstate.buffer);
+}
+
+unique_ptr<FunctionData> JSONCopyBind(ClientContext &context, CopyFunctionBindInput &input,
+                                      const vector<Identifier> &names, const vector<LogicalType> &sql_types) {
+	if (sql_types.size() != 1 || sql_types[0].id() != LogicalTypeId::STRUCT) {
+		throw InternalException("COPY (FORMAT JSON) expects one STRUCT payload column");
+	}
+	auto result = make_uniq<JSONCopyBindData>();
+	string date_format;
+	string timestamp_format;
+	identifier_map_t<vector<Value>> file_options;
+	for (auto &[name, values] : input.info.options) {
+		if (name == "array") {
+			result->array = BooleanValue::Get(values[0]);
+		} else if (name == "dateformat") {
+			date_format = StringValue::Get(values[0]);
+		} else if (name == "timestampformat") {
+			timestamp_format = StringValue::Get(values[0]);
+		} else if (name == "compression" || name == "compression_level" || name == "encoding") {
+			file_options[name] = values;
+		} else {
+			throw InternalException("Unexpected COPY (FORMAT JSON) option %s", name);
+		}
+	}
+	const auto options = ParseCopyFormatOptions(CopyFormat::CSV, false, file_options);
+	result->compression = options.compression;
+	result->compression_level = options.compression_level;
+	result->encoding = CopyOutputEncoding(options.encoding);
+	result->formats = JSONFunctions::BindJSONCopyFormats(context, date_format, timestamp_format);
+	AppendCompressionExtension(input.file_extension, result->compression);
+	return std::move(result);
+}
+
+vector<unique_ptr<Expression>> JSONCopySelect(CopyToSelectInput &input) {
+	vector<unique_ptr<Expression>> result;
+	auto &payload = input.select_list[0];
+	const auto &type = payload->GetReturnType();
+	auto json_type = JSONFunctions::GetJSONCopyPayloadType(input.context, type);
+	if (json_type == type) {
+		return result;
+	}
+	auto alias = payload->GetAlias();
+	payload = BoundCastExpression::AddCastToType(input.context, std::move(payload), json_type);
+	payload->SetAlias(std::move(alias));
+	for (auto &expression : input.select_list) {
+		result.push_back(std::move(expression));
+	}
+	return result;
+}
+
+unique_ptr<GlobalFunctionData> JSONCopyInitializeGlobal(ClientContext &context, FunctionData &bind_data_p,
+                                                        const string &file_path) {
+	auto &bind_data = bind_data_p.Cast<JSONCopyBindData>();
+	auto result = make_uniq<JSONCopyGlobalState>(context, file_path, bind_data);
+	if (bind_data.array) {
+		result->WriteFrame(bind_data, JSON_ARRAY_PREFIX);
+	}
+	return std::move(result);
+}
+
+unique_ptr<LocalFunctionData> JSONCopyInitializeLocal(ExecutionContext &context, FunctionData &) {
+	return make_uniq<JSONCopyLocalState>(context.client);
+}
+
+void JSONCopySink(ExecutionContext &context, FunctionData &bind_data_p, GlobalFunctionData &gstate_p,
+                  LocalFunctionData &lstate_p, DataChunk &input) {
+	auto &bind_data = bind_data_p.Cast<JSONCopyBindData>();
+	auto &lstate = lstate_p.Cast<JSONCopyLocalState>();
+	EncodeRows(context.client, bind_data, lstate, input);
+	if (lstate.buffer.size() >= JSON_COPY_BUFFER_BYTES) {
+		WriteBufferedRows(bind_data, gstate_p.Cast<JSONCopyGlobalState>(), lstate);
+	}
+}
+
+void JSONCopyCombine(ExecutionContext &, FunctionData &bind_data_p, GlobalFunctionData &gstate_p,
+                     LocalFunctionData &lstate_p) {
+	WriteBufferedRows(bind_data_p.Cast<JSONCopyBindData>(), gstate_p.Cast<JSONCopyGlobalState>(),
+	                  lstate_p.Cast<JSONCopyLocalState>());
+}
+
+void JSONCopyFinalize(ClientContext &, FunctionData &bind_data_p, GlobalFunctionData &gstate_p) {
+	auto &bind_data = bind_data_p.Cast<JSONCopyBindData>();
+	auto &gstate = gstate_p.Cast<JSONCopyGlobalState>();
+	if (bind_data.array) {
+		gstate.WriteFrame(bind_data, JSON_ARRAY_SUFFIX);
+	} else if (gstate.wrote_rows) {
+		gstate.WriteFrame(bind_data, JSON_LINE_SEPARATOR);
+	}
+	gstate.file.Close();
+}
+
+unique_ptr<PreparedBatchData> JSONCopyPrepareBatch(ClientContext &context, FunctionData &bind_data_p,
+                                                   GlobalFunctionData &gstate_p,
+                                                   unique_ptr<ColumnDataCollection> collection) {
+	auto &bind_data = bind_data_p.Cast<JSONCopyBindData>();
+	auto &gstate = gstate_p.Cast<JSONCopyGlobalState>();
+	unique_ptr<JSONCopyLocalState> lstate;
+	{
+		lock_guard<mutex> guard(gstate.local_states_lock);
+		if (!gstate.local_states.empty()) {
+			lstate = std::move(gstate.local_states.back());
+			gstate.local_states.pop_back();
+		}
+	}
+	if (!lstate) {
+		lstate = make_uniq<JSONCopyLocalState>(context);
+	}
+	for (auto &chunk : collection->Chunks()) {
+		EncodeRows(context, bind_data, *lstate, chunk);
+	}
+	if (gstate.file.Pieced() && !lstate->buffer.empty()) {
+		const auto rows = BufferedRows(bind_data, *lstate);
+		const std::span<const data_t> bytes(const_data_ptr_cast(rows.data()), rows.size());
+		lstate->piece = gstate.file.Compress({&bytes, 1}, lstate->compressor);
+		lstate->buffer.clear();
+	}
+	return make_uniq<JSONCopyBatchData>(std::move(lstate));
+}
+
+void JSONCopyFlushBatch(ClientContext &, FunctionData &bind_data_p, GlobalFunctionData &gstate_p,
+                        PreparedBatchData &batch_p) {
+	auto &gstate = gstate_p.Cast<JSONCopyGlobalState>();
+	auto &batch = batch_p.Cast<JSONCopyBatchData>();
+	WriteBufferedRows(bind_data_p.Cast<JSONCopyBindData>(), gstate, *batch.local_state);
+	lock_guard<mutex> guard(gstate.local_states_lock);
+	gstate.local_states.push_back(std::move(batch.local_state));
+}
+
+idx_t JSONCopyFileSizeBytes(GlobalFunctionData &gstate) {
+	return gstate.Cast<JSONCopyGlobalState>().file.FileSize();
+}
+
+} // namespace
+
 CopyFunction JSONFunctions::GetGeoJSONCopyFunction() {
 	CopyFunction function("geojson");
 	function.extension = "geojson";
@@ -360,6 +567,18 @@ CopyFunction JSONFunctions::GetJSONCopyFunction() {
 	function.extension = "json";
 
 	function.plan = CopyToJSONPlan;
+	function.copy_to_bind = JSONCopyBind;
+	function.copy_to_select = JSONCopySelect;
+	function.copy_to_initialize_global = JSONCopyInitializeGlobal;
+	function.copy_to_initialize_local = JSONCopyInitializeLocal;
+	function.copy_to_sink = JSONCopySink;
+	function.copy_to_combine = JSONCopyCombine;
+	function.copy_to_finalize = JSONCopyFinalize;
+	function.execution_mode = CopyFunction::ParallelUnlessOrdered;
+	function.prepare_batch = JSONCopyPrepareBatch;
+	function.flush_batch = JSONCopyFlushBatch;
+	function.file_size_bytes = JSONCopyFileSizeBytes;
+	function.parallel_sink = true;
 	SetJSONCopyFromFunction(function, "read_json");
 
 	return function;

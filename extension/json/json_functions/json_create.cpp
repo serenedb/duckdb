@@ -105,11 +105,14 @@ public:
 	      timestamptz_ns_format_expression(std::move(timestamptz_ns_format_expression_p)) {
 	}
 
-	JSONCopyFormatOptions GetFormatOptions(ClientContext &context) {
+	JSONCopyFormatOptions GetFormatOptions(ClientContext &context) const {
 		JSONCopyFormatOptions result;
 		result.geometry_format = ClientGeometryFormat(context);
-		result.date_format = has_date_format ? optional_ptr<StrfTimeFormat>(&date_format) : nullptr;
-		result.timestamp_format = has_timestamp_format ? optional_ptr<StrfTimeFormat>(&timestamp_format) : nullptr;
+		result.date_format =
+		    has_date_format ? optional_ptr<StrfTimeFormat>(const_cast<StrfTimeFormat *>(&date_format)) : nullptr;
+		result.timestamp_format = has_timestamp_format
+		                              ? optional_ptr<StrfTimeFormat>(const_cast<StrfTimeFormat *>(&timestamp_format))
+		                              : nullptr;
 		result.context = context;
 		result.timestamptz_format_expression = timestamptz_format_expression
 		                                           ? optional_ptr<const Expression>(timestamptz_format_expression.get())
@@ -737,26 +740,35 @@ static void WriteMemberTexts(const TextColumn &column, idx_t begin, idx_t count,
 	}
 }
 
+struct JSONMemberColumns {
+	explicit JSONMemberColumns(const vector<JSONMember> &members, idx_t count)
+	    : data(members.size()), values(members.size()), columns(members.size()) {
+		ValueTextFraming framing;
+		framing.null_text = "null";
+		for (idx_t m = 0; m < members.size(); m++) {
+			const auto &member = members[m];
+			if (member.scalar) {
+				member.scalar->ToUnifiedFormat(count, data[m]);
+				columns[m] = values[m].Bind<TextForm::Json>(member.scalar->GetType(), data[m], framing);
+			} else {
+				columns[m].size = SizeMemberTexts;
+				columns[m].write = WriteMemberTexts;
+				columns[m].state = &member.texts;
+			}
+			columns[m].prefix = member.key;
+		}
+	}
+
+	vector<UnifiedVectorFormat> data;
+	vector<ValueTextColumn> values;
+	vector<TextColumn> columns;
+};
+
 static JSONTexts AssembleMembers(JSONEncodeContext &ctx, const vector<JSONMember> &members, idx_t count, char open,
                                  char close, optional_ptr<const UnifiedVectorFormat> parent,
                                  ArenaAllocator &text_arena) {
-	vector<UnifiedVectorFormat> data(members.size());
-	vector<ValueTextColumn> values(members.size());
-	vector<TextColumn> columns(members.size());
-	ValueTextFraming framing;
-	framing.null_text = "null";
-	for (idx_t m = 0; m < members.size(); m++) {
-		const auto &member = members[m];
-		if (member.scalar) {
-			member.scalar->ToUnifiedFormat(count, data[m]);
-			columns[m] = values[m].Bind<TextForm::Json>(member.scalar->GetType(), data[m], framing);
-		} else {
-			columns[m].size = SizeMemberTexts;
-			columns[m].write = WriteMemberTexts;
-			columns[m].state = &member.texts;
-		}
-		columns[m].prefix = member.key;
-	}
+	JSONMemberColumns member_columns(members, count);
+	auto &columns = member_columns.columns;
 	TextRowShape shape;
 	shape.before = std::string_view(open == '{' ? "{" : "[", 1);
 	shape.after = std::string_view(close == '}' ? "}" : "]", 1);
@@ -780,13 +792,18 @@ static JSONTexts AssembleMembers(JSONEncodeContext &ctx, const vector<JSONMember
 	return texts.Texts();
 }
 
-static JSONTexts EncodeStructs(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
+static void EncodeStructMembers(JSONEncodeContext &ctx, Vector &value_v, idx_t count, vector<JSONMember> &members) {
 	auto &entries = StructVector::GetEntries(value_v);
-	vector<JSONMember> members(entries.size());
+	members.resize(entries.size());
 	for (idx_t m = 0; m < entries.size(); m++) {
 		EncodeMember(ctx, entries[m], count, members[m]);
 		members[m].key = EncodeKey(ctx, StructType::GetChildName(value_v.GetType(), m).GetIdentifierName(), m == 0);
 	}
+}
+
+static JSONTexts EncodeStructs(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
+	vector<JSONMember> members;
+	EncodeStructMembers(ctx, value_v, count, members);
 	UnifiedVectorFormat struct_data;
 	value_v.ToUnifiedFormat(struct_data);
 	return AssembleMembers(ctx, members, count, '{', '}', struct_data, text_arena);
@@ -1407,30 +1424,44 @@ static unique_ptr<FunctionData> JSONCopyToJSONDeserialize(Deserializer &deserial
 	                                        has_timestamp_format, std::move(timestamp_format_string));
 }
 
-unique_ptr<Expression> JSONFunctions::CreateJSONCopyToJSONExpression(ClientContext &context,
-                                                                     unique_ptr<Expression> payload,
-                                                                     unique_ptr<Expression> date_format,
-                                                                     unique_ptr<Expression> timestamp_format) {
-	auto json_type = GetJSONType(CastFunctionSet::Get(context), payload->GetReturnType());
-	auto bind_data = CreateJSONCopyToJSONFunctionData(context, *date_format, *timestamp_format);
+LogicalType JSONFunctions::GetJSONCopyPayloadType(ClientContext &context, const LogicalType &type) {
+	return GetJSONType(CastFunctionSet::Get(context), type);
+}
 
-	payload = BoundCastExpression::AddCastToType(context, std::move(payload), json_type);
+unique_ptr<FunctionData> JSONFunctions::BindJSONCopyFormats(ClientContext &context, const string &date_format,
+                                                            const string &timestamp_format) {
+	const auto constant = [](const string &format) {
+		return make_uniq<BoundConstantExpression>(format.empty() ? Value(LogicalType::VARCHAR) : Value(format));
+	};
+	return CreateJSONCopyToJSONFunctionData(context, *constant(date_format), *constant(timestamp_format));
+}
 
-	vector<unique_ptr<Expression>> children;
-	children.push_back(std::move(payload));
-	children.push_back(std::move(date_format));
-	children.push_back(std::move(timestamp_format));
-
-	auto function = GetJSONCopyToJSONFunction();
-	BoundScalarFunction bound_function(function);
-	auto &arguments = bound_function.GetArguments();
-	arguments.clear();
-	arguments.push_back(std::move(json_type));
-	arguments.push_back(LogicalType::VARCHAR);
-	arguments.push_back(LogicalType::VARCHAR);
-	bound_function.SetReturnType(LogicalType::JSON());
-
-	return make_uniq<BoundFunctionExpression>(std::move(bound_function), std::move(children), std::move(bind_data));
+void JSONFunctions::WriteJSONCopyRows(ClientContext &context, const FunctionData &formats,
+                                      JSONFunctionLocalState &lstate, Vector &payload, idx_t count,
+                                      std::string_view separator, string &out) {
+	if (count == 0) {
+		return;
+	}
+	lstate.arena.Reset();
+	const auto options = formats.Cast<JSONCopyToJSONFunctionData>().GetFormatOptions(context);
+	JSONEncodeContext ctx(lstate, options);
+	vector<JSONMember> members;
+	EncodeStructMembers(ctx, payload, count, members);
+	JSONMemberColumns member_columns(members, count);
+	const string before = string(separator) + "{";
+	TextRowShape shape;
+	shape.before = before;
+	shape.after = "}";
+	TextRows rows;
+	rows.Measure(member_columns.columns, 0, count, shape);
+	idx_t total = 0;
+	for (idx_t i = 0; i < count; i++) {
+		total += rows.RowSize(i);
+	}
+	const auto old_size = out.size();
+	out.resize_and_overwrite(old_size + total, [&](char *data, size_t) {
+		return old_size + rows.Write(member_columns.columns, shape, 0, count, data + old_size);
+	});
 }
 
 ScalarFunctionSet JSONFunctions::GetObjectFunction() {
