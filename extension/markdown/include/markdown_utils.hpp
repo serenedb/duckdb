@@ -273,6 +273,9 @@ bool ValidateInternalLink(const std::string &markdown_str, const std::string &li
 // Normalize Markdown content
 std::string NormalizeMarkdown(std::string_view markdown_str);
 
+bool NeedsMarkdownEscape(std::string_view text);
+std::string EscapeMarkdownText(std::string_view content, bool at_line_start);
+
 } // namespace markdown_utils
 
 } // namespace duckdb

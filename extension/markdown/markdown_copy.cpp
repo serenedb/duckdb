@@ -227,33 +227,33 @@ static inline char *CopyCell(char *out, std::string_view value) {
 	return out + value.size();
 }
 
-static char *WriteEscapedCell(char *out, std::string_view value, const WriteMarkdownBindData &bind_data) {
-	for (const char c : value) {
-		if (c == '|' && bind_data.escape_pipes) {
-			*out++ = '\\';
-			*out++ = '|';
-		} else if (c == '\n' && bind_data.escape_newlines) {
-			memcpy(out, "<br>", MAX_ESCAPED_BYTE);
-			out += MAX_ESCAPED_BYTE;
-		} else if (c != '\r' || !bind_data.escape_newlines) {
-			*out++ = c;
+static char *WriteEscapedCell(char *out, std::string_view value, const ByteSet &specials) {
+	return WriteEscaped(out, value, specials, [](char *cursor, char byte) {
+		switch (byte) {
+		case '|':
+			cursor[0] = '\\';
+			cursor[1] = '|';
+			return cursor + 2;
+		case '\n':
+			memcpy(cursor, "<br>", MAX_ESCAPED_BYTE);
+			return cursor + MAX_ESCAPED_BYTE;
+		default:
+			return cursor;
 		}
-	}
-	return out;
+	});
 }
 
-static idx_t EscapedCellSize(std::string_view value, const WriteMarkdownBindData &bind_data) {
-	idx_t size = 0;
-	for (const char c : value) {
-		if (c == '|' && bind_data.escape_pipes) {
-			size += 2;
-		} else if (c == '\n' && bind_data.escape_newlines) {
-			size += MAX_ESCAPED_BYTE;
-		} else if (c != '\r' || !bind_data.escape_newlines) {
-			size++;
+static idx_t EscapedCellSize(std::string_view value, const ByteSet &specials) {
+	return EscapedSize(value, specials, [](char byte) -> int64_t {
+		switch (byte) {
+		case '|':
+			return 1;
+		case '\n':
+			return static_cast<int64_t>(MAX_ESCAPED_BYTE) - 1;
+		default:
+			return -1;
 		}
-	}
-	return size;
+	});
 }
 
 static MarkdownCellKind CellKind(const LogicalType &type) {
@@ -282,7 +282,7 @@ static void SizeTextCells(const TextColumn &column, idx_t begin, idx_t count, ui
 		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
 		const bool escaped = cell.specials->In(value);
 		cell.escaped[row] = escaped;
-		sizes[row] = NumericCast<uint32_t>(escaped ? EscapedCellSize(value, *cell.bind_data) : value.size());
+		sizes[row] = NumericCast<uint32_t>(escaped ? EscapedCellSize(value, *cell.specials) : value.size());
 	}
 }
 
@@ -300,7 +300,7 @@ static void WriteTextCells(const TextColumn &column, idx_t begin, idx_t count, c
 		}
 		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
 		cursors[row] =
-		    escaped[row] ? WriteEscapedCell(cursors[row], value, *cell.bind_data) : CopyCell(cursors[row], value);
+		    escaped[row] ? WriteEscapedCell(cursors[row], value, *cell.specials) : CopyCell(cursors[row], value);
 	}
 }
 
@@ -325,7 +325,7 @@ void MarkdownCopyFunction::InitializeLocalState(const WriteMarkdownBindData &bin
 	result->block_type = MarkdownTypes::MdBlockType();
 	const auto &null_value = bind_data.null_value;
 	result->escaped_null.resize_and_overwrite(null_value.size() * MAX_ESCAPED_BYTE, [&](char *data, size_t) {
-		return static_cast<size_t>(WriteEscapedCell(data, null_value, bind_data) - data);
+		return static_cast<size_t>(WriteEscapedCell(data, null_value, result->cell_specials) - data);
 	});
 }
 
@@ -387,7 +387,6 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 			auto &cell = lstate.cell_texts[col_idx];
 			cell.data = &data;
 			cell.specials = &lstate.cell_specials;
-			cell.bind_data = &bind_data;
 			cell.null_text = lstate.escaped_null;
 			TextColumn column;
 			column.size = SizeTextCells;
