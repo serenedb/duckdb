@@ -268,7 +268,7 @@ idx_t PiecedRowSource::PieceStart(idx_t offset) const {
 	return pieces[PieceIndex(offset)].output_offset;
 }
 
-unique_ptr<RowSourceCursor> PiecedRowSource::Cursor() const {
+unique_ptr<RowSourceCursor> PiecedRowSource::Cursor() {
 	return make_uniq<PiecedRowCursor>(*this);
 }
 unique_ptr<PieceDecompressor> PiecedRowSource::Take() const {

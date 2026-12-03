@@ -104,7 +104,7 @@ public:
 	PiecedRowSource(shared_ptr<MemoryMappedFile> mapping, CompressedFileSystem &compressed, vector<PieceSpan> pieces);
 
 	idx_t Read(char *data, idx_t count, idx_t offset) const override;
-	unique_ptr<RowSourceCursor> Cursor() const override;
+	unique_ptr<RowSourceCursor> Cursor() override;
 	idx_t PieceStart(idx_t offset) const override;
 	optional_idx End() const override {
 		return size;
