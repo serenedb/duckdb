@@ -3,6 +3,7 @@
 
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/message_buffer.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -11,6 +12,7 @@
 #include "brotli/decode.h"
 #include "brotli/encode.h"
 #define LZ4_STATIC_LINKING_ONLY
+#define LZ4F_STATIC_LINKING_ONLY
 #include "lz4.h"
 #include "lz4frame.h"
 #include "lz4hc.h"
@@ -51,6 +53,9 @@ bool TryGetLevelRange(BlockCodec codec, LevelRange &range) {
 	case BlockCodec::GZIP:
 		range = {"gzip", Z_NO_COMPRESSION, Z_BEST_COMPRESSION};
 		return true;
+	case BlockCodec::ZLIB:
+		range = {"zlib", Z_NO_COMPRESSION, Z_BEST_COMPRESSION};
+		return true;
 	case BlockCodec::ZSTD:
 		range = {"zstd", duckdb_zstd::ZSTD_minCLevel(), duckdb_zstd::ZSTD_maxCLevel()};
 		return true;
@@ -67,7 +72,7 @@ bool TryGetLevelRange(BlockCodec codec, LevelRange &range) {
 }
 
 int ZlibWindowBits(BlockCodec codec) {
-	return codec == BlockCodec::GZIP ? GZIP_WINDOW_BITS : -MAX_WBITS;
+	return codec == BlockCodec::GZIP ? GZIP_WINDOW_BITS : codec == BlockCodec::ZLIB ? MAX_WBITS : -MAX_WBITS;
 }
 
 LZ4F_preferences_t Lz4FramePreferences(int level) {
@@ -101,12 +106,6 @@ bool TryLz4HadoopFrames(const_data_ptr_t src, idx_t src_size, data_ptr_t dst, id
 	}
 	return src_size == 0;
 }
-
-struct BrotliDecoderDeleter {
-	void operator()(BrotliDecoderState *state) const {
-		duckdb_brotli::BrotliDecoderDestroyInstance(state);
-	}
-};
 
 } // namespace
 
@@ -177,14 +176,8 @@ BlockDecompressor::BlockDecompressor() {
 }
 
 BlockDecompressor::~BlockDecompressor() {
-	if (zlib) {
-		inflateEnd(zlib.get());
-	}
 	if (zstd) {
 		duckdb_zstd::ZSTD_freeDCtx(zstd);
-	}
-	if (lz4f) {
-		duckdb_lz4::LZ4F_freeDecompressionContext(lz4f);
 	}
 }
 
@@ -214,9 +207,6 @@ bool BlockDecompressor::TryDecompress(BlockCodec codec, const_data_ptr_t src, id
 
 bool BlockDecompressor::Decompress(BlockCodec codec, const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
 	switch (codec) {
-	case BlockCodec::DEFLATE:
-	case BlockCodec::GZIP:
-		return Inflate(ZlibWindowBits(codec), src, src_size, out, error);
 	case BlockCodec::SNAPPY:
 		return Snappy(src, src_size, out, error);
 	case BlockCodec::ZSTD:
@@ -225,61 +215,41 @@ bool BlockDecompressor::Decompress(BlockCodec codec, const_data_ptr_t src, idx_t
 		return Lz4(src, src_size, out, error);
 	case BlockCodec::LZ4_HADOOP:
 		return Lz4Hadoop(src, src_size, out, error);
+	case BlockCodec::DEFLATE:
+	case BlockCodec::GZIP:
+	case BlockCodec::ZLIB:
 	case BlockCodec::LZ4_FRAME:
-		return Lz4Frame(src, src_size, out, error);
 	case BlockCodec::BROTLI:
-		return Brotli(src, src_size, out, error);
+		return Stream(codec, src, src_size, out, error);
 	}
 	throw InternalException("Unknown block codec");
 }
 
-bool BlockDecompressor::Inflate(int window_bits, const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
-	if (!zlib) {
-		zlib = make_uniq<z_stream>();
-		memset(zlib.get(), 0, sizeof(z_stream));
-		if (inflateInit2(zlib.get(), window_bits) != Z_OK) {
-			zlib.reset();
-			throw InternalException("Failed to initialize the zlib decoder");
-		}
-	} else if (inflateReset2(zlib.get(), window_bits) != Z_OK) {
-		throw InternalException("Failed to reset the zlib decoder");
+bool BlockDecompressor::Stream(BlockCodec codec, const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
+	if (!stream || stream_codec != codec) {
+		stream = make_uniq<BlockStreamDecoder>(codec);
+		stream_codec = codec;
+	} else {
+		stream->Reset();
 	}
-	auto &stream = *zlib;
-	const auto members = window_bits == GZIP_WINDOW_BITS;
 	out.Expect(MaxValue(src_size * 4, MIN_GROWN_BYTES));
 	while (true) {
-		const auto in_step = StreamStep(src_size);
-		const auto out_step = StreamStep(out.Room());
-		stream.next_in = src;
-		stream.avail_in = in_step;
-		stream.next_out = out.Position();
-		stream.avail_out = out_step;
-		const auto ret = inflate(&stream, Z_NO_FLUSH);
-		src += in_step - stream.avail_in;
-		src_size -= in_step - stream.avail_in;
-		out.Advance(out_step - stream.avail_out);
-		if (ret == Z_STREAM_END) {
-			if (!members || src_size == 0) {
-				return true;
-			}
-			if (inflateReset(&stream) != Z_OK) {
-				throw InternalException("Failed to reset the zlib decoder");
-			}
-			continue;
+		auto position = out.Position();
+		const auto room = out.Room();
+		auto left = room;
+		if (!stream->Decode(src, src_size, position, left, error)) {
+			return false;
 		}
-		if (ret == Z_BUF_ERROR) {
-			if (src_size == 0) {
-				error = "the compressed data ends early";
-				return false;
-			}
-			if (!out.Grow()) {
-				error = StringUtil::Format("the data decompresses to more than %llu bytes", out.Used());
-				return false;
-			}
-			continue;
+		out.Advance(room - left);
+		if (stream->Ended() || (src_size == 0 && !stream->InStream())) {
+			return true;
 		}
-		if (ret != Z_OK) {
-			error = stream.msg ? stream.msg : zError(ret);
+		if (left != 0 || (src_size == 0 && out.Fixed())) {
+			error = "the compressed data ends early";
+			return false;
+		}
+		if (!out.Grow()) {
+			error = StringUtil::Format("the data decompresses to more than %llu bytes", out.Used());
 			return false;
 		}
 	}
@@ -321,32 +291,11 @@ bool BlockDecompressor::Zstd(const_data_ptr_t src, idx_t src_size, Output &out, 
 		out.Advance(ret);
 		return true;
 	}
-	duckdb_zstd::ZSTD_DCtx_reset(zstd, duckdb_zstd::ZSTD_reset_session_only);
 	const auto known = duckdb_zstd::ZSTD_getFrameContentSize(src, src_size);
-	out.Expect(known / ZSTD_MAX_EXPANSION <= src_size ? MaxValue<idx_t>(known, 1)
-	                                                  : MaxValue(src_size * 4, MIN_GROWN_BYTES));
-	duckdb_zstd::ZSTD_inBuffer input {src, src_size, 0};
-	while (true) {
-		duckdb_zstd::ZSTD_outBuffer output {out.Position(), out.Room(), 0};
-		const auto ret = duckdb_zstd::ZSTD_decompressStream(zstd, &output, &input);
-		if (duckdb_zstd::ZSTD_isError(ret)) {
-			error = duckdb_zstd::ZSTD_getErrorName(ret);
-			return false;
-		}
-		out.Advance(output.pos);
-		if (input.pos == input.size) {
-			if (ret == 0) {
-				return true;
-			}
-			if (output.pos < output.size) {
-				error = "the compressed data ends early";
-				return false;
-			}
-		}
-		if (out.Room() == 0) {
-			out.Grow();
-		}
+	if (known / ZSTD_MAX_EXPANSION <= src_size) {
+		out.Expect(MaxValue<idx_t>(known, 1));
 	}
+	return Stream(BlockCodec::ZSTD, src, src_size, out, error);
 }
 
 bool BlockDecompressor::Lz4(const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
@@ -374,80 +323,6 @@ bool BlockDecompressor::Lz4Hadoop(const_data_ptr_t src, idx_t src_size, Output &
 		return true;
 	}
 	return Lz4(src, src_size, out, error);
-}
-
-bool BlockDecompressor::Lz4Frame(const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
-	if (!lz4f) {
-		if (duckdb_lz4::LZ4F_isError(duckdb_lz4::LZ4F_createDecompressionContext(&lz4f, LZ4F_VERSION))) {
-			lz4f = nullptr;
-			throw OutOfMemoryException("Failed to allocate the LZ4 frame decoder");
-		}
-	} else {
-		duckdb_lz4::LZ4F_resetDecompressionContext(lz4f);
-	}
-	out.Expect(MaxValue(src_size * 4, MIN_GROWN_BYTES));
-	while (true) {
-		size_t consumed = src_size;
-		size_t produced = out.Room();
-		const auto ret = duckdb_lz4::LZ4F_decompress(lz4f, out.Position(), &produced, src, &consumed, nullptr);
-		if (duckdb_lz4::LZ4F_isError(ret)) {
-			error = duckdb_lz4::LZ4F_getErrorName(ret);
-			return false;
-		}
-		src += consumed;
-		src_size -= consumed;
-		out.Advance(produced);
-		if (ret == 0) {
-			if (src_size == 0) {
-				return true;
-			}
-			continue;
-		}
-		if (consumed == 0 && produced == 0) {
-			if (src_size == 0) {
-				error = "the compressed data ends early";
-				return false;
-			}
-			if (!out.Grow()) {
-				error = StringUtil::Format("the data decompresses to more than %llu bytes", out.Used());
-				return false;
-			}
-		}
-	}
-}
-
-bool BlockDecompressor::Brotli(const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
-	unique_ptr<BrotliDecoderState, BrotliDecoderDeleter> state(
-	    duckdb_brotli::BrotliDecoderCreateInstance(nullptr, nullptr, nullptr));
-	if (!state) {
-		throw OutOfMemoryException("Failed to allocate the Brotli decoder");
-	}
-	out.Expect(MaxValue(src_size * 4, MIN_GROWN_BYTES));
-	size_t available_in = src_size;
-	const uint8_t *next_in = src;
-	while (true) {
-		size_t available_out = out.Room();
-		uint8_t *next_out = out.Position();
-		const auto result = duckdb_brotli::BrotliDecoderDecompressStream(state.get(), &available_in, &next_in,
-		                                                                 &available_out, &next_out, nullptr);
-		out.Advance(NumericCast<idx_t>(next_out - out.Position()));
-		switch (result) {
-		case BROTLI_DECODER_RESULT_SUCCESS:
-			return true;
-		case BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT:
-			if (!out.Grow()) {
-				error = StringUtil::Format("the data decompresses to more than %llu bytes", out.Used());
-				return false;
-			}
-			break;
-		case BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT:
-			error = "the compressed data ends early";
-			return false;
-		default:
-			error = duckdb_brotli::BrotliDecoderErrorString(duckdb_brotli::BrotliDecoderGetErrorCode(state.get()));
-			return false;
-		}
-	}
 }
 
 namespace {
@@ -523,21 +398,57 @@ int BlockCompressor::CheckLevel(BlockCodec codec, optional<int64_t> level) {
 	return static_cast<int>(*level);
 }
 
+namespace {
+
+unique_ptr<z_stream> CreateDeflater(BlockCodec codec, int level) {
+	auto stream = make_uniq<z_stream>();
+	memset(stream.get(), 0, sizeof(z_stream));
+	if (deflateInit2(stream.get(), level == BlockCompressor::DEFAULT_LEVEL ? Z_DEFAULT_COMPRESSION : level, Z_DEFLATED,
+	                 ZlibWindowBits(codec), DEFLATE_MEMORY_LEVEL, Z_DEFAULT_STRATEGY) != Z_OK) {
+		throw InvalidInputException("Failed to initialize the zlib encoder at level %d", level);
+	}
+	return stream;
+}
+
+ZSTD_CCtx_s *CreateZstdEncoder(int level) {
+	auto context = duckdb_zstd::ZSTD_createCCtx();
+	if (!context) {
+		throw OutOfMemoryException("Failed to allocate the zstd encoder");
+	}
+	duckdb_zstd::ZSTD_CCtx_setParameter(context, duckdb_zstd::ZSTD_c_compressionLevel,
+	                                    level == BlockCompressor::DEFAULT_LEVEL ? ZSTD_CLEVEL_DEFAULT : level);
+	return context;
+}
+
+LZ4F_cctx_s *CreateLz4FrameEncoder() {
+	LZ4F_cctx_s *context = nullptr;
+	if (duckdb_lz4::LZ4F_isError(duckdb_lz4::LZ4F_createCompressionContext(&context, LZ4F_VERSION))) {
+		throw OutOfMemoryException("Failed to allocate the LZ4 frame encoder");
+	}
+	return context;
+}
+
+void FreeEncoders(unique_ptr<z_stream> &zlib, ZSTD_CCtx_s *zstd, LZ4F_cctx_s *lz4f) {
+	if (zlib) {
+		deflateEnd(zlib.get());
+	}
+	if (zstd) {
+		duckdb_zstd::ZSTD_freeCCtx(zstd);
+	}
+	if (lz4f) {
+		duckdb_lz4::LZ4F_freeCompressionContext(lz4f);
+	}
+}
+
+} // namespace
+
 BlockCompressor::BlockCompressor(BlockCodec codec_p, int level_p) : codec(codec_p), level(level_p) {
 	switch (codec) {
 	case BlockCodec::ZSTD:
-		zstd = duckdb_zstd::ZSTD_createCCtx();
-		if (!zstd) {
-			throw OutOfMemoryException("Failed to allocate the zstd encoder");
-		}
-		duckdb_zstd::ZSTD_CCtx_setParameter(zstd, duckdb_zstd::ZSTD_c_compressionLevel,
-		                                    level == DEFAULT_LEVEL ? ZSTD_CLEVEL_DEFAULT : level);
+		zstd = CreateZstdEncoder(level);
 		break;
 	case BlockCodec::LZ4_FRAME:
-		if (duckdb_lz4::LZ4F_isError(duckdb_lz4::LZ4F_createCompressionContext(&lz4f, LZ4F_VERSION))) {
-			lz4f = nullptr;
-			throw OutOfMemoryException("Failed to allocate the LZ4 frame encoder");
-		}
+		lz4f = CreateLz4FrameEncoder();
 		break;
 	default:
 		break;
@@ -565,26 +476,12 @@ void BlockCompressorPool::Return(unique_ptr<BlockCompressor> compressor) {
 }
 
 BlockCompressor::~BlockCompressor() {
-	if (zlib) {
-		deflateEnd(zlib.get());
-	}
-	if (zstd) {
-		duckdb_zstd::ZSTD_freeCCtx(zstd);
-	}
-	if (lz4f) {
-		duckdb_lz4::LZ4F_freeCompressionContext(lz4f);
-	}
+	FreeEncoders(zlib, zstd, lz4f);
 }
 
 z_stream &BlockCompressor::Zlib() {
 	if (!zlib) {
-		zlib = make_uniq<z_stream>();
-		memset(zlib.get(), 0, sizeof(z_stream));
-		if (deflateInit2(zlib.get(), level == DEFAULT_LEVEL ? Z_DEFAULT_COMPRESSION : level, Z_DEFLATED,
-		                 ZlibWindowBits(codec), DEFLATE_MEMORY_LEVEL, Z_DEFAULT_STRATEGY) != Z_OK) {
-			zlib.reset();
-			throw InvalidInputException("Failed to initialize the zlib encoder at level %d", level);
-		}
+		zlib = CreateDeflater(codec, level);
 	}
 	return *zlib;
 }
@@ -593,6 +490,7 @@ idx_t BlockCompressor::MaxCompressedSize(idx_t size) {
 	switch (codec) {
 	case BlockCodec::DEFLATE:
 	case BlockCodec::GZIP:
+	case BlockCodec::ZLIB:
 		return deflateBound(&Zlib(), UnsafeNumericCast<uLong>(size)) + DEFLATE_FLUSH_BYTES;
 	case BlockCodec::SNAPPY:
 		return duckdb_snappy::MaxCompressedLength(size);
@@ -758,6 +656,534 @@ idx_t BlockCompressor::CompressOne(std::span<const data_t> input, data_ptr_t dst
 	}
 	default:
 		throw InternalException("Unknown block codec");
+	}
+}
+
+namespace {
+
+constexpr idx_t STREAM_OUT_BLOCK = 16 * 1024;
+constexpr idx_t LZ4_MAX_WRITE = 64 * 1024;
+constexpr idx_t LZ4_BLOCK_HEADER = 4;
+constexpr idx_t LZ4_END_MARK = 4;
+constexpr idx_t LZ4_SLICE = LZ4_MAX_WRITE - LZ4_BLOCK_HEADER - LZ4_END_MARK;
+
+bool IsZlibHeader(const_data_ptr_t in, idx_t size) {
+	const auto cmf = in[0];
+	if ((cmf & 0x0F) != Z_DEFLATED || (cmf >> 4) > 7) {
+		return false;
+	}
+	return size < 2 || (cmf * 256 + in[1]) % 31 == 0;
+}
+
+const char *CodecName(BlockCodec codec) {
+	switch (codec) {
+	case BlockCodec::GZIP:
+		return "gzip";
+	case BlockCodec::ZLIB:
+	case BlockCodec::DEFLATE:
+		return "deflate";
+	case BlockCodec::ZSTD:
+		return "zstd";
+	case BlockCodec::BROTLI:
+		return "brotli";
+	case BlockCodec::LZ4_FRAME:
+		return "lz4";
+	case BlockCodec::SNAPPY:
+		return "snappy";
+	default:
+		return "block";
+	}
+}
+
+size_t CheckLz4(size_t ret) {
+	if (duckdb_lz4::LZ4F_isError(ret)) {
+		throw InternalException("Failed to compress an LZ4 frame: %s", duckdb_lz4::LZ4F_getErrorName(ret));
+	}
+	return ret;
+}
+
+LZ4F_preferences_t StreamLz4Preferences(int level) {
+	auto preferences = Lz4FramePreferences(level);
+	preferences.autoFlush = 1;
+	return preferences;
+}
+
+} // namespace
+
+BlockStreamDecoder::BlockStreamDecoder(BlockCodec codec_p) : codec(codec_p) {
+	switch (codec) {
+	case BlockCodec::GZIP:
+	case BlockCodec::ZLIB:
+	case BlockCodec::DEFLATE:
+		zlib = make_uniq<z_stream>();
+		memset(zlib.get(), 0, sizeof(z_stream));
+		if (inflateInit2(zlib.get(), ZlibWindowBits(codec)) != Z_OK) {
+			zlib.reset();
+			throw InternalException("Failed to initialize the zlib decoder");
+		}
+		break;
+	case BlockCodec::ZSTD:
+		zstd = duckdb_zstd::ZSTD_createDCtx();
+		if (!zstd) {
+			throw OutOfMemoryException("Failed to allocate the zstd decoder");
+		}
+		break;
+	case BlockCodec::LZ4_FRAME:
+		if (duckdb_lz4::LZ4F_isError(duckdb_lz4::LZ4F_createDecompressionContext(&lz4f, LZ4F_VERSION))) {
+			lz4f = nullptr;
+			throw OutOfMemoryException("Failed to allocate the LZ4 frame decoder");
+		}
+		break;
+	case BlockCodec::BROTLI:
+		brotli = duckdb_brotli::BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
+		if (!brotli) {
+			throw OutOfMemoryException("Failed to allocate the Brotli decoder");
+		}
+		break;
+	default:
+		throw InternalException("The %s codec has no stream decoder", CodecName(codec));
+	}
+}
+
+BlockStreamDecoder::~BlockStreamDecoder() {
+	if (zlib) {
+		inflateEnd(zlib.get());
+	}
+	if (zstd) {
+		duckdb_zstd::ZSTD_freeDCtx(zstd);
+	}
+	if (lz4f) {
+		duckdb_lz4::LZ4F_freeDecompressionContext(lz4f);
+	}
+	if (brotli) {
+		duckdb_brotli::BrotliDecoderDestroyInstance(brotli);
+	}
+}
+
+void BlockStreamDecoder::Reset() {
+	started = false;
+	in_stream = false;
+	ended = false;
+	if (zlib) {
+		if (inflateReset2(zlib.get(), ZlibWindowBits(codec)) != Z_OK) {
+			throw InternalException("Failed to reset the zlib decoder");
+		}
+		if (!validate) {
+			inflateValidate(zlib.get(), 0);
+		}
+	} else if (zstd) {
+		duckdb_zstd::ZSTD_DCtx_reset(zstd, duckdb_zstd::ZSTD_reset_session_only);
+	} else if (lz4f) {
+		duckdb_lz4::LZ4F_resetDecompressionContext(lz4f);
+	} else if (brotli) {
+		duckdb_brotli::BrotliDecoderDestroyInstance(brotli);
+		brotli = duckdb_brotli::BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
+		if (!brotli) {
+			throw OutOfMemoryException("Failed to allocate the Brotli decoder");
+		}
+	}
+}
+
+void BlockStreamDecoder::IgnoreChecksums() {
+	validate = false;
+	if (zlib) {
+		inflateValidate(zlib.get(), 0);
+	}
+}
+
+void BlockStreamDecoder::LimitWindow(int window_log) {
+	if (zstd) {
+		duckdb_zstd::ZSTD_DCtx_setParameter(zstd, duckdb_zstd::ZSTD_d_windowLogMax, window_log);
+	}
+}
+
+bool BlockStreamDecoder::Decode(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error) {
+	switch (codec) {
+	case BlockCodec::ZSTD:
+		return Zstd(in, in_size, out, out_size, error);
+	case BlockCodec::LZ4_FRAME:
+		return Lz4Frame(in, in_size, out, out_size, error);
+	case BlockCodec::BROTLI:
+		return Brotli(in, in_size, out, out_size, error);
+	default:
+		return Inflate(in, in_size, out, out_size, error);
+	}
+}
+
+bool BlockStreamDecoder::Inflate(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size,
+                                 string &error) {
+	auto &stream = *zlib;
+	if (codec == BlockCodec::ZLIB && !started && in_size != 0) {
+		started = true;
+		if (!IsZlibHeader(in, in_size) && inflateReset2(&stream, -MAX_WBITS) != Z_OK) {
+			throw InternalException("Failed to reset the zlib decoder");
+		}
+	}
+	while (true) {
+		if (ended) {
+			if (codec != BlockCodec::GZIP || in_size == 0) {
+				return true;
+			}
+			if (inflateReset(&stream) != Z_OK) {
+				throw InternalException("Failed to reset the zlib decoder");
+			}
+			if (!validate) {
+				inflateValidate(&stream, 0);
+			}
+			ended = false;
+		}
+		const auto in_step = StreamStep(in_size);
+		const auto out_step = StreamStep(out_size);
+		stream.next_in = in;
+		stream.avail_in = in_step;
+		stream.next_out = out;
+		stream.avail_out = out_step;
+		const auto ret = inflate(&stream, Z_NO_FLUSH);
+		const auto consumed = in_step - stream.avail_in;
+		const auto produced = out_step - stream.avail_out;
+		in += consumed;
+		in_size -= consumed;
+		out += produced;
+		out_size -= produced;
+		if (consumed != 0) {
+			started = true;
+		}
+		if (ret == Z_STREAM_END) {
+			in_stream = false;
+			ended = true;
+			continue;
+		}
+		if (ret == Z_BUF_ERROR) {
+			return true;
+		}
+		if (ret != Z_OK) {
+			error = stream.msg ? stream.msg : zError(ret);
+			return false;
+		}
+		in_stream = true;
+		if (in_size == 0 && out_size != 0) {
+			return true;
+		}
+	}
+}
+
+bool BlockStreamDecoder::Zstd(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error) {
+	duckdb_zstd::ZSTD_inBuffer input {in, in_size, 0};
+	duckdb_zstd::ZSTD_outBuffer output {out, out_size, 0};
+	while (true) {
+		const auto consumed = input.pos;
+		const auto produced = output.pos;
+		const auto ret = duckdb_zstd::ZSTD_decompressStream(zstd, &output, &input);
+		if (duckdb_zstd::ZSTD_isError(ret)) {
+			error = duckdb_zstd::ZSTD_getErrorName(ret);
+			return false;
+		}
+		if (input.pos != consumed || output.pos != produced) {
+			started = true;
+			in_stream = ret != 0;
+		}
+		if (output.pos == output.size || (input.pos == input.size && output.pos < output.size)) {
+			break;
+		}
+	}
+	in += input.pos;
+	in_size -= input.pos;
+	out += output.pos;
+	out_size -= output.pos;
+	return true;
+}
+
+bool BlockStreamDecoder::Lz4Frame(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size,
+                                  string &error) {
+	while (true) {
+		size_t consumed = in_size;
+		size_t produced = out_size;
+		const auto ret = duckdb_lz4::LZ4F_decompress(lz4f, out, &produced, in, &consumed, nullptr);
+		if (duckdb_lz4::LZ4F_isError(ret)) {
+			error = duckdb_lz4::LZ4F_getErrorName(ret);
+			return false;
+		}
+		in += consumed;
+		in_size -= consumed;
+		out += produced;
+		out_size -= produced;
+		if (consumed != 0 || produced != 0) {
+			started = true;
+			in_stream = ret != 0;
+		}
+		if (out_size == 0 || (consumed == 0 && produced == 0) || (in_size == 0 && produced == 0)) {
+			return true;
+		}
+	}
+}
+
+bool BlockStreamDecoder::Brotli(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error) {
+	if (ended) {
+		return true;
+	}
+	size_t available_in = in_size;
+	size_t available_out = out_size;
+	const auto result =
+	    duckdb_brotli::BrotliDecoderDecompressStream(brotli, &available_in, &in, &available_out, &out, nullptr);
+	in_size = available_in;
+	out_size = available_out;
+	switch (result) {
+	case BROTLI_DECODER_RESULT_SUCCESS:
+		started = true;
+		in_stream = false;
+		ended = true;
+		return true;
+	case BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT:
+	case BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT:
+		started = true;
+		in_stream = true;
+		return true;
+	default:
+		error = duckdb_brotli::BrotliDecoderErrorString(duckdb_brotli::BrotliDecoderGetErrorCode(brotli));
+		return false;
+	}
+}
+
+BlockStreamEncoder::BlockStreamEncoder(BlockCodec codec_p, int level_p) : codec(codec_p), level(level_p) {
+	switch (codec) {
+	case BlockCodec::GZIP:
+	case BlockCodec::ZLIB:
+	case BlockCodec::DEFLATE:
+		zlib = CreateDeflater(codec, level);
+		break;
+	case BlockCodec::ZSTD:
+		zstd = CreateZstdEncoder(level);
+		break;
+	case BlockCodec::BROTLI:
+		brotli = duckdb_brotli::BrotliEncoderCreateInstance(nullptr, nullptr, nullptr);
+		if (!brotli) {
+			throw OutOfMemoryException("Failed to allocate the Brotli encoder");
+		}
+		if (level != BlockCompressor::DEFAULT_LEVEL) {
+			duckdb_brotli::BrotliEncoderSetParameter(brotli, BROTLI_PARAM_QUALITY, static_cast<uint32_t>(level));
+		}
+		break;
+	case BlockCodec::LZ4_FRAME: {
+		lz4f = CreateLz4FrameEncoder();
+		const auto preferences = StreamLz4Preferences(level);
+		lz4_out_size = MaxValue(duckdb_lz4::LZ4F_compressBound(LZ4_SLICE, &preferences),
+		                        duckdb_lz4::LZ4F_compressBound(0, &preferences));
+		break;
+	}
+	case BlockCodec::SNAPPY:
+		break;
+	default:
+		throw InternalException("The %s codec has no stream encoder", CodecName(codec));
+	}
+}
+
+BlockStreamEncoder::~BlockStreamEncoder() {
+	FreeEncoders(zlib, zstd, lz4f);
+	if (brotli) {
+		duckdb_brotli::BrotliEncoderDestroyInstance(brotli);
+	}
+}
+
+void BlockStreamEncoder::Encode(std::span<const data_t> input, bool finish, message::Writer &out) {
+	switch (codec) {
+	case BlockCodec::ZSTD:
+		return ZstdStream(input, finish, out);
+	case BlockCodec::BROTLI:
+		return BrotliStream(input, finish, out);
+	case BlockCodec::LZ4_FRAME:
+		return Lz4Stream(input, finish, out);
+	case BlockCodec::SNAPPY:
+		snappy_pending.insert(snappy_pending.end(), input.begin(), input.end());
+		if (finish) {
+			EncodeAll(snappy_pending, out);
+			snappy_pending.clear();
+		}
+		return;
+	default:
+		return Deflate(input, finish, out);
+	}
+}
+
+void BlockStreamEncoder::EncodeAll(std::span<const data_t> input, message::Writer &out) {
+	switch (codec) {
+	case BlockCodec::GZIP:
+	case BlockCodec::ZLIB:
+	case BlockCodec::DEFLATE: {
+		auto &stream = *zlib;
+		const auto bound = deflateBound(&stream, UnsafeNumericCast<uLong>(input.size()));
+		out.Write(bound, [&](uint8_t *dst) {
+			stream.next_in = input.data();
+			stream.avail_in = StreamStep(input.size());
+			stream.next_out = dst;
+			stream.avail_out = StreamStep(bound);
+			if (deflate(&stream, Z_FINISH) != Z_STREAM_END) {
+				throw InternalException("A deflate stream exceeds its bound");
+			}
+			return bound - stream.avail_out;
+		});
+		return;
+	}
+	case BlockCodec::ZSTD: {
+		const auto bound = duckdb_zstd::ZSTD_compressBound(input.size());
+		out.Write(bound, [&](uint8_t *dst) {
+			const auto size = duckdb_zstd::ZSTD_compress2(zstd, dst, bound, input.data(), input.size());
+			if (duckdb_zstd::ZSTD_isError(size)) {
+				throw InternalException("Failed to compress a zstd stream: %s", duckdb_zstd::ZSTD_getErrorName(size));
+			}
+			return size;
+		});
+		return;
+	}
+	case BlockCodec::BROTLI: {
+		const auto bound = duckdb_brotli::BrotliEncoderMaxCompressedSize(input.size());
+		if (bound == 0) {
+			return BrotliStream(input, true, out);
+		}
+		duckdb_brotli::BrotliEncoderSetParameter(brotli, BROTLI_PARAM_SIZE_HINT,
+		                                         static_cast<uint32_t>(MinValue<idx_t>(input.size(), 1U << 30)));
+		out.Write(bound, [&](uint8_t *dst) {
+			size_t available_in = input.size();
+			const uint8_t *next_in = input.data();
+			size_t available_out = bound;
+			uint8_t *next_out = dst;
+			if (!duckdb_brotli::BrotliEncoderCompressStream(brotli, BROTLI_OPERATION_FINISH, &available_in, &next_in,
+			                                                &available_out, &next_out, nullptr) ||
+			    !duckdb_brotli::BrotliEncoderIsFinished(brotli)) {
+				throw InternalException("Failed to compress a Brotli stream");
+			}
+			return bound - available_out;
+		});
+		return;
+	}
+	case BlockCodec::LZ4_FRAME: {
+		const auto preferences = StreamLz4Preferences(level);
+		const auto bound = LZ4F_HEADER_SIZE_MAX + duckdb_lz4::LZ4F_compressBound(input.size(), &preferences);
+		out.Write(bound, [&](uint8_t *dst) {
+			auto pos = CheckLz4(duckdb_lz4::LZ4F_compressBegin(lz4f, dst, bound, &preferences));
+			pos += CheckLz4(
+			    duckdb_lz4::LZ4F_compressUpdate(lz4f, dst + pos, bound - pos, input.data(), input.size(), nullptr));
+			pos += CheckLz4(duckdb_lz4::LZ4F_compressEnd(lz4f, dst + pos, bound - pos, nullptr));
+			return pos;
+		});
+		return;
+	}
+	case BlockCodec::SNAPPY:
+		out.Write(duckdb_snappy::MaxCompressedLength(input.size()), [&](uint8_t *dst) {
+			size_t size = 0;
+			duckdb_snappy::RawCompress(const_char_ptr_cast(input.data()), input.size(), char_ptr_cast(dst), &size);
+			return size;
+		});
+		return;
+	default:
+		throw InternalException("The %s codec has no stream encoder", CodecName(codec));
+	}
+}
+
+void BlockStreamEncoder::Deflate(std::span<const data_t> input, bool finish, message::Writer &out) {
+	auto &stream = *zlib;
+	stream.next_in = input.data();
+	stream.avail_in = StreamStep(input.size());
+	const int flush = finish ? Z_FINISH : Z_NO_FLUSH;
+	int ret = Z_OK;
+	do {
+		out.Write(STREAM_OUT_BLOCK, [&](uint8_t *dst) {
+			stream.next_out = dst;
+			stream.avail_out = StreamStep(STREAM_OUT_BLOCK);
+			ret = deflate(&stream, flush);
+			if (ret != Z_OK && ret != Z_STREAM_END && ret != Z_BUF_ERROR) {
+				throw InternalException("Failed to compress a %s stream: %s", CodecName(codec), zError(ret));
+			}
+			return STREAM_OUT_BLOCK - stream.avail_out;
+		});
+	} while (ret != Z_BUF_ERROR && stream.avail_out == 0);
+	if (stream.avail_in != 0) {
+		throw InternalException("A %s stream did not consume its input", CodecName(codec));
+	}
+}
+
+void BlockStreamEncoder::ZstdStream(std::span<const data_t> input, bool finish, message::Writer &out) {
+	duckdb_zstd::ZSTD_inBuffer in {input.data(), input.size(), 0};
+	const auto mode = finish ? duckdb_zstd::ZSTD_e_end : duckdb_zstd::ZSTD_e_continue;
+	size_t remaining = 0;
+	do {
+		out.Write(STREAM_OUT_BLOCK, [&](uint8_t *dst) {
+			duckdb_zstd::ZSTD_outBuffer output {dst, STREAM_OUT_BLOCK, 0};
+			remaining = duckdb_zstd::ZSTD_compressStream2(zstd, &output, &in, mode);
+			if (duckdb_zstd::ZSTD_isError(remaining)) {
+				throw InternalException("Failed to compress a zstd stream: %s",
+				                        duckdb_zstd::ZSTD_getErrorName(remaining));
+			}
+			return output.pos;
+		});
+	} while (finish ? remaining != 0 : in.pos != in.size);
+}
+
+void BlockStreamEncoder::BrotliStream(std::span<const data_t> input, bool finish, message::Writer &out) {
+	size_t available_in = input.size();
+	const uint8_t *next_in = input.data();
+	const auto operation = finish ? BROTLI_OPERATION_FINISH : BROTLI_OPERATION_PROCESS;
+	while (true) {
+		out.Write(STREAM_OUT_BLOCK, [&](uint8_t *dst) {
+			size_t available_out = STREAM_OUT_BLOCK;
+			uint8_t *next_out = dst;
+			if (!duckdb_brotli::BrotliEncoderCompressStream(brotli, operation, &available_in, &next_in, &available_out,
+			                                                &next_out, nullptr)) {
+				throw InternalException("Failed to compress a Brotli stream");
+			}
+			return STREAM_OUT_BLOCK - available_out;
+		});
+		if (available_in == 0 && !duckdb_brotli::BrotliEncoderHasMoreOutput(brotli) &&
+		    (!finish || duckdb_brotli::BrotliEncoderIsFinished(brotli))) {
+			return;
+		}
+	}
+}
+
+void BlockStreamEncoder::Lz4Update(std::span<const data_t> slice, bool stable, message::Writer &out) {
+	LZ4F_compressOptions_t options;
+	memset(&options, 0, sizeof(options));
+	options.stableSrc = stable ? 1U : 0U;
+	out.Write(lz4_out_size, [&](uint8_t *dst) {
+		return CheckLz4(duckdb_lz4::LZ4F_compressUpdate(lz4f, dst, lz4_out_size, slice.data(), slice.size(), &options));
+	});
+}
+
+void BlockStreamEncoder::Lz4Stream(std::span<const data_t> input, bool finish, message::Writer &out) {
+	if (!lz4_started) {
+		const auto preferences = StreamLz4Preferences(level);
+		out.Write(LZ4F_HEADER_SIZE_MAX, [&](uint8_t *dst) {
+			return CheckLz4(duckdb_lz4::LZ4F_compressBegin(lz4f, dst, LZ4F_HEADER_SIZE_MAX, &preferences));
+		});
+		lz4_started = true;
+	}
+	while (!input.empty()) {
+		if (lz4_pending_size == 0 && input.size() >= LZ4_SLICE) {
+			Lz4Update(input.first(LZ4_SLICE), input.size() >= 2 * LZ4_SLICE, out);
+			input = input.subspan(LZ4_SLICE);
+			continue;
+		}
+		if (!lz4_pending) {
+			lz4_pending = make_unsafe_uniq_array_uninitialized<data_t>(2 * LZ4_SLICE);
+		}
+		const auto pending = lz4_pending.get() + lz4_pending_half * LZ4_SLICE;
+		const auto take = MinValue(LZ4_SLICE - lz4_pending_size, input.size());
+		memcpy(pending + lz4_pending_size, input.data(), take);
+		lz4_pending_size += take;
+		input = input.subspan(take);
+		if (lz4_pending_size == LZ4_SLICE) {
+			Lz4Update({pending, lz4_pending_size}, true, out);
+			lz4_pending_half ^= 1;
+			lz4_pending_size = 0;
+		}
+	}
+	if (finish) {
+		if (lz4_pending_size != 0) {
+			Lz4Update({lz4_pending.get() + lz4_pending_half * LZ4_SLICE, lz4_pending_size}, false, out);
+			lz4_pending_size = 0;
+		}
+		out.Write(lz4_out_size, [&](uint8_t *dst) {
+			return CheckLz4(duckdb_lz4::LZ4F_compressEnd(lz4f, dst, lz4_out_size, nullptr));
+		});
 	}
 }
 

@@ -26,10 +26,18 @@ struct ZSTD_DCtx_s;
 struct ZSTD_CCtx_s;
 struct LZ4F_dctx_s;
 struct LZ4F_cctx_s;
+struct BrotliDecoderStateStruct;
+struct BrotliEncoderStateStruct;
 
 namespace duckdb {
 
-enum class BlockCodec : uint8_t { DEFLATE, GZIP, SNAPPY, ZSTD, LZ4, LZ4_FRAME, BROTLI, LZ4_HADOOP };
+namespace message {
+class Writer;
+} // namespace message
+
+class BlockStreamDecoder;
+
+enum class BlockCodec : uint8_t { DEFLATE, GZIP, SNAPPY, ZSTD, LZ4, LZ4_FRAME, BROTLI, LZ4_HADOOP, ZLIB };
 
 optional<BlockCodec> ParseBlockCodecOption(const string &value, std::initializer_list<BlockCodec> allowed,
                                            const string &format);
@@ -51,18 +59,16 @@ private:
 	class Output;
 
 	bool Decompress(BlockCodec codec, const_data_ptr_t src, idx_t src_size, Output &out, string &error);
-	bool Inflate(int window_bits, const_data_ptr_t src, idx_t src_size, Output &out, string &error);
+	bool Stream(BlockCodec codec, const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 	bool Snappy(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 	bool Zstd(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 	bool Lz4(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 	bool Lz4Hadoop(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
-	bool Lz4Frame(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
-	bool Brotli(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 
 private:
-	unique_ptr<z_stream_s> zlib;
 	ZSTD_DCtx_s *zstd = nullptr;
-	LZ4F_dctx_s *lz4f = nullptr;
+	unique_ptr<BlockStreamDecoder> stream;
+	BlockCodec stream_codec = BlockCodec::GZIP;
 };
 
 class BlockCompressor {
@@ -137,6 +143,77 @@ private:
 	const int level;
 	mutex lock;
 	vector<unique_ptr<BlockCompressor>> idle;
+};
+
+class BlockStreamDecoder {
+public:
+	explicit BlockStreamDecoder(BlockCodec codec);
+	~BlockStreamDecoder();
+	BlockStreamDecoder(const BlockStreamDecoder &) = delete;
+	BlockStreamDecoder &operator=(const BlockStreamDecoder &) = delete;
+
+	void Reset();
+	void IgnoreChecksums();
+	void LimitWindow(int window_log);
+	bool Decode(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error);
+	bool Started() const {
+		return started;
+	}
+	bool InStream() const {
+		return in_stream;
+	}
+	bool Ended() const {
+		return ended;
+	}
+
+private:
+	bool Inflate(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error);
+	bool Zstd(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error);
+	bool Lz4Frame(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error);
+	bool Brotli(const_data_ptr_t &in, idx_t &in_size, data_ptr_t &out, idx_t &out_size, string &error);
+
+private:
+	const BlockCodec codec;
+	unique_ptr<z_stream_s> zlib;
+	ZSTD_DCtx_s *zstd = nullptr;
+	LZ4F_dctx_s *lz4f = nullptr;
+	BrotliDecoderStateStruct *brotli = nullptr;
+	bool validate = true;
+	bool started = false;
+	bool in_stream = false;
+	bool ended = false;
+};
+
+class BlockStreamEncoder {
+public:
+	BlockStreamEncoder(BlockCodec codec, int level);
+	~BlockStreamEncoder();
+	BlockStreamEncoder(const BlockStreamEncoder &) = delete;
+	BlockStreamEncoder &operator=(const BlockStreamEncoder &) = delete;
+
+	void Encode(std::span<const data_t> input, bool finish, message::Writer &out);
+	void EncodeAll(std::span<const data_t> input, message::Writer &out);
+
+private:
+	void Deflate(std::span<const data_t> input, bool finish, message::Writer &out);
+	void ZstdStream(std::span<const data_t> input, bool finish, message::Writer &out);
+	void BrotliStream(std::span<const data_t> input, bool finish, message::Writer &out);
+	void Lz4Stream(std::span<const data_t> input, bool finish, message::Writer &out);
+	void Lz4Update(std::span<const data_t> slice, bool stable, message::Writer &out);
+
+private:
+	const BlockCodec codec;
+	const int level;
+	unique_ptr<z_stream_s> zlib;
+	ZSTD_CCtx_s *zstd = nullptr;
+	LZ4F_cctx_s *lz4f = nullptr;
+	BrotliEncoderStateStruct *brotli = nullptr;
+	idx_t lz4_out_size = 0;
+	unsafe_unique_array<data_t> lz4_pending;
+	idx_t lz4_pending_half = 0;
+	idx_t lz4_pending_size = 0;
+	bool lz4_started = false;
+	vector<data_t> snappy_pending;
 };
 
 } // namespace duckdb
