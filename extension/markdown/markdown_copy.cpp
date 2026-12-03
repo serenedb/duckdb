@@ -265,9 +265,6 @@ static MarkdownCellKind CellKind(const LogicalType &type) {
 	}
 	switch (type.id()) {
 	case LogicalTypeId::TIME_TZ:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return MarkdownCellKind::RAW_TEXT;
 	default:
@@ -342,8 +339,9 @@ namespace {
 
 class MarkdownCopyEncoder final : public CopyRowsEncoder {
 public:
-	explicit MarkdownCopyEncoder(const WriteMarkdownBindData &bind_data) : bind_data(bind_data) {
+	MarkdownCopyEncoder(ClientContext &context, const WriteMarkdownBindData &bind_data) : bind_data(bind_data) {
 		MarkdownCopyFunction::InitializeLocalState(bind_data, lstate);
+		lstate.zone = TimestampTzZone::ForContext(context);
 	}
 
 	void Encode(DataChunk &chunk, message::Buffer &out) final {
@@ -361,8 +359,8 @@ private:
 
 } // namespace
 
-unique_ptr<CopyRowsEncoder> WriteMarkdownBindData::MakeEncoder(ClientContext &) const {
-	return make_uniq<MarkdownCopyEncoder>(*this);
+unique_ptr<CopyRowsEncoder> WriteMarkdownBindData::MakeEncoder(ClientContext &context) const {
+	return make_uniq<MarkdownCopyEncoder>(context, *this);
 }
 
 void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, WriteMarkdownLocalState &lstate,
@@ -374,6 +372,7 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 		texts.reserve(input.ColumnCount());
 		ValueTextFraming framing;
 		framing.null_text = lstate.escaped_null;
+		framing.zone = lstate.zone.get();
 		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
 			auto &data = lstate.cell_data[col_idx];
 			const auto kind = lstate.cell_kinds[col_idx];

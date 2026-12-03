@@ -12,6 +12,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/formats/copy_rows_writer.hpp"
+#include "duckdb/formats/value_text.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
@@ -108,7 +109,8 @@ struct WriteCSVData final : public CopyRowsBindData {
 class CSVCopyEncoder final : public CopyRowsEncoder {
 public:
 	CSVCopyEncoder(ClientContext &context, const WriteCSVData &bind)
-	    : encoding(bind.Csv()), executor(context, bind.cast_expressions) {
+	    : zone(TimestampTzZone::ForContext(context)), encoding(bind.Csv()), executor(context, bind.cast_expressions) {
+		encoding.zone = zone.get();
 		vector<LogicalType> types;
 		for (auto &expression : bind.cast_expressions) {
 			types.push_back(expression->GetReturnType());
@@ -123,6 +125,7 @@ public:
 	}
 
 private:
+	shared_ptr<const TimestampTzZone> zone;
 	CsvEncoding encoding;
 	ExpressionExecutor executor;
 	DataChunk cast_chunk;

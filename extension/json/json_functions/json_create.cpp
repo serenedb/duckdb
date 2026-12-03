@@ -483,13 +483,15 @@ private:
 
 struct JSONEncodeContext {
 	JSONEncodeContext(JSONFunctionLocalState &lstate, const JSONCopyFormatOptions &options_p)
-	    : arena(lstate.arena), parser(lstate.parser), writer(lstate.writer), options(options_p) {
+	    : arena(lstate.arena), parser(lstate.parser), writer(lstate.writer), options(options_p),
+	      zone(options_p.context ? lstate.Zone(*options_p.context.get_mutable()) : nullptr) {
 	}
 
 	ArenaAllocator &arena;
 	JSONTreeParser &parser;
 	JSONStringWriter &writer;
 	const JSONCopyFormatOptions &options;
+	const TimestampTzZone *zone;
 };
 
 struct JSONMember {
@@ -514,6 +516,7 @@ static JSONTexts EncodeValueTexts(JSONEncodeContext &ctx, Vector &value_v, idx_t
 	ValueTextColumn value_text;
 	ValueTextFraming framing;
 	framing.null_text = "null";
+	framing.zone = ctx.zone;
 	const auto column = value_text.Bind<TextForm::Json>(value_v.GetType(), value_data, framing);
 	auto sizes = reinterpret_cast<uint32_t *>(ctx.arena.AllocateAligned(sizeof(uint32_t) * MaxValue<idx_t>(count, 1)));
 	column.size(column, 0, count, sizes);
@@ -628,7 +631,7 @@ static JSONTexts EncodeTimestamps(JSONEncodeContext &ctx, Vector &value_v, idx_t
 		VectorOperations::DefaultCast(value_v, timestamp_vector, count);
 		return EncodeTimestamps(ctx, timestamp_vector, count, text_arena);
 	}
-	if (!options.timestamp_format && value_v.GetType().id() == LogicalTypeId::TIMESTAMP) {
+	if (!options.timestamp_format) {
 		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
 	return EncodeFormatted(ctx, value_v, count, text_arena, bool(options.timestamp_format), [&](Vector &string_vector) {
@@ -648,8 +651,10 @@ static JSONTexts EncodeTimestampsNS(JSONEncodeContext &ctx, Vector &value_v, idx
 
 static JSONTexts EncodeTimestampsTZ(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
 	const auto &options = ctx.options;
+	if (!options.timestamp_format && value_v.GetType().id() == LogicalTypeId::TIMESTAMP_TZ) {
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
+	}
 	if (!options.timestamp_format) {
-		// no COPY format was given - use the full cast set so that the session time zone is applied
 		Vector string_vector(LogicalType::VARCHAR, count);
 		if (options.context) {
 			VectorOperations::Cast(*options.context.get_mutable(), value_v, string_vector, count, true);
@@ -699,6 +704,10 @@ static bool EncodesAsValueText(const JSONEncodeContext &ctx, const LogicalType &
 		return !ctx.options.date_format;
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+		return !ctx.options.timestamp_format;
+	case LogicalTypeId::TIMESTAMP_TZ:
 		return !ctx.options.timestamp_format;
 	default:
 		return false;
@@ -741,10 +750,11 @@ static void WriteMemberTexts(const TextColumn &column, idx_t begin, idx_t count,
 }
 
 struct JSONMemberColumns {
-	explicit JSONMemberColumns(const vector<JSONMember> &members, idx_t count)
+	JSONMemberColumns(const JSONEncodeContext &ctx, const vector<JSONMember> &members, idx_t count)
 	    : data(members.size()), values(members.size()), columns(members.size()) {
 		ValueTextFraming framing;
 		framing.null_text = "null";
+		framing.zone = ctx.zone;
 		for (idx_t m = 0; m < members.size(); m++) {
 			const auto &member = members[m];
 			if (member.scalar) {
@@ -767,7 +777,7 @@ struct JSONMemberColumns {
 static JSONTexts AssembleMembers(JSONEncodeContext &ctx, const vector<JSONMember> &members, idx_t count, char open,
                                  char close, optional_ptr<const UnifiedVectorFormat> parent,
                                  ArenaAllocator &text_arena) {
-	JSONMemberColumns member_columns(members, count);
+	JSONMemberColumns member_columns(ctx, members, count);
 	auto &columns = member_columns.columns;
 	TextRowShape shape;
 	shape.before = std::string_view(open == '{' ? "{" : "[", 1);
@@ -1447,7 +1457,7 @@ void JSONFunctions::WriteJSONCopyRows(ClientContext &context, const FunctionData
 	JSONEncodeContext ctx(lstate, options);
 	vector<JSONMember> members;
 	EncodeStructMembers(ctx, payload, count, members);
-	JSONMemberColumns member_columns(members, count);
+	JSONMemberColumns member_columns(ctx, members, count);
 	const string before = string(separator) + "{";
 	TextRowShape shape;
 	shape.before = before;

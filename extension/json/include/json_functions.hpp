@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/message_buffer.hpp"
+#include "duckdb/formats/value_text.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
@@ -79,10 +80,16 @@ public:
 	static JSONFunctionLocalState &ResetAndGet(ExpressionState &state);
 
 public:
+	const TimestampTzZone *Zone(ClientContext &context);
+
 	ArenaAllocator arena;
 	JSONTreeParser parser;
 	JSONTreeParser second_parser;
 	JSONStringWriter writer;
+
+private:
+	shared_ptr<const TimestampTzZone> zone;
+	bool zone_ready = false;
 };
 
 class JSONFunctions {

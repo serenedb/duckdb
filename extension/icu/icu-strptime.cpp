@@ -1,3 +1,4 @@
+#include "duckdb/formats/value_text.hpp"
 #include "include/icu-strptime.hpp"
 #include "include/icu-datefunc.hpp"
 #include "include/icu-helpers.hpp"
@@ -680,16 +681,6 @@ struct ICUStrftime : public ICUDateFunc {
 		                            UnsafeNumericCast<int>(offset % Interval::MINS_PER_HOUR), data);
 	}
 
-	static bool TryFormatInZone(const ZoneLUT &lut, timestamp_tz_t input, char *data, idx_t &length) {
-		timestamp_t local;
-		if (!ICUZoneCasts::Try(lut, input, local)) {
-			return false;
-		}
-		length = TimestampToStringCast::Write(local, data);
-		length += WriteZoneOffset((local.value - input.value) / Interval::MICROS_PER_MSEC, data + length);
-		return true;
-	}
-
 	static bool TryFormatInZone(const ZoneLUT &lut, timestamp_tz_ns_t input, char *data, idx_t &length) {
 		timestamp_ns_t local;
 		if (!ICUZoneCasts::Try(lut, input, local)) {
@@ -698,6 +689,38 @@ struct ICUStrftime : public ICUDateFunc {
 		length = TimestampToStringCast::Write(local, data);
 		length += WriteZoneOffset((local.value - input.value) / Interval::NANOS_PER_MSEC, data + length);
 		return true;
+	}
+
+	template <typename T>
+	static idx_t WriteInCalendar(Calendar *calendar, T input, char *buffer) {
+		auto ts_data = ICUHelpers::GetComponents(input, calendar);
+
+		idx_t year_length;
+		bool add_bc;
+		const auto date_len = DateToStringCast::YearLength(ts_data.year, year_length, add_bc);
+
+		char micro_buffer[9];
+		const auto time_len = TimeToStringCast::MicrosLength(ts_data.microsecond, micro_buffer, ts_data.nanosecond);
+
+		char offset_text[Time::UTC_OFFSET_MAX_LENGTH];
+		const auto offset_len = WriteZoneOffset(
+		    ExtractField(calendar, CAL_ZONE_OFFSET) + ExtractField(calendar, CAL_DST_OFFSET), offset_text);
+
+		const auto start = buffer;
+		DateToStringCast::Format(buffer, ts_data.year, ts_data.month, ts_data.day, year_length, add_bc);
+		buffer += date_len;
+		*buffer++ = ' ';
+		TimeToStringCast::Format(buffer, time_len, ts_data.hour, ts_data.minute, ts_data.second, 0, micro_buffer);
+		buffer += time_len;
+		memcpy(buffer, offset_text, offset_len);
+		buffer += offset_len;
+		return NumericCast<idx_t>(buffer - start);
+	}
+
+	static string_t CastOperation(const TimestampTzZone *zone, timestamp_tz_t input, Vector &result) {
+		char text[TIMESTAMP_TZ_TEXT_MAX];
+		const auto end = WriteDuckDBTimestampTz(input, zone, text);
+		return StringVector::AddString(result, text, NumericCast<idx_t>(end - text));
 	}
 
 	template <typename T>
@@ -712,48 +735,24 @@ struct ICUStrftime : public ICUDateFunc {
 			return StringVector::AddString(result, text, text_length);
 		}
 
-		// decompose the timestamp
-		auto ts_data = ICUHelpers::GetComponents(input, calendar);
-
-		idx_t year_length;
-		bool add_bc;
-		const auto date_len = DateToStringCast::YearLength(ts_data.year, year_length, add_bc);
-
-		char micro_buffer[9];
-		const auto time_len = TimeToStringCast::MicrosLength(ts_data.microsecond, micro_buffer, ts_data.nanosecond);
-
-		char offset_text[Time::UTC_OFFSET_MAX_LENGTH];
-		const auto offset_len = WriteZoneOffset(
-		    ExtractField(calendar, CAL_ZONE_OFFSET) + ExtractField(calendar, CAL_DST_OFFSET), offset_text);
-
-		const auto len = date_len + 1 + time_len + offset_len;
-		string_t target = StringVector::EmptyString(result, len);
-		auto buffer = target.GetDataWriteable();
-
-		DateToStringCast::Format(buffer, ts_data.year, ts_data.month, ts_data.day, year_length, add_bc);
-		buffer += date_len;
-		*buffer++ = ' ';
-
-		TimeToStringCast::Format(buffer, time_len, ts_data.hour, ts_data.minute, ts_data.second, 0, micro_buffer);
-		buffer += time_len;
-
-		memcpy(buffer, offset_text, offset_len);
-		buffer += offset_len;
-
-		target.Finalize();
-
-		return target;
+		const auto length = WriteInCalendar(calendar, input, text);
+		return StringVector::AddString(result, text, length);
 	}
 
 	template <typename T>
 	static bool CastToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 		auto &cast_data = parameters.cast_data->Cast<CastData>();
 		auto &info = cast_data.info->Cast<BindData>();
-		CalendarPtr calendar(info.calendar->Copy());
-		const auto lut = info.lut.get();
-
-		UnaryExecutor::Execute<T, string_t>(
-		    source, result, count, [&](T input) { return CastOperation<T>(lut, calendar.get(), input, result); });
+		if constexpr (std::is_same<T, timestamp_tz_t>::value) {
+			const auto zone = info.zone.get();
+			UnaryExecutor::Execute<T, string_t>(source, result, count,
+			                                    [&](T input) { return CastOperation(zone, input, result); });
+		} else {
+			CalendarPtr calendar(info.calendar->Copy());
+			const auto lut = info.lut.get();
+			UnaryExecutor::Execute<T, string_t>(
+			    source, result, count, [&](T input) { return CastOperation<T>(lut, calendar.get(), input, result); });
+		}
 		return true;
 	}
 
@@ -779,6 +778,60 @@ struct ICUStrftime : public ICUDateFunc {
 		loader.RegisterCastFunction(LogicalType::TIMESTAMP_TZ_NS, LogicalType::VARCHAR, BindCastToVarchar);
 	}
 };
+
+static atomic<uint64_t> next_zone_id {1};
+
+TimestampTzZone::TimestampTzZone(shared_ptr<const ZoneLUT> lut_p, shared_ptr<const TimeZone> time_zone_p,
+                                 shared_ptr<const Calendar> calendar_p)
+    : lut(std::move(lut_p)), time_zone(std::move(time_zone_p)), calendar(std::move(calendar_p)),
+      id(next_zone_id.fetch_add(1, std::memory_order_relaxed)) {
+}
+
+TimestampTzZone::~TimestampTzZone() = default;
+
+shared_ptr<const TimestampTzZone> TimestampTzZone::ForTimeZone(const TimeZone &time_zone) {
+	auto lut = ZoneLUT::Get(time_zone);
+	if (lut && lut->HasFixedOffset() && lut->FixedOffset() == 0) {
+		return nullptr;
+	}
+	return make_shared_ptr<TimestampTzZone>(std::move(lut), shared_ptr<const TimeZone>(time_zone.Copy()), nullptr);
+}
+
+shared_ptr<const TimestampTzZone> TimestampTzZone::ForCalendar(const Calendar &calendar) {
+	const auto &time_zone = calendar.GetTimeZone();
+	if (strcmp(calendar.GetType(), "gregorian") == 0) {
+		return ForTimeZone(time_zone);
+	}
+	return make_shared_ptr<TimestampTzZone>(ZoneLUT::Get(time_zone), shared_ptr<const TimeZone>(time_zone.Copy()),
+	                                        shared_ptr<const Calendar>(calendar.Copy()));
+}
+
+shared_ptr<const TimestampTzZone> TimestampTzZone::ForContext(ClientContext &context) {
+	return ICUDateFunc::BindData(context).zone;
+}
+
+int32_t TimestampTzZone::LocalFields(timestamp_tz_t instant, TimestampComponents &fields) const {
+	struct ThreadCalendar {
+		uint64_t zone = 0;
+		CalendarPtr calendar;
+	};
+	thread_local ThreadCalendar local;
+	if (local.zone != id) {
+		local.calendar = calendar->Copy();
+		local.zone = id;
+	}
+	auto cal = local.calendar.get();
+	fields = ICUHelpers::GetComponents(instant, cal);
+	return (ICUDateFunc::ExtractField(cal, CAL_ZONE_OFFSET) + ICUDateFunc::ExtractField(cal, CAL_DST_OFFSET)) /
+	       Interval::MSECS_PER_SEC;
+}
+
+int64_t TimestampTzZone::OffsetMicros(int64_t instant) const {
+	int32_t raw = 0;
+	int32_t dst = 0;
+	time_zone->GetOffset(instant / Interval::MICROS_PER_MSEC, raw, dst);
+	return int64_t(raw + dst) * Interval::MICROS_PER_MSEC;
+}
 
 void RegisterICUStrptimeFunctions(ExtensionLoader &loader) {
 	ICUStrptime::AddBinaryTimestampFunction("strptime", loader);

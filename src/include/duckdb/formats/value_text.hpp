@@ -11,15 +11,56 @@
 #include "duckdb/common/number_text.hpp"
 #include "duckdb/common/text_form.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/types/zone_lut.hpp"
 #include "duckdb/formats/text_rows.hpp"
 
 #include <string_view>
 
 namespace duckdb {
 
+class ClientContext;
+namespace datetime {
+class Calendar;
+class TimeZone;
+} // namespace datetime
+struct TimestampComponents;
+
+class TimestampTzZone {
+public:
+	TimestampTzZone(shared_ptr<const ZoneLUT> lut, shared_ptr<const datetime::TimeZone> time_zone,
+	                shared_ptr<const datetime::Calendar> calendar);
+	~TimestampTzZone();
+
+	static shared_ptr<const TimestampTzZone> ForContext(ClientContext &context);
+	static shared_ptr<const TimestampTzZone> ForCalendar(const datetime::Calendar &calendar);
+	static shared_ptr<const TimestampTzZone> ForTimeZone(const datetime::TimeZone &time_zone);
+
+	bool Gregorian() const {
+		return !calendar;
+	}
+	int32_t LocalFields(timestamp_tz_t instant, TimestampComponents &fields) const;
+
+	int64_t Offset(int64_t instant) const {
+		int64_t offset = 0;
+		if (lut && lut->TryOffset(instant, offset)) {
+			return offset;
+		}
+		return OffsetMicros(instant);
+	}
+
+private:
+	int64_t OffsetMicros(int64_t instant) const;
+
+	shared_ptr<const ZoneLUT> lut;
+	shared_ptr<const datetime::TimeZone> time_zone;
+	shared_ptr<const datetime::Calendar> calendar;
+	uint64_t id;
+};
+
 struct ValueTextFraming {
 	std::string_view null_text;
 	bool length_prefixed = false;
+	const TimestampTzZone *zone = nullptr;
 };
 
 struct ValueTextState {
@@ -32,6 +73,10 @@ struct ValueTextState {
 
 char *WritePostgresDate(date_t date, char *out);
 char *WritePostgresTimestamp(timestamp_t timestamp, char *out);
+constexpr idx_t TIMESTAMP_TZ_TEXT_MAX = 64;
+char *WritePostgresUtcOffset(int32_t offset_secs, char *out);
+char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out);
+char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out);
 
 class ValueTextColumn {
 public:

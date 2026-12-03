@@ -100,6 +100,7 @@ struct WriteMarkdownLocalState {
 	vector<TextColumn> cell_columns;
 	TextRows rows;
 	string escaped_null;
+	shared_ptr<const TimestampTzZone> zone;
 };
 
 //===--------------------------------------------------------------------===//

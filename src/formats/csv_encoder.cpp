@@ -228,6 +228,7 @@ TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 	vector.ToUnifiedFormat(count, state.data);
 	ValueTextFraming framing;
 	framing.null_text = state.encoding->null_str;
+	framing.zone = state.encoding->zone;
 	return state.text.Bind<TextForm::DuckDB>(type, state.data, framing);
 }
 

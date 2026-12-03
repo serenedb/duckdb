@@ -16,6 +16,8 @@
 
 namespace duckdb {
 
+class TimestampTzZone;
+
 class CsvSpecials {
 public:
 	void Add(char byte);
@@ -49,6 +51,7 @@ struct CsvEncoding {
 	const CsvSpecials &specials;
 	const string &newline;
 	bool newline_before;
+	const TimestampTzZone *zone = nullptr;
 };
 
 struct CsvColumnState;
