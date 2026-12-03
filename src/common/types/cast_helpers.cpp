@@ -1,4 +1,5 @@
 #include "duckdb/common/types/cast_helpers.hpp"
+
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 

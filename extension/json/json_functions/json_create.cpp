@@ -526,14 +526,14 @@ static JSONTexts EncodeScalars(JSONEncodeContext &ctx, const Vector &value_v, id
 template <class T>
 static JSONTexts EncodeSignedIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
                                       ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, 20,
+	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK,
 	                        [](char *out, T value) { return JSONStringWriter::WriteSignedInteger(out, value); });
 }
 
 template <class T>
 static JSONTexts EncodeUnsignedIntegers(JSONEncodeContext &ctx, const Vector &value_v, idx_t count,
                                         ArenaAllocator &text_arena) {
-	return EncodeScalars<T>(ctx, value_v, count, text_arena, 20,
+	return EncodeScalars<T>(ctx, value_v, count, text_arena, NumberText::SLACK,
 	                        [](char *out, T value) { return JSONStringWriter::WriteUnsignedInteger(out, value); });
 }
 

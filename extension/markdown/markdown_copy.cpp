@@ -664,26 +664,16 @@ string MarkdownCopyFunction::RenderTableSeparator(const WriteMarkdownBindData &b
 
 template <class T>
 static char *WriteInteger(char *out, T value) {
-	using UNSIGNED = typename MakeUnsigned<T>::type;
-	auto magnitude = static_cast<UNSIGNED>(value);
-	idx_t sign = 0;
 	if constexpr (std::is_signed<T>::value) {
-		if (value < 0) {
-			magnitude = static_cast<UNSIGNED>(UNSIGNED(0) - magnitude);
-			*out = '-';
-			sign = 1;
-		}
+		return NumberText::WriteSigned(static_cast<int64_t>(value), out);
+	} else {
+		return NumberText::WriteUnsigned(static_cast<uint64_t>(value), out);
 	}
-	const auto end = out + sign + NumericHelper::UnsignedLength<UNSIGNED>(magnitude);
-	NumericHelper::FormatUnsigned<UNSIGNED>(magnitude, end);
-	return end;
 }
 
 template <class T>
 static char *WriteDecimal(char *out, T value, const MarkdownCellColumn &column) {
-	const auto length = UnsafeNumericCast<idx_t>(DecimalToString::DecimalLength<T>(value, column.width, column.scale));
-	DecimalToString::FormatDecimal<T>(value, column.width, column.scale, out, length);
-	return out + length;
+	return NumberText::WriteDecimal<T>(value, column.width, column.scale, out);
 }
 
 template <class T>
@@ -754,7 +744,7 @@ static char *WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedV
 
 void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, const vector<UnifiedVectorFormat> &columns,
                                            idx_t count, const WriteMarkdownBindData &bind_data) {
-	idx_t bound = count * (2 + 3 * columns.size());
+	idx_t bound = count * (2 + 3 * columns.size()) + NumberText::SLACK;
 	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 		const auto &column = columns[col_idx];
 		const auto &cell = lstate.cell_columns[col_idx];
