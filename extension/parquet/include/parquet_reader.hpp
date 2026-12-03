@@ -118,13 +118,6 @@ const char *EnumUtil::ToChars<ParquetPrefetchStrategyOption>(ParquetPrefetchStra
 template <>
 ParquetPrefetchStrategyOption EnumUtil::FromString<ParquetPrefetchStrategyOption>(std::string_view value);
 
-template <>
-const char *EnumUtil::ToChars<StringColumnReader::Utf8ValidationOption>(StringColumnReader::Utf8ValidationOption value);
-
-template <>
-StringColumnReader::Utf8ValidationOption
-EnumUtil::FromString<StringColumnReader::Utf8ValidationOption>(std::string_view value);
-
 struct ParquetScanFilter {
 	ParquetScanFilter(ClientContext &context, ProjectionIndex filter_idx, TableFilter &filter);
 	~ParquetScanFilter();
@@ -298,8 +291,7 @@ struct ParquetOptions {
 	idx_t explicit_cardinality = 0;
 	bool can_have_nan = false; // if floats or doubles can contain NaN values (ignored if nan_count is present)
 	ParquetPrefetchStrategyOption prefetch_strategy = ParquetPrefetchStrategyOption::AUTO;
-	StringColumnReader::Utf8ValidationOption utf8_validation_option =
-	    StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
+	Utf8Validation utf8_validation_option = Utf8Validation::STRICT_UTF8;
 };
 
 struct ParquetOptionsSerialization {

@@ -20,6 +20,7 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/formats/raw_predicates.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 #include "resizable_buffer.hpp"
 
@@ -33,8 +34,6 @@ class StringColumnReader : public ColumnReader {
 public:
 	enum class StringColumnType : uint8_t { VARCHAR, JSON, OTHER };
 
-	enum class Utf8ValidationOption : uint8_t { STRICT_UTF8 = 1, REPLACE_UTF8 = 2, IGNORE_UTF8 = 3 };
-
 	static StringColumnType GetStringColumnType(const LogicalType &type) {
 		if (type.IsJSONType()) {
 			return StringColumnType::JSON;
@@ -43,18 +42,6 @@ public:
 			return StringColumnType::VARCHAR;
 		}
 		return StringColumnType::OTHER;
-	}
-
-	static Utf8ValidationOption GetUtf8ValidationOption(const string &value) {
-		if (StringUtil::CIEquals(value, "strict")) {
-			return Utf8ValidationOption::STRICT_UTF8;
-		} else if (StringUtil::CIEquals(value, "replace")) {
-			return Utf8ValidationOption::REPLACE_UTF8;
-		} else if (StringUtil::CIEquals(value, "ignore")) {
-			return Utf8ValidationOption::IGNORE_UTF8;
-		}
-		throw BinderException(
-		    "utf8_validation option \"%s\" not recognized, must be one of 'strict', 'replace', 'ignore'", value);
 	}
 
 public:

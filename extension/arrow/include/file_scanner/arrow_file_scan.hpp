@@ -28,6 +28,7 @@ public:
 	shared_ptr<FileIPCStreamFactory> factory;
 	ArrowSchemaWrapper schema_root;
 	ArrowTableSchema arrow_table;
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 
 	void InitializeScan(const TableFunctionInitInput &input);
 	bool Claim(ArrowFileLocalState &lstate);

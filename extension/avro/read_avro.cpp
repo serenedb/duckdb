@@ -22,6 +22,7 @@ struct ReadSingleAvroFileData : public TableFunctionData {
 	bool seekable = false;
 	idx_t file_size = 0;
 	idx_t schema_columns = 0;
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 
 	shared_ptr<AvroSource> TakeSource() const {
 		lock_guard<mutex> guard(source_lock);
@@ -58,6 +59,10 @@ unique_ptr<FunctionData> ReadSingleAvroFileBind(ClientContext &context, TableFun
 	auto &file_input = TableFunctionFileBindInput::Get(input);
 	auto result = make_uniq<ReadSingleAvroFileData>();
 	result->file = TableFunctionFileBindInput::GetFile(input);
+	auto utf8_validation = input.named_parameters.find("utf8_validation");
+	if (utf8_validation != input.named_parameters.end() && !utf8_validation->second.IsNull()) {
+		result->utf8_validation = ParseUtf8Validation(StringValue::Get(utf8_validation->second));
+	}
 	shared_ptr<AvroSource> source;
 	if (file_input.file_bind_data) {
 		source = file_input.file_bind_data->Cast<ReadSingleAvroFileData>().TakeSource();
@@ -116,6 +121,7 @@ unique_ptr<GlobalTableFunctionState> ReadSingleAvroFileInitGlobal(ClientContext 
 		}
 	}
 	columns.filters = input.filters.get();
+	columns.utf8_validation = data.utf8_validation;
 	auto source = data.TakeSource();
 	if (!source) {
 		source = make_shared_ptr<AvroSource>(context, data.file);
@@ -185,6 +191,8 @@ TableFunction ReadAvro::GetSingleFileFunction() {
 	TableFunction function("read_single_avro_file", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
 	                       ReadSingleAvroFileFunction, ReadSingleAvroFileBind, ReadSingleAvroFileInitGlobal,
 	                       ReadSingleAvroFileInitLocal);
+	function.GetSignature().WithTypedKwargs(
+	    "options", [](TypedKwargs &options) { options.Add("utf8_validation", LogicalType::VARCHAR); });
 	function.table_scan_progress = ReadSingleAvroFileProgress;
 	function.cardinality = [](ClientContext &, const FunctionData *bind_data) {
 		auto &data = bind_data->Cast<ReadSingleAvroFileData>();

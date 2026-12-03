@@ -443,6 +443,9 @@ JsonScanGlobal::JsonScanGlobal(ClientContext &context_p, const JSONScanData &bin
     : context(context_p), bind(bind_p), options(bind_p.options), source(std::move(source_p)),
       columns(std::move(columns_p)),
       read_flags(bind_p.options.strict ? JSONCommon::STRICT_READ_FLAG : JSONCommon::READ_FLAG) {
+	if (options.utf8_validation != Utf8Validation::STRICT_UTF8) {
+		read_flags = read_flags | JSONReadFlags::ALLOW_INVALID_UNICODE;
+	}
 	for (auto &type : columns.types) {
 		if (TypeVisitor::Contains(type, LogicalTypeId::DECIMAL) || TypeVisitor::Contains(type, LogicalTypeId::BIGNUM)) {
 			read_flags = read_flags | JSONReadFlags::NUMBER_AS_RAW;
@@ -560,6 +563,7 @@ void JsonScanGlobal::Detect() {
 	const idx_t limit = MinValue(options.maximum_object_size * 2, source->Size());
 	auto &allocator = BufferAllocator::Get(context);
 	JSONTreeParser parser(read_flags, allocator);
+	parser.SetUtf8Replacement(Utf8Replacement(options.utf8_validation));
 	idx_t want = MinValue(RowWindow::PIECE, limit);
 	auto detect = allocator.Allocate(want + JSON_PADDING);
 	idx_t read = 0;
@@ -662,6 +666,7 @@ JsonScan::JsonScan(JsonScanGlobal &global_p)
       transform_options(global_p.columns.transform_options), direct_memory(BufferAllocator::Get(global_p.context)),
       decoder(global_p.nodes, transform_options, parser, writer) {
 	transform_options.parameters.context = &global.context;
+	parser.SetUtf8Replacement(Utf8Replacement(options.utf8_validation));
 	pushed_filters.Initialize(global.context, global.columns.filter_set);
 	if (global.direct) {
 		direct_parser.set_allocator(&direct_memory.callbacks);

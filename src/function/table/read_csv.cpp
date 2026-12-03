@@ -102,6 +102,7 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("column_names", LogicalType::LIST(LogicalType::VARCHAR))
 		    .Add("comment", LogicalType::VARCHAR)
 		    .Add("encoding", LogicalType::VARCHAR)
+		    .Add("utf8_validation", LogicalType::VARCHAR)
 		    .Add("strict_mode", LogicalType::BOOLEAN)
 		    .Add("thousands", LogicalType::VARCHAR)
 		    .Add("files_to_sniff", LogicalType::BIGINT);

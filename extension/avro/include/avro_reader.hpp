@@ -16,6 +16,7 @@
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/formats/pushed_filters.hpp"
 #include "duckdb/formats/row_input.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 
@@ -75,7 +76,7 @@ enum class AvroFast : uint8_t {
 };
 
 struct AvroNode {
-	static AvroNode Plan(const AvroType &type);
+	static AvroNode Plan(const AvroType &type, Utf8Validation utf8_validation);
 
 	AvroDecode decode = AvroDecode::NULL_VALUE;
 	AvroKind kind = AvroKind::NULL_TYPE;
@@ -85,6 +86,7 @@ struct AvroNode {
 	PhysicalType physical = PhysicalType::INVALID;
 	idx_t size = 0;
 	bool strings = false;
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 	vector<AvroNode> children;
 	vector<idx_t> members;
 };
@@ -113,6 +115,7 @@ struct AvroReaderColumns {
 	vector<AvroReaderColumn> reads;
 	optional_ptr<const TableFilterSet> filters;
 	idx_t file_row_number = DConstants::INVALID_INDEX;
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 };
 
 class AvroReaderGlobal {

@@ -20,6 +20,7 @@
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/execution/operator/csv_scanner/set_columns.hpp"
 #include "duckdb/formats/copy_from.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
 #include "duckdb/formats/value_codecs.hpp"
 
 namespace duckdb {
@@ -138,6 +139,7 @@ struct CSVReaderOptions {
 
 	//! By default, our encoding is always UTF-8
 	string encoding = "utf-8";
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 	//! User defined parameters
 	identifier_tree_t<string> user_defined_parameters;
 

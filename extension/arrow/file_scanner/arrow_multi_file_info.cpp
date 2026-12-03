@@ -18,16 +18,19 @@ struct ReadArrowFileData final : public TableFunctionData {
 		result->path = path;
 		result->estimated_rows = estimated_rows;
 		result->has_footer = has_footer;
+		result->utf8_validation = utf8_validation;
 		return std::move(result);
 	}
 
 	bool Equals(const FunctionData &other) const override {
-		return path.path == other.Cast<ReadArrowFileData>().path.path;
+		auto &data = other.Cast<ReadArrowFileData>();
+		return path.path == data.path.path && utf8_validation == data.utf8_validation;
 	}
 
 	OpenFileInfo path;
 	idx_t estimated_rows = 0;
 	bool has_footer = false;
+	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 	mutable mutex file_lock;
 	mutable shared_ptr<ArrowFile> file;
 };
@@ -48,6 +51,10 @@ unique_ptr<FunctionData> ReadArrowFileBind(ClientContext &context, TableFunction
 	auto &file_input = TableFunctionFileBindInput::Get(input);
 	auto result = make_uniq<ReadArrowFileData>();
 	result->path = TableFunctionFileBindInput::GetFile(input);
+	auto utf8_validation = input.named_parameters.find("utf8_validation");
+	if (utf8_validation != input.named_parameters.end() && !utf8_validation->second.IsNull()) {
+		result->utf8_validation = ParseUtf8Validation(StringValue::Get(utf8_validation->second));
+	}
 	shared_ptr<ArrowFile> file;
 	if (file_input.file_bind_data) {
 		file = file_input.file_bind_data->Cast<ReadArrowFileData>().TakeFile();
@@ -71,6 +78,7 @@ unique_ptr<GlobalTableFunctionState> ReadArrowFileInitGlobal(ClientContext &cont
 	if (!file) {
 		file = make_shared_ptr<ArrowFile>(context, data.path);
 	}
+	file->utf8_validation = data.utf8_validation;
 	file->InitializeScan(input);
 	return make_uniq<ReadArrowFileGlobalState>(std::move(file));
 }
@@ -112,6 +120,8 @@ TableFunction ReadArrowSingleFileFunction() {
 	TableFunction function("read_single_arrow_file",
 	                       FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR), ReadArrowFileScan,
 	                       ReadArrowFileBind, ReadArrowFileInitGlobal, ReadArrowFileInitLocal);
+	function.GetSignature().WithTypedKwargs(
+	    "options", [](TypedKwargs &options) { options.Add("utf8_validation", LogicalType::VARCHAR); });
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;
 	function.filter_prune = true;

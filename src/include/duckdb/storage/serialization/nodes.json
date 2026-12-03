@@ -1400,6 +1400,13 @@
         "type": "bool",
         "property": "options.escape_sequences",
         "default": "false"
+      },
+      {
+        "id": 16532,
+        "name": "utf8_validation",
+        "type": "Utf8Validation",
+        "property": "options.utf8_validation",
+        "default": "Utf8Validation::STRICT_UTF8"
       }
     ],
     "constructor": [
