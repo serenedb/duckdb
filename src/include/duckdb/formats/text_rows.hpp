@@ -110,8 +110,12 @@ public:
 		return row_sizes[row];
 	}
 	idx_t Write(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t last, char *base);
+	void WriteAt(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t last,
+	             char **row_cursors);
 
 private:
+	void WriteRows(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t rows);
+
 	vector<uint32_t> field_sizes;
 	vector<idx_t> row_sizes;
 	vector<bool> null_rows;
@@ -119,6 +123,20 @@ private:
 	vector<char *> cursors;
 	idx_t begin = 0;
 	idx_t count = 0;
+};
+
+class TextNestedColumn {
+public:
+	TextColumn Bind(const vector<TextColumn> &members, const TextRowShape &shape);
+
+private:
+	static void Size(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes);
+	static void Write(const TextColumn &column, idx_t begin, idx_t count, char **cursors);
+
+	const vector<TextColumn> *members = nullptr;
+	TextRowShape shape;
+	TextRows rows;
+	idx_t measured = 0;
 };
 
 } // namespace duckdb

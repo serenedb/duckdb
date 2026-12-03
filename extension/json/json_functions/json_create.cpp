@@ -499,7 +499,12 @@ struct JSONMember {
 	JSONTexts texts;
 	optional_ptr<Vector> scalar;
 	optional_ptr<Vector> scalar_list;
+	optional_ptr<Vector> nested;
+	optional_ptr<Vector> nested_list;
+	vector<JSONMember> members;
 };
+
+static void EncodeStructMembers(JSONEncodeContext &ctx, Vector &value_v, idx_t count, vector<JSONMember> &members);
 
 static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena);
 
@@ -719,6 +724,18 @@ static void EncodeMember(JSONEncodeContext &ctx, Vector &value_v, idx_t count, J
 		member.scalar_list = &value_v;
 		return;
 	}
+	if (value_v.GetType().id() == LogicalTypeId::STRUCT) {
+		member.nested = &value_v;
+		EncodeStructMembers(ctx, value_v, count, member.members);
+		return;
+	}
+	if (value_v.GetType().id() == LogicalTypeId::LIST &&
+	    ListType::GetChildType(value_v.GetType()).id() == LogicalTypeId::STRUCT) {
+		member.nested_list = &value_v;
+		EncodeStructMembers(ctx, ListVector::GetChildMutable(value_v), ListVector::GetListSize(value_v),
+		                    member.members);
+		return;
+	}
 	member.texts = EncodeValues(ctx, value_v, count, ctx.arena);
 }
 
@@ -752,7 +769,7 @@ static void WriteMemberTexts(const TextColumn &column, idx_t begin, idx_t count,
 struct JSONMemberColumns {
 	JSONMemberColumns(const JSONEncodeContext &ctx, const vector<JSONMember> &members, idx_t count)
 	    : data(members.size()), values(members.size()), child_data(members.size()), lists(members.size()),
-	      columns(members.size()) {
+	      nested(members.size()), structs(members.size()), columns(members.size()) {
 		ValueTextFraming framing;
 		framing.null_text = "null";
 		framing.zone = ctx.zone;
@@ -768,6 +785,19 @@ struct JSONMemberColumns {
 				child.ToUnifiedFormat(ListVector::GetListSize(list), child_data[m]);
 				const auto child_column = values[m].Bind<TextForm::Json>(child.GetType(), child_data[m], framing);
 				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", "null"});
+			} else if (member.nested) {
+				member.nested->ToUnifiedFormat(count, data[m]);
+				nested[m] = make_uniq<JSONMemberColumns>(ctx, member.members, count);
+				columns[m] = structs[m].Bind(nested[m]->columns, StructShape(data[m]));
+			} else if (member.nested_list) {
+				auto &list = *member.nested_list.get_mutable();
+				list.ToUnifiedFormat(count, data[m]);
+				auto &child = ListVector::GetChildMutable(list);
+				const auto child_count = ListVector::GetListSize(list);
+				child.ToUnifiedFormat(child_count, child_data[m]);
+				nested[m] = make_uniq<JSONMemberColumns>(ctx, member.members, child_count);
+				const auto child_column = structs[m].Bind(nested[m]->columns, StructShape(child_data[m]));
+				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", "null"});
 			} else {
 				columns[m].size = SizeMemberTexts;
 				columns[m].write = WriteMemberTexts;
@@ -777,10 +807,21 @@ struct JSONMemberColumns {
 		}
 	}
 
+	static TextRowShape StructShape(const UnifiedVectorFormat &validity) {
+		TextRowShape shape;
+		shape.before = "{";
+		shape.after = "}";
+		shape.row_validity = &validity;
+		shape.null_row = "null";
+		return shape;
+	}
+
 	vector<UnifiedVectorFormat> data;
 	vector<ValueTextColumn> values;
 	vector<UnifiedVectorFormat> child_data;
 	vector<TextListColumn> lists;
+	vector<unique_ptr<JSONMemberColumns>> nested;
+	vector<TextNestedColumn> structs;
 	vector<TextColumn> columns;
 };
 

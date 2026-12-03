@@ -116,6 +116,61 @@ void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t cou
 	const VectorRows rows(*self.lists);
 	const auto entries = UnifiedVectorFormat::GetData<list_entry_t>(*self.lists);
 	const auto &syntax = self.syntax;
+	idx_t run_first = DConstants::INVALID_INDEX;
+	idx_t run_end = 0;
+	bool contiguous = true;
+	for (idx_t i = 0; i < count && contiguous; i++) {
+		const auto idx = rows.Index(begin + i);
+		if (!rows.Valid(idx) || entries[idx].length == 0) {
+			continue;
+		}
+		if (run_first == DConstants::INVALID_INDEX) {
+			run_first = entries[idx].offset;
+		} else if (entries[idx].offset != run_end) {
+			contiguous = false;
+		}
+		run_end = entries[idx].offset + entries[idx].length;
+	}
+	if (contiguous && run_first != DConstants::INVALID_INDEX) {
+		self.child_cursors.resize(run_end - run_first);
+		const auto sizes = self.child_sizes.data() + (run_first - self.child_first);
+		for (idx_t i = 0; i < count; i++) {
+			char *&cursor = cursors[i];
+			const auto idx = rows.Index(begin + i);
+			if (!rows.Valid(idx)) {
+				memcpy(cursor, syntax.null_text.data(), syntax.null_text.size());
+				cursor += syntax.null_text.size();
+				continue;
+			}
+			memcpy(cursor, syntax.open.data(), syntax.open.size());
+			cursor += syntax.open.size();
+			const auto &entry = entries[idx];
+			char *position = cursor;
+			for (idx_t k = entry.offset; k < entry.offset + entry.length; k++) {
+				self.child_cursors[k - run_first] = position;
+				position += sizes[k - run_first] + syntax.separator.size();
+			}
+		}
+		self.child.write(self.child, run_first, run_end - run_first, self.child_cursors.data());
+		for (idx_t i = 0; i < count; i++) {
+			char *&cursor = cursors[i];
+			const auto idx = rows.Index(begin + i);
+			if (!rows.Valid(idx)) {
+				continue;
+			}
+			const auto &entry = entries[idx];
+			if (entry.length > 0) {
+				const auto element = self.child_cursors.data() + (entry.offset - run_first);
+				for (idx_t k = 0; k + 1 < entry.length; k++) {
+					memcpy(element[k], syntax.separator.data(), syntax.separator.size());
+				}
+				cursor = element[entry.length - 1];
+			}
+			memcpy(cursor, syntax.close.data(), syntax.close.size());
+			cursor += syntax.close.size();
+		}
+		return;
+	}
 	for (idx_t i = 0; i < count; i++) {
 		char *&cursor = cursors[i];
 		const auto idx = rows.Index(begin + i);
@@ -243,6 +298,21 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 		cursors[i] = out;
 		out += row_sizes[first + i];
 	}
+	WriteRows(columns, shape, first, rows);
+	return NumericCast<idx_t>(out - base);
+}
+
+void TextRows::WriteAt(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t last,
+                       char **row_cursors) {
+	const idx_t rows = last - first;
+	cursors.assign(row_cursors, row_cursors + rows);
+	WriteRows(columns, shape, first, rows);
+	for (idx_t i = 0; i < rows; i++) {
+		row_cursors[i] += row_sizes[first + i];
+	}
+}
+
+void TextRows::WriteRows(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t rows) {
 	if (!null_rows.empty()) {
 		for (idx_t i = 0; i < rows; i++) {
 			if (null_rows[first + i]) {
@@ -290,7 +360,31 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 		columns[column].write(columns[column], begin + first, rows, cursors.data());
 	}
 	WriteAffix(cursors.data(), rows, shape.after);
-	return NumericCast<idx_t>(out - base);
+}
+
+TextColumn TextNestedColumn::Bind(const vector<TextColumn> &members_p, const TextRowShape &shape_p) {
+	members = &members_p;
+	shape = shape_p;
+	TextColumn column;
+	column.state = this;
+	column.size = Size;
+	column.write = Write;
+	return column;
+}
+
+void TextNestedColumn::Size(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
+	auto &self = *static_cast<TextNestedColumn *>(const_cast<void *>(column.state));
+	self.measured = begin;
+	self.rows.Measure(*self.members, begin, count, self.shape);
+	for (idx_t i = 0; i < count; i++) {
+		sizes[i] = NumericCast<uint32_t>(self.rows.RowSize(i));
+	}
+}
+
+void TextNestedColumn::Write(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	auto &self = *static_cast<TextNestedColumn *>(const_cast<void *>(column.state));
+	const idx_t first = begin - self.measured;
+	self.rows.WriteAt(*self.members, self.shape, first, first + count, cursors);
 }
 
 } // namespace duckdb
