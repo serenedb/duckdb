@@ -1678,37 +1678,33 @@ idx_t CsvScan::LeanLinesAt(idx_t position) {
 }
 
 idx_t CsvScan::CopyEndMarker(idx_t first, idx_t count, idx_t &tail) {
-	if (copy_tail_reported) {
+	if (copy_ended || copy_tail_reported) {
 		return 0;
 	}
 	const idx_t shift = cursor.anchor - bytes->offset;
-	idx_t rows = copy_ended ? 0 : count;
+	idx_t rows = count;
 	idx_t first_data = DConstants::INVALID_INDEX;
-	for (idx_t row = first; row < first + count && tail == DConstants::INVALID_INDEX; row++) {
+	for (idx_t row = first; row < first + count; row++) {
 		const bool empty = reader.RowEnd(row) - bytes->offset == fields.rows[row] + shift;
-		if (copy_ended) {
-			if (!empty) {
-				tail = row;
+		if (empty) {
+			continue;
+		}
+		if (RawField(0, row) == "\\.") {
+			const auto *anomaly = fields.HasAnomalies() ? fields.Anomaly(row) : nullptr;
+			if ((anomaly ? anomaly->fields : global.num_columns) == 1) {
+				copy_ended = true;
+				rows = row - first;
+				auto marker = global.copy_marker_range.load();
+				while (range < marker && !global.copy_marker_range.compare_exchange_weak(marker, range)) {
+				}
+				if (global.copy_data_range.load() > range) {
+					tail = row;
+				}
+				break;
 			}
-			continue;
 		}
-		if (!empty && first_data == DConstants::INVALID_INDEX) {
+		if (first_data == DConstants::INVALID_INDEX) {
 			first_data = row;
-		}
-		if (RawField(0, row) != "\\.") {
-			continue;
-		}
-		const auto *anomaly = fields.HasAnomalies() ? fields.Anomaly(row) : nullptr;
-		if ((anomaly ? anomaly->fields : global.num_columns) != 1) {
-			continue;
-		}
-		copy_ended = true;
-		rows = row - first;
-		auto marker = global.copy_marker_range.load();
-		while (range < marker && !global.copy_marker_range.compare_exchange_weak(marker, range)) {
-		}
-		if (global.copy_data_range.load() > range) {
-			tail = row;
 		}
 	}
 	if (first_data != DConstants::INVALID_INDEX) {
@@ -1716,7 +1712,7 @@ idx_t CsvScan::CopyEndMarker(idx_t first, idx_t count, idx_t &tail) {
 		while (latest < range && !global.copy_data_range.compare_exchange_weak(latest, range)) {
 		}
 		if (global.copy_marker_range.load() < range) {
-			tail = first_data;
+			copy_ended = true;
 			rows = 0;
 		}
 	}

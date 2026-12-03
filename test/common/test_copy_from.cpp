@@ -215,7 +215,7 @@ TEST_CASE("COPY reads an end-of-copy marker with more fields on its line as a mi
 	REQUIRE(failure.context == "COPY pairs, line 2, column a: \"\\.\"");
 }
 
-TEST_CASE("COPY refuses an end-of-copy marker in a range after the range of the first one", "[copy]") {
+TEST_CASE("COPY ignores everything after the end-of-copy marker, another marker in a later range too", "[copy]") {
 	DuckDB db(nullptr);
 	RegisterPostgresCopy(db);
 	Connection con(db);
@@ -227,9 +227,8 @@ TEST_CASE("COPY refuses an end-of-copy marker in a range after the range of the 
 	}
 	data += "\\.\n" + string(400000, '\n') + "\\.\n";
 	const auto path = WriteInput("copy_from_two_markers.txt", data);
-	const auto failure = FailedCopy(con, "COPY marked FROM '" + path + "' (FORMAT text)");
-	REQUIRE(failure.message == "end-of-copy marker is followed by data");
-	REQUIRE(failure.sqlstate == "22P04");
+	auto result = con.Query("COPY marked FROM '" + path + "' (FORMAT text)");
+	REQUIRE(CHECK_COLUMN(result, 0, {400000}));
 }
 
 TEST_CASE("COPY with ON_ERROR IGNORE notices only the rows it skips, and needs no one to notice", "[copy]") {
