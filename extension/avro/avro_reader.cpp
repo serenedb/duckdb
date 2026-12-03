@@ -229,28 +229,32 @@ void SetNull(Vector &target, idx_t row) {
 	}
 }
 
-template <class T>
-void DecodeDecimal(const char *data, idx_t size, Vector &target, idx_t row) {
-	if (!Decimal::TryDecodeBigEndian(const_data_ptr_cast(data), size,
+template <class T, bool FIXED>
+void DecodeDecimal(const AvroNode &node, const char *&pos, const char *end, Vector &target, idx_t row) {
+	idx_t size;
+	if constexpr (FIXED) {
+		size = node.size;
+		Need(pos, end, size);
+	} else {
+		size = ReadLength(pos, end);
+	}
+	if (!Decimal::TryDecodeBigEndian(const_data_ptr_cast(pos), size,
 	                                 FlatVector::GetDataMutableUnsafe<T>(target)[row])) {
 		ThrowData("a decimal value does not fit its precision");
 	}
+	pos += size;
 }
 
-void DecodeDecimal(const AvroNode &node, const char *data, idx_t size, Vector &target, idx_t row) {
-	switch (node.physical) {
+AvroDecode DecimalDecode(PhysicalType physical, bool fixed) {
+	switch (physical) {
 	case PhysicalType::INT16:
-		DecodeDecimal<int16_t>(data, size, target, row);
-		return;
+		return fixed ? AvroDecode::DECIMAL_FIXED_INT16 : AvroDecode::DECIMAL_BYTES_INT16;
 	case PhysicalType::INT32:
-		DecodeDecimal<int32_t>(data, size, target, row);
-		return;
+		return fixed ? AvroDecode::DECIMAL_FIXED_INT32 : AvroDecode::DECIMAL_BYTES_INT32;
 	case PhysicalType::INT64:
-		DecodeDecimal<int64_t>(data, size, target, row);
-		return;
+		return fixed ? AvroDecode::DECIMAL_FIXED_INT64 : AvroDecode::DECIMAL_BYTES_INT64;
 	default:
-		DecodeDecimal<hugeint_t>(data, size, target, row);
-		return;
+		return fixed ? AvroDecode::DECIMAL_FIXED_INT128 : AvroDecode::DECIMAL_BYTES_INT128;
 	}
 }
 
@@ -415,12 +419,14 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 	}
 	case AvroDecode::BYTES:
 		return DecodeScalar<AvroDecode::BYTES>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
-	case AvroDecode::DECIMAL_BYTES: {
-		const idx_t length = ReadLength(pos, end);
-		DecodeDecimal(node, pos, length, target, row);
-		pos += length;
-		return;
-	}
+	case AvroDecode::DECIMAL_BYTES_INT16:
+		return DecodeDecimal<int16_t, false>(node, pos, end, target, row);
+	case AvroDecode::DECIMAL_BYTES_INT32:
+		return DecodeDecimal<int32_t, false>(node, pos, end, target, row);
+	case AvroDecode::DECIMAL_BYTES_INT64:
+		return DecodeDecimal<int64_t, false>(node, pos, end, target, row);
+	case AvroDecode::DECIMAL_BYTES_INT128:
+		return DecodeDecimal<hugeint_t, false>(node, pos, end, target, row);
 	case AvroDecode::FIXED:
 		Need(pos, end, node.size);
 		StringRef(pos, node.size, end, FlatVector::GetDataMutableUnsafe<string_t>(target)[row]);
@@ -431,11 +437,14 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 		FlatVector::GetDataMutableUnsafe<hugeint_t>(target)[row] = BaseUUID::FromBlob(const_data_ptr_cast(pos));
 		pos += node.size;
 		return;
-	case AvroDecode::DECIMAL_FIXED:
-		Need(pos, end, node.size);
-		DecodeDecimal(node, pos, node.size, target, row);
-		pos += node.size;
-		return;
+	case AvroDecode::DECIMAL_FIXED_INT16:
+		return DecodeDecimal<int16_t, true>(node, pos, end, target, row);
+	case AvroDecode::DECIMAL_FIXED_INT32:
+		return DecodeDecimal<int32_t, true>(node, pos, end, target, row);
+	case AvroDecode::DECIMAL_FIXED_INT64:
+		return DecodeDecimal<int64_t, true>(node, pos, end, target, row);
+	case AvroDecode::DECIMAL_FIXED_INT128:
+		return DecodeDecimal<hugeint_t, true>(node, pos, end, target, row);
 	case AvroDecode::DURATION: {
 		Need(pos, end, node.size);
 		const uint32_t months = LoadLE<uint32_t>(const_data_ptr_cast(pos));
@@ -672,14 +681,14 @@ AvroNode AvroNode::Plan(const AvroType &type, Utf8Validation utf8_validation) {
 		node.decode = id == LogicalTypeId::UUID ? AvroDecode::UUID_STRING : AvroDecode::STRING;
 		break;
 	case AvroKind::BYTES:
-		node.decode = id == LogicalTypeId::DECIMAL ? AvroDecode::DECIMAL_BYTES : AvroDecode::BYTES;
 		node.physical = type.duckdb_type.InternalType();
+		node.decode = id == LogicalTypeId::DECIMAL ? DecimalDecode(node.physical, false) : AvroDecode::BYTES;
 		break;
 	case AvroKind::FIXED:
 		node.size = type.fixed_size;
 		node.physical = type.duckdb_type.InternalType();
 		node.decode = id == LogicalTypeId::UUID       ? AvroDecode::UUID_FIXED
-		              : id == LogicalTypeId::DECIMAL  ? AvroDecode::DECIMAL_FIXED
+		              : id == LogicalTypeId::DECIMAL  ? DecimalDecode(node.physical, true)
 		              : id == LogicalTypeId::INTERVAL ? AvroDecode::DURATION
 		                                              : AvroDecode::FIXED;
 		break;
