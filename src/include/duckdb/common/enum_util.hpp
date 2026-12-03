@@ -90,6 +90,14 @@ enum class ArrowDateTimeType : uint8_t;
 
 enum class ArrowFormatVersion : uint8_t;
 
+enum class ArrowIpcCodec : uint8_t;
+
+enum class ArrowIpcLayout : uint8_t;
+
+enum class ArrowIpcMessageType : uint8_t;
+
+enum class ArrowIpcValidation : uint8_t;
+
 enum class ArrowOffsetSize : uint8_t;
 
 enum class ArrowTypeInfoType : uint8_t;
@@ -162,15 +170,23 @@ enum class ConstraintType : uint8_t;
 
 enum class CoordinateReferenceSystemType : uint8_t;
 
+enum class CopyFieldKind : uint8_t;
+
+enum class CopyFormat : uint8_t;
+
 enum class CopyFunctionFlushBatchReason : uint8_t;
 
 enum class CopyFunctionReturnType : uint8_t;
+
+enum class CopyLogVerbosity : uint8_t;
 
 enum class CopyOverwriteMode : uint8_t;
 
 enum class CopyToType : uint8_t;
 
 enum class CryptoHashFunction : uint8_t;
+
+enum class CsvSniffDecode : uint8_t;
 
 enum class DataFileType : uint8_t;
 
@@ -330,6 +346,8 @@ enum class JoinRefType : uint8_t;
 
 enum class JoinType : uint8_t;
 
+enum class JsonRangeOrigin : uint8_t;
+
 enum class KeywordCase : uint8_t;
 
 enum class KeywordCategory : uint8_t;
@@ -488,6 +506,8 @@ enum class ProfilingParameterNames : uint8_t;
 
 enum class ProgressInvariant : uint8_t;
 
+enum class ProtobufWireType : uint8_t;
+
 enum class PushdownExtractSupport : uint8_t;
 
 enum class QualifiedNameToStringMode : uint8_t;
@@ -537,6 +557,10 @@ enum class RoleOption : uint32_t;
 enum class RowGroupAppendMode : uint8_t;
 
 enum class RowIdHandling : uint8_t;
+
+enum class RowQuoting : uint8_t;
+
+enum class RowReadResult : uint8_t;
 
 enum class SampleMethod : uint8_t;
 
@@ -670,7 +694,11 @@ enum class UndoFlags : uint32_t;
 
 enum class UnionInvalidReason : uint8_t;
 
+enum class Utf8Validation : uint8_t;
+
 enum class VacuumIndexStrategy : uint8_t;
+
+enum class ValueRendering : uint8_t;
 
 enum class VariantChildLookupMode : uint8_t;
 
@@ -796,6 +824,18 @@ template<>
 const char* EnumUtil::ToChars<ArrowFormatVersion>(ArrowFormatVersion value);
 
 template<>
+const char* EnumUtil::ToChars<ArrowIpcCodec>(ArrowIpcCodec value);
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcLayout>(ArrowIpcLayout value);
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcMessageType>(ArrowIpcMessageType value);
+
+template<>
+const char* EnumUtil::ToChars<ArrowIpcValidation>(ArrowIpcValidation value);
+
+template<>
 const char* EnumUtil::ToChars<ArrowOffsetSize>(ArrowOffsetSize value);
 
 template<>
@@ -904,10 +944,19 @@ template<>
 const char* EnumUtil::ToChars<CoordinateReferenceSystemType>(CoordinateReferenceSystemType value);
 
 template<>
+const char* EnumUtil::ToChars<CopyFieldKind>(CopyFieldKind value);
+
+template<>
+const char* EnumUtil::ToChars<CopyFormat>(CopyFormat value);
+
+template<>
 const char* EnumUtil::ToChars<CopyFunctionFlushBatchReason>(CopyFunctionFlushBatchReason value);
 
 template<>
 const char* EnumUtil::ToChars<CopyFunctionReturnType>(CopyFunctionReturnType value);
+
+template<>
+const char* EnumUtil::ToChars<CopyLogVerbosity>(CopyLogVerbosity value);
 
 template<>
 const char* EnumUtil::ToChars<CopyOverwriteMode>(CopyOverwriteMode value);
@@ -917,6 +966,9 @@ const char* EnumUtil::ToChars<CopyToType>(CopyToType value);
 
 template<>
 const char* EnumUtil::ToChars<CryptoHashFunction>(CryptoHashFunction value);
+
+template<>
+const char* EnumUtil::ToChars<CsvSniffDecode>(CsvSniffDecode value);
 
 template<>
 const char* EnumUtil::ToChars<DataFileType>(DataFileType value);
@@ -1156,6 +1208,9 @@ template<>
 const char* EnumUtil::ToChars<JoinType>(JoinType value);
 
 template<>
+const char* EnumUtil::ToChars<JsonRangeOrigin>(JsonRangeOrigin value);
+
+template<>
 const char* EnumUtil::ToChars<KeywordCase>(KeywordCase value);
 
 template<>
@@ -1393,6 +1448,9 @@ template<>
 const char* EnumUtil::ToChars<ProgressInvariant>(ProgressInvariant value);
 
 template<>
+const char* EnumUtil::ToChars<ProtobufWireType>(ProtobufWireType value);
+
+template<>
 const char* EnumUtil::ToChars<PushdownExtractSupport>(PushdownExtractSupport value);
 
 template<>
@@ -1466,6 +1524,12 @@ const char* EnumUtil::ToChars<RowGroupAppendMode>(RowGroupAppendMode value);
 
 template<>
 const char* EnumUtil::ToChars<RowIdHandling>(RowIdHandling value);
+
+template<>
+const char* EnumUtil::ToChars<RowQuoting>(RowQuoting value);
+
+template<>
+const char* EnumUtil::ToChars<RowReadResult>(RowReadResult value);
 
 template<>
 const char* EnumUtil::ToChars<SampleMethod>(SampleMethod value);
@@ -1666,7 +1730,13 @@ template<>
 const char* EnumUtil::ToChars<UnionInvalidReason>(UnionInvalidReason value);
 
 template<>
+const char* EnumUtil::ToChars<Utf8Validation>(Utf8Validation value);
+
+template<>
 const char* EnumUtil::ToChars<VacuumIndexStrategy>(VacuumIndexStrategy value);
+
+template<>
+const char* EnumUtil::ToChars<ValueRendering>(ValueRendering value);
 
 template<>
 const char* EnumUtil::ToChars<VariantChildLookupMode>(VariantChildLookupMode value);
@@ -1808,6 +1878,18 @@ template<>
 ArrowFormatVersion EnumUtil::FromString<ArrowFormatVersion>(std::string_view value);
 
 template<>
+ArrowIpcCodec EnumUtil::FromString<ArrowIpcCodec>(std::string_view value);
+
+template<>
+ArrowIpcLayout EnumUtil::FromString<ArrowIpcLayout>(std::string_view value);
+
+template<>
+ArrowIpcMessageType EnumUtil::FromString<ArrowIpcMessageType>(std::string_view value);
+
+template<>
+ArrowIpcValidation EnumUtil::FromString<ArrowIpcValidation>(std::string_view value);
+
+template<>
 ArrowOffsetSize EnumUtil::FromString<ArrowOffsetSize>(std::string_view value);
 
 template<>
@@ -1916,10 +1998,19 @@ template<>
 CoordinateReferenceSystemType EnumUtil::FromString<CoordinateReferenceSystemType>(std::string_view value);
 
 template<>
+CopyFieldKind EnumUtil::FromString<CopyFieldKind>(std::string_view value);
+
+template<>
+CopyFormat EnumUtil::FromString<CopyFormat>(std::string_view value);
+
+template<>
 CopyFunctionFlushBatchReason EnumUtil::FromString<CopyFunctionFlushBatchReason>(std::string_view value);
 
 template<>
 CopyFunctionReturnType EnumUtil::FromString<CopyFunctionReturnType>(std::string_view value);
+
+template<>
+CopyLogVerbosity EnumUtil::FromString<CopyLogVerbosity>(std::string_view value);
 
 template<>
 CopyOverwriteMode EnumUtil::FromString<CopyOverwriteMode>(std::string_view value);
@@ -1929,6 +2020,9 @@ CopyToType EnumUtil::FromString<CopyToType>(std::string_view value);
 
 template<>
 CryptoHashFunction EnumUtil::FromString<CryptoHashFunction>(std::string_view value);
+
+template<>
+CsvSniffDecode EnumUtil::FromString<CsvSniffDecode>(std::string_view value);
 
 template<>
 DataFileType EnumUtil::FromString<DataFileType>(std::string_view value);
@@ -2168,6 +2262,9 @@ template<>
 JoinType EnumUtil::FromString<JoinType>(std::string_view value);
 
 template<>
+JsonRangeOrigin EnumUtil::FromString<JsonRangeOrigin>(std::string_view value);
+
+template<>
 KeywordCase EnumUtil::FromString<KeywordCase>(std::string_view value);
 
 template<>
@@ -2405,6 +2502,9 @@ template<>
 ProgressInvariant EnumUtil::FromString<ProgressInvariant>(std::string_view value);
 
 template<>
+ProtobufWireType EnumUtil::FromString<ProtobufWireType>(std::string_view value);
+
+template<>
 PushdownExtractSupport EnumUtil::FromString<PushdownExtractSupport>(std::string_view value);
 
 template<>
@@ -2478,6 +2578,12 @@ RowGroupAppendMode EnumUtil::FromString<RowGroupAppendMode>(std::string_view val
 
 template<>
 RowIdHandling EnumUtil::FromString<RowIdHandling>(std::string_view value);
+
+template<>
+RowQuoting EnumUtil::FromString<RowQuoting>(std::string_view value);
+
+template<>
+RowReadResult EnumUtil::FromString<RowReadResult>(std::string_view value);
 
 template<>
 SampleMethod EnumUtil::FromString<SampleMethod>(std::string_view value);
@@ -2678,7 +2784,13 @@ template<>
 UnionInvalidReason EnumUtil::FromString<UnionInvalidReason>(std::string_view value);
 
 template<>
+Utf8Validation EnumUtil::FromString<Utf8Validation>(std::string_view value);
+
+template<>
 VacuumIndexStrategy EnumUtil::FromString<VacuumIndexStrategy>(std::string_view value);
+
+template<>
+ValueRendering EnumUtil::FromString<ValueRendering>(std::string_view value);
 
 template<>
 VariantChildLookupMode EnumUtil::FromString<VariantChildLookupMode>(std::string_view value);

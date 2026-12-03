@@ -576,6 +576,22 @@ struct CopyCsvHeaderDefaultSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct CsvSniffRowsPerFileSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "csv_sniff_rows_per_file";
+	static constexpr const char *Description =
+	    "How many rows of each CSV file after the first of a scan are read to check it against the scan's schema and "
+	    "detect its header, from 1 to 2048.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr bool NoResetAll = false;
+	static constexpr bool Rebind = false;
+	static constexpr const char *DefaultValue = "2048";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct CurrentTransactionInvalidationPolicySetting {
 	using RETURN_TYPE = string;
 	static constexpr const char *Name = "current_transaction_invalidation_policy";

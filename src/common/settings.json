@@ -246,6 +246,13 @@
         "default_value": "true"
     },
     {
+        "name": "csv_sniff_rows_per_file",
+        "description": "How many rows of each CSV file after the first of a scan are read to check it against the scan's schema and detect its header, from 1 to 2048.",
+        "type": "UBIGINT",
+        "default_scope": "local",
+        "default_value": "2048"
+    },
+    {
         "name": "current_transaction_invalidation_policy",
         "description": "Which types of exceptions invalidate the database for the current transaction.",
         "type": "VARCHAR",
@@ -255,13 +262,6 @@
         "on_callbacks": [
             "set"
         ]
-    },
-    {
-        "name": "csv_sniff_rows_per_file",
-        "description": "How many rows of each CSV file after the first of a scan are read to check it against the scan's schema and detect its header, from 1 to 2048.",
-        "type": "UBIGINT",
-        "default_scope": "local",
-        "default_value": "2048"
     },
     {
         "name": "custom_extension_repository",
