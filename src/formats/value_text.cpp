@@ -1,0 +1,588 @@
+#include "duckdb/formats/value_text.hpp"
+
+#include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/operator/decimal_cast_operators.hpp"
+#include "duckdb/common/types/cast_helpers.hpp"
+#include "duckdb/common/types/civil_date.hpp"
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/decimal.hpp"
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/uuid.hpp"
+
+#include <cstring>
+
+namespace duckdb {
+
+char *WritePostgresDate(date_t date, char *out) {
+	if (date.days >= CIVIL_FOUR_DIGIT_MIN_DAYS && date.days <= CIVIL_FOUR_DIGIT_MAX_DAYS) {
+		return out + FormatCivilDate(out, date.days);
+	}
+	if (!date.IsFinite()) {
+		const auto text = Date::ToInfinity(date);
+		memcpy(out, text.data(), text.size());
+		return out + text.size();
+	}
+	int32_t year;
+	int32_t month;
+	int32_t day;
+	Date::Convert(date, year, month, day);
+	*out = '-';
+	out += year < 0;
+	const uint64_t magnitude = NumberText::Magnitude(year);
+	const uint32_t digits = NumberText::Digits(magnitude);
+	for (uint32_t pad = digits; pad < 4; pad++) {
+		*out++ = '0';
+	}
+	out = NumberText::Default::WriteUnsignedExact(magnitude, digits, out);
+	*out++ = '-';
+	out = WriteDigitPair(out, static_cast<uint32_t>(month));
+	*out++ = '-';
+	return WriteDigitPair(out, static_cast<uint32_t>(day));
+}
+
+char *WritePostgresTimestamp(timestamp_t timestamp, char *out) {
+	if (const auto size = FormatCivilMicros(out, timestamp.value)) {
+		return out + size;
+	}
+	const auto text = Timestamp::ToString(timestamp);
+	memcpy(out, text.data(), text.size());
+	return out + text.size();
+}
+
+namespace {
+
+constexpr uint32_t LENGTH_BYTES = 4;
+
+template <class V>
+struct Unprepared {
+	using Value = V;
+	static void Prepare(ValueTextState &, const V *, const VectorRows &, idx_t, idx_t) {
+	}
+};
+
+template <TextForm FORM>
+struct BooleanText : Unprepared<bool> {
+	static constexpr bool EXACT = true;
+	static constexpr idx_t MAX_BYTES = FORM == TextForm::POSTGRES_TEXT ? 1 : 5;
+	static uint32_t Size(const ValueTextState &, bool value) {
+		if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+			return 1;
+		} else {
+			return value ? 4 : 5;
+		}
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, bool value) __attribute__((always_inline)) {
+			if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+				*out = value ? 't' : 'f';
+				return out + 1;
+			} else {
+				if (value) {
+					memcpy(out, "true", 4);
+					return out + 4;
+				}
+				memcpy(out, "false", 5);
+				return out + 5;
+			}
+		});
+	}
+};
+
+template <class T>
+void ChooseWriter(ValueTextState &state, const T *values, const VectorRows &rows, idx_t begin, idx_t count) {
+	state.choice = NumberText::ChooseIntegers<T>(count, [&](idx_t row) { return values[rows.Index(begin + row)]; });
+}
+
+template <class T>
+struct IntegerText {
+	using Value = T;
+	static constexpr bool EXACT = true;
+	static constexpr idx_t MAX_BYTES = 20;
+	static void Prepare(ValueTextState &state, const T *values, const VectorRows &rows, idx_t begin, idx_t count) {
+		ChooseWriter<T>(state, values, rows, begin, count);
+	}
+	static uint32_t Size(const ValueTextState &, T value) {
+		uint32_t negative = 0;
+		if constexpr (std::is_signed<T>::value) {
+			negative = value < 0;
+		}
+		return negative + NumberText::Digits(NumberText::Magnitude(value));
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		NumberText::WithIntegers<T>(
+		    state.choice, [&](auto arch) __attribute__((always_inline)) {
+			    using ARCH = decltype(arch);
+			    fn([](char *out, T value) __attribute__((always_inline)) {
+				    if constexpr (std::is_signed<T>::value && !ARCH::NON_NEGATIVE) {
+					    *out = '-';
+					    out += value < 0;
+				    }
+				    const auto magnitude = NumberText::Magnitude(value);
+				    return ARCH::WriteUnsignedExact(magnitude, NumberText::Digits(magnitude), out);
+			    });
+		    });
+	}
+};
+
+template <class T>
+struct DecimalText {
+	using Value = T;
+	static constexpr bool EXACT = true;
+	static constexpr idx_t MAX_BYTES = 21;
+	static void Prepare(ValueTextState &state, const T *values, const VectorRows &rows, idx_t begin, idx_t count) {
+		ChooseWriter<T>(state, values, rows, begin, count);
+	}
+	static uint32_t Size(const ValueTextState &state, T value) {
+		return NumberText::DecimalSize(value, state.scale);
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const uint8_t scale = state.scale;
+		NumberText::WithIntegers<T>(
+		    state.choice, [&](auto arch) __attribute__((always_inline)) {
+			    using ARCH = decltype(arch);
+			    fn([scale](char *out, T value) __attribute__((always_inline)) {
+				    return NumberText::WriteDecimalWith<ARCH>(value, scale, out);
+			    });
+		    });
+	}
+};
+
+template <class T>
+struct JsonDecimalText : Unprepared<T> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = NumberText::SLACK;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const uint8_t width = state.width;
+		const uint8_t scale = state.scale;
+		const int64_t fixed_min = scale > 4 ? int64_t(NumberText::POW10[scale - 4]) : 0;
+		fn([=](char *out, T value) {
+			if (value != 0 && value > -fixed_min && value < fixed_min) {
+				double real;
+				CastParameters parameters;
+				TryCastFromDecimal::Operation<T, double>(value, real, parameters, width, scale);
+				return NumberText::WriteFloat<NumberText::Json>(real, out);
+			}
+			char *end = NumberText::WriteDecimalWith<NumberText::Default>(value, scale, out);
+			if (scale == 0) {
+				memcpy(end, ".0", 2);
+				return end + 2;
+			}
+			while (end[-1] == '0' && end[-2] != '.') {
+				end--;
+			}
+			return end;
+		});
+	}
+};
+
+template <class T>
+struct HugeText : Unprepared<T> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = NumberText::SLACK;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, const T &value) {
+			if constexpr (std::is_same<T, uhugeint_t>::value) {
+				return NumberText::WriteUnsigned(value, out);
+			} else {
+				return NumberText::WriteSigned(value, out);
+			}
+		});
+	}
+};
+
+struct HugeDecimalText : Unprepared<hugeint_t> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = NumberText::SLACK;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const uint8_t width = state.width;
+		const uint8_t scale = state.scale;
+		fn([=](char *out, const hugeint_t &value) {
+			return NumberText::WriteDecimal<hugeint_t>(value, width, scale, out);
+		});
+	}
+};
+
+template <TextForm FORM, class T>
+struct FloatText : Unprepared<T> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = NumberText::SLACK;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, T value) __attribute__((always_inline)) {
+			if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+				return NumberText::WriteFloat<NumberText::Postgres>(value, out);
+			} else if constexpr (FORM == TextForm::JSON_TEXT) {
+				return NumberText::WriteFloat<NumberText::Json>(static_cast<double>(value), out);
+			} else {
+				return NumberText::WriteFloat<NumberText::DuckDB>(value, out);
+			}
+		});
+	}
+};
+
+template <TextForm FORM>
+char *WriteDate(date_t date, char *out) {
+	if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+		return WritePostgresDate(date, out);
+	} else {
+		return out + DateToStringCast::Write(date, out);
+	}
+}
+
+template <TextForm FORM>
+struct DateText : Unprepared<date_t> {
+	static constexpr bool EXACT = true;
+	static constexpr idx_t MAX_BYTES = DateToStringCast::MAX_LENGTH;
+	static uint32_t Size(const ValueTextState &, date_t value) {
+		if (value.days >= CIVIL_FOUR_DIGIT_MIN_DAYS && value.days <= CIVIL_FOUR_DIGIT_MAX_DAYS) {
+			return 10;
+		}
+		char buffer[MAX_BYTES + 8];
+		return static_cast<uint32_t>(WriteDate<FORM>(value, buffer) - buffer);
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, date_t value) __attribute__((always_inline)) { return WriteDate<FORM>(value, out); });
+	}
+};
+
+template <class T>
+struct TimeText : Unprepared<T> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = TimeToStringCast::MAX_LENGTH;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, T value) { return out + TimeToStringCast::Write(value, out); });
+	}
+};
+
+template <TextForm FORM, class T>
+struct TimestampText : Unprepared<T> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = TimestampToStringCast::MAX_LENGTH;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, T value) {
+			if constexpr (FORM == TextForm::POSTGRES_TEXT && std::is_same<T, timestamp_t>::value) {
+				return WritePostgresTimestamp(value, out);
+			} else {
+				return out + TimestampToStringCast::Write(value, out);
+			}
+		});
+	}
+};
+
+struct IntervalText : Unprepared<interval_t> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = IntervalToStringCast::MAX_LENGTH;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, interval_t value) { return out + IntervalToStringCast::Format(value, out); });
+	}
+};
+
+struct UuidText : Unprepared<hugeint_t> {
+	static constexpr bool EXACT = true;
+	static constexpr idx_t MAX_BYTES = UUID::STRING_SIZE;
+	static uint32_t Size(const ValueTextState &, const hugeint_t &) {
+		return UUID::STRING_SIZE;
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, const hugeint_t &value) __attribute__((always_inline)) {
+			BaseUUID::ToString(value, out);
+			return out + UUID::STRING_SIZE;
+		});
+	}
+};
+
+template <class CORE>
+struct Quoted {
+	using Value = typename CORE::Value;
+	static constexpr bool EXACT = CORE::EXACT;
+	static constexpr idx_t MAX_BYTES = CORE::MAX_BYTES + 2;
+	static void Prepare(ValueTextState &state, const Value *values, const VectorRows &rows, idx_t begin, idx_t count) {
+		CORE::Prepare(state, values, rows, begin, count);
+	}
+	static uint32_t Size(const ValueTextState &state, const Value &value) {
+		return CORE::Size(state, value) + 2;
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		CORE::With(
+		    state, [&](auto write) __attribute__((always_inline)) {
+			    fn([write](char *out, const Value &value) __attribute__((always_inline)) {
+				    *out = '"';
+				    out = write(out + 1, value);
+				    *out = '"';
+				    return out + 1;
+			    });
+		    });
+	}
+};
+
+char *WriteNullField(const ValueTextState &state, char *out) {
+	if (state.framing.length_prefixed) {
+		memset(out, 0xFF, LENGTH_BYTES);
+		return out + LENGTH_BYTES;
+	}
+	const auto null_text = state.framing.null_text;
+	memcpy(out, null_text.data(), null_text.size());
+	return out + null_text.size();
+}
+
+uint32_t NullFieldSize(const ValueTextState &state) {
+	return state.framing.length_prefixed ? LENGTH_BYTES : static_cast<uint32_t>(state.framing.null_text.size());
+}
+
+template <class CORE>
+void WriteRows(const ValueTextState &state, idx_t begin, idx_t count, char **cursors) {
+	const auto &data = *state.data;
+	const VectorRows rows(data);
+	const auto values = UnifiedVectorFormat::GetData<typename CORE::Value>(data);
+	const bool framed = state.framing.length_prefixed;
+	CORE::With(
+	    state, [&](auto write) __attribute__((always_inline)) {
+		    for (idx_t row = 0; row < count; row++) {
+			    const auto idx = rows.Index(begin + row);
+			    char *out = cursors[row];
+			    if (!rows.Valid(idx)) {
+				    cursors[row] = WriteNullField(state, out);
+				    continue;
+			    }
+			    if (framed) {
+				    char *end = write(out + LENGTH_BYTES, values[idx]);
+				    const auto length = __builtin_bswap32(static_cast<uint32_t>(end - out - LENGTH_BYTES));
+				    memcpy(out, &length, LENGTH_BYTES);
+				    cursors[row] = end;
+				    continue;
+			    }
+			    cursors[row] = write(out, values[idx]);
+		    }
+	    });
+}
+
+template <class CORE>
+void SizeExact(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
+	auto &state = *static_cast<ValueTextState *>(const_cast<void *>(column.state));
+	const auto &data = *state.data;
+	const VectorRows rows(data);
+	const auto values = UnifiedVectorFormat::GetData<typename CORE::Value>(data);
+	CORE::Prepare(state, values, rows, begin, count);
+	const uint32_t framing = state.framing.length_prefixed ? LENGTH_BYTES : 0;
+	const uint32_t null_size = NullFieldSize(state);
+	for (idx_t row = 0; row < count; row++) {
+		const auto idx = rows.Index(begin + row);
+		sizes[row] = rows.Valid(idx) ? framing + CORE::Size(state, values[idx]) : null_size;
+	}
+}
+
+template <class CORE>
+void WriteExact(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	WriteRows<CORE>(*static_cast<const ValueTextState *>(column.state), begin, count, cursors);
+}
+
+template <class CORE>
+void RenderBounded(const void *state, idx_t begin, idx_t count, char **cursors) {
+	auto &text_state = *static_cast<ValueTextState *>(const_cast<void *>(state));
+	const VectorRows rows(*text_state.data);
+	CORE::Prepare(text_state, UnifiedVectorFormat::GetData<typename CORE::Value>(*text_state.data), rows, begin, count);
+	WriteRows<CORE>(text_state, begin, count, cursors);
+}
+
+struct ValueBinder {
+	ValueTextState &state;
+	TextRenderedColumn &rendered;
+
+	template <class CORE>
+	TextColumn Bind() {
+		if constexpr (CORE::EXACT) {
+			TextColumn column;
+			column.size = SizeExact<CORE>;
+			column.write = WriteExact<CORE>;
+			column.state = &state;
+			return column;
+		} else {
+			const idx_t bound = (state.framing.length_prefixed ? LENGTH_BYTES : 0) +
+			                    MaxValue<idx_t>(CORE::MAX_BYTES, state.framing.null_text.size());
+			return rendered.Bind(RenderBounded<CORE>, nullptr, bound, &state);
+		}
+	}
+
+	template <TextForm FORM, class CORE>
+	TextColumn BindForm() {
+		if constexpr (FORM == TextForm::JSON_TEXT) {
+			return Bind<Quoted<CORE>>();
+		} else {
+			return Bind<CORE>();
+		}
+	}
+
+	template <TextForm FORM>
+	TextColumn Dispatch(const LogicalType &type) {
+		switch (type.id()) {
+		case LogicalTypeId::BOOLEAN:
+			return Bind<
+			    BooleanText<FORM == TextForm::POSTGRES_TEXT ? TextForm::POSTGRES_TEXT : TextForm::DUCKDB_TEXT>>();
+		case LogicalTypeId::TINYINT:
+			return Bind<IntegerText<int8_t>>();
+		case LogicalTypeId::SMALLINT:
+			return Bind<IntegerText<int16_t>>();
+		case LogicalTypeId::INTEGER:
+			return Bind<IntegerText<int32_t>>();
+		case LogicalTypeId::BIGINT:
+			return Bind<IntegerText<int64_t>>();
+		case LogicalTypeId::UTINYINT:
+			return Bind<IntegerText<uint8_t>>();
+		case LogicalTypeId::USMALLINT:
+			return Bind<IntegerText<uint16_t>>();
+		case LogicalTypeId::UINTEGER:
+			return Bind<IntegerText<uint32_t>>();
+		case LogicalTypeId::UBIGINT:
+			return Bind<IntegerText<uint64_t>>();
+		case LogicalTypeId::HUGEINT:
+			return Bind<HugeText<hugeint_t>>();
+		case LogicalTypeId::UHUGEINT:
+			return Bind<HugeText<uhugeint_t>>();
+		case LogicalTypeId::DECIMAL:
+			state.width = DecimalType::GetWidth(type);
+			state.scale = DecimalType::GetScale(type);
+			if (FORM == TextForm::JSON_TEXT && state.width <= 15) {
+				switch (type.InternalType()) {
+				case PhysicalType::INT16:
+					return Bind<JsonDecimalText<int16_t>>();
+				case PhysicalType::INT32:
+					return Bind<JsonDecimalText<int32_t>>();
+				default:
+					return Bind<JsonDecimalText<int64_t>>();
+				}
+			}
+			switch (type.InternalType()) {
+			case PhysicalType::INT16:
+				return Bind<DecimalText<int16_t>>();
+			case PhysicalType::INT32:
+				return Bind<DecimalText<int32_t>>();
+			case PhysicalType::INT64:
+				return Bind<DecimalText<int64_t>>();
+			default:
+				return Bind<HugeDecimalText>();
+			}
+		case LogicalTypeId::FLOAT:
+			return Bind<FloatText<FORM, float>>();
+		case LogicalTypeId::DOUBLE:
+			return Bind<FloatText<FORM, double>>();
+		case LogicalTypeId::DATE:
+			return BindForm<
+			    FORM, DateText<FORM == TextForm::POSTGRES_TEXT ? TextForm::POSTGRES_TEXT : TextForm::DUCKDB_TEXT>>();
+		case LogicalTypeId::TIME:
+			return BindForm<FORM, TimeText<dtime_t>>();
+		case LogicalTypeId::TIME_NS:
+			return BindForm<FORM, TimeText<dtime_ns_t>>();
+		case LogicalTypeId::TIMESTAMP:
+			return BindForm<FORM, TimestampText<FORM, timestamp_t>>();
+		case LogicalTypeId::TIMESTAMP_NS:
+			return BindForm<FORM, TimestampText<FORM, timestamp_ns_t>>();
+		case LogicalTypeId::INTERVAL:
+			return BindForm<FORM, IntervalText>();
+		case LogicalTypeId::UUID:
+			return BindForm<FORM, UuidText>();
+		default:
+			throw InternalException("ValueTextColumn: no text for type %s", type.ToString());
+		}
+	}
+};
+
+} // namespace
+
+bool ValueTextColumn::Supports(TextForm form, const LogicalType &type) {
+	if (type.HasAlias()) {
+		return false;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::DECIMAL:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::UUID:
+		return true;
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::TIMESTAMP_NS:
+		return form != TextForm::POSTGRES_TEXT;
+	default:
+		return false;
+	}
+}
+
+std::string_view ValueTextColumn::Alphabet(TextForm form, const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+		return form == TextForm::POSTGRES_TEXT ? "tf" : "truefals";
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+		return "-0123456789";
+	case LogicalTypeId::DECIMAL:
+		return form == TextForm::JSON_TEXT ? "-+.0123456789e" : "-.0123456789";
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+		return form == TextForm::DUCKDB_TEXT ? "-+.0123456789enaif" : "-+.0123456789eNaInfity";
+	case LogicalTypeId::DATE:
+		return "-0123456789infty (BC)";
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+		return ":.0123456789";
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+		return "-:. 0123456789infty(BC)";
+	case LogicalTypeId::INTERVAL:
+		return "-+:. 0123456789yearsmonthdy";
+	case LogicalTypeId::UUID:
+		return "-0123456789abcdef";
+	default:
+		return {};
+	}
+}
+
+TextColumn ValueTextColumn::Bind(TextForm form, const LogicalType &type, const UnifiedVectorFormat &data,
+                                 const ValueTextFraming &framing) {
+	state.data = &data;
+	state.framing = framing;
+	ValueBinder binder {state, rendered};
+	switch (form) {
+	case TextForm::POSTGRES_TEXT:
+		return binder.Dispatch<TextForm::POSTGRES_TEXT>(type);
+	case TextForm::JSON_TEXT:
+		return binder.Dispatch<TextForm::JSON_TEXT>(type);
+	default:
+		return binder.Dispatch<TextForm::DUCKDB_TEXT>(type);
+	}
+}
+
+} // namespace duckdb

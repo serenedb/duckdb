@@ -339,6 +339,26 @@ inline char *WriteExact(uint64_t value, uint32_t digits, char *out) {
 struct NumberText {
 	static constexpr idx_t SLACK = 64;
 	static constexpr idx_t SHAPE_SAMPLE = 64;
+	static constexpr uint64_t POW10[20] = {1ULL,
+	                                       10ULL,
+	                                       100ULL,
+	                                       1000ULL,
+	                                       10000ULL,
+	                                       100000ULL,
+	                                       1000000ULL,
+	                                       10000000ULL,
+	                                       100000000ULL,
+	                                       1000000000ULL,
+	                                       10000000000ULL,
+	                                       100000000000ULL,
+	                                       1000000000000ULL,
+	                                       10000000000000ULL,
+	                                       100000000000000ULL,
+	                                       1000000000000000ULL,
+	                                       10000000000000000ULL,
+	                                       100000000000000000ULL,
+	                                       1000000000000000000ULL,
+	                                       10000000000000000000ULL};
 	static constexpr char TWO_DIGITS[] =
 	    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
 	    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
@@ -541,6 +561,32 @@ struct NumberText {
 
 	template <class T>
 	static char *WriteDecimal(T value, uint8_t width, uint8_t scale, char *out);
+
+	template <class T>
+	static inline uint32_t DecimalSize(T value, uint8_t scale) {
+		const uint32_t negative = value < 0;
+		const uint32_t digits = Digits(Magnitude(value));
+		if (scale == 0) {
+			return negative + digits;
+		}
+		return negative + MaxValue<uint32_t>(digits, uint32_t(scale) + 1) + 1;
+	}
+
+	template <class ARCH, class T>
+	[[gnu::always_inline]] static inline char *WriteDecimalWith(T value, uint8_t scale, char *out) {
+		*out = '-';
+		out += value < 0;
+		const uint64_t magnitude = Magnitude(value);
+		if (scale == 0) {
+			return ARCH::WriteUnsignedExact(magnitude, Digits(magnitude), out);
+		}
+		const uint64_t power = POW10[scale];
+		const uint64_t integer = magnitude / power;
+		out = ARCH::WriteUnsignedExact(integer, Digits(integer), out);
+		char *end = ARCH::WriteUnsignedExact(power + magnitude % power, uint32_t(scale) + 1, out);
+		*out = '.';
+		return end;
+	}
 
 	template <class FORM, class T>
 	static char *WriteFloat(T value, char *out);

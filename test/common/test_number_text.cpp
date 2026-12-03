@@ -67,6 +67,40 @@ void CheckIntegers() {
 	}
 }
 
+std::string ExpectedDecimal(int64_t value, uint8_t scale) {
+	const uint64_t magnitude = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+	std::string digits = Expected(magnitude);
+	if (scale > 0) {
+		if (digits.size() < size_t(scale) + 1) {
+			digits.insert(0, size_t(scale) + 1 - digits.size(), '0');
+		}
+		digits.insert(digits.size() - scale, 1, '.');
+	}
+	return value < 0 ? "-" + digits : digits;
+}
+
+template <class ARCH>
+void CheckDecimals() {
+	char exact[64];
+	const auto values = EdgeValues();
+	for (size_t index = 0; index < values.size() && index < 4000; index++) {
+		const auto raw = values[index];
+		for (uint8_t scale = 0; scale <= 18; scale++) {
+			const auto bound = static_cast<int64_t>(NumberText::POW10[18]) - 1;
+			for (const int64_t value :
+			     {static_cast<int64_t>(raw % uint64_t(bound)), -static_cast<int64_t>(raw % uint64_t(bound))}) {
+				const auto size = NumberText::DecimalSize(value, scale);
+				memset(exact, '#', sizeof(exact));
+				REQUIRE(NumberText::WriteDecimalWith<ARCH>(value, scale, exact + 16) == exact + 16 + size);
+				REQUIRE(std::string(exact + 16, size) == ExpectedDecimal(value, scale));
+				REQUIRE(std::string(exact, 16) == std::string(16, '#'));
+				REQUIRE(std::string(exact + 16 + size, sizeof(exact) - 16 - size) ==
+				        std::string(sizeof(exact) - 16 - size, '#'));
+			}
+		}
+	}
+}
+
 template <class T>
 std::string WriteChosen(const std::vector<T> &values) {
 	const auto choice = NumberText::ChooseIntegers<T>(values.size(), [&](idx_t i) { return values[i]; });
@@ -100,6 +134,21 @@ std::string WriteExpected(const std::vector<T> &values) {
 }
 
 } // namespace
+
+TEST_CASE("Every integer writer prints decimals at their exact length", "[formats]") {
+	CheckDecimals<NumberText::Portable>();
+	CheckDecimals<NumberText::Default>();
+#if DUCKDB_NUMBER_TEXT_SIMD
+	CheckDecimals<NumberText::Tree>();
+	CheckDecimals<NumberText::Mixed>();
+#endif
+#if defined(__x86_64__)
+	if (NumberText::HasIfma()) {
+		CheckDecimals<NumberText::Ifma>();
+		CheckDecimals<NumberText::IfmaMixed>();
+	}
+#endif
+}
 
 TEST_CASE("Every integer writer prints what std::to_chars prints", "[formats]") {
 	CheckIntegers<NumberText::Portable>();
@@ -163,6 +212,53 @@ void CheckFloatRoundTrip(T value) {
 	REQUIRE(result.ec == std::errc());
 	REQUIRE(result.ptr == text.data() + text.size());
 	REQUIRE(parsed == value);
+}
+
+template <class FORM, class T>
+std::string FloatText(T value) {
+	char buffer[NumberText::SLACK];
+	return std::string(buffer, NumberText::WriteFloat<FORM>(value, buffer));
+}
+
+TEST_CASE("Every float layout writes its own notation", "[formats]") {
+	const double inf = std::numeric_limits<double>::infinity();
+	const double nan = std::numeric_limits<double>::quiet_NaN();
+	REQUIRE(FloatText<NumberText::Postgres>(1.0) == "1");
+	REQUIRE(FloatText<NumberText::Postgres>(0.1) == "0.1");
+	REQUIRE(FloatText<NumberText::Postgres>(0.0001) == "0.0001");
+	REQUIRE(FloatText<NumberText::Postgres>(1.5e-5) == "1.5e-05");
+	REQUIRE(FloatText<NumberText::Postgres>(1e-7) == "1e-07");
+	REQUIRE(FloatText<NumberText::Postgres>(123456789012345.0) == "123456789012345");
+	REQUIRE(FloatText<NumberText::Postgres>(1e15) == "1e+15");
+	REQUIRE(FloatText<NumberText::Postgres>(1e20) == "1e+20");
+	REQUIRE(FloatText<NumberText::Postgres>(1.25e300) == "1.25e+300");
+	REQUIRE(FloatText<NumberText::Postgres>(-0.0) == "-0");
+	REQUIRE(FloatText<NumberText::Postgres>(nan) == "NaN");
+	REQUIRE(FloatText<NumberText::Postgres>(inf) == "Infinity");
+	REQUIRE(FloatText<NumberText::Postgres>(-inf) == "-Infinity");
+	REQUIRE(FloatText<NumberText::Postgres>(0.1f) == "0.1");
+	REQUIRE(FloatText<NumberText::Postgres>(123456.5f) == "123456.5");
+	REQUIRE(FloatText<NumberText::Postgres>(1e6f) == "1e+06");
+	REQUIRE(FloatText<NumberText::Postgres>(16777216.0f) == "1.6777216e+07");
+	REQUIRE(FloatText<NumberText::DuckDB>(1.0) == "1");
+	REQUIRE(FloatText<NumberText::DuckDB>(0.0001) == "0.0001");
+	REQUIRE(FloatText<NumberText::DuckDB>(1e-5) == "1e-05");
+	REQUIRE(FloatText<NumberText::DuckDB>(1234567890123456.0) == "1234567890123456");
+	REQUIRE(FloatText<NumberText::DuckDB>(1e16) == "1e+16");
+	REQUIRE(FloatText<NumberText::DuckDB>(-0.0) == "-0");
+	REQUIRE(FloatText<NumberText::DuckDB>(nan) == "nan");
+	REQUIRE(FloatText<NumberText::DuckDB>(-inf) == "-inf");
+	REQUIRE(FloatText<NumberText::DuckDB>(1234567.0f) == "1234567");
+	REQUIRE(FloatText<NumberText::DuckDB>(1e7f) == "1e+07");
+	REQUIRE(FloatText<NumberText::Json>(1.0) == "1.0");
+	REQUIRE(FloatText<NumberText::Json>(-0.0) == "-0.0");
+	REQUIRE(FloatText<NumberText::Json>(0.000001) == "0.000001");
+	REQUIRE(FloatText<NumberText::Json>(1e-7) == "1e-7");
+	REQUIRE(FloatText<NumberText::Json>(1e20) == "100000000000000000000.0");
+	REQUIRE(FloatText<NumberText::Json>(1e21) == "1e21");
+	REQUIRE(FloatText<NumberText::Json>(1.5e300) == "1.5e300");
+	REQUIRE(FloatText<NumberText::Json>(nan) == "NaN");
+	REQUIRE(FloatText<NumberText::Json>(-inf) == "-Infinity");
 }
 
 TEST_CASE("Every float layout round trips", "[formats]") {

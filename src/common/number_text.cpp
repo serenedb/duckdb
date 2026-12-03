@@ -59,9 +59,13 @@ char *NumberText::WriteSigned(hugeint_t value, char *out) {
 
 template <class T>
 char *NumberText::WriteDecimal(T value, uint8_t width, uint8_t scale, char *out) {
-	const auto length = DecimalToString::DecimalLength<T>(value, width, scale);
-	DecimalToString::FormatDecimal<T>(value, width, scale, out, NumericCast<idx_t>(length));
-	return out + length;
+	if constexpr (std::is_same<T, hugeint_t>::value) {
+		const auto length = DecimalToString::DecimalLength<T>(value, width, scale);
+		DecimalToString::FormatDecimal<T>(value, width, scale, out, NumericCast<idx_t>(length));
+		return out + length;
+	} else {
+		return WriteDecimalWith<Default>(value, scale, out);
+	}
 }
 
 template char *NumberText::WriteDecimal<int16_t>(int16_t value, uint8_t width, uint8_t scale, char *out);
