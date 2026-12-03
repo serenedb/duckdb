@@ -151,7 +151,7 @@ public:
 	//! If the date was a "special" value, the special flag will be set.
 	DUCKDB_API static DateCastResult TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result,
 	                                                bool &special, bool strict = false, bool canonical = false,
-	                                                bool bc = false);
+	                                                optional_ptr<bool> month_range = nullptr, bool bc = false);
 
 	//! Create a string "YYYY-MM-DD" from a specified (year, month, day)
 	//! combination

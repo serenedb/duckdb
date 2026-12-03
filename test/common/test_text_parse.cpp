@@ -107,7 +107,8 @@ TEST_CASE("Integers parse in DuckDB's form", "[text_parse]") {
 	RequireIntegerFails<DUCK, int32_t>("2147483648", TextFailure::RANGE);
 	RequireIntegerFails<DUCK, int32_t>("-2147483649", TextFailure::RANGE);
 	RequireIntegerFails<DUCK, int32_t>("0x80000000", TextFailure::RANGE);
-	RequireIntegerFails<DUCK, int8_t>("1000.0", TextFailure::RANGE);
+	RequireIntegerFails<DUCK, int8_t>("1000.0", TextFailure::SYNTAX);
+	RequireInteger<DUCK, int8_t>("1584.92e-2", 16);
 	RequireIntegerFails<DUCK, int8_t>("-128.5", TextFailure::SYNTAX);
 	RequireIntegerFails<DUCK, uint32_t>("-1", TextFailure::SYNTAX);
 	RequireIntegerFails<DUCK, uint32_t>("-", TextFailure::SYNTAX);
@@ -371,4 +372,169 @@ TEST_CASE("Timestamps and times parse in every form", "[text_parse]") {
 	REQUIRE(clock == Time::FromTime(10, 11, 12, 0));
 	REQUIRE(time("10:61:00", DUCK(), clock).failure == TextFailure::SYNTAX);
 	REQUIRE(time("garbage", PG(), clock).failure == TextFailure::SYNTAX);
+}
+
+TEST_CASE("Out-of-range months report their own failure", "[text_parse]") {
+	const auto date = [](const std::string &text, auto form) {
+		const Buffer buffer(text);
+		date_t out;
+		return TextParse::Date<decltype(form)>(buffer.bytes, buffer.size, out).failure;
+	};
+	const auto timestamp = [](const std::string &text, auto form) {
+		const Buffer buffer(text);
+		timestamp_t out;
+		return TextParse::Timestamp<decltype(form)>(buffer.bytes, buffer.size, out).failure;
+	};
+	REQUIRE(date("2024-00-01", PG()) == TextFailure::MONTH);
+	REQUIRE(date("2024-13-01", DUCK()) == TextFailure::MONTH);
+	REQUIRE(date("2024-13-01", STRICT()) == TextFailure::MONTH);
+	REQUIRE(date("2024-02-30", PG()) == TextFailure::RANGE);
+	REQUIRE(date("2024-02", PG()) == TextFailure::SYNTAX);
+	REQUIRE(date("2024-13-01 10:00:00", PG()) == TextFailure::MONTH);
+	REQUIRE(timestamp("2024-13-01 10:00:00", PG()) == TextFailure::MONTH);
+	REQUIRE(timestamp("2024-02-30 10:00:00", DUCK()) == TextFailure::RANGE);
+	REQUIRE(timestamp("2024-02-28 10:00:00", DUCK()) == TextFailure::NONE);
+}
+
+TEST_CASE("Wide integers parse in every form", "[text_parse]") {
+	const auto max = NumericLimits<hugeint_t>::Maximum();
+	const auto min = NumericLimits<hugeint_t>::Minimum();
+	RequireInteger<PG, hugeint_t>("170141183460469231731687303715884105727", max);
+	RequireInteger<DUCK, hugeint_t>("-170141183460469231731687303715884105728", min);
+	RequireInteger<STRICT, hugeint_t>("-170141183460469231731687303715884105728", min);
+	RequireInteger<PG, hugeint_t>(" +0x7F ", hugeint_t(127));
+	RequireInteger<PG, hugeint_t>("-1_000", hugeint_t(-1000));
+	RequireInteger<DUCK, hugeint_t>("12", hugeint_t(12));
+	RequireInteger<DUCK, hugeint_t>("1.5", hugeint_t(2));
+	RequireInteger<DUCK, hugeint_t>("1e20", hugeint_t(100000000000000000LL) * hugeint_t(1000));
+	RequireInteger<DUCK, uhugeint_t>("340282366920938463463374607431768211455", NumericLimits<uhugeint_t>::Maximum());
+	RequireInteger<DUCK, uhugeint_t>("-0", uhugeint_t(0));
+	RequireIntegerFails<PG, hugeint_t>("170141183460469231731687303715884105728", TextFailure::RANGE);
+	RequireIntegerFails<PG, hugeint_t>("-170141183460469231731687303715884105729", TextFailure::RANGE);
+	RequireIntegerFails<DUCK, uhugeint_t>("340282366920938463463374607431768211456", TextFailure::RANGE);
+	RequireIntegerFails<PG, uhugeint_t>("-1", TextFailure::RANGE);
+	RequireIntegerFails<STRICT, hugeint_t>("1.5", TextFailure::SYNTAX);
+	RequireIntegerFails<PG, hugeint_t>("1.5", TextFailure::SYNTAX);
+	RequireIntegerFails<PG, hugeint_t>("abc", TextFailure::SYNTAX);
+}
+
+TEST_CASE("Prefix parsers stop after the number", "[text_parse]") {
+	const auto integer = [](const std::string &text, int64_t &out) {
+		return TextParse::IntegerPrefix(text.data(), text.size(), out);
+	};
+	int64_t value = 0;
+	auto parsed = integer("  -42,7)", value);
+	REQUIRE(parsed.Ok());
+	REQUIRE(value == -42);
+	REQUIRE(parsed.position == 5);
+	parsed = integer("+7 8", value);
+	REQUIRE(parsed.Ok());
+	REQUIRE(value == 7);
+	REQUIRE(parsed.position == 2);
+	REQUIRE(integer("0x10", value).position == 1);
+	REQUIRE(value == 0);
+	REQUIRE(integer("1_0", value).position == 1);
+	REQUIRE(integer(",", value).failure == TextFailure::SYNTAX);
+	REQUIRE(integer("", value).failure == TextFailure::SYNTAX);
+	parsed = integer("99999999999999999999,", value);
+	REQUIRE(parsed.failure == TextFailure::RANGE);
+	REQUIRE(parsed.position == 20);
+	int16_t small = 0;
+	REQUIRE(TextParse::IntegerPrefix("-32768 1", 8, small).Ok());
+	REQUIRE(small == -32768);
+	REQUIRE(TextParse::IntegerPrefix("32768", 5, small).failure == TextFailure::RANGE);
+	uint16_t offset = 0;
+	REQUIRE(TextParse::IntegerPrefix("-0)", 3, offset).Ok());
+	REQUIRE(TextParse::IntegerPrefix("-1)", 3, offset).failure == TextFailure::RANGE);
+
+	const auto real = [](const std::string &text, double &out) {
+		return TextParse::FloatPrefix(text.data(), text.size(), out);
+	};
+	double number = 0;
+	parsed = real("1.5,2", number);
+	REQUIRE(parsed.Ok());
+	REQUIRE(number == 1.5);
+	REQUIRE(parsed.position == 3);
+	parsed = real("+2e3)", number);
+	REQUIRE(parsed.Ok());
+	REQUIRE(number == 2000);
+	REQUIRE(parsed.position == 4);
+	parsed = real("-Infinity ", number);
+	REQUIRE(parsed.Ok());
+	REQUIRE(number == -std::numeric_limits<double>::infinity());
+	parsed = real("1e400,", number);
+	REQUIRE(parsed.failure == TextFailure::RANGE);
+	REQUIRE(parsed.position == 5);
+	REQUIRE(real("x", number).failure == TextFailure::SYNTAX);
+}
+
+TEST_CASE("Blob text parses in the PostgreSQL and DuckDB forms", "[text_parse]") {
+	const auto pg = [](const std::string &text, std::string &out) {
+		out.assign(TextParse::BlobCapacity<PG>(text.data(), text.size()), '\0');
+		idx_t written = 0;
+		const auto parsed = TextParse::Blob<PG>(text.data(), text.size(), &out[0], written);
+		out.resize(parsed.Ok() ? written : 0);
+		return parsed;
+	};
+	const auto duck = [](const std::string &text, std::string &out) {
+		idx_t bytes = 0;
+		const auto sized = TextParse::BlobSize<DUCK>(text.data(), text.size(), bytes);
+		if (!sized.Ok()) {
+			return sized;
+		}
+		out.assign(bytes, '\0');
+		idx_t written = 0;
+		const auto parsed = TextParse::Blob<DUCK>(text.data(), text.size(), &out[0], written);
+		REQUIRE(written == bytes);
+		return parsed;
+	};
+	std::string out;
+	REQUIRE(pg("\\x41 42\n4a", out).Ok());
+	REQUIRE(out == "ABJ");
+	REQUIRE(pg("\\x", out).Ok());
+	REQUIRE(out.empty());
+	REQUIRE(pg("a\\\\b\\101\\377", out).Ok());
+	REQUIRE(out == std::string("a\\bA\xff"));
+	auto parsed = pg("\\x4G", out);
+	REQUIRE(parsed.failure == TextFailure::HEX_DIGIT);
+	REQUIRE(parsed.position == 3);
+	parsed = pg("\\x41 z", out);
+	REQUIRE(parsed.failure == TextFailure::HEX_DIGIT);
+	REQUIRE(parsed.position == 5);
+	parsed = pg("\\x414", out);
+	REQUIRE(parsed.failure == TextFailure::ODD_DIGITS);
+	REQUIRE(parsed.position == 4);
+	REQUIRE(pg("a\\9", out).failure == TextFailure::ESCAPE);
+	REQUIRE(pg("\\400", out).failure == TextFailure::ESCAPE);
+	REQUIRE(pg("\\08", out).failure == TextFailure::ESCAPE);
+
+	REQUIRE(duck("a\\x41\\xFFz", out).Ok());
+	REQUIRE(out == std::string("aA\xffz"));
+	REQUIRE(duck("\\\\x41", out).failure == TextFailure::ESCAPE);
+	parsed = duck("ab\\x4", out);
+	REQUIRE(parsed.failure == TextFailure::UNTERMINATED);
+	REQUIRE(parsed.position == 2);
+	parsed = duck("a\\xZZ", out);
+	REQUIRE(parsed.failure == TextFailure::ESCAPE);
+	REQUIRE(parsed.position == 1);
+	parsed = duck("a\xc3\xa9", out);
+	REQUIRE(parsed.failure == TextFailure::NON_ASCII);
+	REQUIRE(parsed.position == 1);
+}
+
+TEST_CASE("Nanosecond times and coarse timestamps parse through the same cores", "[text_parse]") {
+	const Buffer time("10:11:12.123456789+02");
+	dtime_ns_t nanos;
+	REQUIRE(TextParse::Time<PG>(time.bytes, time.size, nanos).Ok());
+	REQUIRE(nanos.value == (((10 * 60 + 11) * 60 + 12) * 1000000000LL + 123456789));
+	REQUIRE(TextParse::Time<DUCK>(time.bytes, time.size, nanos).Ok());
+	const Buffer stamp("2024-02-29 23:59:59.987654321");
+	timestamp_ns_t ns;
+	REQUIRE(TextParse::Timestamp<PG>(stamp.bytes, stamp.size, ns).Ok());
+	REQUIRE(ns.value % 1000000000LL == 987654321);
+	timestamp_ms_t ms;
+	REQUIRE(TextParse::Timestamp<DUCK>(stamp.bytes, stamp.size, ms).Ok());
+	timestamp_sec_t sec;
+	REQUIRE(TextParse::Timestamp<STRICT>(stamp.bytes, stamp.size, sec).Ok());
+	REQUIRE((ms.value + 500) / 1000 == sec.value);
 }

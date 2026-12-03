@@ -223,8 +223,8 @@ bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &resul
 			timestamp_t timestamp;
 			bool has_offset;
 			string_t zone(nullptr, 0);
-			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, false, has_offset, zone, nanos, false, &result) ==
-			    TimestampCastResult::SUCCESS) {
+			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, false, has_offset, zone, nanos, false, nullptr,
+			                                     &result) == TimestampCastResult::SUCCESS) {
 				const auto zone_check = TimeZoneNames::Check();
 				return timestamp.IsFinite() && (zone.GetSize() == 0 || !zone_check ||
 				                                zone_check(std::string_view(zone.GetData(), zone.GetSize())));
@@ -258,7 +258,7 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 			timestamp_t instant;
 			string_t zone(nullptr, 0);
 			dtime_t time_of_day;
-			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos, false,
+			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos, false, nullptr,
 			                                     &time_of_day) == TimestampCastResult::SUCCESS &&
 			    Timestamp::TryConvertTimestamp(buf, len, instant, true, nanos) == TimestampCastResult::SUCCESS) {
 				if (!local.IsFinite()) {

@@ -234,7 +234,7 @@ bool Date::TryCutEra(const char *buf, idx_t &len, bool &bc) {
 }
 
 DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result, bool &special, bool strict,
-                                    bool canonical, bool bc) {
+                                    bool canonical, optional_ptr<bool> month_range, bool bc) {
 	canonical = canonical || strict;
 	special = false;
 	pos = 0;
@@ -374,6 +374,9 @@ DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date
 		}
 	}
 
+	if (month_range) {
+		*month_range = month < 1 || month > 12;
+	}
 	return Date::TryFromDate(year, month, day, result) ? DateCastResult::SUCCESS : DateCastResult::ERROR_RANGE;
 }
 

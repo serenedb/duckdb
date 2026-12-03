@@ -1559,22 +1559,22 @@ dtime_t Cast::Operation(timestamp_sec_t input) {
 //===--------------------------------------------------------------------===//
 // Cast To Timestamp
 //===--------------------------------------------------------------------===//
+template <class T>
+static bool TryParseTimestamp(string_t input, T &result, bool strict) {
+	const auto failure = TextParse::WithDuckDBForm(strict, [&](auto form) {
+		                     return TextParse::Timestamp<decltype(form)>(input.GetData(), input.GetSize(), result);
+	                     }).failure;
+	return failure == TextFailure::NONE || failure == TextFailure::OFFSET;
+}
+
 template <>
 bool TryCast::Operation(string_t input, timestamp_ms_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<string_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	return TryCastTimestampBase<timestamp_t, timestamp_ms_t>(us, result, strict);
+	return TryParseTimestamp(input, result, strict);
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_sec_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<string_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	return TryCastTimestampBase<timestamp_t, timestamp_sec_t>(us, result, strict);
+	return TryParseTimestamp(input, result, strict);
 }
 
 template <>
@@ -1867,6 +1867,7 @@ bool TryCastErrorMessage::Operation(string_t input, date_t &result, CastParamete
 	case TextFailure::NONE:
 		return true;
 	case TextFailure::RANGE:
+	case TextFailure::MONTH:
 		HandleCastError::AssignError(Date::RangeError(input), parameters);
 		return false;
 	default:
@@ -1887,6 +1888,7 @@ date_t Cast::Operation(string_t input) {
 	case TextFailure::NONE:
 		return result;
 	case TextFailure::RANGE:
+	case TextFailure::MONTH:
 		throw ConversionException(Date::RangeError(input));
 	default:
 		throw ConversionException(Date::FormatError(input));
@@ -1931,16 +1933,9 @@ bool TryCastErrorMessage::Operation(string_t input, dtime_ns_t &result, CastPara
 
 template <>
 bool TryCast::Operation(string_t input, dtime_ns_t &result, bool strict) {
-	idx_t pos;
-	dtime_t micros;
-	int32_t nanos = 0;
-	if (!Time::TryConvertTime(input.GetData(), input.GetSize(), pos, micros, strict, &nanos)) {
-		return false;
-	}
-	if (!TryCast::Operation(micros, result)) {
-		return false;
-	}
-	return TryAddOperator::Operation<int64_t, int64_t, int64_t>(result.value, nanos, result.value);
+	return TextParse::WithDuckDBForm(strict, [&](auto form) {
+		return TextParse::Time<decltype(form)>(input.GetData(), input.GetSize(), result).Ok();
+	});
 }
 
 template <>
@@ -1996,6 +1991,7 @@ bool TryCastErrorMessage::Operation(string_t input, timestamp_t &result, CastPar
 	case TextFailure::OFFSET:
 		return true;
 	case TextFailure::RANGE:
+	case TextFailure::MONTH:
 		HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
 		return false;
 	default:
@@ -2057,7 +2053,7 @@ bool TryCast::Operation(string_t input, timestamp_t &result, bool strict) {
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_ns_t &result, bool strict) {
-	return TimestampParsed(Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, strict));
+	return TryParseTimestamp(input, result, strict);
 }
 
 template <>
@@ -2359,26 +2355,34 @@ struct HugeIntegerCastOperation {
 	}
 };
 
-template <>
-bool TryCast::Operation(string_t input, hugeint_t &result, bool strict) {
+bool TextParse::WideIntegerWithFraction(const char *value, idx_t size, hugeint_t &out) {
 	HugeIntCastData<hugeint_t, Hugeint, int64_t> state {};
 	if (!TryIntegerCast<HugeIntCastData<hugeint_t, Hugeint, int64_t>, true, true, HugeIntegerCastOperation>(
-	        input.GetData(), input.GetSize(), state, strict)) {
+	        value, size, state, false)) {
 		return false;
 	}
-	result = state.result;
+	out = state.result;
+	return true;
+}
+
+bool TextParse::WideIntegerWithFraction(const char *value, idx_t size, uhugeint_t &out) {
+	HugeIntCastData<uhugeint_t, Uhugeint, uint64_t> state {};
+	if (!TryIntegerCast<HugeIntCastData<uhugeint_t, Uhugeint, uint64_t>, false, true, HugeIntegerCastOperation>(
+	        value, size, state, false)) {
+		return false;
+	}
+	out = state.result;
 	return true;
 }
 
 template <>
+bool TryCast::Operation(string_t input, hugeint_t &result, bool strict) {
+	return TryParseNumber(input, result, strict, '.');
+}
+
+template <>
 bool TryCast::Operation(string_t input, uhugeint_t &result, bool strict) {
-	HugeIntCastData<uhugeint_t, Uhugeint, uint64_t> state {};
-	if (!TryIntegerCast<HugeIntCastData<uhugeint_t, Uhugeint, uint64_t>, false, true, HugeIntegerCastOperation>(
-	        input.GetData(), input.GetSize(), state, strict)) {
-		return false;
-	}
-	result = state.result;
-	return true;
+	return TryParseNumber(input, result, strict, '.');
 }
 
 //===--------------------------------------------------------------------===//
