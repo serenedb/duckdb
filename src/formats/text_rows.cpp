@@ -78,52 +78,96 @@ void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t c
 	}
 }
 
+namespace {
+
+void WriteAffix(char **cursors, idx_t rows, std::string_view text) {
+	switch (text.size()) {
+	case 0:
+		return;
+	case 1: {
+		const char byte = text[0];
+		for (idx_t i = 0; i < rows; i++) {
+			*cursors[i]++ = byte;
+		}
+		return;
+	}
+	case 2: {
+		char pair[2];
+		memcpy(pair, text.data(), 2);
+		for (idx_t i = 0; i < rows; i++) {
+			memcpy(cursors[i], pair, 2);
+			cursors[i] += 2;
+		}
+		return;
+	}
+	default:
+		for (idx_t i = 0; i < rows; i++) {
+			memcpy(cursors[i], text.data(), text.size());
+			cursors[i] += text.size();
+		}
+	}
+}
+
+void WriteTag(char *&cursor, char tag, idx_t row_size) {
+	cursor[0] = tag;
+	const auto length = __builtin_bswap32(NumericCast<uint32_t>(row_size - 1));
+	memcpy(cursor + 1, &length, sizeof(length));
+	cursor += TextRows::ROW_TAG_BYTES;
+}
+
+void WriteFieldCount(char *&cursor, uint16_t fields) {
+	cursor[0] = static_cast<char>(fields >> 8);
+	cursor[1] = static_cast<char>(fields);
+	cursor += 2;
+}
+
+} // namespace
+
 idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &shape, idx_t first, idx_t last,
                       char *base) {
 	const idx_t rows = last - first;
 	cursors.resize(rows);
 	char *out = base;
 	for (idx_t i = 0; i < rows; i++) {
-		const idx_t row = first + i;
-		char *cursor = out;
+		cursors[i] = out;
+		out += row_sizes[first + i];
+	}
+	const auto fields = NumericCast<uint16_t>(columns.size());
+	idx_t from = 0;
+	if (first == 0 && rows > 0 && (!shape.first.empty() || shape.first_without_before)) {
+		char *&cursor = cursors[0];
 		if (shape.tag != '\0') {
-			*cursor++ = shape.tag;
-			const auto length = NumericCast<uint32_t>(row_sizes[row] - 1);
-			cursor[0] = static_cast<char>(length >> 24);
-			cursor[1] = static_cast<char>(length >> 16);
-			cursor[2] = static_cast<char>(length >> 8);
-			cursor[3] = static_cast<char>(length);
-			cursor += 4;
+			WriteTag(cursor, shape.tag, row_sizes[0]);
 		}
-		if (row == 0 && !shape.first.empty()) {
-			memcpy(cursor, shape.first.data(), shape.first.size());
-			cursor += shape.first.size();
-		}
+		memcpy(cursor, shape.first.data(), shape.first.size());
+		cursor += shape.first.size();
 		if (shape.field_count) {
-			const auto fields = NumericCast<uint16_t>(columns.size());
-			cursor[0] = static_cast<char>(fields >> 8);
-			cursor[1] = static_cast<char>(fields);
-			cursor += 2;
+			WriteFieldCount(cursor, fields);
 		}
-		const bool skip_before = row == 0 && shape.first_without_before;
-		if (!skip_before) {
+		if (!shape.first_without_before) {
 			memcpy(cursor, shape.before.data(), shape.before.size());
 			cursor += shape.before.size();
 		}
-		cursors[i] = cursor;
-		out += row_sizes[row];
+		from = 1;
 	}
+	if (shape.tag != '\0') {
+		for (idx_t i = from; i < rows; i++) {
+			WriteTag(cursors[i], shape.tag, row_sizes[first + i]);
+		}
+	}
+	if (shape.field_count) {
+		for (idx_t i = from; i < rows; i++) {
+			WriteFieldCount(cursors[i], fields);
+		}
+	}
+	WriteAffix(cursors.data() + from, rows - from, shape.before);
 	for (idx_t column = 0; column < columns.size(); column++) {
 		if (column > 0 && shape.delimiter != '\0') {
-			for (idx_t i = 0; i < rows; i++) {
-				*cursors[i]++ = shape.delimiter;
-			}
+			WriteAffix(cursors.data(), rows, std::string_view(&shape.delimiter, 1));
 		}
 		columns[column].write(columns[column], begin + first, rows, cursors.data());
 	}
-	for (idx_t i = 0; i < rows; i++) {
-		memcpy(cursors[i], shape.after.data(), shape.after.size());
-	}
+	WriteAffix(cursors.data(), rows, shape.after);
 	return NumericCast<idx_t>(out - base);
 }
 
