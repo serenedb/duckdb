@@ -73,8 +73,12 @@ bool CheckFooterBlocks(const vector<ArrowIpcBlock> &blocks, idx_t file_size) {
 
 } // namespace
 IPCFileStreamReader::IPCFileStreamReader(FileSystem &fs, unique_ptr<FileHandle> handle, Allocator &allocator,
-                                         optional_ptr<TaskScheduler> scheduler, shared_ptr<MappedRowSource> rows)
-    : IPCStreamReader(allocator), file_reader(fs, std::move(handle)), rows(std::move(rows)) {
+                                         optional_ptr<TaskScheduler> scheduler, shared_ptr<MappedRowSource> rows,
+                                         shared_ptr<RowSource> host_p)
+    : IPCStreamReader(allocator), file_reader(fs, std::move(handle)), rows(std::move(rows)), host(std::move(host_p)) {
+	if (host) {
+		return;
+	}
 	// Regular and remote files read at an offset, and asking a remote one its type opens it
 	remote = FileSystem::IsRemoteFile(file_reader.handle->GetPath());
 	positional = remote || file_reader.handle->GetType() == FileType::FILE_TYPE_REGULAR;
@@ -448,7 +452,7 @@ void IPCFileStreamReader::DecodeBody() {
 	// A swap reads the buffers it rewrites, and a compressed body must be decoded to count
 	if (skip_bodies && !NeedsEndianSwap() && message.codec == ArrowIpcCodec::NONE) {
 		// The read ahead fetches every byte anyway, and seeking drops a small body's buffer
-		if (scheduler) {
+		if (scheduler || host) {
 			SequentialSeek(body_start + body_size);
 			SetUnreadBody(body_size);
 			return;
@@ -459,8 +463,11 @@ void IPCFileStreamReader::DecodeBody() {
 			return;
 		}
 	}
+	if (host && ViewHostBody(body_size)) {
+		return;
+	}
 	auto body = make_shared_ptr<AllocatedData>(allocator.Allocate(body_size));
-	if (scheduler) {
+	if (scheduler || host) {
 		SequentialRead(body->get(), body_size);
 	} else if (positional) {
 		if (!TryReadProjectedBody(body->get(), body_start, body_size)) {
@@ -488,7 +495,32 @@ data_ptr_t IPCFileStreamReader::ReadData(data_ptr_t ptr, idx_t size) {
 	return ptr;
 }
 
+bool IPCFileStreamReader::ViewHostBody(idx_t body_size) {
+	vector<RowView> views;
+	if (host->View(read_offset, body_size, views) < body_size || views.size() != 1 || views[0].size < body_size ||
+	    reinterpret_cast<uintptr_t>(views[0].data) % 8 != 0) {
+		return false;
+	}
+	cur_ptr = const_data_ptr_cast(views[0].data);
+	cur_size = static_cast<int64_t>(body_size);
+	message_body = std::move(views[0].owner);
+	read_offset += body_size;
+	return true;
+}
+
 void IPCFileStreamReader::SequentialRead(data_ptr_t target, idx_t size) {
+	if (host) {
+		idx_t done = 0;
+		while (done < size) {
+			const auto got = host->Read(char_ptr_cast(target + done), size - done, read_offset + done);
+			if (got == 0 && (host->End().IsValid() || !host->Live())) {
+				throw SerializationException("not enough data in file to deserialize result");
+			}
+			done += got;
+		}
+		read_offset += size;
+		return;
+	}
 	if (!scheduler) {
 		file_reader.ReadData(target, size);
 		return;
@@ -507,10 +539,14 @@ void IPCFileStreamReader::SequentialRead(data_ptr_t target, idx_t size) {
 }
 
 idx_t IPCFileStreamReader::SequentialOffset() {
-	return read_ahead ? read_offset : file_reader.CurrentOffset();
+	return read_ahead || host ? read_offset : file_reader.CurrentOffset();
 }
 
 void IPCFileStreamReader::SequentialSeek(idx_t location) {
+	if (host) {
+		read_offset = location;
+		return;
+	}
 	if (read_ahead) {
 		if (location > file_reader.FileSize()) {
 			throw SerializationException("not enough data in file to deserialize result");
@@ -865,6 +901,9 @@ ArrowIpcMessageType IPCFileStreamReader::ReadNextMessage() {
 	}
 	if (progress_offset) {
 		progress_offset->store(SequentialOffset());
+	}
+	if (host) {
+		host->Release(read_offset);
 	}
 
 	// If there is no more data to be read, we're done!

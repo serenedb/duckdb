@@ -17,6 +17,7 @@
 namespace duckdb {
 
 class MappedRowSource;
+class RowSource;
 
 namespace ext_arrow {
 
@@ -69,6 +70,7 @@ public:
 	TaskScheduler &scheduler;
 	OpenFileInfo file;
 	shared_ptr<MappedRowSource> rows;
+	shared_ptr<RowSource> host;
 };
 } // namespace ext_arrow
 } // namespace duckdb
