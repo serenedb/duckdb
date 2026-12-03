@@ -1,5 +1,7 @@
 #include "duckdb/formats/csv_sniff.hpp"
 
+#include <algorithm>
+
 #include "duckdb/formats/csv_simd.hpp"
 
 namespace duckdb {
@@ -78,6 +80,67 @@ CsvSniffScanner &CsvSniffScanner::ParseChunk() {
 	return *this;
 }
 
+CsvSniffSource::CsvSniffSource(CSVBufferManager &manager_p) : manager(manager_p), starts {0} {
+}
+
+bool CsvSniffSource::Next() const {
+	if (last) {
+		return false;
+	}
+	auto handle = manager.GetBuffer(starts.size() - 1);
+	if (!handle) {
+		last = true;
+		return false;
+	}
+	starts.push_back(starts.back() + handle->actual_size);
+	last = handle->is_last_buffer;
+	return true;
+}
+
+idx_t CsvSniffSource::Locate(idx_t offset) const {
+	while (offset >= starts.back()) {
+		if (!Next()) {
+			return DConstants::INVALID_INDEX;
+		}
+	}
+	return NumericCast<idx_t>(std::upper_bound(starts.begin(), starts.end(), offset) - starts.begin()) - 1;
+}
+
+idx_t CsvSniffSource::View(idx_t offset, idx_t want, vector<RowView> &views) const {
+	const idx_t index = Locate(offset);
+	if (index == DConstants::INVALID_INDEX) {
+		return 0;
+	}
+	auto handle = manager.GetBuffer(index);
+	if (!handle) {
+		return 0;
+	}
+	const idx_t within = offset - starts[index];
+	const idx_t size = starts[index + 1] - offset;
+	const char *data = handle->Ptr() + within;
+	views.push_back(RowView {make_shared_ptr<CsvBufferView>(std::move(handle)), data, offset, size});
+	return size;
+}
+
+idx_t CsvSniffSource::Read(char *data, idx_t count, idx_t offset) const {
+	idx_t done = 0;
+	vector<RowView> views;
+	while (done < count) {
+		views.clear();
+		if (View(offset + done, count - done, views) == 0) {
+			break;
+		}
+		const idx_t take = MinValue(views[0].size, count - done);
+		memcpy(data + done, views[0].data, take);
+		done += take;
+	}
+	return done;
+}
+
+optional_idx CsvSniffSource::End() const {
+	return last ? optional_idx(starts.back()) : optional_idx();
+}
+
 CsvColumnCounter::CsvColumnCounter(shared_ptr<CSVBufferManager> buffer_manager_p,
                                    shared_ptr<CSVStateMachine> state_machine_p,
                                    shared_ptr<CSVErrorHandler> error_handler_p, idx_t result_size, idx_t start)
@@ -89,12 +152,12 @@ CsvColumnCounter::CsvColumnCounter(shared_ptr<CSVBufferManager> buffer_manager_p
 		done = true;
 		start = 0;
 	}
-	const idx_t requested = buffer_manager->GetBufferSize();
-	buffer_idx = start / requested;
-	buffer_start = buffer_idx * requested;
-	buffer_used = start - buffer_start;
-	window_start = start;
-	cur_buffer_handle = buffer_manager->GetBuffer(buffer_idx);
+	source = make_uniq<CsvSniffSource>(*buffer_manager);
+	ranges = make_uniq<RowRanges>(Allocator::Get(buffer_manager->context), *source, 0, NumericLimits<idx_t>::Maximum(),
+	                              DConstants::INVALID_INDEX);
+	window = make_uniq<RowWindow>(*ranges);
+	window->StartViews(start);
+	window->Read(start);
 	lexer.Start(cursor, start, true, false);
 	cursor.file_start = true;
 	cursor.line_start = start;
@@ -127,15 +190,29 @@ unique_ptr<CsvSniffScanner> CsvColumnCounter::SniffScanner() const {
 }
 
 bool CsvColumnCounter::FinishedFile() const {
-	return finished || !cur_buffer_handle;
+	return finished || window->PartsEnd() == window->PartsBegin();
+}
+
+bool CsvColumnCounter::AtEnd() const {
+	const auto end = source->End();
+	return end.IsValid() && window->read_to >= end.GetIndex();
+}
+
+bool CsvColumnCounter::NextBoundary(idx_t &boundary) const {
+	const auto &starts = source->Starts();
+	if (next_boundary + 1 >= starts.size()) {
+		return false;
+	}
+	boundary = starts[next_boundary];
+	return true;
 }
 
 idx_t CsvColumnCounter::CountedTo() const {
-	if (buffer_idx != 0) {
+	const auto &starts = source->Starts();
+	if (starts.size() < 2 || window->read_to > starts[1]) {
 		return DConstants::INVALID_INDEX;
 	}
-	D_ASSERT(cur_buffer_handle);
-	return MinValue(cursor.pos + CSV_BLOCK_BYTES + lexer.Lookahead(), cur_buffer_handle->actual_size);
+	return MinValue(cursor.pos + CSV_BLOCK_BYTES + lexer.Lookahead(), starts[1]);
 }
 
 void CsvColumnCounter::CountLike(const CsvColumnCounter &other) {
@@ -145,17 +222,9 @@ void CsvColumnCounter::CountLike(const CsvColumnCounter &other) {
 	result.result_position = other.result.result_position;
 	result.error = other.result.error;
 	cursor = other.cursor;
-	cur_buffer_handle = other.cur_buffer_handle;
-	window = other.window;
-	boundaries = other.boundaries;
+	window->Share(*other.window);
 	next_boundary = other.next_boundary;
-	window_start = other.window_start;
-	buffer_idx = other.buffer_idx;
-	buffer_start = other.buffer_start;
-	buffer_used = other.buffer_used;
 	done = other.done;
-	stitching = other.stitching;
-	eof = other.eof;
 	finished = other.finished;
 	ever_quoted = other.ever_quoted;
 	ever_escaped = other.ever_escaped;
@@ -271,11 +340,11 @@ RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present
 
 string CsvColumnCounter::LineText(idx_t begin, idx_t end) const {
 	string line;
-	const bool direct = !stitching;
-	const char *data = direct ? cur_buffer_handle->Ptr() : window.data();
-	const idx_t base = direct ? buffer_start : window_start;
+	const auto &bytes = *window->bytes;
+	const char *data = bytes.data;
+	const idx_t base = bytes.offset;
 	const idx_t from = MaxValue(begin, base);
-	const idx_t to = MinValue(end, base + (direct ? cur_buffer_handle->actual_size : window.size()));
+	const idx_t to = MinValue(end, window->read_to);
 	if (from < to) {
 		idx_t position = from;
 		const char first = data[position - base];
@@ -301,18 +370,19 @@ bool CsvColumnCounter::LineTooLong(idx_t begin, idx_t end) {
 }
 
 bool CsvColumnCounter::AddRows(idx_t first) {
+	idx_t boundary;
 	for (idx_t i = first; i < rows.size(); i++) {
 		auto &row = rows[i];
-		while (next_boundary < boundaries.size() && boundaries[next_boundary] < row.end) {
-			const idx_t boundary = boundaries[next_boundary++];
+		while (NextBoundary(boundary) && boundary < row.end) {
+			next_boundary++;
 			if (row.begin < boundary && LineTooLong(row.begin, boundary)) {
 				return false;
 			}
 		}
 		AddRow(row);
 	}
-	while (next_boundary < boundaries.size() && boundaries[next_boundary] <= cursor.pos) {
-		const idx_t boundary = boundaries[next_boundary++];
+	while (NextBoundary(boundary) && boundary <= cursor.pos) {
+		next_boundary++;
 		if (cursor.line_start < boundary && LineTooLong(cursor.line_start, boundary)) {
 			return false;
 		}
@@ -342,18 +412,6 @@ void CsvColumnCounter::AddRow(const RowCount &row) {
 	result.result_position++;
 }
 
-bool CsvColumnCounter::NextBuffer() {
-	auto next = buffer_manager->GetBuffer(buffer_idx + 1);
-	if (!next) {
-		return false;
-	}
-	buffer_start += cur_buffer_handle->actual_size;
-	buffer_idx++;
-	buffer_used = 0;
-	cur_buffer_handle = std::move(next);
-	return true;
-}
-
 CsvColumnCounts &CsvColumnCounter::ParseChunk() {
 	result.result_position = 0;
 	if (done || FinishedFile()) {
@@ -363,49 +421,19 @@ CsvColumnCounts &CsvColumnCounter::ParseChunk() {
 	RowShapes shapes {rows, result.result_size};
 	const idx_t need = CSV_BLOCK_BYTES + lexer.Lookahead();
 	while (rows.size() < result.result_size && !cursor.invalid) {
-		if (stitching && buffer_used < cur_buffer_handle->actual_size &&
-		    MinValue(cursor.pos, cursor.line_start) >= buffer_start) {
-			window.clear();
-			stitching = false;
-		}
-		const bool direct = !stitching;
-		const char *data = direct ? cur_buffer_handle->Ptr() : window.data();
-		const idx_t base = direct ? buffer_start : window_start;
-		const idx_t window_end = direct ? buffer_start + cur_buffer_handle->actual_size : window_start + window.size();
-		const bool exhausted = direct || buffer_used >= cur_buffer_handle->actual_size;
-		const bool at_end = exhausted && (eof || cur_buffer_handle->is_last_buffer);
+		const idx_t window_end = window->read_to;
+		const bool at_end = AtEnd();
 		if (window_end - cursor.pos < need && !at_end) {
-			if (direct) {
-				const idx_t keep = MinValue(cursor.pos, cursor.line_start);
-				const char *buffer = cur_buffer_handle->Ptr();
-				window.assign(buffer + (keep - buffer_start), buffer + cur_buffer_handle->actual_size);
-				window_start = keep;
-				buffer_used = cur_buffer_handle->actual_size;
-				stitching = true;
-				continue;
+			if (result.error && window_end == window->PartsEnd()) {
+				break;
 			}
-			if (exhausted) {
-				if (result.error) {
-					break;
-				}
-				if (!NextBuffer()) {
-					eof = true;
-					continue;
-				}
-				boundaries.push_back(buffer_start);
-			}
-			const idx_t keep = MinValue(MinValue(cursor.pos, cursor.line_start), window_end) - window_start;
-			window.erase(window.begin(), window.begin() + static_cast<std::ptrdiff_t>(keep));
-			window_start += keep;
-			const idx_t piece = MinValue<idx_t>(cur_buffer_handle->actual_size - buffer_used, 1 << 16);
-			const char *source = cur_buffer_handle->Ptr() + buffer_used;
-			window.insert(window.end(), source, source + piece);
-			buffer_used += piece;
+			window->Read(MinValue(MinValue(cursor.pos, cursor.line_start), window_end));
 			continue;
 		}
 		D_ASSERT(cursor.ok);
 		const idx_t first = rows.size();
-		lexer.CountRows(cursor, data, base, window_end, at_end, shapes);
+		const auto &bytes = *window->bytes;
+		lexer.CountRows(cursor, bytes.data, bytes.offset, window_end, at_end, shapes);
 		if (!AddRows(first)) {
 			break;
 		}

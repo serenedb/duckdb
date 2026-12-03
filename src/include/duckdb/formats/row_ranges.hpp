@@ -302,6 +302,8 @@ public:
 	void Read(idx_t keep_from, idx_t piece = PIECE);
 	bool Waits() const;
 	void StartParts(vector<RowView> views, idx_t begin);
+	void StartViews(idx_t begin);
+	void Share(const RowWindow &other);
 	void Rewind(idx_t from);
 	bool Parted() const {
 		return parted;
@@ -334,6 +336,8 @@ private:
 	void Prepare(idx_t keep_from, idx_t need);
 	RowSourceCursor &Cursor();
 	idx_t ReadSource(char *data, idx_t count, idx_t offset);
+	void AppendParts(vector<RowView> &views);
+	bool Pull(idx_t want);
 	idx_t PartIndex(idx_t position) const;
 	void Present(idx_t index, idx_t from);
 	void Stitch(idx_t keep_from, idx_t index);
@@ -347,6 +351,7 @@ private:
 	idx_t parts_end = 0;
 	idx_t stitch_bytes = 0;
 	bool parted = false;
+	bool pulls = false;
 };
 
 class RowIntake {
