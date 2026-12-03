@@ -54,7 +54,7 @@ public:
 	}
 
 	void SetBegin(size_t begin) {
-		D_ASSERT(begin <= _end);
+		D_ASSERT(begin <= _capacity);
 		_begin = begin;
 	}
 
