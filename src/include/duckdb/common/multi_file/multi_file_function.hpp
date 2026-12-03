@@ -1089,8 +1089,6 @@ public:
 		return MultiFileClaimResult::EXHAUSTED;
 	}
 
-	enum class FileClaim : uint8_t { CLAIMED, DONE, RETRY };
-
 	static FileClaim TryClaimFile(ClientContext &context, MultiFileGlobalState &gstate,
 	                              ScanReadAheadJobWrapper<MultiFileScanJobState> &job, idx_t file_index,
 	                              unique_lock<mutex> &parallel_lock) {

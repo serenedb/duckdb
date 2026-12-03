@@ -272,6 +272,8 @@ enum class MultiFileClaimResult : uint8_t {
 	WAIT_OPEN  //! the current file is still being opened
 };
 
+enum class FileClaim : uint8_t { CLAIMED, DONE, RETRY };
+
 //! A single, independently schedulable unit of scan work (e.g. one Parquet row group of one file)
 struct MultiFileScanJobState {
 	//! The reader producing this job
