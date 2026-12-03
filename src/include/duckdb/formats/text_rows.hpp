@@ -10,19 +10,39 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/types/vector.hpp"
 
 #include <string_view>
 
 namespace duckdb {
 
+class VectorRows {
+public:
+	explicit VectorRows(const UnifiedVectorFormat &data) : sel(data.sel->data()), validity(data.validity.GetData()) {
+	}
+	idx_t Index(idx_t row) const {
+		return sel ? sel[row] : row;
+	}
+	bool Valid(idx_t idx) const {
+		return !validity || ValidityMask::RowIsValid(validity[idx / ValidityMask::BITS_PER_VALUE],
+		                                             idx % ValidityMask::BITS_PER_VALUE);
+	}
+
+private:
+	const sel_t *sel;
+	const validity_t *validity;
+};
+
 struct TextRowShape {
 	char tag = '\0';
 	bool field_count = false;
-	char delimiter = '\0';
+	std::string_view delimiter;
 	std::string_view first;
 	bool first_without_before = false;
 	std::string_view before;
 	std::string_view after;
+	const UnifiedVectorFormat *row_validity = nullptr;
+	std::string_view null_row;
 };
 
 struct TextColumn {
@@ -33,6 +53,7 @@ struct TextColumn {
 	Write write = nullptr;
 	const void *state = nullptr;
 	const void *data = nullptr;
+	std::string_view prefix;
 };
 
 class TextRenderedColumn {
@@ -70,6 +91,8 @@ public:
 private:
 	vector<uint32_t> field_sizes;
 	vector<idx_t> row_sizes;
+	vector<bool> null_rows;
+	vector<char> null_scratch;
 	vector<char *> cursors;
 	idx_t begin = 0;
 	idx_t count = 0;

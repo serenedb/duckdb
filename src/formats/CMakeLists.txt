@@ -23,7 +23,8 @@ add_library_unity(
   text_rows.cpp
   utf8_validation.cpp
   value_codecs.cpp
-  value_parsers.cpp)
+  value_parsers.cpp
+  value_text.cpp)
 add_library(duckdb_formats_avx512 OBJECT row_lexer_avx512.cpp)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64" AND NOT MSVC)
   set_source_files_properties(

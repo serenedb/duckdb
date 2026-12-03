@@ -9,31 +9,13 @@
 #pragma once
 
 #include "duckdb/common/number_text.hpp"
+#include "duckdb/common/text_form.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/formats/text_rows.hpp"
 
 #include <string_view>
 
 namespace duckdb {
-
-enum class TextForm : uint8_t { DUCKDB_TEXT, POSTGRES_TEXT, JSON_TEXT };
-
-class VectorRows {
-public:
-	explicit VectorRows(const UnifiedVectorFormat &data) : sel(data.sel->data()), validity(data.validity.GetData()) {
-	}
-	idx_t Index(idx_t row) const {
-		return sel ? sel[row] : row;
-	}
-	bool Valid(idx_t idx) const {
-		return !validity || ValidityMask::RowIsValid(validity[idx / ValidityMask::BITS_PER_VALUE],
-		                                             idx % ValidityMask::BITS_PER_VALUE);
-	}
-
-private:
-	const sel_t *sel;
-	const validity_t *validity;
-};
 
 struct ValueTextFraming {
 	std::string_view null_text;
@@ -53,11 +35,13 @@ char *WritePostgresTimestamp(timestamp_t timestamp, char *out);
 
 class ValueTextColumn {
 public:
-	static bool Supports(TextForm form, const LogicalType &type);
-	static std::string_view Alphabet(TextForm form, const LogicalType &type);
+	template <class FORM>
+	static bool Supports(const LogicalType &type);
+	template <class FORM>
+	static std::string_view Alphabet(const LogicalType &type);
 
-	TextColumn Bind(TextForm form, const LogicalType &type, const UnifiedVectorFormat &data,
-	                const ValueTextFraming &framing);
+	template <class FORM>
+	TextColumn Bind(const LogicalType &type, const UnifiedVectorFormat &data, const ValueTextFraming &framing);
 
 private:
 	ValueTextState state;

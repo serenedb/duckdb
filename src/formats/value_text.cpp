@@ -53,6 +53,13 @@ namespace {
 
 constexpr uint32_t LENGTH_BYTES = 4;
 
+template <class FORM>
+constexpr bool IS_POSTGRES = std::is_same<FORM, TextForm::Postgres>::value;
+template <class FORM>
+constexpr bool IS_JSON = std::is_same<FORM, TextForm::Json>::value;
+template <class FORM>
+using TextOf = typename std::conditional<IS_POSTGRES<FORM>, TextForm::Postgres, TextForm::DuckDB>::type;
+
 template <class V>
 struct Unprepared {
 	using Value = V;
@@ -60,12 +67,12 @@ struct Unprepared {
 	}
 };
 
-template <TextForm FORM>
+template <class FORM>
 struct BooleanText : Unprepared<bool> {
 	static constexpr bool EXACT = true;
-	static constexpr idx_t MAX_BYTES = FORM == TextForm::POSTGRES_TEXT ? 1 : 5;
+	static constexpr idx_t MAX_BYTES = IS_POSTGRES<FORM> ? 1 : 5;
 	static uint32_t Size(const ValueTextState &, bool value) {
-		if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+		if constexpr (IS_POSTGRES<FORM>) {
 			return 1;
 		} else {
 			return value ? 4 : 5;
@@ -74,7 +81,7 @@ struct BooleanText : Unprepared<bool> {
 	template <class FN>
 	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
 		fn([](char *out, bool value) __attribute__((always_inline)) {
-			if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+			if constexpr (IS_POSTGRES<FORM>) {
 				*out = value ? 't' : 'f';
 				return out + 1;
 			} else {
@@ -91,7 +98,10 @@ struct BooleanText : Unprepared<bool> {
 
 template <class T>
 void ChooseWriter(ValueTextState &state, const T *values, const VectorRows &rows, idx_t begin, idx_t count) {
-	state.choice = NumberText::ChooseIntegers<T>(count, [&](idx_t row) { return values[rows.Index(begin + row)]; });
+	state.choice = NumberText::ChooseIntegers<T>(count, [&](idx_t row) {
+		const auto idx = rows.Index(begin + row);
+		return rows.Valid(idx) ? values[idx] : T();
+	});
 }
 
 template <class T>
@@ -208,16 +218,16 @@ struct HugeDecimalText : Unprepared<hugeint_t> {
 	}
 };
 
-template <TextForm FORM, class T>
+template <class FORM, class T>
 struct FloatText : Unprepared<T> {
 	static constexpr bool EXACT = false;
 	static constexpr idx_t MAX_BYTES = NumberText::SLACK;
 	template <class FN>
 	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
 		fn([](char *out, T value) __attribute__((always_inline)) {
-			if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+			if constexpr (IS_POSTGRES<FORM>) {
 				return NumberText::WriteFloat<NumberText::Postgres>(value, out);
-			} else if constexpr (FORM == TextForm::JSON_TEXT) {
+			} else if constexpr (IS_JSON<FORM>) {
 				return NumberText::WriteFloat<NumberText::Json>(static_cast<double>(value), out);
 			} else {
 				return NumberText::WriteFloat<NumberText::DuckDB>(value, out);
@@ -226,16 +236,16 @@ struct FloatText : Unprepared<T> {
 	}
 };
 
-template <TextForm FORM>
+template <class FORM>
 char *WriteDate(date_t date, char *out) {
-	if constexpr (FORM == TextForm::POSTGRES_TEXT) {
+	if constexpr (IS_POSTGRES<FORM>) {
 		return WritePostgresDate(date, out);
 	} else {
 		return out + DateToStringCast::Write(date, out);
 	}
 }
 
-template <TextForm FORM>
+template <class FORM>
 struct DateText : Unprepared<date_t> {
 	static constexpr bool EXACT = true;
 	static constexpr idx_t MAX_BYTES = DateToStringCast::MAX_LENGTH;
@@ -262,14 +272,14 @@ struct TimeText : Unprepared<T> {
 	}
 };
 
-template <TextForm FORM, class T>
+template <class FORM, class T>
 struct TimestampText : Unprepared<T> {
 	static constexpr bool EXACT = false;
 	static constexpr idx_t MAX_BYTES = TimestampToStringCast::MAX_LENGTH;
 	template <class FN>
 	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
 		fn([](char *out, T value) {
-			if constexpr (FORM == TextForm::POSTGRES_TEXT && std::is_same<T, timestamp_t>::value) {
+			if constexpr (IS_POSTGRES<FORM> && std::is_same<T, timestamp_t>::value) {
 				return WritePostgresTimestamp(value, out);
 			} else {
 				return out + TimestampToStringCast::Write(value, out);
@@ -415,21 +425,20 @@ struct ValueBinder {
 		}
 	}
 
-	template <TextForm FORM, class CORE>
+	template <class FORM, class CORE>
 	TextColumn BindForm() {
-		if constexpr (FORM == TextForm::JSON_TEXT) {
+		if constexpr (IS_JSON<FORM>) {
 			return Bind<Quoted<CORE>>();
 		} else {
 			return Bind<CORE>();
 		}
 	}
 
-	template <TextForm FORM>
+	template <class FORM>
 	TextColumn Dispatch(const LogicalType &type) {
 		switch (type.id()) {
 		case LogicalTypeId::BOOLEAN:
-			return Bind<
-			    BooleanText<FORM == TextForm::POSTGRES_TEXT ? TextForm::POSTGRES_TEXT : TextForm::DUCKDB_TEXT>>();
+			return Bind<BooleanText<TextOf<FORM>>>();
 		case LogicalTypeId::TINYINT:
 			return Bind<IntegerText<int8_t>>();
 		case LogicalTypeId::SMALLINT:
@@ -453,7 +462,7 @@ struct ValueBinder {
 		case LogicalTypeId::DECIMAL:
 			state.width = DecimalType::GetWidth(type);
 			state.scale = DecimalType::GetScale(type);
-			if (FORM == TextForm::JSON_TEXT && state.width <= 15) {
+			if (IS_JSON<FORM> && state.width <= 15) {
 				switch (type.InternalType()) {
 				case PhysicalType::INT16:
 					return Bind<JsonDecimalText<int16_t>>();
@@ -478,8 +487,7 @@ struct ValueBinder {
 		case LogicalTypeId::DOUBLE:
 			return Bind<FloatText<FORM, double>>();
 		case LogicalTypeId::DATE:
-			return BindForm<
-			    FORM, DateText<FORM == TextForm::POSTGRES_TEXT ? TextForm::POSTGRES_TEXT : TextForm::DUCKDB_TEXT>>();
+			return BindForm<FORM, DateText<TextOf<FORM>>>();
 		case LogicalTypeId::TIME:
 			return BindForm<FORM, TimeText<dtime_t>>();
 		case LogicalTypeId::TIME_NS:
@@ -500,7 +508,8 @@ struct ValueBinder {
 
 } // namespace
 
-bool ValueTextColumn::Supports(TextForm form, const LogicalType &type) {
+template <class FORM>
+bool ValueTextColumn::Supports(const LogicalType &type) {
 	if (type.HasAlias()) {
 		return false;
 	}
@@ -527,16 +536,17 @@ bool ValueTextColumn::Supports(TextForm form, const LogicalType &type) {
 		return true;
 	case LogicalTypeId::TIME_NS:
 	case LogicalTypeId::TIMESTAMP_NS:
-		return form != TextForm::POSTGRES_TEXT;
+		return !IS_POSTGRES<FORM>;
 	default:
 		return false;
 	}
 }
 
-std::string_view ValueTextColumn::Alphabet(TextForm form, const LogicalType &type) {
+template <class FORM>
+std::string_view ValueTextColumn::Alphabet(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
-		return form == TextForm::POSTGRES_TEXT ? "tf" : "truefals";
+		return IS_POSTGRES<FORM> ? "tf" : "truefals";
 	case LogicalTypeId::TINYINT:
 	case LogicalTypeId::SMALLINT:
 	case LogicalTypeId::INTEGER:
@@ -549,10 +559,10 @@ std::string_view ValueTextColumn::Alphabet(TextForm form, const LogicalType &typ
 	case LogicalTypeId::UHUGEINT:
 		return "-0123456789";
 	case LogicalTypeId::DECIMAL:
-		return form == TextForm::JSON_TEXT ? "-+.0123456789e" : "-.0123456789";
+		return IS_JSON<FORM> ? "-+.0123456789e" : "-.0123456789";
 	case LogicalTypeId::FLOAT:
 	case LogicalTypeId::DOUBLE:
-		return form == TextForm::DUCKDB_TEXT ? "-+.0123456789enaif" : "-+.0123456789eNaInfity";
+		return std::is_same<FORM, TextForm::DuckDB>::value ? "-+.0123456789enaif" : "-+.0123456789eNaInfity";
 	case LogicalTypeId::DATE:
 		return "-0123456789infty (BC)";
 	case LogicalTypeId::TIME:
@@ -570,19 +580,26 @@ std::string_view ValueTextColumn::Alphabet(TextForm form, const LogicalType &typ
 	}
 }
 
-TextColumn ValueTextColumn::Bind(TextForm form, const LogicalType &type, const UnifiedVectorFormat &data,
+template <class FORM>
+TextColumn ValueTextColumn::Bind(const LogicalType &type, const UnifiedVectorFormat &data,
                                  const ValueTextFraming &framing) {
 	state.data = &data;
 	state.framing = framing;
 	ValueBinder binder {state, rendered};
-	switch (form) {
-	case TextForm::POSTGRES_TEXT:
-		return binder.Dispatch<TextForm::POSTGRES_TEXT>(type);
-	case TextForm::JSON_TEXT:
-		return binder.Dispatch<TextForm::JSON_TEXT>(type);
-	default:
-		return binder.Dispatch<TextForm::DUCKDB_TEXT>(type);
-	}
+	return binder.Dispatch<FORM>(type);
 }
+
+template bool ValueTextColumn::Supports<TextForm::DuckDB>(const LogicalType &type);
+template bool ValueTextColumn::Supports<TextForm::Postgres>(const LogicalType &type);
+template bool ValueTextColumn::Supports<TextForm::Json>(const LogicalType &type);
+template std::string_view ValueTextColumn::Alphabet<TextForm::DuckDB>(const LogicalType &type);
+template std::string_view ValueTextColumn::Alphabet<TextForm::Postgres>(const LogicalType &type);
+template std::string_view ValueTextColumn::Alphabet<TextForm::Json>(const LogicalType &type);
+template TextColumn ValueTextColumn::Bind<TextForm::DuckDB>(const LogicalType &type, const UnifiedVectorFormat &data,
+                                                            const ValueTextFraming &framing);
+template TextColumn ValueTextColumn::Bind<TextForm::Postgres>(const LogicalType &type, const UnifiedVectorFormat &data,
+                                                              const ValueTextFraming &framing);
+template TextColumn ValueTextColumn::Bind<TextForm::Json>(const LogicalType &type, const UnifiedVectorFormat &data,
+                                                          const ValueTextFraming &framing);
 
 } // namespace duckdb

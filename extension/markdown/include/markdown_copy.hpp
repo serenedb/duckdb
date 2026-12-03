@@ -5,6 +5,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/formats/copy_file_writer.hpp"
 #include "duckdb/formats/csv_encoder.hpp"
+#include "duckdb/formats/value_text.hpp"
 #include <string>
 #include <vector>
 
@@ -60,36 +61,15 @@ struct WriteMarkdownBindData : public TableFunctionData {
 // Markdown Copy Local State
 //===--------------------------------------------------------------------===//
 
-enum class MarkdownCellFormat : uint8_t {
-	TEXT,
-	BOOLEAN,
-	INT8,
-	INT16,
-	INT32,
-	INT64,
-	UINT8,
-	UINT16,
-	UINT32,
-	UINT64,
-	DECIMAL16,
-	DECIMAL32,
-	DECIMAL64,
-	DECIMAL128,
-	DATE,
-	TIME,
-	TIME_NS,
-	TIMESTAMP,
-	TIMESTAMP_NS,
-	INTERVAL,
-	UUID
-};
+enum class MarkdownCellKind : uint8_t { TEXT, VALUE, RAW_TEXT };
 
-struct MarkdownCellColumn {
-	MarkdownCellFormat format = MarkdownCellFormat::TEXT;
+struct MarkdownTextCell {
+	const UnifiedVectorFormat *data = nullptr;
+	const CsvSpecials *specials = nullptr;
+	const WriteMarkdownBindData *bind_data = nullptr;
+	std::string_view null_text;
 	bool check = true;
-	uint8_t width = 0;
-	uint8_t scale = 0;
-	idx_t max_length = 0;
+	vector<uint8_t> escaped;
 };
 
 struct WriteMarkdownLocalState : public LocalFunctionData {
@@ -103,7 +83,12 @@ struct WriteMarkdownLocalState : public LocalFunctionData {
 	vector<Value> elements;
 	LogicalType block_type;
 	CsvSpecials cell_specials;
-	vector<MarkdownCellColumn> cell_columns;
+	vector<MarkdownCellKind> cell_kinds;
+	vector<UnifiedVectorFormat> cell_data;
+	vector<ValueTextColumn> cell_values;
+	vector<MarkdownTextCell> cell_texts;
+	vector<TextColumn> cell_columns;
+	TextRows rows;
 	string escaped_null;
 	unique_ptr<PieceCompressor> compressor;
 	unique_ptr<CompressedPiece> piece;
@@ -186,8 +171,7 @@ private:
 	//! Render the separator row with alignment indicators
 	static string RenderTableSeparator(const WriteMarkdownBindData &bind_data);
 
-	static void AppendTableRows(WriteMarkdownLocalState &lstate, const vector<UnifiedVectorFormat> &columns,
-	                            idx_t count, const WriteMarkdownBindData &bind_data);
+	static void AppendTableRows(WriteMarkdownLocalState &lstate, idx_t count);
 
 	static void WriteBuffer(WriteMarkdownGlobalState &gstate, WriteMarkdownLocalState &lstate);
 
