@@ -181,14 +181,6 @@ FileBufferHandleGroup CachingFileHandle::ReadUncached(idx_t nr_bytes, idx_t loca
 	return OnePin(std::move(buf));
 }
 
-FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
-	return Read(nr_bytes, location, false);
-}
-
-FileBufferHandleGroup CachingFileHandle::ReadInOrder(const idx_t nr_bytes, const idx_t location) {
-	return Read(nr_bytes, location, true);
-}
-
 void CachingFileHandle::MapLocalFile() {
 	auto client = context.GetClientContext();
 	if (!client || CacheAllowed() || !OnDiskFile()) {
@@ -210,7 +202,7 @@ FileBufferHandleGroup CachingFileHandle::ReadMapped(idx_t nr_bytes, idx_t locati
 	return FileBufferHandleGroup(std::move(pins));
 }
 
-FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location, const bool in_order) {
+FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
 	if (nr_bytes == 0) {
 		return FileBufferHandleGroup();
 	}
@@ -240,37 +232,28 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 		cached_file.reset();
 		cache_valid_until = timestamp_t::ninfinity();
-	} else if (in_order && !file->IsMapped() && !file->IsUnbacked()) {
-		ReadAhead(*file, nr_bytes, location);
 	}
 	return FileBufferHandleGroup(std::move(pins));
 }
 
-void CachingFileHandle::ReadAhead(InputFile &file, const idx_t nr_bytes, const idx_t location) {
-	const auto end = MinValue(location + nr_bytes, file.GetSize());
-	FileRange range;
-	{
-		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-		if (location == ahead_next) {
-			range = ahead.Extend(end, ExternalFileCache::MAX_READ_AHEAD, 2 * file.BlockSize());
-		} else {
-			ahead.Arm(end, file.GetSize(), 0);
+bool CachingFileHandle::ReadAhead(const idx_t nr_bytes, const idx_t location) {
+	auto file = GetInputFile();
+	if (!file || file->IsUnbacked()) {
+		return false;
+	}
+	const auto size = file->GetSize();
+	if (location >= size || nr_bytes == 0) {
+		return true;
+	}
+	const auto count = MinValue(nr_bytes, size - location);
+	if (!file->HasSource()) {
+		if (file->GetCache().IsHeld(*file, location, count)) {
+			return true;
 		}
-		ahead_next = end;
+		file->SetSource(GetFileHandle());
 	}
-	if (range.size == 0) {
-		return;
-	}
-	if (!file.HasSource()) {
-		if (file.GetCache().IsHeld(file, range.offset, range.size)) {
-			return;
-		}
-		file.SetSource(GetFileHandle());
-	}
-	if (const auto asked = file.ReadAhead(range.offset, range.size, 0); asked < range.offset + range.size) {
-		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-		ahead.Rewind(asked);
-	}
+	file->ReadAhead(location, count, 0);
+	return true;
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
@@ -299,7 +282,7 @@ FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
 	}
 
 	nr_bytes = MinValue(nr_bytes, file_size - position);
-	auto group = ReadInOrder(nr_bytes, position);
+	auto group = Read(nr_bytes, position);
 	position += nr_bytes;
 	return group;
 }
