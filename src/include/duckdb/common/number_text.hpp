@@ -108,16 +108,8 @@ DUCKDB_IFMA_TARGET inline char *StoreAboveSixteen(char *out, uint64_t value) {
 } // namespace number_text_ifma
 #endif
 
-struct ShortestDecimal {
-	uint64_t significand;
-	int32_t exponent;
-};
-
 #if DUCKDB_NUMBER_TEXT_SIMD
 namespace number_text_simd {
-
-// The fraction kernel (two 64x64->128 products give the digit grid, then 32-bit fractions times 1e4) follows zmij by
-// Victor Zverovich (MIT).
 
 typedef uint64_t u64x2 __attribute__((vector_size(16)));
 typedef uint32_t u32x4 __attribute__((vector_size(16)));
