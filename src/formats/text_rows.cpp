@@ -1,5 +1,6 @@
 #include "duckdb/formats/text_rows.hpp"
 
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 
 #include <cstring>
@@ -57,6 +58,91 @@ void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, id
 		}
 		memcpy(cursors[i], rendered.scratch.data() + rendered.offsets[slot], size);
 		cursors[i] += size;
+	}
+}
+
+TextColumn TextListColumn::Bind(const UnifiedVectorFormat &lists_p, const TextColumn &child_p,
+                                const TextListSyntax &syntax_p) {
+	lists = &lists_p;
+	child = child_p;
+	syntax = syntax_p;
+	TextColumn column;
+	column.size = SizeLists;
+	column.write = WriteLists;
+	column.state = this;
+	return column;
+}
+
+void TextListColumn::SizeLists(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
+	auto &self = *static_cast<TextListColumn *>(const_cast<void *>(column.state));
+	const VectorRows rows(*self.lists);
+	const auto entries = UnifiedVectorFormat::GetData<list_entry_t>(*self.lists);
+	idx_t lo = NumericLimits<idx_t>::Maximum();
+	idx_t hi = 0;
+	for (idx_t i = 0; i < count; i++) {
+		const auto idx = rows.Index(begin + i);
+		if (rows.Valid(idx) && entries[idx].length > 0) {
+			lo = MinValue<idx_t>(lo, entries[idx].offset);
+			hi = MaxValue<idx_t>(hi, entries[idx].offset + entries[idx].length);
+		}
+	}
+	self.child_first = hi > lo ? lo : 0;
+	self.child_sizes.resize(hi > lo ? hi - lo : 0);
+	if (hi > lo) {
+		self.child.size(self.child, lo, hi - lo, self.child_sizes.data());
+	}
+	const auto frame = self.syntax.open.size() + self.syntax.close.size();
+	for (idx_t i = 0; i < count; i++) {
+		const auto idx = rows.Index(begin + i);
+		if (!rows.Valid(idx)) {
+			sizes[i] = NumericCast<uint32_t>(self.syntax.null_text.size());
+			continue;
+		}
+		const auto &entry = entries[idx];
+		idx_t size = frame;
+		if (entry.length > 0) {
+			size += (entry.length - 1) * self.syntax.separator.size();
+			const auto first = self.child_sizes.data() + (entry.offset - self.child_first);
+			for (idx_t k = 0; k < entry.length; k++) {
+				size += first[k];
+			}
+		}
+		sizes[i] = NumericCast<uint32_t>(size);
+	}
+}
+
+void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	auto &self = *static_cast<TextListColumn *>(const_cast<void *>(column.state));
+	const VectorRows rows(*self.lists);
+	const auto entries = UnifiedVectorFormat::GetData<list_entry_t>(*self.lists);
+	const auto &syntax = self.syntax;
+	for (idx_t i = 0; i < count; i++) {
+		char *&cursor = cursors[i];
+		const auto idx = rows.Index(begin + i);
+		if (!rows.Valid(idx)) {
+			memcpy(cursor, syntax.null_text.data(), syntax.null_text.size());
+			cursor += syntax.null_text.size();
+			continue;
+		}
+		const auto &entry = entries[idx];
+		memcpy(cursor, syntax.open.data(), syntax.open.size());
+		cursor += syntax.open.size();
+		if (entry.length > 0) {
+			self.child_cursors.resize(entry.length);
+			const auto first = self.child_sizes.data() + (entry.offset - self.child_first);
+			char *position = cursor;
+			for (idx_t k = 0; k < entry.length; k++) {
+				self.child_cursors[k] = position;
+				position += first[k] + syntax.separator.size();
+			}
+			self.child.write(self.child, entry.offset, entry.length, self.child_cursors.data());
+			for (idx_t k = 0; k + 1 < entry.length; k++) {
+				memcpy(self.child_cursors[k], syntax.separator.data(), syntax.separator.size());
+			}
+			cursor = self.child_cursors[entry.length - 1];
+		}
+		memcpy(cursor, syntax.close.data(), syntax.close.size());
+		cursor += syntax.close.size();
 	}
 }
 

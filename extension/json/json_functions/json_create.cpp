@@ -498,6 +498,7 @@ struct JSONMember {
 	std::string_view key;
 	JSONTexts texts;
 	optional_ptr<Vector> scalar;
+	optional_ptr<Vector> scalar_list;
 };
 
 static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena);
@@ -713,6 +714,11 @@ static void EncodeMember(JSONEncodeContext &ctx, Vector &value_v, idx_t count, J
 		member.scalar = &value_v;
 		return;
 	}
+	if (value_v.GetType().id() == LogicalTypeId::LIST &&
+	    EncodesAsValueText(ctx, ListType::GetChildType(value_v.GetType()))) {
+		member.scalar_list = &value_v;
+		return;
+	}
 	member.texts = EncodeValues(ctx, value_v, count, ctx.arena);
 }
 
@@ -745,7 +751,8 @@ static void WriteMemberTexts(const TextColumn &column, idx_t begin, idx_t count,
 
 struct JSONMemberColumns {
 	JSONMemberColumns(const JSONEncodeContext &ctx, const vector<JSONMember> &members, idx_t count)
-	    : data(members.size()), values(members.size()), columns(members.size()) {
+	    : data(members.size()), values(members.size()), child_data(members.size()), lists(members.size()),
+	      columns(members.size()) {
 		ValueTextFraming framing;
 		framing.null_text = "null";
 		framing.zone = ctx.zone;
@@ -754,6 +761,13 @@ struct JSONMemberColumns {
 			if (member.scalar) {
 				member.scalar->ToUnifiedFormat(count, data[m]);
 				columns[m] = values[m].Bind<TextForm::Json>(member.scalar->GetType(), data[m], framing);
+			} else if (member.scalar_list) {
+				auto &list = *member.scalar_list.get_mutable();
+				list.ToUnifiedFormat(count, data[m]);
+				auto &child = ListVector::GetChildMutable(list);
+				child.ToUnifiedFormat(ListVector::GetListSize(list), child_data[m]);
+				const auto child_column = values[m].Bind<TextForm::Json>(child.GetType(), child_data[m], framing);
+				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", "null"});
 			} else {
 				columns[m].size = SizeMemberTexts;
 				columns[m].write = WriteMemberTexts;
@@ -765,6 +779,8 @@ struct JSONMemberColumns {
 
 	vector<UnifiedVectorFormat> data;
 	vector<ValueTextColumn> values;
+	vector<UnifiedVectorFormat> child_data;
+	vector<TextListColumn> lists;
 	vector<TextColumn> columns;
 };
 

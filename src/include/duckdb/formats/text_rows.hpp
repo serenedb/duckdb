@@ -78,6 +78,29 @@ private:
 	vector<uint32_t> sizes;
 };
 
+struct TextListSyntax {
+	std::string_view open;
+	std::string_view close;
+	std::string_view separator;
+	std::string_view null_text;
+};
+
+class TextListColumn {
+public:
+	TextColumn Bind(const UnifiedVectorFormat &lists, const TextColumn &child, const TextListSyntax &syntax);
+
+private:
+	static void SizeLists(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes);
+	static void WriteLists(const TextColumn &column, idx_t begin, idx_t count, char **cursors);
+
+	const UnifiedVectorFormat *lists = nullptr;
+	TextColumn child;
+	TextListSyntax syntax;
+	idx_t child_first = 0;
+	vector<uint32_t> child_sizes;
+	vector<char *> child_cursors;
+};
+
 class TextRows {
 public:
 	static constexpr idx_t ROW_TAG_BYTES = 5;
