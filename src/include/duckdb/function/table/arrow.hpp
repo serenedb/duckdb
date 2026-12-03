@@ -98,6 +98,8 @@ public:
 	optional_ptr<ArrowArray> arrow_dictionary = nullptr;
 	// Cache the (optional) dictionary of this array
 	unique_ptr<Vector> dictionary;
+	optional_ptr<ArrowArray> gathered_dictionary = nullptr;
+	idx_t gathered_rows = 0;
 	//! Run-end-encoding state
 	ArrowRunEndEncodingState run_end_encoding;
 	ClientContext &context;
