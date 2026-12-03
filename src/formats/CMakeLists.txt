@@ -3,6 +3,7 @@ add_library_unity(
   OBJECT
   arrow_ipc.cpp
   block_codecs.cpp
+  byte_escaper.cpp
   copy_encoding.cpp
   copy_fields.cpp
   copy_file_writer.cpp

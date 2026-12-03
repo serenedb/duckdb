@@ -6,7 +6,7 @@
 using namespace duckdb;
 
 TEST_CASE("CSV specials are found at every position of a field", "[csv]") {
-	CsvSpecials specials;
+	ByteSet specials;
 	specials.Add(',');
 	specials.Add('"');
 	specials.Add('\n');
@@ -28,19 +28,28 @@ TEST_CASE("CSV specials are found at every position of a field", "[csv]") {
 TEST_CASE("CSV specials find the first byte of any set, from any position", "[csv]") {
 	std::mt19937_64 rng(31);
 	for (idx_t round = 0; round < 2000; round++) {
-		CsvSpecials specials;
+		ByteSet specials;
 		bool member[256] = {};
-		bool high_used[16] = {};
-		idx_t groups = 0;
-		const idx_t count = 1 + rng() % 12;
+		uint16_t lows[16] = {};
+		const idx_t count = 1 + rng() % 24;
 		for (idx_t i = 0; i < count; i++) {
 			const auto value = static_cast<uint8_t>(rng());
-			if (!high_used[value >> 4] && groups == 8) {
+			uint16_t next[16];
+			memcpy(next, lows, sizeof(lows));
+			next[value >> 4] = static_cast<uint16_t>(next[value >> 4] | (1U << (value & 0x0F)));
+			idx_t patterns = 0;
+			for (idx_t nibble = 0; nibble < 16; nibble++) {
+				bool seen = !next[nibble];
+				for (idx_t before = 0; before < nibble && !seen; before++) {
+					seen = next[before] == next[nibble];
+				}
+				patterns += !seen;
+			}
+			if (patterns > 8) {
 				REQUIRE_THROWS(specials.Add(static_cast<char>(value)));
 				continue;
 			}
-			groups += !high_used[value >> 4];
-			high_used[value >> 4] = true;
+			memcpy(lows, next, sizeof(lows));
 			member[value] = true;
 			specials.Add(static_cast<char>(value));
 		}

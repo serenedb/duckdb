@@ -1,38 +1,14 @@
 #include "duckdb/formats/csv_encoder.hpp"
 
-#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/number_text.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/decimal.hpp"
-#include "duckdb/formats/csv_simd.hpp"
 #include "duckdb/formats/value_text.hpp"
-
-#include <bit>
 
 namespace duckdb {
 
 namespace {
-
-template <class MATCH>
-uint64_t BlockBits(std::string_view field, idx_t i, MATCH &&match) {
-	const idx_t rest = field.size() - i;
-	const char *block = field.data() + i;
-	if (rest >= CSV_BLOCK_BYTES) {
-		return match(CsvVector(block));
-	}
-	char padded[CSV_BLOCK_BYTES];
-	if (!ReadableWithinPage(block, CSV_BLOCK_BYTES)) {
-		memset(padded, 0, CSV_BLOCK_BYTES);
-		memcpy(padded, block, rest);
-		block = padded;
-	}
-	return match(CsvVector(block)) & ((uint64_t(1) << rest) - 1);
-}
-
-uint64_t EscapedBits(std::string_view field, idx_t i, char quote, char escape) {
-	return BlockBits(field, i, [&](const CsvVector &block) { return block.EqualAny(quote, escape); });
-}
 
 enum CsvFieldQuoting : uint8_t {
 	FIELD_RAW = 0,
@@ -48,7 +24,7 @@ public:
 
 	CsvFieldQuoting Classify(const char *data, idx_t size, bool force, uint32_t &field_size) const {
 		const std::string_view field(data, size);
-		if (encoding.quote == '\0' || (!force && !encoding.specials.Quote(field, encoding.null_str))) {
+		if (encoding.quote == '\0' || (!force && !CsvQuotes(encoding.specials, field, encoding.null_str))) {
 			field_size = NumericCast<uint32_t>(size);
 			return FIELD_RAW;
 		}
@@ -87,77 +63,27 @@ bool ForceQuote(const CsvEncoding &encoding, idx_t column) {
 
 } // namespace
 
-void CsvSpecials::Add(char byte) {
-	const auto value = static_cast<uint8_t>(byte);
-	auto &group = high[value >> 4];
-	if (!group) {
-		if (groups == 8) {
-			throw InternalException("CsvSpecials holds bytes of at most eight different high nibbles");
-		}
-		group = static_cast<uint8_t>(1U << groups++);
-	}
-	low[value & 0x0F] |= group;
-}
-
-idx_t CsvSpecials::Find(std::string_view field, idx_t from) const {
-	for (idx_t i = from; i < field.size(); i += CSV_BLOCK_BYTES) {
-		if (const uint64_t bits =
-		        BlockBits(field, i, [&](const CsvVector &block) { return block.Lookup(low, high); })) {
-			return i + NumericCast<idx_t>(std::countr_zero(bits));
-		}
-	}
-	return field.size();
-}
-
 idx_t CsvEscapes(std::string_view field, char quote, char escape) {
-	if (escape == '\0') {
-		return 0;
-	}
-	idx_t escapes = 0;
-	for (idx_t i = 0; i < field.size(); i += CSV_BLOCK_BYTES) {
-		escapes += NumericCast<idx_t>(std::popcount(EscapedBits(field, i, quote, escape)));
-	}
-	return escapes;
+	return escape == '\0' ? 0 : CountSpecials(field, MatchAny(quote, escape));
 }
 
 idx_t CsvWriteQuoted(char *out, std::string_view field, char quote, char escape) {
-	char *begin = out;
-	*out++ = quote;
-	idx_t from = 0;
-	if (escape != '\0') {
-		for (idx_t i = 0; i < field.size(); i += CSV_BLOCK_BYTES) {
-			for (uint64_t bits = EscapedBits(field, i, quote, escape); bits; bits &= bits - 1) {
-				const idx_t at = i + NumericCast<idx_t>(std::countr_zero(bits));
-				memcpy(out, field.data() + from, at - from);
-				out += at - from;
-				*out++ = escape;
-				from = at;
-			}
-		}
+	char *cursor = out;
+	*cursor++ = quote;
+	if (escape == '\0') {
+		memcpy(cursor, field.data(), field.size());
+		cursor += field.size();
+	} else {
+		cursor = WritePrefixed(cursor, field, MatchAny(quote, escape), escape);
 	}
-	memcpy(out, field.data() + from, field.size() - from);
-	out += field.size() - from;
-	*out++ = quote;
-	return NumericCast<idx_t>(out - begin);
+	*cursor++ = quote;
+	return NumericCast<idx_t>(cursor - out);
 }
 
 idx_t CsvQuoteInPlace(char *data, idx_t size, char quote, char escape) {
-	const std::string_view field(data, size);
-	const idx_t escapes = CsvEscapes(field, quote, escape);
+	const idx_t escapes = CsvEscapes(std::string_view(data, size), quote, escape);
 	data[size + escapes + 1] = quote;
-	idx_t end = size;
-	idx_t shift = escapes + 1;
-	for (idx_t i = size ? (size - 1) / CSV_BLOCK_BYTES * CSV_BLOCK_BYTES : 0; shift > 1; i -= CSV_BLOCK_BYTES) {
-		for (uint64_t bits = EscapedBits(field, i, quote, escape); bits;) {
-			const auto bit = NumericCast<idx_t>(63 - std::countl_zero(bits));
-			const idx_t at = i + bit;
-			memmove(data + at + shift, data + at, end - at);
-			data[at + --shift] = escape;
-			end = at;
-			bits &= ~(uint64_t(1) << bit);
-		}
-	}
-	memmove(data + 1, data, end);
+	PrefixInPlace(data, size, escapes, 1, MatchAny(quote, escape), escape);
 	*data = quote;
 	return size + escapes + 2;
 }
@@ -234,7 +160,7 @@ TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 
 } // namespace
 
-bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, const string &null_str) {
+bool CsvWritesDirectly(const LogicalType &type, const ByteSet &specials, const string &null_str) {
 	if (!ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
 		return false;
 	}

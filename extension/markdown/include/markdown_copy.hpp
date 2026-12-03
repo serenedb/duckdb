@@ -77,7 +77,7 @@ enum class MarkdownCellKind : uint8_t { TEXT, VALUE };
 
 struct MarkdownTextCell {
 	const UnifiedVectorFormat *data = nullptr;
-	const CsvSpecials *specials = nullptr;
+	const ByteSet *specials = nullptr;
 	const WriteMarkdownBindData *bind_data = nullptr;
 	std::string_view null_text;
 	vector<uint8_t> escaped;
@@ -91,7 +91,7 @@ struct WriteMarkdownLocalState {
 	//! state also keeps a run intact when it spans two DataChunks.
 	vector<Value> elements;
 	LogicalType block_type;
-	CsvSpecials cell_specials;
+	ByteSet cell_specials;
 	vector<MarkdownCellKind> cell_kinds;
 	vector<UnifiedVectorFormat> cell_data;
 	vector<ValueTextColumn> cell_values;
