@@ -42,22 +42,30 @@ struct BatchMoments {
 		auto valid = [&](idx_t aidx, idx_t bidx) {
 			return all_valid || (avalidity.RowIsValid(aidx) && bvalidity.RowIsValid(bidx));
 		};
+		double first_a = 0;
+		double first_b = 0;
 		double sum_a = 0;
 		double sum_b = 0;
 		for (idx_t i = 0; i < n; i++) {
 			auto aidx = asel.get_index(i);
 			auto bidx = bsel.get_index(i);
 			if (valid(aidx, bidx)) {
-				sum_a += static_cast<double>(a[aidx]);
-				sum_b += static_cast<double>(b[bidx]);
+				const auto value_a = static_cast<double>(a[aidx]);
+				const auto value_b = static_cast<double>(b[bidx]);
+				if (count == 0) {
+					first_a = value_a;
+					first_b = value_b;
+				}
+				sum_a += value_a - first_a;
+				sum_b += value_b - first_b;
 				count++;
 			}
 		}
 		if (count == 0) {
 			return;
 		}
-		mean_a = sum_a / static_cast<double>(count);
-		mean_b = sum_b / static_cast<double>(count);
+		mean_a = first_a + sum_a / static_cast<double>(count);
+		mean_b = first_b + sum_b / static_cast<double>(count);
 		for (idx_t i = 0; i < n; i++) {
 			auto aidx = asel.get_index(i);
 			auto bidx = bsel.get_index(i);
