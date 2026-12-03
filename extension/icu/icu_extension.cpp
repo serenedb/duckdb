@@ -385,20 +385,29 @@ unique_ptr<TimeZone> ICUHelpers::GetTimeZone(string &tz_str, string *error_messa
 	throw NotImplementedException("Unknown TimeZone '%s'!\n%s", tz_str, candidate_str);
 }
 
-static unique_ptr<TimeZone> TryGetAbbreviationTimeZone(const TimeZoneAbbreviation &abbreviation) {
-	if (!abbreviation.zone.empty()) {
-		return TimeZone::TryCreate(abbreviation.zone);
+static unique_ptr<TimeZone> TryGetAbbreviationTimeZone(std::string_view name) {
+	const auto abbreviation = TimeZoneNames::FindAbbreviation(name);
+	if (!abbreviation) {
+		return nullptr;
 	}
-	const auto magnitude = abbreviation.utc_offset < 0 ? -abbreviation.utc_offset : abbreviation.utc_offset;
-	return TimeZone::TryCreate(StringUtil::Format("GMT%s%02d:%02d:%02d", abbreviation.utc_offset < 0 ? "-" : "+",
+	if (!abbreviation->zone.empty()) {
+		return TimeZone::TryCreate(abbreviation->zone);
+	}
+	const auto magnitude = abbreviation->utc_offset < 0 ? -abbreviation->utc_offset : abbreviation->utc_offset;
+	return TimeZone::TryCreate(StringUtil::Format("GMT%s%02d:%02d:%02d", abbreviation->utc_offset < 0 ? "-" : "+",
 	                                              magnitude / 3600, magnitude / 60 % 60, magnitude % 60));
 }
 
+unique_ptr<TimeZone> ICUHelpers::TryGetInputTimeZone(std::string_view tz_str) {
+	if (auto tz = TryGetAbbreviationTimeZone(tz_str)) {
+		return tz;
+	}
+	return TryGetTimeZone(tz_str);
+}
+
 unique_ptr<TimeZone> ICUHelpers::GetInputTimeZone(string &tz_str, string *error_message) {
-	if (const auto abbreviation = TimeZoneNames::FindAbbreviation(tz_str)) {
-		if (auto tz = TryGetAbbreviationTimeZone(*abbreviation)) {
-			return tz;
-		}
+	if (auto tz = TryGetAbbreviationTimeZone(tz_str)) {
+		return tz;
 	}
 	return GetTimeZone(tz_str, error_message);
 }
