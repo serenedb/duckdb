@@ -1848,7 +1848,11 @@ void RowRangeReader::StartPass(bool second_pass_p) {
 		const idx_t from = second_pass ? lex_start : (range == 0 ? ranges.start : begin - MinValue<idx_t>(begin, 3));
 		window.Start(from, release);
 	} else if (window.Parted()) {
-		window.Rewind(lex_start);
+		const idx_t text = second_pass ? MinValue(line_end, lex_start) : lex_start;
+		window.Rewind(MaxValue(text, window.PartsBegin()));
+		while (window.read_to <= lex_start && window.read_to < window.PartsEnd()) {
+			window.Read(window.bytes->offset);
+		}
 	}
 	if (second_pass) {
 		lexer.Start(cursor, lex_start, true);

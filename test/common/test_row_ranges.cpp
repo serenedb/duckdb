@@ -1057,6 +1057,64 @@ TEST_CASE("read_csv reads a live host stream in parallel as it arrives", "[csv]"
 	}
 }
 
+TEST_CASE("Rejected rows of a live host stream after runs of blank lines that cross range starts keep the text of "
+          "the whole input",
+          "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	string data;
+	for (idx_t i = 0; i < 3000; i++) {
+		data += to_string(i) + (i % 5 == 0 ? ",bad" : ",1") + string(i % 4 + 1, '\n');
+	}
+	const auto reference = TestCreatePath("blank_runs_reference.csv");
+	const auto path = TestCreatePath("blank_runs_live.csv");
+	{
+		std::ofstream out(reference, std::ios::binary);
+		out << data;
+	}
+	{ std::ofstream out(path, std::ios::binary); }
+	const string options = "columns = {'a': 'INTEGER', 'b': 'INTEGER'}, header = false, auto_detect = false, delim = "
+	                       "',', store_rejects = true, ";
+	REQUIRE_NO_FAIL(con.Query("SELECT * FROM read_csv('" + reference + "', " + options +
+	                          "rejects_table = 'reference', rejects_scan = 'reference_scans', max_line_size = 16, "
+	                          "parallel = false)"));
+	auto counted = con.Query("SELECT count(*) FILTER (WHERE csv_line LIKE chr(10) || '%,bad') > 100 FROM reference");
+	REQUIRE(CHECK_COLUMN(counted, 0, {Value::BOOLEAN(true)}));
+	std::mt19937_64 rng(29);
+	idx_t round = 0;
+	for (const idx_t threads : {4, 1}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads = " + to_string(threads)));
+		for (const string parallel : {"true", "false"}) {
+			for (idx_t split = 0; split < 3; split++, round++) {
+				auto live = make_shared_ptr<LiveRowStream>(true, 1 + split);
+				con.context->registered_state->Insert(RowStreamKey(path), make_shared_ptr<RowStreamState>(live));
+				std::thread writer([&, seed = rng()]() {
+					std::mt19937_64 writer_rng(seed);
+					for (idx_t at = 0; at < data.size();) {
+						const idx_t piece = MinValue<idx_t>(1 + writer_rng() % 300, data.size() - at);
+						live->Append(std::string_view(data).substr(at, piece));
+						at += piece;
+					}
+					live->Close();
+				});
+				const auto table = "live_" + to_string(round);
+				const auto rejects = "rejects_table = '" + table + "', rejects_scan = '" + table + "_scans', ";
+				auto result = con.Query("SELECT * FROM read_csv('" + path + "', " + options + rejects +
+				                        "buffer_size = 16, parallel = " + parallel + ")");
+				writer.join();
+				con.context->registered_state->Remove(RowStreamKey(path));
+				INFO("threads " << threads << " parallel " << parallel << " split " << split);
+				REQUIRE_NO_FAIL(*result);
+				auto differ = con.Query("SELECT count(*) FROM ((SELECT * EXCLUDE (scan_id) FROM " + table +
+				                        " EXCEPT ALL SELECT * EXCLUDE (scan_id) FROM reference) UNION ALL (SELECT * "
+				                        "EXCLUDE (scan_id) FROM reference EXCEPT ALL SELECT * EXCLUDE (scan_id) FROM " +
+				                        table + "))");
+				REQUIRE(CHECK_COLUMN(differ, 0, {0}));
+			}
+		}
+	}
+}
+
 TEST_CASE("read_json reads a live host stream as it arrives, however it is split", "[csv]") {
 	DuckDB db(nullptr);
 	Connection con(db);
