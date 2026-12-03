@@ -153,7 +153,7 @@ SELECT s, TRY_CAST(s AS TIME), TRY_CAST(s AS TIME_NS), TRY_CAST(s AS TIMETZ) FRO
 12:00:00z	12:00:00	12:00:00	12:00:00+00
 12:00:00ZZ	NULL	NULL	NULL
 12:00:00Z+01	NULL	NULL	NULL
-12:00:00 UTC	12:00:00	12:00:00	NULL
+12:00:00 UTC	12:00:00	12:00:00	12:00:00+00
 12:00:00 Europe/Amsterdam	12:00:00	12:00:00	NULL
 
 # a text that does not start with a time is read as a date and time, with the suffix rule of the TIMESTAMP cast
