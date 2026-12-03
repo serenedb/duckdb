@@ -753,16 +753,8 @@ void JsonScan::LoadValueRange() {
 	file_offset = begin;
 	cursor = 0;
 	count = 0;
-	if (publish) {
-		global.chain.Computing(unit, true);
-	}
 	idx_t span;
-	{
-		absl::Cleanup stop = [&] {
-			if (publish) {
-				global.chain.Computing(unit, false);
-			}
-		};
+	const auto load = [&]() {
 		ReadWindow(begin, limit - begin);
 		while (file_offset + size < limit && ReadMore()) {
 		}
@@ -777,6 +769,11 @@ void JsonScan::LoadValueRange() {
 			global.Publish(unit, JsonRangeOrigin::OUTSIDE, outside);
 			global.Publish(unit, JsonRangeOrigin::STRING, string);
 		}
+	};
+	if (publish) {
+		global.chain.Speculate(unit, load);
+	} else {
+		load();
 	}
 	if (first) {
 		return;
