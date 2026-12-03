@@ -616,11 +616,8 @@ JsonRangeStart JsonScanGlobal::StartState(idx_t range) {
 }
 
 bool JsonScanGlobal::Claim(idx_t &unit, idx_t &begin) {
-	{
-		lock_guard<mutex> guard(lock);
-		if (failure.Failed()) {
-			return false;
-		}
+	if (errors.Failed()) {
+		return false;
 	}
 	if (!ranges->Claim(unit)) {
 		return false;
@@ -629,27 +626,17 @@ bool JsonScanGlobal::Claim(idx_t &unit, idx_t &begin) {
 	return true;
 }
 
+static void ThrowJsonError(const string &message, idx_t line) {
+	throw InvalidInputException(StringUtil::Replace(message, "{line}", to_string(line)));
+}
+
 void JsonScanGlobal::Finish(idx_t unit, idx_t records) {
 	ranges->Finish(unit);
-	lock_guard<mutex> guard(lock);
-	lines.Add(unit, records);
-	ThrowIfPossible();
+	errors.Finish(unit, records, ThrowJsonError);
 }
 
 void JsonScanGlobal::AddError(idx_t unit, idx_t record, string message) {
-	lock_guard<mutex> guard(lock);
-	if (failure.Fail(unit, record)) {
-		error_message = std::move(message);
-	}
-	ThrowIfPossible();
-}
-
-void JsonScanGlobal::ThrowIfPossible() {
-	const auto line = failure.Line(lines);
-	if (!line.IsValid()) {
-		return;
-	}
-	throw InvalidInputException(StringUtil::Replace(error_message, "{line}", to_string(line.GetIndex())));
+	errors.Fail(unit, record, std::move(message), ThrowJsonError);
 }
 
 void JsonScanGlobal::ThrowObjectSizeError(idx_t object_size) const {

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector.hpp"
 
@@ -41,6 +42,43 @@ public:
 private:
 	optional_idx range;
 	idx_t record = 0;
+};
+
+template <class PAYLOAD>
+class RangeErrors {
+public:
+	template <class RAISE>
+	void Finish(idx_t range, idx_t records, RAISE &&raise) {
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		lines.Add(range, records);
+		RaiseIfLocated(raise);
+	}
+	template <class RAISE>
+	void Fail(idx_t range, idx_t record, PAYLOAD payload, RAISE &&raise) {
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		if (failure.Fail(range, record)) {
+			error = std::move(payload);
+		}
+		RaiseIfLocated(raise);
+	}
+	bool Failed() const {
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		return failure.Failed();
+	}
+
+private:
+	template <class RAISE>
+	void RaiseIfLocated(RAISE &&raise) const DUCKDB_REQUIRES(lock) {
+		const auto line = failure.Line(lines);
+		if (line.IsValid()) {
+			raise(error, line.GetIndex());
+		}
+	}
+
+	mutable annotated_mutex lock;
+	RangeLines lines DUCKDB_GUARDED_BY(lock);
+	RangeFailure failure DUCKDB_GUARDED_BY(lock);
+	PAYLOAD error DUCKDB_GUARDED_BY(lock);
 };
 
 } // namespace duckdb

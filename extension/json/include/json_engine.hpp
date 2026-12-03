@@ -105,13 +105,9 @@ public:
 private:
 	void Detect();
 	void PlanDirect();
-	void ThrowIfPossible();
 
 private:
-	mutable mutex lock;
-	RangeLines lines;
-	RangeFailure failure;
-	string error_message;
+	RangeErrors<string> errors;
 };
 
 class JsonScan {
