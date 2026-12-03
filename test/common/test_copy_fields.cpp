@@ -3,6 +3,7 @@
 #include "duckdb/formats/copy_encoding.hpp"
 #include "duckdb/formats/copy_fields.hpp"
 #include "duckdb/formats/copy_options.hpp"
+#include "duckdb/formats/row_input.hpp"
 #include "duckdb/formats/row_ranges.hpp"
 
 #include <random>
@@ -11,21 +12,6 @@ using namespace duckdb;
 
 namespace {
 
-class SpanSource : public RowSource {
-public:
-	explicit SpanSource(std::string_view bytes_p) : bytes(bytes_p) {
-	}
-
-	idx_t Read(char *data, idx_t count, idx_t offset) const override {
-		const idx_t available = offset < bytes.size() ? MinValue<idx_t>(count, bytes.size() - offset) : 0;
-		memcpy(data, bytes.data() + offset, available);
-		return available;
-	}
-
-private:
-	std::string_view bytes;
-};
-
 struct Lexed {
 	vector<vector<std::string_view>> rows;
 	bool unfinished = false;
@@ -33,9 +19,8 @@ struct Lexed {
 
 Lexed Lex(const RowDialect &dialect, idx_t columns, const string &input, idx_t max_rows) {
 	RowLexer lexer(dialect, columns, NumericLimits<idx_t>::Maximum(), true, false, true);
-	SpanSource source(input);
+	MemoryRowSource source(nullptr, input.data(), input.size());
 	RowRanges ranges(Allocator::DefaultAllocator(), lexer, source, 0, input.size(), DConstants::INVALID_INDEX, true);
-	ranges.SetWholeFile(nullptr, input.data());
 	RowRangeReader reader(ranges);
 	reader.Start(0, true, false, false);
 	Lexed result;

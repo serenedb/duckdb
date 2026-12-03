@@ -230,9 +230,9 @@ private:
 	bool closed = false;
 };
 
-class MemoryRowSource : public RowSource {
+class RecordingRowSource : public RowSource {
 public:
-	explicit MemoryRowSource(const string &data_p) : data(data_p), size(data_p.size()) {
+	explicit RecordingRowSource(const string &data_p) : data(data_p), size(data_p.size()) {
 		data.append(RowWindow::PADDING, '\0');
 	}
 
@@ -1745,7 +1745,7 @@ TEST_CASE("Ranges of a file in memory ask for the bytes ahead of their reader an
 	for (idx_t i = 0; i < ROWS; i++) {
 		data += row;
 	}
-	MemoryRowSource source(data);
+	RecordingRowSource source(data);
 	RowLexer lexer(RowDialect::PostgresCsv(',', '"', '"'), 2, 1 << 20, true);
 	const idx_t range_bytes = 3 * 1024 * 1024 + 7;
 	RowRanges ranges(Allocator::DefaultAllocator(), lexer, source, 0, data.size(), range_bytes, true);
@@ -1963,13 +1963,13 @@ TEST_CASE("A small file, a file gone from its path, or one that grew after it wa
 	write(small, rows - 2);
 	auto small_handle = CSVFileHandle::OpenFile(context, OpenFileInfo(small), options, CachingMode::NO_CACHING);
 	REQUIRE(small_handle->FileSize() < MAPPED_FILE_MIN_BYTES);
-	REQUIRE(!MappedRowSource::Open(context, *small_handle, small));
+	REQUIRE(!MappedRowSource::Open(context, small_handle->Handle(), small, small_handle->FileSize()));
 
 	const auto gone = TestCreatePath("gone_after_open.csv");
 	write(gone, rows);
 	auto gone_handle = CSVFileHandle::OpenFile(context, OpenFileInfo(gone), options, CachingMode::NO_CACHING);
 	fs.RemoveFile(gone);
-	REQUIRE(!MappedRowSource::Open(context, *gone_handle, gone));
+	REQUIRE(!MappedRowSource::Open(context, gone_handle->Handle(), gone, gone_handle->FileSize()));
 
 	const auto path = TestCreatePath("grown_after_open.csv");
 	write(path, rows);
@@ -1978,9 +1978,9 @@ TEST_CASE("A small file, a file gone from its path, or one that grew after it wa
 		std::ofstream out(path, std::ios::binary | std::ios::app);
 		out << "3,4\n";
 	}
-	REQUIRE(!MappedRowSource::Open(context, *handle, path));
+	REQUIRE(!MappedRowSource::Open(context, handle->Handle(), path, handle->FileSize()));
 	auto reopened = CSVFileHandle::OpenFile(context, OpenFileInfo(path), options, CachingMode::NO_CACHING);
-	auto mapped = MappedRowSource::Open(context, *reopened, path);
+	auto mapped = MappedRowSource::Open(context, reopened->Handle(), path, reopened->FileSize());
 	REQUIRE(mapped);
 	REQUIRE(mapped->End().GetIndex() == 4 + rows * 4 + 4);
 }
@@ -2013,10 +2013,13 @@ TEST_CASE("A whole file is mapped from its minimum size up and read below it, wi
 		}
 #endif
 		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-		auto file = WholeFile::Read(context, *handle);
-		const auto data = file->data;
-		REQUIRE(file->size == size);
-		RowBufferHolder holder(std::move(file));
+		auto file = ReadWholeFile(context, *handle, path);
+		REQUIRE(file->End().GetIndex() == size);
+		auto memory = file->Memory();
+		const auto data = memory.data;
+		REQUIRE(data);
+		RowBufferHolder holder(std::move(memory.buffer));
+		file.reset();
 		handle.reset();
 		REQUIRE(string(data, size) == bytes);
 		if (size == 0) {
@@ -2028,6 +2031,28 @@ TEST_CASE("A whole file is mapped from its minimum size up and read below it, wi
 		}
 		REQUIRE((data[0] == '#') == (size >= MAPPED_FILE_MIN_BYTES));
 	}
+}
+
+TEST_CASE("A compressed whole file reads as the bytes it decompresses to, padded for the lexers", "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto &fs = FileSystem::GetFileSystem(context);
+	const auto path = TestCreatePath("whole_file_compressed.csv.gz");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i FROM range(300000) t(i)) TO '" + path + "' (FORMAT csv, HEADER false)"));
+	string expected;
+	for (idx_t i = 0; i < 300000; i++) {
+		expected += to_string(i) + "\n";
+	}
+	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileCompressionType::AUTO_DETECT);
+	auto file = ReadWholeFile(context, *handle, path);
+	REQUIRE(file->End().GetIndex() == expected.size());
+	const auto memory = file->Memory();
+	REQUIRE(string(memory.data, expected.size()) == expected);
+	REQUIRE(string(memory.data + expected.size(), RowWindow::PADDING) == string(RowWindow::PADDING, '\0'));
+	string piece(100, '\0');
+	REQUIRE(file->Read(&piece[0], piece.size(), expected.size() - 10) == 10);
+	REQUIRE(piece.substr(0, 10) == expected.substr(expected.size() - 10));
 }
 
 TEST_CASE("Range lines count the lines before a range once every range before it finished", "[formats]") {

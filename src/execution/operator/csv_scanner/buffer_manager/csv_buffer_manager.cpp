@@ -33,7 +33,8 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 	if (file_handle->HasKnownBufferRanges()) {
 		auto manager = make_shared_ptr<CSVRandomAccessBufferManager>(context, options, file, per_file_single_threaded,
 		                                                             std::move(file_handle));
-		manager->mapped = MappedRowSource::Open(context, *manager->file_handle, file.path);
+		manager->mapped =
+		    MappedRowSource::Open(context, manager->file_handle->Handle(), file.path, manager->file_handle->FileSize());
 		if (manager->mapped) {
 			manager->cached_buffers.clear();
 		}

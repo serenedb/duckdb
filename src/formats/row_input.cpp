@@ -20,6 +20,15 @@ private:
 	shared_ptr<MemoryMappedFile> mapping;
 };
 
+class OwnedRowBuffer : public RowBuffer {
+public:
+	explicit OwnedRowBuffer(AllocatedData owned_p) : owned(std::move(owned_p)) {
+	}
+
+private:
+	AllocatedData owned;
+};
+
 bool ExtendPrefix(atomic<idx_t> &prefix, idx_t &begin, idx_t end) {
 	idx_t covered = prefix.load(std::memory_order_relaxed);
 	while (begin <= covered) {
@@ -60,34 +69,36 @@ unique_ptr<MemoryMappedFile> MapForReading(ClientContext &context, const string 
 	return mapping;
 }
 
-shared_ptr<WholeFile> WholeFile::Read(ClientContext &context, FileHandle &handle) {
-	auto result = make_shared_ptr<WholeFile>();
-	if (handle.GetFileCompressionType().IsCompressed()) {
-		result->ReadStream(context, handle);
-		return result;
-	}
-	result->size = handle.GetFileSize();
-	result->mapping = MapForReading(context, handle.GetPath(), handle.OnDiskFile(), result->size, 0);
-	if (result->mapping) {
-		result->data = const_char_ptr_cast(result->mapping->ReadInPlace(handle, context, 0, result->size));
-		return result;
-	}
-	if (result->size == 0) {
-		return result;
-	}
-	result->owned = Allocator::DefaultAllocator().Allocate(result->size);
-	result->data = const_char_ptr_cast(result->owned.get());
-	result->size = NumericCast<idx_t>(handle.Read(context, result->owned.get(), result->size));
-	return result;
+MemoryRowSource::MemoryRowSource(shared_ptr<RowBuffer> buffer_p, const char *data_p, idx_t size_p)
+    : buffer(std::move(buffer_p)), data(data_p), size(size_p) {
 }
 
-void WholeFile::ReadStream(ClientContext &context, FileHandle &handle) {
+idx_t MemoryRowSource::Read(char *out, idx_t count, idx_t offset) const {
+	const idx_t available = offset < size ? MinValue(count, size - offset) : 0;
+	if (available > 0) {
+		memcpy(out, data + offset, available);
+	}
+	return available;
+}
+
+shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, const string &path) {
+	const bool compressed = handle.GetFileCompressionType().IsCompressed();
+	idx_t capacity = handle.GetFileSize();
+	if (!compressed) {
+		auto mapped = MappedRowSource::Open(context, handle, path, capacity);
+		if (mapped) {
+			return mapped;
+		}
+	}
 	auto &allocator = Allocator::DefaultAllocator();
-	idx_t capacity = MaxValue<idx_t>(NextPowerOfTwo(handle.GetFileSize()), ROW_STREAM_READ_BYTES);
-	owned = allocator.Allocate(capacity);
-	while (true) {
+	if (compressed) {
+		capacity = MaxValue<idx_t>(NextPowerOfTwo(capacity), ROW_STREAM_READ_BYTES);
+	}
+	auto owned = allocator.Allocate(capacity + RowWindow::PADDING);
+	idx_t size = 0;
+	while (size < capacity || compressed) {
 		if (size == capacity) {
-			auto grown = allocator.Allocate(capacity * 2);
+			auto grown = allocator.Allocate(capacity * 2 + RowWindow::PADDING);
 			memcpy(grown.get(), owned.get(), size);
 			owned = std::move(grown);
 			capacity *= 2;
@@ -98,19 +109,24 @@ void WholeFile::ReadStream(ClientContext &context, FileHandle &handle) {
 		}
 		size += read;
 	}
-	data = const_char_ptr_cast(owned.get());
+	memset(owned.get() + size, 0, RowWindow::PADDING);
+	const auto data = const_char_ptr_cast(owned.get());
+	return make_shared_ptr<MemoryRowSource>(make_shared_ptr<OwnedRowBuffer>(std::move(owned)), data, size);
 }
 
-shared_ptr<MappedRowSource> MappedRowSource::Open(ClientContext &context, CSVFileHandle &handle, const string &path) {
-	auto mapping = MapForReading(context, path, handle.OnDiskFile(), handle.FileSize(), RowWindow::PADDING);
+shared_ptr<MappedRowSource> MappedRowSource::Open(ClientContext &context, FileHandle &handle, const string &path,
+                                                  idx_t size) {
+	auto mapping = MapForReading(context, path, handle.OnDiskFile(), size, RowWindow::PADDING);
 	if (!mapping) {
 		return nullptr;
 	}
-	return make_shared_ptr<MappedRowSource>(shared_ptr<MemoryMappedFile>(std::move(mapping)), &handle);
+	return make_shared_ptr<MappedRowSource>(shared_ptr<MemoryMappedFile>(std::move(mapping)), context, &handle);
 }
 
-MappedRowSource::MappedRowSource(shared_ptr<MemoryMappedFile> mapping_p, optional_ptr<CSVFileHandle> handle_p)
-    : mapping(std::move(mapping_p)), handle(handle_p), buffer(make_shared_ptr<MappedRowBuffer>(mapping)),
+MappedRowSource::MappedRowSource(shared_ptr<MemoryMappedFile> mapping_p, QueryContext context_p,
+                                 optional_ptr<FileHandle> handle_p)
+    : mapping(std::move(mapping_p)), context(context_p), handle(handle_p),
+      buffer(make_shared_ptr<MappedRowBuffer>(mapping)),
       data(const_char_ptr_cast(mapping->GetData(0, mapping->Size()))), size(mapping->Size()) {
 }
 
@@ -144,7 +160,7 @@ void MappedRowSource::Fetch(idx_t begin, idx_t end) const {
 
 void MappedRowSource::Report(idx_t begin, idx_t end) const {
 	if (handle && ExtendPrefix(reported_to, begin, end)) {
-		handle->ReadInPlace(end - begin, begin);
+		handle->ReadInPlace(context, end - begin, begin);
 	}
 }
 

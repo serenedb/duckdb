@@ -234,9 +234,8 @@ RowRanges::RowRanges(Allocator &allocator_p, RowSource &source_p, idx_t start_p,
 
 void RowRanges::ViewMemory() {
 	auto memory = source.Memory();
-	if (memory.data) {
-		SetWholeFile(std::move(memory.buffer), memory.data);
-	}
+	whole_buffer = std::move(memory.buffer);
+	whole_data = memory.data;
 }
 
 void RowRanges::Layout(idx_t range_bytes_p) {
@@ -325,11 +324,6 @@ bool RowRanges::Park(idx_t range, TableFunctionInput &input) {
 
 void RowRanges::WakeParked(vector<InterruptState> &wake) {
 	wake.swap(parked);
-}
-
-void RowRanges::SetWholeFile(shared_ptr<RowBuffer> buffer, const char *data) {
-	whole_buffer = std::move(buffer);
-	whole_data = data;
 }
 
 void RowRanges::ReadInto(RowBytes &bytes, idx_t offset, idx_t count) {

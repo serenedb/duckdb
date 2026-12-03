@@ -38,21 +38,6 @@ constexpr idx_t RANGE_MAX = 1 << 23;
 constexpr idx_t QUOTED_RANGE_MAX = 1 << 21;
 constexpr idx_t HEAD_READ_BYTES = 1 << 16;
 
-class WholeFileSource final : public RowSource {
-public:
-	explicit WholeFileSource(const CSVBufferHandle &handle_p) : handle(handle_p) {
-	}
-
-	idx_t Read(char *data, idx_t count, idx_t offset) const override {
-		const idx_t available = offset < handle.actual_size ? MinValue(count, handle.actual_size - offset) : 0;
-		memcpy(data, handle.Ptr() + offset, available);
-		return available;
-	}
-
-private:
-	const CSVBufferHandle &handle;
-};
-
 bool LeanDecodes(const LogicalType &type) {
 	return type.id() == LogicalTypeId::VARCHAR || HasValueParser(type);
 }
@@ -453,18 +438,15 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 		throw InternalException("CSV scan of \"%s\" without columns", source.path);
 	}
 	RowSource *rows = &input->Rows();
-	shared_ptr<CSVBufferHandle> whole_file;
 	if (!stream && !input->mapped && size <= manager.GetBufferSize()) {
 		auto handle = Buffer(0);
 		if (handle && handle->actual_size >= size) {
-			whole_file = std::move(handle);
+			const char *data = handle->Ptr();
+			whole = make_shared_ptr<MemoryRowSource>(make_shared_ptr<CsvBufferView>(std::move(handle)), data, size);
+			rows = whole.get();
 		}
 	}
-	unique_ptr<WholeFileSource> whole_source;
-	if (whole_file) {
-		whole_source = make_uniq<WholeFileSource>(*whole_file);
-	}
-	RowSource &head = whole_source ? *whole_source : *rows;
+	RowSource &head = *rows;
 	if (copy) {
 		auto &copy_options = copy->options;
 		const char line_break = CopyInputLineBreak(head);
@@ -508,10 +490,6 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	ranges->path = source.path;
 	if (source.sniffing) {
 		ranges->feed_bytes = RowWindow::PIECE;
-	}
-	if (whole_file) {
-		const char *data = whole_file->Ptr();
-		ranges->SetWholeFile(make_shared_ptr<CsvBufferView>(std::move(whole_file)), data);
 	}
 }
 

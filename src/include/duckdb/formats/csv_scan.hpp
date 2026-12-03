@@ -166,6 +166,7 @@ public:
 	CsvGrammar grammar;
 	unique_ptr<RowLexer> lean;
 	unique_ptr<RowInput> input;
+	shared_ptr<RowSource> whole;
 	unique_ptr<RowRanges> ranges;
 	idx_t num_columns = 0;
 	bool count_only = false;

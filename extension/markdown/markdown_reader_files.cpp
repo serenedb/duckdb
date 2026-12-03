@@ -273,11 +273,15 @@ MarkdownReader::MarkdownText MarkdownReader::ReadMarkdownFile(ClientContext &con
 		}
 	}
 
-	auto file = WholeFile::Read(context, *file_handle);
-	if (options.maximum_file_size > 0 && file->size > options.maximum_file_size) {
-		throw MarkdownFileTooLarge {file_path, file->size, options.maximum_file_size};
+	auto file = ReadWholeFile(context, *file_handle, file_path);
+	const idx_t size = file->End().GetIndex();
+	if (options.maximum_file_size > 0 && size > options.maximum_file_size) {
+		throw MarkdownFileTooLarge {file_path, size, options.maximum_file_size};
 	}
-	const std::string_view content(file->data, file->size);
+	file->Want(0, size);
+	file->ReadInPlace(0, size);
+	auto memory = file->Memory();
+	const std::string_view content(memory.data, size);
 	if (!Value::StringIsValid(content.data(), content.size())) {
 		throw ErrorManager::InvalidUnicodeError(string(content), "markdown file");
 	}
@@ -289,7 +293,7 @@ MarkdownReader::MarkdownText MarkdownReader::ReadMarkdownFile(ClientContext &con
 		return {std::move(normalized), text};
 	}
 
-	return {std::move(file), content};
+	return {std::move(memory.buffer), content};
 }
 
 //===--------------------------------------------------------------------===//
