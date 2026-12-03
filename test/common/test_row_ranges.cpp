@@ -1462,6 +1462,57 @@ TEST_CASE("A single-threaded scan of a compressed CSV holds only the buffers it 
 	REQUIRE(held <= 8 * 1048576);
 }
 
+TEST_CASE("A stream's file row source reads ahead in chunks its readers view in place and starts over where they go "
+          "back",
+          "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads = 1"));
+	const auto path = TestCreatePath("stream_row_source.csv.gz");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i % 1000 FROM range(3000000) t(i)) TO '" + path + "' (HEADER false)"));
+	string expected;
+	for (idx_t i = 0; i < 3000000; i++) {
+		expected += to_string(i % 1000) + "\n";
+	}
+	REQUIRE(expected.size() > 3 * FileRowSource::STREAM_CHUNK_BYTES);
+	CSVReaderOptions options;
+	auto manager = CSVBufferManager::Open(*con.context, options, OpenFileInfo(path));
+	atomic<idx_t> bytes_read {0};
+	RowInput input(*con.context, *manager, path, true, &bytes_read);
+	REQUIRE(input.file);
+	REQUIRE(!input.Rows().Viewable());
+	input.ReadInOrder();
+	auto &rows = input.Rows();
+	REQUIRE(rows.Viewable());
+	string read;
+	vector<RowView> views;
+	for (idx_t at = 0;;) {
+		views.clear();
+		const idx_t got = rows.View(at, 3 << 20, views);
+		if (got == 0) {
+			break;
+		}
+		for (const auto &view : views) {
+			REQUIRE(view.offset == read.size());
+			REQUIRE(view.size <= FileRowSource::STREAM_CHUNK_BYTES);
+			read.append(view.data, view.size);
+		}
+		at += got;
+		REQUIRE(read.size() == at);
+		rows.Release(at);
+	}
+	REQUIRE(read == expected);
+	REQUIRE(rows.End().IsValid());
+	REQUIRE(rows.End().GetIndex() == expected.size());
+	string head(1000, '\0');
+	REQUIRE(rows.Read(&head[0], head.size(), 0) == head.size());
+	REQUIRE(head == expected.substr(0, head.size()));
+	string middle(5000, '\0');
+	const idx_t from = expected.size() / 2 + 3;
+	REQUIRE(rows.Read(&middle[0], middle.size(), from) == middle.size());
+	REQUIRE(middle == expected.substr(from, middle.size()));
+}
+
 TEST_CASE("A sequential CSV buffer manager releases a buffer handed back before the one ahead of it", "[csv]") {
 	DuckDB db(nullptr);
 	Connection con(db);

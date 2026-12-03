@@ -13,6 +13,8 @@
 #include "duckdb/common/query_context.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/formats/row_ranges.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/formats/row_remote.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
@@ -24,9 +26,18 @@ inline unique_ptr<NodeStatistics> EstimateRows(idx_t file_size, idx_t bytes_per_
 
 class FileRowSource : public RowSource {
 public:
-	FileRowSource(CSVBufferManager &manager, idx_t size, optional_ptr<atomic<idx_t>> bytes_read);
+	static constexpr idx_t STREAM_CHUNK_BYTES = idx_t(1) << 21;
+	static constexpr idx_t STREAM_AHEAD_CHUNKS = 2;
+
+	FileRowSource(CSVBufferManager &manager, idx_t size, optional_ptr<atomic<idx_t>> bytes_read,
+	              TaskScheduler &scheduler);
+	~FileRowSource() override;
 
 	idx_t Read(char *data, idx_t count, idx_t offset) const override;
+	bool Viewable() const override {
+		return stream && in_order;
+	}
+	idx_t View(idx_t offset, idx_t want, vector<RowView> &views) const override;
 	void Release(idx_t position) override;
 	void IgnoreChecksums() override;
 	optional_idx End() const override {
@@ -39,6 +50,33 @@ public:
 	optional_ptr<atomic<idx_t>> bytes_read;
 	idx_t released = 0;
 	bool in_order = false;
+
+private:
+	friend class StreamAheadTask;
+
+	struct StreamChunk {
+		idx_t offset;
+		idx_t size;
+		shared_ptr<RowBuffer> owner;
+		const char *data;
+	};
+
+	void Produce() const;
+	void ProduceAhead(idx_t until) const DUCKDB_REQUIRES(ahead_lock);
+	void Restart(idx_t offset) const DUCKDB_REQUIRES(ahead_lock);
+
+	const bool stream;
+	TaskScheduler &scheduler;
+	mutable annotated_mutex ahead_lock;
+	mutable vector<StreamChunk> chunks DUCKDB_GUARDED_BY(ahead_lock);
+	mutable idx_t first_chunk DUCKDB_GUARDED_BY(ahead_lock) = 0;
+	mutable idx_t produced_to DUCKDB_GUARDED_BY(ahead_lock) = 0;
+	mutable idx_t wanted_to DUCKDB_GUARDED_BY(ahead_lock) = 0;
+	mutable bool started DUCKDB_GUARDED_BY(ahead_lock) = false;
+	mutable bool producing DUCKDB_GUARDED_BY(ahead_lock) = false;
+	mutable bool ended DUCKDB_GUARDED_BY(ahead_lock) = false;
+	mutable ErrorData error DUCKDB_GUARDED_BY(ahead_lock);
+	mutable unique_ptr<TaskExecutor> executor;
 };
 
 static constexpr idx_t MAPPED_FILE_MIN_BYTES = idx_t(1) << 21;
