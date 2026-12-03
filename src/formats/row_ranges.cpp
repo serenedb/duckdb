@@ -895,6 +895,13 @@ void RowWindow::Prepend(shared_ptr<RowBytes> carry, idx_t begin, idx_t from) {
 void RowWindow::Read(idx_t keep_from, idx_t piece) {
 	if (parted) {
 		D_ASSERT(keep_from <= read_to);
+		if (pulls) {
+			idx_t passed = 0;
+			while (passed + 1 < parts.size() && parts[passed].offset + parts[passed].size <= keep_from) {
+				passed++;
+			}
+			parts.erase(parts.begin(), parts.begin() + NumericCast<int64_t>(passed));
+		}
 		if (read_to >= parts_end && (!pulls || !Pull(piece))) {
 			return;
 		}

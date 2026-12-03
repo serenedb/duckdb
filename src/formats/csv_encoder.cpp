@@ -228,16 +228,16 @@ TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 	vector.ToUnifiedFormat(count, state.data);
 	ValueTextFraming framing;
 	framing.null_text = state.encoding->null_str;
-	return state.text.Bind(TextForm::DUCKDB_TEXT, type, state.data, framing);
+	return state.text.Bind<TextForm::DuckDB>(type, state.data, framing);
 }
 
 } // namespace
 
 bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, const string &null_str) {
-	if (!ValueTextColumn::Supports(TextForm::DUCKDB_TEXT, type)) {
+	if (!ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
 		return false;
 	}
-	const auto alphabet = ValueTextColumn::Alphabet(TextForm::DUCKDB_TEXT, type);
+	const auto alphabet = ValueTextColumn::Alphabet<TextForm::DuckDB>(type);
 	if (specials.In(alphabet)) {
 		return false;
 	}

@@ -268,7 +268,7 @@ static MarkdownCellKind CellKind(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::VARCHAR) {
 		return MarkdownCellKind::TEXT;
 	}
-	if (ValueTextColumn::Supports(TextForm::DUCKDB_TEXT, type)) {
+	if (ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
 		return MarkdownCellKind::VALUE;
 	}
 	switch (type.id()) {
@@ -379,7 +379,7 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 			auto &vector = input.data[col_idx];
 			if (kind == MarkdownCellKind::VALUE) {
 				vector.ToUnifiedFormat(count, data);
-				lstate.cell_columns[col_idx] = lstate.cell_values[col_idx].Bind(TextForm::DUCKDB_TEXT, vector.GetType(), data, framing);
+				lstate.cell_columns[col_idx] = lstate.cell_values[col_idx].Bind<TextForm::DuckDB>(vector.GetType(), data, framing);
 				continue;
 			}
 			if (vector.GetType().id() == LogicalTypeId::VARCHAR) {

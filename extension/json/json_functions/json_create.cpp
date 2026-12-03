@@ -510,7 +510,7 @@ static JSONTexts EncodeValueTexts(JSONEncodeContext &ctx, Vector &value_v, idx_t
 	ValueTextColumn value_text;
 	ValueTextFraming framing;
 	framing.null_text = "null";
-	const auto column = value_text.Bind(TextForm::JSON_TEXT, value_v.GetType(), value_data, framing);
+	const auto column = value_text.Bind<TextForm::Json>(value_v.GetType(), value_data, framing);
 	auto sizes = reinterpret_cast<uint32_t *>(ctx.arena.AllocateAligned(sizeof(uint32_t) * MaxValue<idx_t>(count, 1)));
 	column.size(column, 0, count, sizes);
 	idx_t total = 0;

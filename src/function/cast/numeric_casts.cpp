@@ -85,7 +85,10 @@ static bool IntegerToVarchar(Vector &source, Vector &result, idx_t count, CastPa
 	const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
 	const idx_t rows = constant ? 1 : count;
 	const auto choice =
-	    NumberText::ChooseIntegers<SRC>(rows, [&](idx_t row) { return values[data.sel->get_index(row)]; });
+	    NumberText::ChooseIntegers<SRC>(rows, [&](idx_t row) {
+		    const auto idx = data.sel->get_index(row);
+		    return data.validity.RowIsValid(idx) ? values[idx] : SRC();
+	    });
 	NumberText::WithIntegers<SRC>(
 	    choice, [&](auto arch) __attribute__((always_inline)) {
 		    IntegerToVarcharLoop<decltype(arch), SRC>(data, constant, rows, result);
