@@ -9,126 +9,63 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/logging/logger.hpp"
 
 namespace duckdb {
 
 namespace {
 
-struct MiniZStreamWrapper : public StreamWrapper {
-	~MiniZStreamWrapper() override;
-
+struct GZipStreamWrapper : public StreamWrapper {
 	CompressedFile *file = nullptr;
-	unique_ptr<z_stream> mz_stream_ptr;
+	unique_ptr<BlockStreamDecoder> decoder;
 	bool started = false;
-	bool in_member = false;
-	bool member_ended = false;
 
 public:
-	void Initialize(QueryContext context, CompressedFile &file, bool write) override;
-
-	bool Read(StreamData &stream_data) override;
-	void FinalizeRead(StreamData &stream_data) override;
-	void IgnoreChecksums() override {
-		if (mz_stream_ptr) {
-			inflateValidate(mz_stream_ptr.get(), 0);
+	void Initialize(QueryContext context, CompressedFile &file_p, bool write) override {
+		D_ASSERT(!write);
+		file = &file_p;
+		decoder = make_uniq<BlockStreamDecoder>(BlockCodec::GZIP);
+		if (file->ignore_checksums) {
+			decoder->IgnoreChecksums();
 		}
 	}
-
-	void Close() override;
-};
-
-MiniZStreamWrapper::~MiniZStreamWrapper() {
-	// avoid closing if destroyed during stack unwinding
-	if (Exception::UncaughtException()) {
-		return;
-	}
-	try {
-		MiniZStreamWrapper::Close();
-	} catch (std::exception &ex) {
-		if (file && file->child_handle) {
-			// FIXME: Make any log context available here.
-			ErrorData data(ex);
-			try {
-				const auto logger = file->child_handle->logger;
-				if (logger) {
-					DUCKDB_LOG_ERROR(logger, "MiniZStreamWrapper::~MiniZStreamWrapper()\t\t" + data.Message())
-				}
-			} catch (...) { // NOLINT
+	bool Read(StreamData &sd) override {
+		if (sd.in_buff_start == sd.in_buff_end) {
+			return false;
+		}
+		started = true;
+		const_data_ptr_t in = sd.in_buff_start;
+		idx_t in_size = NumericCast<idx_t>(sd.in_buff_end - sd.in_buff_start);
+		data_ptr_t out = sd.out_buff_end;
+		idx_t out_size = NumericCast<idx_t>(sd.out_buff_limit - sd.out_buff_end);
+		string error;
+		if (!decoder->Decode(in, in_size, out, out_size, error)) {
+			if (error == "incorrect header check") {
+				throw IOException("Input is not a GZIP stream: %s", file->path);
 			}
+			throw IOException("Failed to decode gzip stream %s: %s", file->path, error);
 		}
-	} catch (...) { // NOLINT
-	}
-}
-
-void MiniZStreamWrapper::Initialize(QueryContext, CompressedFile &file, bool write) {
-	D_ASSERT(mz_stream_ptr == nullptr);
-	D_ASSERT(!write);
-	this->file = &file;
-	mz_stream_ptr = make_uniq<z_stream>();
-	memset(mz_stream_ptr.get(), 0, sizeof(z_stream));
-	if (inflateInit2(mz_stream_ptr.get(), MAX_WBITS + 16) != Z_OK) {
-		throw InternalException("Failed to initialize miniz");
-	}
-	if (file.ignore_checksums) {
-		inflateValidate(mz_stream_ptr.get(), 0);
-	}
-}
-
-bool MiniZStreamWrapper::Read(StreamData &sd) {
-	if (sd.in_buff_start == sd.in_buff_end) {
+		sd.in_buff_start = const_cast<data_ptr_t>(in);
+		sd.out_buff_end = out;
 		return false;
 	}
-	auto &stream = *mz_stream_ptr;
-	if (member_ended) {
-		if (inflateReset(&stream) != Z_OK) {
-			throw InternalException("Failed to initialize miniz");
-		}
-		if (file->ignore_checksums) {
-			inflateValidate(&stream, 0);
-		}
-		member_ended = false;
-	}
-	started = true;
-	stream.next_in = sd.in_buff_start;
-	D_ASSERT(sd.in_buff_end - sd.in_buff_start < NumericLimits<int32_t>::Maximum());
-	stream.avail_in = static_cast<uint32_t>(sd.in_buff_end - sd.in_buff_start);
-	stream.next_out = data_ptr_cast(sd.out_buff_end);
-	stream.avail_out = static_cast<uint32_t>(sd.out_buff_limit - sd.out_buff_end);
-	const auto ret = inflate(&stream, Z_NO_FLUSH);
-	if (ret != Z_OK && ret != Z_STREAM_END) {
-		const string reason = stream.msg ? stream.msg : zError(ret);
-		if (reason == "incorrect header check") {
+	void FinalizeRead(StreamData &) override {
+		if (!started) {
 			throw IOException("Input is not a GZIP stream: %s", file->path);
 		}
-		throw IOException("Failed to decode gzip stream %s: %s", file->path, reason);
+		if (decoder->InStream()) {
+			throw IOException("Unexpected end of GZIP stream: %s", file->path);
+		}
 	}
-	in_member = ret == Z_OK;
-	member_ended = ret == Z_STREAM_END;
-	sd.in_buff_start = (data_ptr_t)stream.next_in; // NOLINT
-	sd.in_buff_end = sd.in_buff_start + stream.avail_in;
-	sd.out_buff_end = data_ptr_cast(stream.next_out);
-	D_ASSERT(sd.out_buff_end + stream.avail_out == sd.out_buff_limit);
-	return false;
-}
-
-void MiniZStreamWrapper::FinalizeRead(StreamData &) {
-	if (!started) {
-		throw IOException("Input is not a GZIP stream: %s", file->path);
+	void IgnoreChecksums() override {
+		if (decoder) {
+			decoder->IgnoreChecksums();
+		}
 	}
-	if (in_member) {
-		throw IOException("Unexpected end of GZIP stream: %s", file->path);
+	void Close() override {
+		decoder.reset();
+		file = nullptr;
 	}
-}
-
-void MiniZStreamWrapper::Close() {
-	if (!mz_stream_ptr) {
-		return;
-	}
-	inflateEnd(mz_stream_ptr.get());
-	mz_stream_ptr = nullptr;
-	file = nullptr;
-}
+};
 
 class GZipPieceCompressor : public PieceCompressor {
 public:
@@ -259,7 +196,7 @@ unique_ptr<FileHandle> GZipFileSystem::OpenCompressedFile(QueryContext context, 
 }
 
 unique_ptr<StreamWrapper> GZipFileSystem::CreateStream() {
-	return make_uniq<MiniZStreamWrapper>();
+	return make_uniq<GZipStreamWrapper>();
 }
 
 unique_ptr<PiecedFile> GZipFileSystem::CreatePieces(optional<int64_t> level) {

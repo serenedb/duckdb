@@ -2,6 +2,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/message_buffer.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/formats/block_codecs.hpp"
 
@@ -295,4 +296,153 @@ TEST_CASE("Block codecs grow the output for data that compresses many times over
 		REQUIRE(output == small);
 		REQUIRE(out.GetSize() >= input.size());
 	}
+}
+
+namespace {
+
+const BlockCodec STREAM_CODECS[] = {BlockCodec::GZIP, BlockCodec::ZLIB,      BlockCodec::DEFLATE,
+                                    BlockCodec::ZSTD, BlockCodec::LZ4_FRAME, BlockCodec::BROTLI};
+
+string Drain(message::Buffer &buffer) {
+	string bytes;
+	const auto chain = buffer.ReleaseChain();
+	for (auto *chunk = chain.head; chunk; chunk = chunk->Next()) {
+		const auto data = chunk->Data(chunk->GetEnd());
+		bytes.append(const_char_ptr_cast(data.data()), data.size());
+	}
+	return bytes;
+}
+
+string StreamEncode(BlockCodec codec, const string &input, idx_t piece) {
+	BlockStreamEncoder encoder(codec, BlockCompressor::DEFAULT_LEVEL);
+	message::Buffer buffer(4096, 1 << 20);
+	for (idx_t offset = 0; offset < input.size(); offset += piece) {
+		const auto size = MinValue(piece, input.size() - offset);
+		message::Writer writer(buffer);
+		encoder.Encode({const_data_ptr_cast(input.data()) + offset, size}, false, writer);
+		writer.Commit(false);
+	}
+	message::Writer writer(buffer);
+	encoder.Encode({}, true, writer);
+	writer.Commit(false);
+	return Drain(buffer);
+}
+
+string StreamEncodeAll(BlockCodec codec, const string &input) {
+	BlockStreamEncoder encoder(codec, BlockCompressor::DEFAULT_LEVEL);
+	message::Buffer buffer(4096, 1 << 20);
+	message::Writer writer(buffer);
+	encoder.EncodeAll({const_data_ptr_cast(input.data()), input.size()}, writer);
+	writer.Commit(false);
+	return Drain(buffer);
+}
+
+struct Decoded {
+	string output;
+	string error;
+	idx_t trailing = 0;
+	bool in_stream = false;
+};
+
+Decoded StreamDecode(BlockCodec codec, const string &input, idx_t in_piece, idx_t out_piece) {
+	BlockStreamDecoder decoder(codec);
+	Decoded result;
+	string out(out_piece, '\0');
+	for (idx_t offset = 0; offset < input.size() || offset == 0;) {
+		const auto size = MinValue(in_piece, input.size() - offset);
+		const_data_ptr_t in = const_data_ptr_cast(input.data()) + offset;
+		idx_t in_size = size;
+		while (true) {
+			data_ptr_t dst = data_ptr_cast(&out[0]);
+			idx_t room = out.size();
+			if (!decoder.Decode(in, in_size, dst, room, result.error)) {
+				return result;
+			}
+			result.output.append(out.data(), out.size() - room);
+			if (decoder.Ended() || (in_size == 0 && room != 0)) {
+				break;
+			}
+		}
+		offset += size - in_size;
+		if (decoder.Ended()) {
+			result.trailing = input.size() - offset;
+			break;
+		}
+		if (size == 0) {
+			break;
+		}
+	}
+	result.in_stream = decoder.InStream();
+	return result;
+}
+
+} // namespace
+
+TEST_CASE("Stream codecs decode what they encode across any split of input and output", "[formats]") {
+	const auto input = BlockInput();
+	for (const auto codec : STREAM_CODECS) {
+		const auto streamed = StreamEncode(codec, input, 1000);
+		const auto whole = StreamEncodeAll(codec, input);
+		for (const auto &encoded : {streamed, whole}) {
+			for (const auto in_piece : {idx_t(1), idx_t(7), idx_t(4096), encoded.size()}) {
+				for (const auto out_piece : {idx_t(1), idx_t(100), idx_t(65536)}) {
+					if (in_piece == 1 && out_piece == 1 && codec == BlockCodec::BROTLI) {
+						continue;
+					}
+					const auto decoded = StreamDecode(codec, encoded, in_piece, out_piece);
+					INFO(static_cast<int>(codec) << " " << in_piece << " " << out_piece << " " << decoded.error);
+					REQUIRE(decoded.error.empty());
+					REQUIRE(decoded.output == input);
+					REQUIRE(!decoded.in_stream);
+				}
+			}
+			string block_error;
+			BlockDecompressor decompressor;
+			string out(input.size(), '\0');
+			REQUIRE(decompressor.TryDecompress(codec, const_data_ptr_cast(encoded.data()), encoded.size(),
+			                                   data_ptr_cast(&out[0]), out.size(), block_error));
+			REQUIRE(out == input);
+		}
+	}
+	REQUIRE(StreamDecode(BlockCodec::GZIP, StreamEncode(BlockCodec::GZIP, "", 1), 1, 1).output.empty());
+}
+
+TEST_CASE("Stream decoders find truncation, corruption, gzip members and data after the end", "[formats]") {
+	const auto input = BlockInput();
+	for (const auto codec : STREAM_CODECS) {
+		const auto encoded = StreamEncodeAll(codec, input);
+		const auto half = StreamDecode(codec, encoded.substr(0, encoded.size() / 2), 4096, 65536);
+		REQUIRE(half.error.empty());
+		REQUIRE(half.in_stream);
+		const auto noise = StreamDecode(codec, string(1000, 'x'), 4096, 65536);
+		REQUIRE((!noise.error.empty() || noise.in_stream));
+	}
+	const auto first = StreamEncodeAll(BlockCodec::GZIP, "first,");
+	const auto second = StreamEncodeAll(BlockCodec::GZIP, "second");
+	const auto members = StreamDecode(BlockCodec::GZIP, first + second, 3, 2);
+	REQUIRE(members.error.empty());
+	REQUIRE(members.output == "first,second");
+	REQUIRE(!members.in_stream);
+
+	const auto zlib = StreamEncodeAll(BlockCodec::ZLIB, input);
+	const auto trailing = StreamDecode(BlockCodec::ZLIB, zlib + "tail", 4096, 65536);
+	REQUIRE(trailing.output == input);
+	REQUIRE(trailing.trailing == 4);
+
+	const auto raw = StreamEncodeAll(BlockCodec::DEFLATE, input);
+	const auto sniffed = StreamDecode(BlockCodec::ZLIB, raw, 4096, 65536);
+	REQUIRE(sniffed.error.empty());
+	REQUIRE(sniffed.output == input);
+
+	const auto frames = StreamEncodeAll(BlockCodec::ZSTD, "a") + StreamEncodeAll(BlockCodec::ZSTD, "b");
+	REQUIRE(StreamDecode(BlockCodec::ZSTD, frames, 1, 1).output == "ab");
+
+	const auto snappy = StreamEncode(BlockCodec::SNAPPY, input, 1000);
+	string out(input.size(), '\0');
+	string error;
+	BlockDecompressor decompressor;
+	REQUIRE(decompressor.TryDecompress(BlockCodec::SNAPPY, const_data_ptr_cast(snappy.data()), snappy.size(),
+	                                   data_ptr_cast(&out[0]), out.size(), error));
+	REQUIRE(out == input);
+	REQUIRE_THROWS_AS(BlockStreamDecoder(BlockCodec::SNAPPY), InternalException);
 }
