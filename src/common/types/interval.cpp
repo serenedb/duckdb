@@ -620,6 +620,10 @@ interval_t Interval::GetDifference(timestamp_t timestamp_1, timestamp_t timestam
 	return FromMicro(delta_us);
 }
 
+void Interval::ThrowMonthDayMillisRange() {
+	throw InvalidInputException("a duration is out of range");
+}
+
 interval_t Interval::FromMicro(int64_t delta_us) {
 	interval_t result;
 	result.months = 0;
