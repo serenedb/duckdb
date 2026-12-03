@@ -72,6 +72,7 @@ struct PreparedRowGroup {
 	duckdb_parquet::RowGroup row_group;
 	vector<unique_ptr<ColumnWriterState>> states;
 	PreparedParquetLayout layout;
+	shared_ptr<ArenaAllocator> arena;
 };
 
 struct ParquetBloomFilterEntry {
@@ -211,17 +212,17 @@ public:
 	}
 	std::string_view KeepString(std::string_view value) {
 		lock_guard<mutex> guard(arena_lock);
-		return ArenaString(arena, value);
+		return ArenaString(*arena, value);
 	}
 	template <class T>
 	void Append(ArenaSpan<T> &list, const T &value) {
 		lock_guard<mutex> guard(arena_lock);
-		list.push_back(arena, value);
+		list.push_back(*arena, value);
 	}
 	template <class T>
 	ArenaSpan<T> KeepList(const vector<T> &values) {
 		lock_guard<mutex> guard(arena_lock);
-		auto result = ArenaSpan<T>::Allocate(arena, values.size());
+		auto result = ArenaSpan<T>::Allocate(*arena, values.size());
 		std::copy(values.begin(), values.end(), result.begin());
 		return result;
 	}
@@ -336,7 +337,8 @@ private:
 	vector<duckdb_parquet::KeyValue> key_values;
 	mutex lock;
 	mutex arena_lock;
-	ArenaAllocator arena;
+	shared_ptr<ArenaAllocator> arena;
+	vector<shared_ptr<ArenaAllocator>> flushed_arenas;
 	unique_ptr<BlockCompressorPool> compressors;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;

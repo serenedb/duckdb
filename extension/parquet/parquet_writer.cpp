@@ -490,7 +490,8 @@ ColumnDataCollection &ParquetWriteTransformData::ApplyTransform(ColumnDataCollec
 
 ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWriterOptions &&options_p,
                              const vector<pair<string, string>> &kv_metadata)
-    : context(context), options(std::move(options_p)), arena(BufferAllocator::Get(context)) {
+    : context(context), options(std::move(options_p)),
+      arena(make_shared_ptr<ArenaAllocator>(BufferAllocator::Get(context))) {
 	BlockCodec block_codec;
 	if (TryGetParquetBlockCodec(options.codec, block_codec)) {
 		compressors = make_uniq<BlockCompressorPool>(block_codec, NumericCast<int>(options.compression_level));
@@ -712,6 +713,7 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 		lock_guard<mutex> glock(lock);
 		result.layout = ExportPreparedLayout();
 	}
+	result.arena = arena;
 
 	auto &states = result.states;
 	D_ASSERT(buffer.ColumnCount() == column_writers.size());
@@ -815,6 +817,9 @@ void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
 		auto &states = prepared.states;
 		if (states.empty()) {
 			throw InternalException("Attempting to flush a row group with no rows");
+		}
+		if (prepared.arena != arena) {
+			flushed_arenas.push_back(prepared.arena);
 		}
 		InitializeSchemaFromPreparedRowGroup(prepared);
 		VerifyPreparedRowGroup(prepared);

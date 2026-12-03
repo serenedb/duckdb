@@ -1,0 +1,34 @@
+# name: test/sql/copy/rotation_prepared_batches.test
+# description: an ordered COPY flushes batches prepared for one file into the file that rotation opens after it
+# group: [copy]
+
+require parquet
+
+statement ok
+SET threads=8
+
+statement ok
+CREATE TABLE src AS SELECT i AS some_long_column_name, i::VARCHAR AS other_column_name FROM range(0, 400000) t(i)
+
+statement ok
+COPY (FROM src ORDER BY some_long_column_name) TO '{TEST_DIR}/rotation_parquet_groups' (FORMAT parquet, ROW_GROUP_SIZE 2048, ROW_GROUPS_PER_FILE 1)
+
+query IIII
+SELECT count(*), sum(some_long_column_name), count(DISTINCT other_column_name), count(DISTINCT filename) > 100 FROM read_parquet('{TEST_DIR}/rotation_parquet_groups/*.parquet', filename=true)
+----
+400000	79999800000	400000	true
+
+query II
+SELECT name, count(*) > 100 FROM parquet_schema('{TEST_DIR}/rotation_parquet_groups/*.parquet') GROUP BY name ORDER BY name
+----
+duckdb_schema	true
+other_column_name	true
+some_long_column_name	true
+
+statement ok
+COPY (FROM src ORDER BY some_long_column_name) TO '{TEST_DIR}/rotation_parquet_bytes' (FORMAT parquet, ROW_GROUP_SIZE 2048, FILE_SIZE_BYTES '20kb')
+
+query III
+SELECT count(*), sum(some_long_column_name), count(DISTINCT filename) > 10 FROM read_parquet('{TEST_DIR}/rotation_parquet_bytes/*.parquet', filename=true)
+----
+400000	79999800000	true
