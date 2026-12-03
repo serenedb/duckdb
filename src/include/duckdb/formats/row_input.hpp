@@ -10,6 +10,7 @@
 
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/compressed_file_system.hpp"
+#include "duckdb/common/query_context.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/formats/row_ranges.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
@@ -44,25 +45,30 @@ static constexpr idx_t MAPPED_FILE_MIN_BYTES = idx_t(1) << 21;
 unique_ptr<MemoryMappedFile> MapForReading(ClientContext &context, const string &path, bool on_disk, idx_t size,
                                            idx_t tail);
 
-class WholeFile : public RowBuffer {
+class MemoryRowSource : public RowSource {
 public:
-	static shared_ptr<WholeFile> Read(ClientContext &context, FileHandle &handle);
+	MemoryRowSource(shared_ptr<RowBuffer> buffer, const char *data, idx_t size);
 
-	const char *data = nullptr;
-	idx_t size = 0;
+	idx_t Read(char *data, idx_t count, idx_t offset) const override;
+	optional_idx End() const override {
+		return size;
+	}
+	RowMemory Memory() const override {
+		return {buffer, data};
+	}
 
 private:
-	void ReadStream(ClientContext &context, FileHandle &handle);
-
-	unique_ptr<MemoryMappedFile> mapping;
-	AllocatedData owned;
+	shared_ptr<RowBuffer> buffer;
+	const char *data;
+	idx_t size;
 };
 
 class MappedRowSource : public RowSource {
 public:
-	static shared_ptr<MappedRowSource> Open(ClientContext &context, CSVFileHandle &handle, const string &path);
+	static shared_ptr<MappedRowSource> Open(ClientContext &context, FileHandle &handle, const string &path, idx_t size);
 
-	explicit MappedRowSource(shared_ptr<MemoryMappedFile> mapping, optional_ptr<CSVFileHandle> handle = nullptr);
+	explicit MappedRowSource(shared_ptr<MemoryMappedFile> mapping, QueryContext context = QueryContext(),
+	                         optional_ptr<FileHandle> handle = nullptr);
 
 	idx_t Read(char *data, idx_t count, idx_t offset) const override;
 	optional_idx End() const override {
@@ -80,13 +86,16 @@ private:
 	void Report(idx_t begin, idx_t end) const;
 
 	shared_ptr<MemoryMappedFile> mapping;
-	optional_ptr<CSVFileHandle> handle;
+	QueryContext context;
+	mutable optional_ptr<FileHandle> handle;
 	shared_ptr<RowBuffer> buffer;
 	const char *data;
 	idx_t size;
 	mutable atomic<idx_t> wanted_to {0};
 	mutable atomic<idx_t> reported_to {0};
 };
+
+shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, const string &path);
 
 class PiecedRowSource : public RowSource {
 public:

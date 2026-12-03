@@ -226,7 +226,6 @@ public:
 	CsvRangeEntry LexTransfer(const RowBytes &bytes, idx_t begin, idx_t end, CSVState origin) const;
 	idx_t SyncAt(idx_t position);
 	idx_t SyncIn(RowBytes &bytes, idx_t from, idx_t &want, idx_t position);
-	void SetWholeFile(shared_ptr<RowBuffer> buffer, const char *data);
 	bool WholeFile() const {
 		return whole_data != nullptr;
 	}
