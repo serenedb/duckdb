@@ -36,7 +36,8 @@ public:
 
 	//! A scheduler lets the reads of one fetch of a remote file run at the same time
 	IPCFileStreamReader(FileSystem &fs, unique_ptr<FileHandle> handle, Allocator &allocator,
-	                    optional_ptr<TaskScheduler> scheduler = nullptr, shared_ptr<MappedRowSource> rows = nullptr);
+	                    optional_ptr<TaskScheduler> scheduler = nullptr, shared_ptr<MappedRowSource> rows = nullptr,
+	                    shared_ptr<RowSource> host = nullptr);
 
 	ArrowIpcMessageType ReadNextMessage() override;
 
@@ -124,6 +125,7 @@ private:
 	unique_ptr<RemoteRowSource> remote_rows;
 	unique_ptr<RowSourceCursor> read_ahead;
 	idx_t read_offset = 0;
+	shared_ptr<RowSource> host;
 	//! The claimed blocks in memory, empty until FetchBlocks runs
 	vector<FetchedBlock> fetched_blocks;
 	idx_t fetched_index = 0;
@@ -187,6 +189,7 @@ private:
 	data_ptr_t ReadData(data_ptr_t ptr, idx_t size) override;
 	//! Reads the stream in order, through the read ahead for remote files
 	void SequentialRead(data_ptr_t target, idx_t size);
+	bool ViewHostBody(idx_t body_size);
 	idx_t SequentialOffset();
 	void SequentialSeek(idx_t location);
 	bool DecodeHeader(idx_t message_header_size) override;
