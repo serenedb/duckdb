@@ -2,9 +2,9 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "duckdb/common/error_data.hpp"
-#include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -275,8 +275,7 @@ template <AvroDecode KIND>
 		reinterpret_cast<int64_t *>(data)[row] = ReadLong(pos, end);
 	} else if constexpr (KIND == AvroDecode::TIMESTAMP_MILLIS) {
 		int64_t micros;
-		if (!TryMultiplyOperator::Operation<int64_t, int64_t, int64_t>(ReadLong(pos, end), Interval::MICROS_PER_MSEC,
-		                                                               micros)) {
+		if (!Timestamp::TryFromEpochUnits(ReadLong(pos, end), Interval::MICROS_PER_MSEC, micros)) {
 			ThrowData("a timestamp-millis value is out of range");
 		}
 		reinterpret_cast<int64_t *>(data)[row] = micros;
