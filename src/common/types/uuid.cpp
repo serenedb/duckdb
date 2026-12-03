@@ -222,23 +222,6 @@ hugeint_t UUIDv7::GenerateRandomUUID() {
 	return GenerateRandomUUID(engine);
 }
 
-hugeint_t BaseUUID::FromBlob(const_data_ptr_t input) {
-	// Based on UUIDValueConversion::ReadParquetUUID from parquet extension
-	hugeint_t result;
-	result.lower = 0;
-	uint64_t unsigned_upper = 0;
-	for (idx_t i = 0; i < sizeof(uint64_t); i++) {
-		unsigned_upper <<= 8;
-		unsigned_upper += static_cast<uint64_t>(input[i]);
-	}
-	for (idx_t i = sizeof(uint64_t); i < sizeof(hugeint_t); i++) {
-		result.lower <<= 8;
-		result.lower += static_cast<uint64_t>(input[i]);
-	}
-	result.upper = static_cast<int64_t>(unsigned_upper ^ (uint64_t(1) << 63));
-	return result;
-}
-
 void BaseUUID::ToBlob(hugeint_t input, data_ptr_t output) {
 	// Based on ParquetUUIDOperator::Operation from parquet extension
 	uint64_t high_bytes = static_cast<uint64_t>(input.upper) ^ (uint64_t(1) << 63);

@@ -12,10 +12,9 @@
 #include "duckdb/common/types/arrow_aux_data.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/blob.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 #include "duckdb/function/table/arrow.hpp"
-
-#include "duckdb/common/bswap.hpp"
 
 #include "simdutf.h"
 #include "utf8proc_wrapper.hpp"
@@ -603,22 +602,14 @@ static void UUIDConversion(Vector &vector, const ArrowArray &array, idx_t chunk_
 	               GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset);
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			auto &source = src_ptr[rows[row]];
-			tgt_ptr[row].lower = static_cast<uint64_t>(BSwapIfLE(source.upper));
-			// flip Upper MSD
-			tgt_ptr[row].upper =
-			    static_cast<int64_t>(static_cast<uint64_t>(BSwapIfLE(source.lower)) ^ (static_cast<uint64_t>(1) << 63));
+			tgt_ptr[row] = BaseUUID::FromBlob(const_data_ptr_cast(src_ptr + rows[row]));
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			auto &source = src_ptr[rows[row]];
-			tgt_ptr[row].lower = static_cast<uint64_t>(BSwapIfLE(source.upper));
-			// flip Upper MSD
-			tgt_ptr[row].upper =
-			    static_cast<int64_t>(static_cast<uint64_t>(BSwapIfLE(source.lower)) ^ (static_cast<uint64_t>(1) << 63));
+			tgt_ptr[row] = BaseUUID::FromBlob(const_data_ptr_cast(src_ptr + rows[row]));
 		}
 	}
 }

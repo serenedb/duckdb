@@ -35,7 +35,12 @@ public:
 	static uhugeint_t ToUHugeint(hugeint_t input);
 
 	//! Convert 16-byte binary data to UUID (hugeint_t)
-	static hugeint_t FromBlob(const_data_ptr_t input);
+	static hugeint_t FromBlob(const_data_ptr_t input) {
+		hugeint_t result;
+		result.upper = static_cast<int64_t>(BSwapIfLE(Load<uint64_t>(input)) ^ (uint64_t(1) << 63));
+		result.lower = BSwapIfLE(Load<uint64_t>(input + sizeof(uint64_t)));
+		return result;
+	}
 	//! Convert UUID (hugeint_t) to 16-byte binary data
 	static void ToBlob(hugeint_t input, data_ptr_t output);
 
