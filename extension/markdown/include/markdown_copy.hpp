@@ -73,14 +73,13 @@ struct WriteMarkdownBindData final : public CopyRowsBindData {
 // Markdown Copy Local State
 //===--------------------------------------------------------------------===//
 
-enum class MarkdownCellKind : uint8_t { TEXT, VALUE, RAW_TEXT };
+enum class MarkdownCellKind : uint8_t { TEXT, VALUE };
 
 struct MarkdownTextCell {
 	const UnifiedVectorFormat *data = nullptr;
 	const CsvSpecials *specials = nullptr;
 	const WriteMarkdownBindData *bind_data = nullptr;
 	std::string_view null_text;
-	bool check = true;
 	vector<uint8_t> escaped;
 };
 

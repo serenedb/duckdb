@@ -263,13 +263,7 @@ static MarkdownCellKind CellKind(const LogicalType &type) {
 	if (ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
 		return MarkdownCellKind::VALUE;
 	}
-	switch (type.id()) {
-	case LogicalTypeId::TIME_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return MarkdownCellKind::RAW_TEXT;
-	default:
-		return MarkdownCellKind::TEXT;
-	}
+	return MarkdownCellKind::TEXT;
 }
 
 static void SizeTextCells(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
@@ -286,7 +280,7 @@ static void SizeTextCells(const TextColumn &column, idx_t begin, idx_t count, ui
 			continue;
 		}
 		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
-		const bool escaped = cell.check && cell.specials->In(value);
+		const bool escaped = cell.specials->In(value);
 		cell.escaped[row] = escaped;
 		sizes[row] = NumericCast<uint32_t>(escaped ? EscapedCellSize(value, *cell.bind_data) : value.size());
 	}
@@ -395,7 +389,6 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 			cell.specials = &lstate.cell_specials;
 			cell.bind_data = &bind_data;
 			cell.null_text = lstate.escaped_null;
-			cell.check = kind == MarkdownCellKind::TEXT;
 			TextColumn column;
 			column.size = SizeTextCells;
 			column.write = WriteTextCells;

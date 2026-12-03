@@ -651,17 +651,8 @@ static JSONTexts EncodeTimestampsNS(JSONEncodeContext &ctx, Vector &value_v, idx
 
 static JSONTexts EncodeTimestampsTZ(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
 	const auto &options = ctx.options;
-	if (!options.timestamp_format && value_v.GetType().id() == LogicalTypeId::TIMESTAMP_TZ) {
-		return EncodeValueTexts(ctx, value_v, count, text_arena);
-	}
 	if (!options.timestamp_format) {
-		Vector string_vector(LogicalType::VARCHAR, count);
-		if (options.context) {
-			VectorOperations::Cast(*options.context.get_mutable(), value_v, string_vector, count, true);
-		} else {
-			VectorOperations::DefaultCast(value_v, string_vector, count);
-		}
-		return EncodeStrings(ctx, string_vector, count, text_arena);
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
 	return EncodeFormatted(ctx, value_v, count, text_arena, true, [&](Vector &string_vector) {
 		auto format_expression = value_v.GetType().id() == LogicalTypeId::TIMESTAMP_TZ_NS
@@ -708,7 +699,10 @@ static bool EncodesAsValueText(const JSONEncodeContext &ctx, const LogicalType &
 	case LogicalTypeId::TIMESTAMP_MS:
 		return !ctx.options.timestamp_format;
 	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return !ctx.options.timestamp_format;
+	case LogicalTypeId::TIME_TZ:
+		return true;
 	default:
 		return false;
 	}
@@ -1023,8 +1017,9 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	case LogicalTypeId::BLOB:
 	case LogicalTypeId::LEGACY_AGGREGATE_STATE:
 	case LogicalTypeId::ENUM:
-	case LogicalTypeId::TIME_TZ:
 		return EncodeCastStrings(ctx, value_v, count, text_arena);
+	case LogicalTypeId::TIME_TZ:
+		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	case LogicalTypeId::GEOMETRY:
 		if (ctx.options.geometry_format == JSONGeometryFormat::GEOJSON) {
 			return EncodeGeoJSON(ctx, value_v, count, text_arena);

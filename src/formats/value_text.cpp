@@ -84,6 +84,38 @@ char *WriteUtcSuffix(char *out) {
 
 namespace {
 
+struct NanosInstant {
+	int64_t micros;
+	int64_t nanos;
+};
+
+NanosInstant SplitNanos(int64_t value) {
+	auto micros = value / Interval::NANOS_PER_MICRO;
+	auto nanos = value % Interval::NANOS_PER_MICRO;
+	if (nanos < 0) {
+		micros--;
+		nanos += Interval::NANOS_PER_MICRO;
+	}
+	return {micros, nanos};
+}
+
+TimestampComponents CivilFields(int64_t value, int64_t offset, int64_t units_per_day) {
+	int64_t days = 0;
+	int64_t time = 0;
+	if (units_per_day == CIVIL_NANOS_PER_DAY) {
+		SplitCivilDays<CIVIL_NANOS_PER_DAY>(value, offset, days, time);
+	} else {
+		SplitCivilDays<CIVIL_MICROS_PER_DAY>(value, offset, days, time);
+	}
+	TimestampComponents fields;
+	const auto nanos = units_per_day == CIVIL_NANOS_PER_DAY ? time % Interval::NANOS_PER_MICRO : 0;
+	const auto micros = units_per_day == CIVIL_NANOS_PER_DAY ? time / Interval::NANOS_PER_MICRO : time;
+	Date::Convert(date_t(static_cast<int32_t>(days)), fields.year, fields.month, fields.day);
+	Time::Convert(dtime_t(micros), fields.hour, fields.minute, fields.second, fields.microsecond);
+	fields.nanosecond = static_cast<int16_t>(nanos);
+	return fields;
+}
+
 char *WriteTimestampFields(TimestampComponents fields, char *out) {
 	idx_t year_length;
 	bool add_bc;
@@ -98,6 +130,11 @@ char *WriteTimestampFields(TimestampComponents fields, char *out) {
 }
 
 } // namespace
+
+char *WriteTimeTz(dtime_tz_t value, char *out) {
+	out += TimeToStringCast::Write(value.time(), out);
+	return WritePostgresUtcOffset(value.offset(), out);
+}
 
 char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out) {
 	const timestamp_t timestamp(instant.value);
@@ -144,16 +181,53 @@ char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone
 	if (TryAddOperator::Operation(instant.value, offset, local)) {
 		out += TimestampToStringCast::Write(timestamp_t(local), out);
 	} else {
-		int64_t days = 0;
-		int64_t time = 0;
-		SplitCivilDays<CIVIL_MICROS_PER_DAY>(instant.value, offset, days, time);
-		TimestampComponents fields;
-		Date::Convert(date_t(static_cast<int32_t>(days)), fields.year, fields.month, fields.day);
-		Time::Convert(dtime_t(time), fields.hour, fields.minute, fields.second, fields.microsecond);
-		fields.nanosecond = 0;
-		out = WriteTimestampFields(fields, out);
+		out = WriteTimestampFields(CivilFields(instant.value, offset, CIVIL_MICROS_PER_DAY), out);
 	}
 	const auto minutes = offset / Interval::MICROS_PER_MSEC / Interval::MSECS_PER_SEC / Interval::SECS_PER_MINUTE;
+	return out + Time::WriteUTCOffset(static_cast<int>(minutes / Interval::MINS_PER_HOUR),
+	                                  static_cast<int>(minutes % Interval::MINS_PER_HOUR), out);
+}
+
+namespace {
+
+int32_t NanosZoneFields(timestamp_tz_ns_t instant, const TimestampTzZone &zone, TimestampComponents &fields) {
+	const auto split = SplitNanos(instant.value);
+	if (!zone.Gregorian()) {
+		const auto offset_secs = zone.LocalFields(timestamp_tz_t(split.micros), fields);
+		fields.nanosecond = static_cast<int16_t>(split.nanos);
+		return offset_secs;
+	}
+	const auto offset = zone.Offset(split.micros);
+	fields = CivilFields(instant.value, offset * Interval::NANOS_PER_MICRO, CIVIL_NANOS_PER_DAY);
+	return static_cast<int32_t>(offset / Interval::MICROS_PER_SEC);
+}
+
+} // namespace
+
+char *WritePostgresTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out) {
+	const timestamp_ns_t timestamp(instant.value);
+	if (!timestamp.IsFinite()) {
+		return out + TimestampToStringCast::Write(timestamp, out);
+	}
+	if (!zone) {
+		return WriteUtcSuffix(out + TimestampToStringCast::Write(timestamp, out));
+	}
+	TimestampComponents fields;
+	const auto offset_secs = NanosZoneFields(instant, *zone, fields);
+	return WritePostgresUtcOffset(offset_secs, WriteTimestampFields(fields, out));
+}
+
+char *WriteDuckDBTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out) {
+	const timestamp_ns_t timestamp(instant.value);
+	if (!timestamp.IsFinite()) {
+		return out + TimestampToStringCast::Write(timestamp, out);
+	}
+	if (!zone) {
+		return WriteUtcSuffix(out + TimestampToStringCast::Write(timestamp, out));
+	}
+	TimestampComponents fields;
+	const auto minutes = NanosZoneFields(instant, *zone, fields) / Interval::SECS_PER_MINUTE;
+	out = WriteTimestampFields(fields, out);
 	return out + Time::WriteUTCOffset(static_cast<int>(minutes / Interval::MINS_PER_HOUR),
 	                                  static_cast<int>(minutes % Interval::MINS_PER_HOUR), out);
 }
@@ -381,6 +455,15 @@ struct TimeText : Unprepared<T> {
 	}
 };
 
+struct TimeTzText : Unprepared<dtime_tz_t> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = TIME_TZ_TEXT_MAX;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
+		fn([](char *out, dtime_tz_t value) { return WriteTimeTz(value, out); });
+	}
+};
+
 template <class FORM, class T>
 struct TimestampText : Unprepared<T> {
 	static constexpr bool EXACT = false;
@@ -404,14 +487,14 @@ struct TimestampText : Unprepared<T> {
 	}
 };
 
-template <class FORM>
-struct TimestampTzText : Unprepared<timestamp_tz_t> {
+template <class FORM, class T>
+struct TimestampTzText : Unprepared<T> {
 	static constexpr bool EXACT = false;
 	static constexpr idx_t MAX_BYTES = TIMESTAMP_TZ_TEXT_MAX;
 	template <class FN>
 	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
 		const auto zone = state.framing.zone;
-		fn([zone](char *out, timestamp_tz_t value) {
+		fn([zone](char *out, T value) {
 			if constexpr (IS_POSTGRES<FORM>) {
 				return WritePostgresTimestampTz(value, zone, out);
 			} else {
@@ -625,6 +708,8 @@ struct ValueBinder {
 			return BindForm<FORM, TimeText<dtime_t>>();
 		case LogicalTypeId::TIME_NS:
 			return BindForm<FORM, TimeText<dtime_ns_t>>();
+		case LogicalTypeId::TIME_TZ:
+			return BindForm<FORM, TimeTzText>();
 		case LogicalTypeId::TIMESTAMP:
 			return BindForm<FORM, TimestampText<FORM, timestamp_t>>();
 		case LogicalTypeId::TIMESTAMP_NS:
@@ -632,7 +717,9 @@ struct ValueBinder {
 		case LogicalTypeId::TIMESTAMP_SEC:
 			return BindForm<FORM, TimestampText<FORM, timestamp_sec_t>>();
 		case LogicalTypeId::TIMESTAMP_TZ:
-			return BindForm<FORM, TimestampTzText<FORM>>();
+			return BindForm<FORM, TimestampTzText<FORM, timestamp_tz_t>>();
+		case LogicalTypeId::TIMESTAMP_TZ_NS:
+			return BindForm<FORM, TimestampTzText<FORM, timestamp_tz_ns_t>>();
 		case LogicalTypeId::TIMESTAMP_MS:
 			return BindForm<FORM, TimestampText<FORM, timestamp_ms_t>>();
 		case LogicalTypeId::INTERVAL:
@@ -673,11 +760,13 @@ bool ValueTextColumn::Supports(const LogicalType &type) {
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIME_TZ:
 	case LogicalTypeId::INTERVAL:
 	case LogicalTypeId::UUID:
 		return true;
 	case LogicalTypeId::TIME_NS:
 	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return !IS_POSTGRES<FORM>;
 	default:
 		return false;
@@ -716,7 +805,10 @@ std::string_view ValueTextColumn::Alphabet(const LogicalType &type) {
 	case LogicalTypeId::TIMESTAMP_MS:
 		return "-:. 0123456789infty(BC)";
 	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		return "-+:. 0123456789infty(BC)";
+	case LogicalTypeId::TIME_TZ:
+		return "-+:.0123456789";
 	case LogicalTypeId::INTERVAL:
 		return "-+:. 0123456789yearsmonthdy";
 	case LogicalTypeId::UUID:

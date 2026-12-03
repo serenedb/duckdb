@@ -74,9 +74,13 @@ struct ValueTextState {
 char *WritePostgresDate(date_t date, char *out);
 char *WritePostgresTimestamp(timestamp_t timestamp, char *out);
 constexpr idx_t TIMESTAMP_TZ_TEXT_MAX = 64;
+constexpr idx_t TIME_TZ_TEXT_MAX = 32;
 char *WritePostgresUtcOffset(int32_t offset_secs, char *out);
+char *WriteTimeTz(dtime_tz_t value, char *out);
 char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out);
 char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out);
+char *WritePostgresTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out);
+char *WriteDuckDBTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out);
 
 class ValueTextColumn {
 public:
