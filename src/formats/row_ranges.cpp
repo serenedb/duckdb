@@ -1944,8 +1944,10 @@ idx_t RowRangeReader::KeepFrom() const {
 		return window.bytes->offset;
 	}
 	idx_t keep = cursor.pos;
-	if (extract && !probe_only && fields.row_count > held_rows) {
-		keep = MinValue<idx_t>(keep, cursor.anchor + fields.rows[held_rows]);
+	if (extract && !probe_only) {
+		if (fields.row_count > held_rows) {
+			keep = MinValue<idx_t>(keep, cursor.anchor + fields.rows[held_rows]);
+		}
 		const idx_t begin = RowBegin(held_rows);
 		if (begin != DConstants::INVALID_INDEX) {
 			keep = MinValue(keep, begin);
