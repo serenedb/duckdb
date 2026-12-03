@@ -765,13 +765,48 @@ template <class ARCH>
 	return out;
 }
 
-#if defined(__x86_64__)
-DUCKDB_IFMA_TARGET static char *WriteTableRowsIfma(char *out, const WriteMarkdownLocalState &lstate,
-                                                   const vector<UnifiedVectorFormat> &columns, idx_t count,
-                                                   const WriteMarkdownBindData &bind_data) {
-	return WriteTableRows<NumberText::Ifma>(out, lstate, columns, count, bind_data);
+template <class T>
+static void ChooseColumnIntegers(NumberText::IntegerChoice &choice, const UnifiedVectorFormat &column, idx_t count) {
+	const auto values = UnifiedVectorFormat::GetData<T>(column);
+	choice.Merge(NumberText::ChooseIntegers<T>(count, [&](idx_t i) { return values[column.sel->get_index(i)]; }));
 }
-#endif
+
+static NumberText::IntegerChoice ChooseRowIntegers(const WriteMarkdownLocalState &lstate,
+                                                   const vector<UnifiedVectorFormat> &columns, idx_t count) {
+	NumberText::IntegerChoice choice {false, true};
+	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
+		const auto &column = columns[col_idx];
+		switch (lstate.cell_columns[col_idx].format) {
+		case MarkdownCellFormat::INT8:
+			ChooseColumnIntegers<int8_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::INT16:
+			ChooseColumnIntegers<int16_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::INT32:
+			ChooseColumnIntegers<int32_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::INT64:
+			ChooseColumnIntegers<int64_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::UINT8:
+			ChooseColumnIntegers<uint8_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::UINT16:
+			ChooseColumnIntegers<uint16_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::UINT32:
+			ChooseColumnIntegers<uint32_t>(choice, column, count);
+			break;
+		case MarkdownCellFormat::UINT64:
+			ChooseColumnIntegers<uint64_t>(choice, column, count);
+			break;
+		default:
+			break;
+		}
+	}
+	return choice;
+}
 
 void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, const vector<UnifiedVectorFormat> &columns,
                                            idx_t count, const WriteMarkdownBindData &bind_data) {
@@ -790,15 +825,14 @@ void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, cons
 			bound += column.validity.RowIsValid(idx) ? values[idx].GetSize() * growth : lstate.escaped_null.size();
 		}
 	}
+	const auto choice = ChooseRowIntegers(lstate, columns, count);
 	const auto old_size = lstate.buffer.size();
 	lstate.buffer.resize_and_overwrite(old_size + bound, [&](char *data, size_t) {
-#if defined(__x86_64__)
-		if (NumberText::HasIfma()) {
-			return static_cast<size_t>(WriteTableRowsIfma(data + old_size, lstate, columns, count, bind_data) - data);
-		}
-#endif
-		return static_cast<size_t>(
-		    WriteTableRows<NumberText::Portable>(data + old_size, lstate, columns, count, bind_data) - data);
+		return NumberText::WithIntegers<int64_t>(
+		    choice, [&](auto arch) __attribute__((always_inline)) {
+			    return static_cast<size_t>(
+			        WriteTableRows<decltype(arch)>(data + old_size, lstate, columns, count, bind_data) - data);
+		    });
 	});
 }
 

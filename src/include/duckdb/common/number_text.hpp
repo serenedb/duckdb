@@ -14,10 +14,20 @@
 
 #include <bit>
 #include <cstring>
+#include <type_traits>
 
 #if defined(__x86_64__)
 #include <immintrin.h>
 #define DUCKDB_IFMA_TARGET __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq,avx512ifma")))
+#endif
+
+#if defined(__clang__) && defined(__AVX2__)
+#define DUCKDB_NUMBER_TEXT_SIMD 1
+#elif defined(__clang__) && defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define DUCKDB_NUMBER_TEXT_SIMD 1
+#else
+#define DUCKDB_NUMBER_TEXT_SIMD 0
 #endif
 
 namespace duckdb {
@@ -60,6 +70,7 @@ namespace number_text_ifma {
 using number_text_digits::DigitCount;
 
 static constexpr uint64_t FRACTION_ONE = uint64_t(1) << 52;
+static constexpr uint64_t BELOW_17_DIGITS = 10000000000000000;
 
 DUCKDB_IFMA_TARGET inline __m512i EightDigits(uint64_t value) {
 	const __m512i scale = _mm512_setr_epi64(FRACTION_ONE / 100000000, FRACTION_ONE / 10000000, FRACTION_ONE / 1000000,
@@ -81,6 +92,18 @@ DUCKDB_IFMA_TARGET inline char *StoreUpToEight(char *out, uint64_t value) {
 	return out + count;
 }
 
+DUCKDB_IFMA_TARGET inline char *StoreUpToSixteen(char *out, uint64_t value) {
+	const uint32_t count = DigitCount(value);
+	_mm_mask_storeu_epi8(out + count - 16, static_cast<__mmask16>(0xFFFF0000u >> count), SixteenDigits(value));
+	return out + count;
+}
+
+DUCKDB_IFMA_TARGET inline char *StoreAboveSixteen(char *out, uint64_t value) {
+	out = StoreUpToEight(out, value / BELOW_17_DIGITS);
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(out), SixteenDigits(value % BELOW_17_DIGITS));
+	return out + 16;
+}
+
 } // namespace number_text_ifma
 #endif
 
@@ -89,8 +112,233 @@ struct ShortestDecimal {
 	int32_t exponent;
 };
 
+#if DUCKDB_NUMBER_TEXT_SIMD
+namespace number_text_simd {
+
+// The fraction kernel (two 64x64->128 products give the digit grid, then 32-bit fractions times 1e4) follows zmij by
+// Victor Zverovich (MIT).
+
+typedef uint64_t u64x2 __attribute__((vector_size(16)));
+typedef uint32_t u32x4 __attribute__((vector_size(16)));
+typedef uint16_t u16x8 __attribute__((vector_size(16)));
+typedef uint8_t u8x16 __attribute__((vector_size(16)));
+
+static constexpr uint64_t MUL_1E8 = 0xabcc77118461cefdull;
+static constexpr uint64_t MUL_1E8_57 = 1441151881ull;
+static constexpr uint64_t BELOW_17_DIGITS = 10000000000000000ull;
+
+inline uint32_t Bcd4(uint32_t n) {
+	const uint32_t div100 = (n * 10486) >> 20;
+	const uint32_t hundreds = ((n - 100 * div100) << 16) + div100;
+	const uint32_t tens = ((hundreds * 103) >> 10) & ((0xFu << 16) | 0xFu);
+	return tens + ((hundreds - 10 * tens) << 8);
+}
+
+inline uint32_t TopLength(uint32_t top) {
+	return static_cast<uint32_t>(
+	    std::popcount((uint64_t(top) * 0x0001000100010001ull + 0x7FFF7C187F9C7FF6ull) & 0x8000800080008000ull));
+}
+
+inline char *WriteBelow1e4(uint32_t n, char *out) {
+	if (n < 100) {
+		if (n < 10) {
+			*out = static_cast<char>('0' + n);
+			return out + 1;
+		}
+		const uint32_t t = (n * 103) >> 10;
+		const auto two = static_cast<uint16_t>(0x3030 + t + ((n - 10 * t) << 8));
+		memcpy(out, &two, 2);
+		return out + 2;
+	}
+	uint32_t b = Bcd4(n) + 0x30303030u;
+	if (n < 1000) {
+		b >>= 8;
+		memcpy(out, &b, 4);
+		return out + 3;
+	}
+	memcpy(out, &b, 4);
+	return out + 4;
+}
+
+struct Grid {
+	uint32_t head;
+	uint32_t top;
+	uint64_t fa;
+	uint64_t fb;
+};
+
+inline Grid Below1e16(uint64_t v) {
+	const unsigned __int128 p1 = static_cast<unsigned __int128>(v) * MUL_1E8;
+	const auto q = static_cast<uint32_t>(static_cast<uint64_t>(p1 >> 90));
+	return {q, 0, ((uint64_t(q) * MUL_1E8_57) >> 25) + 1, static_cast<uint64_t>(p1 >> 58) + 1};
+}
+
+inline Grid Full(uint64_t v) {
+	const unsigned __int128 p1 = static_cast<unsigned __int128>(v) * MUL_1E8;
+	const auto q = static_cast<uint64_t>(p1 >> 90);
+	const unsigned __int128 p2 = static_cast<unsigned __int128>(q) * MUL_1E8;
+	return {static_cast<uint32_t>(q), static_cast<uint32_t>(static_cast<uint64_t>(p2 >> 90)),
+	        static_cast<uint64_t>(p2 >> 58) + 1, static_cast<uint64_t>(p1 >> 58) + 1};
+}
+
+inline u32x4 Groups(uint64_t fa, uint64_t fb) {
+	const u64x2 low = {0xFFFFFFFFull, 0xFFFFFFFFull};
+	const u64x2 s1 = (u64x2 {fa, fb} & low) * 10000;
+	const u64x2 s2 = (s1 & low) * 10000;
+	return __builtin_shufflevector((u32x4)s1, (u32x4)s2, 1, 5, 3, 7);
+}
+
+inline u8x16 Ascii(u32x4 groups) {
+	const u32x4 hundreds = (groups * 5243) >> 19;
+	const u16x8 pairs = (u16x8)((groups << 16) + hundreds * uint32_t(1 - 100 * 65536));
+	const u16x8 tens = (pairs * 103) >> 10;
+	return (u8x16)((pairs << 8) + tens * uint16_t(1 - 2560) + uint16_t(0x3030));
+}
+
+inline u8x16 Digits16(uint64_t fa, uint64_t fb) {
+	return Ascii(Groups(fa, fb));
+}
+
+template <int L>
+inline char *Put(u8x16 a, char *out) {
+	constexpr int S = 16 - L;
+	const u8x16 r =
+	    __builtin_shufflevector(a, a, (S + 0) & 15, (S + 1) & 15, (S + 2) & 15, (S + 3) & 15, (S + 4) & 15,
+	                            (S + 5) & 15, (S + 6) & 15, (S + 7) & 15, (S + 8) & 15, (S + 9) & 15, (S + 10) & 15,
+	                            (S + 11) & 15, (S + 12) & 15, (S + 13) & 15, (S + 14) & 15, (S + 15) & 15);
+	memcpy(out, &r, 16);
+	return out + L;
+}
+
+#if defined(__AVX2__)
+inline uint32_t LengthMinusOne(uint32_t n) {
+	const __m256i m = _mm256_cmpgt_epi32(_mm256_set1_epi32(static_cast<int>(n)),
+	                                     _mm256_setr_epi32(9, 99, 999, 9999, 99999, 999999, 9999999, 0x7FFFFFFF));
+	return static_cast<uint32_t>(std::popcount(static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(m)))));
+}
+
+inline void StoreShifted(char *out, u8x16 a, uint32_t lz) {
+	const __m128i index = _mm_add_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+	                                   _mm_set1_epi8(static_cast<char>(lz)));
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(out), _mm_shuffle_epi8(__m128i(a), index));
+}
+
+inline char *Above1e16(uint64_t v, char *out) {
+	const Grid g = Full(v);
+	const u32x4 low = Groups(g.fa, g.fb);
+	const __m256i y =
+	    _mm256_inserti128_si256(_mm256_castsi128_si256(__m128i(low)), _mm_cvtsi32_si128(static_cast<int>(g.top)), 1);
+	const __m256i h = _mm256_srli_epi16(_mm256_mulhi_epu16(y, _mm256_set1_epi16(5243)), 3);
+	const __m256i w =
+	    _mm256_add_epi32(_mm256_slli_epi32(y, 16), _mm256_mullo_epi32(h, _mm256_set1_epi32(1 - 100 * 65536)));
+	const __m256i t = _mm256_mulhi_epu16(w, _mm256_set1_epi16(6554));
+	const __m256i d = _mm256_add_epi16(_mm256_add_epi16(_mm256_slli_epi16(w, 8), _mm256_set1_epi8('0')),
+	                                   _mm256_mullo_epi16(t, _mm256_set1_epi16(1 - 2560)));
+	const uint32_t length = TopLength(g.top);
+	uint64_t top = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm256_extracti128_si256(d, 1)));
+	top >>= 32 - 8 * length;
+	memcpy(out, &top, 4);
+	_mm_storeu_si128(reinterpret_cast<__m128i *>(out + length), _mm256_castsi256_si128(d));
+	return out + length + 16;
+}
+#else
+inline uint32_t LengthMinusOne(uint32_t n) {
+	const u32x4 a = {9, 99, 999, 9999};
+	const u32x4 b = {99999, 999999, 9999999, 0xFFFFFFFFu};
+	const u32x4 x = {n, n, n, n};
+	return 0u - vaddvq_u32(uint32x4_t((x > a) + (x > b)));
+}
+
+inline void StoreShifted(char *out, u8x16 a, uint32_t lz) {
+	const u8x16 iota = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+	vst1q_u8(reinterpret_cast<uint8_t *>(out), vqtbl1q_u8(uint8x16_t(a), uint8x16_t(iota + uint8_t(lz))));
+}
+
+inline char *Above1e16(uint64_t v, char *out) {
+	const Grid g = Full(v);
+	const u8x16 d = Digits16(g.fa, g.fb);
+	const uint32_t length = TopLength(g.top);
+	uint64_t top = Bcd4(g.top) + 0x30303030u;
+	top >>= 32 - 8 * length;
+	memcpy(out, &top, 4);
+	memcpy(out + length, &d, 16);
+	return out + length + 16;
+}
+#endif
+
+inline char *MixedBelow1e16(uint64_t v, char *out) {
+	const Grid g = Below1e16(v);
+	const uint32_t lz = (g.head ? 7 : 15) - LengthMinusOne(g.head ? g.head : static_cast<uint32_t>(v));
+	StoreShifted(out, Digits16(g.fa, g.fb), lz);
+	return out + 16 - lz;
+}
+
+inline char *TreeBelow1e16(uint64_t v, char *out) {
+	const Grid g = Below1e16(v);
+	const u8x16 a = Digits16(g.fa, g.fb);
+	if (v < 100000000) {
+		if (v < 1000000) {
+			return v < 100000 ? Put<5>(a, out) : Put<6>(a, out);
+		}
+		return v < 10000000 ? Put<7>(a, out) : Put<8>(a, out);
+	}
+	if (v < 1000000000000ull) {
+		if (v < 10000000000ull) {
+			return v < 1000000000ull ? Put<9>(a, out) : Put<10>(a, out);
+		}
+		return v < 100000000000ull ? Put<11>(a, out) : Put<12>(a, out);
+	}
+	if (v < 100000000000000ull) {
+		return v < 10000000000000ull ? Put<13>(a, out) : Put<14>(a, out);
+	}
+	return v < 1000000000000000ull ? Put<15>(a, out) : Put<16>(a, out);
+}
+
+inline void CopyShort(char *out, uint32_t text, uint32_t length) {
+	if (length >= 2) {
+		const auto head = static_cast<uint16_t>(text);
+		const auto tail = static_cast<uint16_t>(text >> (8 * (length - 2)));
+		memcpy(out, &head, 2);
+		memcpy(out + length - 2, &tail, 2);
+		return;
+	}
+	*out = static_cast<char>(text);
+}
+
+inline char *WriteExact(uint64_t value, uint32_t digits, char *out) {
+	char *end = out + digits;
+	if (value < 10000) {
+		CopyShort(out, (Bcd4(static_cast<uint32_t>(value)) + 0x30303030u) >> (8 * (4 - digits)), digits);
+		return end;
+	}
+	if (value < BELOW_17_DIGITS) {
+		const Grid g = Below1e16(value);
+		const u8x16 text = Digits16(g.fa, g.fb);
+		char block[16];
+		memcpy(block, &text, 16);
+		if (digits >= 8) {
+			memcpy(out, block + 16 - digits, 8);
+			memcpy(end - 8, block + 8, 8);
+		} else {
+			memcpy(out, block + 16 - digits, 4);
+			memcpy(end - 4, block + 12, 4);
+		}
+		return end;
+	}
+	const Grid g = Full(value);
+	const u8x16 text = Digits16(g.fa, g.fb);
+	const uint32_t top_length = digits - 16;
+	CopyShort(out, (Bcd4(g.top) + 0x30303030u) >> (8 * (4 - top_length)), top_length);
+	memcpy(out + top_length, &text, 16);
+	return end;
+}
+
+} // namespace number_text_simd
+#endif
+
 struct NumberText {
 	static constexpr idx_t SLACK = 64;
+	static constexpr idx_t SHAPE_SAMPLE = 64;
 	static constexpr char TWO_DIGITS[] =
 	    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
 	    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
@@ -106,7 +354,17 @@ struct NumberText {
 		return number_text_digits::DigitCount(value);
 	}
 
+	template <class T>
+	static inline uint64_t Magnitude(T value) {
+		if constexpr (std::is_signed<T>::value) {
+			return value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+		} else {
+			return static_cast<uint64_t>(value);
+		}
+	}
+
 	struct Portable {
+		static constexpr bool NON_NEGATIVE = false;
 		static char *WriteUnsigned(uint64_t value, char *out);
 		static inline char *WriteUnsignedExact(uint64_t value, uint32_t digits, char *out) {
 			char *end = out + digits;
@@ -133,30 +391,70 @@ struct NumberText {
 		}
 	};
 
+#if DUCKDB_NUMBER_TEXT_SIMD
+	struct Tree {
+		static constexpr bool NON_NEGATIVE = false;
+		static inline char *WriteUnsigned(uint64_t value, char *out) {
+			using namespace number_text_simd;
+			if (value < 10000) {
+				return WriteBelow1e4(static_cast<uint32_t>(value), out);
+			}
+			if (value < BELOW_17_DIGITS) {
+				return TreeBelow1e16(value, out);
+			}
+			return Above1e16(value, out);
+		}
+		static inline char *WriteSigned(int64_t value, char *out) {
+			*out = '-';
+			out += value < 0;
+			return WriteUnsigned(Magnitude(value), out);
+		}
+		static inline char *WriteUnsignedExact(uint64_t value, uint32_t digits, char *out) {
+			return number_text_simd::WriteExact(value, digits, out);
+		}
+	};
+
+	struct Mixed {
+		static constexpr bool NON_NEGATIVE = false;
+		static inline char *WriteUnsigned(uint64_t value, char *out) {
+			using namespace number_text_simd;
+			if (value < BELOW_17_DIGITS) {
+				return MixedBelow1e16(value, out);
+			}
+			return Above1e16(value, out);
+		}
+		static inline char *WriteSigned(int64_t value, char *out) {
+			*out = '-';
+			out += value < 0;
+			return WriteUnsigned(Magnitude(value), out);
+		}
+		static inline char *WriteUnsignedExact(uint64_t value, uint32_t digits, char *out) {
+			return number_text_simd::WriteExact(value, digits, out);
+		}
+	};
+
+	using Default = Tree;
+#else
+	using Default = Portable;
+#endif
+
 #if defined(__x86_64__)
 	struct Ifma {
+		static constexpr bool NON_NEGATIVE = false;
 		DUCKDB_IFMA_TARGET static inline char *WriteUnsigned(uint64_t value, char *out) {
 			using namespace number_text_ifma;
 			if (value < 100000000) {
 				return StoreUpToEight(out, value);
 			}
-			if (value < 10000000000000000) {
-				const uint32_t count = DigitCount(value);
-				_mm_mask_storeu_epi8(out + count - 16, static_cast<__mmask16>(0xFFFF0000u >> count),
-				                     SixteenDigits(value));
-				return out + count;
+			if (value < BELOW_17_DIGITS) {
+				return StoreUpToSixteen(out, value);
 			}
-			out = StoreUpToEight(out, value / 10000000000000000);
-			_mm_storeu_si128(reinterpret_cast<__m128i *>(out), SixteenDigits(value % 10000000000000000));
-			return out + 16;
+			return StoreAboveSixteen(out, value);
 		}
-
 		DUCKDB_IFMA_TARGET static inline char *WriteSigned(int64_t value, char *out) {
-			if (value < 0) {
-				*out++ = '-';
-				return WriteUnsigned(0 - static_cast<uint64_t>(value), out);
-			}
-			return WriteUnsigned(static_cast<uint64_t>(value), out);
+			*out = '-';
+			out += value < 0;
+			return WriteUnsigned(Magnitude(value), out);
 		}
 		DUCKDB_IFMA_TARGET static inline char *WriteUnsignedExact(uint64_t value, uint32_t, char *out) {
 			return WriteUnsigned(value, out);
@@ -164,7 +462,77 @@ struct NumberText {
 		static char *WriteUnsignedOutOfLine(uint64_t value, char *out);
 		static char *WriteSignedOutOfLine(int64_t value, char *out);
 	};
+
+	struct IfmaMixed {
+		static constexpr bool NON_NEGATIVE = false;
+		DUCKDB_IFMA_TARGET static inline char *WriteUnsigned(uint64_t value, char *out) {
+			using namespace number_text_ifma;
+			if (value < BELOW_17_DIGITS) {
+				return StoreUpToSixteen(out, value);
+			}
+			return StoreAboveSixteen(out, value);
+		}
+		DUCKDB_IFMA_TARGET static inline char *WriteSigned(int64_t value, char *out) {
+			*out = '-';
+			out += value < 0;
+			return WriteUnsigned(Magnitude(value), out);
+		}
+		DUCKDB_IFMA_TARGET static inline char *WriteUnsignedExact(uint64_t value, uint32_t, char *out) {
+			return WriteUnsigned(value, out);
+		}
+	};
 #endif
+
+	template <class ARCH>
+	struct NonNegative : ARCH {
+		static constexpr bool NON_NEGATIVE = true;
+		[[gnu::always_inline]] static inline char *WriteSigned(int64_t value, char *out) {
+			return ARCH::WriteUnsigned(static_cast<uint64_t>(value), out);
+		}
+	};
+
+	struct IntegerChoice {
+		bool mixed;
+		bool non_negative;
+
+		void Merge(const IntegerChoice &other) {
+			mixed = mixed || other.mixed;
+			non_negative = non_negative && other.non_negative;
+		}
+	};
+
+	template <class T, class VALUE>
+	static IntegerChoice ChooseIntegers(idx_t count, VALUE &&value) {
+		IntegerChoice choice {false, true};
+		if constexpr (std::is_signed<T>::value) {
+			for (idx_t i = 0; i < count; i++) {
+				if (static_cast<T>(value(i)) < 0) {
+					choice.non_negative = false;
+					break;
+				}
+			}
+		}
+		const idx_t sample = MinValue<idx_t>(count, SHAPE_SAMPLE);
+		idx_t changes = 0;
+		uint32_t previous = 0;
+		for (idx_t i = 0; i < sample; i++) {
+			const uint32_t digits = Digits(Magnitude(static_cast<T>(value(i))));
+			changes += i > 0 && digits != previous;
+			previous = digits;
+		}
+		choice.mixed = changes * 16 > sample;
+		return choice;
+	}
+
+	template <class T, class FN>
+	static auto WithIntegers(const IntegerChoice &choice, FN &&fn) {
+		if constexpr (std::is_signed<T>::value) {
+			if (choice.non_negative) {
+				return WithWriter<true>(choice.mixed, fn);
+			}
+		}
+		return WithWriter<false>(choice.mixed, fn);
+	}
 
 	static char *WriteUnsigned(uint64_t value, char *out);
 	static char *WriteSigned(int64_t value, char *out);
@@ -176,6 +544,31 @@ struct NumberText {
 
 	template <class FORM, class T>
 	static char *WriteFloat(T value, char *out);
+
+private:
+	template <bool NON_NEGATIVE, class ARCH>
+	using Policy = typename std::conditional<NON_NEGATIVE, NonNegative<ARCH>, ARCH>::type;
+
+#if defined(__x86_64__)
+	template <class ARCH, class FN>
+	DUCKDB_IFMA_TARGET static auto CallIfma(FN &fn) {
+		return fn(ARCH {});
+	}
+#endif
+
+	template <bool NON_NEGATIVE, class FN>
+	static auto WithWriter(bool mixed, FN &fn) {
+#if defined(__x86_64__)
+		if (HasIfma()) {
+			return mixed ? CallIfma<Policy<NON_NEGATIVE, IfmaMixed>>(fn) : CallIfma<Policy<NON_NEGATIVE, Ifma>>(fn);
+		}
+#endif
+#if DUCKDB_NUMBER_TEXT_SIMD
+		return mixed ? fn(Policy<NON_NEGATIVE, Mixed> {}) : fn(Policy<NON_NEGATIVE, Tree> {});
+#else
+		return fn(Policy<NON_NEGATIVE, Portable> {});
+#endif
+	}
 };
 
 template <>
