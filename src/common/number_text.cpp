@@ -49,23 +49,43 @@ char *NumberText::WriteSigned(int64_t value, char *out) {
 	return Default::WriteSigned(value, out);
 }
 
+#if DUCKDB_NUMBER_TEXT_SIMD
+using WideWriter = NumberText::Mixed;
+#else
+using WideWriter = NumberText::Portable;
+#endif
+
+#if defined(__x86_64__)
+DUCKDB_IFMA_TARGET static char *WriteUnsignedIfma(NumberText::Wide value, char *out) {
+	return NumberText::WriteUnsignedWith<NumberText::IfmaMixed>(value, out);
+}
+
+DUCKDB_IFMA_TARGET static char *WriteSignedIfma(hugeint_t value, char *out) {
+	return NumberText::WriteSignedWith<NumberText::IfmaMixed>(value, out);
+}
+#endif
+
 char *NumberText::WriteUnsigned(uhugeint_t value, char *out) {
-	return absl::numbers_internal::FastIntToBuffer(absl::MakeUint128(value.upper, value.lower), out);
+#if defined(__x86_64__)
+	if (HAS_IFMA) {
+		return WriteUnsignedIfma({value.upper, value.lower}, out);
+	}
+#endif
+	return WriteUnsignedWith<WideWriter>({value.upper, value.lower}, out);
 }
 
 char *NumberText::WriteSigned(hugeint_t value, char *out) {
-	return absl::numbers_internal::FastIntToBuffer(absl::MakeInt128(value.upper, value.lower), out);
+#if defined(__x86_64__)
+	if (HAS_IFMA) {
+		return WriteSignedIfma(value, out);
+	}
+#endif
+	return WriteSignedWith<WideWriter>(value, out);
 }
 
 template <class T>
 char *NumberText::WriteDecimal(T value, uint8_t width, uint8_t scale, char *out) {
-	if constexpr (std::is_same<T, hugeint_t>::value) {
-		const auto length = DecimalToString::DecimalLength<T>(value, width, scale);
-		DecimalToString::FormatDecimal<T>(value, width, scale, out, NumericCast<idx_t>(length));
-		return out + length;
-	} else {
-		return WriteDecimalWith<Default>(value, scale, out);
-	}
+	return WriteDecimalWith<Default>(value, scale, out);
 }
 
 template char *NumberText::WriteDecimal<int16_t>(int16_t value, uint8_t width, uint8_t scale, char *out);

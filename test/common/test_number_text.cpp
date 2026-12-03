@@ -67,16 +67,25 @@ void CheckIntegers() {
 	}
 }
 
-std::string ExpectedDecimal(int64_t value, uint8_t scale) {
-	const uint64_t magnitude = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
-	std::string digits = Expected(magnitude);
+std::string ExpectedWide(unsigned __int128 value) {
+	std::string text;
+	do {
+		text.insert(text.begin(), static_cast<char>('0' + static_cast<int>(value % 10)));
+		value /= 10;
+	} while (value != 0);
+	return text;
+}
+
+std::string ExpectedDecimal(__int128 value, int scale) {
+	const bool negative = value < 0;
+	std::string digits = ExpectedWide(negative ? 0 - static_cast<unsigned __int128>(value) : value);
 	if (scale > 0) {
-		if (digits.size() < size_t(scale) + 1) {
-			digits.insert(0, size_t(scale) + 1 - digits.size(), '0');
+		if (static_cast<int>(digits.size()) <= scale) {
+			digits.insert(digits.begin(), scale + 1 - digits.size(), '0');
 		}
-		digits.insert(digits.size() - scale, 1, '.');
+		digits.insert(digits.end() - scale, '.');
 	}
-	return value < 0 ? "-" + digits : digits;
+	return negative ? "-" + digits : digits;
 }
 
 template <class ARCH>
@@ -115,6 +124,54 @@ void CheckSixteenDigits() {
 		text = ARCH::SixteenDigits(value / 100000000, value % 100000000, significant);
 		REQUIRE(std::string(reinterpret_cast<const char *>(&text), 16) == padded);
 		REQUIRE(significant == static_cast<int>(padded.find_last_not_of('0') + 1));
+	}
+}
+
+std::vector<__int128> WideEdgeValues() {
+	std::vector<__int128> values;
+	unsigned __int128 power = 1;
+	for (int digits = 0; digits <= 38; digits++) {
+		for (int delta = -2; delta <= 2; delta++) {
+			values.push_back(static_cast<__int128>(power + delta));
+			values.push_back(-static_cast<__int128>(power + delta));
+		}
+		power *= 10;
+	}
+	for (int bit = 0; bit < 127; bit++) {
+		values.push_back(static_cast<__int128>(1) << bit);
+		values.push_back((static_cast<__int128>(1) << bit) - 1);
+		values.push_back(-(static_cast<__int128>(1) << bit));
+	}
+	values.push_back(static_cast<__int128>(~static_cast<unsigned __int128>(0) >> 1));
+	values.push_back(-static_cast<__int128>(~static_cast<unsigned __int128>(0) >> 1) - 1);
+	std::mt19937_64 rng(13);
+	for (int i = 0; i < 100000; i++) {
+		const auto bits = static_cast<int>(rng() % 128);
+		const auto value = (static_cast<unsigned __int128>(rng()) << 64 | rng()) >> (127 - bits);
+		values.push_back(rng() % 2 ? static_cast<__int128>(value) : -static_cast<__int128>(value));
+	}
+	return values;
+}
+
+template <class ARCH>
+void CheckWide() {
+	const auto limit = static_cast<__int128>(number_text_digits::WIDE_POWERS.value[38]);
+	char buffer[NumberText::SLACK];
+	for (const auto value : WideEdgeValues()) {
+		const hugeint_t huge(static_cast<int64_t>(value >> 64), static_cast<uint64_t>(value));
+		const auto bits = static_cast<unsigned __int128>(value);
+		REQUIRE(std::string(buffer, NumberText::WriteSignedWith<ARCH>(huge, buffer)) == ExpectedDecimal(value, 0));
+		REQUIRE(std::string(buffer, NumberText::WriteUnsignedWith<ARCH>(
+		                                {static_cast<uint64_t>(bits >> 64), static_cast<uint64_t>(bits)}, buffer)) ==
+		        ExpectedWide(bits));
+		if (value >= limit || value <= -limit) {
+			continue;
+		}
+		for (uint8_t scale = 0; scale <= 38; scale++) {
+			const std::string expected = ExpectedDecimal(value, scale);
+			REQUIRE(std::string(buffer, NumberText::WriteDecimalWith<ARCH>(huge, scale, buffer)) == expected);
+			REQUIRE(NumberText::DecimalSize(huge, scale) == expected.size());
+		}
 	}
 }
 
@@ -200,6 +257,28 @@ TEST_CASE("Every writer turns sixteen digits into the same text", "[formats]") {
 		CheckSixteenDigits<NumberText::IfmaMixed>();
 	}
 #endif
+}
+
+TEST_CASE("Every writer prints 128-bit integers and decimals in pieces of sixteen digits", "[formats]") {
+	CheckWide<NumberText::Portable>();
+#if DUCKDB_NUMBER_TEXT_SIMD
+	CheckWide<NumberText::Tree>();
+	CheckWide<NumberText::Mixed>();
+#endif
+#if defined(__x86_64__)
+	if (NumberText::HasIfma()) {
+		CheckWide<NumberText::Ifma>();
+		CheckWide<NumberText::IfmaMixed>();
+	}
+#endif
+	char buffer[NumberText::SLACK];
+	for (const auto value : WideEdgeValues()) {
+		const hugeint_t huge(static_cast<int64_t>(value >> 64), static_cast<uint64_t>(value));
+		const auto bits = static_cast<unsigned __int128>(value);
+		REQUIRE(std::string(buffer, NumberText::WriteSigned(huge, buffer)) == ExpectedDecimal(value, 0));
+		const uhugeint_t unsigned_huge(static_cast<uint64_t>(bits >> 64), static_cast<uint64_t>(bits));
+		REQUIRE(std::string(buffer, NumberText::WriteUnsigned(unsigned_huge, buffer)) == ExpectedWide(bits));
+	}
 }
 
 TEST_CASE("A batch's integer writer follows its digit lengths and signs", "[formats]") {

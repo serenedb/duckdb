@@ -78,7 +78,9 @@ public:
 	static string_t FormatSigned(T value, StringHeap &heap) {
 		char buffer[NumberText::SLACK];
 		char *end;
-		if constexpr (std::is_signed<T>::value) {
+		if constexpr (std::is_same<T, hugeint_t>::value) {
+			end = NumberText::WriteSigned(value, buffer);
+		} else if constexpr (std::is_signed<T>::value) {
 			end = NumberText::WriteSigned(static_cast<int64_t>(value), buffer);
 		} else {
 			end = NumberText::WriteUnsigned(static_cast<uint64_t>(value), buffer);
@@ -100,20 +102,12 @@ template <>
 int NumericHelper::UnsignedLength(uint32_t value);
 template <>
 int NumericHelper::UnsignedLength(uint64_t value);
-template <>
-int NumericHelper::UnsignedLength(hugeint_t value);
-
-template <>
-char *NumericHelper::FormatUnsigned(hugeint_t value, char *ptr);
 
 template <>
 std::string NumericHelper::ToString(hugeint_t value);
 
 template <>
 std::string NumericHelper::ToString(uhugeint_t value);
-
-template <>
-string_t NumericHelper::FormatSigned(hugeint_t value, StringHeap &heap);
 
 struct DecimalToString {
 	template <class SIGNED>
@@ -136,24 +130,11 @@ struct DecimalToString {
 	}
 };
 
-template <>
-int DecimalToString::DecimalLength(hugeint_t value, uint8_t width, uint8_t scale);
-
-template <>
-string_t DecimalToString::Format(hugeint_t value, uint8_t width, uint8_t scale, StringHeap &heap);
-
-template <>
-void DecimalToString::FormatDecimal(hugeint_t value, uint8_t width, uint8_t scale, char *dst, idx_t len);
-
 struct UhugeintToStringCast {
 	static string_t Format(uhugeint_t value, StringHeap &heap) {
-		std::string str = value.ToString();
-		string_t result = heap.EmptyString(str.length());
-		auto data = result.GetDataWriteable();
-
-		memcpy(data, str.data(), str.length()); // NOLINT: null-termination not required
-		result.Finalize();
-		return result;
+		char buffer[NumberText::SLACK];
+		const char *end = NumberText::WriteUnsigned(value, buffer);
+		return heap.AddString(buffer, NumericCast<idx_t>(end - buffer));
 	}
 };
 

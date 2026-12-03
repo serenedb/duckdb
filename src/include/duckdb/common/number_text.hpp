@@ -72,6 +72,22 @@ inline uint64_t EightDigitsText(uint64_t value) {
 	return __builtin_bswap64(y) | 0x3030303030303030ull;
 }
 
+struct WidePowers {
+	unsigned __int128 value[39];
+};
+
+constexpr WidePowers MakeWidePowers() {
+	WidePowers powers {};
+	unsigned __int128 power = 1;
+	for (int i = 0; i < 39; i++) {
+		powers.value[i] = power;
+		power *= 10;
+	}
+	return powers;
+}
+
+constexpr WidePowers WIDE_POWERS = MakeWidePowers();
+
 inline Text16 SixteenDigitsText(uint64_t high, uint64_t low) {
 	const uint64_t halves[2] = {EightDigitsText(high), EightDigitsText(low)};
 	Text16 text;
@@ -721,6 +737,89 @@ struct NumberText {
 	template <class T>
 	static char *WriteDecimal(T value, uint8_t width, uint8_t scale, char *out);
 
+	struct Wide {
+		uint64_t upper;
+		uint64_t lower;
+	};
+
+	static inline Wide Magnitude(hugeint_t value) {
+		const auto upper = static_cast<uint64_t>(value.upper);
+		if (value.upper < 0) {
+			return {~upper + (value.lower == 0), 0 - value.lower};
+		}
+		return {upper, value.lower};
+	}
+
+	static inline uint32_t Digits(Wide value) {
+		if (value.upper == 0) {
+			return Digits(value.lower);
+		}
+		const auto bits = static_cast<uint32_t>(128 - std::countl_zero(value.upper));
+		const uint32_t estimate = (bits * 1233) >> 12;
+		const unsigned __int128 wide = static_cast<unsigned __int128>(value.upper) << 64 | value.lower;
+		return estimate + (wide >= number_text_digits::WIDE_POWERS.value[estimate]);
+	}
+
+	struct DecimalPieces {
+		uint64_t top;
+		uint64_t middle;
+		uint64_t low;
+	};
+
+	static constexpr uint64_t FIVE_TO_16 = 152587890625ULL;
+
+	static inline uint64_t DivideByFiveTo16(uint64_t upper, uint64_t lower, uint64_t &remainder) {
+#if defined(__x86_64__)
+		uint64_t quotient;
+		__asm__("divq %4" : "=a"(quotient), "=d"(remainder) : "a"(lower), "d"(upper), "rm"(FIVE_TO_16));
+		return quotient;
+#else
+		const unsigned __int128 wide = static_cast<unsigned __int128>(upper) << 64 | lower;
+		remainder = static_cast<uint64_t>(wide % FIVE_TO_16);
+		return static_cast<uint64_t>(wide / FIVE_TO_16);
+#endif
+	}
+
+	static inline DecimalPieces SplitDecimal(Wide value) {
+		const uint64_t shifted_upper = value.upper >> 16;
+		const uint64_t shifted_lower = value.upper << 48 | value.lower >> 16;
+		uint64_t low;
+		const uint64_t quotient = DivideByFiveTo16(shifted_upper % FIVE_TO_16, shifted_lower, low);
+		const uint64_t rest = (shifted_upper / FIVE_TO_16) << 48 | quotient >> 16;
+		const uint64_t top = rest / FIVE_TO_16;
+		return {top, (rest - top * FIVE_TO_16) << 16 | (quotient & 0xFFFF), low << 16 | (value.lower & 0xFFFF)};
+	}
+
+	template <class ARCH>
+	[[gnu::always_inline]] static inline void StoreSixteen(uint64_t value, char *out) {
+		const Text16 text = ARCH::SixteenDigits(value);
+		memcpy(out, &text, 16);
+	}
+
+	template <class ARCH>
+	[[gnu::always_inline]] static inline char *WriteUnsignedWith(Wide value, char *out) {
+		if (value.upper == 0) {
+			return ARCH::WriteUnsigned(value.lower, out);
+		}
+		const DecimalPieces pieces = SplitDecimal(value);
+		if (pieces.top != 0) {
+			out = ARCH::WriteUnsigned(pieces.top, out);
+			StoreSixteen<ARCH>(pieces.middle, out);
+			out += 16;
+		} else {
+			out = ARCH::WriteUnsigned(pieces.middle, out);
+		}
+		StoreSixteen<ARCH>(pieces.low, out);
+		return out + 16;
+	}
+
+	template <class ARCH>
+	[[gnu::always_inline]] static inline char *WriteSignedWith(hugeint_t value, char *out) {
+		*out = '-';
+		out += value.upper < 0;
+		return WriteUnsignedWith<ARCH>(Magnitude(value), out);
+	}
+
 	template <class T>
 	static inline uint32_t DecimalSize(T value, uint8_t scale) {
 		const uint32_t negative = value < 0;
@@ -731,11 +830,8 @@ struct NumberText {
 		return negative + MaxValue<uint32_t>(digits, uint32_t(scale) + 1) + 1;
 	}
 
-	template <class ARCH, class T>
-	[[gnu::always_inline]] static inline char *WriteDecimalWith(T value, uint8_t scale, char *out) {
-		*out = '-';
-		out += value < 0;
-		const uint64_t magnitude = Magnitude(value);
+	template <class ARCH>
+	[[gnu::always_inline]] static inline char *WriteDecimalMagnitude(uint64_t magnitude, uint8_t scale, char *out) {
 		if (scale == 0) {
 			return ARCH::WriteUnsignedExact(magnitude, Digits(magnitude), out);
 		}
@@ -745,6 +841,35 @@ struct NumberText {
 		char *end = ARCH::WriteUnsignedExact(power + magnitude % power, uint32_t(scale) + 1, out);
 		*out = '.';
 		return end;
+	}
+
+	template <class ARCH>
+	[[gnu::always_inline]] static inline char *WriteDecimalMagnitude(Wide magnitude, uint8_t scale, char *out) {
+		if (magnitude.upper == 0 && scale < 19) {
+			return WriteDecimalMagnitude<ARCH>(magnitude.lower, scale, out);
+		}
+		if (scale == 0) {
+			return WriteUnsignedWith<ARCH>(magnitude, out);
+		}
+		const DecimalPieces pieces = SplitDecimal(magnitude);
+		char text[48];
+		StoreSixteen<ARCH>(pieces.top, text);
+		StoreSixteen<ARCH>(pieces.middle, text + 16);
+		StoreSixteen<ARCH>(pieces.low, text + 32);
+		const uint32_t digits = MaxValue<uint32_t>(Digits(magnitude), uint32_t(scale) + 1);
+		const uint32_t integer = digits - scale;
+		const char *start = text + 48 - digits;
+		memcpy(out, start, integer);
+		out[integer] = '.';
+		memcpy(out + integer + 1, start + integer, scale);
+		return out + digits + 1;
+	}
+
+	template <class ARCH, class T>
+	[[gnu::always_inline]] static inline char *WriteDecimalWith(T value, uint8_t scale, char *out) {
+		*out = '-';
+		out += value < 0;
+		return WriteDecimalMagnitude<ARCH>(Magnitude(value), scale, out);
 	}
 
 	template <class FORM, class T>
