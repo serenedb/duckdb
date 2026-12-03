@@ -1887,18 +1887,16 @@ void RowRangeReader::PublishOwnTransfer() {
 	if (range + 1 >= ranges.RangeCount()) {
 		return;
 	}
-	ranges.Computing(range, true);
-	absl::Cleanup stop = [&] {
-		ranges.Computing(range, false);
-	};
-	RowBytes span;
-	const auto bounds = ranges.Bounds(range, span);
-	if (dialect.quote) {
-		const auto quoted = ranges.LexTransfer(span, bounds.begin, bounds.end, CSVState::QUOTED);
-		ranges.Publish(range, CSVState::QUOTED, quoted);
-		ranges.Publish(range, CSVState::QUOTED_NEW_LINE, quoted);
-	}
-	ranges.Publish(range, origin, ranges.LexTransfer(span, bounds.begin, bounds.end, origin));
+	ranges.Speculate(range, [&]() {
+		RowBytes span;
+		const auto bounds = ranges.Bounds(range, span);
+		if (dialect.quote) {
+			const auto quoted = ranges.LexTransfer(span, bounds.begin, bounds.end, CSVState::QUOTED);
+			ranges.Publish(range, CSVState::QUOTED, quoted);
+			ranges.Publish(range, CSVState::QUOTED_NEW_LINE, quoted);
+		}
+		ranges.Publish(range, origin, ranges.LexTransfer(span, bounds.begin, bounds.end, origin));
+	});
 }
 
 bool RowRangeReader::FromChain() {

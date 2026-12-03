@@ -47,6 +47,15 @@ public:
 		computing[range]--;
 	}
 
+	template <class COMPUTE>
+	void Speculate(idx_t range, COMPUTE &&compute) {
+		Computing(range, true);
+		absl::Cleanup stop = [&] {
+			Computing(range, false);
+		};
+		compute();
+	}
+
 	void Publish(idx_t range, uint8_t origin, const ENTRY &entry, idx_t range_count, bool exact = false) {
 		const absl::MutexLock guard(&lock);
 		PublishLocked(range, origin, entry, range_count, exact);

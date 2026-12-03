@@ -192,6 +192,10 @@ public:
 	void Publish(idx_t range, CSVState origin, const CsvRangeEntry &entry);
 	CsvRangeEntry Entry(idx_t range, CSVState origin) const;
 	void Computing(idx_t range, bool value);
+	template <class COMPUTE>
+	void Speculate(idx_t range, COMPUTE &&compute) {
+		chain.Speculate(range, compute);
+	}
 	CsvRangeStart StartState(idx_t range);
 	bool KnownStart(idx_t range, CsvRangeStart &start) const;
 	idx_t Size() const {
