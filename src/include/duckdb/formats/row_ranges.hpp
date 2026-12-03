@@ -267,7 +267,8 @@ private:
 	atomic<idx_t> range_count;
 	vector<idx_t> bounds;
 	void WakeParked(vector<InterruptState> &wake) ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock);
-	vector<InterruptState> parked;
+	void WakeAllParked(vector<InterruptState> &wake) ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock);
+	vector<pair<idx_t, InterruptState>> parked;
 	bool intake = false;
 	shared_ptr<RowBuffer> whole_buffer;
 	const char *whole_data = nullptr;

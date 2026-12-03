@@ -327,7 +327,7 @@ void RowRanges::FoundEnd(idx_t end) {
 		if (end < size.load(std::memory_order_relaxed)) {
 			size.store(end, std::memory_order_release);
 		}
-		wake.swap(parked);
+		WakeAllParked(wake);
 	}
 	for (auto &state : wake) {
 		state.Callback();
@@ -345,7 +345,7 @@ bool RowRanges::Park(idx_t range, TableFunctionInput &input) {
 			return false;
 		}
 		if (reading != range || range > serving + INTAKE_AHEAD) {
-			parked.push_back(*input.interrupt_state);
+			parked.emplace_back(range, *input.interrupt_state);
 			input.async_result = AsyncResultType::BLOCKED;
 			return true;
 		}
@@ -361,7 +361,24 @@ bool RowRanges::Park(idx_t range, TableFunctionInput &input) {
 }
 
 void RowRanges::WakeParked(vector<InterruptState> &wake) {
-	wake.swap(parked);
+	if (reading > serving + INTAKE_AHEAD) {
+		return;
+	}
+	for (idx_t i = 0; i < parked.size(); i++) {
+		if (parked[i].first == reading) {
+			wake.push_back(std::move(parked[i].second));
+			parked[i] = std::move(parked.back());
+			parked.pop_back();
+			return;
+		}
+	}
+}
+
+void RowRanges::WakeAllParked(vector<InterruptState> &wake) {
+	for (auto &entry : parked) {
+		wake.push_back(std::move(entry.second));
+	}
+	parked.clear();
 }
 
 void RowRanges::ReadInto(RowBytes &bytes, idx_t offset, idx_t count) {
@@ -570,7 +587,7 @@ bool RowRanges::ClaimCut(idx_t range, RowClaim &claim) {
 		if (intake_begin >= size.load(std::memory_order_relaxed)) {
 			serving++;
 			finished_ranges++;
-			WakeParked(wake);
+			WakeAllParked(wake);
 			return false;
 		}
 		claim.begin = intake_begin;
@@ -663,7 +680,7 @@ void RowRanges::FailIntake() {
 	{
 		const absl::MutexLock guard(&lock);
 		failed = true;
-		wake.swap(parked);
+		WakeAllParked(wake);
 	}
 	source.Nudge();
 	for (auto &state : wake) {
