@@ -660,36 +660,6 @@ struct DecimalCastOperation {
 };
 
 template <class T, char decimal_separator = '.'>
-bool TryDecimalStringCast(string_t input, T &result, CastParameters &parameters, uint8_t width, uint8_t scale) {
-	return TryDecimalStringCast<T, decimal_separator>(input.GetData(), input.GetSize(), result, parameters, width,
-	                                                  scale);
-}
-
-template <class T, char decimal_separator = '.'>
-bool TryDecimalStringCast(const char *string_ptr, idx_t string_size, T &result, CastParameters &parameters,
-                          uint8_t width, uint8_t scale) {
-	DecimalCastData<T> state;
-	state.result = 0;
-	state.width = width;
-	state.scale = scale;
-	state.digit_count = 0;
-	state.decimal_count = 0;
-	state.excessive_decimals = 0;
-	state.exponent_type = ExponentType::NONE;
-	state.round_set = false;
-	state.should_round = false;
-	state.limit = UnsafeNumericCast<T>(DecimalCastTraits<T>::POWERS_OF_TEN_CLASS::POWERS_OF_TEN[width]);
-	if (!TryIntegerCast<DecimalCastData<T>, true, true, DecimalCastOperation, false, decimal_separator>(
-	        string_ptr, string_size, state, false)) {
-		HandleCastError::AssignStringToDecimalError(string_t(string_ptr, (uint32_t)string_size), width, scale,
-		                                            decimal_separator, parameters);
-		return false;
-	}
-	result = state.result;
-	return true;
-}
-
-template <class T, char decimal_separator = '.'>
 bool TryDecimalStringCast(const char *string_ptr, idx_t string_size, T &result, uint8_t width, uint8_t scale) {
 	DecimalCastData<T> state;
 	state.result = 0;

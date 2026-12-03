@@ -2,7 +2,6 @@
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
-#include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/bignum.hpp"
@@ -243,7 +242,7 @@ bool CSVSniffer::ParsesDirectly(const LogicalType &type, char thousands_separato
 ValueParseContext CSVSniffer::StrictParseContext(const DialectOptions &dialect_options, char decimal_separator) {
 	const auto &date_formats = dialect_options.date_format;
 	return {&date_formats.find(LogicalTypeId::DATE)->second.GetValue(),
-	        &date_formats.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), nullptr, decimal_separator, true};
+	        &date_formats.find(LogicalTypeId::TIMESTAMP)->second.GetValue(), nullptr, decimal_separator};
 }
 
 static bool ParsesWithoutDetection(const LogicalType &type, const HasType &has_type, char thousands_separator) {

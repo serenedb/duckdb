@@ -20,7 +20,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
-#include "duckdb/common/operator/double_cast_operator.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -78,7 +78,10 @@ static idx_t ParseMemoryLimitOrPercentage(const string &input, BASE &&get_base) 
 		return DBConfig::ParseMemoryLimit(input);
 	}
 	double percentage;
-	if (!TryDoubleCast(input.c_str(), input.size() - 1, percentage, false) || percentage < 0 || percentage > 100) {
+	if (!TextParse::Float<TextForm::DuckDB>(input.data(), input.size() - 1, input.data() + input.size(), '.',
+	                                        percentage)
+	         .Ok() ||
+	    percentage < 0 || percentage > 100) {
 		throw InvalidInputException("Unable to parse valid percentage (input: %s)", input);
 	}
 	auto result = percentage * static_cast<double>(get_base()) / 100.0;

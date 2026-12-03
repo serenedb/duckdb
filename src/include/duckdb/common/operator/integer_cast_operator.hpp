@@ -443,23 +443,4 @@ static bool TryIntegerCast(const char *buf, idx_t len, T &result, bool strict) {
 	return IntegerCastLoop<T, false, ALLOW_EXPONENT, OP, decimal_separator>(buf, len, result, strict);
 }
 
-template <typename T, bool IS_SIGNED = true>
-static inline bool TrySimpleIntegerCast(const char *buf, idx_t len, T &result, bool strict) {
-	IntegerCastData<T> simple_data;
-	if (TryIntegerCast<IntegerCastData<T>, IS_SIGNED, false, IntegerCastOperation>(buf, len, simple_data, strict)) {
-		result = (T)simple_data.result;
-		return true;
-	}
-
-	// Simple integer cast failed, try again with decimals/exponents included
-	// FIXME: This could definitely be improved as some extra work is being done here. It is more important that
-	//  "normal" integers (without exponent/decimals) are still being parsed quickly.
-	IntegerDecimalCastData<T> cast_data;
-	if (TryIntegerCast<IntegerDecimalCastData<T>, IS_SIGNED, true, IntegerDecimalCastOperation>(buf, len, cast_data,
-	                                                                                            strict)) {
-		result = (T)cast_data.result;
-		return true;
-	}
-	return false;
-}
 } // namespace duckdb

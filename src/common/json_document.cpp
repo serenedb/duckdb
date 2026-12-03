@@ -13,9 +13,9 @@
 #include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swar.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
-#include "fast_float/fast_float.h"
 #include "simdutf.h"
 
 #include <bit>
@@ -555,10 +555,9 @@ static simdjson::error_code BuildJSONNumber(VALUE &value, JSONBuildContext &cont
 	auto error = value.get_number().get(number);
 	if (error == simdjson::BIGINT_ERROR || error == simdjson::NUMBER_ERROR) {
 		double real;
-		const auto end = token.data() + token.size();
-		const auto result =
-		    duckdb_fast_float::from_chars(token.data(), end, real, duckdb_fast_float::chars_format::json);
-		if (result.ptr != end || (result.ec != std::errc() && result.ec != std::errc::result_out_of_range)) {
+		const auto parsed =
+		    TextParse::Float<TextForm::Json>(token.data(), token.size(), token.data() + token.size(), '.', real);
+		if (parsed.failure != TextFailure::NONE && parsed.failure != TextFailure::RANGE) {
 			return simdjson::NUMBER_ERROR;
 		}
 		const bool overflow = std::isinf(real);
