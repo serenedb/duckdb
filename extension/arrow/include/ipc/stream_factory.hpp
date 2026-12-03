@@ -15,6 +15,9 @@
 #include "table_function/scan_arrow_ipc.hpp"
 
 namespace duckdb {
+
+class MappedRowSource;
+
 namespace ext_arrow {
 
 class IPCFileStreamReader;
@@ -65,7 +68,7 @@ public:
 	FileSystem &fs;
 	TaskScheduler &scheduler;
 	OpenFileInfo file;
-	shared_ptr<MemoryMappedFile> mapping;
+	shared_ptr<MappedRowSource> rows;
 };
 } // namespace ext_arrow
 } // namespace duckdb
