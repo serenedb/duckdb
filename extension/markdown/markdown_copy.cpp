@@ -250,83 +250,74 @@ static char *WriteEscapedCell(char *out, std::string_view value, const WriteMark
 	return out;
 }
 
-static MarkdownCellColumn Direct(MarkdownCellFormat format, idx_t max_length) {
-	MarkdownCellColumn column;
-	column.format = format;
-	column.check = false;
-	column.max_length = max_length;
-	return column;
+static idx_t EscapedCellSize(std::string_view value, const WriteMarkdownBindData &bind_data) {
+	idx_t size = 0;
+	for (const char c : value) {
+		if (c == '|' && bind_data.escape_pipes) {
+			size += 2;
+		} else if (c == '\n' && bind_data.escape_newlines) {
+			size += MAX_ESCAPED_BYTE;
+		} else if (c != '\r' || !bind_data.escape_newlines) {
+			size++;
+		}
+	}
+	return size;
 }
 
-static MarkdownCellColumn CellColumn(const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-		return Direct(MarkdownCellFormat::BOOLEAN, 5);
-	case LogicalTypeId::TINYINT:
-		return Direct(MarkdownCellFormat::INT8, 4);
-	case LogicalTypeId::SMALLINT:
-		return Direct(MarkdownCellFormat::INT16, 6);
-	case LogicalTypeId::INTEGER:
-		return Direct(MarkdownCellFormat::INT32, 11);
-	case LogicalTypeId::BIGINT:
-		return Direct(MarkdownCellFormat::INT64, 20);
-	case LogicalTypeId::UTINYINT:
-		return Direct(MarkdownCellFormat::UINT8, 3);
-	case LogicalTypeId::USMALLINT:
-		return Direct(MarkdownCellFormat::UINT16, 5);
-	case LogicalTypeId::UINTEGER:
-		return Direct(MarkdownCellFormat::UINT32, 10);
-	case LogicalTypeId::UBIGINT:
-		return Direct(MarkdownCellFormat::UINT64, 20);
-	case LogicalTypeId::DECIMAL: {
-		auto format = MarkdownCellFormat::DECIMAL128;
-		switch (type.InternalType()) {
-		case PhysicalType::INT16:
-			format = MarkdownCellFormat::DECIMAL16;
-			break;
-		case PhysicalType::INT32:
-			format = MarkdownCellFormat::DECIMAL32;
-			break;
-		case PhysicalType::INT64:
-			format = MarkdownCellFormat::DECIMAL64;
-			break;
-		default:
-			break;
-		}
-		auto column = Direct(format, DecimalType::GetWidth(type) + idx_t(3));
-		column.width = DecimalType::GetWidth(type);
-		column.scale = DecimalType::GetScale(type);
-		return column;
+static MarkdownCellKind CellKind(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARCHAR) {
+		return MarkdownCellKind::TEXT;
 	}
-	case LogicalTypeId::DATE:
-		return Direct(MarkdownCellFormat::DATE, DateToStringCast::MAX_LENGTH);
-	case LogicalTypeId::TIME:
-		return Direct(MarkdownCellFormat::TIME, TimeToStringCast::MAX_LENGTH);
-	case LogicalTypeId::TIME_NS:
-		return Direct(MarkdownCellFormat::TIME_NS, TimeToStringCast::MAX_LENGTH);
-	case LogicalTypeId::TIMESTAMP:
-		return Direct(MarkdownCellFormat::TIMESTAMP, TimestampToStringCast::MAX_LENGTH);
-	case LogicalTypeId::TIMESTAMP_NS:
-		return Direct(MarkdownCellFormat::TIMESTAMP_NS, TimestampToStringCast::MAX_LENGTH);
-	case LogicalTypeId::INTERVAL:
-		return Direct(MarkdownCellFormat::INTERVAL, IntervalToStringCast::MAX_LENGTH);
-	case LogicalTypeId::UUID:
-		return Direct(MarkdownCellFormat::UUID, UUID::STRING_SIZE);
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
+	if (ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
+		return MarkdownCellKind::VALUE;
+	}
+	switch (type.id()) {
 	case LogicalTypeId::TIME_TZ:
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		MarkdownCellColumn column;
-		column.check = false;
-		return column;
-	}
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return MarkdownCellKind::RAW_TEXT;
 	default:
-		return MarkdownCellColumn();
+		return MarkdownCellKind::TEXT;
+	}
+}
+
+static void SizeTextCells(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
+	auto &cell = *static_cast<MarkdownTextCell *>(const_cast<void *>(column.state));
+	const auto &data = *cell.data;
+	const VectorRows rows(data);
+	const auto values = UnifiedVectorFormat::GetData<string_t>(data);
+	cell.escaped.resize(count);
+	for (idx_t row = 0; row < count; row++) {
+		const auto idx = rows.Index(begin + row);
+		if (!rows.Valid(idx)) {
+			sizes[row] = NumericCast<uint32_t>(cell.null_text.size());
+			cell.escaped[row] = false;
+			continue;
+		}
+		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
+		const bool escaped = cell.check && cell.specials->In(value);
+		cell.escaped[row] = escaped;
+		sizes[row] = NumericCast<uint32_t>(escaped ? EscapedCellSize(value, *cell.bind_data) : value.size());
+	}
+}
+
+static void WriteTextCells(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	const auto &cell = *static_cast<const MarkdownTextCell *>(column.state);
+	const auto &data = *cell.data;
+	const VectorRows rows(data);
+	const auto values = UnifiedVectorFormat::GetData<string_t>(data);
+	const auto escaped = cell.escaped.data();
+	for (idx_t row = 0; row < count; row++) {
+		const auto idx = rows.Index(begin + row);
+		if (!rows.Valid(idx)) {
+			cursors[row] = CopyCell(cursors[row], cell.null_text);
+			continue;
+		}
+		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
+		cursors[row] =
+		    escaped[row] ? WriteEscapedCell(cursors[row], value, *cell.bind_data) : CopyCell(cursors[row], value);
 	}
 }
 
@@ -340,8 +331,13 @@ unique_ptr<WriteMarkdownLocalState> MarkdownCopyFunction::CreateLocalState(const
 		result->cell_specials.Add('\r');
 	}
 	for (const auto &type : bind_data.column_types) {
-		result->cell_columns.push_back(CellColumn(type));
+		result->cell_kinds.push_back(CellKind(type));
 	}
+	const auto columns = bind_data.column_types.size();
+	result->cell_data.resize(columns);
+	result->cell_values.resize(columns);
+	result->cell_texts.resize(columns);
+	result->cell_columns.resize(columns);
 	result->block_type = MarkdownTypes::MdBlockType();
 	const auto &null_value = bind_data.null_value;
 	result->escaped_null.resize_and_overwrite(null_value.size() * MAX_ESCAPED_BYTE, [&](char *data, size_t) {
@@ -375,17 +371,38 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 		const auto count = input.size();
 		vector<Vector> texts;
 		texts.reserve(input.ColumnCount());
-		vector<UnifiedVectorFormat> columns(input.ColumnCount());
+		ValueTextFraming framing;
+		framing.null_text = lstate.escaped_null;
 		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
-			if (lstate.cell_columns[col_idx].format != MarkdownCellFormat::TEXT) {
-				input.data[col_idx].ToUnifiedFormat(columns[col_idx]);
+			auto &data = lstate.cell_data[col_idx];
+			const auto kind = lstate.cell_kinds[col_idx];
+			auto &vector = input.data[col_idx];
+			if (kind == MarkdownCellKind::VALUE) {
+				vector.ToUnifiedFormat(count, data);
+				lstate.cell_columns[col_idx] =
+				    lstate.cell_values[col_idx].Bind<TextForm::DuckDB>(vector.GetType(), data, framing);
 				continue;
 			}
-			texts.emplace_back(LogicalType::VARCHAR);
-			VectorOperations::DefaultCast(input.data[col_idx], texts.back(), count);
-			texts.back().ToUnifiedFormat(columns[col_idx]);
+			if (vector.GetType().id() == LogicalTypeId::VARCHAR) {
+				vector.ToUnifiedFormat(count, data);
+			} else {
+				texts.emplace_back(LogicalType::VARCHAR);
+				VectorOperations::DefaultCast(vector, texts.back(), count);
+				texts.back().ToUnifiedFormat(count, data);
+			}
+			auto &cell = lstate.cell_texts[col_idx];
+			cell.data = &data;
+			cell.specials = &lstate.cell_specials;
+			cell.bind_data = &bind_data;
+			cell.null_text = lstate.escaped_null;
+			cell.check = kind == MarkdownCellKind::TEXT;
+			TextColumn column;
+			column.size = SizeTextCells;
+			column.write = WriteTextCells;
+			column.state = &cell;
+			lstate.cell_columns[col_idx] = column;
 		}
-		AppendTableRows(lstate, columns, count, bind_data);
+		AppendTableRows(lstate, count);
 	} else if (bind_data.markdown_mode == WriteMarkdownBindData::MarkdownMode::DOCUMENT) {
 		// Document mode: render sections
 		const auto count = input.size();
@@ -662,177 +679,19 @@ string MarkdownCopyFunction::RenderTableSeparator(const WriteMarkdownBindData &b
 	return result;
 }
 
-template <class ARCH, class T>
-[[gnu::always_inline]] static inline char *WriteInteger(char *out, T value) {
-	if constexpr (std::is_signed<T>::value) {
-		return ARCH::WriteSigned(static_cast<int64_t>(value), out);
-	} else {
-		return ARCH::WriteUnsigned(static_cast<uint64_t>(value), out);
+void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, idx_t count) {
+	TextRowShape shape;
+	shape.before = "| ";
+	shape.delimiter = " | ";
+	shape.after = " |\n";
+	lstate.rows.Measure(lstate.cell_columns, 0, count, shape);
+	idx_t total = 0;
+	for (idx_t row = 0; row < count; row++) {
+		total += lstate.rows.RowSize(row);
 	}
-}
-
-template <class T>
-static char *WriteDecimal(char *out, T value, const MarkdownCellColumn &column) {
-	return NumberText::WriteDecimal<T>(value, column.width, column.scale, out);
-}
-
-template <class T>
-static const T &CellValue(const UnifiedVectorFormat &column, idx_t idx) {
-	return UnifiedVectorFormat::GetData<T>(column)[idx];
-}
-
-template <class ARCH>
-[[gnu::always_inline]] static inline char *
-WriteCell(char *out, const MarkdownCellColumn &cell, const UnifiedVectorFormat &column, idx_t idx,
-          const WriteMarkdownLocalState &lstate, const WriteMarkdownBindData &bind_data) {
-	switch (cell.format) {
-	case MarkdownCellFormat::TEXT: {
-		const auto &text = CellValue<string_t>(column, idx);
-		const std::string_view value(text.GetData(), text.GetSize());
-		if (cell.check && lstate.cell_specials.In(value)) {
-			return WriteEscapedCell(out, value, bind_data);
-		}
-		return CopyCell(out, value);
-	}
-	case MarkdownCellFormat::BOOLEAN:
-		if (CellValue<bool>(column, idx)) {
-			memcpy(out, "true", 4);
-			return out + 4;
-		}
-		memcpy(out, "false", 5);
-		return out + 5;
-	case MarkdownCellFormat::INT8:
-		return WriteInteger<ARCH>(out, CellValue<int8_t>(column, idx));
-	case MarkdownCellFormat::INT16:
-		return WriteInteger<ARCH>(out, CellValue<int16_t>(column, idx));
-	case MarkdownCellFormat::INT32:
-		return WriteInteger<ARCH>(out, CellValue<int32_t>(column, idx));
-	case MarkdownCellFormat::INT64:
-		return WriteInteger<ARCH>(out, CellValue<int64_t>(column, idx));
-	case MarkdownCellFormat::UINT8:
-		return WriteInteger<ARCH>(out, CellValue<uint8_t>(column, idx));
-	case MarkdownCellFormat::UINT16:
-		return WriteInteger<ARCH>(out, CellValue<uint16_t>(column, idx));
-	case MarkdownCellFormat::UINT32:
-		return WriteInteger<ARCH>(out, CellValue<uint32_t>(column, idx));
-	case MarkdownCellFormat::UINT64:
-		return WriteInteger<ARCH>(out, CellValue<uint64_t>(column, idx));
-	case MarkdownCellFormat::DECIMAL16:
-		return WriteDecimal(out, CellValue<int16_t>(column, idx), cell);
-	case MarkdownCellFormat::DECIMAL32:
-		return WriteDecimal(out, CellValue<int32_t>(column, idx), cell);
-	case MarkdownCellFormat::DECIMAL64:
-		return WriteDecimal(out, CellValue<int64_t>(column, idx), cell);
-	case MarkdownCellFormat::DECIMAL128:
-		return WriteDecimal(out, CellValue<hugeint_t>(column, idx), cell);
-	case MarkdownCellFormat::DATE:
-		return out + DateToStringCast::Write(CellValue<date_t>(column, idx), out);
-	case MarkdownCellFormat::TIME:
-		return out + TimeToStringCast::Write(CellValue<dtime_t>(column, idx), out);
-	case MarkdownCellFormat::TIME_NS:
-		return out + TimeToStringCast::Write(CellValue<dtime_ns_t>(column, idx), out);
-	case MarkdownCellFormat::TIMESTAMP:
-		return out + TimestampToStringCast::Write(CellValue<timestamp_t>(column, idx), out);
-	case MarkdownCellFormat::TIMESTAMP_NS:
-		return out + TimestampToStringCast::Write(CellValue<timestamp_ns_t>(column, idx), out);
-	case MarkdownCellFormat::INTERVAL:
-		return out + IntervalToStringCast::Format(CellValue<interval_t>(column, idx), out);
-	case MarkdownCellFormat::UUID:
-		UUID::ToString(CellValue<hugeint_t>(column, idx), out);
-		return out + UUID::STRING_SIZE;
-	}
-	throw InternalException("Unknown Markdown cell format");
-}
-
-template <class ARCH>
-[[gnu::always_inline]] static inline char *WriteTableRows(char *out, const WriteMarkdownLocalState &lstate,
-                                                          const vector<UnifiedVectorFormat> &columns, idx_t count,
-                                                          const WriteMarkdownBindData &bind_data) {
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		*out++ = '|';
-		for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-			const auto &column = columns[col_idx];
-			const auto idx = column.sel->get_index(row_idx);
-			*out++ = ' ';
-			out = column.validity.RowIsValid(idx)
-			          ? WriteCell<ARCH>(out, lstate.cell_columns[col_idx], column, idx, lstate, bind_data)
-			          : CopyCell(out, lstate.escaped_null);
-			*out++ = ' ';
-			*out++ = '|';
-		}
-		*out++ = '\n';
-	}
-	return out;
-}
-
-template <class T>
-static void ChooseColumnIntegers(NumberText::IntegerChoice &choice, const UnifiedVectorFormat &column, idx_t count) {
-	const auto values = UnifiedVectorFormat::GetData<T>(column);
-	choice.Merge(NumberText::ChooseIntegers<T>(count, [&](idx_t i) { return values[column.sel->get_index(i)]; }));
-}
-
-static NumberText::IntegerChoice ChooseRowIntegers(const WriteMarkdownLocalState &lstate,
-                                                   const vector<UnifiedVectorFormat> &columns, idx_t count) {
-	NumberText::IntegerChoice choice {false, true};
-	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-		const auto &column = columns[col_idx];
-		switch (lstate.cell_columns[col_idx].format) {
-		case MarkdownCellFormat::INT8:
-			ChooseColumnIntegers<int8_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::INT16:
-			ChooseColumnIntegers<int16_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::INT32:
-			ChooseColumnIntegers<int32_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::INT64:
-			ChooseColumnIntegers<int64_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::UINT8:
-			ChooseColumnIntegers<uint8_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::UINT16:
-			ChooseColumnIntegers<uint16_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::UINT32:
-			ChooseColumnIntegers<uint32_t>(choice, column, count);
-			break;
-		case MarkdownCellFormat::UINT64:
-			ChooseColumnIntegers<uint64_t>(choice, column, count);
-			break;
-		default:
-			break;
-		}
-	}
-	return choice;
-}
-
-void MarkdownCopyFunction::AppendTableRows(WriteMarkdownLocalState &lstate, const vector<UnifiedVectorFormat> &columns,
-                                           idx_t count, const WriteMarkdownBindData &bind_data) {
-	idx_t bound = count * (2 + 3 * columns.size()) + NumberText::SLACK;
-	for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
-		const auto &column = columns[col_idx];
-		const auto &cell = lstate.cell_columns[col_idx];
-		if (cell.format != MarkdownCellFormat::TEXT) {
-			bound += count * MaxValue(cell.max_length, lstate.escaped_null.size());
-			continue;
-		}
-		const auto values = UnifiedVectorFormat::GetData<string_t>(column);
-		const idx_t growth = cell.check ? MAX_ESCAPED_BYTE : 1;
-		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			const auto idx = column.sel->get_index(row_idx);
-			bound += column.validity.RowIsValid(idx) ? values[idx].GetSize() * growth : lstate.escaped_null.size();
-		}
-	}
-	const auto choice = ChooseRowIntegers(lstate, columns, count);
 	const auto old_size = lstate.buffer.size();
-	lstate.buffer.resize_and_overwrite(old_size + bound, [&](char *data, size_t) {
-		return NumberText::WithIntegers<int64_t>(
-		    choice, [&](auto arch) __attribute__((always_inline)) {
-			    return static_cast<size_t>(
-			        WriteTableRows<decltype(arch)>(data + old_size, lstate, columns, count, bind_data) - data);
-		    });
+	lstate.buffer.resize_and_overwrite(old_size + total, [&](char *data, size_t) {
+		return old_size + lstate.rows.Write(lstate.cell_columns, shape, 0, count, data + old_size);
 	});
 }
 

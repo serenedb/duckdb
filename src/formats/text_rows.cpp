@@ -42,7 +42,9 @@ void TextRenderedColumn::SizeRendered(const TextColumn &column, idx_t begin, idx
 	for (idx_t i = 0; i < count; i++) {
 		rendered.sizes[i] = NumericCast<uint32_t>(rendered.slots[i] - (rendered.scratch.data() + rendered.offsets[i]));
 	}
-	memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
+	if (count > 0) {
+		memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
+	}
 }
 
 void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
@@ -50,6 +52,9 @@ void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, id
 	for (idx_t i = 0; i < count; i++) {
 		const idx_t slot = begin + i - rendered.first;
 		const auto size = rendered.sizes[slot];
+		if (size == 0) {
+			continue;
+		}
 		memcpy(cursors[i], rendered.scratch.data() + rendered.offsets[slot], size);
 		cursors[i] += size;
 	}
@@ -60,8 +65,11 @@ void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t c
 	count = count_p;
 	const idx_t column_count = columns.size();
 	field_sizes.resize(column_count * count);
-	const idx_t fixed = (shape.tag != '\0' ? ROW_TAG_BYTES : 0) + (shape.field_count ? 2 : 0) + shape.before.size() +
-	                    shape.after.size() + (shape.delimiter != '\0' && column_count > 0 ? column_count - 1 : 0);
+	idx_t fixed = (shape.tag != '\0' ? ROW_TAG_BYTES : 0) + (shape.field_count ? 2 : 0) + shape.before.size() +
+	              shape.after.size() + (column_count > 0 ? (column_count - 1) * shape.delimiter.size() : 0);
+	for (const auto &column : columns) {
+		fixed += column.prefix.size();
+	}
 	row_sizes.assign(count, fixed);
 	for (idx_t column = 0; column < column_count; column++) {
 		auto sizes = field_sizes.data() + column * count;
@@ -75,6 +83,23 @@ void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t c
 		if (shape.first_without_before) {
 			row_sizes[0] -= shape.before.size();
 		}
+	}
+	null_rows.clear();
+	if (shape.row_validity) {
+		const VectorRows validity(*shape.row_validity);
+		idx_t scratch = 0;
+		for (idx_t row = 0; row < count; row++) {
+			if (validity.Valid(validity.Index(begin + row))) {
+				continue;
+			}
+			if (null_rows.empty()) {
+				null_rows.resize(count, false);
+			}
+			null_rows[row] = true;
+			scratch = MaxValue(scratch, row_sizes[row]);
+			row_sizes[row] = shape.null_row.size();
+		}
+		null_scratch.resize(scratch);
 	}
 }
 
@@ -132,6 +157,14 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 		cursors[i] = out;
 		out += row_sizes[first + i];
 	}
+	if (!null_rows.empty()) {
+		for (idx_t i = 0; i < rows; i++) {
+			if (null_rows[first + i]) {
+				memcpy(cursors[i], shape.null_row.data(), shape.null_row.size());
+				cursors[i] = null_scratch.data();
+			}
+		}
+	}
 	const auto fields = NumericCast<uint16_t>(columns.size());
 	idx_t from = 0;
 	if (first == 0 && rows > 0 && (!shape.first.empty() || shape.first_without_before)) {
@@ -139,12 +172,14 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 		if (shape.tag != '\0') {
 			WriteTag(cursor, shape.tag, row_sizes[0]);
 		}
-		memcpy(cursor, shape.first.data(), shape.first.size());
-		cursor += shape.first.size();
+		if (!shape.first.empty()) {
+			memcpy(cursor, shape.first.data(), shape.first.size());
+			cursor += shape.first.size();
+		}
 		if (shape.field_count) {
 			WriteFieldCount(cursor, fields);
 		}
-		if (!shape.first_without_before) {
+		if (!shape.first_without_before && !shape.before.empty()) {
 			memcpy(cursor, shape.before.data(), shape.before.size());
 			cursor += shape.before.size();
 		}
@@ -162,9 +197,10 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 	}
 	WriteAffix(cursors.data() + from, rows - from, shape.before);
 	for (idx_t column = 0; column < columns.size(); column++) {
-		if (column > 0 && shape.delimiter != '\0') {
-			WriteAffix(cursors.data(), rows, std::string_view(&shape.delimiter, 1));
+		if (column > 0) {
+			WriteAffix(cursors.data(), rows, shape.delimiter);
 		}
+		WriteAffix(cursors.data(), rows, columns[column].prefix);
 		columns[column].write(columns[column], begin + first, rows, cursors.data());
 	}
 	WriteAffix(cursors.data(), rows, shape.after);

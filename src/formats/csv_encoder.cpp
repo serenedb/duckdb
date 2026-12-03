@@ -6,6 +6,7 @@
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/formats/csv_simd.hpp"
+#include "duckdb/formats/value_text.hpp"
 
 #include <bit>
 
@@ -166,10 +167,9 @@ struct CsvColumnState {
 	const void *classifier = nullptr;
 	const Vector *source = nullptr;
 	UnifiedVectorFormat data;
+	ValueTextColumn text;
 	vector<uint8_t> quoting;
 	bool force = false;
-	uint8_t width = 0;
-	uint8_t scale = 0;
 };
 
 CsvEncodeScratch::CsvEncodeScratch() = default;
@@ -177,39 +177,8 @@ CsvEncodeScratch::~CsvEncodeScratch() = default;
 
 namespace {
 
-template <class T>
-uint32_t IntegerTextSize(T value) {
-	uint32_t sign = 0;
-	if constexpr (std::is_signed<T>::value) {
-		sign = value < 0;
-	}
-	return sign + NumberText::Digits(NumberText::Magnitude(value));
-}
-
-class DirectRows {
-public:
-	explicit DirectRows(const UnifiedVectorFormat &data) : sel(data.sel->data()), validity(data.validity.GetData()) {
-	}
-	idx_t Index(idx_t row) const {
-		return sel ? sel[row] : row;
-	}
-	bool Valid(idx_t idx) const {
-		return !validity || ValidityMask::RowIsValid(validity[idx / ValidityMask::BITS_PER_VALUE],
-		                                             idx % ValidityMask::BITS_PER_VALUE);
-	}
-
-private:
-	const sel_t *sel;
-	const validity_t *validity;
-};
-
 const CsvColumnState &StateOf(const TextColumn &column) {
 	return *static_cast<const CsvColumnState *>(column.state);
-}
-
-void WriteNull(const CsvEncoding &encoding, char *&cursor) {
-	memcpy(cursor, encoding.null_str.data(), encoding.null_str.size());
-	cursor += encoding.null_str.size();
 }
 
 void SizeStringColumn(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
@@ -246,216 +215,29 @@ void WriteStringColumn(const TextColumn &column, idx_t begin, idx_t count, char 
 	}
 }
 
-template <class T>
-void SizeIntegerColumn(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
-	const auto &state = StateOf(column);
-	const auto &data = state.data;
-	const auto values = UnifiedVectorFormat::GetData<T>(data);
-	const DirectRows direct(data);
-	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = direct.Index(begin + row);
-		sizes[row] = direct.Valid(idx) ? IntegerTextSize(values[idx]) : null_size;
-	}
-}
-
-template <class ARCH, class T>
-[[gnu::always_inline]] inline void WriteIntegerColumnLoop(const TextColumn &column, idx_t begin, idx_t count,
-                                                          char **cursors) {
-	const auto &state = StateOf(column);
-	const auto &data = state.data;
-	const auto values = UnifiedVectorFormat::GetData<T>(data);
-	const DirectRows direct(data);
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = direct.Index(begin + row);
-		char *dst = cursors[row];
-		if (!direct.Valid(idx)) {
-			WriteNull(*state.encoding, dst);
-			cursors[row] = dst;
-			continue;
-		}
-		const T value = values[idx];
-		bool negative = false;
-		if constexpr (std::is_signed<T>::value && !ARCH::NON_NEGATIVE) {
-			negative = value < 0;
-			*dst = '-';
-			dst += negative;
-		}
-		const auto magnitude = NumberText::Magnitude(value);
-		cursors[row] = ARCH::WriteUnsignedExact(magnitude, NumberText::Digits(magnitude), dst);
-	}
-}
-
-template <class T>
-void WriteIntegerColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	const auto &state = StateOf(column);
-	const auto values = UnifiedVectorFormat::GetData<T>(state.data);
-	const auto choice =
-	    NumberText::ChooseIntegers<T>(count, [&](idx_t row) { return values[state.data.sel->get_index(begin + row)]; });
-	NumberText::WithIntegers<T>(
-	    choice, [&](auto arch) __attribute__((always_inline)) {
-		    WriteIntegerColumnLoop<decltype(arch), T>(column, begin, count, cursors);
-	    });
-}
-
-template <class T>
-void SizeDecimalColumn(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
-	const auto &state = StateOf(column);
-	const auto &data = state.data;
-	const auto values = UnifiedVectorFormat::GetData<T>(data);
-	const DirectRows direct(data);
-	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = direct.Index(begin + row);
-		sizes[row] =
-		    direct.Valid(idx)
-		        ? static_cast<uint32_t>(DecimalToString::DecimalLength<T>(values[idx], state.width, state.scale))
-		        : null_size;
-	}
-}
-
-template <class T>
-void WriteDecimalColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	const auto &state = StateOf(column);
-	const auto &data = state.data;
-	const auto values = UnifiedVectorFormat::GetData<T>(data);
-	const DirectRows direct(data);
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = direct.Index(begin + row);
-		char *dst = cursors[row];
-		if (!direct.Valid(idx)) {
-			WriteNull(*state.encoding, dst);
-			cursors[row] = dst;
-			continue;
-		}
-		const auto length = DecimalToString::DecimalLength<T>(values[idx], state.width, state.scale);
-		DecimalToString::FormatDecimal<T>(values[idx], state.width, state.scale, dst, NumericCast<idx_t>(length));
-		cursors[row] = dst + length;
-	}
-}
-
-void SizeBooleanColumn(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
-	const auto &state = StateOf(column);
-	const auto &data = state.data;
-	const auto values = UnifiedVectorFormat::GetData<bool>(data);
-	const DirectRows direct(data);
-	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = direct.Index(begin + row);
-		sizes[row] = direct.Valid(idx) ? (values[idx] ? 4 : 5) : null_size;
-	}
-}
-
-void WriteBooleanColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	const auto &state = StateOf(column);
-	const auto &data = state.data;
-	const auto values = UnifiedVectorFormat::GetData<bool>(data);
-	const DirectRows direct(data);
-	const std::string_view null_str = state.encoding->null_str;
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = direct.Index(begin + row);
-		const std::string_view text = !direct.Valid(idx) ? null_str
-		                              : values[idx]                  ? std::string_view("true")
-		                                                             : std::string_view("false");
-		memcpy(cursors[row], text.data(), text.size());
-		cursors[row] += text.size();
-	}
-}
-
-template <class FUNC>
-auto DispatchInteger(PhysicalType type, FUNC &&func) {
-	switch (type) {
-	case PhysicalType::INT8:
-		return func(int8_t());
-	case PhysicalType::INT16:
-		return func(int16_t());
-	case PhysicalType::INT32:
-		return func(int32_t());
-	case PhysicalType::INT64:
-		return func(int64_t());
-	case PhysicalType::UINT8:
-		return func(uint8_t());
-	case PhysicalType::UINT16:
-		return func(uint16_t());
-	case PhysicalType::UINT32:
-		return func(uint32_t());
-	case PhysicalType::UINT64:
-		return func(uint64_t());
-	default:
-		throw InternalException("CSV writer: no direct text for physical type %s", TypeIdToString(type));
-	}
-}
-
 TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
-	TextColumn column;
-	column.state = &state;
 	state.source = &vector;
 	const auto &type = vector.GetType();
 	if (type.id() == LogicalTypeId::VARCHAR) {
+		TextColumn column;
+		column.state = &state;
 		column.size = SizeStringColumn;
 		column.write = WriteStringColumn;
 		return column;
 	}
 	vector.ToUnifiedFormat(count, state.data);
-	if (type.id() == LogicalTypeId::BOOLEAN) {
-		column.size = SizeBooleanColumn;
-		column.write = WriteBooleanColumn;
-		return column;
-	}
-	if (type.id() == LogicalTypeId::DECIMAL) {
-		state.width = DecimalType::GetWidth(type);
-		state.scale = DecimalType::GetScale(type);
-		switch (type.InternalType()) {
-		case PhysicalType::INT16:
-			column.size = SizeDecimalColumn<int16_t>;
-			column.write = WriteDecimalColumn<int16_t>;
-			break;
-		case PhysicalType::INT32:
-			column.size = SizeDecimalColumn<int32_t>;
-			column.write = WriteDecimalColumn<int32_t>;
-			break;
-		default:
-			column.size = SizeDecimalColumn<int64_t>;
-			column.write = WriteDecimalColumn<int64_t>;
-			break;
-		}
-		return column;
-	}
-	DispatchInteger(type.InternalType(), [&](auto value) {
-		using T = decltype(value);
-		column.size = SizeIntegerColumn<T>;
-		column.write = WriteIntegerColumn<T>;
-	});
-	return column;
+	ValueTextFraming framing;
+	framing.null_text = state.encoding->null_str;
+	return state.text.Bind<TextForm::DuckDB>(type, state.data, framing);
 }
 
 } // namespace
 
 bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, const string &null_str) {
-	std::string_view alphabet;
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-		alphabet = "truefals";
-		break;
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-		alphabet = "-0123456789";
-		break;
-	case LogicalTypeId::DECIMAL:
-		if (type.InternalType() == PhysicalType::INT128) {
-			return false;
-		}
-		alphabet = "-.0123456789";
-		break;
-	default:
+	if (!ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
 		return false;
 	}
+	const auto alphabet = ValueTextColumn::Alphabet<TextForm::DuckDB>(type);
 	if (specials.In(alphabet)) {
 		return false;
 	}
@@ -485,7 +267,7 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream 
 		scratch.columns[column] = BindCsvColumn(state, input.data[column], count);
 	}
 	TextRowShape shape;
-	shape.delimiter = encoding.delimiter;
+	shape.delimiter = std::string_view(&encoding.delimiter, 1);
 	if (encoding.newline_before) {
 		shape.before = encoding.newline;
 		shape.first_without_before = !written_anything;
