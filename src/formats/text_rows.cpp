@@ -251,7 +251,7 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 			}
 		}
 	}
-	const auto fields = NumericCast<uint16_t>(columns.size());
+	const auto fields = shape.field_count ? NumericCast<uint16_t>(columns.size()) : uint16_t(0);
 	idx_t from = 0;
 	if (first == 0 && rows > 0 && (!shape.first.empty() || shape.first_without_before)) {
 		char *&cursor = cursors[0];
