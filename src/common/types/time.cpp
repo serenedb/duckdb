@@ -39,7 +39,7 @@ static bool TryParseOffsetSuffix(const char *buf, idx_t len, idx_t &pos, int32_t
 	return OnlySpaceRemains(buf, len, pos);
 }
 
-static bool TrySkipZoneName(const char *buf, idx_t len, idx_t &pos) {
+static bool TryParseZoneName(const char *buf, idx_t len, idx_t &pos, string_t &zone) {
 	const auto start = pos;
 	while (pos < len && StringUtil::CharacterIsSpace(buf[pos])) {
 		pos++;
@@ -52,7 +52,8 @@ static bool TrySkipZoneName(const char *buf, idx_t len, idx_t &pos) {
 	while (pos < len && Timestamp::CharacterIsTimeZone(buf[pos])) {
 		pos++;
 	}
-	return (!zone_check || zone_check(std::string_view(buf + name, pos - name))) && OnlySpaceRemains(buf, len, pos);
+	zone = string_t(buf + name, UnsafeNumericCast<uint32_t>(pos - name));
+	return (!zone_check || zone_check(zone.AsView())) && OnlySpaceRemains(buf, len, pos);
 }
 
 idx_t Time::FieldsEnd(const char *buf, idx_t len) {
@@ -240,34 +241,42 @@ bool Time::TryConvertTime(const char *buf, idx_t len, idx_t &pos, dtime_t &resul
 	bool has_offset;
 	if (!TryParseOffsetSuffix(buf, len, pos, offset, has_offset)) {
 		pos = suffix;
-		if (!TrySkipZoneName(buf, len, pos)) {
+		string_t zone;
+		if (!TryParseZoneName(buf, len, pos, zone)) {
 			return false;
 		}
 	}
 	return result.value <= Interval::MICROS_PER_DAY;
 }
 
-bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &result, bool &has_offset, bool strict,
-                            optional_ptr<int32_t> nanos) {
+bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &result, bool &has_offset,
+                            string_t &zone, optional<timestamp_t> &local, bool strict, optional_ptr<int32_t> nanos) {
 	dtime_t time_part;
 	has_offset = false;
+	zone = string_t(nullptr, 0);
+	local.reset();
 	if (!Time::TryConvertInternal(buf, FieldsEnd(buf, len), pos, time_part, false, nanos)) {
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
-			timestamp_t local;
-			timestamp_t instant;
-			string_t zone(nullptr, 0);
+			timestamp_t parsed;
 			dtime_t time_of_day;
-			if (Timestamp::TryConvertTimestampTZ(buf, len, local, false, has_offset, zone, nanos, false,
-			                                     &time_of_day) == TimestampCastResult::SUCCESS &&
-			    Timestamp::TryConvertTimestamp(buf, len, instant, true, nanos) == TimestampCastResult::SUCCESS) {
-				if (!local.IsFinite()) {
+			if (Timestamp::TryConvertTimestampTZ(buf, len, parsed, false, has_offset, zone, nanos, false,
+			                                     &time_of_day) != TimestampCastResult::SUCCESS ||
+			    !parsed.IsFinite()) {
+				return false;
+			}
+			int64_t offset = 0;
+			if (has_offset) {
+				timestamp_t instant;
+				if (Timestamp::TryConvertTimestamp(buf, len, instant, true, nanos) != TimestampCastResult::SUCCESS) {
 					return false;
 				}
-				const auto offset = (local.value - instant.value) / Interval::MICROS_PER_SEC;
-				result = dtime_tz_t(time_of_day, UnsafeNumericCast<int32_t>(offset));
-				return true;
+				offset = (parsed.value - instant.value) / Interval::MICROS_PER_SEC;
+			} else {
+				local = parsed;
 			}
+			result = dtime_tz_t(time_of_day, UnsafeNumericCast<int32_t>(offset));
+			return true;
 		}
 		return false;
 	}
@@ -281,14 +290,33 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 		return false;
 	}
 
-	int32_t offset;
+	const auto suffix = pos;
+	int32_t offset = 0;
 	if (!TryParseOffsetSuffix(buf, len, pos, offset, has_offset)) {
-		return false;
+		pos = suffix;
+		has_offset = false;
+		if (!TryParseZoneName(buf, len, pos, zone)) {
+			return false;
+		}
 	}
 
 	result = dtime_tz_t(time_part, offset);
 
 	return true;
+}
+
+bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &result, bool &has_offset, bool strict,
+                            optional_ptr<int32_t> nanos) {
+	string_t zone;
+	optional<timestamp_t> local;
+	if (!TryConvertTimeTZ(buf, len, pos, result, has_offset, zone, local, strict, nanos)) {
+		return false;
+	}
+	if (zone.GetSize() == 0) {
+		return true;
+	}
+	has_offset = StringUtil::CIEquals(zone.AsView(), "UTC");
+	return has_offset;
 }
 
 dtime_t Time::NormalizeTimeTZ(dtime_tz_t timetz) {

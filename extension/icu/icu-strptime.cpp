@@ -471,7 +471,10 @@ struct ICUStrptime : public ICUDateFunc {
 	static bool VarcharToTimeTZ(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 		auto &cast_data = parameters.cast_data->Cast<CastData>();
 		auto &info = cast_data.info->Cast<BindData>();
+		auto &cache = parameters.local_state->Cast<CalendarCacheState>();
 		CalendarPtr cal(info.calendar->Copy());
+		const auto &session_zone = cal->GetTimeZone();
+		const auto now = cal->GetTime();
 
 		bool all_converted = true;
 		UnaryExecutor::Execute<string_t, dtime_tz_t>(
@@ -480,29 +483,30 @@ struct ICUStrptime : public ICUDateFunc {
 			    const auto str = input.GetData();
 			    const auto len = input.GetSize();
 			    bool has_offset = false;
+			    string_t zone(nullptr, 0);
+			    optional<timestamp_t> local;
 			    idx_t pos = 0;
-			    if (!Time::TryConvertTimeTZ(str, len, pos, result, has_offset, false)) {
-				    auto msg = Time::ConversionError(string(str, len));
-				    HandleCastError::AssignError(msg, parameters);
+			    if (!Time::TryConvertTimeTZ(str, len, pos, result, has_offset, zone, local, false)) {
+				    HandleCastError::AssignError(Time::ConversionError(string(str, len)), parameters);
 				    all_converted = false;
 				    return nullopt;
-			    } else if (!has_offset) {
-				    // Convert parts to a TZ (default or parsed) if no offset was provided
-				    auto calendar = cal.get();
-
-				    // Extract the offset from the calendar
-				    int32_t offset;
-				    if (!TryGetTimeTZOffset(calendar, offset)) {
-					    HandleCastError::AssignError(TimeTZOffsetError(offset), parameters);
-					    all_converted = false;
-					    return nullopt;
-				    }
-
-				    // Apply it to the offset +00 time we parsed.
-				    result = dtime_tz_t(result.time(), offset);
 			    }
-
-			    return result;
+			    if (has_offset) {
+				    return result;
+			    }
+			    const auto tz = zone.GetSize() ? cache.TryGetTimeZone(zone) : &session_zone;
+			    int32_t offset;
+			    if (!tz || !TryGetTimeTZInputOffset(*tz, zone.AsView(), local, now, offset)) {
+				    HandleCastError::AssignError(Time::ConversionError(string(str, len)), parameters);
+				    all_converted = false;
+				    return nullopt;
+			    }
+			    if (offset < dtime_tz_t::MIN_OFFSET || offset > dtime_tz_t::MAX_OFFSET) {
+				    HandleCastError::AssignError(TimeTZOffsetError(offset), parameters);
+				    all_converted = false;
+				    return nullopt;
+			    }
+			    return dtime_tz_t(result.time(), offset);
 		    });
 		return all_converted;
 	}
@@ -521,7 +525,7 @@ struct ICUStrptime : public ICUDateFunc {
 		case LogicalTypeId::TIMESTAMP_TZ_NS:
 			return BoundCastInfo(VarcharToTimestampTZNS, std::move(cast_data), InitCastCalendarCache);
 		case LogicalTypeId::TIME_TZ:
-			return BoundCastInfo(VarcharToTimeTZ, std::move(cast_data));
+			return BoundCastInfo(VarcharToTimeTZ, std::move(cast_data), InitCastCalendarCache);
 		default:
 			throw InternalException("Unsupported type for VARCHAR to TIME/TIMESTAMPTZ cast.");
 		}

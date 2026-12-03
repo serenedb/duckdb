@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/types/time_zone_names.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "icu-helpers.hpp"
@@ -216,6 +217,28 @@ bool ICUDateFunc::TryGetTimeTZOffset(Calendar *calendar, int32_t &offset) {
 	offset += ExtractField(calendar, CAL_DST_OFFSET);
 	offset /= Interval::MSECS_PER_SEC;
 	return offset >= dtime_tz_t::MIN_OFFSET && offset <= dtime_tz_t::MAX_OFFSET;
+}
+
+bool ICUDateFunc::TryGetTimeTZInputOffset(const TimeZone &zone, std::string_view name,
+                                          const optional<timestamp_t> &local, int64_t now, int32_t &offset) {
+	int32_t raw_offset;
+	int32_t dst_offset;
+	if (local) {
+		auto millis = local->value / Interval::MICROS_PER_MSEC;
+		if (local->value % Interval::MICROS_PER_MSEC < 0) {
+			--millis;
+		}
+		zone.GetOffsetFromLocal(millis, LocalOption::FORMER, LocalOption::LATTER, raw_offset, dst_offset);
+	} else {
+		datetime::TimeZoneTransition transition;
+		if (!name.empty() && !TimeZoneNames::FindAbbreviation(name) &&
+		    zone.GetNextTransition(NumericLimits<int64_t>::Minimum(), true, transition)) {
+			return false;
+		}
+		zone.GetOffset(now, raw_offset, dst_offset);
+	}
+	offset = (raw_offset + dst_offset) / Interval::MSECS_PER_SEC;
+	return true;
 }
 
 int32_t ICUDateFunc::GetTimeTZOffset(Calendar *calendar) {

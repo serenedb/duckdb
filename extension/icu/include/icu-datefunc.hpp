@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/enums/date_part_specifier.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
@@ -69,6 +70,9 @@ struct ICUDateFunc {
 		void SetTimeZone(Calendar *calendar, const string_t &tz_id, string *error_message = nullptr);
 		//! Sets the time zone for the calendar and returns false if it is not valid.
 		bool TrySetTimeZone(Calendar *calendar, const string_t &tz_id);
+		const TimeZone *TryGetTimeZone(const string_t &tz_id) {
+			return GetEntry(tz_id).tz.get();
+		}
 
 		Calendar *GetBaseCalendar() {
 			return base_calendar.get();
@@ -109,6 +113,8 @@ struct ICUDateFunc {
 	static int32_t ExtractField(Calendar *calendar, CalendarField field);
 	//! Extracts the UTC offset (in seconds) of the calendar, returns false if a TIMETZ cannot represent it
 	static bool TryGetTimeTZOffset(Calendar *calendar, int32_t &offset);
+	static bool TryGetTimeTZInputOffset(const TimeZone &zone, std::string_view name, const optional<timestamp_t> &local,
+	                                    int64_t now, int32_t &offset);
 	//! Extracts the UTC offset (in seconds) of the calendar, throws if a TIMETZ cannot represent it
 	static int32_t GetTimeTZOffset(Calendar *calendar);
 	static string TimeTZOffsetError(int32_t offset);
