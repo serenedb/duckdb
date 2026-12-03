@@ -163,6 +163,26 @@ physical_plan	<REGEX>:.*LOOKUP_JOIN.*TOP_N.*
 query I
 WITH plain AS MATERIALIZED (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow'))
 SELECT count(*) FROM (
+	(SELECT * FROM (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow') ORDER BY v DESC LIMIT 3) EXCEPT ALL SELECT * FROM (SELECT * FROM plain ORDER BY v DESC LIMIT 3))
+	UNION ALL
+	(SELECT * FROM (SELECT * FROM plain ORDER BY v DESC LIMIT 3) EXCEPT ALL SELECT * FROM (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow') ORDER BY v DESC LIMIT 3))
+)
+----
+0
+
+query I
+WITH plain AS MATERIALIZED (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow'))
+SELECT count(*) FROM (
+	(SELECT * FROM (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow') ORDER BY v % 997, v LIMIT 4 OFFSET 2) EXCEPT ALL SELECT * FROM (SELECT * FROM plain ORDER BY v % 997, v LIMIT 4 OFFSET 2))
+	UNION ALL
+	(SELECT * FROM (SELECT * FROM plain ORDER BY v % 997, v LIMIT 4 OFFSET 2) EXCEPT ALL SELECT * FROM (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow') ORDER BY v % 997, v LIMIT 4 OFFSET 2))
+)
+----
+0
+
+query I
+WITH plain AS MATERIALIZED (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow'))
+SELECT count(*) FROM (
 	(SELECT * FROM (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow') ORDER BY v % 997, v LIMIT 1000) EXCEPT ALL SELECT * FROM (SELECT * FROM plain ORDER BY v % 997, v LIMIT 1000))
 	UNION ALL
 	(SELECT * FROM (SELECT * FROM plain ORDER BY v % 997, v LIMIT 1000) EXCEPT ALL SELECT * FROM (SELECT * FROM read_arrow('{DATA_DIR}/arrow/dictionary_file.arrow') ORDER BY v % 997, v LIMIT 1000))
