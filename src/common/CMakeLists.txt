@@ -74,6 +74,7 @@ add_library_unity(
   stack_depth.cpp
   stacktrace.cpp
   string_format.cpp
+  message_buffer.cpp
   string_util.cpp
   enum_util.cpp
   storage_compatibility.cpp
