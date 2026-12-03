@@ -54,7 +54,10 @@ struct CsvEncodeScratch {
 	vector<uint32_t> sizes;
 	vector<uint8_t> quoting;
 	vector<idx_t> cursors;
+	vector<UnifiedVectorFormat> formats;
 };
+
+bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, const string &null_str);
 
 void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream &out, bool &written_anything,
                     CsvEncodeScratch &scratch);
