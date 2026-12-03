@@ -7,7 +7,6 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
-#include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/bignum.hpp"
@@ -1091,7 +1090,7 @@ bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t s
 	} else if (parse_id != LogicalTypeId::VARCHAR) {
 		const ValueParseContext context {&global.date_format, &global.timestamp_format, value + size,
 		                                 global.decimal_separator};
-		success = WithValueParser(column.parse_type, context, [&](auto parsed, auto parse) {
+		success = WithValueParser<TextForm::DuckDB>(column.parse_type, context, [&](auto parsed, auto parse) {
 			using T = typename decltype(parsed)::type;
 			return parse(value, size, FlatVector::GetDataMutable<T>(vector)[row]);
 		});
@@ -1581,7 +1580,7 @@ void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 	} else {
 		const ValueParseContext context {&global.date_format, &global.timestamp_format, source.limit,
 		                                 global.decimal_separator};
-		WithValueParser(column.parse_type, context, [&](auto parsed, auto parse) {
+		WithValueParser<TextForm::DuckDB>(column.parse_type, context, [&](auto parsed, auto parse) {
 			using T = typename decltype(parsed)::type;
 			LeanValues<T>(source, count, force, vector, parse, retry);
 			return true;
@@ -2053,7 +2052,7 @@ bool CsvScan::SniffDecodes(idx_t column, idx_t first, idx_t count, bool utf8_val
 		context.limit = source.limit;
 		retry.clear();
 		auto &scratch = *sniff_scratch[column];
-		WithValueParser(sniff_columns[column].type, context, [&](auto parsed, auto parse) {
+		WithValueParser<TextForm::DuckDBStrict>(sniff_columns[column].type, context, [&](auto parsed, auto parse) {
 			LeanValues<typename decltype(parsed)::type>(source, count, false, scratch, parse, retry);
 			return true;
 		});
