@@ -12,6 +12,7 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/formats/csv_simd.hpp"
+#include "duckdb/formats/text_rows.hpp"
 
 namespace duckdb {
 
@@ -50,11 +51,14 @@ struct CsvEncoding {
 	bool newline_before;
 };
 
+struct CsvColumnState;
+
 struct CsvEncodeScratch {
-	vector<uint32_t> sizes;
-	vector<uint8_t> quoting;
-	vector<idx_t> cursors;
-	vector<UnifiedVectorFormat> formats;
+	CsvEncodeScratch();
+	~CsvEncodeScratch();
+	vector<CsvColumnState> states;
+	vector<TextColumn> columns;
+	TextRows rows;
 };
 
 bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, const string &null_str);
