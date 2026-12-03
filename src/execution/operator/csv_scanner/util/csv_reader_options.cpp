@@ -380,6 +380,8 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 		rejects_line_size_limit = NumericCast<idx_t>(limit);
 	} else if (loption == "encoding") {
 		encoding = ParseString(value, loption);
+	} else if (loption == "utf8_validation") {
+		utf8_validation = ParseUtf8Validation(ParseString(value, loption));
 	} else if (loption == "thousands") {
 		if (!value.IsNull()) {
 			auto thousands_separator_string = ParseString(value, loption);

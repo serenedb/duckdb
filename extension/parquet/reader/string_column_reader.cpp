@@ -50,39 +50,16 @@ string_t StringColumnReader::VerifyString(const char *str_data, uint32_t str_len
 		return string_t(str_data, str_len);
 	}
 
-	switch (reader.parquet_options.utf8_validation_option) {
-	case StringColumnReader::Utf8ValidationOption::STRICT_UTF8:
+	const auto mode = reader.parquet_options.utf8_validation_option;
+	if (mode == Utf8Validation::STRICT_UTF8) {
 		throw InvalidInputException(
 		    "Invalid string encoding found in Parquet file \"%s\": value \"%s\" is not valid UTF8!",
 		    reader.GetFileName(), Blob::ToString(string_t(str_data, str_len)));
-
-	case StringColumnReader::Utf8ValidationOption::REPLACE_UTF8: {
-		if (!current_plain_result) {
-			throw InternalException("VerifyString: REPLACE mode requires current_plain_result to be set");
-		}
-		auto target = StringVector::EmptyString(*current_plain_result, str_len);
-		auto output = target.GetDataWriteable();
-		memcpy(output, str_data, str_len);
-		Utf8Proc::MakeValid(output, str_len);
-		target.Finalize();
-		return target;
 	}
-
-	case StringColumnReader::Utf8ValidationOption::IGNORE_UTF8: {
-		if (!current_plain_result) {
-			throw InternalException("VerifyString: IGNORE mode requires current_plain_result to be set");
-		}
-		auto new_str = Utf8Proc::RemoveInvalid(str_data, str_len);
-		auto target = StringVector::EmptyString(*current_plain_result, new_str.size());
-		auto output = target.GetDataWriteable();
-		memcpy(output, new_str.data(), new_str.size()); // NOLINT(bugprone-not-null-terminated-result)
-		target.Finalize();
-		return target;
+	if (!current_plain_result) {
+		throw InternalException("VerifyString: REPLACE and IGNORE require current_plain_result to be set");
 	}
-
-	default:
-		throw InternalException("Unimplemented Utf8ValidationOption");
-	}
+	return RepairUtf8(mode, *current_plain_result, str_data, str_len);
 }
 
 string_t StringColumnReader::VerifyString(const char *str_data, uint32_t str_len) const {

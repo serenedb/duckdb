@@ -504,7 +504,7 @@ bool ParquetMultiFileInfo::ParseCopyOption(ClientContext &context, const Identif
 		if (values.size() != 1) {
 			throw BinderException("Parquet utf8_validation cannot be empty!");
 		}
-		options.utf8_validation_option = StringColumnReader::GetUtf8ValidationOption(StringValue::Get(values[0]));
+		options.utf8_validation_option = ParseUtf8Validation(StringValue::Get(values[0]));
 		return true;
 	}
 	return false;
@@ -546,7 +546,7 @@ bool ParquetMultiFileInfo::ParseOption(ClientContext &context, const Identifier 
 		return true;
 	}
 	if (key == "utf8_validation") {
-		options.utf8_validation_option = StringColumnReader::GetUtf8ValidationOption(StringValue::Get(val));
+		options.utf8_validation_option = ParseUtf8Validation(StringValue::Get(val));
 		return true;
 	}
 	return false;

@@ -364,6 +364,9 @@ void ArrowFile::StartScan(ClientContext &context, ArrowFileLocalState &lstate) {
 	}
 	lstate.local_arrow_local_state = ArrowTableFunction::ArrowScanInitLocalInternal(
 	    context, *lstate.init_input, lstate.local_arrow_global_state.get());
+	if (lstate.local_arrow_local_state) {
+		lstate.local_arrow_local_state->Cast<ArrowScanLocalState>().utf8_validation = utf8_validation;
+	}
 	lstate.table_function_input =
 	    make_uniq<TableFunctionInput>(lstate.local_arrow_function_data.get(), lstate.local_arrow_local_state.get(),
 	                                  lstate.local_arrow_global_state.get());
@@ -511,6 +514,9 @@ void ArrowFile::PrepareLookup(ClientContext &context, ArrowFileLocalState &lstat
 		OpenBlockReader(lstate, true);
 	}
 	lstate.local_arrow_local_state = ArrowTableFunction::ArrowScanCreateLocalState(context, *lstate.init_input);
+	if (lstate.local_arrow_local_state) {
+		lstate.local_arrow_local_state->Cast<ArrowScanLocalState>().utf8_validation = utf8_validation;
+	}
 	lstate.lookup_rows.Initialize(STANDARD_VECTOR_SIZE);
 	lstate.lookup_chunk.Destroy();
 	lstate.lookup_chunk.Initialize(context, chunk.GetTypes());

@@ -1120,6 +1120,10 @@ bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t s
 	} else {
 		auto &out = FlatVector::GetDataMutable<string_t>(vector)[row];
 		if (column.validate_utf8 && !Utf8Proc::IsValid(value, UnsafeNumericCast<uint32_t>(size))) {
+			if (options.utf8_validation != Utf8Validation::STRICT_UTF8) {
+				out = RepairUtf8(options.utf8_validation, vector, value, size);
+				return true;
+			}
 			out = string_t();
 			error = {CSVErrorType::INVALID_ENCODING, column.file_column, position, string()};
 			if (owned) {
@@ -2123,10 +2127,13 @@ bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
 	if (!started) {
 		started = true;
 		if (!reserved) {
-			reader.Start(range, !global.count_only, !source.sniffing, !global.columns.empty());
+			reader.Start(range, !global.count_only, !source.sniffing,
+			             !global.columns.empty() && options.utf8_validation == Utf8Validation::STRICT_UTF8);
 		} else {
 			reserved = false;
-			if (!reader.StartIntake(range, !global.count_only, !source.sniffing, !global.columns.empty())) {
+			if (!reader.StartIntake(range, !global.count_only, !source.sniffing,
+			                        !global.columns.empty() &&
+			                            options.utf8_validation == Utf8Validation::STRICT_UTF8)) {
 				done = true;
 				output.Reset();
 				return global.AllFinished();

@@ -208,6 +208,7 @@ public:
 		return flags;
 	}
 	void SetFlags(JSONReadFlags flags);
+	void SetUtf8Replacement(std::string_view replacement);
 
 private:
 	JSONReadFlags flags;

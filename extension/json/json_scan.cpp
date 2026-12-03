@@ -71,6 +71,7 @@ void JSONScan::TableFunctionDefaults(TableFunction &table_function) {
 		options.Add("maximum_object_size", LogicalType::UINTEGER)
 		    .Add("ignore_errors", LogicalType::BOOLEAN)
 		    .Add("strict", LogicalType::BOOLEAN)
+		    .Add("utf8_validation", LogicalType::VARCHAR)
 		    .Add("rendering", LogicalType::VARCHAR)
 		    .Add("format", LogicalType::VARCHAR)
 		    .Add("compression", LogicalType::VARCHAR);
@@ -121,6 +122,10 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 	}
 	if (key == "strict") {
 		options.strict = BooleanValue::Get(value);
+		return true;
+	}
+	if (key == "utf8_validation") {
+		options.utf8_validation = ParseUtf8Validation(StringValue::Get(value));
 		return true;
 	}
 	if (key == "rendering") {

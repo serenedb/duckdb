@@ -111,6 +111,16 @@ inline idx_t ReadBranch(const AvroNode &node, const char *&pos, const char *end)
 	}
 }
 
+void DecodeRepairedString(const AvroNode &node, const char *&pos, const char *end, Vector &target, string_t &out) {
+	const idx_t length = ReadLength(pos, end);
+	if (Utf8Proc::IsValid(pos, length)) {
+		StringRef(pos, length, end, out);
+	} else {
+		out = RepairUtf8(node.utf8_validation, target, pos, length);
+	}
+	pos += length;
+}
+
 bool CanBeEmpty(const AvroNode &node) {
 	switch (node.kind) {
 	case AvroKind::NULL_TYPE:
@@ -329,10 +339,14 @@ void DecodeMap(const AvroNode &node, const char *&pos, const char *end, Vector &
 		auto &values = MapVector::GetValues(target);
 		auto key_data = FlatVector::GetDataMutableUnsafe<string_t>(MapVector::GetKeys(target));
 		for (idx_t i = 0; i < count; i++) {
-			const idx_t length = ReadLength(pos, end);
-			CheckUtf8(pos, length);
-			StringRef(pos, length, end, key_data[first + i]);
-			pos += length;
+			if (node.utf8_validation != Utf8Validation::STRICT_UTF8) {
+				DecodeRepairedString(node, pos, end, MapVector::GetKeys(target), key_data[first + i]);
+			} else {
+				const idx_t length = ReadLength(pos, end);
+				CheckUtf8(pos, length);
+				StringRef(pos, length, end, key_data[first + i]);
+				pos += length;
+			}
 			Decode(node.children[0], pos, end, values, first + i);
 		}
 	});
@@ -384,6 +398,10 @@ void Decode(const AvroNode &node, const char *&pos, const char *end, Vector &tar
 	case AvroDecode::DOUBLE:
 		return DecodeScalar<AvroDecode::DOUBLE>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::STRING:
+		if (node.utf8_validation != Utf8Validation::STRICT_UTF8) {
+			return DecodeRepairedString(node, pos, end, target,
+			                            FlatVector::GetDataMutableUnsafe<string_t>(target)[row]);
+		}
 		return DecodeScalar<AvroDecode::STRING>(pos, end, FlatVector::GetDataMutableUnsafe(target), row);
 	case AvroDecode::UUID_STRING: {
 		const idx_t length = ReadLength(pos, end);
@@ -622,9 +640,10 @@ void HoldStrings(Vector &target, const vector<shared_ptr<RowBytes>> &pins) {
 
 } // namespace
 
-AvroNode AvroNode::Plan(const AvroType &type) {
+AvroNode AvroNode::Plan(const AvroType &type, Utf8Validation utf8_validation) {
 	AvroNode node;
 	node.kind = type.kind;
+	node.utf8_validation = utf8_validation;
 	const auto id = type.duckdb_type.id();
 	switch (type.kind) {
 	case AvroKind::NULL_TYPE:
@@ -672,21 +691,21 @@ AvroNode AvroNode::Plan(const AvroType &type) {
 	case AvroKind::RECORD:
 		node.decode = id == LogicalTypeId::SQLNULL ? AvroDecode::EMPTY_RECORD : AvroDecode::RECORD;
 		for (auto &child : type.children) {
-			node.children.push_back(Plan(child.second));
+			node.children.push_back(Plan(child.second, utf8_validation));
 		}
 		break;
 	case AvroKind::ARRAY:
 		node.decode = id == LogicalTypeId::MAP ? AvroDecode::ARRAY_MAP : AvroDecode::ARRAY;
-		node.children.push_back(Plan(type.children[0].second));
+		node.children.push_back(Plan(type.children[0].second, utf8_validation));
 		break;
 	case AvroKind::MAP:
 		node.decode = AvroDecode::MAP;
-		node.children.push_back(Plan(type.children[1].second));
+		node.children.push_back(Plan(type.children[1].second, utf8_validation));
 		break;
 	case AvroKind::UNION:
 		node.decode = type.union_child_map.size() >= 2 ? AvroDecode::UNION : AvroDecode::NULLABLE;
 		for (idx_t i = 0; i < type.children.size(); i++) {
-			node.children.push_back(Plan(type.children[i].second));
+			node.children.push_back(Plan(type.children[i].second, utf8_validation));
 			auto member = type.union_child_map.find(i);
 			node.members.push_back(member == type.union_child_map.end() ? DConstants::INVALID_INDEX
 			                                                            : member->second.GetIndex());
@@ -698,7 +717,9 @@ AvroNode AvroNode::Plan(const AvroType &type) {
 	for (auto &child : node.children) {
 		node.strings = node.strings || child.strings;
 	}
-	node.fast = FastOf(node.decode);
+	node.fast = node.decode == AvroDecode::STRING && utf8_validation != Utf8Validation::STRICT_UTF8
+	                ? AvroFast::NONE
+	                : FastOf(node.decode);
 	if (node.decode == AvroDecode::NULLABLE && node.children.size() == 2) {
 		const idx_t value = node.members[0] == DConstants::INVALID_INDEX ? 1 : 0;
 		const idx_t null = 1 - value;
@@ -751,13 +772,13 @@ AvroReaderGlobal::AvroReaderGlobal(ClientContext &context_p, shared_ptr<AvroSour
 	}
 	if (record->duckdb_type.id() == LogicalTypeId::STRUCT) {
 		if (record != &root) {
-			root_union = make_uniq<AvroNode>(AvroNode::Plan(root));
+			root_union = make_uniq<AvroNode>(AvroNode::Plan(root, columns.utf8_validation));
 		}
 		for (auto &child : record->children) {
-			fields.push_back(AvroField {AvroNode::Plan(child.second)});
+			fields.push_back(AvroField {AvroNode::Plan(child.second, columns.utf8_validation)});
 		}
 	} else {
-		fields.push_back(AvroField {AvroNode::Plan(root)});
+		fields.push_back(AvroField {AvroNode::Plan(root, columns.utf8_validation)});
 	}
 	vector<bool> filtered;
 	const bool has_filters = columns.filters && columns.filters->FilterCount() > 0;

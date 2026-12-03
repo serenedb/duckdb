@@ -424,11 +424,16 @@ static void ArrowToDuckDBMapVerify(const Vector &vector, idx_t count) {
 	}
 }
 
-static void VerifyUtf8(const char *data, idx_t size) {
-	if (!Utf8Proc::IsValid(data, size)) {
+static bool VerifyUtf8(const char *data, idx_t size, Utf8Validation mode, Vector &vector, string_t &out) {
+	if (Utf8Proc::IsValid(data, size)) {
+		return false;
+	}
+	if (mode == Utf8Validation::STRICT_UTF8) {
 		throw InvalidInputException("Invalid string encoding found in Arrow data: value \"%s\" is not valid UTF8!",
 		                            Blob::ToString(string_t(data, UnsafeNumericCast<uint32_t>(size))));
 	}
+	out = RepairUtf8(mode, vector, data, size);
+	return true;
 }
 
 template <class T>
@@ -455,7 +460,8 @@ static bool IsUtf8Run(const char *cdata, const T *offsets, idx_t size) {
 }
 
 template <class T, class ROWS>
-static void SetVectorString(Vector &vector, idx_t size, char *cdata, T *offsets, const ROWS &rows, bool utf8) {
+static void SetVectorString(Vector &vector, idx_t size, char *cdata, T *offsets, const ROWS &rows, bool utf8,
+                            Utf8Validation mode) {
 	if (utf8 && !ROWS::SELECTED && size > 0 && IsUtf8Run(cdata, offsets, size)) {
 		utf8 = false;
 	}
@@ -472,8 +478,8 @@ static void SetVectorString(Vector &vector, idx_t size, char *cdata, T *offsets,
 		if (str_len > NumericLimits<uint32_t>::Maximum()) { // LCOV_EXCL_START
 			throw ConversionException("Strings over 4GB are not supported");
 		} // LCOV_EXCL_STOP
-		if (utf8) {
-			VerifyUtf8(cptr, str_len);
+		if (utf8 && VerifyUtf8(cptr, str_len, mode, vector, strings[row_idx])) {
+			continue;
 		}
 		MakeString(cptr, str_len, limit, strings[row_idx]);
 	}
@@ -481,7 +487,7 @@ static void SetVectorString(Vector &vector, idx_t size, char *cdata, T *offsets,
 
 template <class ROWS>
 static void SetVectorStringView(Vector &vector, idx_t size, ArrowArray &array, idx_t current_pos, const ROWS &rows,
-                                bool utf8) {
+                                bool utf8, Utf8Validation mode) {
 	auto strings = FlatVector::GetDataMutable<string_t>(vector);
 	const auto &validity = FlatVector::Validity(vector);
 	auto arrow_string = ArrowBufferData<arrow_string_view_t>(array, 1) + current_pos;
@@ -509,8 +515,8 @@ static void SetVectorStringView(Vector &vector, idx_t size, ArrowArray &array, i
 			D_ASSERT(array.n_buffers > 2 + buffer_index);
 			data = ArrowBufferData<char>(array, 2 + buffer_index) + offset;
 		}
-		if (utf8) {
-			VerifyUtf8(data, length);
+		if (utf8 && VerifyUtf8(data, length, mode, vector, strings[row_idx])) {
+			continue;
 		}
 		MakeString(data, length, reinterpret_cast<const char *>(&source) + sizeof(source), strings[row_idx]);
 	}
@@ -974,7 +980,7 @@ void ConvertDecimal(const SRC *src_ptr, Vector &vector, ArrowArray &array, idx_t
 template <class ROWS>
 static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chunk_offset, idx_t size,
                                     const ArrowType &arrow_type, int64_t nested_offset, uint64_t parent_offset,
-                                    const ROWS &rows) {
+                                    const ROWS &rows, Utf8Validation utf8_validation) {
 	switch (vector.GetType().id()) {
 	case LogicalTypeId::SQLNULL:
 		ConstantVector::SetNull(vector, count_t(size));
@@ -1045,21 +1051,21 @@ static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chu
 			auto cdata = ArrowBufferData<char>(array, 2);
 			auto offsets = ArrowBufferData<uint64_t>(array, 1) +
 			               GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
-			SetVectorString(vector, size, cdata, offsets, rows, utf8);
+			SetVectorString(vector, size, cdata, offsets, rows, utf8, utf8_validation);
 			break;
 		}
 		case ArrowVariableSizeType::NORMAL: {
 			auto cdata = ArrowBufferData<char>(array, 2);
 			auto offsets = ArrowBufferData<uint32_t>(array, 1) +
 			               GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
-			SetVectorString(vector, size, cdata, offsets, rows, utf8);
+			SetVectorString(vector, size, cdata, offsets, rows, utf8, utf8_validation);
 			break;
 		}
 		case ArrowVariableSizeType::VIEW: {
 			SetVectorStringView(
 			    vector, size, array,
-			    GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset), rows,
-			    utf8);
+			    GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset), rows, utf8,
+			    utf8_validation);
 			break;
 		}
 		case ArrowVariableSizeType::FIXED_SIZE: {
@@ -1451,7 +1457,7 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 	}
 	default:
 		if (!ColumnArrowToDuckDBFlat(vector, array, chunk_offset, size, arrow_type, nested_offset, parent_offset,
-		                             ArrowSliceRows())) {
+		                             ArrowSliceRows(), array_state.utf8_validation)) {
 			throw NotImplementedException("Unsupported type for arrow conversion: %s", vector.GetType().ToString());
 		}
 	}
@@ -1701,7 +1707,8 @@ static void ArrowColumnToDuckDB(ArrowScanLocalState &scan_state, const arrow_col
 	    !(arrow_type.HasExtension() && arrow_type.extension_data->arrow_to_duckdb)) {
 		ArrowSelectedRows selected {*rows};
 		SetValidityRows(vector, array, scan_state.chunk_offset, count, parent_array.offset, -1, selected);
-		if (!ColumnArrowToDuckDBFlat(vector, array, scan_state.chunk_offset, count, arrow_type, -1, 0, selected)) {
+		if (!ColumnArrowToDuckDBFlat(vector, array, scan_state.chunk_offset, count, arrow_type, -1, 0, selected,
+		                             array_state.utf8_validation)) {
 			throw NotImplementedException("Unsupported type for arrow conversion: %s", vector.GetType().ToString());
 		}
 		if (vector.GetBufferRef()) {

@@ -145,8 +145,8 @@
       {
         "id": 109,
         "name": "utf8_validation",
-        "type": "StringColumnReader::Utf8ValidationOption",
-        "default": "StringColumnReader::Utf8ValidationOption::STRICT_UTF8",
+        "type": "Utf8Validation",
+        "default": "Utf8Validation::STRICT_UTF8",
         "property": "parquet_options.utf8_validation_option"
       }
     ],

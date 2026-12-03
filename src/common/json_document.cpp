@@ -1,4 +1,5 @@
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
 #include "duckdb/common/json_raw_reader.hpp"
 #include "duckdb/common/json_parser_buffers.hpp"
 
@@ -215,6 +216,7 @@ struct JSONTreeParserState {
 	JSONParserBuffers buffers;
 	ondemand::parser parser;
 	AllocatedData input;
+	std::string_view utf8_replacement = "\xEF\xBF\xBD";
 	string cleaned;
 	string uncommaed;
 	string checked;
@@ -787,25 +789,6 @@ static const char *JSONErrorMessage(simdjson::error_code error) {
 	}
 }
 
-static void ReplaceInvalidJSONUnicode(const char *data, idx_t len, string &out) {
-	out.clear();
-	out.reserve(len);
-	idx_t i = 0;
-	while (i < len) {
-		const auto result = simdutf::validate_utf8_with_errors(data + i, len - i);
-		if (result.error == simdutf::SUCCESS) {
-			out.append(data + i, len - i);
-			return;
-		}
-		out.append(data + i, result.count);
-		out += "\xEF\xBF\xBD";
-		i += result.count + 1;
-		while (i < len && (static_cast<uint8_t>(data[i]) & 0xC0) == 0x80) {
-			i++;
-		}
-	}
-}
-
 static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len, idx_t readable,
                               bool append, JSONParseError &error, optional_ptr<idx_t> consumed = nullptr);
 
@@ -820,6 +803,10 @@ JSONTreeParser &JSONTreeParser::operator=(JSONTreeParser &&other) noexcept = def
 
 void JSONTreeParser::SetFlags(JSONReadFlags flags_p) {
 	flags = flags_p;
+}
+
+void JSONTreeParser::SetUtf8Replacement(std::string_view replacement) {
+	state->utf8_replacement = replacement;
 }
 
 idx_t JSONTreeParser::NodeCount() const {
@@ -1151,7 +1138,8 @@ static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, cons
 		return JSONParseFailure(error, "byte order mark (BOM) is not supported", 0);
 	}
 	if (HasFlag(flags, JSONReadFlags::ALLOW_INVALID_UNICODE) && !simdutf::validate_utf8(data, len)) {
-		ReplaceInvalidJSONUnicode(data, len, st.cleaned);
+		st.cleaned.clear();
+		RepairUtf8(data, len, st.utf8_replacement, st.cleaned);
 		data = st.cleaned.data();
 		len = st.cleaned.size();
 		readable = len;

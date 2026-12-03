@@ -1,0 +1,106 @@
+# name: test/sql/formats/utf8_validation.test
+# description: utf8_validation fails, replaces or drops invalid UTF-8 the same way in every reader
+# group: [formats]
+
+require json
+
+require avro
+
+require arrow
+
+statement error
+SELECT * FROM read_csv('data/csv/invalid_utf8_second_column.csv', utf8_validation='strict')
+----
+Invalid unicode
+
+query II
+SELECT * FROM read_csv('data/csv/invalid_utf8_second_column.csv', utf8_validation='replace')
+----
+1	x?
+2	y
+3	z
+
+query II
+SELECT * FROM read_csv('data/csv/invalid_utf8_second_column.csv', utf8_validation='ignore')
+----
+1	x
+2	y
+3	z
+
+query I
+SELECT count(*) FROM read_csv('data/csv/invalid_utf8_second_column.csv', utf8_validation='replace')
+----
+3
+
+statement error
+SELECT * FROM read_csv('data/csv/invalid_utf8_second_column.csv', utf8_validation='lossy')
+----
+utf8_validation option "lossy" not recognized, must be one of 'strict', 'replace', 'ignore'
+
+statement error
+SELECT * FROM read_json('data/json/invalid_utf8.ndjson')
+----
+invalid utf-8 encoding in string
+
+query II
+SELECT * FROM read_json('data/json/invalid_utf8.ndjson', utf8_validation='replace')
+----
+1	x?y
+2	ok
+3	?z
+
+query II
+SELECT * FROM read_json('data/json/invalid_utf8.ndjson', utf8_validation='ignore')
+----
+1	xy
+2	ok
+3	z
+
+statement error
+SELECT * FROM read_avro('data/avro/invalid_utf8.avro')
+----
+not valid UTF-8
+
+query III
+SELECT * FROM read_avro('data/avro/invalid_utf8.avro', utf8_validation='replace')
+----
+1	x?y	{k=1}
+2	ok	{k?=2}
+3	?z	{}
+
+query III
+SELECT * FROM read_avro('data/avro/invalid_utf8.avro', utf8_validation='ignore')
+----
+1	xy	{k=1}
+2	ok	{k=2}
+3	z	{}
+
+query I
+SELECT b FROM read_avro('data/avro/invalid_utf8.avro', utf8_validation='replace') WHERE a = 3
+----
+?z
+
+statement error
+SELECT * FROM read_arrow('data/arrow/invalid_utf8.arrow')
+----
+is not valid UTF8
+
+query IIII
+SELECT * FROM read_arrow('data/arrow/invalid_utf8.arrow', utf8_validation='replace')
+----
+1	x?y	x?y	x?y
+2	ok	ok	ok
+3	?z	?z	?z
+
+query IIII
+SELECT * FROM read_arrow('data/arrow/invalid_utf8.arrow', utf8_validation='ignore')
+----
+1	xy	xy	xy
+2	ok	ok	ok
+3	z	z	z
+
+query I
+SELECT d FROM read_arrow('data/arrow/invalid_utf8.arrow', utf8_validation='replace') WHERE a >= 2 ORDER BY a
+----
+ok
+?z

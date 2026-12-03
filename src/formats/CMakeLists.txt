@@ -19,6 +19,7 @@ add_library_unity(
   row_input.cpp
   row_lexer.cpp
   row_ranges.cpp
+  utf8_validation.cpp
   value_codecs.cpp
   value_parsers.cpp)
 add_library(duckdb_formats_avx512 OBJECT row_lexer_avx512.cpp)
