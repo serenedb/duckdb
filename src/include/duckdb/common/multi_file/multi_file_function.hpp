@@ -1089,12 +1089,23 @@ public:
 		return MultiFileClaimResult::EXHAUSTED;
 	}
 
-	static bool TryClaimFile(ClientContext &context, MultiFileGlobalState &gstate,
-	                         ScanReadAheadJobWrapper<MultiFileScanJobState> &job, idx_t file_index,
-	                         unique_lock<mutex> &parallel_lock) {
+	enum class FileClaim : uint8_t { CLAIMED, DONE, RETRY };
+
+	static FileClaim TryClaimFile(ClientContext &context, MultiFileGlobalState &gstate,
+	                              ScanReadAheadJobWrapper<MultiFileScanJobState> &job, idx_t file_index,
+	                              unique_lock<mutex> &parallel_lock) {
+		if (auto reader = gstate.readers[file_index]->reader; reader && reader->NeedsLocalState(*job.scan_state)) {
+			parallel_lock.unlock();
+			reader->PrepareLocalState(context, *job.scan_state);
+			parallel_lock.lock();
+			const auto &now = *gstate.readers[file_index];
+			if (now.file_state != MultiFileFileState::OPEN || now.reader != reader) {
+				return FileClaim::RETRY;
+			}
+		}
 		auto &reader_data = *gstate.readers[file_index];
 		if (!reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
-			return false;
+			return FileClaim::DONE;
 		}
 		job.reader = reader_data.reader;
 		job.reader_data = reader_data;
@@ -1102,7 +1113,7 @@ public:
 		job.file_index = file_index;
 		parallel_lock.unlock();
 		job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
-		return true;
+		return FileClaim::CLAIMED;
 	}
 
 	static void CloseFile(ClientContext &context, MultiFileGlobalState &gstate, MultiFileReaderData &reader_data,
@@ -1125,10 +1136,13 @@ public:
 		}
 		if (!gstate.claims_in_order && previous &&
 		    gstate.readers[previous_file]->file_state == MultiFileFileState::OPEN) {
-			if (TryClaimFile(context, gstate, job, previous_file, parallel_lock)) {
+			const auto claim = TryClaimFile(context, gstate, job, previous_file, parallel_lock);
+			if (claim == FileClaim::CLAIMED) {
 				return MultiFileClaimResult::CLAIMED;
 			}
-			CloseFile(context, gstate, *gstate.readers[previous_file], retired);
+			if (claim == FileClaim::DONE) {
+				CloseFile(context, gstate, *gstate.readers[previous_file], retired);
+			}
 		}
 
 		while (true) {
@@ -1148,8 +1162,12 @@ public:
 
 			auto &current_reader_data = *gstate.readers[gstate.file_index];
 			if (current_reader_data.file_state == MultiFileFileState::OPEN) {
-				if (TryClaimFile(context, gstate, job, gstate.file_index, parallel_lock)) {
+				const auto claim = TryClaimFile(context, gstate, job, gstate.file_index, parallel_lock);
+				if (claim == FileClaim::CLAIMED) {
 					return MultiFileClaimResult::CLAIMED;
+				}
+				if (claim == FileClaim::RETRY) {
+					continue;
 				}
 				// Set state to the next file
 				++gstate.file_index;
@@ -1167,7 +1185,8 @@ public:
 			} else {
 				idx_t opened_index;
 				if (TryOpenNextFile(context, bind_data, gstate, parallel_lock, opened_index)) {
-					if (!gstate.claims_in_order && TryClaimFile(context, gstate, job, opened_index, parallel_lock)) {
+					if (!gstate.claims_in_order &&
+					    TryClaimFile(context, gstate, job, opened_index, parallel_lock) == FileClaim::CLAIMED) {
 						return MultiFileClaimResult::CLAIMED;
 					}
 					continue;

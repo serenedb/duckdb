@@ -105,6 +105,11 @@ public:
 	//! Called after opening when the scan is driven by read-ahead, lets the reader pre-open scan resources
 	DUCKDB_API virtual void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &);
 
+	virtual bool NeedsLocalState(const LocalTableFunctionState &lstate) const {
+		return false;
+	}
+	virtual void PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate) {
+	}
 	//! Try to initialize a scan over the reader - this is done while the global lock is held
 	virtual bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                               LocalTableFunctionState &lstate) = 0;

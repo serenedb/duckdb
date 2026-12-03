@@ -421,7 +421,12 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 static unique_ptr<LocalTableFunctionState> ReadSingleCSVFileInitLocal(ExecutionContext &context,
                                                                       TableFunctionInitInput &input,
                                                                       GlobalTableFunctionState *global_state) {
-	return make_uniq<ReadSingleCSVFileLocalState>();
+	auto result = make_uniq<ReadSingleCSVFileLocalState>();
+	auto &gstate = global_state->Cast<ReadSingleCSVFileGlobalState>();
+	if (gstate.scan) {
+		result->scan = make_uniq<CsvScan>(*gstate.scan);
+	}
+	return std::move(result);
 }
 
 static void FillScanErrorTable(InternalAppender &appender, idx_t scan_idx, idx_t file_idx, CSVFileScan &file) {

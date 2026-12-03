@@ -283,6 +283,21 @@ void TableFunctionFileReader::PrepareReadAhead(ClientContext &context, GlobalTab
 	settings.prepare_read_ahead(context, input);
 }
 
+bool TableFunctionFileReader::NeedsLocalState(const LocalTableFunctionState &lstate_p) const {
+	const auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+	return !exhausted && global_state && function.init_local && lstate.reader.get() != this &&
+	       !(settings.reuses_local_state && lstate.local_state);
+}
+
+void TableFunctionFileReader::PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate_p) {
+	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+	TableFunctionFileInitInput file_input;
+	auto init_input = GetInitInput(file_input);
+	ExecutionContext execution_context(context, lstate.thread_context, nullptr);
+	lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+	lstate.reader = shared_from_this();
+}
+
 bool TableFunctionFileReader::TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
                                                 LocalTableFunctionState &lstate_p) {
 	if (exhausted) {
