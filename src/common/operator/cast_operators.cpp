@@ -1847,25 +1847,19 @@ bool TryCastToGeometry::Operation(string_t input, string_t &result, Vector &resu
 //===--------------------------------------------------------------------===//
 // Cast To Date
 //===--------------------------------------------------------------------===//
-static DateCastResult TryApplyEraAfterTime(string_t input, date_t &result) {
-	auto len = input.GetSize();
-	bool bc = false;
-	if (!Date::TryCutEra(input.GetData(), len, bc) || !bc) {
-		return DateCastResult::SUCCESS;
-	}
-	return Date::TryConvertToBC(result);
-}
-
 static DateCastResult TryConvertDateCast(string_t input, date_t &result, bool strict) {
 	idx_t pos = 0;
 	bool special = false;
-	auto date_result = Date::TryConvertDate(input.GetData(), input.GetSize(), pos, result, special, strict);
+	auto len = input.GetSize();
+	bool bc = false;
+	Date::TryCutEra(input.GetData(), len, bc);
+	auto date_result = Date::TryConvertDate(input.GetData(), len, pos, result, special, strict, false, bc);
 	auto timestamp_suffix_pos = pos;
 	if (date_result == DateCastResult::SUCCESS) {
-		while (pos < input.GetSize() && StringUtil::CharacterIsSpace(input.GetData()[pos])) {
+		while (pos < len && StringUtil::CharacterIsSpace(input.GetData()[pos])) {
 			pos++;
 		}
-		if (pos == input.GetSize()) {
+		if (pos == len) {
 			return date_result;
 		}
 	}
@@ -1878,7 +1872,7 @@ static DateCastResult TryConvertDateCast(string_t input, date_t &result, bool st
 	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), timestamp, /*use_offset=*/false, nullptr,
 	                                   /*strict=*/false);
 	if (timestamp_result == TimestampCastResult::SUCCESS) {
-		return TryApplyEraAfterTime(input, result);
+		return DateCastResult::SUCCESS;
 	}
 	if (timestamp_result == TimestampCastResult::ERROR_RANGE) {
 		string timestamp_input = "2000-01-01"; // placeholder
@@ -1886,7 +1880,7 @@ static DateCastResult TryConvertDateCast(string_t input, date_t &result, bool st
 		timestamp_result = Timestamp::TryConvertTimestamp(timestamp_input.c_str(), timestamp_input.size(), timestamp,
 		                                                  /*use_offset=*/false, /*nanos=*/nullptr, /*strict=*/false);
 		if (timestamp_result == TimestampCastResult::SUCCESS) {
-			return TryApplyEraAfterTime(input, result);
+			return DateCastResult::SUCCESS;
 		}
 	}
 	return timestamp_result == TimestampCastResult::ERROR_RANGE ? DateCastResult::ERROR_RANGE

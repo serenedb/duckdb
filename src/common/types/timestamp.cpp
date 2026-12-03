@@ -57,7 +57,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	}
 	bool bc = false;
 	const bool cut_era = Date::TryCutEra(str, len, bc);
-	switch (Date::TryConvertDate(str, len, pos, date, has_offset, false, strict)) {
+	switch (Date::TryConvertDate(str, len, pos, date, has_offset, false, strict, bc)) {
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	case DateCastResult::ERROR_RANGE:
@@ -67,16 +67,6 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	}
 	if (cut_era && DateTookEra(str, pos)) {
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
-	}
-	if (bc && !has_offset) {
-		switch (Date::TryConvertToBC(date)) {
-		case DateCastResult::ERROR_INCORRECT_FORMAT:
-			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
-		case DateCastResult::ERROR_RANGE:
-			return TimestampCastResult::ERROR_RANGE;
-		default:
-			break;
-		}
 	}
 	if (pos == len) {
 		// no time: only a date or special
