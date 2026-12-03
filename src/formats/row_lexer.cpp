@@ -19,10 +19,8 @@ static_assert(ROW_RUN_BLOCK == CSV_BLOCK_BYTES);
 
 uint64_t ExpectedPattern(idx_t columns, idx_t phase) {
 	uint64_t result = 0;
-	for (idx_t i = 0; i < 64; i++) {
-		if ((i + phase) % columns == columns - 1) {
-			result |= uint64_t(1) << i;
-		}
+	for (idx_t i = (columns - 1 - phase % columns) % columns; i < 64; i += columns) {
+		result |= uint64_t(1) << i;
 	}
 	return result;
 }
