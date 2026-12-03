@@ -2,6 +2,7 @@
 
 #include "absl/cleanup/cleanup.h"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
 #include "duckdb/formats/copy_fields.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -286,31 +287,22 @@ bool CsvDecodesDirectly(const LogicalType &type, bool icu_loaded) {
 }
 
 string_t CsvRemoveEscape(const char *value, idx_t size, char escape, char quote, bool strict_mode, Vector &vector) {
-	auto keep = [&](idx_t pos, bool &escaped) {
-		const char c = value[pos];
-		if (c == escape && !escaped) {
-			escaped = true;
-			return false;
+	const std::string_view field(value, size);
+	auto result = StringVector::EmptyString(vector, size);
+	char *out = result.GetDataWriteable();
+	const auto rewrite = [&](char *&cursor, idx_t at) -> idx_t {
+		if (field[at] != escape) {
+			return at + 1;
 		}
-		const bool kept = c != quote || escaped || !strict_mode;
-		escaped = false;
-		return kept;
+		if (at + 1 < size) {
+			*cursor++ = field[at + 1];
+			return at + 2;
+		}
+		return at + 1;
 	};
-	idx_t length = 0;
-	bool escaped = false;
-	for (idx_t pos = 0; pos < size; pos++) {
-		length += keep(pos, escaped);
-	}
-	auto result = StringVector::EmptyString(vector, length);
-	auto out = result.GetDataWriteable();
-	escaped = false;
-	for (idx_t pos = 0, written = 0; pos < size; pos++) {
-		if (keep(pos, escaped)) {
-			out[written++] = value[pos];
-		}
-	}
-	result.Finalize();
-	return result;
+	const char *end = strict_mode ? RewriteSpecials(out, field, MatchAny(escape, quote), rewrite)
+	                              : RewriteSpecials(out, field, MatchAny(escape), rewrite);
+	return string_t(out, UnsafeNumericCast<uint32_t>(end - out));
 }
 
 void CsvSanitize(string &text) {

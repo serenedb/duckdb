@@ -1,7 +1,7 @@
 #include "duckdb/formats/copy_fields.hpp"
 
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/formats/csv_simd.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
 #include "simdutf.h"
 #include "utf8proc_wrapper.hpp"
 
@@ -32,37 +32,32 @@ static void VerifyEscapedBytes(std::string_view value) {
 }
 
 std::string_view UnescapePostgresText(std::string_view field, char *out, bool &escaped_high_or_nul) {
-	char *const begin = out;
 	escaped_high_or_nul = false;
-	for (idx_t i = 0; i < field.size();) {
-		const char c = field[i++];
-		if (c != '\\') {
-			*out++ = c;
-			continue;
-		}
+	const char *end = RewriteSpecials(out, field, MatchAny('\\'), [&](char *&cursor, idx_t at) -> idx_t {
+		idx_t i = at + 1;
 		if (i == field.size()) {
-			*out++ = '\\';
-			break;
+			*cursor++ = '\\';
+			return i;
 		}
 		const char e = field[i++];
 		switch (e) {
 		case 'b':
-			*out++ = '\b';
+			*cursor++ = '\b';
 			break;
 		case 'f':
-			*out++ = '\f';
+			*cursor++ = '\f';
 			break;
 		case 'n':
-			*out++ = '\n';
+			*cursor++ = '\n';
 			break;
 		case 'r':
-			*out++ = '\r';
+			*cursor++ = '\r';
 			break;
 		case 't':
-			*out++ = '\t';
+			*cursor++ = '\t';
 			break;
 		case 'v':
-			*out++ = '\v';
+			*cursor++ = '\v';
 			break;
 		case 'x': {
 			int value = 0;
@@ -71,7 +66,7 @@ std::string_view UnescapePostgresText(std::string_view field, char *out, bool &e
 				value = value * 16 + StringUtil::GetHexValue(field[i]);
 			}
 			escaped_high_or_nul |= digits > 0 && (value == 0 || value >= 0x80);
-			*out++ = digits == 0 ? 'x' : static_cast<char>(value);
+			*cursor++ = digits == 0 ? 'x' : static_cast<char>(value);
 			break;
 		}
 		case '0':
@@ -88,41 +83,36 @@ std::string_view UnescapePostgresText(std::string_view field, char *out, bool &e
 			}
 			value &= 0xFF;
 			escaped_high_or_nul |= value == 0 || value >= 0x80;
-			*out++ = static_cast<char>(value);
+			*cursor++ = static_cast<char>(value);
 			break;
 		}
 		case '.':
 			ThrowCopyError(SQLSTATE_BAD_COPY_FILE_FORMAT, "end-of-copy marker is not alone on its line");
 		default:
-			*out++ = e;
+			*cursor++ = e;
 			break;
 		}
-	}
-	return {begin, static_cast<size_t>(out - begin)};
+		return i;
+	});
+	return {out, static_cast<size_t>(end - out)};
 }
 
 std::string_view UnquotePostgresCsv(std::string_view field, char quote, char escape, char *out) {
-	char *const begin = out;
-	idx_t i = 0;
-	while (i < field.size()) {
-		const char c = field[i++];
-		if (c != quote) {
-			*out++ = c;
-			continue;
+	bool quoted = false;
+	const char *end = RewriteSpecials(out, field, MatchAny(quote, escape), [&](char *&cursor, idx_t at) -> idx_t {
+		const char c = field[at];
+		if (quoted && c == escape && at + 1 < field.size() && (field[at + 1] == escape || field[at + 1] == quote)) {
+			*cursor++ = field[at + 1];
+			return at + 2;
 		}
-		while (i < field.size()) {
-			const char q = field[i++];
-			if (q == escape && i < field.size() && (field[i] == escape || field[i] == quote)) {
-				*out++ = field[i++];
-				continue;
-			}
-			if (q == quote) {
-				break;
-			}
-			*out++ = q;
+		if (c == quote) {
+			quoted = !quoted;
+		} else {
+			*cursor++ = c;
 		}
-	}
-	return {begin, static_cast<size_t>(out - begin)};
+		return at + 1;
+	});
+	return {out, static_cast<size_t>(end - out)};
 }
 
 CopyFieldKind ReadCopyField(const CopyFromRules &rules, idx_t column, std::string_view raw, char *out,
