@@ -17,45 +17,40 @@ enum CsvFieldQuoting : uint8_t {
 	FIELD_NULL = 3,
 };
 
-class CsvClassifier {
-public:
-	explicit CsvClassifier(const CsvEncoding &encoding_p) : encoding(encoding_p) {
+[[gnu::always_inline]] inline CsvFieldQuoting Classify(const CsvQuoting &quoting, const ByteSet &specials,
+                                                       std::string_view field, uint32_t &field_size) {
+	if (quoting.quote == '\0' || !CsvQuotes(quoting, specials, field)) {
+		field_size = NumericCast<uint32_t>(field.size());
+		return FIELD_RAW;
 	}
+	const idx_t escapes = CsvEscapes(field, quoting.quote, quoting.escape);
+	field_size = NumericCast<uint32_t>(field.size() + 2 + escapes);
+	return escapes ? FIELD_ESCAPED : FIELD_QUOTED;
+}
 
-	CsvFieldQuoting Classify(const char *data, idx_t size, bool force, uint32_t &field_size) const {
-		const std::string_view field(data, size);
-		if (encoding.quote == '\0' || (!force && !CsvQuotes(encoding.specials, field, encoding.null_str))) {
-			field_size = NumericCast<uint32_t>(size);
-			return FIELD_RAW;
-		}
-		const idx_t escapes = CsvEscapes(field, encoding.quote, encoding.escape);
-		field_size = NumericCast<uint32_t>(size + 2 + escapes);
-		return escapes ? FIELD_ESCAPED : FIELD_QUOTED;
-	}
-
-	char *Write(char *out, const char *data, idx_t size, CsvFieldQuoting quoting) const {
-		switch (quoting) {
-		case FIELD_NULL:
-			memcpy(out, encoding.null_str.data(), encoding.null_str.size());
-			return out + encoding.null_str.size();
-		case FIELD_RAW:
-			memcpy(out, data, size);
-			return out + size;
-		case FIELD_QUOTED:
-			*out++ = encoding.quote;
-			memcpy(out, data, size);
-			out += size;
-			*out++ = encoding.quote;
-			return out;
-		case FIELD_ESCAPED:
-			return out + CsvWriteQuoted(out, std::string_view(data, size), encoding.quote, encoding.escape);
-		}
+char *WriteClassified(const CsvQuoting &quoting, char *out, std::string_view field, CsvFieldQuoting quoted) {
+	switch (quoted) {
+	case FIELD_NULL:
+		memcpy(out, quoting.null_str.data(), quoting.null_str.size());
+		return out + quoting.null_str.size();
+	case FIELD_RAW:
+		memcpy(out, field.data(), field.size());
+		return out + field.size();
+	case FIELD_QUOTED:
+		*out++ = quoting.quote;
+		memcpy(out, field.data(), field.size());
+		out += field.size();
+		*out++ = quoting.quote;
 		return out;
+	case FIELD_ESCAPED:
+		return out + CsvWriteQuoted(out, field, quoting.quote, quoting.escape);
 	}
+	return out;
+}
 
-private:
-	const CsvEncoding &encoding;
-};
+CsvQuoting QuotingOf(const CsvEncoding &encoding, bool force) {
+	return {encoding.quote, encoding.escape, encoding.null_str, &encoding.specials, false, force};
+}
 
 bool ForceQuote(const CsvEncoding &encoding, idx_t column) {
 	return column < encoding.force_quote.size() && encoding.force_quote[column];
@@ -90,68 +85,66 @@ idx_t CsvQuoteInPlace(char *data, idx_t size, char quote, char escape) {
 
 struct CsvColumnState {
 	const CsvEncoding *encoding = nullptr;
-	const void *classifier = nullptr;
-	const Vector *source = nullptr;
 	UnifiedVectorFormat data;
 	ValueTextColumn text;
-	vector<uint8_t> quoting;
+	CsvStringColumn strings;
 	bool force = false;
 };
 
 CsvEncodeScratch::CsvEncodeScratch() = default;
 CsvEncodeScratch::~CsvEncodeScratch() = default;
 
+TextColumn CsvStringColumn::Bind(const CsvQuoting &quoting_p, const UnifiedVectorFormat &data_p) {
+	quoting = quoting_p;
+	data = &data_p;
+	TextColumn column;
+	column.state = this;
+	column.size = Size;
+	column.write = Write;
+	return column;
+}
+
+void CsvStringColumn::Size(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
+	auto &self = *static_cast<CsvStringColumn *>(const_cast<void *>(column.state));
+	self.measured = begin;
+	self.classes.resize(count);
+	const auto &format = *self.data;
+	const auto values = UnifiedVectorFormat::GetData<string_t>(format);
+	const CsvQuoting quoting = self.quoting;
+	const ByteSet specials = *quoting.specials;
+	const auto null_size = NumericCast<uint32_t>(quoting.null_str.size());
+	for (idx_t row = 0; row < count; row++) {
+		const auto idx = format.sel->get_index(begin + row);
+		if (!format.validity.RowIsValid(idx)) {
+			sizes[row] = null_size;
+			self.classes[row] = FIELD_NULL;
+			continue;
+		}
+		self.classes[row] = Classify(quoting, specials, values[idx].AsView(), sizes[row]);
+	}
+}
+
+void CsvStringColumn::Write(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	const auto &self = *static_cast<const CsvStringColumn *>(column.state);
+	const auto &format = *self.data;
+	const auto values = UnifiedVectorFormat::GetData<string_t>(format);
+	const auto classes = self.classes.data() + (begin - self.measured);
+	for (idx_t row = 0; row < count; row++) {
+		const auto quoted = static_cast<CsvFieldQuoting>(classes[row]);
+		const auto field =
+		    quoted == FIELD_NULL ? std::string_view() : values[format.sel->get_index(begin + row)].AsView();
+		cursors[row] = WriteClassified(self.quoting, cursors[row], field, quoted);
+	}
+}
+
 namespace {
 
-const CsvColumnState &StateOf(const TextColumn &column) {
-	return *static_cast<const CsvColumnState *>(column.state);
-}
-
-void SizeStringColumn(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
-	auto &state = *static_cast<CsvColumnState *>(const_cast<void *>(column.state));
-	state.quoting.resize(count);
-	auto values = state.source->Values<string_t>();
-	const auto null_size = NumericCast<uint32_t>(state.encoding->null_str.size());
-	for (idx_t row = 0; row < count; row++) {
-		auto entry = values[begin + row];
-		if (!entry.IsValid()) {
-			sizes[row] = null_size;
-			state.quoting[row] = FIELD_NULL;
-			continue;
-		}
-		auto value = entry.GetValue();
-		state.quoting[row] = static_cast<const CsvClassifier *>(state.classifier)
-		                         ->Classify(value.GetData(), value.GetSize(), state.force, sizes[row]);
-	}
-}
-
-void WriteStringColumn(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	const auto &state = StateOf(column);
-	auto values = state.source->Values<string_t>();
-	const auto quoting = state.quoting.data();
-	const auto &classifier = *static_cast<const CsvClassifier *>(state.classifier);
-	for (idx_t row = 0; row < count; row++) {
-		const auto field = static_cast<CsvFieldQuoting>(quoting[row]);
-		if (field == FIELD_NULL) {
-			cursors[row] = classifier.Write(cursors[row], nullptr, 0, field);
-			continue;
-		}
-		auto value = values[begin + row].GetValue();
-		cursors[row] = classifier.Write(cursors[row], value.GetData(), value.GetSize(), field);
-	}
-}
-
 TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
-	state.source = &vector;
+	vector.ToUnifiedFormat(count, state.data);
 	const auto &type = vector.GetType();
 	if (type.id() == LogicalTypeId::VARCHAR) {
-		TextColumn column;
-		column.state = &state;
-		column.size = SizeStringColumn;
-		column.write = WriteStringColumn;
-		return column;
+		return state.strings.Bind(QuotingOf(*state.encoding, state.force), state.data);
 	}
-	vector.ToUnifiedFormat(count, state.data);
 	ValueTextFraming framing;
 	framing.null_text = state.encoding->null_str;
 	framing.zone = state.encoding->zone;
@@ -183,13 +176,11 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buff
 		return;
 	}
 	const idx_t columns = input.ColumnCount();
-	const CsvClassifier classifier(encoding);
 	scratch.states.resize(columns);
 	scratch.columns.resize(columns);
 	for (idx_t column = 0; column < columns; column++) {
 		auto &state = scratch.states[column];
 		state.encoding = &encoding;
-		state.classifier = &classifier;
 		state.force = ForceQuote(encoding, column);
 		scratch.columns[column] = BindCsvColumn(state, input.data[column], count);
 	}
@@ -214,7 +205,6 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buff
 }
 
 void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, message::Buffer &out) {
-	const CsvClassifier classifier(encoding);
 	string line;
 	for (idx_t i = 0; i < names.size(); i++) {
 		if (i > 0) {
@@ -222,10 +212,12 @@ void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &name
 		}
 		auto &name = names[i];
 		uint32_t size = 0;
-		const auto quoting = classifier.Classify(name.c_str(), name.size(), ForceQuote(encoding, i), size);
+		const auto quoting = QuotingOf(encoding, ForceQuote(encoding, i));
+		const std::string_view text(name.c_str(), name.size());
+		const auto quoted = Classify(quoting, encoding.specials, text, size);
 		const idx_t offset = line.size();
 		line.resize(offset + size);
-		classifier.Write(&line[offset], name.c_str(), name.size(), quoting);
+		WriteClassified(quoting, &line[offset], text, quoted);
 	}
 	message::Writer writer(out);
 	writer.Write(line);

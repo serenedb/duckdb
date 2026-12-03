@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/message_buffer.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
 #include "duckdb/formats/text_rows.hpp"
@@ -24,6 +25,44 @@ inline bool CsvQuotes(const ByteSet &specials, std::string_view field, std::stri
 idx_t CsvEscapes(std::string_view field, char quote, char escape);
 idx_t CsvWriteQuoted(char *out, std::string_view field, char quote, char escape);
 idx_t CsvQuoteInPlace(char *data, idx_t size, char quote, char escape);
+
+struct CsvQuoting {
+	char quote;
+	char escape;
+	std::string_view null_str;
+	const ByteSet *specials;
+	bool end_marker = false;
+	bool force = false;
+	bool empty = false;
+	bool null_any_case = false;
+};
+
+[[gnu::always_inline]] inline bool CsvQuotes(const CsvQuoting &quoting, const ByteSet &specials,
+                                             std::string_view field) {
+	if (quoting.null_any_case ? StringUtil::CIEquals(field, quoting.null_str) : field == quoting.null_str) {
+		return true;
+	}
+	return quoting.force || specials.In(field) || (quoting.empty && field.empty()) ||
+	       (quoting.end_marker && field == "\\.");
+}
+
+[[gnu::always_inline]] inline bool CsvQuotes(const CsvQuoting &quoting, std::string_view field) {
+	return CsvQuotes(quoting, *quoting.specials, field);
+}
+
+class CsvStringColumn {
+public:
+	TextColumn Bind(const CsvQuoting &quoting, const UnifiedVectorFormat &data);
+
+private:
+	static void Size(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes);
+	static void Write(const TextColumn &column, idx_t begin, idx_t count, char **cursors);
+
+	CsvQuoting quoting {};
+	const UnifiedVectorFormat *data = nullptr;
+	idx_t measured = 0;
+	vector<uint8_t> classes;
+};
 
 struct CsvEncoding {
 	char delimiter;
