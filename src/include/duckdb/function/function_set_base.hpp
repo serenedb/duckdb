@@ -48,7 +48,7 @@ public:
 		}
 		functions.insert(absl::c_find_if(functions, IsTypeScoped), std::move(function));
 	}
-	idx_t Size() {
+	idx_t Size() const {
 		return functions.size();
 	}
 
