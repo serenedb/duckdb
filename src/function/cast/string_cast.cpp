@@ -112,9 +112,9 @@ static BoundCastInfo VectorStringCastNumericSwitch(BindCastInput &input, const L
 	case LogicalTypeId::UBIGINT:
 		return BoundCastInfo(&StringParseCast<uint64_t>);
 	case LogicalTypeId::HUGEINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, hugeint_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<hugeint_t>);
 	case LogicalTypeId::UHUGEINT:
-		return BoundCastInfo(&VectorCastHelpers::TryCastStrictLoop<string_t, uhugeint_t, duckdb::TryCast>);
+		return BoundCastInfo(&StringParseCast<uhugeint_t>);
 	case LogicalTypeId::FLOAT:
 		return BoundCastInfo(&StringParseCast<float>);
 	case LogicalTypeId::DOUBLE:

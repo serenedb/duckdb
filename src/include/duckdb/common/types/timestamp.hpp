@@ -55,14 +55,17 @@ public:
 	DUCKDB_API static TimestampCastResult TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result,
 	                                                            const bool use_offset, bool &has_offset, string_t &tz,
 	                                                            optional_ptr<int32_t> nanos = nullptr,
-	                                                            bool strict = false);
+	                                                            bool strict = false,
+	                                                            optional_ptr<bool> month_range = nullptr);
 	//! Strict Timestamp does not accept offsets.
 	DUCKDB_API static TimestampCastResult TryConvertTimestamp(const char *str, idx_t len, timestamp_t &result,
 	                                                          const bool use_offset,
 	                                                          optional_ptr<int32_t> nanos = nullptr,
-	                                                          bool strict = false);
+	                                                          bool strict = false,
+	                                                          optional_ptr<bool> month_range = nullptr);
 	DUCKDB_API static TimestampCastResult TryConvertTimestamp(const char *str, idx_t len, timestamp_ns_t &result,
-	                                                          bool use_offset, bool strict = false);
+	                                                          bool use_offset, bool strict = false,
+	                                                          optional_ptr<bool> month_range = nullptr);
 	DUCKDB_API static timestamp_t FromCString(const char *str, idx_t len, bool use_offset = false,
 	                                          optional_ptr<int32_t> nanos = nullptr);
 	//! Convert a date object to a string in the format "YYYY-MM-DD hh:mm:ss"
