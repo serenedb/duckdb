@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/common/read_within_page.hpp"
-#include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/message_buffer.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/formats/csv_simd.hpp"
 #include "duckdb/formats/text_rows.hpp"
@@ -63,8 +63,8 @@ struct CsvEncodeScratch {
 
 bool CsvWritesDirectly(const LogicalType &type, const CsvSpecials &specials, const string &null_str);
 
-void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream &out, bool &written_anything,
+void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buffer &out, bool first_without_before,
                     CsvEncodeScratch &scratch);
-void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, MemoryStream &out);
+void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, message::Buffer &out);
 
 } // namespace duckdb

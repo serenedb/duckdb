@@ -11,7 +11,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
-#include "duckdb/formats/copy_file_writer.hpp"
+#include "duckdb/formats/copy_rows_writer.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
@@ -55,7 +55,87 @@ void StringDetection(const string &str_1, const string &str_2, const string &nam
 // Bind
 //===--------------------------------------------------------------------===//
 
-void BaseCSVData::Finalize() {
+namespace {
+
+struct WriteCSVData final : public CopyRowsBindData {
+	explicit WriteCSVData(const vector<Identifier> &names) {
+		options.name_list = names;
+		if (options.dialect_options.state_machine_options.escape == '\0') {
+			options.dialect_options.state_machine_options.escape = options.dialect_options.state_machine_options.quote;
+		}
+	}
+
+	unique_ptr<CopyRowsEncoder> MakeEncoder(ClientContext &context) const final;
+	void WriteHeader(ClientContext &, message::Buffer &out) const final {
+		if (!options.prefix.empty()) {
+			message::Writer writer(out);
+			writer.Write(options.prefix);
+			writer.Commit(false);
+		}
+	}
+	void WriteHeaderRows(ClientContext &, message::Buffer &out) const final {
+		if (!(options.dialect_options.header.IsSetByUser() && !options.dialect_options.header.GetValue())) {
+			CsvEncodeHeader(Csv(), options.name_list, out);
+		}
+	}
+	void WriteTrailer(bool rows, message::Buffer &out) const final {
+		if (!options.suffix.empty() || rows) {
+			message::Writer writer(out);
+			writer.Write(options.suffix.empty() ? std::string_view(writer_options->newline)
+			                                    : std::string_view(options.suffix));
+			writer.Commit(false);
+		}
+	}
+	FileCompressionType Compression() const final {
+		return options.compression;
+	}
+	optional<int64_t> CompressionLevel() const final {
+		return options.compression_level;
+	}
+	std::string_view RowSeparator() const final {
+		return writer_options->newline;
+	}
+
+	CsvEncoding Csv() const {
+		return writer_options->Encoding(options);
+	}
+
+	CSVReaderOptions options;
+	unique_ptr<CSVWriterOptions> writer_options;
+	vector<unique_ptr<Expression>> cast_expressions;
+};
+
+class CSVCopyEncoder final : public CopyRowsEncoder {
+public:
+	CSVCopyEncoder(ClientContext &context, const WriteCSVData &bind)
+	    : encoding(bind.Csv()), executor(context, bind.cast_expressions) {
+		vector<LogicalType> types;
+		for (auto &expression : bind.cast_expressions) {
+			types.push_back(expression->GetReturnType());
+		}
+		cast_chunk.Initialize(Allocator::Get(context), types);
+	}
+
+	void Encode(DataChunk &chunk, message::Buffer &out) final {
+		cast_chunk.Reset();
+		executor.Execute(chunk, cast_chunk);
+		CsvEncodeChunk(encoding, cast_chunk, out, false, scratch);
+	}
+
+private:
+	CsvEncoding encoding;
+	ExpressionExecutor executor;
+	DataChunk cast_chunk;
+	CsvEncodeScratch scratch;
+};
+
+unique_ptr<CopyRowsEncoder> WriteCSVData::MakeEncoder(ClientContext &context) const {
+	return make_uniq<CSVCopyEncoder>(context, *this);
+}
+
+} // namespace
+
+void BaseCSVData::Validate(CSVReaderOptions &options) {
 	auto delimiter_string = options.dialect_options.state_machine_options.delimiter.GetValue();
 
 	// quote and delimiter must not be substrings of each other
@@ -120,7 +200,7 @@ static vector<unique_ptr<Expression>> CreateCastExpressions(WriteCSVData &bind_d
                                                             const vector<LogicalType> &sql_types) {
 	auto &options = bind_data.options;
 	auto &formats = options.write_date_format;
-	const CSVWriterOptions writer_options(options);
+	const auto &writer_options = *bind_data.writer_options;
 
 	bool has_dateformat = !formats[LogicalTypeId::DATE].IsNull();
 	bool has_timestampformat = !formats[LogicalTypeId::TIMESTAMP].IsNull();
@@ -170,7 +250,8 @@ static unique_ptr<FunctionData> WriteCSVBind(ClientContext &context, CopyFunctio
 		// no FORCE_QUOTE specified: initialize to false
 		bind_data->options.force_quote.resize(names.size(), false);
 	}
-	bind_data->Finalize();
+	BaseCSVData::Validate(bind_data->options);
+	bind_data->writer_options = make_uniq<CSVWriterOptions>(bind_data->options);
 
 	AppendCompressionExtension(input.file_extension, bind_data->options.compression);
 
@@ -225,217 +306,11 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["strict_mode"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
 }
 
-//===--------------------------------------------------------------------===//
-// Sink
-//===--------------------------------------------------------------------===//
-struct LocalWriteCSVData : public LocalFunctionData {
-public:
-	LocalWriteCSVData(ClientContext &context, vector<unique_ptr<Expression>> &expressions, const idx_t &flush_size)
-	    : executor(context, expressions), writer_local_state(context, flush_size) {
-	}
-
-public:
-	//! Used to execute the expressions that transform input -> string
-	ExpressionExecutor executor;
-	//! A chunk with VARCHAR columns to cast intermediates into
-	DataChunk cast_chunk;
-	//! Local state for the CSV writer
-	CSVWriterState writer_local_state;
-};
-
-struct GlobalWriteCSVData : public GlobalFunctionData {
-	GlobalWriteCSVData(CSVReaderOptions &options, ClientContext &context, const string &file_path)
-	    : file(context, file_path, options.compression, CSVWriterOptions(options).newline, options.compression_level),
-	      writer(options, file) {
-	}
-
-	CSVWriter &GetWriter() {
-		return writer;
-	}
-
-	idx_t FileSize() {
-		return file.FileSize();
-	}
-
-	unique_ptr<CSVWriterState> GetLocalState(ClientContext &context, const idx_t flush_size) {
-		{
-			lock_guard<mutex> guard(local_state_lock);
-			if (!local_states.empty()) {
-				auto result = std::move(local_states.back());
-				local_states.pop_back();
-				return result;
-			}
-		}
-		auto result = make_uniq<CSVWriterState>(context, flush_size);
-		result->require_manual_flush = true;
-		return result;
-	}
-
-	void StoreLocalState(unique_ptr<CSVWriterState> lstate) {
-		lock_guard<mutex> guard(local_state_lock);
-		lstate->Reset();
-		local_states.push_back(std::move(lstate));
-	}
-
-	void Flush(CSVWriterState &local_state) {
-		writer.Flush(local_state);
-	}
-
-	void Close() {
-		file.Close();
-	}
-
-private:
-	CopyFileWriter file;
-	CSVWriter writer;
-	mutex local_state_lock;
-	vector<unique_ptr<CSVWriterState>> local_states;
-};
-
-static unique_ptr<LocalFunctionData> WriteCSVInitializeLocal(ExecutionContext &context, FunctionData &bind_data) {
-	auto &csv_data = bind_data.Cast<WriteCSVData>();
-	auto local_data = make_uniq<LocalWriteCSVData>(context.client, csv_data.cast_expressions, csv_data.flush_size);
-
-	vector<LogicalType> types;
-	for (auto &expression : csv_data.cast_expressions) {
-		types.push_back(expression->GetReturnType());
-	}
-	local_data->cast_chunk.Initialize(Allocator::Get(context.client), types);
-	return std::move(local_data);
-}
-
-static unique_ptr<GlobalFunctionData> WriteCSVInitializeGlobal(ClientContext &context, FunctionData &bind_data,
-                                                               const string &file_path) {
-	auto &csv_data = bind_data.Cast<WriteCSVData>();
-	auto &options = csv_data.options;
-	auto global_data = make_uniq<GlobalWriteCSVData>(options, context, file_path);
-
-	global_data->GetWriter().Initialize();
-
-	return std::move(global_data);
-}
-
-static void WriteCSVChunkInternal(CSVWriter &writer, CSVWriterState &writer_local_state, DataChunk &cast_chunk,
-                                  DataChunk &input, ExpressionExecutor &executor) {
-	// first cast the columns of the chunk to varchar
-	cast_chunk.Reset();
-
-	executor.Execute(input, cast_chunk);
-
-	writer.WriteChunk(cast_chunk, writer_local_state);
-}
-
-static void WriteCSVSink(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                         LocalFunctionData &lstate, DataChunk &input) {
-	auto &local_data = lstate.Cast<LocalWriteCSVData>();
-	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
-
-	WriteCSVChunkInternal(global_state.GetWriter(), local_data.writer_local_state, local_data.cast_chunk, input,
-	                      local_data.executor);
-}
-
-//===--------------------------------------------------------------------===//
-// Combine
-//===--------------------------------------------------------------------===//
-static void WriteCSVCombine(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                            LocalFunctionData &lstate) {
-	auto &local_data = lstate.Cast<LocalWriteCSVData>();
-	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
-	global_state.Flush(local_data.writer_local_state);
-}
-
-//===--------------------------------------------------------------------===//
-// Finalize
-//===--------------------------------------------------------------------===//
-void WriteCSVFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate) {
-	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
-	auto &writer = global_state.GetWriter();
-	auto &csv_data = bind_data.Cast<WriteCSVData>();
-	auto &options = csv_data.options;
-
-	if (!options.suffix.empty()) {
-		writer.WriteRawString(options.suffix);
-	} else if (writer.WrittenAnything()) {
-		writer.WriteRawString(writer.writer_options.newline);
-	}
-	global_state.Close();
-}
-
-//===--------------------------------------------------------------------===//
-// Prepare Batch
-//===--------------------------------------------------------------------===//
-struct WriteCSVBatchData : public PreparedBatchData {
-	explicit WriteCSVBatchData(unique_ptr<CSVWriterState> writer_state) : writer_local_state(std::move(writer_state)) {
-	}
-	~WriteCSVBatchData() override {
-		if (writer_local_state) {
-			writer_local_state->Reset();
-		}
-	}
-
-	//! The thread-local buffer to write data into
-	unique_ptr<CSVWriterState> writer_local_state;
-};
-
-unique_ptr<PreparedBatchData> WriteCSVPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                   GlobalFunctionData &gstate,
-                                                   unique_ptr<ColumnDataCollection> collection) {
-	auto &csv_data = bind_data.Cast<WriteCSVData>();
-
-	auto &original_types = collection->Types();
-	auto expressions = CreateCastExpressions(csv_data, context, csv_data.options.name_list, original_types);
-	vector<LogicalType> types;
-	for (auto &expression : expressions) {
-		types.push_back(expression->GetReturnType());
-	}
-	DataChunk cast_chunk;
-	cast_chunk.Initialize(Allocator::Get(context), types);
-	ExpressionExecutor executor(context, expressions);
-	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
-
-	// write CSV chunks to the batch data
-	auto local_writer_state = global_state.GetLocalState(context, NextPowerOfTwo(collection->SizeInBytes()));
-	auto batch = make_uniq<WriteCSVBatchData>(std::move(local_writer_state));
-	for (auto &chunk : collection->Chunks()) {
-		WriteCSVChunkInternal(global_state.GetWriter(), *batch->writer_local_state, cast_chunk, chunk, executor);
-	}
-	global_state.GetWriter().Compress(*batch->writer_local_state);
-	return std::move(batch);
-}
-
-//===--------------------------------------------------------------------===//
-// Flush Batch
-//===--------------------------------------------------------------------===//
-void WriteCSVFlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                        PreparedBatchData &batch) {
-	auto &csv_batch = batch.Cast<WriteCSVBatchData>();
-	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
-	global_state.Flush(*csv_batch.writer_local_state);
-	global_state.StoreLocalState(std::move(csv_batch.writer_local_state));
-}
-
-//===--------------------------------------------------------------------===//
-// File Size Bytes
-//===--------------------------------------------------------------------===//
-idx_t WriteCSVFileSizeBytes(GlobalFunctionData &gstate) {
-	auto &global_state = gstate.Cast<GlobalWriteCSVData>();
-	return global_state.FileSize();
-}
-
 void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	CopyFunction info("csv");
 	info.copy_to_bind = WriteCSVBind;
 	info.copy_options = CSVListCopyOptions;
-	info.copy_to_initialize_local = WriteCSVInitializeLocal;
-	info.copy_to_initialize_global = WriteCSVInitializeGlobal;
-	info.copy_to_sink = WriteCSVSink;
-	info.copy_to_combine = WriteCSVCombine;
-	info.copy_to_finalize = WriteCSVFinalize;
-	info.execution_mode = CopyFunction::ParallelUnlessOrdered;
-
-	info.prepare_batch = WriteCSVPrepareBatch;
-	info.flush_batch = WriteCSVFlushBatch;
-	info.file_size_bytes = WriteCSVFileSizeBytes;
+	SetCopyRowsCallbacks(info);
 
 	info.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	info.copy_from_function = ReadCSVTableFunction::GetFunction();

@@ -1438,7 +1438,7 @@ unique_ptr<FunctionData> JSONFunctions::BindJSONCopyFormats(ClientContext &conte
 
 void JSONFunctions::WriteJSONCopyRows(ClientContext &context, const FunctionData &formats,
                                       JSONFunctionLocalState &lstate, Vector &payload, idx_t count,
-                                      std::string_view separator, string &out) {
+                                      std::string_view separator, message::Buffer &out) {
 	if (count == 0) {
 		return;
 	}
@@ -1458,10 +1458,11 @@ void JSONFunctions::WriteJSONCopyRows(ClientContext &context, const FunctionData
 	for (idx_t i = 0; i < count; i++) {
 		total += rows.RowSize(i);
 	}
-	const auto old_size = out.size();
-	out.resize_and_overwrite(old_size + total, [&](char *data, size_t) {
-		return old_size + rows.Write(member_columns.columns, shape, 0, count, data + old_size);
+	message::Writer writer(out);
+	writer.Write(total, [&](uint8_t *data) {
+		return rows.Write(member_columns.columns, shape, 0, count, reinterpret_cast<char *>(data));
 	});
+	writer.Commit(false);
 }
 
 ScalarFunctionSet JSONFunctions::GetObjectFunction() {

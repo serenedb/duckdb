@@ -1,6 +1,5 @@
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/formats/copy_file_writer.hpp"
-#include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/formats/copy_rows_writer.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/function/copy_function.hpp"
@@ -13,9 +12,34 @@ namespace duckdb {
 //----------------------------------------------------------------------------------------------------------------------
 namespace {
 
-struct WriteBlobBindData final : public TableFunctionData {
+class BlobCopyEncoder final : public CopyRowsEncoder {
+public:
+	void Encode(DataChunk &chunk, message::Buffer &out) final {
+		D_ASSERT(chunk.ColumnCount() == 1);
+		message::Writer writer(out);
+		for (auto entry : chunk.data[0].Values<string_t>()) {
+			if (entry.IsValid()) {
+				auto &blob = entry.GetValue();
+				writer.Write(std::string_view(blob.GetData(), blob.GetSize()));
+			}
+		}
+		writer.Commit(false);
+	}
+};
+
+struct WriteBlobBindData final : public CopyRowsBindData {
 	FileCompressionType compression_type = FileCompressionType::AUTO_DETECT;
 	optional<int64_t> compression_level;
+
+	unique_ptr<CopyRowsEncoder> MakeEncoder(ClientContext &) const final {
+		return make_uniq<BlobCopyEncoder>();
+	}
+	FileCompressionType Compression() const final {
+		return compression_type;
+	}
+	optional<int64_t> CompressionLevel() const final {
+		return compression_level;
+	}
 };
 
 string ParseStringOption(const Value &value, const Identifier &option_name) {
@@ -58,120 +82,6 @@ unique_ptr<FunctionData> WriteBlobBind(ClientContext &context, CopyFunctionBindI
 	return std::move(result);
 }
 
-//----------------------------------------------------------------------------------------------------------------------
-// Global State
-//----------------------------------------------------------------------------------------------------------------------
-struct WriteBlobGlobalState final : public GlobalFunctionData {
-	WriteBlobGlobalState(ClientContext &context, const string &file_path, const WriteBlobBindData &bind_data)
-	    : file(context, file_path, bind_data.compression_type, string(), bind_data.compression_level) {
-	}
-
-	CopyFileWriter file;
-};
-
-unique_ptr<GlobalFunctionData> WriteBlobInitializeGlobal(ClientContext &context, FunctionData &bind_data,
-                                                         const string &file_path) {
-	return make_uniq<WriteBlobGlobalState>(context, file_path, bind_data.Cast<WriteBlobBindData>());
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Local State
-//----------------------------------------------------------------------------------------------------------------------
-constexpr idx_t BLOB_BUFFER_BYTES = idx_t(4) << 20;
-
-struct WriteBlobLocalState final : public LocalFunctionData {
-	string buffer;
-	unique_ptr<PieceCompressor> compressor;
-};
-
-unique_ptr<LocalFunctionData> WriteBlobInitializeLocal(ExecutionContext &context, FunctionData &bind_data) {
-	return make_uniq_base<LocalFunctionData, WriteBlobLocalState>();
-}
-
-void AppendBlobs(DataChunk &chunk, string &buffer) {
-	D_ASSERT(chunk.ColumnCount() == 1);
-	for (auto entry : chunk.data[0].Values<string_t>()) {
-		if (entry.IsValid()) {
-			auto &blob = entry.GetValue();
-			buffer.append(blob.GetData(), blob.GetSize());
-		}
-	}
-}
-
-void WriteBuffer(WriteBlobGlobalState &state, WriteBlobLocalState &local) {
-	if (local.buffer.empty()) {
-		return;
-	}
-	state.file.WriteRows(const_data_ptr_cast(local.buffer.data()), local.buffer.size(), local.compressor);
-	local.buffer.clear();
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Sink
-//----------------------------------------------------------------------------------------------------------------------
-void WriteBlobSink(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                   LocalFunctionData &lstate, DataChunk &input) {
-	auto &local = lstate.Cast<WriteBlobLocalState>();
-	AppendBlobs(input, local.buffer);
-	if (local.buffer.size() >= BLOB_BUFFER_BYTES) {
-		WriteBuffer(gstate.Cast<WriteBlobGlobalState>(), local);
-	}
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Prepare Batch
-//----------------------------------------------------------------------------------------------------------------------
-struct WriteBlobPreparedBatch final : public PreparedBatchData {
-	string buffer;
-	unique_ptr<CompressedPiece> piece;
-};
-
-unique_ptr<PreparedBatchData> WriteBlobPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                    GlobalFunctionData &gstate,
-                                                    unique_ptr<ColumnDataCollection> collection) {
-	auto &state = gstate.Cast<WriteBlobGlobalState>();
-	auto result = make_uniq<WriteBlobPreparedBatch>();
-	for (auto &chunk : collection->Chunks()) {
-		AppendBlobs(chunk, result->buffer);
-	}
-	if (state.file.Pieced() && !result->buffer.empty()) {
-		unique_ptr<PieceCompressor> compressor;
-		const std::span<const data_t> rows(const_data_ptr_cast(result->buffer.data()), result->buffer.size());
-		result->piece = state.file.Compress({&rows, 1}, compressor);
-		result->buffer.clear();
-	}
-	return std::move(result);
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Flush Batch
-//----------------------------------------------------------------------------------------------------------------------
-void WriteBlobFlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                         PreparedBatchData &batch) {
-	auto &state = gstate.Cast<WriteBlobGlobalState>();
-	auto &blob_batch = batch.Cast<WriteBlobPreparedBatch>();
-	if (blob_batch.piece) {
-		state.file.WriteRows(std::move(blob_batch.piece));
-	} else if (!blob_batch.buffer.empty()) {
-		state.file.WriteRows(const_data_ptr_cast(blob_batch.buffer.data()), blob_batch.buffer.size());
-	}
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Combine
-//----------------------------------------------------------------------------------------------------------------------
-void WriteBlobCombine(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                      LocalFunctionData &lstate) {
-	WriteBuffer(gstate.Cast<WriteBlobGlobalState>(), lstate.Cast<WriteBlobLocalState>());
-}
-
-//----------------------------------------------------------------------------------------------------------------------
-// Finalize
-//----------------------------------------------------------------------------------------------------------------------
-void WriteBlobFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate) {
-	gstate.Cast<WriteBlobGlobalState>().file.Close();
-}
-
 } // namespace
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -180,16 +90,8 @@ void WriteBlobFinalize(ClientContext &context, FunctionData &bind_data, GlobalFu
 void BuiltinFunctions::RegisterCopyFunctions() {
 	CopyFunction info("blob");
 	info.copy_to_bind = WriteBlobBind;
-	info.copy_to_initialize_local = WriteBlobInitializeLocal;
-	info.copy_to_initialize_global = WriteBlobInitializeGlobal;
-	info.copy_to_sink = WriteBlobSink;
-	info.copy_to_combine = WriteBlobCombine;
-	info.copy_to_finalize = WriteBlobFinalize;
-	info.execution_mode = CopyFunction::ParallelUnlessOrdered;
-	info.prepare_batch = WriteBlobPrepareBatch;
-	info.flush_batch = WriteBlobFlushBatch;
+	SetCopyRowsCallbacks(info);
 	info.extension = "blob";
-	info.parallel_sink = true;
 
 	AddFunction(info);
 }

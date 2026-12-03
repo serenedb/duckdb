@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/message_buffer.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
@@ -100,7 +101,7 @@ public:
 	static unique_ptr<FunctionData> BindJSONCopyFormats(ClientContext &context, const string &date_format,
 	                                                    const string &timestamp_format);
 	static void WriteJSONCopyRows(ClientContext &context, const FunctionData &formats, JSONFunctionLocalState &lstate,
-	                              Vector &payload, idx_t count, std::string_view separator, string &out);
+	                              Vector &payload, idx_t count, std::string_view separator, message::Buffer &out);
 	//! Validation callback for the json_geometry_format setting, so an invalid value is rejected by SET rather
 	//! than by every subsequent conversion
 	static void ValidateGeometryFormat(ClientContext &context, SetScope scope, Value &parameter);
