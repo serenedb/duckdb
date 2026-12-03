@@ -7,6 +7,7 @@
 #include "duckdb/formats/row_stream.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 namespace duckdb {
 
@@ -345,8 +346,10 @@ RowInput::RowInput(ClientContext &context, CSVBufferManager &manager, const stri
 	if (mapped) {
 		return;
 	}
-	if (!stream && FileSystem::IsRemoteFile(path)) {
-		remote = make_shared_ptr<RemoteRowSource>(manager.file_handle->Handle(), size, Allocator::Get(context),
+	auto &handle = manager.file_handle->Handle();
+	const auto cached = CachingFileSystemWrapper::CachingHandle(handle);
+	if (!stream && (FileSystem::IsRemoteFile(path) || (cached && cached->CacheAllowed()))) {
+		remote = make_shared_ptr<RemoteRowSource>(handle, size, Allocator::Get(context),
 		                                          TaskScheduler::GetScheduler(context));
 		return;
 	}
