@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+struct CachingFileHandle;
+
 struct FileRead {
 	data_ptr_t target;
 	idx_t size;
@@ -44,6 +46,7 @@ public:
 	const idx_t size;
 	Allocator &allocator;
 	TaskScheduler &scheduler;
+	optional_ptr<CachingFileHandle> cached;
 };
 
 class RemoteRowCursor : public RowSourceCursor {
@@ -62,13 +65,14 @@ private:
 		idx_t end = 0;
 		AllocatedData data;
 		unique_ptr<TaskExecutor> executor;
+		bool cached = false;
 	};
 
 	static bool Contains(const Batch &batch, idx_t position);
-	void Launch(Batch &batch, idx_t begin);
+	void Launch(Batch &batch, idx_t begin, idx_t wanted_end);
 	static void Await(Batch &batch);
 	static void Discard(Batch &batch);
-	void Advance(idx_t position);
+	void Advance(idx_t position, idx_t wanted_end);
 
 	const RemoteRowSource &source;
 	idx_t next_batch_size = RemoteRowSource::FIRST_BATCH_BYTES;
