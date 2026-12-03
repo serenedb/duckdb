@@ -101,6 +101,23 @@ void CheckDecimals() {
 	}
 }
 
+template <class ARCH>
+void CheckSixteenDigits() {
+	for (auto value : EdgeValues()) {
+		value %= 10000000000000000ULL;
+		const std::string digits = Expected(value);
+		const std::string padded = std::string(16 - digits.size(), '0') + digits;
+		auto text = ARCH::SixteenDigits(value);
+		REQUIRE(std::string(reinterpret_cast<const char *>(&text), 16) == padded);
+		text = ARCH::SixteenDigits(value / 100000000, value % 100000000);
+		REQUIRE(std::string(reinterpret_cast<const char *>(&text), 16) == padded);
+		int significant;
+		text = ARCH::SixteenDigits(value / 100000000, value % 100000000, significant);
+		REQUIRE(std::string(reinterpret_cast<const char *>(&text), 16) == padded);
+		REQUIRE(significant == static_cast<int>(padded.find_last_not_of('0') + 1));
+	}
+}
+
 template <class T>
 std::string WriteChosen(const std::vector<T> &values) {
 	const auto choice = NumberText::ChooseIntegers<T>(values.size(), [&](idx_t i) { return values[i]; });
@@ -169,6 +186,20 @@ TEST_CASE("Every integer writer prints what std::to_chars prints", "[formats]") 
 		const auto signed_value = static_cast<int64_t>(value);
 		REQUIRE(std::string(buffer, NumberText::WriteSigned(signed_value, buffer)) == Expected(signed_value));
 	}
+}
+
+TEST_CASE("Every writer turns sixteen digits into the same text", "[formats]") {
+	CheckSixteenDigits<NumberText::Portable>();
+#if DUCKDB_NUMBER_TEXT_SIMD
+	CheckSixteenDigits<NumberText::Tree>();
+	CheckSixteenDigits<NumberText::Mixed>();
+#endif
+#if defined(__x86_64__)
+	if (NumberText::HasIfma()) {
+		CheckSixteenDigits<NumberText::Ifma>();
+		CheckSixteenDigits<NumberText::IfmaMixed>();
+	}
+#endif
 }
 
 TEST_CASE("A batch's integer writer follows its digit lengths and signs", "[formats]") {

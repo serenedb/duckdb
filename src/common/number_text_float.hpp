@@ -99,17 +99,21 @@ struct Digits {
 	int point;
 };
 
-template <class T>
+template <class ARCH, class T>
 [[gnu::always_inline]] inline Digits ShortestDigits(T value) {
 	const auto decimal = fmt::detail::to_decimal_digits(value);
+	int counted;
+	const NumberText::Text16 text = ARCH::SixteenDigits(decimal.hi, decimal.lo, counted);
 	Digits digits;
 #if FMT_ZMIJ_USE_SSE4_1
-	digits.text = decimal.digits;
+	digits.text = __m128i(text);
 #else
-	memcpy(digits.text, &decimal.digits, 16);
+	memcpy(digits.text, &text, 16);
 #endif
 	digits.seventeenth = decimal.extra;
-	digits.count = decimal.num_digits;
+	__asm__("" : "+r"(counted));
+	digits.count = decimal.num_digits != 0 ? decimal.num_digits : counted;
+	__builtin_assume(digits.count >= 0 && digits.count <= 17);
 	digits.point = decimal.exponent + 1;
 	return digits;
 }
@@ -184,10 +188,14 @@ template <class FORM>
 	}
 }
 
-template <class FORM>
+template <class FORM, class ARCH>
 [[gnu::noinline]] inline char *WriteWhole(uint64_t integer, bool negative, char *out) {
 	*out = '-';
-	out = NumberText::WriteUnsigned(integer, out + negative);
+	if constexpr (requires { ARCH::WriteUnsignedOutOfLine(integer, out); }) {
+		out = ARCH::WriteUnsignedOutOfLine(integer, out + negative);
+	} else {
+		out = ARCH::WriteUnsigned(integer, out + negative);
+	}
 	if constexpr (std::is_same_v<FORM, NumberText::Json>) {
 		memcpy(out, ".0", 2);
 		return out + 2;
@@ -195,10 +203,10 @@ template <class FORM>
 	return out;
 }
 
-template <class FORM, class T>
+template <class FORM, class ARCH, class T>
 [[gnu::always_inline]] inline char *WriteShortest(T value, bool negative, char *out) {
 	using LAYOUT = Layout<FORM, T>;
-	const Digits digits = ShortestDigits(value);
+	const Digits digits = ShortestDigits<ARCH>(value);
 	const int point = digits.point;
 	const int count = digits.count;
 	*out = '-';
@@ -233,48 +241,51 @@ template <class FORM, class T>
 	}
 }
 
-template <class FORM, class T>
+template <class FORM, class ARCH, class T>
 [[gnu::noinline]] inline char *WriteSubnormal(T value, bool negative, char *out) {
-	return WriteShortest<FORM>(value, negative, out);
+	return WriteShortest<FORM, ARCH>(value, negative, out);
 }
 
-template <class FORM, class T>
+template <class FORM, class ARCH, class T>
 [[gnu::always_inline]] inline char *WriteFloat(T value, char *out) {
 	if constexpr (std::is_same_v<FORM, NumberText::Json> && std::is_same_v<T, float>) {
-		return WriteFloat<FORM, double>(static_cast<double>(value), out);
+		return WriteFloat<FORM, ARCH, double>(static_cast<double>(value), out);
 	}
 	using TRAITS = Traits<T>;
+	using FMT_TRAITS = fmt::zmij::detail::float_traits<T>;
 	using LAYOUT = Layout<FORM, T>;
 	const auto bits = std::bit_cast<typename TRAITS::Bits>(value);
 	const bool negative = (bits >> (sizeof(bits) * 8 - 1)) != 0;
 	const auto magnitude = static_cast<typename TRAITS::Bits>(bits << 1);
-	const auto raw_exponent = static_cast<int>((bits >> TRAITS::SIG_BITS) & TRAITS::EXP_MASK);
+	const auto raw_exponent = static_cast<int>(FMT_TRAITS::get_exp(bits));
 	if (raw_exponent == TRAITS::EXP_MASK || magnitude == 0) [[unlikely]] {
 		const bool nan = raw_exponent == TRAITS::EXP_MASK && (bits << (sizeof(bits) * 8 - TRAITS::SIG_BITS)) != 0;
 		return WriteSpecial<FORM>(negative, nan, magnitude == 0, out);
 	}
 	constexpr int ONE_EXPONENT = TRAITS::EXP_MASK >> 1;
 	const auto fraction_bits = static_cast<unsigned>(TRAITS::SIG_BITS - (raw_exponent - ONE_EXPONENT));
-	const uint64_t significand = (bits & ((uint64_t(1) << TRAITS::SIG_BITS) - 1)) | (uint64_t(1) << TRAITS::SIG_BITS);
+	auto significand_mask = static_cast<typename TRAITS::Bits>((uint64_t(1) << TRAITS::SIG_BITS) - 1);
+	if constexpr (std::is_same_v<T, double>) {
+		__asm__("" : "+r"(significand_mask));
+	}
+	const uint64_t significand = (bits & significand_mask) | (uint64_t(1) << TRAITS::SIG_BITS);
 	constexpr uint64_t INTEGER_LIMIT = Pow10(LAYOUT::MAX_POINT < 16 ? LAYOUT::MAX_POINT : 16);
 	if constexpr (std::is_same_v<T, float>) {
 		const uint64_t integer = significand >> (fraction_bits & 63);
 		if (fraction_bits <= static_cast<unsigned>(TRAITS::SIG_BITS) && (integer << fraction_bits) == significand &&
 		    integer < INTEGER_LIMIT) {
-			return WriteWhole<FORM>(integer, negative, out);
+			return WriteWhole<FORM, ARCH>(integer, negative, out);
 		}
 	} else if (fraction_bits <= static_cast<unsigned>(std::countr_zero(significand))) {
 		const uint64_t integer = significand >> fraction_bits;
 		if (integer < INTEGER_LIMIT) {
-			return WriteWhole<FORM>(integer, negative, out);
+			return WriteWhole<FORM, ARCH>(integer, negative, out);
 		}
 	}
-	if constexpr (std::is_same_v<T, float>) {
-		if (raw_exponent == 0) [[unlikely]] {
-			return WriteSubnormal<FORM>(value, negative, out);
-		}
+	if (FMT_TRAITS::get_exp(FMT_TRAITS::to_bits(value)) == 0) [[unlikely]] {
+		return WriteSubnormal<FORM, ARCH>(value, negative, out);
 	}
-	return WriteShortest<FORM>(value, negative, out);
+	return WriteShortest<FORM, ARCH>(value, negative, out);
 }
 
 } // namespace number_text_float

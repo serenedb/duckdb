@@ -73,29 +73,46 @@ template char *NumberText::WriteDecimal<int32_t>(int32_t value, uint8_t width, u
 template char *NumberText::WriteDecimal<int64_t>(int64_t value, uint8_t width, uint8_t scale, char *out);
 template char *NumberText::WriteDecimal<hugeint_t>(hugeint_t value, uint8_t width, uint8_t scale, char *out);
 
+#if defined(__x86_64__)
+template <class FORM, class T>
+DUCKDB_IFMA_TARGET static char *WriteFloatIfma(T value, char *out) {
+	return number_text_float::WriteFloat<FORM, NumberText::Ifma>(value, out);
+}
+#endif
+
+template <class FORM, class T>
+static char *WriteFloatOf(T value, char *out) {
+#if defined(__x86_64__)
+	if (HAS_IFMA) {
+		return WriteFloatIfma<FORM>(value, out);
+	}
+#endif
+	return number_text_float::WriteFloat<FORM, NumberText::Default>(value, out);
+}
+
 template <>
 char *NumberText::WriteFloat<NumberText::Postgres, double>(double value, char *out) {
-	return number_text_float::WriteFloat<NumberText::Postgres>(value, out);
+	return WriteFloatOf<Postgres>(value, out);
 }
 
 template <>
 char *NumberText::WriteFloat<NumberText::Postgres, float>(float value, char *out) {
-	return number_text_float::WriteFloat<NumberText::Postgres>(value, out);
+	return WriteFloatOf<Postgres>(value, out);
 }
 
 template <>
 char *NumberText::WriteFloat<NumberText::DuckDB, double>(double value, char *out) {
-	return number_text_float::WriteFloat<NumberText::DuckDB>(value, out);
+	return WriteFloatOf<DuckDB>(value, out);
 }
 
 template <>
 char *NumberText::WriteFloat<NumberText::DuckDB, float>(float value, char *out) {
-	return number_text_float::WriteFloat<NumberText::DuckDB>(value, out);
+	return WriteFloatOf<DuckDB>(value, out);
 }
 
 template <>
 char *NumberText::WriteFloat<NumberText::Json, double>(double value, char *out) {
-	return number_text_float::WriteFloat<NumberText::Json>(value, out);
+	return WriteFloatOf<Json>(value, out);
 }
 
 #if defined(__x86_64__)

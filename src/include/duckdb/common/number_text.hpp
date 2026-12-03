@@ -63,6 +63,30 @@ inline uint32_t DigitCount(uint64_t value) {
 	return DIGIT_COUNT.digits[zeros] + static_cast<uint32_t>(value > DIGIT_COUNT.largest[zeros]);
 }
 
+typedef uint8_t Text16 __attribute__((vector_size(16)));
+
+inline uint64_t EightDigitsText(uint64_t value) {
+	uint64_t y = value + ((uint64_t(1) << 32) - 10000) * ((value * uint64_t(109951163)) >> 40);
+	y += ((uint64_t(1) << 16) - 100) * (((y * 5243) >> 19) & 0x7f0000007full);
+	y += ((uint64_t(1) << 8) - 10) * (((y * 103) >> 10) & 0xf000f000f000full);
+	return __builtin_bswap64(y) | 0x3030303030303030ull;
+}
+
+inline Text16 SixteenDigitsText(uint64_t high, uint64_t low) {
+	const uint64_t halves[2] = {EightDigitsText(high), EightDigitsText(low)};
+	Text16 text;
+	memcpy(&text, halves, 16);
+	return text;
+}
+
+inline int SignificantDigits(Text16 text) {
+	uint64_t halves[2];
+	memcpy(halves, &text, 16);
+	const uint64_t high = halves[1] ^ 0x3030303030303030ull;
+	const uint64_t low = halves[0] ^ 0x3030303030303030ull;
+	return high != 0 ? 16 - std::countl_zero(high) / 8 : 8 - std::countl_zero(low) / 8;
+}
+
 } // namespace number_text_digits
 
 #if defined(__x86_64__)
@@ -79,6 +103,10 @@ DUCKDB_IFMA_TARGET inline __m512i EightDigits(uint64_t value) {
 	                                        FRACTION_ONE / 100, FRACTION_ONE / 10);
 	const __m512i fraction = _mm512_madd52lo_epu64(scale, _mm512_set1_epi64(static_cast<int64_t>(value)), scale);
 	return _mm512_madd52hi_epu64(_mm512_set1_epi64('0'), fraction, _mm512_set1_epi64(10));
+}
+
+DUCKDB_IFMA_TARGET inline __m128i SixteenDigits(uint64_t high, uint64_t low) {
+	return _mm_unpacklo_epi64(_mm512_cvtepi64_epi8(EightDigits(high)), _mm512_cvtepi64_epi8(EightDigits(low)));
 }
 
 DUCKDB_IFMA_TARGET inline __m128i SixteenDigits(uint64_t value) {
@@ -114,7 +142,7 @@ namespace number_text_simd {
 typedef uint64_t u64x2 __attribute__((vector_size(16)));
 typedef uint32_t u32x4 __attribute__((vector_size(16)));
 typedef uint16_t u16x8 __attribute__((vector_size(16)));
-typedef uint8_t u8x16 __attribute__((vector_size(16)));
+typedef number_text_digits::Text16 u8x16;
 
 static constexpr uint64_t MUL_1E8 = 0xabcc77118461cefdull;
 static constexpr uint64_t MUL_1E8_57 = 1441151881ull;
@@ -181,6 +209,75 @@ inline u32x4 Groups(uint64_t fa, uint64_t fb) {
 	return __builtin_shufflevector((u32x4)s1, (u32x4)s2, 1, 5, 3, 7);
 }
 
+struct TopAndSixteen {
+	uint32_t top;
+	u8x16 low;
+};
+
+#if defined(__AVX2__)
+struct BcdConstants {
+	alignas(16) uint64_t neg10k[2];
+	alignas(16) uint64_t div10k[2];
+	alignas(16) uint32_t neg100[4];
+	alignas(16) uint32_t div100[4];
+	alignas(16) uint16_t neg10[8];
+	alignas(16) uint16_t div10[8];
+	alignas(16) uint8_t reverse[16];
+};
+
+alignas(64) inline constexpr BcdConstants BCD_CONSTANTS = {
+    {(uint64_t(1) << 32) - 10000, (uint64_t(1) << 32) - 10000},
+    {109951163, 109951163},
+    {(1 << 16) - 100, (1 << 16) - 100, (1 << 16) - 100, (1 << 16) - 100},
+    {5243, 5243, 5243, 5243},
+    {(1 << 8) - 10, (1 << 8) - 10, (1 << 8) - 10, (1 << 8) - 10, (1 << 8) - 10, (1 << 8) - 10, (1 << 8) - 10,
+     (1 << 8) - 10},
+    {6554, 6554, 6554, 6554, 6554, 6554, 6554, 6554},
+    {7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8}};
+
+inline __m128i LoadConstant(const void *constant) {
+	return _mm_load_si128(static_cast<const __m128i *>(constant));
+}
+
+inline const BcdConstants *ConstantsInMemory() {
+	const BcdConstants *constants = &BCD_CONSTANTS;
+	__asm__("" : "+r"(constants));
+	return constants;
+}
+
+inline u8x16 SixteenBcd(uint64_t high, uint64_t low, const BcdConstants *c) {
+	const __m128i x = _mm_set_epi64x(static_cast<int64_t>(low), static_cast<int64_t>(high));
+	const __m128i y = _mm_add_epi64(
+	    x, _mm_mul_epu32(LoadConstant(c->neg10k), _mm_srli_epi64(_mm_mul_epu32(x, LoadConstant(c->div10k)), 40)));
+	const __m128i z = _mm_add_epi32(
+	    y, _mm_mullo_epi32(LoadConstant(c->neg100), _mm_srli_epi32(_mm_mulhi_epu16(y, LoadConstant(c->div100)), 3)));
+	const __m128i bcd =
+	    _mm_add_epi16(z, _mm_mullo_epi16(LoadConstant(c->neg10), _mm_mulhi_epu16(z, LoadConstant(c->div10))));
+	return u8x16(_mm_shuffle_epi8(bcd, LoadConstant(c->reverse)));
+}
+
+inline u8x16 SixteenDigits(uint64_t high, uint64_t low) {
+	return u8x16(_mm_or_si128(__m128i(SixteenBcd(high, low, ConstantsInMemory())), _mm_set1_epi8('0')));
+}
+
+inline u8x16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+	const __m128i bcd = __m128i(SixteenBcd(high, low, &BCD_CONSTANTS));
+	const auto nonzero = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpgt_epi8(bcd, _mm_setzero_si128())));
+	significant = 32 - std::countl_zero(nonzero);
+	return u8x16(_mm_or_si128(bcd, _mm_set1_epi8('0')));
+}
+
+inline u8x16 SixteenDigits(uint64_t value) {
+	const auto high = static_cast<uint64_t>((static_cast<unsigned __int128>(value) * MUL_1E8) >> 90);
+	return SixteenDigits(high, value - high * 100000000);
+}
+
+inline TopAndSixteen AboveSixteen(uint64_t v) {
+	const auto eights = static_cast<uint64_t>((static_cast<unsigned __int128>(v) * MUL_1E8) >> 90);
+	const auto top = static_cast<uint64_t>((static_cast<unsigned __int128>(eights) * MUL_1E8) >> 90);
+	return {static_cast<uint32_t>(top), SixteenDigits(eights - top * 100000000, v - eights * 100000000)};
+}
+#else
 inline u8x16 Ascii(u32x4 groups) {
 	const u32x4 hundreds = (groups * 5243) >> 19;
 	const u16x8 pairs = (u16x8)((groups << 16) + hundreds * uint32_t(1 - 100 * 65536));
@@ -191,6 +288,27 @@ inline u8x16 Ascii(u32x4 groups) {
 inline u8x16 Digits16(uint64_t fa, uint64_t fb) {
 	return Ascii(Groups(fa, fb));
 }
+
+inline u8x16 SixteenDigits(uint64_t high, uint64_t low) {
+	return Digits16(((high * MUL_1E8_57) >> 25) + 1, ((low * MUL_1E8_57) >> 25) + 1);
+}
+
+inline u8x16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+	const u8x16 text = SixteenDigits(high, low);
+	significant = number_text_digits::SignificantDigits(text);
+	return text;
+}
+
+inline u8x16 SixteenDigits(uint64_t value) {
+	const Grid g = Below1e16(value);
+	return Digits16(g.fa, g.fb);
+}
+
+inline TopAndSixteen AboveSixteen(uint64_t v) {
+	const Grid g = Full(v);
+	return {g.top, Digits16(g.fa, g.fb)};
+}
+#endif
 
 template <int L>
 inline char *Put(u8x16 a, char *out) {
@@ -248,27 +366,25 @@ inline void StoreShifted(char *out, u8x16 a, uint32_t lz) {
 }
 
 inline char *Above1e16(uint64_t v, char *out) {
-	const Grid g = Full(v);
-	const u8x16 d = Digits16(g.fa, g.fb);
-	const uint32_t length = TopLength(g.top);
-	uint64_t top = Bcd4(g.top) + 0x30303030u;
+	const TopAndSixteen parts = AboveSixteen(v);
+	const uint32_t length = TopLength(parts.top);
+	uint64_t top = Bcd4(parts.top) + 0x30303030u;
 	top >>= 32 - 8 * length;
 	memcpy(out, &top, 4);
-	memcpy(out + length, &d, 16);
+	memcpy(out + length, &parts.low, 16);
 	return out + length + 16;
 }
 #endif
 
 inline char *MixedBelow1e16(uint64_t v, char *out) {
-	const Grid g = Below1e16(v);
-	const uint32_t lz = (g.head ? 7 : 15) - LengthMinusOne(g.head ? g.head : static_cast<uint32_t>(v));
-	StoreShifted(out, Digits16(g.fa, g.fb), lz);
+	const uint32_t head = Below1e16(v).head;
+	const uint32_t lz = (head ? 7 : 15) - LengthMinusOne(head ? head : static_cast<uint32_t>(v));
+	StoreShifted(out, SixteenDigits(v), lz);
 	return out + 16 - lz;
 }
 
 inline char *TreeBelow1e16(uint64_t v, char *out) {
-	const Grid g = Below1e16(v);
-	const u8x16 a = Digits16(g.fa, g.fb);
+	const u8x16 a = SixteenDigits(v);
 	if (v < 100000000) {
 		if (v < 1000000) {
 			return v < 100000 ? Put<5>(a, out) : Put<6>(a, out);
@@ -305,8 +421,7 @@ inline char *WriteExact(uint64_t value, uint32_t digits, char *out) {
 		return end;
 	}
 	if (value < BELOW_17_DIGITS) {
-		const Grid g = Below1e16(value);
-		const u8x16 text = Digits16(g.fa, g.fb);
+		const u8x16 text = SixteenDigits(value);
 		char block[16];
 		memcpy(block, &text, 16);
 		if (digits >= 8) {
@@ -318,11 +433,10 @@ inline char *WriteExact(uint64_t value, uint32_t digits, char *out) {
 		}
 		return end;
 	}
-	const Grid g = Full(value);
-	const u8x16 text = Digits16(g.fa, g.fb);
+	const TopAndSixteen parts = AboveSixteen(value);
 	const uint32_t top_length = digits - 16;
-	CopyShort(out, (Bcd4(g.top) + 0x30303030u) >> (8 * (4 - top_length)), top_length);
-	memcpy(out + top_length, &text, 16);
+	CopyShort(out, (Bcd4(parts.top) + 0x30303030u) >> (8 * (4 - top_length)), top_length);
+	memcpy(out + top_length, &parts.low, 16);
 	return end;
 }
 
@@ -357,6 +471,7 @@ struct NumberText {
 	    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
 	    "8081828384858687888990919293949596979899";
 
+	using Text16 = number_text_digits::Text16;
 	using Postgres = TextForm::Postgres;
 	using DuckDB = TextForm::DuckDB;
 	using Json = TextForm::Json;
@@ -395,6 +510,17 @@ struct NumberText {
 			}
 			return end;
 		}
+		static inline Text16 SixteenDigits(uint64_t high, uint64_t low) {
+			return number_text_digits::SixteenDigitsText(high, low);
+		}
+		static inline Text16 SixteenDigits(uint64_t value) {
+			return SixteenDigits(value / 100000000, value % 100000000);
+		}
+		static inline Text16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+			const Text16 text = SixteenDigits(high, low);
+			significant = number_text_digits::SignificantDigits(text);
+			return text;
+		}
 		static inline char *WriteSigned(int64_t value, char *out) {
 			if (value < 0) {
 				*out++ = '-';
@@ -425,6 +551,15 @@ struct NumberText {
 		static inline char *WriteUnsignedExact(uint64_t value, uint32_t digits, char *out) {
 			return number_text_simd::WriteExact(value, digits, out);
 		}
+		static inline Text16 SixteenDigits(uint64_t high, uint64_t low) {
+			return number_text_simd::SixteenDigits(high, low);
+		}
+		static inline Text16 SixteenDigits(uint64_t value) {
+			return number_text_simd::SixteenDigits(value);
+		}
+		static inline Text16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+			return number_text_simd::SixteenDigits(high, low, significant);
+		}
 	};
 
 	struct Mixed {
@@ -443,6 +578,15 @@ struct NumberText {
 		}
 		static inline char *WriteUnsignedExact(uint64_t value, uint32_t digits, char *out) {
 			return number_text_simd::WriteExact(value, digits, out);
+		}
+		static inline Text16 SixteenDigits(uint64_t high, uint64_t low) {
+			return number_text_simd::SixteenDigits(high, low);
+		}
+		static inline Text16 SixteenDigits(uint64_t value) {
+			return number_text_simd::SixteenDigits(value);
+		}
+		static inline Text16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+			return number_text_simd::SixteenDigits(high, low, significant);
 		}
 	};
 
@@ -472,6 +616,17 @@ struct NumberText {
 		DUCKDB_IFMA_TARGET static inline char *WriteUnsignedExact(uint64_t value, uint32_t, char *out) {
 			return WriteUnsigned(value, out);
 		}
+		DUCKDB_IFMA_TARGET static inline Text16 SixteenDigits(uint64_t high, uint64_t low) {
+			return Text16(number_text_ifma::SixteenDigits(high, low));
+		}
+		DUCKDB_IFMA_TARGET static inline Text16 SixteenDigits(uint64_t value) {
+			return Text16(number_text_ifma::SixteenDigits(value));
+		}
+		DUCKDB_IFMA_TARGET static inline Text16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+			const __m128i text = number_text_ifma::SixteenDigits(high, low);
+			significant = 32 - std::countl_zero(static_cast<uint32_t>(_mm_cmpgt_epi8_mask(text, _mm_set1_epi8('0'))));
+			return Text16(text);
+		}
 		static char *WriteUnsignedOutOfLine(uint64_t value, char *out);
 		static char *WriteSignedOutOfLine(int64_t value, char *out);
 	};
@@ -492,6 +647,17 @@ struct NumberText {
 		}
 		DUCKDB_IFMA_TARGET static inline char *WriteUnsignedExact(uint64_t value, uint32_t, char *out) {
 			return WriteUnsigned(value, out);
+		}
+		DUCKDB_IFMA_TARGET static inline Text16 SixteenDigits(uint64_t high, uint64_t low) {
+			return Text16(number_text_ifma::SixteenDigits(high, low));
+		}
+		DUCKDB_IFMA_TARGET static inline Text16 SixteenDigits(uint64_t value) {
+			return Text16(number_text_ifma::SixteenDigits(value));
+		}
+		DUCKDB_IFMA_TARGET static inline Text16 SixteenDigits(uint64_t high, uint64_t low, int &significant) {
+			const __m128i text = number_text_ifma::SixteenDigits(high, low);
+			significant = 32 - std::countl_zero(static_cast<uint32_t>(_mm_cmpgt_epi8_mask(text, _mm_set1_epi8('0'))));
+			return Text16(text);
 		}
 	};
 #endif
