@@ -54,6 +54,7 @@ template <class ARCH, class SRC>
 	}
 	auto strings = constant ? ConstantVector::GetData<string_t>(result) : FlatVector::GetDataMutable<string_t>(result);
 	auto &validity = constant ? ConstantVector::Validity(result) : FlatVector::ValidityMutable(result);
+	auto &heap = StringVector::GetStringHeap(result);
 	for (idx_t row = 0; row < rows; row++) {
 		const auto idx = data.sel->get_index(row);
 		if (!data.validity.RowIsValid(idx)) {
@@ -67,12 +68,12 @@ template <class ARCH, class SRC>
 		}
 		const uint64_t magnitude = NumberText::Magnitude(value);
 		const uint32_t digits = NumberText::Digits(magnitude);
-		auto target = StringVector::EmptyString(result, digits + negative);
+		auto &target = strings[row];
+		target = heap.EmptyString(digits + negative);
 		char *out = target.GetDataWriteable();
 		*out = '-';
 		ARCH::WriteUnsignedExact(magnitude, digits, out + negative);
 		target.Finalize();
-		strings[row] = target;
 	}
 }
 
