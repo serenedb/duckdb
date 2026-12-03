@@ -195,12 +195,18 @@ public:
 		}
 		const idx_t size = MinValue<idx_t>(count, data.size() - offset);
 		memcpy(out, data.data() + offset, size);
+		copied += size;
 		return size;
 	}
 
 	optional_idx End() const override {
 		const absl::MutexLock guard(&lock);
 		return closed ? optional_idx(data.size()) : optional_idx();
+	}
+
+	idx_t Copied() const {
+		const absl::MutexLock guard(&lock);
+		return copied;
 	}
 
 	bool Live() const override {
@@ -223,6 +229,7 @@ private:
 	mutable absl::Mutex lock;
 	mutable idx_t waiting_at = DConstants::INVALID_INDEX;
 	mutable bool read_released = false;
+	mutable idx_t copied = 0;
 	string data;
 	vector<RowView> segments;
 	shared_ptr<LiveSegments> owner;
@@ -1230,6 +1237,56 @@ TEST_CASE("read_avro reads a live host stream whose blocks cross its turns, howe
 				REQUIRE_NO_FAIL(*result);
 				REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(NumericCast<int64_t>(rows))}));
 				REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(sum)}));
+			}
+		}
+	}
+}
+
+TEST_CASE("read_arrow reads a live host stream in place from its receive buffers, however it is split", "[csv]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const auto written = TestCreatePath("host_stream_source.arrows");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i::BIGINT AS x, (i * 2)::BIGINT AS y FROM range(200000) t(i)) TO '" +
+	                          written + "' (FORMAT ARROWS, ROW_GROUP_SIZE 20000)"));
+	string data;
+	{
+		std::ifstream in(written, std::ios::binary);
+		data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	}
+	REQUIRE(data.size() > 3200000);
+	const auto path = TestCreatePath("live_row_stream.arrows");
+	{ std::ofstream out(path, std::ios::binary); }
+	std::mt19937_64 rng(11);
+	for (const idx_t threads : {8, 1}) {
+		REQUIRE_NO_FAIL(con.Query("SET threads = " + to_string(threads)));
+		for (idx_t round = 0; round < 12; round++) {
+			auto live = make_shared_ptr<LiveRowStream>(true, 1 + round % 3);
+			con.context->registered_state->Insert(RowStreamKey(path), make_shared_ptr<RowStreamState>(live));
+			std::thread writer([&, seed = rng()]() {
+				std::mt19937_64 writer_rng(seed);
+				if (round == 0) {
+					live->Append(data);
+				}
+				for (idx_t at = round == 0 ? data.size() : 0; at < data.size();) {
+					const idx_t piece = MinValue<idx_t>(1 + writer_rng() % (1 << 18), data.size() - at);
+					live->Append(std::string_view(data).substr(at, piece));
+					at += piece;
+					if (writer_rng() % 8 == 0) {
+						std::this_thread::sleep_for(std::chrono::microseconds(writer_rng() % 2000));
+					}
+				}
+				live->Close();
+			});
+			auto result = con.Query("SELECT count(*), sum(x), sum(y) FROM read_arrow('" + path + "')");
+			writer.join();
+			con.context->registered_state->Remove(RowStreamKey(path));
+			INFO("threads " << threads << " round " << round);
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(200000)}));
+			REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(19999900000)}));
+			REQUIRE(CHECK_COLUMN(result, 2, {Value::HUGEINT(39999800000)}));
+			if (round == 0) {
+				REQUIRE(live->Copied() < data.size() / 16);
 			}
 		}
 	}

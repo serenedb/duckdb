@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "duckdb/common/map.hpp"
+#include "duckdb/formats/row_stream.hpp"
 #include "ipc/stream_reader/ipc_buffer_stream_reader.hpp"
 #include "ipc/stream_reader/ipc_file_stream_reader.hpp"
 
@@ -71,6 +72,10 @@ void BufferIPCStreamFactory::InitReader() {
 FileIPCStreamFactory::FileIPCStreamFactory(ClientContext &context, OpenFileInfo file)
     : ArrowIPCStreamFactory(BufferAllocator::Get(context)), fs(FileSystem::GetFileSystem(context)),
       scheduler(TaskScheduler::GetScheduler(context)), file(std::move(file)) {
+	auto stream = FindRowStream(context, this->file.path);
+	if (stream && stream->Viewable()) {
+		host = std::move(stream);
+	}
 }
 
 void FileIPCStreamFactory::InitReader() {
@@ -82,7 +87,7 @@ void FileIPCStreamFactory::InitReader() {
 
 unique_ptr<IPCFileStreamReader> FileIPCStreamFactory::OpenReader() const {
 	unique_ptr<FileHandle> handle = fs.OpenFile(file, FileOpenFlags::FILE_FLAGS_READ);
-	return make_uniq<IPCFileStreamReader>(fs, std::move(handle), allocator, &scheduler, rows);
+	return make_uniq<IPCFileStreamReader>(fs, std::move(handle), allocator, &scheduler, rows, host);
 }
 
 } // namespace ext_arrow
