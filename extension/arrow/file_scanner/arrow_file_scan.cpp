@@ -104,7 +104,7 @@ ArrowFile::ArrowFile(ClientContext &context, const OpenFileInfo &file) : path(fi
 	file_size = reader.FileSize();
 	reader.TrackProgress(progress_offset);
 	count_without_bodies = reader.CanCountWithoutBodies();
-	factory->mapping = reader.MapFile(context);
+	factory->rows = reader.MapFile(context);
 	if (has_footer || reader.TryIndexStream()) {
 		PlanClaims(reader, reader.IsRemote() ? kRemoteMinClaimBodyBytes : kMinClaimBodyBytes,
 		           TaskScheduler::QueryThreads(context));
@@ -115,7 +115,7 @@ ArrowFile::ArrowFile(ClientContext &context, const OpenFileInfo &file) : path(fi
 		footer_window = factory->allocator.Allocate(window.size);
 		std::memcpy(footer_window.get(), window.data, window.size);
 	} else {
-		factory->mapping = nullptr;
+		factory->rows = nullptr;
 		reader.DropMapping();
 		if (reader.ClaimsStream()) {
 			stream_claims = true;
@@ -160,7 +160,7 @@ void ArrowFile::PlanClaims(IPCFileStreamReader &reader, idx_t min_claim_bytes, i
 	}
 	// Even one claim reads its blocks with few large reads instead of following the stream
 	blocks = file_blocks;
-	if (!factory->mapping || claims.empty() || claims.size() >= threads) {
+	if (!factory->rows || claims.empty() || claims.size() >= threads) {
 		return;
 	}
 	const auto parts_per_claim = threads / claims.size();

@@ -9,7 +9,7 @@
 #pragma once
 
 #include "ipc/stream_reader/base_stream_reader.hpp"
-#include "duckdb/formats/row_remote.hpp"
+#include "duckdb/formats/row_input.hpp"
 
 namespace duckdb {
 namespace ext_arrow {
@@ -36,12 +36,11 @@ public:
 
 	//! A scheduler lets the reads of one fetch of a remote file run at the same time
 	IPCFileStreamReader(FileSystem &fs, unique_ptr<FileHandle> handle, Allocator &allocator,
-	                    optional_ptr<TaskScheduler> scheduler = nullptr,
-	                    shared_ptr<MemoryMappedFile> mapping = nullptr);
+	                    optional_ptr<TaskScheduler> scheduler = nullptr, shared_ptr<MappedRowSource> rows = nullptr);
 
 	ArrowIpcMessageType ReadNextMessage() override;
 
-	shared_ptr<MemoryMappedFile> MapFile(ClientContext &context);
+	shared_ptr<MappedRowSource> MapFile(ClientContext &context);
 
 	//! Publishes the offset of each message it reaches, for progress read on another thread
 	void TrackProgress(shared_ptr<atomic<idx_t>> offset);
@@ -91,7 +90,7 @@ public:
 	//! Reads only the record batches of these footer blocks, then reports the end
 	void SetBlocks(const ArrowIpcBlock *begin, const ArrowIpcBlock *end, const idx_t *lengths = nullptr);
 	void DropMapping() {
-		mapping.reset();
+		rows.reset();
 	}
 	bool KnowsLengths() const {
 		return next_length != nullptr;
@@ -115,7 +114,7 @@ private:
 	BufferedFileReader file_reader;
 	AllocatedData message_header;
 	shared_ptr<void> message_body;
-	shared_ptr<MemoryMappedFile> mapping;
+	shared_ptr<MappedRowSource> rows;
 	//! Pipes and character devices must keep the sequential read
 	bool positional = false;
 	bool remote = false;
@@ -177,6 +176,7 @@ private:
 	//! Runs planned reads, at the same time when the file is remote
 	void ReadAll(const vector<FileRead> &reads);
 	void ReadInPlace(idx_t location, idx_t size);
+	const_data_ptr_t Mapped(idx_t location, idx_t size) const;
 	shared_ptr<void> MappedOwner(idx_t begin, idx_t end) const;
 	//! Points the current body at the stand in a count reads no bytes of
 	void SetUnreadBody(idx_t size);

@@ -81,6 +81,9 @@ public:
 	void Want(idx_t begin, idx_t end) override;
 	void ReadInPlace(idx_t begin, idx_t end) override;
 	void Done(idx_t begin, idx_t end) override;
+	const shared_ptr<MemoryMappedFile> &Mapping() const {
+		return mapping;
+	}
 
 private:
 	void Fetch(idx_t begin, idx_t end) const;
