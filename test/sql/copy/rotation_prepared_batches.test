@@ -4,6 +4,8 @@
 
 require parquet
 
+require avro
+
 statement ok
 SET threads=8
 
@@ -32,3 +34,11 @@ query III
 SELECT count(*), sum(some_long_column_name), count(DISTINCT filename) > 10 FROM read_parquet('{TEST_DIR}/rotation_parquet_bytes/*.parquet', filename=true)
 ----
 400000	79999800000	true
+
+statement ok
+COPY (FROM src ORDER BY some_long_column_name) TO '{TEST_DIR}/rotation_avro' (FORMAT avro, FILE_SIZE_BYTES '20kb')
+
+query IIII
+SELECT count(*), sum(some_long_column_name), count(DISTINCT other_column_name), count(DISTINCT filename) > 10 FROM read_avro('{TEST_DIR}/rotation_avro/*.avro', filename=true)
+----
+400000	79999800000	400000	true

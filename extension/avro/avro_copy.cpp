@@ -1269,11 +1269,9 @@ void WriteAvroLocalState::Flush(WriteAvroGlobalState &global_state) {
 }
 
 struct WriteAvroBatchData : public PreparedBatchData {
-	WriteAvroBatchData(WriteAvroGlobalState &owner_p, unique_ptr<WriteAvroLocalState> local_state_p)
-	    : owner(owner_p), local_state(std::move(local_state_p)) {
+	explicit WriteAvroBatchData(unique_ptr<WriteAvroLocalState> local_state_p) : local_state(std::move(local_state_p)) {
 	}
 
-	WriteAvroGlobalState &owner;
 	unique_ptr<WriteAvroLocalState> local_state;
 };
 
@@ -1345,14 +1343,15 @@ unique_ptr<PreparedBatchData> WriteAvroPrepareBatch(ClientContext &context, Func
 		local_state->Sink(chunk);
 	}
 	local_state->FinishBlock();
-	return make_uniq<WriteAvroBatchData>(global_state, std::move(local_state));
+	return make_uniq<WriteAvroBatchData>(std::move(local_state));
 }
 
 void WriteAvroFlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
                          PreparedBatchData &batch) {
 	auto &avro_batch = batch.Cast<WriteAvroBatchData>();
-	avro_batch.local_state->Flush(gstate.Cast<WriteAvroGlobalState>());
-	avro_batch.owner.StoreLocalState(std::move(avro_batch.local_state));
+	auto &global_state = gstate.Cast<WriteAvroGlobalState>();
+	avro_batch.local_state->Flush(global_state);
+	global_state.StoreLocalState(std::move(avro_batch.local_state));
 }
 
 idx_t WriteAvroFileSizeBytes(GlobalFunctionData &gstate) {
