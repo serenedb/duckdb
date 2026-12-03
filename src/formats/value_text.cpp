@@ -279,7 +279,14 @@ struct TimestampText : Unprepared<T> {
 	template <class FN>
 	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
 		fn([](char *out, T value) {
-			if constexpr (IS_POSTGRES<FORM> && std::is_same<T, timestamp_t>::value) {
+			if constexpr (std::is_same<T, timestamp_sec_t>::value || std::is_same<T, timestamp_ms_t>::value) {
+				const auto micros = Cast::Operation<T, timestamp_t>(value);
+				if constexpr (IS_POSTGRES<FORM>) {
+					return WritePostgresTimestamp(micros, out);
+				} else {
+					return out + TimestampToStringCast::Write(micros, out);
+				}
+			} else if constexpr (IS_POSTGRES<FORM> && std::is_same<T, timestamp_t>::value) {
 				return WritePostgresTimestamp(value, out);
 			} else {
 				return out + TimestampToStringCast::Write(value, out);
@@ -496,6 +503,10 @@ struct ValueBinder {
 			return BindForm<FORM, TimestampText<FORM, timestamp_t>>();
 		case LogicalTypeId::TIMESTAMP_NS:
 			return BindForm<FORM, TimestampText<FORM, timestamp_ns_t>>();
+		case LogicalTypeId::TIMESTAMP_SEC:
+			return BindForm<FORM, TimestampText<FORM, timestamp_sec_t>>();
+		case LogicalTypeId::TIMESTAMP_MS:
+			return BindForm<FORM, TimestampText<FORM, timestamp_ms_t>>();
 		case LogicalTypeId::INTERVAL:
 			return BindForm<FORM, IntervalText>();
 		case LogicalTypeId::UUID:
@@ -531,6 +542,8 @@ bool ValueTextColumn::Supports(const LogicalType &type) {
 	case LogicalTypeId::DATE:
 	case LogicalTypeId::TIME:
 	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::INTERVAL:
 	case LogicalTypeId::UUID:
 		return true;
@@ -570,6 +583,8 @@ std::string_view ValueTextColumn::Alphabet(const LogicalType &type) {
 		return ":.0123456789";
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
 		return "-:. 0123456789infty(BC)";
 	case LogicalTypeId::INTERVAL:
 		return "-+:. 0123456789yearsmonthdy";
