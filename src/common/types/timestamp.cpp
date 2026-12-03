@@ -22,17 +22,6 @@ static bool CanStartTimestampSuffix(char c) {
 	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c);
 }
 
-static idx_t TimestampTimeLength(const char *str, idx_t len) {
-	idx_t suffix_pos = 0;
-	while (suffix_pos < len && StringUtil::CharacterIsSpace(str[suffix_pos])) {
-		suffix_pos++;
-	}
-	while (suffix_pos < len && !CanStartTimestampSuffix(str[suffix_pos])) {
-		suffix_pos++;
-	}
-	return suffix_pos;
-}
-
 static bool DateTookEra(const char *str, idx_t pos) {
 	bool bc = false;
 	return pos >= 3 && (str[pos - 1] == ')' ||
@@ -84,7 +73,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (str[pos] == ' ' || str[pos] == 'T') {
 		pos++;
 	}
-	auto time_len = TimestampTimeLength(str + pos, len - pos);
+	auto time_len = Time::FieldsEnd(str + pos, len - pos);
 	if (time_len == 0 && pos < len && (str[pos] == '+' || str[pos] == '-')) {
 		time = dtime_t(0);
 	} else {
@@ -101,6 +90,9 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		pos += time_pos;
 		if (!Time::TryParseMeridiem(str, len, pos, time)) {
 			return TimestampCastResult::ERROR_RANGE;
+		}
+		if (pos < len && !CanStartTimestampSuffix(str[pos])) {
+			return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 		}
 	}
 	if (!Timestamp::TryFromDatetime(date, time, result)) {
