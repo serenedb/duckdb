@@ -27,9 +27,6 @@ struct ArrowStreamWriter {
 	                  const vector<pair<string, string>> &metadata, const vector<ArrowFieldMetadata> &field_metadata,
 	                  const ArrowIpcCompressionOptions &compression, bool file_format, bool size_metadata);
 
-	//! Removes the output when Finalize did not run, as parquet and csv writers do
-	~ArrowStreamWriter();
-
 	void InitSchema(const ArrowSchema &schema, const vector<pair<string, string>> &metadata,
 	                const vector<ArrowFieldMetadata> &field_metadata);
 
@@ -59,10 +56,7 @@ struct ArrowStreamWriter {
 
 private:
 	void WriteFooter();
-	//! Appends to whichever writer the output uses
 	void WriteBytes(const_data_ptr_t data, idx_t size);
-	ArrowIpcBlock WriteMessage(ColumnDataCollectionSerializer &serializer);
-	idx_t TotalWritten() const;
 
 	ClientProperties options;
 	Allocator &allocator;
@@ -71,10 +65,7 @@ private:
 	bool file_format;
 	bool size_metadata;
 	mutex lock;
-	//! Writes on the async pool, so a remote output uploads several parts at once
-	unique_ptr<AsyncFileWriter> async_writer;
-	//! Local outputs, and SIZE_METADATA which patches the opening schema in place
-	unique_ptr<BufferedFileWriter> writer;
+	unique_ptr<CopyFileWriter> file;
 	vector<ArrowIpcBlock> blocks;
 	idx_t schema_message_size = 0;
 	//! Set by RETURN_STATS, which also turns on the per batch accounting below

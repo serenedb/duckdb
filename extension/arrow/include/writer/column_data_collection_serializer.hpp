@@ -11,8 +11,7 @@
 #include "arrow_batch_stats.h"
 #include "duckdb/common/arrow/arrow_converter.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/serializer/async_file_writer.hpp"
-#include "duckdb/common/serializer/buffered_file_writer.hpp"
+#include "duckdb/formats/copy_file_writer.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/formats/arrow_ipc.hpp"
 #include "duckdb/function/table/arrow/arrow_duck_schema.hpp"
@@ -48,9 +47,8 @@ public:
 
 	idx_t Serialize(const ColumnDataCollection &buffer);
 
-	ArrowIpcBlock Flush(BufferedFileWriter &writer);
-	//! Hands the message to the async writer, which frees it once written
-	ArrowIpcBlock Flush(AsyncFileWriter &writer);
+	//! Hands the message to the file, which frees it once written
+	ArrowIpcBlock Flush(CopyFileWriter &file);
 
 	//! What the last serialized batch contributes to the file's record batch statistics, measured from the batch as
 	//! written. Only set when tracking body sizes.
