@@ -165,13 +165,11 @@ namespace {
 
 template <class T>
 uint32_t IntegerTextSize(T value) {
+	uint32_t sign = 0;
 	if constexpr (std::is_signed<T>::value) {
-		const bool negative = value < 0;
-		const uint64_t magnitude = negative ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
-		return static_cast<uint32_t>(negative) + NumberText::Digits(magnitude);
-	} else {
-		return NumberText::Digits(static_cast<uint64_t>(value));
+		sign = value < 0;
 	}
+	return sign + NumberText::Digits(NumberText::Magnitude(value));
 }
 
 template <class T>
@@ -200,44 +198,27 @@ template <class ARCH, class T>
 			continue;
 		}
 		const T value = values[idx];
-		uint64_t magnitude = static_cast<uint64_t>(value);
-		if constexpr (std::is_signed<T>::value) {
-			if (value < 0) {
-				*dst++ = '-';
-				magnitude = 0 - static_cast<uint64_t>(value);
-			}
+		bool negative = false;
+		if constexpr (std::is_signed<T>::value && !ARCH::NON_NEGATIVE) {
+			negative = value < 0;
+			*dst = '-';
+			dst += negative;
 		}
-		const uint32_t digits = sizes[row] - static_cast<uint32_t>(std::is_signed<T>::value && value < 0);
-		cursors[row] = NumericCast<idx_t>(ARCH::WriteUnsignedExact(magnitude, digits, dst) - base);
+		const uint32_t digits = sizes[row] - static_cast<uint32_t>(negative);
+		cursors[row] =
+		    NumericCast<idx_t>(ARCH::WriteUnsignedExact(NumberText::Magnitude(value), digits, dst) - base);
 	}
 }
 
-using WriteIntegerColumn = void (*)(const UnifiedVectorFormat &data, idx_t count, const uint32_t *sizes,
-                                    const string &null_str, char delimiter, bool first, char *base, idx_t *cursors);
-
 template <class T>
-void WriteIntegerColumnPortable(const UnifiedVectorFormat &data, idx_t count, const uint32_t *sizes,
-                                const string &null_str, char delimiter, bool first, char *base, idx_t *cursors) {
-	WriteIntegerColumnLoop<NumberText::Portable, T>(data, count, sizes, null_str, delimiter, first, base, cursors);
-}
-
-#if defined(__x86_64__)
-template <class T>
-DUCKDB_IFMA_TARGET void WriteIntegerColumnIfma(const UnifiedVectorFormat &data, idx_t count, const uint32_t *sizes,
-                                               const string &null_str, char delimiter, bool first, char *base,
-                                               idx_t *cursors) {
-	WriteIntegerColumnLoop<NumberText::Ifma, T>(data, count, sizes, null_str, delimiter, first, base, cursors);
-}
-#endif
-
-template <class T>
-WriteIntegerColumn IntegerColumnWriter() {
-#if defined(__x86_64__)
-	if (NumberText::HasIfma()) {
-		return WriteIntegerColumnIfma<T>;
-	}
-#endif
-	return WriteIntegerColumnPortable<T>;
+void WriteIntegerColumn(const UnifiedVectorFormat &data, idx_t count, const uint32_t *sizes, const string &null_str,
+                        char delimiter, bool first, char *base, idx_t *cursors) {
+	const auto values = UnifiedVectorFormat::GetData<T>(data);
+	const auto choice =
+	    NumberText::ChooseIntegers<T>(count, [&](idx_t row) { return values[data.sel->get_index(row)]; });
+	NumberText::WithIntegers<T>(choice, [&](auto arch) __attribute__((always_inline)) {
+		WriteIntegerColumnLoop<decltype(arch), T>(data, count, sizes, null_str, delimiter, first, base, cursors);
+	});
 }
 
 template <class T>
@@ -462,9 +443,10 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, MemoryStream 
 					break;
 				}
 			} else {
-				const auto write = DispatchInteger(type.InternalType(),
-				                                   [](auto value) { return IntegerColumnWriter<decltype(value)>(); });
-				write(data, count, sizes, encoding.null_str, encoding.delimiter, first, base, cursors.data());
+				DispatchInteger(type.InternalType(), [&](auto value) {
+					WriteIntegerColumn<decltype(value)>(data, count, sizes, encoding.null_str, encoding.delimiter,
+					                                    first, base, cursors.data());
+				});
 			}
 			continue;
 		}
