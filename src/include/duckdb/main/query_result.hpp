@@ -151,6 +151,7 @@ public:
 	DUCKDB_API QueryResultState ExecuteTask(std::function<void()> on_reschedule_arg = {});
 	//! Blocks until a task is runnable or the engine is waiting on the caller. Runs no task.
 	DUCKDB_API void WaitForTask();
+	DUCKDB_API void OnFinished(std::function<void()> on_finished);
 	DUCKDB_API const ResultFormat &Format() const;
 	//! Non-blocking. Tells the engine to fully materialize the result. Call Collection(), Fetch[Raw](), or
 	//! ExecuteTask() to execute tasks, or (if multithreaded) Poll until the result is complete.

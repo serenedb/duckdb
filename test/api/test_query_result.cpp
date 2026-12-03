@@ -1,14 +1,18 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/function/table_function.hpp"
 #include "duckdb/main/buffered_data/buffered_data.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 #include "result_wait_helpers.hpp"
 #include "test_result_format.hpp"
 
@@ -89,6 +93,154 @@ ScopedConfigSetting UseTestStreamingCollector(ClientConfig &config) {
 		    };
 	    },
 	    [](ClientConfig &config) { config.get_result_collector = nullptr; });
+}
+
+struct FinishGate {
+	mutex lock;
+	optional_ptr<StateWithBlockableTasks> blockable;
+	bool parked = false;
+	bool resumed = false;
+	bool open = false;
+	bool fail = false;
+
+	void Reset(bool fail_p) {
+		lock_guard<mutex> guard(lock);
+		blockable = nullptr;
+		parked = false;
+		resumed = false;
+		open = false;
+		fail = fail_p;
+	}
+
+	void Park(StateWithBlockableTasks &state) {
+		lock_guard<mutex> guard(lock);
+		blockable = &state;
+		parked = true;
+	}
+
+	bool Resume() {
+		lock.Lock();
+		resumed = true;
+		const bool opened = lock.AwaitWithTimeout(absl::Condition(&open), absl::Seconds(30));
+		const bool failed = fail || !opened;
+		lock.Unlock();
+		return failed;
+	}
+
+	bool AwaitParked() {
+		lock.Lock();
+		const bool done = lock.AwaitWithTimeout(absl::Condition(&parked), absl::Seconds(30));
+		lock.Unlock();
+		return done;
+	}
+
+	bool AwaitResumed() {
+		lock.Lock();
+		const bool done = lock.AwaitWithTimeout(absl::Condition(&resumed), absl::Seconds(30));
+		lock.Unlock();
+		return done;
+	}
+
+	void Unblock() {
+		optional_ptr<StateWithBlockableTasks> state;
+		{
+			lock_guard<mutex> guard(lock);
+			state = blockable;
+		}
+		annotated_lock_guard<annotated_mutex> guard(state->lock);
+		state->UnblockTasks();
+	}
+
+	void Open() {
+		lock_guard<mutex> guard(lock);
+		open = true;
+	}
+};
+
+FinishGate gate;
+
+struct FinishGateTask : LocalTableFunctionState {
+	bool parked = false;
+};
+
+unique_ptr<FunctionData> FinishGateBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,
+                                        vector<Identifier> &names) {
+	return_types.push_back(LogicalType::BIGINT);
+	names.emplace_back("i");
+	return nullptr;
+}
+
+unique_ptr<GlobalTableFunctionState> FinishGateInitGlobal(ClientContext &, TableFunctionInitInput &) {
+	return make_uniq<GlobalTableFunctionState>();
+}
+
+unique_ptr<LocalTableFunctionState> FinishGateInitLocal(ExecutionContext &, TableFunctionInitInput &,
+                                                        GlobalTableFunctionState *) {
+	return make_uniq<FinishGateTask>();
+}
+
+void FinishGateScan(ClientContext &, TableFunctionInput &input, DataChunk &) {
+	auto &task = input.local_state->Cast<FinishGateTask>();
+	if (task.parked) {
+		if (gate.Resume()) {
+			throw InvalidInputException("finish_gate failed");
+		}
+		return;
+	}
+	if (!input.interrupt_state || !input.blockable ||
+	    input.results_execution_mode != AsyncResultsExecutionMode::TASK_EXECUTOR) {
+		throw InternalException("finish_gate cannot park");
+	}
+	annotated_lock_guard<annotated_mutex> guard(input.blockable->lock);
+	task.parked = input.blockable->BlockTask(*input.interrupt_state);
+	if (!task.parked) {
+		throw InternalException("finish_gate cannot park");
+	}
+	gate.Park(*input.blockable);
+	input.async_result = AsyncResultType::BLOCKED;
+}
+
+void RegisterFinishGate(DuckDB &db) {
+	ExtensionLoader loader(*db.instance, "finish_gate");
+	loader.RegisterFunction(
+	    TableFunction("finish_gate", {}, FinishGateScan, FinishGateBind, FinishGateInitGlobal, FinishGateInitLocal));
+}
+
+struct FinishCount {
+	mutex lock;
+	idx_t count = 0;
+	bool fired = false;
+	std::thread::id thread;
+
+	void Add() {
+		lock_guard<mutex> guard(lock);
+		count++;
+		fired = true;
+		thread = std::this_thread::get_id();
+	}
+
+	idx_t Count() {
+		lock_guard<mutex> guard(lock);
+		return count;
+	}
+
+	std::thread::id Thread() {
+		lock_guard<mutex> guard(lock);
+		return thread;
+	}
+
+	bool AwaitFirst() {
+		lock.Lock();
+		const bool done = lock.AwaitWithTimeout(absl::Condition(&fired), absl::Seconds(30));
+		lock.Unlock();
+		return done;
+	}
+};
+
+QueryParameters Forced() {
+	QueryParameters parameters;
+	parameters.result_eagerness = ResultEagerness::FORCED;
+	return parameters;
 }
 
 } // namespace
@@ -178,6 +330,100 @@ TEST_CASE("Materialize returns at once and the workers complete the query", "[ap
 		auto next = con.Query("SELECT 42");
 		REQUIRE(CHECK_COLUMN(next, 0, {42}));
 	}
+}
+
+TEST_CASE("OnFinished fires once on a worker when the last pipeline completes, not on a reschedule",
+          "[api][query_result]") {
+	gate.Reset(false);
+	DBConfig config;
+	config.options.maximum_threads = 4;
+	DuckDB db(nullptr, &config);
+	RegisterFinishGate(db);
+	Connection con(db);
+
+	auto handle = Submit(con, "SELECT count(*) FROM finish_gate()", Forced());
+	REQUIRE(gate.AwaitParked());
+	FinishCount finished;
+	handle->OnFinished([&] { finished.Add(); });
+	gate.Unblock();
+	REQUIRE(gate.AwaitResumed());
+	REQUIRE(finished.Count() == 0);
+	gate.Open();
+	REQUIRE(finished.AwaitFirst());
+	REQUIRE(finished.Thread() != std::this_thread::get_id());
+	REQUIRE(handle->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	REQUIRE(finished.Count() == 1);
+}
+
+TEST_CASE("OnFinished fires once when a worker fails the query", "[api][query_result]") {
+	gate.Reset(true);
+	DBConfig config;
+	config.options.maximum_threads = 4;
+	DuckDB db(nullptr, &config);
+	RegisterFinishGate(db);
+	Connection con(db);
+
+	auto handle = Submit(con, "SELECT count(*) FROM finish_gate()", Forced());
+	REQUIRE(gate.AwaitParked());
+	FinishCount finished;
+	handle->OnFinished([&] { finished.Add(); });
+	gate.Unblock();
+	REQUIRE(gate.AwaitResumed());
+	REQUIRE(finished.Count() == 0);
+	gate.Open();
+	REQUIRE(finished.AwaitFirst());
+	REQUIRE(finished.Thread() != std::this_thread::get_id());
+	handle->Complete();
+	REQUIRE(handle->HasError());
+	REQUIRE(StringUtil::Contains(handle->GetError(), "finish_gate failed"));
+	REQUIRE(finished.Count() == 1);
+
+	auto next = con.Query("SELECT 42");
+	REQUIRE(CHECK_COLUMN(next, 0, {42}));
+}
+
+TEST_CASE("OnFinished fires at once, outside the context lock, on a finished query", "[api][query_result]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto handle = Submit(con, "SELECT count(*) FROM range(100000) t(i)", Forced());
+	FinishCount finished;
+	handle->OnFinished([&] { finished.Add(); });
+	REQUIRE(finished.AwaitFirst());
+
+	auto state = QueryResultState::NOT_READY;
+	handle->OnFinished([&] { state = handle->Poll(); });
+	REQUIRE(state == QueryResultState::FINISHED);
+	REQUIRE(handle->Collection().GetValue(0, 0).GetValue<int64_t>() == 100000);
+
+	bool fired = false;
+	handle->OnFinished([&] { fired = true; });
+	REQUIRE(fired);
+	REQUIRE(finished.Count() == 1);
+}
+
+TEST_CASE("OnFinished fires at once on a failed or closed handle", "[api][query_result]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto failed = con.Submit("SELECT * FROM missing_table");
+	REQUIRE(failed->HasError());
+	bool fired = false;
+	failed->OnFinished([&] { fired = true; });
+	REQUIRE(fired);
+
+	auto closed = Submit(con, "SELECT i FROM range(500000) t(i)");
+	closed->Close();
+	fired = false;
+	closed->OnFinished([&] { fired = true; });
+	REQUIRE(fired);
+
+	auto replaced = Submit(con, "SELECT i FROM range(500000) t(i)");
+	auto next = con.Query("SELECT 42");
+	REQUIRE(CHECK_COLUMN(next, 0, {42}));
+	fired = false;
+	replaced->OnFinished([&] { fired = true; });
+	REQUIRE(fired);
 }
 
 TEST_CASE("Collecting a fresh submission takes the retained path", "[api][query_result]") {
