@@ -925,7 +925,7 @@ string QueryProfiler::ToJSON() const {
 }
 
 void QueryProfiler::WriteToFile(const char *path, string &info) const {
-	auto &fs = FileSystem::GetFileSystem(context);
+	auto &fs = FileSystem::GetFileSystem(*context.db);
 	auto flags = FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW;
 	auto file = fs.OpenFile(path, flags);
 	if (!file) {

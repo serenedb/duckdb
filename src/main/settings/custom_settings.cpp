@@ -1277,7 +1277,7 @@ void LogQueryPathSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	if (writer && writer->path == path) {
 		writer = nullptr;
 	}
-	writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context), path,
+	writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context->db), path,
 	                                       BufferedFileWriter::DEFAULT_OPEN_FLAGS | FileFlags::FILE_FLAGS_APPEND);
 }
 

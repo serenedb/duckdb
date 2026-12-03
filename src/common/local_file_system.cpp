@@ -477,7 +477,13 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(const string &path_p, FileOpenF
 
 	// Open the file
 	ApplyLocalFileSystemDelay(opener);
-	int fd = open(path.c_str(), open_flags, filesec);
+	const bool shared = flags.CreateSharedFile() && (open_flags & O_CREAT);
+	int fd = open(path.c_str(), shared ? open_flags | O_EXCL : open_flags, filesec);
+	if (shared && fd != -1) {
+		fchmod(fd, 0644);
+	} else if (shared && errno == EEXIST && !(open_flags & O_EXCL)) {
+		fd = open(path.c_str(), open_flags & ~O_CREAT, filesec);
+	}
 
 	if (fd == -1) {
 		if (flags.ReturnNullIfNotExists() && errno == ENOENT) {
@@ -776,6 +782,13 @@ bool LocalFileSystem::CreateDirectoryExtended(const string &directory, const Cre
 	ApplyLocalFileSystemDelay(opener);
 	auto normalized_dir = ExpandPath(directory, opener);
 	if (mkdir(normalized_dir.c_str(), 0755) == 0) {
+		if (options.shared) {
+			int fd = open(normalized_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (fd != -1) {
+				fchmod(fd, 0755);
+				close(fd);
+			}
+		}
 		if (options.sync) {
 			SyncDirectory(Path::FromString(normalized_dir).Parent().ToString(), opener);
 		}
