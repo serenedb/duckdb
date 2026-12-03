@@ -355,7 +355,7 @@ void IPCFileStreamReader::ReadBodyPositionally(data_ptr_t body, idx_t body_start
 		ReadData(body, body_size);
 		return;
 	}
-	ReadAt(*file_reader.handle, FileRead {body, body_size, body_start});
+	ReadFileAt(*file_reader.handle, FileRead {body, body_size, body_start});
 	file_reader.Seek(body_start + body_size);
 }
 
@@ -423,7 +423,8 @@ bool IPCFileStreamReader::TryReadProjectedBody(data_ptr_t body, idx_t body_start
 		return false;
 	}
 	for (const auto &range : merged) {
-		ReadAt(*file_reader.handle, FileRead {body + range.begin, range.end - range.begin, body_start + range.begin});
+		ReadFileAt(*file_reader.handle,
+		           FileRead {body + range.begin, range.end - range.begin, body_start + range.begin});
 	}
 	file_reader.Seek(body_start + body_size);
 	return true;
@@ -491,18 +492,27 @@ void IPCFileStreamReader::SequentialRead(data_ptr_t target, idx_t size) {
 	}
 	// A remote stream is read in order, so the bytes after the current ones download early
 	if (!read_ahead) {
-		read_ahead = make_uniq<RemoteReadAhead>(*file_reader.handle, file_reader.FileSize(), allocator, *scheduler);
+		remote_rows = make_uniq<RemoteRowSource>(*file_reader.handle, file_reader.FileSize(), allocator, *scheduler);
+		read_ahead = remote_rows->Cursor();
+		read_offset = 0;
 	}
-	read_ahead->Read(target, size);
+	const auto got = read_ahead->Read(char_ptr_cast(target), size, read_offset);
+	read_offset += got;
+	if (got < size) {
+		throw SerializationException("not enough data in file to deserialize result");
+	}
 }
 
 idx_t IPCFileStreamReader::SequentialOffset() {
-	return read_ahead ? read_ahead->Offset() : file_reader.CurrentOffset();
+	return read_ahead ? read_offset : file_reader.CurrentOffset();
 }
 
 void IPCFileStreamReader::SequentialSeek(idx_t location) {
 	if (read_ahead) {
-		read_ahead->Seek(location);
+		if (location > file_reader.FileSize()) {
+			throw SerializationException("not enough data in file to deserialize result");
+		}
+		read_offset = location;
 	} else {
 		file_reader.Seek(location);
 	}
@@ -686,7 +696,7 @@ void IPCFileStreamReader::ReadAll(const vector<FileRead> &reads) {
 		return;
 	}
 	for (const auto &read : reads) {
-		ReadAt(*file_reader.handle, read);
+		ReadFileAt(*file_reader.handle, read);
 	}
 }
 
@@ -744,7 +754,7 @@ ArrowIpcMessageType IPCFileStreamReader::DecodeFetchedBlock(const ArrowIpcBlock 
 				cur_ptr = mapping->GetData(body_start, body_size);
 			} else {
 				auto body = make_shared_ptr<AllocatedData>(allocator.Allocate(body_size));
-				ReadAt(*file_reader.handle, FileRead {body->get(), body_size, body_start});
+				ReadFileAt(*file_reader.handle, FileRead {body->get(), body_size, body_start});
 				cur_ptr = body->get();
 				message_body = std::move(body);
 			}

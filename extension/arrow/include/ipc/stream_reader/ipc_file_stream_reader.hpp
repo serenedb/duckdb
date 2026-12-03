@@ -9,7 +9,7 @@
 #pragma once
 
 #include "ipc/stream_reader/base_stream_reader.hpp"
-#include "ipc/stream_reader/concurrent_reads.hpp"
+#include "duckdb/formats/row_remote.hpp"
 
 namespace duckdb {
 namespace ext_arrow {
@@ -122,7 +122,9 @@ private:
 	//! Runs the reads of a remote file at the same time, none for a local one
 	optional_ptr<TaskScheduler> scheduler;
 	//! Fetches a remote stream ahead of the sequential reads, made on the first one
-	unique_ptr<RemoteReadAhead> read_ahead;
+	unique_ptr<RemoteRowSource> remote_rows;
+	unique_ptr<RowSourceCursor> read_ahead;
+	idx_t read_offset = 0;
 	//! The claimed blocks in memory, empty until FetchBlocks runs
 	vector<FetchedBlock> fetched_blocks;
 	idx_t fetched_index = 0;

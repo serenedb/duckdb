@@ -13,6 +13,7 @@
 #include "duckdb/common/query_context.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/formats/row_ranges.hpp"
+#include "duckdb/formats/row_remote.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
 namespace duckdb {
@@ -155,6 +156,9 @@ public:
 		if (mapped) {
 			return *mapped;
 		}
+		if (remote) {
+			return *remote;
+		}
 		return *file;
 	}
 	void ReadInOrder() {
@@ -167,6 +171,7 @@ public:
 	shared_ptr<RowSource> host_stream;
 	shared_ptr<PiecedRowSource> pieced;
 	shared_ptr<MappedRowSource> mapped;
+	shared_ptr<RemoteRowSource> remote;
 	unique_ptr<FileRowSource> file;
 	bool stream;
 	idx_t size;

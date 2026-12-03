@@ -78,6 +78,8 @@ public:
 	virtual idx_t Read(char *data, idx_t count, idx_t offset) = 0;
 	virtual void ReadInPlace(idx_t begin, idx_t end) {
 	}
+	virtual void Expect(idx_t begin, idx_t end) {
+	}
 };
 
 constexpr idx_t ROW_STREAM_READ_BYTES = idx_t(1) << 16;

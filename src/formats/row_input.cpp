@@ -6,6 +6,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
 #include "duckdb/formats/row_stream.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -341,9 +342,15 @@ RowInput::RowInput(ClientContext &context, CSVBufferManager &manager, const stri
 		}
 	}
 	mapped = manager.mapped;
-	if (!mapped) {
-		file = make_uniq<FileRowSource>(manager, size, bytes_read);
+	if (mapped) {
+		return;
 	}
+	if (!stream && FileSystem::IsRemoteFile(path)) {
+		remote = make_shared_ptr<RemoteRowSource>(manager.file_handle->Handle(), size, Allocator::Get(context),
+		                                          TaskScheduler::GetScheduler(context));
+		return;
+	}
+	file = make_uniq<FileRowSource>(manager, size, bytes_read);
 }
 
 ScanFile::ScanFile(ClientContext &context, OpenFileInfo file_p, shared_ptr<CSVBufferManager> manager_p)
