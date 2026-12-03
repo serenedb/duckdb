@@ -41,3 +41,10 @@ overflow = pa.table({"id": column([0, 1], pa.int32()),
                      "t64us": column([0, 86400000001], pa.time64("us"))})
 with ipc.new_file(HERE / "overflow.arrow", overflow.schema) as writer:
     writer.write_table(overflow)
+
+limits = pa.table({"id": column([0, 1, 2], pa.int32()),
+                   "tstz_s": column([2**63 - 1, -(2**63 - 1), -2**63], pa.timestamp("s", tz="UTC")),
+                   "tstz_ms": column([2**63 - 1, -(2**63 - 1), -2**63], pa.timestamp("ms", tz="UTC")),
+                   "tstz_ns": column([2**63 - 1, -(2**63 - 1), -2**63], pa.timestamp("ns", tz="UTC"))})
+with ipc.new_file(HERE / "limits.arrow", limits.schema) as writer:
+    writer.write_table(limits)

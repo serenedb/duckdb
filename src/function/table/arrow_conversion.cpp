@@ -1199,7 +1199,7 @@ static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chu
 			auto src_ptr = ArrowBufferData<int64_t>(array, 1) +
 			               GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
 			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].value = src_ptr[rows[row]] / 1000;
+				tgt_ptr[row] = Timestamp::FromEpochNanoSecondsPossiblyInfinite(src_ptr[rows[row]]);
 			}
 			break;
 		}

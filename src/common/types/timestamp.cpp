@@ -553,6 +553,12 @@ timestamp_t Timestamp::FromEpochMicroSeconds(int64_t micros) {
 }
 
 timestamp_t Timestamp::FromEpochNanoSecondsPossiblyInfinite(int64_t ns) {
+	if (ns == NumericLimits<int64_t>::Maximum()) {
+		return timestamp_t::infinity();
+	}
+	if (ns == -NumericLimits<int64_t>::Maximum()) {
+		return timestamp_t::ninfinity();
+	}
 	return timestamp_t(ns / Interval::NANOS_PER_MICRO);
 }
 

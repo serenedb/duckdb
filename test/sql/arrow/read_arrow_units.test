@@ -74,3 +74,23 @@ statement error
 SELECT dur_s FROM read_arrow('{DATA_DIR}/arrow/units/overflow.arrow')
 ----
 Could not convert Interval to Microsecond
+
+query III
+SELECT tstz_s, tstz_ms, tstz_ns FROM read_arrow('{DATA_DIR}/arrow/units/limits.arrow') ORDER BY id
+----
+infinity	infinity	infinity
+-infinity	-infinity	-infinity
+-infinity	-infinity	1677-09-21 00:12:43.145224192+00
+
+statement ok
+CREATE TABLE limits (id INTEGER, tstz_s TIMESTAMPTZ, tstz_ms TIMESTAMPTZ, tstz_ns TIMESTAMPTZ);
+
+statement ok
+COPY limits FROM '{DATA_DIR}/arrow/units/limits.arrow' (FORMAT arrow);
+
+query III
+SELECT tstz_s, tstz_ms, tstz_ns FROM limits ORDER BY id
+----
+infinity	infinity	infinity
+-infinity	-infinity	-infinity
+-infinity	-infinity	1677-09-21 00:12:43.145224+00

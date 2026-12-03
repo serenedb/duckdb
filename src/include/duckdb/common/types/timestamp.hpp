@@ -96,8 +96,8 @@ public:
 	DUCKDB_API static timestamp_t GetCurrentTimestamp();
 
 	static bool TryFromEpochUnits(int64_t value, int64_t factor, int64_t &result) {
-		if (value == std::numeric_limits<int64_t>::max() || value == -std::numeric_limits<int64_t>::max()) {
-			result = value;
+		if (value == std::numeric_limits<int64_t>::max() || value <= -std::numeric_limits<int64_t>::max()) {
+			result = value == std::numeric_limits<int64_t>::max() ? value : -std::numeric_limits<int64_t>::max();
 			return true;
 		}
 		return !__builtin_mul_overflow(value, factor, &result);
