@@ -1,3 +1,4 @@
+#include "duckdb/formats/value_text.hpp"
 #include "include/icu-datefunc.hpp"
 
 #include "duckdb/main/client_context.hpp"
@@ -10,7 +11,8 @@
 namespace duckdb {
 
 ICUDateFunc::BindData::BindData(const BindData &other)
-    : tz_setting(other.tz_setting), cal_setting(other.cal_setting), calendar(other.calendar->Copy()), lut(other.lut) {
+    : tz_setting(other.tz_setting), cal_setting(other.cal_setting), calendar(other.calendar->Copy()), lut(other.lut),
+      zone(other.zone) {
 }
 
 ICUDateFunc::BindData::BindData(const string &tz_setting_p, const string &cal_setting_p)
@@ -36,6 +38,7 @@ void ICUDateFunc::BindData::InitCalendar() {
 	if (strcmp(calendar->GetType(), "gregorian") == 0) {
 		lut = ZoneLUT::Get(calendar->GetTimeZone());
 	}
+	zone = TimestampTzZone::ForCalendar(*calendar);
 }
 
 bool ICUDateFunc::BindData::Equals(const FunctionData &other_p) const {

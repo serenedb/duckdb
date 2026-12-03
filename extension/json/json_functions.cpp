@@ -173,6 +173,14 @@ JSONFunctionLocalState::JSONFunctionLocalState(ClientContext &context)
     : JSONFunctionLocalState(BufferAllocator::Get(context), ClientReadFlags(context)) {
 }
 
+const TimestampTzZone *JSONFunctionLocalState::Zone(ClientContext &context) {
+	if (!zone_ready) {
+		zone = TimestampTzZone::ForContext(context);
+		zone_ready = true;
+	}
+	return zone.get();
+}
+
 unique_ptr<FunctionLocalState> JSONFunctionLocalState::Init(ExpressionState &state, const BoundFunctionExpression &expr,
                                                             FunctionData *bind_data) {
 	return make_uniq<JSONFunctionLocalState>(state.GetContext());

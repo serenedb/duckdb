@@ -18,6 +18,8 @@
 
 namespace duckdb {
 
+class TimestampTzZone;
+
 struct ICUDateFunc {
 	struct BindData : public FunctionData {
 		explicit BindData(ClientContext &context);
@@ -28,6 +30,7 @@ struct ICUDateFunc {
 		string cal_setting;
 		CalendarPtr calendar;
 		shared_ptr<const ZoneLUT> lut;
+		shared_ptr<const TimestampTzZone> zone;
 
 		bool Equals(const FunctionData &other_p) const override;
 		duckdb::unique_ptr<FunctionData> Copy() const override;
