@@ -2,6 +2,7 @@
 #include "duckdb/common/stack.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
 
 namespace {
 
@@ -119,77 +120,54 @@ struct CountPartOperation {
 	}
 };
 
+static const ByteSet NESTED_TEXT_SPECIALS("\\'\"[]{}()");
+
 template <bool RESPECT_SCOPES = true>
 static string_t HandleString(Vector &vec, const char *buf, idx_t start, idx_t end) {
 	D_ASSERT(start <= end);
-	auto length = end - start;
-	auto allocated_string = StringVector::EmptyString(vec, length);
+	const std::string_view text(buf + start, end - start);
+	auto allocated_string = StringVector::EmptyString(vec, text.size());
 	auto string_data = allocated_string.GetDataWriteable();
-	uint32_t copied_count = 0;
-	bool escaped = false;
-
 	bool quoted = false;
-	// Satisfy GCC warning about uninitialized variable
 	char quote_char = '\0';
 	stack<char> scopes;
-	for (idx_t i = 0; i < length; i++) {
-		auto current_char = buf[start + i];
-		if (!escaped) {
-			if (current_char == '\\') {
-				if (quoted || (scopes.empty() && start + i + 1 < end &&
-				               (buf[start + i + 1] == '\'' || buf[start + i + 1] == '"'))) {
-					//! Start of escape
-					escaped = true;
-					if (!scopes.empty()) {
-						string_data[copied_count++] = current_char;
-					}
-					continue;
-				}
+	const char *written = RewriteSpecials(string_data, text, NESTED_TEXT_SPECIALS, [&](char *&out, idx_t at) -> idx_t {
+		const char current_char = text[at];
+		if (current_char == '\\' &&
+		    (quoted || (scopes.empty() && at + 1 < text.size() && (text[at + 1] == '\'' || text[at + 1] == '"')))) {
+			if (!scopes.empty()) {
+				*out++ = current_char;
 			}
-			if (current_char == '\'' || current_char == '"') {
-				if (quoted && current_char == quote_char) {
-					quoted = false;
-					if (scopes.empty()) {
-						//! Skip the ending quote
-						continue;
-					}
-				} else if (!quoted) {
-					quoted = true;
-					quote_char = current_char;
-					if (scopes.empty()) {
-						//! Skip the starting quote
-						continue;
-					}
-				}
+			if (at + 1 < text.size()) {
+				*out++ = text[at + 1];
+				return at + 2;
 			}
-			if (!quoted && !scopes.empty() && current_char == scopes.top()) {
-				//! Close scope
-				scopes.pop();
-			}
-			if (!quoted && (current_char == '[' || current_char == '{' || current_char == '(')) {
-				if (RESPECT_SCOPES) {
-					//! 'RESPECT_SCOPES' is false in things like STRUCT keys, these are regular strings
-					//! New scope
-					char end_char;
-					if (current_char == '[') {
-						end_char = ']';
-					} else if (current_char == '{') {
-						end_char = '}';
-					} else {
-						D_ASSERT(current_char == '(');
-						end_char = ')';
-					}
-					scopes.push(end_char);
-				}
-			}
-			//! Regular character
-			string_data[copied_count++] = current_char;
-		} else {
-			string_data[copied_count++] = current_char;
-			escaped = false;
+			return at + 1;
 		}
-	}
-	return string_t((const char *)string_data, copied_count); // NOLINT
+		if (current_char == '\'' || current_char == '"') {
+			if (quoted && current_char == quote_char) {
+				quoted = false;
+				if (scopes.empty()) {
+					return at + 1;
+				}
+			} else if (!quoted) {
+				quoted = true;
+				quote_char = current_char;
+				if (scopes.empty()) {
+					return at + 1;
+				}
+			}
+		}
+		if (!quoted && !scopes.empty() && current_char == scopes.top()) {
+			scopes.pop();
+		}
+		if (RESPECT_SCOPES && !quoted && (current_char == '[' || current_char == '{' || current_char == '(')) {
+			scopes.push(current_char == '[' ? ']' : current_char == '{' ? '}' : ')');
+		}
+		*out++ = current_char;
+		return at + 1;
+	});
+	return string_t(string_data, UnsafeNumericCast<uint32_t>(written - string_data));
 }
 
 // ------- LIST SPLIT -------
