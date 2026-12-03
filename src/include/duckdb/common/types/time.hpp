@@ -57,6 +57,9 @@ public:
 	DUCKDB_API static dtime_t FromTimeNs(int64_t time_ns);
 
 	DUCKDB_API static bool IsValidTime(int32_t hour, int32_t minute, int32_t second, int32_t microseconds);
+	static bool InDay(int64_t value, int64_t units_per_day) {
+		return value >= 0 && value <= units_per_day;
+	}
 
 private:
 	static bool TryConvertInternal(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
