@@ -108,11 +108,6 @@ DUCKDB_IFMA_TARGET inline char *StoreAboveSixteen(char *out, uint64_t value) {
 } // namespace number_text_ifma
 #endif
 
-struct ShortestDecimal {
-	uint64_t significand;
-	int32_t exponent;
-};
-
 #if DUCKDB_NUMBER_TEXT_SIMD
 namespace number_text_simd {
 
