@@ -69,10 +69,10 @@ private:
 	};
 
 	static bool Contains(const Batch &batch, idx_t position);
-	void Launch(Batch &batch, idx_t begin);
+	void Launch(Batch &batch, idx_t begin, idx_t wanted_end);
 	static void Await(Batch &batch);
 	static void Discard(Batch &batch);
-	void Advance(idx_t position);
+	void Advance(idx_t position, idx_t wanted_end);
 
 	const RemoteRowSource &source;
 	idx_t next_batch_size = RemoteRowSource::FIRST_BATCH_BYTES;

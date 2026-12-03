@@ -17,23 +17,6 @@
 
 namespace duckdb {
 
-class VectorRows {
-public:
-	explicit VectorRows(const UnifiedVectorFormat &data) : sel(data.sel->data()), validity(data.validity.GetData()) {
-	}
-	idx_t Index(idx_t row) const {
-		return sel ? sel[row] : row;
-	}
-	bool Valid(idx_t idx) const {
-		return !validity || ValidityMask::RowIsValid(validity[idx / ValidityMask::BITS_PER_VALUE],
-		                                             idx % ValidityMask::BITS_PER_VALUE);
-	}
-
-private:
-	const sel_t *sel;
-	const validity_t *validity;
-};
-
 struct ValueTextFraming {
 	std::string_view null_text;
 	bool length_prefixed = false;

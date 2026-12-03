@@ -492,6 +492,7 @@ struct JSONEncodeContext {
 struct JSONMember {
 	std::string_view key;
 	JSONTexts texts;
+	optional_ptr<Vector> scalar;
 };
 
 static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena);
@@ -670,6 +671,45 @@ static JSONTexts EncodeTimestampsTZ(JSONEncodeContext &ctx, Vector &value_v, idx
 	});
 }
 
+static bool EncodesAsValueText(const JSONEncodeContext &ctx, const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+	case LogicalTypeId::INTERVAL:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::DECIMAL:
+		return true;
+	case LogicalTypeId::DATE:
+		return !ctx.options.date_format;
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+		return !ctx.options.timestamp_format;
+	default:
+		return false;
+	}
+}
+
+static void EncodeMember(JSONEncodeContext &ctx, Vector &value_v, idx_t count, JSONMember &member) {
+	if (EncodesAsValueText(ctx, value_v.GetType())) {
+		member.scalar = &value_v;
+		return;
+	}
+	member.texts = EncodeValues(ctx, value_v, count, ctx.arena);
+}
+
 static std::string_view EncodeKey(JSONEncodeContext &ctx, const string &name, bool first) {
 	const auto key =
 	    char_ptr_cast(ctx.arena.Allocate(JSONStringWriter::MaxStringLength(name.size()) + 2 + STRING_COPY_SLACK));
@@ -681,27 +721,61 @@ static std::string_view EncodeKey(JSONEncodeContext &ctx, const string &name, bo
 	return std::string_view(key, static_cast<idx_t>(out - key));
 }
 
+static void SizeMemberTexts(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
+	const auto &texts = *static_cast<const JSONTexts *>(column.state);
+	for (idx_t i = 0; i < count; i++) {
+		sizes[i] = NumericCast<uint32_t>(texts.Length(begin + i));
+	}
+}
+
+static void WriteMemberTexts(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
+	const auto &texts = *static_cast<const JSONTexts *>(column.state);
+	for (idx_t i = 0; i < count; i++) {
+		const auto length = texts.Length(begin + i);
+		memcpy(cursors[i], texts.Begin(begin + i), length);
+		cursors[i] += length;
+	}
+}
+
 static JSONTexts AssembleMembers(JSONEncodeContext &ctx, const vector<JSONMember> &members, idx_t count, char open,
                                  char close, optional_ptr<const UnifiedVectorFormat> parent,
                                  ArenaAllocator &text_arena) {
-	idx_t size = count * 4;
-	for (const auto &member : members) {
-		size += count * member.key.size() + member.texts.Bytes(0, count);
+	vector<UnifiedVectorFormat> data(members.size());
+	vector<ValueTextColumn> values(members.size());
+	vector<TextColumn> columns(members.size());
+	ValueTextFraming framing;
+	framing.null_text = "null";
+	for (idx_t m = 0; m < members.size(); m++) {
+		const auto &member = members[m];
+		if (member.scalar) {
+			member.scalar->ToUnifiedFormat(count, data[m]);
+			columns[m] = values[m].Bind<TextForm::Json>(member.scalar->GetType(), data[m], framing);
+		} else {
+			columns[m].size = SizeMemberTexts;
+			columns[m].write = WriteMemberTexts;
+			columns[m].state = &member.texts;
+		}
+		columns[m].prefix = member.key;
 	}
-	JSONTextsWriter texts(ctx.arena, text_arena, count, size);
+	TextRowShape shape;
+	shape.before = std::string_view(open == '{' ? "{" : "[", 1);
+	shape.after = std::string_view(close == '}' ? "}" : "]", 1);
+	if (parent) {
+		shape.row_validity = parent.get();
+		shape.null_row = "null";
+	}
+	TextRows rows;
+	rows.Measure(columns, 0, count, shape);
+	idx_t total = 0;
 	for (idx_t i = 0; i < count; i++) {
-		auto out = texts.Next();
-		if (parent && !parent->validity.RowIsValid(parent->sel->get_index(i))) {
-			texts.EndRow(i, WriteNull(out));
-			continue;
-		}
-		*out++ = open;
-		for (const auto &member : members) {
-			out = CopyText(out, member.key.data(), member.key.size());
-			out = CopyText(out, member.texts.Begin(i), member.texts.Length(i));
-		}
-		*out++ = close;
-		texts.EndRow(i, out);
+		total += rows.RowSize(i);
+	}
+	JSONTextsWriter texts(ctx.arena, text_arena, count, total);
+	char *base = texts.Reserve(total);
+	rows.Write(columns, shape, 0, count, base);
+	for (idx_t i = 0; i < count; i++) {
+		base += rows.RowSize(i);
+		texts.EndRow(i, base);
 	}
 	return texts.Texts();
 }
@@ -710,7 +784,7 @@ static JSONTexts EncodeStructs(JSONEncodeContext &ctx, Vector &value_v, idx_t co
 	auto &entries = StructVector::GetEntries(value_v);
 	vector<JSONMember> members(entries.size());
 	for (idx_t m = 0; m < entries.size(); m++) {
-		members[m].texts = EncodeValues(ctx, entries[m], count, ctx.arena);
+		EncodeMember(ctx, entries[m], count, members[m]);
 		members[m].key = EncodeKey(ctx, StructType::GetChildName(value_v.GetType(), m).GetIdentifierName(), m == 0);
 	}
 	UnifiedVectorFormat struct_data;
@@ -722,7 +796,7 @@ static JSONTexts EncodeTuples(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	auto &entries = StructVector::GetEntries(value_v);
 	vector<JSONMember> members(entries.size());
 	for (idx_t m = 0; m < entries.size(); m++) {
-		members[m].texts = EncodeValues(ctx, entries[m], count, ctx.arena);
+		EncodeMember(ctx, entries[m], count, members[m]);
 		members[m].key = std::string_view(JSON_COMMA, m == 0 ? 0 : 1);
 	}
 	UnifiedVectorFormat tuple_data;

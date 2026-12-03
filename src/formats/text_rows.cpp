@@ -79,6 +79,23 @@ void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t c
 			row_sizes[0] -= shape.before.size();
 		}
 	}
+	null_rows.clear();
+	if (shape.row_validity) {
+		const VectorRows validity(*shape.row_validity);
+		idx_t scratch = 0;
+		for (idx_t row = 0; row < count; row++) {
+			if (validity.Valid(validity.Index(begin + row))) {
+				continue;
+			}
+			if (null_rows.empty()) {
+				null_rows.resize(count, false);
+			}
+			null_rows[row] = true;
+			scratch = MaxValue(scratch, row_sizes[row]);
+			row_sizes[row] = shape.null_row.size();
+		}
+		null_scratch.resize(scratch);
+	}
 }
 
 namespace {
@@ -134,6 +151,14 @@ idx_t TextRows::Write(const vector<TextColumn> &columns, const TextRowShape &sha
 	for (idx_t i = 0; i < rows; i++) {
 		cursors[i] = out;
 		out += row_sizes[first + i];
+	}
+	if (!null_rows.empty()) {
+		for (idx_t i = 0; i < rows; i++) {
+			if (null_rows[first + i]) {
+				memcpy(cursors[i], shape.null_row.data(), shape.null_row.size());
+				cursors[i] = null_scratch.data();
+			}
+		}
 	}
 	const auto fields = NumericCast<uint16_t>(columns.size());
 	idx_t from = 0;

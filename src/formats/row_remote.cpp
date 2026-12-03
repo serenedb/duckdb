@@ -78,10 +78,10 @@ bool RemoteRowCursor::Contains(const Batch &batch, idx_t position) {
 	return position >= batch.begin && position < batch.end;
 }
 
-void RemoteRowCursor::Launch(Batch &batch, idx_t begin) {
+void RemoteRowCursor::Launch(Batch &batch, idx_t begin, idx_t wanted_end) {
 	const idx_t limit = begin < stop ? stop : MinValue(begin + RemoteRowSource::FIRST_BATCH_BYTES, source.size);
 	batch.begin = begin;
-	batch.end = begin + MinValue<idx_t>(next_batch_size, limit - begin);
+	batch.end = MinValue(MaxValue(begin + MinValue<idx_t>(next_batch_size, limit - begin), wanted_end), source.size);
 	next_batch_size = MinValue<idx_t>(next_batch_size * 2, RemoteRowSource::MAX_BATCH_BYTES);
 	if (source.cached && source.cached.get_mutable()->ReadAhead(batch.end - batch.begin, batch.begin)) {
 		batch.cached = true;
@@ -114,7 +114,7 @@ void RemoteRowCursor::Discard(Batch &batch) {
 	batch = Batch();
 }
 
-void RemoteRowCursor::Advance(idx_t position) {
+void RemoteRowCursor::Advance(idx_t position, idx_t wanted_end) {
 	if (Contains(next, position)) {
 		Await(next);
 		std::swap(current, next);
@@ -122,11 +122,11 @@ void RemoteRowCursor::Advance(idx_t position) {
 	} else {
 		Discard(current);
 		Discard(next);
-		Launch(current, position);
+		Launch(current, position, wanted_end);
 		Await(current);
 	}
 	if (current.end < stop && launched_batches > 1) {
-		Launch(next, current.end);
+		Launch(next, current.end, 0);
 	}
 }
 
@@ -149,7 +149,7 @@ idx_t RemoteRowCursor::Read(char *out, idx_t count, idx_t offset) {
 	while (done < count) {
 		const idx_t position = offset + done;
 		if (!Contains(current, position)) {
-			Advance(position);
+			Advance(position, offset + count);
 		}
 		const idx_t available = MinValue(current.end - position, count - done);
 		if (current.cached) {

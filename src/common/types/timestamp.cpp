@@ -57,7 +57,8 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	}
 	bool bc = false;
 	const bool cut_era = Date::TryCutEra(str, len, bc);
-	switch (Date::TryConvertDate(str, len, pos, date, has_offset, false, strict)) {
+	bool special = false;
+	switch (Date::TryConvertDate(str, len, pos, date, special, false, strict)) {
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	case DateCastResult::ERROR_RANGE:

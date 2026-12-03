@@ -67,6 +67,40 @@ void CheckIntegers() {
 	}
 }
 
+std::string ExpectedDecimal(int64_t value, uint8_t scale) {
+	const uint64_t magnitude = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+	std::string digits = Expected(magnitude);
+	if (scale > 0) {
+		if (digits.size() < size_t(scale) + 1) {
+			digits.insert(0, size_t(scale) + 1 - digits.size(), '0');
+		}
+		digits.insert(digits.size() - scale, 1, '.');
+	}
+	return value < 0 ? "-" + digits : digits;
+}
+
+template <class ARCH>
+void CheckDecimals() {
+	char exact[64];
+	const auto values = EdgeValues();
+	for (size_t index = 0; index < values.size() && index < 4000; index++) {
+		const auto raw = values[index];
+		for (uint8_t scale = 0; scale <= 18; scale++) {
+			const auto bound = static_cast<int64_t>(NumberText::POW10[18]) - 1;
+			for (const int64_t value : {static_cast<int64_t>(raw % uint64_t(bound)),
+			                            -static_cast<int64_t>(raw % uint64_t(bound))}) {
+				const auto size = NumberText::DecimalSize(value, scale);
+				memset(exact, '#', sizeof(exact));
+				REQUIRE(NumberText::WriteDecimalWith<ARCH>(value, scale, exact + 16) == exact + 16 + size);
+				REQUIRE(std::string(exact + 16, size) == ExpectedDecimal(value, scale));
+				REQUIRE(std::string(exact, 16) == std::string(16, '#'));
+				REQUIRE(std::string(exact + 16 + size, sizeof(exact) - 16 - size) ==
+				        std::string(sizeof(exact) - 16 - size, '#'));
+			}
+		}
+	}
+}
+
 template <class T>
 std::string WriteChosen(const std::vector<T> &values) {
 	const auto choice = NumberText::ChooseIntegers<T>(values.size(), [&](idx_t i) { return values[i]; });
@@ -100,6 +134,21 @@ std::string WriteExpected(const std::vector<T> &values) {
 }
 
 } // namespace
+
+TEST_CASE("Every integer writer prints decimals at their exact length", "[formats]") {
+	CheckDecimals<NumberText::Portable>();
+	CheckDecimals<NumberText::Default>();
+#if DUCKDB_NUMBER_TEXT_SIMD
+	CheckDecimals<NumberText::Tree>();
+	CheckDecimals<NumberText::Mixed>();
+#endif
+#if defined(__x86_64__)
+	if (NumberText::HasIfma()) {
+		CheckDecimals<NumberText::Ifma>();
+		CheckDecimals<NumberText::IfmaMixed>();
+	}
+#endif
+}
 
 TEST_CASE("Every integer writer prints what std::to_chars prints", "[formats]") {
 	CheckIntegers<NumberText::Portable>();
