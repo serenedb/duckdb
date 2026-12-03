@@ -134,7 +134,10 @@ static const DefaultMacro internal_macros[] = {
     {DEFAULT_SCHEMA, "array_push_back", "(arr, e) AS list_concat(arr, list_value(e))"},
     {DEFAULT_SCHEMA, "array_push_front", "(arr, e) AS list_concat(list_value(e), arr)"},
     {DEFAULT_SCHEMA, "array_to_string",
-     "(arr, sep) AS case len(arr::varchar[]) when 0 then '' else list_aggr(arr::varchar[], 'string_agg', sep) end"},
+     "(arr, sep) AS case len(arr::varchar[]) when 0 then '' else list_aggr(arr::varchar[], 'string_agg', sep) end, "
+     "(arr, sep, null_string) AS case when arr is null or sep is null then null else "
+     "coalesce(list_aggr(list_transform(arr::varchar[], lambda x: coalesce(x, null_string)), 'string_agg', sep), '') "
+     "end"},
     // Test default parameters
     {DEFAULT_SCHEMA, "array_to_string_comma_default",
      "(arr, sep := ',') AS case len(arr::varchar[]) when 0 then '' else list_aggr(arr::varchar[], 'string_agg', sep) "
