@@ -1862,6 +1862,82 @@ TEST_CASE("A remote row source's cursor reads the file's bytes in order, after j
 	REQUIRE(cursor->Read(step, sizeof(step), bytes.size()) == 0);
 }
 
+TEST_CASE("A window that pulls views shows each segment in place and stitches only the rows that cross one", "[csv]") {
+	class Segments : public RowSource {
+	public:
+		explicit Segments(vector<string> pieces) : owner(make_shared_ptr<LiveSegments>(1 << 16)) {
+			idx_t offset = 0;
+			for (auto &piece : pieces) {
+				views.push_back(RowView {owner, owner->Add(piece), offset, piece.size()});
+				offset += piece.size();
+			}
+		}
+
+		idx_t Read(char *out, idx_t count, idx_t offset) const override {
+			return 0;
+		}
+		bool Viewable() const override {
+			return true;
+		}
+		idx_t View(idx_t offset, idx_t want, vector<RowView> &out) const override {
+			pulls++;
+			for (auto &view : views) {
+				if (offset >= view.offset && offset < view.offset + view.size) {
+					const idx_t within = offset - view.offset;
+					out.push_back(RowView {view.owner, view.data + within, offset, view.size - within});
+					return view.size - within;
+				}
+			}
+			return 0;
+		}
+
+		shared_ptr<LiveSegments> owner;
+		vector<RowView> views;
+		mutable idx_t pulls = 0;
+	};
+
+	const vector<string> pieces {"abc\ndefg", "hij\nklmnop\n", "q\n" + string(298, 'r')};
+	const string whole = pieces[0] + pieces[1] + pieces[2];
+	Segments source(pieces);
+	RowRanges ranges(Allocator::DefaultAllocator(), source, 0, NumericLimits<idx_t>::Maximum(),
+	                 DConstants::INVALID_INDEX);
+	RowWindow window(ranges);
+	window.StartViews(2);
+	REQUIRE(window.read_to == 2);
+	window.Read(2);
+	REQUIRE(window.bytes->data == source.views[0].data + 2);
+	REQUIRE(window.read_to == pieces[0].size());
+	REQUIRE(source.pulls == 1);
+
+	window.Read(4);
+	REQUIRE(source.pulls == 2);
+	REQUIRE(window.read_to > pieces[0].size());
+	REQUIRE(window.bytes->offset == 4);
+	REQUIRE(string(window.bytes->data, window.read_to - 4) == whole.substr(4, window.read_to - 4));
+
+	RowWindow shared(ranges);
+	shared.Share(window);
+	REQUIRE(shared.bytes == window.bytes);
+	REQUIRE(shared.read_to == window.read_to);
+
+	const idx_t second_end = pieces[0].size() + pieces[1].size();
+	REQUIRE(window.read_to == second_end);
+	window.Read(pieces[0].size() + 4);
+	REQUIRE(source.pulls == 3);
+	REQUIRE(window.bytes != shared.bytes);
+	REQUIRE(window.read_to > second_end);
+	REQUIRE(window.read_to < whole.size());
+	REQUIRE(string(window.bytes->data, window.read_to - 12) == whole.substr(12, window.read_to - 12));
+	REQUIRE(string(shared.bytes->data, shared.read_to - 4) == whole.substr(4, shared.read_to - 4));
+
+	window.Read(second_end + 1);
+	REQUIRE(window.bytes->data == source.views[2].data + 1);
+	REQUIRE(window.read_to == whole.size());
+	window.Read(whole.size() - 1);
+	REQUIRE(source.pulls == 4);
+	REQUIRE(window.read_to == whole.size());
+}
+
 TEST_CASE("A row source's cursor asks for the bytes ahead of its reader in steps and starts over where it jumps",
           "[csv]") {
 	const string data(3 * ROW_PREFETCH_BYTES, 'x');

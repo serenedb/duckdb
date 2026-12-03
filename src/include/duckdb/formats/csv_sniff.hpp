@@ -82,6 +82,29 @@ private:
 	DataChunk part;
 };
 
+class CsvSniffSource final : public RowSource {
+public:
+	explicit CsvSniffSource(CSVBufferManager &manager);
+
+	idx_t Read(char *data, idx_t count, idx_t offset) const override;
+	bool Viewable() const override {
+		return true;
+	}
+	idx_t View(idx_t offset, idx_t want, vector<RowView> &views) const override;
+	optional_idx End() const override;
+	const vector<idx_t> &Starts() const {
+		return starts;
+	}
+
+private:
+	bool Next() const;
+	idx_t Locate(idx_t offset) const;
+
+	CSVBufferManager &manager;
+	mutable vector<idx_t> starts;
+	mutable bool last = false;
+};
+
 class CsvColumnCounter {
 public:
 	CsvColumnCounter(shared_ptr<CSVBufferManager> buffer_manager, shared_ptr<CSVStateMachine> state_machine,
@@ -114,7 +137,8 @@ public:
 	idx_t group = 0;
 
 private:
-	bool NextBuffer();
+	bool AtEnd() const;
+	bool NextBoundary(idx_t &boundary) const;
 	bool AddRows(idx_t first);
 	void AddRow(const RowCount &row);
 	string LineText(idx_t begin, idx_t end) const;
@@ -125,17 +149,11 @@ private:
 	RowLexer lexer;
 	RowCursor cursor;
 	vector<RowCount> rows;
-	shared_ptr<CSVBufferHandle> cur_buffer_handle;
-	vector<char> window;
-	vector<idx_t> boundaries;
-	idx_t next_boundary = 0;
-	idx_t window_start = 0;
-	idx_t buffer_idx = 0;
-	idx_t buffer_start = 0;
-	idx_t buffer_used = 0;
+	unique_ptr<CsvSniffSource> source;
+	unique_ptr<RowRanges> ranges;
+	unique_ptr<RowWindow> window;
+	idx_t next_boundary = 1;
 	bool done = false;
-	bool stitching = false;
-	bool eof = false;
 	bool finished = false;
 };
 

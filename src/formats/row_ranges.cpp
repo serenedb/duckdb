@@ -895,7 +895,7 @@ void RowWindow::Prepend(shared_ptr<RowBytes> carry, idx_t begin, idx_t from) {
 void RowWindow::Read(idx_t keep_from, idx_t piece) {
 	if (parted) {
 		D_ASSERT(keep_from <= read_to);
-		if (read_to >= parts_end) {
+		if (read_to >= parts_end && (!pulls || !Pull(piece))) {
 			return;
 		}
 		const idx_t index = PartIndex(read_to);
@@ -957,8 +957,7 @@ bool RowWindow::Waits() const {
 	return ranges.stream && ranges.source.Live() && !ranges.source.Available(read_to);
 }
 
-void RowWindow::StartParts(vector<RowView> views, idx_t begin) {
-	parts.clear();
+void RowWindow::AppendParts(vector<RowView> &views) {
 	for (auto &view : views) {
 		if (view.size == 0) {
 			continue;
@@ -972,13 +971,51 @@ void RowWindow::StartParts(vector<RowView> views, idx_t begin) {
 		}
 		parts.push_back(std::move(view));
 	}
+	if (!parts.empty()) {
+		parts_end = parts.back().offset + parts.back().size;
+	}
+}
+
+void RowWindow::StartParts(vector<RowView> views, idx_t begin) {
+	parts.clear();
+	parts_end = begin;
+	AppendParts(views);
 	D_ASSERT(parts.empty() || parts.front().offset == begin);
 	parted = true;
+	pulls = false;
 	release = false;
 	stitch_bytes = 0;
 	parts_begin = begin;
-	parts_end = parts.empty() ? begin : parts.back().offset + parts.back().size;
 	Rewind(begin);
+}
+
+void RowWindow::StartViews(idx_t begin) {
+	StartParts({}, begin);
+	pulls = true;
+}
+
+bool RowWindow::Pull(idx_t want) {
+	vector<RowView> views;
+	if (ranges.source.View(parts_end, want, views) == 0) {
+		return false;
+	}
+	D_ASSERT(!views.empty() && views.front().offset == parts_end);
+	AppendParts(views);
+	return true;
+}
+
+void RowWindow::Share(const RowWindow &other) {
+	D_ASSERT(other.parted);
+	bytes = other.bytes;
+	spare.reset();
+	read_to = other.read_to;
+	release = other.release;
+	parts = other.parts;
+	parts_begin = other.parts_begin;
+	parts_end = other.parts_end;
+	stitch_bytes = other.stitch_bytes;
+	parted = other.parted;
+	pulls = other.pulls;
 }
 
 void RowWindow::Rewind(idx_t from) {
@@ -1028,7 +1065,7 @@ void RowWindow::Stitch(idx_t keep_from, idx_t index) {
 	const char *source = part.data + (read_to - part.offset);
 	auto &window = *bytes;
 	const idx_t kept = read_to - keep_from;
-	if (window.owned.IsSet() && keep_from - window.offset <= kept &&
+	if (bytes.use_count() == 1 && window.owned.IsSet() && keep_from - window.offset <= kept &&
 	    Lead(window) + (read_to - window.offset) + head <= window.capacity) {
 		memcpy(WriteAt(window, read_to), source, head);
 	} else {
@@ -1182,6 +1219,7 @@ void RowWindow::DropParts() {
 	}
 	parts.clear();
 	parted = false;
+	pulls = false;
 	parts_end = 0;
 	if (bytes && bytes->buffer) {
 		bytes.reset();
