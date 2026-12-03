@@ -121,8 +121,6 @@ static void ParseMarkdownOptions(const named_argument_map_t &named_parameters,
 			options.include_stats = BooleanValue::Get(kv.second);
 		} else if (key == "normalize_content") {
 			options.normalize_content = BooleanValue::Get(kv.second);
-		} else if (key == "maximum_file_size") {
-			options.maximum_file_size = UBigIntValue::Get(kv.second);
 		} else if (key == "ignore_errors") {
 			options.ignore_errors = BooleanValue::Get(kv.second);
 		} else if (key == "include_content") {
@@ -417,12 +415,6 @@ static void LoadMarkdownFile(ClientContext &context, const MarkdownFileBindData 
 			state.rows = state.blocks.size();
 			break;
 		}
-	} catch (const MarkdownFileTooLarge &e) {
-		// The user's own cap, so it propagates rather than skipping. Rebuilt as a
-		// clean message here instead of wrapping the inner exception.
-		throw InvalidInputException("File %s is too large (%llu bytes, maximum is %llu bytes)", e.file_path,
-		                            static_cast<unsigned long long>(e.file_size),
-		                            static_cast<unsigned long long>(e.maximum_file_size));
 	} catch (const std::exception &e) {
 		HandleUnreadableFile(context, options, file_path, e);
 		state.rows = 0;
@@ -684,7 +676,6 @@ static TableFunction MarkdownKindFunction(const char *name, const vector<Markdow
 	vector<MarkdownNamedParam> params = {
 	    {"extract_metadata", LogicalType(LogicalTypeId::BOOLEAN)},
 	    {"normalize_content", LogicalType(LogicalTypeId::BOOLEAN)},
-	    {"maximum_file_size", LogicalType(LogicalTypeId::UBIGINT)},
 	    {"ignore_errors", LogicalType(LogicalTypeId::BOOLEAN)},
 	    {"extract_extensions", LogicalType(LogicalTypeId::VARCHAR)},
 	    {"include_filepath", LogicalType(LogicalTypeId::BOOLEAN)},
@@ -730,26 +721,26 @@ static TableFunction MarkdownFileFunction(MarkdownReadKind kind) {
 	switch (kind) {
 	case MarkdownReadKind::DOCUMENTS:
 		return MarkdownKindFunction<MarkdownReadKind::DOCUMENTS>(
-		    "read_markdown_file", {
-		                              {"include_stats", LogicalType(LogicalTypeId::BOOLEAN)},
-		                              {"content_as_varchar", LogicalType(LogicalTypeId::BOOLEAN)},
-		                          });
+		    "read_single_markdown_file", {
+		                                     {"include_stats", LogicalType(LogicalTypeId::BOOLEAN)},
+		                                     {"content_as_varchar", LogicalType(LogicalTypeId::BOOLEAN)},
+		                                 });
 	case MarkdownReadKind::SECTIONS:
 		return MarkdownKindFunction<MarkdownReadKind::SECTIONS>(
-		    "read_markdown_sections_file", {
-		                                       {"include_stats", LogicalType(LogicalTypeId::BOOLEAN)},
-		                                       {"content_as_varchar", LogicalType(LogicalTypeId::BOOLEAN)},
-		                                       {"include_content", LogicalType(LogicalTypeId::BOOLEAN)},
-		                                       {"min_level", LogicalType(LogicalTypeId::INTEGER)},
-		                                       {"max_level", LogicalType(LogicalTypeId::INTEGER)},
-		                                       {"include_empty_sections", LogicalType(LogicalTypeId::BOOLEAN)},
-		                                       {"content_mode", LogicalType(LogicalTypeId::VARCHAR)},
-		                                       {"max_depth", LogicalType(LogicalTypeId::INTEGER)},
-		                                       {"max_content_length", LogicalType(LogicalTypeId::UBIGINT)},
-		                                       {"section_filter", LogicalType(LogicalTypeId::VARCHAR)},
-		                                   });
+		    "read_single_markdown_sections_file", {
+		                                              {"include_stats", LogicalType(LogicalTypeId::BOOLEAN)},
+		                                              {"content_as_varchar", LogicalType(LogicalTypeId::BOOLEAN)},
+		                                              {"include_content", LogicalType(LogicalTypeId::BOOLEAN)},
+		                                              {"min_level", LogicalType(LogicalTypeId::INTEGER)},
+		                                              {"max_level", LogicalType(LogicalTypeId::INTEGER)},
+		                                              {"include_empty_sections", LogicalType(LogicalTypeId::BOOLEAN)},
+		                                              {"content_mode", LogicalType(LogicalTypeId::VARCHAR)},
+		                                              {"max_depth", LogicalType(LogicalTypeId::INTEGER)},
+		                                              {"max_content_length", LogicalType(LogicalTypeId::UBIGINT)},
+		                                              {"section_filter", LogicalType(LogicalTypeId::VARCHAR)},
+		                                          });
 	case MarkdownReadKind::BLOCKS:
-		return MarkdownKindFunction<MarkdownReadKind::BLOCKS>("read_markdown_blocks_file", {});
+		return MarkdownKindFunction<MarkdownReadKind::BLOCKS>("read_single_markdown_blocks_file", {});
 	}
 	throw InternalException("unknown Markdown read kind");
 }
@@ -846,6 +837,10 @@ static void RegisterReader(ExtensionLoader &loader, const string &name, const st
 	desc.categories = {"markdown"};
 	info.descriptions.push_back(desc);
 	loader.RegisterFunction(std::move(info));
+	auto single_file_function = MarkdownFileFunction(KIND);
+	TableFunctionSet single_file_set(single_file_function.GetName());
+	single_file_set.AddFunction(std::move(single_file_function));
+	loader.RegisterFunction(std::move(single_file_set));
 }
 
 void MarkdownReader::RegisterFunction(ExtensionLoader &loader) {

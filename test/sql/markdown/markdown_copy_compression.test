@@ -58,14 +58,9 @@ SELECT count(*) FROM read_markdown('{TEST_DIR}/sections*.md*')
 5
 
 query I
-SELECT (SELECT size FROM read_blob('{TEST_DIR}/sections.md.zst')) < 100000
+SELECT count(*) FROM read_markdown('{TEST_DIR}/sections.md.zst')
 ----
-true
-
-statement error
-SELECT count(*) FROM read_markdown('{TEST_DIR}/sections.md.zst', maximum_file_size := 100000)
-----
-is too large
+1
 
 statement error
 COPY sections TO '{TEST_DIR}/bad.md.gz' (FORMAT MARKDOWN, markdown_mode 'document', COMPRESSION_LEVEL 10);

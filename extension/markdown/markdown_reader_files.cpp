@@ -246,38 +246,9 @@ MarkdownReader::MarkdownText MarkdownReader::ReadMarkdownFile(ClientContext &con
                                                               const MarkdownReadOptions &options) {
 	auto &fs = FileSystem::GetFileSystem(context);
 
-	// Read file content
 	auto file_handle = fs.OpenFile(file_path, FileFlags::FILE_FLAGS_READ | FileCompressionType::AUTO_DETECT);
-	const auto file_size = fs.GetFileSize(*file_handle);
-
-	// Check file size.
-	//
-	// Throws MarkdownFileTooLarge rather than InvalidInputException so the three
-	// callers can tell a user-configured limit apart from a file they simply could
-	// not read. They skip the latter to keep a glob resilient; they must NOT skip
-	// this one, because the cap is the user's own instruction and silently dropping
-	// the file hides that it was hit. See the type's comment in markdown_reader.hpp.
-	if (options.maximum_file_size > 0) {
-		if (file_size > options.maximum_file_size) {
-			// static_cast is REQUIRED, not cosmetic: fs.GetFileSize() returns int64_t
-			// and braced aggregate initialisation forbids a narrowing conversion to
-			// idx_t. gcc accepts it with a warning, so a Linux build and even
-			// `g++ -fsyntax-only` pass; clang and MSVC reject it outright, which took
-			// out seven platform legs (macOS x2, Wasm x3, Windows x2) plus two v2.0
-			// legs while linux_amd64 and linux_arm64 stayed green. Catch it locally
-			// with -Werror=narrowing.
-			//
-			// Safe here: this branch runs only when file_size > maximum_file_size,
-			// and maximum_file_size is unsigned and non-zero, so file_size > 0.
-			throw MarkdownFileTooLarge {file_path, static_cast<idx_t>(file_size), options.maximum_file_size};
-		}
-	}
-
 	auto file = ReadWholeFile(context, *file_handle, file_path);
 	const idx_t size = file->End().GetIndex();
-	if (options.maximum_file_size > 0 && size > options.maximum_file_size) {
-		throw MarkdownFileTooLarge {file_path, size, options.maximum_file_size};
-	}
 	file->Want(0, size);
 	file->ReadInPlace(0, size);
 	auto memory = file->Memory();

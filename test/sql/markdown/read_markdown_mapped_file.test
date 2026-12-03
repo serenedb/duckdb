@@ -14,34 +14,34 @@ TO '{TEST_DIR}/mapped_crlf.md' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
 
 query III
 SELECT count(*), sum(length(content)), starts_with(min(content), E'# Title\n\nSome *text* here.\n\n## Sub\n\nmore\n\n# Title')
-FROM read_markdown('{TEST_DIR}/mapped.md', maximum_file_size = 10000000);
+FROM read_markdown('{TEST_DIR}/mapped.md');
 ----
 1	2520001	true
 
 query III
 SELECT sum(length(content)), bool_and(content NOT LIKE E'%\r%'), bool_and(starts_with(content, E'# Title\n\nSome *text* here.\n\n## Sub\n\nmore\n\n# Title'))
-FROM read_markdown('{TEST_DIR}/mapped_crlf.md', maximum_file_size = 10000000);
+FROM read_markdown('{TEST_DIR}/mapped_crlf.md');
 ----
 2520001	true	true
 
 query I
-SELECT sum(length(content)) FROM read_markdown('{TEST_DIR}/mapped_crlf.md', maximum_file_size = 10000000, normalize_content = false);
+SELECT sum(length(content)) FROM read_markdown('{TEST_DIR}/mapped_crlf.md', normalize_content = false);
 ----
 3000001
 
 query I
-SELECT count(*) FROM read_markdown_sections('{TEST_DIR}/mapped.md', maximum_file_size = 10000000);
+SELECT count(*) FROM read_markdown_sections('{TEST_DIR}/mapped.md');
 ----
 120000
 
 query IIII
 SELECT count(*), count(DISTINCT section_id), sum(length(content)), count(*) FILTER (WHERE level = 2 AND parent_id IS NULL)
-FROM read_markdown_sections('{TEST_DIR}/mapped_crlf.md', maximum_file_size = 10000000);
+FROM read_markdown_sections('{TEST_DIR}/mapped_crlf.md');
 ----
 120000	120000	1380000	0
 
 query III
-SELECT section_id, parent_id, section_path FROM read_markdown_sections('{TEST_DIR}/mapped.md', maximum_file_size = 10000000)
+SELECT section_id, parent_id, section_path FROM read_markdown_sections('{TEST_DIR}/mapped.md')
 ORDER BY start_line DESC LIMIT 2;
 ----
 sub-1-59998	title-1-59998	title-1-59998/sub-1-59998
@@ -49,6 +49,6 @@ title-1-59998	NULL	title-1-59998
 
 query II
 SELECT count(*), count(*) FILTER (WHERE element_type = 'heading')
-FROM read_markdown_blocks('{TEST_DIR}/mapped.md', maximum_file_size = 10000000);
+FROM read_markdown_blocks('{TEST_DIR}/mapped.md');
 ----
 420000	120000
