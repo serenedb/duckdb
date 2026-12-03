@@ -62,7 +62,7 @@ const ICUDateFunc::CalendarCacheState::CacheEntry &ICUDateFunc::CalendarCacheSta
 		CacheEntry new_entry;
 		//	GetTimeZone may normalize the name - keep the original as the cache key
 		auto resolved = tz_str;
-		new_entry.tz = ICUHelpers::GetTimeZone(resolved, &new_entry.error);
+		new_entry.tz = ICUHelpers::GetInputTimeZone(resolved, &new_entry.error);
 		if (new_entry.tz) {
 			new_entry.calendar = base_calendar->Copy();
 			new_entry.calendar->SetTimeZone(new_entry.tz->Copy());

@@ -20,6 +20,7 @@ namespace duckdb {
 static_assert(sizeof(timestamp_t) == sizeof(int64_t), "timestamp_t was padded");
 
 atomic<TimeZoneNames::known_t> TimeZoneNames::known {nullptr};
+atomic<TimeZoneNames::abbreviation_t> TimeZoneNames::abbreviations {nullptr};
 
 static bool CanStartTimestampSuffix(char c, bool zone_names) {
 	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c) ||
