@@ -60,6 +60,9 @@ void RegisterReadArrowStream(ExtensionLoader &loader) {
 	// Registers the path overload and the list of paths overload, e.g.
 	// ['file_1.arrow','file_2.arrow']
 	loader.RegisterFunction(MultiFileReader::CreateFunctionSet(ReadArrowStream::Function()));
+	TableFunctionSet single_file_set("read_single_arrow_file");
+	single_file_set.AddFunction(ReadArrowSingleFileFunction());
+	loader.RegisterFunction(std::move(single_file_set));
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	config.replacement_scans.emplace_back(ReadArrowStream::ScanReplacement);
 }

@@ -52,6 +52,7 @@ struct ReadSingleAvroFileLocalState : public LocalTableFunctionState {
 	}
 
 	AvroReader scan;
+	bool claimed_externally = false;
 };
 
 unique_ptr<FunctionData> ReadSingleAvroFileBind(ClientContext &context, TableFunctionBindInput &input,
@@ -138,7 +139,9 @@ unique_ptr<LocalTableFunctionState> ReadSingleAvroFileInitLocal(ExecutionContext
 }
 
 bool ReadSingleAvroFileClaimBatch(ClientContext &context, TableFunctionInput &input) {
-	return input.local_state->Cast<ReadSingleAvroFileLocalState>().scan.Claim();
+	auto &local = input.local_state->Cast<ReadSingleAvroFileLocalState>();
+	local.claimed_externally = true;
+	return local.scan.Claim();
 }
 
 void ReadSingleAvroFileFinishBatch(ClientContext &context, TableFunctionInput &input) {
@@ -146,12 +149,20 @@ void ReadSingleAvroFileFinishBatch(ClientContext &context, TableFunctionInput &i
 }
 
 void ReadSingleAvroFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
-	auto &scan = input.local_state->Cast<ReadSingleAvroFileLocalState>().scan;
-	if (scan.Park(input)) {
-		return;
+	auto &local = input.local_state->Cast<ReadSingleAvroFileLocalState>();
+	auto &scan = local.scan;
+	while (true) {
+		if (!local.claimed_externally && !scan.Claimed() && !scan.Claim()) {
+			return;
+		}
+		if (scan.Park(input)) {
+			return;
+		}
+		scan.UseFilterOrder(input.filter_order);
+		if (scan.Scan(output) != 0 || local.claimed_externally) {
+			return;
+		}
 	}
-	scan.UseFilterOrder(input.filter_order);
-	scan.Scan(output);
 }
 
 double ReadSingleAvroFileProgress(ClientContext &context, const FunctionData *bind_data,

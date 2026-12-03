@@ -1,0 +1,34 @@
+# name: test/sql/formats/single_file_functions.test
+# description: every multi-file reader registers the single-file function it is built on as read_single_<name>_file
+# group: [formats]
+
+require arrow
+
+require avro
+
+require markdown
+
+query I
+SELECT (SELECT count(*) FROM read_single_arrow_file('{DATA_DIR}/arrow/units/units.arrow')) = (SELECT count(*) FROM read_arrow('{DATA_DIR}/arrow/units/units.arrow'))
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM read_single_avro_file('{DATA_DIR}/avro/avro.avro')) = (SELECT count(*) FROM read_avro('{DATA_DIR}/avro/avro.avro'))
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM read_single_markdown_file('{DATA_DIR}/markdown/markdown/simple.md')) = (SELECT count(*) FROM read_markdown('{DATA_DIR}/markdown/markdown/simple.md'))
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM read_single_markdown_sections_file('{DATA_DIR}/markdown/markdown/simple.md')) = (SELECT count(*) FROM read_markdown_sections('{DATA_DIR}/markdown/markdown/simple.md'))
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM read_single_markdown_blocks_file('{DATA_DIR}/markdown/markdown/simple.md')) = (SELECT count(*) FROM read_markdown_blocks('{DATA_DIR}/markdown/markdown/simple.md'))
+----
+true
