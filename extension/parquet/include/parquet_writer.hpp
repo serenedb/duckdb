@@ -22,7 +22,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/atomic.hpp"
-#include "duckdb/common/serializer/async_file_writer.hpp"
+#include "duckdb/formats/copy_file_writer.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "parquet_statistics.hpp"
@@ -150,8 +150,6 @@ public:
 struct ParquetWriterOptions {
 	//! The file path to use for the written parquet file
 	string file_name;
-	//! The flags to use when opening the written parquet file
-	FileOpenFlags open_flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
 	//! Types of the columns
 	vector<LogicalType> sql_types;
 	//! Names of the columns
@@ -235,11 +233,11 @@ public:
 	LogicalType GetSQLType(idx_t schema_idx) const {
 		return options.sql_types[schema_idx];
 	}
-	AsyncFileWriter &GetWriter() {
-		return *writer;
+	idx_t GetTotalWritten() const {
+		return batch->GetTotalWritten();
 	}
 	idx_t FileSize() const {
-		return writer->GetTotalWritten();
+		return file->FileSize();
 	}
 	optional_idx DictionarySizeLimit() const {
 		return options.dictionary_size_limit;
@@ -310,6 +308,7 @@ public:
 	void InitializeSchemaElements();
 
 private:
+	void WriteFooter();
 	unique_ptr<AsyncWriteBuffer> PrepareWriteBytes(string bytes);
 	unique_ptr<AsyncWriteBuffer> PrepareEncrypted(const_data_ptr_t data, idx_t size);
 	void GatherWrittenStatistics();
@@ -330,7 +329,8 @@ private:
 	ParquetWriterOptions options;
 	shared_ptr<EncryptionUtil> encryption_util;
 
-	unique_ptr<AsyncFileWriter> writer;
+	unique_ptr<CopyFileWriter> file;
+	unique_ptr<CopyFileWriter::Batch> batch;
 	duckdb_parquet::FileMetaData file_meta_data;
 	vector<duckdb_parquet::SchemaElement> schema;
 	vector<duckdb_parquet::RowGroup> row_groups;
