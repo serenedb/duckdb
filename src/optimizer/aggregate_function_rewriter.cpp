@@ -108,10 +108,7 @@ public:
 
 	unique_ptr<Expression> CreateProjectionExpression(const LogicalType &return_type, unique_ptr<Expression> aggr_ref,
 	                                                  vector<unique_ptr<Expression>> additional_expressions) override {
-		auto cast_sum = BoundCastExpression::AddCastToType(optimizer.context, std::move(aggr_ref), return_type);
-		auto cast_count =
-		    BoundCastExpression::AddCastToType(optimizer.context, std::move(additional_expressions[0]), return_type);
-		return optimizer.BindScalarFunction("/", std::move(cast_sum), std::move(cast_count));
+		return optimizer.BindScalarFunction("/", std::move(aggr_ref), std::move(additional_expressions[0]));
 	}
 };
 
