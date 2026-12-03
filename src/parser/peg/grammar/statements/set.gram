@@ -1,5 +1,5 @@
 SetStatement <- 'SET' SetAssignmentOrTimeZone
-SetAssignmentOrTimeZone <- SetSessionCharacteristics / SetSessionAuthorization / SetTransactionIsolation / SetRole / SetSchema / StandardAssignment / SetTimeZone
+SetAssignmentOrTimeZone <- SetSessionCharacteristics / SetScopedSessionAuthorization / SetSessionAuthorization / SetTransactionIsolation / SetRole / SetSchema / StandardAssignment / SetTimeZone
 
 ResetStatement <- 'RESET' ResetTarget
 ResetTarget <- ResetAll / ResetAliasedSetting / SetVariableOrSetting
@@ -22,6 +22,7 @@ SetSessionCharacteristics <- 'SESSION' 'CHARACTERISTICS' 'AS' 'TRANSACTION' 'ISO
 SetRole <- RoleScope? 'ROLE' RoleSpec
 RoleScope <- LocalScope / SessionScope
 SetSessionAuthorization <- 'SESSION' 'AUTHORIZATION' RoleSpec
+SetScopedSessionAuthorization <- RoleScope 'SESSION' 'AUTHORIZATION' RoleSpec
 RoleSpec <- ZoneDefault / ZoneStringLiteral / ZoneIdentifier
 
 ZoneValue <- ZoneIntervalWithPrecision / ZoneIntervalWithInterval / ZoneLocal / ZoneDefault / ZoneStringLiteral / ZoneIdentifier / ZoneNumber
