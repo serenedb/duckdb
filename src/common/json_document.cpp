@@ -1,4 +1,6 @@
 #include "duckdb/common/json_document.hpp"
+#include "duckdb/common/number_text.hpp"
+#include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/formats/utf8_validation.hpp"
 #include "duckdb/common/json_raw_reader.hpp"
 #include "duckdb/common/json_parser_buffers.hpp"
@@ -1631,11 +1633,11 @@ void JSONStringWriter::BeforeValue() {
 }
 
 char *JSONStringWriter::WriteSignedInteger(char *out, int64_t value) {
-	return std::to_chars(out, out + 21, value).ptr;
+	return NumberText::WriteSigned(value, out);
 }
 
 char *JSONStringWriter::WriteUnsignedInteger(char *out, uint64_t value) {
-	return std::to_chars(out, out + 20, value).ptr;
+	return NumberText::WriteUnsigned(value, out);
 }
 
 char *JSONStringWriter::WriteCheckedDouble(char *out, double value, JSONWriteFlags flags) {
@@ -1664,12 +1666,12 @@ char *JSONStringWriter::WriteCheckedKey(char *out, std::string_view key, JSONWri
 }
 
 void JSONStringWriter::PutUnsignedInteger(uint64_t value) {
-	auto out = Reserve(20);
+	auto out = Reserve(NumberText::SLACK);
 	used += NumericCast<idx_t>(WriteUnsignedInteger(out, value) - out);
 }
 
 void JSONStringWriter::PutSignedInteger(int64_t value) {
-	auto out = Reserve(21);
+	auto out = Reserve(NumberText::SLACK);
 	used += NumericCast<idx_t>(WriteSignedInteger(out, value) - out);
 }
 
@@ -1937,85 +1939,10 @@ void JSONStringWriter::Value(const JSONBuildValue &root) {
 }
 
 char *JSONStringWriter::WriteDouble(char *out, double value, JSONWriteFlags flags) {
-	if (std::isnan(value) || std::isinf(value)) {
-		if (!HasFlag(flags, JSONWriteFlags::ALLOW_INF_AND_NAN)) {
-			return nullptr;
-		}
-		const std::string_view text = std::isnan(value) ? "NaN" : value < 0 ? "-Infinity" : "Infinity";
-		memcpy(out, text.data(), text.size());
-		return out + text.size();
+	if (!std::isfinite(value) && !HasFlag(flags, JSONWriteFlags::ALLOW_INF_AND_NAN)) {
+		return nullptr;
 	}
-	if (std::signbit(value)) {
-		*out++ = '-';
-		value = -value;
-	}
-	if (value == 0) {
-		memcpy(out, "0.0", 3);
-		return out + 3;
-	}
-	if (value >= 1e-4 && value < 1e15) {
-		return simdjson::internal::to_chars(out, out + simdjson::internal::to_chars_buffer_size, value);
-	}
-	char text[simdjson::internal::to_chars_buffer_size];
-	const char *end = simdjson::internal::to_chars(text, text + sizeof(text), value);
-	char digits[24];
-	idx_t digit_count = 0;
-	int before_point = -1;
-	const char *pos = text;
-	for (; pos < end && *pos != 'e'; pos++) {
-		if (*pos == '.') {
-			before_point = static_cast<int>(digit_count);
-		} else {
-			digits[digit_count++] = *pos;
-		}
-	}
-	if (before_point < 0) {
-		before_point = static_cast<int>(digit_count);
-	}
-	int exponent = 0;
-	if (pos < end) {
-		pos++;
-		const bool negative_exponent = *pos == '-';
-		pos += *pos == '-' || *pos == '+';
-		for (; pos < end; pos++) {
-			exponent = exponent * 10 + (*pos - '0');
-		}
-		exponent = negative_exponent ? -exponent : exponent;
-	}
-	const char *significant = digits;
-	const int dot = before_point + exponent;
-	if (-6 < dot && dot <= 21) {
-		if (dot > 0) {
-			const auto whole = static_cast<idx_t>(dot);
-			if (digit_count <= whole) {
-				memcpy(out, significant, digit_count);
-				out += digit_count;
-				memset(out, '0', whole - digit_count);
-				out += whole - digit_count;
-				memcpy(out, ".0", 2);
-				return out + 2;
-			}
-			memcpy(out, significant, whole);
-			out += whole;
-			*out++ = '.';
-			memcpy(out, significant + whole, digit_count - whole);
-			return out + (digit_count - whole);
-		}
-		memcpy(out, "0.", 2);
-		out += 2;
-		memset(out, '0', static_cast<idx_t>(-dot));
-		out += -dot;
-		memcpy(out, significant, digit_count);
-		return out + digit_count;
-	}
-	*out++ = significant[0];
-	if (digit_count > 1) {
-		*out++ = '.';
-		memcpy(out, significant + 1, digit_count - 1);
-		out += digit_count - 1;
-	}
-	*out++ = 'e';
-	return std::to_chars(out, out + 8, dot - 1).ptr;
+	return NumberText::WriteFloat<NumberText::Json>(value, out);
 }
 
 static inline char *EscapeJSONByte(char *out, uint8_t c) {

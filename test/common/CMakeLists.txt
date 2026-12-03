@@ -9,6 +9,7 @@ add_library_unity(
   test_block_codecs.cpp
   test_memory_file_system.cpp
   test_memory_stream.cpp
+  test_number_text.cpp
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp

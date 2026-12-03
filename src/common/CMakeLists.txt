@@ -56,6 +56,7 @@ add_library_unity(
   memory_safety.cpp
   hive_partitioning.cpp
   json_document.cpp
+  number_text.cpp
   pipe_file_system.cpp
   process_util.cpp
   local_file_system.cpp

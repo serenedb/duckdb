@@ -18,6 +18,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "fmt/format.h"
 
 namespace duckdb {
@@ -75,19 +76,14 @@ public:
 
 	template <class T>
 	static string_t FormatSigned(T value, StringHeap &heap) {
-		typedef typename MakeUnsigned<T>::type unsigned_t;
-		int8_t sign = -(value < 0);
-		unsigned_t unsigned_value = unsigned_t(value ^ T(sign)) + unsigned_t(AbsValue(sign));
-		auto length = UnsafeNumericCast<idx_t>(UnsignedLength<unsigned_t>(unsigned_value) + AbsValue(sign));
-		string_t result = heap.EmptyString(length);
-		auto dataptr = result.GetDataWriteable();
-		auto endptr = dataptr + length;
-		endptr = FormatUnsigned(unsigned_value, endptr);
-		if (sign) {
-			*--endptr = '-';
+		char buffer[NumberText::SLACK];
+		char *end;
+		if constexpr (std::is_signed<T>::value) {
+			end = NumberText::WriteSigned(static_cast<int64_t>(value), buffer);
+		} else {
+			end = NumberText::WriteUnsigned(static_cast<uint64_t>(value), buffer);
 		}
-		result.Finalize();
-		return result;
+		return heap.AddString(buffer, NumericCast<idx_t>(end - buffer));
 	}
 
 	template <class T>

@@ -64,10 +64,9 @@ duckdb::string_t StringCast::Operation(hugeint_t input, StringHeap &heap) {
 
 template <class T>
 static string_t FormatFloatingPoint(T input, StringHeap &heap) {
-	char buffer[64];
-	const auto result = duckdb_fmt::format_to_n(buffer, sizeof(buffer), FMT_COMPILE("{}"), input);
-	D_ASSERT(result.size <= sizeof(buffer));
-	return heap.AddString(buffer, result.size);
+	char buffer[NumberText::SLACK];
+	const auto end = NumberText::WriteFloat<NumberText::DuckDB>(input, buffer);
+	return heap.AddString(buffer, NumericCast<idx_t>(end - buffer));
 }
 
 template <>
