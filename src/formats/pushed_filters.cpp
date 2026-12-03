@@ -31,4 +31,25 @@ AdaptiveFilter &PushedFilters::Order() {
 	return *own_order;
 }
 
+void PushedFilters::SliceLevels(DataChunk &chunk, idx_t kept) {
+	SelectionVector tail;
+	for (idx_t d = decoded.size(); d-- > 0;) {
+		const auto &level = levels[d];
+		if (level.IsSet()) {
+			if (!tail.IsSet()) {
+				tail.Initialize(level);
+			} else {
+				SelectionVector merged(STANDARD_VECTOR_SIZE);
+				for (idx_t i = 0; i < kept; i++) {
+					merged.set_index(i, level.get_index(tail.get_index(i)));
+				}
+				tail.Initialize(merged);
+			}
+		}
+		if (tail.IsSet()) {
+			chunk.data[decoded[d]].Slice(tail, kept);
+		}
+	}
+}
+
 } // namespace duckdb

@@ -145,6 +145,7 @@ public:
 	unique_ptr<RowRanges> ranges;
 	idx_t stream_bytes = 0;
 	idx_t deferred = 0;
+	vector<bool> deferred_outputs;
 	bool walk = false;
 
 private:

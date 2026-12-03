@@ -798,6 +798,10 @@ AvroReaderGlobal::AvroReaderGlobal(ClientContext &context_p, shared_ptr<AvroSour
 		if (has_filters && !filter) {
 			field.role = AvroFieldRole::DEFER;
 			field.deferred = deferred++;
+			if (read.output_column >= deferred_outputs.size()) {
+				deferred_outputs.resize(read.output_column + 1, false);
+			}
+			deferred_outputs[read.output_column] = true;
 		} else {
 			field.role = AvroFieldRole::DECODE;
 		}
@@ -1235,20 +1239,10 @@ idx_t AvroReader::ApplyFilters(DataChunk &output, idx_t rows, bool lookup) {
 	if (approved == rows) {
 		return rows;
 	}
-	const auto &kept = pushed_filters.Rows();
-	const auto slice = [&](idx_t column) {
-		if (!pushed_filters.Filters(column)) {
-			output.data[column].Slice(kept, approved);
-		}
-	};
-	for (auto &field : global.fields) {
-		if (field.role == AvroFieldRole::DECODE || (lookup && field.role == AvroFieldRole::DEFER)) {
-			slice(field.output);
-		}
-	}
-	if (global.columns.file_row_number != DConstants::INVALID_INDEX) {
-		slice(global.columns.file_row_number);
-	}
+	pushed_filters.SliceRest(output, approved, [&](idx_t column) {
+		return column == global.columns.file_row_number ||
+		       (lookup && column < global.deferred_outputs.size() && global.deferred_outputs[column]);
+	});
 	return approved;
 }
 
@@ -1470,8 +1464,8 @@ idx_t AvroReader::Lookup(std::span<const int64_t> rows, std::span<idx_t> survivo
 	output.SetChildCardinality(found);
 	if (!pushed_filters.Empty() && found != 0) {
 		const idx_t approved = ApplyFilters(output, found, true);
-		for (idx_t r = 0; r < approved && approved != found; r++) {
-			survivors[r] = survivors[pushed_filters.Rows().get_index(r)];
+		if (approved != found) {
+			pushed_filters.Remap(survivors, approved);
 		}
 		found = approved;
 		output.SetChildCardinality(found);
