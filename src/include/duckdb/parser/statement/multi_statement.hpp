@@ -20,6 +20,7 @@ public:
 	MultiStatement();
 
 	vector<unique_ptr<SQLStatement>> statements;
+	idx_t written_statement = 0;
 
 protected:
 	MultiStatement(const MultiStatement &other);

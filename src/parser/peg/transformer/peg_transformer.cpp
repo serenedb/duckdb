@@ -674,6 +674,7 @@ unique_ptr<SQLStatement> PEGTransformer::CreatePivotStatement(unique_ptr<SQLStat
 	}
 	result->stmt_location = statement->stmt_location;
 	statement->query = statement->ToString();
+	result->written_statement = result->statements.size();
 	result->statements.push_back(std::move(statement));
 	return std::move(result);
 }

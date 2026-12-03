@@ -5,7 +5,8 @@ namespace duckdb {
 MultiStatement::MultiStatement() : SQLStatement(StatementType::MULTI_STATEMENT) {
 }
 
-MultiStatement::MultiStatement(const MultiStatement &other) : SQLStatement(other) {
+MultiStatement::MultiStatement(const MultiStatement &other)
+    : SQLStatement(other), written_statement(other.written_statement) {
 	for (auto &stmt : other.statements) {
 		statements.push_back(stmt->Copy());
 	}
