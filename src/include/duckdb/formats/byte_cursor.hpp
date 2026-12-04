@@ -87,12 +87,7 @@ public:
 	}
 
 	[[gnu::always_inline]] void SkipVarint() {
-		for (idx_t i = 0; i < EncodingUtil::MaxLEB128Size<uint64_t>(); i++) {
-			if (!(ReadByte() & 0x80)) {
-				return;
-			}
-		}
-		ERRORS::Throw("a varint is longer than ten bytes");
+		ReadVarint();
 	}
 
 	//! [size] bytes, where they lie

@@ -164,19 +164,6 @@ public:
 	}
 
 	template <class T>
-	static uint8_t GetVarintSize(T val) {
-		data_t bytes[EncodingUtil::MaxLEB128Size<T>()];
-		return UnsafeNumericCast<uint8_t>(EncodingUtil::EncodeUnsignedLEB128(bytes, val));
-	}
-
-	template <class T>
-	static void VarintEncode(T val, WriteStream &ser) {
-		data_t bytes[EncodingUtil::MaxLEB128Size<T>()];
-		ser.WriteData(bytes, EncodingUtil::EncodeUnsignedLEB128(bytes, val));
-	}
-
-	//! A varint of the buffer, a byte below 0x80 read inline; CHECKED is kept for the callers, every read is bounded
-	template <class T, bool CHECKED = true>
 	static T VarintDecode(ByteBuffer &buf) {
 		buf.available(1);
 		if (!(*buf.ptr & 0x80)) {
