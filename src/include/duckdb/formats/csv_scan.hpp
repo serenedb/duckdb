@@ -190,6 +190,7 @@ public:
 	optional_ptr<const CopyFromRules> copy;
 	shared_ptr<const CopyFromRules> text_rules;
 	bool protocol = false;
+	bool copy_tail_fails = false;
 	vector<string> no_null_strings;
 	atomic<idx_t> copy_marker_range {DConstants::INVALID_INDEX};
 	atomic<idx_t> copy_data_range {0};

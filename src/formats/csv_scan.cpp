@@ -354,6 +354,7 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 		copy = text_rules.get();
 	}
 	protocol = copy && copy->protocol;
+	copy_tail_fails = protocol && TaskScheduler::QueryThreads(context) > 1;
 
 	const bool icu_loaded = context.db->ExtensionIsLoaded("icu");
 	for (idx_t i = 0; i < source.projection.size(); i++) {
@@ -1678,16 +1679,20 @@ idx_t CsvScan::LeanLinesAt(idx_t position) {
 }
 
 idx_t CsvScan::CopyEndMarker(idx_t first, idx_t count, idx_t &tail) {
-	if (copy_ended || copy_tail_reported) {
+	if (copy_tail_reported || (copy_ended && !global.copy_tail_fails)) {
 		return 0;
 	}
 	const idx_t shift = cursor.anchor - bytes->offset;
-	idx_t rows = count;
-	idx_t first_data = DConstants::INVALID_INDEX;
+	idx_t rows = copy_ended ? 0 : count;
+	bool published = false;
 	for (idx_t row = first; row < first + count; row++) {
 		const bool empty = reader.RowEnd(row) - bytes->offset == fields.rows[row] + shift;
 		if (empty) {
 			continue;
+		}
+		if (copy_ended) {
+			tail = row;
+			break;
 		}
 		if (RawField(0, row) == "\\.") {
 			const auto *anomaly = fields.HasAnomalies() ? fields.Anomaly(row) : nullptr;
@@ -1697,23 +1702,29 @@ idx_t CsvScan::CopyEndMarker(idx_t first, idx_t count, idx_t &tail) {
 				auto marker = global.copy_marker_range.load();
 				while (range < marker && !global.copy_marker_range.compare_exchange_weak(marker, range)) {
 				}
+				if (!global.copy_tail_fails) {
+					break;
+				}
 				if (global.copy_data_range.load() > range) {
+					tail = row;
+					break;
+				}
+				continue;
+			}
+		}
+		if (!published) {
+			published = true;
+			auto latest = global.copy_data_range.load();
+			while (latest < range && !global.copy_data_range.compare_exchange_weak(latest, range)) {
+			}
+			if (global.copy_marker_range.load() < range) {
+				copy_ended = true;
+				rows = 0;
+				if (global.copy_tail_fails) {
 					tail = row;
 				}
 				break;
 			}
-		}
-		if (first_data == DConstants::INVALID_INDEX) {
-			first_data = row;
-		}
-	}
-	if (first_data != DConstants::INVALID_INDEX) {
-		auto latest = global.copy_data_range.load();
-		while (latest < range && !global.copy_data_range.compare_exchange_weak(latest, range)) {
-		}
-		if (global.copy_marker_range.load() < range) {
-			copy_ended = true;
-			rows = 0;
 		}
 	}
 	return rows;
