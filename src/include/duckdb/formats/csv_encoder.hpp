@@ -14,6 +14,9 @@
 #include "duckdb/formats/byte_escaper.hpp"
 #include "duckdb/formats/text_rows.hpp"
 
+#include <span>
+#include <type_traits>
+
 namespace duckdb {
 
 class TimestampTzZone;
@@ -90,6 +93,8 @@ bool CsvWritesDirectly(const LogicalType &type, const ByteSet &specials, const s
 
 void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buffer &out, bool first_without_before,
                     CsvEncodeScratch &scratch);
+void CsvWriteHeader(CsvQuoting quoting, char delimiter, const vector<bool> &force_quote,
+                    std::span<const Identifier> names, message::Writer &writer);
 void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, message::Buffer &out);
 
 } // namespace duckdb

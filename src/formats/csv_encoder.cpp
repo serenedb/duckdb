@@ -208,17 +208,19 @@ void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &name
 	string line;
 	for (idx_t i = 0; i < names.size(); i++) {
 		if (i > 0) {
-			line += encoding.delimiter;
+			writer.Write(std::string_view(&delimiter, 1));
 		}
 		auto &name = names[i];
-		uint32_t size = 0;
-		const auto quoting = QuotingOf(encoding, ForceQuote(encoding, i));
+		quoting.force = i < force_quote.size() && force_quote[i];
 		const std::string_view text(name.c_str(), name.size());
 		const auto quoted = Classify(quoting, encoding.specials, text, size);
 		const idx_t offset = line.size();
 		line.resize(offset + size);
 		WriteClassified(quoting, &line[offset], text, quoted);
 	}
+}
+
+void CsvEncodeHeader(const CsvEncoding &encoding, const vector<Identifier> &names, message::Buffer &out) {
 	message::Writer writer(out);
 	writer.Write(line);
 	writer.Commit(false);
