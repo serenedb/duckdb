@@ -141,7 +141,7 @@ void Date::Convert(date_t d, int32_t &year, int32_t &month, int32_t &day) {
 	D_ASSERT(month > 0 && month <= 12);
 }
 
-bool Date::TryFromDate(int32_t year, int32_t month, int32_t day, date_t &result) {
+bool Date::TryFromDateSlow(int32_t year, int32_t month, int32_t day, date_t &result) {
 	int32_t n = 0;
 	if (!Date::IsValid(year, month, day)) {
 		return false;
@@ -429,20 +429,8 @@ date_t Date::FromString(const string &str, bool strict) {
 }
 
 string Date::ToString(date_t date) {
-	// PG displays temporal infinities in lowercase,
-	// but numerics in Titlecase.
-	if (!date.IsFinite()) {
-		return ToInfinity(date);
-	}
-	int32_t date_units[3];
-	idx_t year_length;
-	bool add_bc;
-	Date::Convert(date, date_units[0], date_units[1], date_units[2]);
-
-	auto length = DateToStringCast::Length(date_units, year_length, add_bc);
-	auto buffer = make_unsafe_uniq_array_uninitialized<char>(length);
-	DateToStringCast::Format(buffer.get(), date_units, year_length, add_bc);
-	return string(buffer.get(), length);
+	char buffer[DateToStringCast::MAX_LENGTH];
+	return string(buffer, DateToStringCast::Write(date, buffer));
 }
 
 string Date::Format(int32_t year, int32_t month, int32_t day) {
