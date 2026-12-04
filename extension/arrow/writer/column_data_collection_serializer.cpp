@@ -187,15 +187,8 @@ constexpr uint8_t kPadding[8] = {};
 ArrowIpcBlock ColumnDataCollectionSerializer::Flush(CopyFileWriter &file) {
 	auto batch = file.StartBatch();
 	ArrowIpcBlock block {NumericCast<int64_t>(batch.GetTotalWritten()), NumericCast<int32_t>(header.size), 0,
-	                     NumericCast<int64_t>(contiguous_body ? body.size : body_length)};
+	                     NumericCast<int64_t>(body_length)};
 	batch.WriteData(header.data.get(), header.size);
-	if (contiguous_body) {
-		if (body.size > 0) {
-			batch.WriteData(body.data.get(), body.size);
-		}
-		batch.Finish();
-		return block;
-	}
 	auto holder = make_shared_ptr<ArrowBodyHolder>();
 	holder->array = std::move(array);
 	holder->compressed = std::move(compressed);
@@ -209,8 +202,7 @@ ArrowIpcBlock ColumnDataCollectionSerializer::Flush(CopyFileWriter &file) {
 			batch.WriteData(kPadding, piece.padded_size - piece.size);
 		}
 	}
-	body_pieces.clear();
-	compressed.clear();
+	ClearBody();
 	batch.Finish();
 	return block;
 }
