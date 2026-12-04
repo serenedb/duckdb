@@ -45,6 +45,8 @@
 
 #include <absl/algorithm/container.h>
 
+#include <ranges>
+
 namespace duckdb {
 
 void Binder::CheckInsertColumnCountMismatch(idx_t expected_columns, idx_t result_columns, bool columns_provided,
@@ -136,6 +138,7 @@ void Binder::BindStoredGeneratedColumns(
 	vector<ColumnIndex> read_columns;
 	const auto column_index = GenerateTableIndex();
 	auto generated_binder = CreateTableBinder(context, table.ParentSchema(context), this);
+	generated_binder->BindStoredDefinition();
 	generated_binder->bind_context.AddBaseTable(column_index, table.name, names, columns.GetColumnTypes(), read_columns,
 	                                            table, false);
 	ExpressionBinder generated_expr_binder(*generated_binder, context);
@@ -154,7 +157,7 @@ void Binder::BindStoredGeneratedColumns(
 				    child = read(columns.GetColumn(LogicalIndex(read_column.GetPrimaryIndex())));
 			    }
 		    });
-		assign(col, BoundCastExpression::AddCastToType(context, std::move(bound), col.Type()));
+		assign(col, BoundCastExpression::AddCastToType(*this, std::move(bound), col.Type()));
 	}
 }
 
@@ -794,15 +797,23 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 
 	node.qualified_name = BindTableName(node.qualified_name);
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, node.qualified_name);
-	auto &table_entry = *entry_retriever.GetEntry(table_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	auto &table_entry = *entry_retriever.GetEntry(AclMode::NoRights, table_lookup, OnEntryNotFound::THROW_EXCEPTION);
 	if (table_entry.type != CatalogType::TABLE_ENTRY) {
 		throw CatalogException("%s is not an %s", node.qualified_name.Name().GetIdentifierName(),
 		                       TableCatalogEntry::Name);
 	}
 	auto &table = table_entry.Cast<TableCatalogEntry>();
-	if (node.overwrite && !table.ParentCatalog().SupportsInsertOverwrite()) {
-		throw BinderException("INSERT OVERWRITE is not supported for tables of database %s",
-		                      table.ParentCatalog().GetName());
+	const auto target = NewRelationChecks();
+	if (node.overwrite) {
+		if (target.role) {
+			Deny(Check<AclMode::Delete>(context, *target.role, table), target);
+		}
+		if (!table.ParentCatalog().SupportsInsertOverwrite()) {
+			RequireColumns(table, target, AclMode::Insert, std::span<const LogicalIndex>());
+			CheckPrivileges();
+			throw BinderException("INSERT OVERWRITE is not supported for tables of database %s",
+			                      table.ParentCatalog().GetName());
+		}
 	}
 
 	// SereneDB fork: a zero-physical-column table (CREATE TABLE t();) has no columns to
@@ -831,8 +842,15 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	}
 	if (node.on_conflict_info) {
 		// generate a MERGE INTO statement and bind it instead
+		const bool inserts_named = !node.columns.empty() || node.default_values;
+		if (inserts_named) {
+			RequireColumns(
+			    table, target, AclMode::Insert,
+			    node.columns | std::views::filter([&](const Identifier &name) { return table.ColumnExists(name); }) |
+			        std::views::transform([&](const Identifier &name) { return table.GetColumn(name).Logical(); }));
+		}
 		auto merge_into = GenerateMergeInto(node, table);
-		return Bind(*merge_into);
+		return BindNode(*merge_into->node, inserts_named);
 	}
 	GetStatementProperties().RegisterDBModify(table.GetStorageCatalog(context), context,
 	                                          DatabaseModificationType::INSERT_DATA);
@@ -857,13 +875,22 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	vector<LogicalIndex> named_column_map;
 	BindInsertColumnList(table, node.columns, node.default_values, named_column_map, insert->expected_types,
 	                     column_index_map);
+	const auto check_insert = [&](idx_t source_columns) {
+		RequireColumns(table, target, AclMode::Insert,
+		               std::span<const LogicalIndex>(named_column_map)
+		                   .first(MinValue<idx_t>(source_columns, named_column_map.size())));
+	};
 
 	CheckSelectTargets(node, values_list, table, named_column_map);
 
 	// bind the default values
-	BindDefaultValues(table.GetColumns(), insert->bound_defaults, table.ParentSchema(context));
+	BindDefaultValues(table, insert->bound_defaults, [&](const ColumnDefinition &column) {
+		return !column_index_map.empty() && column_index_map[column.Physical()] == DConstants::INVALID_INDEX;
+	});
 	insert->bound_constraints = BindConstraints(table);
+	RequireIndexCalls(table, target, nullptr);
 	if (!node.select_statement && !node.default_values) {
+		check_insert(named_column_map.size());
 		result.plan = std::move(insert);
 		return result;
 	}
@@ -881,6 +908,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		}
 		// inserting from a select - check if the column count matches
 		CheckInsertColumnCountMismatch(expected_columns, root_select.types.size(), !node.columns.empty(), table.name);
+		check_insert(root_select.types.size());
 
 		auto source_types = root_select.types;
 		auto target_types = insert->expected_types;
@@ -895,6 +923,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		}
 		root = CastLogicalOperatorToTypes(source_types, target_types, std::move(root_select.plan));
 	} else {
+		check_insert(0);
 		root = make_uniq<LogicalDummyScan>(GenerateTableIndex());
 		if (node.default_values) {
 			root = ResolveInputProjection(*insert, column_index_map, std::move(root), {});
@@ -908,7 +937,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 		insert->table_index = insert_table_index;
 		unique_ptr<LogicalOperator> index_as_logicaloperator = std::move(insert);
 
-		return BindReturning(std::move(node.returning_list), table,
+		return BindReturning(node, std::move(node.returning_list), table, target,
 		                     node.table_ref ? node.table_ref->alias : Identifier(), insert_table_index,
 		                     std::move(index_as_logicaloperator));
 	}

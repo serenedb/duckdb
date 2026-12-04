@@ -24,6 +24,7 @@ public:
 	Identifier from_database;
 	Identifier to_database;
 	CopyDatabaseType copy_type;
+	bool expanded = false;
 
 protected:
 	CopyDatabaseStatement(const CopyDatabaseStatement &other);

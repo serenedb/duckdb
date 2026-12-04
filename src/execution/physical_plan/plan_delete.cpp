@@ -24,7 +24,7 @@ static void DropTruncatedForeignKeys(ClientContext &context, LogicalDelete &op) 
 			return false;
 		}
 		auto &referencing = Catalog::GetEntry<TableCatalogEntry>(
-		    context, op.table.ParentSchema(context).GetQualifiedName(foreign_key.info.table));
+		    NoCheck, context, op.table.ParentSchema(context).GetQualifiedName(foreign_key.info.table));
 		return std::find(op.truncate_group.begin(), op.truncate_group.end(), referencing.oid) !=
 		       op.truncate_group.end();
 	};

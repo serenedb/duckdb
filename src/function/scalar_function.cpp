@@ -2,6 +2,7 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
@@ -28,6 +29,12 @@ DecimalWidthLimit FunctionBindExpressionInput::GetDecimalWidthLimit() const {
 		return *decimal_width_limit;
 	}
 	return DecimalWidthLimit::FromSetting(context);
+}
+
+unique_ptr<Expression> FunctionBindExpressionInput::AddCastToType(unique_ptr<Expression> expr,
+                                                                  const LogicalType &target_type) const {
+	return binder ? BoundCastExpression::AddCastToType(*binder.get_mutable(), std::move(expr), target_type)
+	              : BoundCastExpression::AddCastToType(context, std::move(expr), target_type);
 }
 
 void ThrowNonFallibleFunctionError(const Identifier &name, std::exception &ex) {

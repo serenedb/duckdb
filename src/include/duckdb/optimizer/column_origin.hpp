@@ -12,6 +12,7 @@ class Expression;
 struct TableColumnOrigin {
 	reference<TableCatalogEntry> table;
 	ColumnIndex column;
+	optional_idx bound_role;
 };
 
 struct ColumnOriginHelper {

@@ -3,7 +3,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
 namespace duckdb {
@@ -82,12 +81,10 @@ unique_ptr<Expression> SwitchBindExpression(FunctionBindExpressionInput &input) 
 		if (base_expr) {
 			auto max_type =
 			    LogicalType::MaxLogicalType(input.context, base_expr->GetReturnType(), key->GetReturnType());
-			case_check.when_expr = BoundComparisonExpression::Create(
-			    ExpressionType::COMPARE_EQUAL, base_expr->Copy(),
-			    BoundCastExpression::AddCastToType(input.context, std::move(key), max_type));
+			case_check.when_expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, base_expr->Copy(),
+			                                                         input.AddCastToType(std::move(key), max_type));
 		} else {
-			case_check.when_expr =
-			    BoundCastExpression::AddCastToType(input.context, std::move(key), LogicalType::BOOLEAN);
+			case_check.when_expr = input.AddCastToType(std::move(key), LogicalType::BOOLEAN);
 		}
 		case_check.then_expr = make_uniq<BoundConstantExpression>(then_value);
 		result->CaseChecksMutable().push_back(std::move(case_check));
@@ -95,8 +92,7 @@ unique_ptr<Expression> SwitchBindExpression(FunctionBindExpressionInput &input) 
 	if (default_expr) {
 		result->ElseMutable() = std::move(default_expr);
 	} else {
-		result->ElseMutable() =
-		    BoundCastExpression::AddCastToType(input.context, make_uniq<BoundConstantExpression>(Value()), return_type);
+		result->ElseMutable() = input.AddCastToType(make_uniq<BoundConstantExpression>(Value()), return_type);
 	}
 	return std::move(result);
 }

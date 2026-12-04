@@ -26,6 +26,7 @@ struct RenderTreeNode {
 public:
 	static constexpr const char *CARDINALITY = "__cardinality__";
 	static constexpr const char *ESTIMATED_CARDINALITY = "__estimated_cardinality__";
+	static constexpr const char *HIDDEN_ESTIMATE = "???";
 	static constexpr const char *TIMING = "__timing__";
 
 public:
@@ -46,6 +47,7 @@ public:
 	void AddChildPosition(idx_t x, idx_t y) {
 		child_positions.emplace_back(x, y);
 	}
+	static bool HidesEstimate(const InsertionOrderPreservingMap<ExplainValue> &extra_text);
 
 public:
 	string name;

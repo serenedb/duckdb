@@ -20,6 +20,7 @@ public:
 	DuckSchemaSets(Catalog &catalog, DuckSchemaEntry &schema);
 
 	CatalogSet &GetCatalogSet(CatalogType type);
+	optional_ptr<CatalogSet> FindCatalogSet(CatalogType type);
 	void Verify(Catalog &catalog);
 
 private:

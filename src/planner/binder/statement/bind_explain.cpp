@@ -42,7 +42,13 @@ BoundStatement Binder::Bind(ExplainStatement &stmt) {
 	}
 
 	// bind the underlying statement
-	return BindExplain(stmt, Bind(*stmt.stmt));
+	auto plan = Bind(*stmt.stmt);
+	if (stmt.explain_type == ExplainType::EXPLAIN_SQL && !stmt.allow_unsupported_sql &&
+	    global_binder_state->inlines_definer_body) {
+		throw NotImplementedException({{"sql_export_unsupported", "true"}},
+		                              "EXPLAIN (SQL) cannot render this query: it calls a SECURITY DEFINER function");
+	}
+	return BindExplain(stmt, std::move(plan));
 }
 
 BoundStatement Binder::BindExplain(const ExplainStatement &stmt, BoundStatement plan,

@@ -5,7 +5,9 @@
 
 #include "duckdb/common/bind_helpers.hpp"
 
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/execution/execution_context.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/thread_context.hpp"
@@ -52,6 +54,20 @@ public:
 	//! Whether what the first scan of the current batch counted has been collected
 	bool batch_metrics_collected = true;
 };
+
+OpenFileInfo TableFunctionFileBindInput::GetFile(ClientContext &context, const TableFunctionBindInput &input) {
+	auto &file = input.inputs[0];
+	auto type = file.type().id();
+	if (type != LogicalTypeId::VARCHAR && type != LogicalTypeId::STRUCT && type != LogicalTypeId::VARIANT) {
+		throw BinderException("%s reads a single file - given as a VARCHAR path or as a file struct, not as %s",
+		                      input.table_function.GetName(), file.type().ToString());
+	}
+	auto result = OpenFileInfo::FromValue(file, input.table_function.GetName());
+	if (!input.multi_file_input) {
+		context.CheckFileAccess(result.path, RoleCapability::ReadServerFiles);
+	}
+	return result;
+}
 
 //===--------------------------------------------------------------------===//
 // Reader

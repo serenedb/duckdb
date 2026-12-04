@@ -7,7 +7,7 @@ namespace duckdb {
 
 void DuckDBApproxDatabaseCountFun::RegisterFunction(BuiltinFunctions &set) {
 	auto approx_count_fun = SimpleTableFunction::Create(
-	    "duckdb_approx_database_count", {{"approx_count", LogicalType::UBIGINT}},
+	    set.SystemObjectName("approx_database_count").GetIdentifierName(), {{"approx_count", LogicalType::UBIGINT}},
 	    [](ClientContext &context, RowAppender &rows) {
 		    rows.Append(Value::UBIGINT(DatabaseManager::Get(context).ApproxDatabaseCount()));
 	    });

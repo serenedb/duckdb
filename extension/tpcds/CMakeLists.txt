@@ -2,11 +2,11 @@ cmake_minimum_required(VERSION 3.5...3.29)
 
 project(TpcdsExtension)
 
-# The tpcds extension is written against DuckDB's stable C++ API only
-# (tools/cpp/duckdb_cpp.hpp): it includes nothing of the engine. It is built
-# twice from the same sources: tpcds_extension, a static archive linked into the
-# DuckDB binaries, and the loadable tpcds.duckdb_extension, which routes every
-# engine call through the extension vtable.
+# The tpcds extension is written against DuckDB's stable C++ API
+# (tools/cpp/duckdb_cpp.hpp). It is built twice from the same sources:
+# tpcds_extension, a static archive linked into the DuckDB binaries, and the
+# loadable tpcds.duckdb_extension, which routes every engine call through the
+# extension vtable.
 
 # Before any subdirectory or target, which would otherwise inherit the
 # directory-wide version definition; the version comes from the describe

@@ -9,8 +9,10 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/string.hpp"
 #include "duckdb/common/table_index.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector.hpp"
@@ -74,6 +76,11 @@ class CatalogEntry;
 class ClientContext;
 enum class FunctionStability : uint8_t;
 
+struct FileGrant {
+	string path;
+	RoleCapability capability = RoleCapability::None;
+};
+
 //! A struct containing various properties of a SQL statement
 struct StatementProperties {
 	StatementProperties()
@@ -107,9 +114,9 @@ struct StatementProperties {
 	};
 
 	//! The set of databases this statement will read from
-	identifier_map_t<CatalogIdentity> read_databases;
+	identifier_map_t<CatalogIdentity> read_databases {0, IdentifierHashFunction(true), IdentifierEquality(true)};
 	//! The set of databases this statement will modify
-	identifier_map_t<ModificationInfo> modified_databases;
+	identifier_map_t<ModificationInfo> modified_databases {0, IdentifierHashFunction(true), IdentifierEquality(true)};
 	vector<DataRead> data_reads;
 	bool point_reads_only = false;
 	bool layout_dependent = false;
@@ -128,6 +135,9 @@ struct StatementProperties {
 	FunctionStability function_stability {};
 	bool executes_prepared_statement = false;
 	idx_t binding_generation = 0;
+	vector<FileGrant> file_grants;
+	vector<string> storage_locations;
+	bool hide_secrets = false;
 
 	bool IsReadOnly() const {
 		return modified_databases.empty();

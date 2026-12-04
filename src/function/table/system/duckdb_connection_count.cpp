@@ -9,7 +9,8 @@ namespace duckdb {
 
 void DuckDBConnectionCountFun::RegisterFunction(BuiltinFunctions &set) {
 	auto connection_count_fun = SimpleTableFunction::Create(
-	    "duckdb_connection_count", {{"count", LogicalType::UBIGINT}}, [](ClientContext &context, RowAppender &rows) {
+	    set.SystemObjectName("connection_count").GetIdentifierName(), {{"count", LogicalType::UBIGINT}},
+	    [](ClientContext &context, RowAppender &rows) {
 		    rows.Append(Value::UBIGINT(context.db->GetConnectionManager().GetConnectionCount()));
 	    });
 	// reads the live connection registry

@@ -18,6 +18,7 @@ namespace duckdb {
 struct DBConfig;
 struct ConfigurationOption;
 struct ExtensionOption;
+struct RoleAccess;
 
 //! PhysicalSet represents a SET operation (e.g. SET a = 42)
 class PhysicalSet : public PhysicalOperator {
@@ -47,10 +48,13 @@ public:
 	static void SetExtensionVariable(ClientContext &context, const Identifier &name, ExtensionOption &extension_option,
 	                                 SetScope scope, const Value &value);
 
-	static void SetVariable(ClientContext &context, const Identifier &name, SetScope scope, const Value &value);
+	static void SetVariable(ClientContext &context, const Identifier &name, SetScope scope, const Value &value,
+	                        bool check_access = true, optional_ptr<const RoleAccess> role = nullptr);
+	static void WarnOutsideTransaction(ClientContext &context, SetScope scope, const char *statement);
 	static void SetCustomVariable(ClientContext &context, const Identifier &name, SetScope scope, const Value &value);
 	static void SetGenericVariable(ClientContext &context, idx_t setting_index, SetScope scope, Value target_value);
 	static void Rebind(ClientContext &context, SetScope scope);
+	static Value SessionValue(ClientContext &context, const Identifier &name, optional_idx setting_index);
 	static SetScope GetSettingScope(const ConfigurationOption &option, SetScope variable_scope);
 
 public:

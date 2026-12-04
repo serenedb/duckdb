@@ -32,10 +32,19 @@ enum class AlterType : uint8_t {
 	ALTER_DATABASE = 9,
 	ALTER_SCHEMA = 10,
 	ALTER_MACRO = 11,
-	ALTER_INDEX = 202
+	ALTER_PERMISSIONS = 200,
+	ALTER_ROLE = 201,
+	ALTER_INDEX = 202,
+	REPLACE_DEFINITION = 203,
+	ALTER_JOB = 204,
+	SET_SCHEMA = 205,
+	ALTER_TABLESPACE = 206,
+	ALTER_OWNED = 207,
+	ALTER_SUBSCRIPTION = 208,
+	ALTER_DATABASE_SETTINGS = 209
 };
 
-enum class AlterBindMode { BIND_ON_ALTER, SKIP_BINDING };
+enum class AlterBindMode { BIND_ON_ALTER, SKIP_BINDING, BIND_ON_CREATE };
 
 struct AlterEntryData {
 	AlterEntryData() {
@@ -62,9 +71,9 @@ public:
 
 	AlterType type;
 	//! if exists
-	OnEntryNotFound if_not_found;
+	OnEntryNotFound if_not_found = OnEntryNotFound::THROW_EXCEPTION;
 	//! Allow altering internal entries
-	bool allow_internal;
+	bool allow_internal = false;
 	idx_t oid = 0;
 	//! Determine whether to skip Bind
 	AlterBindMode bind_mode = AlterBindMode::BIND_ON_ALTER;
@@ -100,6 +109,9 @@ public:
 		return Identifier();
 	};
 	virtual optional_ptr<const Identifier> GetNewName() const {
+		return nullptr;
+	}
+	virtual optional_ptr<const Identifier> GetNewSchema() const {
 		return nullptr;
 	}
 	//! Types the binder resolves against the altered entry's catalog and schema

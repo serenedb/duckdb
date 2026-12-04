@@ -118,7 +118,7 @@ static bool SameNamedParameters(const named_argument_map_t &a, const named_argum
 //! read_csv, ...) called with the same arguments. What a call without arguments reads is known to its bind data alone.
 //! HashRelation must stay consistent with changes to this comparison.
 static bool IsSameRelation(const LogicalGet &a, const LogicalGet &b) {
-	if (a.function != b.function || !SameValues(a.parameters, b.parameters) ||
+	if (a.function != b.function || !a.BoundAlike(b) || !SameValues(a.parameters, b.parameters) ||
 	    !SameNamedParameters(a.named_parameters, b.named_parameters)) {
 		return false;
 	}

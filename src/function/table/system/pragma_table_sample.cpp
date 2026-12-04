@@ -38,10 +38,11 @@ static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, Ta
 	if (!QualifiedName::TryParse(input.inputs[0].GetValue<string>(), qname, error)) {
 		throw ParserException(error);
 	}
-	CatalogEntryRetriever retriever(context);
+	CatalogEntryRetriever own_retriever(context, Role(context, input.BoundRole()));
+	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
 	qname = Binder::BindTableName(retriever, qname);
 
-	auto &entry = Catalog::GetEntry<TableCatalogEntry>(context, qname);
+	auto &entry = retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, qname);
 	if (entry.type != CatalogType::TABLE_ENTRY) {
 		throw NotImplementedException("Invalid Catalog type passed to table_sample()");
 	}
@@ -56,7 +57,6 @@ static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, Ta
 		names.push_back(col.GetName());
 	}
 
-	Binder::RegisterEntryRead(input.binder, context, entry);
 	return make_uniq<DuckDBTableSampleFunctionData>(entry);
 }
 
@@ -93,11 +93,12 @@ static void DuckDBTableSampleFunction(ClientContext &context, TableFunctionInput
 }
 
 void DuckDBTableSample::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction table_sample_fun("duckdb_table_sample",
+	TableFunction table_sample_fun(set.SystemObjectName("table_sample"),
 	                               FunctionSignature().AddPositionalOnly("table_name", LogicalType::VARCHAR),
 	                               DuckDBTableSampleFunction, DuckDBTableSampleBind, DuckDBTableSampleInit);
 	// returns a random sample per execution
 	table_sample_fun.stability = FunctionStability::VOLATILE;
+	table_sample_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(table_sample_fun));
 }
 

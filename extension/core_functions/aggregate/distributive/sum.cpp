@@ -433,8 +433,7 @@ struct DecimalSumOperation : public OP {
 pair<BoundAggregateFunction, unique_ptr<FunctionData>> BindLogicalSum(FunctionBinder &binder,
                                                                       vector<unique_ptr<Expression>> &arguments) {
 	auto &context = binder.context;
-	auto &entry = Catalog::GetEntry<AggregateFunctionCatalogEntry>(
-	    context, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), Identifier("sum")));
+	auto &entry = Catalog::GetBuiltinEntry<AggregateFunctionCatalogEntry>(context, Identifier("sum"));
 	vector<pair<Identifier, unique_ptr<Expression>>> keyword_args;
 	auto selection = FunctionBinder::SelectFunction(context, entry.functions, {arguments, keyword_args}, false,
 	                                                binder.FixedDecimalWidthLimit());

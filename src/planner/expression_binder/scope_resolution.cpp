@@ -217,8 +217,7 @@ void ExpressionBinder::CollectResolvableColumns(ParsedExpression &expr, vector<i
 		if (!col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
 			return;
 		}
-		if (col_ref.IsQualified() &&
-		    col_ref.ColumnNames()[col_ref.ColumnNames().size() - 2].StartsWith(DummyBinding::VALUES_NAME)) {
+		if (col_ref.IsQualified() && col_ref.IsMacroArgument()) {
 			return;
 		}
 		if (col_ref.MacroParameter().IsValid()) {

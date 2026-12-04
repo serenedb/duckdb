@@ -47,7 +47,7 @@ StorageVersion IndexKeyStorageVersion(AttachedDatabase &db, optional_ptr<const I
 		if (entry == storage_info->options.end()) {
 			return StorageVersion::INVALID;
 		}
-		return static_cast<StorageVersion>(entry->second.GetValue<uint64_t>());
+		return StorageVersionFromDisk(entry->second.GetValue<uint64_t>());
 	}
 	return db.GetStorageManager().GetStorageVersion();
 }
@@ -440,7 +440,7 @@ unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key, b
 }
 
 unique_ptr<Expression> IndexBinder::BindKey(unique_ptr<ParsedExpression> &key) {
-	IndexKeyBinding binding {StorageVersion::LATEST, false, string()};
+	IndexKeyBinding binding {StorageVersion::SDB_LATEST, false, string()};
 	IndexKeyBindingScope scope(keys, binding);
 	KeyDecimalWidthScope key_width(binder, binding.version);
 	ErrorData error;
@@ -606,7 +606,7 @@ unique_ptr<LogicalOperator> IndexBinder::BindCreateIndex(ClientContext &context,
 	// they are bound in (e.g. now(), getvariable()) - such functions are folded to constants while binding, and
 	// decimals are bound within the width of the storage version instead of the max_decimal_width setting.
 	auto &db = table_entry.ParentCatalog().GetAttached();
-	const auto key_version = db.HasStorageManager() ? IndexKeyStorageVersion(db, nullptr) : StorageVersion::LATEST;
+	const auto key_version = db.HasStorageManager() ? IndexKeyStorageVersion(db, nullptr) : StorageVersion::SDB_LATEST;
 	IndexKeyBinding binding {key_version, false, string()};
 	if (db.HasStorageManager()) {
 		// the key expressions are stored with the index

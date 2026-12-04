@@ -17,7 +17,7 @@ SchemaCatalogEntry &StandardEntry::ParentSchema(CatalogTransaction transaction) 
 		return visible->Cast<SchemaCatalogEntry>();
 	}
 	auto path = schema_info->Path();
-	auto schema = catalog.GetSchema(transaction, path, OnEntryNotFound::RETURN_NULL);
+	auto schema = catalog.GetSchema(NoCheck, transaction, path, OnEntryNotFound::RETURN_NULL);
 	if (schema && schema->GetSchemaInfo() == schema_info) {
 		return *schema;
 	}
@@ -34,7 +34,7 @@ SchemaCatalogEntry &StandardEntry::ParentSchema(CatalogTransaction transaction) 
 	if (found) {
 		return *found;
 	}
-	return *catalog.GetSchema(transaction, path, OnEntryNotFound::THROW_EXCEPTION);
+	return *catalog.GetSchema(NoCheck, transaction, path, OnEntryNotFound::THROW_EXCEPTION);
 }
 
 Identifier StandardEntry::ParentSchemaName(CatalogTransaction transaction) const {
@@ -50,7 +50,7 @@ QualifiedName StandardEntry::GetQualifiedName(const Identifier &entry_name) cons
 }
 
 unique_ptr<CatalogEntry> StandardEntry::CopyToSchema(ClientContext &context, const Identifier &schema) const {
-	auto &target = catalog.GetSchema(context, schema);
+	auto &target = catalog.GetSchema(NoCheck, context, schema);
 	auto result = Copy(context);
 	auto &moved = result->Cast<StandardEntry>();
 	moved.schema_info = target.GetSchemaInfo();

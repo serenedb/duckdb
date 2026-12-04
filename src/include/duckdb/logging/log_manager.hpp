@@ -41,12 +41,12 @@ public:
 	void Initialize();
 
 	DUCKDB_API static LogManager &Get(ClientContext &context);
-	unique_ptr<Logger> CreateLogger(const LoggingContext &context, bool thread_safe = true,
+	shared_ptr<Logger> CreateLogger(const LoggingContext &context, bool thread_safe = true,
 	                                bool mutable_settings = false);
 	//! Creates a logger from the snapshot without locking, unless the config changed since the snapshot was taken
-	unique_ptr<Logger> CreateLogger(const LoggingContext &context, const LogConfigSnapshot &snapshot);
+	shared_ptr<Logger> CreateLogger(const LoggingContext &context, const LogConfigSnapshot &snapshot);
 	//! Refreshes the snapshot if the config changed since it was taken, and creates a logger from it
-	unique_ptr<Logger> CreateLogger(const LoggingContext &context, LogConfigSnapshot &snapshot);
+	shared_ptr<Logger> CreateLogger(const LoggingContext &context, LogConfigSnapshot &snapshot);
 
 	RegisteredLoggingContext RegisterLoggingContext(const LoggingContext &context);
 
@@ -95,7 +95,7 @@ protected:
 	RegisteredLoggingContext RegisterLoggingContextInternal(const LoggingContext &context);
 
 	// This is to be called by the Loggers only, it does not verify log_level and log_type
-	void WriteLogEntry(timestamp_t, const char *log_type, LogLevel log_level, const char *log_message,
+	void WriteLogEntry(timestamp_t, std::string_view log_type, LogLevel log_level, std::string_view log_message,
 	                   const RegisteredLoggingContext &context);
 	// This allows efficiently pushing a cached set of log entries into the log manager
 	void FlushCachedLogEntries(DataChunk &chunk, const RegisteredLoggingContext &context);
@@ -107,8 +107,9 @@ protected:
 
 	//! The only way to change the config: publishes it to the global logger and to newly created loggers
 	void SetConfigInternal(LogConfig new_config) DUCKDB_REQUIRES(lock);
-	unique_ptr<Logger> CreateLoggerInternal(const LoggingContext &context,
+	shared_ptr<Logger> CreateLoggerInternal(const LoggingContext &context,
 	                                        const shared_ptr<const LogConfig> &logger_config);
+	shared_ptr<Logger> SharedNopLogger();
 
 protected:
 	annotated_mutex lock;
@@ -116,8 +117,12 @@ protected:
 	shared_ptr<const LogConfig> config DUCKDB_GUARDED_BY(lock);
 	//! Incremented whenever config is replaced, invalidating the snapshots of it
 	PaddedAtomic<idx_t> config_version {0};
+	// Set when an entry is buffered, cleared by Flush -- lets the per-query Flush skip the
+	// lock + sink flush when nothing was logged since the last flush.
+	atomic<bool> has_buffered_entries = false;
 
 	shared_ptr<Logger> global_logger;
+	NopLogger nop_logger;
 	shared_ptr<LogSink> log_sink DUCKDB_GUARDED_BY(lock);
 	DatabaseInstance &db_instance;
 

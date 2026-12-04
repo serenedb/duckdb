@@ -88,6 +88,12 @@
         "deserialize_skip_assign": true
       },
       {
+        "id": 16484,
+        "name": "permissions",
+        "type": "CreatePermissions",
+        "default": "CreatePermissions()"
+      },
+      {
         "id": 16485,
         "name": "oid",
         "type": "idx_t",
@@ -176,7 +182,7 @@
         "property": "index_type"
       },
       {
-        "id": 210,
+        "id": 16584,
         "name": "where_clause",
         "type": "ParsedExpression*"
       },
@@ -338,6 +344,11 @@
         "version": "v2.0.0"
       },
       {
+        "id": 16584,
+        "name": "security_invoker",
+        "type": "bool"
+      },
+      {
         "id": 16585,
         "name": "rule_oid",
         "type": "idx_t",
@@ -349,6 +360,19 @@
         "name": "row_type_oid",
         "type": "idx_t",
         "default": 0,
+        "version": "sdb_v1"
+      },
+      {
+        "id": 16587,
+        "name": "column_acls",
+        "type": "vector<ColumnAcl>",
+        "default": "vector<ColumnAcl>()"
+      },
+      {
+        "id": 16589,
+        "name": "immutable_indexes",
+        "type": "bool",
+        "default": "false",
         "version": "sdb_v1"
       }
     ],
@@ -423,7 +447,7 @@
         "id": 16584,
         "name": "is_procedure",
         "type": "bool",
-        "version": "serenedb_v1"
+        "version": "sdb_v1"
       }
     ],
     "constructor": [
@@ -590,6 +614,57 @@
     }
   },
   {
+    "class": "CreateRoleInfo",
+    "base": "CreateInfo",
+    "enum": "ROLE_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_role_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "options",
+        "type": "RoleOption"
+      },
+      {
+        "id": 202,
+        "name": "conn_limit",
+        "type": "int32_t"
+      },
+      {
+        "id": 203,
+        "name": "valid_until",
+        "type": "int64_t"
+      },
+      {
+        "id": 204,
+        "name": "password",
+        "type": "string"
+      },
+      {
+        "id": 205,
+        "name": "member_of",
+        "type": "vector<Membership>"
+      },
+      {
+        "id": 206,
+        "name": "config",
+        "type": "vector<string>"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
+      ]
+    }
+  },
+  {
     "class": "CreateDatabaseInfo",
     "base": "CreateInfo",
     "enum": "DATABASE_ENTRY",
@@ -607,6 +682,23 @@
         "id": 201,
         "name": "options",
         "type": "case_insensitive_map_t<Value>"
+      },
+      {
+        "id": 202,
+        "name": "settings",
+        "type": "vector<DatabaseSetting>"
+      },
+      {
+        "id": 203,
+        "name": "connection_limit",
+        "type": "int32_t",
+        "default": "-1"
+      },
+      {
+        "id": 204,
+        "name": "allow_connections",
+        "type": "bool",
+        "default": "true"
       }
     ],
     "methods": {
@@ -827,6 +919,27 @@
     }
   },
   {
+    "class": "CreateForeignDataWrapperInfo",
+    "base": "CreateInfo",
+    "enum": "FOREIGN_DATA_WRAPPER_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_foreign_data_wrapper_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
+      ]
+    }
+  },
+  {
     "class": "CreateTokenizerInfo",
     "base": "CreateInfo",
     "enum": "TOKENIZER_ENTRY",
@@ -896,5 +1009,45 @@
       }
     ],
     "pointer_type": "none"
+  },
+  {
+    "class": "CreateJobInfo",
+    "base": "CreateInfo",
+    "enum": "JOB_ENTRY",
+    "includes": [
+      "duckdb/parser/parsed_data/create_job_info.hpp"
+    ],
+    "members": [
+      {
+        "id": 200,
+        "name": "name",
+        "serialize_property": "qualified_name.Name()",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "schedule",
+        "type": "JobSchedule"
+      },
+      {
+        "id": 202,
+        "name": "suspended",
+        "type": "bool"
+      },
+      {
+        "id": 203,
+        "name": "body",
+        "type": "string",
+        "serialize_property": "BodyToString(body)"
+      }
+    ],
+    "methods": {
+      "SetName": [
+        "name"
+      ],
+      "SetBody": [
+        "body"
+      ]
+    }
   }
 ]

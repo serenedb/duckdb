@@ -58,7 +58,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types, case_sensitive);
 
 	// Create temporary binder to bind expressions
-	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
+	auto aggregate_binder = CreateUncorrelatedBinder();
 	FunctionBinder function_binder(*aggregate_binder);
 	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types,
 	                                                 case_sensitive);
@@ -114,7 +114,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			BindSchemaOrCatalog(function_name);
 			EntryLookupInfo function_lookup(CatalogType::AGGREGATE_FUNCTION_ENTRY, BindTableName(function_name),
 			                                error_context);
-			auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+			auto entry = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::RETURN_NULL);
 
 			if (!entry || entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 				throw BinderException(

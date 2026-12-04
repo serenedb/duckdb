@@ -74,6 +74,7 @@ public:
 	bool has_pushed_projection = false;
 	//! The effective AT clause the table was looked up with, retained for SQL reconstruction
 	unique_ptr<BoundAtClause> at_clause;
+	optional_idx bound_role;
 	//! Contains a reference to dynamically generated table filters (through e.g. a join up in the tree)
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	//! Information for WITH ORDINALITY
@@ -94,6 +95,7 @@ private:
 public:
 	//! Returns the underlying table that is being scanned, or nullptr if there is none
 	optional_ptr<TableCatalogEntry> GetTable() const;
+	bool BoundAlike(const LogicalGet &other) const;
 	//! Returns any column to query - preferably the cheapest column
 	//! This is used when we are running e.g. a COUNT(*) and don't care about the contents of any columns in the table
 	column_t GetAnyColumn() const;

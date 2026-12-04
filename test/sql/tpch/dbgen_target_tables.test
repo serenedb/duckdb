@@ -185,3 +185,57 @@ query I
 SELECT count(*) FROM hidden_db.a.b.region
 ----
 0
+
+# a search path entry whose schema is gone is skipped
+statement ok
+ATTACH ':memory:' AS dbgen_path
+
+statement ok
+USE dbgen_path
+
+statement ok
+CREATE SCHEMA gone
+
+statement ok
+CREATE SCHEMA kept
+
+statement ok
+SET search_path = gone, kept
+
+statement ok
+DROP SCHEMA gone
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM dbgen_path.kept.region
+----
+0
+
+# also before a schema whose name has a dot
+statement ok
+CREATE SCHEMA gone
+
+statement ok
+CREATE SCHEMA a
+
+statement ok
+CREATE SCHEMA a.b
+
+statement ok
+CREATE SCHEMA "a.b"
+
+statement ok
+SET search_path = gone, "a.b"
+
+statement ok
+DROP SCHEMA gone
+
+statement ok
+CALL dbgen(sf=0)
+
+query I
+SELECT count(*) FROM dbgen_path."a.b".region
+----
+0

@@ -107,35 +107,40 @@
         "description": "List of directories, and directory prefixes, that are ALWAYS allowed to be queried, even when enable_external_access is false.",
         "type": "VARCHAR[]",
         "scope": "global",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "superuser_read": true
     },
     {
         "name": "allowed_paths",
         "description": "List of files that are ALWAYS allowed to be queried, even when enable_external_access is false.",
         "type": "VARCHAR[]",
         "scope": "global",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "superuser_read": true
     },
     {
         "name": "approximate_join_order_threshold",
         "description": "The minimum number of tables in a join to determine the optimal join order approximately instead of exactly.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "12"
+        "default_value": "12",
+        "context": "user"
     },
     {
         "name": "arrow_large_buffer_size",
         "description": "Whether Arrow buffers for strings, blobs, UUIDs and bits should be exported using large buffers.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "arrow_lossless_conversion",
-        "description": "Whenever a DuckDB type does not have a clear native or canonical extension match in Arrow, export the types with a duckdb.type_name extension name.",
+        "description": "Whenever a type does not have a clear native or canonical extension match in Arrow, export the types with a duckdb.type_name extension name.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "arrow_output_list_view",
@@ -143,21 +148,24 @@
         "type": "BOOLEAN",
         "internal_setting": "arrow_use_list_view",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "arrow_output_version",
         "description": "The Arrow format version (1.0 to 1.5) that the export to the Arrow format targets. It determines which Arrow types can be produced: 1.1 adds decimal256 (DECIMAL wider than 38 digits and UHUGEINT), 1.4 adds the view types (BLOB as BinaryView, and Utf8View / ListView when enabled), 1.5 adds 32-bit and 64-bit decimals.",
         "type": "ENUM<ArrowFormatVersion>",
         "default_scope": "global",
-        "default_value": "1.1"
+        "default_value": "1.1",
+        "context": "user"
     },
     {
         "name": "asof_loop_join_threshold",
         "description": "The maximum number of rows we need on the left side of an ASOF join to use a nested loop join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "64"
+        "default_value": "64",
+        "context": "user"
     },
     {
         "name": "async_threads",
@@ -210,7 +218,8 @@
         "description": "The maximum number of schemas in the catalog that the system will scan to generate the \"did you mean...\" error message.",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": "100"
+        "default_value": "100",
+        "context": "user"
     },
     {
         "name": "checkpoint_on_detach",
@@ -248,7 +257,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "current_transaction_invalidation_policy",
@@ -271,7 +281,7 @@
     },
     {
         "name": "custom_user_agent",
-        "description": "HTTP request metadata that can be set by callers/wrappers to tag their own traffic when DuckDB makes a request.",
+        "description": "HTTP request metadata that can be set by callers/wrappers to tag their own traffic in the requests the database makes.",
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
@@ -667,7 +677,8 @@
         "on_callbacks": [
             "set"
         ],
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "default_null_order",
@@ -681,7 +692,8 @@
         "aliases": [
             "null_order"
         ],
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "default_order",
@@ -692,7 +704,8 @@
         "custom_implementation": [
             "set"
         ],
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "default_secret_storage",
@@ -706,7 +719,8 @@
         "description": "When to invalidate transactions when errors occur. SYNTACTIC_ERRORS_DO_NOT_INVALIDATE means that parser and binder exceptions do not invalidate. ALL_ERRORS_INVALIDATE_TRANSACTION means all errors invalidate a transaction.",
         "type": "ENUM<TransactionInvalidationPolicy>",
         "default_scope": "global",
-        "default_value": "ALL_ERRORS_INVALIDATE_TRANSACTION"
+        "default_value": "ALL_ERRORS_INVALIDATE_TRANSACTION",
+        "context": "user"
     },
     {
         "name": "default_transaction_isolation",
@@ -716,14 +730,16 @@
         "default_value": "repeatable read",
         "custom_implementation": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "default_transaction_read_only",
         "description": "Sets the default read-only status of new transactions.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "delim_join_as_cte",
@@ -731,7 +747,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "context": "user"
     },
     {
         "name": "dialect_compatibility_mode",
@@ -739,11 +756,12 @@
         "type": "ENUM<DialectCompatibilityMode>",
         "default_scope": "local",
         "default_value": "NONE",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "disable_database_invalidation",
-        "description": "Disables invalidating the database instance when encountering a fatal error. Should be used with great care, as DuckDB cannot guarantee correct behavior after a fatal error.",
+        "description": "Disables invalidating the database instance when encountering a fatal error. Should be used with great care, as correct behavior cannot be guaranteed after a fatal error.",
         "type": "BOOLEAN",
         "scope": "global",
         "default_value": "false",
@@ -757,7 +775,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "disabled_compression_methods",
@@ -798,7 +817,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "duckdb_api",
@@ -816,7 +836,8 @@
         "description": "The maximum amount of OR filters that are generated dynamically from a hash join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "50"
+        "default_value": "50",
+        "context": "user"
     },
     {
         "name": "enable_block_allocator",
@@ -888,14 +909,16 @@
         "description": "Whether the query optimizer is enabled.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "true"
+        "default_value": "true",
+        "context": "user"
     },
     {
         "name": "enable_profiling",
         "description": "Enables profiling and sets the output format, which can be JSON, QUERY_TREE, or QUERY_TREE_OPTIMIZER.",
         "type": "VARCHAR",
         "scope": "local",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "context": "user"
     },
     {
         "name": "enable_progress_bar",
@@ -905,7 +928,8 @@
         "default_value": "false",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "enable_progress_bar_print",
@@ -939,7 +963,8 @@
         "default_scope": "local",
         "default_value": "true",
         "is_deprecated": true,
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "errors_as_json",
@@ -947,7 +972,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "struct": "ErrorsAsJSONSetting"
+        "struct": "ErrorsAsJSONSetting",
+        "context": "user"
     },
     {
         "name": "experimental_metadata_reuse",
@@ -963,7 +989,8 @@
         "type": "ENUM<ExplainOutputType>",
         "default_scope": "local",
         "default_value": "PHYSICAL_ONLY",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "explain_output_format",
@@ -971,7 +998,8 @@
         "type": "ENUM<ExplainFormatShape>",
         "default_scope": "local",
         "default_value": "CLI",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "extension_directories",
@@ -984,7 +1012,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "superuser_read": true
     },
     {
         "name": "extension_directory",
@@ -992,7 +1021,8 @@
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "superuser_read": true
     },
     {
         "name": "extension_repository_directory",
@@ -1002,7 +1032,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "superuser_read": true
     },
     {
         "name": "external_file_cache_local_max_block_size",
@@ -1073,27 +1104,30 @@
     },
     {
         "name": "external_threads",
-        "description": "The number of external threads that work on DuckDB tasks.",
+        "description": "The number of external threads that work on the database's tasks.",
         "type": "UBIGINT",
         "scope": "global",
         "default_value": "1",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "internal"
     },
     {
         "name": "file_search_path",
         "description": "A comma separated list of directories to search for input files.",
         "type": "VARCHAR",
         "default_scope": "local",
-        "default_value": ""
+        "default_value": "",
+        "superuser_read": true
     },
     {
         "name": "filter_reorder",
         "description": "How far filter reordering may move conjuncts that can throw: 'never' does not reorder filters at all; 'safe' reorders only between them; 'fast' may move other conjuncts ahead of them, which can skip an error; 'always' orders by cost alone",
         "type": "ENUM<FilterReorder>",
         "default_scope": "local",
-        "default_value": "fast"
+        "default_value": "fast",
+        "context": "user"
     },
     {
         "name": "force_column_metadata_reuse",
@@ -1136,7 +1170,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "superuser_read": true
     },
     {
         "name": "http_client_pool_capacity",
@@ -1166,7 +1201,8 @@
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
-        "struct": "HTTPProxyPasswordSetting"
+        "struct": "HTTPProxyPasswordSetting",
+        "superuser_read": true
     },
     {
         "name": "http_proxy_username",
@@ -1174,7 +1210,8 @@
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "",
-        "struct": "HTTPProxyUsernameSetting"
+        "struct": "HTTPProxyUsernameSetting",
+        "superuser_read": true
     },
     {
         "name": "http_retry_quota_throttled",
@@ -1182,7 +1219,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "struct": "HTTPRetryQuotaThrottledSetting"
+        "struct": "HTTPRetryQuotaThrottledSetting",
+        "context": "user"
     },
     {
         "name": "http_retry_throttled_wait_ms",
@@ -1190,7 +1228,8 @@
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0",
-        "struct": "HTTPRetryThrottledWaitMsSetting"
+        "struct": "HTTPRetryThrottledWaitMsSetting",
+        "context": "user"
     },
     {
         "name": "ieee_floating_point_ops",
@@ -1198,7 +1237,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "ignore_unknown_crs",
@@ -1206,14 +1246,16 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "immediate_transaction_mode",
         "description": "Whether transactions should be started lazily when needed, or immediately when BEGIN TRANSACTION is called.",
         "type": "BOOLEAN",
         "default_scope": "global",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "implicit_lateral_subqueries",
@@ -1221,14 +1263,16 @@
         "type": "ENUM<ImplicitLateralSubqueries>",
         "default_scope": "local",
         "default_value": "DEFAULT",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "index_scan_max_count",
         "description": "The maximum index scan count sets a threshold for index scans. If fewer than MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an index scan instead of a table scan.",
         "type": "UBIGINT",
         "default_scope": "global",
-        "default_value": 2048
+        "default_value": 2048,
+        "context": "user"
     },
     {
         "name": "index_scan_percentage",
@@ -1238,7 +1282,8 @@
         "default_value": "0.001",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "initial_column_segment_size",
@@ -1255,7 +1300,8 @@
         "description": "Whether or not the / operator defaults to integer division, or to floating point division.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "integer_overflow",
@@ -1263,7 +1309,8 @@
         "type": "ENUM<IntegerOverflowMode>",
         "default_scope": "local",
         "default_value": "ERROR",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "lambda_syntax",
@@ -1272,30 +1319,34 @@
         "default_scope": "local",
         "default_value": "DEFAULT",
         "is_deprecated": true,
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "late_materialization_lookup_max_rows",
         "description": "The maximum amount of rows in the LIMIT/TOP_N/SAMPLE operator for which a scan that can look up rows by their row id is late materialized through a LOOKUP_JOIN. 0 disables the LOOKUP_JOIN: late materialization then joins on the row ids, up to late_materialization_max_rows.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "2048"
+        "default_value": "2048",
+        "context": "user"
     },
     {
         "name": "late_materialization_max_rows",
         "description": "The maximum amount of rows in the LIMIT/SAMPLE operator for which we trigger late materialization.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "50"
+        "default_value": "50",
+        "context": "user"
     },
     {
         "name": "legacy_disable_null_type",
-        "description": "When enabled, prevent the NULL type from leaving the binder. This was the default behavior prior to DuckDB v2.0.",
+        "description": "When enabled, prevent the NULL type from leaving the binder.",
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
         "is_deprecated": true,
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "lock_configuration",
@@ -1312,7 +1363,8 @@
         "default_value": "",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "superuser_read": true
     },
     {
         "name": "logging_level",
@@ -1352,7 +1404,8 @@
         "description": "The maximum number of pattern states MATCH_RECOGNIZE explores for a single match, before it refuses the pattern (0 = no limit). A match is never refused below what matching the pattern without backtracking would take.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "1000000"
+        "default_value": "1000000",
+        "context": "user"
     },
     {
         "name": "max_decimal_width",
@@ -1360,14 +1413,16 @@
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "1000000",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "max_execution_time",
         "description": "The maximum execution time per query in milliseconds (0 = no limit).",
         "type": "BIGINT",
         "default_scope": "local",
-        "default_value": "0"
+        "default_value": "0",
+        "context": "user"
     },
     {
         "name": "max_memory",
@@ -1399,7 +1454,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "max_temp_directory_size",
@@ -1420,14 +1476,16 @@
         "description": "The maximum number of rows on either table to choose a merge join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "1000"
+        "default_value": "1000",
+        "context": "user"
     },
     {
         "name": "nested_loop_join_threshold",
         "description": "The maximum number of rows on either table to choose a nested loop join.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "5"
+        "default_value": "5",
+        "context": "user"
     },
     {
         "name": "old_implicit_casting",
@@ -1436,14 +1494,16 @@
         "default_scope": "global",
         "default_value": "false",
         "is_deprecated": true,
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "operator_memory_limit",
         "description": "The maximum memory available for query intermediates (sorts, hash tables) per connection (e.g. 256MB).",
         "type": "VARCHAR",
         "scope": "local",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "context": "user"
     },
     {
         "name": "order_by_non_integer_literal",
@@ -1451,7 +1511,8 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "ordered_aggregate_threshold",
@@ -1461,21 +1522,24 @@
         "default_value": "262144",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "partitioned_write_flush_threshold",
         "description": "The number of rows threshold after which a thread state is flushed when writing using PARTITION_BY.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "524288"
+        "default_value": "524288",
+        "context": "user"
     },
     {
         "name": "partitioned_write_max_open_files",
         "description": "The maximum amount of files the system can keep open before flushing to disk when writing using PARTITION_BY.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "100"
+        "default_value": "100",
+        "context": "user"
     },
     {
         "name": "perfect_ht_threshold",
@@ -1485,7 +1549,8 @@
         "default_value": "12",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "pin_threads",
@@ -1499,21 +1564,24 @@
         "description": "The threshold determining when a dedicated pivot operator switches from using filtered aggregates to LIST.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "20"
+        "default_value": "20",
+        "context": "user"
     },
     {
         "name": "pivot_limit",
         "description": "The maximum number of pivot columns in a pivot statement.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "100000"
+        "default_value": "100000",
+        "context": "user"
     },
     {
         "name": "prefer_range_joins",
         "description": "Force the use of range joins with mixed predicates.",
         "type": "BOOLEAN",
         "default_scope": "local",
-        "default_value": "false"
+        "default_value": "false",
+        "context": "user"
     },
     {
         "name": "preserve_identifier_case",
@@ -1523,7 +1591,8 @@
         "default_value": "preserve_case",
         "custom_implementation": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "preserve_insertion_order",
@@ -1531,7 +1600,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "true",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "produce_arrow_string_view",
@@ -1539,7 +1609,8 @@
         "type": "BOOLEAN",
         "default_scope": "global",
         "default_value": "false",
-        "is_deprecated": true
+        "is_deprecated": true,
+        "context": "user"
     },
     {
         "name": "profiling_coverage",
@@ -1552,7 +1623,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "profiling_mode",
@@ -1560,7 +1632,8 @@
         "type": "VARCHAR",
         "scope": "local",
         "custom_implementation": true,
-        "is_deprecated": true
+        "is_deprecated": true,
+        "context": "user"
     },
     {
         "name": "profiling_output",
@@ -1576,7 +1649,8 @@
         ],
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "superuser_read": true
     },
     {
         "name": "profiling_renderer_settings",
@@ -1586,7 +1660,8 @@
         "default_value": "{}",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "progress_bar_time",
@@ -1596,7 +1671,8 @@
         "default_value": "2000",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "read_ahead_depth",
@@ -1624,14 +1700,16 @@
         "custom_implementation": [
             "set"
         ],
-        "is_deprecated": true
+        "is_deprecated": true,
+        "context": "user"
     },
     {
         "name": "scalar_aggregate_merge_threshold",
         "description": "The number of rows a table needs for sibling scalar aggregates over it to be computed in one pass. 0 computes them in one pass only over table functions such as read_parquet.",
         "type": "UBIGINT",
         "default_scope": "local",
-        "default_value": "0"
+        "default_value": "0",
+        "context": "user"
     },
     {
         "name": "scalar_subquery_error_on_multiple_rows",
@@ -1639,28 +1717,32 @@
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "true",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "schema",
         "description": "Sets the default search schema. Equivalent to setting search_path to a single value.",
         "type": "VARCHAR",
         "scope": "local",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "context": "user"
     },
     {
         "name": "search_path",
         "description": "Sets the default catalog search path as a comma-separated list of values.",
         "type": "VARCHAR",
         "scope": "local",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "context": "user"
     },
     {
         "name": "secret_directory",
         "description": "Set the directory in which persistent secrets are stored.",
         "type": "VARCHAR",
         "scope": "global",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "superuser_read": true
     },
     {
         "name": "show_behavior",
@@ -1668,7 +1750,8 @@
         "type": "ENUM<ShowBehaviorType>",
         "default_scope": "local",
         "default_value": "AUTO",
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "standard_vector_size",
@@ -1690,7 +1773,7 @@
     },
     {
         "name": "storage_compatibility_version",
-        "description": "Sets the DuckDB version for which data is serialized to the DuckDB file during checkpointing. Can differ from the version of the DuckDB instance.",
+        "description": "Sets the DuckDB version for which data is serialized to the DuckDB file during checkpointing. Can differ from the version of the running database.",
         "type": "VARCHAR",
         "scope": "global",
         "default_value": "latest",
@@ -1711,14 +1794,16 @@
             "set"
         ],
         "is_deprecated": true,
-        "rebind": true
+        "rebind": true,
+        "context": "user"
     },
     {
         "name": "temp_directory",
         "description": "Set the directory to which temporary files are written.",
         "type": "VARCHAR",
         "scope": "global",
-        "custom_implementation": true
+        "custom_implementation": true,
+        "superuser_read": true
     },
     {
         "name": "temp_file_encryption",
@@ -1744,7 +1829,8 @@
         "on_callbacks": [
             "set"
         ],
-        "default_function": true
+        "default_function": true,
+        "context": "user"
     },
     {
         "name": "tracked_metrics",
@@ -1754,7 +1840,8 @@
         "default_value": "['*']",
         "on_callbacks": [
             "set"
-        ]
+        ],
+        "context": "user"
     },
     {
         "name": "transaction_isolation",
@@ -1762,7 +1849,8 @@
         "type": "ENUM<TransactionIsolationLevel>",
         "scope": "local",
         "custom_implementation": true,
-        "no_reset_all": true
+        "no_reset_all": true,
+        "context": "user"
     },
     {
         "name": "trim_free_blocks",

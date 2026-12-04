@@ -172,10 +172,12 @@ static void DuckDBIndexesGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBIndexesFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction indexes("duckdb_indexes", {}, DuckDBIndexesFunction, DuckDBIndexesBind, DuckDBIndexesInit);
+	TableFunction indexes(set.SystemObjectName("indexes"), {}, DuckDBIndexesFunction, DuckDBIndexesBind,
+	                      DuckDBIndexesInit);
 	SystemCatalogScanner::RegisterPushdown(indexes);
 	indexes.get_metrics = DuckDBIndexesGetMetrics;
 	indexes.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	indexes.required_capability = RoleCapability::Superuser;
 	set.AddFunction(indexes);
 }
 

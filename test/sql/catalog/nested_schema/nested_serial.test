@@ -1,0 +1,66 @@
+# name: test/sql/catalog/nested_schema/nested_serial.test
+# description: Sequences of SERIAL columns belong to their table in a nested schema
+# group: [nested_schema]
+
+load {TEST_DIR}/nested_serial.db readwrite v2.0.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+PRAGMA wal_autocheckpoint='1TB'
+
+statement ok
+CREATE SCHEMA s1
+
+statement ok
+CREATE SCHEMA s1.s2
+
+statement ok
+CREATE SCHEMA s2
+
+foreach table kept dropped
+
+statement ok
+CREATE TABLE s2.{table}(i INTEGER)
+
+statement ok
+CREATE TABLE s1.s2.{table}(i INTEGER, a SERIAL)
+
+statement ok
+INSERT INTO s1.s2.{table}(i) VALUES (10), (20)
+
+statement ok
+ALTER TABLE s1.s2.{table} ADD COLUMN b SERIAL
+
+query III
+SELECT * FROM s1.s2.{table} ORDER BY i
+----
+10	1	1
+20	2	2
+
+statement ok
+DROP TABLE s2.{table}
+
+endloop
+
+statement ok
+DROP TABLE s1.s2.dropped
+
+query I
+SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name
+----
+kept_a_seq
+kept_b_seq
+
+restart
+
+statement ok
+INSERT INTO s1.s2.kept(i) VALUES (30)
+
+query III
+SELECT * FROM s1.s2.kept ORDER BY i
+----
+10	1	1
+20	2	2
+30	3	3

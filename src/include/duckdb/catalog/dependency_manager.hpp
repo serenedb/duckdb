@@ -11,8 +11,11 @@
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/catalog/dependency.hpp"
+#include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/catalog/catalog_entry_map.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/stack.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -103,6 +106,8 @@ public:
 	//! Get the order in which a checkpoint writes the entries, the objects with no dependencies are written first
 	void ReorderEntries(catalog_entry_vector_t &entries, VisibilityBound bound);
 
+	static bool CanDepend(Catalog &dependent, Catalog &subject);
+
 private:
 	DuckCatalog &catalog;
 	CatalogSet subjects;
@@ -128,6 +133,7 @@ public:
 	static CatalogEntryInfo GetLookupProperties(const CatalogEntry &entry);
 	static CatalogEntryInfo GetLookupProperties(CatalogTransaction transaction, const CatalogEntry &entry);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const LogicalDependency &dependency);
+	LogicalDependency WithCurrentNames(CatalogTransaction transaction, LogicalDependency dependency);
 	//! The drop error for an entry with dependents, for catalogs that track their own dependents.
 	DUCKDB_API static string FormatDropError(const CatalogEntry &object,
 	                                         const vector<reference<CatalogEntry>> &dependents);
@@ -138,6 +144,7 @@ public:
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_map_t<subdependency_set_t> CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object,
 	                                                               bool cascade);
+	catalog_entry_vector_t DropOrder(CatalogTransaction transaction, const catalog_entry_vector_t &entries);
 
 private:
 	void ReorderEntry(CatalogTransaction transaction, CatalogEntry &entry, catalog_entry_set_t &visited,

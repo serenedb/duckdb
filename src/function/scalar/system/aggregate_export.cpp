@@ -261,9 +261,7 @@ unique_ptr<ExportAggregateBindData> BindExportedAggregate(FunctionBinder &functi
                                                           const vector<LogicalType> &argument_types,
                                                           const map<idx_t, Value> &constant_parameters) {
 	auto &context = function_binder.context;
-	auto &func = Catalog::GetSystemCatalog(context).GetEntry<AggregateFunctionCatalogEntry>(
-	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), Identifier::DefaultSchema(),
-	                           Identifier(function_name)));
+	auto &func = Catalog::GetBuiltinEntry<AggregateFunctionCatalogEntry>(context, Identifier(function_name));
 	if (func.type != CatalogType::AGGREGATE_FUNCTION_ENTRY) {
 		throw BinderException("Could not find aggregate %s", function_name);
 	}
@@ -942,13 +940,12 @@ unique_ptr<ParsedExpression> ExportAggregateFunction::StateToSQL(const LogicalTy
 	} catch (const NotImplementedException &) {
 		return nullptr;
 	}
-	arguments.push_back(
-	    make_uniq<FunctionExpression>(QualifiedName("system", "main", "list_value"), std::move(constant_arguments)));
+	arguments.push_back(FunctionExpression::Builtin("list_value", std::move(constant_arguments)));
 	auto orders = info->properties.find("order_bys");
 	if (orders != info->properties.end()) {
 		arguments.push_back(ConstantExpression::FromValue(orders->second));
 	}
-	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "to_aggregate_state"), std::move(arguments));
+	return FunctionExpression::Builtin("to_aggregate_state", std::move(arguments));
 }
 
 void ExportAggregateFunction::GetSortedStateOrders(const LogicalType &state_type,

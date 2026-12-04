@@ -440,11 +440,13 @@ static void DuckDBColumnsGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBColumnsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction columns("duckdb_columns", {}, DuckDBColumnsFunction, DuckDBColumnsBind, DuckDBColumnsInit);
+	TableFunction columns(set.SystemObjectName("columns"), {}, DuckDBColumnsFunction, DuckDBColumnsBind,
+	                      DuckDBColumnsInit);
 	SystemCatalogScanner::RegisterPushdown(columns);
 	columns.get_metrics = DuckDBColumnsGetMetrics;
 	columns.table_scan_progress = DuckDBColumnsProgress;
 	columns.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	columns.required_capability = RoleCapability::Superuser;
 	set.AddFunction(columns);
 }
 

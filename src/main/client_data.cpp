@@ -19,7 +19,9 @@
 
 namespace duckdb {
 
-ClientData::ClientData(ClientContext &context) : catalog_search_path(make_uniq<CatalogSearchPath>(context)) {
+ClientData::ClientData(ClientContext &context, shared_ptr<AttachedDatabase> shared_temporary_objects)
+    : temporary_objects(std::move(shared_temporary_objects)),
+      catalog_search_path(make_uniq<CatalogSearchPath>(context)) {
 	auto &db = DatabaseInstance::GetDatabase(context);
 
 	default_database = DatabaseManager::Get(db).GetDefaultDatabase();
@@ -27,12 +29,14 @@ ClientData::ClientData(ClientContext &context) : catalog_search_path(make_uniq<C
 		prepared_statements = identifier_map_t<shared_ptr<PreparedStatementEntry>>(0, IdentifierHashFunction(true),
 		                                                                           IdentifierEquality(true));
 	}
-	temporary_objects = make_shared_ptr<AttachedDatabase>(db, AttachedDatabaseType::TEMP_DATABASE);
-	temporary_objects->oid = DatabaseManager::Get(db).NextOid();
 	random_engine = make_uniq<RandomEngine>();
 	sequence_session = make_uniq<SequenceSession>();
 
-	temporary_objects->Initialize();
+	if (!temporary_objects) {
+		temporary_objects = make_shared_ptr<AttachedDatabase>(db, AttachedDatabaseType::TEMP_DATABASE);
+		temporary_objects->oid = DatabaseManager::Get(db).NextOid();
+		temporary_objects->Initialize();
+	}
 }
 
 ClientData::~ClientData() {

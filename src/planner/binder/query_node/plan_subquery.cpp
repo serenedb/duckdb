@@ -104,7 +104,7 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	    (cmp_type == ExpressionType::COMPARE_GREATERTHAN || cmp_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO);
 
 	auto &compare_type = expr.GetChildTargets()[0];
-	auto collated_child = BoundCastExpression::AddCastToType(binder.context, bound_colref->Copy(), compare_type);
+	auto collated_child = BoundCastExpression::AddCastToType(binder, bound_colref->Copy(), compare_type);
 	const auto collated = ExpressionBinder::PushCollation(binder.context, collated_child, compare_type);
 	vector<unique_ptr<Expression>> min_max_children;
 	min_max_children.push_back(collated ? std::move(collated_child) : bound_colref->Copy());
@@ -159,12 +159,12 @@ static unique_ptr<Expression> PlanExtremumRewrite(Binder &binder, BoundSubqueryE
 	    make_uniq<BoundCaseExpression>(std::move(count_star_gt_count_child), null_val->Copy(), std::move(current_else));
 
 	// 3. WHEN X > MIN(Y) THEN TRUE
-	auto x_key = BoundCastExpression::AddCastToType(binder.context, x_expr.Copy(), compare_type);
+	auto x_key = BoundCastExpression::AddCastToType(binder, x_expr.Copy(), compare_type);
 	unique_ptr<Expression> extremum_key = std::move(extremum_ref);
 	if (collated) {
 		ExpressionBinder::PushCollation(binder.context, x_key, compare_type);
 	} else {
-		extremum_key = BoundCastExpression::AddCastToType(binder.context, std::move(extremum_key), compare_type);
+		extremum_key = BoundCastExpression::AddCastToType(binder, std::move(extremum_key), compare_type);
 	}
 	unique_ptr<Expression> x_op_min =
 	    BoundComparisonExpression::Create(cmp_type, std::move(x_key), std::move(extremum_key));
@@ -386,7 +386,7 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 				auto &child_type = expr.GetChildTypes()[i];
 				auto &compare_type = expr.GetChildTargets()[i];
 				auto colref = BoundCastExpression::AddCastToType(
-				    binder.context, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[i]), compare_type);
+				    binder, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[i]), compare_type);
 				struct_children.push_back(std::move(colref));
 			}
 
@@ -410,8 +410,7 @@ static unique_ptr<Expression> PlanUncorrelatedSubquery(Binder &binder, BoundSubq
 				auto &child_type = expr.GetChildTypes()[child_idx];
 				auto &compare_type = expr.GetChildTargets()[child_idx];
 				auto right_expr = BoundCastExpression::AddCastToType(
-				    binder.context, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[child_idx]),
-				    compare_type);
+				    binder, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[child_idx]), compare_type);
 				JoinCondition cond(std::move(expr.GetChildrenMutable()[child_idx]), std::move(right_expr),
 				                   expr.ComparisonType());
 
@@ -587,7 +586,7 @@ static unique_ptr<Expression> PlanCorrelatedSubquery(Binder &binder, BoundSubque
 		auto &child_type = expr.GetChildTypes()[0];
 		auto &compare_type = expr.GetChildTargets()[0];
 		auto right_expr = BoundCastExpression::AddCastToType(
-		    binder.context, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[0]), compare_type);
+		    binder, make_uniq<BoundColumnRefExpression>(child_type, plan_columns[0]), compare_type);
 		const auto collation_type = ExpressionBinder::ComparisonCollationType(expr.ComparisonType());
 		ExpressionBinder::PushCollation(binder.context, left_expr, compare_type, collation_type);
 		ExpressionBinder::PushCollation(binder.context, right_expr, compare_type, collation_type);
@@ -1224,9 +1223,7 @@ unique_ptr<Expression> RecursiveDependentJoinPlanner::VisitReplace(BoundSubquery
 
 static unique_ptr<Expression> BindTryRethrowFunction(Binder &binder, const char *name,
                                                      vector<unique_ptr<Expression>> children) {
-	auto &system_catalog = Catalog::GetSystemCatalog(binder.context);
-	auto &entry = system_catalog.GetEntry<ScalarFunctionCatalogEntry>(
-	    binder.context, QualifiedName(system_catalog.GetName(), DEFAULT_SCHEMA, name));
+	auto &entry = Catalog::GetBuiltinEntry<ScalarFunctionCatalogEntry>(binder.context, Identifier(name));
 	vector<pair<Identifier, unique_ptr<Expression>>> arguments;
 	for (auto &child : children) {
 		arguments.emplace_back(Identifier(), std::move(child));

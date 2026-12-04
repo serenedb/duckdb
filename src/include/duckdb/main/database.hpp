@@ -8,6 +8,9 @@
 
 #pragma once
 
+#include "duckdb/catalog/role_graph.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/capi/extension_api.hpp"
@@ -48,8 +51,10 @@ class MemoryFileSystem;
 class ResultSetManager;
 class DeleteFilter;
 class BaseFileReader;
+struct StatementIdentity;
 
-typedef unique_ptr<DeleteFilter> (*create_file_filter_fun_t)(ClientContext &context, BaseFileReader &reader);
+typedef unique_ptr<DeleteFilter> (*create_file_filter_fun_t)(ClientContext &context, BaseFileReader &reader,
+                                                             optional_ptr<const StatementIdentity> bound_as);
 
 class DatabaseInstance : public enable_shared_from_this<DatabaseInstance> {
 	friend class DuckDB;
@@ -90,7 +95,8 @@ public:
 	                                            ext_init_c_api_v2_fun_t init_fun, optional_ptr<ClientContext> context,
 	                                            bool statically_linked);
 	//! Creates the row filter that the open options of the file of a reader describe, see create_file_filter
-	DUCKDB_API unique_ptr<DeleteFilter> CreateFileFilter(ClientContext &context, BaseFileReader &reader);
+	DUCKDB_API unique_ptr<DeleteFilter> CreateFileFilter(ClientContext &context, BaseFileReader &reader,
+	                                                     optional_ptr<const StatementIdentity> bound_as);
 
 	idx_t NumberOfThreads();
 
@@ -109,6 +115,13 @@ public:
 
 	shared_ptr<AttachedDatabase> CreateAttachedDatabase(ClientContext &context, AttachInfo &info,
 	                                                    AttachOptions &options);
+
+	DUCKDB_API void PublishSecurity(shared_ptr<const SecuritySnapshot> snapshot, idx_t catalog_version);
+	DUCKDB_API bool SecurityCurrent(idx_t catalog_version) const;
+	DUCKDB_API shared_ptr<const SecuritySnapshot> GetSecurity() const;
+	const SecuritySnapshot *CurrentSecurity() const {
+		return current_security.load(std::memory_order_acquire);
+	}
 
 private:
 	//! Initializes the instance and attaches the main database at `path` (in-memory when null).
@@ -150,6 +163,10 @@ private:
 	optional_ptr<MemoryFileSystem> memory_file_system;
 	unique_ptr<ResultSetManager> result_set_manager;
 	unique_ptr<OSUtil> os_util;
+	mutable mutex security_lock;
+	shared_ptr<const SecuritySnapshot> security;
+	idx_t security_version = 0;
+	atomic<const SecuritySnapshot *> current_security {nullptr};
 
 	duckdb_ext_api_v1 (*create_api_v1)();
 	//! Set in Initialize. Loading a V2 C API extension builds the C API function table and opens a connection, both of

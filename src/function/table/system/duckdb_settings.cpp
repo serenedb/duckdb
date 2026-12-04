@@ -3,6 +3,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
@@ -25,6 +26,7 @@ struct DuckDBSettingsBindData : public SimpleBindData {
 	bool deprecated = false;
 	//! Ignore the debug and deprecated filters
 	bool include_all = false;
+	optional_idx bound_role;
 
 	bool Includes(bool is_debug, bool is_deprecated) const {
 		return include_all || (debug == is_debug && deprecated == is_deprecated);
@@ -43,6 +45,7 @@ static unique_ptr<SimpleBindData> DuckDBSettingsBind(ClientContext &context, Tab
 	           {"typed_value", LogicalType::VARIANT()}};
 
 	auto result = make_uniq<DuckDBSettingsBindData>();
+	result->bound_role = input.BoundRole();
 	for (auto name : {"debug", "deprecated", "include_all"}) {
 		auto it = input.named_parameters.find(name);
 		if (it != input.named_parameters.end() && it->second.IsNull()) {
@@ -79,8 +82,9 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 	}
 
 	auto &config = DBConfig::GetConfig(context);
+	const auto &role = Role(context, bind_data.bound_role);
 	auto visible = [&](const string &name) {
-		return !context.setting_visibility || context.setting_visibility(context, name);
+		return Settings::IsVisible(context, role, Identifier(name));
 	};
 	auto options_count = DBConfig::GetOptionCount();
 	for (idx_t i = 0; i < options_count; i++) {
@@ -98,7 +102,7 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 		if (option->get_setting) {
 			value.value = option->get_setting(context);
 		} else {
-			auto lookup_result = context.TryGetCurrentSetting(value.name, value.value);
+			auto lookup_result = context.TryGetCurrentSetting(NoCheck, value.name, value.value);
 			if (lookup_result) {
 				scope = lookup_result.GetScope();
 			} else {
@@ -137,7 +141,7 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 		}
 		Value setting_val;
 		auto scope = SettingScope::GLOBAL;
-		auto lookup_result = context.TryGetCurrentSetting(ext_param.first, setting_val);
+		auto lookup_result = context.TryGetCurrentSetting(NoCheck, ext_param.first, setting_val);
 		if (lookup_result) {
 			scope = lookup_result.GetScope();
 		}
@@ -161,8 +165,8 @@ static void DuckDBSettingsProduce(ClientContext &context, const SimpleBindData &
 }
 
 void DuckDBSettingsFun::RegisterFunction(BuiltinFunctions &set) {
-	auto settings_fun =
-	    SimpleTableFunction::Create("duckdb_settings", {}, {}, DuckDBSettingsBind, DuckDBSettingsProduce);
+	auto settings_fun = SimpleTableFunction::Create(set.SystemObjectName("settings").GetIdentifierName(), {}, {},
+	                                                DuckDBSettingsBind, DuckDBSettingsProduce);
 	settings_fun.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("debug", LogicalType::BOOLEAN)
 		    .Add("deprecated", LogicalType::BOOLEAN)

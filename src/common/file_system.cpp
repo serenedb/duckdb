@@ -2,6 +2,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/path.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/main/database.hpp"
@@ -13,6 +14,12 @@
 
 namespace duckdb {
 
+static constexpr RoleCapability READS_OR_WRITES = RoleCapability::ReadServerFiles | RoleCapability::WriteServerFiles;
+
+static RoleCapability SufficientToOpen(const FileOpenFlags &flags) {
+	return flags.OpenForWriting() ? RoleCapability::WriteServerFiles : RoleCapability::ReadServerFiles;
+}
+
 void FileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) {
 	GetFileSystem().RegisterCompressionFilesystem(std::move(fs));
 }
@@ -22,7 +29,7 @@ unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFl
 }
 
 unique_ptr<FileHandle> FileSystem::OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags_p) {
-	VerifyCanAccessFile(file.path);
+	VerifyCanAccessFile(file.path, SufficientToOpen(flags_p));
 	if (IsDuckDBExtensionName(file.path)) {
 		VerifyCanAccessExtension(file.path, flags_p);
 	}
@@ -61,7 +68,7 @@ unique_ptr<FileHandle> FileSystem::OpenCachedFile(const OpenFileInfo &file, cons
 
 unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
                                                        const MMapOptions &options) {
-	VerifyCanAccessFile(path.path);
+	VerifyCanAccessFile(path.path, SufficientToOpen(flags));
 	if (IsDuckDBExtensionName(path.path)) {
 		VerifyCanAccessExtension(path.path, flags);
 	}
@@ -69,7 +76,7 @@ unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path,
 }
 
 shared_ptr<InputFile> FileSystem::OpenBlockFile(const string &path) {
-	VerifyCanAccessFile(path);
+	VerifyCanAccessFile(path, RoleCapability::ReadServerFiles);
 	return FindFileSystem(path).OpenBlockFile(GetContext(), path);
 }
 
@@ -85,7 +92,7 @@ shared_ptr<InputFile> FileSystem::OpenInputFile(const string &path, MappedFileAc
 }
 
 unique_ptr<FileWriter> FileSystem::OpenFileWriter(const string &path) {
-	VerifyCanAccessFile(path);
+	VerifyCanAccessFile(path, RoleCapability::WriteServerFiles);
 	if (IsDuckDBExtensionName(path)) {
 		VerifyCanAccessExtension(path, FileFlags::FILE_FLAGS_WRITE);
 	}
@@ -96,14 +103,14 @@ unique_ptr<FileWriter> FileSystem::OpenFileWriter(const string &path) {
 void FileSystem::Compact(const vector<string> &paths) {
 	D_ASSERT(!paths.empty());
 	for (auto &path : paths) {
-		VerifyCanAccessFile(path);
+		VerifyCanAccessFile(path, RoleCapability::WriteServerFiles);
 	}
 	FindFileSystem(paths[0]).Compact(GetContext(), paths);
 }
 
 FileExistence FileSystem::TryDirectoryExists(const string &directory, optional_ptr<ErrorData> error) {
 	try {
-		VerifyCanAccessDirectory(directory);
+		VerifyCanAccessDirectory(directory, READS_OR_WRITES);
 		return FindFileSystem(directory).TryDirectoryExists(GetContext(), directory, error);
 	} catch (std::exception &ex) {
 		return BaseFileSystem::ClassifyExistenceFailure(ex, error);
@@ -111,7 +118,7 @@ FileExistence FileSystem::TryDirectoryExists(const string &directory, optional_p
 }
 
 bool FileSystem::DirectoryExists(const string &directory) {
-	VerifyCanAccessDirectory(directory);
+	VerifyCanAccessDirectory(directory, READS_OR_WRITES);
 	return FindFileSystem(directory).DirectoryExists(GetContext(), directory);
 }
 
@@ -125,7 +132,7 @@ bool FileSystem::CreateDirectoryExtended(const string &directory, const CreateDi
 		options.shared = true;
 	}
 	if (options.mode != CreateDirectoryMode::RECURSIVE) {
-		VerifyCanAccessDirectory(directory);
+		VerifyCanAccessDirectory(directory, RoleCapability::WriteServerFiles);
 		return FindFileSystem(directory).CreateDirectoryExtended(GetContext(), directory, options);
 	}
 	// access is checked for every ancestor: walk up to the first existing directory, then create downwards
@@ -157,15 +164,15 @@ void FileSystem::RemoveDirectory(const string &directory) {
 }
 
 bool FileSystem::RemoveDirectoryExtended(const string &directory, const RemoveDirectoryOptions &options) {
-	VerifyCanAccessDirectory(directory);
+	VerifyCanAccessDirectory(directory, RoleCapability::WriteServerFiles);
 	const auto removed = FindFileSystem(directory).RemoveDirectoryExtended(GetContext(), directory, options);
 	DirectoryRemoved(directory);
 	return removed;
 }
 
 void FileSystem::MoveFile(const string &source, const string &target) {
-	VerifyCanAccessFile(source);
-	VerifyCanAccessFile(target);
+	VerifyCanAccessFile(source, RoleCapability::WriteServerFiles);
+	VerifyCanAccessFile(target, RoleCapability::WriteServerFiles);
 	if (IsDuckDBExtensionName(target) && !IsDuckDBExtensionName(source)) {
 		throw PermissionException(
 		    "File '%s' cannot be moved to '%s', files ending with '.duckdb_extension' are reserved for DuckDB "
@@ -179,8 +186,8 @@ void FileSystem::MoveFile(const string &source, const string &target) {
 }
 
 void FileSystem::CopyFile(const string &source, const string &target) {
-	VerifyCanAccessFile(source);
-	VerifyCanAccessFile(target);
+	VerifyCanAccessFile(source, RoleCapability::ReadServerFiles);
+	VerifyCanAccessFile(target, RoleCapability::WriteServerFiles);
 	if (IsDuckDBExtensionName(target)) {
 		VerifyCanAccessExtension(target, FileFlags::FILE_FLAGS_WRITE);
 	}
@@ -190,7 +197,7 @@ void FileSystem::CopyFile(const string &source, const string &target) {
 
 FileExistence FileSystem::TryFileExists(const string &filename, optional_ptr<ErrorData> error) {
 	try {
-		VerifyCanAccessFile(filename);
+		VerifyCanAccessFile(filename, READS_OR_WRITES);
 		return FindFileSystem(filename).TryFileExists(GetContext(), filename, error);
 	} catch (std::exception &ex) {
 		return BaseFileSystem::ClassifyExistenceFailure(ex, error);
@@ -198,12 +205,12 @@ FileExistence FileSystem::TryFileExists(const string &filename, optional_ptr<Err
 }
 
 bool FileSystem::FileExists(const string &filename) {
-	VerifyCanAccessFile(filename);
+	VerifyCanAccessFile(filename, READS_OR_WRITES);
 	return FindFileSystem(filename).FileExists(GetContext(), filename);
 }
 
 optional<FileMetadata> FileSystem::GetStatsIfExists(const OpenFileInfo &file) {
-	VerifyCanAccessFile(file.path);
+	VerifyCanAccessFile(file.path, READS_OR_WRITES);
 	return FindFileSystem(file.path).GetStatsIfExists(GetContext(), file);
 }
 
@@ -212,13 +219,13 @@ bool FileSystem::IsPipe(const string &filename) {
 }
 
 void FileSystem::RemoveFile(const string &filename) {
-	VerifyCanAccessFile(filename);
+	VerifyCanAccessFile(filename, RoleCapability::WriteServerFiles);
 	FindFileSystem(filename).RemoveFile(GetContext(), filename);
 	FileChanged(filename);
 }
 
 bool FileSystem::TryRemoveFile(const string &filename) {
-	VerifyCanAccessFile(filename);
+	VerifyCanAccessFile(filename, RoleCapability::WriteServerFiles);
 	if (!FindFileSystem(filename).TryRemoveFile(GetContext(), filename)) {
 		return false;
 	}
@@ -240,7 +247,7 @@ void FileSystem::RemoveFiles(const vector<string> &filenames) {
 }
 
 void FileSystem::SyncDirectory(const string &directory) {
-	VerifyCanAccessDirectory(directory);
+	VerifyCanAccessDirectory(directory, RoleCapability::WriteServerFiles);
 	FindFileSystem(directory).SyncDirectory(GetContext(), directory);
 }
 
@@ -251,23 +258,23 @@ void FileSystem::SyncFiles(const vector<string> &paths) {
 }
 
 bool FileSystem::ListFiles(const string &directory, const std::function<void(const string &, bool)> &callback) {
-	VerifyCanAccessDirectory(directory);
+	VerifyCanAccessDirectory(directory, RoleCapability::ReadServerFiles);
 	return FindFileSystem(directory).ListFiles(GetContext(), directory, callback);
 }
 
 bool FileSystem::ListFiles(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
                            const ListFilesOptions &options) {
-	VerifyCanAccessDirectory(directory);
+	VerifyCanAccessDirectory(directory, RoleCapability::ReadServerFiles);
 	return FindFileSystem(directory).ListFiles(GetContext(), directory, callback, options);
 }
 
 vector<OpenFileInfo> FileSystem::Glob(const string &path) {
-	VerifyCanAccessFile(path);
+	VerifyCanAccessFile(path, RoleCapability::ReadServerFiles);
 	return FindFileSystem(path).Glob(GetContext(), path);
 }
 
 unique_ptr<MultiFileList> FileSystem::Glob(const string &path, const FileGlobInput &input) {
-	VerifyCanAccessFile(path);
+	VerifyCanAccessFile(path, RoleCapability::ReadServerFiles);
 	return FindFileSystem(path).Glob(GetContext(), path, input);
 }
 
@@ -329,17 +336,20 @@ BaseFileSystem &FileSystem::PathFileSystem(const string &path) const {
 reference_map_t<BaseFileSystem, vector<string>> FileSystem::FilesByFileSystem(const vector<string> &paths) {
 	reference_map_t<BaseFileSystem, vector<string>> files_by_fs;
 	for (const auto &path : paths) {
-		VerifyCanAccessFile(path);
+		VerifyCanAccessFile(path, RoleCapability::WriteServerFiles);
 		files_by_fs[FindFileSystem(path)].push_back(path);
 	}
 	return files_by_fs;
 }
 
-void FileSystem::VerifyCanAccessFileInternal(const string &path, FileType type) {
+void FileSystem::VerifyCanAccessFileInternal(const string &path, FileType type, RoleCapability sufficient) {
 	if (!ChecksAccess()) {
 		return;
 	}
 	auto &context = GetContext();
+	if (auto client = context.TryGetClientContext()) {
+		client->CheckFileAccess(path, sufficient);
+	}
 	auto &config = context.GetDatabase().config;
 	if (!config.CanAccessFile(context, path, type)) {
 		throw PermissionException("Cannot access %s \"%s\" - file system operations are disabled by configuration",
@@ -347,12 +357,12 @@ void FileSystem::VerifyCanAccessFileInternal(const string &path, FileType type) 
 	}
 }
 
-void FileSystem::VerifyCanAccessFile(const string &path) {
-	VerifyCanAccessFileInternal(path, FileType::FILE_TYPE_REGULAR);
+void FileSystem::VerifyCanAccessFile(const string &path, RoleCapability sufficient) {
+	VerifyCanAccessFileInternal(path, FileType::FILE_TYPE_REGULAR, sufficient);
 }
 
-void FileSystem::VerifyCanAccessDirectory(const string &path) {
-	VerifyCanAccessFileInternal(path, FileType::FILE_TYPE_DIR);
+void FileSystem::VerifyCanAccessDirectory(const string &path, RoleCapability sufficient) {
+	VerifyCanAccessFileInternal(path, FileType::FILE_TYPE_DIR, sufficient);
 }
 
 } // namespace duckdb

@@ -42,11 +42,11 @@ CatalogEntry &LogicalCreateIndex::BindTable(ClientContext &context, CreateIndexI
 	// the table lives in the same (possibly nested) schema as the index
 	auto name = info_p.GetQualifiedName().WithName(info_p.table);
 	// Tables first; fall through to views (only some catalogs index those).
-	auto entry = Catalog::GetEntry<TableCatalogEntry>(context, name, OnEntryNotFound::RETURN_NULL);
+	auto entry = Catalog::GetEntry<TableCatalogEntry>(NoCheck, context, name, OnEntryNotFound::RETURN_NULL);
 	if (entry) {
 		return *entry;
 	}
-	return Catalog::GetEntry<ViewCatalogEntry>(context, name);
+	return Catalog::GetEntry<ViewCatalogEntry>(NoCheck, context, name);
 }
 
 } // namespace duckdb

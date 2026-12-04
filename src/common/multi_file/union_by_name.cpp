@@ -1,5 +1,7 @@
 #include "duckdb/common/multi_file/union_by_name.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/common/error_data.hpp"
 
@@ -81,6 +83,9 @@ vector<shared_ptr<BaseUnionData>> UnionByName::UnionCols(ClientContext &context,
                                                          BaseFileReaderOptions &options, MultiFileOptions &file_options,
                                                          MultiFileReader &multi_file_reader,
                                                          MultiFileReaderInterface &interface) {
+	for (auto &file : files) {
+		context.CheckFileAccess(file.path, RoleCapability::ReadServerFiles);
+	}
 	auto union_readers = ReadUnionData(context, files, options, file_options, multi_file_reader, interface);
 
 	// now combine the result schemas

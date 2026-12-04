@@ -67,4 +67,9 @@ void CatalogVersions::Rollback(CatalogEntry &version) {
 	pending.store(nullptr, std::memory_order_release);
 }
 
+void CatalogVersions::Forget(CatalogEntry &version) {
+	auto expected = &version;
+	committed.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+}
+
 } // namespace duckdb

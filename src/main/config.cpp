@@ -22,6 +22,7 @@
 #include "duckdb/common/thread.hpp"
 #endif
 
+#include <absl/strings/str_cat.h>
 #include <cinttypes>
 #include <cstdio>
 
@@ -36,42 +37,44 @@ DebugVerificationMode DBConfigOptions::global_verification_mode = DebugVerificat
 	{                                                                                                                  \
 		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, nullptr, nullptr, nullptr, nullptr,             \
 		    _PARAM::Scope, _PARAM::DefaultValue, nullptr, _PARAM::SettingIndex, _PARAM::IsDebug, _PARAM::IsDeprecated, \
-		    _PARAM::NoResetAll, _PARAM::Rebind, Settings::GetDefaultValue<_PARAM>                                      \
+		    _PARAM::NoResetAll, _PARAM::Rebind, _PARAM::Access, Settings::GetDefaultValue<_PARAM>                      \
 	}
 #define DUCKDB_SETTING_CALLBACK(_PARAM)                                                                                \
 	{                                                                                                                  \
 		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, nullptr, nullptr, nullptr, nullptr,             \
 		    _PARAM::Scope, _PARAM::DefaultValue, _PARAM::OnSet, _PARAM::SettingIndex, _PARAM::IsDebug,                 \
-		    _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind, Settings::GetDefaultValue<_PARAM>                \
+		    _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind, _PARAM::Access,                                  \
+		    Settings::GetDefaultValue<_PARAM>                                                                          \
 	}
 #define DUCKDB_SETTING_DEFAULT_FUNCTION(_PARAM)                                                                        \
 	{                                                                                                                  \
 		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, nullptr, nullptr, nullptr, nullptr,             \
 		    _PARAM::Scope, nullptr, _PARAM::OnSet, _PARAM::SettingIndex, _PARAM::IsDebug, _PARAM::IsDeprecated,        \
-		    _PARAM::NoResetAll, _PARAM::Rebind, nullptr, _PARAM::GetDefaultValue                                       \
+		    _PARAM::NoResetAll, _PARAM::Rebind, _PARAM::Access, nullptr, _PARAM::GetDefaultValue                       \
 	}
 #define DUCKDB_GLOBAL(_PARAM)                                                                                          \
 	{                                                                                                                  \
 		_PARAM::Name, _PARAM::Description, _PARAM::InputType, _PARAM::SetGlobal, nullptr, _PARAM::ResetGlobal,         \
 		    nullptr, _PARAM::GetSetting, SettingScopeTarget::INVALID, nullptr, nullptr, optional_idx(),                \
-		    _PARAM::IsDebug, _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind                                  \
+		    _PARAM::IsDebug, _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind, _PARAM::Access                  \
 	}
 #define DUCKDB_LOCAL(_PARAM)                                                                                           \
 	{                                                                                                                  \
 		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, _PARAM::SetLocal, nullptr, _PARAM::ResetLocal,  \
 		    _PARAM::GetSetting, SettingScopeTarget::INVALID, nullptr, nullptr, optional_idx(), _PARAM::IsDebug,        \
-		    _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind                                                   \
+		    _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind, _PARAM::Access                                   \
 	}
 #define DUCKDB_GLOBAL_LOCAL(_PARAM)                                                                                    \
 	{                                                                                                                  \
 		_PARAM::Name, _PARAM::Description, _PARAM::InputType, _PARAM::SetGlobal, _PARAM::SetLocal,                     \
 		    _PARAM::ResetGlobal, _PARAM::ResetLocal, _PARAM::GetSetting, SettingScopeTarget::INVALID, nullptr,         \
-		    nullptr, optional_idx(), _PARAM::IsDebug, _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind         \
+		    nullptr, optional_idx(), _PARAM::IsDebug, _PARAM::IsDeprecated, _PARAM::NoResetAll, _PARAM::Rebind,        \
+		    _PARAM::Access                                                                                             \
 	}
 #define FINAL_SETTING                                                                                                  \
 	{                                                                                                                  \
 		nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, SettingScopeTarget::INVALID, nullptr,  \
-		    nullptr, optional_idx(), false, false, false                                                               \
+		    nullptr, optional_idx(), false, false, false, false, SettingAccess()                                       \
 	}
 
 #define DUCKDB_SETTING_ALIAS(_ALIAS, _PARAM)                                                                           \
@@ -339,7 +342,7 @@ void SettingCallbackInfo::WarnDeprecated(const string &name) const {
 	}
 	auto message = StringUtil::Format("The '%s' setting is deprecated and will be removed in a future release.", name);
 	if (context) {
-		DUCKDB_LOG_WARNING(*context, message);
+		context.get_mutable()->WarnUser(message);
 	} else if (db) {
 		DUCKDB_LOG_WARNING(*db, message);
 	}
@@ -380,10 +383,19 @@ optional_ptr<const ConfigurationAlias> DBConfig::GetAliasByIndex(idx_t target_in
 }
 
 static optional_ptr<const ConfigurationOption> FindOptionByName(const Identifier &name) {
-	for (idx_t index = 0; internal_options[index].name; index++) {
-		if (internal_options[index].name == name) {
-			return internal_options + index;
+	// option name -> option, built once. Names must be lowercase (asserted at build);
+	// the lookup lowercases the input first. The array stays for index iteration.
+	static const absl::flat_hash_map<std::string_view, const ConfigurationOption *> option_index = [] {
+		absl::flat_hash_map<std::string_view, const ConfigurationOption *> m;
+		for (idx_t index = 0; internal_options[index].name; index++) {
+			D_ASSERT(StringUtil::Lower(internal_options[index].name) == internal_options[index].name);
+			m.emplace(internal_options[index].name, &internal_options[index]);
 		}
+		return m;
+	}();
+	auto lname = StringUtil::Lower(name.GetIdentifierName());
+	if (auto it = option_index.find(lname); it != option_index.end()) {
+		return it->second;
 	}
 	return nullptr;
 }
@@ -419,11 +431,11 @@ void DBConfig::SetOption(const ConfigurationOption &option, const Value &value) 
 }
 
 void DBConfig::SetOptionByName(const Identifier &name, const Value &value) {
+	auto option = DBConfig::GetOptionByName(name);
 	if (is_user_config) {
 		// for user config we just set the option in the `user_options`
-		options.user_options[name] = value;
+		options.user_options[option ? Identifier(option->name) : name] = value;
 	}
-	auto option = DBConfig::GetOptionByName(name);
 	if (option) {
 		SetOption(*option, value);
 		return;
@@ -642,13 +654,14 @@ bool DBConfig::TryGetExtensionOption(const Identifier &name, ExtensionOption &re
 void DBConfig::AddExtensionOption(const Identifier &name, string description, LogicalType parameter,
                                   const Value &default_value, set_option_callback_t function,
                                   reset_option_callback_t reset_function, SetScope default_scope, bool no_reset_all,
-                                  bool rebind, bool refuses_null) {
+                                  bool rebind, bool refuses_null, SettingAccess access) {
 	ExtensionOption extension_option(std::move(description), std::move(parameter), function, default_value,
 	                                 default_scope, false, false);
 	extension_option.reset_function = reset_function;
 	extension_option.no_reset_all = no_reset_all;
 	extension_option.rebind = rebind;
 	extension_option.refuses_null = refuses_null;
+	extension_option.access = access;
 	AddExtensionOption(name, std::move(extension_option));
 }
 
@@ -686,6 +699,10 @@ bool DBConfig::IsInMemoryDatabase(const char *database_path) {
 		return true;
 	}
 	return false;
+}
+
+string DBConfig::SystemObjectName(std::string_view name) const {
+	return absl::StrCat(options.system_object_prefix, name);
 }
 
 CastFunctionSet &DBConfig::GetCastFunctions() {
@@ -745,8 +762,8 @@ void DBConfig::CheckLock(const Identifier &name) {
 		// not locked
 		return;
 	}
-	identifier_set_t allowed_settings {"schema", "search_path"};
-	if (allowed_settings.find(name) != allowed_settings.end()) {
+	static const case_insensitive_set_view_t allowed_settings {"schema", "search_path"};
+	if (allowed_settings.contains(name.GetIdentifierName())) {
 		// we are always allowed to change these settings
 		return;
 	}
@@ -1021,12 +1038,10 @@ OrderByNullType DBConfig::ResolveNullOrder(ClientContext &context, OrderType ord
 	}
 }
 
-string GetDefaultUserAgent() {
-	return StringUtil::Format("duckdb/%s(%s)", DuckDB::LibraryVersion(), DuckDB::Platform());
-}
-
 const string DBConfig::UserAgent() const {
-	auto user_agent = GetDefaultUserAgent();
+	auto version = options.product_version.empty() ? string(DuckDB::LibraryVersion()) : options.product_version;
+	auto user_agent =
+	    StringUtil::Format("%s/%s(%s)", StringUtil::Lower(options.product_name), version, DuckDB::Platform());
 
 	auto duckdb_api = Settings::Get<DuckDBAPISetting>(*this);
 	if (!duckdb_api.empty()) {
@@ -1064,8 +1079,8 @@ void DBConfig::AddAllowedConfig(const Identifier &config_name) {
 	if (config_name.empty()) {
 		throw InvalidInputException("Cannot provide an empty string for allowed_configs");
 	}
-	duckdb::identifier_set_t always_disallowed_config {"allowed_configs", "lock_configuration"};
-	if (always_disallowed_config.find(config_name) != always_disallowed_config.end()) {
+	static const duckdb::case_insensitive_set_view_t always_disallowed_config {"allowed_configs", "lock_configuration"};
+	if (always_disallowed_config.contains(config_name.GetIdentifierName())) {
 		throw InvalidInputException("Cannot include %s in allowed_configs", config_name);
 	}
 	// Validate that the config name refers to a known setting (built-in or extension)

@@ -833,3 +833,57 @@ TEST_CASE("Test tracked_metrics in the startup config", "[api]") {
 	result = con.Query("SELECT current_setting('tracked_metrics')");
 	REQUIRE(CHECK_COLUMN(result, 0, {expected}));
 }
+
+TEST_CASE("Database names that differ only in case", "[api]") {
+	DBConfig config;
+	config.options.case_sensitive_database_names = true;
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	for (auto &statement : {
+	         "ATTACH ':memory:' AS app",
+	         "ATTACH ':memory:' AS APP",
+	         "CREATE TABLE app.t AS SELECT 1 AS i",
+	         "CREATE TABLE APP.t AS SELECT 2 AS i",
+	         "USE app",
+	     }) {
+		INFO(statement);
+		REQUIRE_NO_FAIL(con.Query(statement));
+	}
+	auto prepared = con.Prepare("SELECT t.i, other.i FROM t, APP.t AS other");
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {2}));
+	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE app.t AS SELECT 3 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TABLE APP.t AS SELECT 4 AS i"));
+	result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	REQUIRE(CHECK_COLUMN(result, 1, {4}));
+	for (auto &statement : {
+	         "CREATE SCHEMA APP.other",
+	         "SET search_path = 'app.main,APP.other'",
+	     }) {
+		INFO(statement);
+		REQUIRE_NO_FAIL(con.Query(statement));
+	}
+	result = con.Query("SELECT current_schemas(false)::VARCHAR");
+	REQUIRE(CHECK_COLUMN(result, 0, {"[main]"}));
+	for (auto &statement : {
+	         "USE app",
+	         "CREATE MACRO app.f() AS 5",
+	         "CREATE MACRO APP.f() AS 6",
+	         "CREATE TABLE app.d (i INTEGER DEFAULT APP.main.f())",
+	         "ATTACH ':memory:' AS copied",
+	         "COPY FROM DATABASE app TO copied (SCHEMA)",
+	         "INSERT INTO copied.d DEFAULT VALUES",
+	     }) {
+		INFO(statement);
+		REQUIRE_NO_FAIL(con.Query(statement));
+	}
+	result = con.Query("SELECT i FROM copied.d");
+	REQUIRE(CHECK_COLUMN(result, 0, {6}));
+	REQUIRE_FAIL(con.Query("DETACH app"));
+	REQUIRE_NO_FAIL(con.Query("DETACH APP"));
+	REQUIRE_FAIL(con.Query("SELECT i FROM APP.t"));
+	result = con.Query("SELECT i FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {3}));
+}

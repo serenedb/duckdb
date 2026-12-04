@@ -1,4 +1,5 @@
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/statement/external_resource_statement.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -22,6 +23,7 @@ void Binder::BindExternalResourceParams(case_insensitive_map_t<unique_ptr<Parsed
 }
 
 BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
+	Check<StatementRule::ExternalResource>(CheckAs()).Require();
 	BoundStatement result;
 	result.types = {LogicalType::BOOLEAN};
 	result.names = {"Success"};

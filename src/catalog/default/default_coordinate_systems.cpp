@@ -46,7 +46,7 @@ DefaultCoordinateSystemGenerator::DefaultCoordinateSystemGenerator(Catalog &cata
 
 unique_ptr<CatalogEntry> DefaultCoordinateSystemGenerator::CreateDefaultEntry(CatalogTransaction transaction,
                                                                               const Identifier &entry_name) {
-	if (schema.name != DEFAULT_SCHEMA) {
+	if (!ServesDefaults(schema.name, DEFAULT_SCHEMA)) {
 		return nullptr;
 	}
 
@@ -64,7 +64,7 @@ unique_ptr<CatalogEntry> DefaultCoordinateSystemGenerator::CreateDefaultEntry(Ca
 }
 
 vector<Identifier> DefaultCoordinateSystemGenerator::GetDefaultEntries() {
-	if (schema.name != DEFAULT_SCHEMA) {
+	if (!ServesDefaults(schema.name, DEFAULT_SCHEMA)) {
 		return {};
 	}
 

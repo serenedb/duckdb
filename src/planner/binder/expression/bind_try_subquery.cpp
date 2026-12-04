@@ -180,9 +180,7 @@ bool ExpressionBinder::GateTryAggregates(const ParsedExpression &location, Logic
 		return true;
 	}
 	// aggregate the probes, so that an error in any input row raises the gate
-	auto &system_catalog = Catalog::GetSystemCatalog(context);
-	auto &bool_or = system_catalog.GetEntry<AggregateFunctionCatalogEntry>(
-	    context, QualifiedName(system_catalog.GetName(), DEFAULT_SCHEMA, "bool_or"));
+	auto &bool_or = Catalog::GetBuiltinEntry<AggregateFunctionCatalogEntry>(context, Identifier("bool_or"));
 	vector<pair<Identifier, unique_ptr<Expression>>> gate_children;
 	gate_children.emplace_back(Identifier(), std::move(gate));
 	ErrorData error;
@@ -389,9 +387,7 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 	vector<pair<Identifier, unique_ptr<Expression>>> pack_children;
 	pack_children.emplace_back(Identifier(), std::move(expr));
 	pack_children.emplace_back(Identifier(), std::move(error_flag));
-	auto &system_catalog = Catalog::GetSystemCatalog(context);
-	auto &struct_pack = system_catalog.GetEntry<ScalarFunctionCatalogEntry>(
-	    context, QualifiedName(system_catalog.GetName(), DEFAULT_SCHEMA, "struct_pack"));
+	auto &struct_pack = Catalog::GetBuiltinEntry<ScalarFunctionCatalogEntry>(context, Identifier("struct_pack"));
 	ErrorData error;
 	FunctionBinder function_binder(context);
 	auto packed = function_binder.BindScalarFunction(struct_pack, std::move(pack_children), error, false, &binder);

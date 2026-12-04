@@ -1,5 +1,5 @@
 #include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
-#include "duckdb/logging/logger.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -38,7 +38,7 @@ void Binder::CheckImplicitLateralSubquery(const SubqueryRef &ref, const Binder &
 	if (behavior == ImplicitLateralSubqueries::ERROR) {
 		throw BinderException(ref, msg);
 	}
-	DUCKDB_LOG_WARNING(context, msg);
+	context.WarnUser(msg);
 }
 
 BoundStatement Binder::Bind(SubqueryRef &ref) {

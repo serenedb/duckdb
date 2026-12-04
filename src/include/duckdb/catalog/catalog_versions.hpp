@@ -23,6 +23,7 @@ public:
 	void Install(CatalogEntry &version);
 	void Commit(CatalogEntry &version);
 	void Rollback(CatalogEntry &version);
+	void Forget(CatalogEntry &version);
 
 private:
 	atomic<CatalogEntry *> committed {nullptr};

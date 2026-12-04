@@ -85,8 +85,7 @@ static unique_ptr<ParsedExpression> StructPackUnbind(FunctionUnbindInput &input)
 		auto name = IS_STRUCT_PACK ? StructType::GetChildName(expression.GetReturnType(), i).AsSet() : Identifier();
 		arguments.emplace_back(std::move(name), std::move(input.children[i]));
 	}
-	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),
-	                                     std::move(arguments));
+	return FunctionExpression::Builtin(expression.Function().GetDefinition()->GetName(), std::move(arguments));
 }
 
 template <bool IS_STRUCT_PACK>

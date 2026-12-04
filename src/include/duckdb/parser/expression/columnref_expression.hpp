@@ -31,6 +31,9 @@ public:
 	//! Specify a set of names
 	explicit ColumnRefExpression(vector<Identifier> column_names);
 
+	static unique_ptr<ColumnRefExpression> MacroArgument(Identifier column_name);
+	static unique_ptr<ColumnRefExpression> MacroArgument(Identifier column_name, Identifier table_name);
+
 public:
 	const vector<Identifier> &ColumnNames() const {
 		return column_names;
@@ -44,6 +47,9 @@ public:
 	}
 	void SetMacroParameter(optional_idx parameter) {
 		macro_parameter = parameter;
+	}
+	bool IsMacroArgument() const {
+		return macro_argument;
 	}
 
 	bool IsQualified() const;
@@ -67,6 +73,7 @@ private:
 	//! The stack of names in order of which they appear (column_names[0].column_names[1].column_names[2]....)
 	vector<Identifier> column_names;
 	optional_idx macro_parameter;
+	bool macro_argument = false;
 
 private:
 	ColumnRefExpression();

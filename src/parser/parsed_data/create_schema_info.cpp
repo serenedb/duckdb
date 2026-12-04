@@ -50,11 +50,15 @@ unique_ptr<CreateInfo> CreateSchemaInfo::Copy() const {
 	for (auto &option : options) {
 		result->options.emplace(option.first, option.second->Copy());
 	}
+	result->authorization = authorization;
 	return std::move(result);
 }
 
 string CreateSchemaInfo::ToString() const {
-	auto qualified = GetQualifiedName().Parent().ToString();
+	auto qualified = SchemaName().empty() ? string() : GetQualifiedName().Parent().ToString();
+	if (!authorization.empty()) {
+		qualified += (qualified.empty() ? "AUTHORIZATION " : " AUTHORIZATION ") + authorization.ToString();
+	}
 
 	string temp = temporary ? "TEMPORARY " : "";
 	if (!options.empty()) {

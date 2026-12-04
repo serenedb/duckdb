@@ -30,10 +30,10 @@ static string ResolveDeprecatedLogSinkName(DatabaseInstance &db, const string &s
 	return sink_name;
 }
 
-unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, bool thread_safe, bool mutable_settings) {
+shared_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, bool thread_safe, bool mutable_settings) {
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	if (mutable_settings) {
-		return make_uniq<MutableLogger>(*config, RegisterLoggingContextInternal(context), *this);
+		return make_shared_ptr<MutableLogger>(*config, RegisterLoggingContextInternal(context), *this);
 	}
 	if (!thread_safe) {
 		// TODO: implement ThreadLocalLogger and return it here
@@ -41,7 +41,7 @@ unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, bool 
 	return CreateLoggerInternal(context, config);
 }
 
-unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, const LogConfigSnapshot &snapshot) {
+shared_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, const LogConfigSnapshot &snapshot) {
 	if (snapshot.config && snapshot.version == config_version.load()) {
 		return CreateLoggerInternal(context, snapshot.config);
 	}
@@ -49,21 +49,25 @@ unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, const
 	return CreateLoggerInternal(context, config);
 }
 
-unique_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, LogConfigSnapshot &snapshot) {
+shared_ptr<Logger> LogManager::CreateLogger(const LoggingContext &context, LogConfigSnapshot &snapshot) {
 	if (!snapshot.config || snapshot.version != config_version.load()) {
 		annotated_unique_lock<annotated_mutex> lck(lock);
-		snapshot.config = config;
+		snapshot.config = make_shared_ptr<const LogConfig>(*config);
 		snapshot.version = config_version.load();
 	}
 	return CreateLoggerInternal(context, snapshot.config);
 }
 
-unique_ptr<Logger> LogManager::CreateLoggerInternal(const LoggingContext &context,
+shared_ptr<Logger> LogManager::CreateLoggerInternal(const LoggingContext &context,
                                                     const shared_ptr<const LogConfig> &logger_config) {
 	if (!logger_config->enabled) {
-		return make_uniq<NopLogger>(*this);
+		return SharedNopLogger();
 	}
-	return make_uniq<ThreadSafeLogger>(logger_config, RegisterLoggingContextInternal(context), *this);
+	return make_shared_ptr<ThreadSafeLogger>(logger_config, context, *this);
+}
+
+shared_ptr<Logger> LogManager::SharedNopLogger() {
+	return shared_ptr<Logger>(shared_ptr<Logger>(), &nop_logger);
 }
 
 RegisteredLoggingContext LogManager::RegisterLoggingContext(const LoggingContext &context) {
@@ -88,6 +92,12 @@ shared_ptr<Logger> LogManager::GlobalLoggerReference() {
 }
 
 void LogManager::Flush() {
+	// Hot path: ClientContext::Begin/EndQueryInternal flush per query. When nothing has
+	// been logged since the last flush, skip the lock + sink flush entirely.
+	if (!has_buffered_entries.load(std::memory_order_relaxed) ||
+	    !has_buffered_entries.exchange(false, std::memory_order_relaxed)) {
+		return;
+	}
 	annotated_unique_lock<annotated_mutex> lck(lock);
 	log_sink->FlushAll();
 }
@@ -103,7 +113,7 @@ bool LogManager::CanScan(LoggingTargetTable table) {
 }
 
 LogManager::LogManager(DatabaseInstance &db, LogConfig config_p)
-    : config(make_shared_ptr<const LogConfig>(std::move(config_p))), db_instance(db) {
+    : config(make_shared_ptr<const LogConfig>(std::move(config_p))), nop_logger(*this), db_instance(db) {
 	log_sink = make_uniq<InMemoryLogSink>(db);
 }
 
@@ -129,13 +139,14 @@ RegisteredLoggingContext LogManager::RegisterLoggingContextInternal(const Loggin
 	return {context_id, context};
 }
 
-void LogManager::WriteLogEntry(timestamp_t timestamp, const char *log_type, LogLevel log_level, const char *log_message,
-                               const RegisteredLoggingContext &context) {
+void LogManager::WriteLogEntry(timestamp_t timestamp, std::string_view log_type, LogLevel log_level,
+                               std::string_view log_message, const RegisteredLoggingContext &context) {
 	if (log_level == LogLevel::LOG_WARNING && Settings::Get<WarningsAsErrorsSetting>(db_instance)) {
 		throw InvalidInputException(log_message);
 	} else {
 		annotated_unique_lock<annotated_mutex> lck(lock);
 		log_sink->WriteLogEntry(timestamp, log_level, log_type, log_message, context);
+		has_buffered_entries.store(true, std::memory_order_relaxed);
 	}
 }
 

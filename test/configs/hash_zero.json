@@ -91,6 +91,7 @@
         "test/sql/types/geo/geometry_shred_checkpoint.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
         "test/sql/optimizer/secure_view_statistics.test",
+        "test/sql/optimizer/secure_view_filtered_estimate.test",
         "test/sql/alter/add_col/test_add_col_distinct_stats.test",
         "test/sql/alter/alter_type/alter_type_distinct_stats.test",
         "test/issues/general/test_24049.test",

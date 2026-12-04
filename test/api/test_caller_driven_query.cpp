@@ -140,3 +140,16 @@ TEST_CASE("A caller-driven query interrupted while its driver is parked ends wit
 	REQUIRE(interrupted);
 	REQUIRE(state == QueryResultState::EXECUTION_ERROR);
 }
+
+TEST_CASE("A caller-driven query gives way to the next statement", "[api][executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	QueryParameters parameters;
+	parameters.caller_drives = true;
+	auto result = con.Submit("SELECT sum(i) FROM range(1000000) t(i)", parameters);
+	REQUIRE(result->IsOpen());
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+	REQUIRE(!result->IsOpen());
+	result->Complete();
+	REQUIRE_FAIL(result);
+}

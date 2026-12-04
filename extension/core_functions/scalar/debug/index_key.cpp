@@ -186,18 +186,6 @@ struct IndexKeyBindData : public FunctionData {
 	vector<LogicalType> key_types;
 };
 
-// index_key resolves index metadata during binding.
-// Register the owning catalog so cached prepared statements rebind after catalog changes.
-void RegisterIndexKeyRead(BindScalarFunctionInput &input, TableCatalogEntry &table_entry) {
-	if (input.HasBinder()) {
-		auto &binder = input.GetBinder();
-		binder.GetStatementProperties().RegisterDBRead(table_entry.ParentCatalog(), input.GetClientContext());
-	}
-}
-
-void RegisterIndexKeyRead(ResolveScalarFunctionTypesInput &input, TableCatalogEntry &table_entry) {
-}
-
 //! Called from both resolve_types and bind - the key types and the bind data both come from the index
 template <class INPUT>
 unique_ptr<FunctionData> IndexKeyBind(INPUT &input) {
@@ -212,13 +200,14 @@ unique_ptr<FunctionData> IndexKeyBind(INPUT &input) {
 	auto path = EvaluateIndexKeyPath(path_value);
 
 	auto qualified_table = path.table.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA);
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(context, path.table);
+	CatalogEntryRetriever own_retriever(context);
+	CatalogEntryRetriever &retriever = input.HasBinder() ? input.GetBinder().EntryRetriever() : own_retriever;
+	auto &table_entry = retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, path.table);
 	auto duck_table = table_entry.TryGetDuckTableEntry();
 	if (!duck_table) {
 		throw BinderException("index_key: table '%s' is not a DuckDB table", qualified_table);
 	}
 
-	RegisterIndexKeyRead(input, table_entry);
 	auto &data_table = duck_table->GetStorage();
 	auto &data_table_info = *data_table.GetDataTableInfo();
 

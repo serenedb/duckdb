@@ -1,3 +1,4 @@
+#include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -149,7 +150,7 @@ static unique_ptr<ParsedExpression> TableFunctionColumn(const LogicalGet &get, c
                                                         const ColumnIndex &index) {
 	if (get.GetTable()) {
 		if (index.IsRowNumberColumn()) {
-			auto row_number = make_uniq<WindowExpression>("system", "main", "row_number");
+			auto row_number = make_uniq<WindowExpression>("", "", "row_number");
 			row_number->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
 			row_number->WindowEndMutable() = WindowBoundary::CURRENT_ROW_RANGE;
 			return std::move(row_number);
@@ -285,7 +286,8 @@ SQLSourceQueryResult LogicalPlanSQLExportHelpers::ReconstructSQLSource(ClientCon
 			                                                     make_uniq<ColumnRefExpression>(parameter.first),
 			                                                     std::move(exported.GetValue())));
 		}
-		function->function = make_uniq<FunctionExpression>(get.function.GetQualifiedName(), std::move(parameters));
+		const auto name = BoundExpressionSQLExportState::RebindableFunctionName(get.function);
+		function->function = SQLExportHelpers::Function(*name, std::move(parameters));
 		source = std::move(function);
 	}
 	if (get.at_clause) {

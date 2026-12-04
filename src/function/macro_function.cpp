@@ -1,4 +1,5 @@
 #include "duckdb/function/macro_function.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 
@@ -6,16 +7,26 @@
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/parameter_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+
+#include <absl/algorithm/container.h>
 
 namespace duckdb {
 
@@ -46,13 +57,55 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 	return result;
 }
 
+static int64_t ArgumentCastCost(ClientContext &context, const LogicalType &argument, const LogicalType &parameter) {
+	if (parameter.id() == LogicalTypeId::UNKNOWN) {
+		return 1000000;
+	}
+	if (argument.id() == LogicalTypeId::INTEGER_LITERAL && parameter.IsIntegral() && parameter.IsSigned() &&
+	    !parameter.HasAlias()) {
+		return CastFunctionSet::ImplicitCastCost(context, IntegerLiteral::GetType(argument), parameter);
+	}
+	return CastFunctionSet::ImplicitCastCost(context, argument, parameter);
+}
+
+optional_idx MacroFunction::Cost(ClientContext &context, const MacroCatalogEntry &macro,
+                                 const vector<LogicalType> &arguments) {
+	optional_idx result;
+	for (auto &function : macro.macros) {
+		auto &parameters = function->parameters;
+		if (arguments.size() > parameters.size() ||
+		    arguments.size() + function->default_parameters.size() < parameters.size()) {
+			continue;
+		}
+		idx_t cost = 0;
+		bool castable = true;
+		for (idx_t i = 0; castable && i < arguments.size(); i++) {
+			const auto cast_cost = ArgumentCastCost(
+			    context, arguments[i], i < function->types.size() ? function->types[i] : LogicalType::UNKNOWN);
+			castable = cast_cost >= 0;
+			cost += castable ? NumericCast<idx_t>(cast_cost) : 0;
+		}
+		if (castable && (!result.IsValid() || cost < result.GetIndex())) {
+			result = cost;
+		}
+	}
+	return result;
+}
+
 MacroBindResult MacroFunction::BindMacroFunction(
-    Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
-    FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
+    Binder &binder, const MacroCatalogEntry &macro, FunctionExpression &function_expr,
+    vector<unique_ptr<ParsedExpression>> &positional_arguments,
     InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
-    idx_t depth) {
+    idx_t depth, optional_ptr<vector<DummyBinding>> lambda_bindings, optional_ptr<ExpressionBinder> argument_binder,
+    optional_ptr<MacroBoundArguments> bound_arguments) {
+	const auto &functions = macro.macros;
+	const auto &name = macro.name;
+	const auto compatibility = macro.ParentCatalog().Compatibility();
+	const auto shown = [&](const MacroFunction &function) {
+		return binder.EntryRetriever().ShowsOverload(macro, function);
+	};
 	ExpressionBinder expr_binder(binder, binder.context);
-	expr_binder.lambda_bindings = binder.lambda_bindings;
+	expr_binder.lambda_bindings = lambda_bindings;
 
 	// Figure out whether we even need to bind arguments
 	bool requires_bind = false;
@@ -68,19 +121,35 @@ MacroBindResult MacroFunction::BindMacroFunction(
 		}
 	}
 
+	const auto argument_type = [&](const Expression &argument) {
+		return compatibility == SqlCompatibility::POSTGRES ? ExpressionBinder::GetExpressionReturnType(argument)
+		                                                   : argument.GetReturnType();
+	};
+
 	// Find argument types and separate positional and default arguments
 	vector<LogicalType> positional_arg_types;
 	InsertionOrderPreservingMap<LogicalType, Identifier, identifier_map_t<idx_t>> named_arg_types;
 	// the speculative binds below may register correlated columns referenced by the arguments: restore the binder's
 	// correlated columns afterwards, binding the expanded macro body re-registers those that are actually used
 	auto saved_correlated_columns = binder.correlated_columns;
+	idx_t argument_idx = 0;
 	for (auto &arg : function_expr.GetArgumentsMutable()) {
 		auto arg_copy = arg.GetExpression().Copy();
 		LogicalType arg_type = LogicalType::UNKNOWN;
-		if (requires_bind) {
+		unique_ptr<Expression> bound_arg;
+		const bool bind_in_place = bound_arguments && argument_idx < bound_arguments->bind_in_place.size() &&
+		                           bound_arguments->bind_in_place[argument_idx];
+		argument_idx++;
+		if (requires_bind && argument_binder && bind_in_place && !arg_copy->HasParameter()) {
+			ErrorData error;
+			bound_arg = argument_binder->BindChild(arg_copy, depth, error);
+			if (bound_arg) {
+				arg_type = argument_type(*bound_arg);
+			}
+		} else if (requires_bind) {
 			// bind at the same scope depth as the macro call: "depth" counts subquery scopes, not expression nesting
-			const auto arg_bind_result = expr_binder.BindExpression(arg_copy, depth);
-			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();
+			const auto arg_bind_result = expr_binder.BindMacroArgumentType(arg_copy, depth);
+			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : argument_type(*arg_bind_result.expression);
 		}
 		if (arg.HasName()) {
 			// Default argument
@@ -89,6 +158,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				    StringUtil::Format("Macro %s() has named argument repeated %s", name, arg.GetName()));
 			}
 			named_arg_types.insert(arg.GetName(), std::move(arg_type));
+			if (bound_arguments && bound_arg) {
+				bound_arguments->named[arg.GetName()] = std::move(bound_arg);
+			}
 			named_arguments[arg.GetName()] = std::move(arg.GetExpressionMutable());
 		} else if (!named_arguments.empty()) {
 			return MacroBindResult(
@@ -97,6 +169,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			// Positional argument
 			positional_arguments.push_back(std::move(arg.GetExpressionMutable()));
 			positional_arg_types.push_back(std::move(arg_type));
+			if (bound_arguments) {
+				bound_arguments->positional.push_back(std::move(bound_arg));
+			}
 		}
 	}
 	binder.correlated_columns = std::move(saved_correlated_columns);
@@ -147,18 +222,13 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				bail = true;
 				break;
 			}
-			const auto &param_type = parameter_types[param_idx];
-			if (param_type == LogicalType::UNKNOWN) {
-				macro_cost += 1000000;
-			} else {
-				const auto cast_cost =
-				    CastFunctionSet::ImplicitCastCost(binder.context, positional_arg_types[param_idx], param_type);
-				if (cast_cost < 0) {
-					bail = true;
-					break;
-				}
-				macro_cost += NumericCast<idx_t>(cast_cost);
+			const auto cast_cost =
+			    ArgumentCastCost(binder.context, positional_arg_types[param_idx], parameter_types[param_idx]);
+			if (cast_cost < 0) {
+				bail = true;
+				break;
 			}
+			macro_cost += NumericCast<idx_t>(cast_cost);
 		}
 		if (bail) {
 			continue; // Couldn't find one of the supplied named arguments, or one of the casts is not possible
@@ -177,17 +247,12 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			}
 
 			// Supplied arg, add cost
-			const auto &param_type = parameter_types[param_idx];
-			if (param_type == LogicalType::UNKNOWN) {
-				macro_cost += 1000000;
-			} else {
-				const auto cast_cost =
-				    CastFunctionSet::ImplicitCastCost(binder.context, named_arg_types[param_name], param_type);
-				if (cast_cost < 0) {
-					break; // No cast possible
-				}
-				macro_cost += NumericCast<idx_t>(cast_cost);
+			const auto cast_cost =
+			    ArgumentCastCost(binder.context, named_arg_types[param_name], parameter_types[param_idx]);
+			if (cast_cost < 0) {
+				break; // No cast possible
 			}
+			macro_cost += NumericCast<idx_t>(cast_cost);
 		}
 
 		if (param_idx == function->parameters.size() && macro_cost <= lowest_cost) {
@@ -208,7 +273,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			error += " You might need to add explicit type casts.\n";
 			error += "Candidate macros:";
 			for (auto &function : functions) {
-				error += "\n\t" + FormatMacroFunction(*function, name);
+				if (shown(*function)) {
+					error += "\n\t" + FormatMacroFunction(*function, name);
+				}
 			}
 		} else {
 			// Multiple matching functions found
@@ -217,7 +284,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			error += "In order to select one, please supply all arguments by name, and/or add explicit type casts.\n";
 			error += "Candidate macros:";
 			for (const auto &result_idx : result_indices) {
-				error += "\n\t" + FormatMacroFunction(*functions[result_idx], name);
+				if (shown(*functions[result_idx])) {
+					error += "\n\t" + FormatMacroFunction(*functions[result_idx], name);
+				}
 			}
 		}
 
@@ -236,6 +305,10 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			// This macro parameter is typed, add a cast
 			auto &positional_arg = positional_arguments[param_idx];
 			positional_arg = make_uniq<CastExpression>(parameter_types[param_idx], std::move(positional_arg));
+			if (bound_arguments && bound_arguments->positional[param_idx]) {
+				auto &bound = bound_arguments->positional[param_idx];
+				bound = BoundCastExpression::AddCastToType(binder, std::move(bound), parameter_types[param_idx]);
+			}
 		}
 	}
 
@@ -249,6 +322,13 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				// This macro parameter is typed, add a cast
 				auto &named_arg = named_arg_it->second;
 				named_arg = make_uniq<CastExpression>(parameter_types[param_idx], std::move(named_arg));
+				if (bound_arguments) {
+					auto bound = bound_arguments->named.find(param_name);
+					if (bound != bound_arguments->named.end()) {
+						bound->second = BoundCastExpression::AddCastToType(binder, std::move(bound->second),
+						                                                   parameter_types[param_idx]);
+					}
+				}
 			}
 			continue;
 		}
@@ -291,6 +371,66 @@ const LogicalType &MacroFunction::ResultCastType(const LogicalType &result, cons
 	return exact || ResultNeedsCast(result, declared) ? declared : result;
 }
 
+vector<LogicalType> MacroFunction::ParameterTypes() const {
+	auto result = types;
+	result.resize(parameters.size(), LogicalType::UNKNOWN);
+	return result;
+}
+
+LogicalType MacroFunction::ResultType() const {
+	if (type == MacroType::SCALAR_MACRO && return_types.size() > 1) {
+		child_list_t<LogicalType> fields;
+		for (idx_t i = 0; i < return_types.size(); i++) {
+			fields.emplace_back(Identifier(return_names[i]), return_types[i]);
+		}
+		return LogicalType::STRUCT(std::move(fields));
+	}
+	return return_types.size() == 1 ? return_types[0] : LogicalType::INVALID;
+}
+
+LogicalType MacroFunction::WithoutTypmod(const LogicalType &type, optional_ptr<ClientContext> context) {
+	if (type.HasAlias()) {
+		return type;
+	}
+	if (type.id() == LogicalTypeId::DECIMAL) {
+		return DefaultTypeGenerator::TryDefaultBind("decimal", {}, context);
+	}
+	if (type.id() == LogicalTypeId::TIMESTAMP_SEC || type.id() == LogicalTypeId::TIMESTAMP_MS ||
+	    type.id() == LogicalTypeId::TIMESTAMP_NS) {
+		return LogicalType::TIMESTAMP;
+	}
+	if (type.id() == LogicalTypeId::LIST) {
+		return LogicalType::LIST(WithoutTypmod(ListType::GetChildType(type), context));
+	}
+	if (type.id() == LogicalTypeId::ARRAY) {
+		return LogicalType::ARRAY(WithoutTypmod(ArrayType::GetChildType(type), context), ArrayType::GetSize(type));
+	}
+	return type;
+}
+
+bool MacroFunction::IsVoid(const LogicalType &type) {
+	return type.id() == LogicalTypeId::SQLNULL && type.GetAlias() == "void";
+}
+
+bool MacroFunction::ResultNeedsCast(const LogicalType &result, const LogicalType &declared) {
+	if (result == declared || declared.id() == LogicalTypeId::ANY || IsVoid(declared)) {
+		return false;
+	}
+	return WithoutTypmod(result) != WithoutTypmod(declared);
+}
+
+bool MacroFunction::HasParameterTypes(const vector<LogicalType> &parameter_types) const {
+	return absl::c_equal(ParameterTypes(), parameter_types, [](const LogicalType &declared, const LogicalType &named) {
+		// ANY names an untyped slot exactly, it does not match a typed slot
+		return declared == named || (declared.id() == LogicalTypeId::UNKNOWN && named.id() == LogicalTypeId::ANY);
+	});
+}
+
+string MacroFunction::ParameterTypesToString(const vector<LogicalType> &parameter_types) {
+	return StringUtil::Join(parameter_types, parameter_types.size(), ", ",
+	                        [](const LogicalType &type) { return type.ToString(); });
+}
+
 void MacroFunction::CopyProperties(MacroFunction &other) const {
 	other.type = type;
 	for (auto &param : parameters) {
@@ -303,7 +443,16 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 	other.return_types = return_types;
 	other.return_names = return_names;
 	other.exact_return_type = exact_return_type;
+	other.parameter_modes = parameter_modes;
 	other.is_procedure = is_procedure;
+	other.strict = strict;
+	other.security_definer = security_definer;
+	other.stability = stability;
+	other.config = config;
+	other.source = source;
+	other.oid = oid;
+	other.permissions = permissions;
+	other.comment = comment;
 }
 
 vector<unique_ptr<ParsedExpression>>
@@ -367,36 +516,21 @@ void MacroFunction::FinalizeDeserialization(LogicalType return_type) {
 	}
 }
 
-bool MacroFunction::MatchesSignature(const vector<LogicalType> &signature) const {
-	if (parameters.size() != signature.size()) {
-		return false;
-	}
-	for (idx_t i = 0; i < signature.size(); i++) {
-		const auto member_type_id = i < types.size() ? types[i].id() : LogicalTypeId::UNKNOWN;
-		if (signature[i].id() == LogicalTypeId::ANY) {
-			// ANY names an untyped slot exactly, it does not match a typed slot
-			if (member_type_id != LogicalTypeId::UNKNOWN) {
-				return false;
-			}
-			continue;
-		}
-		if (member_type_id == LogicalTypeId::UNKNOWN || types[i] != signature[i]) {
-			return false;
-		}
-	}
-	return true;
+bool MacroFunction::IsFunction() const {
+	return is_procedure || !source.empty() || (!return_types.empty() && !exact_return_type);
 }
 
 static string ReturnsToSQL(const MacroFunction &function) {
 	auto &types = function.return_types;
-	if (types.empty() || (function.type == MacroType::SCALAR_MACRO && types.size() > 1)) {
+	const bool set = function.type == MacroType::TABLE_MACRO;
+	if (types.empty() || (!set && !function.parameter_modes.empty())) {
 		return string();
 	}
-	if (function.type == MacroType::SCALAR_MACRO) {
+	if (!set) {
 		return " RETURNS " + types[0].ToString();
 	}
-	if (function.return_names.empty()) {
-		return " RETURNS SETOF " + types[0].ToString();
+	if (function.return_names.empty() || !function.parameter_modes.empty()) {
+		return " RETURNS SETOF " + (types.size() > 1 ? string("record") : types[0].ToString());
 	}
 	vector<string> columns;
 	for (idx_t i = 0; i < types.size(); i++) {
@@ -405,25 +539,163 @@ static string ReturnsToSQL(const MacroFunction &function) {
 	return StringUtil::Format(" RETURNS TABLE(%s)", StringUtil::Join(columns, ", "));
 }
 
-string MacroFunction::ToSQL() const {
-	vector<string> param_strings;
-	for (idx_t param_idx = 0; param_idx < parameters.size(); param_idx++) {
-		const auto &param_name = parameters[param_idx]->Cast<ColumnRefExpression>().GetColumnName();
-		auto param_string = SQLIdentifier::ToString(param_name);
-		if (types[param_idx] != LogicalType::UNKNOWN) {
-			param_string += " " + types[param_idx].ToString();
+static string ArgumentsToSQL(const MacroFunction &function) {
+	auto &modes = function.parameter_modes;
+	const auto count = modes.empty() ? function.parameters.size() : modes.size();
+	vector<string> arguments;
+	idx_t input = 0;
+	idx_t output = 0;
+	for (idx_t i = 0; i < count; i++) {
+		const auto mode = modes.empty() ? 'i' : modes[i];
+		if (mode == 'o') {
+			arguments.push_back("OUT " + SQLIdentifier::ToString(function.return_names[output]) + " " +
+			                    function.return_types[output].ToString());
+			output++;
+			continue;
 		}
-		auto it = default_parameters.find(param_name);
-		if (it != default_parameters.end()) {
-			param_string += " := " + it->second->ToString();
+		const auto &name = function.parameters[input]->Cast<ColumnRefExpression>().GetColumnName();
+		string argument;
+		if (mode == 'b') {
+			argument = "INOUT ";
+			output++;
 		}
-		param_strings.emplace_back(std::move(param_string));
+		argument += SQLIdentifier::ToString(name);
+		if (function.types[input] != LogicalType::UNKNOWN) {
+			argument += " " + function.types[input].ToString();
+		}
+		auto it = function.default_parameters.find(name);
+		if (it != function.default_parameters.end()) {
+			argument += (function.IsFunction() ? " DEFAULT " : " := ") + it->second->ToString();
+		}
+		arguments.push_back(std::move(argument));
+		input++;
 	}
-	return StringUtil::Format("(%s)%s ", StringUtil::Join(param_strings, ", "), ReturnsToSQL(*this));
+	return "(" + StringUtil::Join(arguments, ", ") + ")";
 }
 
-string MacroFunction::StatementBodyToSQL(const string &statement) {
-	return StringUtil::Format("LANGUAGE sql AS %s", SQLString(statement));
+string MacroFunction::ToSQL() const {
+	auto result = ArgumentsToSQL(*this) + ReturnsToSQL(*this);
+	if (IsFunction()) {
+		result += " LANGUAGE sql";
+	}
+	switch (stability) {
+	case FunctionStability::CONSISTENT:
+		result += " IMMUTABLE";
+		break;
+	case FunctionStability::CONSISTENT_WITHIN_QUERY:
+	case FunctionStability::CONSISTENT_WITHIN_SETTINGS:
+		result += " STABLE";
+		break;
+	case FunctionStability::VOLATILE:
+		break;
+	}
+	if (strict) {
+		result += " STRICT";
+	}
+	if (security_definer) {
+		result += " SECURITY DEFINER";
+	}
+	for (auto &entry : config) {
+		result += " SET " + Settings::ConfigToSQL(entry);
+	}
+	return result + " " + BodyToSQL();
+}
+
+static void RemoveQualificationRecursive(unique_ptr<ParsedExpression> &root_expr) {
+	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
+	    *root_expr, [&](ColumnRefExpression &col_ref) {
+		    auto &col_names = col_ref.ColumnNamesMutable();
+		    if (col_names.size() == 2 && col_names[0].StartsWith(DummyBinding::DUMMY_NAME)) {
+			    col_names.erase(col_names.begin());
+		    }
+	    });
+}
+
+void MacroFunction::WritePositionalParameters(unique_ptr<ParsedExpression> &expr) const {
+	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &names = expr->Cast<ColumnRefExpression>().ColumnNames();
+		if (names.size() != 2 || names[0] != DummyBinding::DUMMY_NAME) {
+			return;
+		}
+		for (idx_t i = 0; i < parameters.size(); i++) {
+			if (parameters[i]->Cast<ColumnRefExpression>().GetColumnName() == names[1]) {
+				auto parameter = make_uniq<ParameterExpression>();
+				parameter->IdentifierMutable() = Identifier(to_string(i + 1));
+				parameter->SetAlias(expr->GetAlias());
+				expr = std::move(parameter);
+				return;
+			}
+		}
+		return;
+	}
+	const auto write = [&](unique_ptr<ParsedExpression> &child) {
+		WritePositionalParameters(child);
+	};
+	if (expr->GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(*expr->Cast<SubqueryExpression>().SubqueryMutable()->node,
+		                                                     write);
+	}
+	ParsedExpressionIterator::EnumerateChildren(*expr, write);
+}
+
+bool MacroFunction::DiscardsRows(const QueryNode &body) {
+	if (body.type != QueryNodeType::SELECT_NODE) {
+		return false;
+	}
+	auto &from = body.Cast<SelectNode>().from_table;
+	return from && from->type == TableReferenceType::SUBQUERY && from->alias == VOID_BODY;
+}
+
+string MacroFunction::QueryToSQL(const QueryNode &body) const {
+	const bool scalar = type == MacroType::SCALAR_MACRO;
+	reference<const QueryNode> written(body);
+	const auto unwrap = [&]() {
+		written = *written.get().Cast<SelectNode>().from_table->Cast<SubqueryRef>().subquery->node;
+	};
+	while (scalar && DiscardsRows(written)) {
+		unwrap();
+	}
+	if (strict && !parameters.empty()) {
+		unwrap();
+	}
+	if (scalar && return_types.size() > 1) {
+		unwrap();
+	}
+	if (!IsFunction()) {
+		return StringUtil::Format("AS TABLE (%s)", written.get().ToString());
+	}
+	auto query = written.get().Copy();
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    *query, [&](unique_ptr<ParsedExpression> &child) { WritePositionalParameters(child); });
+	if (query->ModifiesData()) {
+		return StringUtil::Format("AS %s", SQLString(query->ToString()));
+	}
+	return StringUtil::Format("BEGIN ATOMIC %s; END", query->ToString());
+}
+
+string MacroFunction::BodyToSQL() const {
+	if (!source.empty()) {
+		return StringUtil::Format("AS %s", SQLString(source));
+	}
+	if (type == MacroType::TABLE_MACRO) {
+		return QueryToSQL(*Cast<TableMacroFunction>().query_node);
+	}
+	auto &function = Cast<ScalarMacroFunction>();
+	if (function.query_body) {
+		return QueryToSQL(*function.expression->Cast<SubqueryExpression>().Subquery()->node);
+	}
+	auto body = function.expression->Copy();
+	if (strict && !parameters.empty() && body->GetExpressionClass() == ExpressionClass::CASE) {
+		auto written = std::move(body->Cast<CaseExpression>().ElseMutable());
+		body = std::move(written);
+	}
+	if (IsFunction()) {
+		WritePositionalParameters(body);
+		return StringUtil::Format("RETURN (%s)", body->ToString());
+	}
+	// In case of nested macro's we need to fix it a bit
+	RemoveQualificationRecursive(body);
+	return StringUtil::Format("AS (%s)", body->ToString());
 }
 
 } // namespace duckdb

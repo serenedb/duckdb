@@ -58,7 +58,7 @@ optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOper
 			return nullopt;
 		}
 		auto index = get.projection_ids.empty() ? ProjectionIndex(output_idx) : get.projection_ids[output_idx];
-		return TableColumnOrigin {*table, get.GetColumnIndex(index)};
+		return TableColumnOrigin {*table, get.GetColumnIndex(index), get.bound_role};
 	}
 	if (output_idx >= op.GetColumnBindings().size()) {
 		return nullopt;
@@ -161,7 +161,8 @@ optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOper
 }
 
 bool ColumnOriginHelper::SameOrigin(const TableColumnOrigin &left, const TableColumnOrigin &right) {
-	return &left.table.get() == &right.table.get() && left.column == right.column;
+	return &left.table.get() == &right.table.get() && left.column == right.column &&
+	       left.bound_role == right.bound_role;
 }
 
 } // namespace duckdb
