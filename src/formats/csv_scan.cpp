@@ -1536,10 +1536,12 @@ bool CsvScan::LeanRawFilter(idx_t count) {
 }
 
 void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataChunk &output, bool selected_only,
-                               bool utf8_valid, const shared_ptr<RowBytes> &window, bool hold) {
+                               idx_t valid_to, const shared_ptr<RowBytes> &window, bool hold) {
 	auto &column = global.columns[column_idx];
 	auto &vector = Target(column_idx, output);
-	const auto source = LeanSourceFor(column, first, selected_only, *window);
+	auto source = LeanSourceFor(column, first, selected_only, *window);
+	const idx_t valid_bytes = MinValue(MaxValue(valid_to, window->offset), window->offset + window->size);
+	source.valid_end = window->data + (valid_bytes - window->offset);
 	const bool force = column.force_not_null;
 	retry.clear();
 	if (column.parse_type.id() == LogicalTypeId::VARCHAR) {
@@ -1978,8 +1980,8 @@ void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 		sniff_batches.emplace_back(first, bytes);
 	}
 	for (idx_t i = 0; i < global.columns.size(); i++) {
-		if (!sniff || SniffDecodes(i, first, count, utf8_valid, output)) {
-			DecodeLeanColumn(i, first, count, output, false, utf8_valid, bytes, hold);
+		if (!sniff || SniffDecodes(i, first, count, valid_to == to, output)) {
+			DecodeLeanColumn(i, first, count, output, false, valid_to, bytes, hold);
 		}
 	}
 	held = bytes.get();
@@ -2069,7 +2071,8 @@ void CsvScan::SniffStrings(idx_t column, idx_t end, DataChunk &output) {
 	for (idx_t i = 0; i < sniff_batches.size() && sniff_batches[i].first < end; i++) {
 		const idx_t from = sniff_batches[i].first;
 		const idx_t to = i + 1 < sniff_batches.size() ? MinValue(sniff_batches[i + 1].first, end) : end;
-		DecodeLeanColumn(column, from, to - from, output, false, true, sniff_batches[i].second, true);
+		DecodeLeanColumn(column, from, to - from, output, false, NumericLimits<idx_t>::Maximum(),
+		                 sniff_batches[i].second, true);
 	}
 }
 

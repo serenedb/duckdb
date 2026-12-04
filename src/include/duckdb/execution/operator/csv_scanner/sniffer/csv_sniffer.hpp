@@ -103,12 +103,11 @@ public:
 	//! If a string_t value can be cast to a type
 	static bool CanYouCastIt(ClientContext &context, const string_t value, const LogicalType &type,
 	                         const DialectOptions &dialect_options, const bool is_null, const char decimal_separator,
-	                         const char thousands_separator);
+	                         const char thousands_separator, string &number_buffer);
 	static idx_t FirstUncastValue(ClientContext &context, const string_t *values, const ValidityMask &validity,
 	                              idx_t row, idx_t end, const LogicalType &type, const DialectOptions &dialect_options,
 	                              char decimal_separator, char thousands_separator);
 	static bool CanYouCastBignum(const char *value_ptr, idx_t value_size);
-	static bool ParsesDirectly(const LogicalType &type, char thousands_separator);
 	static ValueParseContext StrictParseContext(const DialectOptions &dialect_options, char decimal_separator);
 
 	idx_t LinesSniffed() const;

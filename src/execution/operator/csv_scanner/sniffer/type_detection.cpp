@@ -238,7 +238,7 @@ static bool ParsesWithoutDetection(const LogicalType &type, const HasType &has_t
 	if ((id == LogicalTypeId::DATE && !has_type.date) || (id == LogicalTypeId::TIMESTAMP && !has_type.timestamp)) {
 		return false;
 	}
-	return CSVSniffer::ParsesDirectly(type, thousands_separator);
+	return ParsesTextDirectly(type, thousands_separator, true);
 }
 
 static idx_t FirstUnparsedValue(const LogicalType &type, const string_t *values, const ValidityMask &validity,
@@ -336,6 +336,7 @@ void CSVSniffer::SniffTypes(DataChunk &data_chunk, CSVStateMachine &state_machin
 	const char decimal_separator = state_machine.options.decimal_separator[0];
 	const char thousands_separator = state_machine.options.thousands_separator;
 	const auto context = StrictParseContext(state_machine.dialect_options, decimal_separator);
+	string number_buffer;
 	for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
 		auto &cur_vector = data_chunk.data[col_idx];
 		D_ASSERT(cur_vector.GetVectorType() == VectorType::FLAT_VECTOR);

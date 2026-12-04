@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
+#include "duckdb/formats/value_parsers.hpp"
 
 namespace duckdb {
 bool CSVSniffer::TryCastVector(Vector &parse_chunk_col, idx_t size, const LogicalType &sql_type) const {
@@ -38,7 +39,7 @@ void CSVSniffer::RefineTypes() {
 			const auto &col_type_candidates = best_sql_types_candidates_per_column_idx[col];
 			if (col_type_candidates.size() <= 1) {
 				columns[col].decode = CsvSniffDecode::SKIP;
-			} else if (ParsesDirectly(col_type_candidates.back(), thousands_separator)) {
+			} else if (ParsesTextDirectly(col_type_candidates.back(), thousands_separator, true)) {
 				columns[col].decode = CsvSniffDecode::CHECK;
 				columns[col].type = col_type_candidates.back();
 			}
