@@ -166,7 +166,7 @@ private:
 class SortedRunMergerGlobalState : public GlobalSourceState {
 public:
 	explicit SortedRunMergerGlobalState(ClientContext &context_p, const SortedRunMerger &merger_p)
-	    : context(context_p), num_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()), merger(merger_p),
+	    : context(context_p), num_threads(TaskScheduler::QueryThreads(context)), merger(merger_p),
 	      num_runs(merger.sorted_runs.size()),
 	      num_partitions((merger.total_count + (merger.partition_size - 1)) / merger.partition_size),
 	      max_threads(std::clamp<idx_t>(MergeThreads(context, merger), 1, num_partitions)),

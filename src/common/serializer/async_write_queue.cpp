@@ -97,8 +97,7 @@ private:
 AsyncWriteQueue::AsyncWriteQueue(ClientContext &client_context_p, AsyncWriteTarget &target_p, bool async,
                                  bool concurrent)
     : client_context(client_context_p), target(target_p) {
-	auto &scheduler = TaskScheduler::GetScheduler(client_context);
-	auto async_threads = scheduler.NumberOfAsyncThreads();
+	auto async_threads = TaskScheduler::QueryAsyncThreads(client_context);
 	max_active_tasks = concurrent ? MaxValue<idx_t>(async_threads, 1) : 1;
 	if (!async || async_threads == 0) {
 		return;
@@ -378,7 +377,7 @@ void AsyncWriteQueue::WorkOnPendingTask() {
 	}
 	shared_ptr<Task> task;
 	if (!executor->GetTask(task)) {
-		TaskScheduler::YieldThread();
+		executor->WaitForProgress();
 		return;
 	}
 #ifdef D_ASSERT_IS_ENABLED
@@ -509,8 +508,7 @@ idx_t ManagedAsyncWriteQueue::PendingWrite::Size() const {
 ManagedAsyncWriteQueue::ManagedAsyncWriteQueue(ClientContext &client_context_p, AsyncWriteTarget &target_p, bool async,
                                                bool concurrent)
     : client_context(client_context_p), target(target_p), memory_governor(client_context_p) {
-	auto &scheduler = TaskScheduler::GetScheduler(client_context);
-	auto async_threads = scheduler.NumberOfAsyncThreads();
+	auto async_threads = TaskScheduler::QueryAsyncThreads(client_context);
 	max_active_drain_tasks = concurrent ? MaxValue<idx_t>(async_threads, 1) : 1;
 
 	AsyncWriteTarget &async_target = *this;
@@ -1033,8 +1031,7 @@ ManagedAsyncWriteStreamQueue::ManagedAsyncWriteStreamQueue(ClientContext &client
 	drain_task_byte_budget = MaxValue(AsyncWriteConfig::DRAIN_TASK_BYTE_BUDGET, coalesce_threshold);
 	limit_coalesced_write_size = local_file;
 
-	auto &scheduler = TaskScheduler::GetScheduler(client_context);
-	auto async_threads = scheduler.NumberOfAsyncThreads();
+	auto async_threads = TaskScheduler::QueryAsyncThreads(client_context);
 
 	write_mode = target.GetWriteMode();
 	// Explicit-offset writes let multiple async requests drain one remote write queue concurrently. Sequential writes

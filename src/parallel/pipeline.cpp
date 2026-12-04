@@ -45,7 +45,7 @@ TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 	pipeline_executor->SetTaskForInterrupts(shared_from_this());
 
 	if (mode == TaskExecutionMode::PROCESS_PARTIAL) {
-		auto res = pipeline_executor->Execute(PARTIAL_CHUNK_COUNT);
+		auto res = pipeline_executor->Execute(TaskExecutionMode::PROCESS_PARTIAL);
 
 		switch (res) {
 		case PipelineExecuteResult::NOT_FINISHED:
@@ -56,7 +56,7 @@ TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 			break;
 		}
 	} else {
-		auto res = pipeline_executor->Execute();
+		auto res = pipeline_executor->Execute(TaskExecutionMode::PROCESS_ALL);
 		switch (res) {
 		case PipelineExecuteResult::NOT_FINISHED:
 			throw InternalException("Execute without limit should not return NOT_FINISHED");
@@ -67,8 +67,8 @@ TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 		}
 	}
 
-	event->FinishTask();
 	pipeline_executor.reset();
+	event->FinishTask();
 	return TaskExecutionResult::TASK_FINISHED;
 }
 
@@ -147,8 +147,7 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 		}
 	}
 
-	auto &scheduler = TaskScheduler::GetScheduler(executor.context);
-	auto active_threads = scheduler.NumberOfThreads();
+	auto active_threads = TaskScheduler::QueryThreads(executor.context);
 	if (max_threads > active_threads) {
 		max_threads = active_threads;
 	}
@@ -469,13 +468,15 @@ void Pipeline::PrepareExternalInput() {
 }
 
 shared_ptr<GlobalSourceState> Pipeline::GetSourceState() {
-	annotated_lock_guard<annotated_mutex> guard(source_state_lock);
+	const absl::ReaderMutexLock guard(&source_state_lock);
 	return source_state;
 }
 
 void Pipeline::SetSourceState(shared_ptr<GlobalSourceState> state) {
-	annotated_lock_guard<annotated_mutex> guard(source_state_lock);
-	source_state = std::move(state);
+	{
+		annotated_lock_guard<annotated_mutex> guard(source_state_lock);
+		std::swap(source_state, state);
+	}
 }
 
 void Pipeline::FinishSourceAndPreventBlocking(ClientContext &context) {
@@ -739,10 +740,12 @@ const vector<reference<PhysicalOperator>> &Pipeline::GetIntermediateOperators() 
 }
 
 void Pipeline::ClearSource() {
+	shared_ptr<GlobalSourceState> state;
 	{
 		annotated_lock_guard<annotated_mutex> source_guard(source_state_lock);
-		source_state.reset();
+		std::swap(source_state, state);
 	}
+	state.reset();
 	ResetBatchIndexes();
 }
 
