@@ -1029,7 +1029,7 @@ unique_ptr<AvroColumnEncoder> CreateAvroEncoder(const AvroWriteSchema &schema) {
 class AvroCopyEncoder final : public CopyRowsEncoder {
 public:
 	AvroCopyEncoder(Allocator &allocator, const WriteAvroBindData &bind_data)
-	    : bind_data(bind_data), block(allocator), compressor(allocator, bind_data.codec, bind_data.level) {
+	    : bind_data(bind_data), block(allocator), compressor(bind_data.codec, bind_data.level) {
 		for (auto &column : bind_data.columns) {
 			columns.push_back(CreateAvroEncoder(column));
 		}
@@ -1081,13 +1081,19 @@ public:
 		const auto bound = compressor.MaxCompressedSize(size);
 		const auto bound_varint = AvroLongSize(NumericCast<int64_t>(bound));
 		message::Writer writer(out);
-		writer.Write(2 * AVRO_MAX_VARINT_SIZE, [&](uint8_t *data) {
-			auto size = AvroWriteLong(NumericCast<int64_t>(block_rows), data);
-			size += AvroWriteLong(NumericCast<int64_t>(compressed.size()), data + size);
-			return size;
+		writer.Write(AVRO_MAX_VARINT_SIZE + bound_varint + bound + AVRO_SYNC_SIZE, [&](uint8_t *data) {
+			auto at = AvroWriteLong(NumericCast<int64_t>(block_rows), data);
+			const auto body = data + at + bound_varint;
+			const auto length = compressor.Compress(const_char_ptr_cast(block.GetData()), size, body, bound);
+			const auto length_varint = AvroWriteLong(NumericCast<int64_t>(length), data + at);
+			at += length_varint;
+			if (length_varint != bound_varint) {
+				memmove(data + at, body, length);
+			}
+			at += length;
+			memcpy(data + at, bind_data.sync, AVRO_SYNC_SIZE);
+			return at + AVRO_SYNC_SIZE;
 		});
-		writer.Write(std::string_view(compressed.data(), compressed.size()));
-		writer.Write(std::string_view(bind_data.sync, AVRO_SYNC_SIZE));
 		writer.Commit(false);
 		block.Rewind();
 		block_rows = 0;

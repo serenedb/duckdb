@@ -25,33 +25,6 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 namespace duckdb {
 
-void AreOptionsEqual(char str_1, char str_2, const string &name_str_1, const string &name_str_2) {
-	if (str_1 == '\0' || str_2 == '\0') {
-		return;
-	}
-	if (str_1 == str_2) {
-		throw BinderException("%s must not appear in the %s specification and vice versa", name_str_1, name_str_2);
-	}
-}
-
-void SubstringDetection(char str_1, string &str_2, const string &name_str_1, const string &name_str_2) {
-	if (str_1 == '\0' || str_2.empty()) {
-		return;
-	}
-	if (str_2.find(str_1) != string::npos) {
-		throw BinderException("%s must not appear in the %s specification and vice versa", name_str_1, name_str_2);
-	}
-}
-
-void StringDetection(const string &str_1, const string &str_2, const string &name_str_1, const string &name_str_2) {
-	if (str_1.empty() || str_2.empty()) {
-		return;
-	}
-	if (str_2.find(str_1) != string::npos) {
-		throw BinderException("%s must not appear in the %s specification and vice versa", name_str_1, name_str_2);
-	}
-}
-
 //===--------------------------------------------------------------------===//
 // Bind
 //===--------------------------------------------------------------------===//
@@ -77,13 +50,17 @@ struct WriteCSVData final : public CopyRowsBindData {
 	void WriteHeaderRows(ClientContext &, message::Buffer &out) const final {
 		if (!(options.dialect_options.header.IsSetByUser() && !options.dialect_options.header.GetValue())) {
 			CsvEncodeHeader(Csv(), options.name_list, out);
+			if (options.suffix.empty()) {
+				message::Writer writer(out);
+				writer.Write(writer_options->newline);
+				writer.Commit(false);
+			}
 		}
 	}
-	void WriteTrailer(bool rows, message::Buffer &out) const final {
-		if (!options.suffix.empty() || rows) {
+	void WriteTrailer(bool, message::Buffer &out) const final {
+		if (!options.suffix.empty()) {
 			message::Writer writer(out);
-			writer.Write(options.suffix.empty() ? std::string_view(writer_options->newline)
-			                                    : std::string_view(options.suffix));
+			writer.Write(options.suffix);
 			writer.Commit(false);
 		}
 	}
@@ -94,7 +71,7 @@ struct WriteCSVData final : public CopyRowsBindData {
 		return options.compression_level;
 	}
 	std::string_view RowSeparator() const final {
-		return writer_options->newline;
+		return options.suffix.empty() ? std::string_view() : std::string_view(writer_options->newline);
 	}
 
 	CsvEncoding Csv() const {
@@ -161,14 +138,14 @@ void BaseCSVData::Validate(CSVReaderOptions &options) {
 static vector<unique_ptr<Expression>> CreateCastExpressions(WriteCSVData &bind_data, ClientContext &context,
                                                             const vector<Identifier> &names,
                                                             const vector<LogicalType> &sql_types) {
-	auto &options = bind_data.options;
-	auto &formats = options.write_date_format;
-	const auto &writer_options = *bind_data.writer_options;
+	auto &formats = bind_data.options.write_date_format;
+	const auto format = [&](LogicalTypeId id) {
+		const auto &value = formats[id];
+		return value.IsNull() ? std::string_view() : std::string_view(StringValue::Get(value));
+	};
+	const auto date_format = format(LogicalTypeId::DATE);
+	const auto timestamp_format = format(LogicalTypeId::TIMESTAMP);
 
-	bool has_dateformat = !formats[LogicalTypeId::DATE].IsNull();
-	bool has_timestampformat = !formats[LogicalTypeId::TIMESTAMP].IsNull();
-
-	// Create the bound expressions (cast, strftime, etc..)
 	vector<unique_ptr<Expression>> expressions;
 	for (idx_t i = 0; i < sql_types.size(); i++) {
 		auto &type = sql_types[i];
@@ -200,6 +177,9 @@ static unique_ptr<FunctionData> WriteCSVBind(ClientContext &context, CopyFunctio
 	}
 	BaseCSVData::Validate(bind_data->options);
 	bind_data->writer_options = make_uniq<CSVWriterOptions>(bind_data->options);
+	if (bind_data->options.suffix.empty()) {
+		bind_data->writer_options->newline_writing_mode = CSVNewLineMode::WRITE_AFTER;
+	}
 
 	AppendCompressionExtension(input.file_extension, bind_data->options.compression);
 

@@ -1,4 +1,5 @@
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/formats/copy_rows_writer.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/built_in_functions.hpp"

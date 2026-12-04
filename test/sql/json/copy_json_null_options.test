@@ -32,7 +32,7 @@ COPY (SELECT 1 AS a) TO '{TEST_DIR}/test_null_timestamp_format.json' (FORMAT JSO
 statement error
 COPY (SELECT 1 AS a) TO '{TEST_DIR}/test_null_array.json' (FORMAT JSON, array NULL);
 ----
-<REGEX>:Binder Error.*array.*cannot be NULL.*
+<REGEX>:Binder Error.*array.*non-null boolean.*
 
 statement error
 COPY (SELECT 1 AS a) TO '{TEST_DIR}/test_null_file_extension.json' (FORMAT JSON, file_extension NULL);

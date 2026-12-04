@@ -71,10 +71,10 @@ void CSVWriter::WriteChunk(DataChunk &input) {
 }
 
 void CSVWriter::Flush() {
-	const auto chain = buffer.ReleaseChain();
-	for (auto *chunk = chain.head; chunk; chunk = chunk->Next()) {
-		const auto data = chunk->Data(chunk->GetEnd());
-		write_stream.WriteData(data.data(), data.size());
+	for (const auto data : buffer.Written()) {
+		if (!data.empty()) {
+			write_stream.WriteData(data.data(), data.size());
+		}
 	}
 	buffer.Clear();
 }

@@ -193,7 +193,7 @@ void WriteMarkdownBindData::WriteHeader(ClientContext &, message::Buffer &out) c
 	string head;
 	if (markdown_mode == MarkdownMode::TABLE) {
 		if (header) {
-			head = MarkdownCopyFunction::RenderTableHeader(*this) + MarkdownCopyFunction::RenderTableSeparator(*this);
+			head = MarkdownCopyFunction::RenderTableHeader(*this);
 		}
 	} else if (!frontmatter.empty()) {
 		head = MarkdownCopyFunction::RenderFrontmatter(*this);
@@ -404,7 +404,7 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 				}
 			}
 
-			writer.Write(RenderSection(level, title, content, bind_data));
+			WriteSection(writer, level, title, content, bind_data);
 		}
 		writer.Commit(false);
 	} else {

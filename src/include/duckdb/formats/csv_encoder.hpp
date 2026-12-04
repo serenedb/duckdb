@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/message_buffer.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/formats/byte_escaper.hpp"

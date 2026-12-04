@@ -68,20 +68,6 @@ static string GetSingleJSONCopyString(const JSONCopyToFormat format, const Ident
 	return StringValue::Get(value);
 }
 
-static bool GetJSONCopyBoolean(Binder &binder, const JSONCopyToFormat format, const Identifier &option_name,
-                               const vector<Value> &values) {
-	if (values.size() > 1) {
-		throw InvalidInputException("Copy option %s did not expect a list as argument", option_name);
-	}
-	if (values.empty()) {
-		return true;
-	}
-	if (values.back().IsNull()) {
-		ThrowJSONCopyNullException(format, option_name);
-	}
-	return values.back().CastAs(binder.context, LogicalType::BOOLEAN).GetValue<bool>();
-}
-
 static unique_ptr<ParsedExpression> JSONCopyFormatExpression(unique_ptr<ParsedExpression> expr,
                                                              const Identifier &function_name, const string &format) {
 	vector<unique_ptr<ParsedExpression>> args;
@@ -119,8 +105,8 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 	string timestamp_format;
 	// The column-selecting GeoJSON options are three-state: unset means "use the default", NULL means "explicitly
 	// none", and anything else names a column
-	unique_ptr<ParsedExpression> geometry_column = ConstantExpression::FromValue(Value(LogicalType::VARCHAR));
-	unique_ptr<ParsedExpression> id_column = ConstantExpression::FromValue(Value(LogicalType::VARCHAR));
+	optional<string> geometry_column;
+	optional<string> id_column;
 	bool write_bbox = false;
 	// Partition columns are kept as separate columns (instead of being packed into the JSON object), so that the
 	// COPY writer can partition on them. By default they are excluded from the written JSON, matching the behavior
@@ -140,18 +126,13 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 		auto &option_name = kv.first;
 		auto &option_values = kv.second;
 		if (option_name == "dateformat" || option_name == "date_format") {
-			date_format = GetSingleJSONCopyString(format, option_name, option_values);
+			date_format =
+			    ParseDateFormatOption(LogicalTypeId::DATE, GetSingleJSONCopyString(format, option_name, option_values));
 		} else if (option_name == "timestampformat" || option_name == "timestamp_format") {
-			timestamp_format = GetSingleJSONCopyString(format, option_name, option_values);
+			timestamp_format = ParseDateFormatOption(LogicalTypeId::TIMESTAMP,
+			                                         GetSingleJSONCopyString(format, option_name, option_values));
 		} else if (option_name == "array") {
-			if (option_values.size() > 1) {
-				ThrowJSONCopyParameterException(format, option_name);
-			}
-			if (!option_values.empty() && option_values.back().IsNull()) {
-				ThrowJSONCopyNullException(format, option_name);
-			}
-			array_output =
-			    option_values.empty() || BooleanValue::Get(option_values.back().DefaultCastAs(LogicalTypeId::BOOLEAN));
+			array_output = CopyOptionBool(option_values, option_name);
 		} else if (is_geojson && (option_name == "geometry_column" || option_name == "id_column")) {
 			// NULL explicitly unsets these, so unlike the other options a NULL value is meaningful here
 			if (option_values.size() != 1) {
@@ -162,11 +143,10 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 				ThrowJSONCopyTypeException(format, option_name, value, "VARCHAR");
 			}
 			// An empty string marks "explicitly none", which a column name can never be
-			auto column = value.IsNull() ? Value("") : value;
 			auto &target = option_name == "geometry_column" ? geometry_column : id_column;
-			target = ConstantExpression::FromValue(column);
+			target = value.IsNull() ? string() : StringValue::Get(value);
 		} else if (is_geojson && option_name == "bbox") {
-			write_bbox = GetJSONCopyBoolean(binder, format, option_name, option_values);
+			write_bbox = CopyOptionBool(option_values, option_name);
 		} else if (option_name == "file_extension") {
 			// Since we set the file extension above, we need to override it
 			csv_copy_options["file_extension"] = {GetSingleJSONCopyString(format, option_name, option_values)};
@@ -195,7 +175,7 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 		} else if (option_name == "write_partition_columns") {
 			// Handled below by keeping the partition columns inside the JSON object. We do not forward this to the
 			// CSV writer, as that would write the (separate) partition columns as their own JSON lines.
-			write_partition_columns = GetJSONCopyBoolean(binder, format, option_name, option_values);
+			write_partition_columns = CopyOptionBool(option_values, option_name);
 		} else if (SUPPORTED_BASE_OPTIONS.find(option_name) != SUPPORTED_BASE_OPTIONS.end()) {
 			if (!option_values.empty() && option_values.back().IsNull()) {
 				ThrowJSONCopyNullException(format, option_name);
@@ -252,10 +232,10 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 	}
 
 	csv_copy_options["array"] = {Value::BOOLEAN(array_output)};
-	if (!is_geojson && !date_format.empty()) {
+	if (!date_format.empty()) {
 		csv_copy_options["dateformat"] = {Value(date_format)};
 	}
-	if (!is_geojson && !timestamp_format.empty()) {
+	if (!timestamp_format.empty()) {
 		csv_copy_options["timestampformat"] = {Value(timestamp_format)};
 	}
 	if (is_geojson) {
@@ -276,6 +256,11 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 	known_options["compression"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	known_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
 	known_options["encoding"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	if (is_geojson) {
+		known_options["geometry_column"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+		known_options["id_column"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+		known_options["bbox"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	}
 	binder.CheckCopyOptions(known_options, copy_info);
 	auto rows_function = is_geojson ? JSONFunctions::GetGeoJSONCopyFunction() : JSONFunctions::GetJSONCopyFunction();
 	rows_function.plan = nullptr;
@@ -313,45 +298,25 @@ using JSONCopyRowsWriter = void (*)(ClientContext &context, const FunctionData &
 
 class JSONCopyEncoder final : public CopyRowsEncoder {
 public:
-	JSONCopyEncoder(ClientContext &context, const FunctionData &formats, std::string_view separator)
-	    : context(context), formats(formats), separator(separator), json(context) {
+	JSONCopyEncoder(ClientContext &context, const FunctionData &formats, std::string_view separator,
+	                JSONCopyRowsWriter write)
+	    : context(context), formats(formats), separator(separator), write(write), json(context) {
 	}
 
 	void Encode(DataChunk &chunk, message::Buffer &out) final {
 		chunk.data[0].Flatten(chunk.size());
-		JSONFunctions::WriteJSONCopyRows(context, formats, json, chunk.data[0], chunk.size(), separator, out);
+		write(context, formats, json, chunk.data[0], chunk.size(), separator, out);
 	}
 
 private:
 	ClientContext &context;
 	const FunctionData &formats;
 	std::string_view separator;
+	JSONCopyRowsWriter write;
 	JSONFunctionLocalState json;
 };
 
-class GeoJSONCopyEncoder final : public CopyRowsEncoder {
-public:
-	explicit GeoJSONCopyEncoder(std::string_view separator) : separator(separator) {
-	}
-
-	void Encode(DataChunk &chunk, message::Buffer &out) final {
-		message::Writer writer(out);
-		for (auto entry : chunk.data[0].Values<string_t>()) {
-			writer.Write(separator);
-			if (entry.IsValid()) {
-				auto &feature = entry.GetValue();
-				writer.Write(std::string_view(feature.GetData(), feature.GetSize()));
-			}
-		}
-		writer.Commit(false);
-	}
-
-private:
-	std::string_view separator;
-};
-
 struct JSONCopyBindData final : public CopyRowsBindData {
-	//! JSON objects from a STRUCT payload, or GeoJSON features already rendered as VARCHAR
 	bool geojson = false;
 	unique_ptr<FunctionData> formats;
 	bool array = false;
@@ -360,10 +325,9 @@ struct JSONCopyBindData final : public CopyRowsBindData {
 	std::optional<TextEncoding> encoding;
 
 	unique_ptr<CopyRowsEncoder> MakeEncoder(ClientContext &context) const final {
-		if (geojson) {
-			return make_uniq<GeoJSONCopyEncoder>(RowSeparator());
-		}
-		return make_uniq<JSONCopyEncoder>(context, *formats, RowSeparator());
+		return make_uniq<JSONCopyEncoder>(context, *formats, RowSeparator(),
+		                                  geojson ? JSONFunctions::WriteGeoJSONCopyRows
+		                                          : JSONFunctions::WriteJSONCopyRows);
 	}
 	void WriteHeader(ClientContext &, message::Buffer &out) const final {
 		if (array) {
@@ -396,10 +360,8 @@ struct JSONCopyBindData final : public CopyRowsBindData {
 
 unique_ptr<FunctionData> JSONCopyBindInternal(ClientContext &context, CopyFunctionBindInput &input,
                                               const vector<LogicalType> &sql_types, bool geojson) {
-	const auto payload = geojson ? LogicalTypeId::VARCHAR : LogicalTypeId::STRUCT;
-	if (sql_types.size() != 1 || sql_types[0].id() != payload) {
-		throw InternalException("COPY (FORMAT %s) expects one %s payload column", geojson ? "GEOJSON" : "JSON",
-		                        LogicalTypeIdToString(payload));
+	if (sql_types.size() != 1 || sql_types[0].id() != LogicalTypeId::STRUCT) {
+		throw InternalException("COPY (FORMAT %s) expects one STRUCT payload column", geojson ? "GEOJSON" : "JSON");
 	}
 	auto result = make_uniq<JSONCopyBindData>();
 	result->geojson = geojson;
@@ -433,7 +395,11 @@ unique_ptr<FunctionData> JSONCopyBindInternal(ClientContext &context, CopyFuncti
 	result->compression = options.compression;
 	result->compression_level = options.compression_level;
 	result->encoding = CopyOutputEncoding(options.encoding);
-	if (!geojson) {
+	if (geojson) {
+		result->formats = JSONFunctions::BindGeoJSONCopy(
+		    context, sql_types[0], geometry_column ? &*geometry_column : nullptr, id_column ? &*id_column : nullptr,
+		    write_bbox, date_format, timestamp_format);
+	} else {
 		result->formats = JSONFunctions::BindJSONCopyFormats(context, date_format, timestamp_format);
 	}
 	AppendCompressionExtension(input.file_extension, result->compression);
@@ -475,6 +441,7 @@ CopyFunction JSONFunctions::GetGeoJSONCopyFunction() {
 
 	function.plan = CopyToGeoJSONPlan;
 	function.copy_to_bind = GeoJSONCopyBind;
+	function.copy_to_select = JSONCopySelect;
 	SetCopyRowsCallbacks(function);
 
 	SetJSONCopyFromFunction(function, "read_json");
