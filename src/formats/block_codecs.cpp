@@ -481,26 +481,6 @@ BlockCompressor::BlockCompressor(BlockCodec codec_p, int level_p) : codec(codec_
 	}
 }
 
-BlockCompressorPool::Lease BlockCompressorPool::Take() {
-	{
-		lock_guard<mutex> guard(lock);
-		if (!idle.empty()) {
-			auto compressor = std::move(idle.back());
-			idle.pop_back();
-			return Lease(*this, std::move(compressor));
-		}
-	}
-	return Lease(*this, make_uniq<BlockCompressor>(codec, level));
-}
-
-void BlockCompressorPool::Return(unique_ptr<BlockCompressor> compressor) {
-	if (!compressor) {
-		return;
-	}
-	lock_guard<mutex> guard(lock);
-	idle.push_back(std::move(compressor));
-}
-
 BlockCompressor::~BlockCompressor() {
 	FreeEncoders(zlib, zstd, lz4f);
 }

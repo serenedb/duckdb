@@ -29,7 +29,7 @@
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "parquet_codecs.hpp"
-#include "parquet_field_id.hpp"
+#include "duckdb/formats/field_ids.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
 #include "parquet_types.h"
@@ -244,7 +244,8 @@ void ColumnWriter::HandleDefineLevels(ColumnWriterState &state, ColumnWriterStat
 			} else {
 				//! Produce a null define
 				if (!can_have_nulls) {
-					throw IOException("Parquet writer: map key column is not allowed to contain NULL values");
+					throw IOException("Parquet writer: a REQUIRED column (a map key, or a field FIELD_IDS marks as not "
+					                  "nullable) is not allowed to contain NULL values");
 				}
 				state.null_count++;
 				state.definition_levels.push_back(null_value);
@@ -268,7 +269,8 @@ void ColumnWriter::HandleDefineLevels(ColumnWriterState &state, ColumnWriterStat
 		}
 	}
 	if (!can_have_nulls && state.null_count != 0) {
-		throw IOException("Parquet writer: map key column is not allowed to contain NULL values");
+		throw IOException("Parquet writer: a REQUIRED column (a map key, or a field FIELD_IDS marks as not nullable) "
+		                  "is not allowed to contain NULL values");
 	}
 }
 
@@ -285,21 +287,16 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 	const bool parquet_write_timestamp_as_int96 = writer.WriteTimestampAsInt96();
 	path_in_schema.emplace_back(name);
 
+	optional_ptr<const FieldID> field_id = field_ids ? field_ids->Find(name) : nullptr;
+	optional_ptr<const ChildFieldIDs> child_field_ids = field_id ? &field_id->child_field_ids : nullptr;
+	optional_ptr<const ShreddingType> shredding_type;
+	if (field_id && !field_id->nullable) {
+		can_have_nulls = false;
+	}
 	if (!can_have_nulls) {
 		max_define--;
 	}
 	auto null_type = can_have_nulls ? FieldRepetitionType::OPTIONAL : FieldRepetitionType::REQUIRED;
-
-	optional_ptr<const FieldID> field_id;
-	optional_ptr<const ChildFieldIDs> child_field_ids;
-	optional_ptr<const ShreddingType> shredding_type;
-	if (field_ids) {
-		auto field_id_it = field_ids->ids->find(name);
-		if (field_id_it != field_ids->ids->end()) {
-			field_id = &field_id_it->second;
-			child_field_ids = &field_id->child_field_ids;
-		}
-	}
 	if (shredding_types) {
 		shredding_type = shredding_types->GetChild(name);
 	}

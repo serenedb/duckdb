@@ -105,31 +105,66 @@ private:
 	unsafe_unique_array<data_t> lz4_state;
 };
 
-class BlockCompressorPool {
+template <class T>
+class BlockCodecPool {
 public:
 	class Lease {
 	public:
-		Lease(BlockCompressorPool &pool_p, unique_ptr<BlockCompressor> compressor_p)
-		    : pool(pool_p), compressor(std::move(compressor_p)) {
+		Lease(BlockCodecPool &pool_p, unique_ptr<T> item_p) : pool(pool_p), item(std::move(item_p)) {
 		}
 		~Lease() {
-			pool.Return(std::move(compressor));
+			pool.Return(std::move(item));
 		}
 		Lease(const Lease &) = delete;
 		Lease &operator=(const Lease &) = delete;
 
-		BlockCompressor &operator*() {
-			return *compressor;
+		T &operator*() {
+			return *item;
 		}
-		BlockCompressor *operator->() {
-			return compressor.get();
+		T *operator->() {
+			return item.get();
 		}
 
 	private:
-		BlockCompressorPool &pool;
-		unique_ptr<BlockCompressor> compressor;
+		BlockCodecPool &pool;
+		unique_ptr<T> item;
 	};
 
+	template <class... ARGS>
+	Lease Take(ARGS &&... args) {
+		return TakeOr([&]() { return make_uniq<T>(std::forward<ARGS>(args)...); });
+	}
+
+	template <class CREATE>
+	Lease TakeOr(CREATE &&create) {
+		{
+			lock_guard<mutex> guard(lock);
+			if (!idle.empty()) {
+				auto item = std::move(idle.back());
+				idle.pop_back();
+				return Lease(*this, std::move(item));
+			}
+		}
+		return Lease(*this, create());
+	}
+
+private:
+	void Return(unique_ptr<T> item) {
+		if (!item) {
+			return;
+		}
+		lock_guard<mutex> guard(lock);
+		idle.push_back(std::move(item));
+	}
+
+	mutex lock;
+	vector<unique_ptr<T>> idle;
+};
+
+using BlockDecompressorPool = BlockCodecPool<BlockDecompressor>;
+
+class BlockCompressorPool : public BlockCodecPool<BlockCompressor> {
+public:
 	BlockCompressorPool(BlockCodec codec_p, int level_p) : codec(codec_p), level(level_p) {
 	}
 
@@ -139,15 +174,13 @@ public:
 	int Level() const {
 		return level;
 	}
-	Lease Take();
+	Lease Take() {
+		return BlockCodecPool::Take(codec, level);
+	}
 
 private:
-	void Return(unique_ptr<BlockCompressor> compressor);
-
 	const BlockCodec codec;
 	const int level;
-	mutex lock;
-	vector<unique_ptr<BlockCompressor>> idle;
 };
 
 class BlockStreamDecoder {
