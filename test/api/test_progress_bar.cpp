@@ -246,7 +246,7 @@ TEST_CASE("Test progress of materialized CTEs fed directly by their producer", "
 	DuckDB db(nullptr);
 	Connection con(db);
 
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar=true"));
 	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar_print=false"));
 
@@ -342,7 +342,7 @@ TEST_CASE("Test progress is not capped by a low cardinality estimate", "[progres
 	DuckDB db(nullptr);
 	Connection con(db);
 
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar=true"));
 	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar_print=false"));
 	// j is unique and not correlated with the row order, so a filter on j is estimated to return very few rows while

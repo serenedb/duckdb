@@ -8,6 +8,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
@@ -22,6 +23,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -81,11 +83,19 @@ DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 	return reinterpret_cast<DuckTransactionManager &>(transaction_manager);
 }
 
+static void LockTransactionStart(unique_lock<mutex> &start_lock) {
+	if (start_lock.try_lock()) {
+		return;
+	}
+	const TaskScheduler::BlockingScope blocking;
+	start_lock.lock();
+}
+
 Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
 	// obtain the transaction lock during this function
 	unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
 	if (!meta_transaction.IsReadOnly()) {
-		start_lock.lock();
+		LockTransactionStart(start_lock);
 	}
 	lock_guard<mutex> lock(transaction_lock);
 	if (current_start_timestamp >= TRANSACTION_ID_START) { // LCOV_EXCL_START
@@ -313,10 +323,12 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	} else {
 		// force checkpoint - wait to get an exclusive lock
 		// grab the start_transaction_lock to prevent new transactions from starting
-		lock_guard<mutex> start_lock(start_transaction_lock);
+		unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
+		LockTransactionStart(start_lock);
 		// wait until any active transactions are finished
+		lock = checkpoint_lock.TryGetExclusiveLock();
 		while (!lock) {
-			context.FastInterruptCheck();
+			ThreadUtil::SleepMs(1, context.GetContext());
 			lock = checkpoint_lock.TryGetExclusiveLock();
 		}
 	}

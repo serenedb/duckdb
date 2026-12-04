@@ -81,7 +81,7 @@ public:
 		staged_sort = make_uniq<Sort>(context, orders, staged_types, std::move(projection_map));
 		// every thread stages at most an equal share of a fraction of the memory limit
 		auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
-		auto threads = MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), 1);
+		auto threads = MaxValue<idx_t>(TaskScheduler::QueryThreads(context), 1);
 		staged_memory_budget = MinValue(max_memory / PhysicalUpdate::STAGED_UPDATE_MEMORY_FRACTION / threads,
 		                                PhysicalUpdate::STAGED_UPDATE_MAX_MEMORY);
 		staged_memory_budget = MaxValue(staged_memory_budget, PhysicalUpdate::STAGED_UPDATE_MIN_MEMORY);

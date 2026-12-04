@@ -164,7 +164,7 @@ private:
 
 	//! Protect maintenance decisions and background scheduling.
 	mutable annotated_mutex flush_lock;
-	//! Scheduler queue destruction invalidates this token before allocator destruction.
+	//! Holds an account of the scheduler's queue, so clearing the scheduler destroys it before that queue.
 	mutable unique_ptr<ProducerToken> flush_producer DUCKDB_GUARDED_BY(flush_lock);
 	mutable FlushState flush_state DUCKDB_GUARDED_BY(flush_lock) = FlushState::IDLE;
 	//! Bound before workers start and cleared after they join; never owns the scheduler.

@@ -2,6 +2,7 @@
 
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/hyperloglog.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
@@ -65,7 +66,7 @@ struct RecursiveCTEEpochProgress {
 	idx_t frontier_storage_bytes = 0;
 	idx_t frontier_allocation_bytes = 0;
 	idx_t epoch_task_start = 0;
-	std::chrono::steady_clock::time_point epoch_start;
+	TimePoint epoch_start;
 
 	void Reset();
 };

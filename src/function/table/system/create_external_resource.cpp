@@ -12,6 +12,7 @@
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
 #include <chrono>
@@ -335,6 +336,7 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 		// Interruptible wait: sleep the poll interval in short slices, checking for cancellation between them.
 		// FastInterruptCheck() only reads the clock every 256th call, which would delay noticing max_execution_time
 		// by more than a second at this slice size, so the deadline is checked on every slice.
+		const TaskScheduler::BlockingScope blocking;
 		auto poll_until = std::chrono::steady_clock::now() + std::chrono::seconds(bind_data.poll_interval_seconds);
 		while (std::chrono::steady_clock::now() < poll_until) {
 			context.InterruptCheck();

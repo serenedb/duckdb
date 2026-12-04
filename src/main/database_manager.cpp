@@ -15,6 +15,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
 namespace duckdb {
@@ -239,13 +240,15 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 
 			// ... but it might not be done attaching yet!
 			// verify the database has actually finished attaching prior to returning
-			lock_guard<mutex> guard(databases_lock);
-			auto entry = databases.find(info.name);
-			if (entry != databases.end()) {
-				// The database ACTUALLY exists, so we return it.
-				return entry->second;
+			{
+				lock_guard<mutex> guard(databases_lock);
+				auto entry = databases.find(info.name);
+				if (entry != databases.end()) {
+					// The database ACTUALLY exists, so we return it.
+					return entry->second;
+				}
 			}
-			context.FastInterruptCheck();
+			ThreadUtil::SleepMs(1, context.GetContext());
 		}
 		// Returning in the loop above will also end the timer, otherwise, do it explicitly here.
 		timer.EndTimer();

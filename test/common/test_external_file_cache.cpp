@@ -431,13 +431,13 @@ TEST_CASE("Uncached reads are split at the cache block size", "[external_file_ca
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{100, BLOCK_SIZE}});
 
 	// Without async threads, worker threads still run the pieces in parallel, so the read is still split
-	REQUIRE(!con.Query("SET threads=4")->HasError());
-	REQUIRE(!con.Query("SET async_threads=0")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL threads=4")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL async_threads=0")->HasError());
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	REQUIRE(recording_fs->TakeReads().size() == 4);
 
 	// Without any other thread the pieces cannot run in parallel, so the read stays whole
-	REQUIRE(!con.Query("SET threads=1")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL threads=1")->HasError());
 	REQUIRE(ReadFull(*handle, FILE_SIZE) == content);
 	REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{0, FILE_SIZE}});
 }
@@ -446,8 +446,8 @@ TEST_CASE("Uncached remote reads honor EXACT request sizing", "[external_file_ca
 	DuckDB db(nullptr);
 	Connection con(db);
 	const idx_t BLOCK_SIZE = 16384;
-	REQUIRE(!con.Query("SET threads=4")->HasError());
-	REQUIRE(!con.Query("SET async_threads=0")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL threads=4")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL async_threads=0")->HasError());
 	REQUIRE(!con.Query("SET enable_external_file_cache=false")->HasError());
 	REQUIRE(
 	    !con.Query(StringUtil::Format("SET external_file_cache_remote_max_block_size=%llu", BLOCK_SIZE))->HasError());
@@ -1605,8 +1605,8 @@ TEST_CASE("An evicted block held by an in-flight read is fetched once", "[extern
 	const bool resident_prefix = GENERATE(false, true);
 	DuckDB db = MakeCacheLocalFilesDB();
 	Connection con(db);
-	REQUIRE(!con.Query("SET threads=1")->HasError());
-	REQUIRE(!con.Query("SET async_threads=0")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL threads=1")->HasError());
+	REQUIRE(!con.Query("SET GLOBAL async_threads=0")->HasError());
 	const idx_t BLOCK_SIZE = 2097152;
 	const idx_t SMALL_READ = 4096;
 	REQUIRE(

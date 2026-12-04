@@ -4,6 +4,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -130,6 +131,7 @@ void DatabaseFilePathManager::EraseDatabasePath(const string &path) {
 }
 
 void DatabaseFilePathManager::WaitForRelease(const string &path, ClientContext &context) {
+	const TaskScheduler::BlockingScope blocking;
 	lock_guard<mutex> path_lock(db_paths_lock);
 	auto released = [&] {
 		auto entry = db_paths.find(path);

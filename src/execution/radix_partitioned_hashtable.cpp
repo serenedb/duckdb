@@ -132,7 +132,7 @@ RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const R
     : context(context_p),
       temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
       finalized(false), external(false), iteration_reused(false), active_threads(0),
-      number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
+      number_of_threads(TaskScheduler::QueryThreads(context)),
       memory_limit(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit()),
       block_alloc_size(BufferManager::GetBufferManager(context).GetBlockAllocSize()), any_combined(false),
       any_abandoned(false), radix_ht(radix_ht_p),
@@ -1118,9 +1118,8 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 	// Small aggregates are not worth parallelizing: limit the threads by the amount of data to combine and scan
 	const auto data_size = sink.size_before_combining + sink.stored_allocators_size;
 	const auto threads_for_size = MaxValue<idx_t>(data_size / RadixHTConfig::MINIMUM_SOURCE_BYTES_PER_THREAD, 1);
-	const auto max_threads =
-	    MinValue<idx_t>(MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), threads_for_size),
-	                    sink.partitions.size());
+	const auto max_threads = MinValue<idx_t>(
+	    MinValue<idx_t>(TaskScheduler::QueryThreads(sink.context), threads_for_size), sink.partitions.size());
 	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
 	    sink.context.GetContext(), sink.stored_allocators_size + max_threads * sink.max_partition_size);
 
@@ -1326,7 +1325,7 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		const auto capacity = GroupedAggregateHashTable::GetCapacityForCount(partition.data->Count() + exported_count);
 
 		// However, we will limit the initial capacity so we don't do a huge over-allocation
-		const auto n_threads = TaskScheduler::GetScheduler(gstate.context).NumberOfThreads();
+		const auto n_threads = TaskScheduler::QueryThreads(gstate.context);
 		const auto memory_limit = BufferManager::GetBufferManager(gstate.context).GetMaxMemory();
 		const idx_t thread_limit = LossyNumericCast<idx_t>(0.6 * double(memory_limit) / double(n_threads));
 

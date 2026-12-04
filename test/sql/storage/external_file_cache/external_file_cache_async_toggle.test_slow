@@ -8,10 +8,10 @@ require debug_fs
 require parquet
 
 statement ok
-SET threads=4
+SET GLOBAL threads=4
 
 statement ok
-SET async_threads=4
+SET GLOBAL async_threads=4
 
 # Keep row-group I/O on the per-scan async path.
 statement ok

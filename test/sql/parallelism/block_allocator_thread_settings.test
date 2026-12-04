@@ -12,12 +12,12 @@ CREATE TABLE blocks AS SELECT i, repeat('a', 100) AS s FROM range(10000) t(i)
 loop async_count 0 2
 
 statement ok
-SET async_threads={async_count}
+SET GLOBAL async_threads={async_count}
 
 loop thread_count 1 4
 
 statement ok
-SET threads={thread_count}
+SET GLOBAL threads={thread_count}
 
 query II
 SELECT sum(i), sum(length(s)) FROM blocks
@@ -29,10 +29,10 @@ endloop
 endloop
 
 statement ok
-SET async_threads=0
+SET GLOBAL async_threads=0
 
 statement ok
-SET threads=1
+SET GLOBAL threads=1
 
 statement ok
 DROP TABLE blocks

@@ -24,7 +24,7 @@ public:
 	                 const string &aggregate_expression = "string_agg(i::VARCHAR)")
 	    : db(nullptr), con(db), thread(*con.context), context(*con.context, thread, nullptr) {
 		REQUIRE_NO_FAIL(
-		    con.Query("SET threads=" + std::to_string(workers) + "; SET memory_limit='" + memory_limit + "';"));
+		    con.Query("SET GLOBAL threads=" + std::to_string(workers) + "; SET memory_limit='" + memory_limit + "';"));
 		REQUIRE_NO_FAIL(
 		    con.Query("SET temp_directory = " + Value(TestCreatePath("radix_ht_sink_spill")).ToSQLString()));
 		vector<unique_ptr<Expression>> groups;

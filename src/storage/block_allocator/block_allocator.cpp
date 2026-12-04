@@ -1496,7 +1496,7 @@ public:
 		allocator.flush_state = FlushState::IDLE;
 		// Failed or unavailable work waits for another idle request; successful work can continue in bounded tasks.
 		if ((remaining > 0 || cache_freed > 0 || reschedule) && scheduler.GetNumberOfTasks() == 0 &&
-		    scheduler.NumberOfAsyncThreads() > 0 && allocator.HasReclaimableMemory()) {
+		    scheduler.HasWorkers() && allocator.HasReclaimableMemory()) {
 			try {
 				scheduler.ScheduleTask(
 				    *allocator.flush_producer,
@@ -1520,7 +1520,7 @@ private:
 
 bool BlockAllocator::TryScheduleFlush(TaskScheduler &scheduler) const {
 	annotated_lock_guard<annotated_mutex> guard(flush_lock);
-	if (scheduler.NumberOfAsyncThreads() == 0) {
+	if (!scheduler.HasWorkers()) {
 		return false;
 	}
 	if (flush_state != FlushState::IDLE) {
@@ -1550,6 +1550,8 @@ void BlockAllocator::SetScheduler(TaskScheduler &scheduler_p) {
 
 void BlockAllocator::ClearScheduler() {
 	scheduler = nullptr;
+	annotated_lock_guard<annotated_mutex> guard(flush_lock);
+	flush_producer.reset();
 }
 
 void BlockAllocator::SetBufferPool(shared_ptr<BufferPool> buffer_pool) {

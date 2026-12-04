@@ -3,7 +3,7 @@
 # group: [storage]
 
 statement ok
-SET threads=8;
+SET GLOBAL threads=8;
 
 statement ok
 SET memory_limit='100MB';
