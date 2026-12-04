@@ -94,6 +94,7 @@ blacklist = [
     "PEGRuleId",
     "SyncState",
     "FoldResult",
+    "SchedulerClass",
     "ExternalFileCachePrefetch",
     "MappedFileAccess",
     "ReadAheadSteps",

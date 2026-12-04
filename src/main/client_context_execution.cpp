@@ -261,6 +261,10 @@ Executor &ClientContext::GetExecutor() {
 	return *active_query->executor;
 }
 
+void ClientContext::SetSchedulerAccount(shared_ptr<SchedulerAccount> account) {
+	scheduler_account = std::move(account);
+}
+
 const string &ClientContext::GetCurrentQuery() {
 	D_ASSERT(active_query);
 	return active_query->query;
