@@ -775,13 +775,13 @@ struct JSONMemberColumns {
 	    : data(members.size()), values(members.size()), child_data(members.size()), lists(members.size()),
 	      nested(members.size()), structs(members.size()), columns(members.size()) {
 		ValueTextFraming framing;
-		framing.null_text = "null";
+		framing.null_text = JSONStringWriter::NULL_TEXT;
 		framing.zone = ctx.zone;
 		for (idx_t m = 0; m < members.size(); m++) {
 			const auto &member = members[m];
 			if (member.scalar) {
 				member.scalar->ToUnifiedFormat(count, data[m]);
-				columns[m] = values[m].Bind<TextForm::Json>(member.scalar->GetType(), data[m], framing);
+				columns[m] = BindJSONText(values[m], member.scalar->GetType(), data[m], framing, ctx.arena);
 			} else if (member.scalar_list) {
 				auto &list = *member.scalar_list.get_mutable();
 				list.ToUnifiedFormat(count, data[m]);
@@ -821,7 +821,7 @@ struct JSONMemberColumns {
 	}
 
 	vector<UnifiedVectorFormat> data;
-	vector<ValueTextColumn> values;
+	vector<JSONValueText> values;
 	vector<UnifiedVectorFormat> child_data;
 	vector<TextListColumn> lists;
 	vector<unique_ptr<JSONMemberColumns>> nested;
@@ -1489,10 +1489,7 @@ LogicalType JSONFunctions::GetJSONCopyPayloadType(ClientContext &context, const 
 
 unique_ptr<FunctionData> JSONFunctions::BindJSONCopyFormats(ClientContext &context, const string &date_format,
                                                             const string &timestamp_format) {
-	const auto constant = [](const string &format) {
-		return make_uniq<BoundConstantExpression>(format.empty() ? Value(LogicalType::VARCHAR) : Value(format));
-	};
-	return CreateJSONCopyToJSONFunctionData(context, *constant(date_format), *constant(timestamp_format));
+	return CreateJSONCopyFormats(context, date_format, timestamp_format);
 }
 
 void JSONFunctions::WriteJSONCopyRows(ClientContext &context, const FunctionData &formats,

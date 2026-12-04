@@ -185,6 +185,30 @@ void Binder::CheckCopyOptions(const identifier_map_t<CopyOption> &copy_options, 
 	}
 }
 
+static vector<unique_ptr<Expression>> CopySelectColumns(const BoundStatement &select_node) {
+	auto bindings = select_node.plan->GetColumnBindings();
+	vector<unique_ptr<Expression>> select_list;
+	select_list.reserve(bindings.size());
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		select_list.push_back(
+		    make_uniq<BoundColumnRefExpression>(select_node.names[i], select_node.types[i], bindings[i]));
+	}
+	return select_list;
+}
+
+static void ProjectCopySelect(Binder &binder, BoundStatement &select_node, vector<unique_ptr<Expression>> select_list) {
+	auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(select_list));
+	projection->children.push_back(std::move(select_node.plan));
+	projection->ResolveOperatorTypes();
+	select_node.names.clear();
+	select_node.types.clear();
+	for (auto &expr : projection->expressions) {
+		select_node.names.push_back(expr->GetName());
+		select_node.types.push_back(expr->GetReturnType());
+	}
+	select_node.plan = std::move(projection);
+}
+
 static idx_t ParseBytesArg(const Identifier &name, Value &arg) {
 	if (arg.type().id() == LogicalTypeId::VARCHAR) {
 		return DBConfig::ParseMemoryLimit(arg.ToString());

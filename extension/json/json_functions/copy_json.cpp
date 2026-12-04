@@ -241,22 +241,7 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 	struct_pack_args.push_back(std::move(unpack));
 	auto struct_pack = make_uniq<FunctionExpression>("struct_pack", std::move(struct_pack_args));
 
-	if (is_geojson) {
-		// Unlike to_json, the GeoJSON writer takes the formats as regular arguments, so it needs no post-bind fixup
-		vector<unique_ptr<ParsedExpression>> geojson_args;
-		geojson_args.push_back(std::move(struct_pack));
-		geojson_args.push_back(
-		    ConstantExpression::FromValue(date_format.empty() ? Value(LogicalType::VARCHAR) : Value(date_format)));
-		geojson_args.push_back(ConstantExpression::FromValue(timestamp_format.empty() ? Value(LogicalType::VARCHAR)
-		                                                                              : Value(timestamp_format)));
-		geojson_args.push_back(std::move(geometry_column));
-		geojson_args.push_back(std::move(id_column));
-		geojson_args.push_back(ConstantExpression::Boolean(write_bbox));
-		select_node.select_list.push_back(
-		    make_uniq<FunctionExpression>("__internal_json_copy_to_geojson", std::move(geojson_args)));
-	} else {
-		select_node.select_list.push_back(std::move(struct_pack));
-	}
+	select_node.select_list.push_back(std::move(struct_pack));
 
 	// Keep the partition columns as separate columns so the COPY writer can partition on them. The writer routes rows
 	// into the right files based on these columns but does not write them to disk (WRITE_PARTITION_COLUMNS is handled
@@ -272,6 +257,15 @@ static BoundStatement CopyToJSONPlanInternal(Binder &binder, CopyStatement &stmt
 	}
 	if (!is_geojson && !timestamp_format.empty()) {
 		csv_copy_options["timestampformat"] = {Value(timestamp_format)};
+	}
+	if (is_geojson) {
+		if (geometry_column) {
+			csv_copy_options["geometry_column"] = {Value(*geometry_column)};
+		}
+		if (id_column) {
+			csv_copy_options["id_column"] = {Value(*id_column)};
+		}
+		csv_copy_options["bbox"] = {Value::BOOLEAN(write_bbox)};
 	}
 	copy_info.options = std::move(csv_copy_options);
 	identifier_map_t<CopyOption> known_options;
@@ -313,6 +307,9 @@ static constexpr const char *GEOJSON_ARRAY_PREFIX = "{\"type\":\"FeatureCollecti
 static constexpr const char *GEOJSON_ARRAY_SUFFIX = "\n]}\n";
 static constexpr const char *JSON_ARRAY_SEPARATOR = ",\n\t";
 static constexpr const char *JSON_LINE_SEPARATOR = "\n";
+
+using JSONCopyRowsWriter = void (*)(ClientContext &context, const FunctionData &formats, JSONFunctionLocalState &lstate,
+                                    Vector &payload, idx_t count, std::string_view separator, message::Buffer &out);
 
 class JSONCopyEncoder final : public CopyRowsEncoder {
 public:
@@ -408,6 +405,9 @@ unique_ptr<FunctionData> JSONCopyBindInternal(ClientContext &context, CopyFuncti
 	result->geojson = geojson;
 	string date_format;
 	string timestamp_format;
+	optional<string> geometry_column;
+	optional<string> id_column;
+	bool write_bbox = false;
 	identifier_map_t<vector<Value>> file_options;
 	for (auto &[name, values] : input.info.options) {
 		if (name == "array") {
@@ -416,6 +416,12 @@ unique_ptr<FunctionData> JSONCopyBindInternal(ClientContext &context, CopyFuncti
 			date_format = StringValue::Get(values[0]);
 		} else if (name == "timestampformat") {
 			timestamp_format = StringValue::Get(values[0]);
+		} else if (geojson && name == "geometry_column") {
+			geometry_column = StringValue::Get(values[0]);
+		} else if (geojson && name == "id_column") {
+			id_column = StringValue::Get(values[0]);
+		} else if (geojson && name == "bbox") {
+			write_bbox = BooleanValue::Get(values[0]);
 		} else if (name == "compression" || name == "compression_level" || name == "encoding") {
 			file_options[name] = values;
 		} else {
@@ -423,6 +429,7 @@ unique_ptr<FunctionData> JSONCopyBindInternal(ClientContext &context, CopyFuncti
 		}
 	}
 	const auto options = ParseCopyFormatOptions(CopyFormat::CSV, false, file_options);
+	CheckCopyCompression(options.compression, options.compression_level);
 	result->compression = options.compression;
 	result->compression_level = options.compression_level;
 	result->encoding = CopyOutputEncoding(options.encoding);

@@ -100,6 +100,10 @@ public:
 	static LogicalType GetJSONCopyPayloadType(ClientContext &context, const LogicalType &type);
 	static unique_ptr<FunctionData> BindJSONCopyFormats(ClientContext &context, const string &date_format,
 	                                                    const string &timestamp_format);
+	static unique_ptr<FunctionData> BindGeoJSONCopy(ClientContext &context, const LogicalType &payload_type,
+	                                                optional_ptr<const string> geometry_column,
+	                                                optional_ptr<const string> id_column, bool write_bbox,
+	                                                const string &date_format, const string &timestamp_format);
 	static void WriteJSONCopyRows(ClientContext &context, const FunctionData &formats, JSONFunctionLocalState &lstate,
 	                              Vector &payload, idx_t count, std::string_view separator, message::Buffer &out);
 	//! Validation callback for the json_geometry_format setting, so an invalid value is rejected by SET rather
