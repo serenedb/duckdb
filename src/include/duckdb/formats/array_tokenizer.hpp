@@ -9,27 +9,13 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
 
+#include <absl/strings/ascii.h>
 #include <string_view>
 
 namespace duckdb {
-
-inline bool ArraySpace(char c) {
-	return c == ' ' || (c >= '\t' && c <= '\r');
-}
-
-inline std::string_view TrimArraySpace(std::string_view text) {
-	idx_t begin = 0;
-	idx_t end = text.size();
-	while (begin < end && ArraySpace(text[begin])) {
-		begin++;
-	}
-	while (end > begin && ArraySpace(text[end - 1])) {
-		end--;
-	}
-	return text.substr(begin, end - begin);
-}
 
 inline idx_t SkipArrayQuoted(std::string_view text, idx_t pos) {
 	const char quote = text[pos];
@@ -227,7 +213,7 @@ bool SplitDuckDBList(std::string_view text, char custom_delimiter, EMIT &&emit, 
 		if (pos == DConstants::INVALID_INDEX) {
 			return false;
 		}
-		const auto element = TrimArraySpace(text.substr(begin, pos - begin));
+		const auto element = absl::StripAsciiWhitespace(text.substr(begin, pos - begin));
 		if (text[pos] != close || !element.empty() || seen) {
 			emit(element);
 			seen = true;
@@ -371,19 +357,14 @@ struct PostgresArrayGrammar {
 //! `emit` trimmed, with its quotes and escapes kept. Empty or blank text has no elements.
 template <class EMIT>
 bool SplitPostgresArray(std::string_view body, char delimiter, EMIT &&emit) {
-	idx_t pos = 0;
 	const idx_t size = body.size();
-	while (pos < size && ArraySpace(body[pos])) {
-		pos++;
-	}
+	idx_t pos = SkipArraySpace(body, 0);
 	if (pos == size) {
 		return true;
 	}
 	const auto plain = MatchAny(delimiter, '\\');
 	while (true) {
-		while (pos < size && ArraySpace(body[pos])) {
-			pos++;
-		}
+		pos = SkipArraySpace(body, pos);
 		const idx_t begin = pos;
 		bool group = false;
 		if (pos < size && body[pos] == '{') {
@@ -404,14 +385,8 @@ bool SplitPostgresArray(std::string_view body, char delimiter, EMIT &&emit) {
 			return false;
 		}
 		pos = MinValue(pos, size);
-		idx_t end = pos;
-		while (end > begin && ArraySpace(body[end - 1])) {
-			end--;
-		}
-		emit(body.substr(begin, end - begin), group);
-		while (pos < size && ArraySpace(body[pos])) {
-			pos++;
-		}
+		emit(absl::StripTrailingAsciiWhitespace(body.substr(begin, pos - begin)), group);
+		pos = SkipArraySpace(body, pos);
 		if (pos >= size) {
 			return true;
 		}
