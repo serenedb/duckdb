@@ -209,7 +209,7 @@ string CopyPrintout(std::string_view value) {
 }
 
 bool CopyValidText(std::string_view bytes) {
-	return Utf8Proc::IsValid(bytes.data(), bytes.size()) && !memchr(bytes.data(), '\0', bytes.size());
+	return Utf8TextValid(bytes.data(), bytes.size());
 }
 
 string CopyInvalidUtf8(std::string_view bytes) {
