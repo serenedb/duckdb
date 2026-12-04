@@ -781,8 +781,8 @@ string ParseDateFormatOption(LogicalTypeId type, const string &text) {
 	if (StringUtil::CIEquals(text, "auto")) {
 		return string();
 	}
-	if (from && options.compression_level) {
-		ThrowInvalid("COPY COMPRESSION_LEVEL cannot be used with COPY FROM");
+	if (StringUtil::CIEquals(text, "iso")) {
+		return type == LogicalTypeId::DATE ? ISO_DATE_FORMAT : ISO_TIMESTAMP_FORMAT;
 	}
 	return text;
 }

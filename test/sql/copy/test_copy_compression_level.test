@@ -78,6 +78,20 @@ COPY texts TO '{TEMP_DIR}/bad.{format}' (FORMAT {format}, COMPRESSION_LEVEL 3);
 ----
 COMPRESSION_LEVEL needs a gzip or zstd compressed file
 
+# a named compression has its level checked when the COPY is bound, and 'null' names no compression as for every format
+statement error
+COPY texts TO '{TEMP_DIR}/bad_named.{format}' (FORMAT {format}, COMPRESSION 'gzip', COMPRESSION_LEVEL 10);
+----
+Compression level for gzip must be between 0 and 9
+
+statement error
+COPY texts TO '{TEMP_DIR}/bad_null.{format}' (FORMAT {format}, COMPRESSION 'null', COMPRESSION_LEVEL 3);
+----
+COMPRESSION_LEVEL needs a gzip or zstd compressed file
+
+statement ok
+COPY texts TO '{TEMP_DIR}/null_named.{format}' (FORMAT {format}, COMPRESSION 'null');
+
 endloop
 
 statement ok

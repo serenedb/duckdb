@@ -696,17 +696,9 @@ idx_t BlockCompressor::TryCompressOne(std::span<const data_t> input, data_ptr_t 
 		}
 		return written;
 	}
-	case BlockCodec::LZ4: {
-		const auto source = const_char_ptr_cast(input.data());
-		const auto source_size = NumericCast<int>(input.size());
-		const auto room = NumericCast<int>(MinValue<idx_t>(capacity, NumericLimits<int32_t>::Maximum()));
-		const int lz4_level = level == DEFAULT_LEVEL ? 0 : level;
-		const auto written = lz4_level >= LZ4HC_CLEVEL_MIN
-		                         ? duckdb_lz4::LZ4_compress_HC(source, char_ptr_cast(dst), source_size, room, lz4_level)
-		                         : duckdb_lz4::LZ4_compress_fast(source, char_ptr_cast(dst), source_size, room,
-		                                                         lz4_level < 0 ? 1 - lz4_level : 1);
-		if (written <= 0) {
-			throw InternalException("Failed to compress an LZ4 block");
+	case BlockCodec::LZ4:
+		if (input.size() > LZ4_MAX_INPUT_SIZE) {
+			throw InvalidInputException("A block of %llu bytes is larger than LZ4 compresses", input.size());
 		}
 		return Lz4Block(input, dst, capacity);
 	case BlockCodec::LZ4_FRAME: {

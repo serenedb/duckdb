@@ -78,7 +78,7 @@ public:
 	}
 
 	unique_ptr<PieceCompressor> CreateCompressor() const override {
-		return make_uniq<ZstdPieceCompressor>(level);
+		return CreateCodecPieceCompressor(BlockCodec::ZSTD, level, true, false);
 	}
 
 private:

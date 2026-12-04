@@ -19,7 +19,7 @@ FileCompressionType::FileCompressionType(string compression_p) : compression(std
 	compression = StringUtil::Lower(compression);
 	if (compression == "infer" || compression == "auto") {
 		compression = "auto_detect";
-	} else if (compression == "none" || compression.empty()) {
+	} else if (compression == "none" || compression == "null" || compression.empty()) {
 		compression = "uncompressed";
 	}
 }

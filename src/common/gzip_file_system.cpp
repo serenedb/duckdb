@@ -97,7 +97,7 @@ public:
 	}
 
 	unique_ptr<PieceCompressor> CreateCompressor() const override {
-		return make_uniq<GZipPieceCompressor>(level);
+		return CreateCodecPieceCompressor(BlockCodec::DEFLATE, level, false, true);
 	}
 	string Head() const override {
 		const unsigned char header[GZIP_HEADER_MINSIZE] = {0x1F, 0x8B, GZIP_COMPRESSION_DEFLATE, 0, 0, 0, 0, 0,
