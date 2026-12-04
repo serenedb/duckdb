@@ -209,7 +209,7 @@ bool CopyValidText(std::string_view bytes) {
 }
 
 string CopyInvalidUtf8(std::string_view bytes) {
-	const idx_t valid = Utf8ValidPrefix(bytes);
+	const idx_t valid = Utf8Proc::ValidPrefixLength(bytes.data(), bytes.size());
 	idx_t offset = bytes.substr(0, valid).find('\0');
 	idx_t length = 1;
 	if (offset == std::string_view::npos) {

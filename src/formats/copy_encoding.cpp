@@ -17,7 +17,7 @@ namespace {
 }
 
 [[noreturn]] void ThrowNotInLatin1(std::string_view utf8) {
-	const idx_t valid = Utf8ValidPrefix(utf8);
+	const idx_t valid = Utf8Proc::ValidPrefixLength(utf8.data(), utf8.size());
 	for (idx_t at = 0; at < valid;) {
 		const auto lead = static_cast<uint8_t>(utf8[at]);
 		const idx_t length = Utf8Proc::ClassifyLead(lead).claimed;
