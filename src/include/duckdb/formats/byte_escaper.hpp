@@ -57,17 +57,7 @@ auto MatchAny(BYTES... bytes) {
 template <class MATCH>
 uint64_t SpecialBits(std::string_view field, idx_t at, const MATCH &match) {
 	const idx_t rest = field.size() - at;
-	const char *block = field.data() + at;
-	if (rest >= CSV_BLOCK_BYTES) {
-		return match(CsvVector(block));
-	}
-	char padded[CSV_BLOCK_BYTES];
-	if (!ReadableWithinPage(block, CSV_BLOCK_BYTES)) {
-		memset(padded, 0, CSV_BLOCK_BYTES);
-		memcpy(padded, block, rest);
-		block = padded;
-	}
-	return match(CsvVector(block)) & ((uint64_t(1) << rest) - 1);
+	return match(LoadBlock(field.data() + at, rest)) & BlockMask(rest);
 }
 
 template <class MATCH>

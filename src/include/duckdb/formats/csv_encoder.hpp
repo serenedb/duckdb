@@ -13,6 +13,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
+#include "duckdb/formats/csv_grammar.hpp"
 #include "duckdb/formats/text_rows.hpp"
 
 #include <span>
@@ -21,10 +22,6 @@
 namespace duckdb {
 
 class TimestampTzZone;
-
-inline bool CsvQuotes(const ByteSet &specials, std::string_view field, std::string_view null_str) {
-	return field == null_str || specials.In(field);
-}
 
 idx_t CsvEscapes(std::string_view field, char quote, char escape);
 idx_t CsvWriteQuoted(char *out, std::string_view field, char quote, char escape);
@@ -90,8 +87,6 @@ struct CsvEncodeScratch {
 	vector<TextColumn> columns;
 	TextRows rows;
 };
-
-bool CsvWritesDirectly(const LogicalType &type, const ByteSet &specials, const string &null_str);
 
 void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buffer &out, bool first_without_before,
                     CsvEncodeScratch &scratch);
