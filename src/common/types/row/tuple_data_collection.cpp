@@ -691,9 +691,10 @@ void TupleDataCollection::Reset() {
 		if (live_idx > 0) {
 			segments[0] = std::move(segments[live_idx]);
 		}
-		if (segments.size() > PARALLEL_RESET_THRESHOLD && scheduler.NumberOfThreads() > 1) {
+		const auto threads = TaskScheduler::QueryThreads(allocator->GetContext());
+		if (segments.size() > PARALLEL_RESET_THRESHOLD && threads > 1) {
 			// Keep the first segment for reuse, and join before resetting its shared allocator.
-			const auto task_count = MinValue<idx_t>(MAX_RESET_TASKS, scheduler.NumberOfThreads());
+			const auto task_count = MinValue<idx_t>(MAX_RESET_TASKS, threads);
 			ParallelDestroyTask<decltype(segments)>::Schedule(scheduler, segments.begin() + 1, segments.end(),
 			                                                  task_count);
 		}

@@ -240,7 +240,7 @@ public:
 	      sort_key_type(merger.sort.key_layout->GetSortKeyType()), next_partition_idx(0), total_scanned(0),
 	      progress_scanned(0), destroy_key_partition_idx(0), gathered_partition_idx(0) {
 		if (merger.external) {
-			boundary_readers.reserve(TaskScheduler::GetScheduler(context).NumberOfThreads());
+			boundary_readers.reserve(TaskScheduler::QueryThreads(context));
 		}
 		// Initialize partitions
 		partitions.resize(num_partitions);

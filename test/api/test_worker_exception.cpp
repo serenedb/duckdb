@@ -82,7 +82,7 @@ TEST_CASE("A worker thread that cannot deschedule a blocked task tries again", "
 	DuckDB db;
 	Connection con(db);
 	// a single worker thread
-	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=2"));
 	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
 	auto producer = scheduler.CreateProducer();
 
@@ -105,7 +105,7 @@ TEST_CASE("A worker thread tries again after an exception that is not a std::exc
 	DuckDB db;
 	Connection con(db);
 	// a single worker thread
-	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=2"));
 	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
 	auto producer = scheduler.CreateProducer();
 
@@ -120,7 +120,7 @@ TEST_CASE("A worker thread that stops first deschedules the blocked task it hold
 	DuckDB db;
 	Connection con(db);
 	// no worker threads of the pool, the test runs its own
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
 	auto producer = scheduler.CreateProducer();
 
@@ -143,7 +143,7 @@ TEST_CASE("A worker thread that can never deschedule the task it holds gives up 
 	DuckDB db;
 	Connection con(db);
 	// no worker threads of the pool, the test runs its own
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
 	auto producer = scheduler.CreateProducer();
 

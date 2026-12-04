@@ -40,8 +40,7 @@ struct CountingTask : BaseExecutorTask {
 TEST_CASE("TaskExecutor drains tasks that are in flight when the workers are removed") {
 	DuckDB db;
 	Connection con {db};
-	REQUIRE_NO_FAIL(con.Query("SET threads=5"));
-	REQUIRE_NO_FAIL(con.Query("SET scheduler_process_partial=true"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=5"));
 	TaskExecutor executor {*con.context};
 
 	// One task per background worker (threads=5, external=1 -> 4 workers).
@@ -57,7 +56,7 @@ TEST_CASE("TaskExecutor drains tasks that are in flight when the workers are rem
 
 	// Kill the background workers while their tasks are still running.
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 
 	REQUIRE(finished.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
 }
@@ -194,7 +193,6 @@ TEST_CASE("TaskExecutor drains empty, single and multi-task batches", "[api][tas
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 #endif
-	REQUIRE_NO_FAIL(con.Query("SET scheduler_process_partial=true"));
 	for (auto pool : {TaskSchedulerType::REGULAR, TaskSchedulerType::ASYNC}) {
 		for (idx_t task_count : {0, 1, 64, 1025}) {
 			auto counts = make_shared_ptr<BatchTaskCounts>();
@@ -217,7 +215,7 @@ TEST_CASE("TaskExecutor drains empty, single and multi-task batches", "[api][tas
 TEST_CASE("TaskExecutor drains batch execution and cancellation failures", "[api][task_batch]") {
 	DuckDB db;
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	auto counts = make_shared_ptr<BatchTaskCounts>();
 	TaskExecutor executor(*con.context);
 	vector<unique_ptr<BaseExecutorTask>> tasks;
@@ -243,7 +241,7 @@ TEST_CASE("TaskExecutor drains batch execution and cancellation failures", "[api
 TEST_CASE("TaskExecutor retires work before counting a failed task-start notification", "[api][task_batch]") {
 	DuckDB db;
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	auto &registered_state = con.context->GetContext().GetRegisteredState();
 	for (idx_t failed_start : {1, 2}) {
 		for (bool non_std_error : {false, true}) {
@@ -261,6 +259,10 @@ TEST_CASE("TaskExecutor retires work before counting a failed task-start notific
 				shared_ptr<Task> task;
 				REQUIRE(executor.GetTask(task));
 				if (failed_start == 2) {
+					TaskScheduler::DriverSlice slice;
+					while (!TaskScheduler::ShouldYield()) {
+						std::this_thread::yield();
+					}
 					REQUIRE(task->Execute(TaskExecutionMode::PROCESS_PARTIAL) ==
 					        TaskExecutionResult::TASK_NOT_FINISHED);
 				}
@@ -275,7 +277,7 @@ TEST_CASE("TaskExecutor retires work before counting a failed task-start notific
 				REQUIRE(executor.GetError().RawMessage() == expected_error);
 				REQUIRE_NOTHROW(executor.CancelAndDrain());
 				// Draining must observe retirement even while another thread still holds the wrapper.
-				REQUIRE(counts->destroyed == 0);
+				REQUIRE(counts->destroyed == 1);
 				task.reset();
 				REQUIRE(counts->destroyed == 1);
 				REQUIRE(counts->cancelled == 1);
