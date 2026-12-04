@@ -154,39 +154,29 @@ std::string_view CopyEndMarkerScanner::Hold(std::string_view chunk, idx_t at) {
 std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
 	const char *data = chunk.data();
 	const idx_t size = chunk.size();
-	char padded[CSV_BLOCK_BYTES];
-	for (idx_t block = 0; block < size; block += CSV_BLOCK_BYTES) {
-		const idx_t available = MinValue<idx_t>(size - block, CSV_BLOCK_BYTES);
-		const char *bytes = data + block;
-		if (available < CSV_BLOCK_BYTES) {
-			memset(padded, 0, sizeof(padded));
-			memcpy(padded, bytes, available);
-			bytes = padded;
-		}
-		const CsvVector vector(bytes);
-		const uint64_t backslashes = vector.Equal('\\');
-		const uint64_t escaped = CsvFindEscaped(backslashes, escape_carry);
-		uint64_t candidates = backslashes & ~escaped;
-		if (available < CSV_BLOCK_BYTES) {
-			escape_carry = (candidates >> (available - 1)) & 1;
-		}
+	std::string_view result = chunk;
+	CsvScanEscapedBlocks(data, size, '\\', escape_carry, [&](const CsvEscapedBlock &block) {
+		const idx_t last = block.available - 1;
+		uint64_t candidates = block.escapes & ~block.escaped;
 		const bool line_start = at_line_start;
-		at_line_start = bytes[available - 1] == '\n' && !((escaped >> (available - 1)) & 1);
+		at_line_start = data[block.offset + last] == '\n' && !((block.escaped >> last) & 1);
 		if (!candidates) {
-			continue;
+			return true;
 		}
-		candidates &= ((vector.Equal('\n') & ~escaped) << 1) | uint64_t(line_start);
+		candidates &= ((block.vector.Equal('\n') & ~block.escaped) << 1) | uint64_t(line_start);
 		for (; candidates; candidates &= candidates - 1) {
-			const idx_t at = block + NumericCast<idx_t>(std::countr_zero(candidates));
+			const idx_t at = block.offset + NumericCast<idx_t>(std::countr_zero(candidates));
 			if (at + 1 == size || (data[at + 1] == '.' && at + 2 == size)) {
-				return Hold(chunk, at);
+				result = Hold(chunk, at);
+				return false;
 			}
 			if (data[at + 1] != '.') {
 				continue;
 			}
 			if (data[at + 2] == '\r') {
 				if (at + 3 == size) {
-					return Hold(chunk, at);
+					result = Hold(chunk, at);
+					return false;
 				}
 				if (data[at + 3] != '\n') {
 					continue;
@@ -195,10 +185,12 @@ std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
 				continue;
 			}
 			ended = true;
-			return chunk.substr(0, at);
+			result = chunk.substr(0, at);
+			return false;
 		}
-	}
-	return chunk;
+		return true;
+	});
+	return result;
 }
 
 string CopyPrintout(std::string_view value) {
