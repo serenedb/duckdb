@@ -80,7 +80,7 @@ QueryProfiler::QueryProfiler(ClientContext &context_p)
 }
 
 bool QueryProfiler::IsEnabled() const {
-	return is_explain_analyze || ClientConfig::GetConfig(context).enable_profiler;
+	return is_explain_analyze || (query_started ? profiles_query : ClientConfig::GetConfig(context).enable_profiler);
 }
 
 unique_ptr<TreeRenderer> QueryProfiler::CreateProfiler(const string &name) const {
@@ -151,6 +151,7 @@ void QueryProfiler::StartQuery(std::string_view query, bool is_explain_analyze_p
 		query_metrics.ResetLiveMetrics();
 		query_metrics.bytes_scanned = 0;
 	}
+	profiles_query = ClientConfig::GetConfig(context).enable_profiler;
 	if (is_explain_analyze_p) {
 		StartExplainAnalyze();
 	}
@@ -489,7 +490,7 @@ void OperatorProfiler::StartOperator(optional_ptr<const PhysicalOperator> phys_o
 	if (!OperatorMetricsIsInitialized(*active_operator)) {
 		// first time calling into this operator - fetch the info
 		auto &info = GetOperatorMetrics(*active_operator);
-		info.SetExtraInfo(active_operator->ParamsToString());
+		info.SetExtraInfo(active_operator->ParamsToValue());
 	}
 
 	// Start the timing of the current operator.
@@ -537,6 +538,10 @@ void OperatorMetrics::Accumulate(const OperatorMetrics &other) {
 void OperatorMetrics::Merge(const OperatorMetrics &other) {
 	MergeInternal(other);
 	total_row_groups_to_scan = MaxValue<idx_t>(total_row_groups_to_scan, other.total_row_groups_to_scan);
+	if (other.final_extra_info_version > final_extra_info_version) {
+		final_extra_info = other.final_extra_info;
+		final_extra_info_version = other.final_extra_info_version;
+	}
 }
 
 void OperatorProfiler::EndOperator(optional_ptr<DataChunk> chunk) {
@@ -705,16 +710,25 @@ void QueryProfiler::RenderQueryTree(BaseTreeRenderer &ss) const {
 	}
 	ss << state_info.str();
 
+	// "deterministic" renderer setting: zero out non-deterministic values (timing, IO bytes) so
+	// EXPLAIN ANALYZE output is byte-stable in tests.
+	auto render_settings = TreeRenderer::GetRendererSettings(context);
+	auto det_entry = render_settings.find("deterministic");
+	bool deterministic =
+	    det_entry != render_settings.end() && det_entry->second.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>();
+
 	// summary box, styled to match the operator boxes (rounded corners, title in the top border)
 	const string title = "Summary";
 	vector<pair<string, string>> rows;
-	rows.emplace_back("Total Time: ", RenderTiming(query_metrics.GetStringMetricInSeconds("query.total_time")));
+	rows.emplace_back("Total Time: ", deterministic
+	                                      ? RenderTiming(0.0)
+	                                      : RenderTiming(query_metrics.GetStringMetricInSeconds("query.total_time")));
 	auto bytes_read = query_metrics.GetBytesRead();
-	if (bytes_read > 0) {
+	if (!deterministic && bytes_read > 0) {
 		rows.emplace_back("Data Read: ", StringUtil::BytesToHumanReadableString(bytes_read, 1000));
 	}
 	auto bytes_written = query_metrics.GetBytesWritten();
-	if (bytes_written > 0) {
+	if (!deterministic && bytes_written > 0) {
 		rows.emplace_back("Data Written: ", StringUtil::BytesToHumanReadableString(bytes_written, 1000));
 	}
 	idx_t content_width = title.size() + 2;
@@ -790,7 +804,11 @@ string QueryProfiler::JSONSanitize(std::string_view text) {
 			result += "\\\\";
 			break;
 		default:
-			result += i;
+			if (static_cast<unsigned char>(i) < 0x20) {
+				result += StringUtil::Format("\\u%04x", static_cast<int>(i));
+			} else {
+				result += i;
+			}
 			break;
 		}
 	}
@@ -829,7 +847,12 @@ profiler_metrics_t OperatorMetrics::GetMetrics(const GatheredMetrics &info) cons
 		result["total_row_groups_to_scan"] = Value::UBIGINT(total_row_groups_to_scan);
 	}
 	if (info.MetricIsTracked<MetricOperatorExtraInfo>()) {
-		result["extra_info"] = QueryProfiler::JSONSanitize(Value::MAP(extra_info));
+		// structured values are flattened here: the metrics MAP schema is MAP(VARCHAR, VARCHAR)
+		InsertionOrderPreservingMap<string> flat_info;
+		for (auto &entry : extra_info) {
+			flat_info[entry.first] = entry.second.ToString();
+		}
+		result["extra_info"] = QueryProfiler::JSONSanitize(Value::MAP(flat_info));
 	}
 	return result;
 }
@@ -931,133 +954,7 @@ static void OperatorToResultTree(const GatheredMetrics &settings, ProfilingNode 
 	}
 }
 
-struct LegacyCumulative {
-	double timing = 0;
-	uint64_t cardinality = 0;
-	uint64_t rows_scanned = 0;
-};
-
-static LegacyCumulative LegacyOperatorToResultTree(const GatheredMetrics &info, ProfilingNode &node,
-                                                   QueryProfileResult &result) {
-	auto operator_metrics = node.GetOperatorMetrics().GetMetrics(info);
-
-	auto emit_as = [&](std::string_view old_key, std::string_view new_key) {
-		auto it = operator_metrics.find(old_key);
-		if (it != operator_metrics.end()) {
-			result.AddValue(new_key, it->second);
-		}
-	};
-
-	emit_as("type", "operator_type");
-	emit_as("name", "operator_name");
-	emit_as("timing", "operator_timing");
-	emit_as("rows_scanned", "operator_rows_scanned");
-	emit_as("intermediate_rows", "operator_cardinality");
-	emit_as("intermediate_size_bytes", "result_set_size");
-
-	auto it_extra = operator_metrics.find("extra_info");
-	if (it_extra != operator_metrics.end()) {
-		result.AddValue("extra_info", it_extra->second);
-	}
-	result.AddValue("system_peak_buffer_memory", Value::UBIGINT(0));
-	result.AddValue("system_peak_streaming_buffer_size", Value::UBIGINT(0));
-	result.AddValue("system_peak_temp_dir_size", Value::UBIGINT(0));
-
-	LegacyCumulative cumulative;
-	auto timing_it = operator_metrics.find("timing");
-	if (timing_it != operator_metrics.end()) {
-		cumulative.timing = timing_it->second.GetValue<double>();
-	}
-	auto card_it = operator_metrics.find("intermediate_rows");
-	if (card_it != operator_metrics.end()) {
-		cumulative.cardinality = card_it->second.GetValue<uint64_t>();
-	}
-	auto rows_it = operator_metrics.find("rows_scanned");
-	if (rows_it != operator_metrics.end()) {
-		cumulative.rows_scanned = rows_it->second.GetValue<uint64_t>();
-	}
-
-	if (node.GetChildCount() > 0) {
-		auto &children_list = result.AddList("children");
-		for (idx_t i = 0; i < node.GetChildCount(); i++) {
-			auto &child_result = children_list.AppendObject();
-			auto child_cum = LegacyOperatorToResultTree(info, *node.GetChild(i), child_result);
-			cumulative.timing += child_cum.timing;
-			cumulative.cardinality += child_cum.cardinality;
-			cumulative.rows_scanned += child_cum.rows_scanned;
-		}
-	}
-
-	result.AddValue("cpu_time", Value::DOUBLE(cumulative.timing));
-	result.AddValue("cumulative_cardinality", Value::UBIGINT(cumulative.cardinality));
-	result.AddValue("cumulative_rows_scanned", Value::UBIGINT(cumulative.rows_scanned));
-	return cumulative;
-}
-
-unique_ptr<QueryProfileResult> QueryProfiler::ToLegacyResultTree() const {
-	auto result = make_uniq<QueryProfileResult>();
-	if (!root) {
-		result->AddValue("result", Value(query_metrics.query_sql.empty() ? "empty" : "error"));
-		return result;
-	}
-
-	const auto &gathered = metrics->GetMetrics();
-
-	auto emit = [&](std::string_view new_key, std::string_view old_key) {
-		auto it = gathered.find(old_key);
-		if (it != gathered.end()) {
-			result->AddValue(new_key, it->second);
-		}
-	};
-
-	emit("total_memory_allocated", "system.total_memory_allocated");
-	emit("total_bytes_written", "io.total_bytes_written");
-	emit("total_write_operations", "io.total_write_operations");
-	emit("total_bytes_read", "io.total_bytes_read");
-	emit("total_read_operations", "io.total_read_operations");
-	emit("total_write_time", "io.total_write_time");
-	emit("total_read_time", "io.total_read_time");
-	emit("system_peak_temp_dir_size", "system.peak_temp_dir_size");
-	emit("total_bytes_spilled", "system.total_bytes_spilled");
-	emit("system_peak_buffer_memory", "system.peak_buffer_memory");
-	emit("system_peak_streaming_buffer_size", "system.peak_streaming_buffer_size");
-
-	// rows_returned = root operator's elements_returned (rows sent to client)
-	{
-		auto root_op_metrics = root->GetOperatorMetrics().GetMetrics(*metrics);
-		auto it = root_op_metrics.find("intermediate_rows");
-		if (it != root_op_metrics.end()) {
-			result->AddValue("rows_returned", it->second);
-		}
-	}
-
-	emit("result_set_size", "query.total_intermediate_size_bytes");
-	emit("latency", "query.total_time");
-	emit("wal_replay_entry_count", "storage.wal_replay_entry_count");
-	result->AddValue("extra_info", Value::MAP(InsertionOrderPreservingMap<string>()));
-	emit("commit_local_storage_latency", "storage.commit_local_storage_latency");
-	emit("attach_load_storage_latency", "storage.attach_load_storage_latency");
-	emit("query_name", "query.sql");
-	emit("cpu_time", "query.cpu_time");
-	emit("checkpoint_latency", "storage.checkpoint_latency");
-	emit("cumulative_cardinality", "query.total_intermediate_rows");
-	emit("waiting_to_attach_latency", "storage.waiting_to_attach_latency");
-	emit("write_to_wal_latency", "storage.write_to_wal_latency");
-	emit("attach_replay_wal_latency", "storage.attach_replay_wal_latency");
-	emit("blocked_thread_time", "system.blocked_thread_time");
-	emit("cumulative_rows_scanned", "query.total_rows_scanned");
-	emit("total_vacuum_time", "storage.total_vacuum_time");
-
-	auto &children_list = result->AddList("children");
-	auto &root_node = children_list.AppendObject();
-	LegacyOperatorToResultTree(*metrics, *root, root_node);
-	return result;
-}
-
 unique_ptr<QueryProfileResult> QueryProfiler::ToResultTree() const {
-	if (Settings::Get<LegacyMetricsFormatSetting>(context)) {
-		return ToLegacyResultTree();
-	}
 	auto result = make_uniq<QueryProfileResult>();
 	if (!root) {
 		result->AddValue("result", Value(query_metrics.query_sql.empty() ? "empty" : "error"));
@@ -1125,7 +1022,7 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 
 	info.name = root_p.GetName();
 	info.operator_type = root_p.type;
-	auto params = root_p.ParamsToString();
+	auto params = root_p.ParamsToValue();
 	info.SetExtraInfo(std::move(params));
 
 	tree_map.insert(make_pair(reference<const PhysicalOperator>(root_p), reference<ProfilingNode>(*node)));
@@ -1186,6 +1083,24 @@ static bool HasScanWithoutBytesScanned(ProfilingNode &node) {
 	return false;
 }
 
+static void ApplyFinalExtraInfo(ProfilingNode &node) {
+	auto &metrics = node.GetOperatorMetrics();
+	if (auto final_info = std::move(metrics.final_extra_info)) {
+		metrics.final_extra_info_version = 0;
+		auto extra_info = metrics.GetExtraInfo();
+		for (auto &entry : *final_info) {
+			extra_info.erase(entry.first);
+			if (!entry.second.empty()) {
+				extra_info.insert(entry.first, entry.second);
+			}
+		}
+		metrics.SetExtraInfo(std::move(extra_info));
+	}
+	for (idx_t i = 0; i < node.GetChildCount(); i++) {
+		ApplyFinalExtraInfo(*node.GetChild(i));
+	}
+}
+
 static void MergeOperatorMeasurements(ProfilingNode &root, OperatorMetrics &result) {
 	// merge in this layer
 	result.Accumulate(root.GetOperatorMetrics());
@@ -1233,6 +1148,7 @@ void QueryProfiler::FinalizeMetricsInternal() {
 		// collapse secure views first - the query-wide totals are sums over the operator tree, so leaving the
 		// operators of the view in would expose how much of the table behind it was scanned. The time of the view
 		// is accumulated onto its boundary node, so the total CPU time still covers the whole query.
+		ApplyFinalExtraInfo(*root);
 		CollapseSecureViews(*root);
 		OperatorMetrics cumulative_metrics;
 		MergeOperatorMeasurements(*root, cumulative_metrics);

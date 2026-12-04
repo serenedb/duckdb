@@ -14,6 +14,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -137,6 +138,27 @@ unique_ptr<Expression> CreateDynamicFilterExpression(shared_ptr<DynamicFilterDat
 	arguments.push_back(std::move(input));
 	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), std::move(arguments),
 	                                          std::move(bind_data));
+}
+
+string TableFilterFunctionToString(FunctionToStringInput &input) {
+	auto &function_name = input.bound_function.GetName().GetIdentifierName();
+	if (input.children.size() > 1 && input.bind_data && function_name == OptionalFilterScalarFun::NAME) {
+		auto &data = input.bind_data->Cast<OptionalFilterFunctionData>();
+		if (!data.child_filter_expr) {
+			return OptionalFilterScalarFun::ToString(string());
+		}
+		auto child = data.child_filter_expr->Copy();
+		ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+		    child, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
+			    if (ref.Index() < input.children.size()) {
+				    slot = input.children[ref.Index()]->Copy();
+			    }
+		    });
+		return OptionalFilterScalarFun::ToString(child->ToString());
+	}
+	// The single argument is the column reference; its ToString() is the column name.
+	const string column_name = input.children.empty() ? string() : input.children[0]->ToString();
+	return ExpressionFilter::InternalFunctionToString(function_name, input.bind_data, column_name);
 }
 
 void TableFilterFunctionSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,

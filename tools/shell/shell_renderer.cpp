@@ -1196,23 +1196,27 @@ public:
 
 	void RenderRow(PrintStream &out, ResultMetadata &result, RowData &row) override {
 		auto &data = row.data;
-		if (data.size() != 2) {
+		if (data.empty()) {
 			return;
 		}
-		auto plan = data[1].GetString();
-		if (data[0].GetString() == "sql") {
+		auto plan = data.back().GetString();
+		if (data.size() == 2 && data[0].GetString() == "sql") {
 			out.PrintSQL(plan);
 		} else {
-			out.Print(data[1]);
+			out.Print(data.back());
 		}
 		if (!plan.empty() && plan.back() != '\n') {
 			out.Print("\n");
 		}
+		printed_plan = printed_plan || !plan.empty();
+	}
+
+	void RenderFooter(PrintStream &out, ResultMetadata &result) override {
 		// after EXPLAIN ANALYZE (interactive), point users at the full (expanded) tree when the pretty tree folded
 		// low-impact operators, and always at the ".web" command which opens the profile in a browser.
 		// (skip it for EXPLAIN ANALYZE (FORMAT WEB), whose result value is empty and which already opened the profile)
-		if (out.SupportsHighlight() && state.stdin_is_interactive && state.stdout_is_console &&
-		    !data[1].GetString().empty() && data[0].GetString() == "analyzed_plan") {
+		if (out.SupportsHighlight() && state.stdin_is_interactive && state.stdout_is_console && printed_plan &&
+		    state.last_explain_analyze) {
 			string hint = state.last_explain_hid_content
 			                  ? "\ntype .last to show the full tree, .web to open it in a browser\n"
 			                  : "\ntype .web to open the query profile in a browser\n";
@@ -1235,27 +1239,30 @@ public:
 		WidthMeasuringStream sql_width(state);
 		idx_t row_count = 0;
 		for (auto &row : result) {
-			if (row.is_null[1]) {
+			if (row.data.empty() || row.is_null.back()) {
 				continue;
 			}
-			auto plan = row.data[1].GetString();
+			auto plan = row.data.back().GetString();
 			for (auto c : plan) {
 				if (c == '\n') {
 					row_count++;
 				}
 			}
-			if (row.data[0].GetString() == "sql") {
+			if (!plan.empty() && plan.back() != '\n') {
+				row_count++;
+			}
+			if (row.data.size() == 2 && row.data[0].GetString() == "sql") {
 				sql_result = true;
 				RenderRow(sql_width, result.metadata, row);
-				if (!plan.empty() && plan.back() != '\n') {
-					row_count++;
-				}
 			}
 		}
 		auto render_width = sql_result ? sql_width.max_width : state.last_explain_width;
 		// page the tree when it does not fit on the screen (too tall, or too wide for the terminal)
 		return state.ShouldUsePagerForSize(row_count, render_width);
 	}
+
+private:
+	bool printed_plan = false;
 };
 
 class ModeListRenderer : public RowRenderer {

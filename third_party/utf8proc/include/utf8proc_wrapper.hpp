@@ -35,6 +35,12 @@ public:
 		const auto result = simdutf::validate_utf8_with_errors(s, len);
 		return result.error == simdutf::error_code::SUCCESS ? len : result.count;
 	}
+	static constexpr bool IsContinuation(uint8_t byte) {
+		return (byte & 0xC0) == 0x80;
+	}
+	static constexpr bool IsContinuation(char byte) {
+		return IsContinuation(static_cast<uint8_t>(byte));
+	}
 	//! Makes Invalid Unicode valid by replacing invalid parts with a given character
 	static void MakeValid(char *s, size_t len, char special_flag = '?');
 	//! Creates a new string with invalid UTF-8 characters removed
