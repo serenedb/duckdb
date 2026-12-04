@@ -73,27 +73,21 @@ shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t po
 	}
 }
 
-idx_t CSVSequentialBufferManager::ReadInOrder(char *data, idx_t count, idx_t offset) {
-	idx_t read = 0;
-	while (read < count) {
-		const idx_t position = offset + read;
-		shared_ptr<CSVBufferHandle> pinned;
-		{
-			lock_guard<mutex> parallel_lock(main_mutex);
-			const idx_t index = position / buffer_size;
-			if (index >= cached_buffers.size() || !cached_buffers[index]) {
-				break;
-			}
-			pinned = cached_buffers[index]->Pin(*file_handle, has_seeked);
-		}
-		const idx_t within = position % buffer_size;
-		if (within >= pinned->actual_size) {
-			break;
-		}
-		const idx_t piece = MinValue(count - read, pinned->actual_size - within);
-		memcpy(data + read, pinned->Ptr() + within, piece);
-		read += piece;
+shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::CachedBuffer(const idx_t pos) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	if (pos >= cached_buffers.size() || !cached_buffers[pos]) {
+		return nullptr;
 	}
+	return PinCached(pos);
+}
+
+shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::PinCached(const idx_t pos) {
+	UnpinPrevious(pos);
+	return cached_buffers[pos]->Pin(*file_handle);
+}
+
+idx_t CSVSequentialBufferManager::ReadInOrder(char *data, idx_t count, idx_t offset) {
+	idx_t read = ReadBuffered(data, count, offset, true);
 	if (read == count) {
 		return read;
 	}

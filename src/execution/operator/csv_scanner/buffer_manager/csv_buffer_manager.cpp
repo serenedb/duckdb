@@ -69,11 +69,12 @@ idx_t CSVBufferManager::GetBufferSize() const {
 	return buffer_size;
 }
 
-idx_t CSVBufferManager::ReadBuffered(char *data, idx_t count, idx_t offset) {
+idx_t CSVBufferManager::ReadBuffered(char *data, idx_t count, idx_t offset, bool cached_only) {
 	idx_t read = 0;
 	while (read < count) {
 		const idx_t position = offset + read;
-		auto handle = GetBuffer(position / buffer_size);
+		const idx_t index = position / buffer_size;
+		auto handle = cached_only ? CachedBuffer(index) : GetBuffer(index);
 		const idx_t within = position % buffer_size;
 		if (!handle || within >= handle->actual_size) {
 			break;

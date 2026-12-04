@@ -19,11 +19,11 @@ public:
 	                           bool per_file_single_threaded, unique_ptr<CSVFileHandle> file_handle);
 
 	shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) override;
-	CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) override;
 	void ResetBuffer(const idx_t buffer_idx) override;
 	bool Done() const override;
 	optional_idx KnownEnd() override;
 	idx_t ReadInOrder(char *data, idx_t count, idx_t offset) override;
+	shared_ptr<CSVBufferHandle> CachedBuffer(const idx_t buffer_idx) override;
 	void ResetBufferManager() override;
 
 private:
@@ -46,8 +46,6 @@ private:
 	//! If this buffer manager is done (i.e., no more buffers to read beyond the ones that were cached
 	bool done = false;
 	optional_idx known_end;
-	//! If the file_handle used seek
-	bool has_seeked = false;
 	unordered_set<idx_t> reset_when_possible;
 	bool is_pipe;
 };

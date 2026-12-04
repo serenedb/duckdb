@@ -2,6 +2,7 @@
 #include "json_functions.hpp"
 
 #include "absl/cleanup/cleanup.h"
+#include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
