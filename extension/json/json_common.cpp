@@ -8,11 +8,7 @@ using JSONPathType = JSONCommon::JSONPathType;
 string JSONCommon::ValToString(const JSONNode &val, idx_t max_len) {
 	JSONStringWriter writer(WRITE_FLAG);
 	writer.Value(val);
-	auto text = writer.View();
-	if (max_len < text.size()) {
-		return string(text.substr(0, max_len)) + "...";
-	}
-	return string(text);
+	return Truncate(writer.View(), max_len);
 }
 
 void JSONCommon::ThrowValFormatError(string error_string, const JSONNode &val) {
@@ -33,19 +29,19 @@ string ThrowPathError(const char *ptr, const char *end, const bool binder) {
 struct JSONKeyReadResult {
 public:
 	static inline JSONKeyReadResult Empty() {
-		return {idx_t(0), false, string()};
+		return {idx_t(0), false, false};
 	}
 
 	static inline JSONKeyReadResult WildCard() {
-		return {1, false, "*"};
+		return {1, false, true};
 	}
 
 	static inline JSONKeyReadResult RecWildCard() {
-		return {2, true, "*"};
+		return {2, true, true};
 	}
 
 	static inline JSONKeyReadResult RecWildCardShortcut() {
-		return {1, true, "*"};
+		return {1, true, true};
 	}
 
 	inline bool IsValid() {
@@ -53,26 +49,24 @@ public:
 	}
 
 	inline bool IsWildCard() {
-		return key == "*";
+		return wildcard;
 	}
 
 public:
 	idx_t chars_read;
 	bool recursive;
-	string key;
+	bool wildcard;
 };
 
-static inline JSONKeyReadResult ReadString(const char *ptr, const char *const end, const bool escaped) {
+static inline JSONKeyReadResult ReadString(const char *ptr, const char *const end, const bool escaped, string &key) {
 	const char *const before = ptr;
 	if (escaped) {
-		auto key = make_unsafe_uniq_array_uninitialized<char>(end - ptr);
-		idx_t key_len = 0;
-
+		key.clear();
 		bool backslash = false;
 		while (ptr != end) {
 			if (backslash) {
 				if (*ptr != '"' && *ptr != '\\') {
-					key[key_len++] = '\\';
+					key += '\\';
 				}
 				backslash = false;
 			} else {
@@ -84,12 +78,10 @@ static inline JSONKeyReadResult ReadString(const char *ptr, const char *const en
 					continue;
 				}
 			}
-			key[key_len++] = *ptr++;
+			key += *ptr++;
 		}
 		if (ptr == end || backslash) {
 			return JSONKeyReadResult::Empty();
-		} else {
-			return {idx_t(ptr - before), false, string(key.get(), key_len)};
 		}
 	} else {
 		while (ptr != end) {
@@ -98,8 +90,9 @@ static inline JSONKeyReadResult ReadString(const char *ptr, const char *const en
 			}
 			ptr++;
 		}
-		return {idx_t(ptr - before), false, string(before, ptr - before)};
+		key.assign(before, NumericCast<idx_t>(ptr - before));
 	}
+	return {idx_t(ptr - before), false, key == "*"};
 }
 
 static inline idx_t ReadInteger(const char *ptr, const char *const end, idx_t &idx) {
@@ -129,7 +122,7 @@ static inline idx_t ReadInteger(const char *ptr, const char *const end, idx_t &i
 	return idx >= (idx_t)IDX_T_MAX ? 0 : ptr - before;
 }
 
-static inline JSONKeyReadResult ReadKey(const char *ptr, const char *const end) {
+static inline JSONKeyReadResult ReadKey(const char *ptr, const char *const end, string &key) {
 	D_ASSERT(ptr != end);
 	if (*ptr == '*') { // Wildcard
 		if (ptr + 1 != end && *(ptr + 1) == '*') {
@@ -158,7 +151,7 @@ static inline JSONKeyReadResult ReadKey(const char *ptr, const char *const end) 
 		ptr++; // Skip past opening '"'
 		escaped = true;
 	}
-	auto result = ReadString(ptr, end, escaped);
+	auto result = ReadString(ptr, end, escaped, key);
 	if (!result.IsValid()) {
 		return result;
 	}
@@ -217,6 +210,12 @@ JSONPathIterator::JSONPathIterator(const char *ptr_p, idx_t len, bool binder_p)
 }
 
 bool JSONPathIterator::Next(JSONPathElement &element) {
+	if (pending) {
+		pending = false;
+		element.type = JSONPathElementType::KEY;
+		element.key.swap(pending_key);
+		return true;
+	}
 	if (ptr == end) {
 		return false;
 	}
@@ -226,18 +225,21 @@ bool JSONPathIterator::Next(JSONPathElement &element) {
 	}
 	switch (c) {
 	case '.': { // Object field
-		auto key = ReadKey(ptr, end);
+		auto key = ReadKey(ptr, end, element.key);
 		if (!key.IsValid()) {
 			ThrowPathError(ptr, end, binder);
 		}
 		ptr += key.chars_read;
 		if (key.recursive) {
 			element.type = JSONPathElementType::RECURSIVE_WILDCARD;
+			if (!key.IsWildCard()) {
+				pending = true;
+				pending_key.swap(element.key);
+			}
 		} else if (key.IsWildCard()) {
-			element.type = JSONPathElementType::WILDCARD;
+			element.type = JSONPathElementType::KEY_WILDCARD;
 		} else {
 			element.type = JSONPathElementType::KEY;
-			element.key = std::move(key.key);
 		}
 		break;
 	}
@@ -259,7 +261,7 @@ JSONPathType JSONCommon::ValidatePath(const char *ptr, const idx_t &len, const b
 	JSONPathIterator iterator(ptr, len, binder);
 	JSONPathElement element;
 	while (iterator.Next(element)) {
-		if (element.type == JSONPathElementType::WILDCARD || element.type == JSONPathElementType::RECURSIVE_WILDCARD) {
+		if (IsWildcardElement(element)) {
 			path_type = JSONPathType::WILDCARD;
 		}
 	}
@@ -300,14 +302,23 @@ const JSONNode *JSONCommon::GetPath(const JSONNode *val, const char *ptr, const 
 	return val;
 }
 
-vector<JSONPathElement> JSONCommon::ParsePathElements(const char *ptr, idx_t len, bool binder) {
-	vector<JSONPathElement> elements;
-	JSONPathIterator iterator(ptr, len, binder);
-	JSONPathElement element;
-	while (iterator.Next(element)) {
-		elements.push_back(element);
+static JSONPathElement &NextPathElement(JSONPath &path) {
+	if (path.count == path.elements.size()) {
+		path.elements.emplace_back();
 	}
-	return elements;
+	return path.elements[path.count++];
+}
+
+static JSONCommon::JSONPathType ReadPathElements(const char *ptr, idx_t len, bool binder, JSONPath &path) {
+	auto type = JSONCommon::JSONPathType::REGULAR;
+	JSONPathIterator iterator(ptr, len, binder);
+	while (iterator.Next(NextPathElement(path))) {
+		if (IsWildcardElement(path.elements[path.count - 1])) {
+			type = JSONCommon::JSONPathType::WILDCARD;
+		}
+	}
+	path.count--;
+	return type;
 }
 
 bool JSONCommon::PathSteps(const vector<JSONPathElement> &elements, vector<JSONPathStep> &steps) {
@@ -333,146 +344,98 @@ bool JSONCommon::PathSteps(const vector<JSONPathElement> &elements, vector<JSONP
 	return true;
 }
 
-const JSONNode *JSONCommon::GetPathElements(const JSONNode *val, const vector<JSONPathElement> &elements) {
-	for (idx_t i = 0; val != nullptr && i < elements.size(); i++) {
-		val = GetPathElement(val, elements[i]);
+vector<JSONPathElement> JSONCommon::ParsePathElements(const char *ptr, idx_t len, bool binder) {
+	vector<JSONPathElement> elements;
+	JSONPathIterator iterator(ptr, len, binder);
+	JSONPathElement element;
+	while (iterator.Next(element)) {
+		elements.push_back(element);
 	}
-	return val;
+	return elements;
 }
 
-static void GetWildcardPathInternal(const JSONNode *val, const char *ptr, const char *const end,
+static void GetWildcardPathInternal(const JSONNode *val, const JSONPathElement *element, const JSONPathElement *end,
                                     vector<const JSONNode *> &vals) {
-	while (val != nullptr && ptr != end) {
-		const auto &c = *ptr++;
-		D_ASSERT(ptr != end);
-		switch (c) {
-		case '.': { // Object field
-			auto key_result = ReadKey(ptr, end);
-			D_ASSERT(key_result.IsValid());
-			if (key_result.recursive) {
-				if (key_result.IsWildCard()) {
-					ptr += key_result.chars_read;
-				}
-				vector<const JSONNode *> rec_vals;
-				rec_vals.emplace_back(val);
-				for (idx_t i = 0; i < rec_vals.size(); i++) {
-					const JSONNode *rec_val = rec_vals[i];
-					if (rec_val->type == JSONValueType::ARRAY) {
-						for (auto &element : rec_val->Elements()) {
-							rec_vals.emplace_back(&element);
-						}
-					} else if (rec_val->type == JSONValueType::OBJECT) {
-						for (auto &key : rec_val->Keys()) {
-							rec_vals.emplace_back(&key + 1);
-						}
+	while (val != nullptr && element != end) {
+		const auto &current = *element++;
+		switch (current.type) {
+		case JSONPathElementType::RECURSIVE_WILDCARD: {
+			vector<const JSONNode *> rec_vals;
+			rec_vals.emplace_back(val);
+			for (idx_t i = 0; i < rec_vals.size(); i++) {
+				const JSONNode *rec_val = rec_vals[i];
+				if (rec_val->type == JSONValueType::ARRAY) {
+					for (auto &child : rec_val->Elements()) {
+						rec_vals.emplace_back(&child);
 					}
-					if (i > 0 || ptr != end) {
-						GetWildcardPathInternal(rec_val, ptr, end, vals);
+				} else if (rec_val->type == JSONValueType::OBJECT) {
+					for (auto &key : rec_val->Keys()) {
+						rec_vals.emplace_back(&key + 1);
 					}
 				}
-				return;
+				if (i > 0 || element != end) {
+					GetWildcardPathInternal(rec_val, element, end, vals);
+				}
 			}
-			ptr += key_result.chars_read;
-			if (val->type != JSONValueType::OBJECT) {
-				return;
-			}
-			if (key_result.IsWildCard()) { // Wildcard
+			return;
+		}
+		case JSONPathElementType::KEY_WILDCARD:
+			if (val->type == JSONValueType::OBJECT) {
 				for (auto &key : val->Keys()) {
-					GetWildcardPathInternal(&key + 1, ptr, end, vals);
+					GetWildcardPathInternal(&key + 1, element, end, vals);
 				}
-				return;
 			}
-			val = val->Get(std::string_view(key_result.key));
+			return;
+		case JSONPathElementType::WILDCARD:
+			if (val->type == JSONValueType::ARRAY) {
+				for (auto &child : val->Elements()) {
+					GetWildcardPathInternal(&child, element, end, vals);
+				}
+			}
+			return;
+		default:
+			val = GetPathElement(val, current);
 			break;
 		}
-		case '[': { // Array index
-			if (val->type != JSONValueType::ARRAY) {
-				return;
-			}
-			JSONPathElement element;
-#ifdef DEBUG
-			bool success =
-#endif
-			    ReadArrayIndex(ptr, end, element);
-#ifdef DEBUG
-			D_ASSERT(success);
-#endif
-
-			if (element.type == JSONPathElementType::WILDCARD) {
-				for (auto &arr_val : val->Elements()) {
-					GetWildcardPathInternal(&arr_val, ptr, end, vals);
-				}
-				return;
-			}
-			if (element.type == JSONPathElementType::APPEND) {
-				// [#] always returns NULL in SQLite
-				return;
-			}
-			auto array_index = element.index;
-			if (element.type == JSONPathElementType::REVERSE_INDEX && array_index != 0) {
-				array_index = val->size - array_index;
-			}
-			val = val->Get(array_index);
-			break;
-		}
-		default: // LCOV_EXCL_START
-			throw InternalException(
-			    "Invalid JSON Path encountered in GetWildcardPathInternal, call JSONCommon::ValidatePath first!");
-		} // LCOV_EXCL_STOP
 	}
 	if (val != nullptr) {
 		vals.emplace_back(val);
 	}
-	return;
 }
 
-void JSONCommon::GetWildcardPath(const JSONNode *val, const char *ptr, const idx_t &len,
+void JSONCommon::GetWildcardPath(const JSONNode *val, const vector<JSONPathElement> &elements, idx_t from,
                                  vector<const JSONNode *> &vals) {
-	// Path has been validated at this point
-	const char *const end = ptr + len;
-	ptr++; // Skip past '$'
-	GetWildcardPathInternal(val, ptr, end, vals);
+	GetWildcardPathInternal(val, elements.data() + from, elements.data() + elements.size(), vals);
 }
 
-const JSONNode *JSONCommon::GetPointer(const JSONNode *val, const char *ptr, idx_t len) {
-	const char *const end = ptr + len;
-	string token;
-	while (val && ptr < end) {
-		if (*ptr != '/') {
-			return nullptr;
-		}
-		ptr++;
-		token.clear();
-		while (ptr < end && *ptr != '/') {
-			if (*ptr == '~') {
-				if (ptr + 1 >= end || (ptr[1] != '0' && ptr[1] != '1')) {
-					return nullptr;
-				}
-				token += ptr[1] == '0' ? '~' : '/';
-				ptr += 2;
-				continue;
+bool JSONCommon::ReadPointerToken(const char *&ptr, const char *end, string &token) {
+	token.clear();
+	while (ptr < end && *ptr != '/') {
+		if (*ptr == '~') {
+			if (ptr + 1 >= end || (ptr[1] != '0' && ptr[1] != '1')) {
+				return false;
 			}
-			token += *ptr++;
+			token += ptr[1] == '0' ? '~' : '/';
+			ptr += 2;
+			continue;
 		}
-		if (val->type == JSONValueType::OBJECT) {
-			val = val->Get(std::string_view(token));
-		} else if (val->type == JSONValueType::ARRAY) {
-			if (token.empty() || (token.size() > 1 && token[0] == '0')) {
-				return nullptr;
-			}
-			idx_t index = 0;
-			for (auto c : token) {
-				if (!StringUtil::CharacterIsDigit(c) || index > NumericLimits<uint32_t>::Maximum()) {
-					return nullptr;
-				}
-				index = index * 10 + static_cast<idx_t>(c - '0');
-			}
-			val = val->Get(index);
-		} else {
-			return nullptr;
-		}
+		token += *ptr++;
 	}
-	return val;
+	return true;
+}
+
+bool JSONCommon::PointerIndex(std::string_view token, idx_t &index) {
+	if (token.empty() || (token.size() > 1 && token[0] == '0')) {
+		return false;
+	}
+	index = 0;
+	for (auto c : token) {
+		if (!StringUtil::CharacterIsDigit(c) || index > NumericLimits<uint32_t>::Maximum()) {
+			return false;
+		}
+		index = index * 10 + static_cast<idx_t>(c - '0');
+	}
+	return true;
 }
 
 } // namespace duckdb

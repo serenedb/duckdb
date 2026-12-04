@@ -13,6 +13,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
 #include "json_common.hpp"
 
 namespace duckdb {
@@ -40,7 +41,6 @@ public:
 	const bool constant;
 	const string path;
 	const JSONCommon::JSONPathType path_type;
-	const char *ptr;
 	const idx_t len;
 	//! Path elements parsed once at bind time (constant regular '$' paths only)
 	vector<JSONPathElement> elements;
@@ -61,7 +61,6 @@ public:
 
 public:
 	const vector<string> paths;
-	vector<const char *> ptrs;
 	const vector<idx_t> lens;
 	//! Per-path elements parsed once at bind time (regular '$' paths only)
 	vector<vector<JSONPathElement>> elements;
@@ -86,6 +85,10 @@ public:
 	JSONTreeParser parser;
 	JSONTreeParser second_parser;
 	JSONStringWriter writer;
+	JSONPathTrieState walk;
+	JSONPathMatches matches;
+	JSONPath row_path;
+	JSONPathTrie row_trie;
 
 private:
 	shared_ptr<const TimestampTzZone> zone;
@@ -102,7 +105,6 @@ public:
 	static TableFunction GetJSONTableFunction(Identifier name, shared_ptr<JSONScanInfo> function_info);
 	static CopyFunction GetJSONCopyFunction();
 	static ScalarFunction GetJSONCopyToJSONFunction();
-	static ScalarFunction GetJSONCopyToGeoJSONFunction();
 	static CopyFunction GetGeoJSONCopyFunction();
 	static LogicalType GetJSONCopyPayloadType(ClientContext &context, const LogicalType &type);
 	static unique_ptr<FunctionData> BindJSONCopyFormats(ClientContext &context, const string &date_format,

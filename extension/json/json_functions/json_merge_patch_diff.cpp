@@ -93,23 +93,24 @@ static void MergePatchDiffFunction(DataChunk &args, ExpressionState &state, Vect
 			continue;
 		}
 
-		auto &new_root = JSONCommon::ReadDocument(lstate.parser, new_inputs[new_idx]);
+		auto &new_root = JSONCommon::ReadBorrowedDocument(lstate.parser, new_inputs[new_idx]);
 
 		if (!old_data.validity.RowIsValid(old_idx)) {
 			result_data.WriteStringRef(JSONCommon::WriteVal(new_root, writer, result));
 			continue;
 		}
 
-		auto &old_root = JSONCommon::ReadDocument(lstate.second_parser, old_inputs[old_idx]);
-		writer.Clear();
-		if (old_root.type == JSONValueType::OBJECT && new_root.type == JSONValueType::OBJECT) {
-			writer.StartObject();
-			WriteDiff(diff, old_root, new_root);
-			writer.EndObject();
-		} else {
-			writer.Value(new_root);
-		}
-		result_data.WriteStringRef(StringVector::AddString(result, writer.View()));
+		auto &old_root = JSONCommon::ReadBorrowedDocument(lstate.second_parser, old_inputs[old_idx]);
+		const auto size_hint = new_inputs[new_idx].GetSize();
+		result_data.WriteStringRef(JSONCommon::WriteTo(result, size_hint, writer, [&]() {
+			if (old_root.type == JSONValueType::OBJECT && new_root.type == JSONValueType::OBJECT) {
+				writer.StartObject();
+				WriteDiff(diff, old_root, new_root);
+				writer.EndObject();
+			} else {
+				writer.Value(new_root);
+			}
+		}));
 	}
 }
 

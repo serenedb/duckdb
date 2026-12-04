@@ -114,7 +114,7 @@ void JSONMergeFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 		}
 
 		auto orig = lstate.parser.Node(roots[first * count + i].GetIndex());
-		bool merged = false;
+		const JSONNode *pending = nullptr;
 		for (idx_t arg_idx = first + 1; arg_idx < arg_count; arg_idx++) {
 			auto patch = lstate.parser.Node(roots[arg_idx * count + i].GetIndex());
 			if (DEEP && patch->type == JSONValueType::JSON_NULL) {
@@ -122,26 +122,27 @@ void JSONMergeFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 			}
 			if (patch->type != JSONValueType::OBJECT) {
 				orig = patch;
-				merged = false;
+				pending = nullptr;
 				continue;
 			}
-			if (merged) {
+			if (pending) {
+				writer.Clear();
+				WriteJSONMerge<DEEP>(writer, *orig, *pending, frames);
 				orig = &JSONCommon::ReadDocument(lstate.second_parser, writer.View().data(), writer.View().size());
-				merged = false;
+				pending = nullptr;
 			}
 			if (orig->type != JSONValueType::OBJECT) {
 				orig = patch;
 				continue;
 			}
-			writer.Clear();
-			WriteJSONMerge<DEEP>(writer, *orig, *patch, frames);
-			merged = true;
+			pending = patch;
 		}
-		if (!merged) {
-			writer.Clear();
-			writer.Value(*orig);
+		if (pending) {
+			result_data.WriteStringRef(JSONCommon::WriteTo(
+			    result, 0, writer, [&]() { WriteJSONMerge<DEEP>(writer, *orig, *pending, frames); }));
+		} else {
+			result_data.WriteStringRef(JSONCommon::WriteVal(*orig, writer, result));
 		}
-		result_data.WriteStringRef(StringVector::AddString(result, writer.View()));
 	}
 }
 

@@ -88,49 +88,49 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 	JSONBuilder builder(local_state.arena);
 	JSONStringWriter writer(info.format ? JSONCommon::WRITE_PRETTY_FLAG : JSONCommon::WRITE_FLAG);
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
-		writer.Clear();
-		try {
-			Parser parser(state.GetContext());
-			parser.ParseQuery(input.GetString());
+		return JSONCommon::WriteTo(result, input.GetSize(), writer, [&]() {
+			try {
+				Parser parser(state.GetContext());
+				parser.ParseQuery(input.GetString());
 
-			writer.StartObject();
-			writer.Key("error");
-			writer.Boolean(false);
-			writer.Key("statements");
-			writer.StartArray();
-			for (auto &statement : parser.statements) {
-				if (statement->type != StatementType::SELECT_STATEMENT) {
-					throw NotImplementedException("Only SELECT statements can be serialized to json!");
+				writer.StartObject();
+				writer.Key("error");
+				writer.Boolean(false);
+				writer.Key("statements");
+				writer.StartArray();
+				for (auto &statement : parser.statements) {
+					if (statement->type != StatementType::SELECT_STATEMENT) {
+						throw NotImplementedException("Only SELECT statements can be serialized to json!");
+					}
+					auto &select = statement->Cast<SelectStatement>();
+
+					auto options = make_uniq<SerializationOptions>();
+					options->storage_compatibility = state.GetContext().db->config.options.storage_compatibility;
+					auto json = JsonSerializer::Serialize(select, builder, info.skip_if_null, info.skip_if_empty,
+					                                      info.skip_if_default, *options);
+
+					writer.Value(*json);
 				}
-				auto &select = statement->Cast<SelectStatement>();
-
-				auto options = make_uniq<SerializationOptions>();
-				options->storage_compatibility = state.GetContext().db->config.options.storage_compatibility;
-				auto json = JsonSerializer::Serialize(select, builder, info.skip_if_null, info.skip_if_empty,
-				                                      info.skip_if_default, *options);
-
-				writer.Value(*json);
+				writer.EndArray();
+				writer.EndObject();
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				writer.Clear();
+				writer.StartObject();
+				writer.Key("error");
+				writer.Boolean(true);
+				writer.Key("error_type");
+				writer.String(StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())));
+				writer.Key("error_message");
+				writer.String(error.RawMessage().c_str());
+				// add extra info
+				for (auto &entry : error.ExtraInfo()) {
+					writer.Key(entry.first.c_str());
+					writer.String(entry.second.c_str());
+				}
+				writer.EndObject();
 			}
-			writer.EndArray();
-			writer.EndObject();
-		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			writer.Clear();
-			writer.StartObject();
-			writer.Key("error");
-			writer.Boolean(true);
-			writer.Key("error_type");
-			writer.String(StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())));
-			writer.Key("error_message");
-			writer.String(error.RawMessage().c_str());
-			// add extra info
-			for (auto &entry : error.ExtraInfo()) {
-				writer.Key(entry.first.c_str());
-				writer.String(entry.second.c_str());
-			}
-			writer.EndObject();
-		}
-		return StringVector::AddString(result, writer.View());
+		});
 	});
 }
 

@@ -15,11 +15,11 @@ static inline optional<string_t> ExtractValueFromVal(const JSONNode *val, JSONFu
 }
 
 static void ValueFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<string_t>(args, state, result, ExtractValueFromVal);
+	JSONExecutors::ExecutePath<JSONPathOutput::SCALAR>(args, state, result, ExtractValueFromVal);
 }
 
 static void ValueManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<string_t>(args, state, result, ExtractValueFromVal);
+	JSONExecutors::ExecutePaths<JSONPathOutput::SCALAR>(args, state, result);
 }
 
 static void GetValueFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

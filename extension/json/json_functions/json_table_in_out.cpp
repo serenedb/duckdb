@@ -330,7 +330,7 @@ static void InitializeLocalState(JSONTableInOutLocalState &lstate, DataChunk &in
 	}
 	const auto &input_data = ConstantVector::GetData<string_t>(input_vector)[0];
 	lstate.doc_root = &JSONCommon::ReadDocument(lstate.parser, input_data);
-	const auto root = JSONCommon::GetUnsafe(lstate.doc_root, lstate.path.c_str(), lstate.len);
+	const auto root = JSONCommon::GetPath(lstate.doc_root, lstate.path.c_str(), lstate.len);
 
 	if (!root) {
 		return;

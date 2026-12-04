@@ -118,64 +118,64 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 	JSONBuilder builder(local_state.arena);
 	JSONStringWriter writer(info.format ? JSONCommon::WRITE_PRETTY_FLAG : JSONCommon::WRITE_FLAG);
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
-		writer.Clear();
-		try {
-			Parser parser(state.GetContext());
-			parser.ParseQuery(input.GetString());
+		return JSONCommon::WriteTo(result, input.GetSize(), writer, [&]() {
+			try {
+				Parser parser(state.GetContext());
+				parser.ParseQuery(input.GetString());
 
-			writer.StartObject();
-			writer.Key("error");
-			writer.Boolean(false);
-			writer.Key("plans");
-			writer.StartArray();
-			for (auto &statement : parser.statements) {
-				auto stmt = std::move(statement);
+				writer.StartObject();
+				writer.Key("error");
+				writer.Boolean(false);
+				writer.Key("plans");
+				writer.StartArray();
+				for (auto &statement : parser.statements) {
+					auto stmt = std::move(statement);
 
-				Planner planner(context);
-				planner.CreatePlan(std::move(stmt));
-				auto plan = std::move(planner.plan);
+					Planner planner(context);
+					planner.CreatePlan(std::move(stmt));
+					auto plan = std::move(planner.plan);
 
-				if (info.optimize && plan->RequireOptimizer()) {
-					Optimizer optimizer(*planner.binder, context);
-					plan = optimizer.Optimize(std::move(plan));
+					if (info.optimize && plan->RequireOptimizer()) {
+						Optimizer optimizer(*planner.binder, context);
+						plan = optimizer.Optimize(std::move(plan));
+					}
+
+					plan->ResolveOperatorTypes();
+
+					ColumnBindingResolver resolver;
+					LogicalPlanVerifier::Verify(context, *plan);
+					resolver.VisitOperator(*plan);
+
+					string operator_name;
+					if (!OperatorSupportsSerialization(*plan, operator_name)) {
+						throw InvalidInputException("Operator '%s' does not support serialization", operator_name);
+					}
+
+					auto plan_json = JsonSerializer::Serialize(*plan, builder, info.skip_if_null, info.skip_if_empty,
+					                                           info.skip_if_default);
+					writer.Value(*plan_json);
 				}
-
-				plan->ResolveOperatorTypes();
-
-				ColumnBindingResolver resolver;
-				LogicalPlanVerifier::Verify(context, *plan);
-				resolver.VisitOperator(*plan);
-
-				string operator_name;
-				if (!OperatorSupportsSerialization(*plan, operator_name)) {
-					throw InvalidInputException("Operator '%s' does not support serialization", operator_name);
+				writer.EndArray();
+				writer.EndObject();
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				writer.Clear();
+				writer.StartObject();
+				writer.Key("error");
+				writer.Boolean(true);
+				// error type and message
+				writer.Key("error_type");
+				writer.String(StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())));
+				writer.Key("error_message");
+				writer.String(error.RawMessage().c_str());
+				// add extra info
+				for (auto &entry : error.ExtraInfo()) {
+					writer.Key(entry.first.c_str());
+					writer.String(entry.second.c_str());
 				}
-
-				auto plan_json = JsonSerializer::Serialize(*plan, builder, info.skip_if_null, info.skip_if_empty,
-				                                           info.skip_if_default);
-				writer.Value(*plan_json);
+				writer.EndObject();
 			}
-			writer.EndArray();
-			writer.EndObject();
-		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			writer.Clear();
-			writer.StartObject();
-			writer.Key("error");
-			writer.Boolean(true);
-			// error type and message
-			writer.Key("error_type");
-			writer.String(StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())));
-			writer.Key("error_message");
-			writer.String(error.RawMessage().c_str());
-			// add extra info
-			for (auto &entry : error.ExtraInfo()) {
-				writer.Key(entry.first.c_str());
-				writer.String(entry.second.c_str());
-			}
-			writer.EndObject();
-		}
-		return StringVector::AddString(result, writer.View());
+		});
 	});
 }
 

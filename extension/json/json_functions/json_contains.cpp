@@ -78,16 +78,16 @@ static void JSONContainsFunction(DataChunk &args, ExpressionState &state, Vector
 			throw InternalException("JSON Contains called with constant NULL needles");
 		}
 		auto &needle_str = *ConstantVector::GetData<string_t>(needles);
-		auto &needle = JSONCommon::ReadDocument(lstate.second_parser, needle_str);
+		auto &needle = JSONCommon::ReadBorrowedDocument(lstate.second_parser, needle_str);
 		UnaryExecutor::Execute<string_t, bool>(haystacks, result, [&](string_t haystack_str) {
-			auto &haystack = JSONCommon::ReadDocument(lstate.parser, haystack_str);
+			auto &haystack = JSONCommon::ReadBorrowedDocument(lstate.parser, haystack_str);
 			return JSONContains(haystack, needle);
 		});
 	} else {
 		BinaryExecutor::Execute<string_t, string_t, bool>(
 		    haystacks, needles, result, [&](string_t haystack_str, string_t needle_str) {
-			    auto &needle = JSONCommon::ReadDocument(lstate.second_parser, needle_str);
-			    auto &haystack = JSONCommon::ReadDocument(lstate.parser, haystack_str);
+			    auto &needle = JSONCommon::ReadBorrowedDocument(lstate.second_parser, needle_str);
+			    auto &haystack = JSONCommon::ReadBorrowedDocument(lstate.parser, haystack_str);
 			    return JSONContains(haystack, needle);
 		    });
 	}

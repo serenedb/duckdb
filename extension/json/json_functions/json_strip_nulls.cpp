@@ -63,10 +63,9 @@ static void StripNullsFunction(DataChunk &args, ExpressionState &state, Vector &
 	vector<StripNullsFrame> frames;
 	const auto &inputs = args.data[0];
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
-		auto &root = JSONCommon::ReadDocument(lstate.parser, input);
-		lstate.writer.Clear();
-		WriteStrippedNulls(lstate.writer, root, frames);
-		return StringVector::AddString(result, lstate.writer.View());
+		auto &root = JSONCommon::ReadBorrowedDocument(lstate.parser, input);
+		return JSONCommon::WriteTo(result, input.GetSize(), lstate.writer,
+		                           [&]() { WriteStrippedNulls(lstate.writer, root, frames); });
 	});
 }
 

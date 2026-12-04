@@ -7,11 +7,11 @@ static inline optional<bool> JSONExists(const JSONNode *val, JSONFunctionLocalSt
 }
 
 static void BinaryExistsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<bool, false>(args, state, result, JSONExists);
+	JSONExecutors::ExecutePath<JSONPathOutput::EXISTS>(args, state, result, JSONExists);
 }
 
 static void ManyExistsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<bool, false>(args, state, result, JSONExists);
+	JSONExecutors::ExecutePaths<JSONPathOutput::EXISTS>(args, state, result);
 }
 
 static void GetExistsFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

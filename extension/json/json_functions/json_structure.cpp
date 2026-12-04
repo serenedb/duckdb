@@ -643,9 +643,8 @@ static void WriteStructure(const JSONStructureNode &node, JSONStringWriter &writ
 
 static optional<string_t> JSONStructureFunction(const JSONNode *val, JSONFunctionLocalState &lstate, Vector &result) {
 	auto &writer = lstate.writer;
-	writer.Clear();
-	WriteStructure(ExtractStructureInternal(*val), writer);
-	return StringVector::AddString(result, writer.View().data(), writer.View().size());
+	const auto structure = ExtractStructureInternal(*val);
+	return JSONCommon::WriteTo(result, 0, writer, [&]() { WriteStructure(structure, writer); });
 }
 
 static void StructureFunction(DataChunk &args, ExpressionState &state, Vector &result) {

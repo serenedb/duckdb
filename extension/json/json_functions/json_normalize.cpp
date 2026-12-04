@@ -83,10 +83,9 @@ static void NormalizeFunction(DataChunk &args, ExpressionState &state, Vector &r
 			continue;
 		}
 
-		auto &root = JSONCommon::ReadDocument(lstate.parser, inputs[idx]);
-		lstate.writer.Clear();
-		WriteSortedKeys(lstate.writer, root, keys, frames);
-		result_data.WriteStringRef(StringVector::AddString(result, lstate.writer.View()));
+		auto &root = JSONCommon::ReadBorrowedDocument(lstate.parser, inputs[idx]);
+		result_data.WriteStringRef(JSONCommon::WriteTo(result, inputs[idx].GetSize(), lstate.writer,
+		                                               [&]() { WriteSortedKeys(lstate.writer, root, keys, frames); }));
 	}
 }
 

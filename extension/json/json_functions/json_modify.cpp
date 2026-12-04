@@ -16,8 +16,7 @@ static vector<JSONPathElement> ParseModifyPath(const char *ptr, idx_t len, bool 
 	if (*ptr == '$') {
 		elements = JSONCommon::ParsePathElements(ptr, len, binder);
 		for (const auto &element : elements) {
-			if (element.type == JSONPathElementType::WILDCARD ||
-			    element.type == JSONPathElementType::RECURSIVE_WILDCARD) {
+			if (IsWildcardElement(element)) {
 				throw InvalidInputException("JSON path wildcards are not supported in JSON modification functions");
 			}
 		}
@@ -93,24 +92,11 @@ static bool ResolveArrayPosition(idx_t arr_len, const JSONPathElement &element, 
 }
 
 static bool ParsePointerIndex(const string &token, idx_t &index) {
-	if (token.empty() || token.size() > 19) {
-		return false;
-	}
 	if (token == "-") {
 		index = NumericLimits<idx_t>::Maximum();
 		return true;
 	}
-	if (token[0] == '0' && token.size() > 1) {
-		return false;
-	}
-	index = 0;
-	for (auto c : token) {
-		if (!StringUtil::CharacterIsDigit(c)) {
-			return false;
-		}
-		index = index * 10 + static_cast<idx_t>(c - '0');
-	}
-	return true;
+	return JSONCommon::PointerIndex(token, index);
 }
 
 struct JSONModifyContainer {
@@ -247,17 +233,8 @@ private:
 		while (ptr < end) {
 			ptr++;
 			tokens.emplace_back();
-			auto &token = tokens.back();
-			while (ptr < end && *ptr != '/') {
-				if (*ptr == '~') {
-					if (ptr + 1 == end || (ptr[1] != '0' && ptr[1] != '1')) {
-						return false;
-					}
-					token += ptr[1] == '0' ? '~' : '/';
-					ptr += 2;
-					continue;
-				}
-				token += *ptr++;
+			if (!JSONCommon::ReadPointerToken(ptr, end, tokens.back())) {
+				return false;
 			}
 		}
 		return true;
@@ -394,12 +371,11 @@ static void ModifyFunction(JSONModifyType type, DataChunk &args, ExpressionState
 
 	TernaryExecutor::Execute<string_t, string_t, string_t, string_t>(
 	    args.data[0], args.data[1], args.data[2], result, [&](string_t doc_str, string_t path_str, string_t val_str) {
-		    auto &root = JSONCommon::ReadDocument(lstate.parser, doc_str);
-		    auto &new_val = JSONCommon::ReadDocument(lstate.second_parser, val_str);
+		    auto &root = JSONCommon::ReadBorrowedDocument(lstate.parser, doc_str);
+		    auto &new_val = JSONCommon::ReadBorrowedDocument(lstate.second_parser, val_str);
 
-		    lstate.writer.Clear();
-		    modifier.Write(lstate.writer, root, path_str, &new_val);
-		    return StringVector::AddString(result, lstate.writer.View());
+		    return JSONCommon::WriteTo(result, doc_str.GetSize() + val_str.GetSize(), lstate.writer,
+		                               [&]() { modifier.Write(lstate.writer, root, path_str, &new_val); });
 	    });
 }
 
@@ -427,13 +403,14 @@ static void JsonRemoveFunction(DataChunk &args, ExpressionState &state, Vector &
 
 	BinaryExecutor::Execute<string_t, string_t, string_t>(
 	    args.data[0], args.data[1], result, [&](string_t doc_str, string_t path_str) -> optional<string_t> {
-		    auto &root = JSONCommon::ReadDocument(lstate.parser, doc_str);
+		    auto &root = JSONCommon::ReadBorrowedDocument(lstate.parser, doc_str);
 
-		    lstate.writer.Clear();
-		    if (!modifier.Write(lstate.writer, root, path_str, nullptr)) {
+		    string_t text;
+		    if (!JSONWriteToVector(result, doc_str.GetSize(), lstate.writer, text,
+		                           [&]() { return modifier.Write(lstate.writer, root, path_str, nullptr); })) {
 			    return nullopt; // Removing the root leaves no document behind
 		    }
-		    return StringVector::AddString(result, lstate.writer.View());
+		    return text;
 	    });
 }
 

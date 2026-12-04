@@ -443,13 +443,9 @@ static bool TransformFunctionInternal(const Vector &input, const idx_t count, Ve
 	auto inputs = UnifiedVectorFormat::GetData<string_t>(input_data);
 
 	auto &parser = lstate.parser;
-	if (TypeVisitor::Contains(result.GetType(), LogicalTypeId::DECIMAL) ||
-	    TypeVisitor::Contains(result.GetType(), LogicalTypeId::BIGNUM)) {
-		parser.SetFlags(JSONReadFlags::ALLOW_INF_AND_NAN | JSONReadFlags::ALLOW_TRAILING_COMMAS |
-		                JSONReadFlags::NUMBER_AS_RAW);
-	} else {
-		parser.SetFlags(JSONCommon::READ_FLAG);
-	}
+	parser.SetFlags(JSONTransform::ReadsRawNumbers(result.GetType())
+	                    ? JSONCommon::READ_FLAG | JSONReadFlags::NUMBER_AS_RAW
+	                    : JSONCommon::READ_FLAG);
 	parser.Clear();
 	return TransformDirect(input_data, inputs, count, result, lstate, options);
 }

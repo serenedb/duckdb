@@ -1,6 +1,5 @@
 #include "json_geojson.hpp"
 
-#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/string_heap.hpp"
@@ -15,47 +14,6 @@ namespace duckdb {
 
 namespace {
 
-//===--------------------------------------------------------------------===//
-// WKB cursors
-//===--------------------------------------------------------------------===//
-class WKBReader {
-public:
-	WKBReader(const char *data, const idx_t size) : pos(data), end(data + size) {
-	}
-
-	template <class T>
-	T Read() {
-		if (pos + sizeof(T) > end) {
-			throw InvalidInputException("Unexpected end of WKB data while converting to GeoJSON");
-		}
-		T value;
-		memcpy(&value, pos, sizeof(T));
-		pos += sizeof(T);
-		return BSwapIfBE(value);
-	}
-
-private:
-	const char *pos;
-	const char *end;
-};
-
-class WKBWriter {
-public:
-	template <class T>
-	void Write(const T &value) {
-		const auto le_value = BSwapIfBE(value);
-		const auto ptr = reinterpret_cast<const char *>(&le_value);
-		buffer.insert(buffer.end(), ptr, ptr + sizeof(T));
-	}
-
-	const vector<char> &GetBuffer() const {
-		return buffer;
-	}
-
-private:
-	vector<char> buffer;
-};
-
 //! Header of a single WKB geometry: the byte order byte plus the type/dimension word
 struct WKBHeader {
 	GeometryType type;
@@ -64,23 +22,11 @@ struct WKBHeader {
 };
 
 WKBHeader ReadHeader(WKBReader &reader) {
-	const auto byte_order = reader.Read<uint8_t>();
-	if (byte_order != 1) {
-		throw InvalidInputException("Unsupported byte order %d in WKB", byte_order);
-	}
-	const auto meta = reader.Read<uint32_t>();
-	const auto type_id = (meta & 0x0000FFFF) % 1000;
-	const auto flag_id = (meta & 0x0000FFFF) / 1000;
-	if (type_id < 1 || type_id > 7) {
-		throw InvalidInputException("Unsupported geometry type %d in WKB", type_id);
-	}
-	if (flag_id > 3) {
-		throw InvalidInputException("Unsupported geometry flag %d in WKB", flag_id);
-	}
+	const auto type = reader.ReadHeader();
 	WKBHeader header;
-	header.type = static_cast<GeometryType>(type_id);
-	header.has_z = (flag_id & 0x01) != 0;
-	header.has_m = (flag_id & 0x02) != 0;
+	header.type = type.first;
+	header.has_z = type.second == VertexType::XYZ || type.second == VertexType::XYZM;
+	header.has_m = type.second == VertexType::XYM || type.second == VertexType::XYZM;
 	return header;
 }
 
@@ -148,106 +94,113 @@ Position ReadPosition(WKBReader &reader, const WKBHeader &header) {
 	return result;
 }
 
-void AppendOrdinates(JSONBuilder &builder, JSONBuildValue &arr, const Position &pos, const bool has_z) {
-	JSONBuilder::Append(arr, builder.Double(pos.x));
-	JSONBuilder::Append(arr, builder.Double(pos.y));
+void WriteOrdinates(JSONStringWriter &writer, const Position &pos, const bool has_z) {
+	writer.Double(pos.x);
+	writer.Double(pos.y);
 	if (has_z) {
-		JSONBuilder::Append(arr, builder.Double(pos.z));
+		writer.Double(pos.z);
 	}
 }
 
-//! Read a length-prefixed vertex run, appending one position array per vertex
-void ReadVertexArray(WKBReader &reader, const WKBHeader &header, JSONBuilder &builder, JSONBuildValue &arr) {
+void WritePositionArray(JSONStringWriter &writer, const Position &pos, const bool has_z) {
+	writer.StartArray();
+	WriteOrdinates(writer, pos, has_z);
+	writer.EndArray();
+}
+
+//! Read a length-prefixed vertex run as an array of position arrays
+void ReadVertexArray(WKBReader &reader, const WKBHeader &header, JSONStringWriter &writer) {
 	const auto vert_count = reader.Read<uint32_t>();
+	writer.StartArray();
 	for (uint32_t i = 0; i < vert_count; i++) {
-		const auto pos = ReadPosition(reader, header);
-		auto coord = builder.Array();
-		AppendOrdinates(builder, *coord, pos, header.has_z);
-		JSONBuilder::Append(arr, coord);
+		WritePositionArray(writer, ReadPosition(reader, header), header.has_z);
 	}
+	writer.EndArray();
 }
 
-void ToGeoJSONRecursive(WKBReader &reader, JSONBuilder &builder, JSONBuildValue &obj, const idx_t depth) {
+void ToGeoJSONRecursive(WKBReader &reader, JSONStringWriter &writer, const idx_t depth) {
 	if (depth == Geometry::MAX_RECURSION_DEPTH) {
 		throw InvalidInputException("Geometry exceeds maximum recursion depth of %d", Geometry::MAX_RECURSION_DEPTH);
 	}
 
 	const auto header = ReadHeader(reader);
-	JSONBuilder::Add(obj, "type", builder.String(GeometryTypeToGeoJSONName(header.type)));
+	writer.StartObject();
+	writer.Key("type");
+	writer.String(GeometryTypeToGeoJSONName(header.type));
 
 	if (header.type == GeometryType::GEOMETRYCOLLECTION) {
-		auto geometries = builder.Array();
-		JSONBuilder::Add(obj, "geometries", geometries);
+		writer.Key("geometries");
+		writer.StartArray();
 		const auto geom_count = reader.Read<uint32_t>();
 		for (uint32_t i = 0; i < geom_count; i++) {
-			auto child = builder.Object();
-			ToGeoJSONRecursive(reader, builder, *child, depth + 1);
-			JSONBuilder::Append(*geometries, child);
+			ToGeoJSONRecursive(reader, writer, depth + 1);
 		}
+		writer.EndArray();
+		writer.EndObject();
 		return;
 	}
 
-	auto coords = builder.Array();
-	JSONBuilder::Add(obj, "coordinates", coords);
-
+	writer.Key("coordinates");
 	switch (header.type) {
 	case GeometryType::POINT: {
 		const auto pos = ReadPosition(reader, header);
+		writer.StartArray();
 		if (!pos.is_empty) {
-			AppendOrdinates(builder, *coords, pos, header.has_z);
+			WriteOrdinates(writer, pos, header.has_z);
 		}
+		writer.EndArray();
 	} break;
 	case GeometryType::LINESTRING:
-		ReadVertexArray(reader, header, builder, *coords);
+		ReadVertexArray(reader, header, writer);
 		break;
 	case GeometryType::POLYGON: {
 		const auto ring_count = reader.Read<uint32_t>();
+		writer.StartArray();
 		for (uint32_t i = 0; i < ring_count; i++) {
-			auto ring = builder.Array();
-			ReadVertexArray(reader, header, builder, *ring);
-			JSONBuilder::Append(*coords, ring);
+			ReadVertexArray(reader, header, writer);
 		}
+		writer.EndArray();
 	} break;
 	case GeometryType::MULTIPOINT: {
 		// GeoJSON stores MultiPoint coordinates as a flat array of positions
 		const auto part_count = reader.Read<uint32_t>();
+		writer.StartArray();
 		for (uint32_t i = 0; i < part_count; i++) {
 			const auto part = ReadHeader(reader);
 			const auto pos = ReadPosition(reader, part);
-			if (pos.is_empty) {
-				continue;
+			if (!pos.is_empty) {
+				WritePositionArray(writer, pos, part.has_z);
 			}
-			auto coord = builder.Array();
-			AppendOrdinates(builder, *coord, pos, part.has_z);
-			JSONBuilder::Append(*coords, coord);
 		}
+		writer.EndArray();
 	} break;
 	case GeometryType::MULTILINESTRING: {
 		const auto part_count = reader.Read<uint32_t>();
+		writer.StartArray();
 		for (uint32_t i = 0; i < part_count; i++) {
 			const auto part = ReadHeader(reader);
-			auto line = builder.Array();
-			ReadVertexArray(reader, part, builder, *line);
-			JSONBuilder::Append(*coords, line);
+			ReadVertexArray(reader, part, writer);
 		}
+		writer.EndArray();
 	} break;
 	case GeometryType::MULTIPOLYGON: {
 		const auto part_count = reader.Read<uint32_t>();
+		writer.StartArray();
 		for (uint32_t i = 0; i < part_count; i++) {
 			const auto part = ReadHeader(reader);
-			auto poly = builder.Array();
 			const auto ring_count = reader.Read<uint32_t>();
+			writer.StartArray();
 			for (uint32_t j = 0; j < ring_count; j++) {
-				auto ring = builder.Array();
-				ReadVertexArray(reader, part, builder, *ring);
-				JSONBuilder::Append(*poly, ring);
+				ReadVertexArray(reader, part, writer);
 			}
-			JSONBuilder::Append(*coords, poly);
+			writer.EndArray();
 		}
+		writer.EndArray();
 	} break;
 	default:
 		throw InvalidInputException("Unsupported geometry type in WKB");
 	}
+	writer.EndObject();
 }
 
 //===--------------------------------------------------------------------===//
@@ -417,11 +370,9 @@ void FromGeoJSONRecursive(const JSONNode &val, WKBWriter &writer, const bool has
 //===--------------------------------------------------------------------===//
 // Public interface
 //===--------------------------------------------------------------------===//
-JSONBuildValue *JSONGeometry::ToGeoJSON(const string_t &geometry, JSONBuilder &builder) {
-	WKBReader reader(geometry.GetData(), geometry.GetSize());
-	auto obj = builder.Object();
-	ToGeoJSONRecursive(reader, builder, *obj, 0);
-	return obj;
+void JSONGeometry::ToGeoJSON(const string_t &geometry, JSONStringWriter &writer) {
+	WKBReader reader(geometry.GetData(), static_cast<uint32_t>(geometry.GetSize()));
+	ToGeoJSONRecursive(reader, writer, 0);
 }
 
 bool JSONGeometry::FromGeoJSON(const JSONNode *val, string_t &result, Vector &result_vector, string &error) {
@@ -460,13 +411,10 @@ bool JSONGeometry::IsGeoJSONGeometry(const JSONNode *val) {
 //===--------------------------------------------------------------------===//
 static void AsGeoJSONFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
-	JSONBuilder builder(lstate.arena);
 
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](const string_t &wkb) {
-		auto geojson = JSONGeometry::ToGeoJSON(wkb, builder);
-		lstate.writer.Clear();
-		lstate.writer.Value(*geojson);
-		return StringVector::AddString(result, lstate.writer.View());
+		return JSONCommon::WriteTo(result, wkb.GetSize(), lstate.writer,
+		                           [&]() { JSONGeometry::ToGeoJSON(wkb, lstate.writer); });
 	});
 }
 
@@ -474,7 +422,7 @@ static void GeomFromGeoJSONFunction(DataChunk &args, ExpressionState &state, Vec
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](const string_t &input) {
-		auto &root = JSONCommon::ReadDocument(lstate.parser, input);
+		auto &root = JSONCommon::ReadBorrowedDocument(lstate.parser, input);
 		string_t geom;
 		string error;
 		if (!JSONGeometry::FromGeoJSON(&root, geom, result, error)) {

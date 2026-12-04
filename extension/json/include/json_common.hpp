@@ -49,22 +49,6 @@ struct JSONKeyEquality {
 
 template <typename T>
 using json_key_map_t = unordered_map<JSONKey, T, JSONKeyHash, JSONKeyEquality>;
-using json_key_set_t = unordered_set<JSONKey, JSONKeyHash, JSONKeyEquality>;
-
-struct JSONKeyCIHash {
-	inline std::size_t operator()(const JSONKey &k) const {
-		return StringUtil::CIHash(k.ptr, k.len);
-	}
-};
-
-struct JSONKeyCIEquality {
-	inline bool operator()(const JSONKey &a, const JSONKey &b) const {
-		return StringUtil::CIEquals(a.ptr, a.len, b.ptr, b.len);
-	}
-};
-
-template <typename T>
-using json_key_ci_map_t = unordered_map<JSONKey, T, JSONKeyCIHash, JSONKeyCIEquality>;
 
 //! The type of a single element of a JSON path
 enum class JSONPathElementType : uint8_t {
@@ -76,10 +60,14 @@ enum class JSONPathElementType : uint8_t {
 	REVERSE_INDEX,
 	//! The position after the last array element ($[#])
 	APPEND,
-	//! Wildcard ($.* or $[*])
+	//! Array wildcard ($[*])
 	WILDCARD,
-	//! Recursive wildcard ($.**)
+	//! Object wildcard ($.*)
+	KEY_WILDCARD,
+	//! Recursive wildcard ($.**), followed by a KEY element for $..key
 	RECURSIVE_WILDCARD,
+	//! JSON Pointer reference token: a member key, or an array index when [index] is valid
+	POINTER,
 };
 
 //! A single element of a JSON path
@@ -89,6 +77,18 @@ struct JSONPathElement {
 	string key;
 	//! Index for INDEX and REVERSE_INDEX elements
 	idx_t index = 0;
+};
+
+inline bool IsWildcardElement(const JSONPathElement &element) {
+	return element.type == JSONPathElementType::WILDCARD || element.type == JSONPathElementType::KEY_WILDCARD ||
+	       element.type == JSONPathElementType::RECURSIVE_WILDCARD;
+}
+
+//! A path as trie steps; the steps view the keys of [elements]
+struct JSONPath {
+	vector<JSONPathElement> elements;
+	idx_t count = 0;
+	vector<JSONPathStep> steps;
 };
 
 //! Iterates over the elements of a JSON path ($.field[index]... syntax)
@@ -106,7 +106,21 @@ private:
 	const char *ptr;
 	const char *const end;
 	const bool binder;
+	string pending_key;
+	bool pending = false;
 };
+
+enum class JSONPathForm : uint8_t { AS_GIVEN, INDEX, POINTER_KEY, QUOTED_KEY };
+
+inline JSONPathForm GetJSONPathForm(const char *ptr, idx_t len, bool integral) {
+	if (len == 0 || *ptr == '/' || *ptr == '$') {
+		return JSONPathForm::AS_GIVEN;
+	}
+	if (integral) {
+		return JSONPathForm::INDEX;
+	}
+	return memchr(ptr, '"', len) ? JSONPathForm::POINTER_KEY : JSONPathForm::QUOTED_KEY;
+}
 
 //! Common JSON functionality for most JSON functions
 struct JSONCommon {
@@ -132,27 +146,7 @@ public:
 	static constexpr char const *TYPE_STRING_OBJECT = "OBJECT";
 
 	static inline const char *ValTypeToString(const JSONNode &val) {
-		switch (val.type) {
-		case JSONValueType::JSON_NULL:
-			return TYPE_STRING_NULL;
-		case JSONValueType::STRING:
-			return TYPE_STRING_VARCHAR;
-		case JSONValueType::ARRAY:
-			return TYPE_STRING_ARRAY;
-		case JSONValueType::OBJECT:
-			return TYPE_STRING_OBJECT;
-		case JSONValueType::BOOLEAN:
-			return TYPE_STRING_BOOLEAN;
-		case JSONValueType::UNSIGNED_INTEGER:
-			return TYPE_STRING_UBIGINT;
-		case JSONValueType::SIGNED_INTEGER:
-			return TYPE_STRING_BIGINT;
-		case JSONValueType::DOUBLE:
-		case JSONValueType::RAW:
-			return TYPE_STRING_DOUBLE;
-		default:
-			throw InternalException("Unexpected JSON value type in ValTypeToString");
-		}
+		return JSONTypeName(val.type);
 	}
 
 	static inline string_t ValTypeToStringT(const JSONNode &val) {
@@ -186,7 +180,7 @@ public:
 public:
 	static inline const JSONNode *ReadDocumentUnsafe(JSONTreeParser &parser, const string_t &input,
 	                                                 JSONParseError &error) {
-		return parser.Parse(input.GetData(), input.GetSize(), error);
+		return parser.ParseBorrowed(input.GetData(), input.GetSize(), error);
 	}
 	static inline const JSONNode &ReadDocument(JSONTreeParser &parser, const char *data, idx_t size) {
 		JSONParseError error;
@@ -198,6 +192,14 @@ public:
 	}
 	static inline const JSONNode &ReadDocument(JSONTreeParser &parser, const string_t &input) {
 		return ReadDocument(parser, input.GetData(), input.GetSize());
+	}
+	static inline const JSONNode &ReadBorrowedDocument(JSONTreeParser &parser, const string_t &input) {
+		JSONParseError error;
+		auto root = parser.ParseBorrowed(input.GetData(), input.GetSize(), error);
+		if (!root) {
+			ThrowParseError(input.GetData(), input.GetSize(), error);
+		}
+		return *root;
 	}
 	static string FormatParseError(const char *data, idx_t length, const JSONParseError &error,
 	                               const string &extra = "") {
@@ -221,9 +223,10 @@ public:
 		return StringVector::AddString(vector, writer.View().data(), writer.View().size());
 	}
 	static inline string_t WriteVal(const JSONNode &val, JSONStringWriter &writer, Vector &vector) {
-		writer.Clear();
-		writer.Value(val);
-		return StringVector::AddString(vector, writer.View().data(), writer.View().size());
+		return WriteTo(vector, 0, writer, [&]() { writer.Value(val); });
+	}
+	static string Truncate(std::string_view text, idx_t max_len) {
+		return max_len < text.size() ? string(text.substr(0, max_len)) + "..." : string(text);
 	}
 	//! Slow and easy ToString for errors
 	static string ValToString(const JSONNode &val, idx_t max_len = DConstants::INVALID_INDEX);
@@ -240,56 +243,9 @@ public:
 		WILDCARD = 1,
 	};
 
-	//! Get JSON value using JSON path query (safe, checks the path query)
-	static inline const JSONNode *Get(const JSONNode *val, const string_t &path_str, bool integral_argument) {
-		auto ptr = path_str.GetData();
-		auto len = path_str.GetSize();
-		if (len == 0) {
-			return GetUnsafe(val, ptr, len);
-		}
-		if (integral_argument) {
-			auto str = "$[" + path_str.GetString() + "]";
-			return GetUnsafe(val, str.c_str(), str.length());
-		}
-		switch (*ptr) {
-		case '/':
-			return GetUnsafe(val, ptr, len);
-		case '$': {
-			if (ValidatePath(ptr, len, false) == JSONPathType::WILDCARD) {
-				throw InvalidInputException(
-				    "JSON path cannot contain wildcards if the path is not a constant parameter");
-			}
-			return GetUnsafe(val, ptr, len);
-		}
-		default: {
-			string path;
-			if (memchr(ptr, '"', len)) {
-				path = "/" + string(ptr, len);
-			} else {
-				path = "$.\"" + path_str.GetString() + "\"";
-			}
-			return GetUnsafe(val, path.c_str(), path.length());
-		}
-		}
-	}
-
-	//! Get JSON value using JSON path query (unsafe)
-	static inline const JSONNode *GetUnsafe(const JSONNode *val, const char *ptr, const idx_t &len) {
-		if (len == 0) {
-			return val;
-		}
-		switch (*ptr) {
-		case '/':
-			return GetPointer(val, ptr, len);
-		case '$':
-			return GetPath(val, ptr, len);
-		default:
-			throw InternalException("JSON pointer/path does not start with '/' or '$'");
-		}
-	}
-
-	//! Get JSON value using JSON path query (unsafe)
-	static void GetWildcardPath(const JSONNode *val, const char *ptr, const idx_t &len, vector<const JSONNode *> &vals);
+	//! Get JSON values using parsed wildcard path elements, starting at element [from]
+	static void GetWildcardPath(const JSONNode *val, const vector<JSONPathElement> &elements, idx_t from,
+	                            vector<const JSONNode *> &vals);
 
 	//! Validate JSON Path ($.field[index]... syntax), returns true if there are wildcards in the path
 	static JSONPathType ValidatePath(const char *ptr, const idx_t &len, const bool binder);
@@ -307,14 +263,12 @@ public:
 	//! Parse a JSON path ($.field[index]... syntax, no wildcards) into path elements
 	static vector<JSONPathElement> ParsePathElements(const char *ptr, idx_t len, bool binder);
 
-	//! Get JSON value by walking pre-parsed path elements
-	static const JSONNode *GetPathElements(const JSONNode *val, const vector<JSONPathElement> &elements);
-
-	static const JSONNode *GetPointer(const JSONNode *val, const char *ptr, idx_t len);
-
-private:
 	//! Get JSON path ($.field[index]... syntax)
 	static const JSONNode *GetPath(const JSONNode *val, const char *ptr, const idx_t &len);
+	//! Decodes the JSON Pointer reference token at [ptr] up to the next '/', false on an invalid '~' escape
+	static bool ReadPointerToken(const char *&ptr, const char *end, string &token);
+	//! The array index a JSON Pointer reference token spells, false when it is not one
+	static bool PointerIndex(std::string_view token, idx_t &index);
 };
 
 } // namespace duckdb
