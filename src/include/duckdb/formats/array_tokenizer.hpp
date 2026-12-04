@@ -94,7 +94,7 @@ struct DuckDBListGrammar {
 };
 
 inline idx_t SkipArraySpace(std::string_view text, idx_t pos) {
-	while (pos < text.size() && ArraySpace(text[pos])) {
+	while (pos < text.size() && StringUtil::CharacterIsSpace(text[pos])) {
 		pos++;
 	}
 	return pos;
@@ -150,8 +150,9 @@ idx_t ScanDuckDBElement(std::string_view text, idx_t pos, const MATCH &match, ch
 
 //! A backslash right before a separator escapes the byte right after it, unless that byte is a blank.
 inline idx_t CarryDuckDBEscape(std::string_view text, idx_t stop, idx_t escape_at) {
-	return escape_at == stop && stop + 1 < text.size() && !ArraySpace(text[stop + 1]) ? stop + 1
-	                                                                                  : DConstants::INVALID_INDEX;
+	return escape_at == stop && stop + 1 < text.size() && !StringUtil::CharacterIsSpace(text[stop + 1])
+	           ? stop + 1
+	           : DConstants::INVALID_INDEX;
 }
 
 //! Scans a DuckDB struct key from `pos` to the first `stop`; the key is [begin, end), empty when begin is
@@ -182,7 +183,7 @@ inline idx_t ScanDuckDBKey(std::string_view text, idx_t pos, char stop, idx_t &e
 		} else if (c == '\\') {
 			take(pos);
 			escape_at = pos + 1;
-		} else if (!ArraySpace(c)) {
+		} else if (!StringUtil::CharacterIsSpace(c)) {
 			take(pos);
 		}
 		pos++;
@@ -254,7 +255,7 @@ bool SplitDuckDBMap(std::string_view text, KEY &&key, VALUE &&value, CHECK &&che
 	while (true) {
 		idx_t begin = pos;
 		pos = ScanDuckDBElement(text, pos, key_match, '=', '=', escape_at);
-		if (pos == DConstants::INVALID_INDEX || !key(TrimArraySpace(text.substr(begin, pos - begin)))) {
+		if (pos == DConstants::INVALID_INDEX || !key(absl::StripAsciiWhitespace(text.substr(begin, pos - begin)))) {
 			return false;
 		}
 		escape_at = CarryDuckDBEscape(text, pos, escape_at);
@@ -263,7 +264,7 @@ bool SplitDuckDBMap(std::string_view text, KEY &&key, VALUE &&value, CHECK &&che
 		if (pos == DConstants::INVALID_INDEX) {
 			return false;
 		}
-		value(TrimArraySpace(text.substr(begin, pos - begin)));
+		value(absl::StripAsciiWhitespace(text.substr(begin, pos - begin)));
 		if (text[pos] == '}') {
 			break;
 		}
@@ -310,7 +311,7 @@ bool SplitDuckDBStruct(std::string_view text, KEY &&key, VALUE &&value) {
 		}
 		const idx_t begin = pos;
 		pos = ScanDuckDBElement(text, pos, match, ',', close, escape_at);
-		if (pos == DConstants::INVALID_INDEX || !value(TrimArraySpace(text.substr(begin, pos - begin)))) {
+		if (pos == DConstants::INVALID_INDEX || !value(absl::StripAsciiWhitespace(text.substr(begin, pos - begin)))) {
 			return false;
 		}
 		if (text[pos] == close) {
