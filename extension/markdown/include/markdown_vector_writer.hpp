@@ -98,6 +98,28 @@ inline void WriteBlockField(Vector &target, idx_t row, const markdown_utils::Mar
 	}
 }
 
+inline LogicalType StatsType() {
+	return LogicalType::STRUCT({{"word_count", LogicalType::BIGINT},
+	                            {"char_count", LogicalType::BIGINT},
+	                            {"line_count", LogicalType::BIGINT},
+	                            {"heading_count", LogicalType::BIGINT},
+	                            {"code_block_count", LogicalType::BIGINT},
+	                            {"link_count", LogicalType::BIGINT},
+	                            {"reading_time_minutes", LogicalType::DOUBLE}});
+}
+
+inline LogicalType WikilinkType() {
+	return LogicalType::STRUCT({{"target", LogicalType::VARCHAR},
+	                            {"alias", LogicalType::VARCHAR},
+	                            {"anchor", LogicalType::VARCHAR},
+	                            {"is_embed", LogicalType::BOOLEAN},
+	                            {"line_number", LogicalType::BIGINT}});
+}
+
+inline LogicalType TagType() {
+	return LogicalType::STRUCT({{"tag", LogicalType::VARCHAR}, {"line_number", LogicalType::BIGINT}});
+}
+
 inline void WriteStats(Vector &result, idx_t row, const markdown_utils::MarkdownStats &stats) {
 	WriteNumber(StructVector::GetEntries(result)[0], row, static_cast<int64_t>(stats.word_count));
 	WriteNumber(StructVector::GetEntries(result)[1], row, static_cast<int64_t>(stats.char_count));

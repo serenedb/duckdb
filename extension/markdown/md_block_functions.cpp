@@ -90,6 +90,16 @@ string MdBlockFunctions::GetAttribute(const MdBlockAttributes &attributes, std::
 	return "";
 }
 
+static int32_t HeadingLevel(const MdBlockAttributes &attributes, int32_t level) {
+	const string attribute = MdBlockFunctions::GetAttribute(attributes, Vocab::ATTR_HEADING_LEVEL);
+	if (!attribute.empty()) {
+		level = ParseIntAttribute(Vocab::ATTR_HEADING_LEVEL, attribute);
+	} else if (level <= 0 || level > 6) {
+		level = 1;
+	}
+	return MinValue(MaxValue(level, 1), 6);
+}
+
 static std::string_view ViewOf(const string_t &value) {
 	return std::string_view(value.GetData(), value.GetSize());
 }
@@ -1014,8 +1024,8 @@ static bool BlockAbsorbsInlineRun(std::string_view element_type) {
 	return !(element_type == Vocab::TYPE_HR || element_type == Vocab::TYPE_PAGE || element_type == Vocab::TYPE_GENERIC);
 }
 
-static string MdBlockKind(const MdBlockView &block) {
-	return string(block.kind);
+static std::string_view MdBlockKind(const MdBlockView &block) {
+	return block.kind;
 }
 
 // `level` is structural nesting DEPTH, so a top-level element has depth 1 and
@@ -1063,8 +1073,8 @@ static constexpr int MAX_DUCK_BLOCK_NESTING = 64;
 // RenderMdBlocksToMarkdown (list of md_blocks)
 //===--------------------------------------------------------------------===//
 
-static string MdBlockElementType(const MdBlockView &block) {
-	return string(block.element_type);
+static std::string_view MdBlockElementType(const MdBlockView &block) {
+	return block.element_type;
 }
 
 // Read an element's own content, for the walk. Absent is spelled two ways --
@@ -1165,17 +1175,18 @@ static string RenderMdBlockRange(JSONTreeParser &parser, MdBlockSpan list_childr
 			continue;
 		}
 
-		string kind(block_value.kind);
+		const std::string_view kind = block_value.kind;
 
 		// Metadata and any future kind are not document content; drop the whole scope.
 		if (!IsRenderableKind(kind)) {
 			i = SkipElementScope(list_children, i, end);
 			continue;
 		}
-		string element_type(block_value.element_type);
-		string content(block_value.content);
+		const std::string_view element_type = block_value.element_type;
+		std::string_view content = block_value.content;
+		string rendered_children;
 		const int32_t level = block_value.level;
-		const string encoding(block_value.encoding);
+		const std::string_view encoding = block_value.encoding;
 		const auto &attributes = block_value.attributes;
 
 		// Spec 1.2 made `list` and `blockquote` structural: the container carries
@@ -1573,8 +1584,8 @@ static string YamlBlockScalar(const string &text, int indent) {
 static idx_t RenderMetaValue(JSONTreeParser &parser, MdBlockSpan children, idx_t i, idx_t end, int indent,
                              bool in_sequence, string &out) {
 	const idx_t scope_end = SkipElementScope(children, i, end);
-	const string element_type = MdBlockElementType(children[i]);
-	const string content = MdBlockContent(children[i]);
+	const std::string_view element_type = MdBlockElementType(children[i]);
+	const std::string_view content = children[i].content;
 	const string key = GetAttributeOf(children[i], "key");
 
 	// The version marker deliberately carries no key, which is what keeps a
@@ -1739,9 +1750,8 @@ void MdBlockFunctions::RegisterMdBlockToMdFunction(ExtensionLoader &loader) {
 				    out.WriteNull();
 				    continue;
 			    }
-			    const string markdown = RenderMdBlockToMarkdown(parser, string(block.kind), string(block.element_type),
-			                                                    string(block.content), block.level,
-			                                                    string(block.encoding), block.attributes);
+			    const string markdown = RenderMdBlockToMarkdown(parser, block.kind, block.element_type, block.content,
+			                                                    block.level, block.encoding, block.attributes);
 			    out.WriteValue(string_t(markdown.data(), UnsafeNumericCast<uint32_t>(markdown.size())));
 		    }
 	    });
@@ -1880,8 +1890,7 @@ void MdBlockFunctions::RegisterMdBlocksToSectionsFunction(ExtensionLoader &loade
 					    continue;
 				    }
 				    const auto element_type = block.element_type;
-				    const string content(block.content);
-				    const int32_t level = block.level;
+				    const std::string_view content = block.content;
 				    const auto &attributes = block.attributes;
 
 				    if (element_type == Vocab::TYPE_HEADING) {
@@ -1970,8 +1979,7 @@ static void RegisterParseMarkdownToMdBlocks(ExtensionLoader &loader) {
 				                  markdown_writer::WriteNull(result, i);
 				                  continue;
 			                  }
-			                  const auto blocks =
-			                      markdown_utils::ParseBlocks(texts[idx].GetString(), /*structured_inlines=*/true);
+			                  const auto blocks = markdown_utils::ParseBlocks(texts[idx].AsView());
 			                  const auto offset = markdown_writer::WriteList(result, i, blocks.size());
 			                  auto &fields = StructVector::GetEntries(ListVector::GetChildMutable(result));
 			                  for (idx_t b = 0; b < blocks.size(); b++) {
