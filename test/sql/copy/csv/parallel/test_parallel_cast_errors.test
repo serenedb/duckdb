@@ -37,8 +37,8 @@ SELECT count(*), count(*) FILTER (WHERE line = CAST(split_part(csv_line, ',', 1)
 query III
 SELECT line, column_idx, error_message FROM reject_errors ORDER BY line LIMIT 2;
 ----
-9	2	Error when converting column "v". Could not convert string "x7" to 'INTEGER'
-1009	2	Error when converting column "v". Could not convert string "x1007" to 'INTEGER'
+9	2	Error when converting column "v". Could not convert string 'x7' to INTEGER
+1009	2	Error when converting column "v". Could not convert string 'x1007' to INTEGER
 
 statement ok
 DROP TABLE reject_errors;

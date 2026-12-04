@@ -1554,8 +1554,27 @@ void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 		if (hold) {
 			StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(window));
 		}
-		LeanStrings(source, count, column, column.validate_utf8 && !utf8_valid, grammar, vector, retry);
-	} else if (!LeanDecodes(column.parse_type) || options.thousands_separator != '\0') {
+		LeanStrings(source, count, column, column.validate_utf8, grammar, vector, retry);
+	} else if (CsvStripsThousands(column.parse_type, options.thousands_separator) &&
+	           ParsesTextDirectly(column.parse_type, '\0', false)) {
+		static constexpr idx_t NUMBER_BYTES = 64;
+		char digits[NUMBER_BYTES + sizeof(uint64_t)] = {};
+		const char separator = options.thousands_separator;
+		const ValueParseContext context {&global.date_format, &global.timestamp_format, digits + sizeof(digits),
+		                                 global.decimal_separator};
+		WithValueParser<TextForm::DuckDB>(column.parse_type, context, [&](auto parsed, auto parse) {
+			using T = typename decltype(parsed)::type;
+			const auto stripped = [&](const char *value, idx_t size, T &out) {
+				if (size > NUMBER_BYTES) {
+					return false;
+				}
+				const auto number = CsvStripThousands(std::string_view(value, size), separator, digits);
+				return parse(number.data(), number.size(), out);
+			};
+			LeanValues<T>(source, count, force, vector, stripped, retry);
+			return true;
+		});
+	} else if (!ParsesTextDirectly(column.parse_type, options.thousands_separator, false)) {
 		const idx_t columns = global.num_columns;
 		for (idx_t i = first; i < first + count; i++) {
 			const idx_t row = SourceRow(i);
@@ -1593,9 +1612,7 @@ CsvField CsvScan::LeanField(const CsvScanColumn &column, idx_t row) const {
 	const idx_t shift = cursor.anchor - bytes->offset;
 	const idx_t index = row * columns + column.file_column;
 	const uint32_t end_bits = fields.ends[index];
-	idx_t begin =
-	    column.file_column == 0 ? fields.rows[row] : (fields.ends[index - 1] & ROW_FIELD_MASK) + grammar.delimiter_size;
-	begin += shift;
+	idx_t begin = FieldBegin(column.file_column, row) + shift;
 	idx_t end = (end_bits & ROW_FIELD_MASK) + shift;
 	CsvField field {static_cast<uint32_t>(begin), 0, 0, 0};
 	const char probe = grammar.EscapeProbe();
@@ -1768,9 +1785,8 @@ void CsvScan::ApplyCopyDefaults(DataChunk &output, idx_t only) {
 }
 
 void CsvScan::ClearRowState(idx_t first, idx_t count) {
-	for (idx_t row = first; row < first + count; row++) {
-		failed[row] = false;
-	}
+	std::fill(failed.begin() + NumericCast<int64_t>(first), failed.begin() + NumericCast<int64_t>(first + count),
+	          false);
 	for (auto &rows : copy_defaulted) {
 		rows.clear();
 	}
