@@ -294,12 +294,16 @@ bool TableFunctionFileReader::NeedsLocalState(const LocalTableFunctionState &lst
 	       !(settings.reuses_local_state && lstate.local_state);
 }
 
-void TableFunctionFileReader::PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate_p) {
-	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+void TableFunctionFileReader::InitLocalState(ClientContext &context, TableFunctionMultiFileLocalState &lstate) {
 	TableFunctionFileInitInput file_input;
 	auto init_input = GetInitInput(file_input);
 	ExecutionContext execution_context(context, lstate.thread_context, nullptr);
 	lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+}
+
+void TableFunctionFileReader::PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate_p) {
+	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
+	InitLocalState(context, lstate);
 	lstate.reader = shared_from_this();
 }
 
@@ -322,10 +326,7 @@ bool TableFunctionFileReader::TryInitializeScan(ClientContext &context, GlobalTa
 	} else if (lstate.reader.get() != this && !(settings.reuses_local_state && lstate.local_state)) {
 		// we are moving to a new file - initialize a local state for it, unless the function carries what it has
 		// learned so far over to the next file in the one it already has
-		TableFunctionFileInitInput file_input;
-		auto init_input = GetInitInput(file_input);
-		ExecutionContext execution_context(context, lstate.thread_context, nullptr);
-		lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+		InitLocalState(context, lstate);
 	}
 	lstate.reader = shared_from_this();
 	lstate.scan_filter_order = filters ? &lstate.filter_order.Prepare(*this) : nullptr;
@@ -488,7 +489,8 @@ unique_ptr<BaseFileReaderOptions> TableFunctionMultiFileWrapper::InitializeOptio
 	return make_uniq<TableFunctionFileReaderOptions>();
 }
 
-optional<pair<Identifier, LogicalType>> TableFunctionMultiFileWrapper::GetDeclaredOption(const Identifier &key) const {
+optional<pair<Identifier, LogicalType>> TableFunctionMultiFileWrapper::GetDeclaredOption(const TableFunction &function,
+                                                                                         const Identifier &key) {
 	auto &signature = function.GetSignature();
 	auto index = signature.GetParameterIndexByName(key);
 	if (index.IsValid()) {
@@ -508,7 +510,7 @@ optional<pair<Identifier, LogicalType>> TableFunctionMultiFileWrapper::GetDeclar
 
 bool TableFunctionMultiFileWrapper::ParseNamedParameter(const Identifier &key, const Value &val,
                                                         TableFunctionFileReaderOptions &options) const {
-	auto declared_option = GetDeclaredOption(key);
+	auto declared_option = GetDeclaredOption(function, key);
 	if (!declared_option) {
 		return false;
 	}
@@ -533,32 +535,35 @@ bool TableFunctionMultiFileWrapper::ParseOption(ClientContext &context, const Id
 bool TableFunctionMultiFileWrapper::ParseCopyOption(ClientContext &context, const Identifier &key,
                                                     const vector<Value> &values, BaseFileReaderOptions &options_p,
                                                     vector<Identifier> &, vector<LogicalType> &) {
-	// COPY supports exactly the named parameters of the wrapped function - the only difference is that COPY passes
-	// the values as a list, and that a bare option (e.g. "auto_detect") means "true"
-	auto declared_option = GetDeclaredOption(key);
+	auto declared_option = GetDeclaredOption(function, key);
 	if (!declared_option) {
 		return false;
 	}
-	auto &type = declared_option->second;
-	Value val;
+	return ParseNamedParameter(key, CopyOptionValue(key, declared_option->second, values),
+	                           options_p.Cast<TableFunctionFileReaderOptions>());
+}
+
+Value TableFunctionMultiFileWrapper::CopyOptionValue(const Identifier &key, const LogicalType &type,
+                                                     const vector<Value> &values) {
 	if (type.id() == LogicalTypeId::LIST || (type.id() == LogicalTypeId::ANY && values.size() != 1)) {
 		// COPY passes the elements of a list-valued option as separate values - an option that takes any value is
 		// given the list as-is, so that it can report what it expected itself
-		val = ConvertVectorToValue(values);
-	} else if (values.size() > 1) {
+		return ConvertVectorToValue(values);
+	}
+	if (values.size() > 1) {
 		throw BinderException("COPY parameter %s expects a single argument", key);
-	} else if (values.empty()) {
+	}
+	if (values.empty()) {
 		// a bare option is a shorthand for setting a flag - only boolean parameters can be given like that
 		if (type.id() != LogicalTypeId::BOOLEAN) {
 			throw BinderException("COPY parameter %s expects a single argument", key);
 		}
-		val = Value::BOOLEAN(true);
-	} else if (type.id() == LogicalTypeId::ANY || values[0].type() == type) {
-		val = values[0];
-	} else {
-		val = values[0].DefaultCastAs(type);
+		return Value::BOOLEAN(true);
 	}
-	return ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>());
+	if (type.id() == LogicalTypeId::ANY || values[0].type() == type) {
+		return values[0];
+	}
+	return values[0].DefaultCastAs(type);
 }
 
 void TableFunctionMultiFileWrapper::FinalizeCopyBind(ClientContext &context, BaseFileReaderOptions &options_p,
