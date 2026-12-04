@@ -74,6 +74,7 @@ private:
 		return stream_claims && !file_row_number.IsValid();
 	}
 	void InitializeScanData(ArrowFileLocalState &lstate, shared_ptr<ArrowScanFactory> producer);
+	static void ProjectColumns(const ArrowFileLocalState &lstate, IPCFileStreamReader &reader);
 	void OpenBlockReader(ArrowFileLocalState &lstate, bool read_columns);
 	void LoadIndex(IPCFileStreamReader &reader);
 	void StartScan(ClientContext &context, ArrowFileLocalState &lstate);
@@ -133,6 +134,10 @@ struct ArrowFileLocalState : public LocalTableFunctionState {
 	vector<idx_t> lookup_ends;
 	SelectionVector lookup_rows;
 	DataChunk lookup_chunk;
+	unique_ptr<IPCFileStreamReader> lookup_reader;
+	shared_ptr<ArrowArrayWrapper> lookup_batch;
+	idx_t lookup_batch_start = 0;
+	idx_t lookup_batch_end = 0;
 };
 
 TableFunction ReadArrowSingleFileFunction();
