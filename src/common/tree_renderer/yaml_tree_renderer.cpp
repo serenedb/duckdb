@@ -1,6 +1,7 @@
 #include "duckdb/common/tree_renderer/yaml_tree_renderer.hpp"
 
 #include "duckdb/main/profiler/profiling_node.hpp"
+#include "duckdb/common/json_document.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/execution/physical_operator.hpp"
@@ -57,52 +58,12 @@ void YAMLTreeRenderer::ToStreamInternal(RenderTree &root, BaseTreeRenderer &ss) 
 	RenderRecursive(root, ss, 0, 0, 0);
 }
 
-static string EscapedString(const string &str) {
-	string out = "\"";
-	for (auto &ch : str) {
-		switch (ch) {
-		case '\b':
-			out += "\\b";
-			break;
-		case '\f':
-			out += "\\f";
-			break;
-		case '\n':
-			out += "\\n";
-			break;
-		case '\r':
-			out += "\\r";
-			break;
-		case '\t':
-			out += "\\t";
-			break;
-		case '"':
-			out += "\\\"";
-			break;
-		case '\\':
-			out += "\\\\";
-			break;
-		default:
-			if ((unsigned char)ch < ' ') {
-				out += "\\u00";
-				out += "0123456789abcdef"[(unsigned char)ch >> 4];
-				out += "0123456789abcdef"[(unsigned char)ch & 0x0F];
-			} else {
-				out += ch;
-			}
-			break;
-		}
-	}
-	out += "\"";
-	return out;
-}
-
 void YAMLTreeRenderer::RenderRecursive(RenderTree &node, BaseTreeRenderer &ss, idx_t indent, idx_t x, idx_t y) {
 	auto node_p = node.GetNode(x, y);
 	D_ASSERT(node_p);
 	auto &current_node = *node_p;
 
-	ss << string(indent, ' ') << "- name: " << EscapedString(current_node.name) << '\n';
+	ss << string(indent, ' ') << "- name: " << JSONStringWriter::EscapedString(current_node.name) << '\n';
 
 	indent += 2; // rest attributes should align with leading "- "
 
@@ -111,14 +72,14 @@ void YAMLTreeRenderer::RenderRecursive(RenderTree &node, BaseTreeRenderer &ss, i
 			auto &key = info.first;
 			auto value = info.second.ToString();
 			auto splits = StringUtil::Split(value, "\n");
-			ss << string(indent, ' ') << EscapedString(key) << ":";
+			ss << string(indent, ' ') << JSONStringWriter::EscapedString(key) << ":";
 			if (splits.size() > 1) { // list
 				ss << '\n';
 				for (const auto &split : splits) {
-					ss << string(indent + 2, ' ') << "- " << EscapedString(split) << '\n';
+					ss << string(indent + 2, ' ') << "- " << JSONStringWriter::EscapedString(split) << '\n';
 				}
 			} else {
-				ss << ' ' << EscapedString(value) << '\n';
+				ss << ' ' << JSONStringWriter::EscapedString(value) << '\n';
 			}
 		}
 	}

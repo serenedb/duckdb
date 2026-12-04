@@ -723,37 +723,7 @@ Value QueryProfiler::JSONSanitize(const Value &input) {
 }
 
 string QueryProfiler::JSONSanitize(std::string_view text) {
-	string result;
-	result.reserve(text.size());
-	for (char i : text) {
-		switch (i) {
-		case '\b':
-			result += "\\b";
-			break;
-		case '\f':
-			result += "\\f";
-			break;
-		case '\n':
-			result += "\\n";
-			break;
-		case '\r':
-			result += "\\r";
-			break;
-		case '\t':
-			result += "\\t";
-			break;
-		case '"':
-			result += "\\\"";
-			break;
-		case '\\':
-			result += "\\\\";
-			break;
-		default:
-			result += i;
-			break;
-		}
-	}
-	return result;
+	return JSONStringWriter::EscapedString(text, false);
 }
 
 profiler_metrics_t OperatorMetrics::GetMetrics(const GatheredMetrics &info) const {
@@ -791,53 +761,60 @@ profiler_metrics_t OperatorMetrics::GetMetrics(const GatheredMetrics &info) cons
 	return result;
 }
 
-static JSONMutableValue ValueToJSON(JSONWriter &writer, const Value &val) {
+static void ValueToJSON(JSONStringWriter &writer, const Value &val) {
 	if (val.IsNull()) {
-		return writer.CreateNull();
+		writer.Null();
+		return;
 	}
 	auto &type = val.type();
 	if (type.id() == LogicalTypeId::MAP) {
 		// MAP values (e.g. extra_info) become JSON objects; multiline string values become arrays
-		auto obj = writer.CreateObject();
+		writer.StartObject();
 		for (auto &child : MapValue::GetChildren(val)) {
 			auto kv = StructValue::GetChildren(child);
 			auto k = kv[0].GetValue<string>();
 			auto v = kv[1].GetValue<string>();
+			writer.Key(k);
 			auto splits = StringUtil::Split(v, "\n");
 			if (splits.size() > 1) {
-				auto arr = writer.CreateArray();
+				writer.StartArray();
 				for (auto &s : splits) {
-					arr.AppendString(s);
+					writer.String(s);
 				}
-				obj.Add(k, arr);
+				writer.EndArray();
 			} else {
-				obj.AddString(k, v);
+				writer.String(v);
 			}
 		}
-		return obj;
+		writer.EndObject();
+		return;
 	}
 	if (type.IsIntegral()) {
-		return writer.CreateUnsignedInteger(val.GetValue<uint64_t>());
+		writer.UnsignedInteger(val.GetValue<uint64_t>());
+		return;
 	}
 	if (type.IsNumeric()) {
-		return writer.CreateDouble(val.GetValue<double>());
+		writer.Double(val.GetValue<double>());
+		return;
 	}
-	return writer.CreateString(val.GetValue<string>());
+	writer.String(val.GetValue<string>());
 }
 
-static JSONMutableValue QueryProfileResultToJSON(JSONWriter &writer, const QueryProfileResult &node) {
+static void QueryProfileResultToJSON(JSONStringWriter &writer, const QueryProfileResult &node) {
 	switch (node.kind) {
 	case QueryProfileResultKind::VALUE:
-		return ValueToJSON(writer, node.value);
+		ValueToJSON(writer, node.value);
+		return;
 	case QueryProfileResultKind::LIST: {
-		auto arr = writer.CreateArray();
+		writer.StartArray();
 		for (auto &child : node.children) {
-			arr.Append(QueryProfileResultToJSON(writer, *child));
+			QueryProfileResultToJSON(writer, *child);
 		}
-		return arr;
+		writer.EndArray();
+		return;
 	}
 	case QueryProfileResultKind::OBJECT: {
-		auto obj = writer.CreateObject();
+		writer.StartObject();
 		// Sort children alphabetically by key for deterministic output
 		vector<reference<const QueryProfileResult>> sorted_children;
 		sorted_children.reserve(node.children.size());
@@ -853,9 +830,11 @@ static JSONMutableValue QueryProfileResultToJSON(JSONWriter &writer, const Query
 		          });
 		for (const QueryProfileResult &child : sorted_children) {
 			D_ASSERT(!child.key.empty());
-			obj.Add(child.key, QueryProfileResultToJSON(writer, child));
+			writer.Key(child.key);
+			QueryProfileResultToJSON(writer, child);
 		}
-		return obj;
+		writer.EndObject();
+		return;
 	}
 	default:
 		throw InternalException("Unknown QueryProfileResultKind");
@@ -917,10 +896,10 @@ bool QueryProfiler::HasRoot() const {
 
 string QueryProfiler::ToJSON() const {
 	lock_guard<mutex> guard(lock);
-	JSONWriter writer;
+	JSONStringWriter writer(JSONWriteFlags::ALLOW_INF_AND_NAN | JSONWriteFlags::PRETTY);
 	auto result = ToResultTree();
-	writer.SetRoot(QueryProfileResultToJSON(writer, *result));
-	return writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN | JSONWriteFlags::PRETTY);
+	QueryProfileResultToJSON(writer, *result);
+	return writer.ToString();
 }
 
 void QueryProfiler::WriteToFile(const char *path, string &info) const {
