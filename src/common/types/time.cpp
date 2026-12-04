@@ -1,5 +1,6 @@
 #include "duckdb/common/types/time.hpp"
 
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -320,31 +321,30 @@ dtime_t Time::FromString(const string &str, bool strict, optional_ptr<int32_t> n
 }
 
 string Time::ToString(dtime_t time) {
-	int32_t time_units[4];
-	Time::Convert(time, time_units[0], time_units[1], time_units[2], time_units[3]);
-
-	char micro_buffer[6];
-	auto length = TimeToStringCast::Length(time_units, micro_buffer);
-	auto buffer = make_unsafe_uniq_array_uninitialized<char>(length);
-	TimeToStringCast::Format(buffer.get(), length, time_units, micro_buffer);
-	return string(buffer.get(), length);
+	char buffer[TimeToStringCast::MAX_LENGTH];
+	return string(buffer, TimeToStringCast::Write(time, buffer));
 }
 
-idx_t Time::WriteUTCOffset(int hour_offset, int minute_offset, char *data) {
-	dtime_t time((hour_offset * Interval::MINS_PER_HOUR + minute_offset) * Interval::MICROS_PER_MINUTE);
-
+idx_t Time::WriteUTCOffset(int32_t offset_secs, bool seconds, char *data) {
+	if (!seconds) {
+		offset_secs -= offset_secs % Interval::SECS_PER_MINUTE;
+	}
+	const bool negative = offset_secs < 0;
+	const int32_t magnitude = negative ? -offset_secs : offset_secs;
+	const int32_t minutes = magnitude % Interval::SECS_PER_HOUR / Interval::SECS_PER_MINUTE;
+	const int32_t secs = magnitude % Interval::SECS_PER_MINUTE;
 	idx_t length = 0;
-	data[length++] = (time.value < 0 ? '-' : '+');
-	time.value = std::abs(time.value);
-
-	int32_t time_units[4];
-	Time::Convert(time, time_units[0], time_units[1], time_units[2], time_units[3]);
-
-	TimeToStringCast::FormatTwoDigits(data + length, time_units[0]);
+	data[length++] = negative ? '-' : '+';
+	TimeToStringCast::FormatTwoDigits(data + length, magnitude / Interval::SECS_PER_HOUR);
 	length += 2;
-	if (time_units[1]) {
+	if (minutes || secs) {
 		data[length++] = ':';
-		TimeToStringCast::FormatTwoDigits(data + length, time_units[1]);
+		TimeToStringCast::FormatTwoDigits(data + length, minutes);
+		length += 2;
+	}
+	if (secs) {
+		data[length++] = ':';
+		TimeToStringCast::FormatTwoDigits(data + length, secs);
 		length += 2;
 	}
 	return length;
@@ -352,7 +352,8 @@ idx_t Time::WriteUTCOffset(int hour_offset, int minute_offset, char *data) {
 
 string Time::ToUTCOffset(int hour_offset, int minute_offset) {
 	char buffer[UTC_OFFSET_MAX_LENGTH];
-	return string(buffer, WriteUTCOffset(hour_offset, minute_offset, buffer));
+	const auto offset_secs = (hour_offset * Interval::MINS_PER_HOUR + minute_offset) * Interval::SECS_PER_MINUTE;
+	return string(buffer, WriteUTCOffset(offset_secs, false, buffer));
 }
 
 dtime_t Time::FromTime(int32_t hour, int32_t minute, int32_t second, int32_t microseconds) {
@@ -371,6 +372,10 @@ int64_t Time::ToNanoTime(int32_t hour, int32_t minute, int32_t second, int32_t n
 	result = result * Interval::SECS_PER_MINUTE + second;    // minutes -> seconds
 	result = result * Interval::NANOS_PER_SEC + nanoseconds; // seconds -> nanoseconds
 	return result;
+}
+
+void Time::ThrowOutsideDay(const char *source, int64_t value) {
+	throw InvalidInputException("%s time %lld is outside of a day", source, value);
 }
 
 bool Time::IsValidTime(int32_t hour, int32_t minute, int32_t second, int32_t microseconds) {
