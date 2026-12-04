@@ -8,6 +8,7 @@
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/formats/csv_encoder.hpp"
+#include "utf8proc_wrapper.hpp"
 #include <absl/strings/str_cat.h>
 #include <stdexcept>
 #include <cstring>
@@ -788,7 +789,7 @@ public:
 		char_count = 0;
 		cut = str_len;
 		for (idx_t i = 0; i < str_len; i++) {
-			if ((static_cast<unsigned char>(value[i]) & 0xC0) == 0x80) {
+			if (duckdb::Utf8Proc::IsContinuation(value[i])) {
 				continue; // UTF-8 continuation byte
 			}
 			if (char_count == max_cell_width) {
