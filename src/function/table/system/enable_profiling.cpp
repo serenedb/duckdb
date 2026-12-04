@@ -40,7 +40,8 @@ static void EnableProfiling(ClientContext &context, TableFunctionInput &data, Da
 	}
 
 	if (!bind_data.format.IsNull()) {
-		EnableProfilingSetting::SetLocal(context, bind_data.format);
+		PhysicalSet::SetVariable(context, Identifier(EnableProfilingSetting::Name), SetScope::SESSION,
+		                         bind_data.format);
 	}
 
 	if (!bind_data.coverage.IsNull()) {
@@ -54,7 +55,7 @@ static void EnableProfiling(ClientContext &context, TableFunctionInput &data, Da
 	}
 
 	if (!bind_data.mode.IsNull()) {
-		ProfilingModeSetting::SetLocal(context, bind_data.mode);
+		PhysicalSet::SetVariable(context, Identifier(ProfilingModeSetting::Name), SetScope::SESSION, bind_data.mode);
 	}
 
 	if (!bind_data.metrics.IsNull()) {
@@ -62,10 +63,7 @@ static void EnableProfiling(ClientContext &context, TableFunctionInput &data, Da
 		if (metrics_value.type().id() == LogicalTypeId::VARCHAR) {
 			metrics_value = Value::LIST(LogicalType::VARCHAR, {metrics_value});
 		}
-		// validate the metrics like SET tracked_metrics does
-		SettingCallbackInfo info(context, SetScope::SESSION);
-		TrackedMetricsSetting::OnSet(info, metrics_value);
-		Settings::Set<TrackedMetricsSetting>(context, SetScope::SESSION, std::move(metrics_value));
+		PhysicalSet::SetVariable(context, Identifier(TrackedMetricsSetting::Name), SetScope::SESSION, metrics_value);
 	}
 }
 

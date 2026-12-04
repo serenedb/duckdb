@@ -17,8 +17,9 @@ class PhysicalOperator;
 class Pipeline;
 
 //! Renders a plan as indented text with one operator per line: the name, the cardinality/timing in parentheses and
-//! the operator's properties separated by semicolons. Meant for machine consumers (e.g. AI coding agents) that read
-//! the plan as text, where the box-drawing tree is expensive and the JSON/YAML formats are verbose.
+//! the operator's properties separated by semicolons, with its trees and sections indented below it. Meant for machine
+//! consumers (e.g. AI coding agents) that read the plan as text, where the box-drawing tree is expensive and the
+//! JSON/YAML formats are verbose.
 class CompactTreeRenderer : public TreeRenderer {
 public:
 	explicit CompactTreeRenderer() {
@@ -27,6 +28,9 @@ public:
 	}
 
 public:
+	bool RendersLines() override {
+		return true;
+	}
 	string ToString(const LogicalOperator &op);
 	string ToString(const PhysicalOperator &op);
 	string ToString(const ProfilingNode &op);
@@ -46,8 +50,13 @@ public:
 		return true;
 	}
 
+	//! "deterministic": every timing prints as zero and the bytes read/written are left out, as in the text renderer
+	void Configure(const unordered_map<string, Value> &settings) override;
+
 private:
 	void RenderRecursive(RenderTree &node, BaseTreeRenderer &ss, idx_t depth, idx_t x, idx_t y);
+
+	bool deterministic = false;
 };
 
 } // namespace duckdb

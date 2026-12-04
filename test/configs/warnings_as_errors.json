@@ -57,8 +57,6 @@
         "test/sql/optimizer/divide_zonemap_pruning.test",
         "test/sql/optimizer/expression/test_nop_arithmetic.test",
         "test/sql/optimizer/modulo_zonemap_pruning.test",
-        "test/sql/pragma/profiling/test_legacy_metrics_format.test",
-        "test/sql/pragma/profiling/test_profiling_operator_name.test",
         "test/sql/settings/setting_profiling_mode.test",
         "test/sql/sql_export/null_safe_mark_roundtrip.test",
         "test/sql/storage/bc/test_null_stats_v1_5.test",
