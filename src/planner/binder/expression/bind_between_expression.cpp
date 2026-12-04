@@ -1,4 +1,9 @@
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
 #include "duckdb/parser/expression/between_expression.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/conjunction_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -10,6 +15,20 @@
 namespace duckdb {
 
 BindResult ExpressionBinder::BindExpression(BetweenExpression &expr, idx_t depth) {
+	if (Catalog::DefaultCompatibility(context) == SqlCompatibility::POSTGRES &&
+	    expr.Input().GetExpressionClass() == ExpressionClass::FUNCTION &&
+	    expr.Input().Cast<FunctionExpression>().FunctionName() == "row") {
+		const auto compare = [&](ExpressionType type, const ParsedExpression &bound) {
+			auto comparison = make_uniq<ComparisonExpression>(type, expr.Input().Copy(), bound.Copy());
+			comparison->SetQueryLocation(expr.GetQueryLocation());
+			return comparison;
+		};
+		unique_ptr<ParsedExpression> bounds = make_uniq<ConjunctionExpression>(
+		    ExpressionType::CONJUNCTION_AND, compare(ExpressionType::COMPARE_GREATERTHANOREQUALTO, expr.LowerBound()),
+		    compare(ExpressionType::COMPARE_LESSTHANOREQUALTO, expr.UpperBound()));
+		return Bind(bounds, depth);
+	}
+
 	// first try to bind the children of the case expression
 	ErrorData error;
 	auto input = BindChild(expr.InputMutable(), depth, error);
