@@ -13,44 +13,26 @@ namespace {
 constexpr idx_t NEW_LINE_PIECE = 1 << 16;
 constexpr idx_t NEW_LINE_FIRST_PIECE = 1 << 10;
 
-class CandidateTask : public BaseExecutorTask {
-public:
-	CandidateTask(TaskExecutor &executor, atomic<idx_t> &next, idx_t count, const std::function<void(idx_t)> &work)
-	    : BaseExecutorTask(executor), next(next), count(count), work(work) {
-	}
-
-	void ExecuteTask() override {
-		for (idx_t index = next++; index < count; index = next++) {
-			work(index);
-		}
-	}
-
-private:
-	atomic<idx_t> &next;
-	const idx_t count;
-	const std::function<void(idx_t)> &work;
-};
-
 vector<ErrorData> ForEachCandidate(ClientContext &context, idx_t count, const std::function<void(idx_t)> &work) {
 	vector<ErrorData> errors(count);
-	const std::function<void(idx_t)> guarded = [&](idx_t index) {
-		try {
-			work(index);
-		} catch (std::exception &ex) {
-			errors[index] = ErrorData(ex);
+	atomic<idx_t> next {0};
+	const auto run = [&]() {
+		for (idx_t index = next++; index < count; index = next++) {
+			try {
+				work(index);
+			} catch (std::exception &ex) {
+				errors[index] = ErrorData(ex);
+			}
 		}
 	};
-	atomic<idx_t> next {0};
 	const idx_t tasks = MinValue<idx_t>(count, TaskScheduler::QueryThreads(context));
 	if (tasks <= 1) {
-		for (idx_t index = 0; index < count; index++) {
-			guarded(index);
-		}
+		run();
 		return errors;
 	}
 	TaskExecutor executor(context);
 	for (idx_t task = 0; task < tasks; task++) {
-		executor.ScheduleTask(make_uniq<CandidateTask>(executor, next, count, guarded));
+		executor.ScheduleTask(run, "CsvSniffCandidateTask");
 	}
 	executor.WorkOnTasks();
 	return errors;
