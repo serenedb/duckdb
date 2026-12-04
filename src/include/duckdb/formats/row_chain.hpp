@@ -30,13 +30,6 @@ public:
 		resolved = 0;
 	}
 
-	void Grow(idx_t count) {
-		const absl::MutexLock guard(&lock);
-		transfers.resize(count);
-		computing.resize(count, 0);
-		starts.resize(count + 1);
-	}
-
 	void Computing(idx_t range, bool value) {
 		const absl::MutexLock guard(&lock);
 		if (value) {
