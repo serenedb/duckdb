@@ -264,6 +264,9 @@ void ColumnDefinition::Serialize(Serializer &serializer) const {
 	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
 		serializer.WritePropertyWithDefault<uint8_t>(16486, "compression_level", compression_level, 0);
 	}
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<idx_t>(16487, "storage_field_id", storage_field_id);
+	}
 }
 
 ColumnDefinition ColumnDefinition::Deserialize(Deserializer &deserializer) {
@@ -278,6 +281,7 @@ ColumnDefinition ColumnDefinition::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithDefault<vector<AclItem>>(16484, "acl", result.acl);
 	deserializer.ReadPropertyWithDefault<idx_t>(16485, "catalog_oid", result.catalog_oid);
 	deserializer.ReadPropertyWithExplicitDefault<uint8_t>(16486, "compression_level", result.compression_level, 0);
+	deserializer.ReadPropertyWithDefault<idx_t>(16487, "storage_field_id", result.storage_field_id);
 	return result;
 }
 
