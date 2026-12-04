@@ -71,6 +71,14 @@ idx_t Lead(RowBytes &bytes) {
 	return NumericCast<idx_t>(bytes.data - OwnedData(bytes));
 }
 
+void Reserve(Allocator &allocator, RowBytes &bytes, idx_t need, idx_t capacity) {
+	if (bytes.owned.IsSet() && bytes.capacity >= need) {
+		return;
+	}
+	GrowAllocatedData(allocator, bytes.owned, 0, capacity, RowWindow::PADDING);
+	bytes.capacity = capacity;
+}
+
 char *WriteAt(RowBytes &bytes, idx_t position) {
 	return OwnedData(bytes) + Lead(bytes) + (position - bytes.offset);
 }
@@ -80,16 +88,7 @@ bool QuotedEscape(const RowDialect &dialect) {
 }
 
 bool OddCount(std::string_view bytes, char byte) {
-	uint64_t parity = 0;
-	idx_t at = 0;
-	for (; at + CSV_BLOCK_BYTES <= bytes.size(); at += CSV_BLOCK_BYTES) {
-		parity ^= CsvVector(bytes.data() + at).Equal(byte);
-	}
-	bool odd = std::popcount(parity) % 2 != 0;
-	for (; at < bytes.size(); at++) {
-		odd = odd != (bytes[at] == byte);
-	}
-	return odd;
+	return CountSpecials(bytes, MatchAny(byte)) % 2 != 0;
 }
 
 bool Contains(std::string_view bytes, char byte) {
@@ -869,12 +868,7 @@ void RowWindow::StartAhead(idx_t from) {
 	auto &window = *bytes;
 	const idx_t headroom = MinValue<idx_t>(PIECE, from - MinValue(from, ranges.start));
 	const idx_t need = headroom + ranges.range_bytes;
-	if (!window.owned.IsSet() || window.capacity < need) {
-		const idx_t capacity = MaxValue(WINDOW_BYTES, need);
-		window.owned.Reset();
-		window.owned = ranges.allocator.Allocate(capacity + PADDING);
-		window.capacity = capacity;
-	}
+	Reserve(ranges.allocator, window, need, MaxValue(WINDOW_BYTES, need));
 	window.data = OwnedData(window) + headroom;
 	window.offset = from;
 	window.size = 0;
@@ -1729,9 +1723,7 @@ idx_t RowRangeReader::CutIntake(RowSearch &search, bool idle) const {
 		return cut;
 	}
 	if (read_to - lex_start >= ROW_LIMIT) {
-		throw InvalidInputException(
-		    "The row at byte %llu of \"%s\" is longer than %llu bytes, the longest row that can be read", lex_start,
-		    ranges.path, ROW_LIMIT);
+		ThrowRowTooLong(lex_start, ranges.path);
 	}
 	return DConstants::INVALID_INDEX;
 }
@@ -1739,15 +1731,24 @@ idx_t RowRangeReader::CutIntake(RowSearch &search, bool idle) const {
 bool RowRangeReader::QuoteParityTerm(const RowBytes &bytes, idx_t from, idx_t limit, bool quoted,
                                      RowCursor &last) const {
 	bool inside = quoted;
-	for (idx_t at = window.read_to; at > from; at--) {
-		const char byte = bytes.data[at - 1 - bytes.offset];
-		if (byte == dialect.quote) {
-			inside = !inside;
-		} else if (byte == dialect.line_break && !inside && at <= limit) {
-			last.last_term = at - 1;
-			last.last_term_cr = byte == '\r';
-			return inside;
+	for (idx_t high = window.read_to; high > from;) {
+		const idx_t low = high - MinValue<idx_t>(high - from, CSV_BLOCK_BYTES);
+		const idx_t available = high - low;
+		const auto block = LoadBlock(bytes.data + (low - bytes.offset), available);
+		const uint64_t valid = BlockMask(available);
+		const uint64_t quotes = block.Equal(dialect.quote) & valid;
+		const uint64_t parity = CsvPrefixXor(quotes);
+		const bool odd = (parity >> 63) & 1;
+		const uint64_t outside = ~(CsvSpread(uint64_t(inside != odd)) ^ parity);
+		const uint64_t before_limit = limit > low ? BlockMask(limit - low) : 0;
+		const uint64_t terms = block.Equal(dialect.line_break) & valid & outside & before_limit;
+		if (terms) {
+			last.last_term = low + static_cast<idx_t>(63 - std::countl_zero(terms));
+			last.last_term_cr = dialect.line_break == '\r';
+			return false;
 		}
+		inside = inside != odd;
+		high = low;
 	}
 	return inside;
 }
@@ -1805,7 +1806,7 @@ bool RowRangeReader::EscapeParityTerm(const RowBytes &bytes, idx_t from, idx_t l
 	};
 	std::string_view piece(bytes.data + (from - bytes.offset), limit - MinValue(from, limit));
 	while (true) {
-		const auto found = piece.rfind(dialect.line_break);
+		const auto found = FindLast(piece, dialect.line_break);
 		if (found == std::string_view::npos) {
 			return true;
 		}
@@ -1830,11 +1831,11 @@ void RowRangeReader::PlainTerm(const RowBytes &bytes, idx_t from, idx_t limit, R
 	const std::string_view piece(bytes.data + (from - bytes.offset), limit - MinValue(from, limit));
 	idx_t found;
 	if (!dialect.carriage_terms) {
-		found = piece.rfind(dialect.line_break);
+		found = FindLast(piece, dialect.line_break);
 	} else if (dialect.strict && dialect.new_line == NewLineIdentifier::SINGLE_N) {
-		found = piece.rfind('\n');
+		found = FindLast(piece, '\n');
 	} else {
-		found = piece.find_last_of("\r\n");
+		found = FindLast(piece, '\r', '\n');
 	}
 	if (found == std::string_view::npos) {
 		return;
