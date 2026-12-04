@@ -261,9 +261,10 @@ template <AvroDecode KIND>
 		reinterpret_cast<int32_t *>(data)[row] = ReadInt(pos, end);
 	} else if constexpr (KIND == AvroDecode::TIME_MILLIS) {
 		reinterpret_cast<int64_t *>(data)[row] =
-		    TimeMicros(static_cast<int64_t>(ReadInt(pos, end)) * Interval::MICROS_PER_MSEC);
+		    Time::CheckInDay(ReadInt(pos, end), Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY, "Avro") *
+		    Interval::MICROS_PER_MSEC;
 	} else if constexpr (KIND == AvroDecode::TIME_MICROS) {
-		reinterpret_cast<int64_t *>(data)[row] = TimeMicros(ReadLong(pos, end));
+		reinterpret_cast<int64_t *>(data)[row] = Time::CheckInDay(ReadLong(pos, end), Interval::MICROS_PER_DAY, "Avro");
 	} else if constexpr (KIND == AvroDecode::LONG) {
 		reinterpret_cast<int64_t *>(data)[row] = ReadLong(pos, end);
 	} else if constexpr (KIND == AvroDecode::TIMESTAMP_MILLIS) {
