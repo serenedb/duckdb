@@ -217,10 +217,21 @@ public:
 	static inline string_t WriteDocument(JSONTreeParser &parser, const string_t &input, JSONStringWriter &writer,
 	                                     Vector &vector) {
 		JSONParseError error;
-		if (!parser.Write(input.GetData(), input.GetSize(), writer, error)) {
+		string_t result;
+		if (!JSONWriteToVector(vector, input.GetSize(), writer, result,
+		                       [&]() { return parser.Write(input.GetData(), input.GetSize(), writer, error); })) {
 			ThrowParseError(input.GetData(), input.GetSize(), error);
 		}
-		return StringVector::AddString(vector, writer.View().data(), writer.View().size());
+		return result;
+	}
+	template <class WRITE>
+	static string_t WriteTo(Vector &vector, idx_t size_hint, JSONStringWriter &writer, WRITE &&write) {
+		string_t result;
+		JSONWriteToVector(vector, size_hint, writer, result, [&]() {
+			write();
+			return true;
+		});
+		return result;
 	}
 	static inline string_t WriteVal(const JSONNode &val, JSONStringWriter &writer, Vector &vector) {
 		return WriteTo(vector, 0, writer, [&]() { writer.Value(val); });
@@ -250,16 +261,8 @@ public:
 	//! Validate JSON Path ($.field[index]... syntax), returns true if there are wildcards in the path
 	static JSONPathType ValidatePath(const char *ptr, const idx_t &len, const bool binder);
 
-	static bool PathSteps(const vector<JSONPathElement> &elements, vector<JSONPathStep> &steps);
-	static inline const JSONNode *ReadPath(JSONTreeParser &parser, const string_t &input,
-	                                       const vector<JSONPathStep> &steps) {
-		JSONParseError error;
-		const JSONNode *value;
-		if (!parser.ParsePaths(input.GetData(), input.GetSize(), &steps, 1, &value, error)) {
-			ThrowParseError(input.GetData(), input.GetSize(), error);
-		}
-		return value;
-	}
+	//! Parse a path in any of its argument forms into [path]; its steps are set unless it has wildcards
+	static JSONPathType ParsePath(const char *ptr, idx_t len, bool integral, bool binder, JSONPath &path);
 	//! Parse a JSON path ($.field[index]... syntax, no wildcards) into path elements
 	static vector<JSONPathElement> ParsePathElements(const char *ptr, idx_t len, bool binder);
 

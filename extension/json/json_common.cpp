@@ -321,27 +321,99 @@ static JSONCommon::JSONPathType ReadPathElements(const char *ptr, idx_t len, boo
 	return type;
 }
 
-bool JSONCommon::PathSteps(const vector<JSONPathElement> &elements, vector<JSONPathStep> &steps) {
-	steps.clear();
-	if (elements.empty()) {
-		return false;
-	}
-	for (auto &element : elements) {
-		switch (element.type) {
-		case JSONPathElementType::KEY:
-			steps.push_back({true, element.key.find('\\') != string::npos, std::string_view(element.key), 0});
-			break;
-		case JSONPathElementType::INDEX:
-			steps.push_back({false, false, std::string_view(), element.index});
-			break;
-		case JSONPathElementType::APPEND:
-			steps.push_back({false, false, std::string_view(), NumericLimits<idx_t>::Maximum()});
-			break;
-		default:
-			return false;
+static void ReadPointerElements(const char *ptr, const char *end, bool slashed, JSONPath &path) {
+	while (slashed || ptr < end) {
+		if (!slashed) {
+			if (*ptr != '/') {
+				break;
+			}
+			ptr++;
+		}
+		slashed = false;
+		auto &element = NextPathElement(path);
+		if (!JSONCommon::ReadPointerToken(ptr, end, element.key)) {
+			element.type = JSONPathElementType::APPEND;
+			return;
+		}
+		element.type = JSONPathElementType::POINTER;
+		if (!JSONCommon::PointerIndex(element.key, element.index)) {
+			element.index = DConstants::INVALID_INDEX;
 		}
 	}
-	return true;
+	if (ptr < end) {
+		NextPathElement(path).type = JSONPathElementType::APPEND;
+	}
+}
+
+JSONCommon::JSONPathType JSONCommon::ParsePath(const char *ptr, idx_t len, bool integral, bool binder, JSONPath &path) {
+	path.count = 0;
+	path.steps.clear();
+	auto type = JSONPathType::REGULAR;
+	switch (GetJSONPathForm(ptr, len, integral)) {
+	case JSONPathForm::INDEX: {
+		char text[64];
+		if (len + 3 <= sizeof(text)) {
+			text[0] = '$';
+			text[1] = '[';
+			memcpy(text + 2, ptr, len);
+			text[len + 2] = ']';
+			type = ReadPathElements(text, len + 3, binder, path);
+		} else {
+			const auto index = "$[" + string(ptr, len) + "]";
+			type = ReadPathElements(index.c_str(), index.size(), binder, path);
+		}
+		break;
+	}
+	case JSONPathForm::POINTER_KEY:
+		ReadPointerElements(ptr, ptr + len, true, path);
+		break;
+	case JSONPathForm::QUOTED_KEY:
+		if (!memchr(ptr, '\\', len)) {
+			auto &element = NextPathElement(path);
+			element.type = JSONPathElementType::KEY;
+			element.key.assign(ptr, len);
+		} else {
+			const auto quoted = "$.\"" + string(ptr, len) + "\"";
+			type = ReadPathElements(quoted.c_str(), quoted.size(), binder, path);
+		}
+		break;
+	default:
+		if (len == 0) {
+			break;
+		}
+		if (*ptr == '/') {
+			ReadPointerElements(ptr, ptr + len, false, path);
+			break;
+		}
+		type = ReadPathElements(ptr, len, binder, path);
+		break;
+	}
+	if (type == JSONPathType::WILDCARD) {
+		return type;
+	}
+	path.steps.reserve(path.count);
+	for (idx_t i = 0; i < path.count; i++) {
+		const auto &element = path.elements[i];
+		switch (element.type) {
+		case JSONPathElementType::KEY:
+			path.steps.push_back(JSONPathStep::Key(element.key));
+			break;
+		case JSONPathElementType::INDEX:
+			path.steps.push_back(JSONPathStep::Index(element.index));
+			break;
+		case JSONPathElementType::REVERSE_INDEX:
+			path.steps.push_back(JSONPathStep::ReverseIndex(element.index));
+			break;
+		case JSONPathElementType::POINTER:
+			path.steps.push_back(
+			    JSONPathStep::Pointer(element.key, element.index != DConstants::INVALID_INDEX, element.index));
+			break;
+		default:
+			path.steps.push_back(JSONPathStep::Index(NumericLimits<idx_t>::Maximum()));
+			break;
+		}
+	}
+	return type;
 }
 
 vector<JSONPathElement> JSONCommon::ParsePathElements(const char *ptr, idx_t len, bool binder) {

@@ -31,14 +31,19 @@ JSONPathType JSONReadFunctionData::CheckPath(const Value &path_val, string &path
 	JSONPathType path_type = JSONPathType::REGULAR;
 	// Copy over string to the bind data
 	if (len != 0) {
-		if (*ptr == '/' || *ptr == '$') {
-			path = string(ptr, len);
-		} else if (path_val.type().IsIntegral()) {
+		switch (GetJSONPathForm(ptr, len, path_val.type().IsIntegral())) {
+		case JSONPathForm::INDEX:
 			path = "$[" + string(ptr, len) + "]";
-		} else if (memchr(ptr, '"', len)) {
+			break;
+		case JSONPathForm::POINTER_KEY:
 			path = "/" + string(ptr, len);
-		} else {
+			break;
+		case JSONPathForm::QUOTED_KEY:
 			path = "$.\"" + string(ptr, len) + "\"";
+			break;
+		default:
+			path = string(ptr, len);
+			break;
 		}
 		len = path.length();
 		if (*path.c_str() == '$') {
@@ -49,29 +54,16 @@ JSONPathType JSONReadFunctionData::CheckPath(const Value &path_val, string &path
 }
 
 JSONReadFunctionData::JSONReadFunctionData(bool constant, string path_p, idx_t len, JSONPathType path_type_p)
-    : constant(constant), path(std::move(path_p)), path_type(path_type_p), ptr(path.c_str()), len(len) {
-	if (constant && len != 0 && path[0] == '$' && path_type == JSONPathType::REGULAR) {
-		// The path was validated in CheckPath, parse it once so execution can skip tokenizing it per row
-		elements = JSONCommon::ParsePathElements(ptr, len, false);
-		use_elements = true;
-		use_steps = JSONCommon::PathSteps(elements, steps);
-		writable = elements.empty() || use_steps;
-	} else if (constant && len != 0 && path[0] == '$' && path_type == JSONPathType::WILDCARD) {
-		JSONPathIterator iterator(ptr, len, false);
-		JSONPathElement element;
-		const char *rest = iterator.Position();
-		while (iterator.Next(element)) {
-			if (element.type != JSONPathElementType::KEY && element.type != JSONPathElementType::INDEX) {
-				break;
-			}
-			elements.push_back(std::move(element));
-			rest = iterator.Position();
-		}
-		use_wildcard_steps = !elements.empty() && JSONCommon::PathSteps(elements, steps);
-		if (use_wildcard_steps) {
-			wildcard_rest = "$" + string(rest, ptr + len - rest);
-		}
+    : constant(constant), path(std::move(path_p)), path_type(path_type_p), len(len) {
+	if (!constant) {
+		return;
 	}
+	if (JSONCommon::ParsePath(path.c_str(), len, false, false, parsed) == JSONPathType::WILDCARD) {
+		parsed.elements.resize(parsed.count);
+		return;
+	}
+	trie.Add(parsed.steps, false, 0);
+	trie.Finish();
 }
 
 unique_ptr<FunctionData> JSONReadFunctionData::Copy() const {
@@ -108,25 +100,12 @@ unique_ptr<FunctionData> JSONReadFunctionData::Bind(BindScalarFunctionInput &inp
 }
 
 JSONReadManyFunctionData::JSONReadManyFunctionData(vector<string> paths_p, vector<idx_t> lens_p)
-    : paths(std::move(paths_p)), lens(std::move(lens_p)) {
-	for (const auto &path : paths) {
-		ptrs.push_back(path.c_str());
-	}
+    : paths(std::move(paths_p)), lens(std::move(lens_p)), parsed(paths.size()) {
 	for (idx_t i = 0; i < paths.size(); i++) {
-		if (lens[i] != 0 && paths[i][0] == '$') {
-			// The paths were validated in CheckPath, parse them once
-			elements.push_back(JSONCommon::ParsePathElements(ptrs[i], lens[i], false));
-			use_elements.push_back(true);
-		} else {
-			elements.emplace_back();
-			use_elements.push_back(false);
-		}
+		JSONCommon::ParsePath(paths[i].c_str(), lens[i], false, false, parsed[i]);
+		trie.Add(parsed[i].steps, false, i);
 	}
-	steps.resize(paths.size());
-	use_steps = !paths.empty();
-	for (idx_t i = 0; i < paths.size(); i++) {
-		use_steps = use_steps && use_elements[i] && JSONCommon::PathSteps(elements[i], steps[i]);
-	}
+	trie.Finish();
 }
 
 unique_ptr<FunctionData> JSONReadManyFunctionData::Copy() const {
@@ -157,8 +136,31 @@ unique_ptr<FunctionData> JSONReadManyFunctionData::Bind(BindScalarFunctionInput 
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator, JSONReadFlags read_flags)
-    : arena(allocator), parser(read_flags, allocator), second_parser(read_flags, allocator),
-      writer(JSONCommon::WRITE_FLAG) {
+    : results(make_shared_ptr<ArenaAllocator>(allocator)), arena(allocator), parser(read_flags, allocator),
+      second_parser(read_flags, allocator), writer(JSONCommon::WRITE_FLAG) {
+}
+
+ArenaAllocator &JSONFunctionLocalState::Results(Vector &strings) {
+	StringVector::AddAuxiliaryData(strings, make_uniq<SharedDataHolder<ArenaAllocator>>(results));
+	return *results;
+}
+
+const JSONPathTrie &JSONFunctionLocalState::RowTrie(const string_t &path, bool integral) {
+	if (JSONCommon::ParsePath(path.GetData(), path.GetSize(), integral, false, row_path) == JSONPathType::WILDCARD) {
+		throw InvalidInputException("JSON path cannot contain wildcards if the path is not a constant parameter");
+	}
+	row_trie.Clear();
+	row_trie.Add(row_path.steps, false, 0);
+	row_trie.Finish();
+	return row_trie;
+}
+
+const JSONPathTrie &JSONFunctionLocalState::RootTrie() {
+	row_path.steps.clear();
+	row_trie.Clear();
+	row_trie.Add(row_path.steps, false, 0);
+	row_trie.Finish();
+	return row_trie;
 }
 
 static JSONReadFlags ClientReadFlags(ClientContext &context) {
@@ -210,7 +212,6 @@ vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
 	functions.push_back(GetObjectFunction());
 	AddAliases({"to_json", "json_quote"}, GetToJSONFunction(), functions);
 	functions.push_back(ScalarFunctionSet(GetJSONCopyToJSONFunction()));
-	functions.push_back(ScalarFunctionSet(GetJSONCopyToGeoJSONFunction()));
 	functions.push_back(GetArrayToJSONFunction());
 	functions.push_back(GetRowToJSONFunction());
 	functions.push_back(GetMergePatchFunction());

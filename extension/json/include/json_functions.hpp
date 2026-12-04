@@ -42,14 +42,8 @@ public:
 	const string path;
 	const JSONCommon::JSONPathType path_type;
 	const idx_t len;
-	//! Path elements parsed once at bind time (constant regular '$' paths only)
-	vector<JSONPathElement> elements;
-	bool use_elements = false;
-	vector<JSONPathStep> steps;
-	bool use_steps = false;
-	bool writable = false;
-	bool use_wildcard_steps = false;
-	string wildcard_rest;
+	JSONPath parsed;
+	JSONPathTrie trie;
 };
 
 struct JSONReadManyFunctionData : public FunctionData {
@@ -62,11 +56,8 @@ public:
 public:
 	const vector<string> paths;
 	const vector<idx_t> lens;
-	//! Per-path elements parsed once at bind time (regular '$' paths only)
-	vector<vector<JSONPathElement>> elements;
-	vector<bool> use_elements;
-	vector<vector<JSONPathStep>> steps;
-	bool use_steps = false;
+	vector<JSONPath> parsed;
+	JSONPathTrie trie;
 };
 
 struct JSONFunctionLocalState : public FunctionLocalState {

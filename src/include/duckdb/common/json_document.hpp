@@ -159,7 +159,6 @@ const char *JSONTypeName(JSONValueType type);
 const char *JSONTypeDescription(const JSONNode &node);
 
 bool ParseJSONInfOrNan(std::string_view token, double &result);
-bool FindJSONTrailingCommas(const char *data, idx_t len, vector<idx_t> &commas);
 bool CopyWithoutJSONTrailingCommas(const char *data, idx_t len, char *out, vector<idx_t> &commas);
 
 struct JSONParseError {
@@ -173,14 +172,57 @@ struct JSONParseError {
 };
 
 struct JSONPathStep {
+	static JSONPathStep Key(std::string_view key) {
+		return {true, false, false, key.find('\\') != std::string_view::npos, key, 0};
+	}
+	static JSONPathStep Index(idx_t index) {
+		return {false, true, false, false, std::string_view(), index};
+	}
+	static JSONPathStep ReverseIndex(idx_t index) {
+		return {false, true, true, false, std::string_view(), index};
+	}
+	static JSONPathStep Pointer(std::string_view key, bool is_index, idx_t index) {
+		return {true, is_index, false, key.find('\\') != std::string_view::npos, key, index};
+	}
+
+	bool operator==(const JSONPathStep &other) const {
+		return is_key == other.is_key && is_index == other.is_index && reverse == other.reverse &&
+		       (!is_key || key == other.key) && (!is_index || index == other.index);
+	}
+
 	bool is_key;
+	bool is_index;
+	bool reverse;
 	bool escaped;
 	std::string_view key;
 	idx_t index;
 };
 
+enum class JSONPathOutput : uint8_t { JSON, TEXT, SCALAR, EXISTS, LENGTH, TYPE, KEYS };
+
+struct JSONPathMatch {
+	idx_t generation;
+	idx_t offset;
+	idx_t size;
+};
+
+struct JSONPathMatches {
+	bool Found(idx_t path) const {
+		return items[path].generation == generation;
+	}
+
+	vector<JSONPathMatch> items;
+	idx_t generation = 0;
+	optional_ptr<Vector> key_list;
+	optional_ptr<ArenaAllocator> key_arena;
+	idx_t key_rows = 0;
+	idx_t key_expected = 0;
+};
+
 struct JSONTreeParserState;
 class JSONStringWriter;
+class JSONPathTrie;
+struct JSONPathTrieState;
 
 class JSONTreeParser {
 public:
@@ -203,11 +245,10 @@ public:
 	optional_idx ParseAppendBorrowed(const char *data, idx_t len, JSONParseError &error);
 	optional_idx ParseAppend(const char *data, idx_t len, idx_t readable, JSONParseError &error);
 	bool Validate(const char *data, idx_t len, idx_t readable, JSONParseError &error);
-	bool ParsePaths(const char *data, idx_t len, const vector<JSONPathStep> *paths, idx_t count,
-	                const JSONNode **values, JSONParseError &error);
 	bool Write(const char *data, idx_t len, JSONStringWriter &writer, JSONParseError &error);
-	bool WritePath(const char *data, idx_t len, const vector<JSONPathStep> &path, JSONStringWriter &writer, bool &found,
-	               JSONParseError &error);
+	template <JSONPathOutput OUTPUT, bool VALIDATE>
+	bool MatchPaths(const char *data, idx_t len, const JSONPathTrie &trie, JSONPathTrieState &walk,
+	                JSONStringWriter &writer, JSONPathMatches &matches, JSONParseError &error);
 	bool IsValid(const char *data, idx_t len, JSONParseError &error);
 	bool IsPlain(const char *data, idx_t len);
 	bool Lenient() const;
@@ -283,6 +324,19 @@ public:
 	void String(std::string_view value);
 	void StartObject();
 	void Key(std::string_view key, bool verbatim = false);
+	void Items(std::string_view text, uint32_t items) {
+		if (counts.back() > 0) {
+			Put(',');
+		}
+		counts.back() += items;
+		Put(text.data(), text.size());
+	}
+	bool Pretty() const {
+		return pretty;
+	}
+	JSONWriteFlags Flags() const {
+		return flags;
+	}
 	void VerbatimString(std::string_view value);
 	void EndObject();
 	void StartArray();
@@ -304,16 +358,45 @@ public:
 	}
 
 	std::string_view View() const {
-		return std::string_view(buffer.data(), used);
+		return std::string_view(Data(), used);
 	}
 	string ToString() const {
-		return string(buffer.data(), used);
+		return string(Data(), used);
+	}
+	idx_t Size() const {
+		return used;
+	}
+	void Into(char *data, idx_t capacity, ArenaAllocator *arena = nullptr) {
+		Clear();
+		target = data;
+		target_capacity = capacity;
+		target_arena = arena;
+	}
+	bool InTarget() const {
+		return target != nullptr;
+	}
+	char *Target() const {
+		return target;
+	}
+	idx_t TargetCapacity() const {
+		return target_capacity;
+	}
+	void Detach() {
+		target = nullptr;
+		target_arena = nullptr;
+	}
+	static constexpr idx_t RewriteReserve(idx_t length) {
+		return length + 128;
 	}
 	static constexpr idx_t MAX_DOUBLE_LENGTH = 48;
 	static char *WriteDouble(char *out, double value, JSONWriteFlags flags);
 	static constexpr idx_t MaxStringLength(idx_t length) {
-		return 6 * length + 2 + 64;
+		return 6 * length + 2;
 	}
+	static idx_t StringLength(std::string_view value);
+	static idx_t CheckedStringLength(std::string_view value, JSONWriteFlags flags);
+	static char *WriteEscapedString(char *out, std::string_view value);
+	static string EscapedString(std::string_view value, bool quoted = true);
 	static char *WriteString(char *out, std::string_view value, JSONWriteFlags flags);
 	static char *WriteSignedInteger(char *out, int64_t value);
 	static char *WriteUnsignedInteger(char *out, uint64_t value);
@@ -337,15 +420,19 @@ private:
 	void PutUnsignedInteger(uint64_t value);
 	void PutSignedInteger(int64_t value);
 	void PutDouble(double value);
+	idx_t StringReserve(std::string_view value) const {
+		const auto worst = MaxStringLength(value.size());
+		return !target || used + worst <= target_capacity ? worst : StringLength(value);
+	}
 	void PutString(std::string_view value, bool verbatim);
 	void PutKey(std::string_view key, bool verbatim);
 	void PutSeparator(bool first, idx_t depth);
 	void PutClose(bool object, bool empty, idx_t depth);
-	char *Reserve(idx_t n) {
-		if (used + n > buffer.size()) {
-			Grow(n);
-		}
-		return &buffer[0] + used;
+	const char *Data() const {
+		return target ? target : buffer.data();
+	}
+	idx_t Capacity() const {
+		return target ? target_capacity : buffer.size();
 	}
 	void Grow(idx_t n);
 	void Put(char c) {
