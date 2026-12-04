@@ -14,7 +14,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace duckdb {
 namespace text {
@@ -36,10 +35,17 @@ class BreakIterator {
 public:
 	static constexpr int64_t DONE = -1;
 
-	BreakIterator(BreakKind kind, const Locale &locale, BreakUnits units);
+	BreakIterator(BreakKind kind, const Locale &locale, BreakUnits units)
+	    : BreakIterator(kind, locale, units, Allocator::DefaultAllocator()) {
+	}
+	BreakIterator(BreakKind kind, const Locale &locale, BreakUnits units, Allocator &allocator);
 
 	bool IsTailored() const {
 		return tailored;
+	}
+	idx_t AllocationSize() const {
+		return dictionary_breaks.capacity() * sizeof(int64_t) + engine_text.MemoryBytes() +
+		       engine_breaks.capacity() * sizeof(int32_t) + engines.MemoryBytes();
 	}
 
 	void SetText(const char *text, size_t length);
@@ -77,13 +83,13 @@ private:
 	bool done = false;
 	int64_t delegate_position = 0;
 
-	std::vector<int64_t> dictionary_breaks;
+	allocator_vector<int64_t> dictionary_breaks;
 	int64_t dictionary_start = 0;
 	int64_t dictionary_limit = 0;
 	int64_t dictionary_index = -1;
 	int32_t dictionary_status_index = 0;
 	EngineText engine_text;
-	std::vector<int32_t> engine_breaks;
+	allocator_vector<int32_t> engine_breaks;
 	DictionaryEngines engines;
 };
 

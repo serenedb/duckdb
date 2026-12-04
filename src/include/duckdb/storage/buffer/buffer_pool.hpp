@@ -40,7 +40,7 @@ public:
 
 	//! Set a new memory limit to the buffer pool, throws an exception if the new limit is too low and not enough
 	//! blocks can be evicted
-	void SetLimit(idx_t limit, const char *exception_postscript);
+	void SetLimit(idx_t limit);
 
 	//! If bulk deallocation larger than this occurs, flush outstanding allocations
 	void SetAllocatorBulkDeallocationFlushThreshold(idx_t threshold);
@@ -49,6 +49,11 @@ public:
 	idx_t GetExternalFileCacheMinMemory() const;
 
 	void UpdateUsedMemory(MemoryTag tag, int64_t size);
+
+	//! Charge memory allocated outside the pool to tag, evicting blocks to make room; throws when it can't.
+	void ReserveMemory(MemoryTag tag, idx_t size);
+	//! Release memory charged by ReserveMemory.
+	void FreeReservedMemory(MemoryTag tag, idx_t size);
 
 	idx_t GetUsedMemory(bool flush = true) const;
 
@@ -60,10 +65,10 @@ public:
 
 	vector<EvictionQueueInformation> GetEvictionQueueInfo() const;
 
-	//! Take per-database ObjectCache under buffer pool's memory management.
+	//! Take per-database ObjectCache under buffer pool's memory management; nullptr releases it before it is destroyed.
 	//! Notice, object cache should be registered for at most once, otherwise InvalidInput exception is thrown.
 	void SetObjectCache(ObjectCache *object_cache_p) {
-		if (object_cache != nullptr) {
+		if (object_cache_p != nullptr && object_cache != nullptr) {
 			throw InvalidInputException("Object cache has already been registered in buffer pool, cannot re-register!");
 		}
 		object_cache = object_cache_p;
@@ -85,6 +90,9 @@ protected:
 	virtual EvictionResult EvictBlocksInternal(QueryContext context, EvictionQueue &queue, MemoryTag tag,
 	                                           idx_t extra_memory, idx_t memory_limit, idx_t keep,
 	                                           unique_ptr<FileBuffer> *buffer);
+
+	//! Evict blocks the account holds until it fits its limit; returns whether it does
+	bool EvictAccount(QueryContext context, MemoryAccount &account);
 
 	//! Evict object cache entries if needed.
 	EvictionResult EvictObjectCacheEntries(MemoryTag tag, idx_t extra_memory, idx_t memory_limit);

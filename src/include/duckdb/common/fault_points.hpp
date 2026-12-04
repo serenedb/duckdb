@@ -17,8 +17,9 @@ namespace duckdb {
 
 struct FaultPoints {
 	static bool Armed(std::string_view name) noexcept;
-	static bool Arm(std::string_view name);
-	static bool Disarm(std::string_view name);
+	static bool Fires(std::string_view name) noexcept;
+	static bool Arm(std::string_view spec);
+	static bool Disarm(std::string_view spec);
 	static void Clear() noexcept;
 	static vector<string> List();
 	static void WaitWhileArmed(std::string_view name);
@@ -28,7 +29,7 @@ struct FaultPoints {
 } // namespace duckdb
 
 #ifdef SDB_FAULT_INJECTION
-#define SDB_IF_FAILURE(name)           if (::duckdb::FaultPoints::Armed(name))
+#define SDB_IF_FAILURE(name)           if (::duckdb::FaultPoints::Fires(name))
 #define SDB_WAIT_ON_FAILURE(name)      ::duckdb::FaultPoints::WaitWhileArmed(name)
 #define SDB_PARK_ONCE_ON_FAILURE(name) ::duckdb::FaultPoints::ParkOnce(name)
 #else

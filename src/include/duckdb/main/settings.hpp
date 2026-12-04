@@ -2326,7 +2326,8 @@ struct MaxExecutionTimeSetting {
 struct MaxMemorySetting {
 	using RETURN_TYPE = string;
 	static constexpr const char *Name = "max_memory";
-	static constexpr const char *Description = "The maximum memory of the system (e.g. 1GB).";
+	static constexpr const char *Description = "The maximum memory of the system (e.g. 1GB); a session or transaction "
+	                                           "value caps the memory its statements hold within it.";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2334,7 +2335,10 @@ struct MaxMemorySetting {
 	static constexpr bool Rebind = false;
 	static void SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &parameter);
 	static void ResetGlobal(DatabaseInstance *db, DBConfig &config);
+	static void SetLocal(ClientContext &context, const Value &parameter);
+	static void ResetLocal(ClientContext &context);
 	static Value GetSetting(const ClientContext &context);
+	static Value GetLocal(const ClientContext &context);
 };
 
 struct MaxStreamingBufferSizeSetting {

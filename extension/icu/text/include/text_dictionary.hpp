@@ -9,10 +9,10 @@
 #pragma once
 
 #include "text_data.hpp"
+#include "text_utf8.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace duckdb {
 namespace text {
@@ -66,6 +66,14 @@ private:
 
 class EngineText {
 public:
+	explicit EngineText(Allocator &allocator) : chars(allocator), native(allocator), bytes(allocator) {
+	}
+
+	idx_t MemoryBytes() const {
+		return chars.capacity() * sizeof(uint32_t) + native.capacity() * sizeof(int32_t) +
+		       bytes.capacity() * sizeof(size_t);
+	}
+
 	void Load(const uint8_t *data, size_t size, size_t start, size_t end, BreakUnits units);
 
 	int32_t NativeIndex() const {
@@ -96,9 +104,9 @@ public:
 private:
 	size_t Find(int32_t position) const;
 
-	std::vector<uint32_t> chars;
-	std::vector<int32_t> native;
-	std::vector<size_t> bytes;
+	CodePoints chars;
+	allocator_vector<int32_t> native;
+	allocator_vector<size_t> bytes;
 	size_t count = 0;
 	size_t limit = 0;
 	size_t index = 0;
@@ -125,25 +133,40 @@ private:
 
 class DictionaryEngines {
 public:
+	explicit DictionaryEngines(Allocator &allocator)
+	    : cj_chars(allocator), cj_map(allocator), cj_normalized(allocator), cj_normalized_map(allocator),
+	      cj_fragment(allocator), cj_fragment_normalized(allocator), cj_best(allocator), cj_previous(allocator),
+	      cj_values(allocator), cj_lengths(allocator), cj_boundaries(allocator) {
+	}
+
+	idx_t MemoryBytes() const {
+		return (cj_chars.capacity() + cj_normalized.capacity() + cj_fragment.capacity() +
+		        cj_fragment_normalized.capacity() + cj_best.capacity()) *
+		           sizeof(uint32_t) +
+		       (cj_map.capacity() + cj_normalized_map.capacity() + cj_previous.capacity() + cj_values.capacity() +
+		        cj_lengths.capacity() + cj_boundaries.capacity()) *
+		           sizeof(int32_t);
+	}
+
 	int32_t FindBreaks(EngineText &text, const BreakCategoryTrie &categories, uint32_t dictionary_categories_start,
-	                   std::vector<int32_t> &breaks);
+	                   allocator_vector<int32_t> &breaks);
 
 private:
 	int32_t DivideSoutheastAsian(BreakDictionaryId id, EngineText &text, int32_t range_start, int32_t range_end,
-	                             std::vector<int32_t> &breaks);
-	int32_t DivideCj(EngineText &text, int32_t range_start, int32_t range_end, std::vector<int32_t> &breaks);
+	                             allocator_vector<int32_t> &breaks);
+	int32_t DivideCj(EngineText &text, int32_t range_start, int32_t range_end, allocator_vector<int32_t> &breaks);
 
-	std::vector<uint32_t> cj_chars;
-	std::vector<int32_t> cj_map;
-	std::vector<uint32_t> cj_normalized;
-	std::vector<int32_t> cj_normalized_map;
-	std::vector<uint32_t> cj_fragment;
-	std::vector<uint32_t> cj_fragment_normalized;
-	std::vector<uint32_t> cj_best;
-	std::vector<int32_t> cj_previous;
-	std::vector<int32_t> cj_values;
-	std::vector<int32_t> cj_lengths;
-	std::vector<int32_t> cj_boundaries;
+	CodePoints cj_chars;
+	allocator_vector<int32_t> cj_map;
+	CodePoints cj_normalized;
+	allocator_vector<int32_t> cj_normalized_map;
+	CodePoints cj_fragment;
+	CodePoints cj_fragment_normalized;
+	CodePoints cj_best;
+	allocator_vector<int32_t> cj_previous;
+	allocator_vector<int32_t> cj_values;
+	allocator_vector<int32_t> cj_lengths;
+	allocator_vector<int32_t> cj_boundaries;
 };
 
 } // namespace text

@@ -54,11 +54,15 @@ public:
 	//! Allocate temporary memory of size block_size.
 	virtual shared_ptr<BlockHandle> AllocateTemporaryMemory(MemoryTag tag, idx_t block_size,
 	                                                        bool can_destroy = true) = 0;
+	virtual shared_ptr<BlockHandle> AllocateTemporaryMemory(QueryContext context, MemoryTag tag, idx_t block_size,
+	                                                        bool can_destroy = true);
 	//! Allocate block-based memory.
 	//! The block manager provides the block size, and the block header size.
 	//! Returns the BlockHandle managing the registered memory.
 	virtual shared_ptr<BlockHandle> AllocateMemory(MemoryTag tag, BlockManager *block_manager,
 	                                               bool can_destroy = true) = 0;
+	virtual shared_ptr<BlockHandle> AllocateMemory(QueryContext context, MemoryTag tag, BlockManager *block_manager,
+	                                               bool can_destroy = true);
 	//! Allocate (temporary) memory of size block_size, and pin it.
 	virtual BufferHandle Allocate(MemoryTag tag, idx_t block_size, bool can_destroy = true) = 0;
 	//! Allocate block-based memory and pin it.
@@ -108,10 +112,13 @@ public:
 
 	//! Returns a newly registered block of transient memory.
 	virtual shared_ptr<BlockHandle> RegisterTransientMemory(const idx_t size, BlockManager &block_manager);
+	virtual shared_ptr<BlockHandle> RegisterTransientMemory(QueryContext context, const idx_t size,
+	                                                        BlockManager &block_manager);
 	//! Returns a newly registered block of memory that is smaller than the block size setting.
 	virtual shared_ptr<BlockHandle> RegisterSmallMemory(const idx_t size);
 	//! Returns a newly registered block of memory that is smaller than the block size setting and has a memory tag.
 	virtual shared_ptr<BlockHandle> RegisterSmallMemory(MemoryTag tag, const idx_t size);
+	virtual shared_ptr<BlockHandle> RegisterSmallMemory(QueryContext context, MemoryTag tag, const idx_t size);
 
 	//! Get the buffer allocator.
 	virtual DUCKDB_API Allocator &GetBufferAllocator();

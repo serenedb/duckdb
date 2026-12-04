@@ -48,7 +48,11 @@ public:
 
 public:
 	shared_ptr<BlockHandle> AllocateTemporaryMemory(MemoryTag tag, idx_t block_size, bool can_destroy = true) override {
-		auto result = buffer_manager.AllocateTemporaryMemory(tag, block_size, can_destroy);
+		return AllocateTemporaryMemory(QueryContext(), tag, block_size, can_destroy);
+	}
+	shared_ptr<BlockHandle> AllocateTemporaryMemory(QueryContext query, MemoryTag tag, idx_t block_size,
+	                                                bool can_destroy = true) override {
+		auto result = buffer_manager.AllocateTemporaryMemory(Scoped(query), tag, block_size, can_destroy);
 		// Track allocation based on actual allocated size from the handle
 		if (result) {
 			TrackMemoryAllocation(result->GetMemory().GetMemoryUsage());
@@ -57,7 +61,11 @@ public:
 	}
 	shared_ptr<BlockHandle> AllocateMemory(MemoryTag tag, BlockManager *block_manager,
 	                                       bool can_destroy = true) override {
-		auto result = buffer_manager.AllocateMemory(tag, block_manager, can_destroy);
+		return AllocateMemory(QueryContext(), tag, block_manager, can_destroy);
+	}
+	shared_ptr<BlockHandle> AllocateMemory(QueryContext query, MemoryTag tag, BlockManager *block_manager,
+	                                       bool can_destroy = true) override {
+		auto result = buffer_manager.AllocateMemory(Scoped(query), tag, block_manager, can_destroy);
 		// Track allocation based on actual allocated size from the handle
 		if (result) {
 			TrackMemoryAllocation(result->GetMemory().GetMemoryUsage());
@@ -65,31 +73,23 @@ public:
 		return result;
 	}
 	BufferHandle Allocate(MemoryTag tag, idx_t block_size, bool can_destroy = true) override {
-		auto result = buffer_manager.Allocate(tag, block_size, can_destroy);
-		// Track allocation based on actual allocated size from the handle
-		if (result.GetBlockHandle()) {
-			TrackMemoryAllocation(result.GetBlockHandle()->GetMemory().GetMemoryUsage());
-		}
-		return result;
+		return Allocate(QueryContext(), tag, block_size, can_destroy);
 	}
 	BufferHandle Allocate(MemoryTag tag, BlockManager *block_manager, bool can_destroy = true) override {
-		auto result = buffer_manager.Allocate(tag, block_manager, can_destroy);
+		return Allocate(QueryContext(), tag, block_manager, can_destroy);
+	}
+	BufferHandle Allocate(QueryContext query, MemoryTag tag, idx_t block_size, bool can_destroy = true) override {
+		auto result = buffer_manager.Allocate(Scoped(query), tag, block_size, can_destroy);
 		// Track allocation based on actual allocated size from the handle
 		if (result.GetBlockHandle()) {
 			TrackMemoryAllocation(result.GetBlockHandle()->GetMemory().GetMemoryUsage());
 		}
 		return result;
 	}
-	BufferHandle Allocate(QueryContext context, MemoryTag tag, idx_t block_size, bool can_destroy = true) override {
-		auto result = buffer_manager.Allocate(context, tag, block_size, can_destroy);
-		if (result.GetBlockHandle()) {
-			TrackMemoryAllocation(result.GetBlockHandle()->GetMemory().GetMemoryUsage());
-		}
-		return result;
-	}
-	BufferHandle Allocate(QueryContext context, MemoryTag tag, BlockManager *block_manager,
+	BufferHandle Allocate(QueryContext query, MemoryTag tag, BlockManager *block_manager,
 	                      bool can_destroy = true) override {
-		auto result = buffer_manager.Allocate(context, tag, block_manager, can_destroy);
+		auto result = buffer_manager.Allocate(Scoped(query), tag, block_manager, can_destroy);
+		// Track allocation based on actual allocated size from the handle
 		if (result.GetBlockHandle()) {
 			TrackMemoryAllocation(result.GetBlockHandle()->GetMemory().GetMemoryUsage());
 		}
@@ -98,11 +98,11 @@ public:
 	BufferHandle Pin(shared_ptr<BlockHandle> &handle) override {
 		return Pin(QueryContext(), handle);
 	}
-	BufferHandle Pin(const QueryContext &context, shared_ptr<BlockHandle> &handle) override {
-		return buffer_manager.Pin(context, handle);
+	BufferHandle Pin(const QueryContext &query, shared_ptr<BlockHandle> &handle) override {
+		return buffer_manager.Pin(Scoped(query), handle);
 	}
-	void Prefetch(QueryContext context, vector<shared_ptr<BlockHandle>> &handles) override {
-		return buffer_manager.Prefetch(context, handles);
+	void Prefetch(QueryContext query, vector<shared_ptr<BlockHandle>> &handles) override {
+		return buffer_manager.Prefetch(Scoped(query), handles);
 	}
 	void Unpin(BlockMemory &memory) override {
 		return buffer_manager.Unpin(memory);
@@ -127,26 +127,34 @@ public:
 		return buffer_manager.GetBlockSize();
 	}
 	idx_t GetOperatorMemoryLimit() const override {
-		idx_t global_budget = buffer_manager.GetOperatorMemoryLimit();
+		idx_t budget = buffer_manager.GetOperatorMemoryLimit();
 		const auto &config = ClientConfig::GetConfig(context);
-		if (!config.operator_memory_limit.IsValid()) {
-			return global_budget;
+		if (config.operator_memory_limit.IsValid()) {
+			budget = MinValue(budget, config.operator_memory_limit.GetIndex());
 		}
-		return MinValue(global_budget, config.operator_memory_limit.GetIndex());
+		if (const auto account = context.GetMemoryAccount()) {
+			budget = MinValue(budget, account->Limit());
+		}
+		return budget;
 	}
 
 	shared_ptr<BlockHandle> RegisterTransientMemory(const idx_t size, BlockManager &block_manager) override {
-		auto result = buffer_manager.RegisterTransientMemory(size, block_manager);
+		return RegisterTransientMemory(QueryContext(), size, block_manager);
+	}
+	shared_ptr<BlockHandle> RegisterTransientMemory(QueryContext query, const idx_t size,
+	                                                BlockManager &block_manager) override {
+		auto result = buffer_manager.RegisterTransientMemory(Scoped(query), size, block_manager);
 		TrackMemoryAllocation(size);
 		return result;
 	}
 	shared_ptr<BlockHandle> RegisterSmallMemory(const idx_t size) override {
-		auto result = buffer_manager.RegisterSmallMemory(size);
-		TrackMemoryAllocation(size);
-		return result;
+		return RegisterSmallMemory(QueryContext(), MemoryTag::BASE_TABLE, size);
 	}
 	shared_ptr<BlockHandle> RegisterSmallMemory(MemoryTag tag, const idx_t size) override {
-		auto result = buffer_manager.RegisterSmallMemory(tag, size);
+		return RegisterSmallMemory(QueryContext(), tag, size);
+	}
+	shared_ptr<BlockHandle> RegisterSmallMemory(QueryContext query, MemoryTag tag, const idx_t size) override {
+		auto result = buffer_manager.RegisterSmallMemory(Scoped(query), tag, size);
 		TrackMemoryAllocation(size);
 		return result;
 	}
@@ -210,8 +218,8 @@ public:
 	                                               const BlockCopyName &copy_name) override {
 		return buffer_manager.RegisterUnloadedMemory(block_size, destroy_buffer_upon, copy_name);
 	}
-	BufferHandle LoadClaimed(const QueryContext &context, shared_ptr<BlockHandle> &handle) override {
-		return buffer_manager.LoadClaimed(context, handle);
+	BufferHandle LoadClaimed(const QueryContext &query, shared_ptr<BlockHandle> &handle) override {
+		return buffer_manager.LoadClaimed(Scoped(query), handle);
 	}
 	BlockLoad PrepareLoad(BlockMemory &memory, idx_t block_size) override {
 		return buffer_manager.PrepareLoad(memory, block_size);
@@ -238,6 +246,11 @@ public:
 	}
 
 private:
+	//! What a buffer operation counts against: the caller's query, else this client
+	QueryContext Scoped(QueryContext query) const {
+		return query.Valid() ? query : QueryContext(context);
+	}
+
 	void TrackMemoryAllocation(idx_t size) const {
 		if (size > 0) {
 			QueryProfiler::Get(context).TrackTotalMemoryAllocated(size);

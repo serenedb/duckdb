@@ -2,6 +2,8 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/fault_points.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -239,6 +241,27 @@ void BufferPool::UpdateUsedMemory(MemoryTag tag, int64_t size) {
 	memory_usage.UpdateUsedMemory(tag, size);
 }
 
+void BufferPool::ReserveMemory(MemoryTag tag, idx_t size) {
+	if (size == 0) {
+		return;
+	}
+	auto result = EvictBlocks(QueryContext(), tag, size, maximum_memory, nullptr);
+	if (!result.success) {
+		throw OutOfMemoryException("failed to reserve memory data of size %s (%s/%s used)",
+		                           StringUtil::BytesToHumanReadableString(size),
+		                           StringUtil::BytesToHumanReadableString(GetUsedMemory()),
+		                           StringUtil::BytesToHumanReadableString(GetMaxMemory()));
+	}
+	result.reservation.size = 0;
+}
+
+void BufferPool::FreeReservedMemory(MemoryTag tag, idx_t size) {
+	if (size == 0) {
+		return;
+	}
+	memory_usage.UpdateUsedMemory(tag, -UnsafeNumericCast<int64_t>(size));
+}
+
 idx_t BufferPool::GetUsedMemory(bool flush) const {
 	return memory_usage.GetUsedMemory(flush ? MemoryUsageCaches::FLUSH : MemoryUsageCaches::NO_FLUSH);
 }
@@ -265,7 +288,7 @@ BufferPool::EvictionResult BufferPool::EvictObjectCacheEntries(MemoryTag tag, id
 			break;
 		}
 		// Break if all entries cannot be evicted.
-		if (object_cache->IsEmpty() ||
+		if (!object_cache || object_cache->IsEmpty() ||
 		    object_cache->EvictToReduceMemory(MaxValue(extra_memory, used - memory_limit)) == 0) {
 			break;
 		}
@@ -355,13 +378,44 @@ BufferPool::EvictionResult BufferPool::EvictBlocksInternal(QueryContext context,
 	return {found, std::move(r)};
 }
 
-void BufferPool::SetLimit(idx_t limit, const char *exception_postscript) {
+bool BufferPool::EvictAccount(QueryContext context, MemoryAccount &account) {
+	const auto fits = [&] {
+		return account.Used() <= account.Limit();
+	};
+	if (fits()) {
+		return true;
+	}
+	for (auto &queue : queues) {
+		idx_t budget = DConstants::INVALID_INDEX;
+		while (!fits()) {
+			auto victim = queue->NextVictim(budget);
+			if (!victim) {
+				break;
+			}
+			auto lock = victim->GetLock();
+			if (!victim->CanUnload() || victim->GetMemoryCharge(lock).account.get() != &account) {
+				continue;
+			}
+			victim->Unload(lock, context);
+			if (victim->IsUnloaded()) {
+				CountEviction(*victim);
+			}
+		}
+		if (fits()) {
+			SDB_PARK_ONCE_ON_FAILURE("buffer_pool_account_evicted");
+			SDB_PARK_ONCE_ON_FAILURE("buffer_pool_account_evicted_beside_parked");
+			return true;
+		}
+	}
+	return fits();
+}
+
+void BufferPool::SetLimit(idx_t limit) {
 	lock_guard<mutex> l_lock(limit_lock);
 	// try to evict until the limit is reached
 	if (!EvictBlocks(QueryContext(), MemoryTag::EXTENSION, 0, limit).success) {
 		throw OutOfMemoryException(
-		    "Failed to change memory limit to %lld: could not free up enough memory for the new limit%s", limit,
-		    exception_postscript);
+		    "Failed to change memory limit to %lld: could not free up enough memory for the new limit", limit);
 	}
 	idx_t old_limit = maximum_memory;
 	// set the global maximum memory to the new limit if successful
@@ -371,8 +425,7 @@ void BufferPool::SetLimit(idx_t limit, const char *exception_postscript) {
 		// failed: go back to old limit
 		maximum_memory = old_limit;
 		throw OutOfMemoryException(
-		    "Failed to change memory limit to %lld: could not free up enough memory for the new limit%s", limit,
-		    exception_postscript);
+		    "Failed to change memory limit to %lld: could not free up enough memory for the new limit", limit);
 	}
 	block_allocator.FlushAll();
 }

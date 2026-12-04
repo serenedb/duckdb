@@ -130,7 +130,8 @@ SharedObjectCache::GetOrBuildInternal(std::string_view type, std::string_view ke
 			throw InternalException("SharedObjectCache: build returned no entry for key \"%s\"", key);
 		}
 		const auto estimated_memory = built->GetEstimatedCacheMemory();
-		const idx_t size = estimated_memory.IsValid() ? estimated_memory.GetIndex() : 0;
+		const idx_t size =
+		    estimated_memory.IsValid() && !built->IsMemoryCounted() ? estimated_memory.GetIndex() : 0;
 		// Fully construct the deleter before releasing `built`: a throw here leaves the entry owned.
 		Deleter deleter {
 		    registry, FullKey {lookup},

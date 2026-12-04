@@ -137,36 +137,78 @@ idx_t StandardBufferManager::GetOperatorMemoryLimit() const {
 	return GetBufferPool().GetOperatorMemoryLimit();
 }
 
+StandardBufferManager::Eviction StandardBufferManager::TryEvictBlocks(QueryContext context, MemoryTag tag,
+                                                                      idx_t memory_delta,
+                                                                      unique_ptr<FileBuffer> *buffer) {
+	shared_ptr<MemoryAccount> account;
+	if (auto client = context.GetClientContext()) {
+		account = client->GetMemoryAccount();
+	}
+	if (account) {
+		account->Attach(memory_delta);
+		if (!buffer_pool.EvictAccount(context, *account)) {
+			account->Detach(memory_delta);
+			return {false, true, TempBufferPoolReservation(tag, buffer_pool, 0)};
+		}
+	}
+	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
+	if (!r.success) {
+		if (account) {
+			account->Detach(memory_delta);
+		}
+		return {false, false, std::move(r.reservation)};
+	}
+	r.reservation.account = std::move(account);
+	return {true, false, std::move(r.reservation)};
+}
+
 TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(QueryContext context, MemoryTag tag,
                                                                     idx_t memory_delta, unique_ptr<FileBuffer> *buffer,
                                                                     const char *error_message) {
-	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
-	if (!r.success) {
-		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
-		                                       StringUtil::BytesToHumanReadableString(GetMaxMemory()));
-		extra_text += InMemoryWarning();
-		throw OutOfMemoryException(error_message, StringUtil::BytesToHumanReadableString(memory_delta), extra_text);
+	auto r = TryEvictBlocks(context, tag, memory_delta, buffer);
+	if (r.success) {
+		return std::move(r.reservation);
 	}
-	return std::move(r.reservation);
+	string extra_text;
+	if (r.account_refused) {
+		auto account = context.GetClientContext()->GetMemoryAccount();
+		extra_text = StringUtil::Format(" (the session's memory limit: %s/%s used)",
+		                                StringUtil::BytesToHumanReadableString(account->Used()),
+		                                StringUtil::BytesToHumanReadableString(account->Limit()));
+	} else {
+		extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
+		                                StringUtil::BytesToHumanReadableString(GetMaxMemory()));
+	}
+	throw OutOfMemoryException(error_message, StringUtil::BytesToHumanReadableString(memory_delta), extra_text);
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterTransientMemory(const idx_t size, BlockManager &block_manager) {
+	return RegisterTransientMemory(QueryContext(), size, block_manager);
+}
+
+shared_ptr<BlockHandle> StandardBufferManager::RegisterTransientMemory(QueryContext context, const idx_t size,
+                                                                       BlockManager &block_manager) {
 	D_ASSERT(size <= block_manager.GetBlockSize());
 
 	// This comparison is the reason behind passing block_size through transient memory creation.
 	// Otherwise, any non-default block size would register as small memory, causing problems when
 	// trying to convert that memory to consistent blocks later on.
 	if (size < block_manager.GetBlockSize()) {
-		return RegisterSmallMemory(MemoryTag::IN_MEMORY_TABLE, size);
+		return RegisterSmallMemory(context, MemoryTag::IN_MEMORY_TABLE, size);
 	}
 
-	auto buffer_handle = Allocate(MemoryTag::IN_MEMORY_TABLE, &block_manager, false);
+	auto buffer_handle = Allocate(context, MemoryTag::IN_MEMORY_TABLE, &block_manager, false);
 	return buffer_handle.GetBlockHandle();
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::RegisterSmallMemory(MemoryTag tag, const idx_t size) {
+	return RegisterSmallMemory(QueryContext(), tag, size);
+}
+
+shared_ptr<BlockHandle> StandardBufferManager::RegisterSmallMemory(QueryContext context, MemoryTag tag,
+                                                                   const idx_t size) {
 	D_ASSERT(size < GetBlockSize());
-	auto reservation = EvictBlocksOrThrow(QueryContext(), tag, size, nullptr, "could not allocate block of size %s%s");
+	auto reservation = EvictBlocksOrThrow(context, tag, size, nullptr, "could not allocate block of size %s%s");
 
 	auto buffer = ConstructManagedBuffer(size, DEFAULT_BLOCK_HEADER_STORAGE_SIZE, nullptr, FileBufferType::TINY_BUFFER);
 
@@ -266,14 +308,25 @@ BufferHandle StandardBufferManager::PinNew(shared_ptr<BlockHandle> &block) {
 
 shared_ptr<BlockHandle> StandardBufferManager::AllocateTemporaryMemory(MemoryTag tag, idx_t block_size,
                                                                        bool can_destroy) {
-	auto block = RegisterMemory(tag, block_size, Storage::DEFAULT_BLOCK_HEADER_SIZE, can_destroy);
+	return AllocateTemporaryMemory(QueryContext(), tag, block_size, can_destroy);
+}
+
+shared_ptr<BlockHandle> StandardBufferManager::AllocateTemporaryMemory(QueryContext context, MemoryTag tag,
+                                                                       idx_t block_size, bool can_destroy) {
+	auto block = RegisterMemory(tag, block_size, Storage::DEFAULT_BLOCK_HEADER_SIZE, can_destroy, context);
 	buffer_pool.AddBlock(block->GetMemory());
 	return block;
 }
 
 shared_ptr<BlockHandle> StandardBufferManager::AllocateMemory(MemoryTag tag, BlockManager *block_manager,
                                                               bool can_destroy) {
-	auto block = RegisterMemory(tag, block_manager->GetBlockSize(), block_manager->GetBlockHeaderSize(), can_destroy);
+	return AllocateMemory(QueryContext(), tag, block_manager, can_destroy);
+}
+
+shared_ptr<BlockHandle> StandardBufferManager::AllocateMemory(QueryContext context, MemoryTag tag,
+                                                              BlockManager *block_manager, bool can_destroy) {
+	auto block =
+	    RegisterMemory(tag, block_manager->GetBlockSize(), block_manager->GetBlockHeaderSize(), can_destroy, context);
 	buffer_pool.AddBlock(block->GetMemory());
 	return block;
 }
@@ -306,8 +359,8 @@ void StandardBufferManager::BatchRead(QueryContext context, PrefetchRun &run) {
 	auto total_block_size = block_count * block_alloc_size;
 	// prefetching is best effort, on memory pressure the run is left for the scan to pin its blocks on demand
 	unique_ptr<FileBuffer> staging_reuse;
-	auto staging_result = buffer_pool.EvictBlocks(context, MemoryTag::BASE_TABLE, GetAllocSize(total_block_size),
-	                                              buffer_pool.maximum_memory, &staging_reuse);
+	auto staging_result =
+	    TryEvictBlocks(context, MemoryTag::BASE_TABLE, GetAllocSize(total_block_size), &staging_reuse);
 	if (!staging_result.success) {
 		return;
 	}
@@ -328,8 +381,7 @@ void StandardBufferManager::BatchRead(QueryContext context, PrefetchRun &run) {
 		auto &block_memory = handle->GetMemory();
 		idx_t required_memory = block_memory.GetMemoryUsage();
 		unique_ptr<FileBuffer> reusable_buffer;
-		auto block_result = buffer_pool.EvictBlocks(context, block_memory.GetMemoryTag(), required_memory,
-		                                            buffer_pool.maximum_memory, &reusable_buffer);
+		auto block_result = TryEvictBlocks(context, block_memory.GetMemoryTag(), required_memory, &reusable_buffer);
 		if (!block_result.success) {
 			// the remaining blocks do not fit next to what the pool holds, the scan pins them on demand
 			return;
@@ -596,7 +648,7 @@ void StandardBufferManager::Discard(BlockMemory &memory) {
 }
 
 void StandardBufferManager::SetMemoryLimit(idx_t limit) {
-	buffer_pool.SetLimit(limit, InMemoryWarning());
+	buffer_pool.SetLimit(limit);
 }
 
 void StandardBufferManager::SetSwapLimit(optional_idx limit) {
@@ -951,30 +1003,12 @@ vector<TemporaryFileInformation> StandardBufferManager::GetTemporaryFiles() {
 	return result;
 }
 
-const char *StandardBufferManager::InMemoryWarning() {
-	if (!temporary_directory.path.empty()) {
-		return "";
-	}
-	return "\nDatabase is launched in in-memory mode and no temporary directory is specified."
-	       "\nUnused blocks cannot be offloaded to disk."
-	       "\n\nLaunch the database with a persistent storage back-end"
-	       "\nOr set SET temp_directory='/path/to/tmp.tmp'";
-}
-
 void StandardBufferManager::ReserveMemory(idx_t size) {
-	if (size == 0) {
-		return;
-	}
-	auto reservation = EvictBlocksOrThrow(QueryContext(), MemoryTag::EXTENSION, size, nullptr,
-	                                      "failed to reserve memory data of size %s%s");
-	reservation.size = 0;
+	buffer_pool.ReserveMemory(MemoryTag::EXTENSION, size);
 }
 
 void StandardBufferManager::FreeReservedMemory(idx_t size) {
-	if (size == 0) {
-		return;
-	}
-	buffer_pool.memory_usage.UpdateUsedMemory(MemoryTag::EXTENSION, -(int64_t)size);
+	buffer_pool.FreeReservedMemory(MemoryTag::EXTENSION, size);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1003,10 +1037,13 @@ data_ptr_t StandardBufferManager::BufferAllocatorRealloc(PrivateAllocatorData *p
 		return pointer;
 	}
 	auto &data = private_data->Cast<BufferAllocatorData>();
-	BufferPoolReservation r(MemoryTag::ALLOCATOR, data.manager.GetBufferPool());
-	r.size = old_size;
-	r.Resize(size);
-	r.size = 0;
+	if (size > old_size) {
+		auto reservation = data.manager.EvictBlocksOrThrow(QueryContext(), MemoryTag::ALLOCATOR, size - old_size,
+		                                                   nullptr, "failed to reallocate data of size %s%s");
+		reservation.size = 0;
+	} else {
+		data.manager.buffer_pool.memory_usage.UpdateUsedMemory(MemoryTag::ALLOCATOR, -int64_t(old_size - size));
+	}
 	return BlockAllocator::Get(data.manager.db).ReallocateData(pointer, old_size, size);
 }
 

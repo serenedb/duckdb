@@ -684,7 +684,7 @@ private:
 } // namespace
 
 int32_t DictionaryEngines::DivideSoutheastAsian(BreakDictionaryId id, EngineText &text, int32_t range_start,
-                                                int32_t range_end, std::vector<int32_t> &breaks) {
+                                                int32_t range_end, allocator_vector<int32_t> &breaks) {
 	auto &engine = GetEngine(id);
 	DictionaryMatcher dictionary(id);
 	if (engine.thai) {
@@ -846,8 +846,8 @@ bool IsHangulSyllable(uint32_t c) {
 	return c >= 0xAC00 && c <= 0xD7A3;
 }
 
-int32_t MatchCj(const uint16_t *trie_units, const std::vector<uint32_t> &text, size_t start, int32_t max_length,
-                int32_t limit, int32_t *cp_lengths, int32_t *values) {
+int32_t MatchCj(const uint16_t *trie_units, const CodePoints &text, size_t start, int32_t max_length, int32_t limit,
+                int32_t *cp_lengths, int32_t *values) {
 	UCharsTrie trie(trie_units);
 	int32_t word_count = 0;
 	int32_t code_points_matched = 0;
@@ -879,7 +879,7 @@ int32_t MatchCj(const uint16_t *trie_units, const std::vector<uint32_t> &text, s
 } // namespace
 
 int32_t DictionaryEngines::DivideCj(EngineText &text, int32_t range_start, int32_t range_end,
-                                    std::vector<int32_t> &breaks) {
+                                    allocator_vector<int32_t> &breaks) {
 	if (range_start >= range_end) {
 		return 0;
 	}
@@ -923,10 +923,14 @@ int32_t DictionaryEngines::DivideCj(EngineText &text, int32_t range_start, int32
 
 	auto code_points = static_cast<int32_t>(cj_chars.size());
 	constexpr auto UNREACHED = std::numeric_limits<uint32_t>::max();
+	ReserveCodePoints(cj_best, static_cast<size_t>(code_points) + 1);
 	cj_best.assign(static_cast<size_t>(code_points) + 1, UNREACHED);
 	cj_best[0] = 0;
+	ReserveCodePoints(cj_previous, static_cast<size_t>(code_points) + 1);
 	cj_previous.assign(static_cast<size_t>(code_points) + 1, -1);
+	ReserveCodePoints(cj_values, static_cast<size_t>(code_points) + 1);
 	cj_values.assign(static_cast<size_t>(code_points) + 1, 0);
+	ReserveCodePoints(cj_lengths, static_cast<size_t>(code_points) + 1);
 	cj_lengths.assign(static_cast<size_t>(code_points) + 1, 0);
 	DictionaryMatcher dictionary(BreakDictionaryId::CJ);
 	auto trie = dictionary.GetUnits();
@@ -1002,7 +1006,7 @@ int32_t DictionaryEngines::DivideCj(EngineText &text, int32_t range_start, int32
 }
 
 int32_t DictionaryEngines::FindBreaks(EngineText &text, const BreakCategoryTrie &categories,
-                                      uint32_t dictionary_categories_start, std::vector<int32_t> &breaks) {
+                                      uint32_t dictionary_categories_start, allocator_vector<int32_t> &breaks) {
 	static const CodePointSet cj {break_engine_cj_word, break_engine_cj_word_count};
 	static const BreakDictionaryId southeast_asian[] = {BreakDictionaryId::THAI, BreakDictionaryId::LAO,
 	                                                    BreakDictionaryId::BURMESE, BreakDictionaryId::KHMER};

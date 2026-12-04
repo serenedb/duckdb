@@ -25,7 +25,7 @@ static bool IsHangulSyllable(uint32_t codepoint) {
 	return codepoint >= HANGUL_S_BASE && codepoint < HANGUL_S_BASE + HANGUL_S_COUNT;
 }
 
-uint32_t Normalizer::Decode(const char *data, idx_t size, vector<uint32_t> &result) {
+uint32_t Normalizer::Decode(const char *data, idx_t size, allocator_vector<uint32_t> &result) {
 	result.clear();
 	uint32_t flags = 0;
 	auto bytes = reinterpret_cast<const uint8_t *>(data);
@@ -105,7 +105,7 @@ static const uint32_t *GetDecomposition(uint32_t codepoint, uint32_t &length) {
 	return nullptr;
 }
 
-bool Normalizer::IsFCD(const vector<uint32_t> &text) {
+bool Normalizer::IsFCD(const allocator_vector<uint32_t> &text) {
 	uint8_t previous_trailing = 0;
 	for (auto codepoint : text) {
 		auto fcd = GetFCD(codepoint);
@@ -119,7 +119,7 @@ bool Normalizer::IsFCD(const vector<uint32_t> &text) {
 	return true;
 }
 
-void Normalizer::DecomposeHangul(vector<uint32_t> &text, vector<uint32_t> &scratch) {
+void Normalizer::DecomposeHangul(allocator_vector<uint32_t> &text, allocator_vector<uint32_t> &scratch) {
 	bool has_syllable = false;
 	for (auto codepoint : text) {
 		if (IsHangulSyllable(codepoint)) {
@@ -131,7 +131,7 @@ void Normalizer::DecomposeHangul(vector<uint32_t> &text, vector<uint32_t> &scrat
 		return;
 	}
 	scratch.clear();
-	scratch.reserve(text.size() + 2);
+	text::ReserveCodePoints(scratch, text.size() + 2);
 	for (auto codepoint : text) {
 		if (!IsHangulSyllable(codepoint)) {
 			scratch.push_back(codepoint);
@@ -148,9 +148,9 @@ void Normalizer::DecomposeHangul(vector<uint32_t> &text, vector<uint32_t> &scrat
 	text.swap(scratch);
 }
 
-void Normalizer::Decompose(vector<uint32_t> &text, vector<uint32_t> &scratch) {
+void Normalizer::Decompose(allocator_vector<uint32_t> &text, allocator_vector<uint32_t> &scratch) {
 	scratch.clear();
-	scratch.reserve(text.size() * 2);
+	text::ReserveCodePoints(scratch, text.size() * 2);
 	for (auto codepoint : text) {
 		if (codepoint >= HANGUL_S_BASE && codepoint < HANGUL_S_BASE + HANGUL_S_COUNT) {
 			auto index = codepoint - HANGUL_S_BASE;

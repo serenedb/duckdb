@@ -64,6 +64,7 @@ struct ClientConfig {
 	set<OptimizerType> disabled_optimizers;
 
 	optional_idx threads;
+	optional_idx memory_limit;
 
 	//! Force parallelism of small tables, used for testing
 	bool verify_parallelism = false;

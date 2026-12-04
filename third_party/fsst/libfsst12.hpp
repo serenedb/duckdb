@@ -35,6 +35,7 @@
 using namespace std;
 
 #include "fsst12.h" // the official FSST API -- also usable by C mortals
+#include "fsst_memory.hpp"
 
 namespace libfsst12 {
 /* workhorse type for string and buffer lengths: 64-bits on 64-bits platforms and 32-bits on 32-bits platforms */
@@ -303,11 +304,16 @@ struct Counters {
 #endif
 
 // an encoder is a symbolmap plus some bufferspace, needed during map construction as well as compression 
+using fsst_memory::Allocator;
+using fsst_memory::Destroy;
+using fsst_memory::MakeOwned;
+
 struct Encoder {
    shared_ptr<SymbolMap> symbolMap; // symbols, plus metadata and data structures for quick compression (shortCode,hashTab, etc)
    union {
       Counters counters;     // for counting symbol occurences during map construction
    };
+   duckdb_fsst_allocator_t allocator; // where this encoder and its symbol map live
 };
 
 // C++ fsst-compress function with some more control of how the compression happens (algorithm flavor, simd unroll degree)

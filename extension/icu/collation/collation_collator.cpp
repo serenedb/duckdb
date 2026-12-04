@@ -168,19 +168,19 @@ static bool LookupTailoringValue(const CollationTailoring &tailoring, uint32_t c
 
 class ElementGenerator {
 public:
-	ElementGenerator(const CollationTailoring *tailoring_p, const TailoredBlocks &tailored_p, vector<uint32_t> &text_p,
-	                 vector<idx_t> &skipped_p, const uint64_t *fast_elements_p, const uint64_t *fast_expansions_p,
-	                 uint32_t fast_limit_p)
+	ElementGenerator(const CollationTailoring *tailoring_p, const TailoredBlocks &tailored_p,
+	                 allocator_vector<uint32_t> &text_p, allocator_vector<idx_t> &skipped_p,
+	                 const uint64_t *fast_elements_p, const uint64_t *fast_expansions_p, uint32_t fast_limit_p)
 	    : root(GetCollationRoot()), table(&root.table), tailoring(tailoring_p), tailored(tailored_p), text(text_p),
 	      skipped(skipped_p), fast_elements(fast_elements_p), fast_expansions(fast_expansions_p),
 	      fast_limit(fast_limit_p) {
 	}
 
-	void Generate(vector<collation_element_t> &result);
+	void Generate(allocator_vector<collation_element_t> &result);
 
 private:
 	//! Appends the elements at [offset, offset + count) of the table
-	void AppendElements(uint32_t offset, uint32_t count, vector<collation_element_t> &result);
+	void AppendElements(uint32_t offset, uint32_t count, allocator_vector<collation_element_t> &result);
 	//! Matches the contexts of an entry at the current position, returns true if one matched
 	bool MatchContext(const CollationEntry &entry, idx_t position, uint32_t &ce_offset, uint32_t &ce_count,
 	                  idx_t &consumed);
@@ -193,9 +193,9 @@ private:
 	const CollationTable *table;
 	const CollationTailoring *tailoring;
 	const TailoredBlocks &tailored;
-	vector<uint32_t> &text;
+	allocator_vector<uint32_t> &text;
 	//! the positions a discontiguous contraction matched, reused across the characters
-	vector<idx_t> &skipped;
+	allocator_vector<idx_t> &skipped;
 
 	//! the elements of the characters that do not depend on their neighbours
 	const uint64_t *fast_elements;
@@ -203,7 +203,7 @@ private:
 	uint32_t fast_limit;
 };
 
-void ElementGenerator::AppendElements(uint32_t offset, uint32_t count, vector<collation_element_t> &result) {
+void ElementGenerator::AppendElements(uint32_t offset, uint32_t count, allocator_vector<collation_element_t> &result) {
 	for (uint32_t i = 0; i < count; i++) {
 		auto element = table->ces[offset + i];
 		if (element != 0) {
@@ -292,7 +292,7 @@ bool ElementGenerator::MatchContext(const CollationEntry &entry, idx_t position,
 	return false;
 }
 
-void ElementGenerator::Generate(vector<collation_element_t> &result) {
+void ElementGenerator::Generate(allocator_vector<collation_element_t> &result) {
 	idx_t position = 0;
 	while (position < text.size()) {
 		auto codepoint = text[position];
@@ -361,7 +361,7 @@ void ElementGenerator::Generate(vector<collation_element_t> &result) {
 //! A single level of the sort key, the levels are concatenated once all elements are processed
 class SortKeyLevel {
 public:
-	explicit SortKeyLevel(vector<uint8_t> &bytes_p) : bytes(bytes_p) {
+	explicit SortKeyLevel(allocator_vector<uint8_t> &bytes_p) : bytes(bytes_p) {
 		bytes.clear();
 	}
 	void AppendByte(uint32_t byte) {
@@ -402,7 +402,7 @@ public:
 	}
 	//! Appends everything but the trailing level terminator to the sort key
 	//! Appends everything but the last byte, which is the terminator of the level
-	void AppendTo(vector<uint8_t> &result) const {
+	void AppendTo(allocator_vector<uint8_t> &result) const {
 		if (bytes.empty()) {
 			return;
 		}
@@ -410,7 +410,7 @@ public:
 	}
 
 private:
-	vector<uint8_t> &bytes;
+	allocator_vector<uint8_t> &bytes;
 };
 
 //! The levels that are written for a given strength
@@ -442,7 +442,7 @@ static constexpr uint32_t CASE_LEVEL_FLAG = 0x08;
 static constexpr uint32_t TERTIARY_LEVEL_FLAG = 0x10;
 static constexpr uint32_t QUATERNARY_LEVEL_FLAG = 0x20;
 
-static void WriteSortKey(const vector<collation_element_t> &elements, const CollationSettings &settings,
+static void WriteSortKey(const allocator_vector<collation_element_t> &elements, const CollationSettings &settings,
                          const uint8_t *reorder_table, CollationBuffer &buffer) {
 	auto compressible_lead_byte = GetCollationRoot().compressible_lead_byte;
 	auto &result = buffer.key;
@@ -868,7 +868,7 @@ vector<string> Collator::GetCollations() {
 //! strength, no case level and no shifting. The case ordering and the script reordering are
 //! handled, they only change how a weight is written.
 template <bool UPPER_FIRST>
-static void WriteSimpleSortKey(const vector<collation_element_t> &elements, const uint8_t *reorder_table,
+static void WriteSimpleSortKey(const allocator_vector<collation_element_t> &elements, const uint8_t *reorder_table,
                                CollationBuffer &buffer) {
 	auto compressible_lead_byte = GetCollationRoot().compressible_lead_byte;
 	auto &result = buffer.key;

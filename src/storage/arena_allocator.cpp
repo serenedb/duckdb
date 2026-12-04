@@ -77,11 +77,8 @@ void ArenaAllocator::AllocateNewBlock(idx_t min_size) {
 	if (capacity < ARENA_ALLOCATOR_MAX_CAPACITY) {
 		capacity *= 2;
 	}
-	// we double the size until we can fit `len`
-	// this is generally only relevant if len is very large
-	while (capacity < min_size) {
-		capacity *= 2;
-	}
+	// a request larger than the next block gets a block of its own size
+	capacity = MaxValue(capacity, AlignValue<idx_t>(min_size));
 	auto new_chunk = make_unsafe_uniq<ArenaChunk>(allocator, capacity);
 	if (head) {
 		head->prev = new_chunk.get();

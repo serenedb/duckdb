@@ -102,6 +102,9 @@ DatabaseInstance::~DatabaseInstance() {
 	config.http_transport_manager->Close();
 	// destroy child elements
 	connection_manager.reset();
+	if (object_cache) {
+		config.buffer_pool->SetObjectCache(nullptr);
+	}
 	object_cache.reset();
 	shared_object_cache.reset();
 	if (external_file_cache) {

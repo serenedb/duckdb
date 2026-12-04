@@ -11,6 +11,7 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/stl_allocator.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
 
@@ -64,16 +65,27 @@ struct TailoredBlocks {
 //! The buffers a collator works in, reused across the strings of a vector so that
 //! generating sort keys does not allocate for every string
 struct CollationBuffer {
+	CollationBuffer() : CollationBuffer(Allocator::DefaultAllocator()) {
+	}
+	explicit CollationBuffer(Allocator &allocator)
+	    : text(allocator), elements(allocator),
+	      key(allocator), levels {allocator_vector<uint8_t>(allocator), allocator_vector<uint8_t>(allocator),
+	                              allocator_vector<uint8_t>(allocator), allocator_vector<uint8_t>(allocator)},
+	      scratch(allocator), skipped(allocator) {
+	}
+	CollationBuffer(const CollationBuffer &) = delete;
+	CollationBuffer &operator=(const CollationBuffer &) = delete;
+
 	//! the code points of the string
-	vector<uint32_t> text;
+	allocator_vector<uint32_t> text;
 	//! the collation elements of the string
-	vector<uint64_t> elements;
+	allocator_vector<uint64_t> elements;
 	//! the sort key, terminated by a null byte
-	vector<uint8_t> key;
+	allocator_vector<uint8_t> key;
 	//! the levels of the sort key that are written after the primary level
-	vector<uint8_t> levels[4];
-	vector<uint32_t> scratch;
-	vector<idx_t> skipped;
+	allocator_vector<uint8_t> levels[4];
+	allocator_vector<uint32_t> scratch;
+	allocator_vector<idx_t> skipped;
 };
 
 //! A collator is immutable once it is created, so that it can be shared between threads.

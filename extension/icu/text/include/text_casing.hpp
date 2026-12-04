@@ -9,10 +9,10 @@
 #pragma once
 
 #include "text_locale.hpp"
+#include "text_utf8.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace duckdb {
 namespace text {
@@ -23,11 +23,11 @@ enum class CaseMapping : uint8_t { NONE, LOWER, UPPER, FOLD, SIMPLE_LOWER, SIMPL
 
 class CaseMap {
 public:
-	static void ToLower(CaseLocale locale, const uint32_t *input, size_t size, std::vector<uint32_t> &output);
+	static void ToLower(CaseLocale locale, const uint32_t *input, size_t size, CodePoints &output);
 	static void ToLower(CaseLocale locale, const uint32_t *text, size_t size, size_t begin, size_t end,
-	                    std::vector<uint32_t> &output);
-	static void ToUpper(CaseLocale locale, const uint32_t *input, size_t size, std::vector<uint32_t> &output);
-	static void Fold(CaseFolding folding, const uint32_t *input, size_t size, std::vector<uint32_t> &output);
+	                    CodePoints &output);
+	static void ToUpper(CaseLocale locale, const uint32_t *input, size_t size, CodePoints &output);
+	static void Fold(CaseFolding folding, const uint32_t *input, size_t size, CodePoints &output);
 
 	static uint32_t SimpleLower(uint32_t c);
 	static uint32_t SimpleUpper(uint32_t c);
