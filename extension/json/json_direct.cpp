@@ -6,6 +6,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -91,11 +92,7 @@ idx_t WrapScalarInto(vector<char> &buffer, const char *json, idx_t len) {
 string JsonStringText(const string_t &text) {
 	JSONStringWriter writer(JSONCommon::WRITE_FLAG);
 	writer.String(std::string_view(text.GetData(), text.GetSize()));
-	const auto view = writer.View();
-	if (view.size() > 50) {
-		return string(view.substr(0, 50)) + "...";
-	}
-	return string(view);
+	return JSONCommon::Truncate(writer.View(), 50);
 }
 
 } // namespace
@@ -262,6 +259,9 @@ idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optio
 		}
 	}
 	node.fast = DirectFast(node.kind, id);
+	if (node.kind == JsonDirectKind::MAP && node.key == DConstants::INVALID_INDEX) {
+		node.fast = JsonDirectFast::STRING;
+	}
 	nodes.push_back(std::move(node));
 	return nodes.size() - 1;
 }
@@ -451,7 +451,7 @@ const JSONNode *JsonDirectDecoder::ErrorNode(std::string_view text) {
 	}
 	error_parser->SetFlags(parser.Flags());
 	JSONParseError error;
-	return error_parser->Parse(text.data(), text.size(), error);
+	return error_parser->ParseBorrowed(text.data(), text.size(), error);
 }
 
 const JSONNode *JsonDirectDecoder::ErrorNode(ondemand::value &value) {
@@ -473,7 +473,7 @@ string JsonDirectDecoder::ErrorText(std::string_view text) {
 	if (node) {
 		return JSONCommon::ValToString(*node, 50);
 	}
-	return text.size() > 50 ? string(text.substr(0, 50)) + "..." : string(text);
+	return JSONCommon::Truncate(text, 50);
 }
 
 string JsonDirectDecoder::ErrorValue(ondemand::value &value) {
@@ -481,8 +481,7 @@ string JsonDirectDecoder::ErrorValue(ondemand::value &value) {
 	if (node) {
 		return JSONCommon::ValToString(*node, 50);
 	}
-	const auto token = TrimJSONToken(value.raw_json_token());
-	return token.size() > 50 ? string(token.substr(0, 50)) + "..." : string(token);
+	return JSONCommon::Truncate(TrimJSONToken(value.raw_json_token()), 50);
 }
 
 bool JsonDirectDecoder::FailExpected(const char *expected, ondemand::value &value) {
@@ -549,57 +548,29 @@ bool JsonDirectDecoder::Scalar(ondemand::value &value, JsonShape shape, bool raw
 		scalar.kind = JsonScalar::Kind::DOUBLE;
 		return HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN) && ParseJSONInfOrNan(token, scalar.real);
 	}
-	const bool special_sign = token.size() > 1 && token[0] == '-' && (token[1] < '0' || token[1] > '9');
-	if (special_sign && HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN) && ParseJSONInfOrNan(token, scalar.real)) {
-		scalar.kind = JsonScalar::Kind::DOUBLE;
-		return true;
+	const auto raw =
+	    raw_numbers && HasFlag(flags, JSONReadFlags::NUMBER_AS_RAW) ? JSONNumberRaw::UNCHECKED : JSONNumberRaw::NEVER;
+	JSONNumber number;
+	if (ReadJSONNumber(value, token, flags, raw, number)) {
+		return false;
 	}
-	if (raw_numbers && HasFlag(flags, JSONReadFlags::NUMBER_AS_RAW)) {
+	switch (number.kind) {
+	case JSONNumberKind::SIGNED:
+		scalar.kind = JsonScalar::Kind::SIGNED;
+		scalar.signed_integer = number.signed_integer;
+		return true;
+	case JSONNumberKind::UNSIGNED:
+		scalar.kind = JsonScalar::Kind::UNSIGNED;
+		scalar.unsigned_integer = number.unsigned_integer;
+		return true;
+	case JSONNumberKind::DOUBLE:
+		scalar.kind = JsonScalar::Kind::DOUBLE;
+		scalar.real = number.real;
+		return true;
+	default:
 		scalar.kind = JsonScalar::Kind::TEXT;
 		scalar.text = token;
 		return true;
-	}
-	ondemand::number number;
-	const auto error = value.get_number().get(number);
-	if (error == simdjson::BIGINT_ERROR || error == simdjson::NUMBER_ERROR) {
-		double real;
-		const auto parsed =
-		    TextParse::Float<TextForm::Json>(token.data(), token.size(), token.data() + token.size(), '.', real);
-		if (parsed.failure != TextFailure::NONE && parsed.failure != TextFailure::RANGE) {
-			return false;
-		}
-		const bool overflow = std::isinf(real);
-		const bool big = error == simdjson::BIGINT_ERROR || overflow;
-		if (HasFlag(flags, JSONReadFlags::NUMBER_AS_RAW) || (big && HasFlag(flags, JSONReadFlags::BIGNUM_AS_RAW))) {
-			scalar.kind = JsonScalar::Kind::TEXT;
-			scalar.text = token;
-			return true;
-		}
-		if (overflow && !HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN)) {
-			return false;
-		}
-		scalar.kind = JsonScalar::Kind::DOUBLE;
-		scalar.real = real;
-		return true;
-	}
-	if (error) {
-		return false;
-	}
-	switch (number.get_number_type()) {
-	case ondemand::number_type::signed_integer:
-		scalar.kind = JsonScalar::Kind::SIGNED;
-		scalar.signed_integer = number.get_int64();
-		return true;
-	case ondemand::number_type::unsigned_integer:
-		scalar.kind = JsonScalar::Kind::UNSIGNED;
-		scalar.unsigned_integer = number.get_uint64();
-		return true;
-	case ondemand::number_type::floating_point_number:
-		scalar.kind = JsonScalar::Kind::DOUBLE;
-		scalar.real = number.get_double();
-		return true;
-	default:
-		return false;
 	}
 }
 
@@ -609,19 +580,8 @@ bool JsonDirectDecoder::Text(ondemand::value &value, JsonShape shape, bool raw_n
 	case JsonShape::STRING:
 		return StringText(value, target, result);
 	case JsonShape::OBJECT:
-	case JsonShape::ARRAY: {
-		std::string_view raw;
-		if (value.raw_json().get(raw)) {
-			return false;
-		}
-		JSONParseError error;
-		if (!parser.Write(raw.data(), raw.size(), writer, error)) {
-			return false;
-		}
-		const auto text = writer.View();
-		result = StringVector::AddStringOrBlob(target, text.data(), text.size());
-		return true;
-	}
+	case JsonShape::ARRAY:
+		return ValueText(value, target, result);
 	default:
 		break;
 	}
@@ -629,26 +589,29 @@ bool JsonDirectDecoder::Text(ondemand::value &value, JsonShape shape, bool raw_n
 	if (!Scalar(value, shape, raw_numbers, scalar)) {
 		return false;
 	}
-	auto &heap = StringVector::GetStringHeap(target);
+	char number[JSONStringWriter::MAX_DOUBLE_LENGTH + NumberText::SLACK];
+	const char *end;
 	switch (scalar.kind) {
 	case JsonScalar::Kind::BOOLEAN:
-		result = StringCast::Operation<bool>(scalar.boolean, heap);
+		result = scalar.boolean ? string_t("true", 4) : string_t("false", 5);
 		return true;
 	case JsonScalar::Kind::SIGNED:
-		result = StringCast::Operation<int64_t>(scalar.signed_integer, heap);
-		return true;
+		end = JSONStringWriter::WriteSignedInteger(number, scalar.signed_integer);
+		break;
 	case JsonScalar::Kind::UNSIGNED:
-		result = StringCast::Operation<uint64_t>(scalar.unsigned_integer, heap);
-		return true;
+		end = JSONStringWriter::WriteUnsignedInteger(number, scalar.unsigned_integer);
+		break;
 	case JsonScalar::Kind::DOUBLE:
-		result = StringCast::Operation<double>(scalar.real, heap);
-		return true;
+		end = JSONStringWriter::WriteDouble(number, scalar.real, JSONWriteFlags::ALLOW_INF_AND_NAN);
+		break;
 	case JsonScalar::Kind::TEXT:
 		result = StringVector::AddStringOrBlob(target, scalar.text.data(), scalar.text.size());
 		return true;
 	default:
 		return false;
 	}
+	result = StringVector::AddStringOrBlob(target, number, NumericCast<idx_t>(end - number));
+	return true;
 }
 
 bool JsonDirectDecoder::Mismatch(idx_t id, const char *expected, ondemand::value &value, idx_t row) {
@@ -705,40 +668,22 @@ bool JsonDirectDecoder::Struct(idx_t id, ondemand::value &value, idx_t row) {
 	state.validity->SetValid(row);
 	auto found = state.found.Data();
 	memset(found, 0, state.found.Size());
-	idx_t position = 0;
 	JsonObjectError pending = JsonObjectError::NONE;
 	std::string_view pending_key;
-	for (auto field_result : object) {
-		ondemand::field field;
-		if (std::move(field_result).get(field)) {
-			return false;
-		}
-		const auto escaped = field.escaped_key();
-		auto hint = node.keys.Match(state.hints, position++, escaped);
-		if (ABSL_PREDICT_FALSE(!hint)) {
-			hint = UnescapedHint(node.keys, field);
-			if (!hint) {
-				return false;
-			}
-		}
-		const idx_t column = hint->column;
-		const auto use = JsonKeyMap::Use(*hint, found);
-		auto child = std::move(field).value();
-		if (use != JsonKeyUse::TAKE) {
-			if (pending == JsonObjectError::NONE &&
-			    ((use == JsonKeyUse::UNKNOWN && node.unknown_key_error && options.error_unknown_key) ||
-			     (use == JsonKeyUse::DUPLICATE && options.error_duplicate_key))) {
-				pending = use == JsonKeyUse::UNKNOWN ? JsonObjectError::UNKNOWN : JsonObjectError::DUPLICATE;
-				pending_key = hint == &key_scratch ? std::string_view(hint->key) : escaped;
-			}
-			if (child.validate()) {
-				return false;
-			}
-			continue;
-		}
-		if (!Decode(node.children[column], child, row)) {
-			return false;
-		}
+	const bool unknown_error = node.unknown_key_error && options.error_unknown_key;
+	const auto end = Fields<true, false>(
+	    object, node.keys, state.hints, found, unknown_error, options.error_duplicate_key, pending, pending_key,
+	    [](ondemand::field &, std::string_view) { return JsonFieldIntercept::NONE; },
+	    [](ondemand::field &field) {
+		    auto child = std::move(field).value();
+		    return child.validate() == simdjson::SUCCESS;
+	    },
+	    [&](idx_t column, ondemand::field &field) {
+		    auto child = std::move(field).value();
+		    return Decode(node.children[column], child, row);
+	    });
+	if (end != JsonFieldsEnd::DONE) {
+		return false;
 	}
 	if (pending == JsonObjectError::NONE && options.error_missing_key) {
 		for (idx_t i = 0; i < node.children.size(); i++) {
@@ -816,18 +761,23 @@ bool JsonDirectDecoder::Map(idx_t id, ondemand::value &value, idx_t row) {
 		}
 		if (node.key == DConstants::INVALID_INDEX) {
 			std::string_view key = field.escaped_key();
-			if (!PlainString(key) && field.unescaped_key().get(key)) {
-				return false;
+			const bool plain = !JSON_ESCAPED_BYTES.In(key);
+			if (plain && node.fast == JsonDirectFast::STRING) {
+				MakeString(key.data(), key.size(), readable_end, state.keys[state.list_size]);
+			} else {
+				if (!plain && field.unescaped_key().get(key)) {
+					return false;
+				}
+				state.keys[state.list_size] =
+				    key.size() <= string_t::INLINE_LENGTH
+				        ? string_t(key.data(), UnsafeNumericCast<uint32_t>(key.size()))
+				        : StringVector::AddStringOrBlob(MapVector::GetKeys(*state.target), key.data(), key.size());
 			}
-			state.keys[state.list_size] =
-			    key.size() <= string_t::INLINE_LENGTH
-			        ? string_t(key.data(), UnsafeNumericCast<uint32_t>(key.size()))
-			        : StringVector::AddStringOrBlob(MapVector::GetKeys(*state.target), key.data(), key.size());
 		} else {
 			const auto token = TrimJSONToken(field.key_raw_json_token());
 			const bool going = keep_going;
 			keep_going = false;
-			const auto status = DecodeText(node.key, token, state.list_size);
+			const auto status = DecodeKey(node.key, field, token, state.list_size);
 			keep_going = going;
 			if (status == JsonDecodeStatus::SYNTAX) {
 				return false;
@@ -896,29 +846,44 @@ bool JsonDirectDecoder::Array(idx_t id, ondemand::value &value, idx_t row) {
 	if (value.get_array().get(array)) {
 		return false;
 	}
-	size_t elements;
-	if (array.count_elements().get(elements)) {
-		return false;
+	const bool going = keep_going;
+	const bool had_failed = failed;
+	keep_going = true;
+	idx_t elements = 0;
+	for (auto element_result : array) {
+		ondemand::value element;
+		if (std::move(element_result).get(element)) {
+			keep_going = going;
+			return false;
+		}
+		const bool decode = elements < node.size && failed == had_failed;
+		if (decode ? !Decode(node.child, element, row * node.size + elements)
+		           : element.validate() != simdjson::SUCCESS) {
+			keep_going = going;
+			return false;
+		}
+		elements++;
+	}
+	keep_going = going;
+	const bool child_failed = failed && !had_failed;
+	if (child_failed && (!going || elements != node.size)) {
+		failed = false;
+		first_error_row = 0;
+		string message = std::move(first_error);
+		first_error.clear();
+		if (elements == node.size) {
+			return Fail(std::move(message));
+		}
 	}
 	if (elements != node.size) {
 		state.validity->SetInvalid(row);
 		if (options.strict_cast) {
 			return Fail(StringUtil::Format("Expected array of size %u, but got '%s' with size %u", node.size,
-			                               ErrorValue(value), idx_t(elements)));
+			                               ErrorValue(value), elements));
 		}
 		return true;
 	}
 	state.validity->SetValid(row);
-	idx_t index = row * node.size;
-	for (auto element_result : array) {
-		ondemand::value element;
-		if (std::move(element_result).get(element)) {
-			return false;
-		}
-		if (!Decode(node.child, element, index++)) {
-			return false;
-		}
-	}
 	return true;
 }
 
@@ -1017,12 +982,7 @@ bool JsonDirectDecoder::GeometryValue(idx_t id, ondemand::value &value, idx_t ro
 		return true;
 	}
 	case JsonShape::OBJECT: {
-		std::string_view raw;
-		if (value.raw_json().get(raw)) {
-			return false;
-		}
-		JSONParseError error;
-		auto root = parser.Parse(raw.data(), raw.size(), error);
+		auto root = parser.ParseValue(value, value.raw_json_token().data(), document_end);
 		if (!root) {
 			return false;
 		}
@@ -1034,7 +994,7 @@ bool JsonDirectDecoder::GeometryValue(idx_t id, ondemand::value &value, idx_t ro
 			return true;
 		}
 		if (message.empty()) {
-			message = StringUtil::Format("Unable to cast '%s' to GEOMETRY", JSONCommon::ValToString(*root, 50));
+			message = CastStringExceptionText(JSONCommon::ValToString(*root, 50), "GEOMETRY");
 		}
 		state.validity->SetInvalid(row);
 		return options.strict_cast ? Fail(std::move(message)) : true;
@@ -1042,7 +1002,7 @@ bool JsonDirectDecoder::GeometryValue(idx_t id, ondemand::value &value, idx_t ro
 	default:
 		state.validity->SetInvalid(row);
 		if (options.strict_cast) {
-			return Fail(StringUtil::Format("Unable to cast '%s' to GEOMETRY", ErrorValue(value)));
+			return Fail(CastStringExceptionText(ErrorValue(value), "GEOMETRY"));
 		}
 		return !value.validate();
 	}
@@ -1083,18 +1043,30 @@ bool JsonDirectDecoder::Json(idx_t id, ondemand::value &value, idx_t row) {
 		state.validity->SetInvalid(row);
 		return true;
 	}
+	if (!ValueText(value, *state.target, reinterpret_cast<string_t *>(state.data)[row])) {
+		return false;
+	}
+	state.validity->SetValid(row);
+	return true;
+}
+
+bool JsonDirectDecoder::ValueText(ondemand::value &value, Vector &target, string_t &result) {
+	const auto flags = parser.Flags();
+	const bool visitable =
+	    !HasFlag(flags, JSONReadFlags::NUMBER_AS_RAW) && !HasFlag(flags, JSONReadFlags::ALLOW_INVALID_UNICODE);
+	const auto token = value.raw_json_token();
+	const char *start = token.data();
+	if (visitable && JSONWriteToVector(target, token.size(), writer, result,
+	                                   [&]() { return !WriteJSONValue(value, writer, start, document_end, true); })) {
+		return true;
+	}
 	std::string_view raw;
 	if (value.raw_json().get(raw)) {
 		return false;
 	}
 	JSONParseError error;
-	if (!parser.Write(raw.data(), raw.size(), writer, error)) {
-		return false;
-	}
-	const auto text = writer.View();
-	reinterpret_cast<string_t *>(state.data)[row] = StringVector::AddString(*state.target, text.data(), text.size());
-	state.validity->SetValid(row);
-	return true;
+	return JSONWriteToVector(target, raw.size(), writer, result,
+	                         [&]() { return parser.Write(raw.data(), raw.size(), writer, error); });
 }
 
 bool JsonDirectDecoder::Other(idx_t id, ondemand::value &value, idx_t row) {
@@ -1155,23 +1127,57 @@ bool JsonDirectDecoder::Value(JsonDirectKind kind, data_ptr_t data, ValidityMask
 	if (kind == JsonDirectKind::STRING) {
 		if (strict) {
 			validity.SetInvalid(row);
-			return Fail(StringUtil::Format("Unable to cast '%s' to %s", ErrorValue(value),
-			                               EnumUtil::ToString(column_type.id())));
+			return Fail(CastStringExceptionText(ErrorValue(value), column_type.ToString()));
 		}
 		return Skip(value, validity, row);
 	}
 	if (column_type.id() == LogicalTypeId::VARCHAR || column_type.id() == LogicalTypeId::BLOB) {
-		auto &result = reinterpret_cast<string_t *>(data)[row];
-		if (ABSL_PREDICT_TRUE(shape == JsonShape::STRING)) {
-			return StringText(value, vector, result);
-		}
-		return Text(value, shape, false, vector, result);
+		return Text(value, shape, false, vector, reinterpret_cast<string_t *>(data)[row]);
 	}
 	const bool decimal = column_type.id() == LogicalTypeId::DECIMAL;
 	JsonScalar scalar;
 	if (!Scalar(value, shape, decimal, scalar)) {
 		return false;
 	}
+	if (CastScalar(column_type, data, row, scalar)) {
+		return true;
+	}
+	validity.SetInvalid(row);
+	if (strict) {
+		return Fail(CastStringExceptionText(ErrorValue(value), column_type.ToString()));
+	}
+	return shape == JsonShape::OBJECT || shape == JsonShape::ARRAY ? !value.validate() : true;
+}
+
+template <class ERROR_TEXT>
+bool JsonDirectDecoder::StringValue(JsonDirectKind kind, data_ptr_t data, ValidityMask &validity, Vector &string_vector,
+                                    Vector &vector, std::string_view text, idx_t row, const ERROR_TEXT &error_text) {
+	auto &result = reinterpret_cast<string_t *>(data)[row];
+	if (kind == JsonDirectKind::STRING) {
+		result = StringVector::AddString(string_vector, text);
+		return true;
+	}
+	const auto &column_type = vector.GetType();
+	if (column_type.id() == LogicalTypeId::VARCHAR || column_type.id() == LogicalTypeId::BLOB) {
+		result = StringVector::AddStringOrBlob(vector, text.data(), text.size());
+		return true;
+	}
+	JsonScalar scalar;
+	scalar.kind = JsonScalar::Kind::TEXT;
+	scalar.text = text;
+	if (CastScalar(column_type, data, row, scalar)) {
+		return true;
+	}
+	validity.SetInvalid(row);
+	if (options.strict_cast) {
+		return Fail(CastStringExceptionText(error_text(), column_type.ToString()));
+	}
+	return true;
+}
+
+bool JsonDirectDecoder::CastScalar(const LogicalType &column_type, data_ptr_t data, idx_t row,
+                                   const JsonScalar &scalar) {
+	const bool strict = options.strict_cast;
 	bool cast;
 	switch (column_type.id()) {
 	case LogicalTypeId::BOOLEAN:
@@ -1237,16 +1243,7 @@ bool JsonDirectDecoder::Value(JsonDirectKind kind, data_ptr_t data, ValidityMask
 	default:
 		throw InternalException("JSON value decoder reached a type it does not decode: %s", column_type.ToString());
 	}
-	if (cast) {
-		return true;
-	}
-	validity.SetInvalid(row);
-	if (strict) {
-		return Fail(StringUtil::Format(decimal ? "Failed to cast value to decimal: %s"
-		                                       : "Failed to cast value to numerical: %s",
-		                               ErrorValue(value)));
-	}
-	return shape == JsonShape::OBJECT || shape == JsonShape::ARRAY ? !value.validate() : true;
+	return cast;
 }
 
 JsonDecodeStatus JsonDirectDecoder::IterateWrapped(idx_t id, ondemand::parser &document_parser,
@@ -1294,8 +1291,7 @@ JsonDecodeStatus JsonDirectDecoder::DecodeWrapped(idx_t id, ondemand::parser &do
 JsonDecodeStatus JsonDirectDecoder::DecodeDocument(idx_t id, ondemand::parser &document_parser,
                                                    optional_ptr<JSONParserBuffers> memory, const char *json, idx_t len,
                                                    idx_t readable, idx_t row) {
-	const idx_t start = JsonSkipSpace(json, len, 0);
-	if (start < len && (json[start] == '{' || json[start] == '[')) {
+	if (JsonContainerStart(json, len) < len) {
 		return DecodeContainer(id, document_parser, memory, json, len, readable, row);
 	}
 	return DecodeScalarDocument(id, document_parser, memory, json, len, row);
@@ -1304,29 +1300,30 @@ JsonDecodeStatus JsonDirectDecoder::DecodeDocument(idx_t id, ondemand::parser &d
 JsonDecodeStatus JsonDirectDecoder::DecodeScalarDocument(idx_t id, ondemand::parser &document_parser,
                                                          optional_ptr<JSONParserBuffers> memory, const char *json,
                                                          idx_t len, idx_t row) {
-	const idx_t wrapped = len + 2;
-	if (wrap.size() < wrapped + JSONTreeParser::PADDING) {
-		wrap.resize(wrapped + JSONTreeParser::PADDING);
-	}
-	wrap[0] = '[';
-	memcpy(wrap.data() + 1, json, len);
-	wrap[wrapped - 1] = ']';
-	memset(wrap.data() + wrapped, 0, JSONTreeParser::PADDING);
+	const idx_t wrapped = WrapScalarInto(wrap, json, len);
 	return DecodeWrapped(id, document_parser, memory, wrap.data(), wrapped, wrap.size(), row);
 }
 
-JsonDecodeStatus JsonDirectDecoder::DecodeText(idx_t id, std::string_view text, idx_t row) {
+JsonDecodeStatus JsonDirectDecoder::DecodeKey(idx_t id, ondemand::field &field, std::string_view token, idx_t row) {
+	const auto kind = nodes[id].kind;
+	if (kind == JsonDirectKind::VALUE || kind == JsonDirectKind::STRING) {
+		std::string_view key = field.escaped_key();
+		if (JSON_ESCAPED_BYTES.In(key) && field.unescaped_key().get(key)) {
+			return JsonDecodeStatus::SYNTAX;
+		}
+		auto &state = states[id];
+		state.validity->SetValid(row);
+		auto &strings = state.strings ? *state.strings : *state.target;
+		if (!StringValue(kind, state.data, *state.validity, strings, *state.target, key, row,
+		                 [&]() { return ErrorText(token); })) {
+			return Failure();
+		}
+		return JsonDecodeStatus::DECODED;
+	}
 	if (!key_parser) {
 		key_parser = make_uniq<ondemand::parser>();
 	}
-	const idx_t wrapped = text.size() + 2;
-	if (key_wrap.size() < wrapped + JSONTreeParser::PADDING) {
-		key_wrap.resize(wrapped + JSONTreeParser::PADDING);
-	}
-	key_wrap[0] = '[';
-	memcpy(key_wrap.data() + 1, text.data(), text.size());
-	key_wrap[wrapped - 1] = ']';
-	memset(key_wrap.data() + wrapped, 0, JSONTreeParser::PADDING);
+	const idx_t wrapped = WrapScalarInto(key_wrap, token.data(), token.size());
 	return DecodeWrapped(id, *key_parser, nullptr, key_wrap.data(), wrapped, key_wrap.size(), row);
 }
 
@@ -1383,7 +1380,7 @@ bool JsonDirectDecoder::FinishGeometry(idx_t id, idx_t count) {
 			error = error_data.RawMessage();
 		}
 		if (error.empty()) {
-			error = StringUtil::Format("Unable to cast '%s' to GEOMETRY", JsonStringText(strings[i]));
+			error = CastStringExceptionText(JsonStringText(strings[i]), "GEOMETRY");
 		}
 		state.validity->SetInvalid(i);
 		if (success && options.strict_cast) {
@@ -1411,10 +1408,18 @@ bool JsonDirectDecoder::FinishAlias(idx_t id, idx_t count) {
 	const bool storage = Finish(node.child, count);
 	success = JSONTransform::CastValues(*state.storage, target, count, options, storage) && success;
 	auto &string_validity = FlatVector::Validity(*state.strings);
-	for (idx_t i = 0; i < count; i++) {
-		if (string_validity.RowIsValid(i)) {
-			target.SetValue(i, from_strings.GetValue(i));
+	idx_t begin = 0;
+	while (begin < count) {
+		if (!string_validity.RowIsValid(begin)) {
+			begin++;
+			continue;
 		}
+		idx_t end = begin + 1;
+		while (end < count && string_validity.RowIsValid(end)) {
+			end++;
+		}
+		VectorOperations::Copy(from_strings, target, end, begin, begin);
+		begin = end;
 	}
 	return success;
 }

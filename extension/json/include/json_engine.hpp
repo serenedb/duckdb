@@ -179,8 +179,12 @@ private:
 	[[gnu::always_inline]] void RecordSpan(idx_t record, const char *&json, idx_t &len, idx_t &readable) const;
 	JsonRecordResult DirectRecord(const char *json, idx_t len, idx_t readable, idx_t row, JsonDirectPass pass,
 	                              const vector<Vector *> &vectors);
-	[[gnu::noinline]] JsonRecordResult CheckedFields(const char *json, idx_t len, idx_t readable, idx_t row,
-	                                                 JsonDirectPass pass, const vector<Vector *> &vectors);
+	JsonRecordResult ContainerValue(const char *json, idx_t len, idx_t readable, idx_t row, JsonDirectPass pass,
+	                                const vector<Vector *> &vectors);
+	[[gnu::noinline]] JsonRecordResult CheckedFields(simdjson::ondemand::document &document,
+	                                                 simdjson::ondemand::object &object, const char *json, idx_t len,
+	                                                 idx_t readable, idx_t row, JsonDirectPass pass,
+	                                                 const vector<Vector *> &vectors);
 	template <bool CHECKS>
 	[[gnu::always_inline]] JsonRecordResult
 	DirectFields(simdjson::ondemand::document &document, simdjson::ondemand::object &object, const char *json,
@@ -191,6 +195,10 @@ private:
 	                                 const vector<Vector *> &vectors);
 	JsonRecordResult DecodeStatus(JsonDecodeStatus status);
 	JsonRecordResult Redecode(std::string_view text, idx_t row, JsonDirectPass pass, const vector<Vector *> &vectors);
+	JsonRecordResult Rewrite(const char *json, idx_t len, idx_t row, JsonDirectPass pass,
+	                         const vector<Vector *> &vectors, JSONParseError &error, bool &parsed);
+	JsonRecordResult DecodeOwned(shared_ptr<RowBytes> bytes, idx_t content, idx_t row, JsonDirectPass pass,
+	                             const vector<Vector *> &vectors);
 	[[gnu::always_inline]] JsonRecordResult DecodeRecord(idx_t record, idx_t row, JsonDirectPass pass,
 	                                                     const vector<Vector *> &vectors);
 	[[gnu::noinline]] JsonRecordResult FailedRecord(idx_t record, idx_t row, JsonDirectPass pass,

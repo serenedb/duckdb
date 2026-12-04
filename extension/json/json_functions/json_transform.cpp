@@ -303,14 +303,31 @@ struct JSONTransformLocalState : public JSONFunctionLocalState {
 	JSONParserBuffers memory;
 	simdjson::ondemand::parser document_parser;
 	vector<char> documents;
-	vector<unsafe_unique_array<char>> rewrites;
+	vector<AllocatedData> rewrites;
 	JSONTransformOptions options {false, false, false, false};
 	unique_ptr<JsonDirectDecoder> decoder;
 };
 
-bool ContainerRoot(const char *data, idx_t size) {
-	const idx_t start = JsonSkipSpace(data, size, 0);
-	return start < size && (data[start] == '{' || data[start] == '[');
+bool InPlace(const string_t &input) {
+	const auto data = input.GetData();
+	const auto size = input.GetSize();
+	return JsonContainerStart(data, size) < size && JSONPaddingReadable(data, size);
+}
+
+void ValidateRowsFrom(JSONTreeParser &parser, const UnifiedVectorFormat &input_data, const string_t *inputs,
+                      idx_t first, idx_t count) {
+	for (idx_t j = first; j < count; j++) {
+		const auto idx = input_data.sel->get_index(j);
+		if (!input_data.validity.RowIsValid(idx)) {
+			continue;
+		}
+		JSONParseError error;
+		const auto data = inputs[idx].GetData();
+		const auto size = inputs[idx].GetSize();
+		if (!parser.Validate(data, size, size, error)) {
+			JSONCommon::ThrowParseError(data, size, error);
+		}
+	}
 }
 
 bool TransformDecoded(const UnifiedVectorFormat &input_data, const string_t *inputs, const idx_t count, Vector &result,
@@ -342,53 +359,39 @@ bool TransformDecoded(const UnifiedVectorFormat &input_data, const string_t *inp
 		const auto size = inputs[idx].GetSize();
 		decoder.current_row = i;
 		auto status = JsonDecodeStatus::SYNTAX;
-		if (size < 3 || memcmp(input, "\xEF\xBB\xBF", 3) != 0) {
-			if (ContainerRoot(input, size)) {
+		if (!StringUtil::StartsWithBOM(std::string_view(input, size))) {
+			if (InPlace(inputs[idx])) {
+				status = decoder.DecodeContainer(root, lstate.document_parser, &lstate.memory, input, size,
+				                                 size + padding, i);
+			} else if (JsonContainerStart(input, size) < size) {
 				memcpy(document_data, input, size);
 				status = decoder.DecodeContainer(root, lstate.document_parser, &lstate.memory, document_data, size,
 				                                 size + 2 + padding, i);
+				document_data += size + 2 + padding;
 			} else {
-				document_data[0] = '[';
-				memcpy(document_data + 1, input, size);
-				document_data[size + 1] = ']';
-				status = decoder.DecodeWrapped(root, lstate.document_parser, &lstate.memory, document_data, size + 2,
-				                               size + 2 + padding, i);
+				const idx_t wrapped = WrapJSONScalar(document_data, input, size);
+				status = decoder.DecodeWrapped(root, lstate.document_parser, &lstate.memory, document_data, wrapped,
+				                               wrapped + padding, i);
+				document_data += size + 2 + padding;
 			}
 		}
-		document_data += size + 2 + padding;
 		if (status == JsonDecodeStatus::SYNTAX) {
 			JSONParseError error;
-			if (!parser.Write(input, size, lstate.writer, error)) {
+			AllocatedData rewrite;
+			idx_t wrapped;
+			if (!JSONRewritePadded(parser, lstate.writer, input, size, true, rewrite, wrapped, error)) {
 				JSONCommon::ThrowParseError(input, size, error);
 			}
-			const auto text = lstate.writer.View();
-			const idx_t wrapped = text.size() + 2;
-			auto rewrite = make_unsafe_uniq_array_uninitialized<char>(wrapped + padding);
-			rewrite[0] = '[';
-			memcpy(rewrite.get() + 1, text.data(), text.size());
-			rewrite[wrapped - 1] = ']';
-			memset(rewrite.get() + wrapped, 0, padding);
 			decoder.Null(root, i);
-			status = decoder.DecodeWrapped(root, lstate.document_parser, &lstate.memory, rewrite.get(), wrapped,
-			                               wrapped + padding, i);
+			status = decoder.DecodeWrapped(root, lstate.document_parser, &lstate.memory, char_ptr_cast(rewrite.get()),
+			                               wrapped, wrapped + padding, i);
 			lstate.rewrites.push_back(std::move(rewrite));
 			if (status == JsonDecodeStatus::SYNTAX) {
 				throw InternalException("JSON that parses does not decode: %s", string(input, size));
 			}
 		}
 		if (status == JsonDecodeStatus::CONVERSION) {
-			for (idx_t j = i; j < count; j++) {
-				const auto later = input_data.sel->get_index(j);
-				if (!input_data.validity.RowIsValid(later)) {
-					continue;
-				}
-				JSONParseError error;
-				const auto data = inputs[later].GetData();
-				const auto later_size = inputs[later].GetSize();
-				if (!parser.Validate(data, later_size, later_size, error)) {
-					JSONCommon::ThrowParseError(data, later_size, error);
-				}
-			}
+			ValidateRowsFrom(parser, input_data, inputs, i, count);
 			options.object_index = i;
 			return false;
 		}
@@ -396,18 +399,7 @@ bool TransformDecoded(const UnifiedVectorFormat &input_data, const string_t *inp
 	bool success = decoder.Finish(root, count);
 	if (decoder.Failed()) {
 		const idx_t first = decoder.FirstErrorRow();
-		for (idx_t j = first; j < count; j++) {
-			const auto later = input_data.sel->get_index(j);
-			if (!input_data.validity.RowIsValid(later)) {
-				continue;
-			}
-			JSONParseError error;
-			const auto data = inputs[later].GetData();
-			const auto later_size = inputs[later].GetSize();
-			if (!parser.Validate(data, later_size, later_size, error)) {
-				JSONCommon::ThrowParseError(data, later_size, error);
-			}
-		}
+		ValidateRowsFrom(parser, input_data, inputs, first, count);
 		options.error_message = decoder.FirstError();
 		options.object_index = first;
 		success = false;
@@ -424,7 +416,8 @@ bool TransformDirect(const UnifiedVectorFormat &input_data, const string_t *inpu
 		plan.date_format_map = options.date_format_map;
 		lstate.root = PlanJsonNode(lstate.nodes, result.GetType(), nullptr, plan);
 		for (auto &node : lstate.nodes) {
-			if (node.kind == JsonDirectKind::VALUE && node.fast == JsonDirectFast::STRING) {
+			if ((node.kind == JsonDirectKind::VALUE || node.kind == JsonDirectKind::MAP) &&
+			    node.fast == JsonDirectFast::STRING) {
 				node.fast = JsonDirectFast::NONE;
 			}
 		}

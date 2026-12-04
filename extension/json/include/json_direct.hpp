@@ -257,17 +257,26 @@ public:
 	[[gnu::always_inline]] JsonDecodeStatus DecodeContainer(idx_t id, simdjson::ondemand::parser &document_parser,
 	                                                        optional_ptr<JSONParserBuffers> memory, const char *json,
 	                                                        idx_t len, idx_t readable, idx_t row) {
+		simdjson::ondemand::document document;
+		const auto code = document_parser.iterate(json, len, readable).get(document);
+		ThrowAllocation(code, memory);
+		if (code) {
+			return JsonDecodeStatus::SYNTAX;
+		}
+		return DecodeIterated(id, document, document_parser, memory, json, len, readable, row);
+	}
+	[[gnu::always_inline]] JsonDecodeStatus DecodeIterated(idx_t id, simdjson::ondemand::document &document,
+	                                                       simdjson::ondemand::parser &document_parser,
+	                                                       optional_ptr<JSONParserBuffers> memory, const char *json,
+	                                                       idx_t len, idx_t readable, idx_t row) {
 		const auto saved_end = document_end;
 		const auto saved_readable = readable_end;
 		document_end = json + len;
 		readable_end = json + readable;
 		bool retry = false;
 		auto status = JsonDecodeStatus::DECODED;
-		simdjson::ondemand::document document;
-		const auto code = document_parser.iterate(json, len, readable).get(document);
-		ThrowAllocation(code, memory);
 		simdjson::ondemand::value value;
-		if (code || document.get_value().get(value)) {
+		if (document.get_value().get(value)) {
 			status = JsonDecodeStatus::SYNTAX;
 		} else if (!Decode(id, value, row)) {
 			status = Failure();
@@ -291,6 +300,66 @@ public:
 	JsonDecodeStatus Failure();
 	[[gnu::noinline]] optional_ptr<const JsonKeyHint> UnescapedHint(const JsonKeyMap &keys,
 	                                                                simdjson::ondemand::field &field);
+	[[gnu::always_inline]] JsonKeyUse NoteKey(const JsonKeyHint &hint, uint8_t *found, std::string_view escaped,
+	                                          bool unknown_error, bool duplicate_error, JsonObjectError &pending,
+	                                          std::string_view &pending_key) {
+		const auto use = JsonKeyMap::Use(hint, found);
+		if (pending == JsonObjectError::NONE &&
+		    ((use == JsonKeyUse::UNKNOWN && unknown_error) || (use == JsonKeyUse::DUPLICATE && duplicate_error))) {
+			pending = use == JsonKeyUse::UNKNOWN ? JsonObjectError::UNKNOWN : JsonObjectError::DUPLICATE;
+			pending_key = &hint == &key_scratch ? std::string_view(hint.key) : escaped;
+		}
+		return use;
+	}
+	template <bool UNESCAPE, bool RETRY_ON_PENDING, class INTERCEPT, class SKIP, class TAKE>
+	[[gnu::always_inline]] JsonFieldsEnd
+	Fields(simdjson::ondemand::object &object, const JsonKeyMap &keys, vector<JsonKeyHint> &hints, uint8_t *found,
+	       bool unknown_error, bool duplicate_error, JsonObjectError &pending, std::string_view &pending_key,
+	       INTERCEPT &&intercept, SKIP &&skip, TAKE &&take) {
+		idx_t position = 0;
+		for (auto field_result : object) {
+			simdjson::ondemand::field field;
+			if (std::move(field_result).get(field)) {
+				return JsonFieldsEnd::SYNTAX;
+			}
+			const auto escaped = field.escaped_key();
+			switch (intercept(field, escaped)) {
+			case JsonFieldIntercept::NEXT:
+				continue;
+			case JsonFieldIntercept::STOP:
+				return JsonFieldsEnd::STOPPED;
+			default:
+				break;
+			}
+			auto hint = keys.Match(hints, position++, escaped);
+			if (ABSL_PREDICT_FALSE(!hint)) {
+				if constexpr (!UNESCAPE) {
+					return JsonFieldsEnd::RETRY;
+				} else {
+					hint = UnescapedHint(keys, field);
+					if (!hint) {
+						return JsonFieldsEnd::SYNTAX;
+					}
+				}
+			}
+			if (NoteKey(*hint, found, escaped, unknown_error, duplicate_error, pending, pending_key) !=
+			    JsonKeyUse::TAKE) {
+				if constexpr (RETRY_ON_PENDING) {
+					if (pending != JsonObjectError::NONE) {
+						return JsonFieldsEnd::RETRY;
+					}
+				}
+				if (!skip(field)) {
+					return JsonFieldsEnd::STOPPED;
+				}
+				continue;
+			}
+			if (!take(hint->column, field)) {
+				return JsonFieldsEnd::STOPPED;
+			}
+		}
+		return JsonFieldsEnd::DONE;
+	}
 	void Null(idx_t id, idx_t row);
 	bool Finish(idx_t id, idx_t count);
 	Vector &Target(idx_t id) {
@@ -370,6 +439,7 @@ private:
 	bool GeometryValue(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	bool Alias(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	bool Json(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool ValueText(simdjson::ondemand::value &value, Vector &target, string_t &result);
 	[[gnu::always_inline]] bool Leaf(idx_t id, simdjson::ondemand::value &value, idx_t row) {
 		auto &node = nodes[id];
 		auto &state = states[id];
@@ -382,6 +452,10 @@ private:
 	}
 	bool Value(JsonDirectKind kind, data_ptr_t data, ValidityMask &validity, Vector &strings, Vector &vector,
 	           simdjson::ondemand::value &value, idx_t row);
+	template <class ERROR_TEXT>
+	bool StringValue(JsonDirectKind kind, data_ptr_t data, ValidityMask &validity, Vector &strings, Vector &vector,
+	                 std::string_view text, idx_t row, const ERROR_TEXT &error_text);
+	bool CastScalar(const LogicalType &column_type, data_ptr_t data, idx_t row, const JsonScalar &scalar);
 	bool Scalar(simdjson::ondemand::value &value, JsonShape shape, bool raw_numbers, JsonScalar &scalar);
 	bool Text(simdjson::ondemand::value &value, JsonShape shape, bool raw_numbers, Vector &target, string_t &result);
 	[[gnu::always_inline]] static bool StringText(simdjson::ondemand::value &value, Vector &target, string_t &result) {
@@ -394,7 +468,7 @@ private:
 	}
 	bool Skip(simdjson::ondemand::value &value, ValidityMask &validity, idx_t row);
 	bool Special(simdjson::ondemand::value &value);
-	JsonDecodeStatus DecodeText(idx_t id, std::string_view text, idx_t row);
+	JsonDecodeStatus DecodeKey(idx_t id, simdjson::ondemand::field &field, std::string_view token, idx_t row);
 	JsonDecodeStatus IterateWrapped(idx_t id, simdjson::ondemand::parser &document_parser,
 	                                optional_ptr<JSONParserBuffers> memory, const char *json, idx_t len, idx_t readable,
 	                                idx_t row);
