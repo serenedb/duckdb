@@ -31,6 +31,8 @@ struct UnicodeSpace {
 	idx_t bytes;
 };
 
+enum class QueryCompleteness : uint8_t { COMPLETE, INCOMPLETE, INSIDE_QUOTE_OR_COMMENT };
+
 //! The parser is responsible for parsing the query and converting it into a set
 //! of parsed statements. The parsed statements can then be converted into a
 //! plan and executed.
@@ -73,6 +75,7 @@ public:
 	//! prefix the grammar can extend are incomplete. Input the grammar rejects mid-way counts as
 	//! complete, so the error surfaces on execution.
 	DUCKDB_API bool IsQueryComplete(const string &query);
+	DUCKDB_API QueryCompleteness GetQueryCompleteness(const string &query);
 
 	//! Tokenize a query, returning the raw tokens together with their locations
 	static vector<SimplifiedToken> Tokenize(const string &query);
