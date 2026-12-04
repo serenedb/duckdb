@@ -159,7 +159,8 @@ static vector<int> GetProcessCPUMask() {
 
 // Returns the available CPU ids when the pool should pin its threads, or an empty vector to skip pinning.
 // Thread count means the number of threads that the pool should contain.
-static vector<int> GetAvailableCPUsForPinning(ThreadPinMode pin_thread_mode, idx_t thread_count) {
+static vector<int> GetAvailableCPUsForPinning(ThreadPinMode pin_thread_mode, idx_t thread_count,
+                                              idx_t external_threads) {
 	if (pin_thread_mode == ThreadPinMode::OFF) {
 		return {};
 	}
@@ -176,7 +177,7 @@ static vector<int> GetAvailableCPUsForPinning(ThreadPinMode pin_thread_mode, idx
 	}
 
 	// Under AUTO mode, only pin when thread count from user setting exceeds the threshold.
-	if (thread_count >= THREAD_PIN_THRESHOLD) {
+	if (thread_count + external_threads >= THREAD_PIN_THRESHOLD) {
 		return available_cpus;
 	}
 
@@ -274,7 +275,7 @@ void TaskSchedulerPool::RelaunchThreads(TaskScheduler &scheduler, bool destroy) 
 
 	// Resolve thread pinning once: it applies both to the kept caller (re-pinned to its new index below) and to the
 	// threads spawned afterwards.
-	const auto available_cpus = GetAvailableCPUsForPinning(pin_thread_mode, new_thread_count);
+	const auto available_cpus = GetAvailableCPUsForPinning(pin_thread_mode, new_thread_count, external_threads);
 	const auto process_cpus = available_cpus.empty() ? GetProcessCPUMask() : vector<int>();
 
 	// Stop every worker except the calling thread, detecting it in the same pass. A SET threads runs on the session's
