@@ -12,6 +12,7 @@
 #include "duckdb/common/text_form.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
+#include "fmt/format.h"
 
 #include <bit>
 #include <cstring>
@@ -20,6 +21,18 @@
 #if defined(__x86_64__)
 #include <immintrin.h>
 #define DUCKDB_IFMA_TARGET __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq,avx512ifma")))
+#define DUCKDB_AVX512_FEATURES                                                                                         \
+	"avx512f,avx512bw,avx512dq,avx512vl,avx512vbmi2,avx512vpopcntdq,vpclmulqdq,pclmul,bmi,bmi2,lzcnt,popcnt"
+#define DUCKDB_AVX512_TARGET      __attribute__((target(DUCKDB_AVX512_FEATURES)))
+#define DUCKDB_PRAGMA(...)        _Pragma(#__VA_ARGS__)
+#define DUCKDB_EXPAND_PRAGMA(...) DUCKDB_PRAGMA(__VA_ARGS__)
+#if defined(__clang__)
+#define DUCKDB_AVX512_REGION_BEGIN DUCKDB_EXPAND_PRAGMA(clang attribute push(DUCKDB_AVX512_TARGET, apply_to = function))
+#define DUCKDB_AVX512_REGION_END   _Pragma("clang attribute pop")
+#else
+#define DUCKDB_AVX512_REGION_BEGIN _Pragma("GCC push_options") DUCKDB_EXPAND_PRAGMA(GCC target(DUCKDB_AVX512_FEATURES))
+#define DUCKDB_AVX512_REGION_END   _Pragma("GCC pop_options")
+#endif
 #endif
 
 #if defined(__clang__) && defined(__AVX2__)
@@ -482,11 +495,6 @@ struct NumberText {
 	                                       100000000000000000ULL,
 	                                       1000000000000000000ULL,
 	                                       10000000000000000000ULL};
-	static constexpr char TWO_DIGITS[] =
-	    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
-	    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
-	    "8081828384858687888990919293949596979899";
-
 	using Text16 = number_text_digits::Text16;
 	using Postgres = TextForm::Postgres;
 	using DuckDB = TextForm::DuckDB;
@@ -515,12 +523,12 @@ struct NumberText {
 			char *pos = end;
 			while (value >= 100) {
 				pos -= 2;
-				memcpy(pos, TWO_DIGITS + (value % 100) * 2, 2);
+				memcpy(pos, fmt::detail::digits2(value % 100), 2);
 				value /= 100;
 			}
 			if (value >= 10) {
 				pos -= 2;
-				memcpy(pos, TWO_DIGITS + value * 2, 2);
+				memcpy(pos, fmt::detail::digits2(value), 2);
 			} else {
 				*--pos = static_cast<char>('0' + value);
 			}

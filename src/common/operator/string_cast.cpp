@@ -64,9 +64,9 @@ duckdb::string_t StringCast::Operation(hugeint_t input, StringHeap &heap) {
 
 template <class T>
 static string_t FormatFloatingPoint(T input, StringHeap &heap) {
-	char buffer[NumberText::SLACK];
-	const auto end = NumberText::WriteFloat<NumberText::DuckDB>(input, buffer);
-	return heap.AddString(buffer, NumericCast<idx_t>(end - buffer));
+	return StringVector::WriteToHeap(heap.GetAllocator(), NumberText::SLACK, [&](char *buffer) {
+		return NumericCast<idx_t>(NumberText::WriteFloat<NumberText::DuckDB>(input, buffer) - buffer);
+	});
 }
 
 template <>

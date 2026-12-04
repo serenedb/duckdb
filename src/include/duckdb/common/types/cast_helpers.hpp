@@ -57,16 +57,19 @@ public:
 
 	template <class T>
 	static string_t FormatSigned(T value, StringHeap &heap) {
-		char buffer[NumberText::SLACK];
-		char *end;
-		if constexpr (std::is_same<T, hugeint_t>::value) {
-			end = NumberText::WriteSigned(value, buffer);
-		} else if constexpr (std::is_signed<T>::value) {
-			end = NumberText::WriteSigned(static_cast<int64_t>(value), buffer);
-		} else {
-			end = NumberText::WriteUnsigned(static_cast<uint64_t>(value), buffer);
-		}
-		return heap.AddString(buffer, NumericCast<idx_t>(end - buffer));
+		return StringVector::WriteToHeap(heap.GetAllocator(), NumberText::SLACK, [&](char *buffer) {
+			char *end;
+			if constexpr (std::is_same<T, hugeint_t>::value) {
+				end = NumberText::WriteSigned(value, buffer);
+			} else if constexpr (std::is_same<T, uhugeint_t>::value) {
+				end = NumberText::WriteUnsigned(value, buffer);
+			} else if constexpr (std::is_signed<T>::value) {
+				end = NumberText::WriteSigned(static_cast<int64_t>(value), buffer);
+			} else {
+				end = NumberText::WriteUnsigned(static_cast<uint64_t>(value), buffer);
+			}
+			return NumericCast<idx_t>(end - buffer);
+		});
 	}
 
 	template <class T>
