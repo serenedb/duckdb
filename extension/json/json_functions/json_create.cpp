@@ -611,7 +611,7 @@ static JSONTexts EncodeDates(JSONEncodeContext &ctx, Vector &value_v, idx_t coun
 	if (!options.date_format) {
 		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
-	return EncodeFormatted(ctx, value_v, count, text_arena, true, [&](Vector &string_vector) {
+	return EncodeFormatted(ctx, count, text_arena, [&](Vector &string_vector) {
 		options.date_format.get_mutable()->ConvertDateVector(value_v, string_vector);
 	});
 }
@@ -636,7 +636,7 @@ static JSONTexts EncodeTimestampsNS(JSONEncodeContext &ctx, Vector &value_v, idx
 	if (!options.timestamp_format) {
 		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	}
-	return EncodeFormatted(ctx, value_v, count, text_arena, true, [&](Vector &string_vector) {
+	return EncodeFormatted(ctx, count, text_arena, [&](Vector &string_vector) {
 		options.timestamp_format.get_mutable()->ConvertTimestampNSVector(value_v, string_vector);
 	});
 }

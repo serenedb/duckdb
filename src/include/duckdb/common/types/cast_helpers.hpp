@@ -32,7 +32,10 @@ public:
 
 public:
 	template <class T>
-	static int UnsignedLength(T value);
+	static int UnsignedLength(T value) {
+		static_assert(std::is_integral<T>::value && sizeof(T) <= sizeof(uint64_t), "UnsignedLength takes 64 bits");
+		return static_cast<int>(NumberText::Digits(static_cast<uint64_t>(value)));
+	}
 
 	template <class SIGNED, class UNSIGNED>
 	static int SignedLength(SIGNED value) {
@@ -44,33 +47,11 @@ public:
 	// Formats value in reverse and returns a pointer to the beginning.
 	template <class T>
 	static char *FormatUnsigned(T value, char *ptr) {
-		if constexpr (std::is_same<T, uint64_t>::value) {
-			while (value >= 100000000ULL) {
-				auto chunk = static_cast<uint32_t>(value % 100000000ULL);
-				value /= 100000000ULL;
-				for (idx_t i = 0; i < 4; i++) {
-					ptr -= 2;
-					memcpy(ptr, fmt::detail::digits2(chunk % 100), 2);
-					chunk /= 100;
-				}
-			}
-			return FormatUnsigned<uint32_t>(static_cast<uint32_t>(value), ptr);
-		}
-		while (value >= 100) {
-			// Integer division is slow so do it for a group of two digits instead
-			// of for every digit. The idea comes from the talk by Alexandrescu
-			// "Three Optimization Tips for C++".
-			auto rem = NumericCast<size_t>(value % 100);
-			value /= 100;
-			ptr -= 2;
-			memcpy(ptr, fmt::detail::digits2(rem), 2);
-		}
-		if (value < 10) {
-			*--ptr = NumericCast<char>('0' + value);
-			return ptr;
-		}
-		ptr -= 2;
-		memcpy(ptr, fmt::detail::digits2(NumericCast<size_t>(value)), 2);
+		static_assert(std::is_integral<T>::value && sizeof(T) <= sizeof(uint64_t), "FormatUnsigned takes 64 bits");
+		const auto magnitude = static_cast<uint64_t>(value);
+		const auto digits = NumberText::Digits(magnitude);
+		ptr -= digits;
+		NumberText::Portable::WriteUnsignedExact(magnitude, digits, ptr);
 		return ptr;
 	}
 
@@ -93,15 +74,6 @@ public:
 		return std::to_string(value);
 	}
 };
-
-template <>
-int NumericHelper::UnsignedLength(uint8_t value);
-template <>
-int NumericHelper::UnsignedLength(uint16_t value);
-template <>
-int NumericHelper::UnsignedLength(uint32_t value);
-template <>
-int NumericHelper::UnsignedLength(uint64_t value);
 
 template <>
 std::string NumericHelper::ToString(hugeint_t value);
@@ -161,10 +133,6 @@ struct DateToStringCast {
 		return length;
 	}
 
-	static idx_t Length(int32_t date[], idx_t &year_length, bool &add_bc) {
-		return YearLength(date[0], year_length, add_bc);
-	}
-
 	static void FormatComponent(char *&ptr, int32_t number) {
 		ptr[0] = '-';
 		memcpy(ptr + 1, fmt::detail::digits2(UnsafeNumericCast<size_t>(number)), 2);
@@ -189,12 +157,9 @@ struct DateToStringCast {
 		}
 	}
 
-	static void Format(char *data, int32_t date[], idx_t year_length, bool add_bc) {
-		Format(data, date[0], date[1], date[2], year_length, add_bc);
-	}
-
 	static constexpr idx_t MAX_LENGTH = 19;
 	DUCKDB_API static idx_t Write(date_t date, char *data);
+	DUCKDB_API static idx_t WriteFields(int32_t year, int32_t month, int32_t day, char *data);
 };
 
 struct TimeToStringCast {
@@ -277,6 +242,11 @@ struct TimeToStringCast {
 	static constexpr idx_t MAX_LENGTH = 15 + 6;
 	DUCKDB_API static idx_t Write(dtime_t time, char *data);
 	DUCKDB_API static idx_t Write(dtime_ns_t time, char *data);
+};
+
+struct TimeTzToStringCast {
+	static constexpr idx_t MAX_LENGTH = TimeToStringCast::MAX_LENGTH + 9;
+	DUCKDB_API static idx_t Write(dtime_tz_t value, char *data);
 };
 
 struct TimestampToStringCast {
