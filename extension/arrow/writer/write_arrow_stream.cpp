@@ -5,11 +5,11 @@
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "file_scanner/arrow_file_scan.hpp"
 
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
 #include "table_function/read_arrow.hpp"
-#include "utf8proc_wrapper.hpp"
 #include "writer/arrow_stream_writer.hpp"
 
 namespace duckdb {
@@ -41,32 +41,6 @@ struct ArrowWriteGlobalState final : public CopyFileGlobalState {
 	unique_ptr<ColumnDataCollection> combine_buffer;
 };
 
-// Reads the entries of a STRUCT option value as key/value pairs, blobs as raw bytes
-vector<pair<string, string>> ReadMetadataPairs(const Value &kv_struct, const string &what) {
-	auto &kv_struct_type = kv_struct.type();
-	if (kv_struct.IsNull() || kv_struct_type.id() != LogicalTypeId::STRUCT) {
-		throw BinderException("Expected %s to be a STRUCT", what);
-	}
-	vector<pair<string, string>> result;
-	auto &values = StructValue::GetChildren(kv_struct);
-	for (idx_t i = 0; i < values.size(); i++) {
-		const auto &value = values[i];
-		const auto &key = StructType::GetChildName(kv_struct_type, i).GetIdentifierName();
-		if (value.IsNull()) {
-			throw BinderException("Metadata value for key \"%s\" must not be NULL", key);
-		}
-		auto bytes = value.type().id() == LogicalTypeId::BLOB ? StringValue::Get(value) : value.ToString();
-		if (!Utf8Proc::IsValid(bytes.data(), bytes.size())) {
-			throw BinderException("Metadata value for key \"%s\" is not valid UTF-8", key);
-		}
-		if (bytes.find('\0') != string::npos) {
-			throw BinderException("Metadata value for key \"%s\" must not contain NUL bytes", key);
-		}
-		result.emplace_back(key, std::move(bytes));
-	}
-	return result;
-}
-
 // Reads a STRUCT of column name to STRUCT of key/value pairs
 vector<ArrowFieldMetadata> ReadFieldMetadata(const Value &columns, const vector<Identifier> &names) {
 	if (columns.IsNull() || columns.type().id() != LogicalTypeId::STRUCT) {
@@ -76,15 +50,12 @@ vector<ArrowFieldMetadata> ReadFieldMetadata(const Value &columns, const vector<
 	auto &values = StructValue::GetChildren(columns);
 	for (idx_t i = 0; i < values.size(); i++) {
 		const auto &column = StructType::GetChildName(columns.type(), i).GetIdentifierName();
-		idx_t column_index = 0;
-		while (column_index < names.size() && names[column_index] != column) {
-			column_index++;
-		}
-		if (column_index == names.size()) {
+		const auto column_index = FindCopyColumn(names, column);
+		if (!column_index.IsValid()) {
 			throw BinderException("Column \"%s\" in field_metadata is not among the written columns", column);
 		}
 		auto what = StringUtil::Format("field_metadata entry for column \"%s\"", column);
-		result.push_back({column_index, ReadMetadataPairs(values[i], what)});
+		result.push_back({column_index.GetIndex(), CopyOptionKeyValues(values[i], what, true)});
 	}
 	return result;
 }
@@ -97,28 +68,22 @@ unique_ptr<FunctionData> ArrowWriteBind(ClientContext &context, CopyFunctionBind
 	bind_data->schema = CreateArrowIpcSchema(sql_types, names, bind_data->options);
 	// Arrow recommends .arrow for the file format and .arrows for the stream
 	bind_data->file_format = !StringUtil::CIEquals(input.info.format, "arrows");
+	bind_data->compression = ArrowIpcCompressionOptions::Parse(input.info.options);
 
 	for (auto &option : input.info.options) {
 		const auto loption = StringUtil::Lower(option.first.GetIdentifierName());
 		if (loption == "size_metadata") {
-			if (option.second.size() > 1) {
-				throw BinderException("SIZE_METADATA accepts at most one argument");
-			}
-			bind_data->size_metadata =
-			    option.second.empty() || BooleanValue::Get(option.second[0].DefaultCastAs(LogicalType::BOOLEAN));
+			bind_data->size_metadata = CopyOptionBool(option.second, option.first);
 			continue;
 		}
 		if (option.second.size() != 1) {
 			throw BinderException("%s requires exactly one argument", StringUtil::Upper(loption));
 		}
 
-		if (bind_data->compression.TrySetOption(loption, option.second[0])) {
-			continue;
-		}
 		if (loption == "chunk_size") {
 			bind_data->row_group_size = option.second[0].GetValue<uint64_t>();
 		} else if (loption == "kv_metadata") {
-			bind_data->kv_metadata = ReadMetadataPairs(option.second[0], "kv_metadata argument");
+			bind_data->kv_metadata = CopyOptionKeyValues(option.second[0], "kv_metadata argument", true);
 		} else if (loption == "field_metadata") {
 			bind_data->field_metadata = ReadFieldMetadata(option.second[0], names);
 		} else if (loption == "type_metadata_namespace") {
@@ -138,7 +103,6 @@ unique_ptr<FunctionData> ArrowWriteBind(ClientContext &context, CopyFunctionBind
 			}
 		}
 	}
-	bind_data->compression.Validate();
 	if (!bind_data->type_metadata_namespace.empty()) {
 		const auto &type_metadata_namespace = bind_data->type_metadata_namespace;
 		for (const auto &field : bind_data->field_metadata) {

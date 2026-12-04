@@ -89,7 +89,9 @@ void ArrowSchemaSetName(ArrowSchema &owned, string name) {
 void ArrowSchemaCopy(const ArrowSchema &source, ArrowSchema &out) {
 	string metadata;
 	if (source.metadata) {
-		metadata = ArrowMetadataEncode(ArrowMetadataRead(source.metadata));
+		const auto end = ArrowMetadataWalk(
+		    source.metadata, [](idx_t) {}, [](std::string_view, std::string_view) {});
+		metadata.assign(source.metadata, NumericCast<idx_t>(end - source.metadata));
 	}
 	ArrowSchemaInitOwned(out, source.format ? source.format : "", source.name ? source.name : "",
 	                     NumericCast<idx_t>(source.n_children), source.flags, std::move(metadata));
@@ -111,46 +113,10 @@ ArrowMetadataPairs ArrowMetadataRead(const char *metadata) {
 	if (!metadata) {
 		return pairs;
 	}
-	const auto read_int = [&]() {
-		int32_t value;
-		memcpy(&value, metadata, sizeof(value));
-		metadata += sizeof(value);
-		if (value < 0) {
-			throw InvalidInputException("Arrow metadata has a negative length");
-		}
-		return static_cast<idx_t>(value);
-	};
-	const auto count = read_int();
-	pairs.reserve(count);
-	for (idx_t i = 0; i < count; i++) {
-		const auto key_size = read_int();
-		string key(metadata, key_size);
-		metadata += key_size;
-		const auto value_size = read_int();
-		string value(metadata, value_size);
-		metadata += value_size;
-		pairs.emplace_back(std::move(key), std::move(value));
-	}
+	ArrowMetadataWalk(
+	    metadata, [&](idx_t count) { pairs.reserve(count); },
+	    [&](std::string_view key, std::string_view value) { pairs.emplace_back(key, value); });
 	return pairs;
-}
-
-string ArrowMetadataEncode(const ArrowMetadataPairs &pairs) {
-	if (pairs.empty()) {
-		return string();
-	}
-	string result;
-	const auto append_int = [&](idx_t value) {
-		const auto encoded = NumericCast<int32_t>(value);
-		result.append(reinterpret_cast<const char *>(&encoded), sizeof(encoded));
-	};
-	append_int(pairs.size());
-	for (auto &entry : pairs) {
-		append_int(entry.first.size());
-		result += entry.first;
-		append_int(entry.second.size());
-		result += entry.second;
-	}
-	return result;
 }
 
 } // namespace duckdb

@@ -303,12 +303,10 @@ private:
 	void PreAlign(idx_t size, idx_t alignment) {
 		const idx_t padding = (alignment - ((used + size) % alignment)) % alignment;
 		Prepend(nullptr, padding);
-		max_alignment = MaxValue(max_alignment, alignment);
 	}
 
 	vector<data_t> buffer;
 	idx_t used = 0;
-	idx_t max_alignment = 1;
 	vector<Field> fields;
 	Ref table_start = 0;
 };

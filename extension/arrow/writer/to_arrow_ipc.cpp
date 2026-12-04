@@ -58,13 +58,19 @@ unique_ptr<GlobalTableFunctionState> ToArrowIPCFunction::InitGlobal(ClientContex
 unique_ptr<FunctionData> ToArrowIPCFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
                                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<ToArrowIpcFunctionData>();
+	optional_ptr<const Value> compression;
+	optional_ptr<const Value> level;
 	for (auto &kv : input.named_parameters) {
 		if (kv.second.IsNull()) {
 			throw BinderException("Cannot use NULL as function argument");
 		}
-		result->compression.TrySetOption(kv.first.GetIdentifierName(), kv.second);
+		if (kv.first == "compression") {
+			compression = &kv.second;
+		} else if (kv.first == "compression_level") {
+			level = &kv.second;
+		}
 	}
-	result->compression.Validate();
+	result->compression = ArrowIpcCompressionOptions::Parse(compression, level);
 
 	return_types.emplace_back(LogicalType::BLOB);
 	names.emplace_back("ipc");

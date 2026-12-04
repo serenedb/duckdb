@@ -52,14 +52,12 @@ ArrowSchemaWrapper CreateArrowIpcSchema(const vector<LogicalType> &types, const 
 
 ColumnDataCollectionSerializer::ColumnDataCollectionSerializer(ClientProperties options, Allocator &allocator,
                                                                ArrowIpcCompressionOptions compression,
-                                                               bool track_body_size, bool contiguous_body)
-    : options(std::move(options)), allocator(allocator), compression(compression), track_body_size(track_body_size),
-      contiguous_body(contiguous_body) {
+                                                               bool track_body_size)
+    : options(std::move(options)), allocator(allocator), compression(compression), track_body_size(track_body_size) {
 }
 
 void ColumnDataCollectionSerializer::Init(const ArrowSchema *schema, const vector<LogicalType> &logical_types) {
 	header = ArrowIpcBytes();
-	body = ArrowIpcBytes();
 	encoder = make_uniq<ArrowIpcEncoder>(*schema);
 	compressor.reset();
 	if (compression.type != ArrowIpcCodec::NONE) {
@@ -78,8 +76,7 @@ void ColumnDataCollectionSerializer::SetHeader(const string &message) {
 }
 
 void ColumnDataCollectionSerializer::SerializeSchema(const ArrowSchema *schema, idx_t reserved_size) {
-	body = ArrowIpcBytes();
-	body_length = 0;
+	ClearBody();
 	auto message = ArrowIpcEncoder::EncodeSchema(*schema, compression.type != ArrowIpcCodec::NONE);
 	if (reserved_size) {
 		if (reserved_size < message.size()) {
@@ -94,17 +91,13 @@ void ColumnDataCollectionSerializer::SerializeSchema(const ArrowSchema *schema, 
 }
 
 void ColumnDataCollectionSerializer::SerializeFooter(ArrowSchemaWrapper schema, const vector<ArrowIpcBlock> &blocks) {
-	body = ArrowIpcBytes();
-	body_length = 0;
+	ClearBody();
 	SetHeader(ArrowIpcEncoder::EncodeFooter(*schema.get(), blocks, compression.type != ArrowIpcCodec::NONE));
 }
 
 idx_t ColumnDataCollectionSerializer::Serialize(ArrowAppender &appender) {
-	array.reset();
-	auto finalized = appender.Finalize();
-	array.arrow_array = finalized;
-	body = ArrowIpcBytes();
-	body_pieces.clear();
+	ClearBody();
+	array.arrow_array = appender.Finalize();
 
 	encoder->Collect(array.arrow_array, collected);
 	if (track_body_size) {
@@ -114,7 +107,6 @@ idx_t ColumnDataCollectionSerializer::Serialize(ArrowAppender &appender) {
 	const auto count = collected.buffers.size();
 	vector<ArrowIpcBufferSpan> spans(count);
 	body_pieces.reserve(count);
-	body_length = 0;
 	const auto add_piece = [&](idx_t i, const_data_ptr_t data, idx_t size) {
 		const auto padded = AlignValue<idx_t>(size);
 		spans[i] = {NumericCast<int64_t>(body_length), NumericCast<int64_t>(size)};
@@ -140,23 +132,14 @@ idx_t ColumnDataCollectionSerializer::Serialize(ArrowAppender &appender) {
 		}
 	}
 	SetHeader(ArrowIpcEncoder::EncodeBatch(collected, spans, compression.type, NumericCast<int64_t>(body_length)));
-
-	if (contiguous_body) {
-		body.size = body_length;
-		body.data = allocator.Allocate(MaxValue<idx_t>(body_length, 1));
-		auto target = body.data.get();
-		for (const auto &piece : body_pieces) {
-			if (piece.size > 0) {
-				memcpy(target, piece.data, piece.size);
-			}
-			memset(target + piece.size, 0, piece.padded_size - piece.size);
-			target += piece.padded_size;
-		}
-		body_pieces.clear();
-		compressed.clear();
-		array.reset();
-	}
 	return 1;
+}
+
+void ColumnDataCollectionSerializer::ClearBody() {
+	body_pieces.clear();
+	compressed.clear();
+	array.reset();
+	body_length = 0;
 }
 
 idx_t ColumnDataCollectionSerializer::Serialize(const ColumnDataCollection &buffer) {
@@ -238,22 +221,21 @@ ArrowIpcBytes ColumnDataCollectionSerializer::GetHeader() {
 	return result;
 }
 
-ArrowIpcBytes ColumnDataCollectionSerializer::GetBody() {
-	auto result = std::move(body);
-	body = ArrowIpcBytes();
-	return result;
-}
-
 ArrowIpcBytes ColumnDataCollectionSerializer::GetMessage() {
 	ArrowIpcBytes message;
-	message.size = header.size + body.size;
+	message.size = header.size + body_length;
 	message.data = allocator.Allocate(MaxValue<idx_t>(message.size, 1));
 	memcpy(message.data.get(), header.data.get(), header.size);
-	if (body.size > 0) {
-		memcpy(message.data.get() + header.size, body.data.get(), body.size);
+	auto target = message.data.get() + header.size;
+	for (const auto &piece : body_pieces) {
+		if (piece.size > 0) {
+			memcpy(target, piece.data, piece.size);
+		}
+		memset(target + piece.size, 0, piece.padded_size - piece.size);
+		target += piece.padded_size;
 	}
 	header = ArrowIpcBytes();
-	body = ArrowIpcBytes();
+	ClearBody();
 	return message;
 }
 

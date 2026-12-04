@@ -326,6 +326,18 @@ void ArrowFile::InitializeScanData(ArrowFileLocalState &lstate, shared_ptr<Arrow
 	lstate.init_input->multi_file_input = lstate.file_input;
 }
 
+void ArrowFile::ProjectColumns(const ArrowFileLocalState &lstate, IPCFileStreamReader &reader) {
+	vector<idx_t> projection;
+	for (const auto column_id : lstate.init_input->column_ids) {
+		if (!IsVirtualColumn(column_id)) {
+			projection.push_back(column_id);
+		}
+	}
+	if (!projection.empty()) {
+		reader.SetColumnProjection(projection);
+	}
+}
+
 void ArrowFile::OpenBlockReader(ArrowFileLocalState &lstate, bool read_columns) {
 	lstate.table_function_input.reset();
 	lstate.local_arrow_local_state.reset();
@@ -335,15 +347,7 @@ void ArrowFile::OpenBlockReader(ArrowFileLocalState &lstate, bool read_columns) 
 	LoadIndex(*lstate.block_reader);
 	InitializeScanData(lstate, make_shared_ptr<BlockScanFactory>(*this, lstate));
 	if (read_columns) {
-		vector<idx_t> projection;
-		for (const auto column_id : lstate.init_input->column_ids) {
-			if (!IsVirtualColumn(column_id)) {
-				projection.push_back(column_id);
-			}
-		}
-		if (!projection.empty()) {
-			lstate.block_reader->SetColumnProjection(projection);
-		}
+		ProjectColumns(lstate, *lstate.block_reader);
 		if (lstate.block_reader->NeedsDictionaries()) {
 			lock_guard<mutex> guard(dictionary_lock);
 			if (dictionaries) {
@@ -524,6 +528,7 @@ void ArrowFile::PrepareLookup(ClientContext &context, ArrowFileLocalState &lstat
 		lstate.local_arrow_local_state->Cast<ArrowScanLocalState>().utf8_validation = utf8_validation;
 	}
 	lstate.lookup_rows.Initialize(STANDARD_VECTOR_SIZE);
+	lstate.lookup_reader.reset();
 	lstate.lookup_chunk.Destroy();
 	lstate.lookup_chunk.Initialize(context, chunk.GetTypes());
 }
@@ -574,31 +579,30 @@ void ArrowFile::Lookup(ClientContext &context, ArrowFileLocalState &lstate, opti
 		i++;
 	}
 	if (claims.empty()) {
-		auto reader = factory->OpenReader();
-		vector<idx_t> projection;
-		for (const auto column_id : lstate.init_input->column_ids) {
-			if (!IsVirtualColumn(column_id)) {
-				projection.push_back(column_id);
-			}
+		if (!lstate.lookup_reader || (i < rows.size() && static_cast<idx_t>(rows[i]) < lstate.lookup_batch_start)) {
+			lstate.lookup_reader = factory->OpenReader();
+			ProjectColumns(lstate, *lstate.lookup_reader);
+			lstate.lookup_batch.reset();
+			lstate.lookup_batch_start = 0;
+			lstate.lookup_batch_end = 0;
 		}
-		if (!projection.empty()) {
-			reader->SetColumnProjection(projection);
-		}
-		idx_t batch_start = 0;
 		while (i < rows.size()) {
-			auto batch = make_shared_ptr<ArrowArrayWrapper>();
-			if (!reader->GetNextBatch(&batch->arrow_array)) {
-				break;
+			if (static_cast<idx_t>(rows[i]) >= lstate.lookup_batch_end) {
+				auto batch = make_shared_ptr<ArrowArrayWrapper>();
+				if (!lstate.lookup_reader->GetNextBatch(&batch->arrow_array)) {
+					break;
+				}
+				lstate.lookup_batch_start = lstate.lookup_batch_end;
+				lstate.lookup_batch_end += static_cast<idx_t>(batch->arrow_array.length);
+				lstate.lookup_batch = std::move(batch);
+				continue;
 			}
-			const auto batch_end = batch_start + static_cast<idx_t>(batch->arrow_array.length);
 			auto end = i;
-			while (end < rows.size() && static_cast<idx_t>(rows[end]) < batch_end) {
+			while (end < rows.size() && static_cast<idx_t>(rows[end]) < lstate.lookup_batch_end) {
 				end++;
 			}
-			if (end > i) {
-				found = LookupBatch(lstate, std::move(batch), batch_start, rows, i, end, survivors, chunk, found);
-			}
-			batch_start = batch_end;
+			found = LookupBatch(lstate, lstate.lookup_batch, lstate.lookup_batch_start, rows, i, end, survivors, chunk,
+			                    found);
 			i = end;
 		}
 		chunk.SetChildCardinality(found);

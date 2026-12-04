@@ -731,7 +731,7 @@ void IPCFileStreamReader::PlanProjectedBlock(const ArrowIpcBlock &block, Fetched
 void IPCFileStreamReader::ReadAll(const vector<FileRead> &reads) {
 	// Local reads are cheap one after another, remote ones each wait a round trip
 	if (scheduler && reads.size() > 1) {
-		ReadConcurrently(*scheduler, *file_reader.handle, reads);
+		ReadConcurrently(*scheduler, *file_reader.handle, reads, context);
 		return;
 	}
 	for (const auto &read : reads) {

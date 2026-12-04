@@ -75,7 +75,7 @@ KV_METADATA key "total_uncompressed_size" is written by SIZE_METADATA
 statement error
 COPY (SELECT 1 AS i) TO '__TEST_DIR__/sizes.arrow' (SIZE_METADATA (true, false));
 ----
-SIZE_METADATA accepts at most one argument
+<REGEX>:(?i).*size_metadata.*single argument.*
 
 statement error
 COPY (SELECT 1 AS i) TO 's3://unused/sizes.arrow' (SIZE_METADATA);

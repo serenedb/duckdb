@@ -1,6 +1,5 @@
 #include "ipc/stream_factory.hpp"
 
-#include <iostream>
 #include <utility>
 
 #include "duckdb/common/map.hpp"
@@ -71,7 +70,7 @@ void BufferIPCStreamFactory::InitReader() {
 
 FileIPCStreamFactory::FileIPCStreamFactory(ClientContext &context, OpenFileInfo file)
     : ArrowIPCStreamFactory(BufferAllocator::Get(context)), fs(FileSystem::GetFileSystem(context)),
-      scheduler(TaskScheduler::GetScheduler(context)), file(std::move(file)) {
+      scheduler(TaskScheduler::GetScheduler(context)), context(context), file(std::move(file)) {
 	auto stream = FindRowStream(context, this->file.path);
 	if (stream && stream->Viewable()) {
 		host = std::move(stream);

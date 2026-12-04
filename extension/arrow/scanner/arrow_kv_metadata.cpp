@@ -57,7 +57,7 @@ void CollectMetadata(const ArrowSchema *schema, vector<Value> &path, vector<Arro
 	for (int64_t i = 0; i < schema->n_children; i++) {
 		auto child = schema->children[i];
 		string name = child->name ? child->name : "";
-		Utf8Proc::MakeValid(&name[0], name.size());
+		name.resize(Utf8Proc::MakeValid(&name[0], name.size()));
 		path.emplace_back(name);
 		CollectMetadata(child, path, rows);
 		path.pop_back();

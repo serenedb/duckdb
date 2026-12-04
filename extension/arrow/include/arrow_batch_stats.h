@@ -40,8 +40,10 @@
 
 #pragma once
 
+#include "duckdb/common/helper.hpp"
 #include "duckdb/formats/arrow_ipc.hpp"
 
+#include <bit>
 #include <cstring>
 
 namespace duckdb {
@@ -63,17 +65,9 @@ struct ArrowBatchStats {
 	int64_t max_batch_pair_peak;
 };
 
-static inline int64_t ArrowBatchStatsPad8(int64_t size) {
-	return (size + 7) & ~(int64_t)7;
-}
-
 // The smallest power of two that is at least size, 1 for sizes up to 1
 static inline int64_t ArrowBatchStatsRoundUpToPowerOfTwo(int64_t size) {
-	int64_t result = 1;
-	while (result < size) {
-		result <<= 1;
-	}
-	return result;
+	return static_cast<int64_t>(std::bit_ceil(static_cast<uint64_t>(size)));
 }
 
 // buffers is the number of buffers the record batch schema (a struct) lays out, its own
@@ -104,7 +98,7 @@ static inline void ArrowBatchStatsMeasure(const ArrowIpcCollectedBatch &batch, s
 	out->buffer_allocations = 0;
 	out->dropped_validity = 0;
 	for (const auto &buffer : batch.buffers) {
-		const int64_t size = ArrowBatchStatsPad8(static_cast<int64_t>(buffer.size));
+		const auto size = static_cast<int64_t>(AlignValue<idx_t, 8>(buffer.size));
 		out->uncompressed_bytes += size;
 		out->buffer_allocations += ArrowBatchStatsRoundUpToPowerOfTwo(size);
 		if (buffer.validity && buffer.size == 0 && buffer.field_length > 0) {

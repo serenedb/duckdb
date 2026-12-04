@@ -68,6 +68,7 @@ public:
 
 	FileSystem &fs;
 	TaskScheduler &scheduler;
+	QueryContext context;
 	OpenFileInfo file;
 	shared_ptr<MappedRowSource> rows;
 	shared_ptr<RowSource> host;

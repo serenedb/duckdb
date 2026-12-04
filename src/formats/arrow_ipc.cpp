@@ -251,12 +251,12 @@ string TypeFormat(uint8_t type_id, FlatBufferTable type, int64_t &flags) {
 }
 
 string DecodeMetadata(FlatBufferTable table, idx_t field) {
-	auto entries = table.Vector(field, sizeof(uint32_t));
-	ArrowMetadataPairs pairs;
+	const auto entries = table.Vector(field, sizeof(uint32_t));
+	vector<pair<std::string_view, std::string_view>> pairs;
 	pairs.reserve(entries.Size());
 	for (idx_t i = 0; i < entries.Size(); i++) {
-		auto entry = entries.Table(i);
-		pairs.emplace_back(string(entry.String(0)), string(entry.String(1)));
+		const auto entry = entries.Table(i);
+		pairs.emplace_back(entry.String(0), entry.String(1));
 	}
 	return ArrowMetadataEncode(pairs);
 }
@@ -754,6 +754,48 @@ T LoadValue(const void *data, idx_t index) {
 	return value;
 }
 
+int OffsetWidth(ArrowIpcLayout layout) {
+	return layout == ArrowIpcLayout::LARGE_BINARY || layout == ArrowIpcLayout::LARGE_LIST ||
+	               layout == ArrowIpcLayout::LARGE_LIST_VIEW
+	           ? 8
+	           : 4;
+}
+
+int64_t LoadOffset(const void *data, idx_t index, int width) {
+	return width == 8 ? LoadValue<int64_t>(data, index) : LoadValue<int32_t>(data, index);
+}
+
+ArrowIpcFieldNode CheckedNode(const ArrowIpcMessage &message, idx_t index) {
+	if (index >= message.NodeCount()) {
+		ThrowIpc("a record batch has fewer nodes than its schema has fields");
+	}
+	const auto node = message.Node(index);
+	if (node.length < 0 || node.null_count < 0 || node.null_count > node.length) {
+		ThrowIpc("a field node's length or null count is invalid");
+	}
+	return node;
+}
+
+ArrowIpcBufferSpan CheckedSpan(const ArrowIpcMessage &message, idx_t index, idx_t body_size) {
+	const auto span = message.Buffer(index);
+	if (span.offset < 0 || span.length < 0 || static_cast<idx_t>(span.offset) > body_size ||
+	    static_cast<idx_t>(span.length) > body_size - static_cast<idx_t>(span.offset)) {
+		ThrowIpc("a buffer is outside of its message body");
+	}
+	return span;
+}
+
+idx_t VariadicCount(const ArrowIpcMessage &message, idx_t &variadic) {
+	if (variadic >= message.variadic_counts.Size()) {
+		ThrowIpc("a record batch lists fewer variadic buffer counts than its view fields");
+	}
+	const auto count = message.variadic_counts.Scalar<int64_t>(variadic++);
+	if (count < 0 || static_cast<idx_t>(count) > message.BufferCount()) {
+		ThrowIpc("a variadic buffer count is invalid");
+	}
+	return static_cast<idx_t>(count);
+}
+
 } // namespace
 
 ArrowIpcDecoder::ArrowIpcDecoder(const ArrowIpcSchema &schema, Allocator &allocator)
@@ -772,14 +814,7 @@ void ArrowIpcDecoder::SkipField(idx_t field, State &state) const {
 	state.node += entry.subtree_nodes;
 	state.buffer += entry.subtree_buffers;
 	for (idx_t i = 0; i < entry.subtree_views; i++) {
-		if (state.variadic >= state.message.variadic_counts.Size()) {
-			ThrowIpc("a record batch lists fewer variadic buffer counts than its view fields");
-		}
-		const auto count = state.message.variadic_counts.Scalar<int64_t>(state.variadic++);
-		if (count < 0) {
-			ThrowIpc("a variadic buffer count is negative");
-		}
-		state.buffer += static_cast<idx_t>(count);
+		state.buffer += VariadicCount(state.message, state.variadic);
 	}
 }
 
@@ -789,13 +824,7 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 	if (state.depth++ > MAX_DEPTH) {
 		ThrowIpc("arrays are nested too deeply");
 	}
-	if (state.node >= message.NodeCount()) {
-		ThrowIpc("a record batch has fewer nodes than its schema has fields");
-	}
-	const auto node = message.Node(state.node++);
-	if (node.length < 0 || node.null_count < 0 || node.null_count > node.length) {
-		ThrowIpc("a field node's length or null count is invalid");
-	}
+	const auto node = CheckedNode(message, state.node++);
 	auto data = new DecodedArrayData();
 	out.private_data = data;
 	out.release = ReleaseDecodedArray;
@@ -807,15 +836,24 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 	out.dictionary = nullptr;
 	data->body = body.owner;
 
+	const auto writable = [&](const_data_ptr_t pointer, idx_t size) {
+		for (auto &owned : data->owned) {
+			if (owned.get() == pointer) {
+				return owned.get();
+			}
+		}
+		auto copy = allocator.Allocate(size);
+		memcpy(copy.get(), pointer, size);
+		const auto result = copy.get();
+		data->owned.push_back(std::move(copy));
+		return result;
+	};
+
 	const auto read_buffer = [&](idx_t swap) {
 		if (state.buffer >= message.BufferCount()) {
 			ThrowIpc("a record batch has fewer buffers than its schema needs");
 		}
-		const auto span = message.Buffer(state.buffer++);
-		if (span.offset < 0 || span.length < 0 || static_cast<idx_t>(span.offset) > body.size ||
-		    static_cast<idx_t>(span.length) > body.size - static_cast<idx_t>(span.offset)) {
-			ThrowIpc("a buffer is outside of its message body");
-		}
+		const auto span = CheckedSpan(message, state.buffer++, body.size);
 		const_data_ptr_t pointer = body.data + span.offset;
 		idx_t size = static_cast<idx_t>(span.length);
 		if (message.codec != ArrowIpcCodec::NONE && size > 0) {
@@ -845,18 +883,16 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 			}
 		}
 		if (big_endian && swap > 1 && size > 0) {
-			auto copy = allocator.Allocate(size);
-			memcpy(copy.get(), pointer, size);
+			const auto swapped = writable(pointer, size);
 			if (swap == SWAP_MONTH_DAY_NANO) {
 				for (idx_t at = 0; at + 16 <= size; at += 16) {
-					SwapBytes(copy.get() + at, 8, 4);
-					SwapBytes(copy.get() + at + 8, 8, 8);
+					SwapBytes(swapped + at, 8, 4);
+					SwapBytes(swapped + at + 8, 8, 8);
 				}
 			} else {
-				SwapBytes(copy.get(), size, swap);
+				SwapBytes(swapped, size, swap);
 			}
-			pointer = copy.get();
-			data->owned.push_back(std::move(copy));
+			pointer = swapped;
 		}
 		data->buffers.push_back(pointer);
 		data->sizes.push_back(size);
@@ -874,14 +910,9 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 			ThrowIpc("a validity bitmap is smaller than its field");
 		}
 	}
-	const auto offset_width =
-	    (field.layout == ArrowIpcLayout::LARGE_BINARY || field.layout == ArrowIpcLayout::LARGE_LIST ||
-	     field.layout == ArrowIpcLayout::LARGE_LIST_VIEW)
-	        ? 8
-	        : 4;
-	const auto offset_at = [&](idx_t buffer, idx_t i) -> int64_t {
-		return offset_width == 8 ? LoadValue<int64_t>(data->buffers[buffer], i)
-		                         : LoadValue<int32_t>(data->buffers[buffer], i);
+	const auto offset_width = OffsetWidth(field.layout);
+	const auto offset_at = [&](idx_t buffer, idx_t i) {
+		return LoadOffset(data->buffers[buffer], i, offset_width);
 	};
 	//! Checks offsets [first, last] of a buffer of length + 1 offsets against the range they index
 	const auto check_offsets = [&](idx_t buffer, int64_t limit) {
@@ -925,22 +956,15 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 		if (data->sizes.back() < static_cast<idx_t>(CheckedProduct(length, 16))) {
 			ThrowIpc("a views buffer is smaller than its field");
 		}
-		if (state.variadic >= message.variadic_counts.Size()) {
-			ThrowIpc("a record batch lists fewer variadic buffer counts than its view fields");
-		}
-		const auto count = message.variadic_counts.Scalar<int64_t>(state.variadic++);
-		if (count < 0 || static_cast<idx_t>(count) > message.BufferCount()) {
-			ThrowIpc("a variadic buffer count is invalid");
-		}
-		for (int64_t i = 0; i < count; i++) {
+		const auto count = VariadicCount(message, state.variadic);
+		for (idx_t i = 0; i < count; i++) {
 			read_buffer(0);
 			data->variadic_sizes.push_back(NumericCast<int64_t>(data->sizes.back()));
 		}
 		if (big_endian && length > 0) {
-			auto copy = allocator.Allocate(data->sizes[1]);
-			memcpy(copy.get(), data->buffers[1], data->sizes[1]);
+			const auto views = writable(static_cast<const_data_ptr_t>(data->buffers[1]), data->sizes[1]);
 			for (idx_t i = 0; i < static_cast<idx_t>(length); i++) {
-				auto view = copy.get() + i * 16;
+				auto view = views + i * 16;
 				SwapBytes(view, 4, 4);
 				int32_t size;
 				memcpy(&size, view, sizeof(size));
@@ -948,8 +972,7 @@ void ArrowIpcDecoder::Decode(const ArrowIpcMessage &message, const ArrowIpcBody 
 					SwapBytes(view + 8, 8, 4);
 				}
 			}
-			data->buffers[1] = copy.get();
-			data->owned.push_back(std::move(copy));
+			data->buffers[1] = views;
 		}
 		break;
 	}
@@ -1084,25 +1107,29 @@ void ArrowIpcDecoder::ValidateField(idx_t field_index, const ArrowArray &array, 
 	const auto begin = static_cast<idx_t>(offset);
 	const auto end = begin + static_cast<idx_t>(length);
 	const idx_t first_buffer = HasValidity(field.layout) ? 1 : 0;
-	const auto wide = field.layout == ArrowIpcLayout::LARGE_BINARY || field.layout == ArrowIpcLayout::LARGE_LIST ||
-	                  field.layout == ArrowIpcLayout::LARGE_LIST_VIEW;
-	const auto offset_at = [&](idx_t buffer, idx_t i) -> int64_t {
-		return wide ? LoadValue<int64_t>(array.buffers[buffer], i) : LoadValue<int32_t>(array.buffers[buffer], i);
+	const auto offset_width = OffsetWidth(field.layout);
+	const auto wide = offset_width == 8;
+	const auto offset_at = [&](idx_t buffer, idx_t i) {
+		return LoadOffset(array.buffers[buffer], i, offset_width);
 	};
 	//! Offsets [begin, end] must increase and stay inside [0, limit]
 	const auto check_offsets = [&](int64_t limit) {
-		auto previous = offset_at(first_buffer, begin);
-		if (previous < 0) {
-			ThrowIpc("offsets point outside of their data");
-		}
-		for (idx_t i = begin + 1; i <= end; i++) {
-			const auto value = offset_at(first_buffer, i);
-			if (value < previous) {
-				ThrowIpc("offsets are not increasing");
+		const auto increasing = [&](auto typed) {
+			using T = decltype(typed);
+			auto previous = static_cast<int64_t>(LoadValue<T>(array.buffers[first_buffer], begin));
+			if (previous < 0) {
+				ThrowIpc("offsets point outside of their data");
 			}
-			previous = value;
-		}
-		if (previous > limit) {
+			for (idx_t i = begin + 1; i <= end; i++) {
+				const auto value = static_cast<int64_t>(LoadValue<T>(array.buffers[first_buffer], i));
+				if (value < previous) {
+					ThrowIpc("offsets are not increasing");
+				}
+				previous = value;
+			}
+			return previous;
+		};
+		if ((wide ? increasing(int64_t()) : increasing(int32_t())) > limit) {
 			ThrowIpc("offsets point outside of their data");
 		}
 	};
@@ -1142,16 +1169,26 @@ void ArrowIpcDecoder::ValidateField(idx_t field_index, const ArrowArray &array, 
 		break;
 	}
 	case ArrowIpcLayout::LIST_VIEW:
-	case ArrowIpcLayout::LARGE_LIST_VIEW:
-		for (idx_t i = begin; i < end; i++) {
-			const auto at = offset_at(1, i);
-			const auto size = offset_at(2, i);
-			if (at < 0 || size < 0 || at > child(0).length || size > child(0).length - at) {
-				ThrowIpc("a list view points outside of its child");
+	case ArrowIpcLayout::LARGE_LIST_VIEW: {
+		const auto in_child = [&](auto typed) {
+			using T = decltype(typed);
+			const auto limit = child(0).length;
+			for (idx_t i = begin; i < end; i++) {
+				const auto at = static_cast<int64_t>(LoadValue<T>(array.buffers[1], i));
+				const auto size = static_cast<int64_t>(LoadValue<T>(array.buffers[2], i));
+				if (at < 0 || size < 0 || at > limit || size > limit - at) {
+					ThrowIpc("a list view points outside of its child");
+				}
 			}
+		};
+		if (wide) {
+			in_child(int64_t());
+		} else {
+			in_child(int32_t());
 		}
 		ValidateField(field.children[0], child(0), child(0).offset, child(0).length, depth + 1);
 		break;
+	}
 	case ArrowIpcLayout::FIXED_LIST: {
 		const auto size = NumericCast<int64_t>(field.width);
 		ValidateField(field.children[0], child(0), child(0).offset + offset * size, length * size, depth + 1);
@@ -1197,27 +1234,35 @@ void ArrowIpcDecoder::ValidateField(idx_t field_index, const ArrowArray &array, 
 		if (run_field.layout != ArrowIpcLayout::FIXED || run_ends.n_buffers < 2) {
 			ThrowIpc("run ends must be integers");
 		}
-		int64_t previous = 0;
-		for (idx_t i = 0; i < static_cast<idx_t>(run_ends.length); i++) {
-			const auto at = static_cast<idx_t>(run_ends.offset) + i;
-			int64_t value;
-			switch (run_field.width) {
-			case 2:
-				value = LoadValue<int16_t>(run_ends.buffers[1], at);
-				break;
-			case 4:
-				value = LoadValue<int32_t>(run_ends.buffers[1], at);
-				break;
-			case 8:
-				value = LoadValue<int64_t>(run_ends.buffers[1], at);
-				break;
-			default:
+		const auto last_run_end = [&](auto typed) {
+			using T = decltype(typed);
+			int64_t previous = 0;
+			for (idx_t i = 0; i < static_cast<idx_t>(run_ends.length); i++) {
+				const auto value =
+				    static_cast<int64_t>(LoadValue<T>(run_ends.buffers[1], static_cast<idx_t>(run_ends.offset) + i));
+				if (value <= previous) {
+					ThrowIpc("run ends are not increasing");
+				}
+				previous = value;
+			}
+			return previous;
+		};
+		int64_t previous;
+		switch (run_field.width) {
+		case 2:
+			previous = last_run_end(int16_t());
+			break;
+		case 4:
+			previous = last_run_end(int32_t());
+			break;
+		case 8:
+			previous = last_run_end(int64_t());
+			break;
+		default:
+			if (run_ends.length > 0) {
 				ThrowIpc("run ends must be 16, 32 or 64 bit integers");
 			}
-			if (value <= previous) {
-				ThrowIpc("run ends are not increasing");
-			}
-			previous = value;
+			previous = 0;
 		}
 		if (previous < offset + length) {
 			ThrowIpc("the last run end is before the field's end");
@@ -1231,31 +1276,28 @@ void ArrowIpcDecoder::ValidateField(idx_t field_index, const ArrowArray &array, 
 	if (field.dictionary_id >= 0 && array.dictionary) {
 		const auto limit = array.dictionary->length;
 		const auto validity = static_cast<const_data_ptr_t>(array.buffers[0]);
-		for (idx_t i = begin; i < end; i++) {
-			if (validity && !((validity[i / 8] >> (i % 8)) & 1)) {
-				continue;
+		const auto check = [&](auto typed) {
+			using T = decltype(typed);
+			for (idx_t i = begin; i < end; i++) {
+				if (validity && !((validity[i / 8] >> (i % 8)) & 1)) {
+					continue;
+				}
+				const auto index = static_cast<int64_t>(LoadValue<T>(array.buffers[1], i));
+				if (index < 0 || index >= limit) {
+					ThrowIpc("a dictionary index is outside of its dictionary");
+				}
 			}
-			int64_t index;
-			switch (field.width) {
-			case 1:
-				index = field.format[0] == 'C' ? LoadValue<uint8_t>(array.buffers[1], i)
-				                               : LoadValue<int8_t>(array.buffers[1], i);
-				break;
-			case 2:
-				index = field.format[0] == 'S' ? LoadValue<uint16_t>(array.buffers[1], i)
-				                               : LoadValue<int16_t>(array.buffers[1], i);
-				break;
-			case 4:
-				index = field.format[0] == 'I' ? LoadValue<uint32_t>(array.buffers[1], i)
-				                               : LoadValue<int32_t>(array.buffers[1], i);
-				break;
-			default:
-				index = LoadValue<int64_t>(array.buffers[1], i);
-				break;
-			}
-			if (index < 0 || index >= limit) {
-				ThrowIpc("a dictionary index is outside of its dictionary");
-			}
+		};
+		const bool is_unsigned = field.format[0] == 'C' || field.format[0] == 'S' || field.format[0] == 'I';
+		switch (field.width) {
+		case 1:
+			return is_unsigned ? check(uint8_t()) : check(int8_t());
+		case 2:
+			return is_unsigned ? check(uint16_t()) : check(int16_t());
+		case 4:
+			return is_unsigned ? check(uint32_t()) : check(int32_t());
+		default:
+			return check(int64_t());
 		}
 	}
 }
@@ -1371,15 +1413,7 @@ int64_t ArrowIpcDecoder::CountedLength(const ArrowIpcMessage &message, const Arr
 		ThrowIpc("a record batch has fewer buffers than its schema needs");
 	}
 	for (idx_t i = state.buffer; i < state.buffer + field.ipc_buffers; i++) {
-		const auto span = message.Buffer(i);
-		if (span.offset < 0 || span.length < 0 || span.offset > message.body_length ||
-		    span.length > message.body_length - span.offset) {
-			ThrowIpc("a buffer is outside of its message body");
-		}
-	}
-	const auto node = message.Node(state.node);
-	if (node.length < 0 || node.null_count < 0 || node.null_count > node.length) {
-		ThrowIpc("a field node's length or null count is invalid");
+		CheckedSpan(message, i, static_cast<idx_t>(message.body_length));
 	}
 	if (node.length < message.length) {
 		ThrowIpc("a column is shorter than its record batch");
@@ -1457,11 +1491,7 @@ void ArrowIpcDecoder::ColumnRanges(const ArrowIpcMessage &message, idx_t column,
 		ThrowIpc("a record batch has fewer buffers than its schema needs");
 	}
 	for (idx_t i = begin; i < state.buffer; i++) {
-		const auto span = message.Buffer(i);
-		if (span.offset < 0 || span.length < 0 || span.offset > message.body_length ||
-		    span.length > message.body_length - span.offset) {
-			ThrowIpc("a buffer is outside of its message body");
-		}
+		const auto span = CheckedSpan(message, i, static_cast<idx_t>(message.body_length));
 		if (span.length > 0) {
 			ranges.emplace_back(static_cast<idx_t>(span.offset), static_cast<idx_t>(span.offset + span.length));
 		}
@@ -1478,14 +1508,16 @@ using Ref = FlatBufferBuilder::Ref;
 
 Ref EncodeMetadata(FlatBufferBuilder &builder, const char *metadata) {
 	vector<Ref> entries;
-	for (auto &entry : ArrowMetadataRead(metadata)) {
-		const auto key = builder.CreateString(entry.first);
-		const auto value = builder.CreateString(entry.second);
-		builder.StartTable();
-		builder.AddOffset(0, key);
-		builder.AddOffset(1, value);
-		entries.push_back(builder.EndTable());
-	}
+	ArrowMetadataWalk(
+	    metadata, [&](idx_t count) { entries.reserve(count); },
+	    [&](std::string_view key, std::string_view value) {
+		    const auto key_ref = builder.CreateString(key);
+		    const auto value_ref = builder.CreateString(value);
+		    builder.StartTable();
+		    builder.AddOffset(0, key_ref);
+		    builder.AddOffset(1, value_ref);
+		    entries.push_back(builder.EndTable());
+	    });
 	return builder.CreateOffsetVector(entries);
 }
 
@@ -1710,11 +1742,16 @@ string EncodeMessage(FlatBufferBuilder &builder, ArrowIpcMessageType type, Ref h
 
 string ArrowIpcEncapsulate(std::string_view flatbuffer) {
 	const auto padded = AlignValue<idx_t, 8>(flatbuffer.size());
-	string result(2 * sizeof(uint32_t) + padded, '\0');
 	const auto length = NumericCast<int32_t>(padded);
-	memcpy(&result[0], &ARROW_IPC_CONTINUATION, sizeof(uint32_t));
-	memcpy(&result[sizeof(uint32_t)], &length, sizeof(length));
-	memcpy(&result[2 * sizeof(uint32_t)], flatbuffer.data(), flatbuffer.size());
+	const auto size = 2 * sizeof(uint32_t) + padded;
+	string result;
+	result.resize_and_overwrite(size, [&](char *out, size_t) {
+		memcpy(out, &ARROW_IPC_CONTINUATION, sizeof(uint32_t));
+		memcpy(out + sizeof(uint32_t), &length, sizeof(length));
+		memcpy(out + 2 * sizeof(uint32_t), flatbuffer.data(), flatbuffer.size());
+		memset(out + 2 * sizeof(uint32_t) + flatbuffer.size(), 0, padded - flatbuffer.size());
+		return size;
+	});
 	return result;
 }
 
@@ -1766,8 +1803,12 @@ string ArrowIpcEncoder::EncodeFooter(const ArrowSchema &schema, const vector<Arr
 }
 
 string ArrowIpcEncoder::EndOfStream() {
-	string result(2 * sizeof(uint32_t), '\0');
-	memcpy(&result[0], &ARROW_IPC_CONTINUATION, sizeof(uint32_t));
+	string result;
+	result.resize_and_overwrite(2 * sizeof(uint32_t), [](char *out, size_t size) {
+		memcpy(out, &ARROW_IPC_CONTINUATION, sizeof(uint32_t));
+		memset(out + sizeof(uint32_t), 0, sizeof(uint32_t));
+		return size;
+	});
 	return result;
 }
 
@@ -1796,8 +1837,7 @@ void ArrowIpcEncoder::CollectField(const ArrowArray &array, idx_t field_index, A
 		const auto data = static_cast<const_data_ptr_t>(array.buffers[buffer++]);
 		out.buffers.push_back({data, data ? size : 0, validity, length});
 	};
-	const auto offset_width =
-	    (field.layout == ArrowIpcLayout::LARGE_BINARY || field.layout == ArrowIpcLayout::LARGE_LIST) ? 8 : 4;
+	const auto offset_width = OffsetWidth(field.layout);
 	if (HasValidity(field.layout)) {
 		add(array.null_count == 0 ? 0 : BitmapBytes(length), true);
 	}
@@ -1813,8 +1853,7 @@ void ArrowIpcEncoder::CollectField(const ArrowArray &array, idx_t field_index, A
 		const auto offsets = array.buffers[1];
 		int64_t data_size = 0;
 		if (offsets && length > 0) {
-			data_size = offset_width == 8 ? LoadValue<int64_t>(offsets, static_cast<idx_t>(length))
-			                              : LoadValue<int32_t>(offsets, static_cast<idx_t>(length));
+			data_size = LoadOffset(offsets, static_cast<idx_t>(length), offset_width);
 		}
 		add((static_cast<idx_t>(length) + 1) * offset_width, false);
 		add(static_cast<idx_t>(data_size), false);

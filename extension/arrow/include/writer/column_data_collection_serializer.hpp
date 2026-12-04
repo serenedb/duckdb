@@ -32,8 +32,7 @@ struct ArrowIpcBytes {
 class ColumnDataCollectionSerializer {
 public:
 	ColumnDataCollectionSerializer(ClientProperties options, Allocator &allocator,
-	                               ArrowIpcCompressionOptions compression = {}, bool track_body_size = false,
-	                               bool contiguous_body = true);
+	                               ArrowIpcCompressionOptions compression = {}, bool track_body_size = false);
 
 	void Init(const ArrowSchema *schema, const vector<LogicalType> &logical_types);
 
@@ -57,8 +56,7 @@ public:
 	}
 
 	ArrowIpcBytes GetHeader();
-	ArrowIpcBytes GetBody();
-	//! The header and the contiguous body as one message
+	//! The header and the body as one message
 	ArrowIpcBytes GetMessage();
 
 private:
@@ -69,12 +67,12 @@ private:
 	};
 
 	void SetHeader(const string &message);
+	void ClearBody();
 
 	ClientProperties options;
 	Allocator &allocator;
 	ArrowIpcCompressionOptions compression;
 	bool track_body_size;
-	bool contiguous_body;
 	unique_ptr<ArrowIpcEncoder> encoder;
 	unique_ptr<ArrowIpcBodyCompressor> compressor;
 	ArrowArrayWrapper array;
@@ -86,7 +84,6 @@ private:
 	vector<LogicalType> types;
 	unordered_map<idx_t, const shared_ptr<ArrowTypeExtensionData>> extension_types;
 	ArrowIpcBytes header;
-	ArrowIpcBytes body;
 };
 
 // The writer does not emit dictionary messages or support view layouts

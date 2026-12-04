@@ -189,3 +189,27 @@ SELECT count(*) FROM (
 )
 ----
 0
+
+# a stream that cannot be indexed (it has a dictionary) keeps its reader between lookups, and restarts it only for
+# rows before the batch it is on: lookups across many batches, against file order, with two filter columns, one of
+# them dictionary encoded, return the right rows
+query I
+WITH plain AS MATERIALIZED (SELECT d, pad, file_row_number AS r FROM read_arrow('{DATA_DIR}/arrow/dictionary_large.arrows'))
+SELECT count(*) FROM (
+	(SELECT * FROM (SELECT d, pad FROM read_arrow('{DATA_DIR}/arrow/dictionary_large.arrows') WHERE d IN ('alpha', 'gamma') AND pad IS NOT NULL ORDER BY file_row_number DESC LIMIT 3000) EXCEPT ALL SELECT * FROM (SELECT d, pad FROM plain WHERE d IN ('alpha', 'gamma') AND pad IS NOT NULL ORDER BY r DESC LIMIT 3000))
+	UNION ALL
+	(SELECT * FROM (SELECT d, pad FROM plain WHERE d IN ('alpha', 'gamma') AND pad IS NOT NULL ORDER BY r DESC LIMIT 3000) EXCEPT ALL SELECT * FROM (SELECT d, pad FROM read_arrow('{DATA_DIR}/arrow/dictionary_large.arrows') WHERE d IN ('alpha', 'gamma') AND pad IS NOT NULL ORDER BY file_row_number DESC LIMIT 3000))
+)
+----
+0
+
+# several pushed filters on a lookup: each filter column and the projected columns keep the rows they were read for
+query I
+WITH plain AS MATERIALIZED (SELECT * FROM read_arrow('{DATA_PATH}/lookup.arrow'))
+SELECT count(*) FROM (
+	(SELECT * FROM (SELECT * FROM read_arrow('{DATA_PATH}/lookup.arrow') WHERE grp IN (1, 3, 5) AND score < 600 AND price IS NOT NULL ORDER BY score DESC, id LIMIT 2500) EXCEPT ALL SELECT * FROM (SELECT * FROM plain WHERE grp IN (1, 3, 5) AND score < 600 AND price IS NOT NULL ORDER BY score DESC, id LIMIT 2500))
+	UNION ALL
+	(SELECT * FROM (SELECT * FROM plain WHERE grp IN (1, 3, 5) AND score < 600 AND price IS NOT NULL ORDER BY score DESC, id LIMIT 2500) EXCEPT ALL SELECT * FROM (SELECT * FROM read_arrow('{DATA_PATH}/lookup.arrow') WHERE grp IN (1, 3, 5) AND score < 600 AND price IS NOT NULL ORDER BY score DESC, id LIMIT 2500))
+)
+----
+0

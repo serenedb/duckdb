@@ -4,6 +4,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 
@@ -14,10 +15,10 @@ namespace ext_arrow {
 
 namespace {
 
-ArrowIpcCodec ParseArrowIpcCodec(const string &name) {
-	const auto codec = ParseBlockCodecOption(name, {BlockCodec::LZ4_FRAME, BlockCodec::ZSTD}, "Arrow IPC");
-	if (!codec) {
-		return ArrowIpcCodec::NONE;
+ArrowIpcCompressionOptions FromCompression(const CopyCompression &compression) {
+	ArrowIpcCompressionOptions result;
+	if (compression.block) {
+		result.type = *compression.block == BlockCodec::ZSTD ? ArrowIpcCodec::ZSTD : ArrowIpcCodec::LZ4_FRAME;
 	}
 	return *codec == BlockCodec::ZSTD ? ArrowIpcCodec::ZSTD : ArrowIpcCodec::LZ4_FRAME;
 }
@@ -26,19 +27,15 @@ constexpr idx_t kParallelCompressBytes = 256 * 1024;
 
 } // namespace
 
-bool ArrowIpcCompressionOptions::TrySetOption(const string &name, const Value &value) {
-	if (StringUtil::CIEquals(name, "compression")) {
-		type = ParseArrowIpcCodec(value.ToString());
-	} else if (StringUtil::CIEquals(name, "compression_level")) {
-		level = value.GetValue<int64_t>();
-	} else {
-		return false;
-	}
-	return true;
+ArrowIpcCompressionOptions ArrowIpcCompressionOptions::Parse(optional_ptr<const Value> compression,
+                                                             optional_ptr<const Value> level) {
+	return FromCompression(
+	    ParseCompressionOptions(compression, level, {BlockCodec::LZ4_FRAME, BlockCodec::ZSTD}, nullopt, "Arrow IPC"));
 }
 
-void ArrowIpcCompressionOptions::Validate() const {
-	ParseBlockLevelOption(type == ArrowIpcCodec::NONE ? optional<BlockCodec>() : ArrowIpcBlockCodec(type), level);
+ArrowIpcCompressionOptions ArrowIpcCompressionOptions::Parse(const identifier_map_t<vector<Value>> &options) {
+	return FromCompression(
+	    ParseCompressionOptions(options, {BlockCodec::LZ4_FRAME, BlockCodec::ZSTD}, nullopt, "Arrow IPC"));
 }
 
 ArrowIpcBodyCompressor::ArrowIpcBodyCompressor(optional_ptr<ClientContext> context, Allocator &allocator,
@@ -83,16 +80,9 @@ void ArrowIpcBodyCompressor::Compress(BlockCompressor &compressor, const_data_pt
                                       ArrowIpcCompressedBuffer &dst) {
 	const auto bound = MaxValue(compressor.MaxCompressedSize(size), size);
 	dst.data = allocator.Allocate(sizeof(int64_t) + bound);
-	const auto compressed = compressor.Compress(src, size, dst.data.get() + sizeof(int64_t), bound);
-	int64_t prefix;
-	if (compressed < size) {
-		prefix = NumericCast<int64_t>(size);
-		dst.size = sizeof(int64_t) + compressed;
-	} else {
-		prefix = -1;
-		memcpy(dst.data.get() + sizeof(int64_t), src, size);
-		dst.size = sizeof(int64_t) + size;
-	}
+	const auto stored = compressor.CompressOrStore(src, size, dst.data.get() + sizeof(int64_t), bound);
+	const int64_t prefix = stored < size ? NumericCast<int64_t>(size) : -1;
+	dst.size = sizeof(int64_t) + stored;
 	memcpy(dst.data.get(), &prefix, sizeof(prefix));
 }
 

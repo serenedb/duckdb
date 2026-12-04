@@ -28,10 +28,8 @@ struct ArrowIpcCompressionOptions {
 	ArrowIpcCodec type = ArrowIpcCodec::NONE;
 	optional<int64_t> level;
 
-	//! Applies a COMPRESSION or COMPRESSION_LEVEL option, returns false for any other name
-	bool TrySetOption(const string &name, const Value &value);
-	//! Throws if the level does not fit the codec, call once all are set
-	void Validate() const;
+	static ArrowIpcCompressionOptions Parse(optional_ptr<const Value> compression, optional_ptr<const Value> level);
+	static ArrowIpcCompressionOptions Parse(const identifier_map_t<vector<Value>> &options);
 };
 
 //! A buffer as a compressed body stores it: its uncompressed length (-1 when kept uncompressed), then its bytes
