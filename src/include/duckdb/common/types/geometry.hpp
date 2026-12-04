@@ -8,7 +8,9 @@
 
 #pragma once
 
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/query_location.hpp"
@@ -263,6 +265,131 @@ enum class GeometryStorageType : uint8_t {
 	MULTIPOLYGON_XYZM = 102,
 };
 
+class WKBWriter {
+public:
+	template <class T>
+	void Write(const T &value) {
+		auto le_value = BSwapIfBE(value);
+		auto ptr = reinterpret_cast<const char *>(&le_value);
+		buffer.insert(buffer.end(), ptr, ptr + sizeof(T));
+	}
+
+	template <class T>
+	struct Reserved {
+		size_t offset;
+		T value;
+	};
+
+	template <class T>
+	Reserved<T> Reserve() {
+		auto offset = buffer.size();
+		buffer.resize(buffer.size() + sizeof(T));
+		return {offset, T()};
+	}
+
+	template <class T>
+	void Write(const Reserved<T> &reserved) {
+		if (reserved.offset + sizeof(T) > buffer.size()) {
+			throw InternalException("Write out of bounds in BinaryWriter");
+		}
+		auto le_value = BSwapIfBE(reserved.value);
+		auto ptr = reinterpret_cast<const char *>(&le_value);
+		memcpy(buffer.data() + reserved.offset, ptr, sizeof(T));
+	}
+
+	const vector<char> &GetBuffer() const {
+		return buffer;
+	}
+
+	void Clear() {
+		buffer.clear();
+	}
+
+private:
+	vector<char> buffer;
+};
+
+class WKBReader {
+public:
+	WKBReader(const char *data, uint32_t size) : beg(data), pos(data), end(data + size) {
+	}
+
+	template <class T>
+	T Read(const bool le) {
+		if (le) {
+			return Read<T, true>();
+		} else {
+			return Read<T, false>();
+		}
+	}
+
+	template <class T, bool LE = true>
+	T Read() {
+		if (pos + sizeof(T) > end) {
+			throw InvalidInputException("Unexpected end of binary data at position %zu", pos - beg);
+		}
+		T value;
+		memcpy(&value, pos, sizeof(T));
+		value = LE ? BSwapIfBE(value) : BSwapIfLE(value);
+		pos += sizeof(T);
+		return value;
+	}
+
+	pair<GeometryType, VertexType> ReadHeader() {
+		const auto byte_order = Read<uint8_t>();
+		if (byte_order != 1) {
+			throw InvalidInputException("Unsupported byte order %d in WKB", byte_order);
+		}
+		const auto meta = Read<uint32_t>();
+		const auto type_id = (meta & 0x0000FFFF) % 1000;
+		const auto flag_id = (meta & 0x0000FFFF) / 1000;
+		if (type_id < 1 || type_id > 7) {
+			throw InvalidInputException("Unsupported geometry type %d in WKB", type_id);
+		}
+		if (flag_id > 3) {
+			throw InvalidInputException("Unsupported geometry flag %d in WKB", flag_id);
+		}
+		return {static_cast<GeometryType>(type_id), static_cast<VertexType>(flag_id)};
+	}
+
+	void Skip(size_t size) {
+		if (pos + size > end) {
+			throw InvalidInputException("Skipping beyond end of binary data at position %zu", pos - beg);
+		}
+		pos += size;
+	}
+
+	const char *Reserve(size_t size) {
+		if (pos + size > end) {
+			throw InvalidInputException("Reserving beyond end of binary data at position %zu", pos - beg);
+		}
+		auto current_pos = pos;
+		pos += size;
+		return current_pos;
+	}
+
+	size_t GetPosition() const {
+		return static_cast<idx_t>(pos - beg);
+	}
+
+	const char *GetDataPtr() const {
+		return pos;
+	}
+
+	bool IsAtEnd() const {
+		return pos >= end;
+	}
+
+	void Reset() {
+		pos = beg;
+	}
+
+private:
+	const char *beg;
+	const char *pos;
+	const char *end;
+};
+
 class Geometry {
 public:
 	static constexpr idx_t MAX_RECURSION_DEPTH = 16;
@@ -283,6 +410,8 @@ public:
 
 	//! Convert to WKT
 	DUCKDB_API static string_t ToString(StringHeap &heap, const string_t &geom);
+	DUCKDB_API static idx_t TextBound(const string_t &geom);
+	DUCKDB_API static char *WriteText(const string_t &geom, char *out);
 
 	//! Convert from WKB
 	DUCKDB_API static bool FromBinary(const string_t &wkb, string_t &result, StringHeap &heap, bool strict);

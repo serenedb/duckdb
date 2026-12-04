@@ -384,6 +384,10 @@ const_data_ptr_t VariantNode::GetDataPointer() const {
 	return content.unified.data + content.unified.sel->get_index(shredded_index) * type_size;
 }
 
+idx_t VariantNode::BlobSize() const {
+	return kind == Kind::UNSHREDDED ? state->unshredded.GetBlob(row).GetSize() : 0;
+}
+
 string_t VariantNode::GetString() const {
 	if (kind == Kind::UNSHREDDED) {
 		return DecodeStringData(state->unshredded.GetBlob(row), state->unshredded.GetByteOffset(row, value_index));
