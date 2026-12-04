@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/explain_value.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/main/profiler/gathered_metrics.hpp"
 
@@ -29,6 +30,8 @@ struct OperatorMetrics {
 	idx_t rows_scanned;
 	idx_t row_groups_scanned;
 	idx_t total_row_groups_to_scan;
+	shared_ptr<const InsertionOrderPreservingMap<ExplainValue>> final_extra_info;
+	idx_t final_extra_info_version;
 
 	profiler_metrics_t GetMetrics(const GatheredMetrics &info) const;
 	void ResetMetrics() {
@@ -42,14 +45,16 @@ struct OperatorMetrics {
 		total_row_groups_to_scan = 0;
 		operator_type = PhysicalOperatorType::INVALID;
 		extra_info.clear();
+		final_extra_info.reset();
+		final_extra_info_version = 0;
 	}
-	void AddExtraInfo(string key, string value) {
+	void AddExtraInfo(string key, ExplainValue value) {
 		extra_info.insert(make_pair(std::move(key), std::move(value)));
 	}
-	void SetExtraInfo(InsertionOrderPreservingMap<string> info) {
+	void SetExtraInfo(InsertionOrderPreservingMap<ExplainValue> info) {
 		extra_info = std::move(info);
 	}
-	const InsertionOrderPreservingMap<string> &GetExtraInfo() const {
+	const InsertionOrderPreservingMap<ExplainValue> &GetExtraInfo() const {
 		return extra_info;
 	}
 	void GatherMetrics(ClientContext &context, double elapsed_time, optional_ptr<DataChunk> chunk);
@@ -57,7 +62,7 @@ struct OperatorMetrics {
 	void Accumulate(const OperatorMetrics &other);
 
 private:
-	InsertionOrderPreservingMap<string> extra_info;
+	InsertionOrderPreservingMap<ExplainValue> extra_info;
 	void MergeInternal(const OperatorMetrics &other);
 };
 

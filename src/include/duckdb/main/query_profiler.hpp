@@ -223,6 +223,8 @@ private:
 	TreeMap tree_map;
 	//! Whether or not we are running as part of a explain_analyze query
 	bool is_explain_analyze;
+	bool query_running = false;
+	bool profiles_query = false;
 	//! Whether root metrics have been finalized for output
 	bool metrics_finalized;
 
@@ -248,7 +250,6 @@ private:
 	void ToLogInternal() const;
 
 	unique_ptr<QueryProfileResult> ToResultTree() const;
-	unique_ptr<QueryProfileResult> ToLegacyResultTree() const;
 
 	//! Check whether or not an operator type requires query profiling. If none of the ops in a query require profiling
 	//! no profiling information is output.
