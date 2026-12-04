@@ -161,6 +161,7 @@ TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 	ValueTextFraming framing;
 	framing.null_text = state.encoding->null_str;
 	framing.zone = state.encoding->zone;
+	framing.csv = &state.quoting;
 	return state.text.Bind<TextForm::DuckDB>(type, state.data, framing);
 }
 

@@ -60,9 +60,17 @@ private:
 	uint64_t id;
 };
 
+struct CsvQuoting;
+class ByteSet;
+
 struct ValueTextFraming {
 	std::string_view null_text;
 	const TimestampTzZone *zone = nullptr;
+	char escaped_delimiter = '\0';
+	const CsvQuoting *csv = nullptr;
+	const ByteSet *quote_specials = nullptr;
+	std::string_view wrap;
+	int8_t extra_float_digits = 1;
 };
 
 struct ValueTextState {

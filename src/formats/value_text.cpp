@@ -47,34 +47,7 @@ char *WritePostgresDate(date_t date, char *out) {
 }
 
 char *WritePostgresTimestamp(timestamp_t timestamp, char *out) {
-	if (const auto size = FormatCivilMicros(out, timestamp.value)) {
-		return out + size;
-	}
-	const auto text = Timestamp::ToString(timestamp);
-	memcpy(out, text.data(), text.size());
-	return out + text.size();
-}
-
-char *WritePostgresUtcOffset(int32_t offset_secs, char *out) {
-	const bool negative = offset_secs < 0;
-	const auto abs_offset = negative ? -offset_secs : offset_secs;
-	const auto hours = abs_offset / 3600;
-	const auto minutes = (abs_offset % 3600) / 60;
-	const auto seconds = abs_offset % 60;
-	*out++ = negative ? '-' : '+';
-	*out++ = static_cast<char>('0' + hours / 10);
-	*out++ = static_cast<char>('0' + hours % 10);
-	if (minutes != 0 || seconds != 0) {
-		*out++ = ':';
-		*out++ = static_cast<char>('0' + minutes / 10);
-		*out++ = static_cast<char>('0' + minutes % 10);
-		if (seconds != 0) {
-			*out++ = ':';
-			*out++ = static_cast<char>('0' + seconds / 10);
-			*out++ = static_cast<char>('0' + seconds % 10);
-		}
-	}
-	return out;
+	return out + TimestampToStringCast::Write(timestamp, out);
 }
 
 namespace {
@@ -83,10 +56,6 @@ char *WriteUtcSuffix(char *out) {
 	memcpy(out, "+00", 3);
 	return out + 3;
 }
-
-} // namespace
-
-namespace {
 
 struct NanosInstant {
 	int64_t micros;
@@ -121,13 +90,9 @@ TimestampComponents CivilFields(int64_t value, int64_t offset, int64_t units_per
 }
 
 char *WriteTimestampFields(TimestampComponents fields, char *out) {
-	idx_t year_length;
-	bool add_bc;
-	const auto date_length = DateToStringCast::YearLength(fields.year, year_length, add_bc);
 	char micro_buffer[9];
 	const auto time_length = TimeToStringCast::MicrosLength(fields.microsecond, micro_buffer, fields.nanosecond);
-	DateToStringCast::Format(out, fields.year, fields.month, fields.day, year_length, add_bc);
-	out += date_length;
+	out += DateToStringCast::WriteFields(fields.year, fields.month, fields.day, out);
 	*out++ = ' ';
 	TimeToStringCast::Format(out, time_length, fields.hour, fields.minute, fields.second, 0, micro_buffer);
 	return out + time_length;
@@ -149,7 +114,8 @@ char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zo
 	if (!zone->Gregorian()) {
 		TimestampComponents fields;
 		const auto offset_secs = zone->LocalFields(instant, fields);
-		return WritePostgresUtcOffset(offset_secs, WriteTimestampFields(fields, out));
+		out = WriteTimestampFields(fields, out);
+		return out + Time::WriteUTCOffset(offset_secs, true, out);
 	}
 	const auto offset_secs = static_cast<int32_t>(zone->Offset(instant.value) / Interval::MICROS_PER_SEC);
 	int64_t days = 0;
@@ -158,11 +124,10 @@ char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zo
 	if (const auto size = FormatCivilTimestamp<6>(out, days, static_cast<uint64_t>(time))) {
 		out += size;
 	} else {
-		const auto text = Date::ToString(date_t(static_cast<int32_t>(days))) + " " + Time::ToString(dtime_t(time));
-		memcpy(out, text.data(), text.size());
-		out += text.size();
+		out = WriteTimestampFields(
+		    CivilFields(instant.value, int64_t(offset_secs) * Interval::MICROS_PER_SEC, CIVIL_MICROS_PER_DAY), out);
 	}
-	return WritePostgresUtcOffset(offset_secs, out);
+	return out + Time::WriteUTCOffset(offset_secs, true, out);
 }
 
 char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out) {
@@ -175,10 +140,9 @@ char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone
 	}
 	if (!zone->Gregorian()) {
 		TimestampComponents fields;
-		const auto minutes = zone->LocalFields(instant, fields) / Interval::SECS_PER_MINUTE;
+		const auto offset_secs = zone->LocalFields(instant, fields);
 		out = WriteTimestampFields(fields, out);
-		return out + Time::WriteUTCOffset(static_cast<int>(minutes / Interval::MINS_PER_HOUR),
-		                                  static_cast<int>(minutes % Interval::MINS_PER_HOUR), out);
+		return out + Time::WriteUTCOffset(offset_secs, false, out);
 	}
 	const auto offset = zone->Offset(instant.value);
 	int64_t local = 0;
@@ -187,9 +151,7 @@ char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone
 	} else {
 		out = WriteTimestampFields(CivilFields(instant.value, offset, CIVIL_MICROS_PER_DAY), out);
 	}
-	const auto minutes = offset / Interval::MICROS_PER_MSEC / Interval::MSECS_PER_SEC / Interval::SECS_PER_MINUTE;
-	return out + Time::WriteUTCOffset(static_cast<int>(minutes / Interval::MINS_PER_HOUR),
-	                                  static_cast<int>(minutes % Interval::MINS_PER_HOUR), out);
+	return out + Time::WriteUTCOffset(static_cast<int32_t>(offset / Interval::MICROS_PER_SEC), false, out);
 }
 
 namespace {

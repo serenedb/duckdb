@@ -71,7 +71,11 @@ public:
 
 public:
 	const TimestampTzZone *Zone(ClientContext &context);
+	ArenaAllocator &Results(Vector &strings);
+	const JSONPathTrie &RowTrie(const string_t &path, bool integral);
+	const JSONPathTrie &RootTrie();
 
+	shared_ptr<ArenaAllocator> results;
 	ArenaAllocator arena;
 	JSONTreeParser parser;
 	JSONTreeParser second_parser;

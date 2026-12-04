@@ -703,16 +703,8 @@ static bool EncodesAsValueText(const JSONEncodeContext &ctx, const LogicalType &
 	switch (type.id()) {
 	case LogicalTypeId::DATE:
 		return !ctx.options.date_format;
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-		return !ctx.options.timestamp_format;
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return !ctx.options.timestamp_format;
-	case LogicalTypeId::TIME_TZ:
-		return true;
+	case LogicalTypeId::VARCHAR:
+		return !type.IsJSONType();
 	default:
 		return ValueTextColumn::HasText(type.id());
 	}
