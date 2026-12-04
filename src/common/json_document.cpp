@@ -1413,8 +1413,14 @@ static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, cons
 	return root;
 }
 
-static bool JSONPaddingReadable(const char *data, idx_t len) {
-	return len != 0 && ReadableWithinPage(data + len - 1, JSONTreeParser::PADDING + 1);
+static const char *PadJSONInput(JSONTreeParserState &st, const char *data, idx_t len) {
+	const idx_t readable = len + JSONTreeParser::PADDING;
+	if (readable > st.input.GetSize()) {
+		st.input = st.buffers.allocator.Allocate(MaxValue<idx_t>(readable, st.input.GetSize() * 2));
+	}
+	auto input = char_ptr_cast(st.input.get());
+	CopyPaddedJSON(input, data, len);
+	return input;
 }
 
 static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len,
@@ -1529,7 +1535,7 @@ static bool JSONVisitable(JSONReadFlags flags, const char *data, idx_t len) {
 }
 
 static const char *ReadableJSONInput(JSONTreeParserState &st, const char *data, idx_t len) {
-	return JSONPaddingReadable(data, len) ? data : PadJSONInput(st, data, len);
+	return data == st.uncommaed.data() || JSONPaddingReadable(data, len) ? data : PadJSONInput(st, data, len);
 }
 
 static simdjson::error_code IterateJSON(JSONTreeParserState &st, const char *input, idx_t len,

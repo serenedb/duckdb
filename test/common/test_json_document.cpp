@@ -77,15 +77,13 @@ TEST_CASE("JSON parsers, documents and writers keep working after a move", "[jso
 	REQUIRE(!JSONValue().IsNumber());
 	REQUIRE(JSONValue().GetNumber() == 0);
 
-	JSONWriter writer;
-	JSONMutableValue empty;
-	REQUIRE(!empty.IsValid());
-	auto object = writer.CreateObject();
-	REQUIRE(object.IsValid());
-	object.AddString("k", "v");
-	writer.SetRoot(object);
-	JSONWriter moved_writer(std::move(writer));
-	JSONWriter assigned_writer;
+	JSONStringWriter writer;
+	writer.StartObject();
+	writer.Key("k");
+	writer.String("v");
+	writer.EndObject();
+	JSONStringWriter moved_writer(std::move(writer));
+	JSONStringWriter assigned_writer;
 	assigned_writer = std::move(moved_writer);
 	REQUIRE(assigned_writer.ToString() == "{\"k\":\"v\"}");
 }
