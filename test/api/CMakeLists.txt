@@ -24,6 +24,10 @@ set(TEST_API_OBJECTS
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
     test_state_layout_finalize.cpp
+    test_caller_driven_query.cpp
+    test_task_reschedule.cpp
+    test_task_executor_concurrency.cpp
+    test_inline_task_concurrency.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp

@@ -367,7 +367,7 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 	}
 	TaskExecutor executor(context);
 	const auto max_tasks =
-	    MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(),
+	    MinValue<idx_t>(TaskScheduler::QueryThreads(context),
 	                    gstate.memory_manager.AvailableMemory() / gstate.minimum_memory_per_thread + 1);
 	idx_t pending_tasks = 0;
 	auto schedule_batch = [&](unique_ptr<FixedRawBatchData> batch) {

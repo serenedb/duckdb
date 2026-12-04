@@ -353,7 +353,7 @@ void DatabaseInstance::InitializeEmpty(DBConfig *user_config) {
 void DatabaseInstance::StartScheduler() {
 	scheduler->SetThreads(NumericCast<idx_t>(Settings::Get<ThreadsSetting>(config)),
 	                      Settings::Get<ExternalThreadsSetting>(config));
-	scheduler->SetAsyncThreads(NumericCast<idx_t>(Settings::Get<AsyncThreadsSetting>(config)));
+	scheduler->SetAsyncThreads(config.GetAsyncThreads(Settings::Get<AsyncThreadsSetting>(config)));
 	scheduler->RelaunchThreads();
 }
 

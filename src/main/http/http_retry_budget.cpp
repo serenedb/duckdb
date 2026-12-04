@@ -8,6 +8,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 #include <cmath>
 #ifndef DUCKDB_NO_THREADS
@@ -381,6 +382,7 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 	const auto sleep_ms =
 	    BackoffMs(wait_ms, retry_backoff, retries_used, floor_ms, random.NextRandomInteger64(), throttled);
 	if (sleep_ms > 0) {
+		TaskScheduler::BlockingScope blocking;
 		std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
 	}
 #endif

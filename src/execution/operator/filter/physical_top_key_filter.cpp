@@ -448,7 +448,7 @@ unique_ptr<TopKeys> CreateTopKeys(const vector<LogicalType> &types, idx_t limit,
 class TopKeyFilterGlobalState : public GlobalOperatorState {
 public:
 	explicit TopKeyFilterGlobalState(ClientContext &context)
-	    : memory(make_shared_ptr<TopKeyMemory>(context, TaskScheduler::GetScheduler(context).NumberOfThreads())) {
+	    : memory(make_shared_ptr<TopKeyMemory>(context, TaskScheduler::QueryThreads(context))) {
 	}
 
 	const shared_ptr<TopKeyMemory> memory;

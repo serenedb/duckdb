@@ -17,10 +17,9 @@ public:
 
 public:
 	TaskExecutionResult Execute(TaskExecutionMode mode) override {
-		FinishGuard guard(executor);
-		if (executor.HasError() || executor.IsCancelled()) {
-			// another task encountered an error, or the executor was cancelled - retire without doing the work
-			return RunGuarded([&]() { task->Cancel(); }, "Unknown exception while cancelling a task");
+		FinishGuard guard(executor, task);
+		if (IsStopped()) {
+			return CancelTask();
 		}
 		TaskExecutionResult result;
 		// A failed task-start notification must retire work before the guard publishes completion.
@@ -28,10 +27,10 @@ public:
 		try {
 			TaskNotifier task_notifier {executor.context};
 			task_body_started = true;
-			// PROCESS_ALL must run to completion, so loop the steps; PROCESS_PARTIAL does one and yields
 			do {
 				result = task->ExecuteTaskStep();
-			} while (result == TaskExecutionResult::TASK_NOT_FINISHED && mode == TaskExecutionMode::PROCESS_ALL);
+			} while (result == TaskExecutionResult::TASK_NOT_FINISHED && !IsStopped() &&
+			         !TaskScheduler::ShouldYield(mode));
 		} catch (std::exception &ex) {
 			executor.PushTaskError(ex);
 			if (!task_body_started) {
@@ -46,6 +45,9 @@ public:
 			return TaskExecutionResult::TASK_ERROR;
 		} // LCOV_EXCL_STOP
 		if (result == TaskExecutionResult::TASK_NOT_FINISHED) {
+			if (IsStopped()) {
+				return CancelTask();
+			}
 			// yielded under PROCESS_PARTIAL: the scheduler re-enqueues this wrapper, keep the task's slot open
 			guard.Dismiss();
 			return TaskExecutionResult::TASK_NOT_FINISHED;
@@ -69,20 +71,26 @@ public:
 	//! Retire outstanding work without touching the executor's accounting
 	void Retire() noexcept {
 		try {
-			RunGuarded([&]() { task->Cancel(); }, "Unknown exception while cancelling a task");
+			CancelTask();
 		} catch (...) {
 			// Preserve the original exception if reporting a cancellation error fails.
 		}
+	}
+
+	//! Hands the task back to a caller that could not start it
+	unique_ptr<BaseExecutorTask> Release() {
+		return std::move(task);
 	}
 
 private:
 	//! Settles the executor's task counter on every exit path, so that a drain always terminates
 	class FinishGuard {
 	public:
-		explicit FinishGuard(TaskExecutor &executor) : executor(executor) {
+		FinishGuard(TaskExecutor &executor, unique_ptr<BaseExecutorTask> &task) : executor(executor), task(task) {
 		}
 		~FinishGuard() {
 			if (!dismissed) {
+				task.reset();
 				executor.FinishTask();
 			}
 		}
@@ -93,18 +101,23 @@ private:
 
 	private:
 		TaskExecutor &executor;
+		unique_ptr<BaseExecutorTask> &task;
 		bool dismissed = false;
 	};
 
-	template <class FUNC>
-	TaskExecutionResult RunGuarded(FUNC &&callback, const char *unknown_error) {
+	//! Whether another task encountered an error or the executor was cancelled: the work left is not done anymore
+	bool IsStopped() const {
+		return executor.HasError() || executor.IsCancelled();
+	}
+
+	TaskExecutionResult CancelTask() {
 		try {
-			callback();
+			task->Cancel();
 		} catch (std::exception &ex) {
 			executor.PushTaskError(ex);
 			return TaskExecutionResult::TASK_ERROR;
 		} catch (...) { // LCOV_EXCL_START
-			executor.PushTaskError(unknown_error);
+			executor.PushTaskError("Unknown exception while cancelling a task");
 			return TaskExecutionResult::TASK_ERROR;
 		} // LCOV_EXCL_STOP
 		return TaskExecutionResult::TASK_FINISHED;
@@ -119,13 +132,27 @@ TaskExecutor::TaskExecutor(TaskScheduler &scheduler, TaskSchedulerType type_p)
     : scheduler(scheduler), type(type_p), token(scheduler.CreateProducer()) {
 }
 
+TaskExecutor::TaskExecutor(TaskScheduler &scheduler, shared_ptr<SchedulerAccount> account, TaskSchedulerType type_p)
+    : scheduler(scheduler), type(type_p), token(scheduler.CreateProducer(std::move(account))) {
+}
+
+static shared_ptr<SchedulerAccount> GetAccount(const Context &context) {
+	auto client = context.TryGetClientContext();
+	return client ? client->GetSchedulerAccount() : nullptr;
+}
+
+static TaskSchedulerType GetContextPool(const Context &context, TaskSchedulerType type) {
+	auto client = context.TryGetClientContext();
+	return client && type == TaskSchedulerType::ASYNC ? TaskScheduler::QueryAsyncPool(*client) : type;
+}
+
 TaskExecutor::TaskExecutor(ClientContext &context, TaskSchedulerType type_p)
     : TaskExecutor(context.GetContext(), type_p) {
 }
 
 TaskExecutor::TaskExecutor(Context &context_p, TaskSchedulerType type_p)
-    : TaskExecutor(context_p.GetTaskScheduler(), type_p) {
-	context = &context_p;
+    : TaskExecutor(context_p.GetTaskScheduler(), GetAccount(context_p), GetContextPool(context_p, type_p)) {
+	context = context_p;
 }
 
 TaskExecutor::~TaskExecutor() {
@@ -165,6 +192,15 @@ bool TaskExecutor::IsCancelled() const {
 	return cancelled;
 }
 
+TaskSchedulerType TaskExecutor::GetPool() const {
+	// an executor without a query can outlive a change of the async threads, so it picks the pool as it schedules
+	if (type == TaskSchedulerType::ASYNC && !Context::TryGetClientContext(context) &&
+	    scheduler.NumberOfAsyncThreads() == 0) {
+		return TaskSchedulerType::REGULAR;
+	}
+	return type;
+}
+
 void TaskExecutor::ScheduleTask(unique_ptr<BaseExecutorTask> task) {
 	// wrap before taking ownership of a slot, so that a failure to allocate the wrapper needs no rollback
 	shared_ptr<TaskExecutorTask> scheduled_task;
@@ -183,14 +219,15 @@ void TaskExecutor::ScheduleTask(unique_ptr<BaseExecutorTask> task) {
 	}
 	try {
 		// hold on to our own reference, so that a task that fails to queue can still be retired
-		scheduler.ScheduleTask(*token, scheduled_task, type);
+		shared_ptr<Task> queued = scheduled_task;
+		scheduler.Enqueue(*token, &queued, 1, GetPool(), false);
 	} catch (...) {
 		{
 			const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
 			// We failed to schedule the task, so we decrement the total number of tasks, instead of incrementing
 			// completed tasks count.
 			--total_tasks;
-			token->producer_cv.Signal();
+			token->producer_cv.SignalAll();
 		}
 		scheduled_task->Retire();
 		throw;
@@ -224,13 +261,13 @@ void TaskExecutor::ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks) {
 		}
 		accounted = true;
 		// The threaded bulk queue publishes all tasks or none, moving ownership on success.
-		scheduler.ScheduleTasks(*token, scheduled_tasks, type);
+		scheduler.Enqueue(*token, scheduled_tasks.data(), scheduled_tasks.size(), GetPool(), false);
 #endif
 	} catch (...) {
 		if (accounted) {
 			const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
 			total_tasks -= tasks.size();
-			token->producer_cv.Signal();
+			token->producer_cv.SignalAll();
 		}
 		for (auto &task : scheduled_tasks) {
 			static_cast<TaskExecutorTask &>(*task).Retire();
@@ -245,22 +282,57 @@ void TaskExecutor::ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks) {
 	}
 }
 
+bool TaskExecutor::StartTask(unique_ptr<BaseExecutorTask> &task) {
+	auto started = make_shared_ptr<TaskExecutorTask>(*this, std::move(task));
+	{
+		const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
+		++total_tasks;
+	}
+	try {
+		if (scheduler.StartBlockingTask(started)) {
+			return true;
+		}
+	} catch (...) { // NOLINT
+	}
+	{
+		const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
+		--total_tasks;
+		token->producer_cv.SignalAll();
+	}
+	task = started->Release();
+	return false;
+}
+
+void TaskExecutor::ScheduleTask(unique_ptr<BaseExecutorTask> task, idx_t limit) {
+	D_ASSERT(limit != 0);
+	DrainTasks(limit);
+	ScheduleTask(std::move(task));
+}
+
 void TaskExecutor::FinishTask() {
 	const annotated_lock_guard<annotated_mutex> lk(token->producer_lock);
 	++completed_tasks;
-	token->producer_cv.Signal();
+	token->producer_cv.SignalAll();
 }
 
-void TaskExecutor::DrainTasks() {
+void TaskExecutor::WaitForProgress() {
+	static constexpr auto WAIT = absl::Milliseconds(1);
+	TaskScheduler::BlockingScope blocking;
+	annotated_unique_lock<annotated_mutex> lk(token->producer_lock);
+	token->producer_cv.WaitWithTimeout(lk.mutex(), WAIT);
+}
+
+void TaskExecutor::DrainTasks(idx_t limit) {
 	// wait for all active tasks to finish, executing queued tasks on this thread where possible
 	shared_ptr<Task> task_from_producer;
 	while (true) {
 		{
 			annotated_unique_lock<annotated_mutex> lk(token->producer_lock);
-			if (completed_tasks == total_tasks) {
+			if (total_tasks - completed_tasks < limit) {
 				break;
 			}
 			if (!scheduler.GetTaskFromProducerLocked(*token, task_from_producer)) {
+				TaskScheduler::BlockingScope blocking;
 				token->producer_cv.Wait(lk.mutex());
 				continue;
 			}
@@ -282,6 +354,10 @@ void TaskExecutor::WorkOnTasks() {
 		// throw the error
 		ThrowError();
 	}
+}
+
+void TaskExecutor::Join() {
+	DrainTasks();
 }
 
 void TaskExecutor::CancelAndDrain() {

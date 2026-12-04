@@ -10,7 +10,7 @@
 
 using namespace duckdb;
 
-//! Yields after every step until stopped, like a long-running query under scheduler_process_partial
+//! Runs step after step until stopped, like a long-running query
 struct EndlessTask : BaseExecutorTask {
 	EndlessTask(TaskExecutor &executor, const atomic<bool> &stop) : BaseExecutorTask(executor), stop(stop) {
 	}
@@ -37,16 +37,17 @@ struct ShortTask : BaseExecutorTask {
 TEST_CASE("An older query is not starved by newer queries", "[scheduler]") {
 	DuckDB db;
 	Connection con(db);
-	// a single worker thread, which puts unfinished tasks back in the queue after every step
-	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
-	REQUIRE_NO_FAIL(con.Query("SET scheduler_process_partial=true"));
+	// a single worker thread, which puts an unfinished task back in the queue when another session waits
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=2"));
 
-	// every TaskExecutor has its own producer, like the Executor of a query
+	// every query belongs to its own session
 	TaskExecutor old_query(*con.context);
 	atomic<bool> stop {false};
+	vector<unique_ptr<Connection>> new_sessions;
 	vector<unique_ptr<TaskExecutor>> new_queries;
 	for (idx_t i = 0; i < 3; i++) {
-		new_queries.push_back(make_uniq<TaskExecutor>(*con.context));
+		new_sessions.push_back(make_uniq<Connection>(db));
+		new_queries.push_back(make_uniq<TaskExecutor>(*new_sessions.back()->context));
 		new_queries.back()->ScheduleTask(make_uniq<EndlessTask>(*new_queries.back(), stop));
 	}
 
@@ -155,20 +156,20 @@ TEST_CASE("Scheduler CPU estimates follow pinning and unpinned worker migration"
 	REQUIRE_NO_FAIL(con.Query("SET pin_threads='on'"));
 	for (auto cpu : {first_cpu, second_cpu}) {
 		REQUIRE(CPUIdTestAffinity::Pin(cpu) == 0);
-		REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+		REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=2"));
 		observe(TaskSchedulerType::REGULAR, cpu);
-		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	}
 
 	// Unpinned regular and async workers must query their current CPU after migration.
 	REQUIRE(CPUIdTestAffinity::Pin(first_cpu) == 0);
 	REQUIRE_NO_FAIL(con.Query("SET pin_threads='off'"));
-	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=2"));
 	observe(TaskSchedulerType::REGULAR, second_cpu, second_cpu);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL async_threads=1"));
 	observe(TaskSchedulerType::ASYNC, second_cpu, second_cpu);
-	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL async_threads=0"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 
 	// External callers with no CPU or an invalid CPU keep using the dynamic estimate.
 	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
@@ -177,7 +178,7 @@ TEST_CASE("Scheduler CPU estimates follow pinning and unpinned worker migration"
 	REQUIRE_NOTHROW(scheduler.ExecuteForever(&running));
 	REQUIRE(CPUIdTestAffinity::Pin(second_cpu) == 0);
 	CHECK(TaskScheduler::GetEstimatedCPUId() == second_cpu);
-	REQUIRE_NOTHROW(scheduler.ExecuteForever(&running, TaskSchedulerType::REGULAR, CPU_SETSIZE));
+	REQUIRE_NOTHROW(scheduler.ExecuteForever(&running, CPU_SETSIZE));
 	CHECK(sched_getcpu() == static_cast<int32_t>(second_cpu));
 	REQUIRE(CPUIdTestAffinity::Pin(first_cpu) == 0);
 	CHECK(TaskScheduler::GetEstimatedCPUId() == first_cpu);

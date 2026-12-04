@@ -388,7 +388,7 @@ public:
 	    : TableScanGlobalState(context, bind_data_p), bind_data(bind_data_p->Cast<TableScanBindData>()),
 	      duck_table(bind_data.table.Cast<DuckTableEntry>()), tx(DuckTransaction::Get(context, duck_table.catalog)),
 	      storage(duck_table.GetStorage()), total_rows(storage.GetTotalRows()),
-	      progress(MaxValue<idx_t>(1, context.db->NumberOfThreads())) {
+	      progress(MaxValue<idx_t>(1, TaskScheduler::QueryThreads(context))) {
 		// Persisted row groups can be smaller than the configured target size.
 		max_threads = MaxValue(max_threads, total_row_groups_to_scan);
 		for (auto &counter : progress) {

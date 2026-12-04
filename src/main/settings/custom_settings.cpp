@@ -1703,7 +1703,8 @@ void TrackedMetricsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 // Threads
 //===----------------------------------------------------------------------===//
 Value ThreadsSetting::GetDefaultValue(const DBConfig &config) {
-	return Value::BIGINT(NumericCast<int64_t>(config.GetDefaultThreads()));
+	const auto threads = MinValue<idx_t>(config.GetDefaultThreads(), TaskScheduler::MAX_WORKERS);
+	return Value::BIGINT(NumericCast<int64_t>(threads));
 }
 
 void ThreadsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
@@ -1714,39 +1715,31 @@ void ThreadsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	if (new_val < 1) {
 		throw SyntaxException("Must have at least 1 thread!");
 	}
-	if (info.db) {
+	if (info.scope == SetScope::GLOBAL && info.db) {
 		TaskScheduler::GetScheduler(*info.db).SetThreads(NumericCast<idx_t>(new_val),
 		                                                 Settings::Get<ExternalThreadsSetting>(info.config));
 	}
 }
 
-static void ResizeAutomaticHTTPClientPool(optional_ptr<DatabaseInstance> db, DBConfig &config,
-                                          optional_idx async_threads = optional_idx()) {
-	if (!db || config.options.http_client_pool_capacity != DConstants::INVALID_INDEX) {
-		return;
-	}
-	config.GetHTTPTransportManager().SetCapacity(HTTPTransportManager::AutomaticCapacity(config, async_threads));
-}
-
 //===----------------------------------------------------------------------===//
 // Async Threads
 //===----------------------------------------------------------------------===//
-Value AsyncThreadsSetting::GetDefaultValue(const DBConfig &config) {
-	return Value::BIGINT(NumericCast<int64_t>(config.GetDefaultAsyncThreads()));
-}
-
 void AsyncThreadsSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	if (input.IsNull()) {
-		throw InvalidInputException("async_threads must be a positive integer");
+		throw InvalidInputException("async_threads setting cannot be NULL");
 	}
-	auto new_val = input.GetValue<int64_t>();
-	if (new_val < 0) {
-		throw SyntaxException("Cannot have negative async_threads!");
+	const auto async_threads = BigIntValue::Get(input);
+	if (async_threads < -1) {
+		throw InvalidInputException("async_threads must be -1 (automatic), 0 or a positive number");
 	}
-	if (info.db) {
-		TaskScheduler::GetScheduler(*info.db).SetAsyncThreads(NumericCast<idx_t>(new_val));
+	if (info.scope != SetScope::GLOBAL || !info.db) {
+		return;
 	}
-	ResizeAutomaticHTTPClientPool(info.db, info.config, NumericCast<idx_t>(new_val));
+	auto &config = info.config;
+	TaskScheduler::GetScheduler(*info.db).SetAsyncThreads(config.GetAsyncThreads(async_threads));
+	if (config.options.http_client_pool_capacity == DConstants::INVALID_INDEX) {
+		config.GetHTTPTransportManager().SetCapacity(HTTPTransportManager::AutomaticCapacity(config, async_threads));
+	}
 }
 
 void HTTPClientPoolCapacitySetting::SetGlobal(DatabaseInstance *db, DBConfig &config, const Value &input) {

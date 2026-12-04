@@ -10,6 +10,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -20,7 +21,7 @@ CSVGlobalState::CSVGlobalState(ClientContext &context_p, ReadCSVData &csv_data_p
       sniffer_mismatch_error(csv_data_p.options.sniffer_user_mismatch_error) {
 	auto &options = csv_data.options;
 	// There are situations where we only support single threaded scanning
-	auto system_threads = context.db->NumberOfThreads();
+	auto system_threads = TaskScheduler::QueryThreads(context);
 	bool many_csv_files = file_count > 1 && file_count > system_threads * 2;
 	single_threaded = many_csv_files || !options.parallel;
 	scanner_idx = 0;

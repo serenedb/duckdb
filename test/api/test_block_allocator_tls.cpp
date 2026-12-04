@@ -2513,7 +2513,8 @@ TEST_CASE("BlockAllocator reclaims only free blocks and preserves pool capacity"
 namespace {
 class BlockAllocatorAsyncGate {
 public:
-	explicit BlockAllocatorAsyncGate(TaskScheduler &scheduler) : executor(scheduler, TaskSchedulerType::ASYNC) {
+	explicit BlockAllocatorAsyncGate(TaskScheduler &scheduler)
+	    : executor(scheduler, scheduler.CreateAccount(SchedulerClass::FOREGROUND)) {
 		executor.ScheduleTask(make_uniq<GateTask>(executor, *this));
 	}
 	~BlockAllocatorAsyncGate() {
@@ -2560,8 +2561,8 @@ TEST_CASE("Allocation cache idle decay uses bounded tasks and preserves active s
 	Allocator fallback(CacheTestAllocate, CacheTestFree, CacheTestReallocate,
 	                   make_uniq<AllocationCacheTestData>(live_bytes));
 	DBConfig config;
-	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
-	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
 	config.block_allocator = make_uniq<BlockAllocator>(fallback, 256 * 1024, 0);
 	DuckDB db(nullptr, &config);
 	auto &allocator = BlockAllocator::Get(*db.instance);
@@ -2626,8 +2627,8 @@ TEST_CASE("BlockAllocator coalesces idle requests and yields between bounded asy
 	constexpr idx_t POOL_SIZE = BLOCK_SIZE * POOL_BLOCKS;
 	Allocator fallback;
 	DBConfig config;
-	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
-	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
 	config.options.enable_block_allocator = true;
 	config.block_allocator = make_uniq<BlockAllocator>(fallback, BLOCK_SIZE, POOL_SIZE);
 	DuckDB db(nullptr, &config);
@@ -2739,8 +2740,8 @@ TEST_CASE("BlockAllocator coalesces idle requests and yields between bounded asy
 
 TEST_CASE("BlockAllocator queued reclamation survives worker reconfiguration and shutdown", "[api][block_allocator]") {
 	DBConfig config;
-	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
-	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
 	config.options.enable_block_allocator = true;
 	config.block_allocator = make_uniq<BlockAllocator>(Allocator::DefaultAllocator(), DEFAULT_BLOCK_ALLOC_SIZE,
 	                                                   128 * DEFAULT_BLOCK_ALLOC_SIZE);
@@ -2762,16 +2763,16 @@ TEST_CASE("BlockAllocator queued reclamation survives worker reconfiguration and
 		CHECK(scheduler.GetNumberOfTasks() == 1);
 		gate.Release();
 		SECTION("Queued work remains executable after removing the worker") {
-			scheduler.SetAsyncThreads(0);
+			scheduler.SetThreads(1, 1);
 			scheduler.RelaunchThreads();
-			CHECK(scheduler.NumberOfAsyncThreads() == 0);
+			CHECK_FALSE(scheduler.HasWorkers());
 			atomic<bool> execute {true};
 			scheduler.ExecuteTasks(&execute, 128);
 			allocator.ThreadIdle();
 			CHECK(BlockAllocatorTestHelper::Drained(allocator));
-			scheduler.SetAsyncThreads(1);
+			scheduler.SetThreads(2, 1);
 			scheduler.RelaunchThreads();
-			CHECK(scheduler.NumberOfAsyncThreads() == 1);
+			CHECK(scheduler.HasWorkers());
 		}
 		SECTION("Shutdown can race with the released reclamation work") {
 		}
@@ -2786,12 +2787,6 @@ TEST_CASE("BlockAllocator idle workers reclaim eligible blocks", "[api][block_al
 	config.options.enable_block_allocator = true;
 	config.block_allocator = make_uniq<BlockAllocator>(Allocator::DefaultAllocator(), DEFAULT_BLOCK_ALLOC_SIZE,
 	                                                   128 * DEFAULT_BLOCK_ALLOC_SIZE);
-	SECTION("A regular worker performs synchronous idle maintenance") {
-	}
-	SECTION("An async worker performs bounded idle maintenance") {
-		Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
-		Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
-	}
 	DuckDB db(nullptr, &config);
 	auto &allocator = BlockAllocator::Get(*db.instance);
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
@@ -2832,7 +2827,7 @@ TEST_CASE("BlockAllocator preserves failed discards without spinning and can ret
 	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(0));
 	config.options.enable_block_allocator = true;
 #ifndef DUCKDB_NO_THREADS
-	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
 #endif
 	config.block_allocator = make_uniq<BlockAllocator>(fallback, BLOCK_SIZE, POOL_SIZE);
 	DuckDB db(nullptr, &config);
