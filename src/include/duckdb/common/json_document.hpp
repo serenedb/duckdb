@@ -9,10 +9,12 @@
 #pragma once
 
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 
 #include <cstring>
@@ -153,6 +155,7 @@ inline JSONNodeRange::Iterator &JSONNodeRange::Iterator::operator++() {
 }
 
 bool JSONEquals(const JSONNode &left, const JSONNode &right);
+const char *JSONTypeName(JSONValueType type);
 const char *JSONTypeDescription(const JSONNode &node);
 
 bool ParseJSONInfOrNan(std::string_view token, double &result);
@@ -193,7 +196,11 @@ public:
 
 	const JSONNode *Parse(const char *data, idx_t len, JSONParseError &error);
 	const JSONNode *Parse(const char *data, idx_t len);
+	const JSONNode *ParseBorrowed(const char *data, idx_t len, JSONParseError &error);
+	template <class VALUE>
+	const JSONNode *ParseValue(VALUE &value, const char *input, const char *input_end);
 	optional_idx ParseAppend(const char *data, idx_t len, JSONParseError &error);
+	optional_idx ParseAppendBorrowed(const char *data, idx_t len, JSONParseError &error);
 	optional_idx ParseAppend(const char *data, idx_t len, idx_t readable, JSONParseError &error);
 	bool Validate(const char *data, idx_t len, idx_t readable, JSONParseError &error);
 	bool ParsePaths(const char *data, idx_t len, const vector<JSONPathStep> *paths, idx_t count,
@@ -219,6 +226,27 @@ private:
 	unique_ptr<JSONTreeParserState> state;
 };
 
+inline bool JSONPaddingReadable(const char *data, idx_t len) {
+	return len != 0 && ReadableWithinPage(data + len - 1, JSONTreeParser::PADDING + 1);
+}
+
+inline void CopyPaddedJSON(char *out, const char *data, idx_t len) {
+	memcpy(out, data, len);
+	memset(out + len, 0, JSONTreeParser::PADDING);
+}
+
+inline idx_t FinishWrappedJSON(char *out, idx_t content) {
+	out[0] = '[';
+	out[content + 1] = ']';
+	memset(out + content + 2, 0, JSONTreeParser::PADDING);
+	return content + 2;
+}
+
+inline idx_t WrapJSONScalar(char *out, const char *data, idx_t len) {
+	memcpy(out + 1, data, len);
+	return FinishWrappedJSON(out, len);
+}
+
 struct JSONBuildValue {
 	JSONValueType type;
 	bool boolean;
@@ -238,9 +266,14 @@ struct JSONBuildValue {
 
 class JSONStringWriter {
 public:
+	static constexpr std::string_view NULL_TEXT = "null";
+
 	explicit JSONStringWriter(JSONWriteFlags flags = JSONWriteFlags::NONE);
 
-	void Clear();
+	void Clear() {
+		Rewind(0);
+	}
+	void Rewind(idx_t size);
 	void Null();
 	void Boolean(bool value);
 	void UnsignedInteger(uint64_t value);
@@ -256,6 +289,19 @@ public:
 	void EndArray();
 	void Value(const JSONNode &node);
 	void Value(const JSONBuildValue &value);
+	char *RawSpace(idx_t n) {
+		BeforeValue();
+		return Reserve(n);
+	}
+	void RawEnd(const char *end) {
+		used = static_cast<idx_t>(end - Data());
+	}
+	char *Reserve(idx_t n) {
+		if (used + n > Capacity()) {
+			Grow(n);
+		}
+		return (target ? target : &buffer[0]) + used;
+	}
 
 	std::string_view View() const {
 		return std::string_view(buffer.data(), used);
@@ -276,19 +322,16 @@ public:
 	static char *WriteCheckedKey(char *out, std::string_view key, JSONWriteFlags flags);
 
 private:
-	struct NodeFrame {
+	template <class T>
+	struct TreeFrame {
 		bool object;
 		bool first;
 		uint32_t remaining;
-		const JSONNode *next;
-	};
-	struct BuildFrame {
-		bool object;
-		bool first;
-		uint32_t remaining;
-		const JSONBuildValue *next;
+		const T *next;
 	};
 
+	template <class TREE, class T>
+	void WriteTree(const T &root, vector<TreeFrame<T>> &frames);
 	void BeforeValue();
 	void Indent(idx_t depth);
 	void PutUnsignedInteger(uint64_t value);
@@ -328,12 +371,69 @@ private:
 	JSONWriteFlags flags;
 	bool pretty;
 	string buffer;
+	char *target = nullptr;
+	idx_t target_capacity = 0;
+	ArenaAllocator *target_arena = nullptr;
 	idx_t used = 0;
 	vector<uint32_t> counts;
-	vector<NodeFrame> node_frames;
-	vector<BuildFrame> build_frames;
+	vector<TreeFrame<JSONNode>> node_frames;
+	vector<TreeFrame<JSONBuildValue>> build_frames;
 	bool after_key = false;
 };
+
+class JSONWriteTarget {
+public:
+	JSONWriteTarget(JSONStringWriter &writer_p, char *data, idx_t capacity, ArenaAllocator *arena = nullptr)
+	    : writer(writer_p) {
+		writer.Into(data, capacity, arena);
+	}
+	~JSONWriteTarget() {
+		writer.Detach();
+	}
+	JSONWriteTarget(const JSONWriteTarget &) = delete;
+	JSONWriteTarget &operator=(const JSONWriteTarget &) = delete;
+
+private:
+	JSONStringWriter &writer;
+};
+
+template <class WRITE>
+bool JSONWriteInto(JSONStringWriter &writer, char *data, idx_t capacity, bool &in_place, WRITE &&write) {
+	JSONWriteTarget into(writer, data, capacity);
+	const bool written = write();
+	in_place = writer.InTarget();
+	return written;
+}
+
+bool JSONRewritePadded(JSONTreeParser &parser, JSONStringWriter &writer, const char *json, idx_t len, bool wrap,
+                       AllocatedData &out, idx_t &size, JSONParseError &error);
+
+template <class WRITE, class FINISH>
+bool JSONWriteBufferToArena(ArenaAllocator &allocator, idx_t size_hint, JSONStringWriter &writer, WRITE &&write,
+                            FINISH &&finish) {
+	const auto capacity = JSONStringWriter::RewriteReserve(size_hint);
+	const auto buffer = StringVector::AllocateShrinkableBuffer(allocator, capacity);
+	JSONWriteTarget into(writer, char_ptr_cast(buffer), capacity, &allocator);
+	const bool written = write();
+	if (written) {
+		finish(writer.Target());
+	}
+	StringVector::FinalizeShrinkableBuffer(allocator, data_ptr_cast(writer.Target()), writer.TargetCapacity(),
+	                                       written ? writer.Size() : 0);
+	return written;
+}
+
+template <class WRITE>
+bool JSONWriteToHeap(StringHeap &heap, idx_t size_hint, JSONStringWriter &writer, string_t &result, WRITE &&write) {
+	return JSONWriteBufferToArena(
+	    heap.GetAllocator(), size_hint, writer, std::forward<WRITE>(write),
+	    [&](const char *text) { result = string_t(text, NumericCast<uint32_t>(writer.Size())); });
+}
+
+template <class WRITE>
+bool JSONWriteToVector(Vector &vector, idx_t size_hint, JSONStringWriter &writer, string_t &result, WRITE &&write) {
+	return JSONWriteToHeap(StringVector::GetStringHeap(vector), size_hint, writer, result, std::forward<WRITE>(write));
+}
 
 class JSONBuilder {
 public:
@@ -348,6 +448,9 @@ public:
 	JSONBuildValue *Raw(std::string_view value);
 	JSONBuildValue *Object();
 	JSONBuildValue *Array();
+	JSONBuildValue *Copy(const JSONNode &node);
+	JSONBuildValue *Copy(const JSONBuildValue &value);
+	std::string_view Key(std::string_view key);
 	static void Add(JSONBuildValue &object, std::string_view key, JSONBuildValue *value, bool verbatim = false);
 	static void Append(JSONBuildValue &array, JSONBuildValue *value);
 
@@ -415,24 +518,6 @@ private:
 	const JSONNode *root = nullptr;
 };
 
-struct JSONMutableNode {
-	JSONValueType type = JSONValueType::JSON_NULL;
-	bool boolean = false;
-	uint64_t unsigned_integer = 0;
-	int64_t signed_integer = 0;
-	double real = 0;
-	string text;
-	vector<std::pair<string, idx_t>> children;
-};
-
-struct JSONMutableDocument {
-	vector<JSONMutableNode> nodes;
-	optional_idx root;
-
-	idx_t Add(JSONMutableNode node);
-	void Write(JSONStringWriter &out, idx_t index) const;
-};
-
 class JSONMutableValue {
 	friend class JSONWriter;
 
@@ -446,11 +531,11 @@ public:
 	void AppendString(std::string_view value);
 
 private:
-	JSONMutableValue(JSONMutableDocument *doc, idx_t index);
+	JSONMutableValue(JSONBuilder *builder, JSONBuildValue *value);
 
 private:
-	JSONMutableDocument *doc;
-	idx_t index;
+	JSONBuilder *builder;
+	JSONBuildValue *value;
 };
 
 class JSONWriter {
@@ -476,10 +561,12 @@ public:
 	string ToString(JSONWriteFlags flags = JSONWriteFlags::NONE) const;
 
 private:
-	JSONMutableValue Create(JSONMutableNode node);
+	struct State;
+
+	JSONMutableValue Wrap(JSONBuildValue *value);
 
 private:
-	unique_ptr<JSONMutableDocument> doc;
+	unique_ptr<State> state;
 };
 
 } // namespace duckdb
