@@ -53,16 +53,19 @@ inline char *WriteDigitPair(char *out, uint32_t value) {
 	return out + 2;
 }
 
-inline idx_t FormatCivilDate(char *out, int32_t days) {
-	const auto date = DaysToCivil(days);
-	const auto year = static_cast<uint32_t>(date.year);
+inline idx_t WriteCivilDate(char *out, uint32_t year, uint32_t month, uint32_t day) {
 	WriteDigitPair(out, year / 100);
 	WriteDigitPair(out + 2, year % 100);
 	out[4] = '-';
-	WriteDigitPair(out + 5, date.month);
+	WriteDigitPair(out + 5, month);
 	out[7] = '-';
-	WriteDigitPair(out + 8, date.day);
+	WriteDigitPair(out + 8, day);
 	return 10;
+}
+
+inline idx_t FormatCivilDate(char *out, int32_t days) {
+	const auto date = DaysToCivil(days);
+	return WriteCivilDate(out, static_cast<uint32_t>(date.year), date.month, date.day);
 }
 
 template <int64_t PER_DAY>
