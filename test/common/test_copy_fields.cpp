@@ -383,20 +383,11 @@ TEST_CASE("COPY finds the line break of a long first line as it does byte by byt
 		}
 		INFO("input " << Escaped(input) << " csv " << (options.format == CopyFormat::CSV) << " escape "
 		              << options.escape);
-		CopyLineBreakFinder whole(options);
-		char at_once = whole.Feed(input);
-		if (at_once == '\0') {
-			at_once = whole.Finish();
+		vector<std::string_view> bytes;
+		for (idx_t i = 0; i < input.size(); i++) {
+			bytes.push_back(std::string_view(input).substr(i, 1));
 		}
-		CopyLineBreakFinder bytes(options);
-		char byte_by_byte = '\0';
-		for (idx_t i = 0; i < input.size() && byte_by_byte == '\0'; i++) {
-			byte_by_byte = bytes.Feed(std::string_view(input).substr(i, 1));
-		}
-		if (byte_by_byte == '\0') {
-			byte_by_byte = bytes.Finish();
-		}
-		REQUIRE(at_once == byte_by_byte);
+		REQUIRE(FirstLineBreak(options, {input}) == FirstLineBreak(options, bytes));
 	}
 }
 
