@@ -292,6 +292,8 @@ static void ResolveGrant(Binder &binder, AlterPermissionsInfo &info, const RoleA
 	}
 	info.grantors = std::move(grantors);
 	RequireGrantable(binder, info, object, role, target);
+	RecordInheritance(binder.context, info, TargetPermissions(object.overload_oid, target), target,
+	                  database.GetIdentifierName());
 	if (GrantsPublicAnOption(info)) {
 		throw Exception({{"error_subtype", "INVALID_GRANT_OPERATION"}}, ExceptionType::INVALID_INPUT,
 		                "grant options can only be granted to roles");

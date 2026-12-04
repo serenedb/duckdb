@@ -89,36 +89,116 @@ static void Grant(vector<AclItem> &acl, idx_t grantee, idx_t grantor, AclMode pr
 	item->grant_option |= options;
 }
 
-static void Revoke(vector<AclItem> &acl, idx_t grantee, idx_t grantor, AclMode privs, bool option_only, bool cascade) {
-	AclMode lost = AclMode::NoRights;
-	for (auto &item : acl) {
-		if (item.grantee != grantee || item.grantor != grantor) {
-			continue;
+struct AclRoles {
+	idx_t owner;
+	std::span<const idx_t> inheriting;
+	std::span<const idx_t> inherited;
+
+	bool HasPrivilegesOf(idx_t role, idx_t other) const {
+		if (role == other) {
+			return true;
 		}
-		lost |= item.grant_option & privs;
-		if (!option_only) {
-			item.privs &= ~privs;
-		}
-		item.grant_option &= ~privs;
-	}
-	lost &= ~HeldBy(acl, grantee, &AclItem::grant_option);
-	if (lost != AclMode::NoRights) {
-		vector<idx_t> dependents;
-		for (auto &item : acl) {
-			if (item.grantor == grantee && item.grantee != grantee && (item.privs & lost) != AclMode::NoRights &&
-			    !absl::c_linear_search(dependents, item.grantee)) {
-				dependents.push_back(item.grantee);
+		for (idx_t i = 0; i < inheriting.size(); i++) {
+			if (inheriting[i] == role && inherited[i] == other) {
+				return true;
 			}
 		}
-		if (!dependents.empty() && !cascade) {
+		return false;
+	}
+
+	AclMode GrantOptions(std::span<const AclItem> acl, idx_t role) const {
+		struct Derived {
+			idx_t grantee;
+			AclMode options;
+		};
+		vector<Derived> derived;
+		const auto held = [&](idx_t of) {
+			if (HasPrivilegesOf(of, owner)) {
+				return ~AclMode::NoRights;
+			}
+			AclMode options = AclMode::NoRights;
+			for (auto &entry : derived) {
+				if (HasPrivilegesOf(of, entry.grantee)) {
+					options |= entry.options;
+				}
+			}
+			return options;
+		};
+		for (bool grew = true; grew;) {
+			grew = false;
+			for (auto &item : acl) {
+				const auto granted = item.grant_option & held(item.grantor);
+				if (granted == AclMode::NoRights) {
+					continue;
+				}
+				auto entry = absl::c_find_if(
+				    derived, [&](const Derived &candidate) { return candidate.grantee == item.grantee; });
+				if (entry == derived.end()) {
+					derived.push_back({item.grantee, granted});
+					grew = true;
+				} else if ((entry->options | granted) != entry->options) {
+					entry->options |= granted;
+					grew = true;
+				}
+			}
+		}
+		return held(role);
+	}
+};
+
+static void Revoke(vector<AclItem> &acl, idx_t grantee, idx_t grantor, AclMode privs, bool option_only, bool cascade,
+                   const AclRoles &roles) {
+	auto item = absl::c_find_if(
+	    acl, [&](const AclItem &entry) { return entry.grantee == grantee && entry.grantor == grantor; });
+	if (item == acl.end()) {
+		return;
+	}
+	auto lost = item->grant_option & privs;
+	if (!option_only) {
+		item->privs &= ~privs;
+	}
+	item->grant_option &= ~privs;
+	if (item->GrantsNothing()) {
+		acl.erase(item);
+	}
+	if (grantee == roles.owner || grantee == ACL_ID_PUBLIC) {
+		return;
+	}
+	lost &= ~roles.GrantOptions(acl, grantee);
+	while (lost != AclMode::NoRights) {
+		auto dependent = absl::c_find_if(acl, [&](const AclItem &entry) {
+			return entry.grantor == grantee && (entry.privs & lost) != AclMode::NoRights;
+		});
+		if (dependent == acl.end()) {
+			return;
+		}
+		if (!cascade) {
 			throw Exception(unordered_map<string, string> {{"hint", "Use CASCADE to revoke them too."}},
 			                ExceptionType::DEPENDENCY, "dependent privileges exist");
 		}
-		for (auto dependent : dependents) {
-			Revoke(acl, dependent, grantee, lost, false, true);
-		}
+		Revoke(acl, dependent->grantee, grantee, lost, false, cascade, roles);
 	}
-	std::erase_if(acl, [](const AclItem &item) { return item.GrantsNothing(); });
+}
+
+static void CheckCircularity(const vector<AclItem> &acl, idx_t grantee, idx_t grantor, AclMode options,
+                             const AclRoles &roles) {
+	if (grantor == roles.owner) {
+		return;
+	}
+	auto independent = acl;
+	for (;;) {
+		auto held = absl::c_find_if(independent, [&](const AclItem &entry) {
+			return entry.grantee == grantee && entry.grant_option != AclMode::NoRights;
+		});
+		if (held == independent.end()) {
+			break;
+		}
+		Revoke(independent, held->grantee, held->grantor, held->privs | held->grant_option, false, true, roles);
+	}
+	if ((options & ~roles.GrantOptions(independent, grantor)) != AclMode::NoRights) {
+		throw Exception({{"error_subtype", "INVALID_GRANT_OPERATION"}}, ExceptionType::INVALID_INPUT,
+		                "grant options cannot be granted back to your own grantor");
+	}
 }
 
 static void ReplaceOwner(vector<AclItem> &acl, idx_t old_owner, idx_t new_owner) {
@@ -136,14 +216,17 @@ static void ReplaceOwner(vector<AclItem> &acl, idx_t old_owner, idx_t new_owner)
 }
 
 static void Apply(vector<AclItem> &acl, idx_t grantor, AclMode grantable, AclMode privileges,
-                  const AlterPermissionsInfo &info) {
+                  const AlterPermissionsInfo &info, const AclRoles &roles) {
 	if (info.revoke) {
-		Revoke(acl, info.grantee_id, grantor, privileges, info.option_only, info.cascade);
+		Revoke(acl, info.grantee_id, grantor, privileges, info.option_only, info.cascade, roles);
 		return;
 	}
 	const auto granted = privileges & grantable;
 	if (granted != AclMode::NoRights) {
 		const bool option = info.with_grant_option && info.grantee_id != ACL_ID_PUBLIC;
+		if (option) {
+			CheckCircularity(acl, info.grantee_id, grantor, granted, roles);
+		}
 		Grant(acl, info.grantee_id, grantor, granted, option ? granted : AclMode::NoRights);
 	}
 }
@@ -179,6 +262,7 @@ static void ApplyGrant(const AlterPermissionsInfo &info, Permissions &permission
 		                                     : std::span<const idx_t>(&grantor, 1),
 		                   owner, needed, stored, column_acl);
 	};
+	const AclRoles roles {owner, info.inheriting_roles, info.inherited_roles};
 
 	if (!info.column_privileges.empty() && !columns) {
 		throw InvalidInputException("column privileges are only valid for relations");
@@ -197,7 +281,7 @@ static void ApplyGrant(const AlterPermissionsInfo &info, Permissions &permission
 			}
 			if (privileges != AclMode::NoRights) {
 				const auto chosen = choose(privileges, column.acl);
-				Apply(column.acl, chosen.role, chosen.options, privileges, info);
+				Apply(column.acl, chosen.role, chosen.options, privileges, info, roles);
 			}
 		}
 		std::erase_if(*columns, [](const ColumnAcl &column) { return column.acl.empty(); });
@@ -205,7 +289,7 @@ static void ApplyGrant(const AlterPermissionsInfo &info, Permissions &permission
 
 	if (info.privileges != AclMode::NoRights) {
 		const auto chosen = choose(info.privileges, {});
-		Apply(stored, chosen.role, chosen.options, info.privileges, info);
+		Apply(stored, chosen.role, chosen.options, info.privileges, info, roles);
 		permissions.acl = std::move(stored);
 		permissions.acl_emptied = permissions.acl.empty();
 	}
@@ -243,7 +327,7 @@ void AlterPermissionsInfo::ApplyToDatabase(CreatePermissions &permissions) const
 	if (info.drop_owned_role_id) {
 		const auto role = info.drop_owned_role_id;
 		for (auto &row : defaults) {
-			Revoke(row.acl, role, row.role, ~AclMode::NoRights, false, true);
+			Revoke(row.acl, role, row.role, ~AclMode::NoRights, false, true, AclRoles {row.role, {}, {}});
 		}
 		std::erase_if(defaults, [&](const DefaultAcl &row) {
 			return row.role == role ||
@@ -261,7 +345,8 @@ void AlterPermissionsInfo::ApplyToDatabase(CreatePermissions &permissions) const
 	});
 	const auto baseline = DefaultAclBaseline(info.default_scope, info.default_objtype, info.target_role);
 	auto row_acl = row == defaults.end() ? baseline : row->acl;
-	Apply(row_acl, info.target_role, ObjectKindOf(info.default_objtype).privileges, info.privileges, info);
+	Apply(row_acl, info.target_role, ObjectKindOf(info.default_objtype).privileges, info.privileges, info,
+	      AclRoles {info.target_role, info.inheriting_roles, info.inherited_roles});
 	if (absl::c_is_permutation(row_acl, baseline)) {
 		if (row != defaults.end()) {
 			defaults.erase(row);

@@ -16,6 +16,7 @@
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/column_list.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 
 #include <absl/functional/function_ref.h>
 
@@ -139,6 +140,8 @@ DUCKDB_API const RoleAccess &Role(ClientContext &context, idx_t owner, const Cat
 DUCKDB_API bool ForEachSeer(const CatalogEntry &entry, absl::FunctionRef<bool(idx_t)> visit);
 DUCKDB_API bool AnyRoleReference(const CatalogEntry &entry, absl::FunctionRef<bool(const RoleReference &)> visit);
 DUCKDB_API const RoleAccess &AccessIn(ClientContext &context, const RoleAccess &role, const CatalogEntry &entry);
+DUCKDB_API void RecordInheritance(ClientContext &context, AlterPermissionsInfo &info, const Permissions &permissions,
+                                  const CatalogEntry &target, std::string_view database);
 
 class PrivilegeCheck;
 inline PrivilegeCheck Check(ClientContext &context, const RoleAccess &role, const PrivilegeTarget &target, AclMode use);

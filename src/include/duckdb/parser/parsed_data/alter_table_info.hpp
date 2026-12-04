@@ -109,6 +109,8 @@ struct AlterPermissionsInfo : public AlterInfo, public RoutineReference {
 	RoleSpec granted_by;
 	vector<idx_t> grantors;
 	bool best_grantor = false;
+	vector<idx_t> inheriting_roles;
+	vector<idx_t> inherited_roles;
 	bool revoke = false;
 	bool with_grant_option = false;
 	bool option_only = false;
