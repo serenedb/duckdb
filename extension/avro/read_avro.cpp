@@ -108,13 +108,7 @@ unique_ptr<GlobalTableFunctionState> ReadSingleAvroFileInitGlobal(ClientContext 
 	AvroReaderColumns columns;
 	for (idx_t col_idx = 0; col_idx < input.column_indexes.size(); col_idx++) {
 		const auto col_id = input.column_indexes[col_idx].GetPrimaryIndex();
-		column_t virtual_id = DConstants::INVALID_INDEX;
-		if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(col_id);
-			if (entry != file_input.virtual_columns->end()) {
-				virtual_id = entry->second;
-			}
-		}
+		const auto virtual_id = file_input.VirtualColumn(col_id);
 		if (virtual_id == DConstants::INVALID_INDEX) {
 			columns.reads.push_back(AvroReaderColumn {col_id, col_idx});
 		} else if (virtual_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
@@ -183,13 +177,6 @@ bool ReadSingleAvroFileSupportsLookup(optional_ptr<const FunctionData> bind_data
 	return bind_data && bind_data->Cast<ReadSingleAvroFileData>().seekable;
 }
 
-virtual_column_map_t ReadSingleAvroFileVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
-	virtual_column_map_t result;
-	result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	               TableColumn("file_row_number", LogicalType::BIGINT));
-	return result;
-}
-
 unique_ptr<FunctionData> ReadAvroMultiFileBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return TableFunctionMultiFileWrapper::MultiFileBindWith(
@@ -209,7 +196,7 @@ TableFunction ReadAvro::GetSingleFileFunction() {
 		auto &data = bind_data->Cast<ReadSingleAvroFileData>();
 		return EstimateRows(data.file_size, MaxValue<idx_t>(data.schema_columns, 1) * 5);
 	};
-	function.get_virtual_columns = ReadSingleAvroFileVirtualColumns;
+	function.get_virtual_columns = MultiFileReader::FileRowNumberColumns;
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;
 	function.filter_prune = true;

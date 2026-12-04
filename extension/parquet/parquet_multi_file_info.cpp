@@ -684,11 +684,14 @@ double ParquetReader::GetProgressInFile(ClientContext &context) {
 	return 100.0 * (static_cast<double>(read_rows) / static_cast<double>(NumRows()));
 }
 
+void ParquetMultiFileInfo::AddVirtualColumns(virtual_column_map_t &result) {
+	MultiFileReader::AddFileRowNumberColumn(result);
+	result.emplace(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
+	               TableColumn("file_row_group_number", LogicalType::UBIGINT));
+}
+
 void ParquetMultiFileInfo::GetVirtualColumns(ClientContext &, MultiFileBindData &, virtual_column_map_t &result) {
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
-	result.insert(make_pair(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
-	                        TableColumn("file_row_group_number", LogicalType::UBIGINT)));
+	AddVirtualColumns(result);
 }
 
 shared_ptr<BaseFileReader> ParquetMultiFileInfo::CreateReader(ClientContext &context, GlobalTableFunctionState &,

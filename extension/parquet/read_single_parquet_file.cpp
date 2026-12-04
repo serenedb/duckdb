@@ -196,16 +196,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 	vector<ColumnIndex> column_indexes;
 	for (auto &column_index : input.column_indexes) {
 		const auto col_id = column_index.GetPrimaryIndex();
-		// a virtual column is either projected under its own id, or - when our caller reads several files - under
-		// an index of its own past the columns of this file
-		auto virtual_id = col_id;
-		if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(col_id);
-			if (entry != file_input.virtual_columns->end()) {
-				virtual_id = entry->second;
-			}
-		}
-		if (!IsVirtualColumn(virtual_id)) {
+		const auto virtual_id = file_input.VirtualColumn(col_id);
+		if (virtual_id == DConstants::INVALID_INDEX) {
 			reader.column_ids.push_back(MultiFileLocalColumnId(col_id));
 			column_indexes.push_back(column_index);
 			continue;
@@ -440,10 +432,7 @@ static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(ClientContext
 static virtual_column_map_t ReadSingleParquetFileVirtualColumns(ClientContext &context,
                                                                 optional_ptr<FunctionData> bind_data) {
 	virtual_column_map_t result;
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
-	result.insert(make_pair(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
-	                        TableColumn("file_row_group_number", LogicalType::UBIGINT)));
+	ParquetMultiFileInfo::AddVirtualColumns(result);
 	return result;
 }
 

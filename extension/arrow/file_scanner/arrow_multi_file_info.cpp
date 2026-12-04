@@ -125,12 +125,7 @@ TableFunction ReadArrowSingleFileFunction() {
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;
 	function.filter_prune = true;
-	function.get_virtual_columns = [](ClientContext &, optional_ptr<FunctionData>) {
-		virtual_column_map_t result;
-		result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-		               TableColumn("file_row_number", LogicalType::BIGINT));
-		return result;
-	};
+	function.get_virtual_columns = MultiFileReader::FileRowNumberColumns;
 	function.table_scan_progress = [](ClientContext &, const FunctionData *, const GlobalTableFunctionState *state) {
 		return state ? state->Cast<ReadArrowFileGlobalState>().file->Progress() : 0.0;
 	};

@@ -384,15 +384,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 	auto &file_scan = *result->file_scan;
 	for (auto &column_index : input.column_indexes) {
 		const auto col_id = column_index.GetPrimaryIndex();
-		column_t virtual_column_id = DConstants::INVALID_INDEX;
-		if (IsVirtualColumn(col_id)) {
-			virtual_column_id = col_id;
-		} else if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(col_id);
-			if (entry != file_input.virtual_columns->end()) {
-				virtual_column_id = entry->second;
-			}
-		}
+		const auto virtual_column_id = file_input.VirtualColumn(col_id);
 		if (virtual_column_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
 			file_scan.column_ids.push_back(MultiFileLocalColumnId(col_id));
 			file_scan.AddVirtualColumn(virtual_column_id);
@@ -616,16 +608,6 @@ static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &co
 	return make_uniq<NodeStatistics>(42);
 }
 
-static virtual_column_map_t ReadSingleCSVFileGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
-	// file_row_number for CSV = byte offset of the row's start in the file. Unique per row, stable across re-reads
-	// of the same file, so it can serve as a primary key for consumers that re-locate a row (the lookup function
-	// below seeks to these offsets).
-	virtual_column_map_t result;
-	result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	               TableColumn("file_row_number", LogicalType::BIGINT));
-	return result;
-}
-
 static void ReadSingleCSVFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
@@ -644,7 +626,7 @@ TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
 	TableFunction read_csv("read_single_csv_file", FunctionSignature().AddPositionalOnly("path", LogicalType::VARCHAR),
 	                       ReadSingleCSVFileFunction, ReadSingleCSVFileBind, ReadSingleCSVFileInitGlobal,
 	                       ReadSingleCSVFileInitLocal);
-	read_csv.get_virtual_columns = ReadSingleCSVFileGetVirtualColumns;
+	read_csv.get_virtual_columns = MultiFileReader::FileRowNumberColumns;
 	read_csv.table_scan_progress = ReadSingleCSVFileProgress;
 	read_csv.cardinality = ReadSingleCSVFileCardinality;
 	read_csv.projection_pushdown = true;

@@ -223,13 +223,9 @@ void ArrowFile::InitializeScan(const TableFunctionInitInput &input) {
 	auto &file_input = TableFunctionFileInitInput::Get(input);
 	expression_map = file_input.expression_map;
 	file_row_number = optional_idx();
-	if (file_input.virtual_columns) {
-		for (idx_t i = 0; i < input.column_ids.size(); i++) {
-			const auto entry = file_input.virtual_columns->find(input.column_ids[i]);
-			if (entry != file_input.virtual_columns->end() &&
-			    entry->second == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
-				file_row_number = i;
-			}
+	for (idx_t i = 0; i < input.column_ids.size(); i++) {
+		if (file_input.VirtualColumn(input.column_ids[i]) == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
+			file_row_number = i;
 		}
 	}
 }

@@ -155,15 +155,7 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleJSONFileInitGlobal(ClientC
 	for (idx_t col_idx = 0; col_idx < input.column_indexes.size(); col_idx++) {
 		auto &column_index = input.column_indexes[col_idx];
 		const auto col_id = column_index.GetPrimaryIndex();
-		column_t virtual_column_id = DConstants::INVALID_INDEX;
-		if (IsVirtualColumn(col_id)) {
-			virtual_column_id = col_id;
-		} else if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(col_id);
-			if (entry != file_input.virtual_columns->end()) {
-				virtual_column_id = entry->second;
-			}
-		}
+		const auto virtual_column_id = file_input.VirtualColumn(col_id);
 		if (virtual_column_id != DConstants::INVALID_INDEX) {
 			if (virtual_column_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
 				gstate.file_row_number = col_idx;
@@ -344,14 +336,6 @@ static unique_ptr<NodeStatistics> ReadSingleJSONFileCardinality(ClientContext &c
 	return make_uniq<NodeStatistics>(42);
 }
 
-static virtual_column_map_t ReadSingleJSONFileGetVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
-	// file_row_number = byte offset of the record start; usable as an exact-seek key.
-	virtual_column_map_t result;
-	result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	               TableColumn("file_row_number", LogicalType::BIGINT));
-	return result;
-}
-
 namespace {
 
 bool ReadSingleJSONFilePushdownExpression(ClientContext &, const LogicalGet &, Expression &expr) {
@@ -391,7 +375,7 @@ TableFunction JSONFunctions::GetReadSingleJSONFileTableFunction(shared_ptr<JSONS
 		JSONScan::AddReadJSONParameters(table_function);
 		JSONScan::AddAutoDetectParameters(table_function);
 	}
-	table_function.get_virtual_columns = ReadSingleJSONFileGetVirtualColumns;
+	table_function.get_virtual_columns = MultiFileReader::FileRowNumberColumns;
 	table_function.table_scan_progress = ReadSingleJSONFileProgress;
 	table_function.pushdown_expression = ReadSingleJSONFilePushdownExpression;
 	table_function.cardinality = ReadSingleJSONFileCardinality;

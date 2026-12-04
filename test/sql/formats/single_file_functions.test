@@ -8,6 +8,10 @@ require avro
 
 require markdown
 
+require json
+
+require parquet
+
 query I
 SELECT (SELECT count(*) FROM read_single_arrow_file('{DATA_DIR}/arrow/units/units.arrow')) = (SELECT count(*) FROM read_arrow('{DATA_DIR}/arrow/units/units.arrow'))
 ----
@@ -32,3 +36,51 @@ query I
 SELECT (SELECT count(*) FROM read_single_markdown_blocks_file('{DATA_DIR}/markdown/markdown/simple.md')) = (SELECT count(*) FROM read_markdown_blocks('{DATA_DIR}/markdown/markdown/simple.md'))
 ----
 true
+
+# a single-file function scanned on its own produces file_row_number as its multi-file reader does
+
+statement ok
+COPY (SELECT i, i * 2 AS j FROM range(5) t(i)) TO '{TEST_DIR}/row_numbers.csv' (FORMAT csv, HEADER)
+
+statement ok
+COPY (SELECT i, i * 2 AS j FROM range(5) t(i)) TO '{TEST_DIR}/row_numbers.json' (FORMAT json)
+
+statement ok
+COPY (SELECT i, i * 2 AS j FROM range(5) t(i)) TO '{TEST_DIR}/row_numbers.parquet' (FORMAT parquet)
+
+statement ok
+COPY (SELECT i, i * 2 AS j FROM range(5) t(i)) TO '{TEST_DIR}/row_numbers.avro' (FORMAT avro)
+
+statement ok
+COPY (SELECT i, i * 2 AS j FROM range(5) t(i)) TO '{TEST_DIR}/row_numbers.arrow' (FORMAT arrow)
+
+foreach format csv json parquet avro arrow
+
+query II
+SELECT count(*), count(DISTINCT file_row_number) FROM (
+    SELECT file_row_number, i FROM read_single_{format}_file('{TEST_DIR}/row_numbers.{format}')
+    EXCEPT
+    SELECT file_row_number, i FROM read_{format}('{TEST_DIR}/row_numbers.{format}')
+)
+----
+0	0
+
+query I
+SELECT count(DISTINCT file_row_number) FROM read_single_{format}_file('{TEST_DIR}/row_numbers.{format}')
+----
+5
+
+endloop
+
+foreach function markdown markdown_sections markdown_blocks
+
+query I
+SELECT count(*) FROM (
+    SELECT file_row_number FROM read_single_{function}_file('{DATA_DIR}/markdown/markdown/simple.md')
+    EXCEPT
+    SELECT file_row_number FROM read_{function}('{DATA_DIR}/markdown/markdown/simple.md')
+)
+----
+0
+
+endloop

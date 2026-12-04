@@ -610,6 +610,16 @@ void MultiFileReader::GetVirtualColumns(ClientContext &context, MultiFileReaderB
 	result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 }
 
+void MultiFileReader::AddFileRowNumberColumn(virtual_column_map_t &result) {
+	result.emplace(COLUMN_IDENTIFIER_FILE_ROW_NUMBER, TableColumn("file_row_number", LogicalType::BIGINT));
+}
+
+virtual_column_map_t MultiFileReader::FileRowNumberColumns(ClientContext &, optional_ptr<FunctionData>) {
+	virtual_column_map_t result;
+	AddFileRowNumberColumn(result);
+	return result;
+}
+
 // Resolves `column_id` to a Value from info known without opening the file: filename, file_index,
 // or hive partitioning columns. `hive_partitions` is a caller-owned lazy cache.
 static bool TryResolvePreOpenConstant(column_t column_id, const OpenFileInfo &file, idx_t file_list_idx,

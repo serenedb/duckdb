@@ -343,14 +343,12 @@ static unique_ptr<GlobalTableFunctionState> MarkdownFileInitGlobal(ClientContext
 	result->outputs.resize(bind.names.size());
 	for (idx_t i = 0; i < input.column_ids.size(); i++) {
 		const auto column_id = input.column_ids[i];
-		if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(column_id);
-			if (entry != file_input.virtual_columns->end()) {
-				if (entry->second == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
-					result->file_row_number = i;
-				}
-				continue;
+		const auto virtual_column_id = file_input.VirtualColumn(column_id);
+		if (virtual_column_id != DConstants::INVALID_INDEX) {
+			if (virtual_column_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
+				result->file_row_number = i;
 			}
+			continue;
 		}
 		result->outputs[column_id] = i;
 		const auto &name = bind.names[column_id];
@@ -657,13 +655,6 @@ static void MarkdownFileLookup(ClientContext &context, TableFunctionInput &input
 	output.SetChildCardinality(found);
 }
 
-static virtual_column_map_t MarkdownFileVirtualColumns(ClientContext &, optional_ptr<FunctionData>) {
-	virtual_column_map_t result;
-	result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	               TableColumn("file_row_number", LogicalType::BIGINT));
-	return result;
-}
-
 struct MarkdownNamedParam {
 	const char *name;
 	LogicalType type;
@@ -688,7 +679,7 @@ static TableFunction MarkdownKindFunction(const char *name, const vector<Markdow
 	});
 	function.projection_pushdown = true;
 	function.filter_pushdown = true;
-	function.get_virtual_columns = MarkdownFileVirtualColumns;
+	function.get_virtual_columns = MultiFileReader::FileRowNumberColumns;
 	function.cardinality = [](ClientContext &context, const FunctionData *bind_data) {
 		auto &bind = bind_data->Cast<MarkdownFileBindData>();
 		if (bind.bytes_per_row == 0) {

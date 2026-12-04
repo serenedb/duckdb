@@ -104,6 +104,19 @@ struct TableFunctionFileInitInput {
 		static const TableFunctionFileInitInput EMPTY;
 		return input.multi_file_input ? *input.multi_file_input : EMPTY;
 	}
+
+	column_t VirtualColumn(column_t column_id) const {
+		if (IsVirtualColumn(column_id)) {
+			return column_id;
+		}
+		if (virtual_columns) {
+			auto entry = virtual_columns->find(column_id);
+			if (entry != virtual_columns->end()) {
+				return entry->second;
+			}
+		}
+		return DConstants::INVALID_INDEX;
+	}
 };
 
 //! Input for combining the schemas of several files that were bound individually into one schema
