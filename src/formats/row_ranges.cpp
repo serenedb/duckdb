@@ -172,23 +172,16 @@ public:
 
 	void ReadInPlace(idx_t begin, idx_t end) override {
 		source.ReadInPlace(begin, end);
-		if (begin < low || begin > wanted_to) {
-			wanted_to = begin;
-		}
-		low = begin;
 		const auto known = source.End();
-		const idx_t size = known.IsValid() ? MaxValue(known.GetIndex(), end) : end;
-		const idx_t ahead = size - end > ROW_PREFETCH_BYTES ? end + ROW_PREFETCH_BYTES : size;
-		if (ahead >= wanted_to + ROW_PREFETCH_STEP || (ahead == size && ahead > wanted_to)) {
-			source.Want(wanted_to, ahead);
-			wanted_to = ahead;
+		window.Until(known.IsValid() ? MaxValue(known.GetIndex(), end) : end);
+		if (const auto range = window.Follow(begin, end); range.size) {
+			source.Want(range.offset, range.offset + range.size);
 		}
 	}
 
 private:
 	RowSource &source;
-	idx_t low = 0;
-	idx_t wanted_to = 0;
+	ReadAheadWindow<SteppedRefill<ROW_PREFETCH_BYTES, ROW_PREFETCH_STEP>> window;
 };
 
 } // namespace
