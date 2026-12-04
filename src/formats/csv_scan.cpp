@@ -844,6 +844,12 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_
 		idx_t probe_bytes = PROBE_BYTES;
 		const idx_t stop = lookup.ReadUntil(ROW_LOOKUP_BYTES, [&]() {
 			const idx_t arena_end = lookup.End();
+			const auto row_end = [&](idx_t term) {
+				const idx_t end = term + 1;
+				const bool pair =
+				    grammar.carry_on_newline && *lookup.At(term) == '\r' && end < arena_end && *lookup.At(end) == '\n';
+				return optional_idx(end + pair);
+			};
 			while (fed) {
 				const idx_t feed_end = MaxValue(row_cursor.pos, MinValue(arena_end, position + probe_bytes));
 				const bool last = feed_end == arena_end && lookup.Eof();

@@ -12,6 +12,7 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/query_context.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/formats/row_ranges.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"

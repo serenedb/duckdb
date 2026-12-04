@@ -844,12 +844,7 @@ void RowWindow::Prepare(idx_t keep_from, idx_t need) {
 	} else {
 		next = make_shared_ptr<RowBytes>();
 	}
-	if (!next->owned.IsSet() || next->capacity < kept + need) {
-		const idx_t capacity = MaxValue(WINDOW_BYTES, kept * 2 + need);
-		next->owned.Reset();
-		next->owned = ranges.allocator.Allocate(capacity + RowWindow::PADDING);
-		next->capacity = capacity;
-	}
+	Reserve(ranges.allocator, *next, kept + need, MaxValue(WINDOW_BYTES, kept * 2 + need));
 	if (kept) {
 		memcpy(OwnedData(*next), window.data + (keep_from - window.offset), kept);
 	}
@@ -980,12 +975,7 @@ void RowWindow::Read(idx_t keep_from, idx_t piece) {
 		return;
 	}
 	if (got < want) {
-		const auto known = ranges.source.End();
-		if (known.IsValid()) {
-			ranges.FoundEnd(known.GetIndex());
-		} else if (!ranges.source.Live()) {
-			ranges.FoundEnd(read_to);
-		}
+		ranges.SourceEnded(read_to);
 	}
 	if (release) {
 		ranges.source.Release(read_to);
