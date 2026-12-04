@@ -16,6 +16,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -739,13 +740,7 @@ struct AvroDecimalOp {
 		return size;
 	}
 	data_ptr_t Write(const T &value, data_ptr_t out) const {
-		if constexpr (std::is_same_v<T, hugeint_t>) {
-			const uint64_t bytes[] = {BSwapIfLE(static_cast<uint64_t>(value.upper)), BSwapIfLE(value.lower)};
-			memcpy(out, const_data_ptr_cast(bytes) + sizeof(bytes) - size, size);
-		} else {
-			const auto bytes = BSwapIfLE(static_cast<uint64_t>(static_cast<int64_t>(value)));
-			memcpy(out, const_data_ptr_cast(&bytes) + sizeof(bytes) - size, size);
-		}
+		Decimal::EncodeBigEndian(value, size, out);
 		return out + size;
 	}
 };

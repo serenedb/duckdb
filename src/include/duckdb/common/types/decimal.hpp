@@ -8,10 +8,12 @@
 
 #pragma once
 
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 
+#include <cstring>
 #include <type_traits>
 
 namespace duckdb {
@@ -57,6 +59,17 @@ public:
 	static string ToString(int32_t value, uint8_t width, uint8_t scale);
 	static string ToString(int64_t value, uint8_t width, uint8_t scale);
 	static string ToString(hugeint_t value, uint8_t width, uint8_t scale);
+
+	template <class T>
+	static void EncodeBigEndian(const T &value, idx_t size, data_ptr_t out) {
+		if constexpr (std::is_same<T, hugeint_t>::value) {
+			const uint64_t bytes[] = {BSwapIfLE(static_cast<uint64_t>(value.upper)), BSwapIfLE(value.lower)};
+			memcpy(out, const_data_ptr_cast(bytes) + sizeof(bytes) - size, size);
+		} else {
+			const auto bytes = BSwapIfLE(static_cast<uint64_t>(static_cast<int64_t>(value)));
+			memcpy(out, const_data_ptr_cast(&bytes) + sizeof(bytes) - size, size);
+		}
+	}
 
 	template <class T>
 	static bool TryDecodeBigEndian(const_data_ptr_t bytes, idx_t size, T &result) {
