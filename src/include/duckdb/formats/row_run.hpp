@@ -14,7 +14,11 @@
 #include <bit>
 #include <cstring>
 
-#if defined(__BMI2__)
+#if defined(__BMI2__) && !defined(DUCKDB_ROW_RUN_BMI2)
+#define DUCKDB_ROW_RUN_BMI2 1
+#endif
+
+#if defined(DUCKDB_ROW_RUN_BMI2)
 #include <immintrin.h>
 #endif
 
@@ -183,20 +187,28 @@ template <bool STRICT_ROWS>
 	return masks;
 }
 
+[[gnu::always_inline]] static inline uint64_t RowEndPattern(uint64_t row_ends, uint64_t boundaries) {
+#if defined(DUCKDB_ROW_RUN_BMI2)
+	return _pext_u64(row_ends, boundaries);
+#else
+	uint64_t pattern = 0;
+	for (uint64_t rest = row_ends; rest; rest &= rest - 1) {
+		pattern |= uint64_t(1) << std::popcount(boundaries & (Lowest(rest) - 1));
+	}
+	return pattern;
+#endif
+}
+
 [[gnu::always_inline]] static inline bool NextPhase(const uint64_t *expected, idx_t columns, idx_t phase,
                                                     uint64_t boundaries, uint64_t row_ends, idx_t &next_phase) {
 	if (phase >= columns) {
 		return false;
 	}
 	const idx_t count = std::popcount(boundaries);
-#if defined(__BMI2__)
-	const uint64_t pattern = _pext_u64(row_ends, boundaries);
+	const uint64_t pattern = RowEndPattern(row_ends, boundaries);
+#if defined(DUCKDB_ROW_RUN_BMI2)
 	const uint64_t wrong = _bzhi_u64(pattern ^ expected[phase], static_cast<uint32_t>(count));
 #else
-	uint64_t pattern = 0;
-	for (uint64_t rest = row_ends; rest; rest &= rest - 1) {
-		pattern |= uint64_t(1) << std::popcount(boundaries & (Lowest(rest) - 1));
-	}
 	const uint64_t wrong = (pattern ^ expected[phase]) & BitsBelow(count);
 #endif
 	if (wrong) {

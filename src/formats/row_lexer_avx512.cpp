@@ -1,14 +1,18 @@
-#include "duckdb/formats/row_run.hpp"
+#include "duckdb/common/constants.hpp"
+#include "duckdb/common/number_text.hpp"
+#include "duckdb/formats/row_lexer.hpp"
 
-#ifdef DUCKDB_ROW_RUN_AVX512
+#include <bit>
+#include <cstring>
 
-#if !defined(__AVX512F__) || !defined(__AVX512BW__) || !defined(__AVX512DQ__) || !defined(__AVX512VL__) ||             \
-    !defined(__AVX512VBMI2__) || !defined(__AVX512VPOPCNTDQ__) || !defined(__VPCLMULQDQ__) || !defined(__PCLMUL__) ||  \
-    !defined(__BMI2__)
-#error "row_lexer_avx512.cpp needs the AVX-512 flags that src/formats/CMakeLists.txt sets"
-#endif
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
 
 #include <immintrin.h>
+
+DUCKDB_AVX512_REGION_BEGIN
+
+#define DUCKDB_ROW_RUN_BMI2 1
+#include "duckdb/formats/row_run.hpp"
 
 namespace duckdb {
 
@@ -211,5 +215,7 @@ template void RowRunAvx512<false, false, true, false, true>(const RowRunArgs &ar
 template void RowRunAvx512<false, false, false, false, true>(const RowRunArgs &args, RowRunState &state);
 
 } // namespace duckdb
+
+DUCKDB_AVX512_REGION_END
 
 #endif
