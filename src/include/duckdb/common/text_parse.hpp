@@ -10,7 +10,6 @@
 
 #include "duckdb/common/operator/coarsen_timestamp.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
-#include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swar.hpp"
 #include "duckdb/common/types/blob.hpp"
@@ -21,8 +20,10 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
 #include "fast_float/fast_float.h"
 
+#include <array>
 #include <bit>
 #include <cstring>
 #include <type_traits>
@@ -30,7 +31,7 @@
 namespace duckdb {
 
 inline uint64_t PowerOfTen(idx_t exponent) {
-	return static_cast<uint64_t>(NumericHelper::POWERS_OF_TEN[exponent]);
+	return NumberText::POW10[exponent];
 }
 
 inline bool DigitsAreValid(uint64_t chunk) {
@@ -244,38 +245,10 @@ template <class T>
 	}
 	const uint64_t numbers = digits & 0x0F0F0F0F0F0F0F0FULL;
 	const uint64_t pairs = (numbers * 10 + (numbers >> 8)) & 0x00FF00FF00FF00FFULL;
-	int32_t year = static_cast<int32_t>((pairs & 0xFF) * 100 + ((pairs >> 16) & 0xFF));
-	const auto month = static_cast<uint32_t>((pairs >> 32) & 0xFF);
-	const auto day = static_cast<uint32_t>(pairs >> 48);
-	if (year == 0 || month == 0 || month > 12 || day == 0) {
-		return false;
-	}
-	const auto shifted = static_cast<uint32_t>(year - (Date::EPOCH_YEAR - Date::YEAR_INTERVAL));
-	if (shifted < 2 * Date::YEAR_INTERVAL) {
-		const bool late = shifted >= Date::YEAR_INTERVAL;
-		const uint32_t index = late ? shifted - Date::YEAR_INTERVAL : shifted;
-		const int32_t year_days = Date::CUMULATIVE_YEAR_DAYS[index];
-		const bool leap_year = Date::CUMULATIVE_YEAR_DAYS[index + 1] - year_days == 366;
-		const int32_t *cumulative = leap_year ? Date::CUMULATIVE_LEAP_DAYS : Date::CUMULATIVE_DAYS;
-		if (day > static_cast<uint32_t>(cumulative[month] - cumulative[month - 1])) {
-			return false;
-		}
-		const int32_t year_start = late ? year_days : year_days - Date::DAYS_PER_YEAR_INTERVAL;
-		out = date_t(year_start + cumulative[month - 1] + static_cast<int32_t>(day) - 1);
-		return true;
-	}
-	const bool leap = (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0);
-	static constexpr uint8_t DAYS[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-	if (day > DAYS[month - 1] + (month == 2 && leap)) {
-		return false;
-	}
-	year -= month <= 2;
-	const int32_t era = year / 400;
-	const auto year_of_era = static_cast<uint32_t>(year - era * 400);
-	const uint32_t day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
-	const uint32_t day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-	out = date_t(era * 146097 + static_cast<int32_t>(day_of_era) - 719468);
-	return true;
+	const auto year = static_cast<int32_t>((pairs & 0xFF) * 100 + ((pairs >> 16) & 0xFF));
+	const auto month = static_cast<int32_t>((pairs >> 32) & 0xFF);
+	const auto day = static_cast<int32_t>(pairs >> 48);
+	return year != 0 && Date::TryFromDate(year, month, day, out);
 }
 
 [[gnu::always_inline]] inline bool FastTimestamp(const char *value, idx_t size, timestamp_t &out) {
@@ -309,17 +282,13 @@ template <class T>
 	if (hour > 23 || minute > 59 || second > 59) {
 		return false;
 	}
-	int64_t micros = 0;
-	idx_t pos = SECONDS_END + 1;
-	for (; pos < size; pos++) {
-		const auto digit = static_cast<uint8_t>(value[pos] - '0');
-		if (digit > 9) {
-			return false;
-		}
-		micros = micros * 10 + digit;
+	uint64_t fraction = 0;
+	const idx_t fraction_digits = size > SECONDS_END ? size - SECONDS_END - 1 : 0;
+	if (fraction_digits && !ScalarDigits(value + SECONDS_END + 1, fraction_digits, fraction)) {
+		return false;
 	}
 	static constexpr int64_t SCALE[] = {1000000, 100000, 10000, 1000, 100, 10, 1};
-	micros *= SCALE[size > SECONDS_END ? size - SECONDS_END - 1 : 0];
+	const int64_t micros = static_cast<int64_t>(fraction) * SCALE[fraction_digits];
 	out = timestamp_t(static_cast<int64_t>(date.days) * Interval::MICROS_PER_DAY +
 	                  ((hour * 60 + minute) * 60 + second) * Interval::MICROS_PER_SEC + micros);
 	return true;
@@ -429,12 +398,8 @@ struct TextParse {
 	}
 
 	static bool DecimalSyntax(const char *value, idx_t size, char separator) {
-		DecimalSyntaxData syntax;
-		if (separator == ',') {
-			return TryIntegerCast<DecimalSyntaxData, true, true, DecimalSyntaxOperation, false, ','>(value, size,
-			                                                                                         syntax, false);
-		}
-		return TryIntegerCast<DecimalSyntaxData, true, true, DecimalSyntaxOperation, false>(value, size, syntax, false);
+		DecimalSyntaxState syntax;
+		return ScanNumberText<DecimalSyntaxDigits>(value, size, separator, true, syntax);
 	}
 
 	template <class FORM>
@@ -520,37 +485,294 @@ struct TextParse {
 	}
 
 private:
-	struct DecimalSyntaxData {};
-
-	struct DecimalSyntaxOperation {
-		template <class T, bool NEGATIVE>
-		static bool HandleDigit(T &state, uint8_t digit) {
-			return true;
+	template <class OP, bool NEGATIVE, bool EXPONENT, class STATE>
+	static bool ScanNumberDigits(const char *buf, idx_t len, char separator, STATE &state) {
+		const idx_t start_pos = NEGATIVE || *buf == '+' ? 1 : 0;
+		idx_t pos = start_pos;
+		while (pos < len) {
+			if (!StringUtil::CharacterIsDigit(buf[pos])) {
+				if (buf[pos] == separator) {
+					const bool number_before_period = pos > start_pos;
+					pos++;
+					const idx_t start_digit = pos;
+					while (pos < len && StringUtil::CharacterIsDigit(buf[pos])) {
+						if (!OP::template HandleDecimal<STATE, NEGATIVE>(state, static_cast<uint8_t>(buf[pos] - '0'))) {
+							return false;
+						}
+						pos++;
+						if (pos != len && buf[pos] == '_') {
+							pos++;
+							if (pos == len || !StringUtil::CharacterIsDigit(buf[pos])) {
+								return false;
+							}
+						}
+					}
+					if (!number_before_period && pos == start_digit) {
+						return false;
+					}
+					if (pos >= len) {
+						break;
+					}
+				}
+				if (StringUtil::CharacterIsSpace(buf[pos])) {
+					while (++pos < len) {
+						if (!StringUtil::CharacterIsSpace(buf[pos])) {
+							return false;
+						}
+					}
+					break;
+				}
+				if constexpr (EXPONENT) {
+					if (buf[pos] == 'e' || buf[pos] == 'E') {
+						if (pos == start_pos || ++pos >= len) {
+							return false;
+						}
+						ExponentState exponent;
+						const char *digits = buf + pos;
+						const idx_t count = len - pos;
+						const bool scanned =
+						    *digits == '-'
+						        ? ScanNumberDigits<ExponentDigits, true, false>(digits, count, separator, exponent)
+						        : ScanNumberDigits<ExponentDigits, false, false>(digits, count, separator, exponent);
+						return scanned && OP::template HandleExponent<STATE, NEGATIVE>(state, exponent.result);
+					}
+				}
+				return false;
+			}
+			if (!OP::template HandleDigit<STATE, NEGATIVE>(state, static_cast<uint8_t>(buf[pos++] - '0'))) {
+				return false;
+			}
+			if (pos != len && buf[pos] == '_') {
+				pos++;
+				if (pos == len || !StringUtil::CharacterIsDigit(buf[pos])) {
+					return false;
+				}
+			}
 		}
+		return OP::template Finalize<STATE, NEGATIVE>(state) && pos > start_pos;
+	}
 
-		template <class T, bool NEGATIVE>
-		static bool HandleHexDigit(T &state, uint8_t digit) {
+public:
+	template <class OP, class STATE>
+	static bool ScanNumberText(const char *buf, idx_t len, char separator, bool is_signed, STATE &state) {
+		while (len > 0 && StringUtil::CharacterIsSpace(*buf)) {
+			buf++;
+			len--;
+		}
+		if (len == 0) {
 			return false;
 		}
+		if (*buf != '-') {
+			return ScanNumberDigits<OP, false, true>(buf, len, separator, state);
+		}
+		if (!is_signed) {
+			for (idx_t pos = 1; pos < len; pos++) {
+				if (buf[pos] != '0') {
+					return false;
+				}
+			}
+		}
+		return ScanNumberDigits<OP, true, true>(buf, len, separator, state);
+	}
 
-		template <class T, bool NEGATIVE>
-		static bool HandleBinaryDigit(T &state, uint8_t digit) {
+private:
+	template <class STORE, bool NEGATIVE>
+	static bool AppendDigit(STORE &value, uint8_t digit) {
+		if (NEGATIVE) {
+			if (DUCKDB_UNLIKELY(value < (NumericLimits<STORE>::Minimum() + digit) / 10)) {
+				return false;
+			}
+			value = UnsafeNumericCast<STORE>(value * 10 - digit);
+		} else {
+			if (DUCKDB_UNLIKELY(value > (NumericLimits<STORE>::Maximum() - digit) / 10)) {
+				return false;
+			}
+			value = UnsafeNumericCast<STORE>(value * 10 + digit);
+		}
+		return true;
+	}
+
+	struct ExponentState {
+		int16_t result = 0;
+	};
+
+	struct ExponentDigits {
+		template <class S, bool NEGATIVE>
+		static bool HandleDigit(S &state, uint8_t digit) {
+			return AppendDigit<int16_t, NEGATIVE>(state.result, digit);
+		}
+		template <class S, bool NEGATIVE>
+		static bool HandleDecimal(S &state, uint8_t digit) {
 			return false;
 		}
+		template <class S, bool NEGATIVE>
+		static bool Finalize(S &state) {
+			return true;
+		}
+	};
 
-		template <class T, bool NEGATIVE>
-		static bool HandleExponent(T &state, int32_t exponent) {
+	struct DecimalSyntaxState {};
+
+	struct DecimalSyntaxDigits {
+		template <class S, bool NEGATIVE>
+		static bool HandleDigit(S &state, uint8_t digit) {
+			return true;
+		}
+		template <class S, bool NEGATIVE>
+		static bool HandleDecimal(S &state, uint8_t digit) {
+			return true;
+		}
+		template <class S, bool NEGATIVE>
+		static bool HandleExponent(S &state, int16_t exponent) {
+			return true;
+		}
+		template <class S, bool NEGATIVE>
+		static bool Finalize(S &state) {
+			return true;
+		}
+	};
+
+	template <class T>
+	struct DecimalState {
+		using StoreType = T;
+		StoreType result = 0;
+		uint8_t width;
+		uint8_t scale;
+		uint8_t digit_count = 0;
+		uint8_t decimal_count = 0;
+		bool round_set = false;
+		bool should_round = false;
+		uint8_t excessive_decimals = 0;
+		ExponentType exponent_type = ExponentType::NONE;
+		StoreType limit;
+	};
+
+	struct DecimalDigits {
+		template <class S, bool NEGATIVE>
+		static bool HandleDigit(S &state, uint8_t digit) {
+			if (state.result == 0 && digit == 0) {
+				return true;
+			}
+			if (state.digit_count == state.width - state.scale) {
+				return false;
+			}
+			state.digit_count++;
+			if (NEGATIVE) {
+				if (state.result < (NumericLimits<typename S::StoreType>::Minimum() / 10)) {
+					return false;
+				}
+				state.result = state.result * 10 - digit;
+			} else {
+				if (state.result > (NumericLimits<typename S::StoreType>::Maximum() / 10)) {
+					return false;
+				}
+				state.result = state.result * 10 + digit;
+			}
 			return true;
 		}
 
-		template <class T, bool NEGATIVE, bool ALLOW_EXPONENT>
-		static bool HandleDecimal(T &state, uint8_t digit) {
+		template <class S, bool NEGATIVE>
+		static void RoundUpResult(S &state) {
+			if (NEGATIVE) {
+				state.result -= 1;
+			} else {
+				state.result += 1;
+			}
+		}
+
+		template <class S, bool NEGATIVE>
+		static bool HandleExponent(S &state, int32_t exponent) {
+			auto decimal_excess = (state.decimal_count > state.scale) ? state.decimal_count - state.scale : 0;
+			if (exponent > 0) {
+				state.exponent_type = ExponentType::POSITIVE;
+				if (decimal_excess > exponent) {
+					state.excessive_decimals = UnsafeNumericCast<uint8_t>(decimal_excess - exponent);
+					exponent = 0;
+				} else {
+					exponent -= decimal_excess;
+				}
+				D_ASSERT(exponent >= 0);
+			} else if (exponent < 0) {
+				state.exponent_type = ExponentType::NEGATIVE;
+			}
+			if (!Finalize<S, NEGATIVE>(state)) {
+				return false;
+			}
+			if (exponent < 0) {
+				bool round_up = false;
+				for (idx_t i = 0; i < idx_t(-int64_t(exponent)); i++) {
+					auto mod = state.result % 10;
+					round_up = NEGATIVE ? mod <= -5 : mod >= 5;
+					state.result /= 10;
+					if (state.result == 0 && mod == 0) {
+						break;
+					}
+				}
+				if (round_up) {
+					RoundUpResult<S, NEGATIVE>(state);
+				}
+				return true;
+			}
+			for (idx_t i = 0; i < idx_t(exponent); i++) {
+				if (!HandleDigit<S, NEGATIVE>(state, 0)) {
+					return false;
+				}
+			}
 			return true;
 		}
 
-		template <class T, bool NEGATIVE>
-		static bool Finalize(T &state) {
+		template <class S, bool NEGATIVE>
+		static bool HandleDecimal(S &state, uint8_t digit) {
+			if (state.decimal_count == state.scale && !state.round_set) {
+				state.round_set = true;
+				state.should_round = digit >= 5;
+			}
+			if (state.digit_count + state.decimal_count >= DecimalWidth<decltype(state.result)>::max) {
+				return true;
+			}
+			state.decimal_count++;
+			if (NEGATIVE) {
+				state.result = state.result * 10 - digit;
+			} else {
+				state.result = state.result * 10 + digit;
+			}
 			return true;
+		}
+
+		template <class S, bool NEGATIVE>
+		static void TruncateExcessiveDecimals(S &state) {
+			D_ASSERT(state.excessive_decimals);
+			bool round_up = false;
+			for (idx_t i = 0; i < state.excessive_decimals; i++) {
+				auto mod = state.result % 10;
+				round_up = NEGATIVE ? mod <= -5 : mod >= 5;
+				state.result /= static_cast<typename S::StoreType>(10.0);
+			}
+			if (state.exponent_type == ExponentType::POSITIVE && round_up) {
+				RoundUpResult<S, NEGATIVE>(state);
+			}
+			D_ASSERT(state.decimal_count > state.scale);
+			state.decimal_count = state.scale;
+		}
+
+		template <class S, bool NEGATIVE>
+		static bool Finalize(S &state) {
+			if (state.exponent_type != ExponentType::POSITIVE && state.decimal_count > state.scale) {
+				state.excessive_decimals = state.decimal_count - state.scale;
+			}
+			if (state.excessive_decimals) {
+				TruncateExcessiveDecimals<S, NEGATIVE>(state);
+			}
+			if (state.exponent_type == ExponentType::NONE && state.round_set && state.should_round) {
+				RoundUpResult<S, NEGATIVE>(state);
+			}
+			for (uint8_t i = state.decimal_count; i < state.scale; i++) {
+				state.result *= 10;
+			}
+			if (NEGATIVE) {
+				return state.result > -state.limit;
+			}
+			return state.result < state.limit;
 		}
 	};
 
@@ -914,9 +1136,12 @@ private:
 	template <class T>
 	[[gnu::noinline]] static TextParsed DecimalSlow(const char *value, idx_t size, char separator, uint8_t width,
 	                                                uint8_t scale, T &out) {
-		const bool parsed = separator == ',' ? TryDecimalStringCast<T, ','>(value, size, out, width, scale)
-		                                     : TryDecimalStringCast<T>(value, size, out, width, scale);
-		if (parsed) {
+		DecimalState<T> state;
+		state.width = width;
+		state.scale = scale;
+		state.limit = UnsafeNumericCast<T>(DecimalCastTraits<T>::POWERS_OF_TEN_CLASS::POWERS_OF_TEN[width]);
+		if (ScanNumberText<DecimalDigits>(value, size, separator, true, state)) {
+			out = state.result;
 			return Parsed(size);
 		}
 		return Failed(DecimalSyntax(value, size, separator) ? TextFailure::RANGE : TextFailure::SYNTAX, size);

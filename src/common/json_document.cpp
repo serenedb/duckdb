@@ -15,6 +15,7 @@
 #include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/text_parse.hpp"
+#include "duckdb/common/types/blob.hpp"
 #include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "simdutf.h"

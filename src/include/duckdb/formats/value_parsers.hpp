@@ -87,8 +87,8 @@ struct ValueParseContext {
 	char separator;
 };
 
-template <class FORM, class FN>
-bool WithValueParser(const LogicalType &type, const ValueParseContext &context, FN &&fn) {
+template <class FORM, class FN, class UNSUPPORTED>
+bool VisitValueParser(const LogicalType &type, const ValueParseContext &context, FN &&fn, UNSUPPORTED &&unsupported) {
 	static constexpr bool STRICT = TextParse::STRICT_FORM<FORM>;
 	const char separator = context.separator;
 	const char *limit = context.limit;
@@ -113,13 +113,9 @@ bool WithValueParser(const LogicalType &type, const ValueParseContext &context, 
 	case LogicalTypeId::UBIGINT:
 		return fn(ParsedAs<uint64_t>(), IntegerParser<FORM, uint64_t> {limit});
 	case LogicalTypeId::HUGEINT:
-		return fn(ParsedAs<hugeint_t>(), [](const char *value, idx_t size, hugeint_t &out) {
-			return TryCast::Operation<string_t, hugeint_t>(string_t(value, NumericCast<uint32_t>(size)), out, STRICT);
-		});
+		return fn(ParsedAs<hugeint_t>(), IntegerParser<FORM, hugeint_t> {limit});
 	case LogicalTypeId::UHUGEINT:
-		return fn(ParsedAs<uhugeint_t>(), [](const char *value, idx_t size, uhugeint_t &out) {
-			return TryCast::Operation<string_t, uhugeint_t>(string_t(value, NumericCast<uint32_t>(size)), out, STRICT);
-		});
+		return fn(ParsedAs<uhugeint_t>(), IntegerParser<FORM, uhugeint_t> {limit});
 	case LogicalTypeId::DOUBLE:
 		return fn(ParsedAs<double>(), FloatParser<FORM, double> {limit, separator});
 	case LogicalTypeId::FLOAT:
@@ -154,8 +150,9 @@ bool WithValueParser(const LogicalType &type, const ValueParseContext &context, 
 			});
 		}
 		return fn(ParsedAs<timestamp_t>(), [](const char *value, idx_t size, timestamp_t &out) {
-			return Timestamp::TryConvertTimestamp(value, size, out, true, nullptr, STRICT) ==
-			       TimestampCastResult::SUCCESS;
+			return FastTimestamp(value, size, out) ||
+			       Timestamp::TryConvertTimestamp(value, size, out, true, nullptr, STRICT) ==
+			           TimestampCastResult::SUCCESS;
 		});
 	}
 	case LogicalTypeId::DECIMAL: {

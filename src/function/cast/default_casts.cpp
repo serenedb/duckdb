@@ -7,7 +7,6 @@
 #include "duckdb/common/likely.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
-#include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/text_parse.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
