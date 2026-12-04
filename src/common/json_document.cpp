@@ -478,8 +478,14 @@ public:
 		}
 		return simdjson::SUCCESS;
 	}
-	simdjson::error_code on_int64(int64_t value, const char *) {
-		writer.SignedInteger(value);
+	simdjson_inline simdjson::error_code on_int64(int64_t value, const char *raw) {
+		if ((raw[0] == '-') != (value < 0)) {
+			Interrupt();
+			writer.SignedInteger(value);
+			return simdjson::SUCCESS;
+		}
+		const auto magnitude = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+		Piece(raw, raw + (value < 0) + NumberText::Digits(magnitude));
 		return simdjson::SUCCESS;
 	}
 	simdjson_inline simdjson::error_code on_uint64(uint64_t value, const char *raw) {
