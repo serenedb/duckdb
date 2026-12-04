@@ -313,26 +313,30 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 		if (maximum_line_size.IsSetByUser() && maximum_line_size.GetValue() > buffer_size_option.GetValue()) {
 			throw InvalidInputException("Buffer Size of %d must be a higher value than the maximum line size %d",
 			                            buffer_size_option.GetValue(), maximum_line_size.GetValue());
-		} else {
-			maximum_line_size.Set(buffer_size_option.GetValue(), false);
 		}
-	} else if (loption == "decimal_separator") {
-		decimal_separator = ParseString(value, loption);
-		if (decimal_separator != "." && decimal_separator != ",") {
-			throw BinderException("Unsupported parameter for DECIMAL_SEPARATOR: should be '.' or ','");
-		}
-	} else if (loption == "null_padding") {
-		null_padding = ParseBoolean(value, loption);
-	} else if (loption == "parallel") {
-		parallel = ParseBoolean(value, loption);
-	} else if (loption == "rendering") {
-		rendering = ValueRenderingFromString(ParseString(value, loption), "rendering");
-	} else if (loption == "allow_quoted_nulls") {
-		allow_quoted_nulls = ParseBoolean(value, loption);
-	} else if (loption == "store_rejects") {
-		store_rejects.Set(ParseBoolean(value, loption));
-	} else if (loption == "force_not_null" || loption == "force_null") {
-		const bool not_null = loption == "force_not_null";
+		maximum_line_size.Set(buffer_size_option.GetValue(), false);
+		break;
+	case CopyOptionId::DECIMAL_SEPARATOR:
+		decimal_separator = option.text;
+		break;
+	case CopyOptionId::NULL_PADDING:
+		null_padding = option.flag;
+		break;
+	case CopyOptionId::PARALLEL:
+		parallel = option.flag;
+		break;
+	case CopyOptionId::RENDERING:
+		rendering = option.rendering;
+		break;
+	case CopyOptionId::ALLOW_QUOTED_NULLS:
+		allow_quoted_nulls = option.flag;
+		break;
+	case CopyOptionId::STORE_REJECTS:
+		store_rejects.Set(option.flag);
+		break;
+	case CopyOptionId::FORCE_NOT_NULL:
+	case CopyOptionId::FORCE_NULL: {
+		const bool not_null = option.id == CopyOptionId::FORCE_NOT_NULL;
 		if (!expected_names.empty()) {
 			(not_null ? force_not_null : force_null) = ParseColumnList(value, expected_names, loption);
 		} else {
