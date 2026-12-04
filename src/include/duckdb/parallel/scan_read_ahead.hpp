@@ -298,8 +298,8 @@ private:
 private:
 	//! Ordered jobs retain reader/decode state; charge at least this much, or their I/O size if larger.
 	static constexpr idx_t MINIMUM_ORDERED_JOB_CHARGE = 16ULL * 1024 * 1024;
-	//! How long a thread yields for another thread to push a job before it waits for it
-	static constexpr idx_t PRODUCER_YIELD_MICROS = 1000;
+	//! Times a thread yields for another thread to push a job before it waits for it
+	static constexpr idx_t MAXIMUM_PRODUCER_YIELDS = 1024;
 	static constexpr idx_t AFFINITY_WINDOW = 256;
 	static constexpr idx_t PRODUCE_BATCH = 8;
 	//! Managed affinity jobs charge metadata plus I/O; cached work without a governor uses only the fixed window.

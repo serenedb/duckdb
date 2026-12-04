@@ -23,6 +23,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
@@ -322,9 +323,8 @@ class CopyFileLifecycleExecutor {
 public:
 	explicit CopyFileLifecycleExecutor(ClientContext &context_p)
 	    : context(context_p), executor(context_p, TaskSchedulerType::ASYNC) {
-		auto &scheduler = TaskScheduler::GetScheduler(context);
-		async_threads = scheduler.NumberOfAsyncThreads();
-		auto regular_threads = scheduler.NumberOfThreads();
+		async_threads = TaskScheduler::QueryAsyncThreads(context);
+		auto regular_threads = TaskScheduler::QueryThreads(context);
 		max_pending_tasks = MaxValue<idx_t>(MIN_PENDING_TASKS, (async_threads + regular_threads) * 4);
 	}
 
@@ -1839,7 +1839,7 @@ bool CopyFileLifecycleExecutor::WorkOnTask(bool throw_error) {
 
 void CopyFileLifecycleExecutor::WorkOnTaskOrYield() {
 	if (!WorkOnTask()) {
-		TaskScheduler::YieldThread();
+		executor.WaitForProgress();
 	}
 }
 
@@ -1851,7 +1851,7 @@ void CopyFileLifecycleExecutor::WaitForTaskSlot(CopyFileLifecycleWaitMode mode) 
 		if (async_threads == 0 || mode == CopyFileLifecycleWaitMode::DRAIN) {
 			WorkOnTaskOrYield();
 		} else {
-			TaskScheduler::YieldThread();
+			executor.WaitForProgress();
 		}
 	}
 }
@@ -1888,6 +1888,7 @@ bool CopyDirectoryManager::EnsureDirectory(FileSystem &fs, const string &dir_pat
 			if (entry->second.state == CopyDirectoryState::FAILED) {
 				std::rethrow_exception(entry->second.error);
 			}
+			const TaskScheduler::BlockingScope blocking;
 			condition.Wait(guard.mutex());
 		}
 	}
@@ -3586,10 +3587,9 @@ void PartitionedCopyState::CreateTaskList(vector<unique_ptr<PartitionedCopyGroup
 	}
 	std::sort(partition_blocks.begin(), partition_blocks.end(), std::greater<PartitionBlock>());
 
-	auto &ts = TaskScheduler::GetScheduler(partitioned_copy.context);
 	const auto &max_block = partition_blocks.front();
 
-	const auto threads = MinValue<idx_t>(locals, ts.NumberOfThreads());
+	const auto threads = MinValue<idx_t>(locals, TaskScheduler::QueryThreads(partitioned_copy.context));
 	const auto aligned_scale = MaxValue<idx_t>(ValidityMask::BITS_PER_VALUE / STANDARD_VECTOR_SIZE, 1);
 	const auto aligned_count = PartitionedCopyHashGroup::BinValue(max_block.first, aligned_scale);
 	// Split the largest group over the threads, but with many small groups a task per group keeps the threads on
@@ -3945,7 +3945,7 @@ public:
 				partitioned_copy.Flush(execution_context, interrupt_state);
 			} else {
 				if (!partitioned_copy.DrainDelayedPartitions(execution_context, interrupt_state)) {
-					TaskScheduler::YieldThread();
+					partitioned_copy.copy_gstate.lifecycle_executor.WorkOnTaskOrYield();
 				}
 			}
 		}

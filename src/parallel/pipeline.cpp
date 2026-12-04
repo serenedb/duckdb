@@ -28,18 +28,6 @@ static shared_ptr<GlobalSourceState> ToSharedSourceState(unique_ptr<GlobalSource
 	return shared_ptr<GlobalSourceState>(std::move(state));
 }
 
-//! The chunks per PROCESS_PARTIAL slice on this thread, 0 for PARTIAL_CHUNK_COUNT. Trivially destructible, so no
-//! thread_local destructor is registered
-static thread_local idx_t partial_chunk_bound = 0; // NOLINT
-
-PipelineTask::PartialChunkBound::PartialChunkBound(idx_t chunk_count) : previous(partial_chunk_bound) {
-	partial_chunk_bound = chunk_count;
-}
-
-PipelineTask::PartialChunkBound::~PartialChunkBound() {
-	partial_chunk_bound = previous;
-}
-
 PipelineTask::PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p)
     : ExecutorTask(pipeline_p.executor, std::move(event_p)), pipeline(pipeline_p) {
 	auto sink = pipeline.GetSink();
@@ -57,7 +45,7 @@ TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 	pipeline_executor->SetTaskForInterrupts(shared_from_this());
 
 	if (mode == TaskExecutionMode::PROCESS_PARTIAL) {
-		auto res = pipeline_executor->Execute(PartialChunkCount());
+		auto res = pipeline_executor->Execute(TaskExecutionMode::PROCESS_PARTIAL, PartialChunkCount());
 
 		switch (res) {
 		case PipelineExecuteResult::NOT_FINISHED:
@@ -68,7 +56,7 @@ TaskExecutionResult PipelineTask::ExecuteTask(TaskExecutionMode mode) {
 			break;
 		}
 	} else {
-		auto res = pipeline_executor->Execute();
+		auto res = pipeline_executor->Execute(TaskExecutionMode::PROCESS_ALL);
 		switch (res) {
 		case PipelineExecuteResult::NOT_FINISHED:
 			throw InternalException("Execute without limit should not return NOT_FINISHED");
@@ -89,10 +77,10 @@ idx_t PipelineTask::PartialChunkCount() const {
 	// The bound belongs to the consumer of a streaming result: only the pipeline that feeds its buffer can hand it
 	// a unit to pop, so only that pipeline returns to it early. The other pipelines keep the full slice
 	auto sink = pipeline.GetSink();
-	if (partial_chunk_bound && sink && sink->type == PhysicalOperatorType::RESULT_COLLECTOR) {
-		return partial_chunk_bound;
+	if (sink && sink->type == PhysicalOperatorType::RESULT_COLLECTOR) {
+		return GetPartialChunkBound();
 	}
-	return PARTIAL_CHUNK_COUNT;
+	return NumericLimits<idx_t>::Maximum();
 }
 
 Pipeline::Pipeline(Executor &executor_p)
@@ -192,8 +180,7 @@ bool Pipeline::TryGetMaxThreads(idx_t &max_threads) {
 		}
 	}
 
-	auto &scheduler = TaskScheduler::GetScheduler(executor.context);
-	auto active_threads = scheduler.NumberOfThreads();
+	auto active_threads = TaskScheduler::QueryThreads(executor.context);
 	if (max_threads > active_threads) {
 		max_threads = active_threads;
 	}
@@ -528,13 +515,15 @@ void Pipeline::PrepareExternalInput() {
 }
 
 shared_ptr<GlobalSourceState> Pipeline::GetSourceState() {
-	annotated_lock_guard<annotated_mutex> guard(source_state_lock);
+	const absl::ReaderMutexLock guard(&source_state_lock);
 	return source_state;
 }
 
 void Pipeline::SetSourceState(shared_ptr<GlobalSourceState> state) {
-	annotated_lock_guard<annotated_mutex> guard(source_state_lock);
-	source_state = std::move(state);
+	{
+		annotated_lock_guard<annotated_mutex> guard(source_state_lock);
+		std::swap(source_state, state);
+	}
 }
 
 void Pipeline::FinishSourceAndPreventBlocking(ClientContext &context) {
@@ -824,10 +813,12 @@ const vector<reference<PhysicalOperator>> &Pipeline::GetIntermediateOperators() 
 }
 
 void Pipeline::ClearSource() {
+	shared_ptr<GlobalSourceState> state;
 	{
 		annotated_lock_guard<annotated_mutex> source_guard(source_state_lock);
-		source_state.reset();
+		std::swap(source_state, state);
 	}
+	state.reset();
 	ResetBatchIndexes();
 }
 

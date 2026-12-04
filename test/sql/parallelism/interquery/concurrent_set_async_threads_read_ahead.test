@@ -5,7 +5,7 @@
 require parquet
 
 statement ok
-SET threads=2
+SET GLOBAL threads=2
 
 statement ok
 SET enable_external_file_cache=false
@@ -44,7 +44,7 @@ SELECT sleep_ms(5)
 
 onlyif threadid=2
 statement ok
-SET async_threads=0
+SET GLOBAL async_threads=0
 
 endloop
 

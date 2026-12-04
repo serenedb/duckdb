@@ -307,7 +307,7 @@ TEST_CASE("Queries planned before another connection of a shared transaction wri
 	Connection ordered(db);
 	Connection nulls(db);
 	// no background threads: the submitted queries only run when they are completed
-	REQUIRE_NO_FAIL(con1.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con1.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con1.Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 	REQUIRE_NO_FAIL(con1.Query("INSERT INTO s SELECT i, 'v' || i FROM range(5) t(i)"));
 	REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));

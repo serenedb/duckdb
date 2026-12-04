@@ -360,7 +360,7 @@ static idx_t GetBuildSpaceRequirement(ClientContext &context, const JoinHashTabl
 class HashJoinGlobalSinkState : public GlobalSinkState {
 public:
 	HashJoinGlobalSinkState(const PhysicalHashJoin &op_p, ClientContext &context_p)
-	    : context(context_p), op(op_p), num_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
+	    : context(context_p), op(op_p), num_threads(TaskScheduler::QueryThreads(context)),
 	      temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
 	      initial_radix_bits(4), finalized(false), active_local_states(0), total_size(0), max_partition_size(0),
 	      max_partition_count(0), probe_side_requirement(0), scanned_data(false) {
@@ -1480,7 +1480,7 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 	sink.local_hash_tables.clear();
 	if (sink.owned_local_hash_tables.size() >= 64) {
 		auto &scheduler = TaskScheduler::GetScheduler(context);
-		const auto task_count = MinValue<idx_t>(4, scheduler.NumberOfThreads());
+		const auto task_count = MinValue<idx_t>(4, TaskScheduler::QueryThreads(context));
 		if (task_count > 1) {
 			ParallelDestroyTask<decltype(sink.owned_local_hash_tables)>::Schedule(
 			    scheduler, sink.owned_local_hash_tables.begin(), sink.owned_local_hash_tables.end(), task_count);

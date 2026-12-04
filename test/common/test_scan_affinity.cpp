@@ -277,7 +277,7 @@ TEST_CASE("Scan affinity executes pending reads when no worker is available", "[
 	DuckDB db(nullptr);
 	Connection con(db);
 #ifndef DUCKDB_NO_THREADS
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 #endif
 	bool produced = false;
@@ -335,7 +335,7 @@ TEST_CASE("Scan affinity retires pending reads after cancellation or an I/O erro
 	REQUIRE_NO_FAIL(con.Query("SET memory_limit='128MiB'"));
 	REQUIRE_NO_FAIL(con.Query("SET temp_directory='" + TestCreatePath("affinity_cancel_reservation") + "'"));
 #ifndef DUCKDB_NO_THREADS
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
 #endif
 	idx_t produced = 0;
@@ -438,7 +438,7 @@ TEST_CASE("Scan affinity scheduling does not enable prefetch", "[api][storage]")
 TEST_CASE("Scan affinity preserves worker demand with shallow read-ahead", "[api][storage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=8"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=8"));
 	REQUIRE_NO_FAIL(con.Query("SET external_threads=8"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 	const auto depth = GENERATE(idx_t(1), idx_t(2));
@@ -704,7 +704,7 @@ TEST_CASE("Scan affinity wakes every parked consumer without another fetch", "[a
 TEST_CASE("Scan affinity resumes queued reads inline after the last running read exits", "[api][storage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 	ScanReadyReadGate gate;
 	ScanReadySignal rescheduled;
@@ -932,7 +932,7 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 		remove = std::thread([&]() {
 			try {
 				auto &scheduler = TaskScheduler::GetScheduler(*con.context);
-				scheduler.SetAsyncThreads(0);
+				scheduler.SetThreads(1, 1);
 				{
 					duckdb::lock_guard<duckdb::mutex> guard(lock);
 					removal_requested = true;

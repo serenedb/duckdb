@@ -345,6 +345,7 @@ void Executor::CancelTasks() {
 				}
 				if (!scheduler.GetTaskFromProducerLocked(*producer, task_from_producer)) {
 					// Nothing to execute on this thread: wait until a task completes or is enqueued
+					const TaskScheduler::BlockingScope blocking;
 					producer->producer_cv.Wait(lk.mutex());
 					continue;
 				}
@@ -429,7 +430,10 @@ void Executor::WaitForTask() {
 	// Nothing to run on this thread, all remaining tasks are either running on other threads or descheduled.
 	// Wait (bounded), but wake up on task completion or reschedule.
 	const auto wait_begin = TimePoint::Tick();
-	task_reschedule.WaitWithTimeout(l.mutex(), absl::FromChrono(WAIT_TIME_MS));
+	{
+		const TaskScheduler::BlockingScope blocking;
+		task_reschedule.WaitWithTimeout(l.mutex(), absl::FromChrono(WAIT_TIME_MS));
+	}
 	const auto wait_micros = NumericCast<idx_t>(TimePoint::ElapsedMicros(wait_begin, TimePoint::Tick()));
 	blocked_thread_time += blocked_micros + wait_micros;
 #endif
@@ -495,7 +499,8 @@ QueryResultState Executor::ExecuteTask() {
 			// partially process the task
 			TaskExecutionResult result;
 			{
-				PipelineTask::PartialChunkBound bound(PartialChunkCount());
+				TaskScheduler::DriverSlice slice;
+				ExecutorTask::PartialChunkBound bound(PartialChunkCount());
 				result = task->Execute(TaskExecutionMode::PROCESS_PARTIAL);
 			}
 			if (result == TaskExecutionResult::TASK_BLOCKED) {
@@ -514,7 +519,7 @@ QueryResultState Executor::ExecuteTask() {
 		if (!HasError()) {
 			// we (partially) processed a task and no exceptions were thrown
 			// give back control to the caller
-			if (task && Settings::Get<SchedulerProcessPartialSetting>(context)) {
+			if (task && TaskScheduler::ShouldYield()) {
 				auto &token = *task->token;
 				TaskScheduler::GetScheduler(context).ScheduleTask(token, task);
 				task.reset();
@@ -736,13 +741,11 @@ idx_t Executor::PartialChunkCount() {
 	// one unit fits at a time, so after every pop the consumer reschedules a producer, finds the buffer empty and
 	// takes a task - often the one it just rescheduled, before the woken worker gets to it. A full slice then stalls
 	// the whole pipeline for its length while every worker finishes its unit and parks. The consumer therefore runs
-	// one chunk per slice and returns to its buffer. A thread with no workers to wait for keeps the full slice:
-	// NumberOfThreads counts the external threads too, so only a count above them means workers exist
-	auto external_threads = Settings::Get<ExternalThreadsSetting>(context);
-	if (TaskScheduler::GetScheduler(context).NumberOfThreads() > external_threads && ResultStoreCanPark()) {
+	// one chunk per slice and returns to its buffer. A thread with no workers to wait for keeps the full slice
+	if (TaskScheduler::GetScheduler(context).HasWorkers() && ResultStoreCanPark()) {
 		return 1;
 	}
-	return PipelineTask::PARTIAL_CHUNK_COUNT;
+	return NumericLimits<idx_t>::Maximum();
 }
 
 bool Executor::ResultCollectorIsBlocked() {

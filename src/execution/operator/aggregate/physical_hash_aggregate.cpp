@@ -221,9 +221,8 @@ public:
 
 	void Reset(ClientContext &context) override {
 		// The recursive runtime announces how many workers the next iteration schedules at most
-		const auto scheduled_workers = reschedule_worker_limit.IsValid()
-		                                   ? reschedule_worker_limit.GetIndex()
-		                                   : TaskScheduler::GetScheduler(context).NumberOfThreads();
+		const auto scheduled_workers = reschedule_worker_limit.IsValid() ? reschedule_worker_limit.GetIndex()
+		                                                                 : TaskScheduler::QueryThreads(context);
 		ForEachRadixTable([&](const RadixPartitionedHashTable &table, GlobalSinkState &table_state) {
 			table.ResetGlobalSinkState(context, table_state, scheduled_workers);
 		});
@@ -617,7 +616,7 @@ private:
 
 void HashAggregateDistinctFinalizeEvent::Schedule() {
 	auto n_tasks = CreateGlobalSources();
-	n_tasks = MinValue<idx_t>(n_tasks, TaskScheduler::GetScheduler(context).NumberOfThreads());
+	n_tasks = MinValue<idx_t>(n_tasks, TaskScheduler::QueryThreads(context));
 	vector<shared_ptr<Task>> tasks;
 	for (idx_t i = 0; i < n_tasks; i++) {
 		tasks.push_back(make_uniq<HashAggregateDistinctFinalizeTask>(*pipeline, shared_from_this(), op, gstate));

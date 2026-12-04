@@ -2199,8 +2199,7 @@ ParquetReader::PlanBloomFilterReads(ClientContext &context, ThriftFileTransport 
 	}
 	std::sort(ranges.begin(), ranges.end(),
 	          [](const BloomFilterRange &a, const BloomFilterRange &b) { return a.offset < b.offset; });
-	const auto concurrency =
-	    MaxValue<idx_t>(1, MinValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads(), ranges.size()));
+	const auto concurrency = MaxValue<idx_t>(1, MinValue<idx_t>(TaskScheduler::QueryThreads(context), ranges.size()));
 	const auto group_size = MaxValue(largest_filter, (filter_bytes + concurrency - 1) / concurrency);
 	ReadAheadBuffer read_ahead(transport.GetCachingFileHandle(), transport.GetAcceptedColumnGap());
 	for (auto &range : ranges) {

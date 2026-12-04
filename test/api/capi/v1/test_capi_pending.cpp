@@ -88,7 +88,7 @@ TEST_CASE("Test destroying an unfinished pending insert leaves no rows", "[capi]
 
 	REQUIRE(tester.OpenDatabase(nullptr));
 	// Without worker threads the insert only advances when this thread steps it
-	REQUIRE_NO_FAIL(tester.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(tester.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE t(i BIGINT)"));
 	REQUIRE(prepared.Prepare(tester, "INSERT INTO t SELECT i FROM range(1000000) t(i)"));
 	{
@@ -111,7 +111,7 @@ TEST_CASE("Test abandoning an unfinished pending insert inside a transaction inv
 
 	REQUIRE(tester.OpenDatabase(nullptr));
 	// Without worker threads the insert only advances when this thread steps it
-	REQUIRE_NO_FAIL(tester.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(tester.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE t(i BIGINT)"));
 	REQUIRE(prepared.Prepare(tester, "INSERT INTO t SELECT i FROM range(1000000) t(i)"));
 	REQUIRE_NO_FAIL(tester.Query("BEGIN TRANSACTION"));
@@ -138,7 +138,7 @@ TEST_CASE("Test a statement is refused while a pending insert has not completed"
 	CAPIPrepared prepared;
 
 	REQUIRE(tester.OpenDatabase(nullptr));
-	REQUIRE_NO_FAIL(tester.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(tester.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE t(i BIGINT)"));
 	REQUIRE(prepared.Prepare(tester, "INSERT INTO t SELECT i FROM range(1000000) t(i)"));
 	REQUIRE_NO_FAIL(tester.Query("BEGIN TRANSACTION"));
@@ -180,7 +180,7 @@ TEST_CASE("Test a zero-row streaming pending query stepped to ready has complete
 	CAPIPrepared prepared;
 
 	REQUIRE(tester.OpenDatabase(nullptr));
-	REQUIRE_NO_FAIL(tester.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(tester.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(tester.Query("CREATE SEQUENCE s"));
 	REQUIRE_NO_FAIL(tester.Query("BEGIN TRANSACTION"));
 	REQUIRE(prepared.Prepare(tester, "SELECT n FROM (SELECT nextval('s') n FROM range(5)) q WHERE n > 100"));
