@@ -1435,12 +1435,7 @@ bool RowIntake::ReadViews(idx_t range, idx_t want, vector<RowView> &views) {
 			read_to += views[i].size;
 		}
 		if (got == 0) {
-			const auto known = ranges.source.End();
-			if (known.IsValid()) {
-				ranges.FoundEnd(known.GetIndex());
-			} else if (!ranges.source.Live()) {
-				ranges.FoundEnd(read_to);
-			}
+			ranges.SourceEnded(read_to);
 		}
 	}
 	ranges.PassRead(read_to);
