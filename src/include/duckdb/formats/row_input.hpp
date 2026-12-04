@@ -163,16 +163,12 @@ public:
 private:
 	friend class PiecedRowCursor;
 
-	unique_ptr<PieceDecompressor> Take() const;
-	void Give(unique_ptr<PieceDecompressor> decompressor) const;
-
 	shared_ptr<MemoryMappedFile> mapping;
 	CompressedFileSystem &compressed;
 	vector<PieceSpan> pieces;
 	const_data_ptr_t data;
 	idx_t size;
-	mutable mutex lock;
-	mutable vector<unique_ptr<PieceDecompressor>> idle;
+	mutable BlockCodecPool<PieceDecompressor> decompressors;
 };
 
 class RowInput {

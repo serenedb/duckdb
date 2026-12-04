@@ -178,10 +178,9 @@ PiecedRowSource::PiecedRowSource(shared_ptr<MemoryMappedFile> mapping_p, Compres
 
 class PiecedRowCursor : public RowSourceCursor {
 public:
-	explicit PiecedRowCursor(const PiecedRowSource &source_p) : source(source_p), decompressor(source.Take()) {
-	}
-	~PiecedRowCursor() override {
-		source.Give(std::move(decompressor));
+	explicit PiecedRowCursor(const PiecedRowSource &source_p)
+	    : source(source_p),
+	      decompressor(source.decompressors.TakeOr([&]() { return source.compressed.CreateDecompressor(); })) {
 	}
 
 	idx_t Read(char *out, idx_t count, idx_t offset) override {
@@ -227,7 +226,7 @@ private:
 	}
 
 	const PiecedRowSource &source;
-	unique_ptr<PieceDecompressor> decompressor;
+	BlockCodecPool<PieceDecompressor>::Lease decompressor;
 	idx_t index = 0;
 	idx_t next = 0;
 	bool begun = false;
@@ -256,23 +255,6 @@ idx_t PiecedRowSource::PieceStart(idx_t offset) const {
 unique_ptr<RowSourceCursor> PiecedRowSource::Cursor() {
 	return make_uniq<PiecedRowCursor>(*this);
 }
-unique_ptr<PieceDecompressor> PiecedRowSource::Take() const {
-	{
-		lock_guard<mutex> guard(lock);
-		if (!idle.empty()) {
-			auto decompressor = std::move(idle.back());
-			idle.pop_back();
-			return decompressor;
-		}
-	}
-	return compressed.CreateDecompressor();
-}
-
-void PiecedRowSource::Give(unique_ptr<PieceDecompressor> decompressor) const {
-	lock_guard<mutex> guard(lock);
-	idle.push_back(std::move(decompressor));
-}
-
 class StreamAheadTask : public BaseExecutorTask {
 public:
 	StreamAheadTask(TaskExecutor &executor, const FileRowSource &source_p)

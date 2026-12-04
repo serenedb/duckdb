@@ -87,8 +87,7 @@ private:
 
 class ZstdPieceDecompressor : public PieceDecompressor {
 public:
-	ZstdPieceDecompressor()
-	    : scratch(make_unsafe_uniq_array_uninitialized<data_t>(duckdb_zstd::ZSTD_DStreamOutSize())) {
+	ZstdPieceDecompressor() : scratch(make_unsafe_uniq_array_uninitialized<data_t>(ZstdStreamOutSize())) {
 	}
 
 	void DecompressAll(const_data_ptr_t piece, const PieceSpan &span, data_ptr_t out) override {
@@ -108,7 +107,7 @@ public:
 	}
 	void Continue(data_ptr_t out, idx_t count) override {
 		while (count > 0) {
-			const auto step = out ? count : MinValue<idx_t>(count, duckdb_zstd::ZSTD_DStreamOutSize());
+			const auto step = out ? count : MinValue<idx_t>(count, ZstdStreamOutSize());
 			data_ptr_t target = out ? out : scratch.get();
 			idx_t room = step;
 			while (room > 0) {
@@ -178,7 +177,7 @@ unique_ptr<FileHandle> ZStdFileSystem::OpenCompressedFile(QueryContext context, 
 }
 
 unique_ptr<StreamWrapper> ZStdFileSystem::CreateStream() {
-	return make_uniq<ZstdStreamWrapper>();
+	return CreateCodecStream(BlockCodec::ZSTD, "ZSTD", false);
 }
 
 unique_ptr<PiecedFile> ZStdFileSystem::CreatePieces(optional<int64_t> level) {
@@ -200,17 +199,13 @@ bool ZStdFileSystem::FindPieces(const_data_ptr_t data, idx_t size, vector<PieceS
 			offset += skipped;
 			continue;
 		}
-		const auto content = duckdb_zstd::ZSTD_getFrameContentSize(data + offset, remaining);
-		if (content == ZSTD_CONTENTSIZE_UNKNOWN || content == ZSTD_CONTENTSIZE_ERROR || content > ZSTD_PIECE_LIMIT) {
+		ZstdFrame frame;
+		if (!TryGetZstdFrame(data + offset, remaining, frame) || frame.content > ZSTD_PIECE_LIMIT) {
 			return false;
 		}
-		const auto compressed = duckdb_zstd::ZSTD_findFrameCompressedSize(data + offset, remaining);
-		if (duckdb_zstd::ZSTD_isError(compressed)) {
-			return false;
-		}
-		pieces.push_back(PieceSpan {offset, compressed, output, content});
-		output += content;
-		offset += compressed;
+		pieces.push_back(PieceSpan {offset, frame.compressed, output, frame.content});
+		output += frame.content;
+		offset += frame.compressed;
 	}
 	return true;
 }
@@ -220,11 +215,11 @@ unique_ptr<PieceDecompressor> ZStdFileSystem::CreateDecompressor() {
 }
 
 idx_t ZStdFileSystem::InBufferSize() {
-	return duckdb_zstd::ZSTD_DStreamInSize();
+	return ZstdStreamInSize();
 }
 
 idx_t ZStdFileSystem::OutBufferSize() {
-	return duckdb_zstd::ZSTD_DStreamOutSize();
+	return ZstdStreamOutSize();
 }
 
 int64_t ZStdFileSystem::DefaultCompressionLevel() {
