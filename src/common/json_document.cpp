@@ -3,6 +3,8 @@
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/formats/utf8_validation.hpp"
 #include "duckdb/common/json_raw_reader.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/json_parser_buffers.hpp"
 
 #include "duckdb/common/error_data.hpp"
@@ -1577,14 +1579,10 @@ simdjson::error_code FindJSONMember(ondemand::object &object, std::string_view k
 		if (auto error = std::move(member).get(field)) {
 			return error;
 		}
-		const auto raw = field.escaped_key();
-		bool equal = raw.size() == key.size() && raw == key && !escaped;
-		if (raw.size() > key.size() && memchr(raw.data(), '\\', raw.size())) {
-			std::string_view unescaped;
-			if (auto error = field.unescaped_key().get(unescaped)) {
-				return error;
-			}
-			equal = unescaped == key;
+		JSONMemberKey name(field);
+		bool equal;
+		if (auto error = name.Equals(key, escaped, equal)) {
+			return error;
 		}
 		if (equal) {
 			value = field.value();
