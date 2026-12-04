@@ -117,7 +117,7 @@ NULL	NULL
 statement error
 SELECT json_transform_strict('{"a": 99999999999}', '{"a": "INTEGER"}');
 ----
-Failed to cast value to numerical: 99999999999
+Could not convert string '99999999999' to INTEGER
 
 query III
 SELECT r.a, r.b[1], len(r.b) FROM (SELECT from_json('{"a": NaN, "b": [1, 2,], }', '{"a": "DOUBLE", "b": ["INTEGER"]}') AS r);

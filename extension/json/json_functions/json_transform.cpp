@@ -321,7 +321,7 @@ bool TransformDecoded(const UnifiedVectorFormat &input_data, const string_t *inp
 	idx_t total = 0;
 	for (idx_t i = 0; i < count; i++) {
 		const auto idx = input_data.sel->get_index(i);
-		if (input_data.validity.RowIsValid(idx)) {
+		if (input_data.validity.RowIsValid(idx) && !InPlace(inputs[idx])) {
 			total += inputs[idx].GetSize() + 2 + padding;
 		}
 	}
