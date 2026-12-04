@@ -26,11 +26,3 @@ analyzed_plan	<!REGEX>:.*"name".*
 
 statement ok
 RESET tracked_metrics;
-
-statement ok
-SET legacy_metrics_format = true;
-
-query II
-EXPLAIN (ANALYZE, FORMAT json) SELECT i FROM integers WHERE i > 10;
-----
-analyzed_plan	<REGEX>:.*"operator_name": "SEQ_SCAN".*

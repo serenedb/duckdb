@@ -70,6 +70,7 @@ ScalarFunction OptionalFilterScalarFun::GetFunction(vector<LogicalType> input_ty
 	func.SetFilterPruneCallback(OptionalFilterScalarFun::FilterPrune);
 	func.SetSerializeCallback(OptionalFilterSerialize);
 	func.SetDeserializeCallback(OptionalFilterDeserialize);
+	func.SetToStringCallback(TableFilterFunctionToString);
 	return func;
 }
 
