@@ -383,7 +383,8 @@ public:
 	//! Opens a file already marked OPENING. The parallel lock must not be held on entry, it is re-locked on return.
 	static bool OpenMarkedFile(ClientContext &context, const MultiFileBindData &bind_data,
 	                           MultiFileGlobalState &global_state, MultiFileReaderData &current_reader_data,
-	                           idx_t current_file_index, unique_lock<mutex> &parallel_lock) {
+	                           idx_t current_file_index, unique_lock<mutex> &parallel_lock,
+	                           optional_ptr<LocalTableFunctionState> local_state = nullptr) {
 		D_ASSERT(!parallel_lock.owns_lock());
 		D_ASSERT(current_reader_data.file_state == MultiFileFileState::OPENING);
 		try {
@@ -410,6 +411,9 @@ public:
 				if (global_state.read_ahead) {
 					current_reader_data.reader->PrepareReadAhead(context, *global_state.global_state);
 				}
+				if (local_state && current_reader_data.reader->NeedsLocalState(*local_state)) {
+					current_reader_data.reader->PrepareLocalState(context, *local_state);
+				}
 			}
 
 			// Now re-lock the state and add the reader
@@ -433,12 +437,13 @@ public:
 
 	static bool OpenFile(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &global_state,
 	                     MultiFileReaderData &current_reader_data, idx_t current_file_index,
-	                     unique_lock<mutex> &parallel_lock) {
+	                     unique_lock<mutex> &parallel_lock, optional_ptr<LocalTableFunctionState> local_state) {
 		D_ASSERT(parallel_lock.owns_lock());
 		D_ASSERT(current_reader_data.file_state == MultiFileFileState::UNOPENED);
 		current_reader_data.file_state = MultiFileFileState::OPENING;
 		parallel_lock.unlock();
-		return OpenMarkedFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock);
+		return OpenMarkedFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock,
+		                      local_state);
 	}
 
 	//! Record an error of an async file open. Read-ahead is optional, and a scan drains the opens it scheduled
@@ -522,7 +527,7 @@ public:
 	//! Helper function that try to start opening a next file. Parallel lock should be locked when calling.
 	static bool TryOpenNextFile(ClientContext &context, const MultiFileBindData &bind_data,
 	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock,
-	                            idx_t &opened_index) {
+	                            idx_t &opened_index, optional_ptr<LocalTableFunctionState> local_state) {
 		if (!parallel_lock.owns_lock()) {
 			throw InternalException("parallel_lock is not held in TryOpenNextFile, this should not happen");
 		}
@@ -550,8 +555,8 @@ public:
 					continue;
 				}
 
-				if (!OpenFile(context, bind_data, global_state, current_reader_data, current_file_index,
-				              parallel_lock)) {
+				if (!OpenFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock,
+				              local_state)) {
 					//! Intentionally do not increase 'i'
 					continue;
 				}
@@ -1182,7 +1187,9 @@ public:
 				ScheduleFileOpens(context, bind_data, gstate, parallel_lock);
 			} else {
 				idx_t opened_index;
-				if (TryOpenNextFile(context, bind_data, gstate, parallel_lock, opened_index)) {
+				const auto local_state =
+				    gstate.claims_in_order ? nullptr : optional_ptr<LocalTableFunctionState>(job.scan_state.get());
+				if (TryOpenNextFile(context, bind_data, gstate, parallel_lock, opened_index, local_state)) {
 					if (!gstate.claims_in_order &&
 					    TryClaimFile(context, gstate, job, opened_index, parallel_lock) == FileClaim::CLAIMED) {
 						return MultiFileClaimResult::CLAIMED;
