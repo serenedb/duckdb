@@ -862,12 +862,7 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_
 				const bool last = feed_end == arena_end && lookup.Eof();
 				fed = lexer.Feed(row_cursor, lookup.bytes->data, lookup.bytes->offset, feed_end, last, &fields);
 				if (fed && row_cursor.first_term != DConstants::INVALID_INDEX) {
-					idx_t end = row_cursor.first_term + 1;
-					if (grammar.carry_on_newline && *lookup.At(row_cursor.first_term) == '\r' && end < arena_end &&
-					    *lookup.At(end) == '\n') {
-						end++;
-					}
-					return optional_idx(end);
+					return row_end(row_cursor.first_term);
 				}
 				if (feed_end == arena_end) {
 					return optional_idx();
