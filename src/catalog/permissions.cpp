@@ -196,6 +196,55 @@ const RoleAccess &AccessIn(ClientContext &context, const RoleAccess &role, const
 	return context.security.AccessIn(role, entry.ParentCatalog().GetName().GetIdentifierName());
 }
 
+static void AddRole(vector<idx_t> &roles, idx_t role) {
+	if (role != ACL_ID_PUBLIC && role != DConstants::INVALID_INDEX && !absl::c_linear_search(roles, role)) {
+		roles.push_back(role);
+	}
+}
+
+static void AddAclRoles(vector<idx_t> &roles, std::span<const AclItem> acl) {
+	for (auto &item : acl) {
+		AddRole(roles, item.grantee);
+		AddRole(roles, item.grantor);
+	}
+}
+
+void RecordInheritance(ClientContext &context, AlterPermissionsInfo &info, const Permissions &permissions,
+                       const CatalogEntry &target, std::string_view database) {
+	vector<idx_t> roles;
+	AddRole(roles, permissions.owner);
+	AddAclRoles(roles, permissions.acl);
+	if (target.type == CatalogType::TABLE_ENTRY || target.type == CatalogType::VIEW_ENTRY) {
+		AnyColumnAcl(target.Cast<StandardEntry>(), [&](std::span<const AclItem> acl) {
+			AddAclRoles(roles, acl);
+			return false;
+		});
+	}
+	AddRole(roles, info.grantee_id);
+	for (auto grantee : info.grantee_ids) {
+		AddRole(roles, grantee);
+	}
+	for (auto grantor : info.grantors) {
+		AddRole(roles, grantor);
+	}
+	for (auto role : roles) {
+		auto &access = context.security.AccessIn(Role(context, role), database);
+		for (auto other : roles) {
+			if (other == role || !access.MemberOf(other)) {
+				continue;
+			}
+			bool recorded = false;
+			for (idx_t i = 0; i < info.inheriting_roles.size() && !recorded; i++) {
+				recorded = info.inheriting_roles[i] == role && info.inherited_roles[i] == other;
+			}
+			if (!recorded) {
+				info.inheriting_roles.push_back(role);
+				info.inherited_roles.push_back(other);
+			}
+		}
+	}
+}
+
 static SchemaView ViewOf(ClientContext &context, const RoleAccess &role, const CatalogEntry &schema) {
 	auto &acting = AccessIn(context, role, schema);
 	const bool shown = static_cast<bool>(Check<AclMode::See>(context, acting, schema));

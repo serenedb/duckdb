@@ -208,6 +208,8 @@ unique_ptr<AlterInfo> AlterPermissionsInfo::Copy() const {
 	result->granted_by = granted_by;
 	result->grantors = grantors;
 	result->best_grantor = best_grantor;
+	result->inheriting_roles = inheriting_roles;
+	result->inherited_roles = inherited_roles;
 	result->revoke = revoke;
 	result->with_grant_option = with_grant_option;
 	result->option_only = option_only;

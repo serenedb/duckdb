@@ -662,6 +662,16 @@
         "type": "bool"
       },
       {
+        "id": 333,
+        "name": "inheriting_roles",
+        "type": "vector<idx_t>"
+      },
+      {
+        "id": 334,
+        "name": "inherited_roles",
+        "type": "vector<idx_t>"
+      },
+      {
         "id": 341,
         "name": "objects",
         "type": "vector<ObjectReference>"
