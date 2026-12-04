@@ -500,10 +500,16 @@ TEST_CASE("Trailing commas are found outside strings, across block boundaries", 
 			}
 			text += '"';
 		}
-		const bool any = FindJSONTrailingCommas(text.data(), text.size(), commas);
+		string copy(text.size(), '\0');
+		const bool any = CopyWithoutJSONTrailingCommas(text.data(), text.size(), copy.data(), commas);
 		const auto expected = reference(text);
 		REQUIRE(any == !expected.empty());
 		REQUIRE(commas == expected);
+		string blanked = text;
+		for (const auto comma : expected) {
+			blanked[comma] = ' ';
+		}
+		REQUIRE(copy == blanked);
 	}
 }
 

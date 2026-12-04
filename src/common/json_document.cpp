@@ -1235,39 +1235,36 @@ static void FindJSONLenientTokens(const char *data, idx_t len, vector<idx_t> &co
 	uint64_t in_string = 0;
 	char previous = '[';
 	optional_idx pending;
-	ScanJsonBlocks(
-	    data, len, escape_carry, in_string,
-	    [&](idx_t offset, const CsvVector &vector, uint64_t strings, uint64_t quotes) {
-		    const idx_t available = MinValue<idx_t>(CSV_BLOCK_BYTES, len - offset);
-		    if (copy) {
-			    memcpy(copy + offset, data + offset, available);
-		    }
-		    const uint64_t valid = available == CSV_BLOCK_BYTES ? ~uint64_t(0) : (uint64_t(1) << available) - 1;
-		    const uint64_t significant = ~vector.EqualAny(' ', '\n', '\r', '\t') & valid;
-		    const uint64_t outside = ~(strings | quotes);
-		    const uint64_t closers = vector.EqualAny(']', '}') & outside;
-		    if (pending.IsValid() && significant) {
-			    if ((closers >> std::countr_zero(significant)) & 1) {
-				    commas.push_back(pending.GetIndex());
-			    }
-			    pending = optional_idx();
-		    }
-		    const uint64_t comma_bits = vector.Equal(',') & outside & valid;
+	ScanJsonBlocks(data, len, escape_carry, in_string, [&](const JsonBlock &block) {
+		const idx_t offset = block.offset;
+		if (copy) {
+			memcpy(copy + offset, data + offset, MinValue<idx_t>(CSV_BLOCK_BYTES, len - offset));
+		}
+		const uint64_t significant = ~block.vector.EqualAny(' ', '\n', '\r', '\t') & block.valid;
+		const uint64_t outside = ~(block.strings | block.quotes);
+		const uint64_t closers = block.Marks(']', '}') & outside;
+		if (pending.IsValid() && significant) {
+			if ((closers >> std::countr_zero(significant)) & 1) {
+				commas.push_back(pending.GetIndex());
+			}
+			pending = optional_idx();
+		}
+		const uint64_t comma_bits = block.Marks(',') & outside;
 #ifdef __BMI2__
-		    if (comma_bits) {
-			    const uint64_t blockers = (vector.EqualAny('[', '{', ':') & outside) | comma_bits;
-			    const bool previous_blocks = previous == '[' || previous == '{' || previous == ',' || previous == ':';
-			    const uint64_t eligible = _pext_u64(comma_bits, significant) &
-			                              ~((_pext_u64(blockers, significant) << 1) | (previous_blocks ? 1 : 0));
-			    for (uint64_t found = _pdep_u64(eligible & (_pext_u64(closers, significant) >> 1), significant); found;
-			         found &= found - 1) {
-				    commas.push_back(offset + std::countr_zero(found));
-			    }
-			    const int last = std::popcount(significant) - 1;
-			    if ((eligible >> last) & 1) {
-				    pending = offset + 63 - std::countl_zero(significant);
-			    }
-		    }
+		if (comma_bits) {
+			const uint64_t blockers = (block.Marks('[', '{', ':') & outside) | comma_bits;
+			const bool previous_blocks = previous == '[' || previous == '{' || previous == ',' || previous == ':';
+			const uint64_t eligible = _pext_u64(comma_bits, significant) &
+			                          ~((_pext_u64(blockers, significant) << 1) | (previous_blocks ? 1 : 0));
+			for (uint64_t found = _pdep_u64(eligible & (_pext_u64(closers, significant) >> 1), significant); found;
+			     found &= found - 1) {
+				commas.push_back(offset + std::countr_zero(found));
+			}
+			const int last = std::popcount(significant) - 1;
+			if ((eligible >> last) & 1) {
+				pending = offset + 63 - std::countl_zero(significant);
+			}
+		}
 #else
 		    for (uint64_t bits = comma_bits; bits; bits &= bits - 1) {
 			    const auto bit = std::countr_zero(bits);
@@ -1284,22 +1281,16 @@ static void FindJSONLenientTokens(const char *data, idx_t len, vector<idx_t> &co
 			    }
 		    }
 #endif
-		    if (words) {
-			    for (uint64_t starts = vector.EqualAny('N', 'n', 'I', 'i') & outside & valid; starts;
-			         starts &= starts - 1) {
-				    words->push_back(offset + std::countr_zero(starts));
-			    }
-		    }
-		    if (significant) {
-			    previous = data[offset + 63 - std::countl_zero(significant)];
-		    }
-		    return true;
-	    });
-}
-
-bool FindJSONTrailingCommas(const char *data, idx_t len, vector<idx_t> &commas) {
-	FindJSONLenientTokens(data, len, commas, nullptr);
-	return !commas.empty();
+		if (words) {
+			for (uint64_t starts = block.Marks('N', 'n', 'I', 'i') & outside; starts; starts &= starts - 1) {
+				words->push_back(offset + std::countr_zero(starts));
+			}
+		}
+		if (significant) {
+			previous = data[offset + 63 - std::countl_zero(significant)];
+		}
+		return true;
+	});
 }
 
 bool CopyWithoutJSONTrailingCommas(const char *data, idx_t len, char *out, vector<idx_t> &commas) {
@@ -1374,8 +1365,7 @@ static const char *StrictJSONCopy(JSONTreeParserState &st, JSONReadFlags flags, 
 }
 
 static const char *LenientJSONInput(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len) {
-	if (!st.lenient || !HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) ||
-	    !RemoveTrailingCommas(data, len, st.uncommaed)) {
+	if (!st.lenient || !HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) || !RemoveTrailingCommas(st, data, len)) {
 		return data;
 	}
 	return st.uncommaed.data();
@@ -1398,9 +1388,11 @@ static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, cons
 		readable = len;
 		borrowed = false;
 	}
-	if (st.lenient && HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) &&
-	    RemoveTrailingCommas(data, len, st.uncommaed)) {
-		return ParseCleanJSON(st, flags, st.uncommaed.data(), len, len, append, error, consumed);
+	const idx_t padded = len + JSONTreeParser::PADDING;
+	const char *original = borrowed ? data : nullptr;
+	const char *lenient = LenientJSONInput(st, flags, data, len);
+	if (lenient != data) {
+		return ParseCleanJSON(st, flags, lenient, len, padded, append, borrowed, error, consumed, original);
 	}
 	auto root = ParseCleanJSON(st, flags, data, len, readable, append, borrowed, error, consumed);
 	if (!root.IsValid() && HasFlag(flags, JSONReadFlags::ALLOW_TRAILING_COMMAS) &&
