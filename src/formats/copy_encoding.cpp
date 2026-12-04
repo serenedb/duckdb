@@ -20,7 +20,7 @@ namespace {
 	const idx_t valid = Utf8ValidPrefix(utf8);
 	for (idx_t at = 0; at < valid;) {
 		const auto lead = static_cast<uint8_t>(utf8[at]);
-		const idx_t length = Utf8SequenceLength(lead);
+		const idx_t length = Utf8Proc::ClassifyLead(lead).claimed;
 		if (length > 2 || (length == 2 && lead > 0xC3)) {
 			string bytes;
 			for (idx_t i = at; i < at + length; i++) {
@@ -32,16 +32,6 @@ namespace {
 		at += length;
 	}
 	ThrowInvalidUtf8(utf8);
-}
-
-template <typename UNIT>
-void AppendUnits(UNIT *units, idx_t count, bool swap, string &out) {
-	if (swap) {
-		for (idx_t i = 0; i < count; i++) {
-			units[i] = std::byteswap(units[i]);
-		}
-	}
-	out.append(reinterpret_cast<const char *>(units), count * sizeof(UNIT));
 }
 
 } // namespace
@@ -72,57 +62,72 @@ CopyEncoder::CopyEncoder(TextEncoding encoding_p) : encoding(encoding_p) {
 }
 
 void CopyEncoder::Encode(std::string_view input, string &out) {
-	string joined;
 	if (!carry.empty()) {
-		joined = carry;
-		joined.append(input);
-		input = joined;
+		const idx_t length = Utf8Proc::ClassifyLead(static_cast<uint8_t>(carry[0])).claimed;
+		const idx_t take = MinValue<idx_t>(length - carry.size(), input.size());
+		carry.append(input.data(), take);
+		input.remove_prefix(take);
+		if (carry.size() < length) {
+			return;
+		}
+		EncodeComplete(carry, out);
+		carry.clear();
 	}
-	idx_t end = input.size();
-	idx_t start = end;
-	while (start != 0 && end - start < 4 && (static_cast<uint8_t>(input[start - 1]) & 0xC0) == 0x80) {
-		start--;
-	}
-	if (start != 0 && Utf8SequenceLength(static_cast<uint8_t>(input[start - 1])) > end - start + 1) {
-		end = start - 1;
-	}
+	const idx_t end = simdutf::trim_partial_utf8(input.data(), input.size());
 	const auto data = input.substr(0, end);
 	carry.assign(input.substr(end));
-	if (data.empty()) {
-		return;
+	if (!data.empty()) {
+		EncodeComplete(data, out);
 	}
+}
+
+void CopyEncoder::EncodeComplete(std::string_view data, string &out) const {
+	const idx_t old = out.size();
 	switch (encoding) {
 	case TextEncoding::LATIN1: {
-		const idx_t old = out.size();
-		out.resize(old + data.size());
-		const auto written = simdutf::convert_utf8_to_latin1(data.data(), data.size(), &out[old]);
+		size_t written;
+		out.resize_and_overwrite(old + data.size(), [&](char *buffer, size_t) {
+			written = simdutf::convert_utf8_to_latin1(data.data(), data.size(), buffer + old);
+			return old + written;
+		});
 		if (written == 0) {
 			ThrowNotInLatin1(data);
 		}
-		out.resize(old + written);
 		return;
 	}
 	case TextEncoding::UTF16_LE:
 	case TextEncoding::UTF16_BE: {
-		std::u16string units(simdutf::utf16_length_from_utf8(data.data(), data.size()), u'\0');
-		const auto written = encoding == TextEncoding::UTF16_BE
-		                         ? simdutf::convert_utf8_to_utf16be(data.data(), data.size(), units.data())
-		                         : simdutf::convert_utf8_to_utf16le(data.data(), data.size(), units.data());
+		size_t written;
+		const auto bound = simdutf::utf16_length_from_utf8(data.data(), data.size());
+		out.resize_and_overwrite(old + bound * sizeof(char16_t), [&](char *buffer, size_t) {
+			const auto units = reinterpret_cast<char16_t *>(buffer + old);
+			written = encoding == TextEncoding::UTF16_BE
+			              ? simdutf::convert_utf8_to_utf16be(data.data(), data.size(), units)
+			              : simdutf::convert_utf8_to_utf16le(data.data(), data.size(), units);
+			return old + written * sizeof(char16_t);
+		});
 		if (written == 0) {
 			ThrowInvalidUtf8(data);
 		}
-		AppendUnits(units.data(), written, false, out);
 		return;
 	}
 	case TextEncoding::UTF32_LE:
 	case TextEncoding::UTF32_BE: {
-		std::u32string units(simdutf::utf32_length_from_utf8(data.data(), data.size()), U'\0');
-		const auto written = simdutf::convert_utf8_to_utf32(data.data(), data.size(), units.data());
+		size_t written;
+		const auto bound = simdutf::utf32_length_from_utf8(data.data(), data.size());
+		out.resize_and_overwrite(old + bound * sizeof(char32_t), [&](char *buffer, size_t) {
+			const auto units = reinterpret_cast<char32_t *>(buffer + old);
+			written = simdutf::convert_utf8_to_utf32(data.data(), data.size(), units);
+			if ((encoding == TextEncoding::UTF32_BE) != (std::endian::native == std::endian::big)) {
+				for (idx_t i = 0; i < written; i++) {
+					units[i] = std::byteswap(units[i]);
+				}
+			}
+			return old + written * sizeof(char32_t);
+		});
 		if (written == 0) {
 			ThrowInvalidUtf8(data);
 		}
-		const bool big = encoding == TextEncoding::UTF32_BE;
-		AppendUnits(units.data(), written, big != (std::endian::native == std::endian::big), out);
 		return;
 	}
 	}

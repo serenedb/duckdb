@@ -212,21 +212,6 @@ string CopyPrintout(std::string_view value) {
 	return string(value.substr(0, size)) + "...";
 }
 
-idx_t Utf8SequenceLength(uint8_t lead) {
-	if (lead >= 0xF0 && lead < 0xF8) {
-		return 4;
-	}
-	if (lead >= 0xE0 && lead < 0xF0) {
-		return 3;
-	}
-	return lead >= 0xC0 && lead < 0xE0 ? 2 : 1;
-}
-
-idx_t Utf8ValidPrefix(std::string_view bytes) {
-	const auto checked = simdutf::validate_utf8_with_errors(bytes.data(), bytes.size());
-	return checked.error == simdutf::error_code::SUCCESS ? bytes.size() : checked.count;
-}
-
 bool CopyValidText(std::string_view bytes) {
 	return Utf8Proc::IsValid(bytes.data(), bytes.size()) && !memchr(bytes.data(), '\0', bytes.size());
 }

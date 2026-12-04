@@ -25,6 +25,8 @@ public:
 	void Encode(std::string_view input, string &out);
 
 private:
+	void EncodeComplete(std::string_view data, string &out) const;
+
 	const TextEncoding encoding;
 	string carry;
 };

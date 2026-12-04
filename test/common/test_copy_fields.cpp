@@ -564,12 +564,14 @@ TEST_CASE("COPY reads PostgreSQL's encoding names", "[copy]") {
 	    {"UTF-16BE", "utf-16be"}, {"utf32", "utf-32le"},     {"UTF32LE", "utf-32le"}, {"utf_32_be", "utf-32be"},
 	};
 	for (auto &name : names) {
-		REQUIRE(CopyEncodingName(name.first) == name.second);
+		REQUIRE(CopyEncodingName(name.first, true) == name.second);
+		REQUIRE(CopyEncodingName(name.first, false) == name.second);
 		REQUIRE(CopyEncodingTitle(name.second) == StringUtil::Upper(StringUtil::Replace(name.second, "-", "")));
 	}
-	REQUIRE(ErrorOf([] { CopyEncodingName("WIN1252"); }) == "COPY ENCODING \"WIN1252\" is not supported");
-	REQUIRE(ErrorOf([] { CopyEncodingName("nope"); }) ==
+	REQUIRE(ErrorOf([] { CopyEncodingName("WIN1252", true); }) == "COPY ENCODING \"WIN1252\" is not supported");
+	REQUIRE(ErrorOf([] { CopyEncodingName("nope", true); }) ==
 	        "argument to option \"encoding\" must be a valid encoding name");
+	REQUIRE(CopyEncodingName("Shift-JIS", false) == "shift-jis");
 	REQUIRE(!CopyOutputEncoding("utf-8"));
 	REQUIRE(*CopyOutputEncoding("latin-1") == TextEncoding::LATIN1);
 	REQUIRE(*CopyOutputEncoding("utf-16be") == TextEncoding::UTF16_BE);
