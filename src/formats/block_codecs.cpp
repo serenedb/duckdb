@@ -109,6 +109,41 @@ bool TryLz4HadoopFrames(const_data_ptr_t src, idx_t src_size, data_ptr_t dst, id
 
 } // namespace
 
+data_ptr_t GrowAllocatedData(Allocator &allocator, AllocatedData &data, idx_t used, idx_t size, idx_t padding) {
+	size += padding;
+	if (data.GetSize() < size) {
+		if (used) {
+			data.Reallocate(size);
+		} else {
+			data.Reset();
+			data = allocator.Allocate(size);
+		}
+	}
+	return data.get();
+}
+
+bool TryGetZstdFrame(const_data_ptr_t data, idx_t size, ZstdFrame &frame) {
+	const auto content = duckdb_zstd::ZSTD_getFrameContentSize(data, size);
+	if (content == ZSTD_CONTENTSIZE_UNKNOWN || content == ZSTD_CONTENTSIZE_ERROR) {
+		return false;
+	}
+	const auto compressed = duckdb_zstd::ZSTD_findFrameCompressedSize(data, size);
+	if (duckdb_zstd::ZSTD_isError(compressed)) {
+		return false;
+	}
+	frame.compressed = compressed;
+	frame.content = content;
+	return true;
+}
+
+idx_t ZstdStreamInSize() {
+	return duckdb_zstd::ZSTD_DStreamInSize();
+}
+
+idx_t ZstdStreamOutSize() {
+	return duckdb_zstd::ZSTD_DStreamOutSize();
+}
+
 class BlockDecompressor::Output {
 public:
 	Output(data_ptr_t data_p, idx_t capacity_p) : data(data_p), capacity(capacity_p) {
@@ -151,15 +186,7 @@ public:
 
 private:
 	void Reserve(idx_t more) {
-		const auto want = used + more + padding;
-		if (owned->GetSize() < want) {
-			auto grown = allocator->Allocate(want);
-			if (used) {
-				memcpy(grown.get(), data, used);
-			}
-			*owned = std::move(grown);
-		}
-		data = owned->get();
+		data = GrowAllocatedData(*allocator, *owned, used, used + more, padding);
 		capacity = owned->GetSize() - padding;
 	}
 
