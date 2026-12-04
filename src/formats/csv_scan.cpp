@@ -875,12 +875,7 @@ idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_
 			if (probe.first_term == DConstants::INVALID_INDEX) {
 				return optional_idx();
 			}
-			idx_t end = probe.first_term + 1;
-			if (grammar.carry_on_newline && *lookup.At(probe.first_term) == '\r' && end < arena_end &&
-			    *lookup.At(end) == '\n') {
-				end++;
-			}
-			return optional_idx(end);
+			return row_end(probe.first_term);
 		});
 		const bool eof = lookup.Eof() && stop == lookup.End();
 		if (new_run(stop)) {
