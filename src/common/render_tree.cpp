@@ -121,11 +121,11 @@ static void GetTreeWidthHeight(const T &op, idx_t &width, idx_t &height) {
 }
 
 static unique_ptr<RenderTreeNode> CreateNode(const LogicalOperator &op) {
-	return make_uniq<RenderTreeNode>(op.GetName(), op.ParamsToString());
+	return make_uniq<RenderTreeNode>(op.GetName(), op.ParamsToValue());
 }
 
 static unique_ptr<RenderTreeNode> CreateNode(const PhysicalOperator &op) {
-	return make_uniq<RenderTreeNode>(op.GetName(), op.ParamsToString());
+	return make_uniq<RenderTreeNode>(op.GetName(), op.ParamsToValue());
 }
 
 static unique_ptr<RenderTreeNode> CreateNode(const PipelineRenderNode &op) {
@@ -142,7 +142,7 @@ static unique_ptr<RenderTreeNode> CreateNode(const ProfilingNode &op) {
 		    to_string(info.row_groups_scanned) + " / " + to_string(info.total_row_groups_to_scan);
 	}
 	result->extra_text[RenderTreeNode::CARDINALITY] = to_string(info.elements_returned);
-	string timing = StringUtil::Format("%.2f", info.time);
+	string timing = StringUtil::Format("%.6f", info.time);
 	result->extra_text[RenderTreeNode::TIMING] = timing + "s";
 	return result;
 }
@@ -222,7 +222,7 @@ void RenderTree::SanitizeKeyNames() {
 		if (!nodes[i]) {
 			continue;
 		}
-		InsertionOrderPreservingMap<string> new_map;
+		InsertionOrderPreservingMap<ExplainValue> new_map;
 		for (auto &entry : nodes[i]->extra_text) {
 			auto key = entry.first;
 			if (StringUtil::StartsWith(key, "__")) {

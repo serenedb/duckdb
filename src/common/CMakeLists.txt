@@ -45,6 +45,7 @@ add_library_unity(
   encryption_types.cpp
   exception.cpp
   exception_format_value.cpp
+  explain_value.cpp
   logical_type_info.cpp
   fault_points.cpp
   file_buffer.cpp
