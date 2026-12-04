@@ -126,6 +126,9 @@ public:
 	virtual void Nudge() {
 	}
 	idx_t ReadFully(char *data, idx_t count, idx_t offset) const;
+
+protected:
+	idx_t ReadViews(char *data, idx_t count, idx_t offset) const;
 };
 
 struct RowRangeBounds {

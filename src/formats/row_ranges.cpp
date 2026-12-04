@@ -210,6 +210,26 @@ idx_t RowSource::ReadFully(char *data, idx_t count, idx_t offset) const {
 	return total;
 }
 
+idx_t RowSource::ReadViews(char *data, idx_t count, idx_t offset) const {
+	idx_t done = 0;
+	vector<RowView> views;
+	while (done < count) {
+		views.clear();
+		if (View(offset + done, count - done, views) == 0) {
+			break;
+		}
+		for (const auto &view : views) {
+			const idx_t take = MinValue(view.size, count - done);
+			memcpy(data + done, view.data, take);
+			done += take;
+			if (done == count) {
+				break;
+			}
+		}
+	}
+	return done;
+}
+
 idx_t RowSync(const RowDialect &dialect, const char *bytes, idx_t base, idx_t begin, idx_t end, bool eof) {
 	idx_t first = FirstNewline(dialect, bytes, base, begin, end, eof);
 	if (first != DConstants::INVALID_INDEX && dialect.backslash) {
@@ -409,8 +429,6 @@ void RowRanges::ReadInto(RowBytes &bytes, idx_t offset, idx_t count) {
 			SourceEnded(offset + bytes.size);
 		} else if (const auto known = source.End(); known.IsValid()) {
 			FoundEnd(known.GetIndex());
-		} else if (bytes.size > 0 && !source.Live()) {
-			FoundEnd(offset + bytes.size);
 		}
 	}
 }
