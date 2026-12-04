@@ -1,6 +1,32 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+
 namespace duckdb {
+
+namespace {
+
+bool IsRowConstructor(const ParsedExpression &expression) {
+	reference<const ParsedExpression> current = expression;
+	while (current.get().GetExpressionClass() == ExpressionClass::CAST) {
+		current = current.get().Cast<CastExpression>().Child();
+	}
+	return current.get().GetExpressionClass() == ExpressionClass::FUNCTION &&
+	       current.get().Cast<FunctionExpression>().FunctionName() == "row";
+}
+
+} // namespace
+
+ExpressionType ComparisonExpression::ValueComparison(ExpressionType type, const ParsedExpression &left,
+                                                     const ParsedExpression &right) {
+	if ((type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL) ||
+	    !IsRowConstructor(left) || !IsRowConstructor(right)) {
+		return type;
+	}
+	return type == ExpressionType::COMPARE_EQUAL ? ExpressionType::COMPARE_NOT_DISTINCT_FROM
+	                                             : ExpressionType::COMPARE_DISTINCT_FROM;
+}
 
 ComparisonExpression::ComparisonExpression() : ParsedExpression(ExpressionType::INVALID, ExpressionClass::COMPARISON) {
 }

@@ -442,8 +442,9 @@ BoundExpressionSQLExportState::ExportComparison(const BoundFunctionExpression &e
 	if (!issues.empty()) {
 		return BoundExpressionSQLExportResult::Failure(std::move(issues));
 	}
-	return BoundExpressionSQLExportResult::Success(make_uniq<ComparisonExpression>(
-	    expression.GetExpressionType(), std::move(children[0]), std::move(children[1])));
+	const auto type = ComparisonExpression::ValueComparison(expression.GetExpressionType(), *children[0], *children[1]);
+	return BoundExpressionSQLExportResult::Success(
+	    make_uniq<ComparisonExpression>(type, std::move(children[0]), std::move(children[1])));
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(const BoundFunctionExpression &expression,
