@@ -140,7 +140,7 @@ COPY (FROM (VALUES ('true,x'), ('fa\lse,y'), ('false,z'))) TO '{TEMP_DIR}/bool_e
 statement error
 SELECT * FROM read_csv('{TEMP_DIR}/bool_escape.csv', auto_detect = false, header = false, escape = '\', strict_mode = false, columns = {'b': 'BOOLEAN', 's': 'VARCHAR'});
 ----
-Could not convert string "fa\lse" to 'BOOLEAN'
+Could not convert string 'fa\lse' to BOOLEAN
 
 foreach file bool_escape bool_escape_unquoted
 
@@ -194,7 +194,7 @@ COPY (FROM (VALUES ('1,000|x'), ('NA|y'), ('NB|z'), ('2,500|w'))) TO '{TEMP_DIR}
 statement error
 SELECT * FROM read_csv('{TEMP_DIR}/thousands_null.csv', auto_detect = false, header = false, delim = '|', thousands = ',', nullstr = 'NA', columns = {'a': 'INTEGER', 'b': 'VARCHAR'});
 ----
-Could not convert string "NB" to 'INTEGER'
+Could not convert string 'NB' to INTEGER
 
 query III
 SELECT count(*), count(a), sum(a) FROM read_csv('{TEMP_DIR}/thousands_null.csv', auto_detect = false, header = false, delim = '|', thousands = ',', nullstr = 'NA', columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, ignore_errors = true);
