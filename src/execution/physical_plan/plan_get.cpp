@@ -182,7 +182,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 					}
 					filter_column = column_id_filter.GetIndex();
 				}
-				auto column = make_uniq<BoundReferenceExpression>(column_type, filter_column);
+				auto column =
+				    make_uniq<BoundReferenceExpression>(op.GetColumnName(column_idx), column_type, filter_column);
 				select_list.push_back(filter_expr.ToExpression(*column));
 				to_remove.insert(filter_idx);
 			}
