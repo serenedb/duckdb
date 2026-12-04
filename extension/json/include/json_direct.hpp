@@ -207,12 +207,8 @@ idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optio
 		return true;
 	}
 	case JsonDirectFast::STRING: {
-		const auto token = TrimJSONToken(value.raw_json_token());
-		if (token.size() < 2 || token.front() != '"') {
-			return false;
-		}
-		const auto content = token.substr(1, token.size() - 2);
-		if (!PlainString(content)) {
+		std::string_view content;
+		if (!JSONPlainString(value, content)) {
 			return false;
 		}
 		MakeString(content.data(), content.size(), readable_end, reinterpret_cast<string_t *>(data)[row]);
