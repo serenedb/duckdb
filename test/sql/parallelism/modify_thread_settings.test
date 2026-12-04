@@ -5,15 +5,15 @@
 loop i 0 10
 
 statement ok
-SET threads=8
+SET GLOBAL threads=8
 
 statement ok
-SET threads=4
+SET GLOBAL threads=4
 
 statement ok
-SET threads=4
+SET GLOBAL threads=4
 
 statement ok
-SET threads=1
+SET GLOBAL threads=1
 
 endloop

@@ -26,7 +26,7 @@ TEST_CASE("json_execute_serialized_sql refuses a result that changed since the o
 	Connection con(db);
 	Connection other(db);
 	// with one thread nothing of the submitted query runs before Complete
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1), (2)"));
 	const string query = "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM t'))";
@@ -103,7 +103,7 @@ TEST_CASE("json_execute_serialized_sql looks up an object outside the catalog at
 	REQUIRE(replacement_calls == 1 + 4);
 
 	// with one thread nothing of the submitted query runs before Complete, so its scan starts after the object changed
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	auto pending = con.Submit(query);
 	outside_answer = 43;
 	pending->Complete();

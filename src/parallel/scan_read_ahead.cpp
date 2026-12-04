@@ -75,7 +75,7 @@ void ReadAheadJobCompletion::WaitForIO() {
 			continue;
 		}
 		// the remaining I/O is running on other threads, wait for it to finish
-		TaskScheduler::YieldThread();
+		executor->WaitForProgress();
 	}
 }
 
@@ -219,8 +219,8 @@ ScanReadAhead::ScanReadAhead(ClientContext &context, ScanReadAheadPolicy policy,
                              idx_t shard_count, idx_t scan_concurrency)
     : context(context), prefetch_enabled(prefetch_enabled_p),
       job_window(JobWindow(policy, read_ahead_depth, scan_concurrency)), memory_governor(std::move(memory_governor_p)),
-      open_window(MaxValue<idx_t>(TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() * 2,
-                                  memory_governor ? 0 : read_ahead_depth)),
+      open_window(
+          MaxValue<idx_t>(TaskScheduler::QueryAsyncThreads(context) * 2, memory_governor ? 0 : read_ahead_depth)),
       open_file_budget(GetOpenFileBudget(context)),
       affinity(policy == ScanReadAheadPolicy::AFFINITY ? make_uniq<ScanAffinityQueue>(shard_count) : nullptr) {
 	D_ASSERT(read_ahead_depth > 0);
@@ -243,7 +243,7 @@ void ScanReadAhead::CancelAndDrain() {
 unique_ptr<ScanReadAhead> ScanReadAhead::Create(ClientContext &context, ScanReadAheadPolicy policy, bool prefetch,
                                                 idx_t shard_count, idx_t scan_concurrency) {
 	const auto configured_depth = Settings::Get<ReadAheadDepthSetting>(context);
-	prefetch = prefetch && TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 && configured_depth != 0;
+	prefetch = prefetch && TaskScheduler::QueryAsyncThreads(context) > 0 && configured_depth != 0;
 	if (!prefetch) {
 		if (policy == ScanReadAheadPolicy::AFFINITY) {
 			return make_uniq<ScanReadAhead>(context, policy, AFFINITY_WINDOW, nullptr, false, shard_count,
@@ -574,7 +574,7 @@ ScanReadAheadAcquire ScanReadAhead::AcquireJob(ClientContext &context, TableFunc
                                                const ProduceJobCallback &claim_and_schedule,
                                                unique_ptr<ScanReadAheadJob> &job) {
 	D_ASSERT(!affinity && !job);
-	optional<std::chrono::steady_clock::time_point> yield_deadline;
+	idx_t yields = 0;
 	while (true) {
 		const auto epoch = ProgressEpoch();
 		// keep the queue full before claiming
@@ -597,11 +597,8 @@ ScanReadAheadAcquire ScanReadAhead::AcquireJob(ClientContext &context, TableFunc
 		if (!job) {
 			// another thread is between claiming an assignment and pushing its job, a short claim is caught by
 			// yielding and a long one is waited for
-			const auto now = std::chrono::steady_clock::now();
-			if (!yield_deadline) {
-				yield_deadline = now + std::chrono::microseconds(PRODUCER_YIELD_MICROS);
-			}
-			if (now < *yield_deadline) {
+			if (yields < MAXIMUM_PRODUCER_YIELDS) {
+				yields++;
 				context.FastInterruptCheck();
 				TaskScheduler::YieldThread();
 			} else {
@@ -791,6 +788,7 @@ void ScanReadAhead::ResumeScan(const InterruptState &interrupt_state) {
 void ScanReadAhead::WaitForProgress(ClientContext &context, idx_t epoch) {
 	context.InterruptCheck();
 	{
+		TaskScheduler::BlockingScope blocking;
 		lock_guard<mutex> guard(lock);
 		++waiting_threads;
 		// the timeout bounds the interrupt latency

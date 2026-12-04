@@ -84,7 +84,7 @@ TEST_CASE("A query that produces no rows yields an empty stream", "[api][query_r
 TEST_CASE("A single-threaded consumer drains the stream itself", "[api][query_result_stream]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='16KB'"));
 
 	auto stream = OpenStream(con, "SELECT i FROM range(100000) t(i)");
@@ -140,7 +140,7 @@ TEST_CASE("An interrupt surfaces on an idle engine at the consumer's next call",
 	DuckDB db(nullptr);
 	Connection con(db);
 	// No worker threads: no task reaches an interrupt check, so the call itself must observe the flag
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 
 	auto stream = OpenStream(con, "SELECT i FROM range(1000000) t(i)");
 	con.Interrupt();

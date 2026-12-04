@@ -80,8 +80,7 @@ private:
 };
 
 AsyncTaskQueue::AsyncTaskQueue(Context &context_p, idx_t max_active_tasks_p) : context(context_p) {
-	auto &scheduler = context.GetTaskScheduler();
-	auto async_threads = NumericCast<idx_t>(scheduler.NumberOfAsyncThreads());
+	auto async_threads = TaskScheduler::QueryAsyncThreads(context);
 	max_active_tasks = max_active_tasks_p > 0 ? max_active_tasks_p : MaxValue<idx_t>(async_threads, 1);
 	if (async_threads == 0) {
 		return;
@@ -264,7 +263,7 @@ void AsyncTaskQueue::WorkOnPendingTask() {
 	}
 	shared_ptr<Task> task;
 	if (!executor->GetTask(task)) {
-		TaskScheduler::YieldThread();
+		executor->WaitForProgress();
 		return;
 	}
 #ifdef D_ASSERT_IS_ENABLED
@@ -368,8 +367,7 @@ void AsyncTaskQueue::VerifyOpen() const {
 //===--------------------------------------------------------------------===//
 ManagedAsyncTaskQueue::ManagedAsyncTaskQueue(Context &context_p, idx_t max_active_tasks)
     : context(context_p), memory_governor(context_p) {
-	auto &scheduler = context.GetTaskScheduler();
-	auto async_threads = NumericCast<idx_t>(scheduler.NumberOfAsyncThreads());
+	auto async_threads = TaskScheduler::QueryAsyncThreads(context);
 	max_active_drain_tasks = max_active_tasks > 0 ? max_active_tasks : MaxValue<idx_t>(async_threads, 1);
 	task_queue = make_uniq<AsyncTaskQueue>(context, max_active_drain_tasks);
 }

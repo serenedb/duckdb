@@ -332,6 +332,8 @@ public:
 	idx_t GetDefaultThreads() const;
 	//! The number of async threads used when the async_threads setting is not set
 	idx_t GetDefaultAsyncThreads() const;
+	//! The number of async threads a value of the async_threads setting stands for: a negative one is the default
+	idx_t GetAsyncThreads(int64_t async_threads) const;
 	void SetDefaultMaxMemory();
 	void SetDefaultTempDirectory();
 
