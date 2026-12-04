@@ -61,6 +61,10 @@ struct JsonKeyHint {
 
 enum class JsonKeyUse : uint8_t { TAKE, SKIP, UNKNOWN, DUPLICATE };
 
+enum class JsonFieldsEnd : uint8_t { DONE, STOPPED, SYNTAX, RETRY };
+
+enum class JsonFieldIntercept : uint8_t { NONE, NEXT, STOP };
+
 class JsonKeyMap {
 public:
 	void Add(const string &name, idx_t column);
