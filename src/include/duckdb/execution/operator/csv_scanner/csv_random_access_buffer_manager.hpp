@@ -20,14 +20,11 @@ public:
 	                             bool per_file_single_threaded, unique_ptr<CSVFileHandle> file_handle);
 
 	shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) override;
-	CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) override;
 	void ResetBuffer(const idx_t buffer_idx) override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 
 private:
-	//! Sizes the buffer table and eagerly materializes the first buffer (sniffing and newline detection
-	//! always read it)
 	void Initialize();
 	shared_ptr<CSVBufferHandle> MappedBuffer(idx_t buffer_idx) const;
 };

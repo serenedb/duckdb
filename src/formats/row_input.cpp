@@ -13,23 +13,8 @@ namespace duckdb {
 
 namespace {
 
-class MappedRowBuffer : public RowBuffer {
-public:
-	explicit MappedRowBuffer(shared_ptr<MemoryMappedFile> mapping_p) : mapping(std::move(mapping_p)) {
-	}
-
-private:
-	shared_ptr<MemoryMappedFile> mapping;
-};
-
-class OwnedRowBuffer : public RowBuffer {
-public:
-	explicit OwnedRowBuffer(AllocatedData owned_p) : owned(std::move(owned_p)) {
-	}
-
-private:
-	AllocatedData owned;
-};
+using MappedRowBuffer = HeldRowBuffer<shared_ptr<MemoryMappedFile>>;
+using OwnedRowBuffer = HeldRowBuffer<AllocatedData>;
 
 bool ExtendPrefix(atomic<idx_t> &prefix, idx_t &begin, idx_t end) {
 	idx_t covered = prefix.load(std::memory_order_relaxed);
