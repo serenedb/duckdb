@@ -228,8 +228,9 @@ private:
 	void DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output);
 	void DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output);
 	void FinishLeanChunk(idx_t count, DataChunk &output);
-	void DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only,
-	                      bool utf8_valid, const shared_ptr<RowBytes> &window, bool hold);
+	void ReportAndCast(idx_t first, idx_t count, idx_t cast_count, bool late, DataChunk &output);
+	void DecodeLeanColumn(idx_t column, idx_t first, idx_t count, DataChunk &output, bool selected_only, idx_t valid_to,
+	                      const shared_ptr<RowBytes> &window, bool hold);
 	LeanSource LeanSourceFor(const CsvScanColumn &column, idx_t first, bool selected_only,
 	                         const RowBytes &window) const;
 	bool SniffDecodes(idx_t column, idx_t first, idx_t count, bool utf8_valid, DataChunk &output);
