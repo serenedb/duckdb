@@ -1,9 +1,8 @@
 #include "duckdb/formats/copy_fields.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/blob.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
-#include "simdutf.h"
-#include "utf8proc_wrapper.hpp"
 
 #include <bit>
 #include <cstring>
@@ -15,21 +14,11 @@ namespace {
 constexpr const char *SQLSTATE_BAD_COPY_FILE_FORMAT = "22P04";
 constexpr idx_t PRINTOUT_BYTES = 100;
 
-bool OctalDigit(char c) {
-	return c >= '0' && c <= '7';
-}
-
 bool IsEndMarkerPrefix(std::string_view bytes) {
 	return bytes == "\\" || bytes == "\\." || bytes == "\\.\r";
 }
 
 } // namespace
-
-static void VerifyEscapedBytes(std::string_view value) {
-	if (!CopyValidText(value)) {
-		ThrowCopyError("22021", CopyInvalidUtf8(value));
-	}
-}
 
 std::string_view UnescapePostgresText(std::string_view field, char *out, bool &escaped_high_or_nul) {
 	escaped_high_or_nul = false;
@@ -78,7 +67,7 @@ std::string_view UnescapePostgresText(std::string_view field, char *out, bool &e
 		case '6':
 		case '7': {
 			int value = e - '0';
-			for (idx_t digits = 1; digits < 3 && i < field.size() && OctalDigit(field[i]); digits++, i++) {
+			for (idx_t digits = 1; digits < 3 && i < field.size() && Blob::OctalDigit(field[i]); digits++, i++) {
 				value = value * 8 + (field[i] - '0');
 			}
 			value &= 0xFF;
@@ -113,116 +102,6 @@ std::string_view UnquotePostgresCsv(std::string_view field, char quote, char esc
 		return at + 1;
 	});
 	return {out, static_cast<size_t>(end - out)};
-}
-
-CopyFieldKind ReadCopyField(const CopyFromRules &rules, idx_t column, std::string_view raw, char *out,
-                            std::string_view &value) {
-	auto &options = rules.options;
-	if (rules.Text()) {
-		if (raw == options.null_str) {
-			return CopyFieldKind::NULL_VALUE;
-		}
-		if (options.has_default && raw == options.default_str) {
-			return CopyFieldKind::DEFAULT_VALUE;
-		}
-		value = raw;
-		if (raw.find('\\') != std::string_view::npos) {
-			bool escaped_high_or_nul;
-			value = UnescapePostgresText(raw, out, escaped_high_or_nul);
-			if (escaped_high_or_nul) {
-				VerifyEscapedBytes(value);
-			}
-		}
-		return CopyFieldKind::VALUE;
-	}
-	if (raw.find(options.quote) == std::string_view::npos) {
-		const bool force_not_null = !rules.force_not_null.empty() && rules.force_not_null[column];
-		if (!force_not_null && raw == options.null_str) {
-			return CopyFieldKind::NULL_VALUE;
-		}
-		if (options.has_default && raw == options.default_str) {
-			return CopyFieldKind::DEFAULT_VALUE;
-		}
-		value = raw;
-		return CopyFieldKind::VALUE;
-	}
-	value = UnquotePostgresCsv(raw, options.quote, options.escape, out);
-	if (!rules.force_null.empty() && rules.force_null[column] && value == options.null_str) {
-		return CopyFieldKind::NULL_VALUE;
-	}
-	return CopyFieldKind::VALUE;
-}
-
-CopyLineBreakFinder::CopyLineBreakFinder(const CopyFormatOptions &options)
-    : csv(options.format == CopyFormat::CSV), quote(options.quote), escape(options.escape),
-      quoted_escape(options.escape != options.quote) {
-}
-
-char CopyLineBreakFinder::Feed(std::string_view bytes) {
-	if (bytes.empty()) {
-		return '\0';
-	}
-	if (after_cr) {
-		return bytes[0] == '\n' ? '\n' : '\r';
-	}
-	idx_t i = 0;
-	if (after_backslash) {
-		after_backslash = false;
-		i = 1;
-	} else if (after_escape) {
-		after_escape = false;
-		i = bytes[0] == quote || bytes[0] == escape ? 1 : 0;
-	}
-	const char opener = csv ? quote : '\\';
-	const char escaper = csv && quoted_escape ? escape : opener;
-	for (; i < bytes.size(); i++) {
-		if (i + CSV_BLOCK_BYTES <= bytes.size()) {
-			const uint64_t found = CsvVector(bytes.data() + i).EqualAny('\n', '\r', opener, escaper);
-			if (!found) {
-				i += CSV_BLOCK_BYTES - 1;
-				continue;
-			}
-			i += std::countr_zero(found);
-		}
-		const char c = bytes[i];
-		if (csv && in_quote) {
-			if (quoted_escape && c == escape) {
-				if (i + 1 == bytes.size()) {
-					after_escape = true;
-				} else if (bytes[i + 1] == quote || bytes[i + 1] == escape) {
-					i++;
-				}
-			} else if (c == quote) {
-				in_quote = false;
-			}
-			continue;
-		}
-		if (csv && c == quote) {
-			in_quote = true;
-			continue;
-		}
-		if (!csv && c == '\\') {
-			if (i + 1 == bytes.size()) {
-				after_backslash = true;
-			}
-			i++;
-			continue;
-		}
-		if (c == '\n') {
-			return '\n';
-		}
-		if (c == '\r') {
-			if (i + 1 < bytes.size()) {
-				return bytes[i + 1] == '\n' ? '\n' : '\r';
-			}
-			after_cr = true;
-		}
-	}
-	return '\0';
-}
-
-char CopyLineBreakFinder::Finish() const {
-	return after_cr ? '\r' : '\n';
 }
 
 CopyEndScan CopyEndMarkerScanner::Scan(std::string_view chunk) {
@@ -327,7 +206,7 @@ string CopyPrintout(std::string_view value) {
 		return string(value);
 	}
 	idx_t size = PRINTOUT_BYTES;
-	while (size != 0 && (static_cast<uint8_t>(value[size]) & 0xC0) == 0x80) {
+	while (size != 0 && Utf8Proc::IsContinuation(static_cast<uint8_t>(value[size]))) {
 		size--;
 	}
 	return string(value.substr(0, size)) + "...";
@@ -359,7 +238,7 @@ string CopyInvalidUtf8(std::string_view bytes) {
 	if (offset == std::string_view::npos) {
 		D_ASSERT(valid < bytes.size());
 		offset = valid;
-		length = Utf8SequenceLength(static_cast<uint8_t>(bytes[offset]));
+		length = Utf8Proc::ClassifyLead(static_cast<uint8_t>(bytes[offset])).claimed;
 	}
 	string message = "invalid byte sequence for encoding \"UTF8\":";
 	for (idx_t at = offset; at < MinValue<idx_t>(offset + length, bytes.size()); at++) {

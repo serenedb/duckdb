@@ -1,9 +1,14 @@
 #include "duckdb/formats/copy_options.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "fast_float/fast_float.h"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -17,13 +22,6 @@ constexpr const char *SQLSTATE_INVALID_COLUMN_REFERENCE = "42P10";
 
 constexpr std::string_view TEXT_RESERVED_DELIMITERS = "\\.abcdefghijklmnopqrstuvwxyz0123456789";
 
-constexpr std::string_view COPY_FORMAT_OPTIONS[] = {
-    "format",      "delimiter",     "delim",   "sep",           "separator",      "null",
-    "nullstr",     "header",        "default", "ignore_errors", "rejects_limit",  "reject_limit",
-    "compression", "quote",         "escape",  "force_quote",   "force_not_null", "force_null",
-    "on_error",    "log_verbosity", "freeze",  "encoding",      "rendering",      "compression_level",
-};
-
 constexpr std::string_view UNSUPPORTED_POSTGRES_ENCODINGS[] = {
     "big5",         "euccn",        "eucjis2004", "eucjp",    "euckr",   "euctw",   "gb18030", "gbk",
     "iso88595",     "iso88596",     "iso88597",   "iso88598", "johab",   "koi8r",   "koi8u",   "latin2",
@@ -31,6 +29,16 @@ constexpr std::string_view UNSUPPORTED_POSTGRES_ENCODINGS[] = {
     "muleinternal", "shiftjis2004", "sjis",       "uhc",      "win1250", "win1251", "win1252", "win1253",
     "win1254",      "win1255",      "win1256",    "win1257",  "win1258", "win866",  "win874",
 };
+
+constexpr std::string_view COPY_FORMAT_OPTIONS[] = {
+    "format",      "delimiter",     "delim",   "sep",           "separator",      "null",
+    "nullstr",     "header",        "default", "ignore_errors", "rejects_limit",  "reject_limit",
+    "compression", "quote",         "escape",  "force_quote",   "force_not_null", "force_null",
+    "on_error",    "log_verbosity", "freeze",  "encoding",      "rendering",      "compression_level",
+};
+
+constexpr const char *ISO_DATE_FORMAT = "%Y-%m-%d";
+constexpr const char *ISO_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ";
 
 [[noreturn]] void ThrowRequiresCsv(const string &option) {
 	ThrowCopyError(SQLSTATE_FEATURE_NOT_SUPPORTED, "COPY " + option + " requires CSV mode");
@@ -89,18 +97,19 @@ bool ParseBoolOption(const vector<Value> &values, const string &option) {
 	return result;
 }
 
-void ParseHeader(CopyFormatOptions &out, const vector<Value> &values) {
+void ParseHeader(CsvOptionValue &option, const vector<Value> &values) {
+	option.id = CopyOptionId::HEADER;
 	if (values.empty()) {
-		out.header = true;
+		option.flag = true;
 		return;
 	}
 	const auto text = OptionText(values);
 	if (StringUtil::CIEquals(text, "match")) {
-		out.header = true;
-		out.header_match = true;
+		option.flag = true;
+		option.match = true;
 		return;
 	}
-	if (!ParsePostgresBool(text, out.header)) {
+	if (!ParsePostgresBool(text, option.flag)) {
 		ThrowInvalid("header requires a Boolean value or \"match\"");
 	}
 }
@@ -145,25 +154,20 @@ bool IsDuckDBDefault(const Identifier &key, const vector<Value> &values) {
 	return false;
 }
 
-bool IsDuckDBWriteOption(const Identifier &key) {
-	return key == "new_line" || key == "prefix" || key == "suffix" || key == "dateformat" || key == "date_format" ||
-	       key == "timestampformat" || key == "timestamp_format";
+bool IsDelimiterKey(const Identifier &key) {
+	return key == "delimiter" || key == "delim" || key == "sep" || key == "separator";
 }
 
-void ApplyDuckDBWriteOption(CopyFormatOptions &out, const Identifier &key, const vector<Value> &values) {
-	if (key == "new_line") {
-		auto new_line = OptionText(values);
-		new_line = StringUtil::Replace(new_line, "\\r", "\r");
-		out.new_line = StringUtil::Replace(new_line, "\\n", "\n");
-	} else if (key == "prefix") {
-		out.prefix = OptionText(values);
-	} else if (key == "suffix") {
-		out.suffix = OptionText(values);
-	} else if (key == "dateformat" || key == "date_format") {
-		out.date_format = OptionText(values);
-	} else {
-		out.timestamp_format = OptionText(values);
-	}
+CsvOptionValue Option(CopyOptionId id) {
+	CsvOptionValue option;
+	option.id = id;
+	return option;
+}
+
+CsvOptionValue TextOption(CopyOptionId id, string text) {
+	auto option = Option(id);
+	option.text = std::move(text);
+	return option;
 }
 
 void ApplyBinaryOption(CopyFormatOptions &out, const Identifier &key, const vector<Value> &values, bool from) {
@@ -204,144 +208,432 @@ void ApplyBinaryOption(CopyFormatOptions &out, const Identifier &key, const vect
 	}
 }
 
-void ApplyOption(CopyFormatOptions &out, const Identifier &key, const vector<Value> &values, bool from) {
-	const bool csv = out.format == CopyFormat::CSV;
+CsvOptionValue ParsePostgresOption(const CopyDialect &dialect, const Identifier &key, const vector<Value> &values) {
+	const bool csv = dialect.format == CopyFormat::CSV;
 	if (key == "format") {
-		return;
+		return Option(CopyOptionId::IGNORED);
 	}
 	if (out.format == CopyFormat::BINARY) {
 		ApplyBinaryOption(out, key, values, from);
 		return;
 	}
-	if (csv && !from && IsDuckDBWriteOption(key)) {
-		ApplyDuckDBWriteOption(out, key, values);
-		return;
+	if (csv && !dialect.from) {
+		auto option = ParsePostgresWriteOption(key, values);
+		if (option.id != CopyOptionId::IGNORED) {
+			return option;
+		}
 	}
-	if (csv && !from && (key == "quote" || key == "escape") && OptionText(values).empty()) {
-		(key == "quote" ? out.quote : out.escape) = '\0';
-		return;
+	if (dialect.empty_disables && (key == "quote" || key == "escape") && OptionText(values).empty()) {
+		return Option(key == "quote" ? CopyOptionId::QUOTE : CopyOptionId::ESCAPE);
 	}
-	if (key == "delimiter" || key == "delim" || key == "sep" || key == "separator") {
-		out.delimiter = OptionChar(values, "delimiter");
-	} else if (key == "null" || key == "nullstr") {
+	if (IsDelimiterKey(key)) {
+		auto option = Option(CopyOptionId::DELIMITER);
+		option.byte = OptionChar(values, "delimiter");
+		return option;
+	}
+	if (key == "null" || key == "nullstr") {
 		if (values.size() != 1) {
 			ThrowInvalid("NULL requires a single string value");
 		}
-		out.null_str = values[0].ToString();
-	} else if (key == "header") {
-		ParseHeader(out, values);
-	} else if (key == "default") {
+		return TextOption(CopyOptionId::NULL_STR, values[0].ToString());
+	}
+	if (key == "header") {
+		CsvOptionValue option;
+		ParseHeader(option, values);
+		return option;
+	}
+	if (key == "default") {
 		if (values.empty()) {
 			ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "default requires a parameter");
 		}
-		out.has_default = true;
-		out.default_str = values[0].ToString();
-	} else if (key == "ignore_errors") {
-		out.ignore_errors = ParseBoolOption(values, "ON_ERROR");
-	} else if (key == "rejects_limit") {
-		out.reject_limit = ParseRejectLimit(values);
-	} else if (key == "log_verbosity") {
-		out.log_verbosity = ParseCopyLogVerbosity(values);
-	} else if (key == "freeze") {
-		out.freeze = ParseBoolOption(values, "freeze");
-	} else if (key == "compression") {
-		out.compression = FileCompressionType(OptionText(values));
-	} else if (key == "compression_level") {
-		out.compression_level = ParseBigint(values, "compression_level");
-	} else if (key == "encoding") {
-		out.encoding = CopyEncodingName(OptionText(values));
-	} else if (key == "rendering") {
-		out.rendering = ValueRenderingFromString(OptionText(values), "RENDERING");
-	} else if (key == "quote") {
+		return TextOption(CopyOptionId::DEFAULT_STR, values[0].ToString());
+	}
+	auto common = ParsePostgresCommonOption(key, values);
+	if (common.id != CopyOptionId::IGNORED) {
+		return common;
+	}
+	if (key == "compression") {
+		auto option = Option(CopyOptionId::COMPRESSION);
+		option.compression = FileCompressionType(OptionText(values));
+		return option;
+	}
+	if (key == "encoding") {
+		return TextOption(CopyOptionId::ENCODING, CopyEncodingName(OptionText(values), true));
+	}
+	if (key == "rendering") {
+		auto option = Option(CopyOptionId::RENDERING);
+		option.rendering = ValueRenderingFromString(OptionText(values), "RENDERING");
+		return option;
+	}
+	if (key == "quote" || key == "escape") {
+		const bool quote = key == "quote";
 		if (!csv) {
-			ThrowRequiresCsv("QUOTE");
+			ThrowRequiresCsv(quote ? "QUOTE" : "ESCAPE");
 		}
-		out.quote = OptionChar(values, "quote");
-	} else if (key == "escape") {
+		auto option = Option(quote ? CopyOptionId::QUOTE : CopyOptionId::ESCAPE);
+		option.byte = OptionChar(values, quote ? "quote" : "escape");
+		return option;
+	}
+	if (key == "force_quote" || key == "force_not_null" || key == "force_null") {
+		const auto name = StringUtil::Upper(key.GetIdentifierName());
 		if (!csv) {
-			ThrowRequiresCsv("ESCAPE");
+			ThrowRequiresCsv(name);
 		}
-		out.escape = OptionChar(values, "escape");
-	} else if (key == "force_quote") {
-		if (!csv) {
-			ThrowRequiresCsv("FORCE_QUOTE");
+		auto option = Option(key == "force_quote"      ? CopyOptionId::FORCE_QUOTE
+		                     : key == "force_not_null" ? CopyOptionId::FORCE_NOT_NULL
+		                                               : CopyOptionId::FORCE_NULL);
+		option.columns = ParseColumns(values, name);
+		return option;
+	}
+	if (csv && IsDuckDBDefault(key, values)) {
+		return Option(CopyOptionId::IGNORED);
+	}
+	if (csv) {
+		return TextOption(CopyOptionId::FOREIGN, key.GetIdentifierName());
+	}
+	ThrowNotRecognized(key.GetIdentifierName());
+}
+
+char DuckDBByte(const Value &value, const Identifier &key, const string &name) {
+	const auto text = CopyOptionString(value, key);
+	if (text.size() > 1) {
+		throw InvalidInputException("The %s option cannot exceed a size of 1 byte.", name);
+	}
+	return text.empty() ? '\0' : text[0];
+}
+
+bool IsStar(const Value &value) {
+	return value.type().id() == LogicalTypeId::VARCHAR && value.GetValue<string>() == "*";
+}
+
+CopyColumns DuckDBColumns(const Value &value, const Identifier &key) {
+	CopyColumns columns;
+	if (value.type().id() != LogicalTypeId::LIST) {
+		if (!IsStar(value)) {
+			throw BinderException("%s expects a column list or * as parameter", key);
 		}
-		out.force_quote = ParseColumns(values, "FORCE_QUOTE");
-	} else if (key == "force_not_null") {
-		if (!csv) {
-			ThrowRequiresCsv("FORCE_NOT_NULL");
+		columns.all = true;
+		return columns;
+	}
+	if (value.IsNull()) {
+		throw BinderException("%s expects a column list or * as parameter, it can't be a NULL value", key);
+	}
+	auto &children = ListValue::GetChildren(value);
+	if (children.size() == 1 && IsStar(children[0])) {
+		columns.all = true;
+		return columns;
+	}
+	if (children.empty()) {
+		throw BinderException("%s expects a column list or * as parameter", key);
+	}
+	for (auto &child : children) {
+		columns.names.push_back(child.ToString());
+	}
+	return columns;
+}
+
+vector<string> DuckDBNulls(const CopyDialect &dialect, const Value &value, const Identifier &key) {
+	vector<string> result;
+	auto &child_type = value.type();
+	if (child_type.id() != LogicalTypeId::LIST && child_type.id() != LogicalTypeId::VARCHAR) {
+		throw BinderException("CSV Reader function option %s requires a string or a list as input", key);
+	}
+	if (child_type.id() == LogicalTypeId::LIST) {
+		auto &list_child = ListType::GetChildType(child_type);
+		const vector<Value> *children = nullptr;
+		if (list_child.id() == LogicalTypeId::LIST) {
+			auto &list_grandchild = ListType::GetChildType(list_child);
+			auto &children_ref = ListValue::GetChildren(value);
+			if (list_grandchild.id() != LogicalTypeId::VARCHAR || children_ref.size() != 1) {
+				throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
+				                      "strings (varchar) as input",
+				                      key);
+			}
+			children = &ListValue::GetChildren(children_ref.back());
+		} else if (list_child.id() != LogicalTypeId::VARCHAR) {
+			throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
+			                      "strings (varchar) as input",
+			                      key);
 		}
-		out.force_not_null = ParseColumns(values, "FORCE_NOT_NULL");
-	} else if (key == "force_null") {
-		if (!csv) {
-			ThrowRequiresCsv("FORCE_NULL");
+		if (!children) {
+			children = &ListValue::GetChildren(value);
 		}
-		out.force_null = ParseColumns(values, "FORCE_NULL");
-	} else if (csv && IsDuckDBDefault(key, values)) {
-		return;
-	} else if (csv) {
-		out.foreign.push_back(key.GetIdentifierName());
+		if (children->empty()) {
+			throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
+			                      "strings (varchar) as input",
+			                      key);
+		}
+		for (auto &child : *children) {
+			if (child.IsNull()) {
+				throw BinderException(
+				    "CSV Reader function option %s does not accept NULL values as a valid nullstr option", key);
+			}
+			result.push_back(StringValue::Get(child));
+		}
 	} else {
-		ThrowNotRecognized(key.GetIdentifierName());
+		result.push_back(CopyOptionString(value, key));
 	}
-}
-
-} // namespace
-
-void ThrowCopyError(const char *sqlstate, const string &message) {
-	ThrowCopyError(sqlstate, message, string());
-}
-
-void ThrowCopyError(const char *sqlstate, const string &message, const string &context, const string &detail,
-                    const string &hint) {
-	unordered_map<string, string> extra_info {{"sqlstate", sqlstate}};
-	if (!context.empty()) {
-		extra_info.emplace("context", context);
-	}
-	if (!detail.empty()) {
-		extra_info.emplace("detail", detail);
-	}
-	if (!hint.empty()) {
-		extra_info.emplace("hint", hint);
-	}
-	throw InvalidInputException(extra_info, message);
-}
-
-bool ParsePostgresBool(const string &text, bool &result) {
-	for (auto word : {"1", "on", "true", "yes", "t", "y"}) {
-		if (StringUtil::CIEquals(text, word)) {
-			result = true;
-			return true;
-		}
-	}
-	for (auto word : {"0", "off", "false", "no", "f", "n"}) {
-		if (StringUtil::CIEquals(text, word)) {
-			result = false;
-			return true;
-		}
-	}
-	return false;
-}
-
-CopyFormatOptions ParseCopyFormatOptions(CopyFormat format, bool from, const identifier_map_t<vector<Value>> &options) {
-	CopyFormatOptions result;
-	result.format = format;
-	if (format == CopyFormat::CSV) {
-		result.delimiter = ',';
-		result.null_str.clear();
-	}
-	bool escape_set = false;
-	for (auto &entry : options) {
-		ApplyOption(result, entry.first, entry.second, from);
-		escape_set |= entry.first == "escape";
-	}
-	if (format == CopyFormat::CSV && !escape_set) {
-		result.escape = result.quote;
+	if (result.size() > 1 && !dialect.from) {
+		throw BinderException("CSV Writer function option %s only accepts one nullstr value.", key);
 	}
 	return result;
 }
 
-void CheckCopyFormatOptions(const CopyFormatOptions &options, bool from) {
+bool ParseDuckDBBaseOption(const CopyDialect &dialect, const Identifier &key, const Value &value,
+                           CsvOptionValue &option) {
+	if (key.StartsWith("delim") || key.StartsWith("sep")) {
+		option.id = CopyOptionId::DELIMITER;
+		option.text = CopyOptionString(value, key);
+		if (dialect.tab_escape) {
+			option.text = StringUtil::Replace(option.text, "\\t", "\t");
+		}
+		if (option.text.size() > dialect.max_delimiter_bytes) {
+			throw InvalidInputException("The delimiter option cannot exceed a size of %d bytes.",
+			                            dialect.max_delimiter_bytes);
+		}
+	} else if (key == "quote" || key == "comment" || key == "escape") {
+		option.id = key == "quote"     ? CopyOptionId::QUOTE
+		            : key == "comment" ? CopyOptionId::COMMENT
+		                               : CopyOptionId::ESCAPE;
+		option.byte = DuckDBByte(value, key, key.GetIdentifierName());
+	} else if (key == "new_line") {
+		option.id = CopyOptionId::NEW_LINE;
+		const auto text = CopyOptionString(value, key);
+		if (!dialect.from) {
+			option.text = UnescapeNewLine(text);
+		} else if (text == "\\n") {
+			option.new_line = NewLineIdentifier::SINGLE_N;
+		} else if (text == "\\r") {
+			option.new_line = NewLineIdentifier::SINGLE_R;
+		} else if (text == "\\r\\n") {
+			option.new_line = NewLineIdentifier::CARRY_ON;
+		} else {
+			throw InvalidInputException("This is not accepted as a newline: " + text);
+		}
+	} else if (FormatOptionId(key) != CopyOptionId::IGNORED) {
+		const auto id = FormatOptionId(key);
+		option = TextOption(id, ParseDateFormatOption(FormatOptionType(id), CopyOptionString(value, key)));
+	} else if (key == "header") {
+		option.id = CopyOptionId::HEADER;
+		option.flag = CopyOptionBool(value, key);
+	} else if (key == "nullstr" || key == "null") {
+		option.id = CopyOptionId::NULL_STR;
+		option.texts = DuckDBNulls(dialect, value, key);
+	} else if (key == "compression") {
+		option.id = CopyOptionId::COMPRESSION;
+		option.compression = FileCompressionType(CopyOptionString(value, key));
+	} else if (key == "strict_mode") {
+		option.id = CopyOptionId::STRICT_MODE;
+		option.flag = CopyOptionBool(value, key);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+string DuckDBRejectsName(const Value &value, const Identifier &key, const string &empty_message) {
+	auto table_name = CopyOptionString(value, key);
+	if (table_name.empty()) {
+		throw BinderException(empty_message);
+	}
+	if (KeywordHelper::RequiresQuotes(table_name)) {
+		throw BinderException("rejects_scan option: %s requires quotes to be used as an identifier", table_name);
+	}
+	return table_name;
+}
+
+CsvOptionValue ParseDuckDBReadOption(const Identifier &key, const Value &value) {
+	CsvOptionValue option;
+	if (key == "auto_detect" || key == "ignore_errors" || key == "null_padding" || key == "parallel" ||
+	    key == "allow_quoted_nulls" || key == "store_rejects" || key == "escape_sequences") {
+		option.id = key == "auto_detect"          ? CopyOptionId::AUTO_DETECT
+		            : key == "ignore_errors"      ? CopyOptionId::IGNORE_ERRORS
+		            : key == "null_padding"       ? CopyOptionId::NULL_PADDING
+		            : key == "parallel"           ? CopyOptionId::PARALLEL
+		            : key == "allow_quoted_nulls" ? CopyOptionId::ALLOW_QUOTED_NULLS
+		            : key == "store_rejects"      ? CopyOptionId::STORE_REJECTS
+		                                          : CopyOptionId::ESCAPE_SEQUENCES;
+		option.flag = CopyOptionBool(value, key);
+	} else if (key == "sample_size") {
+		option.id = CopyOptionId::SAMPLE_SIZE;
+		option.number = CopyOptionInteger(value, key);
+		if (option.number < 1 && option.number != -1) {
+			throw BinderException("Unsupported parameter for SAMPLE_SIZE: cannot be smaller than 1");
+		}
+	} else if (key == "skip") {
+		option.id = CopyOptionId::SKIP;
+		option.number = CopyOptionInteger(value, key);
+		if (option.number < 0) {
+			throw InvalidInputException("skip_rows option from read_csv scanner, must be equal or higher than 0");
+		}
+	} else if (key == "max_line_size" || key == "maximum_line_size") {
+		option.id = CopyOptionId::MAX_LINE_SIZE;
+		option.number = CopyOptionInteger(value, key);
+		if (option.number < 0) {
+			throw BinderException("Invalid value for MAX_LINE_SIZE parameter: it cannot be smaller than 0");
+		}
+	} else if (key == "buffer_size") {
+		option.id = CopyOptionId::BUFFER_SIZE;
+		const auto size = NumericCast<idx_t>(CopyOptionInteger(value, key));
+		if (size == 0) {
+			throw InvalidInputException("Buffer Size option must be higher than 0");
+		}
+		option.number = static_cast<int64_t>(size);
+	} else if (key == "decimal_separator") {
+		option = TextOption(CopyOptionId::DECIMAL_SEPARATOR, CopyOptionString(value, key));
+		if (option.text != "." && option.text != ",") {
+			throw BinderException("Unsupported parameter for DECIMAL_SEPARATOR: should be '.' or ','");
+		}
+	} else if (key == "rendering") {
+		option.id = CopyOptionId::RENDERING;
+		option.rendering = ValueRenderingFromString(CopyOptionString(value, key), "rendering");
+	} else if (key == "force_not_null" || key == "force_null") {
+		option.id = key == "force_not_null" ? CopyOptionId::FORCE_NOT_NULL : CopyOptionId::FORCE_NULL;
+		option.columns = DuckDBColumns(value, key);
+	} else if (key == "rejects_table") {
+		option = TextOption(CopyOptionId::REJECTS_TABLE,
+		                    DuckDBRejectsName(value, key, "REJECTS_TABLE option cannot be empty"));
+	} else if (key == "rejects_scan") {
+		option = TextOption(CopyOptionId::REJECTS_SCAN,
+		                    DuckDBRejectsName(value, key, "rejects_scan option cannot be empty"));
+	} else if (key == "rejects_limit") {
+		option.id = CopyOptionId::REJECTS_LIMIT;
+		option.number = CopyOptionInteger(value, key);
+		if (option.number < 0) {
+			throw BinderException("Unsupported parameter for REJECTS_LIMIT: cannot be negative");
+		}
+	} else if (key == "rejects_line_size_limit") {
+		option.id = CopyOptionId::REJECTS_LINE_SIZE_LIMIT;
+		option.number = CopyOptionInteger(value, key);
+		if (option.number < 0) {
+			throw BinderException("Unsupported parameter for REJECTS_LINE_SIZE_LIMIT: cannot be negative");
+		}
+	} else if (key == "encoding") {
+		option = TextOption(CopyOptionId::ENCODING, CopyEncodingName(CopyOptionString(value, key), false));
+	} else if (key == "utf8_validation") {
+		option.id = CopyOptionId::UTF8_VALIDATION;
+		option.utf8 = ParseUtf8Validation(CopyOptionString(value, key));
+	} else if (key == "thousands") {
+		option.id = CopyOptionId::THOUSANDS;
+		if (!value.IsNull()) {
+			const auto text = CopyOptionString(value, key);
+			if (text.size() > 1) {
+				throw BinderException("Unsupported parameter for THOUSANDS: should be max one character");
+			}
+			if (!text.empty()) {
+				option.flag = true;
+				option.byte = text[0];
+			}
+		}
+	} else {
+		throw BinderException("Unrecognized option for CSV reader %s", key);
+	}
+	return option;
+}
+
+CsvOptionValue ParseDuckDBWriteOption(const Identifier &key, const Value &value) {
+	CsvOptionValue option;
+	if (key == "force_quote") {
+		option.id = CopyOptionId::FORCE_QUOTE;
+		option.columns = DuckDBColumns(value, key);
+	} else if (key == "prefix") {
+		option = TextOption(CopyOptionId::PREFIX, CopyOptionString(value, key));
+	} else if (key == "suffix") {
+		option = TextOption(CopyOptionId::SUFFIX, CopyOptionString(value, key));
+	} else if (key == "compression_level") {
+		option.id = CopyOptionId::COMPRESSION_LEVEL;
+		option.number = CopyOptionInteger(value, key);
+	} else {
+		throw BinderException("Unrecognized option CSV writer %s", key);
+	}
+	return option;
+}
+
+CsvOptionValue ParseDuckDBOption(const CopyDialect &dialect, const Identifier &key, const vector<Value> &values) {
+	D_ASSERT(values.size() == 1);
+	const auto &value = values[0];
+	CsvOptionValue option;
+	if (ParseDuckDBBaseOption(dialect, key, value, option)) {
+		return option;
+	}
+	return dialect.from ? ParseDuckDBReadOption(key, value) : ParseDuckDBWriteOption(key, value);
+}
+
+void Disjoint(char a, char b, const string &a_name, const string &b_name) {
+	if (a == '\0' || b == '\0') {
+		return;
+	}
+	if (a == b) {
+		throw BinderException("%s must not appear in the %s specification and vice versa", a_name, b_name);
+	}
+}
+
+void NotInside(char a, std::string_view b, const string &a_name, const string &b_name) {
+	if (a == '\0' || b.empty()) {
+		return;
+	}
+	if (b.find(a) != std::string_view::npos) {
+		throw BinderException("%s must not appear in the %s specification and vice versa", a_name, b_name);
+	}
+}
+
+void NotInside(std::string_view a, std::string_view b, const string &a_name, const string &b_name) {
+	if (a.empty() || b.empty()) {
+		return;
+	}
+	if (b.find(a) != std::string_view::npos) {
+		throw BinderException("%s must not appear in the %s specification and vice versa", a_name, b_name);
+	}
+}
+
+template <class THROW>
+void CheckPrefixSuffix(std::string_view prefix, std::string_view suffix, bool header, THROW &&fail) {
+	if (prefix.empty() != suffix.empty()) {
+		fail("COPY ... (FORMAT CSV) must have both PREFIX and SUFFIX, or none at all");
+	}
+	if (!prefix.empty() && header) {
+		fail("COPY ... (FORMAT CSV)'s HEADER cannot be combined with PREFIX/SUFFIX");
+	}
+}
+
+void CheckDuckDB(const CopyOptionView &view) {
+	NotInside(view.quote, view.delimiter, "QUOTE", "DELIMITER");
+	NotInside(view.escape, view.delimiter, "ESCAPE", "DELIMITER");
+	if (view.quote != view.escape) {
+		Disjoint(view.quote, view.escape, "QUOTE", "ESCAPE");
+	}
+	Disjoint(view.comment, view.quote, "COMMENT", "QUOTE");
+	NotInside(view.comment, view.delimiter, "COMMENT", "DELIMITER");
+	NotInside(view.thousands, view.decimal_separator, "THOUSANDS", "DECIMAL_SEPARATOR");
+	for (auto &null_str : *view.nulls) {
+		if (null_str.empty()) {
+			continue;
+		}
+		NotInside(view.delimiter, null_str, "DELIMITER", "NULL");
+		NotInside(view.quote, null_str, "QUOTE", "NULL");
+		if ((view.escape_sequences || !view.strict_mode) && null_str.size() == 2 && null_str[0] == view.escape &&
+		    null_str[1] != '\0') {
+			continue;
+		}
+		NotInside(view.escape, null_str, "ESCAPE", "NULL");
+	}
+	CheckPrefixSuffix(view.prefix, view.suffix, view.header,
+	                  [](const char *message) { throw BinderException(message); });
+}
+
+void CheckPostgresDirection(bool from, const CopyFormatOptions &options) {
+	if (!from && options.ignore_errors) {
+		ThrowInvalid("COPY ON_ERROR cannot be used with COPY TO");
+	}
+	if (!from && options.freeze) {
+		ThrowInvalid("COPY FREEZE cannot be used with COPY TO");
+	}
+	if (format == CopyFormat::CSV && !escape_set) {
+		result.escape = result.quote;
+	}
+}
+
+void CheckPostgres(const CopyDialect &dialect, const CopyFormatOptions &options) {
 	if (options.format == CopyFormat::BINARY) {
 		return;
 	}
@@ -350,12 +642,8 @@ void CheckCopyFormatOptions(const CopyFormatOptions &options, bool from) {
 	if (from && (options.delimiter == '\r' || options.delimiter == '\n')) {
 		ThrowInvalid("COPY delimiter cannot be newline or carriage return");
 	}
-	if (options.prefix.empty() != options.suffix.empty()) {
-		ThrowInvalid("COPY ... (FORMAT CSV) must have both PREFIX and SUFFIX, or none at all");
-	}
-	if (!options.prefix.empty() && options.header) {
-		ThrowInvalid("COPY ... (FORMAT CSV)'s HEADER cannot be combined with PREFIX/SUFFIX");
-	}
+	CheckPrefixSuffix(options.prefix, options.suffix, options.header,
+	                  [](const char *message) { ThrowInvalid(message); });
 	if (options.null_str.find_first_of("\r\n") != string::npos) {
 		ThrowInvalid("COPY null representation cannot use newline or carriage return");
 	}
@@ -399,21 +687,364 @@ void CheckCopyFormatOptions(const CopyFormatOptions &options, bool from) {
 			ThrowInvalid("NULL specification and DEFAULT specification cannot be the same");
 		}
 	}
-	if (!from && options.ignore_errors) {
-		ThrowInvalid("COPY ON_ERROR cannot be used with COPY TO");
+	CheckPostgresDirection(from, options);
+	if (!from && !options.foreign.empty()) {
+		ThrowNotRecognized(options.foreign.front());
 	}
-	if (!from && options.freeze) {
-		ThrowInvalid("COPY FREEZE cannot be used with COPY TO");
+}
+
+} // namespace
+
+CopyDialect CopyDialect::ForPostgres(CopyFormat format, bool from) {
+	CopyDialect dialect;
+	dialect.kind = CopyDialectKind::PG_COPY;
+	dialect.format = format;
+	dialect.from = from;
+	const bool csv = format == CopyFormat::CSV;
+	dialect.default_delimiter = csv ? ',' : '\t';
+	dialect.default_null = csv ? "" : "\\N";
+	dialect.max_delimiter_bytes = 1;
+	dialect.empty_disables = csv && !from;
+	return dialect;
+}
+
+CopyDialect CopyDialect::ForDuckDB(bool from) {
+	CopyDialect dialect;
+	dialect.kind = CopyDialectKind::DUCKDB_CSV;
+	dialect.format = CopyFormat::CSV;
+	dialect.from = from;
+	dialect.default_delimiter = ',';
+	dialect.max_delimiter_bytes = 4;
+	dialect.tab_escape = true;
+	dialect.empty_disables = true;
+	return dialect;
+}
+
+string ParseDateFormatOption(LogicalTypeId type, const string &text) {
+	if (StringUtil::CIEquals(text, "auto")) {
+		return string();
 	}
 	if (from && options.compression_level) {
 		ThrowInvalid("COPY COMPRESSION_LEVEL cannot be used with COPY FROM");
 	}
-	if (options.reject_limit != 0 && !options.ignore_errors) {
-		ThrowInvalid("COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE");
+	return text;
+}
+
+bool CopyOptionBool(const Value &value, const Identifier &key) {
+	if (value.IsNull()) {
+		throw BinderException("%s expects a non-null boolean value (e.g. TRUE or 1)", key);
 	}
-	if (!from && !options.foreign.empty()) {
-		ThrowNotRecognized(options.foreign.front());
+	if (value.type().id() == LogicalTypeId::LIST) {
+		auto &children = ListValue::GetChildren(value);
+		if (children.empty()) {
+			return true;
+		}
+		if (children.size() > 1) {
+			throw BinderException("%s expects a single argument as a boolean value (e.g. TRUE or 1)", key);
+		}
+		return CopyOptionBool(children[0], key);
 	}
+	if (value.type() == LogicalType::FLOAT || value.type() == LogicalType::DOUBLE ||
+	    value.type().id() == LogicalTypeId::DECIMAL) {
+		throw BinderException("%s expects a boolean value (e.g. TRUE or 1)", key);
+	}
+	return BooleanValue::Get(value.DefaultCastAs(LogicalType::BOOLEAN));
+}
+
+bool CopyOptionBool(const vector<Value> &values, const Identifier &key) {
+	if (values.empty()) {
+		return true;
+	}
+	if (values.size() > 1) {
+		throw BinderException("%s expects a single argument as a boolean value (e.g. TRUE or 1)", key);
+	}
+	return CopyOptionBool(values[0], key);
+}
+
+string CopyOptionString(const Value &value, const Identifier &key) {
+	if (value.IsNull()) {
+		return string();
+	}
+	if (value.type().id() == LogicalTypeId::LIST) {
+		auto &children = ListValue::GetChildren(value);
+		if (children.size() != 1) {
+			throw BinderException("%s expects a single argument as a string value", key);
+		}
+		return CopyOptionString(children[0], key);
+	}
+	if (value.type().id() != LogicalTypeId::VARCHAR) {
+		throw BinderException("%s expects a string argument!", key);
+	}
+	return value.GetValue<string>();
+}
+
+vector<pair<string, string>> CopyOptionKeyValues(const Value &kv_struct, const string &what, bool text) {
+	auto &kv_struct_type = kv_struct.type();
+	if (kv_struct.IsNull() || kv_struct_type.id() != LogicalTypeId::STRUCT) {
+		throw BinderException("Expected %s to be a STRUCT", what);
+	}
+	vector<pair<string, string>> result;
+	auto &values = StructValue::GetChildren(kv_struct);
+	result.reserve(values.size());
+	for (idx_t i = 0; i < values.size(); i++) {
+		const auto &value = values[i];
+		const auto &key = StructType::GetChildName(kv_struct_type, i).GetIdentifierName();
+		if (value.IsNull()) {
+			throw BinderException("Metadata value for key \"%s\" must not be NULL", key);
+		}
+		auto bytes = value.type().id() == LogicalTypeId::BLOB ? StringValue::Get(value) : value.ToString();
+		if (text && !Utf8Proc::IsValid(bytes.data(), bytes.size())) {
+			throw BinderException("Metadata value for key \"%s\" is not valid UTF-8", key);
+		}
+		if (text && bytes.find('\0') != string::npos) {
+			throw BinderException("Metadata value for key \"%s\" must not contain NUL bytes", key);
+		}
+		result.emplace_back(key, std::move(bytes));
+	}
+	return result;
+}
+
+void CheckCopyCompression(const FileCompressionType &compression, optional<int64_t> level) {
+	if (!level || compression.IsAutoDetect()) {
+		return;
+	}
+	if (compression == FileCompressionType::GZIP) {
+		BlockCompressor::CheckLevel(BlockCodec::GZIP, level);
+	} else if (compression == FileCompressionType::ZSTD) {
+		BlockCompressor::CheckLevel(BlockCodec::ZSTD, level);
+	} else {
+		throw BinderException("COMPRESSION_LEVEL needs a gzip or zstd compressed file");
+	}
+}
+
+CopyCompression ParseCompressionOptions(optional_ptr<const Value> compression, optional_ptr<const Value> level,
+                                        std::initializer_list<BlockCodec> block_codecs,
+                                        optional<BlockCodec> default_block, const string &format) {
+	CopyCompression result;
+	if (level) {
+		result.level = CopyOptionInteger(*level, "compression_level");
+	}
+	const auto name = compression ? CopyOptionString(*compression, "compression") : string();
+	if (block_codecs.size() == 0) {
+		if (compression) {
+			result.file = FileCompressionType(name);
+		}
+		CheckCopyCompression(result.file, result.level);
+		return result;
+	}
+	result.file = FileCompressionType::UNCOMPRESSED;
+	result.block = compression ? ParseBlockCodecOption(name, block_codecs, format) : default_block;
+	ParseBlockLevelOption(result.block, result.level);
+	return result;
+}
+
+static optional_ptr<const Value> SingleCompressionOption(const identifier_map_t<vector<Value>> &options,
+                                                         const char *key) {
+	auto it = options.find(key);
+	if (it == options.end()) {
+		return nullptr;
+	}
+	if (it->second.size() != 1) {
+		throw BinderException("%s requires exactly one argument", StringUtil::Upper(key));
+	}
+	return &it->second[0];
+}
+
+CopyCompression ParseCompressionOptions(const identifier_map_t<vector<Value>> &options,
+                                        std::initializer_list<BlockCodec> block_codecs,
+                                        optional<BlockCodec> default_block, const string &format) {
+	const auto compression = SingleCompressionOption(options, "compression");
+	const auto codec = block_codecs.size() == 0 ? nullptr : SingleCompressionOption(options, "codec");
+	const auto level = SingleCompressionOption(options, "compression_level");
+	auto result =
+	    ParseCompressionOptions(compression ? compression : codec, level, block_codecs, default_block, format);
+	if (compression && codec &&
+	    ParseCompressionOptions(codec, nullptr, block_codecs, default_block, format).block != result.block) {
+		throw BinderException("COMPRESSION '%s' and CODEC '%s' name different codecs", compression->ToString(),
+		                      codec->ToString());
+	}
+	return result;
+}
+
+void TakeBlockCompressionOptions(identifier_map_t<vector<Value>> &options,
+                                 std::initializer_list<BlockCodec> block_codecs, const string &format) {
+	ParseCompressionOptions(options, block_codecs, nullopt, format);
+	options.erase("compression");
+	options.erase("codec");
+}
+
+int64_t CopyOptionInteger(const Value &value, const Identifier &key) {
+	if (value.IsNull()) {
+		throw BinderException("%s expects a non-null integer value", key);
+	}
+	if (value.type().id() == LogicalTypeId::LIST) {
+		auto &children = ListValue::GetChildren(value);
+		if (children.size() != 1) {
+			throw BinderException("%s expects a single argument as an integer value", key);
+		}
+		return CopyOptionInteger(children[0], key);
+	}
+	return value.GetValue<int64_t>();
+}
+
+CsvOptionValue ParseCopyOption(const CopyDialect &dialect, const Identifier &key, const vector<Value> &values) {
+	if (dialect.Postgres()) {
+		return ParsePostgresOption(dialect, key, values);
+	}
+	return ParseDuckDBOption(dialect, key, values);
+}
+
+void ApplyCopyOption(CopyFormatOptions &options, const CsvOptionValue &option) {
+	switch (option.id) {
+	case CopyOptionId::DELIMITER:
+		options.delimiter = option.byte;
+		break;
+	case CopyOptionId::NULL_STR:
+		options.null_str = option.text;
+		break;
+	case CopyOptionId::HEADER:
+		options.header = option.flag;
+		options.header_match |= option.match;
+		break;
+	case CopyOptionId::DEFAULT_STR:
+		options.has_default = true;
+		options.default_str = option.text;
+		break;
+	case CopyOptionId::IGNORE_ERRORS:
+		options.ignore_errors = option.flag;
+		break;
+	case CopyOptionId::REJECTS_LIMIT:
+		options.reject_limit = static_cast<idx_t>(option.number);
+		break;
+	case CopyOptionId::LOG_VERBOSITY:
+		options.log_verbosity = option.verbosity;
+		break;
+	case CopyOptionId::FREEZE:
+		options.freeze = option.flag;
+		break;
+	case CopyOptionId::COMPRESSION:
+		options.compression = option.compression;
+		break;
+	case CopyOptionId::COMPRESSION_LEVEL:
+		options.compression_level = option.number;
+		break;
+	case CopyOptionId::ENCODING:
+		options.encoding = option.text;
+		break;
+	case CopyOptionId::RENDERING:
+		options.rendering = option.rendering;
+		break;
+	case CopyOptionId::QUOTE:
+		options.quote = option.byte;
+		break;
+	case CopyOptionId::ESCAPE:
+		options.escape = option.byte;
+		break;
+	case CopyOptionId::FORCE_QUOTE:
+		options.force_quote = option.columns;
+		break;
+	case CopyOptionId::FORCE_NOT_NULL:
+		options.force_not_null = option.columns;
+		break;
+	case CopyOptionId::FORCE_NULL:
+		options.force_null = option.columns;
+		break;
+	case CopyOptionId::NEW_LINE:
+		options.new_line = option.text;
+		break;
+	case CopyOptionId::PREFIX:
+		options.prefix = option.text;
+		break;
+	case CopyOptionId::SUFFIX:
+		options.suffix = option.text;
+		break;
+	case CopyOptionId::DATE_FORMAT:
+		options.date_format = option.text;
+		break;
+	case CopyOptionId::TIMESTAMP_FORMAT:
+		options.timestamp_format = option.text;
+		break;
+	case CopyOptionId::FOREIGN:
+		options.foreign.push_back(option.text);
+		break;
+	default:
+		break;
+	}
+}
+
+void CheckCopyOptions(const CopyDialect &dialect, const CopyOptionView &view) {
+	if (dialect.Postgres()) {
+		CheckPostgres(dialect, *view.postgres);
+		CheckCopyCompression(view.postgres->compression, view.postgres->compression_level);
+	} else {
+		CheckDuckDB(view);
+		if (view.compression) {
+			CheckCopyCompression(*view.compression, view.compression_level);
+		}
+	}
+}
+
+void ThrowCopyError(const char *sqlstate, const string &message) {
+	ThrowCopyError(sqlstate, message, string());
+}
+
+InvalidInputException CopyError(const string &sqlstate, const string &message, const string &context,
+                                const string &detail, const string &hint) {
+	unordered_map<string, string> extra_info {{"sqlstate", sqlstate}};
+	if (!context.empty()) {
+		extra_info.emplace("context", context);
+	}
+	if (!detail.empty()) {
+		extra_info.emplace("detail", detail);
+	}
+	if (!hint.empty()) {
+		extra_info.emplace("hint", hint);
+	}
+	return InvalidInputException(extra_info, message);
+}
+
+void ThrowCopyError(const char *sqlstate, const string &message, const string &context, const string &detail,
+                    const string &hint) {
+	throw CopyError(sqlstate, message, context, detail, hint);
+}
+
+bool ParsePostgresBool(const string &text, bool &result) {
+	for (auto word : {"1", "on", "true"}) {
+		if (StringUtil::CIEquals(text, word)) {
+			result = true;
+			return true;
+		}
+	}
+	for (auto word : {"0", "off", "false"}) {
+		if (StringUtil::CIEquals(text, word)) {
+			result = false;
+			return true;
+		}
+	}
+	return false;
+}
+
+CopyFormatOptions ParseCopyFormatOptions(CopyFormat format, bool from, const identifier_map_t<vector<Value>> &options) {
+	const auto dialect = CopyDialect::ForPostgres(format, from);
+	CopyFormatOptions result;
+	result.format = format;
+	result.delimiter = dialect.default_delimiter;
+	result.null_str = dialect.default_null;
+	bool escape_set = false;
+	for (auto &entry : options) {
+		ApplyCopyOption(result, ParseCopyOption(dialect, entry.first, entry.second));
+		escape_set |= entry.first == "escape";
+	}
+	if (format == CopyFormat::CSV && !escape_set) {
+		result.escape = result.quote;
+	}
+	return result;
+}
+
+void CheckCopyFormatOptions(const CopyFormatOptions &options, bool from) {
+	CopyOptionView view;
+	view.postgres = &options;
+	CheckCopyOptions(CopyDialect::ForPostgres(options.format, from), view);
 }
 
 void NormalizeCopyErrorOptions(identifier_map_t<vector<Value>> &options) {
@@ -461,34 +1092,32 @@ CopyLogVerbosity ParseCopyLogVerbosity(const vector<Value> &values) {
 	ThrowInvalid("COPY LOG_VERBOSITY \"" + text + "\" not recognized");
 }
 
-vector<bool> CopyColumnMask(const CopyColumns &columns, const vector<string> &names, const string &option) {
+vector<bool> CopyColumnMask(const CopyColumns &columns, const vector<Identifier> &names, const Identifier &option,
+                            CopyDialectKind dialect, bool require_all) {
 	if (!columns.all && columns.names.empty()) {
 		return {};
 	}
 	vector<bool> mask(names.size(), columns.all);
 	for (auto &name : columns.names) {
-		optional_idx found;
-		for (idx_t i = 0; i < names.size() && !found.IsValid(); i++) {
-			if (names[i] == name) {
-				found = i;
-			}
-		}
-		for (idx_t i = 0; i < names.size() && !found.IsValid(); i++) {
-			if (StringUtil::CIEquals(names[i], name)) {
-				found = i;
-			}
-		}
+		const auto found = FindCopyColumn(names, name);
 		if (!found.IsValid()) {
-			ThrowCopyError(SQLSTATE_INVALID_COLUMN_REFERENCE,
-			               option + " column \"" + name + "\" not referenced by COPY");
+			if (!require_all) {
+				continue;
+			}
+			if (dialect == CopyDialectKind::PG_COPY) {
+				ThrowCopyError(SQLSTATE_INVALID_COLUMN_REFERENCE,
+				               option.GetIdentifierName() + " column \"" + name + "\" not referenced by COPY");
+			}
+			throw BinderException("%s expected to find %s, but it was not found in the table", option, name);
 		}
 		mask[found.GetIndex()] = true;
 	}
 	return mask;
 }
 
-string CopyEncodingName(const string &name) {
+string CopyEncodingName(const string &name, bool postgres) {
 	string key;
+	key.reserve(name.size());
 	for (auto c : name) {
 		if (c != '-' && c != '_') {
 			key.push_back(StringUtil::CharacterToLower(c));
@@ -512,6 +1141,9 @@ string CopyEncodingName(const string &name) {
 	if (key == "utf32be") {
 		return "utf-32be";
 	}
+	if (!postgres) {
+		return StringUtil::Lower(name);
+	}
 	for (auto unsupported : UNSUPPORTED_POSTGRES_ENCODINGS) {
 		if (key == unsupported) {
 			ThrowCopyError(SQLSTATE_FEATURE_NOT_SUPPORTED, "COPY ENCODING \"" + name + "\" is not supported");
@@ -522,12 +1154,43 @@ string CopyEncodingName(const string &name) {
 
 string CopyEncodingTitle(const string &name) {
 	string title;
+	title.reserve(name.size());
 	for (auto c : name) {
 		if (c != '-' && c != '_') {
 			title.push_back(StringUtil::CharacterToUpper(c));
 		}
 	}
 	return title;
+}
+
+bool IsCopyTimestampType(LogicalTypeId id) {
+	switch (id) {
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return true;
+	default:
+		return false;
+	}
+}
+
+unique_ptr<Expression> BindCopyTimeFormat(ClientContext &context, unique_ptr<Expression> &expr,
+                                          std::string_view date_format, std::string_view timestamp_format) {
+	const auto id = expr->GetReturnType().id();
+	const auto format = id == LogicalTypeId::DATE ? date_format
+	                    : IsCopyTimestampType(id) ? timestamp_format
+	                                              : std::string_view();
+	if (format.empty()) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> children;
+	children.reserve(2);
+	children.push_back(std::move(expr));
+	children.push_back(make_uniq<BoundConstantExpression>(Value(format)));
+	return FunctionBinder(context).BindScalarFunction(Identifier::DefaultSchema(), "strftime", std::move(children));
 }
 
 } // namespace duckdb

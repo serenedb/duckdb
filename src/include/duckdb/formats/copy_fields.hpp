@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/formats/copy_from.hpp"
+#include "duckdb/formats/utf8_validation.hpp"
 
 #include <string_view>
 
@@ -16,30 +17,58 @@ namespace duckdb {
 
 enum class CopyFieldKind : uint8_t { VALUE, NULL_VALUE, DEFAULT_VALUE };
 
-CopyFieldKind ReadCopyField(const CopyFromRules &rules, idx_t column, std::string_view raw, char *out,
-                            std::string_view &value);
-
 std::string_view UnescapePostgresText(std::string_view field, char *out, bool &escaped_high_or_nul);
 
 std::string_view UnquotePostgresCsv(std::string_view field, char quote, char escape, char *out);
 
-class CopyLineBreakFinder {
-public:
-	explicit CopyLineBreakFinder(const CopyFormatOptions &options);
+bool CopyValidText(std::string_view bytes);
 
-	char Feed(std::string_view bytes);
-	char Finish() const;
+string CopyInvalidUtf8(std::string_view bytes);
 
-private:
-	const bool csv;
-	const char quote;
-	const char escape;
-	const bool quoted_escape;
-	bool in_quote = false;
-	bool after_escape = false;
-	bool after_backslash = false;
-	bool after_cr = false;
-};
+template <class ALLOCATE>
+CopyFieldKind ReadCopyFieldInto(const CopyFromRules &rules, idx_t column, std::string_view raw, ALLOCATE &&out,
+                                std::string_view &value) {
+	auto &options = rules.options;
+	if (rules.Text()) {
+		if (raw == options.null_str) {
+			return CopyFieldKind::NULL_VALUE;
+		}
+		if (options.IsDefault(raw)) {
+			return CopyFieldKind::DEFAULT_VALUE;
+		}
+		value = raw;
+		if (raw.find('\\') != std::string_view::npos) {
+			bool escaped_high_or_nul;
+			value = UnescapePostgresText(raw, out(raw.size()), escaped_high_or_nul);
+			if (escaped_high_or_nul && !CopyValidText(value)) {
+				ThrowCopyError("22021", CopyInvalidUtf8(value));
+			}
+		}
+		return CopyFieldKind::VALUE;
+	}
+	if (raw.find(options.quote) == std::string_view::npos) {
+		const bool force_not_null = !rules.force_not_null.empty() && rules.force_not_null[column];
+		if (!force_not_null && raw == options.null_str) {
+			return CopyFieldKind::NULL_VALUE;
+		}
+		if (options.IsDefault(raw)) {
+			return CopyFieldKind::DEFAULT_VALUE;
+		}
+		value = raw;
+		return CopyFieldKind::VALUE;
+	}
+	value = UnquotePostgresCsv(raw, options.quote, options.escape, out(raw.size()));
+	if (!rules.force_null.empty() && rules.force_null[column] && value == options.null_str) {
+		return CopyFieldKind::NULL_VALUE;
+	}
+	return CopyFieldKind::VALUE;
+}
+
+inline CopyFieldKind ReadCopyField(const CopyFromRules &rules, idx_t column, std::string_view raw, char *out,
+                                   std::string_view &value) {
+	return ReadCopyFieldInto(
+	    rules, column, raw, [out](idx_t) { return out; }, value);
+}
 
 struct CopyEndScan {
 	std::string_view carry;

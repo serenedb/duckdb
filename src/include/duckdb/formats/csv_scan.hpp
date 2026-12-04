@@ -53,6 +53,7 @@ struct CsvScanColumn {
 	bool force_not_null;
 	bool quoted_null = true;
 	bool match_null = true;
+	CsvNullMatcher nulls;
 };
 
 struct CsvRowError {
@@ -171,7 +172,6 @@ public:
 	shared_ptr<const CopyFromRules> text_rules;
 	bool protocol = false;
 	bool copy_tail_fails = false;
-	vector<string> no_null_strings;
 	atomic<idx_t> copy_marker_range {DConstants::INVALID_INDEX};
 	atomic<idx_t> copy_data_range {0};
 
@@ -240,7 +240,7 @@ private:
 	}
 	bool LeanRawFilter(idx_t count);
 	void LeanRowNumbers(idx_t count, DataChunk &output);
-	void LeanRetry(const CsvScanColumn &column, Vector &vector, bool utf8_valid);
+	void LeanRetry(const CsvScanColumn &column, Vector &vector, idx_t valid_to);
 	CsvField LeanField(const CsvScanColumn &column, idx_t row) const;
 	CsvRow LeanRow(idx_t row) const;
 	bool LeanNullExtra(idx_t begin, idx_t end, uint32_t end_bits) const;
@@ -260,10 +260,10 @@ private:
 	                 CsvRowError &error);
 	bool DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, idx_t valid_to,
 	                     CsvRowError &error);
-	bool TextValid(idx_t from, idx_t to) const;
-	bool ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, idx_t position,
-	                Vector &vector, idx_t row, CsvRowError &error);
-	bool IsNull(const CsvScanColumn &column, const CsvField &field, const char *value, idx_t size) const;
+	idx_t ValidTo(idx_t from, idx_t to) const;
+	bool ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, bool known_valid,
+	                idx_t position, Vector &vector, idx_t row, CsvRowError &error);
+	idx_t FieldBegin(idx_t file_column, idx_t row) const;
 	std::string_view RawField(idx_t file_column, idx_t row) const;
 	idx_t CopyEndMarker(idx_t first, idx_t count, idx_t &tail);
 	void ReportCopyTail(idx_t row);
@@ -320,6 +320,7 @@ private:
 	vector<vector<idx_t>> copy_defaulted;
 	vector<unique_ptr<ExpressionExecutor>> copy_defaults;
 	string copy_buffer;
+	string number_buffer;
 	bool copy_ended = false;
 	bool copy_tail_reported = false;
 	vector<CsvSniffColumn> sniff_columns;

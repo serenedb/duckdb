@@ -127,10 +127,11 @@ static void ApplyCopyRules(CSVReaderOptions &options, shared_ptr<const CopyFromR
 	const bool csv = copy.format == CopyFormat::CSV;
 	options.auto_detect = false;
 	options.SetDelimiter(string(1, copy.delimiter));
-	options.SetQuote(csv ? string(1, copy.quote) : string());
-	options.SetEscape(csv ? string(1, copy.escape) : string());
-	options.SetComment(string());
-	options.dialect_options.state_machine_options.new_line = NewLineIdentifier::SINGLE_N;
+	auto &dialect = options.dialect_options.state_machine_options;
+	dialect.quote.Set(csv ? copy.quote : '\0');
+	dialect.escape.Set(csv ? copy.escape : '\0');
+	dialect.comment.Set('\0');
+	dialect.new_line = NewLineIdentifier::SINGLE_N;
 	options.SetHeader(copy.header);
 	options.null_str = {copy.null_str};
 	options.allow_quoted_nulls = false;

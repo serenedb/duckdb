@@ -381,7 +381,7 @@ CSVError::CSVError(string error_message_p, CSVErrorType type_p, idx_t column_idx
 	if (reader_options.rejects_line_size_limit > 0 && csv_row.size() > reader_options.rejects_line_size_limit) {
 		csv_row.erase(csv_row.begin() + NumericCast<int64_t>(reader_options.rejects_line_size_limit), csv_row.end());
 		// truncating might add invalid UTF8 at the tail end - make it valid again
-		Utf8Proc::MakeValid(csv_row.data(), csv_row.size(), '.');
+		csv_row.resize(Utf8Proc::MakeValid(csv_row.data(), csv_row.size(), '.'));
 	}
 	error << error_message << '\n';
 	error << fixes << '\n';

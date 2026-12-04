@@ -311,6 +311,26 @@ TEST_CASE("COPY's text format unescapes like PostgreSQL", "[copy]") {
 	REQUIRE_THROWS(UnescapePostgresText("a\\.b", &out[0], escaped_high_or_nul));
 }
 
+namespace {
+
+char FirstLineBreak(const CopyFormatOptions &options, const vector<std::string_view> &pieces) {
+	RowLineBreakSearch search(RowDialect::Postgres(options), false);
+	idx_t total = 0;
+	for (auto piece : pieces) {
+		total += piece.size();
+	}
+	string head;
+	for (auto piece : pieces) {
+		head.append(piece);
+		if (search.Feed(head.data(), head.size(), head.size() == total)) {
+			break;
+		}
+	}
+	return search.Kind() == NewLineIdentifier::SINGLE_R ? '\r' : '\n';
+}
+
+} // namespace
+
 TEST_CASE("COPY takes the line break of its first line, however its input is split", "[copy]") {
 	struct Case {
 		CopyFormat format;
@@ -332,15 +352,8 @@ TEST_CASE("COPY takes the line break of its first line, however its input is spl
 			options.escape = escape;
 			for (idx_t split = 0; split <= test.input.size(); split++) {
 				INFO("input " << Escaped(test.input) << " escape " << escape << " split " << split);
-				CopyLineBreakFinder finder(options);
-				char found = finder.Feed(std::string_view(test.input).substr(0, split));
-				if (found == '\0') {
-					found = finder.Feed(std::string_view(test.input).substr(split));
-				}
-				if (found == '\0') {
-					found = finder.Finish();
-				}
-				REQUIRE(found == test.expected);
+				const std::string_view input(test.input);
+				REQUIRE(FirstLineBreak(options, {input.substr(0, split), input.substr(split)}) == test.expected);
 			}
 		}
 	}
@@ -350,12 +363,8 @@ TEST_CASE("COPY takes the line break of its first line, however its input is spl
 	const string escaped_quote = "\"a\\\"\nb\"\r";
 	for (idx_t split = 0; split <= escaped_quote.size(); split++) {
 		INFO("split " << split);
-		CopyLineBreakFinder finder(options);
-		char found = finder.Feed(std::string_view(escaped_quote).substr(0, split));
-		if (found == '\0') {
-			found = finder.Feed(std::string_view(escaped_quote).substr(split));
-		}
-		REQUIRE((found == '\0' ? finder.Finish() : found) == '\r');
+		const std::string_view input(escaped_quote);
+		REQUIRE(FirstLineBreak(options, {input.substr(0, split), input.substr(split)}) == '\r');
 	}
 }
 
