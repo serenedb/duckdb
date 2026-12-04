@@ -407,12 +407,6 @@ static unique_ptr<GlobalFunctionData> ParquetWriteInitializeGlobal(ClientContext
 	return std::move(global_state);
 }
 
-static void ParquetWriteGetWrittenStatistics(ClientContext &context, FunctionData &bind_data,
-                                             GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics) {
-	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
-	global_state.writer->SetWrittenStatistics(statistics);
-}
-
 static void ParquetWriteSink(ExecutionContext &context, FunctionData &bind_data_p, GlobalFunctionData &gstate,
                              LocalFunctionData &lstate, DataChunk &input) {
 	auto &bind_data = bind_data_p.Cast<ParquetWriteBindData>();
@@ -826,14 +820,6 @@ static optional_idx ParquetWriteDesiredBatchSize(ClientContext &context, Functio
 }
 
 //===--------------------------------------------------------------------===//
-// File Size Bytes
-//===--------------------------------------------------------------------===//
-static idx_t ParquetWriteFileSizeBytes(GlobalFunctionData &gstate) {
-	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
-	return global_state.writer->FileSize();
-}
-
-//===--------------------------------------------------------------------===//
 // Scan Replacement
 //===--------------------------------------------------------------------===//
 static unique_ptr<TableRef> ParquetScanReplacement(ClientContext &context, ReplacementScanInput &input,
@@ -1053,7 +1039,6 @@ static void LoadInternal(ExtensionLoader &loader) {
 	function.copy_options = ParquetListCopyOptions;
 	function.copy_to_initialize_global = ParquetWriteInitializeGlobal;
 	function.copy_to_initialize_local = ParquetWriteInitializeLocal;
-	function.copy_to_get_written_statistics = ParquetWriteGetWrittenStatistics;
 	function.copy_to_sink = ParquetWriteSink;
 	function.copy_to_combine = ParquetWriteCombine;
 	function.copy_to_finalize = ParquetWriteFinalize;
@@ -1064,7 +1049,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	function.prepare_batch = ParquetWritePrepareBatch;
 	function.flush_batch = ParquetWriteFlushBatch;
-	function.file_size_bytes = ParquetWriteFileSizeBytes;
+	SetCopyFileCallbacks(function);
 
 	function.desired_batch_size = ParquetWriteDesiredBatchSize;
 

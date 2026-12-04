@@ -145,7 +145,7 @@ void ArrowStreamWriter::InitOutputFile(FileSystem &fs, const string &file_path) 
 		throw IOException("SIZE_METADATA requires a seekable local output to update the schema");
 	}
 	if (file_format) {
-		WriteBytes(const_data_ptr_cast(kArrowIPCFileMagic), kArrowIPCFileHeaderSize);
+		file->WriteFrame(const_data_ptr_cast(kArrowIPCFileMagic), kArrowIPCFileHeaderSize);
 	}
 }
 
@@ -153,12 +153,11 @@ void ArrowStreamWriter::WriteSchema() {
 	auto serializer = NewSerializer();
 	serializer->SerializeSchema(schema.get());
 	schema_message_size = serializer->Flush(*file).metadata_length;
-	file_size = file->FileSize();
 }
 
 unique_ptr<ColumnDataCollectionSerializer> ArrowStreamWriter::NewSerializer() const {
 	auto serializer = make_uniq<ColumnDataCollectionSerializer>(options, allocator, compression,
-	                                                            size_metadata || written_stats, false);
+	                                                            size_metadata || file->WrittenStatistics(), false);
 	serializer->Init(schema.get(), logical_types);
 	return serializer;
 }
@@ -169,26 +168,23 @@ void ArrowStreamWriter::Flush(ColumnDataCollectionSerializer &serializer) {
 	if (file_format) {
 		blocks.push_back(block);
 	}
-	if (size_metadata || written_stats) {
+	if (size_metadata || file->WrittenStatistics()) {
 		ArrowBatchStatsAdd(&batch_stats, &serializer.BatchMeasure(), block.metadata_length, block.body_length,
 		                   compression.type != ArrowIpcCodec::NONE);
+		file->AddRows(NumericCast<idx_t>(serializer.BatchMeasure().length));
 	}
-	++row_group_count;
-	file_size = file->FileSize();
 }
 
 void ArrowStreamWriter::Finalize() {
 	const auto end_of_stream = ArrowIpcEncoder::EndOfStream();
 	lock_guard<mutex> guard(lock);
-	WriteBytes(const_data_ptr_cast(end_of_stream.data()), end_of_stream.size());
+	file->WriteFrame(const_data_ptr_cast(end_of_stream.data()), end_of_stream.size());
 	if (file_format) {
 		WriteFooter();
 	}
-	file_size = file->Close();
-	if (written_stats) {
+	file->Close();
+	if (auto written_stats = file->WrittenStatistics()) {
 		// Reported by name, like row_group_count for parquet
-		written_stats->row_count = NumericCast<idx_t>(batch_stats.row_count);
-		written_stats->file_size_bytes = file_size;
 		written_stats->footer_size_bytes = footer_size_bytes;
 		auto &extra_info = written_stats->extra_info;
 		extra_info["record_batch_count"] = Value::UBIGINT(batch_stats.record_batch_count);
@@ -198,12 +194,6 @@ void ArrowStreamWriter::Finalize() {
 		// Final even with SIZE_METADATA, which rewrites the schema at its reserved size
 		extra_info["schema_size_bytes"] = Value::UBIGINT(schema_message_size);
 	}
-}
-
-void ArrowStreamWriter::WriteBytes(const_data_ptr_t data, idx_t size) {
-	auto batch = file->StartBatch();
-	batch.WriteData(data, size);
-	batch.Finish();
 }
 
 void ArrowStreamWriter::WriteFooter() {
@@ -248,20 +238,8 @@ bool ArrowStreamWriter::IsTypeMetadataKey(const string &key, const string &type_
 	}
 	return false;
 }
-void ArrowStreamWriter::SetWrittenStatistics(CopyFunctionFileStatistics &statistics) {
-	written_stats = statistics;
-}
-
 bool ArrowStreamWriter::IsSizeMetadataKey(const string &key) {
 	return key == kTotalCompressedSize || key == kTotalUncompressedSize;
-}
-
-idx_t ArrowStreamWriter::NumberOfRowGroups() const {
-	return row_group_count;
-}
-
-idx_t ArrowStreamWriter::FileSize() const {
-	return file_size;
 }
 
 } // namespace ext_arrow

@@ -37,7 +37,21 @@ unique_ptr<AsyncFileWriter> OpenCopyFile(ClientContext &context, FileSystem &fs,
 	return make_uniq<AsyncFileWriter>(QueryContext(context), fs, path, flags, !async_local_writes);
 }
 
+void GetWrittenStatistics(ClientContext &, FunctionData &, GlobalFunctionData &gstate,
+                          CopyFunctionFileStatistics &statistics) {
+	gstate.Cast<CopyFileGlobalState>().SetWrittenStatistics(statistics);
+}
+
+idx_t FileSizeBytes(GlobalFunctionData &gstate) {
+	return gstate.Cast<CopyFileGlobalState>().File().FileSize();
+}
+
 } // namespace
+
+void SetCopyFileCallbacks(CopyFunction &function) {
+	function.copy_to_get_written_statistics = GetWrittenStatistics;
+	function.file_size_bytes = FileSizeBytes;
+}
 
 CopyFileWriter::Batch::Batch(CopyFileWriter &writer_p) : writer(writer_p), guard(writer_p.lock) {
 	writer.AwaitIdle();
@@ -232,6 +246,10 @@ idx_t CopyFileWriter::Close() {
 	}
 	Drain(guard);
 	file->Close();
+	if (written_stats) {
+		written_stats->file_size_bytes = written;
+		written_stats->row_count = rows;
+	}
 	return written;
 }
 

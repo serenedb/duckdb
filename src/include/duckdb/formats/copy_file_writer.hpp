@@ -12,6 +12,7 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
+#include "duckdb/function/copy_function.hpp"
 
 #include <exception>
 #include <span>
@@ -69,6 +70,15 @@ public:
 	bool OverwritesInPlace();
 	void Overwrite(const_data_ptr_t data, idx_t size, idx_t offset);
 	idx_t FileSize();
+	void SetWrittenStatistics(CopyFunctionFileStatistics &statistics) {
+		written_stats = statistics;
+	}
+	optional_ptr<CopyFunctionFileStatistics> WrittenStatistics() const {
+		return written_stats;
+	}
+	void AddRows(idx_t count) {
+		rows.fetch_add(count, std::memory_order_relaxed);
+	}
 	idx_t Close();
 
 private:
@@ -90,9 +100,21 @@ private:
 	vector<unique_ptr<AsyncWritePayload>> queued;
 	idx_t queued_bytes = 0;
 	atomic<idx_t> written {0};
+	atomic<idx_t> rows {0};
+	optional_ptr<CopyFunctionFileStatistics> written_stats;
 	bool writing = false;
 	bool wrote_rows = false;
 	std::exception_ptr error;
 };
+
+class CopyFileGlobalState : public GlobalFunctionData {
+public:
+	virtual CopyFileWriter &File() = 0;
+	virtual void SetWrittenStatistics(CopyFunctionFileStatistics &statistics) {
+		File().SetWrittenStatistics(statistics);
+	}
+};
+
+void SetCopyFileCallbacks(CopyFunction &function);
 
 } // namespace duckdb

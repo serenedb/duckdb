@@ -57,13 +57,15 @@ struct CopyRowsLocal final : public LocalFunctionData {
 	unique_ptr<PieceCompressor> compressor;
 };
 
-struct CopyRowsGlobal final : public GlobalFunctionData {
+struct CopyRowsGlobal final : public CopyFileGlobalState {
+	CopyFileWriter &File() final {
+		return *file;
+	}
+
 	unique_ptr<CopyFileWriter> file;
 	std::optional<TextEncoding> encoding;
 	size_t strip = 0;
 	atomic<bool> rows {false};
-	atomic<idx_t> row_count {0};
-	optional_ptr<CopyFunctionFileStatistics> written_stats;
 	mutex batch_locals_lock;
 	vector<unique_ptr<CopyRowsLocal>> batch_locals;
 	unique_ptr<CopyRowsLocal> document;
@@ -72,6 +74,7 @@ struct CopyRowsGlobal final : public GlobalFunctionData {
 struct CopyRowsBatch final : public PreparedBatchData {
 	unique_ptr<ColumnDataCollection> document;
 	bool rows = false;
+	idx_t row_count = 0;
 	vector<unique_ptr<AsyncWritePayload>> payloads;
 	unique_ptr<CompressedPiece> piece;
 };
@@ -200,7 +203,7 @@ void Sink(ExecutionContext &, FunctionData &, GlobalFunctionData &gstate, LocalF
 	auto &g = gstate.Cast<CopyRowsGlobal>();
 	l.encoder->Encode(input, l.buffer);
 	l.rows += input.size();
-	g.row_count.fetch_add(input.size(), std::memory_order_relaxed);
+	g.file->AddRows(input.size());
 	if (l.buffer.TotalCommitted() - l.released >= FLUSH_BYTES) {
 		Flush(g, l);
 	}
@@ -221,16 +224,7 @@ void Finalize(ClientContext &, FunctionData &bind_data, GlobalFunctionData &gsta
 	message::Buffer trailer {BUFFER_CHUNK_MIN, BUFFER_CHUNK_MAX};
 	bind_data.Cast<CopyRowsBindData>().WriteTrailer(g.rows.load(std::memory_order_relaxed), trailer);
 	WriteFrame(g, trailer);
-	const auto size = g.file->Close();
-	if (g.written_stats) {
-		g.written_stats->file_size_bytes = size;
-		g.written_stats->row_count = g.row_count.load(std::memory_order_relaxed);
-	}
-}
-
-void GetWrittenStatistics(ClientContext &, FunctionData &, GlobalFunctionData &gstate,
-                          CopyFunctionFileStatistics &statistics) {
-	gstate.Cast<CopyRowsGlobal>().written_stats = &statistics;
+	g.file->Close();
 }
 
 unique_ptr<CopyRowsLocal> TakeBatchLocal(ClientContext &context, const CopyRowsBindData &bind, CopyRowsGlobal &g) {
@@ -260,9 +254,9 @@ unique_ptr<PreparedBatchData> PrepareBatch(ClientContext &context, FunctionData 
 	for (auto &chunk : collection->Chunks()) {
 		l->encoder->Encode(chunk, l->buffer);
 	}
-	g.row_count.fetch_add(collection->Count(), std::memory_order_relaxed);
 	l->encoder->Finish(l->buffer);
 	auto batch = make_uniq<CopyRowsBatch>();
+	batch->row_count = collection->Count();
 	Prepare(g, l->compressor, l->buffer.ReleaseChain(), collection->Count(), g.strip, *batch);
 	lock_guard<mutex> guard(g.batch_locals_lock);
 	g.batch_locals.push_back(std::move(l));
@@ -274,6 +268,7 @@ void FlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionD
 	auto &g = gstate.Cast<CopyRowsGlobal>();
 	auto &batch = batch_p.Cast<CopyRowsBatch>();
 	if (!batch.document) {
+		g.file->AddRows(batch.row_count);
 		Write(g, batch);
 		return;
 	}
@@ -285,15 +280,11 @@ void FlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionD
 		g.document->encoder->Encode(chunk, g.document->buffer);
 	}
 	g.document->rows += batch.document->Count();
-	g.row_count.fetch_add(batch.document->Count(), std::memory_order_relaxed);
+	g.file->AddRows(batch.document->Count());
 }
 
 optional_idx DesiredBatchSize(ClientContext &, FunctionData &bind_data) {
 	return bind_data.Cast<CopyRowsBindData>().DesiredBatchSize();
-}
-
-idx_t FileSize(GlobalFunctionData &gstate) {
-	return gstate.Cast<CopyRowsGlobal>().file->FileSize();
 }
 
 } // namespace
@@ -304,12 +295,11 @@ void SetCopyRowsCallbacks(CopyFunction &function) {
 	function.copy_to_sink = Sink;
 	function.copy_to_combine = Combine;
 	function.copy_to_finalize = Finalize;
-	function.copy_to_get_written_statistics = GetWrittenStatistics;
 	function.execution_mode = CopyFunction::ParallelUnlessOrdered;
 	function.prepare_batch = PrepareBatch;
 	function.flush_batch = FlushBatch;
 	function.desired_batch_size = DesiredBatchSize;
-	function.file_size_bytes = FileSize;
+	SetCopyFileCallbacks(function);
 	function.parallel_sink = true;
 }
 

@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #pragma once
-#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -40,9 +39,9 @@ struct ArrowStreamWriter {
 
 	void Finalize();
 
-	idx_t NumberOfRowGroups() const;
-
-	idx_t FileSize() const;
+	CopyFileWriter &File() {
+		return *file;
+	}
 
 	static bool IsSizeMetadataKey(const string &key);
 
@@ -51,12 +50,9 @@ struct ArrowStreamWriter {
 	static void SetTypeMetadata(ArrowSchema &schema, const vector<LogicalType> &types,
 	                            const string &type_metadata_namespace);
 	static bool IsTypeMetadataKey(const string &key, const string &type_metadata_namespace);
-	//! Fills the statistics RETURN_STATS reports for this file once it is finalized
-	void SetWrittenStatistics(CopyFunctionFileStatistics &statistics);
 
 private:
 	void WriteFooter();
-	void WriteBytes(const_data_ptr_t data, idx_t size);
 
 	ClientProperties options;
 	Allocator &allocator;
@@ -68,14 +64,9 @@ private:
 	unique_ptr<CopyFileWriter> file;
 	vector<ArrowIpcBlock> blocks;
 	idx_t schema_message_size = 0;
-	//! Set by RETURN_STATS, which also turns on the per batch accounting below
-	optional_ptr<CopyFunctionFileStatistics> written_stats;
 	//! The record batch totals SIZE_METADATA writes and RETURN_STATS reports
 	ArrowBatchStats batch_stats {};
 	Value footer_size_bytes;
-	// Rotation checks read these while another thread may be flushing
-	atomic<idx_t> row_group_count {0};
-	atomic<idx_t> file_size {0};
 	ArrowSchemaWrapper schema;
 };
 

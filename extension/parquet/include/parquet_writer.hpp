@@ -134,9 +134,11 @@ public:
 	unique_ptr<ParquetWriteTransformData> transform_data;
 };
 
-struct ParquetWriteGlobalState : public GlobalFunctionData {
+struct ParquetWriteGlobalState final : public CopyFileGlobalState {
 public:
 	ParquetWriteGlobalState();
+	CopyFileWriter &File() final;
+	void SetWrittenStatistics(CopyFunctionFileStatistics &statistics) final;
 
 public:
 	unique_ptr<ParquetWriter> writer;
@@ -236,8 +238,8 @@ public:
 	idx_t GetTotalWritten() const {
 		return batch->GetTotalWritten();
 	}
-	idx_t FileSize() const {
-		return file->FileSize();
+	CopyFileWriter &File() {
+		return *file;
 	}
 	optional_idx DictionarySizeLimit() const {
 		return options.dictionary_size_limit;
@@ -311,7 +313,7 @@ private:
 	void WriteFooter();
 	unique_ptr<AsyncWriteBuffer> PrepareWriteBytes(string bytes);
 	unique_ptr<AsyncWriteBuffer> PrepareEncrypted(const_data_ptr_t data, idx_t size);
-	void GatherWrittenStatistics();
+	void GatherWrittenStatistics(CopyFunctionFileStatistics &written_stats);
 	void InitializeColumnOrders(idx_t unique_columns);
 	void InitializeStatsUnifiers();
 	void InitializeSchemaFromPreparedRowGroup(const PreparedRowGroup &prepared);
@@ -346,7 +348,6 @@ private:
 	unique_ptr<GeoParquetFileMetadata> geoparquet_data;
 	vector<ParquetBloomFilterEntry> bloom_filters;
 
-	optional_ptr<CopyFunctionFileStatistics> written_stats;
 	unique_ptr<ParquetStatsAccumulator> stats_accumulator;
 };
 

@@ -5,7 +5,6 @@
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "file_scanner/arrow_file_scan.hpp"
 
-#include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
@@ -32,7 +31,11 @@ struct ArrowWriteBindData : public TableFunctionData {
 	string type_metadata_namespace;
 };
 
-struct ArrowWriteGlobalState : public GlobalFunctionData {
+struct ArrowWriteGlobalState final : public CopyFileGlobalState {
+	CopyFileWriter &File() final {
+		return writer->File();
+	}
+
 	unique_ptr<ArrowStreamWriter> writer;
 	mutex combine_lock;
 	unique_ptr<ColumnDataCollection> combine_buffer;
@@ -203,12 +206,6 @@ void ArrowWriteFinalize(ClientContext &context, FunctionData &bind_data, GlobalF
 	global_state.writer->Finalize();
 }
 
-void ArrowWriteGetWrittenStatistics(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                                    CopyFunctionFileStatistics &statistics) {
-	auto &global_state = gstate.Cast<ArrowWriteGlobalState>();
-	global_state.writer->SetWrittenStatistics(statistics);
-}
-
 struct ArrowWriteLocalState : public LocalFunctionData {
 	unique_ptr<ColumnDataCollectionSerializer> serializer;
 	unique_ptr<ColumnDataCollection> buffer;
@@ -304,15 +301,6 @@ optional_idx ArrowWriteDesiredBatchSize(ClientContext &context, FunctionData &bi
 	return optional_idx(bind_data.row_group_size);
 }
 
-idx_t ArrowWriteFileSizeBytes(GlobalFunctionData &gstate) {
-	auto &global_state = gstate.Cast<ArrowWriteGlobalState>();
-	// A file with no row groups would rotate forever
-	if (global_state.writer->NumberOfRowGroups() == 0) {
-		return 0;
-	}
-	return global_state.writer->FileSize();
-}
-
 struct ArrowWriteBatchData : public PreparedBatchData {
 	unique_ptr<ColumnDataCollectionSerializer> serializer;
 };
@@ -350,14 +338,13 @@ void RegisterArrowStreamCopyFunction(ExtensionLoader &loader) {
 	function.copy_to_combine = ArrowWriteCombine;
 	function.parallel_sink = true;
 	function.copy_to_finalize = ArrowWriteFinalize;
-	function.copy_to_get_written_statistics = ArrowWriteGetWrittenStatistics;
 	function.execution_mode = CopyFunction::ParallelUnlessOrdered;
 	function.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	function.copy_from_function = ReadArrowStreamFunction();
 	function.prepare_batch = ArrowWritePrepareBatch;
 	function.flush_batch = ArrowWriteFlushBatch;
 	function.desired_batch_size = ArrowWriteDesiredBatchSize;
-	function.file_size_bytes = ArrowWriteFileSizeBytes;
+	SetCopyFileCallbacks(function);
 
 	function.extension = "arrows";
 	loader.RegisterFunction(function);
