@@ -86,11 +86,15 @@ public:
 	idx_t MaxCompressedSize(idx_t size);
 	idx_t Compress(const_data_ptr_t src, idx_t size, data_ptr_t dst, idx_t capacity);
 	idx_t Compress(std::span<const std::span<const data_t>> inputs, bool finish, data_ptr_t dst, idx_t capacity);
+	idx_t CompressOrStore(const_data_ptr_t src, idx_t size, data_ptr_t dst, idx_t capacity);
 
 private:
 	z_stream_s &Zlib();
 	void Deflate(std::span<const data_t> input, int flush, data_ptr_t dst, idx_t capacity, idx_t &written);
-	idx_t CompressOne(std::span<const data_t> input, data_ptr_t dst, idx_t capacity);
+	idx_t TryCompressOne(std::span<const data_t> input, data_ptr_t dst, idx_t capacity);
+	idx_t Lz4Block(std::span<const data_t> input, data_ptr_t dst, idx_t capacity);
+
+	friend class BlockStreamEncoder;
 
 private:
 	const BlockCodec codec;
@@ -98,6 +102,7 @@ private:
 	unique_ptr<z_stream_s> zlib;
 	ZSTD_CCtx_s *zstd = nullptr;
 	LZ4F_cctx_s *lz4f = nullptr;
+	unsafe_unique_array<data_t> lz4_state;
 };
 
 class BlockCompressorPool {

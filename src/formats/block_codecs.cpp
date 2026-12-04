@@ -28,8 +28,6 @@ namespace {
 
 constexpr idx_t MIN_GROWN_BYTES = 64 * 1024;
 constexpr idx_t ZSTD_MAX_EXPANSION = 128 * 1024 / 4;
-constexpr idx_t SNAPPY_COPY_BYTES = 3;
-constexpr idx_t SNAPPY_MAX_COPY = 64;
 constexpr idx_t DEFLATE_FLUSH_BYTES = 16;
 constexpr int GZIP_WINDOW_BITS = MAX_WBITS + 16;
 constexpr int DEFLATE_MEMORY_LEVEL = 8;
@@ -285,7 +283,7 @@ bool BlockDecompressor::Stream(BlockCodec codec, const_data_ptr_t src, idx_t src
 bool BlockDecompressor::Snappy(const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
 	size_t length;
 	if (!duckdb_snappy::GetUncompressedLength(const_char_ptr_cast(src), src_size, &length) ||
-	    length > (src_size / SNAPPY_COPY_BYTES + 1) * SNAPPY_MAX_COPY) {
+	    length > SnappyMaxUncompressedLength(src_size)) {
 		error = "invalid uncompressed length";
 		return false;
 	}
@@ -552,7 +550,7 @@ idx_t BlockCompressor::Compress(const_data_ptr_t src, idx_t size, data_ptr_t dst
 
 idx_t BlockCompressor::Compress(std::span<const std::span<const data_t>> inputs, bool finish, data_ptr_t dst,
                                 idx_t capacity) {
-	if (codec == BlockCodec::DEFLATE || codec == BlockCodec::GZIP) {
+	if (codec == BlockCodec::DEFLATE || codec == BlockCodec::GZIP || codec == BlockCodec::ZLIB) {
 		auto &stream = Zlib();
 		if (deflateReset(&stream) != Z_OK) {
 			throw InternalException("Failed to reset the zlib encoder");
@@ -571,7 +569,11 @@ idx_t BlockCompressor::Compress(std::span<const std::span<const data_t>> inputs,
 		throw InternalException("Only a deflate block can end without finishing its stream");
 	}
 	if (inputs.size() <= 1) {
-		return CompressOne(inputs.empty() ? std::span<const data_t>() : inputs[0], dst, capacity);
+		const auto written = TryCompressOne(inputs.empty() ? std::span<const data_t>() : inputs[0], dst, capacity);
+		if (written == 0) {
+			throw InternalException("A block exceeds its compressed size bound");
+		}
+		return written;
 	}
 	if (codec != BlockCodec::ZSTD) {
 		throw InternalException("This block codec compresses one input at a time");
@@ -634,17 +636,61 @@ void BlockCompressor::Deflate(std::span<const data_t> input, int flush, data_ptr
 	}
 }
 
-idx_t BlockCompressor::CompressOne(std::span<const data_t> input, data_ptr_t dst, idx_t capacity) {
+idx_t BlockCompressor::CompressOrStore(const_data_ptr_t src, idx_t size, data_ptr_t dst, idx_t capacity) {
+	D_ASSERT(capacity >= size);
+	idx_t written;
+	if (codec == BlockCodec::DEFLATE || codec == BlockCodec::GZIP || codec == BlockCodec::ZLIB) {
+		written = capacity >= MaxCompressedSize(size) ? Compress(src, size, dst, capacity) : 0;
+	} else {
+		written = TryCompressOne({src, size}, dst, capacity);
+	}
+	if (written == 0 || written >= size) {
+		memcpy(dst, src, size);
+		return size;
+	}
+	return written;
+}
+
+idx_t BlockCompressor::Lz4Block(std::span<const data_t> input, data_ptr_t dst, idx_t capacity) {
+	const auto source = const_char_ptr_cast(input.data());
+	const auto source_size = NumericCast<int>(input.size());
+	const auto room = NumericCast<int>(MinValue<idx_t>(capacity, NumericLimits<int32_t>::Maximum()));
+	const int lz4_level = level == DEFAULT_LEVEL ? 0 : level;
+	const bool high = lz4_level >= LZ4HC_CLEVEL_MIN;
+	if (!lz4_state) {
+		const idx_t size = high ? LZ4_STREAMHC_EXTSIZE : NumericCast<idx_t>(duckdb_lz4::LZ4_sizeofState());
+		lz4_state = make_unsafe_uniq_array_uninitialized<data_t>(size);
+		const auto initialized = high ? static_cast<void *>(duckdb_lz4::LZ4_initStreamHC(lz4_state.get(), size))
+		                              : static_cast<void *>(duckdb_lz4::LZ4_initStream(lz4_state.get(), size));
+		if (!initialized) {
+			lz4_state.reset();
+			throw InternalException("Failed to initialize the LZ4 encoder");
+		}
+	}
+	const auto written =
+	    high ? duckdb_lz4::LZ4_compress_HC_extStateHC_fastReset(lz4_state.get(), source, char_ptr_cast(dst),
+	                                                            source_size, room, lz4_level)
+	         : duckdb_lz4::LZ4_compress_fast_extState_fastReset(lz4_state.get(), source, char_ptr_cast(dst),
+	                                                            source_size, room, lz4_level < 0 ? 1 - lz4_level : 1);
+	return written > 0 ? NumericCast<idx_t>(written) : 0;
+}
+
+idx_t BlockCompressor::TryCompressOne(std::span<const data_t> input, data_ptr_t dst, idx_t capacity) {
 	switch (codec) {
 	case BlockCodec::SNAPPY: {
+		if (capacity < duckdb_snappy::MaxCompressedLength(input.size())) {
+			return 0;
+		}
 		size_t length;
 		duckdb_snappy::RawCompress(const_char_ptr_cast(input.data()), input.size(), char_ptr_cast(dst), &length);
-		D_ASSERT(length <= capacity);
 		return length;
 	}
 	case BlockCodec::ZSTD: {
 		const auto written = duckdb_zstd::ZSTD_compress2(zstd, dst, capacity, input.data(), input.size());
 		if (duckdb_zstd::ZSTD_isError(written)) {
+			if (duckdb_zstd::ZSTD_getErrorCode(written) == duckdb_zstd::ZSTD_error_dstSize_tooSmall) {
+				return 0;
+			}
 			throw InternalException("Failed to compress a zstd block: %s", duckdb_zstd::ZSTD_getErrorName(written));
 		}
 		return written;
@@ -661,13 +707,15 @@ idx_t BlockCompressor::CompressOne(std::span<const data_t> input, data_ptr_t dst
 		if (written <= 0) {
 			throw InternalException("Failed to compress an LZ4 block");
 		}
-		return NumericCast<idx_t>(written);
-	}
+		return Lz4Block(input, dst, capacity);
 	case BlockCodec::LZ4_FRAME: {
 		const auto preferences = Lz4FramePreferences(level);
 		const auto written = duckdb_lz4::LZ4F_compressFrame_usingCDict(lz4f, dst, capacity, input.data(), input.size(),
 		                                                               nullptr, &preferences);
 		if (duckdb_lz4::LZ4F_isError(written)) {
+			if (duckdb_lz4::LZ4F_getErrorCode(written) == duckdb_lz4::LZ4F_ERROR_dstMaxSize_tooSmall) {
+				return 0;
+			}
 			throw InternalException("Failed to compress an LZ4 frame: %s", duckdb_lz4::LZ4F_getErrorName(written));
 		}
 		return written;
@@ -677,7 +725,7 @@ idx_t BlockCompressor::CompressOne(std::span<const data_t> input, data_ptr_t dst
 		if (!duckdb_brotli::BrotliEncoderCompress(level == DEFAULT_LEVEL ? BROTLI_WRITE_QUALITY : level,
 		                                          BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE, input.size(),
 		                                          input.data(), &length, dst)) {
-			throw InternalException("Failed to compress a Brotli block");
+			return 0;
 		}
 		return length;
 	}
