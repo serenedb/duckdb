@@ -290,7 +290,7 @@ private:
 	void ClearRowState(idx_t first, idx_t count);
 	Vector &Target(idx_t column, DataChunk &output);
 	idx_t Filter(idx_t count, DataChunk &output);
-	idx_t FilterLazily(idx_t count, DataChunk &output, bool utf8_valid);
+	idx_t FilterLazily(idx_t count, DataChunk &output, idx_t valid_to);
 	idx_t SourceRow(idx_t row) const {
 		return survivors ? survivors->get_index(row) : row;
 	}

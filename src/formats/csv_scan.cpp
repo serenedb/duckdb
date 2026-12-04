@@ -1412,7 +1412,7 @@ Vector &CsvScan::Target(idx_t column, DataChunk &output) {
 	return scratch_chunk.data[0];
 }
 
-idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, bool utf8_valid) {
+idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, idx_t valid_to) {
 	idx_t approved = 0;
 	for (idx_t row = 0; row < count; row++) {
 		if (selected[row]) {
@@ -1439,7 +1439,7 @@ idx_t CsvScan::FilterLazily(idx_t count, DataChunk &output, bool utf8_valid) {
 		    }
 		    for (idx_t i = 0; i < global.columns.size(); i++) {
 			    if (global.filtered[i] && global.columns[i].output_column == column) {
-				    DecodeLeanColumn(i, 0, count, output, !all, utf8_valid, bytes, true);
+				    DecodeLeanColumn(i, 0, count, output, !all, valid_to, bytes, true);
 				    FlushCasts(0, count, output, true, true, i);
 				    if (global.copy) {
 					    ApplyCopyDefaults(output, i);
@@ -1950,11 +1950,11 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 	idx_t emitted = count;
 	if (!late) {
 		for (idx_t i = 0; i < global.columns.size(); i++) {
-			DecodeLeanColumn(i, 0, count, output, false, utf8_valid, bytes, true);
+			DecodeLeanColumn(i, 0, count, output, false, valid_to, bytes, true);
 		}
 	} else {
 		LeanRawFilter(count);
-		emitted = FilterLazily(count, output, utf8_valid);
+		emitted = FilterLazily(count, output, valid_to);
 		for (idx_t i = 0; i < global.columns.size(); i++) {
 			if (!global.filtered[i]) {
 				DecodeLeanColumn(i, 0, emitted, output, false, valid_to, bytes, true);
