@@ -91,13 +91,6 @@ public:
 	//! Work on tasks for this specific executor, until there are no tasks remaining
 	bool WorkOnTasks();
 
-	//! Hand a single task directly to this executor's driver, bypassing the
-	//! scheduler queue, when the calling thread is currently driving this
-	//! executor (inside Initialize/ExecuteTask/WorkOnTasks) and the slot is
-	//! free. The driver consumes the slot before polling the queue and before
-	//! it can park, so no scheduler wake-up is needed and the shared queue's
-	//! task-per-signal accounting stays intact (see Event::SetTasks). Returns
-	//! false (caller schedules normally) otherwise.
 	bool TrySubmitInlineTask(const shared_ptr<Task> &task);
 
 	//! Flush a thread context into the client context
@@ -141,6 +134,7 @@ public:
 		executor_tasks++;
 	}
 	void UnregisterTask();
+	void WakeWaiters();
 
 	//! Set the buffer of the result this query produces. Called at submission, before execution starts
 	void SetResultBuffer(shared_ptr<BufferedData> result_buffer_p);
@@ -247,8 +241,6 @@ private:
 
 	//! Task that have been descheduled
 	reference_map_t<Task, shared_ptr<Task>> to_be_rescheduled_tasks;
-	//! The semaphore to signal task rescheduling
-	absl::CondVar task_reschedule;
 
 	//! Currently alive executor tasks
 	atomic<idx_t> executor_tasks;

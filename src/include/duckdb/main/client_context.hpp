@@ -53,6 +53,7 @@ class Relation;
 class BufferedFileWriter;
 class QueryProfiler;
 class ClientContextLock;
+class SchedulerAccount;
 struct CreateScalarFunctionInfo;
 class ScalarFunctionCatalogEntry;
 struct ActiveQueryContext;
@@ -105,7 +106,7 @@ public:
 	shared_ptr<DatabaseInstance> db;
 	//! Interrupt state for the current query
 	atomic<ClientInterruptState> interrupt_state {ClientInterruptState::NOT_INTERRUPTED};
-	//! The deadline for the current query (milliseconds since epoch)
+	//! The deadline for the current query (TimePoint ticks)
 	optional_idx query_deadline;
 	//! Set of optional states (e.g. Caches) that can be held by the ClientContext
 	unique_ptr<RegisteredStateManager> registered_state;
@@ -403,6 +404,11 @@ public:
 	//! Returns the current executor
 	Executor &GetExecutor();
 
+	const shared_ptr<SchedulerAccount> &GetSchedulerAccount() const {
+		return scheduler_account;
+	}
+	DUCKDB_API void SetSchedulerAccount(shared_ptr<SchedulerAccount> account);
+
 	//! Return the current logger
 	Logger &GetLogger() const;
 
@@ -430,7 +436,6 @@ private:
 	friend class Parser;
 	friend class ParseIterator;
 	ParserOptions GetParserOptions();
-	static idx_t DeadlineClockMs();
 
 	DUCKDB_API void Block(const absl::Condition &ready);
 
@@ -526,6 +531,7 @@ private:
 	//! `Catalog::RemoteExecute(string)` and wraps the returned TableRef into a SelectStatement.
 	weak_ptr<AttachedDatabase> connected_to_database;
 	bool is_connected = false;
+	shared_ptr<SchedulerAccount> scheduler_account;
 };
 
 class ClientContextLock {

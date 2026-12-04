@@ -80,6 +80,8 @@ blacklist = [
     "VariantPrimitiveType",
     "SyncState",
     "FoldResult",
+    "SchedulerClass",
+    "FrozenDatabases",
     "ExternalFileCachePrefetch",
     "MappedFileAccess",
     "ReadAheadSteps",

@@ -4,8 +4,6 @@
 #include <absl/cleanup/cleanup.h>
 
 #include "duckdb/catalog/catalog.hpp"
-#include <ctime>
-
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -16,6 +14,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
@@ -36,6 +35,7 @@
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/main/relation.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -150,7 +150,8 @@ struct DebugClientContextState : public ClientContextState {
 ClientContext::ClientContext(shared_ptr<DatabaseInstance> database,
                              shared_ptr<AttachedDatabase> shared_temporary_objects)
     : db(std::move(database)), interrupt_state(ClientInterruptState::NOT_INTERRUPTED), transaction(*this),
-      connection_id(DConstants::INVALID_INDEX) {
+      connection_id(DConstants::INVALID_INDEX),
+      scheduler_account(TaskScheduler::GetScheduler(*db).CreateAccount(SchedulerClass::FOREGROUND)) {
 	registered_state = make_uniq<RegisteredStateManager>();
 #ifdef DEBUG
 	registered_state->GetOrCreate<DebugClientContextState>("debug_client_context_state");
@@ -1179,21 +1180,11 @@ static bool DeadlinePassed(const optional_idx &deadline) {
 	return deadline.IsValid() && static_cast<idx_t>(TimePoint::Now()) >= deadline.GetIndex();
 }
 
-idx_t ClientContext::DeadlineClockMs() {
-#ifdef CLOCK_MONOTONIC_COARSE
-	timespec now;
-	clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
-	return NumericCast<idx_t>(now.tv_sec) * 1000 + NumericCast<idx_t>(now.tv_nsec) / 1000000;
-#else
-	return NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
-#endif
-}
-
 void ClientContext::InterruptCheck() const {
 	if (IsInterrupted()) {
 		throw InterruptException();
 	}
-	if (query_deadline.IsValid() && DeadlineClockMs() >= query_deadline.GetIndex()) {
+	if (DeadlinePassed(query_deadline)) {
 		throw InterruptException("Query exceeded maximum execution time");
 	}
 }

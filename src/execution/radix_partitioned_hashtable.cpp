@@ -281,8 +281,7 @@ public:
 
 RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const RadixPartitionedHashTable &radix_ht_p)
     : context(context_p), temporary_memory_state(TemporaryMemoryManager::Get(context).Register(context)),
-      finalized(false), external(false), active_threads(0),
-      number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
+      finalized(false), external(false), active_threads(0), number_of_threads(TaskScheduler::QueryThreads(context)),
       memory_limit(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit()),
       block_alloc_size(BufferManager::GetBufferManager(context).GetBlockAllocSize()), any_combined(false),
       any_abandoned(false), radix_ht(radix_ht_p), config(*this), stored_allocators_size(0), finalize_done(0),
@@ -316,9 +315,19 @@ idx_t RadixHTGlobalSinkState::MinimumReservation() const {
 	return number_of_threads * ht_size;
 }
 
-	// This really is the minimum reservation that we can do
-	auto num_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
-	minimum_reservation = num_threads * ht_size;
+unique_ptr<PartitionedTupleData> RadixHTGlobalSinkState::TakeSpareData(idx_t radix_bits) {
+	const auto partition_count = RadixPartitioning::NumberOfPartitions(radix_bits);
+	const annotated_lock_guard<annotated_mutex> guard {lock};
+	for (idx_t i = spare_data.size(); i > 0; i--) {
+		if (spare_data[i - 1]->PartitionCount() != partition_count) {
+			continue;
+		}
+		auto result = std::move(spare_data[i - 1]);
+		spare_data.erase_at(i - 1);
+		return result;
+	}
+	return nullptr;
+}
 
 void RadixHTGlobalSinkState::RecycleData() {
 	for (auto &data : local_data) {
@@ -1358,8 +1367,15 @@ idx_t RadixPartitionedHashTable::MaxThreads(GlobalSinkState &sink_p) const {
 		return 0;
 	}
 
+	idx_t filled = 0;
+	for (auto &partition : sink.partitions) {
+		if ((partition->data && partition->data->Count() != 0) ||
+		    (partition->exported_data && partition->exported_data->Count() != 0)) {
+			filled++;
+		}
+	}
 	const auto max_threads =
-	    MinValue<idx_t>(TaskScheduler::GetScheduler(sink.context).NumberOfThreads(), sink.partitions.size());
+	    filled <= 1 ? idx_t(1) : MinValue<idx_t>(TaskScheduler::QueryThreads(sink.context), sink.partitions.size());
 	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
 	    sink.context, sink.stored_allocators_size + max_threads * sink.max_partition_size);
 
@@ -1601,7 +1617,7 @@ void RadixHTLocalSourceState::Finalize(RadixHTGlobalSinkState &sink, RadixHTGlob
 		    GroupedAggregateHashTable::GetCapacityForCount((partition.data->Count() >> slice_bits) + exported_count);
 
 		// However, we will limit the initial capacity so we don't do a huge over-allocation
-		const auto n_threads = TaskScheduler::GetScheduler(gstate.context).NumberOfThreads();
+		const auto n_threads = TaskScheduler::QueryThreads(gstate.context);
 		const auto memory_limit = BufferManager::GetBufferManager(gstate.context).GetMaxMemory();
 		const idx_t thread_limit = LossyNumericCast<idx_t>(0.6 * double(memory_limit) / double(n_threads));
 

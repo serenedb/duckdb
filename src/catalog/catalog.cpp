@@ -44,6 +44,7 @@
 #include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -1870,6 +1871,7 @@ Catalog::GetAllSchemas(const CatalogEntryRetriever &retriever, bool include_hidd
 			}
 		}
 	}
+	SDB_PARK_ONCE_ON_FAILURE("catalog_all_schemas_listed");
 	sort(result.begin(), result.end(),
 	     [&](reference<SchemaCatalogEntry> left_p, reference<SchemaCatalogEntry> right_p) {
 		     auto &left = left_p.get();
