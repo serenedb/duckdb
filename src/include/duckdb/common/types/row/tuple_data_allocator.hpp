@@ -89,6 +89,8 @@ public:
 	           const idx_t append_offset, const idx_t append_count);
 	bool BuildFastPath(TupleDataSegment &segment, TupleDataPinState &pin_state, TupleDataChunkState &chunk_state,
 	                   const idx_t append_offset, const idx_t append_count);
+	idx_t CommitCursor(TupleDataSegment &segment, TupleDataCursor &cursor);
+	void AdvanceCursor(TupleDataSegment &segment, TupleDataCursor &cursor, idx_t heap_size);
 	//! Initializes a chunk, making its pointers valid
 	void InitializeChunkState(TupleDataSegment &segment, TupleDataPinState &pin_state, TupleDataChunkState &chunk_state,
 	                          idx_t chunk_idx, bool init_heap,
@@ -130,6 +132,10 @@ private:
 	//! Create a row/heap block, store the handle in pin_state so the block stays pinned
 	void CreateRowBlock(TupleDataSegment &segment, TupleDataPinState &pin_state);
 	void CreateHeapBlock(TupleDataSegment &segment, TupleDataPinState &pin_state, idx_t size);
+	BufferHandle AllocateBlock(unsafe_arena_vector<TupleDataBlock> &blocks,
+	                           unsafe_arena_vector<BufferHandle> &pinned_handles, idx_t size);
+	data_ptr_t PinLastBlock(TupleDataSegment &segment, unsafe_arena_vector<TupleDataBlock> &blocks,
+	                        unsafe_arena_vector<BufferHandle> &pinned_handles, BufferHandle allocated);
 	//! Pins the given row block
 	BufferHandle &PinRowBlock(TupleDataPinState &state, const TupleDataChunkPart &part);
 	//! Pins the given heap block

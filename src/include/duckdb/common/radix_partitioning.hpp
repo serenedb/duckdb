@@ -127,9 +127,20 @@ public:
 
 	void ResetAppendState(PartitionedTupleDataAppendState &state,
 	                      TupleDataPinProperties properties = TupleDataPinProperties::UNPIN_AFTER_DONE) const override;
+	void AppendAtCursors(unsafe_vector<TupleDataCursor> &cursors, TupleDataChunkState &chunk_state, DataChunk &input,
+	                     const SelectionVector &append_sel, idx_t append_count);
 
 private:
 	void Initialize();
+	template <bool HEAP, bool DESTRUCTOR>
+	void TakeRows(unsafe_vector<TupleDataCursor> &cursors, TupleDataChunkState &chunk_state,
+	              const SelectionVector &append_sel, idx_t append_count);
+	template <bool HEAP, bool DESTRUCTOR>
+	void TakeContiguousRows(TupleDataCursor &cursor, idx_t partition_index, TupleDataChunkState &chunk_state, idx_t i,
+	                        idx_t end);
+	template <bool HEAP, bool DESTRUCTOR>
+	void TakeAll(unsafe_vector<TupleDataCursor> &cursors, TupleDataChunkState &chunk_state,
+	             const SelectionVector &append_sel, idx_t append_count);
 
 protected:
 	//===--------------------------------------------------------------------===//

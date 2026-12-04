@@ -159,6 +159,8 @@ public:
 	//! Builds out the buffer space for the specified Chunk state
 	void Build(TupleDataPinState &pin_state, TupleDataChunkState &chunk_state, const idx_t append_offset,
 	           const idx_t append_count);
+	void CommitCursor(TupleDataCursor &cursor);
+	void AdvanceCursor(TupleDataCursor &cursor, idx_t heap_size);
 	//! Scatters the given DataChunk to the rows in the specified Chunk state
 	void Scatter(TupleDataChunkState &chunk_state, const DataChunk &new_chunk, const SelectionVector &append_sel,
 	             const idx_t append_count) const;

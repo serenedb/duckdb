@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/row_operations/row_matcher.hpp"
+#include "duckdb/common/types/row/packed_keys.hpp"
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
 #include "duckdb/execution/ht_entry.hpp"
@@ -147,7 +148,7 @@ public:
 	void GatherGroups(AggregateHTLookupState &state, Vector &addresses, const SelectionVector &groups,
 	                  idx_t group_count, DataChunk &result) const;
 
-	const PartitionedTupleData &GetPartitionedData() const;
+	const PartitionedTupleData &GetPartitionedData();
 	unique_ptr<PartitionedTupleData> AcquirePartitionedData(unique_ptr<PartitionedTupleData> replacement = nullptr);
 	void Abandon();
 	void Repartition();
@@ -164,7 +165,7 @@ public:
 	//! Get the total number of tuples sunk into this HT
 	idx_t GetSinkCount() const;
 	//! Get the total number of tuples materialized currently in this HT
-	idx_t GetMaterializedCount() const;
+	idx_t GetMaterializedCount();
 	//! Skips lookups from here on out
 	void SkipLookups();
 	//! Enable/disable HLL
@@ -220,13 +221,11 @@ private:
 		bool address_high_bits_uniform = true;
 	};
 
-	//! If we have this many or more radix bits, we use the unpartitioned data collection too
-	static constexpr idx_t UNPARTITIONED_RADIX_BITS_THRESHOLD = 3;
 	//! The number of radix bits to partition by
 	idx_t radix_bits;
 	//! The data of the HT
 	unique_ptr<PartitionedTupleData> partitioned_data;
-	unique_ptr<PartitionedTupleData> unpartitioned_data;
+	unsafe_vector<TupleDataCursor> cursors;
 
 	//! Predicates for matching groups (always ExpressionType::COMPARE_EQUAL)
 	vector<ExpressionType> predicates;
@@ -250,6 +249,10 @@ private:
 	bool adopted_rows;
 	//! Whether to enable HLL counting the hashes
 	bool enable_hll;
+	bool counts_rows = false;
+	bool counts_in_probe = false;
+	unique_ptr<PackedKeys> packed_keys;
+	unsafe_unique_array<data_t> key_images;
 	//! The associated HLL
 	HyperLogLog hll;
 
@@ -262,15 +265,14 @@ private:
 	struct AggregateHTAppendState : public AggregateHTProbeState {
 		explicit AggregateHTAppendState(ArenaAllocator &allocator);
 
-		PartitionedTupleDataAppendState partitioned_append_state;
-		PartitionedTupleDataAppendState unpartitioned_append_state;
+		TupleDataChunkState chunk_state;
 
 		SelectionVector new_groups;
 		optional_ptr<DataChunk> created_from;
 		optional_ptr<const SelectionVector> created;
 		AggregateDictionaryState dict_state;
 
-		bool run_repeats[STANDARD_VECTOR_SIZE];
+		validity_t run_bits[(STANDARD_VECTOR_SIZE + ValidityMask::BITS_PER_VALUE - 1) / ValidityMask::BITS_PER_VALUE];
 		SelectionVector run_starts {STANDARD_VECTOR_SIZE};
 		sel_t row_runs[STANDARD_VECTOR_SIZE];
 		DataChunk run_groups;
@@ -285,12 +287,11 @@ private:
 	GroupedAggregateHashTable(const GroupedAggregateHashTable &) = delete;
 	//! Destroy the HT
 	void Destroy();
-	void DestroyAggregateData(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state);
 
 	//! Initializes the PartitionedTupleData
 	void InitializePartitionedData();
-	//! Initializes the PartitionedTupleData that only has 1 partition
-	void InitializeUnpartitionedData();
+	void CommitRows();
+	void AppendGroups(const SelectionVector &sel, idx_t count);
 	//! Apply bitmask to get the entry in the HT
 	inline idx_t ApplyBitMask(hash_t hash) const;
 	//! Reinserts tuples (triggered by Resize)
@@ -307,10 +308,17 @@ private:
 	                      bool ht_offsets_valid = true);
 	bool UpdateAggregatesClustered(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
 	                               bool ht_offsets_valid);
+	void CountRuns(idx_t runs);
 
 	//! Does the actual group matching / creation
 	idx_t FindOrCreateGroupsInternal(DataChunk &groups, Vector &group_hashes, Vector &addresses,
-	                                 SelectionVector &new_groups, const data_ptr_t *adopt_rows = nullptr);
+	                                 SelectionVector &new_groups, bool counts, const sel_t starts[],
+	                                 const data_ptr_t *adopt_rows = nullptr, bool hash_groups = false);
+	idx_t ProbeVectors(Vector &group_hashes, Vector &addresses, SelectionVector &new_groups, idx_t count,
+	                   const data_ptr_t *adopt_rows);
+	template <bool COUNTS>
+	idx_t ProbeKeys(const_data_ptr_t images, idx_t count, const sel_t starts[], data_ptr_t addresses[],
+	                SelectionVector &new_groups);
 	void InitializeLookupState(AggregateHTLookupState &lookup_state) const;
 
 	//! Verify the pointer table of the HT

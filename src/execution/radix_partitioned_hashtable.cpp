@@ -150,10 +150,10 @@ public:
 	idx_t GetRadixBits() const;
 	idx_t GetMaximumSinkRadixBits() const;
 	idx_t MaximumSinkRadixBits(idx_t width) const;
+	idx_t InitialSinkRadixBits() const;
 
 private:
 	void SetRadixBitsInternal(idx_t radix_bits_p, bool external);
-	idx_t InitialSinkRadixBits() const;
 	idx_t ExternalRadixBits(bool dynamic) const;
 	idx_t SinkCapacity() const;
 
@@ -749,9 +749,15 @@ void FreezeGroupBound(ClientContext &context, const RadixPartitionedHashTable &r
 	gstate.frozen.store(true, std::memory_order_release);
 }
 
-void DecideAdaptation(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
+static bool MostlyUnique(GroupedAggregateHashTable &ht) {
 	//! If the number of unique values is greater than this percentage, we skip lookups altogether
 	static constexpr double SKIP_LOOKUP_UNIQUE_PERCENTAGE_THRESHOLD = 0.95;
+	const auto unique_count = MinValue(ht.GetHLLUpperBound(), ht.GetMaterializedCount());
+	return static_cast<double>(unique_count) / static_cast<double>(ht.GetSinkCount()) >
+	       SKIP_LOOKUP_UNIQUE_PERCENTAGE_THRESHOLD;
+}
+
+void DecideAdaptation(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
 	//! If the deduplication rate could be increased by this number, we increase our sink capacity
 	static constexpr double CAPACITY_INCREASE_DEDUPLICATION_RATE_THRESHOLD = 2.0;
 
@@ -771,7 +777,7 @@ void DecideAdaptation(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lst
 	// Compute actual deduplicated percentage and potential deduplicated count (estimated by hll)
 	const auto deduplicated_percentage = static_cast<double>(deduplicated_count) / static_cast<double>(sink_count);
 	const auto hll_percentage = static_cast<double>(hll_count) / static_cast<double>(sink_count);
-	if (hll_percentage > SKIP_LOOKUP_UNIQUE_PERCENTAGE_THRESHOLD) {
+	if (MostlyUnique(ht)) {
 		// Almost everything is unique, skip lookups, just append, defer deduplication to GetData phase
 		ht.SkipLookups();
 		return;
@@ -1022,13 +1028,13 @@ void MaybeRepartition(ClientContext &context, RadixHTGlobalSinkState &gstate, Ra
 
 	const auto row_size_per_partition = (ht.GetMaterializedCount() + lstate.generation_count) *
 	                                    ht.GetPartitionedData().GetLayout().GetRowWidth() / partition_count;
-	if (row_size_per_partition >
-	    LossyNumericCast<idx_t>(config.BLOCK_FILL_FACTOR * static_cast<double>(gstate.block_alloc_size))) {
-		// We crossed our block filling threshold, try to increment radix bits
+	if (config.GetRadixBits() == config.InitialSinkRadixBits() &&
+	    row_size_per_partition >
+	        LossyNumericCast<idx_t>(config.BLOCK_FILL_FACTOR * static_cast<double>(gstate.block_alloc_size))) {
+		// We crossed our block filling threshold, go to the radix bits this row size allows
 		const auto bytes_per_row = (ht.GetPartitionedData().SizeInBytes() + generation_size) /
 		                           (ht.GetMaterializedCount() + lstate.generation_count);
-		config.SetRadixBits(
-		    MinValue(current_radix_bits + config.REPARTITION_RADIX_BITS, config.MaximumSinkRadixBits(bytes_per_row)));
+		config.SetRadixBits(config.MaximumSinkRadixBits(bytes_per_row));
 	}
 
 	const auto global_radix_bits = config.GetRadixBits();
@@ -1135,6 +1141,11 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	}
 
 	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD || gstate.external) {
+		if (!lstate.adapted && !gstate.external && MostlyUnique(ht)) {
+			ht.SkipLookups();
+			ht.EnableHLL(false);
+			lstate.adapted = true;
+		}
 		// 'Reset' the HT without taking its data, we can just keep appending to the same collection
 		// This only works because we never resize the HT
 		// We don't do this when running with 1 or 2 threads, it only makes sense when there's many threads
