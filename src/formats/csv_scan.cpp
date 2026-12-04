@@ -1988,12 +1988,12 @@ void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 
 void CsvScan::ReportAndCast(idx_t first, idx_t count, idx_t cast_count, bool late, DataChunk &output) {
 	if (global.protocol) {
-		FlushCasts(first, count, output, false, false);
+		FlushCasts(first, cast_count, output, late, false);
 		LeanReport(first, count);
 		ApplyCopyDefaults(output);
 	} else {
 		LeanReport(first, count);
-		FlushCasts(first, count, output, false, false);
+		FlushCasts(first, cast_count, output, late, false);
 	}
 }
 
