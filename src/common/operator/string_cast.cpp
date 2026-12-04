@@ -81,9 +81,8 @@ string_t StringCast::Operation(double input, StringHeap &heap) {
 
 template <>
 string_t StringCast::Operation(interval_t input, StringHeap &heap) {
-	char buffer[IntervalToStringCast::MAX_LENGTH] = {};
-	idx_t length = IntervalToStringCast::Format(input, buffer);
-	return heap.AddString(buffer, length);
+	return StringVector::WriteToHeap(heap.GetAllocator(), IntervalToStringCast::MAX_LENGTH,
+	                                 [&](char *buffer) { return IntervalToStringCast::Format(input, buffer); });
 }
 
 template <>
@@ -100,9 +99,18 @@ idx_t DateToStringCast::Write(date_t input, char *data) {
 	if (input.days >= CIVIL_FOUR_DIGIT_MIN_DAYS && input.days <= CIVIL_FOUR_DIGIT_MAX_DAYS) {
 		return FormatCivilDate(data, input.days);
 	}
-	int32_t date[3];
-	Date::Convert(input, date[0], date[1], date[2]);
+	int32_t year;
+	int32_t month;
+	int32_t day;
+	Date::Convert(input, year, month, day);
+	return WriteFields(year, month, day, data);
+}
 
+idx_t DateToStringCast::WriteFields(int32_t year, int32_t month, int32_t day, char *data) {
+	if (year >= 1 && year <= 9999) {
+		return WriteCivilDate(data, static_cast<uint32_t>(year), static_cast<uint32_t>(month),
+		                      static_cast<uint32_t>(day));
+	}
 	idx_t year_length;
 	bool add_bc;
 	const auto length = YearLength(year, year_length, add_bc);
@@ -154,10 +162,8 @@ static idx_t WriteTime(const T input, char *data) {
 
 template <typename T>
 duckdb::string_t StringAsTime(const T input, StringHeap &heap) {
-	auto &allocator = heap.GetAllocator();
-	const auto data = StringVector::AllocateShrinkableBuffer(allocator, TimeToStringCast::MAX_LENGTH);
-	const auto length = WriteTime(input, char_ptr_cast(data));
-	return StringVector::FinalizeShrinkableBuffer(allocator, data, TimeToStringCast::MAX_LENGTH, length);
+	return StringVector::WriteToHeap(heap.GetAllocator(), TimeToStringCast::MAX_LENGTH,
+	                                 [&](char *data) { return WriteTime(input, data); });
 }
 
 idx_t TimeToStringCast::Write(dtime_t time, char *data) {
@@ -218,11 +224,9 @@ static idx_t WriteTimestamp(const T &input, char *data) {
 	Time::Convert(time_entry, time[0], time[1], time[2], time[3]);
 
 	// format for timestamp is DATE TIME (separated by space)
-	idx_t year_length;
-	bool add_bc;
 	char micro_buffer[6] = {};
 	char nano_buffer[6] = {};
-	idx_t date_length = DateToStringCast::Length(date, year_length, add_bc);
+	const idx_t date_length = DateToStringCast::WriteFields(date[0], date[1], date[2], data);
 	idx_t time_length = TimeToStringCast::Length(time, micro_buffer);
 	idx_t nano_length = 0;
 	if (picos) {
@@ -238,7 +242,6 @@ static idx_t WriteTimestamp(const T &input, char *data) {
 	const idx_t length = date_length + 1 + time_length + nano_length + tz_length;
 	D_ASSERT(length <= TimestampToStringCast::MAX_LENGTH);
 
-	DateToStringCast::Format(data, date, year_length, add_bc);
 	data += date_length;
 	*data++ = ' ';
 	TimeToStringCast::Format(data, time_length, time, micro_buffer);
@@ -283,65 +286,15 @@ duckdb::string_t StringCast::Operation(duckdb::string_t input, StringHeap &heap)
 	return heap.AddBlob(input);
 }
 
+idx_t TimeTzToStringCast::Write(dtime_tz_t value, char *data) {
+	const auto length = TimeToStringCast::Write(value.time(), data);
+	return length + Time::WriteUTCOffset(value.offset(), true, data + length);
+}
+
 template <>
 string_t StringCast::Operation(dtime_tz_t input, StringHeap &heap) {
-	int32_t time[4];
-	Time::Convert(input.time(), time[0], time[1], time[2], time[3]);
-
-	char micro_buffer[10] = {};
-	const auto time_length = TimeToStringCast::Length(time, micro_buffer);
-	idx_t length = time_length;
-
-	const auto offset = input.offset();
-	const bool negative = (offset < 0);
-	++length;
-
-	auto ss = std::abs(offset);
-	const auto hh = ss / Interval::SECS_PER_HOUR;
-
-	const auto hh_length = UnsafeNumericCast<idx_t>((hh < 100) ? 2 : NumericHelper::UnsignedLength(uint32_t(hh)));
-	length += hh_length;
-
-	ss %= Interval::SECS_PER_HOUR;
-	const auto mm = ss / Interval::SECS_PER_MINUTE;
-	ss %= Interval::SECS_PER_MINUTE;
-	if (mm || ss) {
-		length += 3;
-	}
-
-	if (ss) {
-		length += 3;
-	}
-
-	string_t result = heap.EmptyString(length);
-	auto data = result.GetDataWriteable();
-
-	idx_t pos = 0;
-	TimeToStringCast::Format(data + pos, time_length, time, micro_buffer);
-	pos += time_length;
-
-	data[pos++] = negative ? '-' : '+';
-	if (hh < 100) {
-		TimeToStringCast::FormatTwoDigits(data + pos, hh);
-	} else {
-		NumericHelper::FormatUnsigned(hh, data + pos + hh_length);
-	}
-	pos += hh_length;
-
-	if (mm || ss) {
-		data[pos++] = ':';
-		TimeToStringCast::FormatTwoDigits(data + pos, mm);
-		pos += 2;
-	}
-
-	if (ss) {
-		data[pos++] = ':';
-		TimeToStringCast::FormatTwoDigits(data + pos, ss);
-		pos += 2;
-	}
-
-	result.Finalize();
-	return result;
+	return StringVector::WriteToHeap(heap.GetAllocator(), TimeTzToStringCast::MAX_LENGTH,
+	                                 [&](char *data) { return TimeTzToStringCast::Write(input, data); });
 }
 
 template <>
