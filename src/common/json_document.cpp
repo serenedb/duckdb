@@ -836,7 +836,8 @@ static const char *JSONErrorMessage(simdjson::error_code error) {
 }
 
 static optional_idx ParseInto(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len, idx_t readable,
-                              bool append, JSONParseError &error, optional_ptr<idx_t> consumed = nullptr);
+                              bool append, bool borrowed, JSONParseError &error,
+                              optional_ptr<idx_t> consumed = nullptr);
 
 JSONTreeParser::JSONTreeParser(JSONReadFlags flags_p, Allocator &allocator)
     : flags(flags_p), state(make_uniq<JSONTreeParserState>(allocator)) {
@@ -870,21 +871,31 @@ const JSONNode *JSONTreeParser::Node(idx_t index) const {
 
 const JSONNode *JSONTreeParser::Parse(const char *data, idx_t len, JSONParseError &error) {
 	state->nodes.clear();
-	auto root = ParseInto(*state, flags, data, len, len, false, error);
+	auto root = ParseInto(*state, flags, data, len, len, false, false, error);
+	return root.IsValid() ? state->nodes.data() + root.GetIndex() : nullptr;
+}
+
+const JSONNode *JSONTreeParser::ParseBorrowed(const char *data, idx_t len, JSONParseError &error) {
+	state->nodes.clear();
+	auto root = ParseInto(*state, flags, data, len, len, false, true, error);
 	return root.IsValid() ? state->nodes.data() + root.GetIndex() : nullptr;
 }
 
 optional_idx JSONTreeParser::ParseAppend(const char *data, idx_t len, JSONParseError &error) {
-	return ParseInto(*state, flags, data, len, len, true, error);
+	return ParseInto(*state, flags, data, len, len, true, false, error);
+}
+
+optional_idx JSONTreeParser::ParseAppendBorrowed(const char *data, idx_t len, JSONParseError &error) {
+	return ParseInto(*state, flags, data, len, len, true, true, error);
 }
 
 optional_idx JSONTreeParser::ParseAppend(const char *data, idx_t len, idx_t readable, JSONParseError &error) {
-	return ParseInto(*state, flags, data, len, readable, true, error);
+	return ParseInto(*state, flags, data, len, readable, true, false, error);
 }
 
 const JSONNode *JSONTreeParser::ParsePrefix(const char *data, idx_t len, idx_t &consumed, JSONParseError &error) {
 	state->nodes.clear();
-	auto root = ParseInto(*state, flags, data, len, len, false, error, &consumed);
+	auto root = ParseInto(*state, flags, data, len, len, false, false, error, &consumed);
 	return root.IsValid() ? state->nodes.data() + root.GetIndex() : nullptr;
 }
 
