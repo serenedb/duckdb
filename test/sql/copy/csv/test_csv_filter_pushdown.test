@@ -65,7 +65,7 @@ SELECT id, num FROM read_csv('{TEMP_DIR}/pushdown_errors.csv', columns = {'id': 
 statement error
 SELECT id, num FROM read_csv('{TEMP_DIR}/pushdown_errors.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR', 'num': 'INTEGER'}, header = true, auto_detect = false) WHERE id = 2
 ----
-Could not convert string "x" to 'INTEGER'
+Could not convert string 'x' to INTEGER
 
 query II
 SELECT id, num FROM read_csv('{TEMP_DIR}/pushdown_errors.csv', columns = {'id': 'INTEGER', 'name': 'VARCHAR', 'num': 'INTEGER'}, header = true, auto_detect = false, store_rejects = true) WHERE id = 3

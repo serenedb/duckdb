@@ -1429,9 +1429,7 @@ idx_t CsvScan::Filter(idx_t count, DataChunk &output) {
 	}
 	filter_selection.Initialize(filter_candidates);
 	approved = pushed_filters.Apply(filter_selection, output, count, approved);
-	for (idx_t row = 0; row < count; row++) {
-		selected[row] = false;
-	}
+	std::fill(selected.begin(), selected.begin() + NumericCast<int64_t>(count), false);
 	for (idx_t i = 0; i < approved; i++) {
 		selected[filter_selection.get_index(i)] = true;
 	}
