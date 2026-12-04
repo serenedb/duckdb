@@ -41,20 +41,19 @@ TEST_CASE("A missing or mismatched JSON value reads as empty", "[api]") {
 	REQUIRE(visits == 0);
 }
 
-TEST_CASE("A JSON writer copies every kind of value of a parsed document", "[api]") {
+TEST_CASE("A JSON builder copies every kind of value of a parsed document", "[api]") {
 	const string text = R"({"t":true,"f":false,"u":1,"s":-2,"d":0.5,"str":"x","nil":null,)"
 	                    R"("raw":18446744073709551616,"a":[1,{"k":[]}],"o":{}})";
 	auto doc = JSONDocument::Parse(text.data(), text.size(), JSONReadFlags::BIGNUM_AS_RAW);
 
-	JSONWriter writer;
-	auto root = writer.CreateObject();
-	root.Add("copy", writer.CreateCopy(doc->GetRoot()));
-	root.Add("missing", writer.CreateCopy(JSONValue()));
-	writer.SetRoot(root);
+	ArenaAllocator arena(Allocator::DefaultAllocator());
+	JSONBuilder builder(arena);
+	auto root = builder.Object();
+	JSONBuilder::Add(*root, builder.Key(string("copy")), builder.Copy(*doc->GetRoot().GetNode()));
+	JSONBuilder::Add(*root, "missing", builder.Null());
+	JSONStringWriter writer;
+	writer.Value(*root);
 	REQUIRE(writer.ToString() == R"({"copy":)" + text + R"(,"missing":null})");
-
-	JSONWriter rootless;
-	REQUIRE_THROWS_AS(rootless.ToString(), SerializationException);
 }
 
 TEST_CASE("A JSON string writer refuses NaN, infinity and invalid UTF-8 unless its flags allow them", "[api]") {
