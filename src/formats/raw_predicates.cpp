@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/scalar/like_matcher.hpp"
 #include "re2/literal_finder.h"
 
 #include <algorithm>
@@ -29,41 +30,6 @@ const string *StringConstant(const Expression &expr) {
 		return nullptr;
 	}
 	return &StringValue::Get(value);
-}
-
-bool RawLike(const RawPredicate &predicate, std::string_view field) {
-	auto &segments = predicate.values;
-	idx_t first = 0;
-	idx_t last = segments.size();
-	idx_t begin = 0;
-	idx_t end = field.size();
-	if (predicate.anchored_start && last > 0) {
-		if (!field.starts_with(segments[0])) {
-			return false;
-		}
-		begin = segments[0].size();
-		first = 1;
-	}
-	if (predicate.anchored_end) {
-		if (first == last) {
-			return begin == end;
-		}
-		auto &segment = segments[last - 1];
-		if (end - begin < segment.size() || !field.ends_with(segment)) {
-			return false;
-		}
-		end -= segment.size();
-		last--;
-	}
-	const auto window = field.substr(0, end);
-	for (idx_t i = first; i < last; i++) {
-		const auto position = window.find(segments[i], begin);
-		if (position == std::string_view::npos) {
-			return false;
-		}
-		begin = position + segments[i].size();
-	}
-	return true;
 }
 
 bool RawCompare(ExpressionType type, std::string_view field, const string &constant) {
@@ -111,25 +77,25 @@ bool CollectRawPattern(const Expression &expr, bool negated, vector<RawPredicate
 	} else if (name == "contains") {
 		predicate.values.push_back(*pattern);
 	} else if (name == "~~" || name == "!~~") {
-		if (pattern->find_first_of("_\\") != string::npos) {
+		shared_ptr<const LikeMatcher> like = LikeMatcher::CreateLiteralMatcher(*pattern, true, '\\');
+		if (!like) {
 			return false;
 		}
 		if (name == "!~~") {
 			predicate.kind = negated ? RawPredicateKind::LIKE : RawPredicateKind::NOT_LIKE;
 		}
-		predicate.anchored_start = pattern->empty() || pattern->front() != '%';
-		predicate.anchored_end = pattern->empty() || pattern->back() != '%';
-		idx_t begin = 0;
-		while (begin <= pattern->size()) {
-			auto end = std::min(pattern->find('%', begin), pattern->size());
-			if (end > begin) {
-				predicate.values.push_back(pattern->substr(begin, end - begin));
-			}
-			begin = end + 1;
+		predicate.anchored_start = like->AnchoredStart();
+		predicate.anchored_end = like->AnchoredEnd();
+		for (auto &segment : like->Segments()) {
+			predicate.values.push_back(segment.pattern);
 		}
+		predicate.like = std::move(like);
+		out.push_back(std::move(predicate));
+		return true;
 	} else {
 		return false;
 	}
+	predicate.like = LikeMatcher::CreateSegments(predicate.values, predicate.anchored_start, predicate.anchored_end);
 	out.push_back(std::move(predicate));
 	return true;
 }
@@ -210,7 +176,7 @@ bool RawPasses(const vector<RawPredicate> &predicates, const char *value, idx_t 
 			break;
 		case RawPredicateKind::LIKE:
 		case RawPredicateKind::NOT_LIKE:
-			if (RawLike(predicate, field) != (predicate.kind == RawPredicateKind::LIKE)) {
+			if (predicate.like->Match(const_data_ptr_cast(value), size) != (predicate.kind == RawPredicateKind::LIKE)) {
 				return false;
 			}
 			break;

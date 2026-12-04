@@ -18,6 +18,7 @@ class LiteralFinder;
 namespace duckdb {
 
 class Expression;
+struct LikeMatcher;
 
 enum class RawPredicateKind : uint8_t { COMPARE, IS_NULL, IS_NOT_NULL, LIKE, NOT_LIKE };
 
@@ -27,6 +28,7 @@ struct RawPredicate {
 	vector<string> values;
 	bool anchored_start = false;
 	bool anchored_end = false;
+	shared_ptr<const LikeMatcher> like;
 };
 
 bool CollectRawPattern(const Expression &expr, bool negated, vector<RawPredicate> &out);
