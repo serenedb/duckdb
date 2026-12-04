@@ -632,7 +632,7 @@ bool JsonDirectDecoder::Text(ondemand::value &value, JsonShape shape, bool raw_n
 			return false;
 		}
 		const auto text = writer.View();
-		result = StringVector::AddString(target, text.data(), text.size());
+		result = StringVector::AddStringOrBlob(target, text.data(), text.size());
 		return true;
 	}
 	default:
@@ -657,7 +657,7 @@ bool JsonDirectDecoder::Text(ondemand::value &value, JsonShape shape, bool raw_n
 		result = StringCast::Operation<double>(scalar.real, heap);
 		return true;
 	case JsonScalar::Kind::TEXT:
-		result = StringVector::AddString(target, scalar.text);
+		result = StringVector::AddStringOrBlob(target, scalar.text.data(), scalar.text.size());
 		return true;
 	default:
 		return false;
@@ -832,9 +832,10 @@ bool JsonDirectDecoder::Map(idx_t id, ondemand::value &value, idx_t row) {
 			if (!PlainString(key) && field.unescaped_key().get(key)) {
 				return false;
 			}
-			state.keys[state.list_size] = key.size() <= string_t::INLINE_LENGTH
-			                                  ? string_t(key.data(), UnsafeNumericCast<uint32_t>(key.size()))
-			                                  : StringVector::AddString(MapVector::GetKeys(*state.target), key);
+			state.keys[state.list_size] =
+			    key.size() <= string_t::INLINE_LENGTH
+			        ? string_t(key.data(), UnsafeNumericCast<uint32_t>(key.size()))
+			        : StringVector::AddStringOrBlob(MapVector::GetKeys(*state.target), key.data(), key.size());
 		} else {
 			const auto token = TrimJSONToken(field.key_raw_json_token());
 			const bool going = keep_going;

@@ -388,7 +388,7 @@ private:
 		if (value.get_string().get(text)) {
 			return false;
 		}
-		result = StringVector::AddString(target, text);
+		result = StringVector::AddStringOrBlob(target, text.data(), text.size());
 		return true;
 	}
 	bool Skip(simdjson::ondemand::value &value, ValidityMask &validity, idx_t row);
