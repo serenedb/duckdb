@@ -11,6 +11,7 @@
 #include "duckdb/common/serializer/async_file_writer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "test_helpers.hpp"
@@ -819,8 +820,8 @@ private:
 
 class AsyncThreadBlocker {
 public:
-	AsyncThreadBlocker(ClientContext &context, idx_t task_count_p)
-	    : task_count(task_count_p), executor(context, TaskSchedulerType::ASYNC) {
+	AsyncThreadBlocker(ClientContext &context, idx_t task_count_p, TaskSchedulerType type = TaskSchedulerType::ASYNC)
+	    : task_count(task_count_p), executor(context, type) {
 		for (idx_t task_idx = 0; task_idx < task_count; task_idx++) {
 			executor.ScheduleTask(make_uniq<BlockingAsyncTask>(executor, state));
 		}
@@ -1162,10 +1163,11 @@ TEST_CASE("ManagedAsyncWriteQueue reports accounted request adoption ownership",
 }
 
 static void TestQueuedDrainTaskCoversNewTinyTail(bool local_file, const string &path_name) {
-	DuckDB db(nullptr);
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	DuckDB db(nullptr, &config);
 	auto con = CreateConnectionWithAsyncThreads(db, 2);
-	auto &scheduler = TaskScheduler::GetScheduler(*con->context);
-	AsyncThreadBlocker async_thread_blocker(*con->context, NumericCast<idx_t>(scheduler.NumberOfAsyncThreads()));
+	AsyncThreadBlocker async_thread_blocker(*con->context, 1, TaskSchedulerType::REGULAR);
 	REQUIRE(async_thread_blocker.WaitForStarted());
 
 	BlockingWriteFileSystem fs(FileWriteMode::POSITIONAL, local_file);

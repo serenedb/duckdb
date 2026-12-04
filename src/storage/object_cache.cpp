@@ -2,6 +2,7 @@
 
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 
 namespace duckdb {
@@ -29,6 +30,7 @@ ObjectCache::GetOrCreateObject(std::string_view key, const std::function<shared_
 			creation = slot;
 		}
 		if (!is_creator) {
+			const TaskScheduler::BlockingScope blocking;
 			const lock_guard<mutex> guard(creation->lock);
 			creation->lock.Await(absl::Condition(&creation->finished));
 			// look up again: the creator may have failed, or the entry may already be gone

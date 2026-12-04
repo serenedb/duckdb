@@ -3664,7 +3664,7 @@ TEST_CASE("Test AdbcConnectionGetObjects - snapshot at call time", "[adbc]") {
 	// Catalog changes on another connection between the call and reading the stream must not leak in
 	ADBCTestDatabase db("test_metadata_snapshot");
 	// One thread keeps the query from running before the stream is read, so a lazy snapshot would see the later DDL
-	REQUIRE(!db.Query("SET threads=1")->HasError());
+	REQUIRE(!db.Query("SET GLOBAL threads=1")->HasError());
 	db.Query("CREATE TABLE before_snapshot (i INTEGER)");
 
 	AdbcError adbc_error = {};

@@ -7,18 +7,22 @@ namespace duckdb {
 
 class UnionByReaderTask : public BaseExecutorTask {
 public:
-	UnionByReaderTask(TaskExecutor &executor, ClientContext &context, const OpenFileInfo &file, idx_t file_idx,
-	                  vector<shared_ptr<BaseUnionData>> &readers, BaseFileReaderOptions &options,
-	                  MultiFileOptions &file_options, MultiFileReader &multi_file_reader,
-	                  MultiFileReaderInterface &interface, bool ignore_errors)
-	    : BaseExecutorTask(executor), context(context), file(file), file_idx(file_idx), readers(readers),
+	UnionByReaderTask(TaskExecutor &executor, ClientContext &context, const vector<OpenFileInfo> &files,
+	                  atomic<idx_t> &next_file, vector<shared_ptr<BaseUnionData>> &readers,
+	                  BaseFileReaderOptions &options, MultiFileOptions &file_options,
+	                  MultiFileReader &multi_file_reader, MultiFileReaderInterface &interface, bool ignore_errors)
+	    : BaseExecutorTask(executor), context(context), files(files), next_file(next_file), readers(readers),
 	      options(options), file_options(file_options), multi_file_reader(multi_file_reader), interface(interface),
 	      ignore_errors(ignore_errors) {
 	}
 
-	void ExecuteTask() override {
+	TaskExecutionResult ExecuteTaskStep() override {
+		const auto file_idx = next_file++;
+		if (file_idx >= files.size()) {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
 		try {
-			auto reader = multi_file_reader.CreateReader(context, file, options, file_options, interface);
+			auto reader = multi_file_reader.CreateReader(context, files[file_idx], options, file_options, interface);
 			if (reader) {
 				readers[file_idx] = reader->GetUnionData(file_idx);
 			}
@@ -28,6 +32,7 @@ public:
 				throw;
 			}
 		}
+		return next_file < files.size() ? TaskExecutionResult::TASK_NOT_FINISHED : TaskExecutionResult::TASK_FINISHED;
 	}
 
 	string TaskType() const override {
@@ -36,8 +41,8 @@ public:
 
 private:
 	ClientContext &context;
-	const OpenFileInfo &file;
-	idx_t file_idx;
+	const vector<OpenFileInfo> &files;
+	atomic<idx_t> &next_file;
 	vector<shared_ptr<BaseUnionData>> &readers;
 	BaseFileReaderOptions &options;
 	MultiFileOptions &file_options;
@@ -53,10 +58,15 @@ UnionByName::ReadUnionData(ClientContext &context, const vector<OpenFileInfo> &f
 	vector<shared_ptr<BaseUnionData>> union_readers;
 	union_readers.resize(files.size());
 
+	atomic<idx_t> next_file {0};
+	const auto async_threads =
+	    scheduler_type == TaskSchedulerType::ASYNC ? TaskScheduler::QueryAsyncThreads(context) : idx_t(0);
+	const auto num_tasks =
+	    MinValue<idx_t>(files.size(), async_threads ? async_threads : TaskScheduler::QueryThreads(context));
 	TaskExecutor executor(context, scheduler_type);
 	// schedule tasks for all files
-	for (idx_t file_idx = 0; file_idx < files.size(); ++file_idx) {
-		auto task = make_uniq<UnionByReaderTask>(executor, context, files[file_idx], file_idx, union_readers, options,
+	for (idx_t task_idx = 0; task_idx < num_tasks; task_idx++) {
+		auto task = make_uniq<UnionByReaderTask>(executor, context, files, next_file, union_readers, options,
 		                                         file_options, multi_file_reader, interface, ignore_errors);
 		executor.ScheduleTask(std::move(task));
 	}

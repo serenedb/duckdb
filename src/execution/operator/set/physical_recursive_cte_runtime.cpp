@@ -22,6 +22,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/time_point.hpp"
 
 namespace duckdb {
 
@@ -107,8 +108,7 @@ static RecursiveCTEParallelism GetRecursiveParallelism(const RecursiveCTEState &
 	D_ASSERT(row_limit > 1);
 	D_ASSERT(schedule_plan.execute_pipeline_count > 0);
 	auto &op = state.GetOperator();
-	const auto configured_threads =
-	    TaskScheduler::GetScheduler(op.recursive_meta_pipeline->GetExecutor().context).NumberOfThreads();
+	const auto configured_threads = TaskScheduler::QueryThreads(op.recursive_meta_pipeline->GetExecutor().context);
 	const auto worker_count = MinValue(MinValue(row_limit, work_units), configured_threads);
 	if (worker_count <= 1) {
 		return RecursiveCTEParallelism(1);
@@ -242,16 +242,11 @@ public:
 
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
 		pipeline_executor.SetTaskForInterrupts(shared_from_this());
-		const auto execute_start =
-		    COLLECT_METRICS ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-		const auto result = mode == TaskExecutionMode::PROCESS_PARTIAL ? pipeline_executor.Execute(PARTIAL_CHUNK_COUNT)
-		                                                               : pipeline_executor.Execute();
+		const auto execute_start = COLLECT_METRICS ? TimePoint::Tick() : TimePoint();
+		const auto result = pipeline_executor.Execute(mode);
 		if constexpr (COLLECT_METRICS) {
-			const auto execute_end = std::chrono::steady_clock::now();
-			this->state.GetEpochMetrics().RecordPipelineExecution(
-			    this->metric_type,
-			    NumericCast<idx_t>(
-			        std::chrono::duration_cast<std::chrono::nanoseconds>(execute_end - execute_start).count()));
+			this->state.GetEpochMetrics().RecordPipelineExecution(this->metric_type,
+			                                                      NumericCast<idx_t>(execute_start.ElapsedNanos()));
 		}
 		switch (result) {
 		case PipelineExecuteResult::NOT_FINISHED:
@@ -268,10 +263,6 @@ public:
 		event->FinishTask();
 		return TaskExecutionResult::TASK_FINISHED;
 	}
-
-private:
-	// Keep partial execution reasonably coarse so blocked pipelines make progress without creating tiny tasks.
-	static constexpr const idx_t PARTIAL_CHUNK_COUNT = 50;
 };
 
 //! Recursive execute event.
@@ -727,8 +718,7 @@ static void ScheduleRecursivePlan(const RecursiveCTEPipelineSchedulePlan &plan, 
 	}
 
 	const auto configured_threads =
-	    TaskScheduler::GetScheduler(state.GetOperator().recursive_meta_pipeline->GetExecutor().context)
-	        .NumberOfThreads();
+	    TaskScheduler::QueryThreads(state.GetOperator().recursive_meta_pipeline->GetExecutor().context);
 	events.reserve(plan.stages.size());
 	for (auto &stage : plan.stages) {
 		auto pipeline = stage.pipeline.get().shared_from_this();
@@ -800,9 +790,8 @@ static bool DriveRecursiveInlinePlan(RecursiveCTEState &state, Executor &executo
 				pipeline.InitializeOperatorState();
 				pipeline.ResetSourceForReschedule();
 				// Invariant builds have independent source work even when the recursive frontier is tiny.
-				const auto worker_limit = stage.is_invariant_build
-				                              ? TaskScheduler::GetScheduler(executor.context).NumberOfThreads()
-				                              : idx_t(1);
+				const auto worker_limit =
+				    stage.is_invariant_build ? TaskScheduler::QueryThreads(executor.context) : idx_t(1);
 				const auto max_threads = GetRecursivePipelineMaxThreads(pipeline, worker_limit);
 				if (max_threads > 1) {
 					auto event = make_shared_ptr<RecursiveCTEPipelineEvent>(pipeline.shared_from_this(), state,
@@ -830,15 +819,11 @@ static bool DriveRecursiveInlinePlan(RecursiveCTEState &state, Executor &executo
 			}
 			if (progress.step == RecursiveCTEStageStep::PIPELINE_RUNNING) {
 				auto &executors = scheduler.GetExecutors(pipeline);
-				const auto execute_start =
-				    COLLECT_METRICS ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-				const auto result = executors[0]->Execute();
+				const auto execute_start = COLLECT_METRICS ? TimePoint::Tick() : TimePoint();
+				const auto result = executors[0]->Execute(TaskExecutionMode::PROCESS_ALL);
 				if constexpr (COLLECT_METRICS) {
-					const auto execute_end = std::chrono::steady_clock::now();
-					state.GetEpochMetrics().RecordPipelineExecution(
-					    stage.metric_type,
-					    NumericCast<idx_t>(
-					        std::chrono::duration_cast<std::chrono::nanoseconds>(execute_end - execute_start).count()));
+					state.GetEpochMetrics().RecordPipelineExecution(stage.metric_type,
+					                                                NumericCast<idx_t>(execute_start.ElapsedNanos()));
 				}
 				if (result == PipelineExecuteResult::INTERRUPTED) {
 					return false;
@@ -979,7 +964,7 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 		// Frontier and recurring-table contents are final for this iteration at this point, so a producer
 		// scanning them refines its bound to that scan's parallelism. Any other source, such as a
 		// materialized CTE that this iteration refills, stays at the epoch limit.
-		const auto configured_threads = TaskScheduler::GetScheduler(executor.context).NumberOfThreads();
+		const auto configured_threads = TaskScheduler::QueryThreads(executor.context);
 		reference_map_t<const PhysicalOperator, RecursiveSinkWorkerBound> sink_worker_bounds;
 		for (auto &entry : schedule_plan->pipelines) {
 			auto &pipeline = entry.pipeline.get();
@@ -1067,8 +1052,7 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 			gstate.Cast<RecursiveCTEUnionState>().PromoteDistinctState(context.client, partition_count);
 		}
 		progress.scheduler_input_rows = scheduler_input_rows;
-		progress.epoch_start =
-		    collect_metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+		progress.epoch_start = collect_metrics ? TimePoint::Tick() : TimePoint();
 		progress.inline_execution = allow_reuse && parallelism.IsInline();
 		progress.active = true;
 
@@ -1102,9 +1086,7 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 
 	// Epoch epilogue
 	if (collect_metrics) {
-		const auto epoch_end = std::chrono::steady_clock::now();
-		const auto elapsed_us = NumericCast<idx_t>(
-		    std::chrono::duration_cast<std::chrono::microseconds>(epoch_end - progress.epoch_start).count());
+		const auto elapsed_us = NumericCast<idx_t>(progress.epoch_start.ElapsedMicros());
 		gstate.GetMetrics().RecordEpoch(progress.max_worker_count, elapsed_us, progress.frontier_rows,
 		                                progress.frontier_chunks, progress.scheduler_input_rows);
 		const auto epoch_tasks = gstate.GetMetrics().TaskCount() - progress.epoch_task_start;

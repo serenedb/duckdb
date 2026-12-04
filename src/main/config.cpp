@@ -805,6 +805,10 @@ idx_t DBConfig::GetDefaultAsyncThreads() const {
 	return AsyncThreadsForThreads(GetDefaultThreads());
 }
 
+idx_t DBConfig::GetAsyncThreads(int64_t async_threads) const {
+	return async_threads < 0 ? GetDefaultAsyncThreads() : NumericCast<idx_t>(async_threads);
+}
+
 idx_t DBConfig::GetSystemAvailableMemory() {
 	// System memory detection
 	auto memory = FileSystem::GetAvailableMemory();

@@ -9,9 +9,8 @@
 namespace duckdb {
 
 ManagedAsyncMemoryGovernor::ManagedAsyncMemoryGovernor(Context &context_p) : context(context_p) {
-	auto &scheduler = context.GetTaskScheduler();
-	auto regular_threads = MaxValue<idx_t>(NumericCast<idx_t>(scheduler.NumberOfThreads()), 1);
-	auto async_threads = NumericCast<idx_t>(scheduler.NumberOfAsyncThreads());
+	auto regular_threads = MaxValue<idx_t>(TaskScheduler::QueryThreads(context), 1);
+	auto async_threads = TaskScheduler::QueryAsyncThreads(context);
 	auto max_memory = context.GetBufferManager().GetMaxMemory();
 	max_pending_bytes = MinValue(ManagedAsyncMemoryConfig::MAX_PENDING_BYTES_PER_THREAD * regular_threads,
 	                             max_memory / ManagedAsyncMemoryConfig::MAX_PENDING_MEMORY_LIMIT_DIVISOR);

@@ -6,11 +6,13 @@
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
 #ifndef DUCKDB_NO_THREADS
 void ThreadUtil::SleepMs(idx_t sleep_ms, optional_ptr<Context> context) {
+	const TaskScheduler::BlockingScope blocking;
 	auto start_time = TimePoint::Tick();
 	static constexpr idx_t DEFAULT_SLEEP_INTERVAL_MS = 100;
 
@@ -28,6 +30,7 @@ void ThreadUtil::SleepMs(idx_t sleep_ms, optional_ptr<Context> context) {
 }
 
 void ThreadUtil::SleepMicroSeconds(idx_t micros) {
+	const TaskScheduler::BlockingScope blocking;
 	std::this_thread::sleep_for(microseconds(micros));
 }
 
