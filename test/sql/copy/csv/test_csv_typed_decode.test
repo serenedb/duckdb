@@ -116,23 +116,23 @@ FROM read_csv('{TEMP_DIR}/typed_errors.csv', header = false, auto_detect = false
 query IIII
 SELECT line, column_idx, column_name, error_message FROM reject_errors ORDER BY line;
 ----
-1	2	t	Error when converting column "t". Could not convert string "300" to 'TINYINT'
-2	3	s	Error when converting column "s". Could not convert string "40000" to 'SMALLINT'
-3	4	n	Error when converting column "n". Could not convert string "3000000000" to 'INTEGER'
-4	5	b	Error when converting column "b". Could not convert string "1x" to 'BIGINT'
-5	6	h	Error when converting column "h". Could not convert string "9999999999999999999999999999999999999999" to 'HUGEINT'
-6	7	ut	Error when converting column "ut". Could not convert string "-1" to 'UTINYINT'
-7	8	us	Error when converting column "us". Could not convert string "70000" to 'USMALLINT'
-8	9	ui	Error when converting column "ui". Could not convert string "5000000000" to 'UINTEGER'
-9	10	ub	Error when converting column "ub". Could not convert string "-5" to 'UBIGINT'
-10	11	uh	Error when converting column "uh". Could not convert string "x1" to 'UHUGEINT'
-11	12	d1	Error when converting column "d1". Could not convert string "1000.0" to 'DECIMAL'
-12	13	d2	Error when converting column "d2". Could not convert string "12345678.00" to 'DECIMAL'
-13	14	d3	Error when converting column "d3". Could not convert string "1.0.0" to 'DECIMAL'
-14	15	d4	Error when converting column "d4". Could not convert string "abc" to 'DECIMAL'
-15	16	fd	Error when converting column "fd". Could not convert string "1..5" to 'DOUBLE'
-16	17	ff	Error when converting column "ff". Could not convert string "f" to 'FLOAT'
-17	18	dt	Error when converting column "dt". Could not convert string "2020-02-30" to 'DATE'
-18	19	tm	Error when converting column "tm". Could not convert string "25:00:01" to 'TIME'
-19	20	ts	Error when converting column "ts". Could not convert string "2020-01-01 24:61:00" to 'TIMESTAMP'
-20	21	bo	Error when converting column "bo". Could not convert string "maybe" to 'BOOLEAN'
+1	2	t	Error when converting column "t". Could not convert string '300' to TINYINT
+2	3	s	Error when converting column "s". Could not convert string '40000' to SMALLINT
+3	4	n	Error when converting column "n". Could not convert string '3000000000' to INTEGER
+4	5	b	Error when converting column "b". Could not convert string '1x' to BIGINT
+5	6	h	Error when converting column "h". Could not convert string '9999999999999999999999999999999999999999' to HUGEINT
+6	7	ut	Error when converting column "ut". Could not convert string '-1' to UTINYINT
+7	8	us	Error when converting column "us". Could not convert string '70000' to USMALLINT
+8	9	ui	Error when converting column "ui". Could not convert string '5000000000' to UINTEGER
+9	10	ub	Error when converting column "ub". Could not convert string '-5' to UBIGINT
+10	11	uh	Error when converting column "uh". Could not convert string 'x1' to UHUGEINT
+11	12	d1	Error when converting column "d1". Could not convert string '1000.0' to DECIMAL
+12	13	d2	Error when converting column "d2". Could not convert string '12345678.00' to DECIMAL
+13	14	d3	Error when converting column "d3". Could not convert string '1.0.0' to DECIMAL
+14	15	d4	Error when converting column "d4". Could not convert string 'abc' to DECIMAL
+15	16	fd	Error when converting column "fd". Could not convert string '1..5' to DOUBLE
+16	17	ff	Error when converting column "ff". Could not convert string 'f' to FLOAT
+17	18	dt	Error when converting column "dt". Could not convert string '2020-02-30' to DATE
+18	19	tm	Error when converting column "tm". Could not convert string '25:00:01' to TIME
+19	20	ts	Error when converting column "ts". Could not convert string '2020-01-01 24:61:00' to TIMESTAMP
+20	21	bo	Error when converting column "bo". Could not convert string 'maybe' to BOOLEAN
