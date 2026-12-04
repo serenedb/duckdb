@@ -100,10 +100,8 @@ shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, 
 	idx_t size = 0;
 	while (size < capacity || compressed) {
 		if (size == capacity) {
-			auto grown = allocator.Allocate(capacity * 2 + RowWindow::PADDING);
-			memcpy(grown.get(), owned.get(), size);
-			owned = std::move(grown);
 			capacity *= 2;
+			owned.Reallocate(capacity + RowWindow::PADDING);
 		}
 		const auto read = NumericCast<idx_t>(handle.Read(context, owned.get() + size, capacity - size));
 		if (read == 0) {
