@@ -1715,7 +1715,7 @@ struct JSONPathInput {
 };
 
 static simdjson::error_code OpenJSONPaths(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len,
-                                          ondemand::document &document, JSONPathInput &opened) {
+                                          bool validate, ondemand::document &document, JSONPathInput &opened) {
 	const char *source = data;
 	if (HasFlag(flags, JSONReadFlags::ALLOW_INVALID_UNICODE) && !simdutf::validate_utf8(data, len)) {
 		st.cleaned.clear();
@@ -1725,7 +1725,15 @@ static simdjson::error_code OpenJSONPaths(JSONTreeParserState &st, JSONReadFlags
 	}
 	const char *input = ReadableJSONInput(st, LenientJSONInput(st, flags, source, len), len);
 	opened = {input, input == source ? nullptr : source, len};
-	return IterateJSON(st, input, len, document);
+	if (auto error = IterateJSON(st, input, len, document)) {
+		return error;
+	}
+	if (validate) {
+		const auto error = document.validate();
+		st.buffers.ThrowIfFailed(error);
+		return error;
+	}
+	return simdjson::SUCCESS;
 }
 
 template <class V>
@@ -1779,7 +1787,7 @@ template const JSONNode *JSONTreeParser::ParseValue<ondemand::value>(ondemand::v
 
 template <class WALK>
 static bool WalkJSONPathsOrFail(JSONTreeParser &parser, JSONTreeParserState &st, JSONReadFlags flags, const char *data,
-                                idx_t len, JSONParseError &error, WALK &&walk) {
+                                idx_t len, bool validate, JSONParseError &error, WALK &&walk) {
 	if (HasJSONByteOrderMark(data, len)) {
 		parser.Parse(data, len, error);
 		return false;
@@ -1789,7 +1797,7 @@ static bool WalkJSONPathsOrFail(JSONTreeParser &parser, JSONTreeParserState &st,
 		st.frames.clear();
 		ondemand::document document;
 		JSONPathInput opened;
-		auto code = OpenJSONPaths(st, flags, data, len, document, opened);
+		auto code = OpenJSONPaths(st, flags, data, len, attempt == 0 && validate, document, opened);
 		if (!code) {
 			code = walk(document, opened);
 			st.buffers.ThrowIfFailed(code);
@@ -1878,6 +1886,8 @@ const char *JSONTypeName(JSONValueType type) {
 	}
 }
 
+static constexpr bool JSON_STRICT_UPFRONT = true;
+
 struct JSONPathContext {
 	void Set(const JSONPathTrieNode &node, idx_t offset, idx_t size) {
 		for (const auto path : node.paths) {
@@ -1920,7 +1930,8 @@ struct JSONPathContext {
 		return Node(value, consumed, node);
 	}
 	template <class VALUE>
-	simdjson::error_code WriteText(VALUE &value, ondemand::json_type type, bool past, bool &consumed) {
+	[[gnu::always_inline]] simdjson::error_code WriteText(VALUE &value, ondemand::json_type type, bool past,
+	                                                      bool &consumed) {
 		if constexpr (std::is_same<VALUE, ondemand::value>::value) {
 			if (type == ondemand::json_type::string) {
 				std::string_view content;
@@ -1934,8 +1945,16 @@ struct JSONPathContext {
 					writer.Raw(token);
 					return simdjson::SUCCESS;
 				}
-			} else if (visit && !writer.Pretty() &&
-			           (type == ondemand::json_type::object || type == ondemand::json_type::array)) {
+			}
+		}
+		return WriteValue(value, type, past, consumed);
+	}
+	template <class VALUE>
+	[[gnu::noinline]] simdjson::error_code WriteValue(VALUE &value, ondemand::json_type type, bool past,
+	                                                  bool &consumed) {
+		if constexpr (std::is_same<VALUE, ondemand::value>::value) {
+			if (visit && !writer.Pretty() &&
+			    (type == ondemand::json_type::object || type == ondemand::json_type::array)) {
 				const char *open = value.raw_json_token().data();
 				JSONCompactVisitor compact(open, input, len, writer.Flags());
 				if (!Visit(value, compact, past)) {
@@ -1987,11 +2006,13 @@ static simdjson::error_code JSONNullValue(VALUE &value, bool &is_null) {
 	return error == simdjson::INCORRECT_TYPE ? simdjson::SUCCESS : error;
 }
 
-template <JSONPathOutput OUTPUT, bool VALIDATE>
+enum class JSONPathCheck : uint8_t { VALUE, NONE, ALL };
+
+template <JSONPathOutput OUTPUT, JSONPathCheck CHECK>
 struct JSONPathCapture;
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::JSON, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::JSON, CHECK> {
 	template <class VALUE>
 	simdjson::error_code Read(VALUE &value, ondemand::json_type type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
@@ -2006,8 +2027,8 @@ struct JSONPathCapture<JSONPathOutput::JSON, VALIDATE> {
 	JSONPathContext &ctx;
 };
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::TEXT, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::TEXT, CHECK> {
 	template <class VALUE>
 	simdjson::error_code Read(VALUE &value, ondemand::json_type type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
@@ -2042,12 +2063,15 @@ struct JSONPathCapture<JSONPathOutput::TEXT, VALIDATE> {
 	JSONPathContext &ctx;
 };
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::SCALAR, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::SCALAR, CHECK> {
 	template <class VALUE>
 	simdjson::error_code Read(VALUE &value, ondemand::json_type type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
 		if (type == ondemand::json_type::object || type == ondemand::json_type::array) {
+			if constexpr (CHECK == JSONPathCheck::NONE) {
+				return simdjson::SUCCESS;
+			}
 			return ctx.Check(value, past, consumed);
 		}
 		if (type == ondemand::json_type::null) {
@@ -2070,13 +2094,15 @@ struct JSONPathCapture<JSONPathOutput::SCALAR, VALIDATE> {
 	JSONPathContext &ctx;
 };
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::EXISTS, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::EXISTS, CHECK> {
 	template <class VALUE>
 	simdjson::error_code Read(VALUE &value, ondemand::json_type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
-		if (auto error = ctx.Check(value, past, consumed)) {
-			return error;
+		if constexpr (CHECK != JSONPathCheck::NONE) {
+			if (auto error = ctx.Check(value, past, consumed)) {
+				return error;
+			}
 		}
 		ctx.Set(node, 0, 0);
 		return simdjson::SUCCESS;
@@ -2085,8 +2111,8 @@ struct JSONPathCapture<JSONPathOutput::EXISTS, VALIDATE> {
 	JSONPathContext &ctx;
 };
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::LENGTH, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::LENGTH, CHECK> {
 	template <class VALUE>
 	simdjson::error_code Read(VALUE &value, ondemand::json_type type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
@@ -2097,7 +2123,7 @@ struct JSONPathCapture<JSONPathOutput::LENGTH, VALIDATE> {
 				return error;
 			}
 			consumed = true;
-			if constexpr (!VALIDATE) {
+			if constexpr (CHECK != JSONPathCheck::ALL) {
 				size_t elements;
 				if (auto error = array.count_elements().get(elements)) {
 					return error;
@@ -2116,7 +2142,7 @@ struct JSONPathCapture<JSONPathOutput::LENGTH, VALIDATE> {
 				}
 				length++;
 			}
-		} else if (VALIDATE) {
+		} else if (CHECK == JSONPathCheck::ALL) {
 			if (auto error = ctx.Check(value, past, consumed)) {
 				return error;
 			}
@@ -2163,13 +2189,17 @@ struct JSONTypeVisitor : JSONCheckVisitor {
 	JSONValueType type = JSONValueType::INVALID;
 };
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::TYPE, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::TYPE, CHECK> {
 	template <class VALUE>
-	simdjson::error_code Read(VALUE &value, ondemand::json_type, bool past, const JSONPathTrieNode &node,
+	simdjson::error_code Read(VALUE &value, ondemand::json_type json_type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
 		JSONValueType type = JSONValueType::INVALID;
-		if (ctx.visit) {
+		if (CHECK == JSONPathCheck::NONE && json_type == ondemand::json_type::object) {
+			type = JSONValueType::OBJECT;
+		} else if (CHECK == JSONPathCheck::NONE && json_type == ondemand::json_type::array) {
+			type = JSONValueType::ARRAY;
+		} else if (ctx.visit) {
 			JSONTypeVisitor typing;
 			if (!ctx.Visit(value, typing, past)) {
 				type = typing.type;
@@ -2192,8 +2222,8 @@ struct JSONPathCapture<JSONPathOutput::TYPE, VALIDATE> {
 	JSONPathContext &ctx;
 };
 
-template <bool VALIDATE>
-struct JSONPathCapture<JSONPathOutput::KEYS, VALIDATE> {
+template <JSONPathCheck CHECK>
+struct JSONPathCapture<JSONPathOutput::KEYS, CHECK> {
 	template <class VALUE>
 	simdjson::error_code Read(VALUE &value, ondemand::json_type type, bool past, const JSONPathTrieNode &node,
 	                          bool &consumed) {
@@ -2227,7 +2257,7 @@ struct JSONPathCapture<JSONPathOutput::KEYS, VALIDATE> {
 					keys = FlatVector::GetDataMutable<string_t>(child);
 				}
 				keys[size++] = KeyString(*matches.key_arena, key);
-				if constexpr (VALIDATE) {
+				if constexpr (CHECK == JSONPathCheck::ALL) {
 					bool skipped = false;
 					if (auto error = ctx.Check(field.value(), true, skipped)) {
 						return error;
@@ -2236,7 +2266,7 @@ struct JSONPathCapture<JSONPathOutput::KEYS, VALIDATE> {
 			}
 			ListVector::SetListSize(list, size);
 			consumed = true;
-		} else if (VALIDATE) {
+		} else if (CHECK == JSONPathCheck::ALL) {
 			if (auto error = ctx.Check(value, past, consumed)) {
 				return error;
 			}
@@ -2291,6 +2321,9 @@ struct JSONPathPolicy {
 template <JSONPathOutput OUTPUT, bool VALIDATE>
 bool JSONTreeParser::MatchPaths(const char *data, idx_t len, const JSONPathTrie &trie, JSONPathTrieState &walk,
                                 JSONStringWriter &writer, JSONPathMatches &matches, JSONParseError &error) {
+	static constexpr bool UPFRONT = VALIDATE && JSON_STRICT_UPFRONT;
+	static constexpr bool IN_WALK = VALIDATE && !JSON_STRICT_UPFRONT;
+	static constexpr auto CHECK = UPFRONT ? JSONPathCheck::NONE : IN_WALK ? JSONPathCheck::ALL : JSONPathCheck::VALUE;
 	auto &st = *state;
 	if (matches.items.size() < trie.PathCount()) {
 		matches.items.resize(trie.PathCount());
@@ -2310,13 +2343,13 @@ bool JSONTreeParser::MatchPaths(const char *data, idx_t len, const JSONPathTrie 
 		}
 		JSONBuildContext build {flags, st.nodes, st.frames, nullptr, in.input, in.input + in.len, true, in.original};
 		JSONPathContext ctx {st, build, writer, matches, walk, in.input, in.len, visit, replace};
-		JSONPathCapture<OUTPUT, VALIDATE> capture {ctx};
-		JSONPathPolicy<JSONPathCapture<OUTPUT, VALIDATE>, VALIDATE> policy {capture};
+		JSONPathCapture<OUTPUT, CHECK> capture {ctx};
+		JSONPathPolicy<JSONPathCapture<OUTPUT, CHECK>, IN_WALK> policy {capture};
 		const auto code = trie.Walk(document, policy, walk);
 		matches.generation = walk.row;
 		return code;
 	};
-	return WalkJSONPathsOrFail(*this, st, flags, data, len, error, read);
+	return WalkJSONPathsOrFail(*this, st, flags, data, len, UPFRONT, error, read);
 }
 
 template bool JSONTreeParser::MatchPaths<JSONPathOutput::JSON, false>(const char *, idx_t, const JSONPathTrie &,
