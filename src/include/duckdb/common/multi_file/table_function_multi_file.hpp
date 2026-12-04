@@ -359,6 +359,7 @@ private:
 	TableFunctionInitInput GetInitInput(TableFunctionFileInitInput &file_input) const;
 	//! Initialize the global state of the wrapped function (if it has not been initialized yet)
 	void InitializeFunctionState(ClientContext &context);
+	void InitLocalState(ClientContext &context, TableFunctionMultiFileLocalState &lstate);
 	void StartFile(ClientContext &context, TableFunctionMultiFileLocalState &lstate);
 	TableFunctionInput FunctionInput(TableFunctionMultiFileLocalState &lstate) const;
 
@@ -486,12 +487,15 @@ public:
 	unique_ptr<MultiFileReaderInterface> Copy() override;
 	FileGlobInput GetGlobInput() override;
 
+	//! The name and type of the option of that name or alias that a function declares - a keyword-only parameter or
+	//! an option its "**kwargs" declares - or empty if it declares none
+	static optional<pair<Identifier, LogicalType>> GetDeclaredOption(const TableFunction &function,
+	                                                                 const Identifier &key);
+	static Value CopyOptionValue(const Identifier &key, const LogicalType &type, const vector<Value> &values);
+
 private:
 	//! Parse a named parameter of the wrapped function - returns false if the function has no such parameter
 	bool ParseNamedParameter(const Identifier &key, const Value &val, TableFunctionFileReaderOptions &options) const;
-	//! The name and type of the wrapped function's option of that name or alias - a keyword-only parameter or an
-	//! option its "**kwargs" declares - or empty if it declares none
-	optional<pair<Identifier, LogicalType>> GetDeclaredOption(const Identifier &key) const;
 	//! Release the per-file bind data that is only needed while combining schemas
 	static void ReleaseBindData(const vector<shared_ptr<BaseUnionData>> &union_data);
 

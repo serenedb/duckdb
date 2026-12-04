@@ -400,10 +400,7 @@ void TableFunctionFileReader::Lookup(ClientContext &context, GlobalTableFunction
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
 	if (lstate.reader.get() != this) {
 		if (function.init_local) {
-			TableFunctionFileInitInput file_input;
-			auto init_input = GetInitInput(file_input);
-			ExecutionContext execution_context(context, lstate.thread_context, nullptr);
-			lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+			InitLocalState(context, lstate);
 		}
 		StartFile(context, lstate);
 	}
