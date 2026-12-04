@@ -5,24 +5,11 @@
 
 namespace duckdb {
 
-static string TransformNewLine(string new_line) {
-	new_line = StringUtil::Replace(new_line, "\\r", "\r");
-	return StringUtil::Replace(new_line, "\\n", "\n");
-}
-
 CSVWriterOptions::CSVWriterOptions(const string &delim, const char &quote, const string &write_newline,
-                                   char comment_char) {
-	specials.Add('\n');
-	specials.Add('\r');
-	// quote values containing the comment char so they are not read back as comments (see #17744)
-	if (comment_char != '\0') {
-		specials.Add(comment_char);
-	}
-	specials.Add(delim[0]);
-	specials.Add(quote);
-
+                                   char comment_char)
+    : specials(CsvWriteSpecials(delim[0], quote, comment_char)) {
 	if (!write_newline.empty()) {
-		newline = TransformNewLine(write_newline);
+		newline = write_newline;
 	}
 }
 
@@ -89,6 +76,7 @@ void CSVWriter::Flush() {
 		const auto data = chunk->Data(chunk->GetEnd());
 		write_stream.WriteData(data.data(), data.size());
 	}
+	buffer.Clear();
 }
 
 } // namespace duckdb

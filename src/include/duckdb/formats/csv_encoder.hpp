@@ -28,6 +28,7 @@ inline bool CsvQuotes(const ByteSet &specials, std::string_view field, std::stri
 idx_t CsvEscapes(std::string_view field, char quote, char escape);
 idx_t CsvWriteQuoted(char *out, std::string_view field, char quote, char escape);
 idx_t CsvQuoteInPlace(char *data, idx_t size, char quote, char escape);
+ByteSet CsvWriteSpecials(char delimiter, char quote, char comment = '\0');
 
 struct CsvQuoting {
 	char quote;
