@@ -598,20 +598,8 @@ public:
 	}
 	virtual ~AvroColumnEncoder() = default;
 
-	virtual void Encode(const Vector &vector, idx_t count) = 0;
-
-	virtual void Measure(const Vector &vector, idx_t count, idx_t *sizes) {
-		Encode(vector, count);
-		for (idx_t row = 0; row < count; row++) {
-			sizes[row] += ends[row] - RowStart(row);
-		}
-	}
-
-	virtual void Write(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *) const {
-		for (idx_t row = begin; row < end; row++) {
-			cursors[row - begin] = CopyRows(row, row + 1, cursors[row - begin]);
-		}
-	}
+	virtual void Measure(const Vector &vector, idx_t count, idx_t *sizes) = 0;
+	virtual void Write(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *limits) const = 0;
 
 	virtual const LogicalType &RejectedType(idx_t row) const {
 		return type;
@@ -641,13 +629,34 @@ public:
 	void Measure(const Vector &vector, idx_t count, idx_t *sizes) override {
 		vector.ToUnifiedFormat(format);
 		rejected.clear();
+		if (nullable) {
+			MeasureRows<true>(count, sizes);
+		} else {
+			MeasureRows<false>(count, sizes);
+		}
+	}
+
+	void Write(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *limits) const override {
+		if constexpr (std::is_same_v<OP, AvroBytesOp>) {
+			if (limits) {
+				nullable ? WriteRows<true, true>(begin, end, cursors, limits)
+				         : WriteRows<false, true>(begin, end, cursors, limits);
+				return;
+			}
+		}
+		nullable ? WriteRows<true, false>(begin, end, cursors, limits)
+		         : WriteRows<false, false>(begin, end, cursors, limits);
+	}
+
+private:
+	template <bool NULLABLE>
+	void MeasureRows(idx_t count, idx_t *sizes) {
 		const auto values = format.GetData<T>();
-		const idx_t branch = nullable ? 1 : 0;
 		for (idx_t row = 0; row < count; row++) {
 			const auto idx = format.sel->get_index(row);
 			if (format.validity.RowIsValid(idx)) {
-				sizes[row] += branch + op.Size(values[idx]);
-			} else if (nullable) {
+				sizes[row] += idx_t(NULLABLE) + op.Size(values[idx]);
+			} else if constexpr (NULLABLE) {
 				sizes[row] += 1;
 			} else {
 				rejected.push_back(row);
@@ -655,21 +664,22 @@ public:
 		}
 	}
 
-	void Write(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *limits) const override {
+	template <bool NULLABLE, bool LIMITED>
+	void WriteRows(idx_t begin, idx_t end, data_ptr_t *cursors, const const_data_ptr_t *limits) const {
 		const auto values = format.GetData<T>();
 		for (idx_t row = begin; row < end; row++) {
 			auto out = cursors[row - begin];
 			const auto idx = format.sel->get_index(row);
 			if (format.validity.RowIsValid(idx)) {
-				if (nullable) {
+				if constexpr (NULLABLE) {
 					*out++ = AVRO_VALUE_BRANCH;
 				}
-				if constexpr (std::is_same_v<OP, AvroBytesOp>) {
+				if constexpr (LIMITED) {
 					out = op.Write(values[idx], out, limits[row - begin]);
 				} else {
 					out = op.Write(values[idx], out);
 				}
-			} else if (nullable) {
+			} else if constexpr (NULLABLE) {
 				*out++ = AVRO_NULL_BRANCH;
 			}
 			cursors[row - begin] = out;

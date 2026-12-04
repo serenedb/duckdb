@@ -50,7 +50,7 @@ inline idx_t AvroWriteLong(int64_t value, data_ptr_t out) {
 }
 
 inline idx_t AvroLongSize(int64_t value) {
-	return MaxValue<idx_t>(1, (NumericCast<idx_t>(std::bit_width(EncodingUtil::ZigZagEncode(value))) + 6) / 7);
+	return EncodingUtil::LEB128Size(EncodingUtil::ZigZagEncode(value));
 }
 
 struct AvroMetadataEntry {
