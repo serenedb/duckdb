@@ -437,27 +437,24 @@ bool RowLexer::ScanQuotes(RowQuoteScan &scan, const char *data, idx_t base, idx_
 		state.pos += CSV_BLOCK_BYTES;
 	}
 	scan = state;
-	bool in_quotes = state.in_quotes;
-	bool field_start = state.after_delimiter | state.after_term;
-	bool after_closer = state.after_closer;
-	for (idx_t pos = state.pos; pos < end; pos++) {
-		const char byte = data[pos - base];
-		if (byte == '\r' || (after_closer && byte != delimiter && byte != '\n')) {
-			return false;
-		}
-		after_closer = false;
-		if (byte == quote) {
-			in_quotes = !in_quotes;
-			if (in_quotes && !field_start) {
-				return false;
-			}
-			after_closer = !in_quotes;
-			field_start = false;
-			continue;
-		}
-		field_start = !in_quotes && (byte == delimiter || byte == '\n');
+	if (state.pos == end) {
+		end_quoted = state.in_quotes;
+		return true;
 	}
-	end_quoted = in_quotes;
+	const idx_t size = end - state.pos;
+	const uint64_t valid = BlockMask(size);
+	const CsvVector vector = LoadBlock(data + (state.pos - base), size);
+	if (vector.Equal('\r') & valid) {
+		return false;
+	}
+	const uint64_t line_feed = vector.Equal('\n') & valid;
+	const uint64_t delimiters = vector.Equal(delimiter) & valid;
+	const auto quoted = QuotedMasks(vector.Equal(quote) & valid, line_feed, delimiters, state.in_quotes,
+	                                state.after_delimiter, state.after_term);
+	if (MisplacedQuotes(quoted, delimiters | line_feed, state.after_closer) & valid) {
+		return false;
+	}
+	end_quoted = (quoted.in >> (size - 1)) & 1;
 	return true;
 }
 
