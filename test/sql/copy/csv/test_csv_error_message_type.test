@@ -88,4 +88,4 @@ This type was auto-detected from the CSV file.
 statement error
 INSERT INTO venue SELECT * FROM read_csv('{DATA_DIR}/csv/venue_pipe.csv');
 ----
-Could not convert string "\N" to 'INTEGER'
+Could not convert string '\N' to INTEGER
