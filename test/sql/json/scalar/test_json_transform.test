@@ -18,7 +18,7 @@ select from_json_strict('42', '"UBIGINT"')
 statement error
 select from_json_strict('42', '"DATE"')
 ----
-<REGEX>:.*Invalid Input Error.*Unable to cast.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 # singletons
 statement error
@@ -249,12 +249,12 @@ NULL
 statement error
 select json_transform_strict('[]', '"{type}"')
 ----
-<REGEX>:.*Invalid Input Error.*Failed to cast value to numerical.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 statement error
 select json_transform_strict('{}', '"{type}"')
 ----
-<REGEX>:.*Invalid Input Error.*Failed to cast value to numerical.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 query T
 select json_transform('null', '"{type}"')
@@ -276,7 +276,7 @@ NULL
 statement error
 select json_transform_strict('-42', '"UINTEGER"')
 ----
-<REGEX>:.*Invalid Input Error.*Failed to cast value to numerical.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 # varchar
 query T
@@ -408,7 +408,7 @@ NULL
 statement error
 select json_transform_strict('42', '"DECIMAL(2,1)"')
 ----
-<REGEX>:.*Invalid Input Error.*Failed to cast value to decimal.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 statement error
 select json_transform('42', '"DECIMAL(39)"')
@@ -439,7 +439,7 @@ NULL
 statement error
 select json_transform_strict('42', '"UUID"')
 ----
-<REGEX>:.*Invalid Input Error.*Unable to cast.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 query T
 select json_transform('-42', '"UUID"')
@@ -469,7 +469,7 @@ NULL
 statement error
 select json_transform_strict('42', '"UUID"')
 ----
-<REGEX>:.*Invalid Input Error.*Unable to cast.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 # date / time
 query T
@@ -530,7 +530,7 @@ NULL
 statement error
 select json_transform_strict('false', '"DATE"')
 ----
-<REGEX>:.*Invalid Input Error.*Unable to cast.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 # timestamp
 query T
@@ -566,7 +566,7 @@ NULL
 statement error
 select json_transform_strict('42', '"TIMESTAMP"')
 ----
-<REGEX>:.*Invalid Input Error.*Unable to cast.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 # enum tests
 statement ok
@@ -624,7 +624,7 @@ SELECT from_json_strict(j, '"INTEGER[2]"') FROM (VALUES ('{}'::JSON), ('[1,2]'::
 statement error
 SELECT from_json_strict('["x", 1]', '"INTEGER[2]"')
 ----
-<REGEX>:.*Invalid Input Error.*Failed to cast value to numerical.*
+<REGEX>:.*Invalid Input Error.*Could not convert string.*
 
 query T
 SELECT from_json('[1]', '"MAP(VARCHAR, INTEGER)"')
@@ -655,12 +655,12 @@ NULL
 statement error
 SELECT '[1, "x"]'::JSON::TUPLE(INTEGER, INTEGER)
 ----
-<REGEX>:.*Failed to cast value to numerical.*
+<REGEX>:.*Could not convert string.*
 
 statement error
 SELECT '{"a": "x"}'::JSON::UNION(a INTEGER, b VARCHAR)
 ----
-<REGEX>:.*Failed to cast value to numerical.*
+<REGEX>:.*Could not convert string.*
 
 query T
 SELECT ST_AsText(json_transform(j, '{"g": "GEOMETRY"}')['g']) FROM (VALUES ('{}'), ('{"g": {"type": "Point", "coordinates": [1, 2]}}'), ('{"g": 1}')) t(j)
@@ -672,4 +672,4 @@ NULL
 statement error
 SELECT json_transform_strict(j, '{"g": "GEOMETRY"}') FROM (VALUES ('{"g": {"type": "Point", "coordinates": [1, 2]}}'), ('{"g": 1}')) t(j)
 ----
-<REGEX>:.*Unable to cast '1' to GEOMETRY.*
+<REGEX>:.*Could not convert string '1' to GEOMETRY.*

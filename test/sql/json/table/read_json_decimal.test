@@ -29,7 +29,7 @@ COPY (SELECT '{"d": 12345}' AS line) TO '{TEST_DIR}/decimal_overflow.ndjson' (FO
 statement error
 SELECT d FROM read_json('{TEST_DIR}/decimal_overflow.ndjson', columns={'d': 'DECIMAL(4,1)'});
 ----
-<REGEX>:.*Failed to cast value to decimal.*
+<REGEX>:.*Could not convert string.*
 
 query I
 SELECT d FROM read_json('{TEST_DIR}/decimal_overflow.ndjson', columns={'d': 'DECIMAL(4,1)'}, ignore_errors=true);
