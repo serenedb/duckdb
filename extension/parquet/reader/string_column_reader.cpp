@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <utility>
 
-#include "simdutf.h"
+#include "duckdb/formats/utf8_validation.hpp"
 #include "utf8proc_wrapper.hpp"
 #include "parquet_reader.hpp"
 #include "duckdb/common/types/blob.hpp"
