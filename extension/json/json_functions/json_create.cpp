@@ -779,8 +779,8 @@ struct JSONMemberColumns {
 				list.ToUnifiedFormat(count, data[m]);
 				auto &child = ListVector::GetChildMutable(list);
 				child.ToUnifiedFormat(ListVector::GetListSize(list), child_data[m]);
-				const auto child_column = values[m].Bind<TextForm::Json>(child.GetType(), child_data[m], framing);
-				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", "null"});
+				const auto child_column = BindJSONText(values[m], child.GetType(), child_data[m], framing, ctx.arena);
+				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", JSONStringWriter::NULL_TEXT});
 			} else if (member.nested) {
 				member.nested->ToUnifiedFormat(count, data[m]);
 				nested[m] = make_uniq<JSONMemberColumns>(ctx, member.members, count);

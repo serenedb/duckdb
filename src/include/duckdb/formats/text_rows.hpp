@@ -147,13 +147,22 @@ struct TextListSyntax {
 
 class TextListColumn {
 public:
-	TextColumn Bind(const UnifiedVectorFormat &lists, const TextColumn &child, const TextListSyntax &syntax);
+	TextColumn Bind(const UnifiedVectorFormat &lists, const TextColumn &child, const TextListSyntax &syntax,
+	                idx_t array_size = 0);
 
 private:
 	static void SizeLists(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes);
 	static void WriteLists(const TextColumn &column, idx_t begin, idx_t count, char **cursors);
 
+	list_entry_t Entry(idx_t idx) const {
+		if (array_size) {
+			return list_entry_t(idx * array_size, array_size);
+		}
+		return UnifiedVectorFormat::GetData<list_entry_t>(*lists)[idx];
+	}
+
 	const UnifiedVectorFormat *lists = nullptr;
+	idx_t array_size = 0;
 	TextColumn child;
 	TextListSyntax syntax;
 	idx_t child_first = 0;

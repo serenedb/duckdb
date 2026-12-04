@@ -78,8 +78,9 @@ void TextRenderedColumn::WriteRendered(const TextColumn &column, idx_t begin, id
 }
 
 TextColumn TextListColumn::Bind(const UnifiedVectorFormat &lists_p, const TextColumn &child_p,
-                                const TextListSyntax &syntax_p) {
+                                const TextListSyntax &syntax_p, idx_t array_size_p) {
 	lists = &lists_p;
+	array_size = array_size_p;
 	child = child_p;
 	syntax = syntax_p;
 	TextColumn column;
@@ -92,14 +93,17 @@ TextColumn TextListColumn::Bind(const UnifiedVectorFormat &lists_p, const TextCo
 void TextListColumn::SizeLists(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
 	auto &self = *static_cast<TextListColumn *>(const_cast<void *>(column.state));
 	const VectorRows rows(*self.lists);
-	const auto entries = UnifiedVectorFormat::GetData<list_entry_t>(*self.lists);
 	idx_t lo = NumericLimits<idx_t>::Maximum();
 	idx_t hi = 0;
 	for (idx_t i = 0; i < count; i++) {
 		const auto idx = rows.Index(begin + i);
-		if (rows.Valid(idx) && entries[idx].length > 0) {
-			lo = MinValue<idx_t>(lo, entries[idx].offset);
-			hi = MaxValue<idx_t>(hi, entries[idx].offset + entries[idx].length);
+		if (!rows.Valid(idx)) {
+			continue;
+		}
+		const auto entry = self.Entry(idx);
+		if (entry.length > 0) {
+			lo = MinValue<idx_t>(lo, entry.offset);
+			hi = MaxValue<idx_t>(hi, entry.offset + entry.length);
 		}
 	}
 	self.child_first = hi > lo ? lo : 0;
@@ -114,7 +118,7 @@ void TextListColumn::SizeLists(const TextColumn &column, idx_t begin, idx_t coun
 			sizes[i] = NumericCast<uint32_t>(self.syntax.null_text.size());
 			continue;
 		}
-		const auto &entry = entries[idx];
+		const auto entry = self.Entry(idx);
 		idx_t size = frame;
 		if (entry.length > 0) {
 			size += (entry.length - 1) * self.syntax.separator.size();
@@ -130,7 +134,6 @@ void TextListColumn::SizeLists(const TextColumn &column, idx_t begin, idx_t coun
 void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
 	auto &self = *static_cast<TextListColumn *>(const_cast<void *>(column.state));
 	const VectorRows rows(*self.lists);
-	const auto entries = UnifiedVectorFormat::GetData<list_entry_t>(*self.lists);
 	const auto &syntax = self.syntax;
 	idx_t run_first = DConstants::INVALID_INDEX;
 	idx_t run_end = 0;
@@ -195,7 +198,7 @@ void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t cou
 			cursor += syntax.null_text.size();
 			continue;
 		}
-		const auto &entry = entries[idx];
+		const auto entry = self.Entry(idx);
 		memcpy(cursor, syntax.open.data(), syntax.open.size());
 		cursor += syntax.open.size();
 		if (entry.length > 0) {
