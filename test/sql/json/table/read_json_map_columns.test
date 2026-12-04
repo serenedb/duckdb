@@ -52,7 +52,7 @@ COPY (SELECT json('2147483648') AS n) TO '{TEST_DIR}/integer_overflow.ndjson' (F
 statement error
 SELECT n FROM read_json('{TEST_DIR}/integer_overflow.ndjson', columns={n: 'INTEGER'}, format='newline_delimited', records=true);
 ----
-Failed to cast value to numerical: 2147483648
+Could not convert string '2147483648' to INTEGER
 
 statement ok
 COPY (SELECT json('-2147483649') AS n) TO '{TEST_DIR}/integer_underflow.ndjson' (FORMAT json);
@@ -60,7 +60,7 @@ COPY (SELECT json('-2147483649') AS n) TO '{TEST_DIR}/integer_underflow.ndjson' 
 statement error
 SELECT n FROM read_json('{TEST_DIR}/integer_underflow.ndjson', columns={n: 'INTEGER'}, format='newline_delimited', records=true);
 ----
-Failed to cast value to numerical: -2147483649
+Could not convert string '-2147483649' to INTEGER
 
 statement error
 SELECT from_json('{"a": {"k": @}}', '{"a": "MAP(VARCHAR, INTEGER)"}');
