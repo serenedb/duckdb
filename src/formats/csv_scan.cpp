@@ -725,7 +725,7 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			}
 			const idx_t count = MinValue(reader.Ready(), max_rows);
 			idx_t tail = DConstants::INVALID_INDEX;
-			const idx_t rows = global.protocol && global.copy->Text() ? CopyEndMarker(0, count, tail) : count;
+			const idx_t rows = global.copy_end_marker ? CopyEndMarker(0, count, tail) : count;
 			if (rows > 0) {
 				DecodeLean(rows, output);
 			} else {
@@ -757,9 +757,8 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 		if (result == RowReadResult::ROWS) {
 			const idx_t limit = MinValue(reader.Ready(), max_rows);
 			idx_t tail = DConstants::INVALID_INDEX;
-			const idx_t rows = global.protocol && global.copy->Text()
-			                       ? CopyEndMarker(chunk_rows, limit - chunk_rows, tail)
-			                       : limit - chunk_rows;
+			const idx_t rows =
+			    global.copy_end_marker ? CopyEndMarker(chunk_rows, limit - chunk_rows, tail) : limit - chunk_rows;
 			if (rows > 0) {
 				DecodeLeanBatch(chunk_rows, rows, output);
 				chunk_decoded = chunk_rows + rows;
@@ -992,7 +991,9 @@ bool CsvScan::DecodeValue(const CsvScanColumn &column, const CsvField &field, Ve
 		value = unescaped.GetData();
 		size = unescaped.GetSize();
 	}
-	if (IsNull(column, field, value, size)) {
+	const bool quoted = field.flags & CSV_FIELD_QUOTED;
+	const bool escaped_null = !grammar.strict_mode && (field.flags & CSV_FIELD_ESCAPED) && !quoted && size == 1;
+	if (column.nulls.Match(value, size, quoted, escaped_null)) {
 		if (column.force_not_null) {
 			if (parse_id != LogicalTypeId::VARCHAR) {
 				error = {CSVErrorType::CAST_ERROR, column.file_column, base + field.start, string()};

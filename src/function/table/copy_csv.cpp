@@ -139,63 +139,23 @@ unique_ptr<CopyRowsEncoder> WriteCSVData::MakeEncoder(ClientContext &context) co
 } // namespace
 
 void BaseCSVData::Validate(CSVReaderOptions &options) {
-	auto delimiter_string = options.dialect_options.state_machine_options.delimiter.GetValue();
-
-	// quote and delimiter must not be substrings of each other
-	SubstringDetection(options.dialect_options.state_machine_options.quote.GetValue(), delimiter_string, "QUOTE",
-	                   "DELIMITER");
-
-	// escape and delimiter must not be substrings of each other
-	SubstringDetection(options.dialect_options.state_machine_options.escape.GetValue(), delimiter_string, "ESCAPE",
-	                   "DELIMITER");
-
-	// escape and quote must not be substrings of each other (but can be the same)
-	if (options.dialect_options.state_machine_options.quote != options.dialect_options.state_machine_options.escape) {
-		AreOptionsEqual(options.dialect_options.state_machine_options.quote.GetValue(),
-		                options.dialect_options.state_machine_options.escape.GetValue(), "QUOTE", "ESCAPE");
-	}
-
-	// comment and quote must not be substrings of each other
-	AreOptionsEqual(options.dialect_options.state_machine_options.comment.GetValue(),
-	                options.dialect_options.state_machine_options.quote.GetValue(), "COMMENT", "QUOTE");
-
-	// delimiter and comment must not be substrings of each other
-	SubstringDetection(options.dialect_options.state_machine_options.comment.GetValue(), delimiter_string, "COMMENT",
-	                   "DELIMITER");
-
-	// quote and delimiter must not be substrings of each other
-	SubstringDetection(options.thousands_separator, options.decimal_separator, "THOUSANDS", "DECIMAL_SEPARATOR");
-
-	// null string and delimiter must not be substrings of each other
-	for (auto &null_str : options.null_str) {
-		if (!null_str.empty()) {
-			StringDetection(options.dialect_options.state_machine_options.delimiter.GetValue(), null_str, "DELIMITER",
-			                "NULL");
-
-			// quote and nullstr must not be substrings of each other
-			SubstringDetection(options.dialect_options.state_machine_options.quote.GetValue(), null_str, "QUOTE",
-			                   "NULL");
-
-			// Validate the nullstr against the escape character
-			const char escape = options.dialect_options.state_machine_options.escape.GetValue();
-			// Allow nullstr to be escape character + some non-special character, e.g., "\N" (MySQL default).
-			// In this case, only unquoted occurrences of the nullstr will be recognized as null values.
-			if ((options.escape_sequences || options.dialect_options.state_machine_options.strict_mode == false) &&
-			    null_str.size() == 2 && null_str[0] == escape && null_str[1] != '\0') {
-				continue;
-			}
-			SubstringDetection(escape, null_str, "ESCAPE", "NULL");
-		}
-	}
-
-	if (!options.prefix.empty() || !options.suffix.empty()) {
-		if (options.prefix.empty() || options.suffix.empty()) {
-			throw BinderException("COPY ... (FORMAT CSV) must have both PREFIX and SUFFIX, or none at all");
-		}
-		if (options.dialect_options.header.GetValue()) {
-			throw BinderException("COPY ... (FORMAT CSV)'s HEADER cannot be combined with PREFIX/SUFFIX");
-		}
-	}
+	const auto &state = options.dialect_options.state_machine_options;
+	CopyOptionView view;
+	view.delimiter = state.delimiter.GetValue();
+	view.quote = state.quote.GetValue();
+	view.escape = state.escape.GetValue();
+	view.comment = state.comment.GetValue();
+	view.nulls = &options.null_str;
+	view.header = options.dialect_options.header.GetValue();
+	view.prefix = options.prefix;
+	view.suffix = options.suffix;
+	view.thousands = options.thousands_separator;
+	view.decimal_separator = options.decimal_separator;
+	view.escape_sequences = options.escape_sequences;
+	view.strict_mode = state.strict_mode.GetValue();
+	view.compression = &options.compression;
+	view.compression_level = options.compression_level;
+	CheckCopyOptions(CopyDialect::ForDuckDB(true), view);
 }
 
 static vector<unique_ptr<Expression>> CreateCastExpressions(WriteCSVData &bind_data, ClientContext &context,

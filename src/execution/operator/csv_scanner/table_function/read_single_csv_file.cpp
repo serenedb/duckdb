@@ -55,48 +55,30 @@ struct ReadSingleCSVFileLocalState : public LocalTableFunctionState {
 	unique_ptr<CsvScan> scan;
 };
 
-static identifier_set_t ColumnNames(const unordered_set<string> &names) {
-	identifier_set_t result;
-	for (auto &name : names) {
-		result.insert(Identifier(name));
-	}
-	return result;
+static void VerifyColumnOptions(const CSVReaderOptions &options, const vector<Identifier> &schema) {
+	CopyColumnMask(options.force_not_null_columns, schema, "force_not_null", CopyDialectKind::DUCKDB_CSV);
+	CopyColumnMask(options.force_null_columns, schema, "force_null", CopyDialectKind::DUCKDB_CSV);
 }
 
-static void VerifyColumnOption(const char *option, const unordered_set<string> &names,
-                               const vector<Identifier> &schema) {
-	if (names.empty()) {
-		return;
+static void ApplyColumnOption(const CopyColumns &columns, const Identifier &option, const vector<Identifier> &names,
+                              vector<bool> &flags) {
+	auto mask = CopyColumnMask(columns, names, option, CopyDialectKind::DUCKDB_CSV, false);
+	if (!mask.empty()) {
+		flags = std::move(mask);
 	}
-	identifier_set_t column_names(schema.begin(), schema.end());
-	for (auto &name : ColumnNames(names)) {
-		if (column_names.find(name) == column_names.end()) {
-			throw BinderException("\"%s\" expected to find %s, but it was not found in the table", option,
-			                      name.GetIdentifierName());
+}
+
+static void ReplaceNullTypes(vector<LogicalType> &types) {
+	for (auto &type : types) {
+		if (type.id() == LogicalTypeId::SQLNULL) {
+			type = LogicalType::VARCHAR;
 		}
 	}
 }
 
-static void VerifyColumnOptions(const CSVReaderOptions &options, const vector<Identifier> &schema) {
-	VerifyColumnOption("force_not_null", options.force_not_null_names, schema);
-	VerifyColumnOption("force_null", options.force_null_names, schema);
-}
-
-static void ApplyColumnOption(const unordered_set<string> &names, const vector<Identifier> &columns,
-                              vector<bool> &flags) {
-	if (names.empty()) {
-		return;
-	}
-	const auto lookup = ColumnNames(names);
-	flags.clear();
-	for (auto &column : columns) {
-		flags.push_back(lookup.find(column) != lookup.end());
-	}
-}
-
 static void ApplyColumnOptions(CSVReaderOptions &options, const vector<Identifier> &names) {
-	ApplyColumnOption(options.force_not_null_names, names, options.force_not_null);
-	ApplyColumnOption(options.force_null_names, names, options.force_null);
+	ApplyColumnOption(options.force_not_null_columns, "force_not_null", names, options.force_not_null);
+	ApplyColumnOption(options.force_null_columns, "force_null", names, options.force_null);
 }
 
 //! Sniff this file - the dialect that is detected is stored in the options of the bind data. When a schema is given
@@ -252,12 +234,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	}
 	ApplyColumnOptions(options, names);
 	if (!file_options.union_by_name) {
-		for (auto &type : return_types) {
-			if (type.id() == LogicalTypeId::SQLNULL) {
-				// if we cannot tell the type of a column we default to the highest type, a VARCHAR
-				type = LogicalType::VARCHAR;
-			}
-		}
+		ReplaceNullTypes(return_types);
 	}
 	result->Finalize();
 	result->csv_names = names;
@@ -287,12 +264,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 				}
 			}
 		}
-		for (auto &type : return_types) {
-			if (type.id() == LogicalTypeId::SQLNULL) {
-				// if we cannot tell the type of a column we default to the highest type, a VARCHAR
-				type = LogicalType::VARCHAR;
-			}
-		}
+		ReplaceNullTypes(return_types);
 		// the files have different columns - every file is read the way it was bound
 		return nullptr;
 	}

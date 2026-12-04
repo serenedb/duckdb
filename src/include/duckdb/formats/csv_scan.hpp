@@ -207,6 +207,7 @@ public:
 	optional_ptr<const CopyFromRules> copy;
 	shared_ptr<const CopyFromRules> text_rules;
 	bool protocol = false;
+	bool copy_end_marker = false;
 	bool copy_tail_fails = false;
 	atomic<idx_t> copy_marker_range {DConstants::INVALID_INDEX};
 	atomic<idx_t> copy_data_range {0};

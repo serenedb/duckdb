@@ -107,10 +107,10 @@ struct CSVReaderOptions {
 	//! Whether header names shall be normalized
 	bool normalize_names = false;
 	//! True, if column with that index must skip null check
-	unordered_set<string> force_not_null_names;
+	CopyColumns force_not_null_columns;
 	//! True, if column with that index must skip null check
 	vector<bool> force_not_null;
-	unordered_set<string> force_null_names;
+	CopyColumns force_null_columns;
 	vector<bool> force_null;
 	bool escape_sequences = false;
 	//! Result size of sniffing phases
@@ -163,20 +163,14 @@ struct CSVReaderOptions {
 	//! If this reader is a multifile reader
 	bool multi_file_reader = false;
 
-	void SetCompression(const string &compression);
-
 	bool GetHeader() const;
 	void SetHeader(bool has_header);
 
 	string GetEscape() const;
-	void SetEscape(const string &escape);
 
 	idx_t GetSkipRows() const;
-	void SetSkipRows(int64_t rows);
 
-	void SetQuote(const string &quote);
 	string GetQuote() const;
-	void SetComment(const string &comment);
 	string GetComment() const;
 	void SetDelimiter(const string &delimiter);
 	string GetDelimiter() const;
@@ -188,7 +182,6 @@ struct CSVReaderOptions {
 	idx_t RejectTolerance() const;
 
 	string GetNewline() const;
-	void SetNewline(const string &input);
 
 	bool GetRFC4180() const;
 	void SetRFC4180(bool rfc4180);
@@ -196,9 +189,8 @@ struct CSVReaderOptions {
 	CSVOption<char> GetSingleByteDelimiter() const;
 	CSVOption<string> GetMultiByteDelimiter() const;
 
-	//! Set an option that is supported by both reading and writing functions, called by
-	//! the SetReadOption and SetWriteOption methods
-	bool SetBaseOption(const Identifier &loption, const Value &value, bool write_option = false);
+	void ApplyOption(const CsvOptionValue &option, const Identifier &key, const vector<Identifier> &expected_names,
+	                 bool write);
 
 	//! loption - lowercase string
 	//! set - argument(s) to the option

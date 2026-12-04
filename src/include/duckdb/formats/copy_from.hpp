@@ -30,6 +30,7 @@ struct CopyFromRules {
 	vector<bool> force_null;
 	vector<unique_ptr<Expression>> defaults;
 	bool protocol = true;
+	bool end_marker_stripped = false;
 
 	bool Text() const {
 		return options.format == CopyFormat::TEXT;
