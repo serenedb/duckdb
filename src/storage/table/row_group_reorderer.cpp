@@ -175,7 +175,8 @@ bool SetRowGroupVector(PartitionMap &row_group_map, const optional_idx row_limit
                        const OrderByColumnType column_type, vector<idx_t> &ordered_row_groups,
                        const RowGroupReorderer::PartitionRowCount &row_count) {
 	const auto end = row_group_map.end();
-	auto it = std::next(row_group_map.begin(), NumericCast<int64_t>(MinValue(row_group_offset, row_group_map.size())));
+	auto it =
+	    std::next(row_group_map.begin(), NumericCast<int64_t>(MinValue<idx_t>(row_group_offset, row_group_map.size())));
 	if (it == end) {
 		return false;
 	}
