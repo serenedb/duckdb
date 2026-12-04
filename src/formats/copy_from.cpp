@@ -55,7 +55,7 @@ void DuckDBDefaults(CopyInfo &info) {
 
 unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFunctionBindInput &input,
                                               vector<Identifier> &expected_names, vector<LogicalType> &expected_types,
-                                              CopyFormat format) {
+                                              CopyFormat format, bool end_marker_stripped) {
 	auto options = ParseCopyFormatOptions(format, true, input.info.options);
 	if (!CopyFromKeepsOrder(context, input.info)) {
 		input.tf.get_partition_data = nullptr;

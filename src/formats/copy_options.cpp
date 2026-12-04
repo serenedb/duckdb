@@ -170,42 +170,95 @@ CsvOptionValue TextOption(CopyOptionId id, string text) {
 	return option;
 }
 
-void ApplyBinaryOption(CopyFormatOptions &out, const Identifier &key, const vector<Value> &values, bool from) {
+CsvOptionValue ParsePostgresCommonOption(const Identifier &key, const vector<Value> &values) {
+	if (key == "ignore_errors") {
+		auto option = Option(CopyOptionId::IGNORE_ERRORS);
+		option.flag = ParseBoolOption(values, "ON_ERROR");
+		return option;
+	}
+	if (key == "rejects_limit") {
+		auto option = Option(CopyOptionId::REJECTS_LIMIT);
+		option.number = static_cast<int64_t>(ParseRejectLimit(values));
+		return option;
+	}
+	if (key == "log_verbosity") {
+		auto option = Option(CopyOptionId::LOG_VERBOSITY);
+		option.verbosity = ParseCopyLogVerbosity(values);
+		return option;
+	}
+	if (key == "freeze") {
+		auto option = Option(CopyOptionId::FREEZE);
+		option.flag = ParseBoolOption(values, "freeze");
+		return option;
+	}
 	if (key == "compression_level") {
-		if (from) {
-			ThrowInvalid("COPY COMPRESSION_LEVEL cannot be used with COPY FROM");
-		}
-		out.compression_level = ParseBigint(values, "compression_level");
-	} else if (key == "log_verbosity") {
-		out.log_verbosity = ParseCopyLogVerbosity(values);
-	} else if (key == "freeze") {
-		if (!from) {
-			ThrowInvalid("COPY FREEZE cannot be used with COPY TO");
-		}
-		out.freeze = ParseBoolOption(values, "freeze");
-	} else if (key == "ignore_errors") {
-		if (!from) {
-			ThrowInvalid("COPY ON_ERROR cannot be used with COPY TO");
-		}
-		if (ParseBoolOption(values, "ON_ERROR")) {
+		auto option = Option(CopyOptionId::COMPRESSION_LEVEL);
+		option.number = ParseBigint(values, "compression_level");
+		return option;
+	}
+	return Option(CopyOptionId::IGNORED);
+}
+
+CsvOptionValue ParsePostgresBinaryOption(const CopyDialect &dialect, const Identifier &key,
+                                         const vector<Value> &values) {
+	auto common = ParsePostgresCommonOption(key, values);
+	if (common.id != CopyOptionId::IGNORED) {
+		if (common.id == CopyOptionId::IGNORE_ERRORS && dialect.from && common.flag) {
 			ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "only ON_ERROR STOP is allowed in BINARY mode");
 		}
-	} else if (key == "rejects_limit") {
-		ThrowInvalid("COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE");
-	} else if (key == "delimiter" || key == "delim" || key == "sep" || key == "separator") {
-		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "cannot specify DELIMITER in BINARY mode");
-	} else if (key == "null" || key == "nullstr") {
-		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "cannot specify NULL in BINARY mode");
-	} else if (key == "default") {
-		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "cannot specify DEFAULT in BINARY mode");
-	} else if (key == "header") {
-		ThrowCopyError(SQLSTATE_FEATURE_NOT_SUPPORTED, "cannot specify HEADER in BINARY mode");
-	} else if (key == "quote" || key == "escape" || key == "force_quote" || key == "force_not_null" ||
-	           key == "force_null") {
-		ThrowRequiresCsv(StringUtil::Upper(key.GetIdentifierName()));
-	} else {
-		ThrowNotRecognized(key.GetIdentifierName());
+		return common;
 	}
+	if (IsDelimiterKey(key)) {
+		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "cannot specify DELIMITER in BINARY mode");
+	}
+	if (key == "null" || key == "nullstr") {
+		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "cannot specify NULL in BINARY mode");
+	}
+	if (key == "default") {
+		ThrowCopyError(SQLSTATE_SYNTAX_ERROR, "cannot specify DEFAULT in BINARY mode");
+	}
+	if (key == "header") {
+		ThrowCopyError(SQLSTATE_FEATURE_NOT_SUPPORTED, "cannot specify HEADER in BINARY mode");
+	}
+	if (key == "quote" || key == "escape" || key == "force_quote" || key == "force_not_null" || key == "force_null") {
+		ThrowRequiresCsv(StringUtil::Upper(key.GetIdentifierName()));
+	}
+	ThrowNotRecognized(key.GetIdentifierName());
+}
+
+string UnescapeNewLine(const string &text) {
+	return StringUtil::Replace(StringUtil::Replace(text, "\\r", "\r"), "\\n", "\n");
+}
+
+LogicalTypeId FormatOptionType(CopyOptionId id) {
+	return id == CopyOptionId::DATE_FORMAT ? LogicalTypeId::DATE : LogicalTypeId::TIMESTAMP;
+}
+
+CopyOptionId FormatOptionId(const Identifier &key) {
+	if (key == "dateformat" || key == "date_format") {
+		return CopyOptionId::DATE_FORMAT;
+	}
+	if (key == "timestampformat" || key == "timestamp_format") {
+		return CopyOptionId::TIMESTAMP_FORMAT;
+	}
+	return CopyOptionId::IGNORED;
+}
+
+CsvOptionValue ParsePostgresWriteOption(const Identifier &key, const vector<Value> &values) {
+	if (key == "new_line") {
+		return TextOption(CopyOptionId::NEW_LINE, UnescapeNewLine(OptionText(values)));
+	}
+	if (key == "prefix") {
+		return TextOption(CopyOptionId::PREFIX, OptionText(values));
+	}
+	if (key == "suffix") {
+		return TextOption(CopyOptionId::SUFFIX, OptionText(values));
+	}
+	const auto format = FormatOptionId(key);
+	if (format != CopyOptionId::IGNORED) {
+		return TextOption(format, ParseDateFormatOption(FormatOptionType(format), OptionText(values)));
+	}
+	return Option(CopyOptionId::IGNORED);
 }
 
 CsvOptionValue ParsePostgresOption(const CopyDialect &dialect, const Identifier &key, const vector<Value> &values) {
@@ -213,9 +266,8 @@ CsvOptionValue ParsePostgresOption(const CopyDialect &dialect, const Identifier 
 	if (key == "format") {
 		return Option(CopyOptionId::IGNORED);
 	}
-	if (out.format == CopyFormat::BINARY) {
-		ApplyBinaryOption(out, key, values, from);
-		return;
+	if (dialect.format == CopyFormat::BINARY) {
+		return ParsePostgresBinaryOption(dialect, key, values);
 	}
 	if (csv && !dialect.from) {
 		auto option = ParsePostgresWriteOption(key, values);
@@ -628,15 +680,20 @@ void CheckPostgresDirection(bool from, const CopyFormatOptions &options) {
 	if (!from && options.freeze) {
 		ThrowInvalid("COPY FREEZE cannot be used with COPY TO");
 	}
-	if (format == CopyFormat::CSV && !escape_set) {
-		result.escape = result.quote;
+	if (from && options.compression_level) {
+		ThrowInvalid("COPY COMPRESSION_LEVEL cannot be used with COPY FROM");
+	}
+	if (options.reject_limit != 0 && !options.ignore_errors) {
+		ThrowInvalid("COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE");
 	}
 }
 
 void CheckPostgres(const CopyDialect &dialect, const CopyFormatOptions &options) {
 	if (options.format == CopyFormat::BINARY) {
+		CheckPostgresDirection(dialect.from, options);
 		return;
 	}
+	const bool from = dialect.from;
 	const bool csv = options.format == CopyFormat::CSV;
 	const auto delimiter = string(1, options.delimiter);
 	if (from && (options.delimiter == '\r' || options.delimiter == '\n')) {

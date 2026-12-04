@@ -38,7 +38,7 @@ struct CopyFromRules {
 
 unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFunctionBindInput &input,
                                               vector<Identifier> &expected_names, vector<LogicalType> &expected_types,
-                                              CopyFormat format);
+                                              CopyFormat format, bool end_marker_stripped);
 
 bool CopyFromKeepsOrder(ClientContext &context, const CopyInfo &info);
 
