@@ -122,4 +122,4 @@ COPY (
 statement error
 SELECT sum(id) FROM read_ndjson('{TEMP_DIR}/bad_value.ndjson', columns = {'id': 'BIGINT'});
 ----
-in line 45001: Failed to cast value to numerical
+in line 45001: Could not convert string

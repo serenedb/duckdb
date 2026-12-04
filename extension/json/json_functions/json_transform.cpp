@@ -272,6 +272,10 @@ bool JSONTransform::ParsesFromString(const LogicalType &type) {
 	}
 }
 
+bool JSONTransform::ReadsRawNumbers(const LogicalType &type) {
+	return TypeVisitor::Contains(type, LogicalTypeId::DECIMAL) || TypeVisitor::Contains(type, LogicalTypeId::BIGNUM);
+}
+
 namespace {
 
 static_assert(JSONTreeParser::PADDING >= simdjson::SIMDJSON_PADDING);

@@ -131,3 +131,19 @@ SELECT id FROM read_ndjson('{TEMP_DIR}/duplicate.ndjson', columns = {'id': 'BIGI
 ----
 1
 3
+
+# keys that differ only in case get a suffix no other key has
+statement ok
+COPY (SELECT '{"a": 1, "A": 2, "a_1": 3}' AS line) TO '{TEMP_DIR}/case_duplicates.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_ndjson('{TEMP_DIR}/case_duplicates.ndjson'));
+----
+a
+A_2
+a_1
+
+query III
+SELECT a, A_2, a_1 FROM read_ndjson('{TEMP_DIR}/case_duplicates.ndjson');
+----
+1	2	3

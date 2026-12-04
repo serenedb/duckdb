@@ -1,4 +1,5 @@
 #include "json_engine.hpp"
+#include "json_functions.hpp"
 
 #include "absl/cleanup/cleanup.h"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -19,6 +20,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 
@@ -648,6 +650,30 @@ JsonScan::JsonScan(JsonScanGlobal &global_p)
 		candidates.Initialize(STANDARD_VECTOR_SIZE);
 		direct_found.Resize(global.columns.names.size());
 	}
+	walk_tries.resize(global.column_walk.size());
+	for (idx_t column = 0; column < global.column_walk.size(); column++) {
+		const auto &predicates = global.column_walk[column];
+		auto &tries = walk_tries[column];
+		for (idx_t path = 0; path < predicates.size(); path++) {
+			const auto &steps = global.walk_steps[predicates[path]];
+			const bool fold = !global.walk[predicates[path]].text;
+			bool added = false;
+			for (auto &trie : tries) {
+				if (trie.Add(steps, fold, path)) {
+					added = true;
+					break;
+				}
+			}
+			if (!added) {
+				tries.emplace_back();
+				tries.back().Add(steps, fold, path);
+			}
+		}
+		for (auto &trie : tries) {
+			trie.Finish();
+		}
+		walk_leaves.resize(MaxValue<idx_t>(walk_leaves.size(), predicates.size()));
+	}
 }
 
 JsonScan::~JsonScan() {
@@ -1008,13 +1034,8 @@ bool JsonScan::NextRecords() {
 			return false;
 		}
 		lengths[count] = json_size;
-		idx_t trimmed_begin = begin;
-		idx_t trimmed_end = record_end;
-		while (trimmed_end > trimmed_begin && IsJsonSpace(data[trimmed_end - 1])) {
-			trimmed_end--;
-		}
-		starts[count] = trimmed_begin;
-		sizes[count] = trimmed_end - trimmed_begin;
+		starts[count] = begin;
+		sizes[count] = TrimJSONToken(std::string_view(data + begin, json_size)).size();
 		count++;
 		unit_records++;
 		cursor = record_end;
@@ -1383,8 +1404,7 @@ JsonRecordResult JsonScan::NonObjectRecord(const char *json, idx_t len, idx_t re
 JsonRecordResult JsonScan::DirectProperties(simdjson::ondemand::value &value, idx_t row, JsonDirectPass pass,
                                             const vector<Vector *> &vectors, uint8_t *found) {
 	namespace ondemand = simdjson::ondemand;
-	const idx_t column_count = vectors.size();
-	const uint8_t *skips = global.pass_skips.data() + static_cast<idx_t>(pass) * column_count;
+	const uint8_t *skips = global.PassSkips(pass);
 	ondemand::json_type type;
 	if (value.type().get(type)) {
 		return JsonRecordResult::SYNTAX;
@@ -1695,9 +1715,7 @@ void JsonScan::ConversionError(idx_t record) {
 
 void JsonScan::NullRow(idx_t row, JsonDirectPass pass, const vector<Vector *> &vectors) {
 	for (idx_t column = 0; column < vectors.size(); column++) {
-		const bool filtered = global.filtered[column];
-		if (!vectors[column] || (pass == JsonDirectPass::FILTERS && !filtered) ||
-		    (pass == JsonDirectPass::OTHERS && filtered)) {
+		if (!vectors[column] || skips[column]) {
 			continue;
 		}
 		decoder.Null(global.column_nodes[column], row);
@@ -2007,13 +2025,9 @@ idx_t JsonScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> surviv
 			failed = true;
 			failure = transform_options.error_message;
 		}
-		idx_t trimmed = len;
-		while (trimmed != 0 && IsJsonSpace(start[trimmed - 1])) {
-			trimmed--;
-		}
 		lookup.Pin(lookup_segments);
 		lookup_records[found] = start;
-		sizes[found] = trimmed;
+		sizes[found] = TrimJSONToken(std::string_view(start, len)).size();
 		survivors[found] = i;
 		found++;
 	}

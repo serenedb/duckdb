@@ -77,6 +77,7 @@ struct JSONTransform {
 	static bool CastValues(Vector &source, Vector &result, const idx_t count, JSONTransformOptions &options,
 	                       bool success);
 	static bool ParsesFromString(const LogicalType &type);
+	static bool ReadsRawNumbers(const LogicalType &type);
 	static bool UsesDateFormats(const LogicalType &type, optional_ptr<const DateFormatMap> date_format_map);
 };
 
