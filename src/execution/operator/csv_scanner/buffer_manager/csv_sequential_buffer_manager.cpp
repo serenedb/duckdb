@@ -158,27 +158,6 @@ void CSVSequentialBufferManager::UnpinPrevious(const idx_t pos) {
 	}
 }
 
-CSVBufferResidency CSVSequentialBufferManager::GetBufferResidency(const idx_t pos,
-                                                                  shared_ptr<CSVBufferHandle> &handle) {
-	lock_guard<mutex> parallel_lock(main_mutex);
-	if (pos < cached_buffers.size()) {
-		D_ASSERT(cached_buffers[pos]);
-		if (!cached_buffers[pos]->IsInMemory()) {
-			return CSVBufferResidency::NEEDS_LOAD;
-		}
-		UnpinPrevious(pos);
-		handle = cached_buffers[pos]->Pin(*file_handle, has_seeked);
-		return CSVBufferResidency::IN_MEMORY;
-	}
-	if (!cached_buffers.empty() && cached_buffers.back() && cached_buffers.back()->last_buffer) {
-		MarkDone(*cached_buffers.back());
-	}
-	if (done) {
-		return CSVBufferResidency::END_OF_FILE;
-	}
-	return CSVBufferResidency::NEEDS_LOAD;
-}
-
 void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx) {
 	lock_guard<mutex> parallel_lock(main_mutex);
 	if (buffer_idx >= cached_buffers.size()) {

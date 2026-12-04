@@ -202,6 +202,7 @@ public:
 		return intake;
 	}
 	void FoundEnd(idx_t end);
+	void SourceEnded(idx_t read_to);
 	bool Park(idx_t range, TableFunctionInput &input);
 	idx_t RangeBegin(idx_t range, idx_t size_p) const {
 		return MinValue(Bound(range), size_p);

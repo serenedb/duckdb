@@ -405,8 +405,9 @@ void RowRanges::ReadInto(RowBytes &bytes, idx_t offset, idx_t count) {
 	bytes.offset = offset;
 	bytes.size = count ? Read(OwnedData(bytes), count, offset) : 0;
 	if (stream && bytes.size < count) {
-		const auto known = source.End();
-		if (known.IsValid()) {
+		if (bytes.size > 0) {
+			SourceEnded(offset + bytes.size);
+		} else if (const auto known = source.End(); known.IsValid()) {
 			FoundEnd(known.GetIndex());
 		} else if (bytes.size > 0 && !source.Live()) {
 			FoundEnd(offset + bytes.size);
