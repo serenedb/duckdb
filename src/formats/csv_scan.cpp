@@ -1684,15 +1684,7 @@ bool CsvScan::LeanNullExtra(idx_t begin, idx_t end, uint32_t end_bits) const {
 		quoted =
 		    LeanUnquote(bytes->data, grammar.quote, OpenFieldEnd(), global.lean->Dialect().quoted_spaces, begin, end);
 	}
-	if (quoted && !options.allow_quoted_nulls) {
-		return false;
-	}
-	for (auto &null_string : global.null_strings) {
-		if (end - begin == null_string.size() && memcmp(null_string.c_str(), bytes->data + begin, end - begin) == 0) {
-			return true;
-		}
-	}
-	return false;
+	return global.extra_nulls.Match(bytes->data + begin, end - begin, quoted);
 }
 
 idx_t CsvScan::LeanLinesAt(idx_t position) {
