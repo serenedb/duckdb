@@ -107,9 +107,19 @@ enum class ValueTextSource : uint8_t { STRING, VALUE, CAST };
 class ValueTextColumn {
 public:
 	template <class FORM>
-	static bool Supports(const LogicalType &type);
-	template <class FORM>
-	static std::string_view Alphabet(const LogicalType &type);
+	static std::string_view Alphabet(LogicalTypeId id);
+	static bool HasText(LogicalTypeId id) {
+		return !Alphabet<TextForm::DuckDB>(id).empty();
+	}
+	static bool Supports(const LogicalType &type) {
+		return !type.HasAlias() && HasText(type.id());
+	}
+	static ValueTextSource Source(const LogicalType &type) {
+		if (type.id() == LogicalTypeId::VARCHAR) {
+			return ValueTextSource::STRING;
+		}
+		return Supports(type) ? ValueTextSource::VALUE : ValueTextSource::CAST;
+	}
 
 	template <class FORM>
 	TextColumn Bind(const LogicalType &type, const UnifiedVectorFormat &data, const ValueTextFraming &framing);

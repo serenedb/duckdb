@@ -225,7 +225,7 @@ void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t c
 	idx_t fixed = (shape.tag != '\0' ? ROW_TAG_BYTES : 0) + (shape.field_count ? 2 : 0) + shape.before.size() +
 	              shape.after.size() + (column_count > 0 ? (column_count - 1) * shape.delimiter.size() : 0);
 	for (const auto &column : columns) {
-		fixed += column.prefix.size();
+		fixed += column.prefix.size() + (column.framed ? FIELD_LENGTH_BYTES : 0);
 	}
 	row_sizes.assign(count, fixed);
 	for (idx_t column = 0; column < column_count; column++) {
@@ -384,6 +384,10 @@ void TextRows::WriteRows(const vector<TextColumn> &columns, const TextRowShape &
 			WriteAffix(cursors.data(), rows, shape.delimiter);
 		}
 		WriteAffix(cursors.data(), rows, columns[column].prefix);
+		if (columns[column].framed) {
+			WriteFieldLengths(cursors.data(), rows, field_sizes.data() + column * count + first,
+			                  *columns[column].framed, begin + first);
+		}
 		columns[column].write(columns[column], begin + first, rows, cursors.data());
 	}
 	WriteAffix(cursors.data(), rows, shape.after);

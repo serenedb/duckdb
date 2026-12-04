@@ -249,47 +249,20 @@ static MarkdownCellKind CellKind(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::VARCHAR) {
 		return MarkdownCellKind::TEXT;
 	}
-	if (ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
-		return MarkdownCellKind::VALUE;
+	if (bind_data.escape_newlines) {
+		specials.Add('\n');
+		specials.Add('\r');
 	}
 	return MarkdownCellKind::TEXT;
 }
 
-static void SizeTextCells(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes) {
-	auto &cell = *static_cast<MarkdownTextCell *>(const_cast<void *>(column.state));
-	const auto &data = *cell.data;
-	const VectorRows rows(data);
-	const auto values = UnifiedVectorFormat::GetData<string_t>(data);
-	cell.escaped.resize(count);
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = rows.Index(begin + row);
-		if (!rows.Valid(idx)) {
-			sizes[row] = NumericCast<uint32_t>(cell.null_text.size());
-			cell.escaped[row] = false;
-			continue;
-		}
-		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
-		const bool escaped = cell.specials->In(value);
-		cell.escaped[row] = escaped;
-		sizes[row] = NumericCast<uint32_t>(escaped ? EscapedCellSize(value, *cell.specials) : value.size());
+struct MarkdownCellEscape {
+	static idx_t Size(std::string_view value, const void *specials) {
+		return markdown_utils::TableCellSize(value, *static_cast<const ByteSet *>(specials));
 	}
-}
-
-static void WriteTextCells(const TextColumn &column, idx_t begin, idx_t count, char **cursors) {
-	const auto &cell = *static_cast<const MarkdownTextCell *>(column.state);
-	const auto &data = *cell.data;
-	const VectorRows rows(data);
-	const auto values = UnifiedVectorFormat::GetData<string_t>(data);
-	const auto escaped = cell.escaped.data();
-	for (idx_t row = 0; row < count; row++) {
-		const auto idx = rows.Index(begin + row);
-		if (!rows.Valid(idx)) {
-			cursors[row] = CopyCell(cursors[row], cell.null_text);
-			continue;
-		}
-		const std::string_view value(values[idx].GetData(), values[idx].GetSize());
-		cursors[row] =
-		    escaped[row] ? WriteEscapedCell(cursors[row], value, *cell.specials) : CopyCell(cursors[row], value);
+	static constexpr idx_t PLAIN_EXTRA = 0;
+	static char *Write(char *out, std::string_view value, const void *specials) {
+		return markdown_utils::WriteTableCell(out, value, *static_cast<const ByteSet *>(specials));
 	}
 	static char *WritePlain(char *out, std::string_view value) {
 		memcpy(out, value.data(), value.size());
@@ -303,7 +276,7 @@ void MarkdownCopyFunction::InitializeLocalState(const WriteMarkdownBindData &bin
 	result->cell_specials = CellSpecials(bind_data);
 	result->cell_sources.reserve(bind_data.column_types.size());
 	for (const auto &type : bind_data.column_types) {
-		result->cell_kinds.push_back(CellKind(type));
+		result->cell_sources.push_back(ValueTextColumn::Source(type));
 	}
 	const auto columns = bind_data.column_types.size();
 	result->cell_data.resize(columns);
@@ -360,15 +333,15 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 		framing.zone = lstate.zone.get();
 		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
 			auto &data = lstate.cell_data[col_idx];
-			const auto kind = lstate.cell_kinds[col_idx];
+			const auto source = lstate.cell_sources[col_idx];
 			auto &vector = input.data[col_idx];
-			if (kind == MarkdownCellKind::VALUE) {
+			if (source == ValueTextSource::VALUE) {
 				vector.ToUnifiedFormat(count, data);
 				lstate.cell_columns[col_idx] =
 				    lstate.cell_values[col_idx].Bind<TextForm::DuckDB>(vector.GetType(), data, framing);
 				continue;
 			}
-			if (vector.GetType().id() == LogicalTypeId::VARCHAR) {
+			if (source == ValueTextSource::STRING) {
 				vector.ToUnifiedFormat(count, data);
 			} else {
 				texts.emplace_back(LogicalType::VARCHAR);
@@ -377,13 +350,10 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 			}
 			auto &cell = lstate.cell_texts[col_idx];
 			cell.data = &data;
-			cell.specials = &lstate.cell_specials;
+			cell.context = &lstate.cell_specials;
 			cell.null_text = lstate.escaped_null;
-			TextColumn column;
-			column.size = SizeTextCells;
-			column.write = WriteTextCells;
-			column.state = &cell;
-			lstate.cell_columns[col_idx] = column;
+			cell.arena = &lstate.cell_arena;
+			lstate.cell_columns[col_idx] = BindTextStrings<MarkdownCellEscape>(cell);
 		}
 		AppendTableRows(lstate, count, out);
 	} else if (bind_data.markdown_mode == WriteMarkdownBindData::MarkdownMode::DOCUMENT) {

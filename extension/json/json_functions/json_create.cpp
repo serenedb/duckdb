@@ -23,6 +23,7 @@
 #include "json_common.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "json_functions.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/formats/value_text.hpp"
 #include "json_geojson.hpp"
 
@@ -506,14 +507,47 @@ static JSONTexts EncodeNulls(JSONEncodeContext &ctx, idx_t count, ArenaAllocator
 	return texts.Texts();
 }
 
+struct JSONStringEscape {
+	static idx_t Size(std::string_view value, const void *) {
+		return JSONStringWriter::CheckedStringLength(value, JSON_CREATE_FLAGS);
+	}
+	static constexpr idx_t PLAIN_EXTRA = 2;
+	static char *Write(char *out, std::string_view value, const void *) {
+		return JSONStringWriter::WriteEscapedString(out, value);
+	}
+	static char *WritePlain(char *out, std::string_view value) {
+		*out++ = '"';
+		memcpy(out, value.data(), value.size());
+		out += value.size();
+		*out++ = '"';
+		return out;
+	}
+};
+
+struct JSONValueText {
+	ValueTextColumn value;
+	TextStringCell strings;
+};
+
+static TextColumn BindJSONText(JSONValueText &text, const LogicalType &type, const UnifiedVectorFormat &data,
+                               const ValueTextFraming &framing, ArenaAllocator &arena) {
+	if (type.id() != LogicalTypeId::VARCHAR) {
+		return text.value.Bind<TextForm::Json>(type, data, framing);
+	}
+	text.strings.data = &data;
+	text.strings.null_text = framing.null_text;
+	text.strings.arena = &arena;
+	return BindTextStrings<JSONStringEscape>(text.strings);
+}
+
 static JSONTexts EncodeValueTexts(JSONEncodeContext &ctx, Vector &value_v, idx_t count, ArenaAllocator &text_arena) {
 	UnifiedVectorFormat value_data;
 	value_v.ToUnifiedFormat(count, value_data);
-	ValueTextColumn value_text;
+	JSONValueText value_text;
 	ValueTextFraming framing;
-	framing.null_text = "null";
+	framing.null_text = JSONStringWriter::NULL_TEXT;
 	framing.zone = ctx.zone;
-	const auto column = value_text.Bind<TextForm::Json>(value_v.GetType(), value_data, framing);
+	const auto column = BindJSONText(value_text, value_v.GetType(), value_data, framing, ctx.arena);
 	auto sizes = reinterpret_cast<uint32_t *>(ctx.arena.AllocateAligned(sizeof(uint32_t) * MaxValue<idx_t>(count, 1)));
 	column.size(column, 0, count, sizes);
 	idx_t total = 0;
@@ -663,26 +697,10 @@ static JSONTexts EncodeTimestampsTZ(JSONEncodeContext &ctx, Vector &value_v, idx
 }
 
 static bool EncodesAsValueText(const JSONEncodeContext &ctx, const LogicalType &type) {
+	if (IsCopyTimestampType(type.id())) {
+		return !ctx.options.timestamp_format;
+	}
 	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIME_NS:
-	case LogicalTypeId::INTERVAL:
-	case LogicalTypeId::UUID:
-	case LogicalTypeId::DECIMAL:
-		return true;
 	case LogicalTypeId::DATE:
 		return !ctx.options.date_format;
 	case LogicalTypeId::TIMESTAMP:
@@ -696,7 +714,7 @@ static bool EncodesAsValueText(const JSONEncodeContext &ctx, const LogicalType &
 	case LogicalTypeId::TIME_TZ:
 		return true;
 	default:
-		return false;
+		return ValueTextColumn::HasText(type.id());
 	}
 }
 
@@ -821,7 +839,7 @@ static JSONTexts AssembleMembers(JSONEncodeContext &ctx, const vector<JSONMember
 	shape.after = std::string_view(close == '}' ? "}" : "]", 1);
 	if (parent) {
 		shape.row_validity = parent.get();
-		shape.null_row = "null";
+		shape.null_row = JSONStringWriter::NULL_TEXT;
 	}
 	TextRows rows;
 	rows.Measure(columns, 0, count, shape);
@@ -1012,25 +1030,6 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	switch (type.id()) {
 	case LogicalTypeId::SQLNULL:
 		return EncodeNulls(ctx, count, text_arena);
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIME_NS:
-	case LogicalTypeId::INTERVAL:
-	case LogicalTypeId::UUID:
-	case LogicalTypeId::DECIMAL:
-		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	case LogicalTypeId::VARCHAR:
 		return EncodeJSONStrings(ctx, value_v, count, text_arena);
 	case LogicalTypeId::STRUCT:

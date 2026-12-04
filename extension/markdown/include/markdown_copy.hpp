@@ -75,15 +75,6 @@ struct WriteMarkdownBindData final : public CopyRowsBindData {
 // Markdown Copy Local State
 //===--------------------------------------------------------------------===//
 
-enum class MarkdownCellKind : uint8_t { TEXT, VALUE };
-
-struct MarkdownTextCell {
-	const UnifiedVectorFormat *data = nullptr;
-	const ByteSet *specials = nullptr;
-	std::string_view null_text;
-	vector<uint8_t> escaped;
-};
-
 struct WriteMarkdownLocalState {
 	//! Blocks mode: the elements seen so far, rendered as ONE list when the
 	//! encoder finishes. Not rendered per row: a block absorbs the inline run that
@@ -94,10 +85,11 @@ struct WriteMarkdownLocalState {
 	ArenaAllocator block_arena {Allocator::DefaultAllocator()};
 	LogicalType block_type;
 	ByteSet cell_specials;
-	vector<MarkdownCellKind> cell_kinds;
+	vector<ValueTextSource> cell_sources;
 	vector<UnifiedVectorFormat> cell_data;
 	vector<ValueTextColumn> cell_values;
-	vector<MarkdownTextCell> cell_texts;
+	vector<TextStringCell> cell_texts;
+	ArenaAllocator cell_arena {Allocator::DefaultAllocator()};
 	vector<TextColumn> cell_columns;
 	TextRows rows;
 	string escaped_null;

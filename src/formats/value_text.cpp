@@ -929,12 +929,9 @@ TextColumn ValueTextColumn::Bind(const LogicalType &type, const UnifiedVectorFor
 	return binder.Dispatch<FORM>(type);
 }
 
-template bool ValueTextColumn::Supports<TextForm::DuckDB>(const LogicalType &type);
-template bool ValueTextColumn::Supports<TextForm::Postgres>(const LogicalType &type);
-template bool ValueTextColumn::Supports<TextForm::Json>(const LogicalType &type);
-template std::string_view ValueTextColumn::Alphabet<TextForm::DuckDB>(const LogicalType &type);
-template std::string_view ValueTextColumn::Alphabet<TextForm::Postgres>(const LogicalType &type);
-template std::string_view ValueTextColumn::Alphabet<TextForm::Json>(const LogicalType &type);
+template std::string_view ValueTextColumn::Alphabet<TextForm::DuckDB>(LogicalTypeId id);
+template std::string_view ValueTextColumn::Alphabet<TextForm::Postgres>(LogicalTypeId id);
+template std::string_view ValueTextColumn::Alphabet<TextForm::Json>(LogicalTypeId id);
 template TextColumn ValueTextColumn::Bind<TextForm::DuckDB>(const LogicalType &type, const UnifiedVectorFormat &data,
                                                             const ValueTextFraming &framing);
 template TextColumn ValueTextColumn::Bind<TextForm::Postgres>(const LogicalType &type, const UnifiedVectorFormat &data,

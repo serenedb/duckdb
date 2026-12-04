@@ -12,6 +12,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 
 #include <string_view>
 
@@ -55,6 +56,7 @@ struct TextColumn {
 	const void *state = nullptr;
 	const void *data = nullptr;
 	std::string_view prefix;
+	const UnifiedVectorFormat *framed = nullptr;
 };
 
 struct TextStringCell {
