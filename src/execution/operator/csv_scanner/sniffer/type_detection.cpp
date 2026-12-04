@@ -7,6 +7,7 @@
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
+#include "duckdb/formats/csv_grammar.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 
 namespace duckdb {
@@ -169,7 +170,7 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 	if (type.id() == LogicalTypeId::DECIMAL && decimal_separator != ',' && decimal_separator != '.') {
 		throw InvalidInputException("Decimals can only have ',' and '.' as decimal separators");
 	}
-	if (type.id() != LogicalTypeId::TIMESTAMP_TZ && HasValueParser(type)) {
+	if (ParsesTextDirectly(type, '\0', true)) {
 		auto parse_context = StrictParseContext(dialect_options, decimal_separator);
 		parse_context.limit = value_ptr + value_size;
 		return ValueParses(type, value_ptr, value_size, parse_context);

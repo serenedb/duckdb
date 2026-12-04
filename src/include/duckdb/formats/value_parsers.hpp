@@ -176,11 +176,19 @@ bool WithValueParser(const LogicalType &type, const ValueParseContext &context, 
 		}
 	}
 	default:
-		throw InternalException("No value parser for %s", type.ToString());
+		return unsupported();
 	}
 }
 
+template <class FORM, class FN>
+bool WithValueParser(const LogicalType &type, const ValueParseContext &context, FN &&fn) {
+	return VisitValueParser<FORM>(type, context, std::forward<FN>(fn), [&]() -> bool {
+		throw InternalException("No value parser for %s", type.ToString());
+	});
+}
+
 bool HasValueParser(const LogicalType &type);
+bool ParsesTextDirectly(const LogicalType &type, char thousands_separator, bool zone_names);
 bool ValueParses(const LogicalType &type, const char *value, idx_t size, const ValueParseContext &context);
 
 } // namespace duckdb

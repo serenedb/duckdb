@@ -3,29 +3,20 @@
 namespace duckdb {
 
 bool HasValueParser(const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::DECIMAL:
-		return true;
-	default:
+	static const StrpTimeFormat NO_FORMAT;
+	const ValueParseContext context {&NO_FORMAT, &NO_FORMAT, nullptr, '.'};
+	return VisitValueParser<TextForm::DuckDB>(
+	    type, context, [](auto, auto) { return true; }, [] { return false; });
+}
+
+bool ParsesTextDirectly(const LogicalType &type, char thousands_separator, bool zone_names) {
+	if (thousands_separator != '\0' && type.IsNumeric()) {
 		return false;
 	}
+	if (zone_names && type.id() == LogicalTypeId::TIMESTAMP_TZ) {
+		return false;
+	}
+	return HasValueParser(type);
 }
 
 bool ValueParses(const LogicalType &type, const char *value, idx_t size, const ValueParseContext &context) {
