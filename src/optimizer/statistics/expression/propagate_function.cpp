@@ -199,7 +199,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateMonotoneBounds(ClientC
 		return nullptr;
 	}
 	if (out_hi < out_lo) {
-		throw InternalException("Monotonic arg annotation violated for '%s': output min exceeds output max",
+		throw InternalException("Monotonic arg annotation violated for %s: output min exceeds output max",
 		                        func.Function().GetName());
 	}
 
@@ -241,6 +241,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	}
 	if (func.Function().HasStatisticsCallback()) {
 		FunctionStatisticsInput input(func, func.BindInfo().get(), stats, &expr_ptr);
+		input.statistics_hidden = statistics_hidden;
 		return func.Function().GetStatisticsCallback()(context, input);
 	}
 	return PropagateMonotoneBounds(context, func, stats);

@@ -1,6 +1,5 @@
 #include "duckdb/planner/planner.hpp"
 
-#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -209,6 +208,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		auto binding_timer = profiler.StartTimer<MetricPlannerBindingTime>();
 		binder->SetParameters(bound_parameters);
 		auto bound_statement = binder->Bind(statement);
+		binder->CheckPrivileges();
 		binding_timer.EndTimer();
 
 		RunPostBindExtensions(context, *binder, bound_statement);
@@ -257,8 +257,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	this->properties = binder->GetStatementProperties();
 	this->properties.parameter_count = parameter_count;
 	properties.bound_all_parameters = !bound_parameters.rebind && parameters_resolved;
-	properties.search_path_generation = ClientData::Get(context).catalog_search_path->Generation();
-	properties.integer_overflow = Settings::Get<IntegerOverflowSetting>(context);
+	properties.binding_generation = context.BindingGeneration();
 
 	Planner::VerifyPlan(context, plan, bound_parameters.GetParametersPtr());
 
@@ -290,6 +289,8 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 	prepared_data->types = types;
 	prepared_data->value_map = std::move(value_map);
 	prepared_data->properties = properties;
+	prepared_data->current_role_id = context.security.current_role_id;
+	prepared_data->security_version = context.security.Version();
 	return prepared_data;
 }
 
@@ -358,18 +359,12 @@ void Planner::VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op
 		return;
 	}
 
-	auto &config = DBConfig::GetConfig(context);
 	// format (de)serialization of this operator
 	try {
 		MemoryStream stream(Allocator::Get(context));
 
 		SerializationOptions options;
-		if (config.options.storage_compatibility.manually_set) {
-			// Override the default of 'latest' if this was manually set (for testing, mostly)
-			options.storage_compatibility = config.options.storage_compatibility;
-		} else {
-			options.storage_compatibility = StorageCompatibility::Latest();
-		}
+		options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 
 		BinarySerializer::Serialize(*op, stream, options);
 		stream.Rewind();

@@ -1,11 +1,15 @@
 #include "duckdb/catalog/default/default_functions.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
 
 namespace duckdb {
 
@@ -75,11 +79,6 @@ static const DefaultMacro internal_macros[] = {
                                                                                 // have privilege for tablespace
 
     // various postgres system functions
-    {"pg_catalog", "pg_get_viewdef", "(oid) AS (select sql from duckdb_views() v where v.view_oid=oid)"},
-    {"pg_catalog", "pg_get_constraintdef",
-     "(constraint_oid) AS (select constraint_text from duckdb_constraints() d_constraint where "
-     "d_constraint.table_oid=constraint_oid//1000000 and d_constraint.constraint_index=constraint_oid%1000000), "
-     "(constraint_oid, pretty_bool) AS pg_get_constraintdef(constraint_oid)"},
     {"pg_catalog", "pg_get_expr", "(pg_node_tree, relation_oid) AS pg_node_tree"},
     {"pg_catalog", "format_pg_type",
      "(logical_type, type_name) AS case upper(logical_type) when 'FLOAT' then 'float4' when 'DOUBLE' then 'float8' "
@@ -87,10 +86,6 @@ static const DefaultMacro internal_macros[] = {
      "'bytea' when 'TIMESTAMP' then 'timestamp' when 'TIME' then 'time' when 'TIMESTAMP WITH TIME ZONE' then "
      "'timestamptz' when 'TIME WITH TIME ZONE' then 'timetz' when 'SMALLINT' then 'int2' when 'INTEGER' then 'int4' "
      "when 'BIGINT' then 'int8' when 'BOOLEAN' then 'bool' else lower(logical_type) end"},
-    {"pg_catalog", "format_type",
-     "(type_oid, typemod) AS (select format_pg_type(logical_type, type_name) from duckdb_types() t where "
-     "t.type_oid=format_type.type_oid) || case when typemod>0 then concat('(', typemod//1000, ',', typemod%1000, "
-     "')') else '' end"},
     {"pg_catalog", "map_to_pg_oid",
      "(type_name) AS case type_name when 'bool' then 16 when 'int16' then 21 when 'int' then 23 when 'bigint' then 20 "
      "when 'date' then 1082 when 'time' then 1083 when 'datetime' then 1114 when 'dec' then 1700 when 'float' then 700 "
@@ -228,6 +223,43 @@ static const DefaultMacro internal_macros[] = {
 
     {nullptr, nullptr, nullptr}};
 
+struct DefaultSystemMacro {
+	DefaultMacro macro;
+	const char *references[2];
+};
+
+static const DefaultSystemMacro system_macros[] = {
+    {{"pg_catalog", "pg_get_viewdef", "(oid) AS (select sql from %s() v where v.view_oid=oid)"}, {"views"}},
+    {{"pg_catalog", "pg_get_constraintdef",
+      "(constraint_oid) AS (select constraint_text from %s() d_constraint where "
+      "d_constraint.table_oid=constraint_oid//1000000 and d_constraint.constraint_index=constraint_oid%%1000000), "
+      "(constraint_oid, pretty_bool) AS pg_get_constraintdef(constraint_oid)"},
+     {"constraints"}},
+    {{"pg_catalog", "format_type",
+      "(type_oid, typemod) AS (select format_pg_type(logical_type, type_name) from %s() t where "
+      "t.type_oid=format_type.type_oid) || case when typemod>0 then concat('(', typemod//1000, ',', typemod%%1000, "
+      "')') else '' end"},
+     {"types"}},
+    {{nullptr, nullptr, nullptr}, {}}};
+
+struct DefaultMacroEntry {
+	const DefaultMacro *macro;
+	const char *const *references;
+};
+
+static void MarkBuiltinCalls(ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name = function.GetQualifiedName();
+		if (name.Path().size() > 1 && name.Schema() == DEFAULT_SCHEMA &&
+		    (name.Catalog().empty() || name.Catalog() == SYSTEM_CATALOG)) {
+			function.SetQualifiedName(QualifiedName(name.Name()));
+			function.BuiltinMutable() = true;
+		}
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [](ParsedExpression &child) { MarkBuiltinCalls(child); });
+}
+
 unique_ptr<CreateMacroInfo> DefaultFunctionGenerator::CreateInternalMacroInfo(const DefaultMacro &default_macro) {
 	auto parser = Parser::GetBuiltinParser();
 	auto bind_info = make_uniq<CreateMacroInfo>(CatalogType::MACRO_ENTRY);
@@ -248,6 +280,9 @@ unique_ptr<CreateMacroInfo> DefaultFunctionGenerator::CreateInternalMacroInfo(co
 				type = UnboundType::TryDefaultBind(type);
 			}
 		}
+		if (macro->type == MacroType::SCALAR_MACRO) {
+			MarkBuiltinCalls(*macro->Cast<ScalarMacroFunction>().expression);
+		}
 	}
 	bind_info->macros = std::move(macro_info.macros);
 	bind_info->SetQualifiedName(
@@ -257,19 +292,35 @@ unique_ptr<CreateMacroInfo> DefaultFunctionGenerator::CreateInternalMacroInfo(co
 	return bind_info;
 }
 
-static bool DefaultFunctionMatches(const DefaultMacro &macro, const Identifier &schema, const Identifier &name) {
-	return macro.schema == schema && macro.name == name;
-}
-
-static unique_ptr<CreateFunctionInfo> GetDefaultFunction(const Identifier &input_schema, const Identifier &input_name) {
-	auto &schema = input_schema;
-	auto &name = input_name;
-	for (idx_t index = 0; internal_macros[index].name != nullptr; index++) {
-		if (DefaultFunctionMatches(internal_macros[index], schema, name)) {
-			return DefaultFunctionGenerator::CreateInternalMacroInfo(internal_macros[index]);
-		}
+unique_ptr<CreateFunctionInfo> DefaultFunctionGenerator::GetDefaultFunction(const Identifier &input_schema,
+                                                                           const Identifier &input_name) const {
+	// (schema, name) -> macro, built once over the static macro literals: no per-call linear scan.
+	using key_t = std::pair<std::string_view, std::string_view>;
+	static const absl::flat_hash_map<key_t, DefaultMacroEntry, CaseInsensitivePairHash, CaseInsensitivePairEquality>
+	    macro_index = [] {
+		    absl::flat_hash_map<key_t, DefaultMacroEntry, CaseInsensitivePairHash, CaseInsensitivePairEquality> m;
+		    for (idx_t index = 0; internal_macros[index].name != nullptr; index++) {
+			    auto &macro = internal_macros[index];
+			    m.emplace(key_t(macro.schema, macro.name), DefaultMacroEntry {&macro, nullptr});
+		    }
+		    for (idx_t index = 0; system_macros[index].macro.name != nullptr; index++) {
+			    auto &macro = system_macros[index].macro;
+			    m.emplace(key_t(macro.schema, macro.name), DefaultMacroEntry {&macro, system_macros[index].references});
+		    }
+		    return m;
+	    }();
+	auto it = macro_index.find(key_t(input_schema.GetIdentifierName(), input_name.GetIdentifierName()));
+	if (it == macro_index.end()) {
+		return nullptr;
 	}
-	return nullptr;
+	auto &entry = it->second;
+	if (!entry.references) {
+		return CreateInternalMacroInfo(*entry.macro);
+	}
+	auto definition = SystemObjectSQL(entry.macro->macro_definition, entry.references);
+	auto macro = *entry.macro;
+	macro.macro_definition = definition.c_str();
+	return CreateInternalMacroInfo(macro);
 }
 
 DefaultFunctionGenerator::DefaultFunctionGenerator(Catalog &catalog, SchemaCatalogEntry &schema)
@@ -279,6 +330,9 @@ DefaultFunctionGenerator::DefaultFunctionGenerator(Catalog &catalog, SchemaCatal
 unique_ptr<CatalogEntry> DefaultFunctionGenerator::CreateDefaultEntry(ClientContext &context,
                                                                       const Identifier &entry_name) {
 	auto info = GetDefaultFunction(schema.name, entry_name);
+	if (!info && ServesDefaults(schema.name, DEFAULT_SCHEMA)) {
+		info = GetDefaultFunction(DEFAULT_SCHEMA, entry_name);
+	}
 	if (info) {
 		return make_uniq_base<CatalogEntry, ScalarMacroCatalogEntry>(catalog, schema, info->Cast<CreateMacroInfo>());
 	}
@@ -287,13 +341,19 @@ unique_ptr<CatalogEntry> DefaultFunctionGenerator::CreateDefaultEntry(ClientCont
 
 vector<Identifier> DefaultFunctionGenerator::GetDefaultEntries() {
 	vector<Identifier> result;
+	auto add_entry = [&](const DefaultMacro &macro) {
+		if (StringUtil::Lower(macro.name) != macro.name) {
+			throw InternalException("Default macro name %s should be lowercase", macro.name);
+		}
+		if (ServesDefaults(schema.name, macro.schema)) {
+			result.emplace_back(macro.name);
+		}
+	};
 	for (idx_t index = 0; internal_macros[index].name != nullptr; index++) {
-		if (StringUtil::Lower(internal_macros[index].name) != internal_macros[index].name) {
-			throw InternalException("Default macro name %s should be lowercase", internal_macros[index].name);
-		}
-		if (internal_macros[index].schema == schema.name) {
-			result.emplace_back(internal_macros[index].name);
-		}
+		add_entry(internal_macros[index]);
+	}
+	for (idx_t index = 0; system_macros[index].macro.name != nullptr; index++) {
+		add_entry(system_macros[index].macro);
 	}
 	return result;
 }

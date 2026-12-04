@@ -23,11 +23,11 @@ static void WarnIfDecimalScaleIsReduced(ClientContext &context, const LogicalTyp
 	if (source_scale <= target_scale) {
 		return;
 	}
-	DUCKDB_LOG_WARNING(context,
-	                   "Potential loss of decimal precision while resolving a VALUES column: type %s is being cast "
-	                   "to %s, reducing the scale from %d to %d. This may cause values to be rounded. Explicitly "
-	                   "cast all values to a compatible DECIMAL type to avoid this warning.",
-	                   source_type.ToString(), target_type.ToString(), source_scale, target_scale);
+	context.WarnUser(
+	    StringUtil::Format("Potential loss of decimal precision while resolving a VALUES column: type %s is being cast "
+	                       "to %s, reducing the scale from %d to %d. This may cause values to be rounded. Explicitly "
+	                       "cast all values to a compatible DECIMAL type to avoid this warning.",
+	                       source_type.ToString(), target_type.ToString(), source_scale, target_scale));
 	warned_about_scale_reduction[column_idx] = true;
 }
 
@@ -118,7 +118,7 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 				auto source_type = ExpressionBinder::GetExpressionReturnType(*list[val_idx]);
 				auto &target_type = result.types[val_idx];
 				WarnIfDecimalScaleIsReduced(context, source_type, target_type, val_idx, warned_about_scale_reduction);
-				list[val_idx] = BoundCastExpression::AddCastToType(context, std::move(list[val_idx]), target_type);
+				list[val_idx] = BoundCastExpression::AddCastToType(*this, std::move(list[val_idx]), target_type);
 			}
 		}
 	}

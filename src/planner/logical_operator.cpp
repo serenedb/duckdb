@@ -269,13 +269,8 @@ void LogicalOperator::Verify(ClientContext &context) {
 		MemoryStream stream(Allocator::Get(context));
 		// We are serializing a query plan
 		try {
-			auto &config = DBConfig::GetConfig(context);
 			SerializationOptions options;
-			if (config.options.storage_compatibility.manually_set) {
-				options.storage_compatibility = config.options.storage_compatibility;
-			} else {
-				options.storage_compatibility = StorageCompatibility::Latest();
-			}
+			options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 
 			BinarySerializer::Serialize(*expressions[expr_idx], stream, options);
 		} catch (NotImplementedException &ex) {
@@ -330,7 +325,7 @@ vector<TableIndex> LogicalOperator::GetTableIndex() const {
 unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const {
 	MemoryStream stream(Allocator::Get(context));
 	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
+	options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 	BinarySerializer serializer(stream, options);
 	try {
 		serializer.Begin();

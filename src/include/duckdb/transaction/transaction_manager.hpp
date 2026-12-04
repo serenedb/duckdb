@@ -40,9 +40,14 @@ public:
 
 	virtual void Checkpoint(ClientContext &context, bool force = false) = 0;
 
+	virtual void PushAttach(Transaction &transaction, AttachedDatabase &attached_db);
+
 	static TransactionManager &Get(AttachedDatabase &db);
 
 	virtual bool IsDuckTransactionManager() {
+		return false;
+	}
+	virtual bool CommitsAcrossDatabases() {
 		return false;
 	}
 	//! Move a writeless transaction's read visibility forward to the present
@@ -50,13 +55,6 @@ public:
 	//! default; managers without MVCC snapshots have nothing to refresh.
 	virtual void RefreshStartTime(Transaction &transaction) {
 	}
-	//! Whether this manager forwards its writes to another database (e.g. a
-	//! storage-less catalog facade); such databases never occupy the
-	//! single-writable-db slot.
-	virtual bool ForwardWrites() const {
-		return false;
-	}
-
 	AttachedDatabase &GetDB() {
 		return db;
 	}

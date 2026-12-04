@@ -5,6 +5,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/original/std/sstream.hpp"
 
@@ -18,9 +19,14 @@ SchemaCatalogEntry::SchemaCatalogEntry(Catalog &catalog, CreateSchemaInfo &info,
 	this->internal = info.internal;
 	this->comment = info.comment;
 	this->tags = info.tags;
+	this->permissions = info.permissions;
 	if (!schema_info) {
 		schema_info = make_shared_ptr<SchemaInfo>(oid, name, parent_schema ? parent_schema->GetSchemaInfo() : nullptr);
 	}
+}
+
+SchemaCatalogEntry::~SchemaCatalogEntry() {
+	schema_info->versions->Forget(*this);
 }
 
 CatalogTransaction SchemaCatalogEntry::GetCatalogTransaction(ClientContext &context) {
@@ -32,16 +38,35 @@ optional_ptr<CatalogEntry> SchemaCatalogEntry::CreateIndex(ClientContext &contex
 	return CreateIndex(GetCatalogTransaction(context), info, table);
 }
 
+optional_ptr<CatalogEntry> SchemaCatalogEntry::CreateIndex(CatalogTransaction transaction, CreateIndexInfo &info,
+                                                           CatalogEntry &relation) {
+	if (relation.type != CatalogType::TABLE_ENTRY) {
+		throw NotImplementedException("CREATE INDEX on a %s is not supported", CatalogTypeToString(relation.type));
+	}
+	return CreateIndex(transaction, info, relation.Cast<TableCatalogEntry>());
+}
+
+optional_ptr<CatalogEntry> SchemaCatalogEntry::CreateIndex(ClientContext &context, CreateIndexInfo &info,
+                                                           CatalogEntry &relation) {
+	return CreateIndex(GetCatalogTransaction(context), info, relation);
+}
+
 SimilarCatalogEntry SchemaCatalogEntry::GetSimilarEntry(CatalogTransaction transaction,
                                                         const EntryLookupInfo &lookup_info) {
+	vector<reference<CatalogEntry>> entries;
+	Scan(transaction, lookup_info.GetCatalogType(), [&](CatalogEntry &entry) { entries.push_back(entry); });
 	SimilarCatalogEntry result;
-	Scan(transaction, lookup_info.GetCatalogType(), [&](CatalogEntry &entry) {
+	for (auto &entry_ref : entries) {
+		auto &entry = entry_ref.get();
+		if (transaction.context && !CatalogEntryRetriever(*transaction.context).Shows(entry)) {
+			continue;
+		}
 		auto entry_score = StringUtil::SimilarityRating(entry.name.GetIdentifierName(), lookup_info.GetEntryName());
 		if (entry_score > result.score) {
 			result.score = entry_score;
 			result.name = Identifier(entry.name.GetIdentifierName());
 		}
-	});
+	}
 	return result;
 }
 
@@ -149,6 +174,7 @@ unique_ptr<CreateInfo> SchemaCatalogEntry::GetInfo() const {
 	                                             : QualifiedName({name}, Identifier()));
 	result->comment = comment;
 	result->tags = tags;
+	result->permissions = permissions;
 	return std::move(result);
 }
 

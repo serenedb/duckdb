@@ -27,6 +27,8 @@ def extract_declarations(setting) -> str:
         f"    static constexpr bool IsDeprecated = {'true' if setting.is_deprecated else 'false'};\n"
         f"    static constexpr bool NoResetAll = {'true' if setting.no_reset_all else 'false'};\n"
         f"    static constexpr bool Rebind = {'true' if setting.rebind else 'false'};\n"
+        f"    static constexpr SettingAccess Access = {{SettingContext::{setting.context}, "
+        f"{'true' if setting.superuser_read else 'false'}, {'true' if setting.no_show_all else 'false'}}};\n"
     )
     if not setting.is_generic_setting:
         # non-generic setting
@@ -48,6 +50,8 @@ def extract_declarations(setting) -> str:
                 definition += f"static bool OnLocalReset(ClientContext &context);\n"
         if setting.scope is not None:
             definition += f"    static Value GetSetting(const ClientContext &context);\n"
+        if setting.scope == "GLOBAL_LOCAL":
+            definition += f"    static Value GetLocal(const ClientContext &context);\n"
     if setting.is_generic_setting:
         if setting.conditional_defaults is not None:
             for condition, default_val in setting.conditional_defaults.items():

@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parsed_data/alter_database_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
@@ -20,8 +22,10 @@
 namespace duckdb {
 
 DatabaseManager::DatabaseManager(DatabaseInstance &db)
-    : db(db), next_oid(FIRST_OID), next_system_oid(FIRST_SYSTEM_OID), current_query_number(1),
-      current_transaction_id(0), remote_catalog_count(0) {
+    : db(db), case_sensitive_names(DBConfig::GetConfig(db).options.case_sensitive_database_names),
+      databases(0, IdentifierHashFunction(case_sensitive_names), IdentifierEquality(case_sensitive_names)),
+      next_oid(FIRST_OID), next_system_oid(FIRST_SYSTEM_OID), current_query_number(1), current_transaction_id(0),
+      remote_catalog_count(0) {
 	system = make_shared_ptr<AttachedDatabase>(db);
 	auto &config = DBConfig::GetConfig(db);
 	path_manager = config.path_manager;
@@ -83,7 +87,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name) {
-	if (name == SYSTEM_CATALOG) {
+	if (name == SYSTEM_CATALOG && system->GetCatalog().IsDuckCatalog()) {
 		return system;
 	}
 	auto entry = databases.find(name);
@@ -108,10 +112,17 @@ bool RequiresTrackingAttaches(const string &path, const string &db_type) {
 	return true;
 }
 
+bool DatabaseManager::IsReservedName(const Identifier &name) const {
+	if (system->GetCatalog().IsDuckCatalog()) {
+		return AttachedDatabase::NameIsReserved(name);
+	}
+	return name == TEMP_CATALOG;
+}
+
 // a re-attach hands back the database that already has the file open, so it has to keep the options it
 // was opened with
 static void VerifyReattachOptions(AttachedDatabase &database, const AttachInfo &info, const AttachOptions &options) {
-	if (AttachedDatabase::NameIsReserved(info.name)) {
+	if (DatabaseManager::Get(database).IsReservedName(info.name)) {
 		throw BinderException("Attached database name \"%s\" cannot be used because it is a reserved name",
 		                      info.name.GetIdentifierName());
 	}
@@ -125,7 +136,7 @@ static void VerifyReattachOptions(AttachedDatabase &database, const AttachInfo &
 		}
 	}
 	if (database.GetCatalog().HasConflictingAttachOptions(info.path, options)) {
-		throw BinderException("Cannot attach \"%s\" - the database file \"%s\" is already attached with "
+		throw BinderException("Cannot attach %s - the database file \"%s\" is already attached with "
 		                      "different options",
 		                      info.name, info.path);
 	}
@@ -185,7 +196,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 				auto existing_mode = existing_db->IsReadOnly() ? AccessMode::READ_ONLY : AccessMode::READ_WRITE;
 				auto existing_mode_str = EnumUtil::ToString(existing_mode);
 				auto attached_mode = EnumUtil::ToString(options.access_mode);
-				throw BinderException("Database \"%s\" is already attached in %s mode, cannot re-attach in %s mode",
+				throw BinderException("Database %s is already attached in %s mode, cannot re-attach in %s mode",
 				                      info.name, existing_mode_str, attached_mode);
 			}
 			if (!options.default_table.Name().empty()) {
@@ -256,13 +267,22 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 		timer.EndTimer();
 	}
 	auto &config = DBConfig::GetConfig(context);
-	GetDatabaseType(context, info, config, options);
+	if (!options.create_catalog) {
+		GetDatabaseType(context, info, config, options);
+	}
 	if (!options.db_type.empty()) {
 		// we only need to prevent duplicate opening of DuckDB files
 		// if this is not a DuckDB file but e.g. a CSV or Parquet file, we don't need to do this duplicate protection
 		options.stored_database_path.reset();
+	} else if (auto entry = options.options.find("storage_version"); entry != options.options.end()) {
+		auto version = StorageCompatibility::FromString(entry->second.ToString()).storage_version;
+		if (IsSereneDBStorageVersion(version)) {
+			throw InvalidInputException("Cannot attach \"%s\" at storage version %s: a SereneDB storage version is for "
+			                            "SereneDB databases, a DuckDB database takes a DuckDB storage version",
+			                            info.path, entry->second.ToString());
+		}
 	}
-	if (AttachedDatabase::NameIsReserved(info.name)) {
+	if (IsReservedName(info.name)) {
 		throw BinderException("Attached database name %s cannot be used because it is a reserved name", info.name);
 	}
 	if (!extension.empty()) {
@@ -316,6 +336,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::ReattachDatabase(ClientContext &co
 	}
 	VerifyReattachOptions(*database, info, options);
 	database->SetAccessMode(options.access_mode);
+	database->SetForeignServer(options.foreign_server);
 	auto attached_db = FinalizeAttach(context, info, database, info.name);
 	if (attached_db != database) {
 		// IF NOT EXISTS, and another attach claimed the name while we got here: it wins, and the file
@@ -346,7 +367,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &cont
 				// way: another attach may have taken it since we looked
 				return entry.first->second;
 			} else {
-				throw BinderException("Failed to attach database: database with name \"%s\" already exists", name);
+				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
 		}
 	}
@@ -362,9 +383,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &cont
 		++remote_catalog_count;
 	}
 	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
+	system->GetTransactionManager().PushAttach(Transaction::Get(context, *system), db_ref);
 	return db_ref.shared_from_this();
 }
 
@@ -455,7 +474,7 @@ void DatabaseManager::Alter(ClientContext &context, AlterInfo &info) {
 
 void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
                                      OnEntryNotFound if_not_found) {
-	if (AttachedDatabase::NameIsReserved(new_name)) {
+	if (IsReservedName(new_name)) {
 		throw BinderException("Database name %s cannot be used because it is a reserved name", new_name);
 	}
 	if (GetDefaultDatabase(context) == old_name) {
@@ -568,28 +587,6 @@ idx_t DatabaseManager::ApproxDatabaseCount() {
 
 InsertDatabasePathResult DatabaseManager::InsertDatabasePath(const AttachInfo &info, AttachOptions &options) {
 	return path_manager->InsertDatabasePath(*this, info.path, info.name, info.on_conflict, options);
-}
-
-void DatabaseManager::CommitPrepared(const hugeint_t &txid, vector<pair<idx_t, idx_t>> participants) {
-	lock_guard<mutex> guard(committed_prepared_lock);
-	committed_prepared[txid] = std::move(participants);
-}
-
-bool DatabaseManager::IsPreparedCommitted(const hugeint_t &txid) {
-	lock_guard<mutex> guard(committed_prepared_lock);
-	return committed_prepared.contains(txid);
-}
-
-void DatabaseManager::RetainPrepared(
-    const std::function<bool(const hugeint_t &, const vector<pair<idx_t, idx_t>> &)> &keep) {
-	lock_guard<mutex> guard(committed_prepared_lock);
-	for (auto entry = committed_prepared.begin(); entry != committed_prepared.end();) {
-		if (keep(entry->first, entry->second)) {
-			++entry;
-		} else {
-			entry = committed_prepared.erase(entry);
-		}
-	}
 }
 
 vector<string> DatabaseManager::GetAttachedDatabasePaths() {

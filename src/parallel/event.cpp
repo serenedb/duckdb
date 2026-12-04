@@ -38,6 +38,7 @@ void Event::Finish() {
 		parent->CompleteDependency();
 	}
 	FinalizeFinish();
+	executor.WakeWaiters();
 }
 
 void Event::AddDependency(Event &event) {
@@ -81,7 +82,11 @@ void Event::SetTasks(vector<shared_ptr<Task>> tasks) {
 	D_ASSERT(total_tasks == 0);
 	D_ASSERT(!tasks.empty());
 	this->total_tasks = tasks.size();
-	ts.ScheduleTasks(executor.GetToken(), tasks);
+	if (!executor.TrySubmitInlineTask(tasks[0])) {
+		ts.ScheduleTasks(executor.GetToken(), tasks);
+		return;
+	}
+	ts.ScheduleConcurrentTasks(executor.GetToken(), std::span(tasks).subspan(1));
 }
 
 } // namespace duckdb

@@ -26,6 +26,7 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/parser/parsed_data/alter_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
@@ -37,19 +38,20 @@
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_sequence_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
-#include "duckdb/parser/parsed_data/create_tokenizer_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 
 namespace duckdb {
 
-static void FindForeignKeyInformation(TableCatalogEntry &table, AlterForeignKeyType alter_fk_type,
+static void FindForeignKeyInformation(CatalogTransaction transaction, TableCatalogEntry &table,
+                                      AlterForeignKeyType alter_fk_type,
                                       vector<unique_ptr<AlterForeignKeyInfo>> &fk_arrays,
                                       const string &constraint_name = string()) {
 	auto &constraints = table.GetConstraints();
@@ -63,7 +65,10 @@ static void FindForeignKeyInformation(TableCatalogEntry &table, AlterForeignKeyT
 		auto &fk = cond->Cast<ForeignKeyConstraint>();
 		if (fk.info.type == ForeignKeyType::FK_TYPE_FOREIGN_KEY_TABLE) {
 			// the referenced table lives in the same (possibly nested) schema as this table
-			AlterEntryData alter_data(table.GetQualifiedName(fk.info.table), OnEntryNotFound::THROW_EXCEPTION);
+			AlterEntryData alter_data(QualifiedName::FromCatalogSchema(table.ParentCatalog().GetName(),
+			                                                           table.ParentSchemaPath(transaction),
+			                                                           fk.info.table),
+			                          OnEntryNotFound::THROW_EXCEPTION);
 			fk_arrays.push_back(make_uniq<AlterForeignKeyInfo>(std::move(alter_data), name, fk.pk_columns,
 			                                                   fk.fk_columns, fk.info.pk_keys, fk.info.fk_keys,
 			                                                   alter_fk_type));
@@ -86,15 +91,7 @@ DuckSchemaSets::DuckSchemaSets(Catalog &catalog, DuckSchemaEntry &schema)
       sequences(catalog), collations(catalog),
       types(catalog, schema.internal ? make_uniq<DefaultTypeGenerator>(catalog, schema) : nullptr),
       coordinate_systems(
-          catalog, catalog.IsSystemCatalog() ? make_uniq<DefaultCoordinateSystemGenerator>(catalog, schema) : nullptr),
-      tokenizers(catalog) {
-	const bool one_relation_namespace = catalog.Compatibility() == SqlCompatibility::POSTGRES;
-	if (one_relation_namespace) {
-		tables.ShareNamespace(indexes);
-		tables.ShareNamespace(sequences);
-		tables.ShareNamespace(types);
-		indexes.ShareNamespace(sequences);
-	}
+          catalog, catalog.IsSystemCatalog() ? make_uniq<DefaultCoordinateSystemGenerator>(catalog, schema) : nullptr) {
 }
 
 DuckSchemaEntry::DuckSchemaEntry(Catalog &catalog, CreateSchemaInfo &info,
@@ -110,65 +107,6 @@ unique_ptr<CatalogEntry> DuckSchemaEntry::Copy(ClientContext &context) const {
 	auto info_copy = GetInfo();
 	auto &cast_info = info_copy->Cast<CreateSchemaInfo>();
 	return make_uniq<DuckSchemaEntry>(catalog, cast_info, nullptr, schema_info, sets);
-}
-
-void DuckSchemaEntry::SetAsRoot(optional_ptr<CatalogTransaction> transaction) {
-	SetSchemaName(name, transaction);
-}
-
-void DuckSchemaEntry::SetSchemaName(const Identifier &schema_name, optional_ptr<CatalogTransaction> transaction) {
-	auto previous = schema_info->Name();
-	IdentifierEquality equals(catalog.IsCaseSensitive());
-	if (equals(previous, schema_name)) {
-		return;
-	}
-	schema_info->SetName(schema_name);
-	auto parent_path = GetParentSchemaPath();
-	const auto depth = parent_path.size();
-	auto under_parent = [&](const vector<Identifier> &path) {
-		if (path.size() < depth) {
-			return false;
-		}
-		for (idx_t i = 0; i < depth; i++) {
-			if (!equals(path[i], parent_path[i])) {
-				return false;
-			}
-		}
-		return true;
-	};
-	vector<reference<DuckSchemaSets>> pending {*sets};
-	while (!pending.empty()) {
-		auto &schema_sets = pending.back().get();
-		pending.pop_back();
-		auto rename_child = [&](CatalogEntry &entry) {
-			if (entry.type == CatalogType::SCHEMA_ENTRY) {
-				pending.push_back(*entry.Cast<DuckSchemaEntry>().sets);
-				return;
-			}
-			auto &dependencies = entry.Cast<StandardEntry>().dependencies;
-			LogicalDependencyList renamed;
-			for (auto &dependency : dependencies.Set()) {
-				auto copy = dependency;
-				auto &info = copy.entry;
-				if (info.type == CatalogType::SCHEMA_ENTRY && info.schema_path.size() == depth &&
-				    under_parent(info.schema_path) && equals(info.name, previous)) {
-					info.name = schema_name;
-				} else if (info.schema_path.size() > depth && under_parent(info.schema_path) &&
-				           equals(info.schema_path[depth], previous)) {
-					info.schema_path[depth] = schema_name;
-				}
-				renamed.AddDependency(copy);
-			}
-			dependencies = std::move(renamed);
-		};
-		schema_sets.ForEachSet([&](CatalogSet &set) {
-			if (transaction) {
-				set.Scan(*transaction, rename_child);
-			} else {
-				set.Scan(rename_child);
-			}
-		});
-	}
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateSchema(CatalogTransaction transaction, CreateSchemaInfo &info) {
@@ -207,7 +145,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 	auto &set = GetCatalogSet(entry_type);
 	dependencies.AddDependency(*this);
 	if (on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
-		auto old_entry = set.GetNamespaceEntry(transaction, entry_name);
+		auto old_entry = set.GetEntry(transaction, entry_name);
 		if (old_entry) {
 			return nullptr;
 		}
@@ -215,7 +153,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 
 	if (on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		// CREATE OR REPLACE: first try to drop the entry
-		auto old_entry = set.GetNamespaceEntry(transaction, entry_name);
+		auto old_entry = set.GetEntry(transaction, entry_name);
 		if (old_entry) {
 			if (dependencies.Contains(*old_entry)) {
 				throw CatalogException("CREATE OR REPLACE is not allowed to depend on itself");
@@ -227,16 +165,37 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntryInternal(CatalogTransaction 
 			(void)DropEntryInternal(transaction, *old_entry, entry_name, false, entry->internal);
 		}
 	}
+	auto &dependency_manager = *catalog.GetDependencyManager();
+	LogicalDependencyList resolved;
+	for (auto dependency : entry->dependencies.Set()) {
+		if (!dependency.oid && dependency.catalog == catalog.GetName()) {
+			if (auto subject = dependency_manager.LookupEntry(transaction, dependency)) {
+				dependency.oid = subject->oid;
+			}
+		}
+		resolved.AddDependency(dependency);
+	}
+	entry->dependencies = std::move(resolved);
 	// now try to add the entry
 	if (!set.CreateEntry(transaction, entry_name, std::move(entry), dependencies)) {
 		// entry already exists!
 		if (on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
-			auto existing_entry = set.GetNamespaceEntry(transaction, entry_name);
+			auto existing_entry = set.GetEntry(transaction, entry_name);
 			auto existing_type = existing_entry ? existing_entry->type : entry_type;
 			throw CatalogException::EntryAlreadyExists(existing_type, entry_name);
 		} else {
 			return nullptr;
 		}
+	}
+	for (auto &dependency : dependencies.Set()) {
+		if (!dependency.owned_by) {
+			continue;
+		}
+		auto owned = dependency_manager.LookupEntry(transaction, dependency);
+		if (!owned) {
+			throw CatalogException::MissingEntry(dependency.entry.type, dependency.entry.name, string());
+		}
+		dependency_manager.AddOwnership(transaction, *result, *owned);
 	}
 	return result;
 }
@@ -246,7 +205,8 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 	vector<unique_ptr<AlterForeignKeyInfo>> fk_arrays;
 	if (entry.type == CatalogType::TABLE_ENTRY) {
 		// if there is a foreign key constraint, get that information
-		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
+		FindForeignKeyInformation(transaction, entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE,
+		                          fk_arrays);
 	}
 
 	OnDropEntry(transaction, entry);
@@ -262,12 +222,57 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 	return true;
 }
 
+struct SerialSequence {
+	reference<SequenceCatalogEntry> sequence;
+	Identifier column;
+};
+
+static vector<SerialSequence> CreateSerialSequences(CatalogTransaction transaction, DuckSchemaEntry &schema,
+                                                    BoundCreateTableInfo &info) {
+	vector<SerialSequence> created;
+	auto &table = info.Base();
+	if (info.serial_sequences.empty()) {
+		return created;
+	}
+	for (auto &serial : info.serial_sequences) {
+		CreateSequenceInfo sequence_info;
+		sequence_info.SetQualifiedName(schema.GetQualifiedName(serial.name));
+		sequence_info.temporary = table.temporary;
+		sequence_info.max_value =
+		    Value::MaximumValue(table.columns.GetColumn(serial.column).Type()).GetValue<int64_t>();
+		sequence_info.permissions = std::move(serial.permissions);
+		auto &sequence = schema.CreateSequence(transaction, sequence_info)->Cast<SequenceCatalogEntry>();
+		created.push_back(SerialSequence {sequence, serial.column});
+		LogicalDependency dependency(sequence);
+		dependency.owned_by = true;
+		table.dependencies.AddDependency(dependency);
+	}
+	return created;
+}
+
+static bool SkipsTakenName(DuckSchemaEntry &schema, CatalogTransaction transaction, CatalogType type,
+                           OnCreateConflict on_conflict, const Identifier &name) {
+	return on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	       schema.GetCatalogSet(type).GetEntry(transaction, name);
+}
+
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
+	if (SkipsTakenName(*this, transaction, CatalogType::TABLE_ENTRY, info.Base().on_conflict,
+	                   info.Base().GetTableName())) {
+		return nullptr;
+	}
+	auto serial_sequences = CreateSerialSequences(transaction, *this, info);
 	auto table = make_uniq<DuckTableEntry>(catalog, *this, info);
+	for (auto &serial : serial_sequences) {
+		const auto column = table->GetColumn(serial.column).CatalogOid();
+		if (column) {
+			serial.sequence.get().owner_column = column;
+		}
+	}
 	auto &dependencies = info.Base().dependencies;
 
 	vector<unique_ptr<AlterForeignKeyInfo>> fk_arrays;
-	FindForeignKeyInformation(*table, AlterForeignKeyType::AFT_ADD, fk_arrays);
+	FindForeignKeyInformation(transaction, *table, AlterForeignKeyType::AFT_ADD, fk_arrays);
 	for (idx_t i = 0; i < fk_arrays.size(); i++) {
 		auto &fk_info = *fk_arrays[i];
 		auto &set = GetCatalogSet(CatalogType::TABLE_ENTRY);
@@ -290,17 +295,28 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction trans
 	return entry;
 }
 
+static bool AlterExistingEntry(DuckSchemaEntry &schema, CatalogTransaction transaction, CreateInfo &info,
+                               const Identifier &name) {
+	if (info.on_conflict != OnCreateConflict::ALTER_ON_CONFLICT) {
+		return false;
+	}
+	auto current_entry = schema.GetCatalogSet(info.type).GetEntry(transaction, name);
+	if (!current_entry) {
+		return false;
+	}
+	if (current_entry->type != info.type) {
+		throw CatalogException("Existing object %s is of type %s, trying to replace with type %s", name,
+		                       CatalogTypeToString(current_entry->type), CatalogTypeToString(info.type));
+	}
+	info.dependencies.AddDependency(schema);
+	auto alter_info = info.GetAlterInfo();
+	schema.Alter(transaction, *alter_info);
+	return true;
+}
+
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
-	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
-		// check if the original entry exists
-		auto &catalog_set = GetCatalogSet(info.type);
-		auto current_entry = catalog_set.GetEntry(transaction, info.GetFunctionName());
-		if (current_entry) {
-			// the current entry exists - alter it instead
-			auto alter_info = info.GetAlterInfo();
-			Alter(transaction, *alter_info);
-			return nullptr;
-		}
+	if (AlterExistingEntry(*this, transaction, info, info.GetFunctionName())) {
+		return nullptr;
 	}
 	unique_ptr<StandardEntry> function;
 	switch (info.type) {
@@ -343,33 +359,69 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::AddEntry(CatalogTransaction transact
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateSequence(CatalogTransaction transaction, CreateSequenceInfo &info) {
 	auto sequence = make_uniq<SequenceCatalogEntry>(catalog, *this, info);
-	return AddEntry(transaction, std::move(sequence), info.on_conflict);
+	auto result = AddEntry(transaction, std::move(sequence), info.on_conflict);
+	if (result && !info.owned_by.empty()) {
+		ChangeOwnershipInfo ownership(CatalogType::SEQUENCE_ENTRY,
+		                              AlterEntryData(GetQualifiedName(result->name), OnEntryNotFound::THROW_EXCEPTION),
+		                              Identifier(), Identifier());
+		ownership.owner_path = info.owned_by;
+		auto owner_end = info.serial ? info.owned_by.end() - 1 : info.owned_by.end();
+		auto owner = QualifiedName(vector<Identifier>(info.owned_by.begin(), owner_end - 1), *(owner_end - 1));
+		ownership.owner_schema = owner.Schema().empty() ? name : owner.Schema();
+		ownership.owner_name = owner.Name();
+		Alter(transaction, ownership);
+	}
+	return result;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateType(CatalogTransaction transaction, CreateTypeInfo &info) {
+	if (SkipsTakenName(*this, transaction, CatalogType::TYPE_ENTRY, info.on_conflict, info.GetQualifiedName().Name())) {
+		return nullptr;
+	}
 	auto type_entry = make_uniq<TypeCatalogEntry>(catalog, *this, info);
 	return AddEntry(transaction, std::move(type_entry), info.on_conflict);
 }
 
-optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTokenizer(CatalogTransaction transaction, CreateTokenizerInfo &info) {
-	auto tokenizer = catalog.Cast<DuckCatalog>().MakeTokenizerEntry(*this, info);
-	return AddEntry(transaction, std::move(tokenizer), info.on_conflict);
-}
-
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transaction, CreateViewInfo &info) {
+	if (AlterExistingEntry(*this, transaction, info, info.GetViewName())) {
+		return nullptr;
+	}
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
 	return AddEntry(transaction, std::move(view), info.on_conflict);
 }
 
+static bool IndexNameIsUnique(CatalogTransaction transaction, DuckSchemaEntry &schema, const CreateIndexInfo &info,
+                              TableCatalogEntry &table) {
+	optional_ptr<const unordered_set<idx_t>> dropped;
+	if (transaction.transaction) {
+		dropped = &LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>()).DroppedIndexes();
+	}
+	optional_idx replaced;
+	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		auto entry = schema.GetCatalogSet(CatalogType::INDEX_ENTRY).GetEntry(transaction, info.GetIndexName());
+		if (entry) {
+			replaced = entry->oid;
+		}
+	}
+	return table.GetStorage().IndexNameIsUnique(info.GetIndexName().GetIdentifierName(), dropped, replaced);
+}
+
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateIndex(CatalogTransaction transaction, CreateIndexInfo &info,
                                                         TableCatalogEntry &table) {
+	if (!info.tablespace.empty()) {
+		throw CatalogException("TABLESPACE is not supported for indexes in a %s catalog", catalog.GetCatalogType());
+	}
+	if (SkipsTakenName(*this, transaction, CatalogType::INDEX_ENTRY, info.on_conflict, info.GetIndexName())) {
+		return nullptr;
+	}
+	info.table_oid = table.oid;
 	// indexes do not require CASCADE to be dropped, they are simply always dropped along with the table
 	info.dependencies.AddDependency(table, DependencyDependentFlags());
 
 	// currently, we can not alter PK/FK/UNIQUE constraints
 	// concurrency-safe name checks against other INDEX catalog entries happens in the catalog
 	if (info.on_conflict != OnCreateConflict::IGNORE_ON_CONFLICT &&
-	    !table.GetStorage().IndexNameIsUnique(info.GetIndexName().GetIdentifierName())) {
+	    !IndexNameIsUnique(transaction, *this, info, table)) {
 		throw CatalogException("An index with the name " + info.GetIndexName() + " already exists!");
 	}
 
@@ -412,30 +464,12 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreatePragmaFunction(CatalogTransact
 	return AddEntry(transaction, std::move(pragma_function), info.on_conflict);
 }
 
-static void DropIndexesOnRemovedColumn(DuckSchemaEntry &schema, CatalogTransaction transaction, CatalogSet &tables,
-                                       const Identifier &table_name, const RemoveColumnInfo &info) {
-	auto entry = tables.GetEntry(transaction, table_name);
-	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
-		return;
-	}
-	auto &table = entry->Cast<TableCatalogEntry>();
-	if (!table.ColumnExists(info.removed_column)) {
-		return;
-	}
-	const auto removed = table.GetColumn(info.removed_column).Logical().index;
-	vector<Identifier> victims;
-	schema.GetCatalogSet(CatalogType::INDEX_ENTRY).Scan(transaction, [&](CatalogEntry &index_entry) {
-		auto &index = index_entry.Cast<IndexCatalogEntry>();
-		if (index.GetTableName() == table.name &&
-		    std::find(index.column_ids.begin(), index.column_ids.end(), removed) != index.column_ids.end()) {
-			victims.push_back(index.name);
-		}
-	});
-	for (auto &victim : victims) {
-		DropInfo drop;
-		drop.type = CatalogType::INDEX_ENTRY;
-		drop.SetQualifiedName(schema.GetQualifiedName(victim));
-		schema.DropEntry(transaction.GetContext(), drop);
+static void MoveAlong(DuckSchemaEntry &schema, CatalogTransaction transaction, const catalog_entry_vector_t &entries,
+                      AlterInfo &info) {
+	for (auto &part : entries) {
+		auto &entry = part.get();
+		D_ASSERT(entry.ParentSchema(transaction).GetSchemaInfo() == schema.GetSchemaInfo());
+		schema.GetCatalogSet(entry.type).AlterEntry(transaction, entry.name, info);
 	}
 }
 
@@ -462,9 +496,15 @@ void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		return;
 	}
 
+	const auto new_schema = info.GetNewSchema();
+	if (new_schema && catalog.GetSchema(transaction, *new_schema).GetSchemaInfo() == GetSchemaInfo()) {
+		return;
+	}
+
 	auto &set = GetCatalogSet(type);
 	if (info.type == AlterType::CHANGE_OWNERSHIP) {
-		if (!set.AlterOwnership(transaction, info.Cast<ChangeOwnershipInfo>())) {
+		if (!set.AlterEntry(transaction, info.GetQualifiedName().Name(), info) ||
+		    !set.AlterOwnership(transaction, info.Cast<ChangeOwnershipInfo>())) {
 			throw CatalogException("Couldn't change ownership!");
 		}
 	} else {
@@ -474,17 +514,29 @@ void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
 		    info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::DROP_CONSTRAINT) {
 			auto entry = set.GetEntry(transaction, name);
 			if (entry && entry->type == CatalogType::TABLE_ENTRY) {
-				FindForeignKeyInformation(entry->Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays,
+				FindForeignKeyInformation(transaction, entry->Cast<TableCatalogEntry>(),
+				                          AlterForeignKeyType::AFT_DELETE, fk_arrays,
 				                          info.Cast<DropConstraintInfo>().constraint_name);
 			}
 		}
-		if (info.type == AlterType::ALTER_TABLE &&
-		    info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::REMOVE_COLUMN &&
-		    catalog.Compatibility() == SqlCompatibility::POSTGRES && transaction.HasContext()) {
-			DropIndexesOnRemovedColumn(*this, transaction, set, name, info.Cast<RemoveColumnInfo>());
+		auto previous = (type == CatalogType::TABLE_ENTRY || new_schema) && transaction.transaction
+		                    ? set.GetEntry(transaction, name)
+		                    : nullptr;
+		catalog_entry_vector_t following;
+		if (previous && new_schema) {
+			MoveAlong(*this, transaction, catalog.GetDependencyManager()->OwnedEntries(transaction, *previous), info);
+			following = catalog.GetDependencyManager()->FollowingDependents(transaction, *previous);
 		}
 		if (!set.AlterEntry(transaction, name, info)) {
 			throw CatalogException::MissingEntry(type, name, string());
+		}
+		MoveAlong(*this, transaction, following, info);
+		if (previous && previous->type == CatalogType::TABLE_ENTRY) {
+			auto new_name = info.GetNewName();
+			auto current = set.GetEntry(transaction, new_name ? *new_name : name);
+			if (current && current.get() != previous.get()) {
+				current->Cast<DuckTableEntry>().AlterDependentIndexes(transaction, previous->Cast<DuckTableEntry>());
+			}
 		}
 		// Detaching a foreign-key pair must also remove the dependency edge
 		// registered at CREATE, or the referenced (main-key) table stays undroppable.
@@ -532,13 +584,33 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 	auto transaction = GetCatalogTransaction(context);
 	auto existing_entry = set.GetEntry(transaction, info.GetQualifiedName().Name());
 	if (!existing_entry) {
-		throw InternalException("Failed to drop entry \"%s\" - entry could not be found",
-		                        info.GetQualifiedName().Name());
+		throw InternalException("Failed to drop entry %s - entry could not be found", info.GetQualifiedName().Name());
 	}
 	if (existing_entry->type != info.type) {
 		throw CatalogException("Existing object %s is of type %s, trying to drop type %s",
 		                       info.GetQualifiedName().Name(), CatalogTypeToString(existing_entry->type),
 		                       CatalogTypeToString(info.type));
+	}
+	if (info.has_func_args) {
+		auto &macro = existing_entry->Cast<MacroCatalogEntry>();
+		auto create_info = macro.GetInfo();
+		auto &macros = create_info->Cast<CreateMacroInfo>().macros;
+		auto overload = std::find_if(macros.begin(), macros.end(), [&](const unique_ptr<MacroFunction> &function) {
+			return macro.OverloadOid(*function) == info.overload_oid;
+		});
+		if (overload == macros.end()) {
+			if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {
+				return;
+			}
+			throw CatalogException("function %s(%s) does not exist", info.GetQualifiedName().Name().GetIdentifierName(),
+			                       MacroFunction::ParameterTypesToString(info.func_parameters));
+		}
+		if (macros.size() > 1) {
+			macros.erase(overload);
+			create_info->on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+			CreateFunction(transaction, create_info->Cast<CreateFunctionInfo>());
+			return;
+		}
 	}
 
 	if (!DropEntryInternal(transaction, *existing_entry, info.GetQualifiedName().Name(), info.cascade,
@@ -554,7 +626,7 @@ void DuckSchemaEntry::OnDropEntry(CatalogTransaction transaction, CatalogEntry &
 	if (entry.type == CatalogType::INDEX_ENTRY) {
 		auto &index = entry.Cast<IndexCatalogEntry>();
 		auto table = GetCatalogSet(CatalogType::TABLE_ENTRY).GetEntry(transaction, index.GetTableName());
-		if (!table || table->type != CatalogType::TABLE_ENTRY || !table->Cast<TableCatalogEntry>().IsDuckTable()) {
+		if (!table || table->type != CatalogType::TABLE_ENTRY) {
 			return;
 		}
 		auto &local_storage = LocalStorage::Get(transaction.transaction->Cast<DuckTransaction>());
@@ -572,17 +644,29 @@ void DuckSchemaEntry::OnDropEntry(CatalogTransaction transaction, CatalogEntry &
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::LookupEntry(CatalogTransaction transaction,
                                                         const EntryLookupInfo &lookup_info) {
-	return GetCatalogSet(lookup_info.GetCatalogType()).GetEntry(transaction, lookup_info.GetEntryIdentifier());
+	auto set = sets->FindCatalogSet(lookup_info.GetCatalogType());
+	if (!set) {
+		return nullptr;
+	}
+	return set->GetEntry(transaction, lookup_info.GetEntryIdentifier());
 }
 
 CatalogSet::EntryLookup DuckSchemaEntry::LookupEntryDetailed(CatalogTransaction transaction,
                                                              const EntryLookupInfo &lookup_info) {
-	return GetCatalogSet(lookup_info.GetCatalogType()).GetEntryDetailed(transaction, lookup_info.GetEntryIdentifier());
+	auto set = sets->FindCatalogSet(lookup_info.GetCatalogType());
+	if (!set) {
+		return {nullptr, CatalogSet::EntryLookup::FailureReason::NOT_PRESENT};
+	}
+	return set->GetEntryDetailed(transaction, lookup_info.GetEntryIdentifier());
 }
 
 SimilarCatalogEntry DuckSchemaEntry::GetSimilarEntry(CatalogTransaction transaction,
                                                      const EntryLookupInfo &lookup_info) {
-	return GetCatalogSet(lookup_info.GetCatalogType()).SimilarEntry(transaction, lookup_info.GetEntryIdentifier());
+	auto set = sets->FindCatalogSet(lookup_info.GetCatalogType());
+	if (!set) {
+		return {};
+	}
+	return set->SimilarEntry(transaction, lookup_info.GetEntryIdentifier());
 }
 
 CatalogSet &DuckSchemaEntry::GetCatalogSet(CatalogType type) {
@@ -590,6 +674,14 @@ CatalogSet &DuckSchemaEntry::GetCatalogSet(CatalogType type) {
 }
 
 CatalogSet &DuckSchemaSets::GetCatalogSet(CatalogType type) {
+	auto set = FindCatalogSet(type);
+	if (!set) {
+		throw InternalException({{"catalog_type", CatalogTypeToString(type)}}, "Unsupported catalog type in schema");
+	}
+	return *set;
+}
+
+optional_ptr<CatalogSet> DuckSchemaSets::FindCatalogSet(CatalogType type) {
 	switch (type) {
 	case CatalogType::SCHEMA_ENTRY:
 		return schemas;
@@ -618,10 +710,8 @@ CatalogSet &DuckSchemaSets::GetCatalogSet(CatalogType type) {
 		return coordinate_systems;
 	case CatalogType::TYPE_ENTRY:
 		return types;
-	case CatalogType::TOKENIZER_ENTRY:
-		return tokenizers;
 	default:
-		throw InternalException({{"catalog_type", CatalogTypeToString(type)}}, "Unsupported catalog type in schema");
+		return nullptr;
 	}
 }
 
@@ -641,7 +731,6 @@ void DuckSchemaSets::Verify(Catalog &catalog) {
 	sequences.Verify(catalog);
 	collations.Verify(catalog);
 	types.Verify(catalog);
-	tokenizers.Verify(catalog);
 }
 
 } // namespace duckdb

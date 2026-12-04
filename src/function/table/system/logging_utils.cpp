@@ -25,9 +25,8 @@ public:
 static void EnableLogging(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
 	auto bind_data = data.bind_data->Cast<EnableLoggingBindData>();
 
-	DUCKDB_LOG_WARNING(context, "The logging settings have been changed so you may lose warnings printed in the CLI.\n"
-	                            "To continue printing warnings to the console, set storage='shell_log_storage'.\n"
-	                            "For more info see https://duckdb.org/docs/current/operations_manual/logging/overview.")
+	DUCKDB_LOG_DEBUG(context, "The logging settings have been changed so you may lose warnings printed in the CLI.\n"
+	                          "To continue printing warnings to the console, set storage='shell_log_storage'.")
 
 	auto &log_manager = context.db->GetLogManager();
 
@@ -189,12 +188,16 @@ void EnableLoggingFun::RegisterFunction(BuiltinFunctions &set) {
 		        .Add("storage_buffer_size", LogicalType::UBIGINT);
 	    });
 
+	enable_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(enable_fun);
 
 	auto disable_fun = TableFunction("disable_logging", {}, DisableLogging, BindDisableLogging, nullptr, nullptr);
+	disable_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(disable_fun);
 
-	auto truncate_fun = TableFunction("truncate_duckdb_logs", {}, TruncateLogs, BindTruncateLogs, nullptr, nullptr);
+	auto truncate_fun = TableFunction(Identifier("truncate_" + set.SystemObjectName("logs").GetIdentifierName()), {},
+	                                  TruncateLogs, BindTruncateLogs, nullptr, nullptr);
+	truncate_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(truncate_fun);
 }
 

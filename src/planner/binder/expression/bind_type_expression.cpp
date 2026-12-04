@@ -36,45 +36,45 @@ LogicalType ExpressionBinder::BindTypeExpression(TypeExpression &type_expr) {
 
 	optional_ptr<CatalogEntry> entry = nullptr;
 
-	// Resolve the qualification the same way a table reference is resolved: a leading component is the catalog when
-	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
 	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), type_expr.GetQualifiedName());
 	auto &type_catalog = bound_name.Catalog();
 	bool is_qualified = bound_name.Path().size() > 1;
 
 	if (type_catalog.empty() && !DatabaseManager::Get(context).HasAttachedDatabase()) {
 		// Look in the system catalog if no catalog was specified
-		entry = binder.entry_retriever.GetEntry(
-		    EntryLookupInfo(type_lookup, bound_name.WithCatalog(Identifier::SystemCatalog())));
+		entry = Catalog::GetSystemCatalog(context)
+		            .LookupEntry(binder.entry_retriever, EntryLookupInfo(type_lookup, bound_name),
+		                         OnEntryNotFound::THROW_EXCEPTION)
+		            .entry;
 	} else {
 		// Try to search from most specific to least specific
 		// The search path should already have been set to the correct catalog/schema,
 		// in case we are looking for a type in the same schema as a table we are creating
 
-		entry = binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+		entry = binder.entry_retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(type_lookup, bound_name),
+		                                        OnEntryNotFound::RETURN_NULL);
 
 		if (!IsValidTypeLookup(entry)) {
 			if (is_qualified) {
 				// re-run the lookup to report the qualification that was given
-				entry = binder.entry_retriever.GetEntry(EntryLookupInfo(type_lookup, bound_name),
+				entry = binder.entry_retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(type_lookup, bound_name),
 				                                        OnEntryNotFound::THROW_EXCEPTION);
 			}
 			entry = binder.entry_retriever.GetEntry(
+			    AclMode::NoRights,
 			    EntryLookupInfo(type_lookup, QualifiedName(type_catalog, Identifier::InvalidSchema(),
 			                                               type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::RETURN_NULL);
 		}
 		if (!IsValidTypeLookup(entry)) {
 			entry = binder.entry_retriever.GetEntry(
+			    AclMode::NoRights,
 			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::InvalidCatalog(), Identifier::InvalidSchema(),
 			                                               type_lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::RETURN_NULL);
 		}
 		if (!IsValidTypeLookup(entry)) {
-			entry = binder.entry_retriever.GetEntry(
-			    EntryLookupInfo(type_lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
-			                                               type_lookup.GetEntryIdentifier())),
-			    OnEntryNotFound::THROW_EXCEPTION);
+			entry = binder.GetBuiltinEntry(type_lookup, OnEntryNotFound::THROW_EXCEPTION);
 		}
 	}
 
@@ -95,13 +95,13 @@ LogicalType ExpressionBinder::BindTypeExpression(TypeExpression &type_expr) {
 			continue;
 		}
 		// Otherwise, try to fold it to a constant value
-		ConstantBinder binder(this->binder, context, StringUtil::Format("Type parameter for type '%s'", type_name));
+		ConstantBinder binder(this->binder, context, StringUtil::Format("Type parameter for type %s", type_name));
 
 		auto expr = param->Copy();
 		auto bound_expr = binder.Bind(expr);
 
 		if (!bound_expr->IsFoldable()) {
-			throw BinderException(type_expr, "Type parameter expression for type '%s' is not a constant", type_name);
+			throw BinderException(type_expr, "Type parameter expression for type %s is not a constant", type_name);
 		}
 
 		// The location comes from the parsed parameter, not the bound one.

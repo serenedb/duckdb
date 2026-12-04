@@ -196,6 +196,7 @@ BoundStatement Binder::Bind(JoinRef &ref) {
 	result->right_binder = Binder::CreateBinder(context, this);
 	auto &left_binder = *result->left_binder;
 	auto &right_binder = *result->right_binder;
+	right_binder.allow_procedure_call = allow_procedure_call;
 
 	result->type = ref.type;
 	result->left = left_binder.BindJoin(*this, *ref.left);

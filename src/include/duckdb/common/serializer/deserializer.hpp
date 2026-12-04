@@ -12,6 +12,7 @@
 #include "duckdb/common/serializer/serialization_data.hpp"
 #include "duckdb/common/serializer/serialization_traits.hpp"
 #include "duckdb/common/identifier.hpp"
+#include "duckdb/parser/role_spec.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -298,11 +299,7 @@ private:
 		auto is_present = self.OnNullableBegin();
 		if (is_present) {
 			self.OnObjectBegin();
-			if constexpr (std::is_same<decltype(ELEMENT_TYPE::Deserialize(self)), ELEMENT_TYPE>::value) {
-				ptr = make_uniq<ELEMENT_TYPE>(ELEMENT_TYPE::Deserialize(self));
-			} else {
-				ptr = ELEMENT_TYPE::Deserialize(self);
-			}
+			ptr = ELEMENT_TYPE::Deserialize(self);
 			self.OnObjectEnd();
 		}
 		self.OnNullableEnd();
@@ -566,6 +563,11 @@ private:
 	template <typename T = void>
 	inline typename std::enable_if<std::is_same<T, Identifier>::value, T>::type Read(this auto &self) {
 		return Identifier(self.ReadString());
+	}
+
+	template <typename T = void>
+	inline typename std::enable_if<std::is_same<T, RoleSpec>::value, T>::type Read(this auto &self) {
+		return RoleSpec(Identifier(self.ReadString()));
 	}
 
 	// Deserialize a Enum

@@ -11,12 +11,14 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -80,8 +82,10 @@ DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 }
 
 Transaction &DuckTransactionManager::StartTransaction(ClientContext &context) {
-	// obtain the transaction lock during this function
 	auto &meta_transaction = MetaTransaction::Get(context);
+	auto transaction = make_uniq<DuckTransaction>(
+	    *this, context, SYSTEM_TRANSACTION_TIMESTAMP,
+	    SnapshotView(TRANSACTION_ID_START, VisibilityBound::Through(SYSTEM_TRANSACTION_TIMESTAMP)), 0);
 	unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
 	if (!meta_transaction.IsReadOnly()) {
 		start_lock.lock();
@@ -92,8 +96,7 @@ Transaction &DuckTransactionManager::StartTransaction(ClientContext &context) {
 		                        "transaction identifiers!");
 	} // LCOV_EXCL_STOP
 
-	// obtain the start time and transaction ID of this transaction
-	transaction_t start_time = current_start_timestamp++;
+	transaction_t start_time = current_start_timestamp;
 	transaction_t transaction_id = current_transaction_id++;
 	// snapshots must not observe commits that are not yet durable, nor a newer catalog version
 	auto durable = GetDurableSnapshot();
@@ -101,17 +104,47 @@ Transaction &DuckTransactionManager::StartTransaction(ClientContext &context) {
 	SnapshotView view(transaction_id,
 	                  VisibilityBound::Min(VisibilityBound::Before(start_time), durable.visibility_bound));
 	auto catalog_version = MinValue<idx_t>(last_committed_version, durable.catalog_version);
-	if (active_transactions.empty()) {
-		lowest_visibility_bound = view.visibility_bound;
-	}
-
-	// create the actual transaction
-	auto transaction = make_uniq<DuckTransaction>(*this, context, start_time, view, catalog_version);
+	transaction->start_time = start_time;
+	transaction->view = view;
+	transaction->catalog_version = catalog_version;
+	AcquireLowest(view.visibility_bound);
 	auto &transaction_ref = *transaction;
-
-	// store it in the set of active transactions
+	transaction_ref.active_index = active_transactions.size();
 	active_transactions.push_back(std::move(transaction));
 	return transaction_ref;
+}
+
+void DuckTransactionManager::AcquireLowest(VisibilityBound bound) noexcept {
+	const auto lowest = lowest_visibility_bound.load();
+	if (active_transactions.empty() || VisibilityBound::Min(bound, lowest) != lowest) {
+		lowest_visibility_bound = bound;
+		lowest_holders = 1;
+	} else if (bound == lowest) {
+		lowest_holders++;
+	}
+}
+
+void DuckTransactionManager::ReleaseLowest(VisibilityBound bound) noexcept {
+	if (bound != lowest_visibility_bound.load() || --lowest_holders != 0) {
+		return;
+	}
+	RecomputeLowest();
+}
+
+void DuckTransactionManager::RecomputeLowest() noexcept {
+	auto lowest = VisibilityBound::AllCommitted();
+	idx_t holders = 0;
+	for (auto &active : active_transactions) {
+		const auto bound = active->view.visibility_bound;
+		if (bound == lowest) {
+			holders++;
+		} else if (VisibilityBound::Min(bound, lowest) == bound) {
+			lowest = bound;
+			holders = 1;
+		}
+	}
+	lowest_visibility_bound = lowest;
+	lowest_holders = holders;
 }
 
 void DuckTransactionManager::SetActiveCheckpoint(idx_t checkpoint_id) {
@@ -147,9 +180,6 @@ DuckTransactionManager::CanCheckpoint(DuckTransaction &transaction, unique_ptr<S
                                       const UndoBufferProperties &undo_properties) {
 	if (db.IsSystem()) {
 		return CheckpointDecision("system transaction");
-	}
-	if (db.GetCatalog().IsDropped()) {
-		return CheckpointDecision("database is being dropped");
 	}
 	if (transaction.IsReadOnly()) {
 		return CheckpointDecision("transaction is read-only");
@@ -311,10 +341,6 @@ DuckTransactionManager::DurableSnapshot DuckTransactionManager::GetDurableSnapsh
 			// not committed, or durable already - its own thread has not removed it yet
 			continue;
 		}
-		if (active_transaction->decision_log &&
-		    active_transaction->decision_log->GetDurableOffset() >= active_transaction->wal_sync_offset) {
-			continue;
-		}
 		if (!first_unsynced || active_transaction->commit_id < first_unsynced->commit_id) {
 			first_unsynced = active_transaction.get();
 		}
@@ -352,13 +378,19 @@ void DuckTransactionManager::AdvanceStartTime(DuckTransaction &transaction) {
 	lock_guard<mutex> lock(transaction_lock);
 	// the refreshed snapshot is a snapshot acquisition like StartTransaction: bound it at the durable horizon so a
 	// per-statement refresh never observes a commit that is not yet durable
-	auto start_time = current_start_timestamp++;
+	auto start_time = current_start_timestamp;
 	auto durable = GetDurableSnapshot();
+	const auto previous = transaction.view.visibility_bound;
 	transaction.start_time = start_time;
 	transaction.view.visibility_bound =
 	    VisibilityBound::Min(VisibilityBound::Before(start_time), durable.visibility_bound);
 	if (transaction.catalog_version < TRANSACTION_ID_START) {
 		transaction.catalog_version = MinValue<idx_t>(last_committed_version, durable.catalog_version);
+	}
+	if (previous == lowest_visibility_bound.load() && --lowest_holders == 0) {
+		RecomputeLowest();
+	} else if (transaction.view.visibility_bound == lowest_visibility_bound.load()) {
+		lowest_holders++;
 	}
 }
 
@@ -408,176 +440,12 @@ void DuckTransactionManager::CheckTruncate(DuckTransaction &transaction, DataTab
 	}
 }
 
-ErrorData DuckTransactionManager::PrepareTransaction(ClientContext &context, Transaction &transaction_p,
-                                                     AttachedDatabase &catalog_owner, const hugeint_t &txid,
-                                                     vector<pair<idx_t, idx_t>> &participants) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	const bool logs_catalog =
-	    db.GetCatalog().UsesCatalogLog() && (transaction.HasLoggedSequenceUsage() || transaction.HasReplicationLsns());
-	const bool writes = transaction.ChangesMade() && db.HasStorageManager() && transaction.ShouldWriteToWAL(db);
-	if (!writes && !logs_catalog) {
-		return ErrorData();
-	}
-	optional_ptr<BlockManager> block_manager;
-	if (db.HasStorageManager()) {
-		block_manager = db.GetStorageManager().GetBlockManager();
-	}
-	transaction.prepared = make_uniq<DuckTransaction::PreparedCommit>(block_manager);
-	if (!writes) {
-		return ErrorData();
-	}
-	auto &prepared = *transaction.prepared;
-	auto error = transaction.PreFlushOptimisticBlocks(db);
-	if (error.HasError()) {
-		return error;
-	}
-	auto &storage_manager = db.GetStorageManager();
-	if (&catalog_owner != &db) {
-		prepared.commit_lock = storage_manager.GetCommitLock();
-	}
-	error = transaction.AppendLocalStorage(context, db, prepared.commit_state);
-	if (!error.HasError()) {
-		error = transaction.WriteToWAL(context, db, prepared.commit_state, prepared.catalog_run);
-	}
-	if (error.HasError()) {
-		return error;
-	}
-	if (prepared.commit_state) {
-		try {
-			prepared.prepared_offset = prepared.commit_state->PrepareCommit(txid);
-		} catch (std::exception &ex) {
-			return ErrorData(ex);
-		}
-		if (prepared.prepared_offset > 0) {
-			participants.emplace_back(db.oid, storage_manager.GetWAL()->GetCheckpointIteration());
-		}
-	}
-	return ErrorData();
-}
-
-ErrorData DuckTransactionManager::SyncPreparedTransaction(Transaction &transaction_p) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!transaction.prepared || transaction.prepared->prepared_offset == 0) {
-		return ErrorData();
-	}
-	try {
-		db.GetStorageManager().GetWAL()->SyncUpTo(transaction.prepared->prepared_offset);
-	} catch (std::exception &ex) {
-		return ErrorData(ex);
-	}
-	return ErrorData();
-}
-
-ErrorData DuckTransactionManager::ApplyPreparedTransaction(ClientContext &context, Transaction &transaction_p) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!transaction.prepared) {
-		return ErrorData();
-	}
-	lock_guard<mutex> t_lock(transaction_lock);
-	CommitInfo info;
-	info.commit_id = GetCommitTimestamp();
-	info.active_transactions = HasOtherTransactions(transaction) ? ActiveTransactionState::OTHER_TRANSACTIONS
-	                                                             : ActiveTransactionState::NO_OTHER_TRANSACTIONS;
-	auto error = transaction.ApplyPrepared(db, info);
-	if (error.HasError()) {
-		transaction.commit_id = 0;
-		return error;
-	}
-	if (!transaction.prepared->applied) {
-		return ErrorData();
-	}
-	DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
-	last_commit = info.commit_id;
-	D_ASSERT(info.commit_id >= durable_bound);
-	transaction.wal_sync_offset = NumericLimits<idx_t>::Maximum();
-	transaction.catalog_version_before_commit = last_committed_version;
-	if (transaction.catalog_version >= TRANSACTION_ID_START) {
-		transaction.catalog_version = ++last_committed_version;
-	}
-	return ErrorData();
-}
-
-void DuckTransactionManager::RevertPreparedTransaction(Transaction &transaction_p) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!transaction.prepared || !transaction.prepared->applied) {
-		return;
-	}
-	lock_guard<mutex> t_lock(transaction_lock);
-	try {
-		transaction.RevertPrepared();
-	} catch (std::exception &ex) {
-		ValidChecker::Invalidate(db, "Failed to revert a prepared commit: " + ErrorData(ex).RawMessage());
-	}
-	if (transaction.catalog_version == last_committed_version &&
-	    transaction.catalog_version > transaction.catalog_version_before_commit) {
-		last_committed_version = transaction.catalog_version_before_commit;
-	}
-	transaction.commit_id = 0;
-	transaction.wal_sync_offset = 0;
-}
-
-void DuckTransactionManager::DecidePreparedTransaction(Transaction &transaction_p,
-                                                       shared_ptr<WriteAheadLog> decision_log, idx_t decision_offset) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	if (!transaction.prepared || !transaction.prepared->applied) {
-		return;
-	}
-	lock_guard<mutex> t_lock(transaction_lock);
-	transaction.decision_log = std::move(decision_log);
-	transaction.wal_sync_offset = decision_offset;
-}
-
-ErrorData DuckTransactionManager::FinishPreparedTransaction(ClientContext &context, Transaction &transaction_p) {
-	auto &transaction = transaction_p.Cast<DuckTransaction>();
-	D_ASSERT(transaction.prepared);
-	for (auto &value : transaction.prepared->sequences) {
-		value.entry->MarkDurable(value);
-	}
-	auto undo_properties = transaction.GetUndoProperties();
-	unique_ptr<DuckTransaction::PreparedCommit> prepared;
-	{
-		unique_lock<mutex> t_lock(transaction_lock);
-		if (transaction.prepared->applied) {
-			transaction.FinishPrepared();
-			if (context.registered_state && db.HasStorageManager()) {
-				auto &storage_manager = db.GetStorageManager();
-				idx_t wal_generation = storage_manager.GetBlockManager().GetCheckpointIteration();
-				idx_t wal_end_offset = 0;
-				if (transaction.prepared->commit_lock.owns_lock()) {
-					if (auto wal = storage_manager.GetWAL()) {
-						wal_generation = wal->GetCheckpointIteration();
-						wal_end_offset = storage_manager.GetWALSize();
-					}
-				}
-				for (auto &state : context.registered_state->States()) {
-					state->TransactionPreCheckpoint(db, context, wal_generation, wal_end_offset);
-				}
-			}
-		}
-		transaction.wal_sync_offset = 0;
-		transaction.decision_log.reset();
-		OnCommitCheckpointDecision(CheckpointDecision("the commit is prepared"), transaction);
-		bool store_transaction =
-		    undo_properties.has_updates || undo_properties.has_index_deletes || undo_properties.has_catalog_changes;
-		prepared = std::move(transaction.prepared);
-		QueueCleanup(RemoveTransaction(transaction, store_transaction, CreateCleanupInfo()));
-	}
-	prepared.reset();
-	CleanupTransactions();
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
-	return ErrorData();
-}
-
 ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(db);
-	if (!error.HasError() && db.GetCatalog().UsesCatalogLog() && transaction.HasLoggedSequenceUsage()) {
-		try {
-			transaction.CoverSequenceUsage();
-		} catch (std::exception &ex) {
-			error = ErrorData(ex);
-		}
+	if (!error.HasError() && transaction.IsReadOnly() && !transaction.ChangesMade()) {
+		return CommitReadOnly(context, transaction);
 	}
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
@@ -594,6 +462,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto undo_properties = transaction.GetUndoProperties();
 	auto checkpoint_decision = CanCheckpoint(transaction, lock, undo_properties);
 	// orders this commit's append and commit or revert against checkpoints; read-only transactions commit without it
+	vector<unique_ptr<StorageLockKey>> table_locks;
 	unique_lock<mutex> held_commit_lock;
 	unique_ptr<StorageCommitState> commit_state;
 	optional_ptr<WriteAheadLog> commit_wal;
@@ -619,6 +488,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// the appended rows stay invisible until the commit below
 		// note: if we are checkpointing, we have already made certain decisions (e.g. the CheckpointType)
 		t_lock.unlock();
+		table_locks = transaction.LockModifiedTables();
 		// grab the commit lock and hold it until the entire commit is finished
 		held_commit_lock = db.GetStorageManager().GetCommitLock();
 
@@ -730,6 +600,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// We do not need to hold the transaction lock during cleanup of transactions,
 	// as they (1) have been removed, or (2) enter cleanup_info.
 	t_lock.unlock();
+	table_locks.clear();
 	// if we have skipped the WAL write due to checkpoint, we keep the commit lock while checkpointing
 	// this prevents any concurrent transactions from happening during this time
 	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
@@ -757,7 +628,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (synced) {
 			// advance the durable bound over every commit the sync covered
 			for (auto &active_transaction : active_transactions) {
-				if (active_transaction->wal_sync_offset != 0 && !active_transaction->decision_log &&
+				if (active_transaction->wal_sync_offset != 0 &&
 				    active_transaction->wal_sync_offset <= info.wal_sync_offset &&
 				    active_transaction->commit_id >= durable_bound) {
 					durable_bound = VisibilityBound::Through(active_transaction->commit_id);
@@ -817,17 +688,14 @@ void DuckTransactionManager::RollbackTransaction(Transaction &transaction_p) {
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
 	ErrorData error;
-	unique_ptr<DuckTransaction::PreparedCommit> prepared;
 	{
 		// Obtain the transaction lock and roll back.
 		lock_guard<mutex> t_lock(transaction_lock);
 		error = transaction.Rollback();
-		prepared = std::move(transaction.prepared);
 
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		QueueCleanup(RemoveTransaction(transaction, CreateCleanupInfo()));
 	}
-	prepared.reset();
 
 	CleanupTransactions();
 
@@ -840,14 +708,37 @@ void DuckTransactionManager::RollbackTransaction(Transaction &transaction_p) {
 	}
 }
 
+ErrorData DuckTransactionManager::CommitReadOnly(ClientContext &context, DuckTransaction &transaction) {
+	auto cleanup_info = make_uniq<DuckCleanupInfo>();
+	const CheckpointDecision decision("transaction is read-only");
+	unique_ptr<DuckCleanupInfo> remaining;
+	{
+		lock_guard<mutex> t_lock(transaction_lock);
+		DUCKDB_LOG(context, TransactionLogType, db, "Commit", transaction.commit_id);
+		OnCommitCheckpointDecision(decision, transaction);
+		if (!recently_committed_transactions.empty()) {
+			ReserveCleanup(*cleanup_info);
+		}
+		remaining = QueueCleanup(RemoveTransaction(transaction, false, std::move(cleanup_info)));
+	}
+	if (!remaining) {
+		CleanupTransactions();
+	}
+	return ErrorData();
+}
+
 unique_ptr<DuckCleanupInfo> DuckTransactionManager::CreateCleanupInfo() {
 	auto cleanup_info = make_uniq<DuckCleanupInfo>();
+	ReserveCleanup(*cleanup_info);
+	return cleanup_info;
+}
+
+void DuckTransactionManager::ReserveCleanup(DuckCleanupInfo &cleanup_info) {
 	// RemoveTransaction moves the transaction out of active_transactions before re-homing it in one of these
 	// lists. It is noexcept, so a failure to allocate there would terminate the process and lose the transaction;
 	// reserve everything it can need here instead, where throwing is safe and modifies nothing.
-	cleanup_info->transactions.reserve(recently_committed_transactions.size() + 1);
+	cleanup_info.transactions.reserve(recently_committed_transactions.size() + 1);
 	recently_committed_transactions.reserve(recently_committed_transactions.size() + 1);
-	return cleanup_info;
 }
 
 unique_ptr<DuckCleanupInfo>
@@ -861,12 +752,17 @@ DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool sto
                                           unique_ptr<DuckCleanupInfo> cleanup_info) noexcept {
 	// Nothing here may allocate: CreateCleanupInfo has reserved everything this needs (see its comment).
 
-	// Find the transaction in the active transactions and recompute the lowest bound without it.
-	auto t_index = UpdateLowestVisibilityBound(&transaction);
-	D_ASSERT(t_index != active_transactions.size());
+	const auto t_index = transaction.active_index;
+	D_ASSERT(t_index < active_transactions.size() && active_transactions[t_index].get() == &transaction);
+	auto current_transaction = std::move(active_transactions[t_index]);
+	if (t_index + 1 != active_transactions.size()) {
+		active_transactions[t_index] = std::move(active_transactions.back());
+		active_transactions[t_index]->active_index = t_index;
+	}
+	active_transactions.pop_back();
+	ReleaseLowest(transaction.view.visibility_bound);
 
 	// Decide if we need to store the transaction, or if we can schedule it for cleanup.
-	auto current_transaction = std::move(active_transactions[t_index]);
 	if (store_transaction) {
 		// If the transaction made any changes, we need to keep it around.
 		if (transaction.commit_id != 0) {
@@ -888,31 +784,15 @@ DuckTransactionManager::RemoveTransaction(DuckTransaction &transaction, bool sto
 		// We do not need to store the transaction, directly schedule it for cleanup.
 		current_transaction->awaiting_cleanup = true;
 		cleanup_info->transactions.push_back(std::move(current_transaction));
+	} else {
+		cleanup_info->discarded = std::move(current_transaction);
 	}
 	cleanup_info->lowest_visibility_bound = LowestVisibilityBound();
-
-	// Remove the transaction from the list of active transactions.
-	active_transactions.unsafe_erase_at(t_index);
 
 	// Move the committed transactions that no snapshot can still see to the cleanup info.
 	SweepCommittedTransactions(*cleanup_info);
 
 	return cleanup_info;
-}
-
-idx_t DuckTransactionManager::UpdateLowestVisibilityBound(optional_ptr<DuckTransaction> exclude) noexcept {
-	idx_t exclude_index = active_transactions.size();
-	auto computed_lowest_visibility_bound = VisibilityBound::AllCommitted();
-	for (idx_t i = 0; i < active_transactions.size(); i++) {
-		if (exclude && active_transactions[i].get() == exclude.get()) {
-			exclude_index = i;
-			continue;
-		}
-		computed_lowest_visibility_bound =
-		    VisibilityBound::Min(computed_lowest_visibility_bound, active_transactions[i]->view.visibility_bound);
-	}
-	lowest_visibility_bound = computed_lowest_visibility_bound;
-	return exclude_index;
 }
 
 void DuckTransactionManager::SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept {
@@ -944,11 +824,13 @@ void DuckTransactionManager::SweepCommittedTransactions(DuckCleanupInfo &cleanup
 	}
 }
 
-void DuckTransactionManager::QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info) {
-	if (cleanup_info->ScheduleCleanup()) {
-		lock_guard<mutex> q_lock(cleanup_queue_lock);
-		cleanup_queue.emplace(std::move(cleanup_info));
+unique_ptr<DuckCleanupInfo> DuckTransactionManager::QueueCleanup(unique_ptr<DuckCleanupInfo> cleanup_info) {
+	if (!cleanup_info->ScheduleCleanup()) {
+		return cleanup_info;
 	}
+	lock_guard<mutex> q_lock(cleanup_queue_lock);
+	cleanup_queue.emplace(std::move(cleanup_info));
+	return nullptr;
 }
 
 idx_t DuckTransactionManager::GetCatalogVersion(Transaction &transaction_p) {
@@ -964,7 +846,7 @@ void DuckTransactionManager::PushCatalogEntry(Transaction &transaction_p, duckdb
 		                        "this should not be possible");
 	}
 	transaction.catalog_version = ++last_uncommitted_catalog_version;
-	transaction.PushCatalogEntry(entry, DatabaseManager::Get(db).NextCatalogChange(), extra_data, extra_data_size);
+	transaction.PushCatalogEntry(entry, extra_data, extra_data_size);
 }
 
 void DuckTransactionManager::PushAttach(Transaction &transaction_p, AttachedDatabase &attached_db) {

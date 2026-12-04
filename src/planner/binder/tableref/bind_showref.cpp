@@ -167,19 +167,21 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 
 	string sql;
 	if (lname == "\"databases\"") {
-		sql = PragmaShowDatabases();
+		sql = PragmaShowDatabases(context);
 	} else if (lname == "\"schemas\"") {
-		sql = "SELECT "
-		      " schema.database_name, "
-		      " schema.schema_name, "
-		      " coalesce((select current_schema() = schema.schema_name) "
-		      "  and (select current_database() = schema.database_name), false) \"current\" "
-		      "FROM duckdb_schemas() schema "
-		      "JOIN duckdb_databases dbs USING (database_oid) "
-		      "WHERE dbs.internal = false "
-		      "ORDER BY all;";
+		auto &config = DBConfig::GetConfig(context);
+		sql = StringUtil::Format("SELECT "
+		                         " schema.database_name, "
+		                         " schema.schema_name, "
+		                         " coalesce((select current_schema() = schema.schema_name) "
+		                         "  and (select current_database() = schema.database_name), false) \"current\" "
+		                         "FROM %s() schema "
+		                         "JOIN %s dbs USING (database_oid) "
+		                         "WHERE dbs.internal = false "
+		                         "ORDER BY all;",
+		                         config.SystemObjectName("schemas"), config.SystemObjectName("databases"));
 	} else if (lname == "\"tables\"") {
-		sql = PragmaShowTables();
+		sql = PragmaShowTables(context);
 	} else if (ref.show_type == ShowType::SHOW_FROM) {
 		auto catalog_name = ref.GetCatalogName();
 		auto schema_name = ref.GetSchemaName();
@@ -190,11 +192,14 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 		optional_idx schema_oid;
 		// If fully qualified, check if the schema exists
 		if (!catalog_name.empty() && !schema_name.empty()) {
-			auto schema_entry = Catalog::GetSchema(context, catalog_name, schema_name, OnEntryNotFound::RETURN_NULL);
+			auto schema_entry =
+			    Catalog::FindSchema(entry_retriever, catalog_name, {schema_name}, OnEntryNotFound::RETURN_NULL).schema;
 			if (!schema_entry) {
 				// "a.b" can also name a nested schema
 				vector<Identifier> nested_path {catalog_name, schema_name};
-				schema_entry = Catalog::GetSchema(context, Identifier(), nested_path, OnEntryNotFound::RETURN_NULL);
+				schema_entry =
+				    Catalog::FindSchema(entry_retriever, Identifier(), nested_path, OnEntryNotFound::RETURN_NULL)
+				        .schema;
 				if (schema_entry) {
 					schema_oid = schema_entry->oid;
 				}
@@ -208,17 +213,18 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 			auto &client_data = ClientData::Get(context);
 			auto &default_entry = client_data.catalog_search_path->GetDefault();
 			catalog_name = default_entry.GetCatalog();
-			auto schema_entry = Catalog::GetSchema(context, catalog_name, schema_name, OnEntryNotFound::RETURN_NULL);
+			auto schema_entry =
+			    Catalog::FindSchema(entry_retriever, catalog_name, {schema_name}, OnEntryNotFound::RETURN_NULL).schema;
 			if (!schema_entry) {
 				throw CatalogException("SHOW TABLES FROM: No catalog + schema named \"%s.%s\" found.",
 				                       catalog_name.GetIdentifierName(), schema_name.GetIdentifierName());
 			}
 		}
-		sql = PragmaShowTables(catalog_name.GetIdentifierName(), schema_name.GetIdentifierName(), schema_oid);
+		sql = PragmaShowTables(context, catalog_name.GetIdentifierName(), schema_name.GetIdentifierName(), schema_oid);
 	} else if (lname == "\"variables\"") {
-		sql = PragmaShowVariables();
+		sql = PragmaShowVariables(context);
 	} else if (lname == "__show_tables_expanded") {
-		sql = PragmaShowTablesExpanded();
+		sql = PragmaShowTablesExpanded(context);
 	} else {
 		sql = PragmaShow(ref.GetTableName().GetIdentifierName());
 	}
@@ -274,17 +280,17 @@ BoundStatement Binder::BindShowSetting(const Identifier &setting_name) {
 
 //! Warn that using "SHOW name" to describe a table is deprecated in favor of DESCRIBE
 static void WarnShowDescribesTable(ClientContext &context, const string &name) {
-	DUCKDB_LOG_WARNING(context,
-	                   "\"SHOW %s\" resolved to a table. Describing a table with SHOW is deprecated and will be "
-	                   "removed in a future release - use \"DESCRIBE %s\" instead, or \"SET show_behavior='setting'\" "
-	                   "to make SHOW resolve settings only.",
-	                   name, name);
+	context.WarnUser(StringUtil::Format(
+	    "\"SHOW %s\" resolved to a table. Describing a table with SHOW is deprecated and will be "
+	    "removed in a future release - use \"DESCRIBE %s\" instead, or \"SET show_behavior='setting'\" "
+	    "to make SHOW resolve settings only.",
+	    name, name));
 }
 
 //! Warn that using "SHOW (query)" to describe a query is deprecated in favor of DESCRIBE
 static void WarnShowDescribesQuery(ClientContext &context) {
-	DUCKDB_LOG_WARNING(context, "Using \"SHOW (query)\" to describe a query is deprecated and will be removed in a "
-	                            "future release, use \"DESCRIBE (query)\" instead.");
+	context.WarnUser("Using \"SHOW (query)\" to describe a query is deprecated and will be removed in a "
+	                 "future release, use \"DESCRIBE (query)\" instead.");
 }
 
 BoundStatement Binder::BindShow(ShowRef &ref) {
