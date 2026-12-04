@@ -96,6 +96,14 @@ public:
 
 private:
 	void Grow(ArenaAllocator &arena, uint32_t grown) {
+		if constexpr (std::is_trivially_copyable<T>::value) {
+			if (elements) {
+				elements = reinterpret_cast<T *>(arena.ReallocateAligned(
+				    data_ptr_cast(elements), AlignValue<idx_t>(capacity * sizeof(T)), grown * sizeof(T)));
+				capacity = grown;
+				return;
+			}
+		}
 		auto memory = reinterpret_cast<T *>(arena.AllocateAligned(grown * sizeof(T)));
 		for (uint32_t i = 0; i < count; i++) {
 			new (memory + i) T(std::move(elements[i]));
