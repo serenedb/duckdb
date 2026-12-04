@@ -1,7 +1,8 @@
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/formats/row_remote.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -9,23 +10,6 @@ namespace {
 
 constexpr idx_t LOAD_PIECE = 1 << 20;
 constexpr idx_t LOAD_ALIGNMENT = 1 << 12;
-
-class LoadPieceTask : public BaseExecutorTask {
-public:
-	LoadPieceTask(TaskExecutor &executor, CSVFileHandle &file_handle, data_ptr_t data, idx_t size, idx_t position)
-	    : BaseExecutorTask(executor), file_handle(file_handle), data(data), size(size), position(position) {
-	}
-
-	void ExecuteTask() override {
-		file_handle.ReadAt(data, size, position);
-	}
-
-private:
-	CSVFileHandle &file_handle;
-	const data_ptr_t data;
-	const idx_t size;
-	const idx_t position;
-};
 
 } // namespace
 
@@ -129,17 +113,12 @@ void CSVBuffer::LoadRandomAccess(CSVFileHandle &file_handle, bool parallel) {
 	Adopt(std::move(loaded));
 }
 
-shared_ptr<CSVBufferHandle> CSVBuffer::Pin(CSVFileHandle &file_handle, bool &has_seeked, bool parallel) {
+shared_ptr<CSVBufferHandle> CSVBuffer::Pin(CSVFileHandle &file_handle, bool parallel) {
 	lock_guard<mutex> guard(load_lock);
 	if (!IsInMemory()) {
 		// We have to reload it from disk
 		block = nullptr;
-		if (random_access) {
-			LoadRandomAccess(file_handle, parallel);
-		} else {
-			Reload(file_handle);
-			has_seeked = true;
-		}
+		LoadRandomAccess(file_handle, parallel);
 	}
 	return CreatePin();
 }

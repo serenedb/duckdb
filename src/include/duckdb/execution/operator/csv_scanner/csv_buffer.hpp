@@ -87,10 +87,7 @@ public:
 	BufferHandle AllocateBuffer(idx_t buffer_size);
 	void Adopt(BufferHandle loaded);
 
-	void Reload(CSVFileHandle &file_handle);
-	//! Wrapper for the Pin Function, if it can seek, it means that the buffer might have been destroyed, hence we must
-	//! Scan it from the disk file again.
-	shared_ptr<CSVBufferHandle> Pin(CSVFileHandle &file_handle, bool &has_seeked, bool parallel = false);
+	shared_ptr<CSVBufferHandle> Pin(CSVFileHandle &file_handle, bool parallel = false);
 	//! Pins the buffer only if it is in memory and no load is in flight; never performs I/O and never blocks
 	bool TryPin(shared_ptr<CSVBufferHandle> &pinned);
 	//! Wrapper for unpin
