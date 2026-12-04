@@ -1708,6 +1708,39 @@ void RowLexer::ShapeRow(RowCursor &cursor, idx_t end, uint8_t flags, vector<RowC
 	}
 }
 
+RowDialect RowLineBreakSearch::CarriageTerms(RowDialect dialect) {
+	dialect.carriage_terms = true;
+	return dialect;
+}
+
+RowLineBreakSearch::RowLineBreakSearch(RowDialect dialect, bool merge_carriage_p)
+    : lexer(CarriageTerms(std::move(dialect)), 1, NumericLimits<idx_t>::Maximum(), false),
+      merge_carriage(merge_carriage_p) {
+	lexer.Start(cursor, 0, true, false);
+	cursor.file_start = true;
+}
+
+bool RowLineBreakSearch::Feed(const char *data, idx_t end, bool last) {
+	lexer.Feed(cursor, data, 0, end, last, nullptr);
+	const idx_t first = cursor.first_term;
+	if (first == DConstants::INVALID_INDEX) {
+		return last;
+	}
+	if (data[first] == '\n') {
+		kind = NewLineIdentifier::SINGLE_N;
+		return true;
+	}
+	idx_t next = first + 1;
+	while (merge_carriage && next < end && data[next] == '\r') {
+		next++;
+	}
+	if (next == end && !last) {
+		return false;
+	}
+	kind = next < end && data[next] == '\n' ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_R;
+	return true;
+}
+
 RowSkip::RowSkip(const RowDialect &dialect, idx_t rows_p, idx_t start_p)
     : lexer(dialect, 1, NumericLimits<idx_t>::Maximum(), false), window_start(start_p), rows(rows_p) {
 	lexer.Start(cursor, start_p, true, false);
