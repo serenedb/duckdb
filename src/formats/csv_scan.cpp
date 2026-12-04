@@ -209,6 +209,7 @@ void LeanRawPredicates(const LeanSource &source, idx_t count, const vector<RawPr
 		switch (fields.Locate(row, value, size, quoted)) {
 		case LeanField::SKIPPED:
 		case LeanField::RETRY:
+		case LeanField::ESCAPED:
 			continue;
 		case LeanField::EMPTY:
 			selected[row] = RawPasses(predicates, nullptr, 0, true);
@@ -239,6 +240,25 @@ void LeanRawPredicates(const LeanSource &source, idx_t count, const vector<RawPr
 			selected[rows[matches[i]]] = true;
 		}
 	}
+}
+
+bool LeanUnescapeText(const LeanSource &source, const char *value, idx_t size, Vector &vector, string_t &out) {
+	if (value + size > source.valid_end && !Utf8TextValid(value, size)) {
+		return false;
+	}
+	auto target = StringVector::EmptyString(vector, size);
+	bool escaped_high_or_nul;
+	std::string_view text;
+	try {
+		text = UnescapePostgresText(std::string_view(value, size), target.GetDataWriteable(), escaped_high_or_nul);
+	} catch (const Exception &) {
+		return false;
+	}
+	if (escaped_high_or_nul && !CopyValidText(text)) {
+		return false;
+	}
+	out = string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size()));
+	return true;
 }
 
 void LeanStrings(const LeanSource &source, idx_t count, const CsvScanColumn &column, bool validate,
@@ -1919,9 +1939,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 	const bool utf8_valid =
 	    TextValid(cursor.anchor + fields.rows[0], cursor.anchor + (fields.ends[count * columns - 1] & ROW_FIELD_MASK));
 	const bool late = global.late_materialization;
-	for (idx_t row = 0; row < count; row++) {
-		selected[row] = true;
-	}
+	std::fill(selected.begin(), selected.begin() + NumericCast<int64_t>(count), true);
 	ClearRowState(0, count);
 	idx_t emitted = count;
 	if (!late) {

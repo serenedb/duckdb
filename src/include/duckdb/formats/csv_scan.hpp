@@ -92,21 +92,6 @@ struct CsvScanSource {
 };
 
 struct LeanSource {
-	bool IsNull(const char *value, idx_t size, bool quoted) const {
-		if (quoted && !allow_quoted_nulls) {
-			return false;
-		}
-		if (empty_only_null) {
-			return size == 0;
-		}
-		for (auto &null_string : *null_strings) {
-			if (size == null_string.size() && memcmp(null_string.c_str(), value, size) == 0) {
-				return true;
-			}
-		}
-		return false;
-	}
-
 	const uint32_t *begins;
 	idx_t begin_stride;
 	idx_t begin_bias;
@@ -114,6 +99,7 @@ struct LeanSource {
 	idx_t stride;
 	const char *data;
 	const char *limit;
+	const char *valid_end = nullptr;
 	idx_t shift;
 	char quote;
 	char escape_probe;
@@ -123,13 +109,13 @@ struct LeanSource {
 	bool padded;
 	bool pad_empty;
 	bool spaced;
-	bool allow_quoted_nulls;
-	bool empty_only_null;
 	bool retry_flagged = false;
 	bool copy_quoted = false;
 	bool reject_nul = false;
-	const vector<string> *null_strings;
-	const string *default_marker = nullptr;
+	bool copy_text = false;
+	const string *copy_null = nullptr;
+	const CsvNullMatcher *nulls;
+	const CopyFormatOptions *copy_options = nullptr;
 	const vector<bool> *selected;
 	const sel_t *rows = nullptr;
 	idx_t first;
