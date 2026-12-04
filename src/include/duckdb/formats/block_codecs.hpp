@@ -43,6 +43,23 @@ optional<BlockCodec> ParseBlockCodecOption(const string &value, std::initializer
                                            const string &format);
 int ParseBlockLevelOption(optional<BlockCodec> codec, optional<int64_t> level);
 
+constexpr idx_t SnappyMaxUncompressedLength(idx_t compressed_size) {
+	constexpr idx_t SNAPPY_COPY_BYTES = 3;
+	constexpr idx_t SNAPPY_MAX_COPY = 64;
+	return (compressed_size / SNAPPY_COPY_BYTES + 1) * SNAPPY_MAX_COPY;
+}
+
+data_ptr_t GrowAllocatedData(Allocator &allocator, AllocatedData &data, idx_t used, idx_t size, idx_t padding = 0);
+
+struct ZstdFrame {
+	idx_t compressed = 0;
+	idx_t content = 0;
+};
+
+bool TryGetZstdFrame(const_data_ptr_t data, idx_t size, ZstdFrame &frame);
+idx_t ZstdStreamInSize();
+idx_t ZstdStreamOutSize();
+
 class BlockDecompressor {
 public:
 	BlockDecompressor();

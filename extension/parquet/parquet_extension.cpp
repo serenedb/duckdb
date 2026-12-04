@@ -199,29 +199,11 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			throw BinderException("%s requires exactly one argument",
 			                      StringUtil::Upper(option_name.GetIdentifierName()));
 		}
-		if (option_name == "compression" || option_name == "codec") {
-			const auto codec = ParseBlockCodecOption(
-			    option_values[0].ToString(),
-			    {BlockCodec::SNAPPY, BlockCodec::GZIP, BlockCodec::ZSTD, BlockCodec::BROTLI, BlockCodec::LZ4},
-			    "Parquet");
-			bind_data->codec = codec ? ParquetCompressionCodec(*codec) : duckdb_parquet::CompressionCodec::UNCOMPRESSED;
-		} else if (option_name == "field_ids") {
-			if (option_values[0].type().id() == LogicalTypeId::VARCHAR &&
-			    StringUtil::Lower(StringValue::Get(option_values[0])) == "auto") {
-				idx_t field_id = 0;
-				FieldID::GenerateFieldIDs(bind_data->field_ids, field_id, names, sql_types);
-			} else {
-				unordered_set<uint32_t> unique_field_ids;
-				case_insensitive_map_t<LogicalType> name_to_type_map;
-				for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
-					if (names[col_idx] == FieldID::DUCKDB_FIELD_ID) {
-						throw BinderException("Cannot have a column named \"%s\" when writing FIELD_IDS",
-						                      FieldID::DUCKDB_FIELD_ID);
-					}
-					name_to_type_map.emplace(names[col_idx], sql_types[col_idx]);
-				}
-				FieldID::GetFieldIDs(option_values[0], bind_data->field_ids, unique_field_ids, name_to_type_map);
-			}
+		if (option_name == "compression" || option_name == "codec" || option_name == "compression_level") {
+			continue;
+		}
+		if (option_name == "field_ids") {
+			bind_data->field_ids = FieldID::Parse(option_values[0], names, sql_types);
 		} else if (option_name == "shredding") {
 			if (option_values[0].type().id() == LogicalTypeId::VARCHAR &&
 			    StringUtil::Lower(StringValue::Get(option_values[0])) == "auto") {

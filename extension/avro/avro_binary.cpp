@@ -183,30 +183,9 @@ idx_t AvroDecompressor::Decompress(BlockCodec codec, const char *data, idx_t siz
 	return length;
 }
 
-AvroCodec AvroCodecOption(const string &value) {
-	const auto codec =
-	    ParseBlockCodecOption(value, {BlockCodec::DEFLATE, BlockCodec::SNAPPY, BlockCodec::ZSTD}, "Avro");
-	if (!codec) {
-		return AvroCodec::NONE;
-	}
-	switch (*codec) {
-	case BlockCodec::DEFLATE:
-		return AvroCodec::DEFLATE;
-	case BlockCodec::SNAPPY:
-		return AvroCodec::SNAPPY;
-	default:
-		return AvroCodec::ZSTANDARD;
-	}
-}
-
-int AvroCompressionLevel(AvroCodec codec, optional<int64_t> level) {
-	return ParseBlockLevelOption(codec == AvroCodec::NONE ? optional<BlockCodec>() : AvroBlockCodec(codec), level);
-}
-
-AvroCompressor::AvroCompressor(Allocator &allocator_p, AvroCodec codec_p, int level)
-    : allocator(allocator_p), codec(codec_p) {
-	if (codec != AvroCodec::NONE) {
-		compressor = make_uniq<BlockCompressor>(AvroBlockCodec(codec), level);
+AvroCompressor::AvroCompressor(optional<BlockCodec> codec_p, int level) : codec(codec_p) {
+	if (codec) {
+		compressor = make_uniq<BlockCompressor>(*codec, level);
 	}
 }
 

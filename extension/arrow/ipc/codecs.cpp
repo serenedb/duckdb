@@ -20,7 +20,8 @@ ArrowIpcCompressionOptions FromCompression(const CopyCompression &compression) {
 	if (compression.block) {
 		result.type = *compression.block == BlockCodec::ZSTD ? ArrowIpcCodec::ZSTD : ArrowIpcCodec::LZ4_FRAME;
 	}
-	return *codec == BlockCodec::ZSTD ? ArrowIpcCodec::ZSTD : ArrowIpcCodec::LZ4_FRAME;
+	result.level = compression.level;
+	return result;
 }
 
 constexpr idx_t kParallelCompressBytes = 256 * 1024;

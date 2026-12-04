@@ -372,10 +372,11 @@ bool Allowed(BlockCodec codec, std::initializer_list<BlockCodec> allowed) {
 
 optional<BlockCodec> ParseBlockCodecOption(const string &value, std::initializer_list<BlockCodec> allowed,
                                            const string &format) {
-	const auto name = StringUtil::Lower(value);
-	if (name == "uncompressed" || name == "none" || name == "null") {
+	const FileCompressionType compression(value);
+	if (compression.IsUncompressed()) {
 		return nullopt;
 	}
+	const auto &name = compression.ToString();
 	for (const auto &entry : BLOCK_CODEC_NAMES) {
 		if (name == entry.name && Allowed(entry.codec, allowed)) {
 			return entry.codec;

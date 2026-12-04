@@ -42,3 +42,23 @@ statement error
 COPY (SELECT 42, 'hello') TO '{TEMP_DIR}/gzip.parquet' (FORMAT 'parquet', CODEC 3);
 ----
 <REGEX>:.*Invalid Input Error.*could not be cast as this type.*
+
+# COPY FROM accepts the write codec options, checks them and reads the codec from the file
+statement ok
+COPY (SELECT 42 AS i) TO '{TEMP_DIR}/codec_copy_from.parquet' (FORMAT PARQUET, CODEC 'snappy');
+
+statement ok
+CREATE TABLE codec_copy_from (i INTEGER);
+
+statement ok
+COPY codec_copy_from FROM '{TEMP_DIR}/codec_copy_from.parquet' (FORMAT PARQUET, CODEC 'zstd', COMPRESSION 'zstd');
+
+query I
+FROM codec_copy_from;
+----
+42
+
+statement error
+COPY codec_copy_from FROM '{TEMP_DIR}/codec_copy_from.parquet' (FORMAT PARQUET, CODEC 'nope');
+----
+Unsupported COMPRESSION 'nope' for Parquet
