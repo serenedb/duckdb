@@ -228,7 +228,7 @@ TEST_CASE("Interrupt is observed by QueryResult::ExecuteTask", "[api]") {
 	Connection con(db);
 
 	// Single thread + tiny streaming buffer make the parked-collector READY state reachable fast.
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET streaming_buffer_size='16KB'"));
 
 	auto handle = con.Submit("SELECT * FROM range(10000000)");

@@ -36,6 +36,7 @@
 #include <climits>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -272,6 +273,7 @@ public:
 
 	int fd;
 	optional_ptr<DatabaseInstance> db;
+	bool is_pipe = false;
 
 	// Kept for logging purposes
 	idx_t current_pos = 0;
@@ -285,6 +287,11 @@ public:
 		}
 	};
 };
+
+static bool HasInput(int fd) {
+	pollfd input {fd, POLLIN, 0};
+	return poll(&input, 1, 0) != 0;
+}
 
 static void CloseFileAndAppendError(int fd, string &extended_error) {
 	if (close(fd) == -1) {
@@ -500,6 +507,12 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 
 	// Open the file
 	ApplyLocalFileSystemDelay(context);
+	struct stat status;
+	const bool is_pipe = stat(path.c_str(), &status) == 0 && S_ISFIFO(status.st_mode);
+	optional<TaskScheduler::BlockingScope> blocking;
+	if (is_pipe) {
+		blocking.emplace();
+	}
 	const bool shared = flags.CreateSharedFile() && (open_flags & O_CREAT);
 	int fd = open(path.c_str(), shared ? open_flags | O_EXCL : open_flags, filesec);
 	if (shared && fd != -1) {
@@ -535,6 +548,7 @@ unique_ptr<FileHandle> LocalFileSystem::OpenFile(Context &context, const string 
 	TryAcquireFileLock(*this, fd, path, flags);
 
 	auto file_handle = make_uniq<UnixFileHandle>(*this, path, fd, flags, &context.GetDatabase());
+	file_handle->is_pipe = is_pipe;
 	if (flags.OverwriteExistingFile() && StatsInternal(fd, path).file_type == FileType::FILE_TYPE_REGULAR) {
 		Truncate(*file_handle, 0);
 	}
@@ -635,6 +649,10 @@ int64_t LocalFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes
 	auto &unix_handle = handle.Cast<UnixFileHandle>();
 	ApplyLocalFileSystemDelay(unix_handle.db);
 	int fd = unix_handle.fd;
+	optional<TaskScheduler::BlockingScope> blocking;
+	if (unix_handle.is_pipe && !HasInput(fd)) {
+		blocking.emplace();
+	}
 	int64_t bytes_read = read(fd, buffer, UnsafeNumericCast<size_t>(nr_bytes));
 	if (bytes_read == -1) {
 		throw IOException({{"errno", std::to_string(errno)}}, "Could not read from file \"%s\": %s", handle.path,
@@ -680,6 +698,10 @@ int64_t LocalFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_byte
 	auto &unix_handle = handle.Cast<UnixFileHandle>();
 	ApplyLocalFileSystemDelay(unix_handle.db);
 	int fd = unix_handle.fd;
+	optional<TaskScheduler::BlockingScope> blocking;
+	if (unix_handle.is_pipe) {
+		blocking.emplace();
+	}
 
 	auto bytes_to_write = nr_bytes;
 	while (bytes_to_write > 0) {

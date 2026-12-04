@@ -10,6 +10,7 @@
 #include "duckdb/execution/operator/persistent/csv_rejects_table.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -27,7 +28,7 @@ static idx_t GetCSVFileCount(ClientContext &context, const TableFunctionInitInpu
 		return 1;
 	}
 	// Parallelism only needs to know whether there are more than twice as many files as threads.
-	return file_input.file_list->GetFileCount(context.db->NumberOfThreads() * 2 + 1).count;
+	return file_input.file_list->GetFileCount(TaskScheduler::QueryThreads(context) * 2 + 1).count;
 }
 
 struct ReadSingleCSVFileGlobalState : public GlobalTableFunctionState {

@@ -20,6 +20,8 @@
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
@@ -823,7 +825,7 @@ private:
 
 TEST_CASE("Path calls run while filesystems are registered and disabled", "[file_system]") {
 	DBConfig config;
-	config.options.maximum_threads = 5;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(5));
 	DuckDB db(nullptr, &config);
 	VirtualFileSystem vfs;
 	constexpr idx_t file_systems = 16;

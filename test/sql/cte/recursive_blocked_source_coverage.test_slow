@@ -16,7 +16,7 @@ require tpch
 set query_timeout 120
 
 statement ok
-SET threads=1;
+SET GLOBAL threads=1;
 
 statement ok
 SET external_threads=1;
@@ -57,7 +57,7 @@ EXECUTE q;
 # a wide frontier makes the epoch run through the event schedule, which parks the source
 # through its wake event while the scheduled events are still running
 statement ok
-SET threads=4;
+SET GLOBAL threads=4;
 
 query I
 WITH RECURSIVE t(lvl, x) AS (

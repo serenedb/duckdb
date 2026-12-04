@@ -688,7 +688,7 @@ TEST_CASE("V2: connection_progress_get advances while stepping a query", "[capi_
 
 	// Single-threaded so all execution happens in our steps, and the
 	// progress bar enabled so the engine publishes progress at all.
-	for (const char *setup_sql : {"SET threads=1", "CREATE TABLE tbl AS SELECT range a FROM range(1000000)",
+	for (const char *setup_sql : {"SET GLOBAL threads=1", "CREATE TABLE tbl AS SELECT range a FROM range(1000000)",
 	                              "SET enable_progress_bar=true", "SET enable_progress_bar_print=false"}) {
 		duckdb_v2_result_handle setup = nullptr;
 		REQUIRE(Query(fx.conn, setup_sql, &setup, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -1022,7 +1022,7 @@ TEST_CASE("V2: a statement that expands into a group holds the connection until 
           "[capi_v2][query_result]") {
 	EnvFixture fx;
 	duckdb_v2_result_handle setup = nullptr;
-	REQUIRE(Query(fx.conn, "SET threads=1", &setup) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(Query(fx.conn, "SET GLOBAL threads=1", &setup) == DUCKDB_V2_ERROR_NONE);
 	DrainRowCount(setup);
 	duckdb_v2_result_destroy(&setup);
 	REQUIRE(Query(fx.conn, "CREATE TABLE t AS SELECT range i FROM range(100000)", &setup) == DUCKDB_V2_ERROR_NONE);
@@ -1196,7 +1196,7 @@ TEST_CASE("V2: an expanded statement abandoned at any step applies all or nothin
 	bool finished = false;
 	for (idx_t steps = 0; !finished; steps++) {
 		EnvFixture fx;
-		ExecSQL(fx.conn, "SET threads=1");
+		ExecSQL(fx.conn, "SET GLOBAL threads=1");
 		ExecSQL(fx.conn, "CREATE TABLE t AS SELECT range i FROM range(10)");
 		if (explicit_transaction) {
 			ExecSQL(fx.conn, "BEGIN");

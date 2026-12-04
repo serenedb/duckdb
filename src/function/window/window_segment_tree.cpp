@@ -2,6 +2,7 @@
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
 #include <thread>
@@ -424,8 +425,11 @@ void WindowSegmentTreeLocalState::Finalize(ExecutionContext &context, WindowAggr
 		const idx_t build_begin = (*gstate.build_started).at(level_current).fetch_add(build_batch);
 		if (build_begin >= build_count) {
 			//	Nothing left at this level, so wait until other threads are done.
-			while (level_current == gstate.build_level.load() && !gstate.build_failed) {
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			{
+				const TaskScheduler::BlockingScope blocking;
+				while (level_current == gstate.build_level.load() && !gstate.build_failed) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
 			}
 			if (gstate.build_failed) {
 				// another thread failed to build its part of the level, so the tree will never be complete

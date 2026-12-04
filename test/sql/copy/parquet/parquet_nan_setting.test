@@ -6,7 +6,7 @@ require parquet
 
 # one thread reads the row groups in file order, so that ORDER BY ... LIMIT prunes them the same way every run
 statement ok
-SET threads=1
+SET GLOBAL threads=1
 
 # both files are written by pyarrow 26 with rows (1, 1.0), (2, NaN), (3, 2.0) in k (INT32), d (DOUBLE) and f (FLOAT):
 # the min/max leave NaN out and there is no nan_count. nan_no_nan_count has the NaN in its first row group (the

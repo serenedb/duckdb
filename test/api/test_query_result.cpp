@@ -169,7 +169,7 @@ TEST_CASE("A submitted query parks for the consumer's choice", "[api][query_resu
 TEST_CASE("ExecuteTask on a parked undecided handle reports READY and runs nothing", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 
 	auto handle = Submit(con, "SELECT i FROM range(500000) t(i)");
 	Deadline deadline;
@@ -656,7 +656,7 @@ TEST_CASE("An unfinished insert that is closed or destroyed leaves no rows", "[a
 	Connection con(db);
 	Connection observer(db);
 	// Without worker threads the insert only advances when this thread steps it
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 
 	auto handle = Submit(con, "INSERT INTO t SELECT i FROM range(1000000) t(i)");
@@ -705,7 +705,7 @@ TEST_CASE("An unfinished insert closed inside a transaction invalidates it", "[a
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (42)"));
@@ -727,7 +727,7 @@ TEST_CASE("An unfinished insert closed inside a transaction invalidates it", "[a
 TEST_CASE("Every statement entry point is refused while a result is open", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range i FROM range(1000000)"));
 	auto prepared = con.Prepare("SELECT 42");
 	REQUIRE(!prepared->HasError());
@@ -765,7 +765,7 @@ TEST_CASE("A statement refused inside a transaction leaves the transaction intac
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (42)"));
 	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
@@ -805,7 +805,7 @@ TEST_CASE("A statement refused in autocommit leaves the open write to commit", "
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 
 	auto handle = Submit(con, "INSERT INTO t SELECT i FROM range(1000000) t(i)");
@@ -823,7 +823,7 @@ TEST_CASE("A statement refused in autocommit leaves the open write to commit", "
 TEST_CASE("Every way a result ends frees the connection", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 	DrainWatchdog watchdog(con);
 
@@ -891,7 +891,7 @@ TEST_CASE("A result polled to FINISHED holds the connection until a call ends it
 TEST_CASE("An interrupted result holds the connection until its next call", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 
 	auto handle = Submit(con, "SELECT i FROM range(1000000) t(i)");
 	StepUnfinished(*handle);
@@ -938,7 +938,7 @@ TEST_CASE("A query whose begin failed does not hold the connection", "[api][quer
 TEST_CASE("An appender is refused while a result is open", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE u(i BIGINT)"));
 
 	auto handle = Submit(con, "SELECT i FROM range(1000000) t(i)");
@@ -960,7 +960,7 @@ TEST_CASE("An appender is refused while a result is open", "[api][query_result]"
 TEST_CASE("Cancelling the transaction abandons an open result", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 
 	auto handle = Submit(con, "INSERT INTO t SELECT i FROM range(1000000) t(i)");
@@ -976,7 +976,7 @@ TEST_CASE("An unfinished statement that expands into several rolls back as a who
           "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range i FROM range(1000000)"));
 
 	// A volatile default expands into ADD COLUMN, UPDATE and SET DEFAULT, which run in the query's own transaction
@@ -1032,7 +1032,7 @@ TEST_CASE("Stepping an insert to FINISHED commits it", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 
 	auto handle = SubmitRetained(con, "INSERT INTO t SELECT i FROM range(1000) t(i)");
@@ -1055,7 +1055,7 @@ TEST_CASE("Stepping an insert to FINISHED commits it", "[api][query_result]") {
 TEST_CASE("Stepping a zero-row stream to FINISHED ends it", "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE s"));
 	// No row is sunk, so no producer waits for the retention decision and the engine finishes undecided
 	const string query = "SELECT n FROM (SELECT nextval('s') n FROM range(5)) q WHERE n > 100";
@@ -1111,7 +1111,7 @@ TEST_CASE("A step can end the query after its connection is gone", "[api][query_
 	unique_ptr<QueryResult> handle;
 	{
 		Connection con(db);
-		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
 		handle = SubmitRetained(con, "INSERT INTO t SELECT i FROM range(100000) t(i)");
 	}
@@ -1128,7 +1128,7 @@ TEST_CASE("An unfinished write to a temporary object closed inside a transaction
           "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE t AS SELECT range i FROM range(1000000)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE k(i BIGINT PRIMARY KEY)"));
 	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
@@ -1180,7 +1180,7 @@ TEST_CASE("An unfinished prepared insert into a temporary table closed inside a 
           "[api][query_result]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE t(i BIGINT)"));
 	auto prepared = con.Prepare("INSERT INTO t SELECT i FROM range($1) t(i)");
 	REQUIRE(!prepared->HasError());

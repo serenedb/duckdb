@@ -38,8 +38,9 @@ public:
 	}
 	//! Perform one unit of work, returning TASK_NOT_FINISHED while more remains and TASK_FINISHED when done.
 	//! Incremental tasks override this instead of ExecuteTask; the default runs the whole task in one call. The
-	//! executor loops this to completion while draining, and calls it once per turn on a background thread so the
-	//! task yields cooperatively. The mode never reaches the task: the wrapper owns the loop.
+	//! executor loops this to completion while draining, and on a background thread until the scheduler wants the
+	//! thread for other work, so the task yields cooperatively. The mode never reaches the task: the wrapper owns the
+	//! loop.
 	virtual TaskExecutionResult ExecuteTaskStep() {
 		ExecuteTask();
 		return TaskExecutionResult::TASK_FINISHED;
@@ -48,8 +49,7 @@ public:
 	//! executor cancellation or error, or submission failure. Also settles work left by earlier incremental steps.
 	//! Anything a waiter watches must change on every exit path, or that waiter never wakes up. Either settle it here
 	//! as well as in ExecuteTask, or settle it in the destructor, which also covers a task that was constructed but
-	//! never scheduled. A destructor settle runs after the executor has already counted the task as finished, so it
-	//! must not be something a drain is expected to observe.
+	//! never scheduled.
 	virtual void Cancel() {
 	}
 	virtual string TaskType() const {
@@ -66,6 +66,8 @@ public:
 	explicit TaskExecutor(ClientContext &context, TaskSchedulerType type = TaskSchedulerType::REGULAR);
 	explicit TaskExecutor(Context &context, TaskSchedulerType type = TaskSchedulerType::REGULAR);
 	explicit TaskExecutor(TaskScheduler &scheduler, TaskSchedulerType type = TaskSchedulerType::REGULAR);
+	TaskExecutor(TaskScheduler &scheduler, shared_ptr<SchedulerAccount> account,
+	             TaskSchedulerType type = TaskSchedulerType::REGULAR);
 	~TaskExecutor();
 
 	//! Push an error into the TaskExecutor
@@ -84,16 +86,36 @@ public:
 
 	//! Schedule a new task
 	void ScheduleTask(unique_ptr<BaseExecutorTask> task);
+	//! Schedule a new task once fewer than [limit] of the executor's tasks are unfinished. While it waits, the caller
+	//! works on the executor's queued tasks itself, so the limit holds whatever the number of worker threads. Threads
+	//! that schedule at once can overshoot it by one task each
+	void ScheduleTask(unique_ptr<BaseExecutorTask> task, idx_t limit);
+	//! Runs [task], which a caller waits for, at once on a thread the scheduler starts for it outside the CPU slots.
+	//! False, leaving [task] with the caller, when the scheduler has no thread for it
+	bool StartTask(unique_ptr<BaseExecutorTask> &task);
+	//! Schedule [function] as a task, held inside the task; with a [limit], as the overload above
+	template <class F>
+	void ScheduleTask(F function, const char *task_type, idx_t limit = 0) {
+		auto task = make_uniq<FunctionTask<F>>(*this, std::move(function), task_type);
+		if (limit == 0) {
+			ScheduleTask(std::move(task));
+		} else {
+			ScheduleTask(std::move(task), limit);
+		}
+	}
 	//! Schedule a batch, cancelling unscheduled tasks if submission fails.
 	void ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks);
 
 	//! Work on tasks until all tasks are finished. Throws an exception if any error occurred while executing the tasks.
 	void WorkOnTasks();
+	//! Work on tasks until all tasks are finished. Cancels nothing and does not throw: an error stays recorded.
+	void Join();
 	//! Cancel tasks that have not started yet and work on tasks until all tasks are finished. Does not throw.
 	void CancelAndDrain();
 
 	//! Get a task - returns true if a task was found
 	bool GetTask(shared_ptr<Task> &task);
+	void WaitForProgress();
 
 public:
 	//! Joins the executor when the scope is left, so that its tasks never outlive the state they reference.
@@ -109,10 +131,30 @@ public:
 	};
 
 private:
-	//! Work on tasks until all tasks are finished
-	void DrainTasks();
+	template <class F>
+	class FunctionTask : public BaseExecutorTask {
+	public:
+		FunctionTask(TaskExecutor &executor, F function_p, const char *task_type_p)
+		    : BaseExecutorTask(executor), function(std::move(function_p)), task_type(task_type_p) {
+		}
+		void ExecuteTask() override {
+			function();
+		}
+		string TaskType() const override {
+			return task_type;
+		}
+
+	private:
+		F function;
+		const char *task_type;
+	};
+
+	//! Work on tasks until fewer than [limit] of them are unfinished
+	void DrainTasks(idx_t limit = 1);
 	//! Label a task as finished - called by the wrapper the executor puts around every scheduled task
 	void FinishTask();
+	//! The pool the next task goes to
+	TaskSchedulerType GetPool() const;
 
 private:
 	friend class TaskExecutorTask;

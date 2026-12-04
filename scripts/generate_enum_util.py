@@ -92,6 +92,7 @@ blacklist = [
     # PEGRuleId is generated from the grammar and ships its own PEGRuleIdToString/PEGRuleIdFromString
     "PEGRuleId",
     "SyncState",
+    "SchedulerClass",
     "ExternalFileCachePrefetch",
     "MappedFileAccess",
     "ReadAheadSteps",
