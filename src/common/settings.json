@@ -1015,6 +1015,13 @@
         "default_value": "PHYSICAL_ONLY"
     },
     {
+        "name": "explain_output_format",
+        "description": "Column shape of EXPLAIN output (CLI = two columns, key and value, SERVER = single QUERY PLAN column with one row per line of a text or compact plan and one row per plan in other formats)",
+        "type": "ENUM<ExplainFormatShape>",
+        "default_scope": "local",
+        "default_value": "CLI"
+    },
+    {
         "name": "extension_directories",
         "description": "Set the directories to store extensions in.",
         "type": "VARCHAR[]",
@@ -1299,14 +1306,6 @@
     {
         "name": "legacy_disable_null_type",
         "description": "When enabled, prevent the NULL type from leaving the binder. This was the default behavior prior to DuckDB v2.0.",
-        "type": "BOOLEAN",
-        "default_scope": "local",
-        "default_value": "false",
-        "is_deprecated": true
-    },
-    {
-        "name": "legacy_metrics_format",
-        "description": "Deprecated setting. When enabled, profiling output uses the legacy flat format instead of the current grouped format.",
         "type": "BOOLEAN",
         "default_scope": "local",
         "default_value": "false",
