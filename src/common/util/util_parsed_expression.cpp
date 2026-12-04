@@ -517,6 +517,9 @@ bool ColumnRefExpression::Equals(const ParsedExpression &other) const {
 	if (macro_parameter != other_p.macro_parameter) {
 		return false;
 	}
+	if (macro_argument != other_p.macro_argument) {
+		return false;
+	}
 	return true;
 }
 
@@ -533,6 +536,7 @@ unique_ptr<ParsedExpression> ColumnRefExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<ColumnRefExpression>(new ColumnRefExpression());
 	copy->column_names = column_names;
 	copy->macro_parameter = macro_parameter;
+	copy->macro_argument = macro_argument;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }
