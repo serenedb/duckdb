@@ -380,10 +380,7 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 static bool StartsArrayLiteral(const string_t &input) {
 	const auto data = input.GetData();
 	const auto size = input.GetSize();
-	idx_t pos = 0;
-	while (pos < size && IsJsonSpace(data[pos])) {
-		pos++;
-	}
+	const idx_t pos = JsonSkipSpace(data, size, 0);
 	return pos < size && data[pos] == '{';
 }
 
