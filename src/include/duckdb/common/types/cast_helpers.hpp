@@ -107,9 +107,7 @@ struct DecimalToString {
 
 struct UhugeintToStringCast {
 	static string_t Format(uhugeint_t value, StringHeap &heap) {
-		char buffer[NumberText::SLACK];
-		const char *end = NumberText::WriteUnsigned(value, buffer);
-		return heap.AddString(buffer, NumericCast<idx_t>(end - buffer));
+		return NumericHelper::FormatSigned(value, heap);
 	}
 };
 
