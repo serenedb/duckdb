@@ -382,12 +382,23 @@ void FileRowSource::ProduceAhead(idx_t until) const {
 
 idx_t FileRowSource::View(idx_t offset, idx_t want, vector<RowView> &views) const {
 	annotated_unique_lock<annotated_mutex> guard(ahead_lock);
+	const auto await = [&](const absl::Condition &condition) DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+		if (executor) {
+			guard.unlock();
+			shared_ptr<Task> task;
+			if (executor->GetTask(task)) {
+				task->Execute(TaskExecutionMode::PROCESS_ALL);
+			}
+			guard.lock();
+		}
+		guard.mutex()->Await(condition);
+	};
 	const auto idle = [&]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 		return !producing;
 	};
 	const idx_t kept_from = chunks.empty() ? produced_to : chunks.front().offset;
 	if (!started || offset < kept_from || (chunks.empty() && offset > produced_to)) {
-		guard.mutex()->Await(absl::Condition(&idle));
+		await(absl::Condition(&idle));
 		Restart(offset);
 	}
 	const auto ready = [&]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
@@ -401,10 +412,7 @@ idx_t FileRowSource::View(idx_t offset, idx_t want, vector<RowView> &views) cons
 		if (ready()) {
 			break;
 		}
-		guard.unlock();
-		executor->Join();
-		guard.lock();
-		guard.mutex()->Await(absl::Condition(&settled));
+		await(absl::Condition(&settled));
 	}
 	if (error.HasError() && produced_to <= offset) {
 		error.Throw();
