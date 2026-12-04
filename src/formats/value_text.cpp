@@ -10,7 +10,11 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
+#include "duckdb/formats/csv_encoder.hpp"
 
+#include <charconv>
+#include <cmath>
 #include <cstring>
 
 namespace duckdb {
@@ -234,8 +238,6 @@ char *WriteDuckDBTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *z
 
 namespace {
 
-constexpr uint32_t LENGTH_BYTES = 4;
-
 template <class FORM>
 constexpr bool IS_POSTGRES = std::is_same<FORM, TextForm::Postgres>::value;
 template <class FORM>
@@ -419,6 +421,17 @@ struct FloatText : Unprepared<T> {
 	}
 };
 
+template <class T>
+struct ReducedFloatText : Unprepared<T> {
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = NumberText::SLACK;
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const int digits = state.digits;
+		fn([digits](char *out, T value) { return WritePostgresFloatDigits(value, digits, out); });
+	}
+};
+
 template <class FORM>
 char *WriteDate(date_t date, char *out) {
 	if constexpr (IS_POSTGRES<FORM>) {
@@ -553,18 +566,115 @@ struct Quoted {
 	}
 };
 
-char *WriteNullField(const ValueTextState &state, char *out) {
-	if (state.framing.length_prefixed) {
-		memset(out, 0xFF, LENGTH_BYTES);
-		return out + LENGTH_BYTES;
+template <class CORE>
+struct DelimiterEscaped {
+	using Value = typename CORE::Value;
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = 2 * CORE::MAX_BYTES;
+	static void Prepare(ValueTextState &state, const Value *values, const VectorRows &rows, idx_t begin, idx_t count) {
+		CORE::Prepare(state, values, rows, begin, count);
 	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const auto match = MatchAny(state.framing.escaped_delimiter);
+		CORE::With(
+		    state, [&](auto write) __attribute__((always_inline)) {
+			    fn([ write, match ](char *out, const Value &value) __attribute__((always_inline)) {
+				    const auto size = static_cast<idx_t>(write(out, value) - out);
+				    const auto escapes = CountSpecials(std::string_view(out, size), match);
+				    PrefixInPlace(out, size, escapes, 0, match, '\\');
+				    return out + size + escapes;
+			    });
+		    });
+	}
+};
+
+template <class CORE, bool FORCE, uint8_t CHECKS>
+struct CsvQuotedText {
+	using Value = typename CORE::Value;
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = 2 * CORE::MAX_BYTES + 2;
+	static void Prepare(ValueTextState &state, const Value *values, const VectorRows &rows, idx_t begin, idx_t count) {
+		CORE::Prepare(state, values, rows, begin, count);
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const CsvQuoting &quoting = *state.framing.csv;
+		CORE::With(
+		    state, [&](auto write) __attribute__((always_inline)) {
+			    fn([ write, &quoting ](char *out, const Value &value) __attribute__((always_inline)) {
+				    const auto size = static_cast<idx_t>(write(out, value) - out);
+				    if constexpr (!FORCE) {
+					    if (!CsvQuotes<CHECKS>(quoting, *quoting.specials, std::string_view(out, size))) {
+						    return out + size;
+					    }
+				    }
+				    return out + CsvQuoteInPlace(out, size, quoting.quote, quoting.escape);
+			    });
+		    });
+	}
+};
+
+template <class CORE, bool ESCAPE>
+struct NestedQuotedText {
+	using Value = typename CORE::Value;
+	static constexpr bool EXACT = false;
+	static constexpr idx_t MAX_BYTES = 2 * CORE::MAX_BYTES;
+	static void Prepare(ValueTextState &state, const Value *values, const VectorRows &rows, idx_t begin, idx_t count) {
+		CORE::Prepare(state, values, rows, begin, count);
+	}
+	template <class FN>
+	[[gnu::always_inline]] static inline void With(const ValueTextState &state, FN &&fn) {
+		const ByteSet &quotes = *state.framing.quote_specials;
+		const auto wrap = state.framing.wrap;
+		const auto match = MatchAny(state.framing.escaped_delimiter);
+		CORE::With(
+		    state, [&](auto write) __attribute__((always_inline)) {
+			    fn([ write, &quotes, wrap, match ](char *out, const Value &value) __attribute__((always_inline)) {
+				    const auto size = static_cast<idx_t>(write(out, value) - out);
+				    const std::string_view text(out, size);
+				    const idx_t escapes = ESCAPE ? CountSpecials(text, match) : 0;
+				    if (!quotes.In(text)) {
+					    if constexpr (ESCAPE) {
+						    PrefixInPlace(out, size, escapes, 0, match, '\\');
+					    }
+					    return out + size + escapes;
+				    }
+				    if constexpr (ESCAPE) {
+					    PrefixInPlace(out, size, escapes, wrap.size(), match, '\\');
+				    } else {
+					    memmove(out + wrap.size(), out, size);
+				    }
+				    memcpy(out, wrap.data(), wrap.size());
+				    memcpy(out + wrap.size() + size + escapes, wrap.data(), wrap.size());
+				    return out + size + escapes + 2 * wrap.size();
+			    });
+		    });
+	}
+};
+
+bool CsvMayQuote(const CsvQuoting &quoting, std::string_view alphabet) {
+	if (quoting.quote == '\0') {
+		return false;
+	}
+	if (quoting.force || quoting.null_any_case || quoting.specials->In(alphabet)) {
+		return true;
+	}
+	if (quoting.null_str.empty()) {
+		return false;
+	}
+	for (const char c : quoting.null_str) {
+		if (alphabet.find(c) == std::string_view::npos) {
+			return false;
+		}
+	}
+	return true;
+}
+
+char *WriteNullField(const ValueTextState &state, char *out) {
 	const auto null_text = state.framing.null_text;
 	memcpy(out, null_text.data(), null_text.size());
 	return out + null_text.size();
-}
-
-uint32_t NullFieldSize(const ValueTextState &state) {
-	return state.framing.length_prefixed ? LENGTH_BYTES : static_cast<uint32_t>(state.framing.null_text.size());
 }
 
 template <class CORE>
@@ -572,24 +682,12 @@ void WriteRows(const ValueTextState &state, idx_t begin, idx_t count, char **cur
 	const auto &data = *state.data;
 	const VectorRows rows(data);
 	const auto values = UnifiedVectorFormat::GetData<typename CORE::Value>(data);
-	const bool framed = state.framing.length_prefixed;
 	CORE::With(
 	    state, [&](auto write) __attribute__((always_inline)) {
 		    for (idx_t row = 0; row < count; row++) {
 			    const auto idx = rows.Index(begin + row);
 			    char *out = cursors[row];
-			    if (!rows.Valid(idx)) {
-				    cursors[row] = WriteNullField(state, out);
-				    continue;
-			    }
-			    if (framed) {
-				    char *end = write(out + LENGTH_BYTES, values[idx]);
-				    const auto length = __builtin_bswap32(static_cast<uint32_t>(end - out - LENGTH_BYTES));
-				    memcpy(out, &length, LENGTH_BYTES);
-				    cursors[row] = end;
-				    continue;
-			    }
-			    cursors[row] = write(out, values[idx]);
+			    cursors[row] = rows.Valid(idx) ? write(out, values[idx]) : WriteNullField(state, out);
 		    }
 	    });
 }
@@ -601,11 +699,10 @@ void SizeExact(const TextColumn &column, idx_t begin, idx_t count, uint32_t *siz
 	const VectorRows rows(data);
 	const auto values = UnifiedVectorFormat::GetData<typename CORE::Value>(data);
 	CORE::Prepare(state, values, rows, begin, count);
-	const uint32_t framing = state.framing.length_prefixed ? LENGTH_BYTES : 0;
-	const uint32_t null_size = NullFieldSize(state);
+	const auto null_size = static_cast<uint32_t>(state.framing.null_text.size());
 	for (idx_t row = 0; row < count; row++) {
 		const auto idx = rows.Index(begin + row);
-		sizes[row] = rows.Valid(idx) ? framing + CORE::Size(state, values[idx]) : null_size;
+		sizes[row] = rows.Valid(idx) ? CORE::Size(state, values[idx]) : null_size;
 	}
 }
 
@@ -628,6 +725,28 @@ struct ValueBinder {
 
 	template <class CORE>
 	TextColumn Bind() {
+		if (state.framing.csv) {
+			if (state.framing.csv->force) {
+				return BindCore<CsvQuotedText<CORE, true, 0>>();
+			}
+			return WithCsvQuoteChecks(CsvQuoteChecks(*state.framing.csv), [&](auto checks) {
+				return BindCore<CsvQuotedText<CORE, false, decltype(checks)::value>>();
+			});
+		}
+		if (state.framing.quote_specials) {
+			if (state.framing.escaped_delimiter != '\0') {
+				return BindCore<NestedQuotedText<CORE, true>>();
+			}
+			return BindCore<NestedQuotedText<CORE, false>>();
+		}
+		if (state.framing.escaped_delimiter != '\0') {
+			return BindCore<DelimiterEscaped<CORE>>();
+		}
+		return BindCore<CORE>();
+	}
+
+	template <class CORE>
+	TextColumn BindCore() {
 		if constexpr (CORE::EXACT) {
 			TextColumn column;
 			column.size = SizeExact<CORE>;
@@ -635,10 +754,21 @@ struct ValueBinder {
 			column.state = &state;
 			return column;
 		} else {
-			const idx_t bound = (state.framing.length_prefixed ? LENGTH_BYTES : 0) +
-			                    MaxValue<idx_t>(CORE::MAX_BYTES, state.framing.null_text.size());
-			return rendered.Bind(RenderBounded<CORE>, nullptr, bound, &state);
+			const idx_t bound =
+			    MaxValue<idx_t>(CORE::MAX_BYTES + 2 * state.framing.wrap.size(), state.framing.null_text.size());
+			return rendered.Bind(RenderBounded<CORE>, bound, &state);
 		}
+	}
+
+	template <class FORM, class T>
+	TextColumn BindFloat() {
+		if constexpr (IS_POSTGRES<FORM>) {
+			if (!PostgresFloatShortest(state.framing.extra_float_digits)) {
+				state.digits = PostgresFloatDigits<T>(state.framing.extra_float_digits);
+				return Bind<ReducedFloatText<T>>();
+			}
+		}
+		return Bind<FloatText<FORM, T>>();
 	}
 
 	template <class FORM, class CORE>
@@ -699,9 +829,9 @@ struct ValueBinder {
 				return Bind<HugeDecimalText>();
 			}
 		case LogicalTypeId::FLOAT:
-			return Bind<FloatText<FORM, float>>();
+			return BindFloat<FORM, float>();
 		case LogicalTypeId::DOUBLE:
-			return Bind<FloatText<FORM, double>>();
+			return BindFloat<FORM, double>();
 		case LogicalTypeId::DATE:
 			return BindForm<FORM, DateText<TextOf<FORM>>>();
 		case LogicalTypeId::TIME:
@@ -735,47 +865,8 @@ struct ValueBinder {
 } // namespace
 
 template <class FORM>
-bool ValueTextColumn::Supports(const LogicalType &type) {
-	if (type.HasAlias()) {
-		return false;
-	}
-	switch (type.id()) {
-	case LogicalTypeId::BOOLEAN:
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::DECIMAL:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIME:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIME_TZ:
-	case LogicalTypeId::INTERVAL:
-	case LogicalTypeId::UUID:
-		return true;
-	case LogicalTypeId::TIME_NS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return !IS_POSTGRES<FORM>;
-	default:
-		return false;
-	}
-}
-
-template <class FORM>
-std::string_view ValueTextColumn::Alphabet(const LogicalType &type) {
-	switch (type.id()) {
+std::string_view ValueTextColumn::Alphabet(LogicalTypeId id) {
+	switch (id) {
 	case LogicalTypeId::BOOLEAN:
 		return IS_POSTGRES<FORM> ? "tf" : "truefals";
 	case LogicalTypeId::TINYINT:
@@ -823,6 +914,17 @@ TextColumn ValueTextColumn::Bind(const LogicalType &type, const UnifiedVectorFor
                                  const ValueTextFraming &framing) {
 	state.data = &data;
 	state.framing = framing;
+	const auto alphabet = Alphabet<FORM>(type.id());
+	if (framing.escaped_delimiter != '\0' && alphabet.find(framing.escaped_delimiter) == std::string_view::npos) {
+		state.framing.escaped_delimiter = '\0';
+	}
+	if (framing.csv && !CsvMayQuote(*framing.csv, alphabet)) {
+		state.framing.csv = nullptr;
+	}
+	if (framing.quote_specials && !framing.quote_specials->In(alphabet)) {
+		state.framing.quote_specials = nullptr;
+		state.framing.wrap = {};
+	}
 	ValueBinder binder {state, rendered};
 	return binder.Dispatch<FORM>(type);
 }

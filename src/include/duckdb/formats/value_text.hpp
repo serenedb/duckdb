@@ -14,6 +14,9 @@
 #include "duckdb/common/types/zone_lut.hpp"
 #include "duckdb/formats/text_rows.hpp"
 
+#include <charconv>
+#include <cmath>
+#include <limits>
 #include <string_view>
 
 namespace duckdb {
@@ -59,7 +62,6 @@ private:
 
 struct ValueTextFraming {
 	std::string_view null_text;
-	bool length_prefixed = false;
 	const TimestampTzZone *zone = nullptr;
 };
 
@@ -68,8 +70,26 @@ struct ValueTextState {
 	ValueTextFraming framing;
 	uint8_t width = 0;
 	uint8_t scale = 0;
+	int digits = 0;
 	NumberText::IntegerChoice choice {false, true};
 };
+
+inline bool PostgresFloatShortest(int8_t extra_float_digits) {
+	return extra_float_digits > 0;
+}
+
+template <class T>
+inline int PostgresFloatDigits(int8_t extra_float_digits) {
+	return MaxValue<int>(0, std::numeric_limits<T>::digits10 + extra_float_digits);
+}
+
+template <class T>
+inline char *WritePostgresFloatDigits(T value, int digits, char *out) {
+	if (std::isnan(value) || std::isinf(value)) {
+		return NumberText::WriteFloat<NumberText::Postgres>(value, out);
+	}
+	return std::to_chars(out, out + NumberText::SLACK, value, std::chars_format::general, digits).ptr;
+}
 
 char *WritePostgresDate(date_t date, char *out);
 char *WritePostgresTimestamp(timestamp_t timestamp, char *out);
@@ -81,6 +101,8 @@ char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zo
 char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out);
 char *WritePostgresTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out);
 char *WriteDuckDBTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out);
+
+enum class ValueTextSource : uint8_t { STRING, VALUE, CAST };
 
 class ValueTextColumn {
 public:
