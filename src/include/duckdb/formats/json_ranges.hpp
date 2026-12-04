@@ -17,6 +17,41 @@
 
 namespace duckdb {
 
+extern const ByteSet JSON_QUOTED_BYTES;
+extern const ByteSet JSON_ESCAPED_BYTES;
+extern const ByteSet JSON_WRITTEN_BYTES;
+
+inline idx_t JsonEscapeExtra(char byte) {
+	switch (byte) {
+	case '"':
+	case '\\':
+	case '\b':
+	case '\f':
+	case '\n':
+	case '\r':
+	case '\t':
+		return 1;
+	default:
+		return 5;
+	}
+}
+
+struct JsonBlock : CsvEscapedBlock {
+	uint64_t quotes = 0;
+	uint64_t strings = 0;
+
+	template <class... BYTES>
+	uint64_t Marks(BYTES... bytes) const {
+		return vector.EqualAny(bytes...) & valid;
+	}
+	uint64_t Opens() const {
+		return Marks('{', '[') & ~strings;
+	}
+	uint64_t Closes() const {
+		return Marks('}', ']') & ~strings;
+	}
+};
+
 template <class VISIT>
 void ScanJsonBlocks(const char *data, idx_t size, uint64_t &escape_carry, uint64_t &in_string, VISIT &&visit) {
 	char tail[CSV_BLOCK_BYTES];

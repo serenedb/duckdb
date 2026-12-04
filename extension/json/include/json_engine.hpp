@@ -91,6 +91,9 @@ public:
 	idx_t BufferCapacity() const;
 	void Publish(idx_t range, JsonRangeOrigin origin, const JsonRangeEntry &entry);
 	JsonRangeStart StartState(idx_t range);
+	const uint8_t *PassSkips(JsonDirectPass pass) const {
+		return pass_skips.data() + static_cast<idx_t>(pass) * columns.names.size();
+	}
 
 public:
 	ClientContext &context;

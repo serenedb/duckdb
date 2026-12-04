@@ -4,6 +4,22 @@
 
 namespace duckdb {
 
+static ByteSet JsonControlsWith(std::string_view bytes) {
+	ByteSet set(bytes);
+	set.AddRange('\x00', '\x1F');
+	return set;
+}
+
+static ByteSet JsonWrittenBytes() {
+	ByteSet set = JsonControlsWith("\"\\");
+	set.AddRange('\x80', '\xFF');
+	return set;
+}
+
+const ByteSet JSON_QUOTED_BYTES = JsonControlsWith("\"\\");
+const ByteSet JSON_ESCAPED_BYTES = JsonControlsWith("\\");
+const ByteSet JSON_WRITTEN_BYTES = JsonWrittenBytes();
+
 namespace {
 
 struct JsonSpan {
@@ -18,16 +34,15 @@ JsonSpan ScanSpan(const char *data, idx_t size, uint64_t escape_carry, uint64_t 
 	int64_t closes = 0;
 	int64_t opens_outside = 0;
 	int64_t closes_outside = 0;
-	ScanJsonBlocks(data, size, escape_carry, in_string,
-	               [&](idx_t, const CsvVector &vector, uint64_t strings, uint64_t) {
-		               const uint64_t open = vector.Equal('{') | vector.Equal('[');
-		               const uint64_t close = vector.Equal('}') | vector.Equal(']');
-		               opens += std::popcount(open);
-		               closes += std::popcount(close);
-		               opens_outside += std::popcount(open & ~strings);
-		               closes_outside += std::popcount(close & ~strings);
-		               return true;
-	               });
+	ScanJsonBlocks(data, size, escape_carry, in_string, [&](const JsonBlock &block) {
+		const uint64_t open = block.Marks('{', '[');
+		const uint64_t close = block.Marks('}', ']');
+		opens += std::popcount(open);
+		closes += std::popcount(close);
+		opens_outside += std::popcount(open & ~block.strings);
+		closes_outside += std::popcount(close & ~block.strings);
+		return true;
+	});
 	JsonSpan span;
 	span.escape_carry = escape_carry;
 	span.in_string = in_string;
@@ -51,6 +66,14 @@ JsonRangeEntry Entry(JsonRangeOrigin origin, int64_t depth) {
 	return entry;
 }
 
+uint64_t StartEscapeCarry(JsonRangeOrigin origin) {
+	return origin == JsonRangeOrigin::ESCAPED ? 1 : 0;
+}
+
+uint64_t StartInString(JsonRangeOrigin origin) {
+	return origin == JsonRangeOrigin::STRING || origin == JsonRangeOrigin::ESCAPED ? ~uint64_t(0) : 0;
+}
+
 } // namespace
 
 void JsonRangeTransfers(const char *data, idx_t size, JsonRangeEntry &outside, JsonRangeEntry &string) {
@@ -68,18 +91,13 @@ JsonRangeEntry JsonRangeTransfer(const char *data, idx_t size, JsonRangeOrigin o
 		return origin == JsonRangeOrigin::OUTSIDE ? outside : string;
 	}
 	idx_t position = 0;
-	uint64_t escape_carry = 0;
-	uint64_t in_string = 0;
-	if (origin == JsonRangeOrigin::ESCAPED) {
-		escape_carry = 1;
-		in_string = ~uint64_t(0);
-	} else {
+	uint64_t escape_carry = StartEscapeCarry(origin);
+	uint64_t in_string = StartInString(origin);
+	if (origin != JsonRangeOrigin::ESCAPED) {
 		if (file_start) {
 			StringUtil::SkipBOM(data, size, position);
 		}
-		while (position < size && IsJsonSpace(data[position])) {
-			position++;
-		}
+		position = JsonSkipSpace(data, size, position);
 		if (position == size) {
 			return Entry(JsonRangeOrigin::BEFORE_ARRAY, 0);
 		}
@@ -91,13 +109,10 @@ JsonRangeEntry JsonRangeTransfer(const char *data, idx_t size, JsonRangeOrigin o
 idx_t JsonArraySeparator(const char *data, idx_t size, const JsonRangeStart &start) {
 	idx_t position = 0;
 	int64_t depth = start.depth;
-	uint64_t escape_carry = start.origin == JsonRangeOrigin::ESCAPED ? 1 : 0;
-	uint64_t in_string =
-	    start.origin == JsonRangeOrigin::STRING || start.origin == JsonRangeOrigin::ESCAPED ? ~uint64_t(0) : 0;
+	uint64_t escape_carry = StartEscapeCarry(start.origin);
+	uint64_t in_string = StartInString(start.origin);
 	if (start.origin == JsonRangeOrigin::BEFORE_ARRAY) {
-		while (position < size && IsJsonSpace(data[position])) {
-			position++;
-		}
+		position = JsonSkipSpace(data, size, position);
 		if (position == size || data[position] != '[') {
 			return DConstants::INVALID_INDEX;
 		}
@@ -107,58 +122,55 @@ idx_t JsonArraySeparator(const char *data, idx_t size, const JsonRangeStart &sta
 		return DConstants::INVALID_INDEX;
 	}
 	idx_t found = DConstants::INVALID_INDEX;
-	ScanJsonBlocks(data + position, size - position, escape_carry, in_string,
-	               [&](idx_t offset, const CsvVector &vector, uint64_t strings, uint64_t) {
-		               const uint64_t open = (vector.Equal('{') | vector.Equal('[')) & ~strings;
-		               const uint64_t close = (vector.Equal('}') | vector.Equal(']')) & ~strings;
-		               const uint64_t comma = vector.Equal(',') & ~strings;
-		               for (uint64_t marks = open | close | comma; marks; marks &= marks - 1) {
-			               const auto bit = std::countr_zero(marks);
-			               const uint64_t mark = uint64_t(1) << bit;
-			               if (open & mark) {
-				               depth++;
-			               } else if (close & mark) {
-				               if (--depth <= 0) {
-					               return false;
-				               }
-			               } else if (depth == 1) {
-				               found = position + offset + static_cast<idx_t>(bit);
-				               return false;
-			               }
-		               }
-		               return true;
-	               });
+	ScanJsonBlocks(data + position, size - position, escape_carry, in_string, [&](const JsonBlock &block) {
+		const uint64_t open = block.Opens();
+		const uint64_t close = block.Closes();
+		const uint64_t comma = block.Marks(',') & ~block.strings;
+		for (uint64_t marks = open | close | comma; marks; marks &= marks - 1) {
+			const auto bit = std::countr_zero(marks);
+			const uint64_t mark = uint64_t(1) << bit;
+			if (open & mark) {
+				depth++;
+			} else if (close & mark) {
+				if (--depth <= 0) {
+					return false;
+				}
+			} else if (depth == 1) {
+				found = position + block.offset + static_cast<idx_t>(bit);
+				return false;
+			}
+		}
+		return true;
+	});
 	return found;
 }
 
 idx_t JsonValueStart(const char *data, idx_t size, const JsonRangeStart &start) {
 	int64_t depth = start.depth;
-	uint64_t escape_carry = start.origin == JsonRangeOrigin::ESCAPED ? 1 : 0;
-	uint64_t in_string =
-	    start.origin == JsonRangeOrigin::STRING || start.origin == JsonRangeOrigin::ESCAPED ? ~uint64_t(0) : 0;
+	uint64_t escape_carry = StartEscapeCarry(start.origin);
+	uint64_t in_string = StartInString(start.origin);
 	idx_t found = DConstants::INVALID_INDEX;
-	ScanJsonBlocks(data, size, escape_carry, in_string,
-	               [&](idx_t offset, const CsvVector &vector, uint64_t strings, uint64_t quotes) {
-		               const uint64_t open = (vector.Equal('{') | vector.Equal('[')) & ~strings;
-		               const uint64_t close = (vector.Equal('}') | vector.Equal(']')) & ~strings;
-		               const uint64_t opening = quotes & strings;
-		               for (uint64_t marks = open | close | opening; marks; marks &= marks - 1) {
-			               const auto bit = std::countr_zero(marks);
-			               const uint64_t mark = uint64_t(1) << bit;
-			               if (close & mark) {
-				               depth--;
-				               continue;
-			               }
-			               if (depth == 0) {
-				               found = offset + static_cast<idx_t>(bit);
-				               return false;
-			               }
-			               if (open & mark) {
-				               depth++;
-			               }
-		               }
-		               return true;
-	               });
+	ScanJsonBlocks(data, size, escape_carry, in_string, [&](const JsonBlock &block) {
+		const uint64_t open = block.Opens();
+		const uint64_t close = block.Closes();
+		const uint64_t opening = block.quotes & block.strings;
+		for (uint64_t marks = open | close | opening; marks; marks &= marks - 1) {
+			const auto bit = std::countr_zero(marks);
+			const uint64_t mark = uint64_t(1) << bit;
+			if (close & mark) {
+				depth--;
+				continue;
+			}
+			if (depth == 0) {
+				found = block.offset + static_cast<idx_t>(bit);
+				return false;
+			}
+			if (open & mark) {
+				depth++;
+			}
+		}
+		return true;
+	});
 	return found;
 }
 
