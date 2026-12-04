@@ -158,7 +158,8 @@ private:
 };
 
 RowDialect CountingDialect(const RowDialect &dialect, const bitset<256> &present, const bitset<256> &requoted);
-void MarkRequoted(const char *data, idx_t begin, idx_t end, const bitset<256> &quotes, bitset<256> &requoted);
+void MarkCandidateBytes(const char *data, idx_t begin, idx_t end, const bitset<256> &tracked,
+                        const bitset<256> &doubling, bitset<256> &present, bitset<256> &requoted);
 
 class CsvCandidateBytes {
 public:

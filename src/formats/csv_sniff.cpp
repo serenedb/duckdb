@@ -278,23 +278,47 @@ bool CsvCandidateBytes::Covers(idx_t end) {
 	return true;
 }
 
-void MarkRequoted(const char *data, idx_t begin, idx_t end, const bitset<256> &quotes, bitset<256> &requoted) {
+void MarkCandidateBytes(const char *data, idx_t begin, idx_t end, const bitset<256> &tracked,
+                        const bitset<256> &doubling, bitset<256> &present, bitset<256> &requoted) {
+	char missing[256];
+	idx_t missing_count = 0;
+	char doubled[256];
+	idx_t doubled_count = 0;
 	for (idx_t byte = 1; byte < 256; byte++) {
-		if (!quotes[byte] || requoted[byte]) {
-			continue;
+		if (tracked[byte] && !present[byte]) {
+			missing[missing_count++] = static_cast<char>(byte);
 		}
-		const char *const stop = data + end;
-		const char *at = data + begin;
-		while ((at = static_cast<const char *>(memchr(at, static_cast<int>(byte), static_cast<size_t>(stop - at))))) {
-			const char *next = at + 1;
-			while (next < stop && *next == ' ') {
-				next++;
+		if (doubling[byte] && !requoted[byte]) {
+			doubled[doubled_count++] = static_cast<char>(byte);
+		}
+	}
+	for (idx_t block = begin; block < end && (missing_count > 0 || doubled_count > 0); block += CSV_BLOCK_BYTES) {
+		const idx_t available = MinValue<idx_t>(end - block, CSV_BLOCK_BYTES);
+		const auto vector = LoadBlock(data + block, available);
+		const uint64_t valid = BlockMask(available);
+		for (idx_t i = 0; i < missing_count;) {
+			if (vector.Equal(missing[i]) & valid) {
+				present.set(static_cast<uint8_t>(missing[i]));
+				missing[i] = missing[--missing_count];
+			} else {
+				i++;
 			}
-			if (next == stop || *next == static_cast<char>(byte)) {
-				requoted.set(byte);
-				break;
+		}
+		for (idx_t i = 0; i < doubled_count;) {
+			bool found = false;
+			for (uint64_t bits = vector.Equal(doubled[i]) & valid; bits && !found; bits &= bits - 1) {
+				idx_t next = block + static_cast<idx_t>(std::countr_zero(bits)) + 1;
+				while (next < end && data[next] == ' ') {
+					next++;
+				}
+				found = next == end || data[next] == doubled[i];
 			}
-			at = next;
+			if (found) {
+				requoted.set(static_cast<uint8_t>(doubled[i]));
+				doubled[i] = doubled[--doubled_count];
+			} else {
+				i++;
+			}
 		}
 	}
 }

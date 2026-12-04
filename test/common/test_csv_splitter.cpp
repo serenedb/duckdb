@@ -2294,7 +2294,7 @@ TEST_CASE("Candidate dialects the sniffer counts alike count on from each other'
 				present.set(static_cast<uint8_t>(input[i]));
 			}
 			bitset<256> requoted;
-			MarkRequoted(input.data(), 0, covered, doubling, requoted);
+			MarkCandidateBytes(input.data(), 0, covered, bitset<256>(), doubling, present, requoted);
 			const auto counting = CountingDialect(dialects[leader_index], present, requoted);
 			for (idx_t member_index = leader_index + 1; member_index < dialects.size(); member_index++) {
 				if (!(CountingDialect(dialects[member_index], present, requoted) == counting)) {
