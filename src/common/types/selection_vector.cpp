@@ -3,6 +3,9 @@
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/bit_utils.hpp"
+
+#include <bit>
 
 namespace duckdb {
 
@@ -69,6 +72,59 @@ idx_t SelectionVector::SliceInPlace(const SelectionVector &source, idx_t count) 
 	}
 
 	return count;
+}
+
+namespace {
+
+constexpr idx_t SPARSE_WORD_ROWS = 4;
+
+template <bool MAPPED, bool PADDED>
+idx_t SelectMaskRows(const uint64_t *mask, idx_t count, sel_t *result, const sel_t *source) {
+	const auto row_of = [&](sel_t row) {
+		if constexpr (MAPPED) {
+			return source[row];
+		} else {
+			return row;
+		}
+	};
+	idx_t result_count = 0;
+	const auto write_word = [&](uint64_t bits, idx_t word) {
+		if (!PADDED || UnsafeNumericCast<idx_t>(std::popcount(bits)) <= SPARSE_WORD_ROWS) {
+			for (; bits != 0; bits &= bits - 1) {
+				result[result_count++] =
+				    row_of(UnsafeNumericCast<sel_t>(word * 64 + CountZeros<uint64_t>::Trailing(bits)));
+			}
+			return;
+		}
+		for (auto first = UnsafeNumericCast<sel_t>(word * 64); bits != 0; bits >>= 8, first += 8) {
+			const auto &positions = SET_BIT_POSITIONS[bits & 0xFF];
+			for (idx_t j = 0; j < 8; j++) {
+				result[result_count + j] = row_of(first + positions[j]);
+			}
+			result_count += UnsafeNumericCast<idx_t>(std::popcount(bits & 0xFF));
+		}
+	};
+	const auto full_words = count / 64;
+	for (idx_t word = 0; word < full_words; word++) {
+		write_word(mask[word], word);
+	}
+	if (count % 64 != 0) {
+		write_word(mask[full_words] & ((uint64_t(1) << (count % 64)) - 1), full_words);
+	}
+	return result_count;
+}
+
+} // namespace
+
+idx_t SelectionVector::SelectMask(const uint64_t *mask, idx_t count, const SelectionVector *sel) {
+	D_ASSERT(count <= capacity);
+	const auto *source = sel ? sel->data() : nullptr;
+	if (capacity >= AlignValue<idx_t, 8>(count)) {
+		return source ? SelectMaskRows<true, true>(mask, count, sel_vector, source)
+		              : SelectMaskRows<false, true>(mask, count, sel_vector, nullptr);
+	}
+	return source ? SelectMaskRows<true, false>(mask, count, sel_vector, source)
+	              : SelectMaskRows<false, false>(mask, count, sel_vector, nullptr);
 }
 
 void SelectionVector::Verify(idx_t count, idx_t vector_size) const {
