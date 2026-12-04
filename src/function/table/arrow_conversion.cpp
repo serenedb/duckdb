@@ -1123,10 +1123,7 @@ static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chu
 				if (!validity_mask.RowIsValid(row)) {
 					continue;
 				}
-				const auto value = src_ptr[rows[row]];
-				if (!Time::InDay(value, Interval::NANOS_PER_DAY)) {
-					throw ConversionException("Arrow time %lld is outside of a day", value);
-				}
+				const auto value = Time::CheckInDay(src_ptr[rows[row]], Interval::NANOS_PER_DAY, "Arrow");
 				tgt_ptr[row].value = value / Interval::NANOS_PER_MICRO;
 			}
 			break;

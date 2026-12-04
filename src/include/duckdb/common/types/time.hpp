@@ -60,6 +60,13 @@ public:
 	static bool InDay(int64_t value, int64_t units_per_day) {
 		return value >= 0 && value <= units_per_day;
 	}
+	[[noreturn]] DUCKDB_API static void ThrowOutsideDay(const char *source, int64_t value);
+	static int64_t CheckInDay(int64_t value, int64_t units_per_day, const char *source) {
+		if (!InDay(value, units_per_day)) {
+			ThrowOutsideDay(source, value);
+		}
+		return value;
+	}
 
 private:
 	static bool TryConvertInternal(const char *buf, idx_t len, idx_t &pos, dtime_t &result, bool strict,
