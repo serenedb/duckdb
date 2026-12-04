@@ -481,7 +481,7 @@ RowInput::RowInput(ClientContext &context, CSVBufferManager &manager, const stri
 	const auto cached = CachingFileSystemWrapper::CachingHandle(handle);
 	if (!stream && (FileSystem::IsRemoteFile(path) || (cached && cached->CacheAllowed()))) {
 		remote = make_shared_ptr<RemoteRowSource>(handle, size, Allocator::Get(context),
-		                                          TaskScheduler::GetScheduler(context));
+		                                          TaskScheduler::GetScheduler(context), context);
 		return;
 	}
 	file = make_uniq<FileRowSource>(manager, size, bytes_read, TaskScheduler::GetScheduler(context));

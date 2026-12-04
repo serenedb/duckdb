@@ -10,6 +10,7 @@
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/query_context.hpp"
 #include "duckdb/formats/row_ranges.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 
@@ -23,9 +24,11 @@ struct FileRead {
 	idx_t location;
 };
 
-void ReadFileAt(FileHandle &handle, const FileRead &read);
-void ScheduleFileReads(TaskExecutor &executor, FileHandle &handle, const vector<FileRead> &reads);
-void ReadConcurrently(TaskScheduler &scheduler, FileHandle &handle, const vector<FileRead> &reads);
+void ReadFileAt(FileHandle &handle, const FileRead &read, QueryContext context = QueryContext());
+void ScheduleFileReads(TaskExecutor &executor, FileHandle &handle, const vector<FileRead> &reads,
+                       QueryContext context = QueryContext());
+void ReadConcurrently(TaskScheduler &scheduler, FileHandle &handle, const vector<FileRead> &reads,
+                      QueryContext context = QueryContext());
 
 class RemoteRowSource : public RowSource {
 public:
@@ -33,7 +36,8 @@ public:
 	static constexpr idx_t MAX_BATCH_BYTES = idx_t(1) << 27;
 	static constexpr idx_t CHUNK_BYTES = idx_t(1) << 22;
 
-	RemoteRowSource(FileHandle &handle, idx_t size, Allocator &allocator, TaskScheduler &scheduler);
+	RemoteRowSource(FileHandle &handle, idx_t size, Allocator &allocator, TaskScheduler &scheduler,
+	                QueryContext context = QueryContext());
 
 	idx_t Read(char *data, idx_t count, idx_t offset) const override;
 	unique_ptr<RowSourceCursor> Cursor() override;
@@ -46,6 +50,7 @@ public:
 	const idx_t size;
 	Allocator &allocator;
 	TaskScheduler &scheduler;
+	QueryContext context;
 	optional_ptr<CachingFileHandle> cached;
 };
 

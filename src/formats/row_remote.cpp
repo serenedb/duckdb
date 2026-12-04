@@ -12,42 +12,46 @@ constexpr idx_t MAX_READ_BYTES = idx_t(1) << 30;
 
 class FileReadTask : public BaseExecutorTask {
 public:
-	FileReadTask(TaskExecutor &executor, FileHandle &handle_p, const FileRead &read_p)
-	    : BaseExecutorTask(executor), handle(handle_p), read(read_p) {
+	FileReadTask(TaskExecutor &executor, FileHandle &handle_p, const FileRead &read_p, QueryContext context_p)
+	    : BaseExecutorTask(executor), handle(handle_p), read(read_p), context(context_p) {
 	}
 
 	void ExecuteTask() override {
-		ReadFileAt(handle, read);
+		ReadFileAt(handle, read, context);
 	}
 
 private:
 	FileHandle &handle;
 	FileRead read;
+	QueryContext context;
 };
 
 } // namespace
 
-void ReadFileAt(FileHandle &handle, const FileRead &read) {
+void ReadFileAt(FileHandle &handle, const FileRead &read, QueryContext context) {
 	for (idx_t done = 0; done < read.size; done += MAX_READ_BYTES) {
 		const auto size = MinValue<idx_t>(MAX_READ_BYTES, read.size - done);
-		handle.Read(read.target + done, size, read.location + done);
+		handle.Read(context, read.target + done, size, read.location + done);
 	}
 }
 
-void ScheduleFileReads(TaskExecutor &executor, FileHandle &handle, const vector<FileRead> &reads) {
+void ScheduleFileReads(TaskExecutor &executor, FileHandle &handle, const vector<FileRead> &reads,
+                       QueryContext context) {
 	for (const auto &read : reads) {
-		executor.ScheduleTask(make_uniq<FileReadTask>(executor, handle, read));
+		executor.ScheduleTask(make_uniq<FileReadTask>(executor, handle, read, context));
 	}
 }
 
-void ReadConcurrently(TaskScheduler &scheduler, FileHandle &handle, const vector<FileRead> &reads) {
+void ReadConcurrently(TaskScheduler &scheduler, FileHandle &handle, const vector<FileRead> &reads,
+                      QueryContext context) {
 	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
-	ScheduleFileReads(executor, handle, reads);
+	ScheduleFileReads(executor, handle, reads, context);
 	executor.WorkOnTasks();
 }
 
-RemoteRowSource::RemoteRowSource(FileHandle &handle_p, idx_t size_p, Allocator &allocator_p, TaskScheduler &scheduler_p)
-    : handle(handle_p), size(size_p), allocator(allocator_p), scheduler(scheduler_p),
+RemoteRowSource::RemoteRowSource(FileHandle &handle_p, idx_t size_p, Allocator &allocator_p, TaskScheduler &scheduler_p,
+                                 QueryContext context_p)
+    : handle(handle_p), size(size_p), allocator(allocator_p), scheduler(scheduler_p), context(context_p),
       cached(CachingFileSystemWrapper::CachingHandle(handle_p)) {
 	if (cached && !cached->CacheAllowed()) {
 		cached = nullptr;
@@ -57,7 +61,7 @@ RemoteRowSource::RemoteRowSource(FileHandle &handle_p, idx_t size_p, Allocator &
 idx_t RemoteRowSource::Read(char *data, idx_t count, idx_t offset) const {
 	const idx_t available = offset < size ? MinValue(count, size - offset) : 0;
 	if (available > 0) {
-		ReadFileAt(handle, FileRead {data_ptr_cast(data), available, offset});
+		ReadFileAt(handle, FileRead {data_ptr_cast(data), available, offset}, context);
 	}
 	return available;
 }
@@ -95,7 +99,7 @@ void RemoteRowCursor::Launch(Batch &batch, idx_t begin, idx_t wanted_end) {
 		chunks.push_back(FileRead {batch.data.get() + (chunk - batch.begin), size, chunk});
 	}
 	batch.executor = make_uniq<TaskExecutor>(source.scheduler, TaskSchedulerType::ASYNC);
-	ScheduleFileReads(*batch.executor, source.handle, chunks);
+	ScheduleFileReads(*batch.executor, source.handle, chunks, source.context);
 	launched_batches++;
 }
 
