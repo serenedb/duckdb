@@ -399,7 +399,8 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 		copy = text_rules.get();
 	}
 	protocol = copy && copy->protocol;
-	copy_tail_fails = protocol && TaskScheduler::QueryThreads(context) > 1;
+	copy_end_marker = protocol && copy->Text() && !copy->end_marker_stripped;
+	copy_tail_fails = copy_end_marker && TaskScheduler::QueryThreads(context) > 1;
 
 	const bool icu_loaded = context.db->ExtensionIsLoaded("icu");
 	for (idx_t i = 0; i < source.projection.size(); i++) {
