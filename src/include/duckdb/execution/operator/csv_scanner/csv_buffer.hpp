@@ -64,8 +64,7 @@ public:
 	          bool last_buffer);
 
 	//! Creates a new buffer with the next part of the CSV File
-	shared_ptr<CSVBuffer> Next(CSVFileHandle &file_handle, idx_t buffer_size, bool &has_seeked,
-	                           shared_ptr<CSVBuffer> recycled) const;
+	shared_ptr<CSVBuffer> Next(CSVFileHandle &file_handle, idx_t buffer_size, shared_ptr<CSVBuffer> recycled) const;
 
 	//! Allocates the buffer and fills it sequentially from the file handle's current position
 	void Load(CSVFileHandle &file_handle, shared_ptr<CSVBuffer> recycled);
@@ -104,7 +103,7 @@ public:
 	}
 	//! Whether the underlying block is loaded in memory
 	bool IsInMemory() const {
-		return block && (is_pipe || !block->GetMemory().IsUnloaded());
+		return block && !block->GetMemory().IsUnloaded();
 	}
 
 	//! By default, we use CSV_BUFFER_SIZE to allocate each buffer
@@ -125,8 +124,6 @@ private:
 	idx_t requested_size;
 	//! Global position from the CSV File where this buffer starts
 	idx_t global_csv_start = 0;
-	//! If this file is being fed by a pipe.
-	bool is_pipe;
 	//! If this is a random access buffer
 	bool random_access = false;
 	//! Buffer Index, used as a batch index for insertion-order preservation

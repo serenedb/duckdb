@@ -31,6 +31,7 @@ private:
 	void MarkDone(const CSVBuffer &last);
 	//! Releases the chain's own pin on the predecessor of an accessed buffer
 	void UnpinPrevious(const idx_t pos);
+	shared_ptr<CSVBufferHandle> PinCached(const idx_t pos);
 	void Recycle(shared_ptr<CSVBuffer> &buffer);
 	void ResetFrom(idx_t buffer_idx);
 

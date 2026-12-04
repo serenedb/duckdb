@@ -65,7 +65,7 @@ void CSVBuffer::Load(CSVFileHandle &file_handle, shared_ptr<CSVBuffer> recycled)
 	last_buffer = file_handle.FinishedReading();
 }
 
-shared_ptr<CSVBuffer> CSVBuffer::Next(CSVFileHandle &file_handle, idx_t buffer_size, bool &has_seeked,
+shared_ptr<CSVBuffer> CSVBuffer::Next(CSVFileHandle &file_handle, idx_t buffer_size,
                                       shared_ptr<CSVBuffer> recycled) const {
 	if (has_seeked) {
 		// This means that at some point a reload was done, and we are currently on the incorrect position in our file

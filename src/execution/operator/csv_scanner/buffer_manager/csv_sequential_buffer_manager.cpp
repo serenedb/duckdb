@@ -57,7 +57,7 @@ shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t po
 		if (!previous) {
 			next = make_shared_ptr<CSVBuffer>(context, buffer_size, *file_handle, global_csv_pos);
 		} else if (!previous->IsCSVFileLastBuffer()) {
-			next = previous->Next(*file_handle, buffer_size, has_seeked, std::move(recycled));
+			next = previous->Next(*file_handle, buffer_size, std::move(recycled));
 		}
 		lock_guard<mutex> parallel_lock(main_mutex);
 		if (next) {
