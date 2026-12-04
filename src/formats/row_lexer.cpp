@@ -1,5 +1,7 @@
 #include "duckdb/formats/row_lexer.hpp"
 
+#include "duckdb/formats/byte_escaper.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/formats/csv_simd.hpp"
 #include "duckdb/formats/row_run.hpp"
 
@@ -231,6 +233,12 @@ RowDialect RowDialect::PostgresText(char delimiter, char line_break) {
 	result.strip_carriage = line_break == '\n';
 	result.strict = true;
 	return result;
+}
+
+RowDialect RowDialect::Postgres(const CopyFormatOptions &options, char line_break) {
+	return options.format == CopyFormat::TEXT
+	           ? PostgresText(options.delimiter, line_break)
+	           : PostgresCsv(options.delimiter, options.quote, options.escape, line_break);
 }
 
 bool RowFields::Fits(idx_t rows_used, idx_t ends_used, idx_t more) const {
@@ -844,7 +852,6 @@ bool RowLexer::FeedBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		return !(c.in_quotes ? vector.EqualAny(quote_byte, escape_byte, '\n', '\r')
 		                     : vector.EqualAny(delimiter_byte, '\n', '\r', escape_byte, quote_byte, comment_byte));
 	};
-	char padded[CSV_BLOCK_BYTES];
 	char lookahead[CSV_BLOCK_BYTES];
 	while (c.pos < end) {
 		if (SHAPE ? lean_shapes && !shapes->skip : plain_lean) {
@@ -865,16 +872,10 @@ bool RowLexer::FeedBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		}
 		const char *block = data + (c.pos - base);
 		__builtin_prefetch(block + PREFETCH_BYTES);
-		uint64_t valid = ~uint64_t(0);
-		if (size < CSV_BLOCK_BYTES) {
-			memset(padded, 0, sizeof(padded));
-			memcpy(padded, block, size);
-			block = padded;
-			valid = (uint64_t(1) << size) - 1;
-		}
+		const uint64_t valid = BlockMask(size);
 		const uint64_t last_bit = uint64_t(1) << (size - 1);
-		const CsvVector vector(block);
-		c.non_ascii |= vector.NonAscii();
+		const CsvVector vector = LoadBlock(block, size);
+		c.non_ascii |= vector.NonAscii() & valid;
 		if (size == CSV_BLOCK_BYTES && plain(vector)) {
 			const bool settled = c.settled || (settle_length && c.quoted_newline == DConstants::INVALID_INDEX &&
 			                                   c.pos + CSV_BLOCK_BYTES - c.origin > max_line_size);
@@ -1372,16 +1373,8 @@ bool RowLexer::FeedBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		uint64_t row_pattern = 0;
 		if (c.check_arity && boundaries) {
 			const idx_t count = std::popcount(boundaries);
-#if defined(__BMI2__)
-			const uint64_t pattern = _pext_u64(row_ends, boundaries);
-#else
-			uint64_t pattern = 0;
-			for (uint64_t rows = row_ends; rows; rows &= rows - 1) {
-				pattern |= uint64_t(1) << std::popcount(boundaries & ((rows & (0 - rows)) - 1));
-			}
-#endif
-			const uint64_t mask = count == 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1;
-			if (c.phase < columns && !((pattern ^ patterns[c.phase]) & mask)) {
+			const uint64_t pattern = RowEndPattern(row_ends, boundaries);
+			if (c.phase < columns && !((pattern ^ patterns[c.phase]) & BitsBelow(count))) {
 				c.phase = pattern ? count + std::countl_zero(pattern) - 64 : c.phase + count;
 			} else if (EXTRACT && irregular_rows) {
 				irregular = true;

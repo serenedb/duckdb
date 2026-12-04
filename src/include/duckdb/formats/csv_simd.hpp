@@ -8,9 +8,12 @@
 
 #pragma once
 
+#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/typedefs.hpp"
 
+#include <bit>
 #include <cstring>
+#include <string_view>
 
 #if defined(__x86_64__)
 #include <immintrin.h>

@@ -14,6 +14,7 @@ add_library_unity(
   csv_grammar.cpp
   csv_scan.cpp
   csv_sniff.cpp
+  field_ids.cpp
   json_ranges.cpp
   pushed_filters.cpp
   range_lines.cpp

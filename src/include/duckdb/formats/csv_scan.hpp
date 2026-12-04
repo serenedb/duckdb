@@ -173,7 +173,6 @@ public:
 	idx_t num_columns = 0;
 	bool count_only = false;
 	bool lean_batches = false;
-	bool empty_only_null = false;
 	vector<CsvScanColumn> columns;
 	vector<CsvScanFilter> filters;
 	vector<bool> filtered;

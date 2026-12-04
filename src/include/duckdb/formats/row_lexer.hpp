@@ -14,6 +14,8 @@
 
 namespace duckdb {
 
+struct CopyFormatOptions;
+
 enum class RowQuoting : uint8_t { NONE, FIELD_START, ANYWHERE };
 
 struct RowDialect {

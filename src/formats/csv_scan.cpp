@@ -24,7 +24,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
-#include "simdutf.h"
+#include "duckdb/formats/utf8_validation.hpp"
 #include "utf8proc_wrapper.hpp"
 
 #include <absl/strings/ascii.h>
@@ -39,8 +39,25 @@ constexpr idx_t RANGE_MAX = 1 << 23;
 constexpr idx_t QUOTED_RANGE_MAX = 1 << 21;
 constexpr idx_t HEAD_READ_BYTES = 1 << 16;
 
-bool LeanDecodes(const LogicalType &type) {
-	return type.id() == LogicalTypeId::VARCHAR || HasValueParser(type);
+template <class VISIT>
+idx_t ReadHead(const RowSource &rows, bool accumulate, VISIT &&visit) {
+	string head;
+	idx_t used = 0;
+	idx_t offset = 0;
+	while (true) {
+		const idx_t kept = accumulate ? used : 0;
+		if (head.size() < kept + HEAD_READ_BYTES) {
+			head.resize_and_overwrite(kept + HEAD_READ_BYTES, [](char *, size_t size) { return size; });
+		}
+		const idx_t got = rows.Read(&head[kept], HEAD_READ_BYTES, offset);
+		used = kept + got;
+		const bool last = got == 0 || (got < HEAD_READ_BYTES && !rows.Live());
+		const bool done = visit(std::string_view(head.data(), used), accumulate ? 0 : offset, last);
+		offset += got;
+		if (done || last) {
+			return offset;
+		}
+	}
 }
 
 inline bool LeanUnquote(const char *data, char quote, idx_t open_end, bool spaced, idx_t &begin, idx_t &end) {
@@ -103,7 +120,7 @@ struct LeanFields {
 		}
 		value = data + begin;
 		size = end - begin;
-		if (empty_only_null ? size == 0 : source.IsNull(value, size, quoted)) {
+		if (nulls.Match(value, size, quoted)) {
 			return LeanField::NULL_VALUE;
 		}
 		if (default_marker && size == default_marker->size() && memcmp(value, default_marker->data(), size) == 0) {
@@ -455,7 +472,6 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	}
 	count_only = (columns.empty() || source.placeholder) && filters.empty() &&
 	             source.file_row_number == DConstants::INVALID_INDEX;
-	empty_only_null = null_strings.size() == 1 && null_strings[0].empty();
 	lean_batches = !count_only && !late_materialization;
 	FindStart(size, head);
 	if (copy && copy->options.header_match) {
@@ -1464,9 +1480,7 @@ LeanSource CsvScan::LeanSourceFor(const CsvScanColumn &column, idx_t first, bool
 	source.padded = cursor.padded;
 	source.spaced = global.lean->Dialect().quoted_spaces;
 	source.pad_empty = column.force_not_null;
-	source.allow_quoted_nulls = column.quoted_null;
-	source.empty_only_null = global.empty_only_null;
-	source.null_strings = &global.null_strings;
+	source.nulls = &column.nulls;
 	source.selected = selected_only ? &selected : nullptr;
 	source.rows = survivors ? survivors->data() : nullptr;
 	if (global.copy) {
@@ -1948,6 +1962,10 @@ void CsvScan::DecodeLeanBatch(idx_t first, idx_t count, DataChunk &output) {
 		}
 	}
 	held = bytes.get();
+	ReportAndCast(first, count, count, false, output);
+}
+
+void CsvScan::ReportAndCast(idx_t first, idx_t count, idx_t cast_count, bool late, DataChunk &output) {
 	if (global.protocol) {
 		FlushCasts(first, count, output, false, false);
 		LeanReport(first, count);
