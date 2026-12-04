@@ -4,6 +4,8 @@
 
 #include <absl/strings/str_cat.h>
 
+#include <algorithm>
+
 namespace duckdb_shell {
 
 // FIXME: should be moved out of a define
@@ -17,9 +19,17 @@ MetadataResult MarkOutputModeFlag(ShellState &state, const vector<string> &args)
 	return MetadataResult::SUCCESS;
 }
 
-template <RenderMode output_mode>
+template <size_t N>
+struct OutputModeName {
+	constexpr OutputModeName(const char (&name)[N]) {
+		std::copy_n(name, N, text);
+	}
+	char text[N];
+};
+
+template <OutputModeName NAME>
 MetadataResult ToggleOutputMode(ShellState &state, const vector<string> &args) {
-	state.cMode = state.mode = output_mode;
+	state.cMode = state.mode = ShellState::FindOutputMode(NAME.text)->mode;
 	return MetadataResult::SUCCESS;
 }
 
@@ -526,8 +536,8 @@ static const CommandLineOption psql_options[] = {
     {"A", 0, "", MarkOutputModeFlag, PsqlNoAlign, "(psql) unaligned table output mode"},
     {"no-align", 0, "", MarkOutputModeFlag, PsqlNoAlign, "(psql) unaligned table output mode"},
     {"csv", 0, "", MarkOutputModeFlag, PsqlCsvOutput, "(psql) CSV output mode"},
-    {"H", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::HTML>, "(psql) HTML output mode"},
-    {"html", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::HTML>, "(psql) HTML output mode"},
+    {"H", 0, "", MarkOutputModeFlag, ToggleOutputMode<"html">, "(psql) HTML output mode"},
+    {"html", 0, "", MarkOutputModeFlag, ToggleOutputMode<"html">, "(psql) HTML output mode"},
     {"t", 0, "", MarkOutputModeFlag, PsqlTuplesOnly, "(psql) print rows only (no column headers)"},
     {"tuples-only", 0, "", MarkOutputModeFlag, PsqlTuplesOnly, "(psql) print rows only (no column headers)"},
     {"x", 0, "", MarkOutputModeFlag, PsqlExpandedOutput, "(psql) expanded table output"},
@@ -596,8 +606,8 @@ static const CommandLineOption command_line_options[] = {
     {"ascii", 0, "", MarkOutputModeFlag, ToggleASCIIMode, "set output mode to 'ascii'"},
     {"bail", 0, "", nullptr, EnableBail, "stop after hitting an error"},
     {"batch", 0, "", EnableBatch, EnableBatch, "force batch I/O"},
-    {"box", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::BOX>, "set output mode to 'box'"},
-    {"column", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::COLUMN>, "set output mode to 'column'"},
+    {"box", 0, "", MarkOutputModeFlag, ToggleOutputMode<"box">, "set output mode to 'box'"},
+    {"column", 0, "", MarkOutputModeFlag, ToggleOutputMode<"column">, "set output mode to 'column'"},
     {"cmd", 1, "COMMAND", nullptr, RunCommand<false>, "run \"COMMAND\" before reading stdin"},
     {"connect", 0, "[TYPE[:SECRET]]", MarkClientMode, ConnectToServer,
      "connect to a database of the given type, optionally using a named secret. Default: 'quack' "
@@ -617,23 +627,23 @@ static const CommandLineOption command_line_options[] = {
     {"header", 0, "", nullptr, ToggleHeader<true>, "turn headers on"},
     {"h", 0, "", EnableBatch, PrintHelpAndExit, "show help message"},
     {"help", 0, "", EnableBatch, PrintHelpAndExit, "show help message"},
-    {"html", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::HTML>, "set output mode to HTML"},
+    {"html", 0, "", MarkOutputModeFlag, ToggleOutputMode<"html">, "set output mode to HTML"},
     {"interactive", 0, "", nullptr, DisableBatch, "force interactive I/O"},
-    {"json", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::JSON>, "set output mode to 'json'"},
-    {"jsonlines", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::JSONLINES>, "set output mode to 'jsonlines'"},
+    {"json", 0, "", MarkOutputModeFlag, ToggleOutputMode<"json">, "set output mode to 'json'"},
+    {"jsonlines", 0, "", MarkOutputModeFlag, ToggleOutputMode<"jsonlines">, "set output mode to 'jsonlines'"},
     {"light-mode", 0, "", SetColorScheme<HighlightMode::LIGHT_MODE>, SetColorScheme<HighlightMode::LIGHT_MODE>,
      "use light mode colors"},
-    {"line", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::LINE>, "set output mode to 'line'"},
-    {"list", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::LIST>, "set output mode to 'list'"},
+    {"line", 0, "", MarkOutputModeFlag, ToggleOutputMode<"line">, "set output mode to 'line'"},
+    {"list", 0, "", MarkOutputModeFlag, ToggleOutputMode<"list">, "set output mode to 'list'"},
     {"manual", 1, "FUNCTION", nullptr, RunManual, "show the manual page for a SQL function and exit"},
-    {"markdown", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::MARKDOWN>, "set output mode to 'markdown'"},
+    {"markdown", 0, "", MarkOutputModeFlag, ToggleOutputMode<"markdown">, "set output mode to 'markdown'"},
     {"newline", 1, "SEP", nullptr, SetNewlineSeparator, "set output row separator. Default: '\\n'"},
     {"no-agent", 0, "", SetAgentMode<OptionType::OFF>, nullptr, "never render output for an AI coding agent"},
     {"no-init", 0, "", SkipInit, nullptr, "skip processing the init file"},
     {"no-stdin", 0, "", nullptr, DisableStdin, "exit after processing options instead of reading stdin"},
     {"noheader", 0, "", nullptr, ToggleHeader<false>, "turn headers off"},
     {"nullvalue", 1, "TEXT", nullptr, ShellState::SetNullValue, "set text string for NULL values. Default 'NULL'"},
-    {"quote", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::QUOTE>, "set output mode to 'quote'"},
+    {"quote", 0, "", MarkOutputModeFlag, ToggleOutputMode<"quote">, "set output mode to 'quote'"},
     {"readonly", 0, "", SetReadOnlyMode, nullptr, "open the database read-only"},
     {"s", 1, "COMMAND", EnableBatch, RunCommand<true>, "run \"COMMAND\" and exit"},
     {"safe", 0, "", ShellState::EnableSafeMode, nullptr, "enable safe-mode"},
@@ -642,7 +652,7 @@ static const CommandLineOption command_line_options[] = {
      "serve this database, optionally using a named secret (configurable with .serve_command)", true},
     {"storage-version", 1, "VER", SetStorageVersion, nullptr,
      "database storage compatibility version to use. Default: 'v0.10.0'"},
-    {"table", 0, "", MarkOutputModeFlag, ToggleOutputMode<RenderMode::TABLE>, "set output mode to 'table'"},
+    {"table", 0, "", MarkOutputModeFlag, ToggleOutputMode<"table">, "set output mode to 'table'"},
     {"ui", 0, "", nullptr, LaunchUI, "launches a web interface using the ui extension (configurable with .ui_command)"},
     {"unredacted", 0, "", AllowUnredacted, nullptr, "allow printing unredacted secrets"},
     {"unsigned", 0, "", AllowUnsigned, nullptr, "allow loading of unsigned extensions"},
