@@ -75,8 +75,8 @@ unique_ptr<Expression> DistributivityRule::Apply(LogicalOperator &op, vector<ref
 	for (idx_t i = 1; i < initial_or.GetChildrenMutable().size(); i++) {
 		hashed_expression_set_t<Expression> next_set;
 		AddExpressionSet(*initial_or.GetChildrenMutable()[i], next_set);
-		smallest = MinValue(smallest, next_set.size());
-		largest = MaxValue(largest, next_set.size());
+		smallest = MinValue<idx_t>(smallest, next_set.size());
+		largest = MaxValue<idx_t>(largest, next_set.size());
 		hashed_expression_set_t<Expression> intersect_result;
 		for (auto &expr : candidate_set) {
 			if (next_set.find(expr) != next_set.end()) {
