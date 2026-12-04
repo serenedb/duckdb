@@ -266,6 +266,14 @@ std::string NormalizeMarkdown(std::string_view markdown_str);
 bool NeedsMarkdownEscape(std::string_view text);
 std::string EscapeMarkdownText(std::string_view content, bool at_line_start);
 
+const ByteSet &TableCellSpecials();
+idx_t TableCellSize(std::string_view value, const ByteSet &specials);
+char *WriteTableCell(char *out, std::string_view value, const ByteSet &specials);
+void AppendTableRow(std::string &out, const std::vector<std::string> &cells, const ByteSet &specials);
+void AppendTableSeparator(std::string &out, idx_t columns, const std::vector<std::string> &alignments);
+
+cmark_syntax_extension *FindCmarkExtension(const char *name);
+
 } // namespace markdown_utils
 
 } // namespace duckdb

@@ -5,6 +5,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
+#include "utf8proc_wrapper.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -383,13 +384,6 @@ static FrontmatterMatch FindFrontmatter(std::string_view s) {
 		return m;
 	}
 	return FindFrontmatterDelimited(s, '+');
-}
-
-static void AppendJSONString(std::string &out, std::string_view text) {
-	const auto at = out.size();
-	out.resize(at + JSONStringWriter::MaxStringLength(text.size()));
-	const char *end = JSONStringWriter::WriteString(&out[at], text, JSONWriteFlags::ALLOW_INVALID_UNICODE);
-	out.resize(static_cast<size_t>(end - out.data()));
 }
 
 // NOTE: the hand-rolled pipe-table line scanner that used to live here
@@ -1316,6 +1310,65 @@ std::string EscapeMarkdownText(std::string_view content, bool at_line_start) {
 		return static_cast<size_t>(end - data);
 	});
 	return out;
+}
+
+static constexpr std::string_view TABLE_LINE_BREAK = "<br>";
+
+const ByteSet &TableCellSpecials() {
+	static const ByteSet specials("|\n\r");
+	return specials;
+}
+
+static idx_t TableCellSpecialEnd(std::string_view value, idx_t at) {
+	return value[at] == '\r' && at + 1 < value.size() && value[at + 1] == '\n' ? at + 2 : at + 1;
+}
+
+idx_t TableCellSize(std::string_view value, const ByteSet &specials) {
+	idx_t size = value.size();
+	ForEachSpecial(value, specials, [&](idx_t at) {
+		const auto end = TableCellSpecialEnd(value, at);
+		size = size - (end - at) + (value[at] == '|' ? 2 : TABLE_LINE_BREAK.size());
+		return end;
+	});
+	return size;
+}
+
+char *WriteTableCell(char *out, std::string_view value, const ByteSet &specials) {
+	return RewriteSpecials(out, value, specials, [&](char *&cursor, idx_t at) {
+		if (value[at] == '|') {
+			cursor[0] = '\\';
+			cursor[1] = '|';
+			cursor += 2;
+		} else {
+			memcpy(cursor, TABLE_LINE_BREAK.data(), TABLE_LINE_BREAK.size());
+			cursor += TABLE_LINE_BREAK.size();
+		}
+		return TableCellSpecialEnd(value, at);
+	});
+}
+
+void AppendTableRow(std::string &out, const std::vector<std::string> &cells, const ByteSet &specials) {
+	out += '|';
+	for (const auto &cell : cells) {
+		out += ' ';
+		const auto at = out.size();
+		const auto size = at + TableCellSize(cell, specials);
+		out.resize_and_overwrite(size, [&](char *data, size_t) {
+			WriteTableCell(data + at, cell, specials);
+			return size;
+		});
+		out += " |";
+	}
+	out += '\n';
+}
+
+void AppendTableSeparator(std::string &out, idx_t columns, const std::vector<std::string> &alignments) {
+	out += '|';
+	for (idx_t i = 0; i < columns; i++) {
+		const std::string_view alignment = i < alignments.size() ? std::string_view(alignments[i]) : "left";
+		out += alignment == "right" ? "---:|" : alignment == "center" ? ":---:|" : "---|";
+	}
+	out += '\n';
 }
 
 // Returns true when the container's text can live in a `content` field rather

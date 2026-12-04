@@ -209,45 +209,10 @@ void WriteMarkdownBindData::WriteHeader(ClientContext &, message::Buffer &out) c
 // Initialize Local
 //===--------------------------------------------------------------------===//
 
-static constexpr idx_t MAX_ESCAPED_BYTE = 4;
-
-static inline char *CopyCell(char *out, std::string_view value) {
-	memcpy(out, value.data(), value.size());
-	return out + value.size();
-}
-
-static char *WriteEscapedCell(char *out, std::string_view value, const ByteSet &specials) {
-	return WriteEscaped(out, value, specials, [](char *cursor, char byte) {
-		switch (byte) {
-		case '|':
-			cursor[0] = '\\';
-			cursor[1] = '|';
-			return cursor + 2;
-		case '\n':
-			memcpy(cursor, "<br>", MAX_ESCAPED_BYTE);
-			return cursor + MAX_ESCAPED_BYTE;
-		default:
-			return cursor;
-		}
-	});
-}
-
-static idx_t EscapedCellSize(std::string_view value, const ByteSet &specials) {
-	return EscapedSize(value, specials, [](char byte) -> int64_t {
-		switch (byte) {
-		case '|':
-			return 1;
-		case '\n':
-			return static_cast<int64_t>(MAX_ESCAPED_BYTE) - 1;
-		default:
-			return -1;
-		}
-	});
-}
-
-static MarkdownCellKind CellKind(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::VARCHAR) {
-		return MarkdownCellKind::TEXT;
+static ByteSet CellSpecials(const WriteMarkdownBindData &bind_data) {
+	ByteSet specials;
+	if (bind_data.escape_pipes) {
+		specials.Add('|');
 	}
 	if (bind_data.escape_newlines) {
 		specials.Add('\n');
