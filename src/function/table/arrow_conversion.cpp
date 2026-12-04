@@ -445,16 +445,16 @@ static bool IsUtf8Run(const char *cdata, const T *offsets, idx_t size) {
 	if (end < begin) {
 		return false;
 	}
-	const auto ascii = simdutf::validate_ascii_with_errors(cdata + begin, end - begin);
-	if (ascii.error == simdutf::error_code::SUCCESS) {
+	const auto ascii = Utf8Proc::AsciiPrefix(cdata + begin, end - begin);
+	if (ascii == static_cast<idx_t>(end - begin)) {
 		return true;
 	}
-	const T first = begin + UnsafeNumericCast<T>(ascii.count);
+	const T first = begin + UnsafeNumericCast<T>(ascii);
 	if (!simdutf::validate_utf8(cdata + first, end - first)) {
 		return false;
 	}
 	for (auto offset = std::upper_bound(offsets + 1, offsets + size, first); offset < offsets + size; offset++) {
-		if (*offset < end && (static_cast<uint8_t>(cdata[*offset]) & 0xC0) == 0x80) {
+		if (*offset < end && Utf8Proc::IsContinuation(static_cast<uint8_t>(cdata[*offset]))) {
 			return false;
 		}
 	}
