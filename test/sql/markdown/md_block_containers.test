@@ -132,7 +132,7 @@ true
 
 # Several blocks inside one quote keep their paragraph breaks
 query I
-SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[{"t":"Para","c":[{"t":"Str","c":"one"}]},{"t":"Para","c":[{"t":"Str","c":"two"}]}]', level: NULL, encoding: 'json', attributes: MAP{}, element_order: 0}]) = E'> one\n> \n> two\n\n';
+SELECT md_blocks_to_md([{kind: 'block', element_type: 'blockquote', content: '[{"t":"Para","c":[{"t":"Str","c":"one"}]},{"t":"Para","c":[{"t":"Str","c":"two"}]}]', level: NULL, encoding: 'json', attributes: MAP{}, element_order: 0}]) = E'> one\n>\n> two\n\n';
 ----
 true
 

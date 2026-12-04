@@ -156,7 +156,7 @@ MdBlockReader::MdBlockReader(const Vector &blocks, idx_t count) : views(count) {
 	}
 }
 
-vector<string> MdBlockFunctions::ParseJsonListItems(JSONTreeParser &parser, const string &content) {
+vector<string> MdBlockFunctions::ParseJsonListItems(const JSONNode *root) {
 	vector<string> items;
 	if (!root) {
 		return items;
@@ -564,7 +564,7 @@ void MdBlockFunctions::ParsePandocTable(const JSONNode *root, vector<string> &he
 // worse for the bytes: prose containing an ordinary `*` would grow a backslash
 // that was never in the source.
 
-string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_type, const string &content,
+string MdBlockFunctions::RenderInlineElementToMarkdown(std::string_view element_type, std::string_view content,
                                                        const MdBlockAttributes &attributes) {
 	if (element_type == Vocab::INLINE_LINK) {
 		// [text](href "title")
@@ -697,9 +697,9 @@ string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_typ
 // acceptance, not compatibility with anything known, and the difference
 // matters if someone later reasons from its presence.
 
-string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, const string &element_type,
-                                                      const string &content, int32_t level, const string &encoding,
-                                                      const MdBlockAttributes &attributes) {
+string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, std::string_view element_type,
+                                                      std::string_view content, int32_t level,
+                                                      std::string_view encoding, const MdBlockAttributes &attributes) {
 	string result;
 
 	if (element_type == "frontmatter" || element_type == Vocab::TYPE_METADATA) {
@@ -964,9 +964,9 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, co
 // RenderMdBlockToMarkdown (unified block/inline rendering)
 //===--------------------------------------------------------------------===//
 
-string MdBlockFunctions::RenderMdBlockToMarkdown(JSONTreeParser &parser, const string &kind, const string &element_type,
-                                                 const string &content, int32_t level, const string &encoding,
-                                                 const MdBlockAttributes &attributes) {
+string MdBlockFunctions::RenderMdBlockToMarkdown(JSONTreeParser &parser, std::string_view kind,
+                                                 std::string_view element_type, std::string_view content, int32_t level,
+                                                 std::string_view encoding, const MdBlockAttributes &attributes) {
 	if (kind == Vocab::KIND_BLOCK) {
 		// Delegate to block rendering
 		return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes);
@@ -1368,7 +1368,7 @@ static string RenderMdBlockRange(JSONTreeParser &parser, MdBlockSpan list_childr
 			idx_t caption_begin = scope_end, caption_end = scope_end;
 			string alt;
 			for (idx_t j = i + 1; j < scope_end; j++) {
-				const string child_type = MdBlockElementType(list_children[j]);
+				const std::string_view child_type = MdBlockElementType(list_children[j]);
 				if (child_type == Vocab::TYPE_CAPTION && MdBlockLevel(list_children[j]) == child_level &&
 				    caption_begin == scope_end) {
 					caption_begin = j;
@@ -1477,7 +1477,8 @@ static string RenderMdBlockRange(JSONTreeParser &parser, MdBlockSpan list_childr
 		                                   MdBlockLevel(list_children[i + 1]) > MdBlockLevel(list_children[i]);
 		if ((content.empty() || heading_with_children) && scope_end > i + 1 && depth < MAX_DUCK_BLOCK_NESTING &&
 		    MdBlockKind(list_children[i + 1]) == Vocab::KIND_INLINE) {
-			content = RenderMdBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
+			rendered_children = RenderMdBlockRange(parser, list_children, i + 1, scope_end, depth + 1);
+			content = rendered_children;
 			consumed_children = true;
 		}
 

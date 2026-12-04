@@ -112,8 +112,8 @@ public:
 	 * @param attributes The element attributes
 	 * @return The rendered Markdown string
 	 */
-	static string RenderMdBlockToMarkdown(JSONTreeParser &parser, const string &kind, const string &element_type,
-	                                      const string &content, int32_t level, const string &encoding,
+	static string RenderMdBlockToMarkdown(JSONTreeParser &parser, std::string_view kind, std::string_view element_type,
+	                                      std::string_view content, int32_t level, std::string_view encoding,
 	                                      const MdBlockAttributes &attributes);
 
 	/**
