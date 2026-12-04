@@ -190,8 +190,7 @@ bool RawPasses(const vector<RawPredicate> &predicates, const char *value, idx_t 
 	return true;
 }
 
-RawContains::RawContains(string needle_p)
-    : needle(std::move(needle_p)), finder(make_uniq<duckdb_re2::LiteralFinder>(needle)) {
+RawContains::RawContains(shared_ptr<const LikeMatcher> like_p) : like(std::move(like_p)) {
 }
 
 RawContains::~RawContains() {
@@ -203,10 +202,10 @@ shared_ptr<RawContains> RawContains::TryCreate(const vector<RawPredicate> &predi
 	}
 	auto &predicate = predicates[0];
 	if (predicate.kind != RawPredicateKind::LIKE || predicate.anchored_start || predicate.anchored_end ||
-	    predicate.values.size() != 1) {
+	    !predicate.like || predicate.like->Segments().size() != 1) {
 		return nullptr;
 	}
-	return make_shared_ptr<RawContains>(predicate.values[0]);
+	return make_shared_ptr<RawContains>(predicate.like);
 }
 
 idx_t RawContains::Find(const char *base, const uint32_t *starts, const uint32_t *ends, idx_t count,
@@ -215,10 +214,12 @@ idx_t RawContains::Find(const char *base, const uint32_t *starts, const uint32_t
 	if (count == 0) {
 		return matched;
 	}
+	const auto &segment = like->Segments()[0];
+	const auto &needle = segment.pattern;
 	const char *const end = base + ends[count - 1];
 	idx_t value = 0;
 	const char *position = base + starts[0];
-	while (const char *hit = finder->Find(needle, position, end)) {
+	while (const char *hit = segment.finder.Find(needle, position, end)) {
 		const auto offset = UnsafeNumericCast<uint32_t>(hit - base);
 		while (ends[value] <= offset) {
 			value++;

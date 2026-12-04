@@ -11,10 +11,6 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 
-namespace duckdb_re2 {
-class LiteralFinder;
-} // namespace duckdb_re2
-
 namespace duckdb {
 
 class Expression;
@@ -37,7 +33,7 @@ bool RawPasses(const vector<RawPredicate> &predicates, const char *value, idx_t 
 
 class RawContains {
 public:
-	explicit RawContains(string needle);
+	explicit RawContains(shared_ptr<const LikeMatcher> like);
 	~RawContains();
 
 	static shared_ptr<RawContains> TryCreate(const vector<RawPredicate> &predicates);
@@ -45,8 +41,7 @@ public:
 	idx_t Find(const char *base, const uint32_t *starts, const uint32_t *ends, idx_t count, uint32_t *matches) const;
 
 private:
-	const string needle;
-	unique_ptr<duckdb_re2::LiteralFinder> finder;
+	const shared_ptr<const LikeMatcher> like;
 };
 
 } // namespace duckdb
