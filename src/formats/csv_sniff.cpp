@@ -1,7 +1,9 @@
 #include "duckdb/formats/csv_sniff.hpp"
 
 #include <algorithm>
+#include <bit>
 
+#include "duckdb/formats/byte_escaper.hpp"
 #include "duckdb/formats/csv_simd.hpp"
 
 namespace duckdb {
@@ -123,18 +125,7 @@ idx_t CsvSniffSource::View(idx_t offset, idx_t want, vector<RowView> &views) con
 }
 
 idx_t CsvSniffSource::Read(char *data, idx_t count, idx_t offset) const {
-	idx_t done = 0;
-	vector<RowView> views;
-	while (done < count) {
-		views.clear();
-		if (View(offset + done, count - done, views) == 0) {
-			break;
-		}
-		const idx_t take = MinValue(views[0].size, count - done);
-		memcpy(data + done, views[0].data, take);
-		done += take;
-	}
-	return done;
+	return ReadViews(data, count, offset);
 }
 
 optional_idx CsvSniffSource::End() const {
