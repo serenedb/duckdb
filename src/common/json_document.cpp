@@ -1552,8 +1552,15 @@ static simdjson::error_code VisitJSON(JSONTreeParserState &st, const char *input
 	return code;
 }
 
-static simdjson::error_code ValidateJSON(JSONTreeParserState &st, const char *input, idx_t len) {
+static simdjson::error_code ValidateJSON(JSONTreeParserState &st, const char *input, idx_t len,
+                                         optional_ptr<optional_idx> root_size = nullptr) {
 	if (len <= ondemand::parser::MAX_ONE_PASS_VISIT) {
+		if (root_size) {
+			JSONRootSizeVisitor sizer;
+			const auto code = VisitJSON(st, input, len, sizer);
+			*root_size = sizer.root_size;
+			return code;
+		}
 		JSONCheckVisitor checker;
 		return VisitJSON(st, input, len, checker);
 	}
@@ -2388,12 +2395,12 @@ bool JSONTreeParser::IsPlain(const char *data, idx_t len, optional_idx &root_siz
 bool JSONTreeParser::Validate(const char *data, idx_t len, idx_t readable, JSONParseError &error) {
 	constexpr auto rewritten = static_cast<uint32_t>(JSONReadFlags::ALLOW_INVALID_UNICODE);
 	const bool plain = (static_cast<uint32_t>(flags) & rewritten) == 0 && readable >= len + PADDING &&
-	                   !(len >= 3 && memcmp(data, "\xEF\xBB\xBF", 3) == 0);
+	                   !HasJSONByteOrderMark(data, len);
 	if (plain && !ValidateJSON(*state, data, len)) {
 		return true;
 	}
 	const idx_t mark = state->nodes.size();
-	const auto root = ParseInto(*state, flags, data, len, readable, false, error);
+	const auto root = ParseInto(*state, flags, data, len, readable, false, false, error);
 	state->nodes.resize(mark);
 	return root.IsValid();
 }
