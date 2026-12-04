@@ -1913,6 +1913,7 @@ static void ArrowScanColumnToDuckDB(ArrowScanLocalState &scan_state, const arrow
 idx_t ArrowTableFunction::ArrowToDuckDBFiltered(ArrowScanLocalState &scan_state,
                                                 const arrow_column_map_t &arrow_convert_data, DataChunk &output,
                                                 idx_t size, optional_ptr<const SelectionVector> rows, idx_t count) {
+	idx_t composed = 0;
 	const auto source = [&](const SelectionVector *kept, idx_t n) -> optional_ptr<const SelectionVector> {
 		if (!kept) {
 			return rows;

@@ -162,7 +162,6 @@ static void InitializeScanFilters(ClientContext &context, TableFunctionInitInput
 	if (state.scan_filters.Empty()) {
 		return;
 	}
-	state.filter_rows.Initialize(STANDARD_VECTOR_SIZE);
 	if (!file_input.expression_map) {
 		return;
 	}

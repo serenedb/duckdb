@@ -152,7 +152,7 @@ public:
 	PushedFilters scan_filters;
 	vector<bool> filtered_columns;
 	unordered_map<idx_t, unique_ptr<ArrowScanExpression>> column_expressions;
-	SelectionVector filter_rows;
+	vector<SelectionVector> filter_rows;
 	ClientContext &context;
 	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 
