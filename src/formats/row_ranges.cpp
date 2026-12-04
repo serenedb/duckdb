@@ -1112,12 +1112,7 @@ void RowWindow::Stitch(idx_t keep_from, idx_t index) {
 		} else {
 			next = make_shared_ptr<RowBytes>();
 		}
-		if (!next->owned.IsSet() || next->capacity < kept + head) {
-			const idx_t capacity = MaxValue<idx_t>(2 * (kept + head), PIECE);
-			next->owned.Reset();
-			next->owned = ranges.allocator.Allocate(capacity + PADDING);
-			next->capacity = capacity;
-		}
+		Reserve(ranges.allocator, *next, kept + head, MaxValue<idx_t>(2 * (kept + head), PIECE));
 		char *data = OwnedData(*next);
 		memcpy(data, window.data + (keep_from - window.offset), kept);
 		memcpy(data + kept, source, head);
@@ -1162,7 +1157,7 @@ idx_t RowWindow::FindLast(char byte, idx_t from) const {
 			break;
 		}
 		const std::string_view span(part.data + (begin - part.offset), part.offset + part.size - begin);
-		const auto found = span.rfind(byte);
+		const auto found = duckdb::FindLast(span, byte);
 		if (found != std::string_view::npos) {
 			return begin + found;
 		}

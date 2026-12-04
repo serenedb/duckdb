@@ -908,7 +908,7 @@ idx_t JsonScan::CutRecords(idx_t &searched_to) {
 	if (window.Parted()) {
 		last = window.FindLast('\n', from);
 	} else {
-		const auto found = std::string_view(data + (from - file_offset), end - from).rfind('\n');
+		const auto found = FindLast(std::string_view(data + (from - file_offset), end - from), '\n');
 		if (found != std::string_view::npos) {
 			last = from + found;
 		}
