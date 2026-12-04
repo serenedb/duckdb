@@ -1052,8 +1052,6 @@ static JSONTexts EncodeValues(JSONEncodeContext &ctx, Vector &value_v, idx_t cou
 	case LogicalTypeId::LEGACY_AGGREGATE_STATE:
 	case LogicalTypeId::ENUM:
 		return EncodeCastStrings(ctx, value_v, count, text_arena);
-	case LogicalTypeId::TIME_TZ:
-		return EncodeValueTexts(ctx, value_v, count, text_arena);
 	case LogicalTypeId::GEOMETRY:
 		if (ctx.options.geometry_format == JSONGeometryFormat::GEOJSON) {
 			return EncodeGeoJSON(ctx, value_v, count, text_arena);

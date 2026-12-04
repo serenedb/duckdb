@@ -253,7 +253,7 @@ static MarkdownCellKind CellKind(const LogicalType &type) {
 		specials.Add('\n');
 		specials.Add('\r');
 	}
-	return MarkdownCellKind::TEXT;
+	return specials;
 }
 
 struct MarkdownCellEscape {

@@ -100,11 +100,6 @@ char *WriteTimestampFields(TimestampComponents fields, char *out) {
 
 } // namespace
 
-char *WriteTimeTz(dtime_tz_t value, char *out) {
-	out += TimeToStringCast::Write(value.time(), out);
-	return WritePostgresUtcOffset(value.offset(), out);
-}
-
 char *WritePostgresTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone, char *out) {
 	const timestamp_t timestamp(instant.value);
 	if (!zone || !timestamp.IsFinite()) {
@@ -156,16 +151,24 @@ char *WriteDuckDBTimestampTz(timestamp_tz_t instant, const TimestampTzZone *zone
 
 namespace {
 
-int32_t NanosZoneFields(timestamp_tz_ns_t instant, const TimestampTzZone &zone, TimestampComponents &fields) {
+char *WriteZonedNanos(timestamp_tz_ns_t instant, const TimestampTzZone &zone, int32_t &offset_secs, char *out) {
 	const auto split = SplitNanos(instant.value);
 	if (!zone.Gregorian()) {
-		const auto offset_secs = zone.LocalFields(timestamp_tz_t(split.micros), fields);
+		TimestampComponents fields;
+		offset_secs = zone.LocalFields(timestamp_tz_t(split.micros), fields);
 		fields.nanosecond = static_cast<int16_t>(split.nanos);
-		return offset_secs;
+		return WriteTimestampFields(fields, out);
 	}
 	const auto offset = zone.Offset(split.micros);
-	fields = CivilFields(instant.value, offset * Interval::NANOS_PER_MICRO, CIVIL_NANOS_PER_DAY);
-	return static_cast<int32_t>(offset / Interval::MICROS_PER_SEC);
+	offset_secs = static_cast<int32_t>(offset / Interval::MICROS_PER_SEC);
+	int64_t days = 0;
+	int64_t time = 0;
+	SplitCivilDays<CIVIL_NANOS_PER_DAY>(instant.value, offset * Interval::NANOS_PER_MICRO, days, time);
+	if (const auto size = FormatCivilTimestamp<9>(out, days, static_cast<uint64_t>(time))) {
+		return out + size;
+	}
+	return WriteTimestampFields(CivilFields(instant.value, offset * Interval::NANOS_PER_MICRO, CIVIL_NANOS_PER_DAY),
+	                            out);
 }
 
 } // namespace
@@ -178,9 +181,9 @@ char *WritePostgresTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone 
 	if (!zone) {
 		return WriteUtcSuffix(out + TimestampToStringCast::Write(timestamp, out));
 	}
-	TimestampComponents fields;
-	const auto offset_secs = NanosZoneFields(instant, *zone, fields);
-	return WritePostgresUtcOffset(offset_secs, WriteTimestampFields(fields, out));
+	int32_t offset_secs = 0;
+	out = WriteZonedNanos(instant, *zone, offset_secs, out);
+	return out + Time::WriteUTCOffset(offset_secs, true, out);
 }
 
 char *WriteDuckDBTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *zone, char *out) {
@@ -191,11 +194,9 @@ char *WriteDuckDBTimestampTz(timestamp_tz_ns_t instant, const TimestampTzZone *z
 	if (!zone) {
 		return WriteUtcSuffix(out + TimestampToStringCast::Write(timestamp, out));
 	}
-	TimestampComponents fields;
-	const auto minutes = NanosZoneFields(instant, *zone, fields) / Interval::SECS_PER_MINUTE;
-	out = WriteTimestampFields(fields, out);
-	return out + Time::WriteUTCOffset(static_cast<int>(minutes / Interval::MINS_PER_HOUR),
-	                                  static_cast<int>(minutes % Interval::MINS_PER_HOUR), out);
+	int32_t offset_secs = 0;
+	out = WriteZonedNanos(instant, *zone, offset_secs, out);
+	return out + Time::WriteUTCOffset(offset_secs, false, out);
 }
 
 namespace {
@@ -432,10 +433,10 @@ struct TimeText : Unprepared<T> {
 
 struct TimeTzText : Unprepared<dtime_tz_t> {
 	static constexpr bool EXACT = false;
-	static constexpr idx_t MAX_BYTES = TIME_TZ_TEXT_MAX;
+	static constexpr idx_t MAX_BYTES = TimeTzToStringCast::MAX_LENGTH;
 	template <class FN>
 	[[gnu::always_inline]] static inline void With(const ValueTextState &, FN &&fn) {
-		fn([](char *out, dtime_tz_t value) { return WriteTimeTz(value, out); });
+		fn([](char *out, dtime_tz_t value) { return out + TimeTzToStringCast::Write(value, out); });
 	}
 };
 
