@@ -259,9 +259,7 @@ private:
 private:
 	const BlockCodec codec;
 	const int level;
-	unique_ptr<z_stream_s> zlib;
-	ZSTD_CCtx_s *zstd = nullptr;
-	LZ4F_cctx_s *lz4f = nullptr;
+	BlockCompressor compressor;
 	BrotliEncoderStateStruct *brotli = nullptr;
 	idx_t lz4_out_size = 0;
 	unsafe_unique_array<data_t> lz4_pending;

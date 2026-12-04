@@ -18,60 +18,6 @@ namespace duckdb {
 
 namespace {
 
-struct ZstdStreamWrapper : public StreamWrapper {
-	CompressedFile *file = nullptr;
-	unique_ptr<BlockStreamDecoder> decoder;
-
-public:
-	void Initialize(QueryContext context, CompressedFile &file_p, bool write) override {
-		D_ASSERT(!write);
-		file = &file_p;
-		decoder = make_uniq<BlockStreamDecoder>(BlockCodec::ZSTD);
-	}
-	bool Read(StreamData &sd) override {
-		const_data_ptr_t in = sd.in_buff_start;
-		idx_t in_size = NumericCast<idx_t>(sd.in_buff_end - sd.in_buff_start);
-		data_ptr_t out = sd.out_buff_end;
-		idx_t out_size = NumericCast<idx_t>(sd.out_buff_limit - sd.out_buff_end);
-		string error;
-		if (!decoder->Decode(in, in_size, out, out_size, error)) {
-			throw IOException(error);
-		}
-		sd.in_buff_start = const_cast<data_ptr_t>(in);
-		sd.out_buff_end = out;
-		return false;
-	}
-	void FinalizeRead(StreamData &) override {
-		if (decoder->InStream()) {
-			throw IOException("Unexpected end of ZSTD stream: %s", file->path);
-		}
-	}
-	void Close() override {
-		decoder.reset();
-	}
-};
-
-class ZstdPieceCompressor : public PieceCompressor {
-public:
-	explicit ZstdPieceCompressor(int level) : compressor(BlockCodec::ZSTD, level) {
-	}
-
-	void Compress(std::span<const std::span<const data_t>> inputs, bool last, CompressedPiece &piece) override {
-		idx_t total = 0;
-		for (auto &input : inputs) {
-			total += input.size();
-		}
-		piece.size = 0;
-		piece.Reserve(compressor.MaxCompressedSize(total));
-		piece.size = compressor.Compress(inputs, true, piece.data.get(), piece.capacity);
-		piece.input_size = total;
-		piece.last = last;
-	}
-
-private:
-	BlockCompressor compressor;
-};
-
 class ZstdPiecedFile : public PiecedFile {
 public:
 	explicit ZstdPiecedFile(int level) : level(level) {

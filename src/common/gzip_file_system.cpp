@@ -14,83 +14,6 @@ namespace duckdb {
 
 namespace {
 
-struct GZipStreamWrapper : public StreamWrapper {
-	CompressedFile *file = nullptr;
-	unique_ptr<BlockStreamDecoder> decoder;
-	bool started = false;
-
-public:
-	void Initialize(QueryContext context, CompressedFile &file_p, bool write) override {
-		D_ASSERT(!write);
-		file = &file_p;
-		decoder = make_uniq<BlockStreamDecoder>(BlockCodec::GZIP);
-		if (file->ignore_checksums) {
-			decoder->IgnoreChecksums();
-		}
-	}
-	bool Read(StreamData &sd) override {
-		if (sd.in_buff_start == sd.in_buff_end) {
-			return false;
-		}
-		started = true;
-		const_data_ptr_t in = sd.in_buff_start;
-		idx_t in_size = NumericCast<idx_t>(sd.in_buff_end - sd.in_buff_start);
-		data_ptr_t out = sd.out_buff_end;
-		idx_t out_size = NumericCast<idx_t>(sd.out_buff_limit - sd.out_buff_end);
-		string error;
-		if (!decoder->Decode(in, in_size, out, out_size, error)) {
-			if (error == "incorrect header check") {
-				throw IOException("Input is not a GZIP stream: %s", file->path);
-			}
-			throw IOException("Failed to decode gzip stream %s: %s", file->path, error);
-		}
-		sd.in_buff_start = const_cast<data_ptr_t>(in);
-		sd.out_buff_end = out;
-		return false;
-	}
-	void FinalizeRead(StreamData &) override {
-		if (!started) {
-			throw IOException("Input is not a GZIP stream: %s", file->path);
-		}
-		if (decoder->InStream()) {
-			throw IOException("Unexpected end of GZIP stream: %s", file->path);
-		}
-	}
-	void IgnoreChecksums() override {
-		if (decoder) {
-			decoder->IgnoreChecksums();
-		}
-	}
-	void Close() override {
-		decoder.reset();
-		file = nullptr;
-	}
-};
-
-class GZipPieceCompressor : public PieceCompressor {
-public:
-	explicit GZipPieceCompressor(int level) : compressor(BlockCodec::DEFLATE, level) {
-	}
-
-	void Compress(std::span<const std::span<const data_t>> inputs, bool last, CompressedPiece &piece) override {
-		idx_t total = 0;
-		auto crc = crc32_z(0, nullptr, 0);
-		for (auto &input : inputs) {
-			total += input.size();
-			crc = crc32_z(crc, input.data(), input.size());
-		}
-		piece.size = 0;
-		piece.Reserve(compressor.MaxCompressedSize(total));
-		piece.size = compressor.Compress(inputs, last, piece.data.get(), piece.capacity);
-		piece.input_size = total;
-		piece.input_crc = UnsafeNumericCast<uint32_t>(crc);
-		piece.last = last;
-	}
-
-private:
-	BlockCompressor compressor;
-};
-
 class GZipPiecedFile : public PiecedFile {
 public:
 	explicit GZipPiecedFile(int level) : level(level) {
@@ -196,7 +119,7 @@ unique_ptr<FileHandle> GZipFileSystem::OpenCompressedFile(QueryContext context, 
 }
 
 unique_ptr<StreamWrapper> GZipFileSystem::CreateStream() {
-	return make_uniq<GZipStreamWrapper>();
+	return CreateCodecStream(BlockCodec::GZIP, "GZIP", true);
 }
 
 unique_ptr<PiecedFile> GZipFileSystem::CreatePieces(optional<int64_t> level) {
