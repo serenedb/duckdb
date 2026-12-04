@@ -29,7 +29,7 @@ SELECT * FROM read_csv('{PYTHON_HTTP_SERVER_URL}/lookup_bad.csv', auto_detect = 
 statement error
 SELECT * FROM read_csv('{PYTHON_HTTP_SERVER_URL}/lookup_bad.csv', auto_detect = true, delim = ',', header = false, columns = {'id': 'INTEGER', 's': 'VARCHAR', 'n': 'INTEGER'}) ORDER BY id DESC LIMIT 60
 ----
-Could not convert string "oops" to 'INTEGER'
+Could not convert string 'oops' to INTEGER
 
 query III
 SELECT count(s), min(id), sum(n) FROM (SELECT * FROM read_csv('{PYTHON_HTTP_SERVER_URL}/lookup_bad.csv', auto_detect = true, delim = ',', header = false, ignore_errors = true, columns = {'id': 'INTEGER', 's': 'VARCHAR', 'n': 'INTEGER'}) ORDER BY id DESC LIMIT 60)
