@@ -1,12 +1,12 @@
 #include "duckdb/parser/literal.hpp"
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/decimal.hpp"
-#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/value.hpp"
 
 #include <absl/strings/str_replace.h>
@@ -35,6 +35,61 @@ static bool IsPrefixedInteger(const string &text) {
 	}
 	const auto prefix = StringUtil::CharacterToLower(text[start + 1]);
 	return prefix == 'x' || prefix == 'o' || prefix == 'b';
+}
+
+static idx_t PrefixedIntegerDigitsStart(const string &text) {
+	return text[0] == '-' ? 3 : 2;
+}
+
+static uint8_t PrefixedIntegerDigitBits(const string &text) {
+	const auto prefix = StringUtil::CharacterToLower(text[PrefixedIntegerDigitsStart(text) - 1]);
+	return prefix == 'x' ? 4 : prefix == 'o' ? 3 : 1;
+}
+
+static bool TryPrefixedIntegerToInt64(const string &text, int64_t &result) {
+	const bool negative = text[0] == '-';
+	const auto digit_bits = PrefixedIntegerDigitBits(text);
+	uint64_t magnitude = 0;
+	for (idx_t pos = PrefixedIntegerDigitsStart(text); pos < text.size(); pos++) {
+		if (text[pos] == '_') {
+			continue;
+		}
+		if (magnitude >> (64 - digit_bits) != 0) {
+			return false;
+		}
+		magnitude = magnitude << digit_bits | StringUtil::GetHexValue(text[pos]);
+	}
+	if (magnitude > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum()) + negative) {
+		return false;
+	}
+	result = static_cast<int64_t>(negative ? ~magnitude + 1 : magnitude);
+	return true;
+}
+
+static string PrefixedIntegerToDecimal(const string &text) {
+	const auto digit_bits = PrefixedIntegerDigitBits(text);
+	vector<uint8_t> bytes;
+	uint32_t pending = 0;
+	uint8_t pending_bits = 0;
+	for (idx_t pos = text.size(); pos > PrefixedIntegerDigitsStart(text); pos--) {
+		if (text[pos - 1] == '_') {
+			continue;
+		}
+		pending |= static_cast<uint32_t>(StringUtil::GetHexValue(text[pos - 1])) << pending_bits;
+		pending_bits += digit_bits;
+		if (pending_bits >= 8) {
+			bytes.push_back(static_cast<uint8_t>(pending));
+			pending >>= 8;
+			pending_bits -= 8;
+		}
+	}
+	bytes.push_back(static_cast<uint8_t>(pending));
+	while (bytes.size() > 1 && bytes.back() == 0) {
+		bytes.pop_back();
+	}
+	std::reverse(bytes.begin(), bytes.end());
+	const auto blob = Bignum::FromByteArray(bytes.data(), bytes.size(), text[0] == '-');
+	return Bignum::BignumToVarchar(bignum_t(string_t(blob)));
 }
 
 Literal Literal::Number(string text) {
@@ -93,6 +148,9 @@ bool Literal::TryGetInt64(int64_t &result) const {
 	if (kind != LiteralKind::INTEGER) {
 		return false;
 	}
+	if (IsPrefixedInteger(text)) {
+		return TryPrefixedIntegerToInt64(text, result);
+	}
 	return TryCast::Operation<string_t, int64_t>(string_t(text), result);
 }
 
@@ -104,32 +162,16 @@ Literal Literal::Negate() const {
 	return Literal(kind, "-" + text);
 }
 
-static Value NumberToValue(const string &val);
-
-static Value PrefixedIntegerToValue(const string &val) {
-	const bool negative = val[0] == '-';
-	idx_t pos = negative ? 1 : 0;
-	const auto prefix = StringUtil::CharacterToLower(val[pos + 1]);
-	const uint8_t base = prefix == 'x' ? 16 : prefix == 'o' ? 8 : 2;
-	hugeint_t value = 0;
-	for (pos += 2; pos < val.size(); pos++) {
-		if (val[pos] == '_') {
-			continue;
-		}
-		const uint8_t digit = StringUtil::GetHexValue(val[pos]);
-		D_ASSERT(digit < base);
-		if (!Hugeint::TryMultiply(value, base, value)) {
-			throw ParserException("integer literal \"%s\" is out of range", val);
-		}
-		value += hugeint_t(digit);
-	}
-	const auto decimal = Hugeint::ToString(value);
-	return NumberToValue(negative ? "-" + decimal : decimal);
-}
-
 static Value NumberToValue(const string &val) {
 	if (IsPrefixedInteger(val)) {
-		return PrefixedIntegerToValue(val);
+		int64_t value;
+		if (!TryPrefixedIntegerToInt64(val, value)) {
+			return NumberToValue(PrefixedIntegerToDecimal(val));
+		}
+		if (value >= NumericLimits<int32_t>::Minimum() && value <= NumericLimits<int32_t>::Maximum()) {
+			return Value::INTEGER(static_cast<int32_t>(value));
+		}
+		return Value::BIGINT(value);
 	}
 	string_t str_val(val);
 	bool try_cast_as_integer = true;

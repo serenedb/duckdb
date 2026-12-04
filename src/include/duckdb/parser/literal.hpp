@@ -25,7 +25,7 @@ enum class LiteralKind : uint8_t {
 	NULL_LITERAL = 1,
 	//! TRUE / FALSE - text is "true" or "false"
 	BOOLEAN = 2,
-	//! Digits with an optional leading '-' and '_' separators; no '.' and no exponent
+	//! Decimal digits, or 0x, 0o or 0b and digits of that base, with an optional leading '-' and '_' separators
 	INTEGER = 3,
 	//! Number text with a '.' and/or an exponent
 	NUMERIC = 4,

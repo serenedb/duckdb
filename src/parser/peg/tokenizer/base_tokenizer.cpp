@@ -172,6 +172,27 @@ bool Tokenizer::IsUnterminatedState(TokenizeState state) {
 	}
 }
 
+bool Tokenizer::IsValidPrefixedInteger(std::string_view text) {
+	const auto prefix = StringUtil::CharacterToLower(text[1]);
+	idx_t i = 2;
+	do {
+		if (i < text.size() && text[i] == '_') {
+			i++;
+		}
+		if (i == text.size()) {
+			return false;
+		}
+		const char c = text[i];
+		const bool digit = prefix == 'x'   ? StringUtil::CharacterIsHex(c)
+		                   : prefix == 'o' ? c >= '0' && c <= '7'
+		                                   : c == '0' || c == '1';
+		if (!digit) {
+			return false;
+		}
+	} while (++i < text.size());
+	return true;
+}
+
 bool Tokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 	auto &sql = behavior.sql;
 	auto &tokens = behavior.tokens;
@@ -365,14 +386,22 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 			last_pos = i;
 			break;
 		case TokenizeState::NUMERIC:
-			// Hex literal `0x...`/`0X...` and binary `0b...`/`0B...`: after a leading `0`, allow the
-			// prefix character and treat subsequent hex/bin digits as part of the same number token.
-			if (i == last_pos + 1 && sql[last_pos] == '0' &&
-			    (c == 'x' || c == 'X' || c == 'o' || c == 'O' || c == 'b' || c == 'B')) {
-				break; // consume the prefix; remaining hex/bin digits handled below
-			}
-			if (i > last_pos + 1 && sql[last_pos] == '0' && (sql[last_pos + 1] == 'x' || sql[last_pos + 1] == 'X') &&
-			    StringUtil::CharacterIsHex(c)) {
+			if (i == last_pos + 1 && sql[last_pos] == '0' && CharacterIsIntegerPrefix(c)) {
+				i++;
+				while (i < sql.size() && CharacterIsIdentifierPart(sql[i])) {
+					i++;
+				}
+				if (!IsValidPrefixedInteger(sql.substr(last_pos, i - last_pos))) {
+					behavior.OnInvalidPrefixedInteger(last_pos, i);
+				}
+				if (i == sql.size()) {
+					i--;
+					break;
+				}
+				behavior.PushToken(last_pos, i, TokenType::NUMBER_LITERAL);
+				state = TokenizeState::STANDARD;
+				last_pos = i;
+				i--;
 				break;
 			}
 			// A second '.' inside the same token, or a '.' that would be followed by an identifier
@@ -452,18 +481,8 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 			// --- End of number ---
 			// The character 'c' is not a valid part of the number.
 			// Stop tokenizing and backtrack as per your original logic.
-			// Hex/binary tokens keep all consumed chars; the decimal-number backtrack
-			// would otherwise trim through the hex/bin digits and discard them.
-			{
-				bool is_hex_or_bin =
-				    i > last_pos + 1 && sql[last_pos] == '0' &&
-				    (sql[last_pos + 1] == 'x' || sql[last_pos + 1] == 'X' || sql[last_pos + 1] == 'o' ||
-				     sql[last_pos + 1] == 'O' || sql[last_pos + 1] == 'b' || sql[last_pos + 1] == 'B');
-				if (!is_hex_or_bin) {
-					while (!CharacterIsInitialNumber(sql[i - 1])) {
-						i--;
-					}
-				}
+			while (!CharacterIsInitialNumber(sql[i - 1])) {
+				i--;
 			}
 			behavior.PushToken(last_pos, i, TokenType::NUMBER_LITERAL);
 			state = TokenizeState::STANDARD;
@@ -633,6 +652,9 @@ bool Tokenizer::TokenizeInputInternal(TokenizerBehavior &behavior) const {
 
 void TokenizerBehavior::OnStatementEnd(idx_t pos) {
 	// Default: Do nothing
+}
+
+void TokenizerBehavior::OnInvalidPrefixedInteger(idx_t start, idx_t end) {
 }
 
 void TokenizerBehavior::OnLastToken(const Tokenizer &tokenizer, TokenizeState state, std::string_view last_word,

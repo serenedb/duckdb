@@ -12,6 +12,7 @@ public:
 	void OnStatementEnd(idx_t pos) override;
 	void OnLastToken(const Tokenizer &tokenizer, TokenizeState state, std::string_view last_word,
 	                 idx_t last_pos) override;
+	void OnInvalidPrefixedInteger(idx_t start, idx_t end) override;
 };
 
 } // namespace duckdb

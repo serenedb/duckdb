@@ -56,20 +56,9 @@ private:
 		if (token_text.size() == 1 && token_text[0] == '.') {
 			return false;
 		}
-		const auto prefix =
-		    token_text.size() >= 2 && token_text[0] == '0' ? StringUtil::CharacterToLower(token_text[1]) : '\0';
-		if (prefix == 'x' || prefix == 'o' || prefix == 'b') {
-			for (idx_t i = 2; i < token_text.size(); i++) {
-				const char ch = token_text[i];
-				if (ch == '_') {
-					continue;
-				}
-				const bool digit = prefix == 'x'   ? StringUtil::CharacterIsHex(ch)
-				                   : prefix == 'o' ? ch >= '0' && ch <= '7'
-				                                   : ch == '0' || ch == '1';
-				if (!digit) {
-					return false;
-				}
+		if (token_text.size() >= 2 && token_text[0] == '0' && Tokenizer::CharacterIsIntegerPrefix(token_text[1])) {
+			if (!Tokenizer::IsValidPrefixedInteger(token_text)) {
+				return false;
 			}
 			state.token_iterator.Advance();
 			state.UpdateMaxTokenIndex();
