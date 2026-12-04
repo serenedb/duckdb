@@ -544,10 +544,7 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 	const int64_t day = Interval::MICROS_PER_DAY / conversion;
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (!Time::InDay(value, day)) {
-				throw ConversionException("Arrow time %lld is outside of a day", value);
-			}
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow");
 			tgt_writer.WriteValue(dtime_t(value * conversion));
 		}
 	} else {
@@ -556,10 +553,7 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 				tgt_writer.WriteNull();
 				continue;
 			}
-			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (!Time::InDay(value, day)) {
-				throw ConversionException("Arrow time %lld is outside of a day", value);
-			}
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow");
 			tgt_writer.WriteValue(dtime_t(value * conversion));
 		}
 	}
@@ -575,10 +569,7 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 	const int64_t day = Interval::NANOS_PER_DAY / conversion;
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (!Time::InDay(value, day)) {
-				throw ConversionException("Arrow time %lld is outside of a day", value);
-			}
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow");
 			tgt_ptr[row].value = value * conversion;
 		}
 	} else {
@@ -586,10 +577,7 @@ static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offs
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			const auto value = static_cast<int64_t>(src_ptr[rows[row]]);
-			if (!Time::InDay(value, day)) {
-				throw ConversionException("Arrow time %lld is outside of a day", value);
-			}
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow");
 			tgt_ptr[row].value = value * conversion;
 		}
 	}

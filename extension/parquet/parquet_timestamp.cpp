@@ -75,10 +75,7 @@ static T ParquetWrapTime(const T &raw, const T day) {
 }
 
 int64_t ParquetDayTime(int64_t raw, int64_t day) {
-	if (!Time::InDay(raw, day)) {
-		throw InvalidInputException("Parquet time %lld is outside of a day", raw);
-	}
-	return raw;
+	return Time::CheckInDay(raw, day, "Parquet");
 }
 
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis) {
