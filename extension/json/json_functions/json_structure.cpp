@@ -294,8 +294,20 @@ void JSONStructureNode::RefineCandidateTypesString(const JSONNode *vals[], const
 	if (descriptions[0].candidate_types.empty()) {
 		return;
 	}
-	static JSONTransformOptions OPTIONS;
-	JSONTransform::GetStringVector(vals, val_count, LogicalType::SQLNULL, string_vector, OPTIONS);
+	if (val_count > STANDARD_VECTOR_SIZE) {
+		string_vector.Initialize(VectorDataInitialization::UNINITIALIZED, val_count);
+	}
+	auto strings = FlatVector::GetDataMutable<string_t>(string_vector);
+	auto &validity = FlatVector::ValidityMutable(string_vector);
+	validity.SetAllValid(val_count);
+	for (idx_t i = 0; i < val_count; i++) {
+		const auto val = vals[i];
+		if (!val || val->type != JSONValueType::STRING) {
+			validity.SetInvalid(i);
+			continue;
+		}
+		strings[i] = string_t(val->str, val->size);
+	}
 	EliminateCandidateTypes(val_count, string_vector, date_format_map, user_specified_timestamp_format);
 }
 

@@ -14,6 +14,7 @@
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/json_parser_buffers.hpp"
 #include "duckdb/formats/value_parsers.hpp"
+#include "json_scalar.hpp"
 #include "json_transform.hpp"
 #include "simdjson.h"
 
@@ -21,15 +22,39 @@
 
 namespace duckdb {
 
-enum class JsonDirectKind : uint8_t { VALUE, STRING, TREE, STRUCT, LIST, MAP };
+enum class JsonDirectKind : uint8_t {
+	VALUE,
+	STRING,
+	TEXT,
+	JSON,
+	NULL_VALUE,
+	GEOMETRY,
+	ALIAS,
+	STRUCT,
+	TUPLE,
+	LIST,
+	ARRAY,
+	MAP,
+	UNION,
+	UNSUPPORTED
+};
 
 enum class JsonDirectFast : uint8_t { NONE, BIGINT, DOUBLE, STRING, INTEGER };
 
+enum class JsonDecodeStatus : uint8_t { DECODED, SYNTAX, CONVERSION };
+
+enum class JsonShape : uint8_t { NULL_VALUE, OBJECT, ARRAY, STRING, SCALAR };
+
+enum class JsonObjectError : uint8_t { NONE, UNKNOWN, DUPLICATE, MISSING };
+
+string JsonObjectErrorMessage(JsonObjectError error, const string &object, std::string_view key);
+
 struct JsonKeyHint {
-	string key;
 	uint64_t words[2] = {};
+	idx_t size = 0;
 	idx_t column = DConstants::INVALID_INDEX;
 	uint8_t strength = 0;
+	string key;
 };
 
 enum class JsonKeyUse : uint8_t { TAKE, SKIP, UNKNOWN, DUPLICATE };
@@ -39,6 +64,7 @@ public:
 	void Add(const string &name, idx_t column);
 	[[gnu::always_inline]] optional_ptr<const JsonKeyHint> Match(vector<JsonKeyHint> &hints, idx_t position,
 	                                                             std::string_view key) const;
+	const JsonKeyHint &Find(std::string_view key, JsonKeyHint &hint) const;
 	static JsonKeyUse Use(const JsonKeyHint &hint, uint8_t *found) {
 		if (hint.column == DConstants::INVALID_INDEX) {
 			return JsonKeyUse::UNKNOWN;
@@ -56,21 +82,24 @@ public:
 
 private:
 	optional_ptr<const JsonKeyHint> Learn(vector<JsonKeyHint> &hints, idx_t position, std::string_view key) const;
+	void Classify(std::string_view key, JsonKeyHint &hint) const;
 
 	unordered_map<string, idx_t> keys;
 	case_insensitive_map_t<idx_t> folded_keys;
 };
 
 struct JsonDirectNode {
-	JsonDirectKind kind = JsonDirectKind::TREE;
+	JsonDirectKind kind = JsonDirectKind::VALUE;
 	JsonDirectFast fast = JsonDirectFast::NONE;
-	optional_ptr<const ColumnIndex> column_index;
 	vector<idx_t> children;
 	vector<idx_t> slots;
 	vector<idx_t> unprojected;
+	vector<string> names;
 	JsonKeyMap keys;
 	bool unknown_key_error = false;
 	idx_t child = DConstants::INVALID_INDEX;
+	idx_t key = DConstants::INVALID_INDEX;
+	idx_t size = 0;
 };
 
 class JsonFlags {
@@ -95,19 +124,30 @@ struct JsonDirectNodeState {
 	Vector *target = nullptr;
 	data_ptr_t data = nullptr;
 	ValidityMask *validity = nullptr;
+	ValidityMask *tags = nullptr;
 	string_t *keys = nullptr;
 	unique_ptr<Vector> strings;
-	vector<std::string_view> raw;
+	unique_ptr<Vector> storage;
 	idx_t list_size = 0;
 	idx_t list_capacity = 0;
+	idx_t string_rows = 0;
+	idx_t other_rows = 0;
+	bool any_object = false;
 	JsonFlags found;
 	vector<JsonKeyHint> hints;
 };
 
-JsonDirectKind DirectKind(const LogicalType &type);
-JsonDirectKind DirectKind(const LogicalType &type, const ColumnIndex &index);
-JsonDirectFast DirectFast(JsonDirectKind kind, LogicalTypeId id);
+struct JsonPlanOptions {
+	bool rendering = false;
+	optional_ptr<const DateFormatMap> date_format_map;
+};
+
 bool PlainString(std::string_view content);
+[[gnu::always_inline]] inline void ThrowAllocation(simdjson::error_code code, optional_ptr<JSONParserBuffers> memory) {
+	if (memory) {
+		memory->ThrowIfFailed(code);
+	}
+}
 [[gnu::always_inline]] inline void KeyWords(std::string_view key, uint64_t words[2]) {
 	memcpy(words, key.data(), 2 * sizeof(uint64_t));
 	const idx_t size = key.size();
@@ -116,7 +156,7 @@ bool PlainString(std::string_view content);
 }
 
 [[gnu::always_inline]] inline bool SameKey(const JsonKeyHint &hint, std::string_view key) {
-	if (hint.key.size() != key.size()) {
+	if (hint.size != key.size()) {
 		return false;
 	}
 	if (key.size() > 16) {
@@ -137,7 +177,9 @@ JsonKeyMap::Match(vector<JsonKeyHint> &hints, idx_t position, std::string_view k
 	}
 	return Learn(hints, position, key);
 }
-idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optional_ptr<const ColumnIndex> index);
+
+idx_t PlanJsonNode(vector<JsonDirectNode> &nodes, const LogicalType &type, optional_ptr<const ColumnIndex> index,
+                   const JsonPlanOptions &plan);
 
 [[gnu::always_inline]] inline bool DecodeFastJson(JsonDirectFast fast, simdjson::ondemand::value &value,
                                                   data_ptr_t data, idx_t row, const char *readable_end) {
@@ -186,51 +228,150 @@ class JsonDirectDecoder {
 public:
 	JsonDirectDecoder(const vector<JsonDirectNode> &nodes, JSONTransformOptions &options, JSONTreeParser &parser,
 	                  JSONStringWriter &writer);
+	~JsonDirectDecoder();
 
 	void Bind(idx_t id, Vector &vector, idx_t capacity);
 	[[gnu::always_inline]] bool Decode(idx_t id, simdjson::ondemand::value &value, idx_t row) {
-		switch (nodes[id].kind) {
+		const auto kind = nodes[id].kind;
+		if (ABSL_PREDICT_TRUE(kind == JsonDirectKind::VALUE || kind == JsonDirectKind::STRING)) {
+			return Leaf(id, value, row);
+		}
+		switch (kind) {
 		case JsonDirectKind::STRUCT:
 			return Struct(id, value, row);
 		case JsonDirectKind::LIST:
 			return List(id, value, row);
 		case JsonDirectKind::MAP:
 			return Map(id, value, row);
-		default:
+		case JsonDirectKind::VALUE:
+		case JsonDirectKind::STRING:
 			return Leaf(id, value, row);
+		default:
+			return Other(id, value, row);
 		}
 	}
+	JsonDecodeStatus DecodeDocument(idx_t id, simdjson::ondemand::parser &document_parser,
+	                                optional_ptr<JSONParserBuffers> memory, const char *json, idx_t len, idx_t readable,
+	                                idx_t row);
+	[[gnu::always_inline]] JsonDecodeStatus DecodeContainer(idx_t id, simdjson::ondemand::parser &document_parser,
+	                                                        optional_ptr<JSONParserBuffers> memory, const char *json,
+	                                                        idx_t len, idx_t readable, idx_t row) {
+		const auto saved_end = document_end;
+		const auto saved_readable = readable_end;
+		document_end = json + len;
+		readable_end = json + readable;
+		bool retry = false;
+		auto status = JsonDecodeStatus::DECODED;
+		simdjson::ondemand::document document;
+		const auto code = document_parser.iterate(json, len, readable).get(document);
+		ThrowAllocation(code, memory);
+		simdjson::ondemand::value value;
+		if (code || document.get_value().get(value)) {
+			status = JsonDecodeStatus::SYNTAX;
+		} else if (!Decode(id, value, row)) {
+			status = Failure();
+		} else if (!document.at_end()) {
+			retry = true;
+		}
+		document_end = saved_end;
+		readable_end = saved_readable;
+		if (ABSL_PREDICT_TRUE(!retry)) {
+			return status;
+		}
+		Null(id, row);
+		return DecodeScalarDocument(id, document_parser, memory, json, len, row);
+	}
+	[[gnu::noinline]] JsonDecodeStatus DecodeScalarDocument(idx_t id, simdjson::ondemand::parser &document_parser,
+	                                                        optional_ptr<JSONParserBuffers> memory, const char *json,
+	                                                        idx_t len, idx_t row);
+	JsonDecodeStatus DecodeWrapped(idx_t id, simdjson::ondemand::parser &document_parser,
+	                               optional_ptr<JSONParserBuffers> memory, const char *json, idx_t len, idx_t readable,
+	                               idx_t row);
+	JsonDecodeStatus Failure();
+	[[gnu::noinline]] optional_ptr<const JsonKeyHint> UnescapedHint(const JsonKeyMap &keys,
+	                                                                simdjson::ondemand::field &field);
 	void Null(idx_t id, idx_t row);
-	bool Finish(idx_t id, idx_t count, JSONTransformScratch &scratch, const char *readable_end);
-	bool Value(JsonDirectKind kind, data_ptr_t data, ValidityMask &validity, Vector &strings, Vector &vector,
-	           simdjson::ondemand::value &value, idx_t row);
-	bool WriteJsonValues(const std::string_view *raws, idx_t count, Vector &target);
+	bool Finish(idx_t id, idx_t count);
 	Vector &Target(idx_t id) {
 		return *states[id].target;
 	}
-	void Raw(idx_t id, idx_t row, std::string_view raw) {
-		states[id].raw[row] = raw;
+	[[gnu::always_inline]] bool Shape(simdjson::ondemand::value &value, JsonShape &shape) {
+		simdjson::ondemand::json_type type;
+		if (value.type().get(type)) {
+			return false;
+		}
+		switch (type) {
+		case simdjson::ondemand::json_type::object:
+			shape = JsonShape::OBJECT;
+			return true;
+		case simdjson::ondemand::json_type::array:
+			shape = JsonShape::ARRAY;
+			return true;
+		case simdjson::ondemand::json_type::string:
+			shape = JsonShape::STRING;
+			return true;
+		case simdjson::ondemand::json_type::number:
+		case simdjson::ondemand::json_type::boolean:
+			shape = JsonShape::SCALAR;
+			return true;
+		default:
+			return OtherShape(value, type, shape);
+		}
+	}
+	[[gnu::noinline]] bool OtherShape(simdjson::ondemand::value &value, simdjson::ondemand::json_type type,
+	                                  JsonShape &shape);
+	bool Fail(string message);
+	bool FailExpected(const char *expected, simdjson::ondemand::value &value);
+	const JSONNode *ErrorNode(std::string_view text);
+	const JSONNode *ErrorNode(simdjson::ondemand::value &value);
+	string ErrorValue(simdjson::ondemand::value &value);
+	string ErrorText(std::string_view text);
+	void KeepGoing() {
+		keep_going = true;
+	}
+	void Reset(bool keep_going_p) {
+		conversion = false;
+		keep_going = keep_going_p;
+		failed = false;
+		first_error.clear();
+		first_error_row = 0;
+		current_row = 0;
+	}
+	bool Failed() const {
+		return failed;
+	}
+	const string &FirstError() const {
+		return first_error;
+	}
+	idx_t FirstErrorRow() const {
+		return first_error_row;
 	}
 
 public:
 	const char *readable_end = nullptr;
+	const char *document_end = nullptr;
+	idx_t current_row = 0;
+	JsonKeyHint key_scratch;
 
 private:
 	void Refresh(idx_t id, idx_t from, idx_t capacity);
 	bool Struct(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	bool List(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	bool Map(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool Other(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool Mismatch(idx_t id, const char *expected, simdjson::ondemand::value &value, idx_t row);
+	bool FinishGeometry(idx_t id, idx_t count);
+	bool FinishAlias(idx_t id, idx_t count);
+	void Own(idx_t id, idx_t from, idx_t capacity);
+	bool Tuple(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool Array(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool Union(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool GeometryValue(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool Alias(idx_t id, simdjson::ondemand::value &value, idx_t row);
+	bool Json(idx_t id, simdjson::ondemand::value &value, idx_t row);
 	[[gnu::always_inline]] bool Leaf(idx_t id, simdjson::ondemand::value &value, idx_t row) {
 		auto &node = nodes[id];
 		auto &state = states[id];
-		if (node.kind == JsonDirectKind::TREE) {
-			std::string_view raw;
-			if (value.raw_json().get(raw)) {
-				return false;
-			}
-			state.raw[row] = raw;
-			return true;
-		}
 		state.validity->SetValid(row);
 		if (DecodeFastJson(node.fast, value, state.data, row, readable_end)) {
 			return true;
@@ -238,6 +379,24 @@ private:
 		auto &strings = state.strings ? *state.strings : *state.target;
 		return Value(node.kind, state.data, *state.validity, strings, *state.target, value, row);
 	}
+	bool Value(JsonDirectKind kind, data_ptr_t data, ValidityMask &validity, Vector &strings, Vector &vector,
+	           simdjson::ondemand::value &value, idx_t row);
+	bool Scalar(simdjson::ondemand::value &value, JsonShape shape, bool raw_numbers, JsonScalar &scalar);
+	bool Text(simdjson::ondemand::value &value, JsonShape shape, bool raw_numbers, Vector &target, string_t &result);
+	[[gnu::always_inline]] static bool StringText(simdjson::ondemand::value &value, Vector &target, string_t &result) {
+		std::string_view text;
+		if (value.get_string().get(text)) {
+			return false;
+		}
+		result = StringVector::AddString(target, text);
+		return true;
+	}
+	bool Skip(simdjson::ondemand::value &value, ValidityMask &validity, idx_t row);
+	bool Special(simdjson::ondemand::value &value);
+	JsonDecodeStatus DecodeText(idx_t id, std::string_view text, idx_t row);
+	JsonDecodeStatus IterateWrapped(idx_t id, simdjson::ondemand::parser &document_parser,
+	                                optional_ptr<JSONParserBuffers> memory, const char *json, idx_t len, idx_t readable,
+	                                idx_t row);
 	void Grow(idx_t id);
 
 private:
@@ -246,8 +405,15 @@ private:
 	JSONTreeParser &parser;
 	JSONStringWriter &writer;
 	vector<JsonDirectNodeState> states;
-	vector<idx_t> roots;
-	vector<const JSONNode *> values;
+	unique_ptr<JSONTreeParser> error_parser;
+	unique_ptr<simdjson::ondemand::parser> key_parser;
+	vector<char> wrap;
+	vector<char> key_wrap;
+	bool conversion = false;
+	bool keep_going = false;
+	bool failed = false;
+	string first_error;
+	idx_t first_error_row = 0;
 };
 
 } // namespace duckdb

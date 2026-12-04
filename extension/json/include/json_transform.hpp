@@ -71,23 +71,13 @@ struct TryParseTimeStamp {
 	}
 };
 
-struct JSONTransformScratch {
-	ArenaAllocator &arena;
-	JSONStringWriter &writer;
-};
-
 struct JSONTransform {
-	static bool Transform(const JSONNode *vals[], JSONTransformScratch &scratch, Vector &result, const idx_t count,
-	                      JSONTransformOptions &options, optional_ptr<const ColumnIndex> column_index);
-	static bool TransformObject(const JSONNode *objects[], JSONTransformScratch &scratch, const idx_t count,
-	                            const vector<string> &names, const vector<Vector *> &result_vectors,
-	                            JSONTransformOptions &options, optional_ptr<const vector<ColumnIndex>> column_indices,
-	                            bool error_unknown_key);
-	static bool GetStringVector(const JSONNode *vals[], const idx_t count, const LogicalType &target,
-	                            Vector &string_vector, JSONTransformOptions &options);
 	static bool TransformStrings(Vector &string_vector, Vector &result, const idx_t count,
 	                             JSONTransformOptions &options);
+	static bool CastValues(Vector &source, Vector &result, const idx_t count, JSONTransformOptions &options,
+	                       bool success);
 	static bool ParsesFromString(const LogicalType &type);
+	static bool UsesDateFormats(const LogicalType &type, optional_ptr<const DateFormatMap> date_format_map);
 };
 
 } // namespace duckdb

@@ -36,6 +36,17 @@ struct JSONParserBuffers {
 		static_cast<JSONParserBuffers *>(context)->allocator.FreeData(static_cast<data_ptr_t>(pointer), size);
 	}
 
+	void ThrowIfFailed(simdjson::error_code code) {
+		if (code == simdjson::MEMALLOC && error.HasError()) [[unlikely]] {
+			ThrowError();
+		}
+	}
+	[[noreturn, gnu::noinline]] void ThrowError() {
+		auto failure = std::move(error);
+		error = ErrorData();
+		failure.Throw();
+	}
+
 	Allocator &allocator;
 	simdjson::buffer_allocator callbacks;
 	ErrorData error;

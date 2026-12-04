@@ -1174,11 +1174,7 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
 	if (visitable && len <= ondemand::parser::MAX_ONE_PASS_VISIT) {
 		JSONNodeVisitor visitor(context, st.open, len);
 		const auto code = st.parser.visit(simdjson::padded_string_view(data, len, readable), visitor);
-		if (code == simdjson::MEMALLOC && st.buffers.error.HasError()) {
-			auto error = std::move(st.buffers.error);
-			st.buffers.error = ErrorData();
-			error.Throw();
-		}
+		st.buffers.ThrowIfFailed(code);
 		if (!code) {
 			visitor.Finish();
 			return root;
@@ -1188,11 +1184,7 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
 	}
 	ondemand::document document;
 	auto code = st.parser.iterate(data, len, readable).get(document);
-	if (code == simdjson::MEMALLOC && st.buffers.error.HasError()) {
-		auto error = std::move(st.buffers.error);
-		st.buffers.error = ErrorData();
-		error.Throw();
-	}
+	st.buffers.ThrowIfFailed(code);
 	if (!code && visitable && len > ondemand::parser::MAX_ONE_PASS_VISIT) {
 		JSONNodeVisitor visitor(context, st.open, len);
 		if (!document.visit(visitor)) {
@@ -1296,22 +1288,14 @@ static const char *ReadableJSONInput(JSONTreeParserState &st, const char *data, 
 static simdjson::error_code IterateJSON(JSONTreeParserState &st, const char *input, idx_t len,
                                         ondemand::document &document) {
 	const auto code = st.parser.iterate(input, len, len + JSONTreeParser::PADDING).get(document);
-	if (code == simdjson::MEMALLOC && st.buffers.error.HasError()) {
-		auto error = std::move(st.buffers.error);
-		st.buffers.error = ErrorData();
-		error.Throw();
-	}
+	st.buffers.ThrowIfFailed(code);
 	return code;
 }
 
 template <class V>
 static simdjson::error_code VisitJSON(JSONTreeParserState &st, const char *input, idx_t len, V &visitor) {
 	const auto code = st.parser.visit(simdjson::padded_string_view(input, len, len + JSONTreeParser::PADDING), visitor);
-	if (code == simdjson::MEMALLOC && st.buffers.error.HasError()) {
-		auto error = std::move(st.buffers.error);
-		st.buffers.error = ErrorData();
-		error.Throw();
-	}
+	st.buffers.ThrowIfFailed(code);
 	return code;
 }
 
