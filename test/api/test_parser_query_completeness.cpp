@@ -61,6 +61,36 @@ TEST_CASE("Parser::IsQueryComplete follows the default grammar", "[api]") {
 	REQUIRE_FALSE(QueryIsComplete(con, "SELECT 1 -- comment"));
 }
 
+static QueryCompleteness Completeness(Connection &con, const string &query) {
+	Parser parser(*con.context);
+	return parser.GetQueryCompleteness(query);
+}
+
+TEST_CASE("Parser::GetQueryCompleteness tells input that ends inside a quote or comment", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE(Completeness(con, "SELECT 1;") == QueryCompleteness::COMPLETE);
+	REQUIRE(Completeness(con, "SELECT 'a\nb';") == QueryCompleteness::COMPLETE);
+
+	REQUIRE(Completeness(con, "") == QueryCompleteness::INCOMPLETE);
+	REQUIRE(Completeness(con, "SELECT 1") == QueryCompleteness::INCOMPLETE);
+	REQUIRE(Completeness(con, "SELECT 'a'") == QueryCompleteness::INCOMPLETE);
+	REQUIRE(Completeness(con, "SELECT 1; SELECT 2") == QueryCompleteness::INCOMPLETE);
+	REQUIRE(Completeness(con, "SELECT 1 -- comment") == QueryCompleteness::INCOMPLETE);
+	REQUIRE(Completeness(con, "SELECT 1 /* comment */") == QueryCompleteness::INCOMPLETE);
+
+	REQUIRE(Completeness(con, "SELECT 'a") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+	REQUIRE(Completeness(con, "SELECT 'a;") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+	REQUIRE(Completeness(con, "SELECT \"a;") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+	REQUIRE(Completeness(con, "SELECT $$a;") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+	REQUIRE(Completeness(con, "SELECT $tag$a;$other$;") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+	REQUIRE(Completeness(con, "SELECT 1; /* unterminated") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+	REQUIRE(Completeness(con, "SELECT 1 /* unterminated") == QueryCompleteness::INSIDE_QUOTE_OR_COMMENT);
+
+	REQUIRE(Completeness(con, "SELECT \"\" 'a") == QueryCompleteness::COMPLETE);
+}
+
 static idx_t completeness_block_transform_count = 0;
 
 static arena_ptr<TransformResultValue> FinalizeCompletenessBlock(PEGTransformer &transformer,

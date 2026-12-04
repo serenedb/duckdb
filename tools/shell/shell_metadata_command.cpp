@@ -11,18 +11,16 @@
 
 namespace duckdb_shell {
 
-MetadataResult ToggleAbout(ShellState &state, const vector<string> &args) {
-	string about_text = "DuckDB is an in-process analytical database management system designed for fast "
-	                    "execution of complex SQL queries. It runs embedded within its host process with "
-	                    "no external dependencies, and is optimized for OLAP workloads using a columnar, "
-	                    "vectorized execution engine.\n\n"
-	                    "Developed and maintained by the DuckDB Foundation, "
-	                    "available under the MIT License.\n"
-	                    "For more information, visit https://duckdb.org or "
-	                    "https://github.com/duckdb/duckdb.\n\n";
+MetadataResult ShowDocumentation(ShellState &state, const duckdb::vector<duckdb::string> &args);
 
-	state.PrintF(PrintOutput::STDOUT, "DuckDB %s (%s)\n\n", duckdb::DuckDB::LibraryVersion(),
-	             duckdb::DuckDB::ReleaseCodename());
+MetadataResult ToggleAbout(ShellState &state, const vector<string> &args) {
+	string about_text = "SereneDB is a real-time search and analytics database with Postgres wire protocol support.\n\n"
+	                    "Developed and maintained by SereneDB GmbH, "
+	                    "available under the Apache License 2.0.\n"
+	                    "For more information, visit https://serenedb.com or "
+	                    "https://github.com/serenedb/serenedb\n\n";
+
+	state.PrintF(PrintOutput::STDOUT, "SereneDB %s\n\n", SERENEDB_SHELL_VERSION);
 	state.Print(PrintOutput::STDOUT, about_text);
 	return MetadataResult::SUCCESS;
 }
@@ -558,7 +556,8 @@ MetadataResult SetStartupText(ShellState &state, const vector<string> &args) {
 	if (state.displayed_loading_resources_message && prev_display == StartupText::ALL &&
 	    state.startup_text != StartupText::ALL) {
 		ShellHighlight highlight(state);
-		string warning = "WARNING: .startup_text should be on top of your ~/.duckdbrc in order to "
+		string warning = "WARNING: .startup_text should be on top of your ~/" + state.InitFileName() +
+		                 " in order to "
 		                 "prevent the \"Loading resources\" message from being displayed\n";
 		highlight.PrintText(warning, PrintOutput::STDERR, HighlightElementType::STARTUP_TEXT);
 	}
@@ -566,8 +565,7 @@ MetadataResult SetStartupText(ShellState &state, const vector<string> &args) {
 }
 
 MetadataResult ShowVersion(ShellState &state, const vector<string> &args) {
-	state.PrintF("DuckDB %s (%s) %s\n" /*extra-version-info*/, duckdb::DuckDB::LibraryVersion(),
-	             duckdb::DuckDB::ReleaseCodename(), duckdb::DuckDB::SourceID());
+	state.PrintF("SereneDB %s\n", SERENEDB_SHELL_VERSION);
 #define CTIMEOPT_VAL_(opt) #opt
 #define CTIMEOPT_VAL(opt)  CTIMEOPT_VAL_(opt)
 #if defined(__clang__) && defined(__clang_major__)
@@ -919,7 +917,7 @@ MetadataResult SetPager(ShellState &state, const vector<string> &args) {
 }
 
 static const MetadataCommand metadata_commands[] = {
-    {"about", 0, ToggleAbout, "", "Show information about DuckDB", 0, ""},
+    {"about", 0, ToggleAbout, "", "Show information about SereneDB", 0, ""},
 #ifdef HAVE_LINENOISE
     {"auto_format", 2, ToggleAutoFormat, "on|off", "Automatically format SQL before execution.  Default OFF", 3, ""},
 #endif
@@ -943,6 +941,13 @@ static const MetadataCommand metadata_commands[] = {
     {"decimal_sep", 0, SetDecimalSep, "SEP",
      "Sets the decimal separator used when rendering numbers. Only for duckbox mode.", 3, ""},
     {"databases", 1, ShowDatabases, "", "List names and files of attached databases", 2, ""},
+    {"docs", 0, ShowDocumentation, "?NAME|PATH|NUMBER?", "Show the SereneDB documentation for NAME, PATH or NUMBER", 3,
+     "Notes:\n\t* With no argument, lists the top-level documentation sections\n"
+     "\t* NAME is looked up among objects, sections and pages (e.g. .docs date_trunc)\n"
+     "\t* PATH is an exact entry path (e.g. .docs sql/indexes/index.md)\n"
+     "\t* NUMBER opens an item of the last list (e.g. .docs 2)\n"
+     "\t* When several entries match, they are listed by number and --all renders every match\n"
+     "\t* --search QUERY ranks every page, --kind KIND lists one kind of object and --list PREFIX prints paths"},
     {
         "dump",
         0,
@@ -956,7 +961,7 @@ static const MetadataCommand metadata_commands[] = {
     {"display_colors", 0, DisplayColors, "[bold|underline]", "Display all terminal colors and their names", 0, ""},
     {"echo", 2, ToggleEcho, "on|off", "Turn command echo on or off", 3, ""},
     {"edit", 0, nullptr, "", "Opens an external text editor to edit a query.", 0,
-     "Notes:\n\t* The editor is read from the environment variables\n\t  DUCKDB_EDITOR, EDITOR, VISUAL in-order\n\t* "
+     "Notes:\n\t* The editor is read from the environment variables\n\t  {ENV}EDITOR, EDITOR, VISUAL in-order\n\t* "
      "If "
      "none of these are set, the default editor is vi\n\t* \\e can be used as an alias for .edit"},
 #ifdef HAVE_LINENOISE
@@ -1012,6 +1017,7 @@ static const MetadataCommand metadata_commands[] = {
      "with extensive features\n\thtml\tHTML <table> code\n\tinsert\tSQL insert statements for TABLE\n\t"
      "json\tResults in a JSON array\n\tjsonlines\tResults in a NDJSON\n\tlatex\tLaTeX tabular environment code\n\t"
      "line\tOne value per line\n\tlist\tValues delimited by \"|\"\n\tmarkdown\tMarkdown table format\n\t"
+     "psql\tpsql's output, tuned by \\pset, \\a, \\x and \\t\n\t"
      "quote\tEscape answers as for SQL\n\ttable\tASCII-art table\n\ttabs\tTab-separated values\n\ttcl\tTCL list "
      "elements\n\ttrash\tNo output"},
 #ifdef HAVE_LINENOISE
@@ -1031,7 +1037,7 @@ static const MetadataCommand metadata_commands[] = {
     {"pager", 0, SetPager, "OPTIONS", "Control pager usage for output", 0,
      "Options:\n\t[on|off|automatic]\tToggle pager mode (default: automatic)\n\tset_[row|column]_threshold "
      "THRESHOLD\tIn automatic mode, trigger the pager when the result has more rows/columns than "
-     "this\n\t[pager_command]\tSet the pager command to invoke\nNote: Set DUCKDB_PAGER or PAGER environment variable "
+     "this\n\t[pager_command]\tSet the pager command to invoke\nNote: Set {ENV}PAGER or PAGER environment variable "
      "or <cmd> to configure default pager"},
     {"print", 0, PrintArguments, "STRING...", "Print literal STRING", 3, ""},
     {"progress_bar", 0, ConfigureProgressBar, "OPTIONS", "Configure the progress bar display", 0,
@@ -1063,7 +1069,7 @@ static const MetadataCommand metadata_commands[] = {
     {"singleline", 1, ToggleSingleLine, "", "Sets the render mode to single-line", 0, ""},
 #endif
     {"startup_text", 2, SetStartupText, "none|version|all",
-     "Start-up text to display. Set this as the first line in .duckdbrc", 0, ""},
+     "Start-up text to display. Set this as the first line in {RC}", 0, ""},
     {"system", 0, RunShellCommand, "CMD ARGS...", "Run CMD ARGS... in a system shell (shorthand: !CMD ARGS...)", 0, "",
      true},
     {"tables", 0, ShowTables, "?TABLE?", "List names of tables matching LIKE pattern TABLE", 2, ""},
@@ -1132,7 +1138,7 @@ idx_t ShellState::PrintHelp(const char *pattern) {
 		PrintCommandInfo print_info;
 		print_info.command_name = StringUtil::Format(".%s", command.command);
 		print_info.first_part += StringUtil::Format(" %s", command.usage);
-		print_info.second_part = command.description;
+		print_info.second_part = FormatHelpText(command.description);
 		print_info.first_part_highlight = HighlightElementType::STRING_CONSTANT;
 		print_info_list.push_back(std::move(print_info));
 
@@ -1141,7 +1147,8 @@ idx_t ShellState::PrintHelp(const char *pattern) {
 			PrintCommandInfo current_command;
 			bool first_part = true;
 			bool after_newline = true;
-			for (auto c = command.extra_description; *c; c++) {
+			auto extra_description = FormatHelpText(command.extra_description);
+			for (auto c = extra_description.c_str(); *c; c++) {
 				if (*c == '\n') {
 					// newline - flush the current command and reset
 					print_info_list.push_back(std::move(current_command));
@@ -1218,6 +1225,7 @@ idx_t ShellState::PrintHelp(const char *pattern) {
 #ifdef HAVE_LINENOISE
 		PrintF("Run .help shortcuts for keyboard shortcuts\n");
 #endif
+		PrintF("Run \\? for the psql backslash commands\n");
 	}
 	return print_info_list.size();
 }

@@ -28,6 +28,8 @@ struct PromptComponent {
 // {max_length:40}{color:green}{color:bold}{setting:current_database_and_schema}{color:reset} D "
 struct Prompt {
 public:
+	static constexpr const char *DEFAULT_ENDING = " S ";
+
 	virtual ~Prompt() = default;
 
 	void ParsePrompt(const string &prompt);

@@ -415,23 +415,27 @@ public:
 	}
 };
 
-bool Parser::IsQueryComplete(const string &query_p) {
+bool Parser::IsQueryComplete(const string &query) {
+	return GetQueryCompleteness(query) == QueryCompleteness::COMPLETE;
+}
+
+QueryCompleteness Parser::GetQueryCompleteness(const string &query_p) {
 	string query;
 	try {
 		query = NormalizeSQLString(query_p);
 	} catch (ParserException &) {
 		// invalid UTF-8 - submit the input so the error surfaces
-		return true;
+		return QueryCompleteness::COMPLETE;
 	}
 	auto &grammar = GetGrammar();
 	CompletenessTokenizerBehavior behavior(query);
 	grammar.GetTokenizer().TokenizeInput(behavior);
 	if (behavior.fatal_token) {
 		// no continuation can repair the input - submit it so the error surfaces
-		return true;
+		return QueryCompleteness::COMPLETE;
 	}
 	if (behavior.unterminated_input) {
-		return false;
+		return QueryCompleteness::INSIDE_QUOTE_OR_COMMENT;
 	}
 	// the final statement must be terminated by a top-level semicolon
 	bool terminated = false;
@@ -443,14 +447,14 @@ bool Parser::IsQueryComplete(const string &query_p) {
 		default:
 			if (token.unterminated) {
 				// the input ends inside a string, quoted identifier, comment or dollar-quoted string
-				return false;
+				return QueryCompleteness::INSIDE_QUOTE_OR_COMMENT;
 			}
 			terminated = token.type == TokenType::TERMINATOR;
 			break;
 		}
 	}
 	if (!terminated) {
-		return false;
+		return QueryCompleteness::INCOMPLETE;
 	}
 	TokenIterator token_iterator(behavior);
 	while (!token_iterator.AtEnd()) {
@@ -473,7 +477,7 @@ bool Parser::IsQueryComplete(const string &query_p) {
 				auto index = MinValue<idx_t>(state.GetMaxTokenIndex(), token_iterator.Size() - 1);
 				if (token_iterator.GetToken(index).type == TokenType::END_OF_INPUT) {
 					// the parse failed at the end of the input - more input can complete the statement
-					return false;
+					return QueryCompleteness::INCOMPLETE;
 				}
 			}
 		} catch (ParserException &) {
@@ -493,9 +497,9 @@ bool Parser::IsQueryComplete(const string &query_p) {
 			// the extension rejected the segment with an error of its own
 		}
 		// rejected mid-input - submit it so the error surfaces on execution
-		return true;
+		return QueryCompleteness::COMPLETE;
 	}
-	return true;
+	return QueryCompleteness::COMPLETE;
 }
 
 vector<SimplifiedToken> Parser::Tokenize(const string &query) {
