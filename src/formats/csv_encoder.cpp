@@ -178,7 +178,7 @@ void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buff
 	for (idx_t column = 0; column < columns; column++) {
 		auto &state = scratch.states[column];
 		state.encoding = &encoding;
-		state.force = ForceQuote(encoding, column);
+		state.quoting = QuotingOf(encoding, ForceQuote(encoding, column));
 		scratch.columns[column] = BindCsvColumn(state, input.data[column], count);
 	}
 	TextRowShape shape;

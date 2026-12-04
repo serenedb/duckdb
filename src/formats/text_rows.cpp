@@ -7,9 +7,8 @@
 
 namespace duckdb {
 
-TextColumn TextRenderedColumn::Bind(Render render_p, Bounds bounds_p, idx_t fixed_bound_p, const void *state_p) {
+TextColumn TextRenderedColumn::Bind(Render render_p, idx_t fixed_bound_p, const void *state_p) {
 	render = render_p;
-	bounds = bounds_p;
 	fixed_bound = fixed_bound_p;
 	state = state_p;
 	TextColumn column;
@@ -22,26 +21,43 @@ TextColumn TextRenderedColumn::Bind(Render render_p, Bounds bounds_p, idx_t fixe
 void TextRenderedColumn::SizeRendered(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes_out) {
 	auto &rendered = *static_cast<TextRenderedColumn *>(const_cast<void *>(column.state));
 	rendered.first = begin;
-	rendered.offsets.assign(count + 1, rendered.fixed_bound);
-	if (rendered.bounds) {
-		rendered.bounds(rendered.state, begin, count, rendered.offsets.data());
-	}
-	idx_t total = 0;
-	for (idx_t i = 0; i < count; i++) {
-		const idx_t bound = rendered.offsets[i];
-		rendered.offsets[i] = total;
-		total += bound;
-	}
-	rendered.offsets[count] = total;
-	rendered.scratch.resize(total);
+	rendered.offsets.resize(count + 1);
+	rendered.scratch.resize_and_overwrite(count * rendered.fixed_bound, [](char *, size_t size) { return size; });
 	rendered.slots.resize(count);
 	for (idx_t i = 0; i < count; i++) {
+		rendered.offsets[i] = i * rendered.fixed_bound;
 		rendered.slots[i] = rendered.scratch.data() + rendered.offsets[i];
 	}
+	rendered.offsets[count] = count * rendered.fixed_bound;
 	rendered.render(rendered.state, begin, count, rendered.slots.data());
 	rendered.sizes.resize(count);
 	for (idx_t i = 0; i < count; i++) {
 		rendered.sizes[i] = NumericCast<uint32_t>(rendered.slots[i] - (rendered.scratch.data() + rendered.offsets[i]));
+	}
+	if (count > 0) {
+		memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
+	}
+}
+
+TextColumn TextRenderedColumn::BindAppend(Append append_p, const void *state_p) {
+	append = append_p;
+	state = state_p;
+	TextColumn column;
+	column.size = SizeAppended;
+	column.write = WriteRendered;
+	column.state = this;
+	return column;
+}
+
+void TextRenderedColumn::SizeAppended(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes_out) {
+	auto &rendered = *static_cast<TextRenderedColumn *>(const_cast<void *>(column.state));
+	rendered.first = begin;
+	rendered.scratch.clear();
+	rendered.offsets.resize(count + 1);
+	rendered.append(rendered.state, begin, count, rendered.scratch, rendered.offsets.data());
+	rendered.sizes.resize(count);
+	for (idx_t i = 0; i < count; i++) {
+		rendered.sizes[i] = NumericCast<uint32_t>(rendered.offsets[i + 1] - rendered.offsets[i]);
 	}
 	if (count > 0) {
 		memcpy(sizes_out, rendered.sizes.data(), count * sizeof(uint32_t));
@@ -285,6 +301,17 @@ void WriteFieldCount(char *&cursor, uint16_t fields) {
 	cursor[0] = static_cast<char>(fields >> 8);
 	cursor[1] = static_cast<char>(fields);
 	cursor += 2;
+}
+
+void WriteFieldLengths(char **cursors, idx_t rows, const uint32_t *sizes, const UnifiedVectorFormat &framed,
+                       idx_t begin) {
+	const VectorRows validity(framed);
+	for (idx_t i = 0; i < rows; i++) {
+		const uint32_t length = validity.Valid(validity.Index(begin + i)) ? __builtin_bswap32(sizes[i])
+		                                                                  : NumericLimits<uint32_t>::Maximum();
+		memcpy(cursors[i], &length, TextRows::FIELD_LENGTH_BYTES);
+		cursors[i] += TextRows::FIELD_LENGTH_BYTES;
+	}
 }
 
 } // namespace
