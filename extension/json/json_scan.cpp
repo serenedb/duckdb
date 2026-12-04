@@ -1,6 +1,8 @@
 #include "json_scan.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/query_result.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
@@ -225,30 +227,24 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 		return true;
 	}
 	if (key == "dateformat" || key == "date_format") {
-		auto format_string = StringValue::Get(value);
-		if (StringUtil::Lower(format_string) == "iso") {
-			format_string = "%Y-%m-%d";
-		}
-		options.date_format = format_string;
-
-		StrpTimeFormat format;
-		auto error = StrTimeFormat::ParseFormatSpecifier(format_string, format);
-		if (!error.empty()) {
-			throw BinderException("read_json could not parse \"dateformat\": '%s'.", error.c_str());
+		options.date_format = ParseDateFormatOption(LogicalTypeId::DATE, StringValue::Get(value));
+		if (!options.date_format.empty()) {
+			StrpTimeFormat format;
+			auto error = StrTimeFormat::ParseFormatSpecifier(options.date_format, format);
+			if (!error.empty()) {
+				throw BinderException("read_json could not parse \"dateformat\": '%s'.", error.c_str());
+			}
 		}
 		return true;
 	}
 	if (key == "timestampformat" || key == "timestamp_format") {
-		auto format_string = StringValue::Get(value);
-		if (StringUtil::Lower(format_string) == "iso") {
-			format_string = "%Y-%m-%dT%H:%M:%S.%fZ";
-		}
-		options.timestamp_format = format_string;
-
-		StrpTimeFormat format;
-		auto error = StrTimeFormat::ParseFormatSpecifier(format_string, format);
-		if (!error.empty()) {
-			throw BinderException("read_json could not parse \"timestampformat\": '%s'.", error.c_str());
+		options.timestamp_format = ParseDateFormatOption(LogicalTypeId::TIMESTAMP, StringValue::Get(value));
+		if (!options.timestamp_format.empty()) {
+			StrpTimeFormat format;
+			auto error = StrTimeFormat::ParseFormatSpecifier(options.timestamp_format, format);
+			if (!error.empty()) {
+				throw BinderException("read_json could not parse \"timestampformat\": '%s'.", error.c_str());
+			}
 		}
 		return true;
 	}
@@ -363,15 +359,7 @@ void JSONScan::FinalizeBind(JSONScanData &json_data, vector<Identifier> &names) 
 }
 
 void JSONScan::DeduplicateColumnNames(vector<Identifier> &names) {
-	identifier_map_t<idx_t> name_collision_count;
-	for (auto &col_name : names) {
-		// Taken from CSV header_detection.cpp
-		while (name_collision_count.find(col_name) != name_collision_count.end()) {
-			name_collision_count[col_name] += 1;
-			col_name = Identifier(col_name + "_" + to_string(name_collision_count[col_name]));
-		}
-		name_collision_count[col_name] = 0;
-	}
+	QueryResult::DeduplicateColumns(names, nullptr, "_");
 }
 
 } // namespace duckdb
