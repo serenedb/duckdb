@@ -43,8 +43,7 @@ shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t po
 				Initialize();
 			}
 			if (pos < cached_buffers.size()) {
-				UnpinPrevious(pos);
-				return cached_buffers[pos]->Pin(*file_handle, has_seeked);
+				return PinCached(pos);
 			}
 			if (done) {
 				return nullptr;
