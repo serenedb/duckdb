@@ -67,15 +67,20 @@ void CheckpointFunction::RegisterFunction(BuiltinFunctions &set) {
 	checkpoint.AddFunction(TableFunction({}, TemplatedCheckpointFunction<false>, CheckpointBind));
 	checkpoint.AddFunction(TableFunction(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
 	                                     TemplatedCheckpointFunction<false>, CheckpointBind));
-	checkpoint.ApplyToFunctions([](TableFunction &function) { function.stability = FunctionStability::VOLATILE; });
+	checkpoint.ApplyToFunctions([](TableFunction &function) {
+		function.stability = FunctionStability::VOLATILE;
+		function.required_capability = RoleCapability::Checkpoint;
+	});
 	set.AddFunction(checkpoint);
 
 	TableFunctionSet force_checkpoint("force_checkpoint");
 	force_checkpoint.AddFunction(TableFunction({}, TemplatedCheckpointFunction<true>, CheckpointBind));
 	force_checkpoint.AddFunction(TableFunction(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
 	                                           TemplatedCheckpointFunction<true>, CheckpointBind));
-	force_checkpoint.ApplyToFunctions(
-	    [](TableFunction &function) { function.stability = FunctionStability::VOLATILE; });
+	force_checkpoint.ApplyToFunctions([](TableFunction &function) {
+		function.stability = FunctionStability::VOLATILE;
+		function.required_capability = RoleCapability::Checkpoint;
+	});
 	set.AddFunction(force_checkpoint);
 }
 

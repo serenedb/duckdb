@@ -180,7 +180,8 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 }
 
 bool PreparedStatementData::IsCurrent(ClientContext &context) const {
-	if (properties.binding_generation != context.BindingGeneration()) {
+	if (properties.binding_generation != context.BindingGeneration() ||
+	    context.security.current_role_id != current_role_id || context.security.Version() != security_version) {
 		return false;
 	}
 	// Check the catalog versions to ensure all catalog entries we rely on are current

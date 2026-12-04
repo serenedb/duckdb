@@ -9,7 +9,7 @@ namespace duckdb {
 
 void DuckDBLogTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	auto function = SimpleTableFunction::Create(
-	    "duckdb_log_types",
+	    set.SystemObjectName("log_types").GetIdentifierName(),
 	    {{"name", LogicalType::VARCHAR},
 	     {"level", LogicalType::VARCHAR},
 	     {"is_structured", LogicalType::BOOLEAN},
@@ -22,6 +22,7 @@ void DuckDBLogTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	    });
 	// another connection can register a log type between two scans
 	function.stability = FunctionStability::VOLATILE;
+	function.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(function));
 }
 

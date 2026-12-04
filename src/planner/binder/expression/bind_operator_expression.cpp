@@ -20,7 +20,7 @@ namespace duckdb {
 LogicalType ExpressionBinder::ResolveNotType(OperatorExpression &op, vector<unique_ptr<Expression>> &children) {
 	// NOT expression, cast child to BOOLEAN
 	D_ASSERT(children.size() == 1);
-	children[0] = BoundCastExpression::AddCastToType(context, std::move(children[0]), LogicalType::BOOLEAN);
+	children[0] = BoundCastExpression::AddCastToType(binder, std::move(children[0]), LogicalType::BOOLEAN);
 	return LogicalType(LogicalTypeId::BOOLEAN);
 }
 
@@ -56,7 +56,7 @@ LogicalType ExpressionBinder::ResolveCoalesceType(OperatorExpression &op, vector
 
 	// cast all children to the same type
 	for (auto &child : children) {
-		child = BoundCastExpression::AddCastToType(context, std::move(child), max_type);
+		child = BoundCastExpression::AddCastToType(binder, std::move(child), max_type);
 		if (is_in_operator) {
 			// If it's IN/NOT_IN operator, push collation functions.
 			ExpressionBinder::PushCollation(context, child, max_type, CollationType::EQUALITY_COLLATIONS);
@@ -106,17 +106,18 @@ BindResult ExpressionBinder::BindGroupingFunction(OperatorExpression &op, idx_t 
 //! step. Unlike BindFunction it accepts only a scalar function: a macro shadowing the operator's
 //! backing name (say, a user macro called struct_extract) cannot be handed already-bound children, so
 //! it is reported rather than invoked.
-BindResult ExpressionBinder::BindOperatorAsFunction(OperatorExpression &op, const QualifiedName &function_name,
-                                                    vector<unique_ptr<Expression>> children) {
+BindResult ExpressionBinder::BindOperatorAsFunction(OperatorExpression &op, const Identifier &function_name,
+                                                    vector<unique_ptr<Expression>> children, bool is_builtin) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
-	FunctionExpression lookup(function_name, vector<unique_ptr<ParsedExpression>>());
-	lookup.SetQueryLocation(op.GetQueryLocation());
-	auto &func = BindFunction(lookup);
+	EntryLookupInfo lookup(CatalogType::SCALAR_FUNCTION_ENTRY, QualifiedName(function_name),
+	                       QueryErrorContext(op.GetQueryLocation()));
+	auto &func = is_builtin ? *binder.GetBuiltinEntry(lookup, OnEntryNotFound::THROW_EXCEPTION)
+	                        : *GetCatalogEntry(AclMode::NoRights, lookup, OnEntryNotFound::THROW_EXCEPTION);
 	if (func.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
-		throw BinderException(op, "%s is not a scalar function", function_name.Name().GetIdentifierName());
+		throw BinderException(op, "%s is not a scalar function", function_name.GetIdentifierName());
 	}
 
 	ErrorData error;
@@ -226,9 +227,7 @@ BindResult ExpressionBinder::BindExpression(OperatorExpression &op, idx_t depth)
 			auto &i_exp = *children[1];
 			const auto &key_type = i_exp.GetReturnType();
 			if (key_type.id() == LogicalTypeId::VARCHAR && !key_type.IsJSONType()) {
-				QualifiedName subscript(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
-				                        Identifier("__internal_json_subscript"));
-				return BindOperatorAsFunction(op, subscript, std::move(children));
+				return BindOperatorAsFunction(op, Identifier("__internal_json_subscript"), std::move(children), true);
 			}
 			function_name = "json_extract";
 			// Make sure we only extract array elements, not fields, by adding the $[] syntax

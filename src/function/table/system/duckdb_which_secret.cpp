@@ -74,6 +74,7 @@ void DuckDBWhichSecretFun::RegisterFunction(BuiltinFunctions &set) {
 	                               DuckDBWhichSecretFunction, DuckDBWhichSecretBind, DuckDBWhichSecretInit);
 	// resolves against the live secret registry
 	which_secret_fun.stability = FunctionStability::VOLATILE;
+	which_secret_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(which_secret_fun));
 }
 

@@ -1,6 +1,7 @@
 #include "duckdb/function/table/system_catalog_scanner.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
 #include "duckdb/catalog/schema_scan_filters.hpp"
 #include "duckdb/common/exception.hpp"
@@ -169,8 +170,9 @@ vector<reference<SchemaCatalogEntry>>
 GetSchemasWithFilters(ClientContext &context, const SystemCatalogScannerData &data, const ScanFilters &filters,
                       SystemCatalogScannerStats &stats,
                       const std::function<bool(AttachedDatabase &)> &needs_database = nullptr) {
+	CatalogEntryRetriever retriever(NoCheck, context);
 	if (!filters.HasSchemaLevelFilters()) {
-		return Catalog::GetAllSchemas(context, data.include_hidden, needs_database);
+		return Catalog::GetAllSchemas(retriever, data.include_hidden, needs_database);
 	}
 
 	auto passes_filters = [&](AttachedDatabase &database) {
@@ -184,7 +186,7 @@ GetSchemasWithFilters(ClientContext &context, const SystemCatalogScannerData &da
 		stats.catalogs_scanned++;
 		return true;
 	};
-	auto result = Catalog::GetAllSchemas(context, data.include_hidden, passes_filters, filters.schema);
+	auto result = Catalog::GetAllSchemas(retriever, data.include_hidden, passes_filters, filters.schema);
 	stats.schemas_total += result.size();
 	// the catalog may return schemas the filters reject
 	std::erase_if(result, [&](const reference<SchemaCatalogEntry> &schema) {
@@ -217,7 +219,7 @@ SystemCatalogScanner::GetSchemas(ClientContext &context, TableFunctionInitInput 
                                  SystemCatalogScannerStats &stats,
                                  const std::function<bool(AttachedDatabase &)> &needs_database) {
 	if (!input.bind_data) {
-		return Catalog::GetAllSchemas(context, false, needs_database);
+		return Catalog::GetAllSchemas(CatalogEntryRetriever(NoCheck, context), false, needs_database);
 	}
 	auto &data = input.bind_data->Cast<SystemCatalogScannerData>();
 	return GetSchemasWithFilters(context, data, CollectFilters(input, data), stats, needs_database);
@@ -236,7 +238,7 @@ vector<reference<CatalogEntry>> SystemCatalogScanner::GetSchemaEntries(ClientCon
                                                                        SystemCatalogScannerStats &stats) {
 	vector<reference<CatalogEntry>> result;
 	Catalog::ScanListedEntries(
-	    context, schema, type,
+	    CatalogEntryRetriever(NoCheck, context), schema, type,
 	    [&](CatalogEntry &entry) {
 		    stats.entries_total++;
 		    // the schema may return entries the filters reject

@@ -1,10 +1,14 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/statement/vacuum_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_vacuum.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/permissions.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 
 namespace duckdb {
 
@@ -16,7 +20,7 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 
 	D_ASSERT(vacuum.column_id_map.empty());
 
-	auto bound_table = Bind(*info.ref);
+	auto bound_table = BindTarget(*info.ref, TableRefUse::UTILITY_TARGET);
 	if (bound_table.plan->type != LogicalOperatorType::LOGICAL_GET) {
 		throw BinderException("Can only vacuum or analyze base tables");
 	}
@@ -27,7 +31,21 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 		throw BinderException("Can only vacuum or analyze base tables");
 	}
 	auto &table = *table_ptr;
-	vacuum.SetTable(table);
+	auto &base_ref = info.ref->Cast<BaseTableRef>();
+	if (!Check<AclMode::Maintain>(context, CheckAs(), table)) {
+		context.WarnUser(StringUtil::Format("permission denied to %s \"%s\", skipping it",
+		                                    info.options.vacuum ? "vacuum" : "analyze",
+		                                    base_ref.Table().GetIdentifierName()));
+		info.has_table = false;
+		info.columns.clear();
+		return;
+	}
+
+	// Bind columns against the name the table ref was bound under, not the
+	// catalog entry's name: for facade tables the resolved entry is the hidden
+	// store table (a different, qualified name), so table.name would not match
+	// the binding alias.
+	auto &binding_name = info.ref->alias.empty() ? base_ref.Table() : info.ref->alias;
 
 	vector<unique_ptr<Expression>> select_list;
 	auto &columns = info.columns;
@@ -58,7 +76,7 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 			    col.GetName());
 		}
 		non_generated_column_names.emplace_back(col_name);
-		ColumnRefExpression colref(col_name, table.name);
+		ColumnRefExpression colref(col_name, binding_name);
 		auto result = bind_context.BindColumn(colref, 0);
 		if (result.HasError()) {
 			result.error.Throw();
@@ -66,6 +84,10 @@ void Binder::BindVacuumTable(LogicalVacuum &vacuum, unique_ptr<LogicalOperator> 
 		select_list.push_back(std::move(result.expression));
 	}
 	info.columns = non_generated_column_names;
+	if (!table.IsDuckTable()) {
+		return;
+	}
+	vacuum.SetTable(table);
 
 	auto &column_ids = get.GetColumnIds();
 	D_ASSERT(select_list.size() == column_ids.size());

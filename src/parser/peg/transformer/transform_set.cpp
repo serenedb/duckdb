@@ -7,6 +7,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/time.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -145,18 +146,14 @@ PEGTransformerFactory::TransformSetAssignment(PEGTransformer &transformer,
 	return variable_list;
 }
 
-Identifier PEGTransformerFactory::TransformSettingPath(PEGTransformer &transformer, ParseResult &parse_result) {
-	auto &list_pr = parse_result.Cast<ListParseResult>();
-	string name = list_pr.Child<IdentifierParseResult>(0).identifier.GetIdentifierName();
-	auto &parts = list_pr.Child<OptionalParseResult>(1);
-	if (parts.HasResult()) {
-		for (auto &part : parts.GetResult().Cast<RepeatParseResult>().GetChildren()) {
-			name += ".";
-			name +=
-			    transformer.Transform<Identifier>(part.get().Cast<ListParseResult>().GetChild(1)).GetIdentifierName();
-		}
+Identifier PEGTransformerFactory::TransformSettingPath(PEGTransformer &transformer, const Identifier &setting_name,
+                                                       const optional<vector<Identifier>> &dot_identifier) {
+	if (!dot_identifier) {
+		return setting_name;
 	}
-	return Identifier(std::move(name));
+	vector<Identifier> path {setting_name};
+	path.insert(path.end(), dot_identifier->begin(), dot_identifier->end());
+	return Settings::PathName(path);
 }
 
 // SetSetting <- SettingScope? SettingName
@@ -224,6 +221,16 @@ unique_ptr<SetStatement> PEGTransformerFactory::TransformSetTimeZone(PEGTransfor
 		return make_uniq<ResetVariableStatement>("timezone", scope);
 	}
 	return make_uniq<SetVariableStatement>("timezone", std::move(zone_value), scope);
+}
+
+unique_ptr<SetStatement> PEGTransformerFactory::TransformSetRole(PEGTransformer &transformer,
+                                                                 const optional<SetScope> &role_scope,
+                                                                 unique_ptr<ParsedExpression> role_spec) {
+	const auto scope = GetSettingScope(role_scope);
+	if (role_spec->GetExpressionClass() == ExpressionClass::DEFAULT) {
+		return make_uniq<ResetVariableStatement>("role", scope);
+	}
+	return make_uniq<SetVariableStatement>("role", std::move(role_spec), scope);
 }
 
 // SetSessionAuthorization <- 'SESSION' 'AUTHORIZATION' RoleSpec

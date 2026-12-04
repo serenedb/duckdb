@@ -72,6 +72,7 @@ unique_ptr<FunctionData> MultiFileBindData::Copy() const {
 	result->names = names;
 	result->virtual_columns = virtual_columns;
 	result->table_columns = table_columns;
+	result->bound_as = bound_as;
 	return std::move(result);
 }
 
@@ -945,8 +946,7 @@ static string GetExtendedMultiFileError(const MultiFileBindData &bind_data, cons
 		    "In file \"%s\" the column %s has type %s, but we are trying to read it as type %s."
 		    "\nThis can happen when reading multiple %s files. The schema information is taken from "
 		    "the first %s file by default. Possible solutions:\n"
-		    "* Enable the union_by_name=True option to combine the schema of all %s files "
-		    "(https://duckdb.org/docs/current/data/multiple_files/combining_schemas)\n"
+		    "* Enable the union_by_name=True option to combine the schema of all %s files\n"
 		    "* Use a COPY statement to automatically derive types from an existing table.",
 		    reader.GetFileName(), local_col.name, source_type, target_type, reader_type, reader_type, reader_type);
 	}

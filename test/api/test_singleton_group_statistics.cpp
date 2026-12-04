@@ -207,7 +207,7 @@ TEST_CASE("Ordered singleton aggregate domain proof survives rebinding",
 		REQUIRE(aggregate->CanForwardSingletonInputDomain() == entry.second);
 		CHECK_FALSE(aggregate->Function().HasSingleValueIdentity());
 		for (const auto &compatibility :
-		     {StorageCompatibility::Latest(), StorageCompatibility::FromIndex(StorageVersion::V2_0_0)}) {
+		     {StorageCompatibility::SereneDBLatest(), StorageCompatibility::FromIndex(StorageVersion::V2_0_0)}) {
 			CAPTURE(compatibility.duckdb_version);
 			MemoryStream stream;
 			SerializationOptions options;
@@ -253,7 +253,7 @@ TEST_CASE("Rebound recursive payload aggregates use the reader's singleton ident
 	planner.CreatePlan(std::move(parser.statements[0]));
 	MemoryStream stream;
 	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
+	options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 	BinarySerializer::Serialize(*planner.plan, stream, options);
 	stream.Rewind();
 	bound_parameter_map_t parameters;

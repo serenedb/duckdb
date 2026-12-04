@@ -405,7 +405,7 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 		} else if (fl.l_type == F_UNLCK || fl.l_pid <= 0) {
 			extended_error = "Conflicting lock is held by another open of this file";
 		} else if (fl.l_pid == ProcessUtil::CurrentProcessId()) {
-			extended_error = "Lock is already held in current process, likely another DuckDB instance";
+			extended_error = "Lock is already held in current process, likely another SereneDB instance";
 		} else {
 			auto process = ProcessUtil::GetProcessDescription(fl.l_pid);
 			if (!process.empty()) {
@@ -426,7 +426,6 @@ static void TryAcquireFileLock(BaseFileSystem &fs, int fd, const string &path, F
 		}
 	}
 	CloseFileAndAppendError(fd, extended_error);
-	extended_error += ". See also https://duckdb.org/docs/current/connect/concurrency";
 	throw IOException({{"errno", std::to_string(retained_errno)}}, "Could not set lock on file \"%s\": %s", path,
 	                  extended_error);
 }

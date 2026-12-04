@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
@@ -79,8 +80,9 @@ unique_ptr<GlobalTableFunctionState> DuckDBTriggersInit(ClientContext &context, 
 		auto &catalog = database.GetCatalog();
 		return catalog.IsDuckCatalog() || catalog.Compatibility() == SqlCompatibility::POSTGRES;
 	};
+	CatalogEntryRetriever retriever(NoCheck, context);
 	for (auto &schema : SystemCatalogScanner::GetSchemas(context, input, result->stats, holds_triggers)) {
-		Catalog::ScanListedEntries(context, schema, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+		Catalog::ScanListedEntries(retriever, schema, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
 			if (entry.type != CatalogType::TABLE_ENTRY) {
 				return;
 			}
@@ -154,9 +156,11 @@ static void DuckDBTriggersGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBTriggersFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction triggers("duckdb_triggers", {}, DuckDBTriggersFunction, DuckDBTriggersBind, DuckDBTriggersInit);
+	TableFunction triggers(set.SystemObjectName("triggers"), {}, DuckDBTriggersFunction, DuckDBTriggersBind,
+	                       DuckDBTriggersInit);
 	SystemCatalogScanner::RegisterPushdown(triggers);
 	triggers.get_metrics = DuckDBTriggersGetMetrics;
+	triggers.required_capability = RoleCapability::Superuser;
 	set.AddFunction(triggers);
 }
 

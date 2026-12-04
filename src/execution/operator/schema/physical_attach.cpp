@@ -3,9 +3,9 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/execution/operator/helper/launch_external_resource.hpp"
-#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -42,11 +42,11 @@ static void WarnIfDuckLakeMetadata(ClientContext &context, AttachedDatabase &att
 	if (!has_metadata_table) {
 		return;
 	}
-	DUCKDB_LOG_WARNING(context,
-	                   "\"%s\" is a DuckLake metadata catalog, attached as a DuckDB database: only the DuckLake "
-	                   "metadata tables are visible. Use \"ATTACH 'ducklake:%s'\" to attach the DuckLake, or "
-	                   "\"(TYPE duckdb)\" to attach the metadata catalog without this warning.",
-	                   path, path);
+	context.WarnUser(StringUtil::Format(
+	    "\"%s\" is a DuckLake metadata catalog, attached as a DuckDB database: only the DuckLake metadata tables are "
+	    "visible. Use \"ATTACH 'ducklake:%s'\" to attach the DuckLake, or \"(TYPE duckdb)\" to attach the metadata "
+	    "catalog without this warning.",
+	    path, path));
 }
 
 //===--------------------------------------------------------------------===//

@@ -586,8 +586,8 @@ void HTTPParams::Initialize(Context &context) {
 		http_proxy = host;
 		http_proxy_port = port;
 	}
-	http_proxy_username = Settings::Get<HTTPProxyUsernameSetting>(*db);
-	http_proxy_password = Settings::Get<HTTPProxyPasswordSetting>(*db);
+	context.TryGetCurrentSetting(HTTPProxyUsernameSetting::Name, http_proxy_username);
+	context.TryGetCurrentSetting(HTTPProxyPasswordSetting::Name, http_proxy_password);
 
 	if (context.IsClient()) {
 		logger = context.GetLoggerPtr();

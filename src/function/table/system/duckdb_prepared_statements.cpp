@@ -109,7 +109,7 @@ void DuckDBPreparedStatementsFunction(ClientContext &context, TableFunctionInput
 }
 
 void DuckDBPreparedStatementsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction prepared_fun("duckdb_prepared_statements", {}, DuckDBPreparedStatementsFunction,
+	TableFunction prepared_fun(set.SystemObjectName("prepared_statements"), {}, DuckDBPreparedStatementsFunction,
 	                           DuckDBPreparedStatementsBind, DuckDBPreparedStatementsInit);
 	// reads the live prepared statement registry
 	prepared_fun.stability = FunctionStability::VOLATILE;

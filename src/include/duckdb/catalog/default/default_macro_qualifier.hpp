@@ -12,6 +12,7 @@
 #include "duckdb/common/identifier.hpp"
 
 namespace duckdb {
+class Catalog;
 class MacroFunction;
 
 //! Qualifies the function references inside a built-in macro body with the system catalog when
@@ -24,7 +25,7 @@ public:
 	//! default parameter values, and rewrite slice syntax into an array_slice call. References
 	//! resolve to the macro's own schema when that schema defines a default macro of that name,
 	//! otherwise to the default schema of the system catalog. Element extraction is left as is.
-	static void Qualify(MacroFunction &macro, const Identifier &macro_schema);
+	static void Qualify(MacroFunction &macro, Catalog &system_catalog, const Identifier &macro_schema);
 };
 
 } // namespace duckdb

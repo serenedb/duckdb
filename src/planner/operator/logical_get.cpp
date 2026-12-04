@@ -6,6 +6,7 @@
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/statement_identity.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -66,6 +67,19 @@ optional_ptr<TableCatalogEntry> LogicalGet::GetTable() const {
 		return nullptr;
 	}
 	return function.get_table_entry(bind_data.get());
+}
+
+static shared_ptr<const StatementIdentity> BoundAs(const LogicalGet &get) {
+	return get.bind_data ? get.bind_data->BoundAs() : nullptr;
+}
+
+bool LogicalGet::BoundAlike(const LogicalGet &other) const {
+	if (bound_role != other.bound_role) {
+		return false;
+	}
+	const auto identity = BoundAs(*this);
+	const auto other_identity = BoundAs(other);
+	return identity && other_identity ? *identity == *other_identity : identity == other_identity;
 }
 
 template <class MAP>
@@ -381,6 +395,8 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	                                    OrdinalityType::WITHOUT_ORDINALITY);
 	serializer.WritePropertyWithDefault(218, "has_pushed_projection", has_pushed_projection, false);
 	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
+	serializer.WritePropertyWithDefault<optional_idx>(220, "bound_role", bound_role);
+	serializer.WritePropertyWithDefault(221, "bound_as", BoundAs(*this));
 }
 
 unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) {
@@ -415,6 +431,8 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	result->has_pushed_projection =
 	    deserializer.ReadPropertyWithExplicitDefault<bool>(218, "has_pushed_projection", false);
 	result->at_clause = deserializer.ReadPropertyWithDefault<unique_ptr<BoundAtClause>>(219, "at_clause");
+	deserializer.ReadPropertyWithDefault<optional_idx>(220, "bound_role", result->bound_role);
+	auto bound_as = deserializer.ReadPropertyWithDefault<shared_ptr<StatementIdentity>>(221, "bound_as");
 	auto &context = deserializer.Get<ClientContext &>();
 	virtual_column_map_t virtual_columns;
 	if (!has_serialize) {
@@ -422,6 +440,7 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		TableFunctionBindInput input(result->parameters, result->named_parameters, result->input_table_types,
 		                             result->input_table_names, function.function_info.get(), nullptr, result->function,
 		                             empty_ref, nullptr);
+		input.bound_role = result->bound_role;
 
 		vector<LogicalType> bind_return_types;
 		vector<Identifier> bind_names;
@@ -460,6 +479,9 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		virtual_columns = function.get_virtual_columns(context, bind_data.get());
 	}
 	result->virtual_columns = std::move(virtual_columns);
+	if (bound_as) {
+		bind_data->SetBoundAs(std::move(bound_as));
+	}
 	result->bind_data = std::move(bind_data);
 	if (row_group_order_options) {
 		result->SetScanOrder(context, std::move(row_group_order_options));

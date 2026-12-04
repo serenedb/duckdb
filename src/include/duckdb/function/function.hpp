@@ -15,6 +15,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/external_dependencies.hpp"
 #include "duckdb/common/enums/function_errors.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -28,6 +29,8 @@ class ClientContext;
 class Expression;
 class ExpressionExecutor;
 class Transaction;
+struct RoleAccess;
+struct StatementIdentity;
 
 class AggregateFunction;
 class AggregateFunctionSet;
@@ -99,6 +102,8 @@ public:
 	DUCKDB_API virtual bool ReadsParametersAtExecution() const;
 	DUCKDB_API virtual bool RegistersDataVersions() const;
 	DUCKDB_API virtual bool IsPointRead() const;
+	DUCKDB_API virtual shared_ptr<const StatementIdentity> BoundAs() const;
+	DUCKDB_API virtual void SetBoundAs(shared_ptr<const StatementIdentity> identity);
 
 	template <class TARGET>
 	TARGET &Cast() {
@@ -555,6 +560,8 @@ protected:
 	FunctionSignature signature;
 
 public:
+	RoleCapability required_capability = RoleCapability::None;
+
 	//! How the function reads in errors, e.g. as a candidate of a call
 	DUCKDB_API virtual string ToString() const;
 	//! What kind of function this is
@@ -783,6 +790,7 @@ public:
 		return binder != nullptr;
 	}
 	DUCKDB_API Binder &GetBinder();
+	DUCKDB_API const RoleAccess &Role() const;
 	//! A binder for the functions the bind nests: it binds as this function is bound, within its query or within its
 	//! fixed decimal width
 	DUCKDB_API FunctionBinder NestedFunctionBinder();

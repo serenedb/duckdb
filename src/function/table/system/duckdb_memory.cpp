@@ -66,7 +66,8 @@ void DuckDBMemoryFunction(ClientContext &context, TableFunctionInput &data_p, Da
 }
 
 void DuckDBMemoryFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction memory_fun("duckdb_memory", {}, DuckDBMemoryFunction, DuckDBMemoryBind, DuckDBMemoryInit);
+	TableFunction memory_fun(set.SystemObjectName("memory"), {}, DuckDBMemoryFunction, DuckDBMemoryBind,
+	                         DuckDBMemoryInit);
 	// reads live buffer manager usage
 	memory_fun.stability = FunctionStability::VOLATILE;
 	set.AddFunction(std::move(memory_fun));

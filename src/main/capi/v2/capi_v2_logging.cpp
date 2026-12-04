@@ -27,11 +27,11 @@ static LogLevel ConvertLogLevel(DUCKDB_V2_LOG_LEVEL level) {
 
 static void WriteLog(Logger &logger, DUCKDB_V2_LOG_LEVEL level, std::string_view log_type, std::string_view message) {
 	const auto log_level = ConvertLogLevel(level);
-	// ShouldLog/WriteLog take a C string, so the borrowed view has to be materialized.
-	const string type(log_type);
-	const auto *type_name = type.empty() ? DefaultLogType::NAME : type.c_str();
-	if (logger.ShouldLog(type_name, log_level)) {
-		logger.WriteLog(type_name, log_level, string(message));
+	if (log_type.empty()) {
+		log_type = DefaultLogType::NAME;
+	}
+	if (logger.ShouldLog(log_type, log_level)) {
+		logger.WriteLog(log_type, log_level, message);
 	}
 }
 

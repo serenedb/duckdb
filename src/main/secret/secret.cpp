@@ -234,7 +234,10 @@ KeyValueSecretReader::KeyValueSecretReader(Context &context_p, optional_ptr<File
 		}
 		auto transaction =
 		    context ? context->GetSystemCatalogTransaction() : CatalogTransaction::GetLatestCommittedTransaction(*db);
-		secret_entry = db->GetSecretManager().GetSecretByName(transaction, secret_name);
+		auto client = Context::TryGetClientContext(context);
+		if (!client || client->FileSecretsVisible()) {
+			secret_entry = db->GetSecretManager().GetSecretByName(transaction, secret_name);
+		}
 		if (!secret_entry) {
 			throw InvalidConfigurationException("Secret '%s' named by '%s' not found", secret_name, path);
 		}
@@ -274,10 +277,7 @@ SettingLookupResult KeyValueSecretReader::TryGetSecretKeyOrSetting(const Identif
 		return SettingLookupResult(SettingScope::SECRET);
 	}
 	if (context) {
-		auto res = context->TryGetCurrentSetting(setting_name, result);
-		if (res) {
-			return res;
-		}
+		return context->TryGetCurrentSetting(setting_name, result);
 	}
 	if (db) {
 		db->TryGetCurrentSetting(setting_name, result);

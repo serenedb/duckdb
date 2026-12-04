@@ -163,11 +163,12 @@ static void DuckDBSequencesGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBSequencesFun::RegisterFunction(BuiltinFunctions &set) {
-	auto function =
-	    TableFunction("duckdb_sequences", {}, DuckDBSequencesFunction, DuckDBSequencesBind, DuckDBSequencesInit);
+	auto function = TableFunction(set.SystemObjectName("sequences"), {}, DuckDBSequencesFunction, DuckDBSequencesBind,
+	                              DuckDBSequencesInit);
 	SystemCatalogScanner::RegisterPushdown(function);
 	function.get_metrics = DuckDBSequencesGetMetrics;
 	function.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	function.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(function));
 }
 

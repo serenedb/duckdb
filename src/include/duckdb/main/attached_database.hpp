@@ -82,6 +82,7 @@ struct AttachOptions {
 	RecoveryMode recovery_mode = RecoveryMode::DEFAULT;
 	//! The file format type. The default type is a duckdb database file, but other file formats are possible.
 	string db_type;
+	std::function<InternalCatalog(AttachedDatabase &)> create_catalog;
 	//! The verbatim path before extension-prefix stripping. Unset if not from an ATTACH statement.
 	optional<string> original_path;
 	//! Set of remaining (key, value) options
@@ -99,6 +100,8 @@ struct AttachOptions {
 	unique_ptr<StoredDatabasePath> stored_database_path;
 	shared_ptr<AttachedDatabase> reused_database;
 	bool borrow_open_database = false;
+	optional_idx owner;
+	optional_idx foreign_server;
 	//! Per-database override of vacuum_rebuild_indexes. If not set, the global setting value is used.
 	optional_idx vacuum_rebuild_indexes_threshold;
 	//! Deleter binding (from ATTACH/CONNECT TO EXTERNAL RESOURCE): on detach, `<deleter_function>(<deleter_payload>)`
@@ -123,6 +126,7 @@ public:
 	explicit AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType type = AttachedDatabaseType::SYSTEM_DATABASE);
 	//! Create an attached database instance with the specified name and storage.
 	AttachedDatabase(DatabaseInstance &db, Catalog &catalog, Identifier name, string file_path, AttachOptions &options);
+	AttachedDatabase(DatabaseInstance &db, Catalog &catalog, Identifier name, AttachOptions &options);
 	//! Create an attached database instance with the specified storage extension.
 	AttachedDatabase(DatabaseInstance &db, Catalog &catalog, StorageExtension &ext, ClientContext &context,
 	                 Identifier name, AttachInfo &info, AttachOptions &options);
@@ -196,6 +200,15 @@ public:
 	AttachVisibility GetVisibility() const {
 		return visibility;
 	}
+	optional_idx Owner() const {
+		return owner;
+	}
+	optional_idx ForeignServer() const {
+		return foreign_server;
+	}
+	void SetForeignServer(optional_idx server) {
+		foreign_server = server;
+	}
 	//! True for attachments created implicitly by `CONNECT '<uri>'`; DISCONNECT detaches them.
 	bool IsEphemeral() const {
 		return ephemeral;
@@ -248,6 +261,8 @@ private:
 	optional_ptr<StorageExtension> storage_extension;
 	RecoveryMode recovery_mode = RecoveryMode::DEFAULT;
 	AttachVisibility visibility = AttachVisibility::SHOWN;
+	optional_idx owner;
+	optional_idx foreign_server;
 	bool ephemeral = false;
 	bool is_initial_database = false;
 	bool is_closed = false;

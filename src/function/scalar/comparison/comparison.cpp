@@ -95,9 +95,12 @@ static unique_ptr<FunctionData> ComparisonBind(BindScalarFunctionInput &input) {
 		throw BinderException("Cannot compare values of type %s and type %s - an explicit cast is required",
 		                      left_type.ToString(), right_type.ToString());
 	}
+	const bool try_cast = input_type.id() == LogicalTypeId::ENUM;
 	for (auto &argument : arguments) {
-		argument = BoundCastExpression::AddCastToType(context, std::move(argument), input_type,
-		                                              input_type.id() == LogicalTypeId::ENUM);
+		argument =
+		    input.HasBinder()
+		        ? BoundCastExpression::AddCastToType(input.GetBinder(), std::move(argument), input_type, try_cast)
+		        : BoundCastExpression::AddCastToType(context, std::move(argument), input_type, try_cast);
 		ExpressionBinder::PushCollation(context, argument, input_type, ExpressionBinder::ComparisonCollationType(TYPE));
 	}
 	return nullptr;

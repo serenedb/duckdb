@@ -54,11 +54,18 @@ public:
 	}
 	//! Initializes the system catalog of the attached SYSTEM_DATABASE.
 	void InitializeSystemCatalog();
+	bool CaseSensitiveNames() const {
+		return case_sensitive_names;
+	}
+	bool SameName(const Identifier &left, const Identifier &right) const {
+		return IdentifierEquality(case_sensitive_names)(left, right);
+	}
 	//! Finalize starting up the system
 	void FinalizeStartup();
 	//! Get an attached database by its name
 	optional_ptr<AttachedDatabase> GetDatabase(ClientContext &context, const Identifier &name);
 	shared_ptr<AttachedDatabase> GetDatabase(const Identifier &name);
+	bool IsReservedName(const Identifier &name) const;
 	//! Attach a new database
 	shared_ptr<AttachedDatabase> AttachDatabase(ClientContext &context, AttachInfo &info, AttachOptions &options);
 
@@ -166,6 +173,7 @@ private:
 	DatabaseInstance &db;
 	//! The system database is a special database that holds system entries (e.g. functions)
 	shared_ptr<AttachedDatabase> system;
+	bool case_sensitive_names;
 	//! Lock for databases
 	mutex databases_lock;
 	//! The set of attached databases

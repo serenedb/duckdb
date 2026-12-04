@@ -52,6 +52,7 @@
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/connect_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
+#include "duckdb/parser/parsed_data/job_schedule_info.hpp"
 #include "duckdb/parser/parsed_data/transaction_info.hpp"
 #include "duckdb/parser/parsed_data/vacuum_info.hpp"
 #include "duckdb/parser/statement/copy_database_statement.hpp"
@@ -797,6 +798,10 @@ public:
 	                                  const char *statement_name);
 	static void AddToMultiStatement(const unique_ptr<MultiStatement> &multi_statement,
 	                                unique_ptr<AlterInfo> alter_info);
+	static unique_ptr<DropStatement> MakeDropStatement(unique_ptr<DropInfo> info, vector<QualifiedName> names);
+	static bool TransformFunctionArgumentTypes(PEGTransformer &transformer, OptionalParseResult &signature,
+	                                           vector<LogicalType> &types);
+	static void TransformRoutineKind(ParseResult &kind, bool &include_functions, bool &include_procedures);
 	static void AddUpdateToMultiStatement(const unique_ptr<MultiStatement> &multi_statement, const string &column_name,
 	                                      const AlterEntryData &table_data,
 	                                      const unique_ptr<ParsedExpression> &original_expression);
@@ -806,6 +811,9 @@ public:
 	                                                               unique_ptr<ParsedExpression> expression,
 	                                                               unique_ptr<SQLStatement> before_update);
 	static bool TransformSerialType(LogicalType &type);
+	static RoleSpec TransformOwnerRoleSpec(PEGTransformer &transformer, ParseResult &owner_role_spec);
+	static void CollectConfigClause(PEGTransformer &transformer, ParseResult &config, vector<string> &set_config,
+	                                vector<string> &reset_config, bool &reset_all_config);
 
 	static void InitializePivotStatementTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue> FinalizePivotStatementTrampoline(PEGTransformer &transformer,

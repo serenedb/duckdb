@@ -236,6 +236,15 @@ public:
 	}
 };
 
+class ErrorResultCollector : public OwnResultCollector {
+public:
+	using OwnResultCollector::OwnResultCollector;
+
+	unique_ptr<QueryResult> GetResult(GlobalSinkState &) const override {
+		return make_uniq<QueryResult>(ErrorData(ExceptionType::INVALID_INPUT, "the client is gone"));
+	}
+};
+
 } // namespace
 
 #ifndef DUCKDB_NO_THREADS
@@ -1037,6 +1046,55 @@ TEST_CASE("A collector that builds its own result completes a group inside the s
 	REQUIRE(!handle->IsOpen());
 	REQUIRE(CHECK_COLUMN(handle, 0, {"ams", "rtm"}));
 	REQUIRE(PivotEnumCount(con) == 1);
+}
+
+TEST_CASE("A caller that drives a group gets the result that its collector builds", "[api][expanding_statements]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateSales(con);
+
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [](ClientContext &, PreparedStatementData &data) -> unique_ptr<PhysicalOperator> {
+		return make_uniq<OwnResultCollector>(*data.physical_plan, data);
+	};
+	QueryParameters parameters;
+	parameters.caller_drives = true;
+	auto handle = con.Submit(SALES_PIVOT, parameters);
+	REQUIRE_NO_FAIL(*handle);
+	SECTION("as an object of its own") {
+		REQUIRE(StepToEnd(*handle) == QueryResultState::FINISHED);
+		auto result = handle->TakeCollectorResult();
+		REQUIRE(result);
+		REQUIRE(CHECK_COLUMN(result, 0, {"ams", "rtm"}));
+	}
+	SECTION("through the handle") {
+		handle->Complete();
+		REQUIRE(CHECK_COLUMN(handle, 0, {"ams", "rtm"}));
+	}
+	config.get_result_collector = nullptr;
+	REQUIRE(PivotEnumCount(con) == 1);
+}
+
+TEST_CASE("A statement is rolled back when its collector builds an error", "[api][expanding_statements]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateNumbers(con, 10);
+
+	auto &config = ClientConfig::GetConfig(*con.context);
+	for (const bool caller_drives : {false, true}) {
+		INFO(caller_drives);
+		config.get_result_collector = [](ClientContext &, PreparedStatementData &data) -> unique_ptr<PhysicalOperator> {
+			return make_uniq<ErrorResultCollector>(*data.physical_plan, data);
+		};
+		QueryParameters parameters;
+		parameters.caller_drives = caller_drives;
+		auto handle = con.Submit("INSERT INTO t VALUES (100)", parameters);
+		handle->Complete();
+		config.get_result_collector = nullptr;
+		REQUIRE(handle->HasError());
+		REQUIRE(StringUtil::Contains(handle->GetError(), "the client is gone"));
+		REQUIRE(Count(con, "SELECT count(*) FROM t") == 10);
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -1855,6 +1913,35 @@ TEST_CASE("Preparing a PRAGMA prepares the statement it reparses into", "[api][e
 	REQUIRE(prepared->GetNames()[0].GetIdentifierName() == "name");
 	auto result = prepared->Execute();
 	REQUIRE(CHECK_COLUMN(result, 0, {"sales"}));
+}
+
+TEST_CASE("A prepared statement expands by the catalog of each execution", "[api][expanding_statements]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto prepared = con.Prepare("ALTER TABLE IF EXISTS t ADD COLUMN c DOUBLE DEFAULT random()");
+	REQUIRE(!prepared->HasError());
+	REQUIRE_NO_FAIL(prepared->Execute());
+
+	CreateNumbers(con, 10);
+	REQUIRE_NO_FAIL(prepared->Execute());
+	REQUIRE(Count(con, "SELECT count(*) FROM t WHERE c IS NULL") == 0);
+}
+
+TEST_CASE("The steps of COPY FROM DATABASE run one by one", "[api][expanding_statements]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS source"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS target"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE source.t AS SELECT i FROM range(10) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX t_idx ON source.t(i)"));
+
+	auto steps = con.context->ExpandStatement(ParseOne(con, "COPY FROM DATABASE source TO target"));
+	REQUIRE(steps.size() == 3);
+	for (auto &step : steps) {
+		REQUIRE_NO_FAIL(con.Query(std::move(step)));
+	}
+	REQUIRE(Count(con, "SELECT count(*) FROM target.t") == 10);
+	REQUIRE(Count(con, "SELECT count(*) FROM duckdb_indexes() WHERE database_name = 'target'") == 1);
 }
 
 #endif

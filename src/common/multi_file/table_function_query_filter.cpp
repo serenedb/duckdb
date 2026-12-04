@@ -1,6 +1,5 @@
 #include "duckdb/common/multi_file/table_function_query_filter.hpp"
 
-#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/common/bit_utils.hpp"
@@ -11,11 +10,11 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/main/statement_identity.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
@@ -28,7 +27,8 @@ constexpr const char *TableFunctionQueryFilter::FILTER_QUERY_OPTION;
 //! A filter query can scan files with filter queries of their own - bound the nesting before it exhausts the stack
 static constexpr idx_t MAX_FILTER_QUERY_DEPTH = 8;
 
-unique_ptr<DeleteFilter> TableFunctionQueryFilter::TryCreate(ClientContext &context, BaseFileReader &reader) {
+unique_ptr<DeleteFilter> TableFunctionQueryFilter::TryCreate(ClientContext &context, BaseFileReader &reader,
+                                                             optional_ptr<const StatementIdentity> bound_as) {
 	auto &file = reader.file;
 	if (!HasFilterQuery(file)) {
 		return nullptr;
@@ -43,7 +43,8 @@ unique_ptr<DeleteFilter> TableFunctionQueryFilter::TryCreate(ClientContext &cont
 		                              file.path, reader.GetReaderType());
 	}
 	auto result = make_uniq<TableFunctionQueryFilter>();
-	result->ReadFilterQuery(context, StringValue::Get(query), file.path);
+	result->ReadFilterQuery(context, StringValue::Get(query), file.path,
+	                        bound_as ? *bound_as : StatementIdentity(context));
 	return std::move(result);
 }
 
@@ -61,7 +62,8 @@ static void LeaveCallerTransaction(ClientContext &inner) {
 	}
 }
 
-void TableFunctionQueryFilter::ReadFilterQuery(ClientContext &context, const string &query, const string &path) {
+void TableFunctionQueryFilter::ReadFilterQuery(ClientContext &context, const string &query, const string &path,
+                                               const StatementIdentity &identity) {
 	if (context.internal_depth + 1 > MAX_FILTER_QUERY_DEPTH) {
 		throw InvalidInputException("Filter queries are nested too deeply (maximum depth %llu) - does the filter query "
 		                            "of file %s scan the file itself?",
@@ -74,9 +76,8 @@ void TableFunctionQueryFilter::ReadFilterQuery(ClientContext &context, const str
 	// caller, and that joins the transaction of the caller so that it sees what the caller sees
 	auto connection = Connection::CreateInternal(context);
 	auto &inner = *connection.context;
-	// resolve names as the caller does (USE, SET schema, SET search_path), unqualified entries included
-	auto &caller_paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
-	ClientData::Get(inner).catalog_search_path = make_uniq<CatalogSearchPath>(inner, caller_paths);
+	// resolve names as the scan does (USE, SET schema, SET search_path), unqualified entries included
+	identity.Assume(inner);
 	ErrorData error;
 	try {
 		auto statements = connection.ExtractStatements(query);

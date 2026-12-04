@@ -1,0 +1,26 @@
+# name: test/sql/logging/logging_file_scan_without_entries.test
+# description: A log file can be read before anything was logged
+# group: [logging]
+
+require noforcestorage
+
+require notwindows
+
+statement ok
+CALL enable_logging(level = 'error', storage = 'file', storage_path = '{TEMP_DIR}/logging_without_entries.csv');
+
+query I
+SELECT count(*) FROM duckdb_logs(denormalized_table = true);
+----
+0
+
+statement ok
+CALL enable_logging(level = 'error', storage = 'file', storage_path = '{TEMP_DIR}/logging_without_entries', storage_normalize = true);
+
+query I
+SELECT count(*) FROM duckdb_logs;
+----
+0
+
+statement ok
+CALL disable_logging();

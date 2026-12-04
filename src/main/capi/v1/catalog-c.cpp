@@ -135,8 +135,8 @@ duckdb_catalog_entry duckdb_catalog_get_entry(duckdb_catalog catalog, duckdb_cli
 		type = duckdb::CatalogType::SCALAR_FUNCTION_ENTRY;
 		schema = duckdb::CollationFunctions::GetSchema();
 	}
-	auto entry = catalog_ref.catalog.GetEntry(context_ref.context, type, schema, duckdb::Identifier(entry_name),
-	                                          duckdb::OnEntryNotFound::RETURN_NULL);
+	auto entry = catalog_ref.catalog.GetEntry(duckdb::NoCheck, context_ref.context, type, schema,
+	                                          duckdb::Identifier(entry_name), duckdb::OnEntryNotFound::RETURN_NULL);
 
 	if (!entry) {
 		return nullptr;

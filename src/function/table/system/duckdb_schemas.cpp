@@ -126,10 +126,12 @@ static void DuckDBSchemasGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBSchemasFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction schemas("duckdb_schemas", {}, DuckDBSchemasFunction, DuckDBSchemasBind, DuckDBSchemasInit);
+	TableFunction schemas(set.SystemObjectName("schemas"), {}, DuckDBSchemasFunction, DuckDBSchemasBind,
+	                      DuckDBSchemasInit);
 	SystemCatalogScanner::RegisterPushdown(schemas);
 	schemas.get_metrics = DuckDBSchemasGetMetrics;
 	schemas.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	schemas.required_capability = RoleCapability::Superuser;
 	set.AddFunction(schemas);
 }
 

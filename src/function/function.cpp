@@ -10,6 +10,7 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -223,6 +224,13 @@ bool FunctionData::RegistersDataVersions() const {
 
 bool FunctionData::IsPointRead() const {
 	return false;
+}
+
+shared_ptr<const StatementIdentity> FunctionData::BoundAs() const {
+	return nullptr;
+}
+
+void FunctionData::SetBoundAs(shared_ptr<const StatementIdentity> identity) {
 }
 
 Function::Function(Identifier name_p) : name(std::move(name_p)) {
@@ -855,6 +863,10 @@ Binder &BindFunctionInput::GetBinder() {
 		throw InternalException("Function %s cannot be bound without a Binder", function.GetName());
 	}
 	return *binder;
+}
+
+const RoleAccess &BindFunctionInput::Role() const {
+	return binder ? binder->Role() : duckdb::Role(context);
 }
 
 FunctionBinder BindFunctionInput::NestedFunctionBinder() {

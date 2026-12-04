@@ -124,7 +124,7 @@ static unique_ptr<Expression> BindMakeTypeFunctionExpression(FunctionBindExpress
 	    LogicalType::UNBOUND(make_uniq<TypeExpression>(std::move(qualified_name), std::move(type_args)));
 
 	// Bind the unbound type within the decimal width of the expression
-	auto binder = Binder::CreateBinder(input.context);
+	auto binder = Binder::CreateBinder(input.context, input.binder);
 	const auto decimal_width_limit = input.GetDecimalWidthLimit();
 	binder->SetDecimalWidthLimit(&decimal_width_limit);
 	binder->BindLogicalType(unbound_type);

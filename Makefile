@@ -1003,7 +1003,7 @@ generate-files-deps:
 	$(PYTHON) -m pip install --group api_spec/pyproject.toml:generate
 
 .PHONY: generate-capi-v1 generate-functions generate-metrics generate-settings generate-serialization
-.PHONY: generate-util generate-storage-info generate-enum-util generate-html-template generate-parser-grammar
+.PHONY: generate-util generate-enum-util generate-html-template generate-parser-grammar
 
 generate-capi-v1:
 	CAPIGEN_PYTHON="$(abspath $(CAPIGEN_PYTHON))" ./scripts/capi_v1_regen.sh
@@ -1023,9 +1023,6 @@ generate-serialization:
 generate-util:
 	$(PYTHON) scripts/generate_util.py
 
-generate-storage-info:
-	$(PYTHON) scripts/generate_storage_info.py
-
 generate-enum-util:
 	$(PYTHON) scripts/generate_enum_util.py
 
@@ -1040,7 +1037,7 @@ generate-files: $(CAPIGEN_SETUP_DEPS)
 		FORMAT_PYTHON="$(abspath $(CAPIGEN_PYTHON))" \
 		$(MAKE) $(if $(filter -j%,$(MAKEFLAGS)),,-j $(CI_CPU_COUNT)) \
 			generate-capi-v1 generate-functions generate-metrics generate-settings \
-			generate-serialization generate-util generate-storage-info generate-html-template generate-parser-grammar
+			generate-serialization generate-util generate-html-template generate-parser-grammar
 	$(MAKE) generate-enum-util
 # Format files modified by the generators without walking every branch change.
 	mkdir -p .cache

@@ -387,7 +387,7 @@ DUCKDB_V2_SETTING_SCOPE CV2OptionSource::ReadValue(std::string_view name, Value 
 		throw InvalidInputException("unknown configuration option: %s", name_id.GetIdentifierName());
 	}
 	auto canonical_name = option ? Identifier(option->name) : name_id;
-	auto lookup = context ? context->TryGetCurrentSetting(canonical_name, result)
+	auto lookup = context ? context->TryGetCurrentSetting(NoCheck, canonical_name, result)
 	                      : config.TryGetCurrentSetting(canonical_name, result);
 	if (!lookup) {
 		// neither set nor defaulted

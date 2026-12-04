@@ -53,6 +53,7 @@ static void RenderSQLExplain(unique_ptr<LogicalOperator> &op, ClientContext &con
 }
 
 void Planner::Optimize() {
+	context.OnBoundPlan(*binder, *plan);
 	auto &profiler = QueryProfiler::Get(context);
 #ifdef DEBUG
 	plan->Verify(context);
@@ -259,6 +260,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		binder->SetStatementParameters(statement.named_param_map);
 		RunPreBindExtensions(context, *binder, statement);
 		auto bound_statement = binder->Bind(statement);
+		binder->CheckPrivileges();
 		binding_timer.EndTimer();
 
 		RunPostBindExtensions(context, *binder, bound_statement);
@@ -349,6 +351,8 @@ shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLSta
 	prepared_data->types = types;
 	prepared_data->value_map = std::move(value_map);
 	prepared_data->properties = properties;
+	prepared_data->current_role_id = context.security.current_role_id;
+	prepared_data->security_version = context.security.Version();
 	return prepared_data;
 }
 
@@ -365,6 +369,7 @@ bool Planner::EnsureCurrentPlan(PreparedExecution &execution) {
 		}
 		execution.VerifyResultTypes(replanned->types);
 		plan = std::move(prepare);
+		const ClientContext::PlannedPropertiesGuard planned(context, replanned->properties);
 		Optimize();
 		PhysicalPlanGenerator(context).Plan(std::move(plan));
 		execution.statement->Replan(replanned);
@@ -503,18 +508,12 @@ void Planner::VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op
 		return;
 	}
 
-	auto &config = DBConfig::GetConfig(context);
 	// format (de)serialization of this operator
 	try {
 		MemoryStream stream(Allocator::Get(context));
 
 		SerializationOptions options;
-		if (config.options.storage_compatibility.manually_set) {
-			// Override the default of 'latest' if this was manually set (for testing, mostly)
-			options.storage_compatibility = config.options.storage_compatibility;
-		} else {
-			options.storage_compatibility = StorageCompatibility::Latest();
-		}
+		options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 
 		BinarySerializer::Serialize(*op, stream, options);
 		stream.Rewind();

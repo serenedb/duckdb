@@ -36,8 +36,7 @@ unique_ptr<ParsedExpression> ComparisonExpression::FunctionCall(ExpressionType t
 	vector<unique_ptr<ParsedExpression>> arguments;
 	arguments.push_back(std::move(left));
 	arguments.push_back(std::move(right));
-	return make_uniq<FunctionExpression>(QualifiedName("system", "main", Identifier(ExpressionTypeToOperator(type))),
-	                                     std::move(arguments));
+	return FunctionExpression::Builtin(Identifier(ExpressionTypeToOperator(type)), std::move(arguments));
 }
 
 ComparisonExpression::ComparisonExpression() : ParsedExpression(ExpressionType::INVALID, ExpressionClass::COMPARISON) {

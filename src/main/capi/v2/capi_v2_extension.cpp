@@ -1,5 +1,6 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
+#include "duckdb/main/capi_v2/capi_v2_host.hpp"
 #include "duckdb/main/capi_v2/extension_api_v2.hpp"
 #include "duckdb/main/capi_v2/extension_load_v2.hpp"
 #include "duckdb/main/extension_helper.hpp"
@@ -171,6 +172,10 @@ namespace capiv2 {
 
 auto GetExtensionLoader(duckdb_v2_extension_handle handle) -> ExtensionLoader & {
 	return DuckDBExtensionLoadStateV2::Get(handle).loader;
+}
+
+string SystemObjectPrefix(duckdb_v2_context_handle context) {
+	return DBConfig::GetConfig(Convert(context)->context).options.system_object_prefix;
 }
 
 } // namespace capiv2

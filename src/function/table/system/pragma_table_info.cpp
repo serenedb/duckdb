@@ -175,21 +175,23 @@ static unique_ptr<FunctionData> PragmaTableInfoBind(ClientContext &context, Tabl
 	}
 
 	// look up the table name in the catalog
-	CatalogEntryRetriever retriever(context);
+	CatalogEntryRetriever own_retriever(context, Role(context, input.BoundRole()));
+	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
 	qname = Binder::BindTableName(retriever, qname);
-	auto relation =
-	    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, qname), OnEntryNotFound::RETURN_NULL);
+	auto relation = retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::TABLE_ENTRY, qname),
+	                                   OnEntryNotFound::RETURN_NULL);
 	if (!relation) {
-		auto index =
-		    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::INDEX_ENTRY, qname), OnEntryNotFound::RETURN_NULL);
+		auto index = retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::INDEX_ENTRY, qname),
+		                                OnEntryNotFound::RETURN_NULL);
 		const bool index_is_relation = index && index->ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
 		if (index_is_relation) {
 			auto &index_entry = index->Cast<IndexCatalogEntry>();
 			relation = index_entry.GetRelation(index_entry.catalog.GetCatalogTransaction(context));
 		}
 	}
-	auto &entry = relation ? *relation : Catalog::GetEntry(context, CatalogType::TABLE_ENTRY, qname);
-	Binder::RegisterEntryRead(input.binder, context, entry);
+	auto &entry = relation ? *relation
+	                       : *retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::TABLE_ENTRY, qname),
+	                                             OnEntryNotFound::THROW_EXCEPTION);
 	if (entry.type != CatalogType::TABLE_ENTRY || !entry.Cast<TableCatalogEntry>().IsDuckTable()) {
 		// views are rebound during execution, and non-native tables are not fixed by the catalog snapshot
 		input.table_function.stability = FunctionStability::VOLATILE;

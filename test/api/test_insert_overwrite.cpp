@@ -86,7 +86,7 @@ TEST_CASE("INSERT OVERWRITE is copied, compared and serialized with its PARTITIO
 	REQUIRE(copy->Cast<InsertQueryNode>().partition_entries[0].value.get() !=
 	        original->partition_entries[0].value.get());
 
-	for (auto compatibility : {StorageCompatibility::Default(), StorageCompatibility::Latest()}) {
+	for (auto compatibility : {StorageCompatibility::DuckDBDefault(), StorageCompatibility::DuckDBLatest()}) {
 		Allocator allocator;
 		MemoryStream stream(allocator);
 		SerializationOptions options;

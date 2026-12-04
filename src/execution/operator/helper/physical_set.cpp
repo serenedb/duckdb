@@ -1,6 +1,7 @@
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -22,6 +23,15 @@ void PhysicalSet::Rebind(ClientContext &context, SetScope scope) {
 	for (auto &connection : ConnectionManager::Get(context).GetConnectionList()) {
 		connection->BumpBindingGeneration();
 	}
+}
+
+Value PhysicalSet::SessionValue(ClientContext &context, const Identifier &name, optional_idx setting_index) {
+	if (setting_index.IsValid() && !ClientConfig::GetConfig(context).user_settings.IsSet(setting_index.GetIndex())) {
+		return Value();
+	}
+	Value value;
+	context.TryGetCurrentSetting(NoCheck, name, value);
+	return value;
 }
 
 void PhysicalSet::SetExtensionVariable(ClientContext &context, ExtensionOption &extension_option, SetScope scope,
@@ -101,37 +111,59 @@ SetScope PhysicalSet::GetSettingScope(const ConfigurationOption &option, SetScop
 	return variable_scope;
 }
 
-void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, SetScope scope, const Value &value) {
+void PhysicalSet::SetCustomVariable(ClientContext &context, const Identifier &name, SetScope scope,
+                                    const Value &value) {
+	if (scope == SetScope::GLOBAL) {
+		throw CatalogException("option %s cannot be set globally", name);
+	}
+	Value text(value.IsNull() ? string() : value.ToString());
+	auto &custom_settings = ClientConfig::GetConfig(context).custom_settings;
+	auto previous = custom_settings.find(name.GetIdentifierName());
+	context.OnSettingChange(name.GetIdentifierName(), scope,
+	                        previous == custom_settings.end() ? Value() : previous->second);
+	custom_settings[name.GetIdentifierName()] = std::move(text);
+}
+
+void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, SetScope scope, const Value &value,
+                              bool check_access, optional_ptr<const RoleAccess> role) {
+	auto &checked_as = role ? *role : Role(context);
 	auto &config = DBConfig::GetConfig(context);
 	config.CheckLock(name);
-	// SET LOCAL is only meaningful inside an explicit transaction; PG rejects
-	// it outside with an error.
-	if (scope == SetScope::LOCAL && context.transaction.IsAutoCommit()) {
-		throw InvalidInputException("SET LOCAL can only be used in transaction blocks");
-	}
 	auto option = DBConfig::GetOptionByName(name);
 	if (!option) {
 		ExtensionOption extension_option;
 		if (!config.TryGetExtensionOption(name, extension_option)) {
+			if (Settings::IsCustomName(name)) {
+				SetCustomVariable(context, name, scope, value);
+				return;
+			}
 			Catalog::AutoloadExtensionByConfigName(context, name);
 			if (!config.TryGetExtensionOption(name, extension_option)) {
 				throw InvalidInputException("Extension parameter %s was not found after autoloading", name);
 			}
 		}
+		const auto variable_scope = extension_option.ResolveScope(name, scope);
+		if (check_access) {
+			Settings::CheckChange(checked_as, name, extension_option.access, variable_scope);
+		}
+		if (value.IsNull() && extension_option.refuses_null) {
+			throw InvalidInputException("%s setting cannot be NULL", name.GetIdentifierName());
+		}
 		// Invoke the pre-SET observer after resolution so the handler only sees
 		// valid option names and can safely snapshot the current value.
 		Value casted_value = value.CastAs(context, extension_option.type);
-		if (context.setting_change_handler) {
-			context.setting_change_handler(context, name.GetIdentifierName(), scope);
-		}
+		context.OnSettingChange(name.GetIdentifierName(), variable_scope,
+		                        SessionValue(context, name, extension_option.setting_index));
 		SetExtensionVariable(context, name, extension_option, scope, casted_value);
 		return;
 	}
 	SetScope variable_scope = GetSettingScope(*option, scope);
-	Value input_val = value.CastAs(context, DBConfig::ParseLogicalType(option->parameter_type));
-	if (context.setting_change_handler) {
-		context.setting_change_handler(context, name.GetIdentifierName(), scope);
+	if (check_access) {
+		Settings::CheckChange(checked_as, name, option->access, variable_scope);
 	}
+	Value input_val = value.CastAs(context, DBConfig::ParseLogicalType(option->parameter_type));
+	context.OnSettingChange(name.GetIdentifierName(), variable_scope,
+	                        SessionValue(context, name, option->IsGeneric() ? option->setting_idx : optional_idx()));
 	if (option->IsGeneric()) {
 		SettingCallbackInfo info(context, variable_scope);
 		if (option->set_callback) {
@@ -158,7 +190,7 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 	}
 	case SetScope::LOCAL:
 	case SetScope::SESSION:
-		// SET LOCAL is tracked for rollback by the setting_change_handler; at
+		// SET LOCAL is tracked for rollback by OnSettingChange; at
 		// this layer it applies via the same set_local path as SESSION.
 		if (!option->set_local) {
 			throw CatalogException("option %s cannot be set locally", name);
@@ -175,8 +207,19 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 
 SourceResultType PhysicalSet::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                               OperatorSourceInput &input) const {
-	SetVariable(context.client, Identifier(std::string_view(name.data(), name.size())), scope, value);
+	WarnOutsideTransaction(context.client, scope, "SET LOCAL");
+	SetVariable(context.client, Identifier(std::string_view(name.data(), name.size())), scope, value, false);
 	return SourceResultType::FINISHED;
+}
+
+void PhysicalSet::WarnOutsideTransaction(ClientContext &context, SetScope scope, const char *statement) {
+	if (scope != SetScope::LOCAL || !context.transaction.IsAutoCommit()) {
+		return;
+	}
+	const auto msg = StringUtil::Format("%s can only be used in transaction blocks", statement);
+	if (!context.EmitWarning(msg.c_str(), "NO_ACTIVE_SQL_TRANSACTION")) {
+		throw InvalidInputException(msg);
+	}
 }
 
 } // namespace duckdb

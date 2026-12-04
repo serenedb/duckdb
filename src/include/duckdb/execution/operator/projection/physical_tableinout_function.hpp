@@ -53,6 +53,7 @@ public:
 	//! Whether the function consumes a TABLE parameter: its input rows form one invocation,
 	//! so the ordinality numbering continues across them instead of restarting per row
 	bool table_input = false;
+	optional_idx bound_role;
 
 	OrderPreservationType OperatorOrder() const override {
 		return function.order_preservation_type;

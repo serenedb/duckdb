@@ -413,6 +413,11 @@ public:
 	SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
 	               const FunctionCallArguments &call, bool explicit_casts = false,
 	               optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr, bool infer_parameters = false);
+	DUCKDB_API static optional_idx OverloadCost(optional_ptr<ClientContext> context,
+	                                            const shared_ptr<const SimpleFunction> &function,
+	                                            const FunctionCallArguments &call);
+	DUCKDB_API static optional_idx LowestCost(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
+	                                          const FunctionCallArguments &call);
 	//! Cost of an implicit cast from source to target as overload selection prices it, -1 if there is none
 	DUCKDB_API static int64_t ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
 	                                           const LogicalType &target);

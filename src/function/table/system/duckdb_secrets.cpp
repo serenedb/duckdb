@@ -135,12 +135,13 @@ void DuckDBSecretsFunction(ClientContext &context, TableFunctionInput &data_p, D
 }
 
 void DuckDBSecretsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunctionSet functions("duckdb_secrets");
+	TableFunctionSet functions(set.SystemObjectName("secrets"));
 	auto fun = TableFunction({}, DuckDBSecretsFunction, DuckDBSecretsBind, DuckDBSecretsInit);
 	fun.GetSignature().WithTypedKwargs("options",
 	                                   [](TypedKwargs &options) { options.Add("redact", LogicalType::BOOLEAN); });
 	// the secret manager registry is not transactional
 	fun.stability = FunctionStability::VOLATILE;
+	fun.required_capability = RoleCapability::Superuser;
 	functions.AddFunction(fun);
 	set.AddFunction(functions);
 }

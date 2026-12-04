@@ -5,6 +5,7 @@
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -31,6 +32,14 @@ FunctionBinder::FunctionBinder(Binder &binder_p) : binder(&binder_p), context(bi
 }
 FunctionBinder::FunctionBinder(ClientContext &context_p, optional_ptr<const DecimalWidthLimit> decimal_width_limit_p)
     : binder(nullptr), context(context_p), decimal_width_limit(decimal_width_limit_p) {
+}
+
+static void Execute(optional_ptr<Binder> binder, ClientContext &context, const CatalogEntry &function) {
+	if (binder) {
+		binder->Execute(function);
+	} else {
+		Check<AclMode::Execute>(context, Role(context), function).Require();
+	}
 }
 
 optional_ptr<const DecimalWidthLimit> FunctionBinder::FixedDecimalWidthLimit() const {
@@ -669,6 +678,30 @@ optional_idx FunctionBinder::SelectForUnknownArguments(optional_ptr<ClientContex
 	return CheapestCandidate(context, candidates, {assumed, named_arguments}, decimal_width_limit);
 }
 
+optional_idx FunctionBinder::OverloadCost(optional_ptr<ClientContext> context,
+                                          const shared_ptr<const SimpleFunction> &function,
+                                          const FunctionCallArguments &call) {
+	auto match = MatchOverload(context, 0, function, call, false);
+	auto binding = std::get_if<FunctionBinding>(&match);
+	return binding ? optional_idx(binding->cost) : optional_idx();
+}
+
+optional_idx FunctionBinder::LowestCost(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
+                                        const FunctionCallArguments &call) {
+	optional_idx lowest;
+	const bool aliased_argument = HasAliasedArgument(call);
+	for (idx_t overload = 0; overload < functions.GetOverloadCount(); overload++) {
+		if (!IsPriced(context, functions.GetOverload(overload).GetSignature(), aliased_argument, call)) {
+			continue;
+		}
+		const auto cost = OverloadCost(context, functions.GetSharedOverload(overload), call);
+		if (cost.IsValid() && (!lowest.IsValid() || cost.GetIndex() < lowest.GetIndex())) {
+			lowest = cost;
+		}
+	}
+	return lowest;
+}
+
 FunctionBindResult FunctionBinder::SelectFunction(optional_ptr<ClientContext> context, const BaseFunctionSet &functions,
                                                   const FunctionCallArguments &call, bool explicit_casts,
                                                   optional_ptr<const DecimalWidthLimit> decimal_width_limit,
@@ -1233,7 +1266,8 @@ void FunctionBinder::CastToFunctionArguments(const Identifier &function_name, ve
 				                        "be resolved in the resolve_types callback",
 				                        function_name, target_type);
 			}
-			children[i] = BoundCastExpression::AddCastToType(context, std::move(children[i]), target_type);
+			children[i] = binder ? BoundCastExpression::AddCastToType(*binder, std::move(children[i]), target_type)
+			                     : BoundCastExpression::AddCastToType(context, std::move(children[i]), target_type);
 		}
 	}
 }
@@ -1243,8 +1277,9 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const Identifier &sche
                                                           bool is_operator, optional_ptr<Binder> binder,
                                                           Identifier alias, QueryLocation query_location) {
 	// bind the function
-	auto &function = Catalog::GetSystemCatalog(context).GetEntry<ScalarFunctionCatalogEntry>(
-	    context, QualifiedName(Catalog::GetSystemCatalog(context).GetName(), schema, name));
+	auto &system = Catalog::GetSystemCatalog(context);
+	auto &function = system.GetEntry<ScalarFunctionCatalogEntry>(
+	    NoCheck, context, schema == DEFAULT_SCHEMA ? *system.GetDefaultSchema() : schema, name);
 	D_ASSERT(function.type == CatalogType::SCALAR_FUNCTION_ENTRY);
 	return BindScalarFunction(function, std::move(children), error, is_operator, binder, std::move(alias),
 	                          query_location);
@@ -1360,6 +1395,7 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const ScalarFunctionCa
 	}
 
 	// found a matching function!
+	Execute(binder, context, func);
 	auto &binding = *best_function;
 	auto selected_function = binding.GetFunction<ScalarFunction>();
 	auto &bound_function = *selected_function;
@@ -1781,6 +1817,10 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const FunctionBinding 
 	auto [bound_function, bind_info] = ResolveScalarFunction(binding, children, keyword_args);
 	auto result_func = make_uniq<BoundFunctionExpression>(std::move(bound_function), std::move(children),
 	                                                      std::move(bind_info), is_operator, alias, query_location);
+	if (binder) {
+		result_func->BoundRoleMutable() = binder->BoundRole();
+		result_func->BoundSearchPathMutable() = binder->BoundSearchPath();
+	}
 
 	if (binder) {
 		// the result depends on the query it is bound in, also when the bind_expression callback folds it
@@ -1911,6 +1951,7 @@ FunctionBinder::BindAggregateFunction(const AggregateFunctionCatalogEntry &func,
 		return nullptr;
 	}
 
+	Execute(binder, context, func);
 	return BindAggregateFunction(std::move(*best_function), std::move(regular_args), std::move(keyword_args),
 	                             std::move(filter), aggr_type);
 }
@@ -2007,6 +2048,7 @@ FunctionBinder::BindWindowFunction(const WindowFunctionCatalogEntry &func,
 		return nullptr;
 	}
 
+	Execute(binder, context, func);
 	return BindWindowFunction(*best_function, std::move(regular_args), std::move(keyword_args), order_types,
 	                          arg_order_types);
 }

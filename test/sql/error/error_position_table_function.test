@@ -1,0 +1,16 @@
+# name: test/sql/error/error_position_table_function.test
+# description: An error while a table function is bound has the position of the call
+# group: [error]
+
+statement error
+SELECT * FROM range(3), pragma_table_info('missing_table')
+----
+<REGEX>:(?s).*missing_table.*LINE 1:.*
+
+statement ok
+SET errors_as_json=true
+
+statement error
+SELECT * FROM range(3), pragma_table_info('missing_table')
+----
+<REGEX>:.*"position".*:.*"24".*

@@ -1,0 +1,33 @@
+# name: test/sql/cte/cte_named_like_dml_target.test
+# description: A statement modifies the table, never a CTE of its name
+# group: [cte]
+
+statement ok
+CREATE TABLE t(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1, 1), (2, 2), (3, 3);
+
+query II
+WITH t AS (SELECT 3 AS i, 10 AS j) UPDATE t SET j = (SELECT max(j) FROM t) WHERE i IN (SELECT i FROM t) RETURNING i, j;
+----
+3	10
+
+query II
+WITH t AS (SELECT 1 AS i) DELETE FROM t WHERE i IN (SELECT i FROM t) RETURNING i, j;
+----
+1	1
+
+statement ok
+WITH t AS (SELECT 2 AS i, 20 AS j) MERGE INTO t USING (SELECT * FROM t) s ON t.i = s.i WHEN MATCHED THEN UPDATE SET j = s.j;
+
+query II
+SELECT * FROM t ORDER BY i;
+----
+2	20
+3	10
+
+statement error
+WITH only_cte AS (SELECT 1 AS i) UPDATE only_cte SET i = 2;
+----
+does not exist

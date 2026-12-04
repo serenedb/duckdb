@@ -9,7 +9,7 @@ namespace duckdb {
 
 void DuckDBIndexTypesFun::RegisterFunction(BuiltinFunctions &set) {
 	auto function = SimpleTableFunction::Create(
-	    "duckdb_index_types",
+	    set.SystemObjectName("index_types").GetIdentifierName(),
 	    {{"name", LogicalType::VARCHAR}, {"internal", LogicalType::BOOLEAN}, {"registered_by", LogicalType::VARCHAR}},
 	    [](ClientContext &context, RowAppender &rows) {
 		    for (auto &type : DBConfig::GetConfig(context).GetIndexTypes().GetIndexTypes()) {

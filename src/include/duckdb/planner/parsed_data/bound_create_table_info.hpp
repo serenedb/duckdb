@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/catalog/acl.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -26,6 +27,7 @@ struct BoundSerialSequence {
 	Identifier column;
 	Identifier name;
 	vector<Identifier> dependents;
+	Permissions permissions;
 };
 
 struct BoundCreateTableInfo {

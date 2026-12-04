@@ -420,10 +420,6 @@ static unique_ptr<FunctionData> ListReverseSortBind(BindScalarFunctionInput &inp
 	return ListSortBind(context, bound_function, arguments, order, null_order);
 }
 
-static unique_ptr<ParsedExpression> SystemFunction(const char *name, vector<unique_ptr<ParsedExpression>> children) {
-	return make_uniq<FunctionExpression>(QualifiedName("system", "main", name), std::move(children));
-}
-
 static void ReplaceElementReference(unique_ptr<Expression> &expr, const Expression &element) {
 	if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
 		expr = element.Copy();
@@ -458,8 +454,8 @@ static unique_ptr<ParsedExpression> ListSortKeyUnbind(FunctionUnbindInput &input
 	children.push_back(ConstantExpression::String(
 	    StringUtil::Format("%s NULLS %s", data.order_type == OrderType::ASCENDING ? "ASC" : "DESC",
 	                       data.null_order == OrderByNullType::NULLS_FIRST ? "FIRST" : "LAST")));
-	auto element_key =
-	    make_uniq<LambdaExpression>(vector<string> {"e"}, SystemFunction("create_sort_key", std::move(children)));
+	auto element_key = make_uniq<LambdaExpression>(vector<string> {"e"},
+	                                               FunctionExpression::Builtin("create_sort_key", std::move(children)));
 	children.clear();
 	if (data.is_grade_up) {
 		children.push_back(std::move(input.children[0]));
@@ -467,23 +463,23 @@ static unique_ptr<ParsedExpression> ListSortKeyUnbind(FunctionUnbindInput &input
 		children.push_back(make_uniq<ColumnRefExpression>(Identifier("l")));
 	}
 	children.push_back(std::move(element_key));
-	auto keys = SystemFunction("list_transform", std::move(children));
+	auto keys = FunctionExpression::Builtin("list_transform", std::move(children));
 	children.clear();
 	children.push_back(std::move(keys));
 	children.push_back(ConstantExpression::String("ASC"));
 	children.push_back(ConstantExpression::String("NULLS LAST"));
-	auto result = SystemFunction("list_grade_up", std::move(children));
+	auto result = FunctionExpression::Builtin("list_grade_up", std::move(children));
 	if (!data.is_grade_up) {
 		// invoke evaluates the list once
 		children.clear();
 		children.push_back(make_uniq<ColumnRefExpression>(Identifier("l")));
 		children.push_back(std::move(result));
-		auto sorted =
-		    make_uniq<LambdaExpression>(vector<string> {"l"}, SystemFunction("list_select", std::move(children)));
+		auto sorted = make_uniq<LambdaExpression>(vector<string> {"l"},
+		                                          FunctionExpression::Builtin("list_select", std::move(children)));
 		children.clear();
 		children.push_back(std::move(sorted));
 		children.push_back(std::move(input.children[0]));
-		result = SystemFunction("invoke", std::move(children));
+		result = FunctionExpression::Builtin("invoke", std::move(children));
 	}
 	auto result_type = BoundExpressionSQLExporter::Export(BoundConstantExpression(Value(data.return_type)), {});
 	if (result_type.HasError()) {
@@ -492,7 +488,7 @@ static unique_ptr<ParsedExpression> ListSortKeyUnbind(FunctionUnbindInput &input
 	children.clear();
 	children.push_back(std::move(result));
 	children.push_back(std::move(result_type.GetValue()));
-	return SystemFunction("cast_to_type", std::move(children));
+	return FunctionExpression::Builtin("cast_to_type", std::move(children));
 }
 
 static unique_ptr<ParsedExpression> ListSortUnbind(FunctionUnbindInput &input) {
@@ -521,8 +517,7 @@ static unique_ptr<ParsedExpression> ListSortUnbind(FunctionUnbindInput &input) {
 	cast_children.push_back(std::move(input.children[0]));
 	cast_children.push_back(std::move(witness.GetValue()));
 	vector<unique_ptr<ParsedExpression>> children;
-	children.push_back(
-	    make_uniq<FunctionExpression>(QualifiedName("system", "main", "cast_to_type"), std::move(cast_children)));
+	children.push_back(FunctionExpression::Builtin("cast_to_type", std::move(cast_children)));
 	children.push_back(ConstantExpression::String(data.order_type == OrderType::ASCENDING ? "ASC" : "DESC"));
 	children.push_back(
 	    ConstantExpression::String(data.null_order == OrderByNullType::NULLS_FIRST ? "NULLS FIRST" : "NULLS LAST"));
@@ -531,10 +526,10 @@ static unique_ptr<ParsedExpression> ListSortUnbind(FunctionUnbindInput &input) {
 		return nullptr;
 	}
 	vector<unique_ptr<ParsedExpression>> result;
-	result.push_back(make_uniq<FunctionExpression>(
-	    QualifiedName("system", "main", data.is_grade_up ? "list_grade_up" : "list_sort"), std::move(children)));
+	result.push_back(
+	    FunctionExpression::Builtin(data.is_grade_up ? "list_grade_up" : "list_sort", std::move(children)));
 	result.push_back(std::move(result_type.GetValue()));
-	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "cast_to_type"), std::move(result));
+	return FunctionExpression::Builtin("cast_to_type", std::move(result));
 }
 
 static void ListSortResolveTypes(ResolveScalarFunctionTypesInput &input) {

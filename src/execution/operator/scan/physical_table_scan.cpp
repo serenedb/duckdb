@@ -44,6 +44,7 @@ public:
 			auto filters = table_filters ? *table_filters : GetTableFilters(op);
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids, filters,
 			                             op.extra_info.sample_options, &op);
+			input.bound_role = op.bound_role;
 
 			global_state = op.function.init_global(context, input);
 			if (global_state) {
@@ -88,6 +89,7 @@ public:
 		if (op.function.init_local) {
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids,
 			                             gstate.GetTableFilters(op), op.extra_info.sample_options, &op);
+			input.bound_role = op.bound_role;
 			if (context.pipeline && context.pipeline->GetSource().get() == &op && context.pipeline->GetSink()) {
 				input.execution_order = context.pipeline->GetExecutionOrder();
 				input.max_threads = context.pipeline->GetMaxThreads();
@@ -436,7 +438,7 @@ bool PhysicalTableScan::Equals(const PhysicalOperator &other_p) const {
 		return false;
 	}
 	auto &other = other_p.Cast<PhysicalTableScan>();
-	if (function != other.function) {
+	if (function != other.function || bound_role != other.bound_role) {
 		return false;
 	}
 	if (column_ids != other.column_ids) {

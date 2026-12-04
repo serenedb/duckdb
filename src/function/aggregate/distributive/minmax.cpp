@@ -330,10 +330,8 @@ static AggregateFunction GetMinMaxOperator(const LogicalType &type) {
 shared_ptr<const AggregateFunction> GetCollatedMinMaxFunction(ClientContext &context, const Identifier &name,
                                                               const vector<LogicalType> &types) {
 	const auto function_name = name == "min" ? "arg_min" : "arg_max";
-	QueryErrorContext error_context;
-	auto func = Catalog::GetEntry<AggregateFunctionCatalogEntry>(
-	    context, QualifiedName(Identifier(), Identifier(), Identifier(function_name)), OnEntryNotFound::RETURN_NULL,
-	    error_context);
+	auto func = Catalog::GetBuiltinEntry<AggregateFunctionCatalogEntry>(context, Identifier(function_name),
+	                                                                    OnEntryNotFound::RETURN_NULL);
 	if (!func) {
 		throw NotImplementedException(
 		    "Failure while binding function %s using collations - arg_min/arg_max do not exist in the "
@@ -412,13 +410,13 @@ unique_ptr<FunctionData> BindMinMax(BindAggregateFunctionInput &input) {
 //! more argument than the definition and must be rendered under the replacement's own name
 static unique_ptr<FunctionExpression> MinMaxUnbind(AggregateFunctionUnbindInput &input) {
 	auto &function = input.expression.Function();
-	auto name = function.GetDefinition()->GetQualifiedName();
+	auto name = function.GetDefinition()->GetName();
 	if (input.children.size() == function.GetLogicalArguments().size() + 1) {
-		name = function.GetQualifiedName();
+		name = function.GetName();
 	} else if (input.children.size() != function.GetLogicalArguments().size()) {
 		return nullptr;
 	}
-	return make_uniq<FunctionExpression>(name, std::move(input.children));
+	return FunctionExpression::Builtin(name, std::move(input.children));
 }
 
 template <class OP, class OP_STRING, class OP_VECTOR>

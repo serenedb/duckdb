@@ -5,6 +5,7 @@
 #include "duckdb/execution/operator/persistent/batch_memory_manager.hpp"
 #include "duckdb/execution/operator/persistent/batch_task_manager.hpp"
 #include "duckdb/execution/operator/persistent/collection_merger.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/append_state.hpp"
@@ -461,6 +462,10 @@ SinkResultType PhysicalBatchInsert::Sink(ExecutionContext &context, DataChunk &i
 				return memory_manager.BlockSink(input.interrupt_state);
 			}
 		}
+	}
+	auto &progress_callback = ClientConfig::GetConfig(context.client).sink_progress_callback;
+	if (progress_callback) {
+		progress_callback(insert_chunk.size(), insert_chunk.GetAllocationSize());
 	}
 	if (!lstate.collection_index.IsValid()) {
 		annotated_lock_guard<annotated_mutex> l(gstate.lock);

@@ -387,7 +387,7 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 		auto &core_source = core_source_ref.get();
 		auto table = core_source.GetTable();
 		auto producer_source = table ? FindSource(producer, *table) : optional_ptr<LogicalGet>();
-		if (!producer_source) {
+		if (!producer_source || producer_source->bound_role != core_source.bound_role) {
 			return false;
 		}
 		bool matched = true;
@@ -414,7 +414,7 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 				matched = false;
 				return;
 			}
-			TableColumnOrigin subject {*table, core_source.GetColumnIndex(columns[0])};
+			TableColumnOrigin subject {*table, core_source.GetColumnIndex(columns[0]), core_source.bound_role};
 			bool is_core_key = std::find_if(core_keys.begin(), core_keys.end(), [&](const TableColumnOrigin &key) {
 				                   return ColumnOriginHelper::SameOrigin(subject, key);
 			                   }) != core_keys.end();

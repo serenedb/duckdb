@@ -115,7 +115,8 @@ public:
 		matcher = std::move(op);
 
 		auto count = make_uniq<AggregateExpressionMatcher>();
-		count->function = make_uniq<ManyFunctionMatcher>(identifier_set_t {"count", "count_star"});
+		static const case_insensitive_set_view_t count_functions {"count", "count_star"};
+		count->function = make_uniq<ManyFunctionMatcher>(&count_functions);
 		count->policy = SetMatcher::Policy::SOME;
 		count_matcher = std::move(count);
 	}
@@ -219,7 +220,8 @@ public:
 		op->policy = SetMatcher::Policy::UNORDERED;
 
 		auto arithmetic = make_uniq<FunctionExpressionMatcher>();
-		arithmetic->function = make_uniq<ManyFunctionMatcher>(identifier_set_t {"+", "-"});
+		static const case_insensitive_set_view_t arithmetic_functions {"+", "-"};
+		arithmetic->function = make_uniq<ManyFunctionMatcher>(&arithmetic_functions);
 		arithmetic->type = make_uniq<IntegerTypeMatcher>();
 		auto child_constant_matcher = make_uniq<ConstantExpressionMatcher>();
 		auto child_expression_matcher = make_uniq<StableExpressionMatcher>();
