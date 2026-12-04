@@ -712,10 +712,7 @@ bool RowLexer::LeanBlocks(RowCursor &cursor, const char *data, idx_t base, idx_t
 		ever_quoted = ever_quoted || in;
 		if (SHAPE) {
 			if (ShapeBlockRows(terms, delims, after_terms, from_delims, pos, delimiters, empty_lines, line_start,
-			                   [&](const RowCount &count) {
-				                   shapes->rows.push_back(count);
-				                   return shapes->rows.size() >= shapes->limit;
-			                   })) {
+			                   [&](const RowCount &count) { return EmitShape(shapes, count); })) {
 				RestartShapes(cursor, line_start, quotes, ever_quoted, empty_lines, line_start, lines);
 				return true;
 			}

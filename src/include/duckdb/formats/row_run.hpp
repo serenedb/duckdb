@@ -107,9 +107,9 @@ static inline uint64_t Above(uint64_t bit) {
 }
 
 template <class EMIT>
-[[gnu::always_inline]] inline bool ShapeBlockRows(uint64_t terms, uint64_t delims, uint64_t after_terms,
-                                                  uint64_t from_delims, idx_t pos, idx_t &delimiters,
-                                                  idx_t &empty_lines, idx_t &line_start, EMIT &&emit) {
+[[gnu::always_inline]] static inline bool ShapeBlockRows(uint64_t terms, uint64_t delims, uint64_t after_terms,
+                                                         uint64_t from_delims, idx_t pos, idx_t &delimiters,
+                                                         idx_t &empty_lines, idx_t &line_start, EMIT &&emit) {
 	uint64_t from = ~uint64_t(0);
 	for (uint64_t todo = terms; todo; todo &= todo - 1) {
 		const uint64_t bit = Lowest(todo);
