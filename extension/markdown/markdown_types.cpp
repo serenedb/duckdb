@@ -117,21 +117,7 @@ static bool MarkdownToVarcharCast(Vector &source, Vector &result, idx_t count, C
 //===--------------------------------------------------------------------===//
 
 static bool MdBlockListToMarkdownCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	// Cast LIST(md_block) to markdown
-	// md_block struct: kind, element_type, content, level, encoding, attributes, element_order
-	JSONTreeParser parser;
-	for (idx_t i = 0; i < count; i++) {
-		auto list_value = source.GetValue(i);
-
-		if (list_value.IsNull()) {
-			result.SetValue(i, Value());
-			continue;
-		}
-
-		string markdown = MdBlockFunctions::RenderMdBlocksToMarkdown(parser, list_value);
-		result.SetValue(i, Value(markdown));
-	}
-
+	MdBlockFunctions::RenderMdBlockLists(source, result, count);
 	return true;
 }
 

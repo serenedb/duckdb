@@ -1,6 +1,7 @@
 #include "md_block_functions.hpp"
 #include "markdown_types.hpp"
 #include "markdown_utils.hpp"
+#include "markdown_vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/exception.hpp"
@@ -59,20 +60,79 @@ static int ParseIntAttribute(const char *name, const string &value) {
 	return result;
 }
 
-string MdBlockFunctions::GetAttribute(const Value &attributes, const string &key) {
-	if (attributes.IsNull() || attributes.type().id() != LogicalTypeId::MAP) {
-		return "";
-	}
-	auto &map_children = MapValue::GetChildren(attributes);
-	for (const auto &entry : map_children) {
-		auto &entry_children = StructValue::GetChildren(entry);
-		if (entry_children.size() == 2 && !entry_children[0].IsNull()) {
-			if (entry_children[0].ToString() == key && !entry_children[1].IsNull()) {
-				return entry_children[1].ToString();
-			}
+string MdBlockFunctions::GetAttribute(const MdBlockAttributes &attributes, std::string_view key) {
+	for (idx_t i = 0; i < attributes.count; i++) {
+		if (attributes.entries[i].first == key) {
+			return string(attributes.entries[i].second);
 		}
 	}
 	return "";
+}
+
+static std::string_view ViewOf(const string_t &value) {
+	return std::string_view(value.GetData(), value.GetSize());
+}
+
+MdBlockLists::MdBlockLists(const Vector &lists) : blocks(ListVector::GetChild(lists), ListVector::GetListSize(lists)) {
+	lists.ToUnifiedFormat(format);
+}
+
+MdBlockReader::MdBlockReader(const Vector &blocks, idx_t count) : views(count) {
+	if (count == 0 || StructType::GetChildCount(blocks.GetType()) <= Vocab::ELEMENT_ORDER_IDX) {
+		return;
+	}
+	RecursiveUnifiedVectorFormat format;
+	Vector::RecursiveToUnifiedFormat(blocks, format);
+	auto &fields = format.children;
+	auto field_text = [&](idx_t field, idx_t row, std::string_view &out) {
+		auto &data = fields[field].unified;
+		const auto idx = data.sel->get_index(row);
+		if (data.validity.RowIsValid(idx)) {
+			out = ViewOf(UnifiedVectorFormat::GetData<string_t>(data)[idx]);
+			return true;
+		}
+		return false;
+	};
+	auto &map = fields[Vocab::ATTRIBUTES_IDX];
+	const bool has_map = map.children.size() == 1 && map.children[0].children.size() == 2;
+	if (has_map) {
+		idx_t total = 0;
+		for (idx_t row = 0; row < count; row++) {
+			const auto idx = map.unified.sel->get_index(row);
+			if (map.unified.validity.RowIsValid(idx)) {
+				total += UnifiedVectorFormat::GetData<list_entry_t>(map.unified)[idx].length;
+			}
+		}
+		attributes.reserve(total);
+	}
+	for (idx_t row = 0; row < count; row++) {
+		auto &view = views[row];
+		const auto idx = format.unified.sel->get_index(row);
+		if (!format.unified.validity.RowIsValid(idx)) {
+			continue;
+		}
+		view.valid = true;
+		field_text(Vocab::KIND_IDX, row, view.kind);
+		field_text(Vocab::ELEMENT_TYPE_IDX, row, view.element_type);
+		field_text(Vocab::CONTENT_IDX, row, view.content);
+		if (!field_text(Vocab::ENCODING_IDX, row, view.encoding)) {
+			view.encoding = Vocab::ENCODING_TEXT;
+		}
+		auto &levels = fields[Vocab::LEVEL_IDX].unified;
+		const auto level_idx = levels.sel->get_index(row);
+		if (levels.validity.RowIsValid(level_idx)) {
+			view.level = UnifiedVectorFormat::GetData<int32_t>(levels)[level_idx];
+			view.has_level = true;
+		}
+		if (!has_map) {
+			continue;
+		}
+		const auto begin = attributes.size();
+		ForEachMdBlockAttribute(
+		    map, row, [&](std::string_view key, std::string_view value) { attributes.emplace_back(key, value); });
+		view.attributes.entries = attributes.data() + begin;
+		view.attributes.count = attributes.size() - begin;
+	}
 }
 
 vector<string> MdBlockFunctions::ParseJsonListItems(JSONTreeParser &parser, const string &content) {
@@ -195,11 +255,10 @@ static string ExtractPandocTextFromVal(const JSONNode *val, int depth) {
 					return "$" + string(math_str->GetString()) + "$";
 				}
 			}
-		} else if (t == "Link") {
+		} else if (t == "Link" || t == "Image") {
 			if (c_val && c_val->type == JSONValueType::ARRAY && c_val->size >= 3) {
-				auto inlines = c_val->Get(1);
 				auto target = c_val->Get(2);
-				string text = ExtractPandocTextFromVal(inlines, depth + 1);
+				string text = ExtractPandocTextFromVal(c_val->Get(1), depth + 1);
 				string url;
 				if (target && target->type == JSONValueType::ARRAY && target->size >= 1) {
 					auto u = target->Get(0);
@@ -207,21 +266,7 @@ static string ExtractPandocTextFromVal(const JSONNode *val, int depth) {
 						url = string(u->GetString());
 					}
 				}
-				return "[" + text + "](" + url + ")";
-			}
-		} else if (t == "Image") {
-			if (c_val && c_val->type == JSONValueType::ARRAY && c_val->size >= 3) {
-				auto inlines = c_val->Get(1);
-				auto target = c_val->Get(2);
-				string alt = ExtractPandocTextFromVal(inlines, depth + 1);
-				string src;
-				if (target && target->type == JSONValueType::ARRAY && target->size >= 1) {
-					auto s = target->Get(0);
-					if (s && s->type == JSONValueType::STRING) {
-						src = string(s->GetString());
-					}
-				}
-				return "![" + alt + "](" + src + ")";
+				return (t == "Image" ? "![" : "[") + text + "](" + url + ")";
 			}
 		} else if (t == "Plain" || t == "Para" || t == "Span" || t == "SmallCaps" || t == "Quoted" || t == "Cite") {
 			return ExtractPandocTextFromVal(c_val, depth + 1);
@@ -522,7 +567,7 @@ void MdBlockFunctions::ParsePandocTable(JSONTreeParser &parser, const string &co
 // that was never in the source.
 
 string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_type, const string &content,
-                                                       const Value &attributes) {
+                                                       const MdBlockAttributes &attributes) {
 	if (element_type == Vocab::INLINE_LINK) {
 		// [text](href "title")
 		string href = GetAttribute(attributes, "href");
@@ -656,7 +701,7 @@ string MdBlockFunctions::RenderInlineElementToMarkdown(const string &element_typ
 
 string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, const string &element_type,
                                                       const string &content, int32_t level, const string &encoding,
-                                                      const Value &attributes) {
+                                                      const MdBlockAttributes &attributes) {
 	string result;
 
 	if (element_type == "frontmatter" || element_type == Vocab::TYPE_METADATA) {
@@ -951,7 +996,7 @@ string MdBlockFunctions::RenderBlockElementToMarkdown(JSONTreeParser &parser, co
 
 string MdBlockFunctions::RenderMdBlockToMarkdown(JSONTreeParser &parser, const string &kind, const string &element_type,
                                                  const string &content, int32_t level, const string &encoding,
-                                                 const Value &attributes) {
+                                                 const MdBlockAttributes &attributes) {
 	if (kind == Vocab::KIND_BLOCK) {
 		// Delegate to block rendering
 		return RenderBlockElementToMarkdown(parser, element_type, content, level, encoding, attributes);
@@ -999,15 +1044,8 @@ static bool BlockAbsorbsInlineRun(const string &element_type) {
 	return !(element_type == Vocab::TYPE_HR || element_type == Vocab::TYPE_PAGE || element_type == Vocab::TYPE_GENERIC);
 }
 
-static string MdBlockKind(const Value &block_value) {
-	if (block_value.IsNull()) {
-		return "";
-	}
-	auto &fields = StructValue::GetChildren(block_value);
-	if (fields.size() < DUCK_BLOCK_FIELD_COUNT || fields[Vocab::KIND_IDX].IsNull()) {
-		return "";
-	}
-	return fields[Vocab::KIND_IDX].ToString();
+static string MdBlockKind(const MdBlockView &block) {
+	return string(block.kind);
 }
 
 // `level` is structural nesting DEPTH, so a top-level element has depth 1 and
@@ -1017,15 +1055,8 @@ static string MdBlockKind(const Value &block_value) {
 // reads as its child rather than its sibling.
 static constexpr int32_t DUCK_BLOCK_TOP_LEVEL = 1;
 
-static int32_t MdBlockLevel(const Value &block_value) {
-	if (block_value.IsNull()) {
-		return DUCK_BLOCK_TOP_LEVEL;
-	}
-	auto &fields = StructValue::GetChildren(block_value);
-	if (fields.size() < DUCK_BLOCK_FIELD_COUNT || fields[Vocab::LEVEL_IDX].IsNull()) {
-		return DUCK_BLOCK_TOP_LEVEL;
-	}
-	return fields[Vocab::LEVEL_IDX].GetValue<int32_t>();
+static int32_t MdBlockLevel(const MdBlockView &block) {
+	return block.has_level ? block.level : DUCK_BLOCK_TOP_LEVEL;
 }
 
 // `kind` gained a third value ('value', carrying document metadata) after this
@@ -1033,7 +1064,7 @@ static int32_t MdBlockLevel(const Value &block_value) {
 // a blocklist ("not inline, so it must be a block") turns every future kind into
 // body prose, which is how document titles ended up appended to documents.
 // An empty kind is legacy data and keeps its element_type-based guess.
-static bool IsRenderableKind(const string &kind) {
+static bool IsRenderableKind(std::string_view kind) {
 	return kind.empty() || kind == Vocab::KIND_BLOCK || kind == Vocab::KIND_INLINE;
 }
 
@@ -1043,7 +1074,7 @@ static bool IsRenderableKind(const string &kind) {
 // MetaInlines carries kind='inline' children, MetaBlocks carries kind='block'
 // ones. Skipping only the marker leaves them to render as stray prose.
 // Returns the index just past the scope opened at `marker_index`, never past `end`.
-static idx_t SkipElementScope(const vector<Value> &children, idx_t marker_index, idx_t end) {
+static idx_t SkipElementScope(MdBlockSpan children, idx_t marker_index, idx_t end) {
 	const int32_t scope_level = MdBlockLevel(children[marker_index]);
 	idx_t i = marker_index + 1;
 	while (i < end && MdBlockLevel(children[i]) > scope_level) {
@@ -1062,41 +1093,18 @@ static constexpr int MAX_DUCK_BLOCK_NESTING = 64;
 // RenderMdBlocksToMarkdown (list of md_blocks)
 //===--------------------------------------------------------------------===//
 
-static string MdBlockElementType(const Value &block_value) {
-	if (block_value.IsNull()) {
-		return "";
-	}
-	auto &fields = StructValue::GetChildren(block_value);
-	if (fields.size() < DUCK_BLOCK_FIELD_COUNT || fields[Vocab::ELEMENT_TYPE_IDX].IsNull()) {
-		return "";
-	}
-	return fields[Vocab::ELEMENT_TYPE_IDX].ToString();
+static string MdBlockElementType(const MdBlockView &block) {
+	return string(block.element_type);
 }
 
 // Read an element's own content, for the walk. Absent is spelled two ways --
 // the builders write NULL, the Pandoc reader writes an empty string.
-static string MdBlockContent(const Value &block_value) {
-	if (block_value.IsNull()) {
-		return "";
-	}
-	auto &fields = StructValue::GetChildren(block_value);
-	if (fields.size() < DUCK_BLOCK_FIELD_COUNT || fields[Vocab::CONTENT_IDX].IsNull()) {
-		return "";
-	}
-	return fields[Vocab::CONTENT_IDX].ToString();
+static string MdBlockContent(const MdBlockView &block) {
+	return string(block.content);
 }
 
-// Read an attribute straight off a md_block Value, for the walk, which has the
-// element rather than its already-extracted attributes map.
-static string GetAttributeOf(const Value &block_value, const string &key) {
-	if (block_value.IsNull()) {
-		return "";
-	}
-	auto &fields = StructValue::GetChildren(block_value);
-	if (fields.size() < DUCK_BLOCK_FIELD_COUNT) {
-		return "";
-	}
-	return MdBlockFunctions::GetAttribute(fields[Vocab::ATTRIBUTES_IDX], key);
+static string GetAttributeOf(const MdBlockView &block, std::string_view key) {
+	return MdBlockFunctions::GetAttribute(block.attributes, key);
 }
 
 // Ordered-list markers. Pandoc carries the style and delimiter separately from
@@ -1176,42 +1184,29 @@ static string IndentContinuation(const string &text, const string &marker) {
 // Render [begin, end) of a md_block list. Recursive, because a `caption` has to
 // be rendered as a unit before it can be decorated -- markdown has no caption
 // syntax, so the alternative is prose no reader can tell from body text.
-static string RenderMdBlockRange(JSONTreeParser &parser, const vector<Value> &list_children, idx_t begin, idx_t end,
-                                 int depth) {
+static string RenderMdBlockRange(JSONTreeParser &parser, MdBlockSpan list_children, idx_t begin, idx_t end, int depth) {
 	string result;
 	bool last_was_inline = false;
 
 	for (idx_t i = begin; i < end;) {
 		const auto &block_value = list_children[i];
-		if (block_value.IsNull()) {
+		if (!block_value.valid) {
 			i++;
 			continue;
 		}
 
-		auto &struct_children = StructValue::GetChildren(block_value);
-		if (struct_children.size() < DUCK_BLOCK_FIELD_COUNT) {
-			i++;
-			continue;
-		}
-
-		// md_block: kind, element_type, content, level, encoding, attributes, element_order
-		string kind = struct_children[Vocab::KIND_IDX].IsNull() ? "" : struct_children[Vocab::KIND_IDX].ToString();
+		string kind(block_value.kind);
 
 		// Metadata and any future kind are not document content; drop the whole scope.
 		if (!IsRenderableKind(kind)) {
 			i = SkipElementScope(list_children, i, end);
 			continue;
 		}
-		string element_type = struct_children[Vocab::ELEMENT_TYPE_IDX].IsNull()
-		                          ? ""
-		                          : struct_children[Vocab::ELEMENT_TYPE_IDX].ToString();
-		string content =
-		    struct_children[Vocab::CONTENT_IDX].IsNull() ? "" : struct_children[Vocab::CONTENT_IDX].ToString();
-		int32_t level =
-		    struct_children[Vocab::LEVEL_IDX].IsNull() ? 0 : struct_children[Vocab::LEVEL_IDX].GetValue<int32_t>();
-		string encoding =
-		    struct_children[Vocab::ENCODING_IDX].IsNull() ? "text" : struct_children[Vocab::ENCODING_IDX].ToString();
-		Value attributes = struct_children[Vocab::ATTRIBUTES_IDX];
+		string element_type(block_value.element_type);
+		string content(block_value.content);
+		const int32_t level = block_value.level;
+		const string encoding(block_value.encoding);
+		const auto &attributes = block_value.attributes;
 
 		// Spec 1.2 made `list` and `blockquote` structural: the container carries
 		// no content of its own and its blocks follow as children by level. The
@@ -1610,14 +1605,12 @@ static string YamlBlockScalar(const string &text, int indent) {
 
 // Emit the YAML for the kind='value' scope opening at `i`, which nests by level
 // exactly as block containers do. Returns the index just past that scope.
-static idx_t RenderMetaValue(JSONTreeParser &parser, const vector<Value> &children, idx_t i, idx_t end, int indent,
+static idx_t RenderMetaValue(JSONTreeParser &parser, MdBlockSpan children, idx_t i, idx_t end, int indent,
                              bool in_sequence, string &out) {
 	const idx_t scope_end = SkipElementScope(children, i, end);
-	auto &fields = StructValue::GetChildren(children[i]);
-	const string element_type =
-	    fields[Vocab::ELEMENT_TYPE_IDX].IsNull() ? "" : fields[Vocab::ELEMENT_TYPE_IDX].ToString();
-	const string content = fields[Vocab::CONTENT_IDX].IsNull() ? "" : fields[Vocab::CONTENT_IDX].ToString();
-	const string key = MdBlockFunctions::GetAttribute(fields[Vocab::ATTRIBUTES_IDX], "key");
+	const string element_type = MdBlockElementType(children[i]);
+	const string content = MdBlockContent(children[i]);
+	const string key = GetAttributeOf(children[i], "key");
 
 	// The version marker deliberately carries no key, which is what keeps a
 	// storage/exchange stamp out of the document's own metadata on export.
@@ -1671,7 +1664,7 @@ static idx_t RenderMetaValue(JSONTreeParser &parser, const vector<Value> &childr
 
 // Build the frontmatter for a document's kind='value' elements. Empty when the
 // document has no metadata.
-static string RenderDocumentFrontmatter(JSONTreeParser &parser, const vector<Value> &children) {
+static string RenderDocumentFrontmatter(JSONTreeParser &parser, MdBlockSpan children) {
 	string body;
 	for (idx_t i = 0; i < children.size();) {
 		if (MdBlockKind(children[i]) != Vocab::KIND_VALUE) {
@@ -1688,14 +1681,12 @@ static string RenderDocumentFrontmatter(JSONTreeParser &parser, const vector<Val
 
 // True when the list already carries frontmatter of its own, in which case
 // synthesising a second block would produce a document with two.
-static bool HasFrontmatterBlock(const vector<Value> &children) {
+static bool HasFrontmatterBlock(MdBlockSpan children) {
 	for (const auto &child : children) {
-		if (MdBlockKind(child) != Vocab::KIND_BLOCK) {
+		if (child.kind != Vocab::KIND_BLOCK) {
 			continue;
 		}
-		auto &fields = StructValue::GetChildren(child);
-		const string element_type =
-		    fields[Vocab::ELEMENT_TYPE_IDX].IsNull() ? "" : fields[Vocab::ELEMENT_TYPE_IDX].ToString();
+		const auto element_type = child.element_type;
 		if (element_type == Vocab::TYPE_METADATA || element_type == "frontmatter") {
 			return true;
 		}
@@ -1703,12 +1694,7 @@ static bool HasFrontmatterBlock(const vector<Value> &children) {
 	return false;
 }
 
-string MdBlockFunctions::RenderMdBlocksToMarkdown(JSONTreeParser &parser, const Value &blocks_value) {
-	if (blocks_value.IsNull() || blocks_value.type().id() != LogicalTypeId::LIST) {
-		return "";
-	}
-	auto &raw_children = ListValue::GetChildren(blocks_value);
-
+string MdBlockFunctions::RenderMdBlocksToMarkdown(JSONTreeParser &parser, MdBlockSpan raw_children) {
 	// METADATA IS TAILMATTER in md_blocks: both metadata homes sit AFTER every
 	// body block, and there is no frontmatter position in the vocabulary (ruled
 	// 2026-09-02). Markdown is the one output format with a place to put it, and
@@ -1720,17 +1706,17 @@ string MdBlockFunctions::RenderMdBlocksToMarkdown(JSONTreeParser &parser, const 
 	// as heading, paragraph, HR, heading. The fence at the bottom of a file is a
 	// thematic break, not frontmatter, so the metadata came back as structural
 	// noise and the round trip lost it entirely.
-	vector<Value> reordered;
-	reordered.reserve(raw_children.size());
+	vector<MdBlockView> reordered;
 	idx_t metadata_at = raw_children.size();
 	for (idx_t i = 0; i < raw_children.size(); i++) {
-		const string type = MdBlockElementType(raw_children[i]);
-		if (metadata_at == raw_children.size() && MdBlockKind(raw_children[i]) == Vocab::KIND_BLOCK &&
+		const auto type = raw_children[i].element_type;
+		if (metadata_at == raw_children.size() && raw_children[i].kind == Vocab::KIND_BLOCK &&
 		    (type == Vocab::TYPE_METADATA || type == "frontmatter")) {
 			metadata_at = i;
 		}
 	}
 	if (metadata_at < raw_children.size()) {
+		reordered.reserve(raw_children.size());
 		reordered.push_back(raw_children[metadata_at]);
 		for (idx_t i = 0; i < raw_children.size(); i++) {
 			if (i != metadata_at) {
@@ -1738,7 +1724,7 @@ string MdBlockFunctions::RenderMdBlocksToMarkdown(JSONTreeParser &parser, const 
 			}
 		}
 	}
-	const vector<Value> &list_children = reordered.empty() ? raw_children : reordered;
+	const MdBlockSpan list_children = reordered.empty() ? raw_children : MdBlockSpan(reordered);
 
 	string result;
 	// Metadata is not body content, but markdown -- alone among the output formats
@@ -1749,6 +1735,21 @@ string MdBlockFunctions::RenderMdBlocksToMarkdown(JSONTreeParser &parser, const 
 	}
 	result += RenderMdBlockRange(parser, list_children, 0, list_children.size(), 0);
 	return result;
+}
+
+void MdBlockFunctions::RenderMdBlockLists(const Vector &lists_vector, Vector &result, idx_t count) {
+	JSONTreeParser parser;
+	const MdBlockLists lists(lists_vector);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto out = FlatVector::Writer<string_t>(result, count);
+	for (idx_t i = 0; i < count; i++) {
+		if (!lists.Valid(i)) {
+			out.WriteNull();
+			continue;
+		}
+		const string markdown = RenderMdBlocksToMarkdown(parser, lists.Blocks(i));
+		out.WriteValue(string_t(markdown.data(), UnsafeNumericCast<uint32_t>(markdown.size())));
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -1762,43 +1763,21 @@ void MdBlockFunctions::RegisterMdBlockToMdFunction(ExtensionLoader &loader) {
 	// md_block_to_md(block) -> MARKDOWN
 	ScalarFunction md_block_to_md(
 	    "md_block_to_md", {md_block_type}, markdown_type, [](DataChunk &args, ExpressionState &state, Vector &result) {
-		    auto &block_vector = args.data[0];
+		    const idx_t count = args.size();
 		    JSONTreeParser parser;
-
-		    for (idx_t i = 0; i < args.size(); i++) {
-			    auto block_value = block_vector.GetValue(i);
-
-			    if (block_value.IsNull()) {
-				    result.SetValue(i, Value());
+		    const MdBlockReader blocks(args.data[0], count);
+		    result.SetVectorType(VectorType::FLAT_VECTOR);
+		    auto out = FlatVector::Writer<string_t>(result, count);
+		    for (idx_t i = 0; i < count; i++) {
+			    const auto &block = blocks[i];
+			    if (!block.valid) {
+				    out.WriteNull();
 				    continue;
 			    }
-
-			    // Extract fields from the struct
-			    auto &struct_children = StructValue::GetChildren(block_value);
-			    if (struct_children.size() < 7) {
-				    result.SetValue(i, Value(""));
-				    continue;
-			    }
-
-			    // md_block: kind, element_type, content, level, encoding, attributes, element_order
-			    string kind =
-			        struct_children[Vocab::KIND_IDX].IsNull() ? "" : struct_children[Vocab::KIND_IDX].ToString();
-			    string element_type = struct_children[Vocab::ELEMENT_TYPE_IDX].IsNull()
-			                              ? ""
-			                              : struct_children[Vocab::ELEMENT_TYPE_IDX].ToString();
-			    string content =
-			        struct_children[Vocab::CONTENT_IDX].IsNull() ? "" : struct_children[Vocab::CONTENT_IDX].ToString();
-			    int32_t level = struct_children[Vocab::LEVEL_IDX].IsNull()
-			                        ? 0
-			                        : struct_children[Vocab::LEVEL_IDX].GetValue<int32_t>();
-			    string encoding = struct_children[Vocab::ENCODING_IDX].IsNull()
-			                          ? "text"
-			                          : struct_children[Vocab::ENCODING_IDX].ToString();
-			    Value attributes = struct_children[Vocab::ATTRIBUTES_IDX];
-
-			    string markdown =
-			        RenderMdBlockToMarkdown(parser, kind, element_type, content, level, encoding, attributes);
-			    result.SetValue(i, Value(markdown));
+			    const string markdown = RenderMdBlockToMarkdown(parser, string(block.kind), string(block.element_type),
+			                                                    string(block.content), block.level,
+			                                                    string(block.encoding), block.attributes);
+			    out.WriteValue(string_t(markdown.data(), UnsafeNumericCast<uint32_t>(markdown.size())));
 		    }
 	    });
 
@@ -1834,20 +1813,7 @@ void MdBlockFunctions::RegisterMdBlocksToMdFunction(ExtensionLoader &loader) {
 	// md_blocks_to_md(blocks LIST) -> MARKDOWN
 	ScalarFunction md_blocks_to_md("md_blocks_to_md", {md_block_list_type}, markdown_type,
 	                               [](DataChunk &args, ExpressionState &state, Vector &result) {
-		                               auto &blocks_vector = args.data[0];
-		                               JSONTreeParser parser;
-
-		                               for (idx_t i = 0; i < args.size(); i++) {
-			                               auto blocks_value = blocks_vector.GetValue(i);
-
-			                               if (blocks_value.IsNull()) {
-				                               result.SetValue(i, Value());
-				                               continue;
-			                               }
-
-			                               string markdown = RenderMdBlocksToMarkdown(parser, blocks_value);
-			                               result.SetValue(i, Value(markdown));
-		                               }
+		                               RenderMdBlockLists(args.data[0], result, args.size());
 	                               });
 
 	md_blocks_to_md.SetFallible();
@@ -1888,18 +1854,16 @@ void MdBlockFunctions::RegisterMdBlocksToSectionsFunction(ExtensionLoader &loade
 	ScalarFunction md_blocks_to_sections(
 	    "md_blocks_to_sections", {md_block_list_type}, section_list_type,
 	    [](DataChunk &args, ExpressionState &state, Vector &result) {
-		    auto &blocks_vector = args.data[0];
+		    const MdBlockLists lists(args.data[0]);
 		    JSONTreeParser parser;
 
 		    for (idx_t row_idx = 0; row_idx < args.size(); row_idx++) {
-			    auto blocks_value = blocks_vector.GetValue(row_idx);
-
-			    if (blocks_value.IsNull()) {
+			    if (!lists.Valid(row_idx)) {
 				    result.SetValue(row_idx, Value());
 				    continue;
 			    }
 
-			    auto &list_children = ListValue::GetChildren(blocks_value);
+			    const auto list_children = lists.Blocks(row_idx);
 			    vector<Value> sections;
 
 			    // Track current section
@@ -1942,40 +1906,21 @@ void MdBlockFunctions::RegisterMdBlocksToSectionsFunction(ExtensionLoader &loade
 			    };
 
 			    for (idx_t i = 0; i < list_children.size();) {
-				    const auto &block_value = list_children[i];
-				    if (block_value.IsNull()) {
+				    const auto &block = list_children[i];
+				    if (!block.valid) {
 					    i++;
 					    continue;
 				    }
-
-				    auto &struct_children = StructValue::GetChildren(block_value);
-				    if (struct_children.size() < DUCK_BLOCK_FIELD_COUNT) {
-					    i++;
-					    continue;
-				    }
-
-				    // md_block: kind, element_type, content, level, encoding, attributes, element_order
-				    string kind =
-				        struct_children[Vocab::KIND_IDX].IsNull() ? "" : struct_children[Vocab::KIND_IDX].ToString();
 
 				    // Metadata and any future kind are not section content.
-				    if (!IsRenderableKind(kind)) {
+				    if (!IsRenderableKind(block.kind)) {
 					    i = SkipElementScope(list_children, i, list_children.size());
 					    continue;
 				    }
-				    string element_type = struct_children[Vocab::ELEMENT_TYPE_IDX].IsNull()
-				                              ? ""
-				                              : struct_children[Vocab::ELEMENT_TYPE_IDX].ToString();
-				    string content = struct_children[Vocab::CONTENT_IDX].IsNull()
-				                         ? ""
-				                         : struct_children[Vocab::CONTENT_IDX].ToString();
-				    int32_t level = struct_children[Vocab::LEVEL_IDX].IsNull()
-				                        ? 0
-				                        : struct_children[Vocab::LEVEL_IDX].GetValue<int32_t>();
-				    string encoding = struct_children[Vocab::ENCODING_IDX].IsNull()
-				                          ? "text"
-				                          : struct_children[Vocab::ENCODING_IDX].ToString();
-				    Value attributes = struct_children[Vocab::ATTRIBUTES_IDX];
+				    const auto element_type = block.element_type;
+				    const string content(block.content);
+				    const int32_t level = block.level;
+				    const auto &attributes = block.attributes;
 
 				    if (element_type == Vocab::TYPE_HEADING) {
 					    // Flush previous section
@@ -2059,25 +2004,6 @@ void MdBlockFunctions::RegisterMdBlocksToSectionsFunction(ExtensionLoader &loade
 // Register All Functions
 //===--------------------------------------------------------------------===//
 
-// Build a md_block STRUCT Value from a parsed MarkdownBlock. Empty content
-// becomes NULL (the spec's convention for containers with structured children).
-static Value MakeMdBlockValue(const markdown_utils::MarkdownBlock &b) {
-	child_list_t<Value> fields;
-	fields.emplace_back("kind", Value(b.kind));
-	fields.emplace_back("element_type", Value(b.block_type));
-	fields.emplace_back("content", b.content.empty() ? Value(LogicalType::VARCHAR) : Value(b.content));
-	fields.emplace_back("level", b.level >= 0 ? Value::INTEGER(b.level) : Value(LogicalType::INTEGER));
-	fields.emplace_back("encoding", Value(b.encoding));
-	vector<Value> keys, vals;
-	for (const auto &a : b.attributes) {
-		keys.push_back(Value(a.first));
-		vals.push_back(Value(a.second));
-	}
-	fields.emplace_back("attributes", Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, keys, vals));
-	fields.emplace_back("element_order", Value::INTEGER(b.block_order));
-	return Value::STRUCT(fields);
-}
-
 // parse_markdown_to_md_blocks(md VARCHAR) -> LIST(md_block)
 // Scalar counterpart of read_markdown_blocks that emits the canonical structured
 // representation: rich text as kind='inline' children, not markdown-in-content.
@@ -2087,21 +2013,26 @@ static void RegisterParseMarkdownToMdBlocks(ExtensionLoader &loader) {
 
 	ScalarFunction fn("parse_markdown_to_md_blocks", {LogicalType::VARCHAR}, md_block_list_type,
 	                  [](DataChunk &args, ExpressionState &state, Vector &result) {
-		                  auto &in = args.data[0];
-		                  auto dtype = MarkdownTypes::MdBlockType();
-		                  for (idx_t i = 0; i < args.size(); i++) {
-			                  auto v = in.GetValue(i);
-			                  if (v.IsNull()) {
-				                  result.SetValue(i, Value());
+		                  const idx_t count = args.size();
+		                  UnifiedVectorFormat input;
+		                  args.data[0].ToUnifiedFormat(input);
+		                  const auto texts = UnifiedVectorFormat::GetData<string_t>(input);
+		                  result.SetVectorType(VectorType::FLAT_VECTOR);
+		                  for (idx_t i = 0; i < count; i++) {
+			                  const auto idx = input.sel->get_index(i);
+			                  if (!input.validity.RowIsValid(idx)) {
+				                  markdown_writer::WriteNull(result, i);
 				                  continue;
 			                  }
-			                  auto blocks = markdown_utils::ParseBlocks(v.ToString(), /*structured_inlines=*/true);
-			                  vector<Value> vals;
-			                  vals.reserve(blocks.size());
-			                  for (const auto &b : blocks) {
-				                  vals.push_back(MakeMdBlockValue(b));
+			                  const auto blocks =
+			                      markdown_utils::ParseBlocks(texts[idx].GetString(), /*structured_inlines=*/true);
+			                  const auto offset = markdown_writer::WriteList(result, i, blocks.size());
+			                  auto &fields = StructVector::GetEntries(ListVector::GetChildMutable(result));
+			                  for (idx_t b = 0; b < blocks.size(); b++) {
+				                  for (idx_t field = 0; field < fields.size(); field++) {
+					                  markdown_writer::WriteBlockField(fields[field], offset + b, blocks[b], field);
+				                  }
 			                  }
-			                  result.SetValue(i, Value::LIST(dtype, vals));
 		                  }
 	                  });
 	fn.SetFallible();

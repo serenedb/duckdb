@@ -5,6 +5,7 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/main/error_manager.hpp"
 #include "markdown_utils.hpp"
+#include "md_block_vocabulary.hpp"
 
 #include <map>
 #include <optional>
@@ -68,6 +69,32 @@ inline void WriteStringMap(Vector &map, idx_t row, const std::map<std::string, s
 		WriteString(keys, i, field.first);
 		WriteString(values, i, field.second);
 		i++;
+	}
+}
+
+inline void WriteBlockField(Vector &target, idx_t row, const markdown_utils::MarkdownBlock &block, idx_t field) {
+	switch (field) {
+	case MdBlockVocabulary::KIND_IDX:
+		WriteString(target, row, block.kind);
+		break;
+	case MdBlockVocabulary::ELEMENT_TYPE_IDX:
+		WriteString(target, row, block.block_type);
+		break;
+	case MdBlockVocabulary::CONTENT_IDX:
+		WriteOptionalString(target, row, block.content);
+		break;
+	case MdBlockVocabulary::LEVEL_IDX:
+		WriteNumber(target, row, block.level);
+		break;
+	case MdBlockVocabulary::ENCODING_IDX:
+		WriteString(target, row, block.encoding);
+		break;
+	case MdBlockVocabulary::ATTRIBUTES_IDX:
+		WriteStringMap(target, row, block.attributes);
+		break;
+	default:
+		WriteNumber(target, row, block.block_order);
+		break;
 	}
 }
 

@@ -6,6 +6,8 @@
 #include "duckdb/formats/copy_rows_writer.hpp"
 #include "duckdb/formats/csv_encoder.hpp"
 #include "duckdb/formats/value_text.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
+#include "md_block_functions.hpp"
 #include <string>
 #include <vector>
 
@@ -88,7 +90,8 @@ struct WriteMarkdownLocalState {
 	//! a row-at-a-time renderer has already emitted the block's trailing newlines
 	//! before it can see whether inlines follow. Accumulating across the local
 	//! state also keeps a run intact when it spans two DataChunks.
-	vector<Value> elements;
+	vector<MdBlockView> blocks;
+	ArenaAllocator block_arena {Allocator::DefaultAllocator()};
 	LogicalType block_type;
 	ByteSet cell_specials;
 	vector<MarkdownCellKind> cell_kinds;

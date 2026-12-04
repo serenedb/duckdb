@@ -522,28 +522,10 @@ static void WriteBlockRow(const MarkdownFileBindData &bind, const MarkdownFileGl
 	auto next = [&]() {
 		return Projected(state, writing, output, column_idx++);
 	};
-	// kind ('block', or 'inline' for structured rich-text children)
-	if (auto target = next()) {
-		markdown_writer::WriteString(*target, output_idx, block.kind);
-	}
-	if (auto target = next()) {
-		markdown_writer::WriteString(*target, output_idx, block.block_type);
-	}
-	// content (NULL for containers whose text lives in structured inline children)
-	if (auto target = next()) {
-		markdown_writer::WriteOptionalString(*target, output_idx, block.content);
-	}
-	if (auto target = next()) {
-		markdown_writer::WriteNumber(*target, output_idx, block.level);
-	}
-	if (auto target = next()) {
-		markdown_writer::WriteString(*target, output_idx, block.encoding);
-	}
-	if (auto target = next()) {
-		markdown_writer::WriteStringMap(*target, output_idx, block.attributes);
-	}
-	if (auto target = next()) {
-		markdown_writer::WriteNumber(*target, output_idx, block.block_order);
+	for (idx_t field = 0; field <= MdBlockVocabulary::ELEMENT_ORDER_IDX; field++) {
+		if (auto target = next()) {
+			markdown_writer::WriteBlockField(*target, output_idx, block, field);
+		}
 	}
 	if (options.include_filepath) {
 		if (auto target = next()) {

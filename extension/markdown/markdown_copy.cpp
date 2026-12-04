@@ -474,35 +474,60 @@ void MarkdownCopyFunction::RenderChunk(const WriteMarkdownBindData &bind_data, W
 		load(bind_data.content_col_idx, contents, content_data);
 		const bool has_level = load(bind_data.level_col_idx, levels, level_data);
 		const bool has_encoding = load(bind_data.encoding_col_idx, encodings, encoding_data);
-		UnifiedVectorFormat attribute_data;
-		const bool has_attributes = load(bind_data.attributes_col_idx, attributes, attribute_data);
-		const auto text = [](bool present, const UnifiedVectorFormat &data, idx_t row_idx, const char *absent) {
+		RecursiveUnifiedVectorFormat attribute_data;
+		const bool has_attributes = bind_data.attributes_col_idx != DConstants::INVALID_INDEX;
+		if (has_attributes) {
+			VectorOperations::DefaultCast(input.data[bind_data.attributes_col_idx], attributes, count);
+			Vector::RecursiveToUnifiedFormat(attributes, attribute_data);
+		}
+		auto &arena = lstate.block_arena;
+		const auto own = [&](std::string_view text) {
+			if (text.empty()) {
+				return std::string_view();
+			}
+			auto data = char_ptr_cast(arena.Allocate(text.size()));
+			memcpy(data, text.data(), text.size());
+			return std::string_view(data, text.size());
+		};
+		const auto text = [&](bool present, const UnifiedVectorFormat &data, idx_t row_idx, const char *absent) {
 			if (present) {
 				const auto idx = data.sel->get_index(row_idx);
 				if (data.validity.RowIsValid(idx)) {
-					return Value(UnifiedVectorFormat::GetData<string_t>(data)[idx].GetString());
+					const auto &value = UnifiedVectorFormat::GetData<string_t>(data)[idx];
+					return own(std::string_view(value.GetData(), value.GetSize()));
 				}
 			}
-			return Value(absent);
+			return std::string_view(absent);
 		};
+		vector<std::pair<std::string_view, std::string_view>> row_attributes;
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			vector<Value> fields;
-			fields.reserve(Vocab::ELEMENT_ORDER_IDX + 1);
-			fields.push_back(text(has_kind, kind_data, row_idx, "block"));
-			fields.push_back(text(true, element_type_data, row_idx, ""));
-			fields.push_back(text(true, content_data, row_idx, ""));
-			Value level(LogicalType::INTEGER);
+			MdBlockView block;
+			block.valid = true;
+			block.kind = text(has_kind, kind_data, row_idx, Vocab::KIND_BLOCK);
+			block.element_type = text(true, element_type_data, row_idx, "");
+			block.content = text(true, content_data, row_idx, "");
 			if (has_level) {
 				const auto level_idx = level_data.sel->get_index(row_idx);
 				if (level_data.validity.RowIsValid(level_idx)) {
-					level = Value::INTEGER(UnifiedVectorFormat::GetData<int32_t>(level_data)[level_idx]);
+					block.level = UnifiedVectorFormat::GetData<int32_t>(level_data)[level_idx];
+					block.has_level = true;
 				}
 			}
-			fields.push_back(std::move(level));
-			fields.push_back(text(has_encoding, encoding_data, row_idx, Vocab::ENCODING_TEXT));
-			fields.push_back(has_attributes ? attributes.GetValue(row_idx) : Value(attributes_type));
-			fields.push_back(Value(LogicalType::INTEGER));
-			lstate.elements.push_back(Value::STRUCT(block_type, std::move(fields)));
+			block.encoding = text(has_encoding, encoding_data, row_idx, Vocab::ENCODING_TEXT);
+			if (has_attributes) {
+				row_attributes.clear();
+				ForEachMdBlockAttribute(attribute_data, row_idx, [&](std::string_view key, std::string_view value) {
+					row_attributes.emplace_back(own(key), own(value));
+				});
+				if (!row_attributes.empty()) {
+					auto entries = reinterpret_cast<std::pair<std::string_view, std::string_view> *>(
+					    arena.AllocateAligned(row_attributes.size() * sizeof(row_attributes[0])));
+					std::copy(row_attributes.begin(), row_attributes.end(), entries);
+					block.attributes.entries = entries;
+					block.attributes.count = row_attributes.size();
+				}
+			}
+			lstate.blocks.push_back(block);
 		}
 	}
 }
@@ -521,7 +546,7 @@ CopyFunctionExecutionMode MarkdownCopyFunction::ExecutionMode(bool preserve_inse
 }
 
 void MarkdownCopyFunction::RenderBlocks(WriteMarkdownLocalState &lstate, message::Buffer &out) {
-	if (lstate.elements.empty()) {
+	if (lstate.blocks.empty()) {
 		return;
 	}
 	// ONE renderer for md_blocks, shared with md_blocks_to_md. This path
@@ -529,9 +554,9 @@ void MarkdownCopyFunction::RenderBlocks(WriteMarkdownLocalState &lstate, message
 	// runs and rendered `# H` + empty paragraph + inlines with two spurious
 	// blank lines between heading and body.
 	JSONTreeParser parser;
-	const auto text =
-	    MdBlockFunctions::RenderMdBlocksToMarkdown(parser, Value::LIST(lstate.block_type, std::move(lstate.elements)));
-	lstate.elements.clear();
+	const auto text = MdBlockFunctions::RenderMdBlocksToMarkdown(parser, lstate.blocks);
+	lstate.blocks.clear();
+	lstate.block_arena.Reset();
 	message::Writer writer(out);
 	writer.Write(text);
 	writer.Commit(false);
