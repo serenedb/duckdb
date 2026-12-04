@@ -33,7 +33,7 @@ SELECT count(*), sum(num) FROM read_csv('{TEMP_DIR}/survivors.csv', types={'num'
 statement error
 SELECT count(*), sum(num) FROM read_csv('{TEMP_DIR}/survivors.csv', types={'num':'DOUBLE','u':'UUID'}) WHERE grp = 0 AND id < 9000;
 ----
-<REGEX>:.*CSV Error on Line: 7779.*Could not convert string "oops" to 'DOUBLE'.*
+<REGEX>:.*CSV Error on Line: 7779.*Could not convert string 'oops' to DOUBLE.*
 
 statement error
 SELECT count(*), max(u) FROM read_csv('{TEMP_DIR}/survivors.csv', types={'num':'VARCHAR','u':'UUID'}) WHERE grp = 5 AND id > 8000;

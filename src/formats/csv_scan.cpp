@@ -1021,7 +1021,7 @@ std::string_view CsvScan::RawField(idx_t file_column, idx_t row) const {
 	return {bytes->data + begin, end - begin};
 }
 
-bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, bool utf8_valid,
+bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, idx_t valid_to,
                               CsvRowError &error) {
 	const auto raw = RawField(column.file_column, row);
 	const idx_t position = static_cast<idx_t>(raw.data() - bytes->data) + bytes->offset;
@@ -1072,7 +1072,8 @@ bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &ve
 		copy_defaulted[column_idx].push_back(target);
 		return true;
 	}
-	return ParseField(column, value.data(), value.size(), value.data() != raw.data(), position, vector, target, error);
+	return ParseField(column, value.data(), value.size(), value.data() != raw.data(), true, position, vector, target,
+	                  error);
 }
 
 bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, bool known_valid,
@@ -1629,8 +1630,8 @@ void CsvScan::LeanRetry(const CsvScanColumn &column, Vector &vector, idx_t valid
 		const idx_t row = SourceRow(target);
 		validity.SetValid(target);
 		CsvRowError error;
-		const bool decoded = global.copy ? DecodeCopyValue(column, row, vector, target, utf8_valid, error)
-		                                 : DecodeValue(column, LeanField(column, row), vector, target, error);
+		const bool decoded = global.copy ? DecodeCopyValue(column, row, vector, target, valid_to, error)
+		                                 : DecodeValue(column, LeanField(column, row), vector, target, valid_to, error);
 		if (!decoded) {
 			FlatVector::SetNull(vector, target, true);
 			if (value_errors.empty()) {
@@ -1955,7 +1956,7 @@ void CsvScan::DecodeLean(idx_t count, DataChunk &output) {
 		emitted = FilterLazily(count, output, utf8_valid);
 		for (idx_t i = 0; i < global.columns.size(); i++) {
 			if (!global.filtered[i]) {
-				DecodeLeanColumn(i, 0, emitted, output, false, utf8_valid, bytes, true);
+				DecodeLeanColumn(i, 0, emitted, output, false, valid_to, bytes, true);
 			}
 		}
 	}
