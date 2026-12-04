@@ -78,7 +78,7 @@ inline bool LeanUnquote(const char *data, char quote, idx_t open_end, bool space
 	return true;
 }
 
-enum class LeanField : uint8_t { VALUE, SKIPPED, EMPTY, RETRY, NULL_VALUE };
+enum class LeanField : uint8_t { VALUE, SKIPPED, EMPTY, RETRY, NULL_VALUE, ESCAPED };
 
 struct LeanFields {
 	explicit LeanFields(const LeanSource &source)
@@ -87,8 +87,7 @@ struct LeanFields {
 	      quotes(source.quotes),
 	      flag_test(source.quotes || source.padded || source.unquoted_escape || source.retry_flagged ? ROW_FIELD_FLAG
 	                                                                                                 : 0),
-	      empty_only_null(source.empty_only_null && source.allow_quoted_nulls), default_marker(source.default_marker),
-	      selected(source.selected) {
+	      nulls(*source.nulls), copy_options(source.copy_options), selected(source.selected) {
 	}
 
 	[[gnu::always_inline]] LeanField Locate(idx_t row, const char *&value, idx_t &size, bool &quoted) const {
@@ -131,10 +130,11 @@ struct LeanFields {
 		if (nulls.Match(value, size, quoted)) {
 			return LeanField::NULL_VALUE;
 		}
-		if (default_marker && size == default_marker->size() && memcmp(value, default_marker->data(), size) == 0) {
-			return LeanField::RETRY;
-		}
-		return LeanField::VALUE;
+		return IsDefault(value, size) ? LeanField::RETRY : LeanField::VALUE;
+	}
+
+	[[gnu::always_inline]] bool IsDefault(const char *value, idx_t size) const {
+		return copy_options && copy_options->IsDefault(std::string_view(value, size));
 	}
 
 	const LeanSource &source;
@@ -148,8 +148,8 @@ struct LeanFields {
 	const char quote;
 	const bool quotes;
 	const uint32_t flag_test;
-	const bool empty_only_null;
-	const string *const default_marker;
+	const CsvNullMatcher &nulls;
+	const CopyFormatOptions *const copy_options;
 	const vector<bool> *const selected;
 };
 
@@ -180,6 +180,7 @@ void LeanValues(const LeanSource &source, idx_t count, bool force_not_null, Vect
 			FlatVector::SetNull(vector, i, true);
 			break;
 		case LeanField::RETRY:
+		case LeanField::ESCAPED:
 			retry.push_back(i);
 			FlatVector::SetNull(vector, i, true);
 			break;
@@ -295,6 +296,12 @@ void LeanStrings(const LeanSource &source, idx_t count, const CsvScanColumn &col
 				out[i] = string_t();
 			} else {
 				FlatVector::SetNull(vector, i, true);
+			}
+			continue;
+		case LeanField::ESCAPED:
+			if (!LeanUnescapeText(source, value, size, vector, out[i])) {
+				retry.push_back(i);
+				out[i] = string_t();
 			}
 			continue;
 		}
