@@ -42,6 +42,12 @@ public:
 	unique_ptr<ParsedExpression> &ElseMutable() {
 		return else_expr;
 	}
+	const unique_ptr<ParsedExpression> &Operand() const {
+		return operand;
+	}
+	unique_ptr<ParsedExpression> &OperandMutable() {
+		return operand;
+	}
 
 public:
 	string ToString() const override;
@@ -55,8 +61,11 @@ public:
 
 public:
 	template <class T, class BASE>
-	static string ToString(const T &entry) {
+	static string ToString(const T &entry, optional_ptr<const BASE> operand = nullptr) {
 		string case_str = "CASE ";
+		if (operand) {
+			case_str += operand->ToString();
+		}
 		for (auto &check : entry.CaseChecks()) {
 			case_str += " WHEN (" + check.when_expr->ToString() + ")";
 			case_str += " THEN (" + check.then_expr->ToString() + ")";
@@ -69,5 +78,6 @@ public:
 private:
 	vector<CaseCheck> case_checks;
 	unique_ptr<ParsedExpression> else_expr;
+	unique_ptr<ParsedExpression> operand;
 };
 } // namespace duckdb
