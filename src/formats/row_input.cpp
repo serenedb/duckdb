@@ -86,10 +86,13 @@ shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, 
 	while (size < capacity || compressed) {
 		if (size == capacity) {
 			capacity *= 2;
-			owned.Reallocate(capacity + RowWindow::PADDING);
+			GrowAllocatedData(allocator, data, size, capacity, padding);
 		}
-		const auto read = NumericCast<idx_t>(handle.Read(context, owned.get() + size, capacity - size));
+		const auto read = NumericCast<idx_t>(handle.Read(context, data.get() + size, capacity - size));
 		if (read == 0) {
+			if (!until_end) {
+				throw IOException("Failed to read file '%s' at offset %llu, unexpected EOF", path, size);
+			}
 			break;
 		}
 		size += read;
