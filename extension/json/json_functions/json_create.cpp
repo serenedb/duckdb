@@ -793,7 +793,7 @@ struct JSONMemberColumns {
 				child.ToUnifiedFormat(child_count, child_data[m]);
 				nested[m] = make_uniq<JSONMemberColumns>(ctx, member.members, child_count);
 				const auto child_column = structs[m].Bind(nested[m]->columns, StructShape(child_data[m]));
-				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", "null"});
+				columns[m] = lists[m].Bind(data[m], child_column, {"[", "]", ",", JSONStringWriter::NULL_TEXT});
 			} else {
 				columns[m].size = SizeMemberTexts;
 				columns[m].write = WriteMemberTexts;
@@ -808,7 +808,7 @@ struct JSONMemberColumns {
 		shape.before = "{";
 		shape.after = "}";
 		shape.row_validity = &validity;
-		shape.null_row = "null";
+		shape.null_row = JSONStringWriter::NULL_TEXT;
 		return shape;
 	}
 

@@ -140,15 +140,19 @@ void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t cou
 	bool contiguous = true;
 	for (idx_t i = 0; i < count && contiguous; i++) {
 		const auto idx = rows.Index(begin + i);
-		if (!rows.Valid(idx) || entries[idx].length == 0) {
+		if (!rows.Valid(idx)) {
+			continue;
+		}
+		const auto entry = self.Entry(idx);
+		if (entry.length == 0) {
 			continue;
 		}
 		if (run_first == DConstants::INVALID_INDEX) {
-			run_first = entries[idx].offset;
-		} else if (entries[idx].offset != run_end) {
+			run_first = entry.offset;
+		} else if (entry.offset != run_end) {
 			contiguous = false;
 		}
-		run_end = entries[idx].offset + entries[idx].length;
+		run_end = entry.offset + entry.length;
 	}
 	if (contiguous && run_first != DConstants::INVALID_INDEX) {
 		self.child_cursors.resize(run_end - run_first);
@@ -163,7 +167,7 @@ void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t cou
 			}
 			memcpy(cursor, syntax.open.data(), syntax.open.size());
 			cursor += syntax.open.size();
-			const auto &entry = entries[idx];
+			const auto entry = self.Entry(idx);
 			char *position = cursor;
 			for (idx_t k = entry.offset; k < entry.offset + entry.length; k++) {
 				self.child_cursors[k - run_first] = position;
@@ -177,7 +181,7 @@ void TextListColumn::WriteLists(const TextColumn &column, idx_t begin, idx_t cou
 			if (!rows.Valid(idx)) {
 				continue;
 			}
-			const auto &entry = entries[idx];
+			const auto entry = self.Entry(idx);
 			if (entry.length > 0) {
 				const auto element = self.child_cursors.data() + (entry.offset - run_first);
 				for (idx_t k = 0; k + 1 < entry.length; k++) {
