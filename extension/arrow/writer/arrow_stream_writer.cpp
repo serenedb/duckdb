@@ -157,7 +157,7 @@ void ArrowStreamWriter::WriteSchema() {
 
 unique_ptr<ColumnDataCollectionSerializer> ArrowStreamWriter::NewSerializer() const {
 	auto serializer = make_uniq<ColumnDataCollectionSerializer>(options, allocator, compression,
-	                                                            size_metadata || file->WrittenStatistics(), false);
+	                                                            size_metadata || file->WrittenStatistics());
 	serializer->Init(schema.get(), logical_types);
 	return serializer;
 }

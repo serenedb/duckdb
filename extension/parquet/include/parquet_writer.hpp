@@ -27,7 +27,7 @@
 #include "duckdb/function/copy_function.hpp"
 #include "parquet_statistics.hpp"
 #include "column_writer.hpp"
-#include "parquet_field_id.hpp"
+#include "duckdb/formats/field_ids.hpp"
 #include "parquet_shredding.hpp"
 #include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
