@@ -2,6 +2,7 @@
 #include <algorithm>
 
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/message_buffer.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
