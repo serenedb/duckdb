@@ -12,20 +12,20 @@ static void UnaryTypeFunction(DataChunk &args, ExpressionState &state, Vector &r
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, [&](string_t input) -> optional<string_t> {
 		const auto data = input.GetData();
 		const auto size = input.GetSize();
-		const idx_t root = JsonSkipSpace(data, size, 0);
-		if (root < size && (data[root] == '{' || data[root] == '[') && lstate.parser.IsPlain(data, size)) {
+		const idx_t root = JsonContainerStart(data, size);
+		if (root < size && lstate.parser.IsPlain(data, size)) {
 			return string_t(data[root] == '{' ? JSONCommon::TYPE_STRING_OBJECT : JSONCommon::TYPE_STRING_ARRAY);
 		}
-		return GetType(&JSONCommon::ReadDocument(lstate.parser, input), lstate, result);
+		return GetType(&JSONCommon::ReadBorrowedDocument(lstate.parser, input), lstate, result);
 	});
 }
 
 static void BinaryTypeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<string_t>(args, state, result, GetType);
+	JSONExecutors::ExecutePath<JSONPathOutput::TYPE>(args, state, result, GetType);
 }
 
 static void ManyTypeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<string_t>(args, state, result, GetType);
+	JSONExecutors::ExecutePaths<JSONPathOutput::TYPE>(args, state, result);
 }
 
 static void GetTypeFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

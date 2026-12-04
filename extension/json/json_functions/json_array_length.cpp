@@ -12,20 +12,24 @@ static void UnaryArrayLengthFunction(DataChunk &args, ExpressionState &state, Ve
 	UnaryExecutor::Execute<string_t, uint64_t>(args.data[0], result, [&](string_t input) -> optional<uint64_t> {
 		const auto data = input.GetData();
 		const auto size = input.GetSize();
-		const idx_t root = JsonSkipSpace(data, size, 0);
-		if (root < size && (data[root] == '{' || data[root] == '[') && lstate.parser.IsPlain(data, size)) {
-			return data[root] == '[' ? JsonArrayLength(data + root, size - root) : 0;
+		const idx_t root = JsonContainerStart(data, size);
+		optional_idx root_size;
+		if (root < size && lstate.parser.IsPlain(data, size, root_size)) {
+			if (data[root] != '[') {
+				return 0;
+			}
+			return root_size.IsValid() ? root_size.GetIndex() : JsonArrayLength(data + root, size - root);
 		}
-		return GetArrayLength(&JSONCommon::ReadDocument(lstate.parser, input), lstate, result);
+		return GetArrayLength(&JSONCommon::ReadBorrowedDocument(lstate.parser, input), lstate, result);
 	});
 }
 
 static void BinaryArrayLengthFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<uint64_t>(args, state, result, GetArrayLength);
+	JSONExecutors::ExecutePath<JSONPathOutput::LENGTH>(args, state, result, GetArrayLength);
 }
 
 static void ManyArrayLengthFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<uint64_t>(args, state, result, GetArrayLength);
+	JSONExecutors::ExecutePaths<JSONPathOutput::LENGTH>(args, state, result);
 }
 
 static void GetArrayLengthFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

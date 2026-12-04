@@ -109,6 +109,11 @@ inline idx_t JsonSkipSpace(const char *data, idx_t size, idx_t position) {
 	return position;
 }
 
+inline idx_t JsonContainerStart(const char *data, idx_t size) {
+	const idx_t start = JsonSkipSpace(data, size, 0);
+	return start < size && (data[start] == '{' || data[start] == '[') ? start : size;
+}
+
 inline idx_t JsonArrayLength(const char *data, idx_t size) {
 	const idx_t first = JsonSkipSpace(data, size, 1);
 	if (first < size && data[first] == ']') {
@@ -118,25 +123,24 @@ inline idx_t JsonArrayLength(const char *data, idx_t size) {
 	uint64_t in_string = 0;
 	int64_t depth = 0;
 	idx_t commas = 0;
-	ScanJsonBlocks(data, size, escape_carry, in_string,
-	               [&](idx_t, const CsvVector &vector, uint64_t strings, uint64_t) {
-		               const uint64_t opens = (vector.Equal('{') | vector.Equal('[')) & ~strings;
-		               const uint64_t closes = (vector.Equal('}') | vector.Equal(']')) & ~strings;
-		               const uint64_t separators = vector.Equal(',') & ~strings;
-		               for (uint64_t marks = opens | closes | separators; marks; marks &= marks - 1) {
-			               const uint64_t mark = marks & (~marks + 1);
-			               if (opens & mark) {
-				               depth++;
-			               } else if (closes & mark) {
-				               if (--depth == 0) {
-					               return false;
-				               }
-			               } else if (depth == 1) {
-				               commas++;
-			               }
-		               }
-		               return true;
-	               });
+	ScanJsonBlocks(data, size, escape_carry, in_string, [&](const JsonBlock &block) {
+		const uint64_t opens = block.Opens();
+		const uint64_t closes = block.Closes();
+		const uint64_t separators = block.Marks(',') & ~block.strings;
+		for (uint64_t marks = opens | closes | separators; marks; marks &= marks - 1) {
+			const uint64_t mark = marks & (~marks + 1);
+			if (opens & mark) {
+				depth++;
+			} else if (closes & mark) {
+				if (--depth == 0) {
+					return false;
+				}
+			} else if (depth == 1) {
+				commas++;
+			}
+		}
+		return true;
+	});
 	return commas + 1;
 }
 

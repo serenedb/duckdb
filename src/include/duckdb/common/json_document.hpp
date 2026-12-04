@@ -251,6 +251,7 @@ public:
 	                JSONStringWriter &writer, JSONPathMatches &matches, JSONParseError &error);
 	bool IsValid(const char *data, idx_t len, JSONParseError &error);
 	bool IsPlain(const char *data, idx_t len);
+	bool IsPlain(const char *data, idx_t len, optional_idx &root_size);
 	bool Lenient() const;
 	const JSONNode *ParsePrefix(const char *data, idx_t len, idx_t &consumed, JSONParseError &error);
 	void Clear();
