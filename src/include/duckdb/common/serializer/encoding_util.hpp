@@ -10,6 +10,7 @@
 
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/exception.hpp"
+#include <bit>
 #include <type_traits>
 
 namespace duckdb {
@@ -19,6 +20,12 @@ struct EncodingUtil {
 	template <class T>
 	static constexpr idx_t MaxLEB128Size() {
 		return (sizeof(T) * 8 + 6) / 7;
+	}
+
+	template <class T>
+	static constexpr idx_t LEB128Size(T value) {
+		static_assert(std::is_unsigned<T>::value, "Must be unsigned");
+		return (static_cast<idx_t>(std::bit_width(static_cast<T>(value | 1u))) + 6) / 7;
 	}
 
 	// Encode unsigned integer, returns the number of bytes written
