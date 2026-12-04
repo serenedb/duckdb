@@ -87,14 +87,13 @@ inline idx_t JsonStringEnd(const char *data, idx_t size) {
 	uint64_t escape_carry = 0;
 	uint64_t in_string = 0;
 	idx_t found = DConstants::INVALID_INDEX;
-	ScanJsonBlocks(data, size, escape_carry, in_string,
-	               [&](idx_t offset, const CsvVector &, uint64_t strings, uint64_t quotes) {
-		               if (const uint64_t closing = quotes & ~strings) {
-			               found = offset + static_cast<idx_t>(std::countr_zero(closing)) + 1;
-			               return false;
-		               }
-		               return true;
-	               });
+	ScanJsonBlocks(data, size, escape_carry, in_string, [&](const JsonBlock &block) {
+		if (const uint64_t closing = block.quotes & ~block.strings) {
+			found = block.offset + static_cast<idx_t>(std::countr_zero(closing)) + 1;
+			return false;
+		}
+		return true;
+	});
 	return found;
 }
 
