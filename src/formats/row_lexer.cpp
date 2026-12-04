@@ -368,7 +368,7 @@ RowLexer::RowLexer(const RowDialect &dialect_p, idx_t columns_p, idx_t max_line_
 	              max_line_size >= CSV_BLOCK_BYTES;
 	lean = lean_shapes && !dialect.comment && !dialect.escape_in_quotes && !dialect.unquoted_escape;
 	plain_lean = lean || (!dialect.duckdb && dialect.delimiter_size == 1 && !dialect.comment && !dialect.carry_on &&
-	                      dialect.line_break == '\n' && max_line_size >= CSV_BLOCK_BYTES);
+	                      !dialect.carriage_terms && dialect.line_break == '\n' && max_line_size >= CSV_BLOCK_BYTES);
 	patterns.resize(columns);
 	for (idx_t phase = 0; phase < columns; phase++) {
 		patterns[phase] = ExpectedPattern(columns, phase);
