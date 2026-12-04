@@ -8,9 +8,7 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
-#include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/swar.hpp"
 #include "duckdb/common/text_parse.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
@@ -19,6 +17,7 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/formats/value_parsers.hpp"
@@ -82,6 +81,13 @@ idx_t RowOfElement(const list_entry_t *entries, const ValidityMask &validity, id
 	return 0;
 }
 
+idx_t WrapScalarInto(vector<char> &buffer, const char *json, idx_t len) {
+	if (buffer.size() < len + 2 + JSONTreeParser::PADDING) {
+		buffer.resize(len + 2 + JSONTreeParser::PADDING);
+	}
+	return WrapJSONScalar(buffer.data(), json, len);
+}
+
 string JsonStringText(const string_t &text) {
 	JSONStringWriter writer(JSONCommon::WRITE_FLAG);
 	writer.String(std::string_view(text.GetData(), text.GetSize()));
@@ -102,25 +108,6 @@ string JsonObjectErrorMessage(JsonObjectError error, const string &object, std::
 		return StringUtil::Format("Object %s has duplicate key \"%s\"", object, string(key));
 	default:
 		return StringUtil::Format("Object %s does not have key \"%s\"", object, string(key));
-	}
-}
-
-bool PlainString(std::string_view content) {
-	const char *bytes = content.data();
-	idx_t remaining = content.size();
-	while (true) {
-		uint64_t word;
-		memcpy(&word, bytes, sizeof(word));
-		const uint64_t found =
-		    SwarWord::MaybeZeroBytes(word ^ SwarWord::Repeat('\\')) | SwarWord::MaybeBelow(word, 0x20);
-		if (remaining <= sizeof(word)) {
-			return (found & (remaining == sizeof(word) ? ~uint64_t(0) : (uint64_t(1) << (8 * remaining)) - 1)) == 0;
-		}
-		if (found) {
-			return false;
-		}
-		bytes += sizeof(word);
-		remaining -= sizeof(word);
 	}
 }
 
@@ -1156,17 +1143,16 @@ bool JsonDirectDecoder::Value(JsonDirectKind kind, data_ptr_t data, ValidityMask
 		validity.SetInvalid(row);
 		return true;
 	}
+	if (ABSL_PREDICT_TRUE(shape == JsonShape::STRING)) {
+		std::string_view text;
+		if (value.get_string().get(text)) {
+			return false;
+		}
+		return StringValue(kind, data, validity, string_vector, vector, text, row, [&]() { return ErrorValue(value); });
+	}
 	const bool strict = options.strict_cast;
 	const auto &column_type = vector.GetType();
 	if (kind == JsonDirectKind::STRING) {
-		if (shape == JsonShape::STRING) {
-			std::string_view text;
-			if (value.get_string().get(text)) {
-				return false;
-			}
-			reinterpret_cast<string_t *>(data)[row] = StringVector::AddString(string_vector, text);
-			return true;
-		}
 		if (strict) {
 			validity.SetInvalid(row);
 			return Fail(StringUtil::Format("Unable to cast '%s' to %s", ErrorValue(value),

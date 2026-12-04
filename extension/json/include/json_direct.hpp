@@ -142,7 +142,6 @@ struct JsonPlanOptions {
 	optional_ptr<const DateFormatMap> date_format_map;
 };
 
-bool PlainString(std::string_view content);
 [[gnu::always_inline]] inline void ThrowAllocation(simdjson::error_code code, optional_ptr<JSONParserBuffers> memory) {
 	if (memory) {
 		memory->ThrowIfFailed(code);
