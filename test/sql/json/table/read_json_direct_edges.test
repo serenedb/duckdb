@@ -53,7 +53,7 @@ NULL	NULL
 statement error
 SELECT m FROM read_ndjson('{TEMP_DIR}/lenient_values.ndjson', columns := {m: 'DECIMAL(10,2)'}, records := true);
 ----
-<REGEX>:.*in line 1: Failed to cast value to decimal.*
+<REGEX>:.*in line 1: Could not convert string.*
 
 statement ok
 COPY (SELECT line FROM (VALUES
