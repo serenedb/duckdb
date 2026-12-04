@@ -156,45 +156,21 @@ const char *UnitName(JSONFormat format) {
 	return format == JSONFormat::NEWLINE_DELIMITED ? "line" : "record/value";
 }
 
-bool ParseJsonPath(const string &text, vector<string> &path) {
-	if (text.empty() || text[0] == '/') {
+bool ParseJsonPath(const Value &key, vector<string> &path) {
+	if (key.IsNull()) {
 		return false;
 	}
-	if (text[0] != '$') {
-		if (text.find('"') != string::npos) {
-			return false;
-		}
-		path.push_back(text);
-		return true;
+	string text;
+	idx_t len;
+	if (JSONReadFunctionData::CheckPath(key, text, len) != JSONCommon::JSONPathType::REGULAR || len == 0 ||
+	    text[0] != '$') {
+		return false;
 	}
-	idx_t pos = 1;
-	while (pos < text.size()) {
-		if (text[pos] != '.' || pos + 1 >= text.size()) {
+	for (auto &element : JSONCommon::ParsePathElements(text.c_str(), len, false)) {
+		if (element.type != JSONPathElementType::KEY || element.key.empty()) {
 			return false;
 		}
-		pos++;
-		string key;
-		if (text[pos] == '"') {
-			const auto close = text.find('"', pos + 1);
-			if (close == string::npos || text.find('\\', pos + 1) < close) {
-				return false;
-			}
-			key = text.substr(pos + 1, close - pos - 1);
-			pos = close + 1;
-		} else {
-			const auto start = pos;
-			while (pos < text.size() && text[pos] != '.' && text[pos] != '[' && text[pos] != '*' && text[pos] != '"') {
-				pos++;
-			}
-			if (pos < text.size() && text[pos] != '.') {
-				return false;
-			}
-			key = text.substr(start, pos - start);
-		}
-		if (key.empty()) {
-			return false;
-		}
-		path.push_back(std::move(key));
+		path.push_back(std::move(element.key));
 	}
 	return !path.empty();
 }
@@ -228,7 +204,7 @@ bool PathOf(const Expression &expr, vector<string> &path, bool &text) {
 			return false;
 		}
 		text = true;
-		return ParseJsonPath(StringValue::Get(key), path);
+		return ParseJsonPath(key, path);
 	}
 	return false;
 }
@@ -267,9 +243,38 @@ void FinishWalk(JsonPathPredicate &predicate, const LogicalType &leaf_type) {
 		predicate.upper = Value::MaximumValue(leaf_type).GetValue<int64_t>();
 	}
 	for (auto &constant : predicate.constants) {
-		if (!constant.IsNull()) {
-			constant = constant.DefaultCastAs(LogicalType(predicate.leaf));
+		if (constant.IsNull()) {
+			continue;
 		}
+		constant = constant.DefaultCastAs(LogicalType(predicate.leaf));
+		switch (predicate.leaf) {
+		case LogicalTypeId::VARCHAR:
+			predicate.texts.push_back(StringValue::Get(constant));
+			break;
+		case LogicalTypeId::BOOLEAN:
+			predicate.booleans.push_back(BooleanValue::Get(constant));
+			break;
+		case LogicalTypeId::BIGINT:
+			predicate.integers.push_back(BigIntValue::Get(constant));
+			break;
+		default:
+			predicate.reals.push_back(DoubleValue::Get(constant));
+			break;
+		}
+	}
+	predicate.never =
+	    predicate.check == JsonPathCheck::COMPARE && (predicate.constants.empty() || predicate.constants[0].IsNull());
+	if (predicate.check == JsonPathCheck::IN_LIST) {
+		const auto less = [](const auto &left, const auto &right) {
+			return LessThan::Operation(left, right);
+		};
+		std::sort(predicate.integers.begin(), predicate.integers.end(), less);
+		std::sort(predicate.reals.begin(), predicate.reals.end(), less);
+		std::sort(predicate.booleans.begin(), predicate.booleans.end());
+		std::sort(predicate.texts.begin(), predicate.texts.end(), [](const string &left, const string &right) {
+			return LessThan::Operation(string_t(left.data(), UnsafeNumericCast<uint32_t>(left.size())),
+			                           string_t(right.data(), UnsafeNumericCast<uint32_t>(right.size())));
+		});
 	}
 }
 
@@ -343,32 +348,65 @@ bool CollectWalk(const Expression &expr, idx_t column, vector<JsonPathPredicate>
 	}
 }
 
-bool CompareLeaf(const Value &leaf, const JsonPathPredicate &predicate) {
+template <class T>
+idx_t LeafConstantCount(const JsonPathPredicate &predicate) {
+	if constexpr (std::is_same_v<T, string_t>) {
+		return predicate.texts.size();
+	} else if constexpr (std::is_same_v<T, bool>) {
+		return predicate.booleans.size();
+	} else if constexpr (std::is_same_v<T, int64_t>) {
+		return predicate.integers.size();
+	} else {
+		return predicate.reals.size();
+	}
+}
+
+template <class T>
+T LeafConstant(const JsonPathPredicate &predicate, idx_t index) {
+	if constexpr (std::is_same_v<T, string_t>) {
+		const auto &text = predicate.texts[index];
+		return string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size()));
+	} else if constexpr (std::is_same_v<T, bool>) {
+		return predicate.booleans[index] != 0;
+	} else if constexpr (std::is_same_v<T, int64_t>) {
+		return predicate.integers[index];
+	} else {
+		return predicate.reals[index];
+	}
+}
+
+template <class T>
+bool CompareLeaf(const T &leaf, const JsonPathPredicate &predicate) {
 	if (predicate.check == JsonPathCheck::IN_LIST) {
-		for (auto &constant : predicate.constants) {
-			if (!constant.IsNull() && leaf == constant) {
-				return true;
+		idx_t low = 0;
+		idx_t high = LeafConstantCount<T>(predicate);
+		while (low < high) {
+			const idx_t middle = low + (high - low) / 2;
+			if (LessThan::Operation(LeafConstant<T>(predicate, middle), leaf)) {
+				low = middle + 1;
+			} else {
+				high = middle;
 			}
 		}
+		return low < LeafConstantCount<T>(predicate) && Equals::Operation(leaf, LeafConstant<T>(predicate, low));
+	}
+	if (predicate.never) {
 		return false;
 	}
-	auto &constant = predicate.constants[0];
-	if (constant.IsNull()) {
-		return false;
-	}
+	const T value = LeafConstant<T>(predicate, 0);
 	switch (predicate.compare) {
 	case ExpressionType::COMPARE_EQUAL:
-		return leaf == constant;
+		return Equals::Operation(leaf, value);
 	case ExpressionType::COMPARE_NOTEQUAL:
-		return leaf != constant;
+		return NotEquals::Operation(leaf, value);
 	case ExpressionType::COMPARE_LESSTHAN:
-		return leaf < constant;
+		return LessThan::Operation(leaf, value);
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-		return leaf <= constant;
+		return LessThanEquals::Operation(leaf, value);
 	case ExpressionType::COMPARE_GREATERTHAN:
-		return leaf > constant;
+		return GreaterThan::Operation(leaf, value);
 	default:
-		return leaf >= constant;
+		return GreaterThanEquals::Operation(leaf, value);
 	}
 }
 
@@ -523,6 +561,14 @@ void JsonScanGlobal::PlanDirect() {
 			if (CollectWalk(*expression_filter.expr, filter.name.GetIndex(), walk)) {
 				walked[filter.name.GetIndex()] = true;
 			}
+		}
+	}
+	column_walk.assign(column_count, vector<idx_t>());
+	walk_steps.resize(walk.size());
+	for (idx_t i = 0; i < walk.size(); i++) {
+		column_walk[walk[i].column].push_back(i);
+		for (const auto &key : walk[i].path) {
+			walk_steps[i].push_back(JSONPathStep::Key(key));
 		}
 	}
 	JsonPlanOptions plan;
@@ -1202,140 +1248,126 @@ idx_t JsonScan::ApplyFilters(DataChunk &output, idx_t rows, bool filtered_column
 	return approved;
 }
 
-bool JsonScan::WalkRejects(idx_t column, std::string_view raw) {
-	namespace ondemand = simdjson::ondemand;
-	const char *const end = data + size + JSON_PADDING;
-	for (auto &predicate : global.walk) {
-		if (predicate.column != column) {
-			continue;
+struct JsonWalkPolicy {
+	static constexpr bool EXHAUSTIVE = true;
+	static constexpr bool VALIDATE = false;
+
+	const JsonPathPredicate &Predicate(idx_t path) const {
+		return walk[predicates[path]];
+	}
+	bool Wants(const JSONPathTrieNode &node, LogicalTypeId leaf) const {
+		for (const auto path : node.paths) {
+			if (Predicate(path).leaf == leaf) {
+				return true;
+			}
 		}
-		std::string_view current = raw;
-		bool null = false;
-		for (auto &key : predicate.path) {
-			ondemand::document document;
-			if (walk_parser.iterate(current.data(), current.size(), NumericCast<idx_t>(end - current.data()))
-			        .get(document)) {
-				return false;
-			}
-			ondemand::json_type type;
-			if (document.type().get(type)) {
-				return false;
-			}
-			if (type == ondemand::json_type::null) {
-				null = true;
-				break;
-			}
-			if (type != ondemand::json_type::object) {
-				if (!predicate.text || type == ondemand::json_type::unknown) {
-					return false;
-				}
-				null = true;
-				break;
-			}
-			ondemand::object object;
-			if (document.get_object().get(object)) {
-				return false;
-			}
-			idx_t exact = 0;
-			idx_t folded = 0;
-			std::string_view exact_raw;
-			std::string_view folded_raw;
-			for (auto field_result : object) {
-				ondemand::field field;
-				if (std::move(field_result).get(field)) {
-					return false;
-				}
-				const auto name = field.escaped_key();
-				if (memchr(name.data(), '\\', name.size())) {
-					return false;
-				}
-				const bool is_exact = name == key;
-				const bool is_folded = !is_exact && !predicate.text && StringUtil::CIEquals(name, key);
-				if (!is_exact && !is_folded) {
-					continue;
-				}
-				std::string_view value_raw;
-				auto value = std::move(field).value();
-				if (value.raw_json().get(value_raw)) {
-					return false;
-				}
-				if (is_exact) {
-					exact++;
-					exact_raw = TrimJSONToken(value_raw);
-				} else {
-					folded++;
-					folded_raw = TrimJSONToken(value_raw);
-				}
-			}
-			if (exact > 1 || (exact == 0 && folded > 1)) {
-				return false;
-			}
-			if (exact == 0 && folded == 0) {
-				null = true;
-				break;
-			}
-			current = exact == 1 ? exact_raw : folded_raw;
+		return false;
+	}
+	simdjson::error_code Capture(simdjson::ondemand::value &value, simdjson::ondemand::json_type type,
+	                             const JSONPathTrieNode &node, bool &) {
+		namespace ondemand = simdjson::ondemand;
+		for (const auto path : node.paths) {
+			leaves[path] = JsonWalkLeaf();
 		}
-		Value leaf;
-		if (!null) {
-			ondemand::document document;
-			if (walk_parser.iterate(current.data(), current.size(), NumericCast<idx_t>(end - current.data()))
-			        .get(document)) {
-				return false;
-			}
-			ondemand::json_type type;
-			if (document.type().get(type)) {
-				return false;
-			}
-			switch (type) {
-			case ondemand::json_type::null: {
-				bool is_null = false;
-				if (document.is_null().get(is_null) || !is_null) {
-					return false;
+		switch (type) {
+		case ondemand::json_type::null: {
+			bool is_null = false;
+			if (!value.is_null().get(is_null) && is_null) {
+				for (const auto path : node.paths) {
+					leaves[path].state = JsonWalkState::MISSING;
 				}
-				null = true;
-				break;
 			}
-			case ondemand::json_type::string: {
-				std::string_view text;
-				if (predicate.leaf != LogicalTypeId::VARCHAR || document.get_string().get(text)) {
-					return false;
-				}
-				leaf = Value(string(text));
-				break;
-			}
-			case ondemand::json_type::boolean: {
-				bool boolean;
-				if (predicate.leaf != LogicalTypeId::BOOLEAN || document.get_bool().get(boolean)) {
-					return false;
-				}
-				leaf = Value::BOOLEAN(boolean);
-				break;
-			}
-			case ondemand::json_type::number: {
-				ondemand::number number;
-				if (document.get_number().get(number)) {
-					return false;
-				}
-				const auto number_type = number.get_number_type();
-				if (predicate.leaf == LogicalTypeId::DOUBLE) {
-					leaf = Value::DOUBLE(number.as_double());
-				} else if (predicate.leaf == LogicalTypeId::BIGINT &&
-				           number_type == ondemand::number_type::signed_integer) {
-					const auto integer = number.get_int64();
-					if (integer < predicate.lower || integer > predicate.upper) {
-						return false;
+			break;
+		}
+		case ondemand::json_type::string: {
+			std::string_view text;
+			if (Wants(node, LogicalTypeId::VARCHAR) && !value.get_string().get(text)) {
+				for (const auto path : node.paths) {
+					if (Predicate(path).leaf == LogicalTypeId::VARCHAR) {
+						leaves[path].state = JsonWalkState::FOUND;
+						leaves[path].text = text;
 					}
-					leaf = Value::BIGINT(integer);
-				} else {
-					return false;
 				}
+			}
+			break;
+		}
+		case ondemand::json_type::boolean: {
+			bool boolean;
+			if (Wants(node, LogicalTypeId::BOOLEAN) && !value.get_bool().get(boolean)) {
+				for (const auto path : node.paths) {
+					if (Predicate(path).leaf == LogicalTypeId::BOOLEAN) {
+						leaves[path].state = JsonWalkState::FOUND;
+						leaves[path].boolean = boolean;
+					}
+				}
+			}
+			break;
+		}
+		case ondemand::json_type::number: {
+			ondemand::number number;
+			if (value.get_number().get(number)) {
 				break;
 			}
-			default:
-				return false;
+			for (const auto path : node.paths) {
+				const auto &predicate = Predicate(path);
+				auto &leaf = leaves[path];
+				if (predicate.leaf == LogicalTypeId::DOUBLE) {
+					leaf.state = JsonWalkState::FOUND;
+					leaf.real = number.as_double();
+				} else if (predicate.leaf == LogicalTypeId::BIGINT &&
+				           number.get_number_type() == ondemand::number_type::signed_integer) {
+					leaf.integer = number.get_int64();
+					if (leaf.integer >= predicate.lower && leaf.integer <= predicate.upper) {
+						leaf.state = JsonWalkState::FOUND;
+					}
+				}
 			}
+			break;
 		}
+		default:
+			break;
+		}
+		return simdjson::SUCCESS;
+	}
+	void Resolve(const JSONPathTrieNode &node, JSONPathResolution resolution) {
+		for (const auto path : node.below) {
+			leaves[path] = JsonWalkLeaf();
+			leaves[path].state =
+			    resolution == JSONPathResolution::MISSING ? JsonWalkState::MISSING : JsonWalkState::UNKNOWN;
+		}
+	}
+
+	const vector<JsonPathPredicate> &walk;
+	const vector<idx_t> &predicates;
+	vector<JsonWalkLeaf> &leaves;
+};
+
+bool JsonScan::WalkRejects(idx_t column, simdjson::ondemand::document &document) {
+	const auto &predicates = global.column_walk[column];
+	for (idx_t path = 0; path < predicates.size(); path++) {
+		walk_leaves[path] = JsonWalkLeaf();
+	}
+	JsonWalkPolicy policy {global.walk, predicates, walk_leaves};
+	auto &tries = walk_tries[column];
+	for (idx_t i = 0; i < tries.size(); i++) {
+		if (i > 0) {
+			document.rewind();
+		}
+		if (tries[i].Walk(document, policy, walk_state)) {
+			break;
+		}
+	}
+	for (idx_t path = 0; path < predicates.size(); path++) {
+		const auto &predicate = global.walk[predicates[path]];
+		const auto &leaf = walk_leaves[path];
+		if (leaf.state == JsonWalkState::UNKNOWN) {
+			return false;
+		}
+		const bool null = leaf.state == JsonWalkState::MISSING;
+		const auto text_leaf = leaf.text;
+		const bool bool_leaf = leaf.boolean;
+		const int64_t integer_leaf = leaf.integer;
+		const double double_leaf = leaf.real;
 		switch (predicate.check) {
 		case JsonPathCheck::IS_NULL:
 			if (!null) {
@@ -1347,11 +1379,31 @@ bool JsonScan::WalkRejects(idx_t column, std::string_view raw) {
 				return true;
 			}
 			break;
-		default:
-			if (null || !CompareLeaf(leaf, predicate)) {
+		default: {
+			if (null) {
+				return true;
+			}
+			bool kept;
+			switch (predicate.leaf) {
+			case LogicalTypeId::VARCHAR:
+				kept =
+				    CompareLeaf(string_t(text_leaf.data(), UnsafeNumericCast<uint32_t>(text_leaf.size())), predicate);
+				break;
+			case LogicalTypeId::BOOLEAN:
+				kept = CompareLeaf(bool_leaf, predicate);
+				break;
+			case LogicalTypeId::BIGINT:
+				kept = CompareLeaf(integer_leaf, predicate);
+				break;
+			default:
+				kept = CompareLeaf(double_leaf, predicate);
+				break;
+			}
+			if (!kept) {
 				return true;
 			}
 			break;
+		}
 		}
 	}
 	return false;

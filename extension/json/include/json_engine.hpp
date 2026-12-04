@@ -38,6 +38,21 @@ struct JsonPathPredicate {
 	LogicalTypeId leaf = LogicalTypeId::INVALID;
 	int64_t lower = 0;
 	int64_t upper = 0;
+	bool never = false;
+	vector<int64_t> integers;
+	vector<double> reals;
+	vector<uint8_t> booleans;
+	vector<string> texts;
+};
+
+enum class JsonWalkState : uint8_t { UNKNOWN, MISSING, FOUND };
+
+struct JsonWalkLeaf {
+	JsonWalkState state = JsonWalkState::UNKNOWN;
+	std::string_view text;
+	bool boolean = false;
+	int64_t integer = 0;
+	double real = 0;
 };
 
 enum class JsonRecordResult : uint8_t { DECODED, REJECTED, SYNTAX, CONVERSION, RETRY };
@@ -98,6 +113,8 @@ public:
 	vector<uint8_t> pass_skips;
 	vector<JsonPathPredicate> walk;
 	vector<bool> walked;
+	vector<vector<idx_t>> column_walk;
+	vector<vector<JSONPathStep>> walk_steps;
 	JsonKeyMap keys;
 	JsonKeyMap property_keys;
 	vector<string> key_names;
@@ -178,7 +195,7 @@ private:
 	[[gnu::always_inline]] bool OpenRecord(const char *json, idx_t len, idx_t readable,
 	                                       simdjson::ondemand::document &document, simdjson::ondemand::object &object,
 	                                       JsonRecordResult &result);
-	bool WalkRejects(idx_t column, std::string_view raw);
+	bool WalkRejects(idx_t column, simdjson::ondemand::document &document);
 	void NullRow(idx_t row, JsonDirectPass pass, const vector<Vector *> &vectors);
 	bool FinishDirect(idx_t rows, JsonDirectPass pass, const vector<Vector *> &vectors, bool remap);
 	bool IgnoreParseError(idx_t record, const JSONParseError &error);
@@ -236,6 +253,9 @@ private:
 	JSONParserBuffers direct_memory;
 	simdjson::ondemand::parser direct_parser;
 	simdjson::ondemand::parser walk_parser;
+	vector<vector<JSONPathTrie>> walk_tries;
+	JSONPathTrieState walk_state;
+	vector<JsonWalkLeaf> walk_leaves;
 	SelectionVector candidates;
 	JsonFlags direct_found;
 	vector<JsonKeyHint> key_hints;
