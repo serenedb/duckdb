@@ -309,4 +309,60 @@ inline uint64_t CsvFindEscaped(uint64_t escapes, uint64_t &carry) {
 	return escaped;
 }
 
+inline uint64_t BlockMask(idx_t available) {
+	return available >= CSV_BLOCK_BYTES ? ~uint64_t(0) : (uint64_t(1) << available) - 1;
+}
+
+inline CsvVector LoadBlock(const char *block, idx_t available) {
+	if (available >= CSV_BLOCK_BYTES || ReadableWithinPage(block, CSV_BLOCK_BYTES)) {
+		return CsvVector(block);
+	}
+	char padded[CSV_BLOCK_BYTES];
+	memset(padded, 0, CSV_BLOCK_BYTES);
+	memcpy(padded, block, available);
+	return CsvVector(padded);
+}
+
+template <class... BYTES>
+idx_t FindLast(std::string_view data, BYTES... bytes) {
+	idx_t end = data.size();
+	for (; end >= CSV_BLOCK_BYTES; end -= CSV_BLOCK_BYTES) {
+		if (const uint64_t hits = CsvVector(data.data() + end - CSV_BLOCK_BYTES).EqualAny(bytes...)) {
+			return end - 1 - static_cast<idx_t>(std::countl_zero(hits));
+		}
+	}
+	if (end) {
+		if (const uint64_t hits = LoadBlock(data.data(), end).EqualAny(bytes...) & BlockMask(end)) {
+			return CSV_BLOCK_BYTES - 1 - static_cast<idx_t>(std::countl_zero(hits));
+		}
+	}
+	return std::string_view::npos;
+}
+
+struct CsvEscapedBlock {
+	idx_t offset;
+	idx_t available;
+	CsvVector vector;
+	uint64_t valid;
+	uint64_t escapes;
+	uint64_t escaped;
+};
+
+template <class VISIT>
+void CsvScanEscapedBlocks(const char *data, idx_t size, char escape, uint64_t &escape_carry, VISIT &&visit) {
+	for (idx_t offset = 0; offset < size; offset += CSV_BLOCK_BYTES) {
+		const idx_t available = size - offset < CSV_BLOCK_BYTES ? size - offset : CSV_BLOCK_BYTES;
+		const uint64_t valid = BlockMask(available);
+		const CsvVector vector = LoadBlock(data + offset, available);
+		const uint64_t escapes = vector.Equal(escape) & valid;
+		const uint64_t escaped = CsvFindEscaped(escapes, escape_carry);
+		if (available < CSV_BLOCK_BYTES) {
+			escape_carry = (escaped >> available) & 1;
+		}
+		if (!visit(CsvEscapedBlock {offset, available, vector, valid, escapes, escaped})) {
+			return;
+		}
+	}
+}
+
 } // namespace duckdb
