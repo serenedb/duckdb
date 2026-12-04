@@ -20,6 +20,7 @@ add_library_unity(
   test_column_data_append.cpp
   test_cow_ptr.cpp
   test_encode_truncated_utf8.cpp
+  test_error_data.cpp
   test_buffer_ptr.cpp
   test_column_data_compact.cpp
   test_shared_child_vector.cpp
@@ -48,6 +49,8 @@ add_library_unity(
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp
+  test_owner_role_spec.cpp
+  test_page_residency.cpp
   test_time_point.cpp
   test_test_runner.cpp
   test_parse_expression.cpp

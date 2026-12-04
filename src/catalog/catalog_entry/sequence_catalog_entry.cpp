@@ -84,6 +84,7 @@ SequenceCatalogEntry::SequenceCatalogEntry(Catalog &catalog, SchemaCatalogEntry 
 	this->comment = info.comment;
 	this->tags = info.tags;
 	this->owner_column = info.owner_column;
+	this->permissions = info.permissions;
 }
 
 SequenceCatalogEntry::~SequenceCatalogEntry() {
@@ -459,6 +460,7 @@ unique_ptr<CreateInfo> SequenceCatalogEntry::GetInfo() const {
 	result->comment = comment;
 	result->tags = tags;
 	result->owner_column = owner_column;
+	result->permissions = permissions;
 	return std::move(result);
 }
 

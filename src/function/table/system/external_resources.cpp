@@ -3,7 +3,9 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -56,11 +58,11 @@ static bool MatchesType(const string &type, const string &type_name) {
 }
 
 //! The registry scan restricted to `type`, as SQL.
-static string RegistryScan(const string &type) {
+static string RegistryScan(const string &function_name, const string &type) {
 	if (type.empty()) {
-		return "duckdb_external_resources()";
+		return function_name + "()";
 	}
-	return "duckdb_external_resources(type := " + Value(type).ToSQLString() + ")";
+	return function_name + "(type := " + Value(type).ToSQLString() + ")";
 }
 
 static bool RegistryHasType(ClientContext &context, const string &type) {
@@ -77,10 +79,11 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 	if (!params.discover) {
 		return nullptr; // the registry scan below
 	}
+	const auto function_name = DBConfig::GetConfig(context).SystemObjectName("external_resources");
 	vector<string> branches;
 	branches.push_back("SELECT name, type, managed, NULL::VARCHAR AS state, NULL::VARCHAR AS reference, uri, "
 	                   "attached_db_type, handle FROM " +
-	                   RegistryScan(params.type));
+	                   RegistryScan(function_name, params.type));
 	if (!params.type.empty()) {
 		// An unknown type autoloads the extension known to provide it, like an unknown function does
 		ExternalResourceTypeRegistry::LookupOrAutoload(DatabaseInstance::GetDatabase(context), params.type);
@@ -110,7 +113,7 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		    "%s.reference::VARCHAR AS reference, NULL::VARCHAR AS uri, NULL::VARCHAR AS attached_db_type, "
 		    "%s.handle::MAP(VARCHAR, VARCHAR) AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
 		    "ANTI JOIN %s AS registry ON %s.handle = registry.handle",
-		    alias, type_literal, alias, alias, alias, callback, alias, RegistryScan(type.name), alias));
+		    alias, type_literal, alias, alias, alias, callback, alias, RegistryScan(function_name, type.name), alias));
 	}
 	// A type nothing provides but the registry knows (its extension is not loaded, or it was registered as an
 	// opaque type) has nothing to discover, like a type without a list callback. A type neither knows is most
@@ -118,12 +121,14 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 	if (!matched && !params.type.empty() && !RegistryHasType(context, params.type)) {
 		auto extension = ExternalResourceTypeRegistry::ProvidingExtension(params.type);
 		if (!extension.empty()) {
-			throw InvalidInputException(
-			    "duckdb_external_resources: unknown resource type \"%s\": it is provided by the "
-			    "%s extension, which could not be autoloaded. Try: INSTALL AND LOAD %s;",
-			    params.type, extension, extension);
+			throw InvalidInputException(ExtensionHelper::AddExtensionInstallHintToErrorMsg(
+			    context,
+			    StringUtil::Format(
+			        "%s: resource type \"%s\" does not exist in SereneDB (DuckDB provides it in its %s extension).",
+			        function_name, params.type, extension),
+			    extension));
 		}
-		throw InvalidInputException("duckdb_external_resources: unknown resource type \"%s\"", params.type);
+		throw InvalidInputException("%s: unknown resource type \"%s\"", function_name, params.type);
 	}
 	Parser parser(context);
 	parser.ParseQuery(StringUtil::Join(branches, " UNION ALL "));
@@ -200,7 +205,7 @@ static void ExternalResourcesFunction(ClientContext &context, TableFunctionInput
 }
 
 void DuckDBExternalResourcesFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction fn("duckdb_external_resources", {}, ExternalResourcesFunction, ExternalResourcesBind,
+	TableFunction fn(set.SystemObjectName("external_resources"), {}, ExternalResourcesFunction, ExternalResourcesBind,
 	                 ExternalResourcesInit);
 	fn.bind_replace = ExternalResourcesBindReplace;
 	fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
@@ -208,6 +213,7 @@ void DuckDBExternalResourcesFun::RegisterFunction(BuiltinFunctions &set) {
 	});
 	// reads the live external resource registry, and discovery reaches out to external systems
 	fn.stability = FunctionStability::VOLATILE;
+	fn.required_capability = RoleCapability::Superuser;
 	set.AddFunction(fn);
 }
 
@@ -297,6 +303,7 @@ void RegisterExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 	});
 	// writes the external resource registry per execution
 	fn.stability = FunctionStability::VOLATILE;
+	fn.required_capability = RoleCapability::Superuser;
 	set.AddFunction(fn);
 }
 
@@ -353,6 +360,7 @@ void DeregisterExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 	    DeregisterExternalResourceFunction, DeregisterExternalResourceBind, DeregisterExternalResourceInit);
 	// writes the external resource registry per execution
 	deregister_fun.stability = FunctionStability::VOLATILE;
+	deregister_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(deregister_fun));
 }
 

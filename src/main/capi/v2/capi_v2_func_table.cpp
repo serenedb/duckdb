@@ -1,6 +1,7 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_data_source_internal.hpp"
 #include "duckdb/main/capi_v2/capi_v2_function_internal.hpp"
+#include "duckdb/main/capi_v2/capi_v2_host.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
@@ -728,6 +729,7 @@ public:
 
 		// a function registered through the C API makes no stability promise unless one was declared
 		function.stability = stability;
+		function.required_capability = required_capability;
 
 		// Only once nothing can refuse the registration: a refused one leaves the configuration as it was.
 		// The data source gets the name for its error messages, and the user data of the function unless it has some.
@@ -797,6 +799,7 @@ public:
 	CV2TableFunctionInfo info;
 	Identifier name;
 	FunctionStability stability = FunctionStability::VOLATILE;
+	RoleCapability required_capability = RoleCapability::None;
 };
 
 static auto Convert(duckdb_v2_table_function_handle func) -> CV2TableFunction * {
@@ -804,6 +807,10 @@ static auto Convert(duckdb_v2_table_function_handle func) -> CV2TableFunction * 
 }
 static auto Convert(CV2TableFunction *func) -> duckdb_v2_table_function_handle {
 	return reinterpret_cast<duckdb_v2_table_function_handle>(func);
+}
+
+void RequireSuperuser(duckdb_v2_table_function_handle function) {
+	Convert(function)->required_capability = RoleCapability::Superuser;
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1513,9 +1520,9 @@ DUCKDB_V2_ERROR duckdb_v2_connection_register_multi_file_function(duckdb_v2_conn
 		auto &context = *Convert(conn)->context;
 		context.RunFunctionInTransaction([&]() {
 			auto &catalog = duckdb::Catalog::GetSystemCatalog(context);
-			auto single_file = catalog.GetEntry(context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY,
-			                                    duckdb::Identifier::DefaultSchema(), self.single_file_function,
-			                                    duckdb::OnEntryNotFound::RETURN_NULL);
+			auto single_file =
+			    duckdb::Catalog::GetBuiltinEntry(context, duckdb::CatalogType::TABLE_FUNCTION_ENTRY,
+			                                     self.single_file_function, duckdb::OnEntryNotFound::RETURN_NULL);
 			duckdb::CreateTableFunctionInfo info(self.Build(*context.db, CopyTableFunctions(single_file)));
 			info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
 			// CreateFunction, unlike CreateTableFunction, adds the overloads to an existing function.

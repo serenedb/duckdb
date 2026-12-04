@@ -8,6 +8,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -176,9 +177,12 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 	if (!type) {
 		auto extension = ExternalResourceTypeRegistry::ProvidingExtension(bind_data.type_name);
 		if (!extension.empty()) {
-			throw InvalidInputException("create_external_resource: unknown resource type \"%s\": it is provided by the "
-			                            "%s extension, which could not be autoloaded. Try: INSTALL AND LOAD %s;",
-			                            bind_data.type_name, extension, extension);
+			throw InvalidInputException(ExtensionHelper::AddExtensionInstallHintToErrorMsg(
+			    context,
+			    StringUtil::Format("create_external_resource: resource type \"%s\" does not exist in SereneDB (DuckDB "
+			                       "provides it in its %s extension).",
+			                       bind_data.type_name, extension),
+			    extension));
 		}
 		throw InvalidInputException("create_external_resource: unknown resource type \"%s\"", bind_data.type_name);
 	}
@@ -399,6 +403,7 @@ void CreateExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 	});
 	// provisions an external resource per execution
 	fn.stability = FunctionStability::VOLATILE;
+	fn.required_capability = RoleCapability::Superuser;
 	set.AddFunction(fn);
 }
 
@@ -475,6 +480,7 @@ void DestroyExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 	                          DestroyExternalResourceInit);
 	// tears down an external resource per execution
 	destroy_fun.stability = FunctionStability::VOLATILE;
+	destroy_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(destroy_fun));
 }
 

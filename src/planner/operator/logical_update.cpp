@@ -15,7 +15,7 @@ LogicalUpdate::LogicalUpdate(TableCatalogEntry &table)
 
 LogicalUpdate::LogicalUpdate(ClientContext &context, const unique_ptr<CreateInfo> &table_info)
     : LogicalOperator(LogicalOperatorType::LOGICAL_UPDATE),
-      table(Catalog::GetEntry<TableCatalogEntry>(context, table_info->GetQualifiedName())) {
+      table(Catalog::GetEntry<TableCatalogEntry>(NoCheck, context, table_info->GetQualifiedName())) {
 	auto binder = Binder::CreateBinder(context);
 	bound_constraints = binder->BindConstraints(table);
 }

@@ -101,17 +101,10 @@ void TransactionContext::Commit() {
 		throw TransactionException("failed to commit: no transaction active");
 	}
 	autocheckpoint_error = ErrorData();
-	// Pre-commit hooks run while the transaction is still active so they can
-	// issue operations that need ActiveTransaction (e.g. reverting SET LOCAL
-	// values for custom-impl settings). A hook that refuses the commit by
-	// throwing ends the transaction the same way a failed commit does -- leaving
-	// it active would wedge the connection on the next statement.
 	ErrorData precommit_error;
 	std::exception_ptr precommit_exception;
 	try {
-		for (auto &state : context.GetContext().GetRegisteredState().States()) {
-			state->TransactionPreCommit(*current_transaction, context);
-		}
+		context.OnTransactionPreCommit(*current_transaction);
 	} catch (std::exception &ex) {
 		precommit_error = ErrorData(ex);
 		precommit_exception = std::current_exception();
@@ -137,6 +130,7 @@ void TransactionContext::Commit() {
 			for (auto const &state : context.GetContext().GetRegisteredState().States()) {
 				state->TransactionRollback(*transaction, context, nullptr);
 			}
+			context.OnTransactionRollback(*transaction);
 			throw TransactionException(
 			    "Failed to commit: a connection that inherited the transaction is still open, it is rolled back");
 		}
@@ -144,6 +138,7 @@ void TransactionContext::Commit() {
 		for (auto &state : context.GetContext().GetRegisteredState().States()) {
 			state->TransactionCommit(*transaction, context);
 		}
+		context.OnTransactionCommit(*transaction);
 		return;
 	}
 	const bool commit_result = leave.commit;
@@ -158,6 +153,7 @@ void TransactionContext::Commit() {
 		for (auto const &s : context.GetContext().GetRegisteredState().States()) {
 			s->TransactionRollback(*transaction, context, error);
 		}
+		context.OnTransactionRollback(*transaction);
 		if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL) {
 			// throw fatal / internal exceptions directly
 			error.Throw();
@@ -170,6 +166,7 @@ void TransactionContext::Commit() {
 	for (auto &state : context.GetContext().GetRegisteredState().States()) {
 		state->TransactionCommit(*transaction, context);
 	}
+	context.OnTransactionCommit(*transaction);
 	transaction->Finalize(context);
 	if (autocheckpoint_error.HasError()) {
 		auto err = std::move(autocheckpoint_error);
@@ -186,9 +183,7 @@ void TransactionContext::SetAutoCommit(bool value) {
 }
 
 void TransactionContext::SetIsolationLevel(TransactionIsolationLevel new_isolation_level) {
-	if (context.isolation_level_validator) {
-		context.isolation_level_validator(context, new_isolation_level);
-	}
+	context.ValidateIsolationLevel(new_isolation_level);
 	isolation_level = new_isolation_level;
 }
 
@@ -200,12 +195,7 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 	if (!current_transaction) {
 		throw TransactionException("failed to rollback: no transaction active");
 	}
-	// Pre-rollback hooks run while the transaction is still active so they can
-	// issue operations that need ActiveTransaction (e.g. restoring SET values
-	// for custom-impl settings like search_path).
-	for (auto const &s : context.GetContext().GetRegisteredState().States()) {
-		s->TransactionPreRollback(*current_transaction, context, error);
-	}
+	context.OnTransactionPreRollback(*current_transaction);
 	FinishRollback(error);
 }
 
@@ -223,6 +213,7 @@ void TransactionContext::FinishRollback(optional_ptr<ErrorData> error) {
 		for (auto &state : context.GetContext().GetRegisteredState().States()) {
 			state->TransactionRollback(*transaction, context, error);
 		}
+		context.OnTransactionRollback(*transaction);
 		return;
 	}
 	RollbackTransaction(transaction, error);
@@ -246,13 +237,21 @@ void TransactionContext::RollbackTransaction(const shared_ptr<MetaTransaction> &
 			}
 		}
 	}
+	context.OnTransactionRollback(*transaction);
 	if (rollback_error.HasError()) {
 		rollback_error.Throw();
 	}
 	transaction->Finalize(context);
 }
 
+static void RequireSharedTransactions(const ClientContext &context) {
+	if (!context.SharesTransactions()) {
+		throw NotImplementedException("Transactions cannot be shared between sessions");
+	}
+}
+
 string TransactionContext::ShareTransaction() {
+	RequireSharedTransactions(context);
 	if (!HasActiveTransaction() || auto_commit) {
 		throw TransactionException("a transaction can only be shared from within a BEGIN TRANSACTION block");
 	}
@@ -260,6 +259,7 @@ string TransactionContext::ShareTransaction() {
 }
 
 void TransactionContext::JoinTransaction(const string &share_id) {
+	RequireSharedTransactions(context);
 	if (!auto_commit) {
 		throw TransactionException("cannot join a transaction within a transaction");
 	}

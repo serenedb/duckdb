@@ -97,6 +97,7 @@ struct FunctionStatisticsInput {
 	//! Owning slot of the expression for statistics-based rewrites. Null when the callback is
 	//! invoked outside the statistics propagator (e.g. join-order cardinality estimation).
 	unique_ptr<Expression> *expr_ptr;
+	bool statistics_hidden = false;
 };
 
 struct FunctionModifiedDatabasesInput {
@@ -128,6 +129,7 @@ struct FunctionBindExpressionInput {
 
 	//! The widest DECIMAL the expression constructs: the limit of the binder, the fixed limit, or the setting
 	DUCKDB_API DecimalWidthLimit GetDecimalWidthLimit() const;
+	DUCKDB_API unique_ptr<Expression> AddCastToType(unique_ptr<Expression> expr, const LogicalType &target_type) const;
 };
 
 struct FunctionUnbindInput {
@@ -760,10 +762,12 @@ public:
 	}
 
 	using BindFunctionInput::GetArgumentName;
+	using BindFunctionInput::GetBinder;
 	using BindFunctionInput::GetClientContext;
 	using BindFunctionInput::GetConstant;
 	using BindFunctionInput::GetDecimalWidthLimit;
 	using BindFunctionInput::GetNonNullConstant;
+	using BindFunctionInput::HasBinder;
 	using BindFunctionInput::NestedFunctionBinder;
 	using BindFunctionInput::TryGetConstant;
 

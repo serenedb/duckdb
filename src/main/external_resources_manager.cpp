@@ -76,10 +76,10 @@ void ResourceDeleter::TryDelete() {
 
 string QualifyTableCallback(ClientContext &context, const string &name) {
 	EntryLookupInfo table_fn(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName::Parse(name));
-	auto entry = Catalog::GetEntry(context, table_fn, OnEntryNotFound::RETURN_NULL);
+	auto entry = Catalog::GetEntry(NoCheck, context, table_fn, OnEntryNotFound::RETURN_NULL);
 	if (!entry) {
 		EntryLookupInfo table_macro(CatalogType::TABLE_MACRO_ENTRY, QualifiedName::Parse(name));
-		entry = Catalog::GetEntry(context, table_macro, OnEntryNotFound::RETURN_NULL);
+		entry = Catalog::GetEntry(NoCheck, context, table_macro, OnEntryNotFound::RETURN_NULL);
 	}
 	if (!entry) {
 		return string();

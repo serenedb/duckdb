@@ -40,7 +40,7 @@
         "hash_skip": true
       },
       {
-        "id": 105,
+        "id": 16489,
         "name": "rewrite_guard",
         "type": "RewriteGuard",
         "default": "RewriteGuard::NONE",

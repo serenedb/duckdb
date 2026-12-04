@@ -123,9 +123,11 @@ void DuckDBDatabasesFunction(ClientContext &context, TableFunctionInput &data_p,
 }
 
 void DuckDBDatabasesFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction databases("duckdb_databases", {}, DuckDBDatabasesFunction, DuckDBDatabasesBind, DuckDBDatabasesInit);
+	TableFunction databases(set.SystemObjectName("databases"), {}, DuckDBDatabasesFunction, DuckDBDatabasesBind,
+	                        DuckDBDatabasesInit);
 	SystemCatalogScanner::RegisterPushdown(databases);
 	databases.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	databases.required_capability = RoleCapability::Superuser;
 	set.AddFunction(databases);
 }
 

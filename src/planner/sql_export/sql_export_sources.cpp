@@ -277,7 +277,8 @@ private:
 		// The functions are looked up in their schema. A lookup through the catalog loads the extension that registers
 		// a function of a missing name in any schema, and collations share names with functions (chr, ln).
 		auto &catalog = Catalog::GetSystemCatalog(context);
-		auto schema = catalog.GetSchema(context, CollationFunctions::GetSchema(), OnEntryNotFound::RETURN_NULL);
+		auto schema =
+		    catalog.GetSchema(NoCheck, context, CollationFunctions::GetSchema(), OnEntryNotFound::RETURN_NULL);
 		if (!schema) {
 			return false;
 		}

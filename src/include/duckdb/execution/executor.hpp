@@ -13,10 +13,13 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/thread.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/execution/task_error_manager.hpp"
 #include "duckdb/execution/progress_data.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+
+#include <functional>
 
 namespace duckdb {
 class BufferedData;
@@ -62,7 +65,7 @@ public:
 		return task != nullptr;
 	}
 	//! Run one partial task slice on the calling thread and report the resulting state
-	QueryResultState ExecuteTask();
+	QueryResultState ExecuteTask(std::function<void()> on_reschedule_arg = {});
 	//! Report the execution state without running any task
 	QueryResultState Poll();
 	void WaitForTask();
@@ -89,6 +92,8 @@ public:
 	//! Work on tasks for this specific executor, until there are no tasks remaining
 	bool WorkOnTasks();
 
+	bool TrySubmitInlineTask(const shared_ptr<Task> &task);
+
 	//! Flush a thread context into the client context
 	void Flush(ThreadContext &context);
 
@@ -102,7 +107,11 @@ public:
 	idx_t GetPipelinesProgress(ProgressData &progress);
 
 	void CompletePipeline() {
-		completed_pipelines++;
+		if (++completed_pipelines == total_pipelines) {
+			// The query just finished: wake an async driver parked on NO_TASKS so it
+			// can observe completion instead of polling.
+			NotifyDriver();
+		}
 	}
 	ProducerToken &GetToken() {
 		return *producer;
@@ -126,10 +135,14 @@ public:
 		executor_tasks++;
 	}
 	void UnregisterTask();
+	void WakeWaiters();
 
 	//! Set the buffer of the result this query produces. Called at submission, before execution starts
 	void SetResultBuffer(shared_ptr<BufferedData> result_buffer_p);
 	shared_ptr<BufferedData> GetResultBuffer();
+	void SetCallerDrives(bool caller_drives_p) {
+		caller_drives = caller_drives_p;
+	}
 
 	idx_t GetTotalPipelines() const {
 		return total_pipelines;
@@ -153,7 +166,16 @@ private:
 	bool ResultStoreCanPark();
 	//! The chunks a task slice run by ExecuteTask processes before control returns to the caller
 	idx_t PartialChunkCount();
+	//! Fire on_reschedule (if set) to wake an async driver parked on NO_TASKS_AVAILABLE. Takes executor_lock.
+	void NotifyDriver();
 	void InitializeInternal(PhysicalOperator &physical_plan);
+
+	struct DriverScope {
+		explicit DriverScope(Executor &executor);
+		~DriverScope();
+
+		Executor &executor;
+	};
 
 	//! Create the events of the pipelines and collect the ones without dependencies, which start the schedule
 	void ScheduleEventsInternal(ScheduleEventData &event_data);
@@ -170,7 +192,7 @@ private:
 	//! Interrupt them from a task, where an exception would end the process
 	void TryInterruptPipelines();
 	//! The state to report when this thread has no task to run
-	QueryResultState IdleState();
+	QueryResultState IdleState(std::function<void()> on_reschedule_arg = {});
 	//! Cancel all tasks and throw the recorded error
 	void FailExecution();
 	//! Advance to the next executor, or record and return FINISHED
@@ -181,9 +203,12 @@ private:
 	void VerifyPipeline(Pipeline &pipeline);
 	void VerifyPipelines();
 
+	bool HiddenBySecureView(Pipeline &pipeline);
+
 private:
 	optional_ptr<PhysicalOperator> physical_plan;
 	unique_ptr<PhysicalOperator> owned_plan;
+	unique_ptr<reference_set_t<const PhysicalOperator>> secure_view_hidden_operators;
 
 	mutex executor_lock;
 	//! All pipelines of the query plan
@@ -218,11 +243,14 @@ private:
 	QueryResultState execution_result;
 	//! The current task in process (if any)
 	shared_ptr<Task> task;
+	//! Driver-bypass slot (TrySubmitInlineTask). Its lock nests inside executor_lock, never the other way around.
+	mutex inline_task_lock;
+	shared_ptr<Task> inline_task;
+	vector<thread_id> drivers;
+	bool caller_drives = false;
 
 	//! Task that have been descheduled
 	reference_map_t<Task, shared_ptr<Task>> to_be_rescheduled_tasks;
-	//! The semaphore to signal task rescheduling
-	absl::CondVar task_reschedule;
 
 	//! Currently alive executor tasks
 	atomic<idx_t> executor_tasks;
@@ -231,6 +259,9 @@ private:
 	mutex result_buffer_lock;
 	//! The buffer of the result this query produces, or null for a query that has none
 	shared_ptr<BufferedData> result_buffer;
+
+	//! External callback for task rescheduling notification
+	std::function<void()> on_reschedule;
 
 	//! Total time blocked while waiting on tasks, in microseconds
 	atomic<idx_t> blocked_thread_time;

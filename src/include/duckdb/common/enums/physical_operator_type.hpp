@@ -139,6 +139,11 @@ enum class PhysicalOperatorType : uint8_t {
 	LOOKUP_JOIN,
 	CREATE_TABLESPACE,
 	CREATE_SUBSCRIPTION,
+	CREATE_JOB,
+	CREATE_ROLE,
+	CREATE_FOREIGN_SERVER,
+	CREATE_TOKENIZER,
+	CREATE_DATABASE,
 };
 
 string PhysicalOperatorToString(PhysicalOperatorType type);

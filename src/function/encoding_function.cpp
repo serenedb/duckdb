@@ -124,7 +124,7 @@ optional_ptr<ScalarFunctionCatalogEntry> EncodingFunction::Find(ClientContext &c
 	// look in the encodings schema directly: the generic lookup would autoload extensions by function name
 	auto lookup = [&]() -> optional_ptr<ScalarFunctionCatalogEntry> {
 		auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
-		auto &schema = Catalog::GetSystemCatalog(context).GetSchema(transaction, Identifier(SCHEMA));
+		auto &schema = Catalog::GetSystemCatalog(context).GetSchema(NoCheck, transaction, Identifier(SCHEMA));
 		auto entry =
 		    schema.GetEntry(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, Identifier(FunctionName(encoding_name)));
 		if (!entry) {
@@ -141,7 +141,7 @@ optional_ptr<ScalarFunctionCatalogEntry> EncodingFunction::Find(ClientContext &c
 
 vector<string> EncodingFunction::GetEncodings(ClientContext &context) {
 	vector<string> result {"utf-8"};
-	auto &schema = Catalog::GetSystemCatalog(context).GetSchema(context, Identifier(SCHEMA));
+	auto &schema = Catalog::GetSystemCatalog(context).GetSchema(NoCheck, context, Identifier(SCHEMA));
 	schema.Scan(context, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
 		if (entry.type == CatalogType::SCALAR_FUNCTION_ENTRY) {
 			result.push_back(entry.name.GetIdentifierName());

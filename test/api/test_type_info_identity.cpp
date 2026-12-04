@@ -18,7 +18,7 @@ static LogicalType RawConstructedType(LogicalTypeId id, int32_t modifier) {
 static LogicalType RoundTrip(const LogicalType &type) {
 	MemoryStream stream;
 	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
+	options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 	BinarySerializer::Serialize(type, stream, options);
 	stream.Rewind();
 	BinaryDeserializer deserializer(stream);

@@ -1,0 +1,116 @@
+# name: test/sql/catalog/function/test_macro_search_path.test
+# description: A macro called under several search paths in one statement finds its body's functions under each of them
+# group: [function]
+
+require noforcestorage
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE MACRO s1.base() AS 1;
+
+statement ok
+CREATE MACRO s2.base() AS 2;
+
+statement ok
+USE s1;
+
+statement ok
+CREATE MACRO main.base_plus_ten() AS base() + 10;
+
+statement ok
+CREATE MACRO main.base_plus(x) AS base() + x;
+
+statement ok
+USE main;
+
+statement ok
+CREATE VIEW s1.v AS SELECT base_plus_ten() AS x, base_plus(100) AS y;
+
+statement ok
+CREATE VIEW s2.v AS SELECT base_plus_ten() AS x, base_plus(100) AS y;
+
+query IIII
+SELECT a.x, b.x, a.y, b.y FROM s1.v a, s2.v b;
+----
+11	12	101	102
+
+query II
+SELECT (SELECT x FROM s2.v), (SELECT x FROM s1.v);
+----
+12	11
+
+statement ok
+CREATE FUNCTION in_s1() RETURNS INTEGER LANGUAGE sql SET search_path TO 's1' RETURN main.base_plus_ten();
+
+statement ok
+CREATE FUNCTION in_s2() RETURNS INTEGER LANGUAGE sql SET search_path TO 's2' RETURN main.base_plus_ten();
+
+query IIII
+SELECT in_s1(), in_s2(), in_s2(), in_s1();
+----
+11	12	12	11
+
+statement ok
+CREATE TABLE numbers(i INTEGER);
+
+statement ok
+CREATE FUNCTION insert_in_s1(x INTEGER) RETURNS SETOF INTEGER LANGUAGE sql SET search_path TO 's1' AS 'INSERT INTO main.numbers VALUES (x) RETURNING i * 100 + x * 10 + base()';
+
+statement ok
+CREATE FUNCTION count_in_s1() RETURNS SETOF INTEGER LANGUAGE sql SET search_path TO 's1' AS 'WITH RECURSIVE t(k, v) USING KEY (k, max(v + base()) AS v) AS (SELECT 1, 10 UNION SELECT k + 1, v FROM t WHERE k < 1) SELECT v FROM t';
+
+statement ok
+CREATE TYPE s1.named AS INTEGER;
+
+statement ok
+CREATE FUNCTION type_in_s1() RETURNS VARCHAR LANGUAGE sql SET search_path TO 's1' RETURN make_type('named')::VARCHAR;
+
+statement ok
+USE s2;
+
+query I
+SELECT * FROM main.insert_in_s1(2 + 3);
+----
+551
+
+statement ok
+CREATE TABLE main.statements(i INTEGER);
+
+statement ok
+CREATE TRIGGER count_statements AFTER INSERT ON main.numbers FOR EACH STATEMENT INSERT INTO main.statements VALUES (1);
+
+query I
+SELECT * FROM main.insert_in_s1(3 + 4);
+----
+771
+
+query I
+SELECT * FROM main.count_in_s1();
+----
+11
+
+query I
+SELECT main.type_in_s1() = (SELECT make_type('s1.named')::VARCHAR);
+----
+true
+
+statement ok
+USE main;
+
+statement ok
+PREPARE insert_and_add AS INSERT INTO numbers VALUES ($1) RETURNING i + $2::INTEGER;
+
+query I
+EXECUTE insert_and_add(1, 2);
+----
+3
+
+query I
+EXECUTE insert_and_add(1, 5);
+----
+6

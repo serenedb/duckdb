@@ -7,6 +7,10 @@
 #include "duckdb_cpp_extension.hpp"
 #include "dsdgen.hpp"
 
+#ifdef DUCKDB_BUILD_STATIC_EXTENSION
+#include "duckdb/main/capi_v2/capi_v2_host.hpp"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <memory>
@@ -16,6 +20,28 @@
 using namespace duckdb::cxx;
 
 namespace {
+
+struct ContextHandle {
+	using handle = duckdb_v2_context_handle;
+};
+
+struct TableFunctionHandle {
+	using handle = duckdb_v2_table_function_handle;
+};
+
+std::string SystemObjectPrefix(const Context &context) {
+#ifdef DUCKDB_BUILD_STATIC_EXTENSION
+	return duckdb::capiv2::SystemObjectPrefix(context.handle<ContextHandle>());
+#else
+	return "duckdb_";
+#endif
+}
+
+void RequireSuperuser(const TableFunction &function) {
+#ifdef DUCKDB_BUILD_STATIC_EXTENSION
+	duckdb::capiv2::RequireSuperuser(function.handle<TableFunctionHandle>());
+#endif
+}
 
 std::string Lower(std::string value) {
 	std::transform(value.begin(), value.end(), value.begin(),
@@ -56,6 +82,7 @@ struct DSDGenGlobalState {
 void DsdgenBind(TableFunction::BindInput &input) {
 	auto &factory = input.GetContext().GetFactory();
 	tpcds::DSDGenOptions options;
+	options.system_prefix = SystemObjectPrefix(input.GetContext());
 	ForEachNamedArgument(input, "dsdgen", [&](const std::string &name, const Value &value) {
 		if (value.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as function argument");
@@ -276,6 +303,7 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	    .SetInitGlobalCallback(DsdgenInitGlobal)
 	    .SetExecCallback(DsdgenExec)
 	    .SetProgressCallback(DsdgenProgress);
+	RequireSuperuser(dsdgen);
 	extension.Register(dsdgen);
 
 	// the TPC-DS queries, optionally parameterized for a scale factor

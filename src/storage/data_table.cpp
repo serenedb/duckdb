@@ -903,7 +903,7 @@ bool DataTable::CanFetch(DuckTransaction &transaction, const row_t row_id) {
 //===--------------------------------------------------------------------===//
 // Append
 //===--------------------------------------------------------------------===//
-static void VerifyNotNullConstraint(TableCatalogEntry &table, const Vector &vector, const Identifier &col_name) {
+static void VerifyNotNullConstraint(const TableCatalogEntry &table, const Vector &vector, const Identifier &col_name) {
 	if (!VectorOperations::HasNull(vector)) {
 		return;
 	}
@@ -912,7 +912,7 @@ static void VerifyNotNullConstraint(TableCatalogEntry &table, const Vector &vect
 }
 
 // To avoid throwing an error at SELECT, instead this moves the error detection to INSERT
-static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalogEntry &table, DataChunk &chunk,
+static void VerifyGeneratedExpressionSuccess(ClientContext &context, const TableCatalogEntry &table, DataChunk &chunk,
                                              Expression &expr, column_t index) {
 	auto &col = table.GetColumn(LogicalIndex(index));
 	D_ASSERT(col.Generated());
@@ -930,8 +930,8 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 	}
 }
 
-static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
-                                  CheckConstraint &check) {
+static void VerifyCheckConstraint(ClientContext &context, const TableCatalogEntry &table, Expression &expr,
+                                  DataChunk &chunk, const CheckConstraint &check) {
 	ExpressionExecutor executor(context, expr);
 	Vector result(LogicalType::INTEGER);
 	try {
@@ -950,6 +950,55 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
 			                          check.ToString());
 		}
+	}
+}
+
+static void VerifyGeneratedColumns(ClientContext &context, const TableCatalogEntry &table, DataChunk &chunk) {
+	if (!table.HasGeneratedColumns()) {
+		return;
+	}
+	// Verify the generated columns against the inserted values.
+	auto binder = Binder::CreateTableBinder(context, table.ParentSchema(context));
+	physical_index_set_t bound_columns;
+	CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
+	for (auto &col : table.GetColumns().Logical()) {
+		if (col.Category() != TableColumnType::GENERATED_VIRTUAL) {
+			continue;
+		}
+		D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
+		generated_check_binder.target_type = col.Type();
+		auto to_be_bound_expression = table.GetColumns().SharedGeneratedExpression(col);
+		auto bound_expression = generated_check_binder.Bind(to_be_bound_expression);
+		VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
+	}
+}
+
+void DataTable::VerifyRowConstraints(ClientContext &context, const TableCatalogEntry &table,
+                                     const vector<unique_ptr<BoundConstraint>> &bound_constraints, DataChunk &chunk) {
+	VerifyGeneratedColumns(context, table, chunk);
+	for (auto &constraint : bound_constraints) {
+		if (constraint->type == ConstraintType::NOT_NULL || constraint->type == ConstraintType::CHECK) {
+			VerifyRowConstraint(context, table, *constraint, chunk);
+		}
+	}
+}
+
+void DataTable::VerifyRowConstraint(ClientContext &context, const TableCatalogEntry &table,
+                                    const BoundConstraint &constraint, DataChunk &chunk) {
+	switch (constraint.type) {
+	case ConstraintType::NOT_NULL: {
+		auto &not_null = constraint.Cast<BoundNotNullConstraint>();
+		VerifyNotNullConstraint(table, chunk.data[not_null.index.index],
+		                        table.GetColumns().GetColumn(not_null.index).Name());
+		break;
+	}
+	case ConstraintType::CHECK: {
+		auto &check = constraint.Cast<BoundCheckConstraint>();
+		VerifyCheckConstraint(context, table, *check.expression, chunk, check.source);
+		break;
+	}
+	default:
+		throw InternalException("VerifyRowConstraint: not a NOT NULL or CHECK constraint");
 	}
 }
 
@@ -1155,22 +1204,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
                                         optional_ptr<LocalTableStorage> storage,
                                         optional_ptr<ConflictManager> manager) {
 	auto &table = constraint_state.table;
-	if (table.HasGeneratedColumns()) {
-		// Verify the generated columns against the inserted values.
-		auto binder = Binder::CreateBinder(context);
-		physical_index_set_t bound_columns;
-		CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
-		for (auto &col : table.GetColumns().Logical()) {
-			if (col.Category() != TableColumnType::GENERATED_VIRTUAL) {
-				continue;
-			}
-			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
-			generated_check_binder.target_type = col.Type();
-			auto to_be_bound_expression = table.GetColumns().SharedGeneratedExpression(col);
-			auto bound_expression = generated_check_binder.Bind(to_be_bound_expression);
-			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
-		}
-	}
+	VerifyGeneratedColumns(context, table, chunk);
 
 	if (HasUniqueIndexes()) {
 		info->indexes.VerifyUniqueIndexes(storage ? &storage->GetDeleteIndexes() : nullptr, chunk, manager,
@@ -1182,19 +1216,10 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		auto &base_constraint = constraints[i];
 		auto &constraint = constraint_state.bound_constraints[i];
 		switch (base_constraint->type) {
-		case ConstraintType::NOT_NULL: {
-			auto &bound_not_null = constraint->Cast<BoundNotNullConstraint>();
-			auto &not_null = base_constraint->Cast<NotNullConstraint>();
-			auto &col = table.GetColumns().GetColumn(LogicalIndex(not_null.index));
-			VerifyNotNullConstraint(table, chunk.data[bound_not_null.index.index], col.Name());
+		case ConstraintType::NOT_NULL:
+		case ConstraintType::CHECK:
+			VerifyRowConstraint(context, table, *constraint, chunk);
 			break;
-		}
-		case ConstraintType::CHECK: {
-			auto &check = base_constraint->Cast<CheckConstraint>();
-			auto &bound_check = constraint->Cast<BoundCheckConstraint>();
-			VerifyCheckConstraint(context, table, *bound_check.expression, chunk, check);
-			break;
-		}
 		case ConstraintType::UNIQUE: {
 			// These were handled earlier.
 			break;

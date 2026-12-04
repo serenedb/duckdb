@@ -21,6 +21,7 @@ namespace duckdb {
 class Binder;
 class Catalog;
 class CatalogEntry;
+class ClientContext;
 class ExpressionListRef;
 class FunctionExpression;
 class JoinRef;
@@ -83,8 +84,26 @@ struct RemotePushdownState {
 	bool search_path_initialized = false;
 	vector<reference<Catalog>> remote_catalogs_in_search_path;
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
+	identifier_set_t written_functions;
 	//! Undo log of applied constant folds: the mutated slot to the expression it replaced
 	absl::flat_hash_map<unique_ptr<ParsedExpression> *, unique_ptr<ParsedExpression>> fold_undos;
+};
+
+class CatalogQualifier {
+public:
+	CatalogQualifier(const Identifier &name) : name(name) { // NOLINT: allow implicit conversion from an identifier
+	}
+	CatalogQualifier(ClientContext &context, Catalog &catalog);
+
+	bool IsCatalog(const Identifier &qualifier) const {
+		return qualifier == name;
+	}
+	bool IsCatalogAlone(const Identifier &qualifier) const;
+
+private:
+	const Identifier &name;
+	optional_ptr<ClientContext> context;
+	optional_ptr<Catalog> catalog;
 };
 
 class RemotePushdownOptimizer {
@@ -101,14 +120,14 @@ public:
 
 	//! Drop the given catalog qualifier from every name in the tree. A two-part name (e.g. "db1.t") parses as
 	//! schema.name, so the catalog can sit in either slot
-	static void StripCatalogName(SQLStatement &statement, const Identifier &catalog_name);
-	static void StripCatalogName(QueryNode &node, const Identifier &catalog_name);
-	static void StripCatalogName(TableRef &ref, const Identifier &catalog_name);
-	static void StripCatalogName(CreateInfo &info, const Identifier &catalog_name);
-	static void StripCatalogName(AlterInfo &info, const Identifier &catalog_name);
+	static void StripCatalogName(SQLStatement &statement, const CatalogQualifier &catalog_name);
+	static void StripCatalogName(QueryNode &node, const CatalogQualifier &catalog_name);
+	static void StripCatalogName(TableRef &ref, const CatalogQualifier &catalog_name);
+	static void StripCatalogName(CreateInfo &info, const CatalogQualifier &catalog_name);
+	static void StripCatalogName(AlterInfo &info, const CatalogQualifier &catalog_name);
 	//! Strip catalog prefix from expression column refs. When strip_subquery_bodies=false, leaves subquery
 	//! bodies untouched (used for partial pushdown where inner subqueries are not being pushed).
-	static void StripCatalogName(ParsedExpression &expr, const Identifier &catalog_name);
+	static void StripCatalogName(ParsedExpression &expr, const CatalogQualifier &catalog_name);
 
 private:
 	void FindRemoteCatalogsInSearchPath();
@@ -211,6 +230,9 @@ private:
 	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
 
 	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
+	template <class T>
+	bool MayExecute(const T &fragment) const;
+	unique_ptr<TableRef> AllowGeneratedCalls(unique_ptr<TableRef> ref) const;
 	unique_ptr<TableRef> CreateRemoteFunctionRef(CatalogPushdownResult &result, unique_ptr<QueryNode> node);
 	bool RefersToLocalTable(const ColumnRefExpression &col_ref) const;
 

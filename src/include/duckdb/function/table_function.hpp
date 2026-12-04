@@ -125,6 +125,8 @@ struct TableFunctionBindInput {
 	      input_plan(input_plan) {
 	}
 
+	DUCKDB_API optional_idx BoundRole() const;
+
 	vector<Value> &inputs;
 	named_argument_map_t &named_parameters;
 	vector<LogicalType> &input_table_types;
@@ -137,6 +139,7 @@ struct TableFunctionBindInput {
 	//! (Optional) Set when a multi-file scan binds this function to read one of its files
 	optional_ptr<const TableFunctionFileBindInput> multi_file_input;
 	TableIndex table_index;
+	optional_idx bound_role;
 };
 
 struct TableFunctionInitInput {
@@ -174,6 +177,7 @@ struct TableFunctionInitInput {
 	//! Runtime pipeline requirements, supplied only when initializing the source's local state.
 	PipelineExecutionOrder execution_order = PipelineExecutionOrder::ORDERED;
 	idx_t max_threads = 1;
+	optional_idx bound_role;
 
 	bool CanRemoveFilterColumns() const {
 		if (projection_ids.empty()) {

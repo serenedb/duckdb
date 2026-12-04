@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parser/parsed_data/alter_database_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
@@ -21,8 +23,10 @@
 namespace duckdb {
 
 DatabaseManager::DatabaseManager(DatabaseInstance &db)
-    : db(db), next_oid(FIRST_OID), next_system_oid(FIRST_SYSTEM_OID), current_query_number(1),
-      current_transaction_id(0), remote_catalog_count(0) {
+    : db(db), case_sensitive_names(DBConfig::GetConfig(db).options.case_sensitive_database_names),
+      databases(0, IdentifierHashFunction(case_sensitive_names), IdentifierEquality(case_sensitive_names)),
+      next_oid(FIRST_OID), next_system_oid(FIRST_SYSTEM_OID), current_query_number(1), current_transaction_id(0),
+      remote_catalog_count(0) {
 	system = make_shared_ptr<AttachedDatabase>(db);
 	auto &config = DBConfig::GetConfig(db);
 	path_manager = config.path_manager;
@@ -84,7 +88,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name) {
-	if (name == SYSTEM_CATALOG) {
+	if (name == SYSTEM_CATALOG && system->GetCatalog().IsDuckCatalog()) {
 		return system;
 	}
 	auto entry = databases.find(name);
@@ -109,10 +113,17 @@ bool RequiresTrackingAttaches(const string &path, const string &db_type) {
 	return true;
 }
 
+bool DatabaseManager::IsReservedName(const Identifier &name) const {
+	if (system->GetCatalog().IsDuckCatalog()) {
+		return AttachedDatabase::NameIsReserved(name);
+	}
+	return name == TEMP_CATALOG;
+}
+
 // a re-attach hands back the database that already has the file open, so it has to keep the options it
 // was opened with
 static void VerifyReattachOptions(AttachedDatabase &database, const AttachInfo &info, const AttachOptions &options) {
-	if (AttachedDatabase::NameIsReserved(info.name)) {
+	if (DatabaseManager::Get(database).IsReservedName(info.name)) {
 		throw BinderException("Attached database name \"%s\" cannot be used because it is a reserved name",
 		                      info.name.GetIdentifierName());
 	}
@@ -259,13 +270,22 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 		timer.EndTimer();
 	}
 	auto &config = DBConfig::GetConfig(context);
-	GetDatabaseType(context, info, config, options);
+	if (!options.create_catalog) {
+		GetDatabaseType(context, info, config, options);
+	}
 	if (!options.db_type.empty()) {
 		// we only need to prevent duplicate opening of DuckDB files
 		// if this is not a DuckDB file but e.g. a CSV or Parquet file, we don't need to do this duplicate protection
 		options.stored_database_path.reset();
+	} else if (auto entry = options.options.find("storage_version"); entry != options.options.end()) {
+		auto version = StorageCompatibility::FromString(entry->second.ToString()).storage_version;
+		if (IsSereneDBStorageVersion(version)) {
+			throw InvalidInputException("Cannot attach \"%s\" at storage version %s: a SereneDB storage version is for "
+			                            "SereneDB databases, a DuckDB database takes a DuckDB storage version",
+			                            info.path, entry->second.ToString());
+		}
 	}
-	if (AttachedDatabase::NameIsReserved(info.name)) {
+	if (IsReservedName(info.name)) {
 		throw BinderException("Attached database name %s cannot be used because it is a reserved name", info.name);
 	}
 	if (!extension.empty()) {
@@ -308,7 +328,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::ReattachDatabase(ClientContext &co
 	if (options.borrow_open_database) {
 		return database;
 	}
-	if (database->GetName() != info.name ||
+	if (!SameName(database->GetName(), info.name) ||
 	    (database->OpenedReadOnly() && options.access_mode != AccessMode::READ_ONLY)) {
 		if (MetaTransaction::Get(context).ReferencesDatabase(*database)) {
 			throw ResourceInUseException("Unique file handle conflict: Cannot attach %s - the database file \"%s\" is "
@@ -319,6 +339,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::ReattachDatabase(ClientContext &co
 	}
 	VerifyReattachOptions(*database, info, options);
 	database->SetAccessMode(options.access_mode);
+	database->SetForeignServer(options.foreign_server);
 	auto attached_db = FinalizeAttach(context, info, database, info.name);
 	if (attached_db != database) {
 		// IF NOT EXISTS, and another attach claimed the name while we got here: it wins, and the file
@@ -366,15 +387,13 @@ shared_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &cont
 		++remote_catalog_count;
 	}
 	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
+	system->GetTransactionManager().PushAttach(Transaction::Get(context, *system), db_ref);
 	return db_ref.shared_from_this();
 }
 
 void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
                                      bool allow_default_database) {
-	if (!allow_default_database && TryGetDefaultDatabase(context) == name) {
+	if (!allow_default_database && SameName(TryGetDefaultDatabase(context), name)) {
 		throw BinderException("Cannot detach database %s because it is the default database. Select a different "
 		                      "database using `USE` to allow detaching this database",
 		                      name);
@@ -461,10 +480,10 @@ void DatabaseManager::Alter(ClientContext &context, AlterInfo &info) {
 
 void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
                                      OnEntryNotFound if_not_found) {
-	if (AttachedDatabase::NameIsReserved(new_name)) {
+	if (IsReservedName(new_name)) {
 		throw BinderException("Database name %s cannot be used because it is a reserved name", new_name);
 	}
-	if (GetDefaultDatabase(context) == old_name) {
+	if (SameName(GetDefaultDatabase(context), old_name)) {
 		// Renaming the connected database (e.g. the serenedb facade catalog) would
 		// leave every session routing to a name that no longer exists. Match PG.
 		throw BinderException("current database cannot be renamed");
@@ -491,7 +510,7 @@ void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &o
 		databases.erase(old_entry);
 		attached_db->SetName(new_name);
 		databases[new_name] = attached_db;
-		if (default_database == old_name) {
+		if (SameName(default_database, old_name)) {
 			default_database = new_name;
 		}
 	}
@@ -508,7 +527,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::DetachInternal(const Identifier &n
 		}
 		attached_db = std::move(entry->second);
 		databases.erase(entry);
-		if (default_database == name) {
+		if (SameName(default_database, name)) {
 			// Fall back to the oldest remaining database (OIDs are assigned in attach order)
 			// Arguably, this should not be required - we should just leave the default database unset.
 			// The default used to be defined as the oldest attached database, so detaching the current default changed

@@ -2,6 +2,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
@@ -65,6 +66,9 @@ static unique_ptr<FunctionData> GlobFunctionBind(ClientContext &context, TableFu
 	result->full_file_info = full_file_info;
 	auto multi_file_reader = MultiFileReader::Create(input.table_function);
 	result->globs = multi_file_reader->ParseFileList(input.inputs[0]);
+	for (auto &glob : result->globs) {
+		context.CheckFileAccess(glob.path, RoleCapability::ReadServerFiles);
+	}
 	return std::move(result);
 }
 

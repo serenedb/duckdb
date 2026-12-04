@@ -57,7 +57,7 @@ def get_file_list():
 
 
 scripts_dir = os.path.dirname(os.path.abspath(__file__))
-version_map_path = os.path.join(scripts_dir, "..", "src", "storage", "version_map.json")
+version_map_path = os.path.join(scripts_dir, "..", "..", "duckdb_versions", "version_map.json")
 version_map_file = file = open(version_map_path)
 version_map = json.load(version_map_file)
 
@@ -72,7 +72,18 @@ def verify_serialization_versions(version_map):
 verify_serialization_versions(version_map)
 
 
+def is_serenedb_version(version: str) -> bool:
+    if not version.startswith("sdb_"):
+        return False
+    if version not in version_map["storage"]["values"]:
+        print(f"Specified version ({version}) could not be found in the storage versions of version_map.json!")
+        exit(1)
+    return True
+
+
 def lookup_serialization_version(version: str):
+    if is_serenedb_version(version):
+        return version
     if version.lower() == "latest":
         print(
             f"'latest' is not an allowed 'version' to use in serialization JSON files, please provide a duckdb version"
@@ -110,9 +121,11 @@ def lookup_serialization_version(version: str):
 
 def version_string_to_storage_version_enum(version: str) -> str:
     """Convert a version string like 'v0.10.3' to 'StorageVersion::V0_10_3'."""
+    if is_serenedb_version(version):
+        return f"StorageVersion::{version.upper()}"
     versions = version_map["serialization"]["values"]
     if version not in versions:
-        return "StorageVersion::LATEST"
+        return "StorageVersion::DUCKDB_LATEST"
     # "v0.10.3" -> "V0_10_3"
     enum_name = "V" + version[1:].replace(".", "_")
     return f"StorageVersion::{enum_name}"
@@ -183,6 +196,7 @@ DESERIALIZE_ELEMENT_CLASS_BASE_FORMAT = '\tauto {property_name} = deserializer.R
 MOVE_LIST = [
     "string",
     "Identifier",
+    "RoleSpec",
     "ParsedExpression*",
     "CommonTableExpressionMap",
     "LogicalType",
@@ -381,7 +395,7 @@ def has_default_by_default(type):
         return True
     if type == "string":
         return True
-    if type in ("Identifier", "duckdb::Identifier"):
+    if type in ("Identifier", "duckdb::Identifier", "RoleSpec"):
         # Identifier behaves like string: the empty identifier is its default
         return True
     if is_zeroable(type):

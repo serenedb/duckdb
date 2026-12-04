@@ -128,19 +128,20 @@ static unique_ptr<FunctionData> PragmaStorageInfoBind(ClientContext &context, Ta
 	}
 
 	// look up the table name in the catalog
-	CatalogEntryRetriever retriever(context);
+	CatalogEntryRetriever own_retriever(context, Role(context, input.BoundRole()));
+	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
 	qname = Binder::BindTableName(retriever, qname);
 	optional_ptr<IndexCatalogEntry> index;
-	if (!Catalog::GetEntry(context, EntryLookupInfo(CatalogType::TABLE_ENTRY, qname), OnEntryNotFound::RETURN_NULL)) {
-		auto entry =
-		    Catalog::GetEntry(context, EntryLookupInfo(CatalogType::INDEX_ENTRY, qname), OnEntryNotFound::RETURN_NULL);
+	if (!retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::TABLE_ENTRY, qname),
+	                        OnEntryNotFound::RETURN_NULL)) {
+		auto entry = retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(CatalogType::INDEX_ENTRY, qname),
+		                                OnEntryNotFound::RETURN_NULL);
 		if (entry && entry->ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES) {
 			index = &entry->Cast<IndexCatalogEntry>();
 			qname = index->GetQualifiedName(index->GetTableName());
 		}
 	}
-	auto &table_entry = Catalog::GetEntry<TableCatalogEntry>(context, qname);
-	Binder::RegisterEntryRead(input.binder, context, table_entry);
+	auto &table_entry = retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, qname);
 	auto result = make_uniq<PragmaStorageFunctionData>(table_entry, options);
 	result->index = index;
 	return std::move(result);
@@ -305,6 +306,7 @@ void PragmaStorageInfo::RegisterFunction(BuiltinFunctions &set) {
 	storage_info.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("include_segment_info", LogicalType::BOOLEAN).Add("loaded_segments_only", LogicalType::BOOLEAN);
 	});
+	storage_info.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(storage_info));
 }
 

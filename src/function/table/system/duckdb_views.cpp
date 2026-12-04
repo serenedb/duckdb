@@ -172,11 +172,13 @@ static void DuckDBViewsGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBViewsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction duckdb_views("duckdb_views", {}, DuckDBViewsFunction, DuckDBViewsBind, DuckDBViewsInit);
+	TableFunction duckdb_views(set.SystemObjectName("views"), {}, DuckDBViewsFunction, DuckDBViewsBind,
+	                           DuckDBViewsInit);
 	duckdb_views.projection_pushdown = true;
 	SystemCatalogScanner::RegisterPushdown(duckdb_views);
 	duckdb_views.get_metrics = DuckDBViewsGetMetrics;
 	duckdb_views.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	duckdb_views.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(duckdb_views));
 }
 

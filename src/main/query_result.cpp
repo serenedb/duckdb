@@ -127,13 +127,7 @@ QueryResult::QueryResult(shared_ptr<ClientContext> context_p, PreparedStatementD
                          shared_ptr<BufferedData> buffer_p)
     : BaseQueryResult(statement.statement_type, statement.properties, std::move(types_p), statement.names),
       client_properties(std::move(client_properties_p)), context(std::move(context_p)), buffer(std::move(buffer_p)) {
-	if (buffer) {
-		format = buffer->SharedFormat();
-		format_state = buffer->SharedFormatState();
-	} else {
-		format = ChunkFormat::InMemory();
-		InitializeChunkFormatState();
-	}
+	InitializeFormat();
 }
 
 QueryResult::QueryResult(shared_ptr<ClientContext> context_p, StatementType statement_type,
@@ -152,11 +146,10 @@ QueryResult::QueryResult(shared_ptr<ClientContext> context_p, StatementType stat
 
 void QueryResult::AdoptResultStatement(StatementProperties properties, PreparedStatementData &statement,
                                        shared_ptr<BufferedData> buffer_p) {
-	D_ASSERT(!buffer && buffer_p);
+	D_ASSERT(!buffer);
 	SetMetadata(std::move(properties), statement.types, statement.names);
 	buffer = std::move(buffer_p);
-	format = buffer->SharedFormat();
-	format_state = buffer->SharedFormatState();
+	InitializeFormat();
 }
 
 void QueryResult::AdoptRowlessResult(QueryResult &produced) {
@@ -302,8 +295,8 @@ QueryResultState QueryResult::Poll() {
 	return context->PollInternal(*lock, *this);
 }
 
-QueryResultState QueryResult::ExecuteTask() {
-	if (IsCollected()) {
+QueryResultState QueryResult::ExecuteTask(std::function<void()> on_reschedule_arg) {
+	if (IsCollected() || collector_result) {
 		// An earlier call ended the query: keep reporting the terminal state
 		return QueryResultState::FINISHED;
 	}
@@ -311,7 +304,7 @@ QueryResultState QueryResult::ExecuteTask() {
 	auto keep_alive = context;
 	auto lock = LockContext();
 	CheckExecutableInternal(*lock);
-	auto state = context->ExecuteTaskInternal(*lock, *this);
+	auto state = context->ExecuteTaskInternal(*lock, *this, std::move(on_reschedule_arg));
 	// Only a statement that sank no row finishes undecided, since producers park until the decision. A statement
 	// that expands into several without returning rows never has a buffer
 	if (state == QueryResultState::FINISHED && (!buffer || buffer->Lifetime() != ResultLifetime::DRAINING)) {
@@ -345,9 +338,38 @@ void QueryResult::Close() {
 	context.reset();
 }
 
+unique_ptr<QueryResult> QueryResult::TakeCollectorResult() {
+	if (collector_result) {
+		return std::move(collector_result);
+	}
+	if (buffer || HasError() || !context || !MetadataAvailable()) {
+		return nullptr;
+	}
+	auto owner = context;
+	auto lock = owner->LockContext();
+	if (!IsOpenInternal(*lock)) {
+		Cancelled();
+		context.reset();
+		return nullptr;
+	}
+	auto produced = owner->CompleteDelegatedInternal(*lock, *this);
+	context.reset();
+	return produced;
+}
+
 //===--------------------------------------------------------------------===//
 // Format
 //===--------------------------------------------------------------------===//
+void QueryResult::InitializeFormat() {
+	if (buffer) {
+		format = buffer->SharedFormat();
+		format_state = buffer->SharedFormatState();
+		return;
+	}
+	format = ChunkFormat::InMemory();
+	InitializeChunkFormatState();
+}
+
 void QueryResult::InitializeChunkFormatState() {
 	ResultFormatContext format_context {GetTypes(), GetNames(), client_properties, ResultOrdering::UNORDERED};
 	format_state = format->InitGlobal(format_context);
@@ -360,6 +382,16 @@ const ResultFormat &QueryResult::Format() const {
 
 void QueryResult::AdoptCollected(QueryResult &produced) {
 	collection = std::move(produced.collection);
+}
+
+void QueryResult::AdoptCollectorResult() {
+	if (!collector_result) {
+		return;
+	}
+	auto produced = std::move(collector_result);
+	format = produced->format;
+	format_state = produced->format_state;
+	AdoptCollected(*produced);
 }
 
 void QueryResult::ThrowFormatMismatch(const char *expected) const {
@@ -416,13 +448,16 @@ void QueryResult::SettleRetainedInternal(ClientContextLock &lock) {
 }
 
 void QueryResult::Complete() {
-	if (IsCollected() || HasError() || !context) {
+	if (IsCollected() || HasError()) {
 		return;
 	}
-	// The handle may hold the last reference to the context, which the lock below outlives
-	auto keep_alive = context;
-	auto lock = keep_alive->LockContext();
-	CompleteInternal(*lock);
+	if (context) {
+		// The handle may hold the last reference to the context, which the lock below outlives
+		auto keep_alive = context;
+		auto lock = keep_alive->LockContext();
+		CompleteInternal(*lock);
+	}
+	AdoptCollectorResult();
 }
 
 void QueryResult::CompleteInternal(ClientContextLock &lock) {
@@ -475,13 +510,18 @@ void QueryResult::AbandonAfterThrowInternal(ClientContextLock &lock, ErrorData e
 
 QueryResultState QueryResult::EndFinishedInternal(ClientContextLock &lock) {
 	auto produced = context->TakeFinishedResultInternal(lock);
+	if (produced->HasError()) {
+		SetError(produced->GetErrorObject());
+	}
 	// Cleanup can fail on an autocommit commit; it records the error on this result
 	context->CleanupInternal(lock, this, false);
 	if (!HasError()) {
-		if (MetadataAvailable()) {
+		if (!MetadataAvailable()) {
+			AdoptRowlessResult(*produced);
+		} else if (buffer) {
 			AdoptCollected(*produced);
 		} else {
-			AdoptRowlessResult(*produced);
+			collector_result = std::move(produced);
 		}
 	}
 	context.reset();

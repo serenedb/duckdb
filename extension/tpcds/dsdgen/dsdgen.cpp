@@ -341,8 +341,8 @@ static bool EqualsIgnoreCase(const std::string &left, const std::string &right) 
 }
 
 //! Whether an attached database has the name
-static bool CatalogExists(Connection &con, const std::string &catalog) {
-	auto result = con.Execute("SELECT database_name FROM duckdb_databases()");
+static bool CatalogExists(Connection &con, const std::string &system_prefix, const std::string &catalog) {
+	auto result = con.Execute("SELECT database_name FROM " + system_prefix + "databases()");
 	while (auto chunk = result.FetchChunk()) {
 		if (chunk.GetRowCount() == 0) {
 			break;
@@ -358,9 +358,10 @@ static bool CatalogExists(Connection &con, const std::string &catalog) {
 }
 
 //! The schemas of a catalog by their path
-static std::vector<std::vector<std::string>> GetSchemaPaths(Connection &con, const std::string &catalog) {
-	auto result =
-	    con.Execute("SELECT oid::BIGINT, schema_name, parent_schema_oid::BIGINT, database_name FROM duckdb_schemas()");
+static std::vector<std::vector<std::string>> GetSchemaPaths(Connection &con, const std::string &system_prefix,
+                                                            const std::string &catalog) {
+	auto result = con.Execute("SELECT oid::BIGINT, schema_name, parent_schema_oid::BIGINT, database_name FROM " +
+	                          system_prefix + "schemas()");
 	struct SchemaEntry {
 		std::string name;
 		int64_t parent;
@@ -401,15 +402,18 @@ static std::vector<std::vector<std::string>> GetSchemaPaths(Connection &con, con
 	return paths;
 }
 
+static bool SamePath(const std::vector<std::string> &left, const std::vector<std::string> &right) {
+	return left.size() == right.size() && std::equal(left.begin(), left.end(), right.begin(), EqualsIgnoreCase);
+}
+
 static bool SchemaPathExists(const std::vector<std::vector<std::string>> &paths, const std::vector<std::string> &path) {
-	return std::any_of(paths.begin(), paths.end(), [&](const std::vector<std::string> &entry) {
-		return entry.size() == path.size() && std::equal(entry.begin(), entry.end(), path.begin(), EqualsIgnoreCase);
-	});
+	return std::any_of(paths.begin(), paths.end(),
+	                   [&](const std::vector<std::string> &entry) { return SamePath(entry, path); });
 }
 
 //! Resolves a schema argument as Catalog::ResolveSchema does: an existing nested schema path over a dotted name
-static std::vector<std::string> ResolveSchemaPath(Connection &con, const std::string &catalog,
-                                                  const std::string &schema_arg) {
+static std::vector<std::string> ResolveSchemaPath(Connection &con, const std::string &system_prefix,
+                                                  const std::string &catalog, const std::string &schema_arg) {
 	std::vector<std::string> literal {schema_arg};
 	std::vector<std::string> nested;
 	if (!TryParseSchemaPath(schema_arg, nested)) {
@@ -420,7 +424,7 @@ static std::vector<std::string> ResolveSchemaPath(Connection &con, const std::st
 	if (!has_empty_component && nested == literal) {
 		return literal;
 	}
-	auto paths = GetSchemaPaths(con, catalog);
+	auto paths = GetSchemaPaths(con, system_prefix, catalog);
 	if (has_empty_component) {
 		if (SchemaPathExists(paths, literal)) {
 			return literal;
@@ -435,42 +439,57 @@ static std::vector<std::string> ResolveSchemaPath(Connection &con, const std::st
 	return nested;
 }
 
-//! The first entry of the search_path setting: entries are separated by commas outside of quotes
-static std::string FirstSearchPathEntry(const std::string &search_path) {
+//! The entries of the search_path setting: separated by commas outside of quotes
+static std::vector<std::string> SearchPathEntries(const std::string &search_path) {
+	std::vector<std::string> entries(1);
 	bool quoted = false;
-	for (idx_t i = 0; i < search_path.size(); i++) {
-		if (search_path[i] == '"') {
+	for (auto c : search_path) {
+		if (c == '"') {
 			quoted = !quoted;
-		} else if (search_path[i] == ',' && !quoted) {
-			return search_path.substr(0, i);
+		}
+		if (c == ',' && !quoted) {
+			entries.emplace_back();
+		} else if (c != ' ' || quoted) {
+			entries.back() += c;
 		}
 	}
-	return search_path;
+	return entries;
 }
 
 //! The path of the current schema. current_schema() quotes the components of a nested path where needed, but not a
 //! single schema name, so "a.b" and the nested a.b both read as a.b; the search path tells them apart. Resolved in
 //! the current schema's catalog, the path then applies to whichever catalog the tables go to.
-static std::vector<std::string> DefaultSchemaPath(Connection &con) {
+static std::vector<std::string> DefaultSchemaPath(Connection &con, const std::string &system_prefix) {
 	auto catalog = QueryString(con, "SELECT current_database()");
-	auto schema = QueryString(con, "SELECT current_schema()");
+	auto schema = QueryString(con, "SELECT coalesce(current_schema(), '')");
+	if (schema.empty()) {
+		ThrowInvalidInputError("no schema has been selected to create in");
+	}
 	std::vector<std::string> literal {schema};
 	std::vector<std::string> nested;
 	if (!TryParseSchemaPath(schema, nested) || nested.size() <= 1) {
 		return literal;
 	}
-	auto paths = GetSchemaPaths(con, catalog);
+	auto paths = GetSchemaPaths(con, system_prefix, catalog);
 	auto nested_exists = SchemaPathExists(paths, nested);
 	auto literal_exists = SchemaPathExists(paths, literal);
 	if (nested_exists != literal_exists) {
 		return literal_exists ? literal : nested;
 	}
-	std::vector<std::string> entry;
-	auto search_path = QueryString(con, "SELECT current_setting('search_path')");
-	if (TryParseSchemaPath(FirstSearchPathEntry(search_path), entry) && !entry.empty() &&
-	    EqualsIgnoreCase(entry.back(), schema) &&
-	    (entry.size() == 1 || (entry.size() == 2 && EqualsIgnoreCase(entry[0], catalog)))) {
-		return literal;
+	for (auto &entry : SearchPathEntries(QueryString(con, "SELECT current_setting('search_path')"))) {
+		std::vector<std::string> path;
+		if (!TryParseSchemaPath(entry, path)) {
+			continue;
+		}
+		if (path.size() > 1 && EqualsIgnoreCase(path[0], catalog)) {
+			path.erase(path.begin());
+		}
+		if (SamePath(path, literal)) {
+			return literal;
+		}
+		if (SamePath(path, nested)) {
+			return nested;
+		}
 	}
 	return nested;
 }
@@ -577,11 +596,12 @@ public:
 private:
 	void ResolveTables(const DSDGenOptions &options) {
 		auto catalog = options.catalog ? *options.catalog : QueryString(*connection, "SELECT current_database()");
-		if (options.catalog && !CatalogExists(*connection, catalog)) {
+		if (options.catalog && !CatalogExists(*connection, options.system_prefix, catalog)) {
 			ThrowCatalogError("Catalog \"" + catalog + "\" does not exist!");
 		}
-		auto schema_path =
-		    options.schema ? ResolveSchemaPath(*connection, catalog, *options.schema) : DefaultSchemaPath(*connection);
+		auto schema_path = options.schema
+		                       ? ResolveSchemaPath(*connection, options.system_prefix, catalog, *options.schema)
+		                       : DefaultSchemaPath(*connection, options.system_prefix);
 		std::string prefix = RenderQuotedIdentifier(catalog) + ".";
 		for (auto &part : schema_path) {
 			prefix += RenderQuotedIdentifier(part) + ".";

@@ -1,5 +1,6 @@
 #include "duckdb/catalog/default/default_macro_qualifier.hpp"
 
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/default/default_functions.hpp"
 #include "duckdb/function/macro_function.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
@@ -19,20 +20,38 @@
 namespace duckdb {
 
 struct DefaultMacroQualifierState {
-	DefaultMacroQualifierState(const Identifier &macro_schema_p, identifier_set_t parameters_p)
-	    : macro_schema(macro_schema_p), parameters(std::move(parameters_p)) {
+	DefaultMacroQualifierState(Catalog &system_catalog_p, const Identifier &macro_schema_p,
+	                           identifier_set_t parameters_p)
+	    : system_catalog(system_catalog_p), macro_schema(macro_schema_p), parameters(std::move(parameters_p)) {
 	}
 
+	Catalog &system_catalog;
 	const Identifier &macro_schema;
 	identifier_set_t parameters;
 	vector<identifier_set_t> lambda_params;
 
-	QualifiedName Resolve(const Identifier &name) const {
-		if (!(macro_schema == Identifier::DefaultSchema()) &&
-		    DefaultFunctionGenerator::IsDefaultMacro(macro_schema, name)) {
-			return QualifiedName(Identifier::SystemCatalog(), macro_schema, name);
+	QualifiedName Resolve(const QualifiedName &name) const {
+		if (!system_catalog.IsDuckCatalog()) {
+			return QualifiedName({*system_catalog.GetDefaultSchema()}, name.Name());
 		}
-		return QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), name);
+		if (!name.Catalog().empty()) {
+			return name;
+		}
+		if (!name.Schema().empty()) {
+			return QualifiedName(Identifier::SystemCatalog(), name.Schema(), name.Name());
+		}
+		if (!(macro_schema == Identifier::DefaultSchema()) &&
+		    DefaultFunctionGenerator::IsDefaultMacro(macro_schema, name.Name())) {
+			return QualifiedName(Identifier::SystemCatalog(), macro_schema, name.Name());
+		}
+		return QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(), name.Name());
+	}
+
+	void Pin(FunctionExpression &function) const {
+		function.SetQualifiedName(Resolve(function.GetQualifiedName()));
+		function.BuiltinMutable() = !system_catalog.IsDuckCatalog();
+		// operator syntax renders without its qualification, the qualified call form keeps it
+		function.IsOperatorMutable() = false;
 	}
 
 	bool IsBoundName(const Identifier &name) const {
@@ -84,7 +103,8 @@ static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQu
 			return;
 		}
 		auto function =
-		    make_uniq<FunctionExpression>(state.Resolve(value_function), vector<unique_ptr<ParsedExpression>>());
+		    make_uniq<FunctionExpression>(QualifiedName(value_function), vector<unique_ptr<ParsedExpression>>());
+		state.Pin(*function);
 		function->SetQueryLocation(column_ref.GetQueryLocation());
 		function->SetAlias(expr->GetAlias());
 		expr = std::move(function);
@@ -92,16 +112,7 @@ static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQu
 	}
 	case ExpressionClass::FUNCTION: {
 		auto &function = expr->Cast<FunctionExpression>();
-		auto &name = function.GetQualifiedName();
-		if (name.Catalog().empty()) {
-			if (name.Schema().empty()) {
-				function.SetQualifiedName(state.Resolve(function.FunctionName()));
-			} else {
-				function.SetQualifiedName(QualifiedName(Identifier::SystemCatalog(), name.Schema(), name.Name()));
-			}
-			// operator syntax renders without its qualification, the qualified call form keeps it
-			function.IsOperatorMutable() = false;
-		}
+		state.Pin(function);
 		if (function.IsLambdaFunction()) {
 			QualifyLambdaArguments(function, state);
 			if (function.FilterMutable()) {
@@ -125,8 +136,7 @@ static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQu
 			for (auto &child : op.GetChildrenMutable()) {
 				children.push_back(std::move(child));
 			}
-			auto function =
-			    make_uniq<FunctionExpression>(state.Resolve(Identifier("array_slice")), std::move(children));
+			auto function = make_uniq<FunctionExpression>(Identifier("array_slice"), std::move(children));
 			function->SetQueryLocation(op.GetQueryLocation());
 			function->SetAlias(expr->GetAlias());
 			expr = std::move(function);
@@ -137,13 +147,8 @@ static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQu
 	}
 	case ExpressionClass::WINDOW: {
 		auto &window = expr->Cast<WindowExpression>();
-		auto &name = window.GetQualifiedName();
-		if (name.Catalog().empty() && !name.Name().empty()) {
-			if (name.Schema().empty()) {
-				window.SetQualifiedName(state.Resolve(name.Name()));
-			} else {
-				window.SetQualifiedName(QualifiedName(Identifier::SystemCatalog(), name.Schema(), name.Name()));
-			}
+		if (!window.GetQualifiedName().Name().empty()) {
+			window.SetQualifiedName(state.Resolve(window.GetQualifiedName()));
 		}
 		break;
 	}
@@ -159,12 +164,12 @@ static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQu
 	    *expr, [&](unique_ptr<ParsedExpression> &child) { QualifyExpression(child, state); });
 }
 
-void DefaultMacroQualifier::Qualify(MacroFunction &macro, const Identifier &macro_schema) {
+void DefaultMacroQualifier::Qualify(MacroFunction &macro, Catalog &system_catalog, const Identifier &macro_schema) {
 	identifier_set_t parameters;
 	for (auto &parameter : macro.parameters) {
 		parameters.insert(parameter->Cast<ColumnRefExpression>().GetColumnName());
 	}
-	DefaultMacroQualifierState state(macro_schema, std::move(parameters));
+	DefaultMacroQualifierState state(system_catalog, macro_schema, std::move(parameters));
 	for (auto &default_parameter : macro.default_parameters) {
 		QualifyExpression(default_parameter.second, state);
 	}

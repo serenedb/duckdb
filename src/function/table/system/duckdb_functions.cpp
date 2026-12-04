@@ -737,7 +737,11 @@ bool ExtractFunctionData(const SchemaCatalogEntry &schema, CatalogEntry &entry, 
 	                                                                   : Value(function_description.description));
 
 	// comment, LogicalType::VARCHAR
-	output.data[col++].Append(Value(function.comment));
+	if constexpr (std::is_base_of_v<MacroCatalogEntry, T>) {
+		output.data[col++].Append(function.OverloadComment(*function.macros[function_idx]));
+	} else {
+		output.data[col++].Append(Value(function.comment));
+	}
 
 	// tags, LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR)
 	output.data[col++].Append(Value::MAP(function.tags));
@@ -863,11 +867,13 @@ static void DuckDBFunctionsGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBFunctionsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction functions("duckdb_functions", {}, DuckDBFunctionsFunction, DuckDBFunctionsBind, DuckDBFunctionsInit);
+	TableFunction functions(set.SystemObjectName("functions"), {}, DuckDBFunctionsFunction, DuckDBFunctionsBind,
+	                        DuckDBFunctionsInit);
 	SystemCatalogScanner::RegisterPushdown(functions);
 	functions.get_metrics = DuckDBFunctionsGetMetrics;
 	functions.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	functions.table_scan_progress = DuckDBFunctionsProgress;
+	functions.required_capability = RoleCapability::Superuser;
 	set.AddFunction(functions);
 }
 

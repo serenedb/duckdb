@@ -231,14 +231,18 @@ void EnableLoggingFun::RegisterFunction(BuiltinFunctions &set) {
 
 	// reconfigures the log storage per execution
 	enable_fun.stability = FunctionStability::VOLATILE;
+	enable_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(enable_fun);
 
 	auto disable_fun = TableFunction("disable_logging", {}, DisableLogging, BindDisableLogging, nullptr, nullptr);
 	disable_fun.stability = FunctionStability::VOLATILE;
+	disable_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(disable_fun);
 
-	auto truncate_fun = TableFunction("truncate_duckdb_logs", {}, TruncateLogs, BindTruncateLogs, nullptr, nullptr);
+	auto truncate_fun = TableFunction(Identifier("truncate_" + set.SystemObjectName("logs").GetIdentifierName()), {},
+	                                  TruncateLogs, BindTruncateLogs, nullptr, nullptr);
 	truncate_fun.stability = FunctionStability::VOLATILE;
+	truncate_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(truncate_fun);
 }
 

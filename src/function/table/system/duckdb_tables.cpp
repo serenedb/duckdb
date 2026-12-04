@@ -189,10 +189,12 @@ static void DuckDBTablesGetMetrics(TableFunctionGetMetricsInput &input) {
 }
 
 void DuckDBTablesFun::RegisterFunction(BuiltinFunctions &set) {
-	auto function = TableFunction("duckdb_tables", {}, DuckDBTablesFunction, DuckDBTablesBind, DuckDBTablesInit);
+	auto function =
+	    TableFunction(set.SystemObjectName("tables"), {}, DuckDBTablesFunction, DuckDBTablesBind, DuckDBTablesInit);
 	SystemCatalogScanner::RegisterPushdown(function);
 	function.get_metrics = DuckDBTablesGetMetrics;
 	function.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	function.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(function));
 }
 

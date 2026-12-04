@@ -38,15 +38,16 @@ class Connection {
 public:
 	DUCKDB_API explicit Connection(DuckDB &database);
 	DUCKDB_API explicit Connection(DatabaseInstance &database);
+	DUCKDB_API explicit Connection(shared_ptr<ClientContext> context);
 	DUCKDB_API static Connection CreateInternal(DatabaseInstance &database);
 	//! Creates an internal connection that runs on behalf of `caller`: it follows the interrupts and the query
-	//! deadline of caller's base client
+	//! deadline of caller's base client, and acts as the role `caller` acts as at that moment
 	DUCKDB_API static Connection CreateInternal(ClientContext &caller);
 	//! Creates a connection that runs in the transaction active on `context`, e.g. the one a bind callback runs in.
 	//! It sees and can modify everything the transaction can, starts with the search path of `context` (so unqualified
-	//! names resolve as they do there), and follows the interrupts of `context`. It cannot
-	//! start, commit or roll back a transaction, and the transaction cannot commit while the connection is open: an
-	//! error of one of its statements invalidates the transaction as one of `context` would.
+	//! names resolve as they do there), acts as the role `context` acts as at that moment, and follows the interrupts
+	//! of `context`. It cannot start, commit or roll back a transaction, and the transaction cannot commit while the
+	//! connection is open: an error of one of its statements invalidates the transaction as one of `context` would.
 	DUCKDB_API static Connection CreateInTransaction(ClientContext &context);
 	// disable copy constructors
 	Connection(const Connection &other) = delete;
@@ -59,7 +60,7 @@ public:
 	shared_ptr<ClientContext> context;
 
 private:
-	Connection(DatabaseInstance &database, ConnectionType connection_type);
+	Connection(shared_ptr<ClientContext> context, ConnectionType connection_type);
 
 public:
 	//! Returns query profiling information for the current query, formatted according to the given ProfilerPrintFormat
@@ -88,39 +89,40 @@ public:
 
 	//! Blocking. Runs the query to completion and returns its handle. The result is retained: it can be read
 	//! repeatedly and at random.
-	DUCKDB_API unique_ptr<QueryResult> Query(const string &query);
+	DUCKDB_API unique_ptr<QueryResult> Query(std::string_view query);
 	DUCKDB_API unique_ptr<QueryResult> Query(unique_ptr<SQLStatement> statement,
 	                                         shared_ptr<ResultFormat> format = nullptr);
 	//! As above, in the given result format
-	DUCKDB_API unique_ptr<QueryResult> Query(const string &query, shared_ptr<ResultFormat> format);
+	DUCKDB_API unique_ptr<QueryResult> Query(std::string_view query, shared_ptr<ResultFormat> format);
 	// prepared statements
 	template <typename... ARGS>
-	unique_ptr<QueryResult> Query(const string &query, ARGS... args) {
+	unique_ptr<QueryResult> Query(std::string_view query, ARGS... args) {
 		vector<Value> values;
 		return QueryParamsRecursive(query, values, args...);
 	}
 	//! Overload resolution otherwise prefers the prepared-statement template above for a derived format pointer
 	template <class FORMAT, typename std::enable_if<std::is_base_of<ResultFormat, FORMAT>::value, int>::type = 0>
-	unique_ptr<QueryResult> Query(const string &query, shared_ptr<FORMAT> format) {
+	unique_ptr<QueryResult> Query(std::string_view query, shared_ptr<FORMAT> format) {
 		return Query(query, shared_ptr<ResultFormat>(std::move(format)));
 	}
 
 	//! Non-blocking. Submits the query and returns its handle. The engine runs it iff threads - external_threads > 0,
 	//! but produces no data until the caller either calls a materializing method on the handle or opens a
 	//! QueryResultStream on it. The query may only contain a single statement.
-	DUCKDB_API unique_ptr<QueryResult> Submit(const string &query, const QueryParameters &query_parameters = {});
+	DUCKDB_API unique_ptr<QueryResult> Submit(std::string_view query, const QueryParameters &query_parameters = {});
 	//! Non-blocking. As above, for a parsed statement and for bound parameter values
 	DUCKDB_API unique_ptr<QueryResult> Submit(unique_ptr<SQLStatement> statement,
 	                                          const QueryParameters &query_parameters = {});
 	//! Non-blocking. As above, in the given result format
-	DUCKDB_API unique_ptr<QueryResult> Submit(const string &query, shared_ptr<ResultFormat> format);
+	DUCKDB_API unique_ptr<QueryResult> Submit(std::string_view query, shared_ptr<ResultFormat> format);
 	DUCKDB_API unique_ptr<QueryResult> Submit(unique_ptr<SQLStatement> statement, shared_ptr<ResultFormat> format);
 	DUCKDB_API unique_ptr<QueryResult> Submit(unique_ptr<SQLStatement> statement,
 	                                          identifier_map_t<BoundParameterData> &named_values,
 	                                          const QueryParameters &query_parameters = {});
-	DUCKDB_API unique_ptr<QueryResult> Submit(const string &query, identifier_map_t<BoundParameterData> &named_values,
+	DUCKDB_API unique_ptr<QueryResult> Submit(std::string_view query,
+	                                          identifier_map_t<BoundParameterData> &named_values,
 	                                          const QueryParameters &query_parameters = {});
-	DUCKDB_API unique_ptr<QueryResult> Submit(const string &query, vector<Value> &values,
+	DUCKDB_API unique_ptr<QueryResult> Submit(std::string_view query, vector<Value> &values,
 	                                          const QueryParameters &query_parameters = {});
 	DUCKDB_API unique_ptr<QueryResult> Submit(unique_ptr<SQLStatement> statement, vector<Value> &values,
 	                                          const QueryParameters &query_parameters = {});
@@ -129,7 +131,7 @@ public:
 	//! Optional `parameter_type_hints` pins per-parameter bind types
 	//! (e.g. PG protocol Parse OIDs). See ClientContext::Prepare for semantics.
 	DUCKDB_API unique_ptr<PreparedStatement>
-	Prepare(const string &query,
+	Prepare(std::string_view query,
 	        optional_ptr<const case_insensitive_map_t<LogicalType>> parameter_type_hints = nullptr);
 	//! Prepare the specified statement, returning a prepared statement object
 	DUCKDB_API unique_ptr<PreparedStatement>
@@ -148,7 +150,7 @@ public:
 
 	//! Extract the user statements of a script as parsed, without expanding any of them. apply_invalidation_policy
 	//! works as for ClientContext::IterateStatements.
-	DUCKDB_API vector<unique_ptr<SQLStatement>> ExtractStatements(const string &query,
+	DUCKDB_API vector<unique_ptr<SQLStatement>> ExtractStatements(std::string_view query,
 	                                                              bool apply_invalidation_policy = true);
 
 	//! Appends a ColumnDataCollection to the described table.
@@ -164,17 +166,17 @@ public:
 	//! Fetch the set of tables names of the query.
 	//! Returns the fully qualified, escaped table names, if qualified is set to true,
 	//! else returns the not qualified, not escaped table names.
-	DUCKDB_API unordered_set<string> GetTableNames(const string &query, const bool qualified = false);
+	DUCKDB_API unordered_set<string> GetTableNames(std::string_view query, const bool qualified = false);
 
 protected:
 	//! Identified used to uniquely identify connections to the database.
 	connection_t connection_id;
 
 private:
-	unique_ptr<QueryResult> QueryParamsRecursive(const string &query, vector<Value> &values);
+	unique_ptr<QueryResult> QueryParamsRecursive(std::string_view query, vector<Value> &values);
 
 	template <typename T, typename... ARGS>
-	unique_ptr<QueryResult> QueryParamsRecursive(const string &query, vector<Value> &values, T value, ARGS... args) {
+	unique_ptr<QueryResult> QueryParamsRecursive(std::string_view query, vector<Value> &values, T value, ARGS... args) {
 		values.push_back(Value::CreateValue<T>(value));
 		return QueryParamsRecursive(query, values, args...);
 	}

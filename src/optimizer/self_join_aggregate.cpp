@@ -167,7 +167,7 @@ bool SameParameters(const LogicalGet &a, const LogicalGet &b) {
 
 //! Two scans that read the same rows: the same catalog table, or the same repeatable function with equal bind data
 bool SameRelation(LogicalGet &a, LogicalGet &b) {
-	if (!PlainScan(a) || !PlainScan(b) || a.function != b.function || !SameParameters(a, b)) {
+	if (!PlainScan(a) || !PlainScan(b) || a.function != b.function || !a.BoundAlike(b) || !SameParameters(a, b)) {
 		return false;
 	}
 	auto table = a.GetTable();

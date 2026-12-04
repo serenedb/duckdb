@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
@@ -83,8 +84,9 @@ static unique_ptr<FunctionData> DuckDBTypesBind(ClientContext &context, TableFun
 unique_ptr<GlobalTableFunctionState> DuckDBTypesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBTypesData>();
 	auto &bind_data = input.bind_data->Cast<SystemCatalogScannerData>();
-	for (auto &schema : Catalog::GetAllSchemas(context, bind_data.include_hidden)) {
-		Catalog::ScanListedEntries(context, schema, CatalogType::TYPE_ENTRY, [&](CatalogEntry &entry) {
+	CatalogEntryRetriever retriever(NoCheck, context);
+	for (auto &schema : Catalog::GetAllSchemas(retriever, bind_data.include_hidden)) {
+		Catalog::ScanListedEntries(retriever, schema, CatalogType::TYPE_ENTRY, [&](CatalogEntry &entry) {
 			result->entries.push_back(ListedCatalogEntry {schema, entry});
 		});
 	};
@@ -263,8 +265,9 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 }
 
 void DuckDBTypesFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction types("duckdb_types", {}, DuckDBTypesFunction, DuckDBTypesBind, DuckDBTypesInit);
+	TableFunction types(set.SystemObjectName("types"), {}, DuckDBTypesFunction, DuckDBTypesBind, DuckDBTypesInit);
 	types.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	types.required_capability = RoleCapability::Superuser;
 	set.AddFunction(types);
 }
 

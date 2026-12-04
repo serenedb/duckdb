@@ -56,8 +56,11 @@ SourceResultType PhysicalCopyDatabase::GetDataInternal(ExecutionContext &context
 			catalog.CreateTokenizer(context.client, create_info->Cast<CreateTokenizerInfo>());
 			break;
 		case CatalogType::TABLE_ENTRY: {
+			auto &schema = catalog.GetEntrySchema(NoCheck, catalog.GetCatalogTransaction(context.client),
+			                                      create_info->GetQualifiedName());
 			auto binder = Binder::CreateBinder(context.client);
-			auto bound_info = binder->BindCreateTableInfo(std::move(create_info));
+			auto bound_info =
+			    binder->BindCreateTableInfo(std::move(create_info), schema, AlterBindMode::BIND_ON_CREATE);
 			catalog.CreateTable(context.client, *bound_info);
 			break;
 		}

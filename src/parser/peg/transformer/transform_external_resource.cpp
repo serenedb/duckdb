@@ -1,3 +1,5 @@
+#include "duckdb/main/config.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -6,6 +8,8 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/external_resource_statement.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+
+#include <absl/strings/str_cat.h>
 
 namespace duckdb {
 
@@ -63,6 +67,21 @@ static void AddNamedArgument(vector<FunctionArgument> &children, const string &n
 	children.emplace_back(Identifier(name), std::move(value));
 }
 
+static unique_ptr<QueryNode> SelectFromSystemFunction(const PEGTransformer &transformer, std::string_view name,
+                                                      vector<FunctionArgument> arguments) {
+	auto context = transformer.options.context;
+	auto function_name =
+	    context ? DBConfig::GetConfig(context->GetDatabase()).SystemObjectName(name) : absl::StrCat("duckdb_", name);
+	auto table_function = make_uniq<TableFunctionRef>();
+	table_function->function =
+	    make_uniq<FunctionExpression>(Identifier(std::move(function_name)), std::move(arguments));
+
+	auto select_node = make_uniq<SelectNode>();
+	select_node->select_list.push_back(make_uniq<StarExpression>());
+	select_node->from_table = std::move(table_function);
+	return std::move(select_node);
+}
+
 // SHOW [ALL] EXTERNAL RESOURCES [WITH TYPE t] is the query
 // `SELECT * FROM duckdb_external_resources(discover := <all>, type := t)`, so it can be used wherever a query can,
 // such as a subquery.
@@ -78,26 +97,13 @@ PEGTransformerFactory::TransformShowExternalResources(PEGTransformer &transforme
 		auto type = ConstantExpression::String(*show_external_resources_type);
 		AddNamedArgument(children, "type", std::move(type));
 	}
-	auto table_function = make_uniq<TableFunctionRef>();
-	table_function->function = make_uniq<FunctionExpression>("duckdb_external_resources", std::move(children));
-
-	auto select_node = make_uniq<SelectNode>();
-	select_node->select_list.push_back(make_uniq<StarExpression>());
-	select_node->from_table = std::move(table_function);
-	return std::move(select_node);
+	return SelectFromSystemFunction(transformer, "external_resources", std::move(children));
 }
 
 // SHOW EXTERNAL RESOURCE TYPES -> SELECT * FROM duckdb_external_resource_types()
 unique_ptr<QueryNode> PEGTransformerFactory::TransformShowExternalResourceTypes(PEGTransformer &transformer,
                                                                                 const ShowType &show_rule) {
-	auto table_function = make_uniq<TableFunctionRef>();
-	table_function->function =
-	    make_uniq<FunctionExpression>("duckdb_external_resource_types", vector<FunctionArgument>());
-
-	auto select_node = make_uniq<SelectNode>();
-	select_node->select_list.push_back(make_uniq<StarExpression>());
-	select_node->from_table = std::move(table_function);
-	return std::move(select_node);
+	return SelectFromSystemFunction(transformer, "external_resource_types", {});
 }
 
 } // namespace duckdb

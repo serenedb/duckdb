@@ -1,9 +1,9 @@
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/common/operator/add.hpp"
 
-#include "duckdb/common/chrono.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
+#include "duckdb/common/time_point.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/operator/helper/physical_result_sink.hpp"
@@ -31,6 +31,8 @@
 
 namespace duckdb {
 
+static constexpr int64_t MAX_DEADLINE_MILLISECONDS = 1000000000000;
+
 void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
                                        const QueryParameters &parameters, Retention retention) {
 	// check if we are on AutoCommit. In this case we should start a transaction
@@ -45,7 +47,8 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	auto query = statements.statements[0]->query;
 	active_query = make_uniq<ActiveQueryContext>(std::move(statements));
 	active_query->format = parameters.format;
-	if (retention == Retention::RETAINED_AT_SUBMISSION) {
+	active_query->caller_drives = parameters.caller_drives;
+	if (retention == Retention::RETAINED_AT_SUBMISSION || parameters.caller_drives) {
 		active_query->retention = ResultLifetime::RETAINED;
 	}
 	if (transaction.IsAutoCommit() && !transaction.HasActiveTransaction()) {
@@ -59,32 +62,34 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	}
 	BeginStatementInternal(lock, query);
 
-	query_progress.Initialize();
+	{
+		lock_guard<mutex> guard(query_progress_lock);
+		query_progress.Initialize();
+	}
 	// Set query deadline if max_execution_time is configured
 	auto max_execution_time = Settings::Get<MaxExecutionTimeSetting>(*this);
 	if (max_execution_time > 0) {
-		auto now_ms = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
-		idx_t deadline;
-		if (TryAddOperator::Operation<idx_t, idx_t, idx_t>(now_ms, NumericCast<idx_t>(max_execution_time), deadline)) {
-			query_deadline = deadline;
-		} else {
-			// the deadline is too far in the future to be represented - there is effectively no deadline
-			query_deadline.SetInvalid();
-		}
+		const auto limit = MinValue<int64_t>(max_execution_time, MAX_DEADLINE_MILLISECONDS) * Interval::NANOS_PER_MSEC;
+		query_deadline = NumericCast<idx_t>(TimePoint::Now() + TimePoint::FromNanos(limit));
 	} else {
 		query_deadline.SetInvalid();
 	}
 	// Notify any registered state of query begin - all of them, also when one of them fails, so that all see it end
 	ErrorData begin_error;
-	for (auto &state : context->GetRegisteredState().States()) {
+	const auto begin = [&](const auto &step) {
 		try {
-			state->QueryBegin(*this);
+			step();
 		} catch (std::exception &ex) {
 			if (!begin_error.HasError()) {
 				begin_error = ErrorData(ex);
 			}
 		}
+	};
+	begin([&] { security.Refresh(*this); });
+	for (auto &state : context->GetRegisteredState().States()) {
+		begin([&] { state->QueryBegin(*this); });
 	}
+	begin([&] { OnQueryBegin(); });
 	if (begin_error.HasError()) {
 		// a state rejected the query: end it right away, which rolls back the transaction it started
 		EndQueryInternal(lock, false, false, &begin_error);
@@ -138,7 +143,10 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	invalidate_transaction = invalidate_transaction && !active_query->outside_local_transaction;
 	active_query.reset();
 	query_deadline.SetInvalid();
-	query_progress.Initialize();
+	{
+		lock_guard<mutex> guard(query_progress_lock);
+		query_progress.Initialize();
+	}
 	ErrorData error;
 	try {
 		if (transaction.HasActiveTransaction()) {
@@ -196,6 +204,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 			s->QueryEnd(*this, previous_error);
 		}
 	}
+	OnQueryEnd();
 	return error;
 }
 
@@ -274,6 +283,13 @@ bool ClientContext::ActiveQueryIsLastStatement() const {
 	return !active_query || !active_query->HasNextStatement();
 }
 
+optional_ptr<const StatementProperties> ClientContext::ActiveStatementProperties() const {
+	if (!active_query || !active_query->prepared) {
+		return planned_properties;
+	}
+	return &active_query->prepared->properties;
+}
+
 void BindPreparedStatementParameters(ClientContext &context, PreparedStatementData &statement,
                                      const QueryParameters &parameters) {
 	identifier_map_t<BoundParameterData> owned_values;
@@ -306,9 +322,11 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 			display_create_func =
 			    config.display_create_func ? config.display_create_func : ProgressBar::DefaultProgressBarDisplay;
 		}
-		active_query->progress_bar = make_uniq<ProgressBar>(
-		    executor, NumericCast<idx_t>(Settings::Get<ProgressBarTimeSetting>(*this)), display_create_func);
+		active_query->progress_bar =
+		    make_uniq<ProgressBar>(executor, NumericCast<idx_t>(Settings::Get<ProgressBarTimeSetting>(*this)),
+		                           NumericCast<idx_t>(config.progress_update_interval_ms), display_create_func);
 		active_query->progress_bar->Start();
+		lock_guard<mutex> guard(query_progress_lock);
 		query_progress.Restart();
 	}
 
@@ -333,7 +351,8 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	D_ASSERT(collector->type == PhysicalOperatorType::RESULT_COLLECTOR);
 	// A custom hook can hand back the default sink, which is then served like any other query
 	const bool delegating = collector->Cast<PhysicalResultCollector>().BuildsOwnResult();
-	if (delegating && expands && !active_query->inside_submission) {
+	const bool runs_in_submission = delegating && !parameters.caller_drives;
+	if (runs_in_submission && expands && !active_query->inside_submission) {
 		throw NotImplementedException("A result collector that builds its own result object can only serve a "
 		                              "statement that expands into several when it is set before the submission");
 	}
@@ -378,6 +397,7 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 		sink.SetResultBuffer(buffer);
 	}
 	executor.SetResultBuffer(buffer);
+	executor.SetCallerDrives(parameters.caller_drives);
 
 	if (expands) {
 		// Recorded before Initialize schedules the statement's tasks, which may write before it returns
@@ -395,7 +415,7 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 		}
 		active_query->result_statement_started = true;
 		auto &handle = *active_query->handle;
-		if (!delegating) {
+		if (!runs_in_submission) {
 			handle.AdoptResultStatement(active_query->QueryProperties(statement_data.properties), statement_data,
 			                            std::move(buffer));
 			return nullptr;
@@ -409,7 +429,7 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	auto result = make_uniq<QueryResult>(shared_from_this(), statement_data, std::move(types),
 	                                     std::move(client_properties), std::move(buffer));
 	active_query->SetOpenResult(*result);
-	if (delegating) {
+	if (runs_in_submission) {
 		// The collector builds its own result object: run the query and hand that object out. The
 		// handle is released first, so destroying it never takes the context lock held here
 		result->context.reset();
@@ -453,7 +473,8 @@ void ClientContext::WaitForTask(ClientContextLock &lock, BaseQueryResult &result
 	executor.WaitForTask();
 }
 
-QueryResultState ClientContext::ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result) {
+QueryResultState ClientContext::ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result,
+                                                    std::function<void()> on_reschedule_arg) {
 	D_ASSERT(active_query);
 	D_ASSERT(active_query->IsOpenResult(result));
 	try {
@@ -463,10 +484,11 @@ QueryResultState ClientContext::ExecuteTaskInternal(ClientContextLock &lock, Bas
 		if (IsInterrupted() && !active_query->executor->HasError()) {
 			throw InterruptException();
 		}
-		auto state = active_query->executor->ExecuteTask();
+		auto state = active_query->executor->ExecuteTask(std::move(on_reschedule_arg));
 		UpdateProgressInternal(state);
 		if (state == QueryResultState::FINISHED && active_query->HasNextStatement()) {
-			return StartNextStatementInternal(lock);
+			state = StartNextStatementInternal(lock);
+			return IsObservable(state) ? state : QueryResultState::NOT_READY;
 		}
 		return state;
 	} catch (std::exception &ex) {
@@ -498,8 +520,11 @@ void ClientContext::UpdateProgressInternal(QueryResultState state) {
 		return;
 	}
 	// todo: this is not correct for streaming results
-	active_query->progress_bar->Update(IsObservable(state));
-	query_progress = active_query->progress_bar->GetDetailedQueryProgress();
+	if (active_query->progress_bar->Update(IsObservable(state))) {
+		auto progress = active_query->progress_bar->GetDetailedQueryProgress();
+		lock_guard<mutex> guard(query_progress_lock);
+		query_progress = progress;
+	}
 }
 
 QueryResultState ClientContext::FailQueryInternal(ClientContextLock &lock, BaseQueryResult &result, ErrorData error) {
@@ -535,6 +560,9 @@ void ClientContext::AbandonActiveQuery(ClientContextLock &lock) {
 
 unique_ptr<QueryResult> ClientContext::CompleteInternal(ClientContextLock &lock, unique_ptr<QueryResult> result) {
 	result->CompleteInternal(lock);
+	if (result->collector_result) {
+		return std::move(result->collector_result);
+	}
 	return result;
 }
 
@@ -581,9 +609,11 @@ unique_ptr<QueryResult> ClientContext::AdvanceStatementInternal(ClientContextLoc
 	QueryProfiler::Get(*context).EndQuery();
 	auto statement = active_query->TakeNextStatement();
 	BeginStatementInternal(lock, statement->query);
+	security.Refresh(*this);
 	RefreshLoggerInternal();
 	NotifyStatementBeginInternal(lock);
 	QueryParameters parameters(active_query->format);
+	parameters.caller_drives = active_query->caller_drives;
 	auto produced = SubmitStatementInternal(lock, std::move(statement), parameters);
 	// A statement that could not start fails the query; the result object of a collector already ended it
 	if (produced && produced->HasError() && active_query && !active_query->IsOpenResult(*produced)) {

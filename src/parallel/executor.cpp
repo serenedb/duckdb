@@ -4,6 +4,8 @@
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/execution/operator/helper/physical_secure_view.hpp"
+#include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/physical_operator.hpp"
@@ -32,6 +34,51 @@
 #endif
 
 namespace duckdb {
+
+Executor::DriverScope::DriverScope(Executor &executor_p) : executor(executor_p) {
+	lock_guard<mutex> slot_lock(executor.inline_task_lock);
+	executor.drivers.push_back(ThreadUtil::GetThreadId());
+}
+
+Executor::DriverScope::~DriverScope() {
+	lock_guard<mutex> slot_lock(executor.inline_task_lock);
+	auto entry = std::find(executor.drivers.rbegin(), executor.drivers.rend(), ThreadUtil::GetThreadId());
+	D_ASSERT(entry != executor.drivers.rend());
+	executor.drivers.erase(std::next(entry).base());
+}
+
+bool Executor::TrySubmitInlineTask(const shared_ptr<Task> &task_p) {
+	if (!caller_drives) {
+		return false;
+	}
+	{
+		lock_guard<mutex> slot_lock(inline_task_lock);
+		if (inline_task) {
+			return false;
+		}
+		if (std::find(drivers.begin(), drivers.end(), ThreadUtil::GetThreadId()) != drivers.end()) {
+			inline_task = task_p;
+			// The slot bypasses ConcurrentQueue::Enqueue, which normally stamps the
+			// token (the ProcessPartial reschedule path reads it).
+			inline_task->token = *producer;
+			return true;
+		}
+	}
+	lock_guard<mutex> elock(executor_lock);
+	if (cancelled || !on_reschedule) {
+		return false;
+	}
+	{
+		lock_guard<mutex> slot_lock(inline_task_lock);
+		if (inline_task) {
+			return false;
+		}
+		inline_task = task_p;
+		inline_task->token = *producer;
+	}
+	std::exchange(on_reschedule, {})();
+	return true;
+}
 
 Executor::Executor(ClientContext &context) : context(context), executor_tasks(0), blocked_thread_time(0) {
 }
@@ -264,6 +311,9 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 	auto &scheduler = TaskScheduler::GetScheduler(context);
 	vector<shared_ptr<MetaPipeline>> to_schedule;
 	ScheduleEventData event_data(to_schedule, events, true);
+	// Initialize runs synchronously on the query driver's thread; events it
+	// schedules may skip the worker wake (Event::SetTasks).
+	DriverScope driver_scope(*this);
 	{
 		lock_guard<mutex> elock(executor_lock);
 		physical_plan = &plan;
@@ -331,6 +381,12 @@ void Executor::CancelTasks() {
 		to_be_rescheduled_tasks.clear();
 	}
 	to_destroy.clear();
+	shared_ptr<Task> inline_to_destroy;
+	{
+		lock_guard<mutex> slot_lock(inline_task_lock);
+		inline_to_destroy = std::move(inline_task);
+	}
+	inline_to_destroy.reset();
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
 #ifndef DUCKDB_NO_THREADS
@@ -373,10 +429,18 @@ void Executor::CancelTasks() {
 
 bool Executor::WorkOnTasks() {
 	auto &scheduler = TaskScheduler::GetScheduler(context);
+	DriverScope driver_scope(*this);
 
 	bool did_work = false;
-	shared_ptr<Task> task_from_producer;
-	while (scheduler.GetTaskFromProducer(*producer, task_from_producer)) {
+	for (;;) {
+		shared_ptr<Task> task_from_producer;
+		{
+			lock_guard<mutex> slot_lock(inline_task_lock);
+			task_from_producer = std::move(inline_task);
+		}
+		if (!task_from_producer && !scheduler.GetTaskFromProducer(*producer, task_from_producer)) {
+			break;
+		}
 		did_work = true;
 		auto res = task_from_producer->Execute(TaskExecutionMode::PROCESS_ALL);
 		if (res == TaskExecutionResult::TASK_BLOCKED) {
@@ -389,6 +453,9 @@ bool Executor::WorkOnTasks() {
 
 void Executor::SignalTaskRescheduled(lock_guard<mutex> &) {
 	task_reschedule.notify_one();
+	if (on_reschedule) {
+		std::exchange(on_reschedule, {})();
+	}
 }
 
 void Executor::UnregisterTask() {
@@ -471,6 +538,18 @@ void Executor::AddToBeRescheduled(shared_ptr<Task> &task_p) {
 	// Only a result-sink park needs the consumer, so only a store that can park wakes it
 	if (ResultStoreCanPark()) {
 		task_reschedule.notify_all();
+		if (on_reschedule && ResultCollectorIsBlocked()) {
+			// A streaming result chunk is ready (the collector blocked waiting for Fetch): the next
+			// ExecuteTask will return READY. Wake an async driver parked on NO_TASKS.
+			std::exchange(on_reschedule, {})();
+		}
+	}
+}
+
+void Executor::NotifyDriver() {
+	lock_guard<mutex> l(executor_lock);
+	if (on_reschedule) {
+		std::exchange(on_reschedule, {})();
 	}
 }
 
@@ -478,7 +557,8 @@ bool Executor::ExecutionIsFinished() {
 	return completed_pipelines >= total_pipelines || HasError();
 }
 
-QueryResultState Executor::ExecuteTask() {
+QueryResultState Executor::ExecuteTask(std::function<void()> on_reschedule_arg) {
+	DriverScope driver_scope(*this);
 	// Only executor should return NO_TASKS_AVAILABLE
 	D_ASSERT(execution_result != QueryResultState::NO_TASKS_AVAILABLE);
 	if (execution_result != QueryResultState::NOT_READY && ExecutionIsFinished()) {
@@ -486,14 +566,20 @@ QueryResultState Executor::ExecuteTask() {
 	}
 	if (completed_pipelines < total_pipelines) {
 		if (!task) {
-			TaskScheduler::GetScheduler(context).GetTaskFromProducer(*producer, task);
+			{
+				lock_guard<mutex> slot_lock(inline_task_lock);
+				task = std::move(inline_task);
+			}
+			if (!task) {
+				TaskScheduler::GetScheduler(context).GetTaskFromProducer(*producer, task);
+			}
 		}
 		if (!task && !HasError()) {
 #ifdef __EMSCRIPTEN_PTHREADS__
 			// A positive sleep services the dlopen queue while another worker owns the task.
 			emscripten_thread_sleep(1);
 #endif
-			return IdleState();
+			return IdleState(std::move(on_reschedule_arg));
 		}
 		if (task) {
 			// partially process the task
@@ -545,14 +631,34 @@ QueryResultState Executor::Poll() {
 	return FinishExecution();
 }
 
-QueryResultState Executor::IdleState() {
+QueryResultState Executor::IdleState(std::function<void()> on_reschedule_arg) {
 	lock_guard<mutex> l(executor_lock);
+	{
+		lock_guard<mutex> slot_lock(inline_task_lock);
+		if (inline_task) {
+			// A concurrent driver (e.g. a cancelling thread inside
+			// WorkOnTasks) filled the bypass slot after our fetch; loop
+			// around instead of parking past it.
+			return QueryResultState::NOT_READY;
+		}
+	}
 	if (to_be_rescheduled_tasks.empty()) {
+		if (completed_pipelines >= total_pipelines || HasError()) {
+			return QueryResultState::NOT_READY;
+		}
+		// Park the async driver: store its wake callback (fired on completion / result-ready
+		// / error / unblock) instead of returning for the caller to busy-poll NO_TASKS.
+		if (on_reschedule_arg) {
+			on_reschedule = std::move(on_reschedule_arg);
+		}
 		return QueryResultState::NO_TASKS_AVAILABLE;
 	}
 	// At least one task is blocked
 	if (ResultCollectorIsBlocked()) {
 		return QueryResultState::READY;
+	}
+	if (on_reschedule_arg) {
+		on_reschedule = std::move(on_reschedule_arg);
 	}
 	return QueryResultState::BLOCKED;
 }
@@ -589,6 +695,10 @@ void Executor::Reset() {
 	lock_guard<mutex> elock(executor_lock);
 	physical_plan = nullptr;
 	cancelled = false;
+	{
+		lock_guard<mutex> slot_lock(inline_task_lock);
+		inline_task.reset();
+	}
 	root_executor.reset();
 	root_pipelines.clear();
 	root_pipeline_idx = 0;
@@ -596,6 +706,7 @@ void Executor::Reset() {
 	total_pipelines = 0;
 	error_manager.Reset();
 	progress_verifier.reset();
+	secure_view_hidden_operators.reset();
 	pipelines.clear();
 	events.clear();
 	to_be_rescheduled_tasks.clear();
@@ -649,16 +760,21 @@ void Executor::TryInterruptPipelines() {
 	} catch (...) { // NOLINT
 		// rescheduling blocked tasks can fail when memory runs out, and the error is recorded, so the main thread
 		// sees it and cancels the remaining tasks
+		NotifyDriver();
 	}
 }
 
 void Executor::InterruptPipelines() {
 	// interrupt execution of any other pipelines that belong to this executor
 	context.interrupt_state = ClientInterruptState::INTERRUPTED;
+	ClientContext::Notify();
 	for (auto &pipeline : pipelines) {
 		pipeline->FinishSourceAndPreventBlocking(context);
 		pipeline->PreventSinkBlocking();
 	}
+	// Wake an async driver parked on NO_TASKS so it re-runs ExecuteTask and observes the error
+	// (the query will not complete, so the completion/result-ready wakes would never fire).
+	NotifyDriver();
 }
 
 bool Executor::HasError() {
@@ -682,6 +798,44 @@ void Executor::Flush(ThreadContext &thread_context) {
 	}
 }
 
+static bool CollectSecureViewHiddenOperators(const PhysicalOperator &op, bool inside_secure_view,
+                                             reference_set_t<const PhysicalOperator> &hidden) {
+	const auto is_secure_view = op.type == PhysicalOperatorType::SECURE_VIEW;
+	auto hides_estimate = is_secure_view && op.Cast<PhysicalSecureView>().hides_estimate;
+	for (auto &child : op.GetChildren()) {
+		auto child_hides_estimate =
+		    CollectSecureViewHiddenOperators(child.get(), inside_secure_view || is_secure_view, hidden);
+		hides_estimate = hides_estimate || (child_hides_estimate && !is_secure_view);
+	}
+	if (inside_secure_view || hides_estimate) {
+		hidden.insert(op);
+		if (op.type == PhysicalOperatorType::CTE_SCAN) {
+			auto &scan = op.Cast<PhysicalColumnDataScan>();
+			if (scan.cte_source) {
+				hidden.insert(*scan.cte_source);
+			}
+		}
+	}
+	return hides_estimate;
+}
+
+bool Executor::HiddenBySecureView(Pipeline &pipeline) {
+	if (!secure_view_hidden_operators) {
+		secure_view_hidden_operators = make_uniq<reference_set_t<const PhysicalOperator>>();
+		CollectSecureViewHiddenOperators(*physical_plan, false, *secure_view_hidden_operators);
+	}
+	if (secure_view_hidden_operators->count(*pipeline.GetSource())) {
+		return true;
+	}
+	for (auto &producer_ref : pipeline.GetExternalInputProducers()) {
+		auto producer = producer_ref.lock();
+		if (producer && HiddenBySecureView(*producer)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 idx_t Executor::GetPipelinesProgress(ProgressData &progress) { // LCOV_EXCL_START
 	lock_guard<mutex> elock(executor_lock);
 
@@ -692,6 +846,9 @@ idx_t Executor::GetPipelinesProgress(ProgressData &progress) { // LCOV_EXCL_STAR
 		if (pipeline->GetSource()->type == PhysicalOperatorType::RESULT_COLLECTOR) {
 			// this pipeline only holds the result collector as the root of the plan: it never runs, so including it
 			// would add a row that never completes to the total
+			continue;
+		}
+		if (HiddenBySecureView(*pipeline)) {
 			continue;
 		}
 		ProgressData p;

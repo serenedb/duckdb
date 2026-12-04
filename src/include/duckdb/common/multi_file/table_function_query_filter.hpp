@@ -15,6 +15,7 @@ namespace duckdb {
 class BaseFileReader;
 class ClientContext;
 class DataChunk;
+struct StatementIdentity;
 
 //! Row filter described by the open options of a file in a file list:
 //!  filter_query  SQL query that returns the rows of the file to scan as (row_start BIGINT, row_end BIGINT, bits BIT).
@@ -27,8 +28,9 @@ class TableFunctionQueryFilter : public DeleteFilter {
 public:
 	//! Create the filter for the file of a reader - returns nullptr if its options do not have a filter query. The
 	//! query runs in the transaction of the context, and must be a single SELECT statement that does not modify a
-	//! database
-	static unique_ptr<DeleteFilter> TryCreate(ClientContext &context, BaseFileReader &reader);
+	//! database. It acts as the identity the scan was bound as, which is the session's when none is given
+	static unique_ptr<DeleteFilter> TryCreate(ClientContext &context, BaseFileReader &reader,
+	                                          optional_ptr<const StatementIdentity> bound_as);
 	//! The open option that holds the filter query
 	static constexpr const char *FILTER_QUERY_OPTION = "filter_query";
 
@@ -52,7 +54,8 @@ private:
 	};
 
 private:
-	void ReadFilterQuery(ClientContext &context, const string &query, const string &path);
+	void ReadFilterQuery(ClientContext &context, const string &query, const string &path,
+	                     const StatementIdentity &identity);
 	void AddRows(DataChunk &chunk);
 	void AddWindow(idx_t window_start, const char *data, idx_t size);
 	void AddWindowBits(idx_t row_start, uint64_t bits, idx_t bit_count);

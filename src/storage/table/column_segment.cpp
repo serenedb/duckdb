@@ -32,14 +32,14 @@ unique_ptr<ColumnSegment> ColumnSegment::CreatePersistentSegment(DatabaseInstanc
 
 	auto &type = statistics.GetType();
 	// the compression type is read from the file - it might not exist (for the type of this column)
-	auto compression_function = config.TryGetCompressionFunction(compression_type, type.InternalType());
-	if (!compression_function) {
+	auto function = config.TryGetCompressionFunction(compression_type, type.InternalType());
+	if (!function) {
 		throw DataCorruptionException(
-		    "Persistent segment has compression type %llu, which does not exist for physical type %s",
+		    "Persistent segment has compression type %llu, which does not exist for physical type %s: the database "
+		    "file is damaged or was written by a newer release of SereneDB",
 		    static_cast<idx_t>(compression_type), EnumUtil::ToString(type.InternalType()));
 	}
-	reference<const CompressionFunction> function(*compression_function);
-	if (block_id == INVALID_BLOCK && !function.get().supports_null_block) {
+	if (block_id == INVALID_BLOCK && !function->supports_null_block) {
 		throw DataCorruptionException("Persistent %s segment is missing its data block",
 		                              CompressionTypeToString(compression_type));
 	}
@@ -48,7 +48,7 @@ unique_ptr<ColumnSegment> ColumnSegment::CreatePersistentSegment(DatabaseInstanc
 	}
 
 	auto segment_size = block_manager.GetBlockSize();
-	return make_uniq<ColumnSegment>(db, std::move(block), ColumnSegmentType::PERSISTENT, count, function,
+	return make_uniq<ColumnSegment>(db, std::move(block), ColumnSegmentType::PERSISTENT, count, *function,
 	                                std::move(statistics), block_id, offset, segment_size, std::move(segment_state),
 	                                byte_size);
 }

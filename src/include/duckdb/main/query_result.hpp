@@ -20,6 +20,7 @@
 #include "duckdb/main/result_unit.hpp"
 #include "duckdb/main/retained_result_collection.hpp"
 
+#include <functional>
 #include <type_traits>
 
 namespace duckdb {
@@ -137,7 +138,7 @@ public:
 	//! waiting for the retention decision, and every further call returns READY, running nothing, until a
 	//! stream is opened or a retained-side call (Materialize, Complete, Collection, ...) is made. Unless a
 	//! stream drains the result, the call that reports FINISHED ends the query and collects the rows.
-	DUCKDB_API QueryResultState ExecuteTask();
+	DUCKDB_API QueryResultState ExecuteTask(std::function<void()> on_reschedule_arg = {});
 	//! Blocks until a task is runnable or the engine is waiting on the caller. Runs no task.
 	DUCKDB_API void WaitForTask();
 	DUCKDB_API const ResultFormat &Format() const;
@@ -169,6 +170,7 @@ public:
 	//! Aborts the query unless a call already ended it: autocommit rolls it back, and inside a transaction a
 	//! statement that may write invalidates the transaction. Idempotent.
 	DUCKDB_API void Close();
+	DUCKDB_API unique_ptr<QueryResult> TakeCollectorResult();
 	//! Whether this result is still the connection's open result.
 	DUCKDB_API bool IsOpen();
 
@@ -246,10 +248,12 @@ private:
 	bool IsCollected() const {
 		return collection != nullptr;
 	}
+	void InitializeFormat();
 	//! A result without a buffer is in the chunk format, with a state built from its own metadata
 	void InitializeChunkFormatState();
 	//! Takes the rows only: the handle already holds the format and state its buffer settled at submission
 	void AdoptCollected(QueryResult &produced);
+	void AdoptCollectorResult();
 	//! Takes the metadata and buffer of the statement that produces the result of a statement that expands
 	void AdoptResultStatement(StatementProperties properties, PreparedStatementData &statement,
 	                          shared_ptr<BufferedData> buffer);
@@ -273,6 +277,7 @@ private:
 	shared_ptr<ResultFormatGlobalState> format_state;
 	//! In the format's own storage, which also holds the fetch cursor
 	unique_ptr<RetainedResultCollection> collection;
+	unique_ptr<QueryResult> collector_result;
 
 private:
 	class QueryResultIterator;

@@ -21,10 +21,10 @@ struct PragmaFunctions {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
-string PragmaShowTables(const string &filter);
-string PragmaShowTablesExpanded();
-string PragmaShowDatabases();
-string PragmaShowVariables();
+string PragmaShowTables(ClientContext &context, const string &filter);
+string PragmaShowTablesExpanded(ClientContext &context);
+string PragmaShowDatabases(ClientContext &context);
+string PragmaShowVariables(ClientContext &context);
 string PragmaShow(const string &table_name);
 
 } // namespace duckdb

@@ -1215,14 +1215,17 @@ void LogQueryPathSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	}
 	auto &client_data = ClientData::Get(*info.context);
 	auto path = input.ToString();
+	auto &writer = client_data.log_query_writer;
 	if (path.empty()) {
 		// empty path: clean up query writer
-		client_data.log_query_writer = nullptr;
-	} else {
-		client_data.log_query_writer =
-		    make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context), info.context->GetContext(), path,
-		                                  BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+		writer = nullptr;
+		return;
 	}
+	if (writer && writer->path == path) {
+		writer = nullptr;
+	}
+	writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context->db), info.context->GetContext(),
+	                                       path, BufferedFileWriter::DEFAULT_OPEN_FLAGS | FileFlags::FILE_FLAGS_APPEND);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1456,8 +1459,8 @@ void ProfilingModeSetting::SetLocal(ClientContext &context, const Value &input) 
 	if (parameter == "standard" || parameter == "detailed" || parameter == "all") {
 		// the profiling_mode setting is deprecated - detailed profiling information is always gathered, and all
 		// modes behave the same
-		DUCKDB_LOG_WARNING(context, "the profiling_mode setting is deprecated: detailed profiling information is "
-		                            "always collected - use \"PRAGMA enable_profiling\" to enable profiling instead");
+		context.WarnUser("the profiling_mode setting is deprecated: detailed profiling information is "
+		                 "always collected - use \"PRAGMA enable_profiling\" to enable profiling instead");
 		config.enable_profiler = true;
 	} else {
 		throw ParserException("Unrecognized profiling mode \"%s\", supported formats: [standard, detailed, all]",
@@ -1549,9 +1552,7 @@ void SearchPathSetting::ResetLocal(ClientContext &context) {
 }
 
 Value SearchPathSetting::GetSetting(const ClientContext &context) {
-	auto &client_data = ClientData::Get(context);
-	auto &set_paths = client_data.catalog_search_path->GetSetPaths();
-	return Value(CatalogSearchEntry::ListToString(set_paths));
+	return Value(ClientData::Get(context).catalog_search_path->SettingValue());
 }
 
 //===----------------------------------------------------------------------===//
@@ -1575,7 +1576,7 @@ Value SecretDirectorySetting::GetSetting(const ClientContext &context) {
 //===----------------------------------------------------------------------===//
 void StorageCompatibilityVersionSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	if (info.is_reset) {
-		info.config.options.storage_compatibility = StorageCompatibility::Default();
+		info.config.options.storage_compatibility = StorageCompatibility::DuckDBDefault();
 		return;
 	}
 	if (input.IsNull()) {
@@ -1831,7 +1832,7 @@ void TransactionIsolationSetting::SetLocal(ClientContext &context, const Value &
 	if (context.transaction.IsAutoCommit()) {
 		// SET transaction_isolation outside a transaction has no effect;
 		// emit a PG-style warning if a handler is installed.
-		context.EmitWarning("SET TRANSACTION can only be used in transaction blocks");
+		context.EmitWarning("SET TRANSACTION can only be used in transaction blocks", "NO_ACTIVE_SQL_TRANSACTION");
 		return;
 	}
 	auto level = EnumUtil::FromString<TransactionIsolationLevel>(StringValue::Get(input));

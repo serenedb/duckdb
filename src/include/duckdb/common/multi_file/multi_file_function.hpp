@@ -14,6 +14,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/main/statement_identity.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/lookup_tasks.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -149,6 +150,7 @@ public:
 		result->file_options = std::move(file_options_p);
 		result->bind_data = interface.InitializeBindData(*result, std::move(options_p));
 		result->interface = std::move(interface_p);
+		result->bound_as = StatementIdentity::OfScope(context);
 
 		if (IsEmptyResult(*result)) {
 			result->types.emplace_back(LogicalType::BOOLEAN);
@@ -382,7 +384,8 @@ public:
 		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
 		if (result == ReaderInitializeType::INITIALIZED && create_file_filter && !reader.deletion_filter) {
 			// the file list can describe the rows of a file to scan with its options
-			reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);
+			reader.deletion_filter =
+			    DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader, bind_data.bound_as.get());
 		}
 		return result;
 	}

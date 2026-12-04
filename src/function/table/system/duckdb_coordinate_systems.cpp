@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/coordinate_system_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
@@ -60,8 +61,9 @@ static unique_ptr<FunctionData> DuckDBCoordinateSystemsBind(ClientContext &conte
 static unique_ptr<GlobalTableFunctionState> DuckDBCoordinateSystemsInit(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBCoordinateSystemsData>();
-	for (auto &schema : Catalog::GetAllSchemas(context)) {
-		Catalog::ScanListedEntries(context, schema, CatalogType::COORDINATE_SYSTEM_ENTRY, [&](CatalogEntry &entry) {
+	CatalogEntryRetriever retriever(NoCheck, context);
+	for (auto &schema : Catalog::GetAllSchemas(retriever)) {
+		Catalog::ScanListedEntries(retriever, schema, CatalogType::COORDINATE_SYSTEM_ENTRY, [&](CatalogEntry &entry) {
 			result->entries.push_back(ListedCatalogEntry {schema, entry});
 		});
 	};
@@ -128,8 +130,10 @@ static void DuckDBCoordinateSystemsFunction(ClientContext &context, TableFunctio
 }
 
 void DuckDBCoordinateSystemsFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_coordinate_systems", {}, DuckDBCoordinateSystemsFunction,
-	                              DuckDBCoordinateSystemsBind, DuckDBCoordinateSystemsInit));
+	TableFunction coordinate_systems(set.SystemObjectName("coordinate_systems"), {}, DuckDBCoordinateSystemsFunction,
+	                                 DuckDBCoordinateSystemsBind, DuckDBCoordinateSystemsInit);
+	coordinate_systems.required_capability = RoleCapability::Superuser;
+	set.AddFunction(coordinate_systems);
 }
 
 } // namespace duckdb

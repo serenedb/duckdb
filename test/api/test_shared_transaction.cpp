@@ -2,6 +2,8 @@
 #include "duckdb.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
 using namespace duckdb;
@@ -16,6 +18,20 @@ static void RequireValue(Connection &con, const string &query, int64_t expected)
 	auto result = con.Query(query);
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(expected)}));
 }
+
+namespace {
+
+class UnsharedClientContext : public ClientContext {
+public:
+	explicit UnsharedClientContext(DatabaseInstance &db) : ClientContext(db.shared_from_this()) {
+	}
+
+	bool SharesTransactions() const override {
+		return false;
+	}
+};
+
+} // namespace
 
 TEST_CASE("Test sharing a transaction between connections", "[api][transaction]") {
 	DuckDB db(nullptr);
@@ -354,4 +370,31 @@ TEST_CASE("Closing a connection leaves the shared transaction while its results 
 	RequireValue(joined, "SELECT count(*) FROM t", 0);
 	// the transaction ended: the identifier can no longer be joined
 	REQUIRE_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
+}
+
+TEST_CASE("Test a client that shares no transactions", "[api][transaction]") {
+	DBConfig config;
+	config.create_client_context = [](DatabaseInstance &db, optional_ptr<ClientContext>) -> shared_ptr<ClientContext> {
+		return make_shared_ptr<UnsharedClientContext>(db);
+	};
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl(i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	for (auto &statement : {"SELECT share_transaction()", "JOIN TRANSACTION 'unknown'"}) {
+		INFO(statement);
+		Connection client(db);
+		REQUIRE_NO_FAIL(client.Query("BEGIN TRANSACTION"));
+		auto result = client.Query(statement);
+		REQUIRE_FAIL(result);
+		REQUIRE(StringUtil::Contains(result->GetError(), "Transactions cannot be shared between sessions"));
+	}
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl VALUES (1)"));
+	{
+		auto inner = Connection::CreateInTransaction(*con.context);
+		RequireValue(inner, "SELECT SUM(i) FROM tbl", 1);
+		REQUIRE_NO_FAIL(inner.Query("INSERT INTO tbl VALUES (2)"));
+	}
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	RequireValue(con, "SELECT SUM(i) FROM tbl", 3);
 }

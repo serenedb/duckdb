@@ -61,10 +61,11 @@ static void DuckDBLiveQueryMetricsFunction(ClientContext &context, TableFunction
 }
 
 void DuckDBLiveQueryMetricsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction live_metrics_fun("duckdb_live_query_metrics", {}, DuckDBLiveQueryMetricsFunction,
+	TableFunction live_metrics_fun(set.SystemObjectName("live_query_metrics"), {}, DuckDBLiveQueryMetricsFunction,
 	                               DuckDBLiveQueryMetricsBind, DuckDBLiveQueryMetricsInit);
 	// reads live metrics of the executing queries
 	live_metrics_fun.stability = FunctionStability::VOLATILE;
+	live_metrics_fun.required_capability = RoleCapability::ReadAllStats;
 	set.AddFunction(std::move(live_metrics_fun));
 }
 

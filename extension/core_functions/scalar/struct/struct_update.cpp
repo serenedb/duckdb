@@ -152,8 +152,7 @@ static unique_ptr<ParsedExpression> StructUpdateUnbind(FunctionUnbindInput &inpu
 		auto name = i == 0 ? Identifier() : StructType::GetChildName(info.stype, info.field_indexes[i - 1]);
 		arguments.emplace_back(std::move(name), std::move(input.children[i]));
 	}
-	return make_uniq<FunctionExpression>(input.expression.Function().GetDefinition()->GetQualifiedName(),
-	                                     std::move(arguments));
+	return FunctionExpression::Builtin(input.expression.Function().GetDefinition()->GetName(), std::move(arguments));
 }
 
 ScalarFunction StructUpdateFun::GetFunction() {

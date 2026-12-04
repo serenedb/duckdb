@@ -1372,7 +1372,8 @@ static unique_ptr<FunctionData> TableScanDeserialize(Deserializer &deserializer,
 	if (qualified_name.Path().empty()) {
 		qualified_name = QualifiedName(catalog, schema, table);
 	}
-	auto &catalog_entry = Catalog::GetEntry<TableCatalogEntry>(deserializer.Get<ClientContext &>(), qualified_name);
+	auto &catalog_entry =
+	    Catalog::GetEntry<TableCatalogEntry>(NoCheck, deserializer.Get<ClientContext &>(), qualified_name);
 	if (catalog_entry.type != CatalogType::TABLE_ENTRY) {
 		throw SerializationException("Cant find table for %s.%s", schema, table);
 	}
@@ -1617,17 +1618,18 @@ static unique_ptr<FunctionData> IndexScanBind(ClientContext &context, TableFunct
 	for (auto &part : ListValue::GetChildren(input.inputs[0])) {
 		path.emplace_back(StringValue::Get(part));
 	}
-	auto &index = Catalog::GetEntry<IndexCatalogEntry>(context, QualifiedName::FromPath(std::move(path)));
+	CatalogEntryRetriever own_retriever(context, Role(context, input.BoundRole()));
+	auto &retriever = input.binder ? input.binder->EntryRetriever() : own_retriever;
+	auto &index = retriever.GetEntry<IndexCatalogEntry>(AclMode::NoRights, QualifiedName::FromPath(std::move(path)));
 	if (index.index_type != ART::TYPE_NAME) {
 		throw NotImplementedException("seq_scan scans the table of an ART index; index %s is of type %s", index.name,
 		                              index.index_type);
 	}
 	auto relation = index.GetRelation(index.catalog.GetCatalogTransaction(context));
-	auto &table = relation && relation->type == CatalogType::TABLE_ENTRY
-	                  ? relation->Cast<TableCatalogEntry>()
-	                  : Catalog::GetEntry<TableCatalogEntry>(context, index.GetQualifiedName(index.GetTableName()));
-	Binder::RegisterEntryRead(input.binder, context, index);
-	Binder::RegisterEntryRead(input.binder, context, table);
+	auto &table =
+	    relation && relation->type == CatalogType::TABLE_ENTRY
+	        ? relation->Cast<TableCatalogEntry>()
+	        : Catalog::GetEntry<TableCatalogEntry>(NoCheck, context, index.GetQualifiedName(index.GetTableName()));
 	auto result = make_uniq<TableScanBindData>(table);
 	result->display_name = index.name.GetIdentifierName();
 	for (auto &column : table.GetColumns().Logical()) {
@@ -1640,6 +1642,7 @@ static unique_ptr<FunctionData> IndexScanBind(ClientContext &context, TableFunct
 unique_ptr<TableRef> TableScanFunction::IndexReplacementScan(ClientContext &context, ReplacementScanInput &input,
                                                              optional_ptr<ReplacementScanData>) {
 	auto entry = input.retriever.GetEntry(
+	    AclMode::NoRights,
 	    EntryLookupInfo(CatalogType::INDEX_ENTRY, Binder::BindTableName(input.retriever, input.name)),
 	    OnEntryNotFound::RETURN_NULL);
 	if (!entry || entry->type != CatalogType::INDEX_ENTRY) {

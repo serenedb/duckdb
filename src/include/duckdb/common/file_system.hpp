@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/base_file_system.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/memory_mapped_file.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
@@ -62,8 +63,8 @@ public:
 	DUCKDB_API static string GetEnvVariable(const string &name);
 
 public:
-	DUCKDB_API void VerifyCanAccessDirectory(const string &path);
-	DUCKDB_API void VerifyCanAccessFile(const string &path);
+	DUCKDB_API void VerifyCanAccessDirectory(const string &path, RoleCapability sufficient);
+	DUCKDB_API void VerifyCanAccessFile(const string &path, RoleCapability sufficient);
 	void VerifyCanAccessExtension(const string &path, const FileOpenFlags &flags) {
 		if (flags.OpenForWriting() && !flags.EnableExtensionInstall()) {
 			throw PermissionException(
@@ -274,7 +275,7 @@ private:
 	//! The file system whose path conventions apply to the path; does not verify access
 	BaseFileSystem &PathFileSystem(const string &path) const;
 	reference_map_t<BaseFileSystem, vector<string>> FilesByFileSystem(const vector<string> &paths);
-	void VerifyCanAccessFileInternal(const string &path, FileType type);
+	void VerifyCanAccessFileInternal(const string &path, FileType type, RoleCapability sufficient);
 	unique_ptr<FileHandle> OpenCachedFile(const OpenFileInfo &file, const FileOpenFlags &flags);
 };
 

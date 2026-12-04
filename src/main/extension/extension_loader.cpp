@@ -12,6 +12,7 @@
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/create_coordinate_system_info.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -27,6 +28,13 @@
 #include "re2/re2.h"
 
 namespace duckdb {
+
+static Identifier TargetSchema(DatabaseInstance &db, const Identifier &extension_schema) {
+	if (extension_schema == DEFAULT_SCHEMA) {
+		return *Catalog::GetSystemCatalog(db).GetDefaultSchema();
+	}
+	return extension_schema;
+}
 
 ExtensionLoader::ExtensionLoader(const ExtensionActiveLoad &load_info)
     : db(load_info.db), extension_info(load_info.info) {
@@ -97,7 +105,7 @@ void ExtensionLoader::AddSchemaToSearchPath(const Identifier &schema_name) const
 	// check if schema already exists in the system catalog
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
-	auto schema = system_catalog.GetSchema(data, schema_name, OnEntryNotFound::RETURN_NULL);
+	auto schema = system_catalog.GetSchema(NoCheck, data, schema_name, OnEntryNotFound::RETURN_NULL);
 	if (!schema) {
 		throw InvalidInputException("Cannot add schema %s to search path: schema does not exist. "
 		                            "Call CreateExtensionSchema() first.",
@@ -129,8 +137,9 @@ void ExtensionLoader::RegisterFunction(ScalarFunction function) {
 
 void ExtensionLoader::RegisterFunction(ScalarFunctionSet function) {
 	CreateScalarFunctionInfo info(std::move(function));
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+	                                    TargetSchema(db, loader_info.extension_schema),
+	                                    info.GetQualifiedName().Name()));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	RegisterFunction(std::move(info));
 }
@@ -139,7 +148,8 @@ void ExtensionLoader::RegisterFunction(CreateScalarFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
 	function.extension_name = GetRegisteredExtensionName();
 	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(),
+		                                        TargetSchema(db, loader_info.extension_schema),
 		                                        function.GetQualifiedName().Name()));
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
@@ -155,8 +165,9 @@ void ExtensionLoader::RegisterFunction(AggregateFunction function) {
 
 void ExtensionLoader::RegisterFunction(AggregateFunctionSet function) {
 	CreateAggregateFunctionInfo info(std::move(function));
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+	                                    TargetSchema(db, loader_info.extension_schema),
+	                                    info.GetQualifiedName().Name()));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	RegisterFunction(std::move(info));
 }
@@ -164,7 +175,8 @@ void ExtensionLoader::RegisterFunction(AggregateFunctionSet function) {
 void ExtensionLoader::RegisterFunction(CreateAggregateFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
 	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(),
+		                                        TargetSchema(db, loader_info.extension_schema),
 		                                        function.GetQualifiedName().Name()));
 	}
 	function.extension_name = GetRegisteredExtensionName();
@@ -181,8 +193,9 @@ void ExtensionLoader::RegisterFunction(WindowFunction function) {
 
 void ExtensionLoader::RegisterFunction(WindowFunctionSet function) {
 	CreateWindowFunctionInfo info(std::move(function));
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+	                                    TargetSchema(db, loader_info.extension_schema),
+	                                    info.GetQualifiedName().Name()));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	RegisterFunction(std::move(info));
 }
@@ -190,7 +203,8 @@ void ExtensionLoader::RegisterFunction(WindowFunctionSet function) {
 void ExtensionLoader::RegisterFunction(CreateWindowFunctionInfo function) {
 	D_ASSERT(!function.functions.name.empty());
 	if (function.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		function.SetQualifiedName(QualifiedName(function.GetQualifiedName().Catalog(),
+		                                        TargetSchema(db, loader_info.extension_schema),
 		                                        function.GetQualifiedName().Name()));
 	}
 	function.extension_name = GetRegisteredExtensionName();
@@ -214,8 +228,9 @@ void ExtensionLoader::RegisterFunction(TableFunction function) {
 void ExtensionLoader::RegisterFunction(TableFunctionSet function) {
 	D_ASSERT(!function.name.empty());
 	CreateTableFunctionInfo info(std::move(function));
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+	                                    TargetSchema(db, loader_info.extension_schema),
+	                                    info.GetQualifiedName().Name()));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	RegisterFunction(std::move(info));
 }
@@ -224,7 +239,8 @@ void ExtensionLoader::RegisterFunction(CreateTableFunctionInfo info) {
 	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
 	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+		                                    TargetSchema(db, loader_info.extension_schema),
 		                                    info.GetQualifiedName().Name()));
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
@@ -248,7 +264,8 @@ void ExtensionLoader::RegisterFunction(CreatePragmaFunctionInfo info) {
 	D_ASSERT(!info.functions.name.empty());
 	info.extension_name = GetRegisteredExtensionName();
 	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+		                                    TargetSchema(db, loader_info.extension_schema),
 		                                    info.GetQualifiedName().Name()));
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
@@ -259,8 +276,9 @@ void ExtensionLoader::RegisterFunction(CreatePragmaFunctionInfo info) {
 void ExtensionLoader::RegisterFunction(CopyFunction function) {
 	CreateCopyFunctionInfo info(std::move(function));
 	info.extension_name = GetRegisteredExtensionName();
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+	                                    TargetSchema(db, loader_info.extension_schema),
+	                                    info.GetQualifiedName().Name()));
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateCopyFunction(data, info);
@@ -269,7 +287,8 @@ void ExtensionLoader::RegisterFunction(CopyFunction function) {
 void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	info.extension_name = GetRegisteredExtensionName();
 	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
-		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema,
+		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+		                                    TargetSchema(db, loader_info.extension_schema),
 		                                    info.GetQualifiedName().Name()));
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
@@ -278,6 +297,11 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 }
 
 void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info) {
+	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
+		info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+		                                    TargetSchema(db, loader_info.extension_schema),
+		                                    info.GetQualifiedName().Name()));
+	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateCoordinateSystem(data, info);
@@ -307,11 +331,17 @@ void ExtensionLoader::AddFunctionOverload(TableFunctionSet functions) { // NOLIN
 	}
 }
 
+void ExtensionLoader::AddFunctionOverload(AggregateFunction function) {
+	auto &aggregate_function = GetAggregateFunction(function.name);
+	aggregate_function.FinalizeFunction(function);
+	aggregate_function.functions.AddFunction(std::move(function));
+}
+
 static optional_ptr<CatalogEntry> TryGetEntry(DatabaseInstance &db, const Identifier &name, CatalogType type) {
 	D_ASSERT(!name.empty());
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
-	auto &schema = system_catalog.GetSchema(data, Identifier::DefaultSchema());
+	auto &schema = system_catalog.GetSchema(NoCheck, data, *system_catalog.GetDefaultSchema());
 	return schema.GetEntry(data, type, name);
 }
 
@@ -339,6 +369,18 @@ TableFunctionCatalogEntry &ExtensionLoader::GetTableFunction(const Identifier &n
 	return catalog_entry->Cast<TableFunctionCatalogEntry>();
 }
 
+optional_ptr<CatalogEntry> ExtensionLoader::TryGetAggregateFunction(const Identifier &name) {
+	return TryGetEntry(db, name, CatalogType::AGGREGATE_FUNCTION_ENTRY);
+}
+
+AggregateFunctionCatalogEntry &ExtensionLoader::GetAggregateFunction(const Identifier &name) {
+	auto catalog_entry = TryGetAggregateFunction(name);
+	if (!catalog_entry) {
+		throw InvalidInputException("Function with name %s not found in ExtensionLoader::GetAggregateFunction", name);
+	}
+	return catalog_entry->Cast<AggregateFunctionCatalogEntry>();
+}
+
 void ExtensionLoader::RegisterType(string type_name, LogicalType type, bind_logical_type_function_t bind_modifiers) {
 	D_ASSERT(!type_name.empty());
 	CreateTypeInfo info(std::move(type_name), std::move(type), bind_modifiers);
@@ -355,8 +397,9 @@ void ExtensionLoader::RegisterType(CreateTypeInfo &info) {
 	info.temporary = true;
 	info.internal = true;
 	info.extension_name = GetRegisteredExtensionName();
-	info.SetQualifiedName(
-	    QualifiedName(info.GetQualifiedName().Catalog(), loader_info.extension_schema, info.GetQualifiedName().Name()));
+	info.SetQualifiedName(QualifiedName(info.GetQualifiedName().Catalog(),
+	                                    TargetSchema(db, loader_info.extension_schema),
+	                                    info.GetQualifiedName().Name()));
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	system_catalog.CreateType(data, info);

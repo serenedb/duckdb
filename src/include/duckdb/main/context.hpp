@@ -71,7 +71,7 @@ public:
 	DUCKDB_API optional_ptr<ClientConfig> TryGetClientConfig() const;
 	DUCKDB_API ClientConfig &GetClientConfig() const;
 
-	//! Equivalent to CURRENT_SETTING(key) SQL function.
+	//! The current value of a setting - credentials only when the client may use them for the files it opens
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
 	//! Typed variant, leaves result untouched if not found
 	template <class TYPE>

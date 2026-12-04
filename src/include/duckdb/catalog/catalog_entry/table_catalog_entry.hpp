@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/standard_entry.hpp"
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
@@ -26,11 +27,13 @@
 
 namespace duckdb {
 
+class ColumnDataCollection;
 class DataTable;
 class DuckTableEntry;
 struct CreateTriggerInfo;
 
 struct RenameColumnInfo;
+struct SetTriggerFiringInfo;
 struct RenameFieldInfo;
 struct AddColumnInfo;
 struct AddFieldInfo;
@@ -67,7 +70,10 @@ public:
 
 public:
 	//! Create a TableCatalogEntry and initialize storage for it
-	DUCKDB_API TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info);
+	DUCKDB_API TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info,
+	                             shared_ptr<CatalogSet> inherited_triggers = nullptr);
+
+	bool has_column_acls = false;
 
 public:
 	using StandardEntry::AlterEntry;
@@ -92,10 +98,14 @@ public:
 	//! Returns a list of the columns of the table
 	DUCKDB_API virtual const ColumnList &GetColumns() const = 0;
 
+	vector<idx_t> GetSubObjectOids() const override;
+
 	idx_t row_type_oid = 0;
 
 	//! Returns the underlying storage of the table
 	virtual DataTable &GetStorage();
+	//! Appends rows within the current transaction, checking the table's constraints
+	virtual void InternalAppend(ClientContext &context, ColumnDataCollection &collection);
 
 	//! Returns a list of the constraints of the table
 	DUCKDB_API virtual const vector<unique_ptr<Constraint>> &GetConstraints() const;
@@ -158,6 +168,7 @@ public:
 
 	//! Returns the storage info of this table
 	virtual TableStorageInfo GetStorageInfo(ClientContext &context) = 0;
+	virtual std::string_view GetStorageLocation() const;
 
 	virtual void BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj, LogicalUpdate &update,
 	                                   ClientContext &context);
@@ -180,7 +191,7 @@ public:
 
 	//! Create a trigger on this table (throws for table types that don't support triggers)
 	virtual optional_ptr<CatalogEntry> CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info);
-	//! Scan all triggers on this table (default: no-op - non-DuckDB tables have no triggers)
+	//! Scan all triggers on this table
 	virtual void ScanTriggers(CatalogTransaction transaction,
 	                          const std::function<void(CatalogEntry &)> &callback) const;
 	//! Get the trigger with the given name on this table
@@ -198,7 +209,11 @@ public:
 	                                                                 TriggerForEach for_each) const;
 
 protected:
+	void RenameTriggerColumns(ClientContext &context, const RenameColumnInfo &info);
+	void SetTriggerFiring(ClientContext &context, const SetTriggerFiringInfo &info);
+
 	//! A list of constraints that are part of this table
 	vector<unique_ptr<Constraint>> constraints;
+	shared_ptr<CatalogSet> triggers;
 };
 } // namespace duckdb

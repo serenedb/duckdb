@@ -1,5 +1,7 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -28,6 +30,25 @@ static bool RetainSecureViewFilter(unique_ptr<Expression> &expression, const Log
 	return valid;
 }
 
+static idx_t EstimateFilteredRows(ClientContext &context, LogicalSecureView &view,
+                                  const vector<reference<const Expression>> &filters) {
+	RelationStats stats;
+	if (view.has_estimated_cardinality) {
+		stats.cardinality = view.estimated_cardinality;
+	} else {
+		RelationStatsExtractor extractor(context);
+		auto contents = extractor.Extract(*view.children[0]);
+		stats.cardinality =
+		    contents ? contents->GetCardinality() : CardinalityValue(view.children[0]->EstimateCardinality(context));
+	}
+	auto bindings = view.GetColumnBindings();
+	for (auto &binding : bindings) {
+		stats.columns.emplace_back(binding, DistinctCount(stats.cardinality, DistinctCountSource::CARDINALITY),
+		                           Identifier());
+	}
+	return RelationStatisticsHelper::ConditionFilterStats(stats, filters, bindings).GetCardinalityForPlan();
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownSecureView(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_SECURE_VIEW);
 	// filters can be pushed into a secure view, but only if evaluating them on rows that the view does not emit
@@ -35,11 +56,15 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownSecureView(unique_ptr<Logica
 	// a barrier: those are never pushed past an operator inside the view that removes rows, and are always
 	// evaluated after the filters they end up next to.
 	auto &secure_view = op->Cast<LogicalSecureView>();
-	// freeze the cardinality estimate of the view before anything is pushed into it - otherwise the estimate of the
-	// boundary node reports what the statistics of the view contents say about the caller's predicate. Views whose
-	// statistics are exposed anyway do not need this - the caller can derive the same estimate above the boundary
-	if (!filters.empty() && !secure_view.propagate_statistics && !op->has_estimated_cardinality) {
-		op->SetEstimatedCardinality(op->children[0]->EstimateCardinality(optimizer.GetContext()));
+	// estimate the view before anything is pushed into it, and the caller's predicate without the statistics of the
+	// view contents - otherwise the estimate of the boundary node reports what they say about the predicate. Views
+	// whose statistics are exposed anyway do not need this - the caller can derive the same estimate above the boundary
+	if (!filters.empty() && !secure_view.propagate_statistics) {
+		vector<reference<const Expression>> expressions;
+		for (auto &f : filters) {
+			expressions.push_back(*f->filter);
+		}
+		op->SetEstimatedCardinality(EstimateFilteredRows(optimizer.GetContext(), secure_view, expressions));
 	}
 
 	auto child_pushdown = CreateChildPushdown();

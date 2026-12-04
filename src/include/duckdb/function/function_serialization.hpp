@@ -30,6 +30,25 @@ private:
 		return qname.Catalog().empty() ? qname.WithCatalog(Identifier::SystemCatalog()) : qname;
 	}
 
+	static CatalogEntry &LookupFunction(ClientContext &context, CatalogType type, const QualifiedName &name) {
+		auto &system = Catalog::GetSystemCatalog(context);
+		auto &catalog = name.Catalog();
+		if (!catalog.empty() && catalog != Identifier::SystemCatalog() && catalog != system.GetName()) {
+			return Catalog::GetEntry(NoCheck, context, type, name);
+		}
+		auto &schema = name.Schema();
+		return system.GetEntry(
+		    NoCheck, context, type,
+		    schema.empty() || schema == Identifier::DefaultSchema() ? *system.GetDefaultSchema() : schema, name.Name());
+	}
+
+	template <class FUNC>
+	static void KeepQualification(FUNC &function, const QualifiedName &name) {
+		if (function.GetSchemaName() != name.Schema()) {
+			function.SetQualifiedName(name.WithName(function.GetName()));
+		}
+	}
+
 	class DeserializeContext {
 	public:
 		DeserializeContext(Deserializer &deserializer_p, const LogicalType &return_type,
@@ -134,7 +153,7 @@ public:
 			positional_count = arguments.size();
 		}
 
-		auto &func_catalog = Catalog::GetEntry(context, CatalogType::TABLE_FUNCTION_ENTRY, qualified_name);
+		auto &func_catalog = LookupFunction(context, CatalogType::TABLE_FUNCTION_ENTRY, qualified_name);
 		if (func_catalog.type != CatalogType::TABLE_FUNCTION_ENTRY) {
 			throw InternalException("DeserializeTableFunction - cant find catalog entry for function %s",
 			                        qualified_name.Name().GetIdentifierName());
@@ -155,6 +174,7 @@ public:
 		BoundTableFunction function(functions.GetFunctionByOffset(func_idx.GetBinding().GetOverloadIndex()));
 		function.GetArguments() = std::move(arguments);
 		function.SetNamedArguments(positional_count, std::move(named_arguments));
+		KeepQualification(function, qualified_name);
 		return make_pair(std::move(function), has_serialize);
 	}
 
@@ -246,7 +266,7 @@ public:
 		}
 
 		// Now lookup the function in the catalog.
-		auto &func_catalog = Catalog::GetEntry(context, catalog_type, qualified_name);
+		auto &func_catalog = LookupFunction(context, catalog_type, qualified_name);
 
 		if (func_catalog.type != catalog_type) {
 			throw InternalException("DeserializeFunction - cant find catalog entry for function %s",
@@ -345,6 +365,7 @@ public:
 				if (TypeRequiresAssignment(bound_function.GetReturnType())) {
 					bound_function.SetReturnType(std::move(return_type));
 				}
+				KeepQualification(bound_function, qualified_name);
 
 				return make_pair(std::move(bound_function), std::move(bound_data));
 			} catch (std::exception &ex) {
@@ -375,6 +396,7 @@ public:
 		if (TypeRequiresAssignment(bound_function.GetReturnType())) {
 			bound_function.SetReturnType(std::move(return_type));
 		}
+		KeepQualification(bound_function, qualified_name);
 
 		return make_pair(std::move(bound_function), std::move(bound_data));
 	}

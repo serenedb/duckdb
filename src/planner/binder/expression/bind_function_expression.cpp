@@ -2,14 +2,19 @@
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/srf_utils.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -19,7 +24,10 @@
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
+#include "duckdb/planner/expression_binder/select_binder.hpp"
 #include "duckdb/main/settings.hpp"
+
+#include <absl/cleanup/cleanup.h>
 
 #include <functional>
 
@@ -206,7 +214,115 @@ ListReduceRebindResult MaybeRebindListReduceLambda(ClientContext &context, const
 	return result;
 }
 
+bool IsListLiteral(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<FunctionExpression>();
+	return !function.IsOperator() && function.GetQualifiedName().Schema().empty() &&
+	       function.FunctionName() == "list_value";
+}
+
+bool IsLambdaArgument(const FunctionArgument &argument) {
+	return ExpressionBinder::HoldsLambda(argument.GetExpression());
+}
+
+//! Whether the call passes a lambda, or a list literal holding one, where an overload of the function takes a lambda
+//! source, at the parameter's position or by its name, and no overload that takes a lambda there can take the call by
+//! its positions and names
+bool TakesLambdaSource(ClientContext &context, const FunctionExpression &function,
+                       const ScalarFunctionCatalogEntry &func) {
+	auto &args = function.GetArguments();
+	if (std::none_of(args.begin(), args.end(), IsLambdaArgument)) {
+		return false;
+	}
+	vector<LogicalType> positional;
+	vector<pair<Identifier, LogicalType>> named;
+	for (auto &arg : args) {
+		if (arg.HasName()) {
+			named.emplace_back(arg.GetName(), LogicalType::UNKNOWN);
+		} else {
+			positional.emplace_back(LogicalType::UNKNOWN);
+		}
+	}
+	const FunctionCallArguments call(std::move(positional), std::move(named));
+	const auto source_type = FunctionSignature::LambdaSourceType();
+	bool source = false;
+	for (idx_t i = 0; i < args.size(); i++) {
+		if (!IsLambdaArgument(args[i])) {
+			continue;
+		}
+		for (auto &overload : func.functions.functions) {
+			auto &signature = overload->GetSignature();
+			const auto index = args[i].HasName() ? signature.GetParameterIndexByName(args[i].GetName())
+			                   : i < signature.GetPositionalParameterCount() ? optional_idx(i)
+			                                                                 : optional_idx();
+			if (!index.IsValid()) {
+				continue;
+			}
+			auto &type = signature.GetParameter(index.GetIndex()).GetType();
+			if (type == source_type) {
+				source = true;
+			} else if (type.id() == LogicalTypeId::LAMBDA &&
+			           FunctionBinder::OverloadCost(context, overload, call).IsValid()) {
+				return false;
+			}
+		}
+	}
+	return source;
+}
+
+constexpr const char *DEPRECATED_LAMBDA_ARROW =
+    "Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax, "
+    "i.e., lambda x, i: x + i.\n"
+    "Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior.";
+
 } // namespace
+
+void ExpressionBinder::VerifyLambdaSyntax(ClientContext &context, LambdaSyntaxType syntax_type) {
+	if (syntax_type == LambdaSyntaxType::SINGLE_ARROW &&
+	    Settings::Get<LambdaSyntaxSetting>(context) != LambdaSyntax::ENABLE_SINGLE_ARROW) {
+		throw BinderException(DEPRECATED_LAMBDA_ARROW);
+	}
+}
+
+bool ExpressionBinder::HoldsLambda(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::LAMBDA) {
+		return true;
+	}
+	if (!IsListLiteral(expr)) {
+		return false;
+	}
+	for (auto &element : expr.Cast<FunctionExpression>().GetArguments()) {
+		if (HoldsLambda(element.GetExpression())) {
+			return true;
+		}
+	}
+	return false;
+}
+
+unique_ptr<Expression> ExpressionBinder::BindLambdaSource(unique_ptr<ParsedExpression> &expr, idx_t depth,
+                                                          ErrorData &error) {
+	if (expr->GetExpressionClass() == ExpressionClass::LAMBDA) {
+		auto &lambda = expr->Cast<LambdaExpression>();
+		VerifyLambdaSyntax(context, lambda.GetLambdaSyntaxType());
+		return make_uniq<BoundConstantExpression>(
+		    Value(lambda.ToString()).WithType(FunctionSignature::LambdaSourceType()));
+	}
+	auto &list = expr->Cast<FunctionExpression>();
+	vector<unique_ptr<Expression>> elements;
+	for (auto &element : list.GetArgumentsMutable()) {
+		auto &child = element.GetExpressionMutable();
+		elements.push_back(HoldsLambda(*child) ? BindLambdaSource(child, depth, error)
+		                                       : BindChild(child, depth, error));
+		if (!elements.back()) {
+			return nullptr;
+		}
+	}
+	FunctionBinder function_binder(binder);
+	return function_binder.BindScalarFunction(Identifier::DefaultSchema(), "list_value", std::move(elements), false,
+	                                          &binder);
+}
 
 BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, idx_t depth, CatalogEntry &func,
                                                  const LambdaSyntaxType syntax_type) {
@@ -214,15 +330,6 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 		// lambda x: x + 1 syntax.
 		return BindLambdaFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
 	}
-
-	auto setting = Settings::Get<LambdaSyntaxSetting>(context);
-	bool invalid_syntax = setting != LambdaSyntax::ENABLE_SINGLE_ARROW && syntax_type == LambdaSyntaxType::SINGLE_ARROW;
-	// only arrow lambdas reach this point
-	bool warn_deprecated_syntax = setting == LambdaSyntax::DEFAULT;
-	const string msg = "Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax, "
-	                   "i.e.., lambda x, i: x + i, before DuckDB's next release.\n"
-	                   "Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior.\n"
-	                   "For more information, see https://duckdb.org/docs/current/sql/functions/lambda.html.";
 
 	BindResult lambda_bind_result;
 	ErrorData error;
@@ -232,21 +339,19 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 		error = ErrorData(ex);
 	}
 
-	if (error.HasError() && error.Type() == ExceptionType::PARAMETER_NOT_RESOLVED && invalid_syntax) {
-		ErrorData deprecation_error(ExceptionType::BINDER, msg);
-		deprecation_error.Throw();
-	} else if (error.HasError()) {
+	if (error.HasError()) {
+		if (error.Type() == ExceptionType::PARAMETER_NOT_RESOLVED) {
+			VerifyLambdaSyntax(context, syntax_type);
+		}
 		error.Throw();
 	}
 
 	if (!lambda_bind_result.HasError()) {
-		if (!invalid_syntax) {
-			if (warn_deprecated_syntax) {
-				DUCKDB_LOG_WARNING(context, msg);
-			}
-			return lambda_bind_result;
+		VerifyLambdaSyntax(context, syntax_type);
+		if (Settings::Get<LambdaSyntaxSetting>(context) == LambdaSyntax::DEFAULT) {
+			context.WarnUser(DEPRECATED_LAMBDA_ARROW);
 		}
-		throw BinderException(msg);
+		return lambda_bind_result;
 	}
 
 	// The lambda reading failed - the JSON reading binds the same nodes from scratch. Any child the
@@ -264,27 +369,86 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 	                  json_bind_result.error.RawMessage());
 }
 
-CatalogEntry &ExpressionBinder::BindFunction(FunctionExpression &function) {
+CatalogEntryLookup ExpressionBinder::BindFunction(FunctionExpression &function) {
 	QueryErrorContext error_context(function.GetQueryLocation());
 
 	ColumnQualifier qualifier(binder, lambda_bindings);
-	auto func = qualifier.QualifyFunction(function);
-	if (!func) {
-		auto bound_name = Binder::BindTableName(binder.EntryRetriever(), function.GetQualifiedName());
-		// function was not found - check if we this is a table function (to throw a more helpful error message)
-		EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, bound_name, error_context);
-		auto table_func = GetCatalogEntry(table_function_lookup, OnEntryNotFound::RETURN_NULL);
-		if (table_func) {
-			throw BinderException(function,
-			                      "Function %s is a table function but it was used as a scalar function. This "
-			                      "function has to be called in a FROM clause (similar to a table).",
-			                      function.FunctionName());
-		}
-		// not a table function - rebind to throw an error
-		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
-		func = GetCatalogEntry(function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	auto found = qualifier.QualifyFunction(function);
+	if (found.entry) {
+		return found;
 	}
-	return *func;
+	// scalar lookup missed - fall back to table function / table macro so the
+	// outer switch can route to the unnest rewrite (PG-compat SRF in SELECT)
+	// or surface the canonical procedure error.
+	auto bound_name = Binder::BindTableName(binder.EntryRetriever(), function.GetQualifiedName());
+	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, bound_name, error_context);
+	found.entry = GetCatalogEntry(AclMode::NoRights, table_function_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!found.entry) {
+		// not a table function - rebind to throw a real catalog-missing error
+		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
+		found.entry = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	}
+	return found;
+}
+
+bool ExpressionBinder::PrefersShadowedRoutine(FunctionExpression &function, const EntryLookupInfo &lookup,
+                                              const CatalogEntry &builtin, CatalogEntry &routine, idx_t depth) {
+	switch (builtin.type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		break;
+	default:
+		return false;
+	}
+	vector<LogicalType> types;
+	ExpressionBinder probe(binder, context);
+	probe.lambda_bindings = lambda_bindings;
+	for (auto &argument : function.GetArguments()) {
+		if (argument.HasName()) {
+			return false;
+		}
+		auto copy = argument.GetExpression().Copy();
+		const auto correlated_columns = binder.correlated_columns;
+		auto bound = probe.BindMacroArgumentType(copy, depth);
+		binder.correlated_columns = correlated_columns;
+		if (bound.HasError()) {
+			return false;
+		}
+		types.push_back(GetExpressionReturnType(*bound.expression));
+	}
+	optional_idx builtin_cost;
+	if (builtin.type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+		builtin_cost = FunctionBinder::LowestCost(context, builtin.Cast<ScalarFunctionCatalogEntry>().functions, types);
+	} else if (builtin.type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		builtin_cost =
+		    FunctionBinder::LowestCost(context, builtin.Cast<AggregateFunctionCatalogEntry>().functions, types);
+	} else {
+		builtin_cost = FunctionBinder::LowestCost(context, builtin.Cast<TableFunctionCatalogEntry>().functions, types);
+	}
+	const auto routine_cost = MacroFunction::Cost(context, routine.Cast<MacroCatalogEntry>(), types);
+	if (!routine_cost.IsValid() || (builtin_cost.IsValid() && builtin_cost.GetIndex() <= routine_cost.GetIndex())) {
+		return false;
+	}
+	binder.EntryRetriever().Adopt(lookup, routine);
+	return true;
+}
+
+//! Runs `fun` with the select-list set-returning rewrite disabled, so a nested
+//! generate_series resolves to its scalar LIST-returning overload instead of being
+//! expanded into rows. Ordinary expression nesting (`generate_series(1,3) + 1`,
+//! `abs(generate_series(1,3))`) is unaffected -- PostgreSQL expands those.
+template <class FUN>
+static BindResult BindWithoutSetReturningExpansionImpl(ExpressionBinder &binder, FUN &&fun) {
+	auto *select_binder = dynamic_cast<SelectBinder *>(&binder);
+	if (!select_binder) {
+		return fun();
+	}
+	select_binder->function_arg_level++;
+	absl::Cleanup restore = [&] {
+		select_binder->function_arg_level--;
+	};
+	return fun();
 }
 
 //! Rewrite a call that resolved to the built-in has_error into the HAS_ERROR operator and bind that.
@@ -309,41 +473,97 @@ BindResult ExpressionBinder::BindHasErrorFunction(FunctionExpression &function, 
 
 BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t depth,
                                             unique_ptr<ParsedExpression> &expr_ptr) {
-	auto &func = BindFunction(function);
+	const bool whole_row = std::exchange(whole_row_call, false);
+	auto found = BindFunction(function);
+	reference<CatalogEntry> func = *found.entry;
+	if (found.shadowed &&
+	    PrefersShadowedRoutine(function,
+	                           EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+	                                           QueryErrorContext(function.GetQueryLocation())),
+	                           func.get(), *found.shadowed, depth)) {
+		func = *found.shadowed;
+	}
 
-	switch (func.type) {
+	// PG compat: in a SELECT list, if the scalar lookup won but a table
+	// function with the same name exists, prefer the table function so it
+	// expands to rows via the unnest rewrite below. Only when we're in a
+	// SelectBinder (not FROM-clause args) and not inside an UNNEST argument
+	// (unnest_level == 0), otherwise the rewrite creates nested UNNESTs.
+	auto *select_binder = dynamic_cast<SelectBinder *>(this);
+	// PG-compat: for the specific functions PG returns a set for, prefer the
+	// TABLE_FUNCTION_ENTRY over the SCALAR_FUNCTION_ENTRY when called in a
+	// SELECT list. Other scalar/table dual-name functions like `repeat` keep
+	// their scalar semantics.
+	if (func.get().type == CatalogType::SCALAR_FUNCTION_ENTRY && depth == 0 && select_binder &&
+	    select_binder->unnest_level == 0 && select_binder->function_arg_level == 0 &&
+	    IsSelectListSetReturningFunction(function.FunctionName())) {
+		QueryErrorContext error_context(function.GetQueryLocation());
+		EntryLookupInfo tbl_lookup(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(), error_context);
+		auto tbl_func = GetCatalogEntry(AclMode::NoRights, tbl_lookup, OnEntryNotFound::RETURN_NULL);
+		if (tbl_func && tbl_func->type == CatalogType::TABLE_FUNCTION_ENTRY) {
+			func = *tbl_func;
+		}
+	}
+
+	switch (func.get().type) {
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
 	case CatalogType::WINDOW_FUNCTION_ENTRY:
+	case CatalogType::MACRO_ENTRY:
 		break;
 	default:
 		if (function.Distinct() || function.Filter() || !function.OrderBy()->orders.empty()) {
 			throw InvalidInputException("Function %s is a %s. \"DISTINCT\", \"FILTER\", and \"ORDER BY\" are only "
 			                            "applicable to window and aggregate functions.",
-			                            function.FunctionName(), CatalogTypeToString(func.type));
+			                            function.FunctionName(), CatalogTypeToString(func.get().type));
 		}
 		break;
 	}
 
-	switch (func.type) {
+	switch (func.get().type) {
 	case CatalogType::SCALAR_FUNCTION_ENTRY: {
-		if (func.internal && func.name == "has_error" && func.ParentCatalog().IsSystemCatalog()) {
+		if (func.get().internal && func.get().name == "has_error" && func.get().ParentCatalog().IsSystemCatalog()) {
 			// the built-in has_error binds as the HAS_ERROR operator, whose executor captures errors
 			// raised while evaluating the argument; a user function of the same name resolves normally
 			return BindHasErrorFunction(function, depth, expr_ptr);
 		}
+		auto &scalar = func.get().Cast<ScalarFunctionCatalogEntry>();
+		if (TakesLambdaSource(context, function, scalar)) {
+			vector<pair<Identifier, unique_ptr<Expression>>> arguments;
+			ErrorData error;
+			for (auto &arg : function.GetArgumentsMutable()) {
+				auto child = IsLambdaArgument(arg) ? BindLambdaSource(arg.GetExpressionMutable(), depth, error)
+				                                   : BindChild(arg.GetExpressionMutable(), depth, error);
+				if (!child) {
+					return BindResult(std::move(error));
+				}
+				if (arg.HasName()) {
+					child->SetAlias(arg.GetName());
+				}
+				arguments.emplace_back(arg.GetName(), std::move(child));
+			}
+			FunctionBinder function_binder(binder);
+			auto result =
+			    function_binder.BindScalarFunction(scalar, std::move(arguments), error, function.IsOperator(), &binder);
+			if (!result) {
+				error.AddQueryLocation(function);
+				error.Throw();
+			}
+			return BindResult(std::move(result));
+		}
 		auto child = function.IsLambdaFunction();
 		if (child) {
 			auto syntax_type = child->Cast<LambdaExpression>().GetLambdaSyntaxType();
-			return TryBindLambdaOrJson(function, depth, func, syntax_type);
+			// A lambda function consumes its argument as a LIST, so a set-returning
+			// function there has to stay scalar -- list_apply(generate_series(1, n), ...)
+			auto result = BindWithoutSetReturningExpansionImpl(
+			    *this, [&]() { return TryBindLambdaOrJson(function, depth, func, syntax_type); });
+			return result;
 		}
-		return BindFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
+		return BindFunction(function, func.get().Cast<ScalarFunctionCatalogEntry>(), depth);
 	}
 	case CatalogType::MACRO_ENTRY:
-		// macro function - a prepared statement must be re-bound when the macro changes
-		if (!func.ParentCatalog().IsSystemCatalog()) {
-			binder.GetStatementProperties().RegisterDBRead(func.ParentCatalog(), context);
-		}
-		return BindMacro(function, func.Cast<ScalarMacroCatalogEntry>(), depth, expr_ptr);
+		// macro function
+		return BindMacro(function, func.get().Cast<ScalarMacroCatalogEntry>(), depth, expr_ptr);
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY: {
 		// an aggregate belongs to the innermost query level in which one of its arguments resolves a
 		// column of that level, so that the level collecting it is the one the arguments refer to
@@ -353,11 +573,29 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 				return BindAggregateInEnclosingScope(function, owner.GetIndex(), depth, expr_ptr);
 			}
 		}
-		return BindAggregate(function, func.Cast<AggregateFunctionCatalogEntry>(), depth);
+		// PostgreSQL forbids a set-returning function in an aggregate argument, so generate_series stays the
+		// scalar LIST overload there
+		return BindWithoutSetReturningExpansionImpl(
+		    *this, [&]() { return BindAggregate(function, func.get().Cast<AggregateFunctionCatalogEntry>(), depth); });
 	}
 	case CatalogType::WINDOW_FUNCTION_ENTRY:
 		// window function
-		return BindWindow(function, func.Cast<WindowFunctionCatalogEntry>(), depth);
+		return BindWindow(function, func.get().Cast<WindowFunctionCatalogEntry>(), depth);
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY: {
+		// PG compat: table functions in SELECT -> unnest their results as rows.
+		// Routes through SelectBinder::BindUnnest, sharing BoundUnnestNode with other SRFs.
+		const bool record = func.get().type == CatalogType::TABLE_MACRO_ENTRY || whole_row;
+		auto unnest_func = make_uniq<FunctionExpression>("unnest", vector<unique_ptr<ParsedExpression>> {});
+		unnest_func->GetArgumentsMutable().push_back(WrapTableFuncAsList(function.Copy(), record));
+		if (record) {
+			unnest_func->GetArgumentsMutable().emplace_back(Identifier("set_returning"),
+			                                                ConstantExpression::Boolean(true));
+		}
+		unnest_func->SetAlias(function.GetAlias().empty() ? function.FunctionName() : function.GetAlias());
+		expr_ptr = std::move(unnest_func);
+		return BindExpression(expr_ptr, depth, false);
+	}
 	default:
 		throw InvalidInputException("Unsupported catalog type when binding function");
 	}
@@ -517,8 +755,17 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 		}
 	}
 
-	// bind the lambda parameter
 	auto &lambda_expr = args[lambda_expr_idx].GetExpressionMutable()->Cast<LambdaExpression>();
+	return BindLambdaFunction(function, func, lambda_expr, lambda_expr_idx, std::move(bound_children),
+	                          std::move(function_child_types), depth);
+}
+
+BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &function, ScalarFunctionCatalogEntry &func,
+                                                LambdaExpression &lambda_expr, idx_t lambda_expr_idx,
+                                                vector<unique_ptr<Expression>> bound_children,
+                                                vector<LogicalType> function_child_types, idx_t depth) {
+	auto bind_lambda_function = func.functions.functions.front()->GetBindLambdaCallback();
+	ErrorData error;
 
 	unique_ptr<ParsedExpression> lambda_expr_copy;
 	// the aliases of list_reduce (e.g. reduce) are separate catalog entries
@@ -564,7 +811,7 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	}
 
 	// successfully bound: keep the bound lambda alongside the other bound children
-	auto alias = args[lambda_expr_idx].GetExpression().GetAlias();
+	auto alias = lambda_expr.GetAlias();
 	bind_lambda_result.expression->SetAlias(alias);
 
 	bound_children[lambda_expr_idx] = std::move(bind_lambda_result.expression);
@@ -688,6 +935,10 @@ BindResult ExpressionBinder::BindUnnest(FunctionExpression &expr, idx_t depth, b
 	return BindUnsupportedExpression(expr, depth, UnsupportedUnnestMessage());
 }
 
+BindResult ExpressionBinder::BindStar(StarExpression &expr, idx_t depth, bool root_expression) {
+	return BindResult(BinderException::Unsupported(expr, "STAR expression is not supported here"));
+}
+
 void ExpressionBinder::ThrowIfUnnestInLambda(const ColumnBinding &column_binding) {
 }
 
@@ -703,15 +954,9 @@ string ExpressionBinder::UnsupportedUnnestMessage() {
 	return "UNNEST not supported here";
 }
 
-optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-                                                             const EntryLookupInfo &lookup_info,
+optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
                                                              OnEntryNotFound on_entry_not_found) {
-	return binder.GetCatalogEntry(catalog, schema, lookup_info, on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
-                                                             OnEntryNotFound on_entry_not_found) {
-	return binder.GetCatalogEntry(lookup_info, on_entry_not_found);
+	return binder.GetCatalogEntry(use, lookup_info, on_entry_not_found);
 }
 
 } // namespace duckdb

@@ -21,12 +21,12 @@
 
 namespace duckdb {
 
-static unique_ptr<Expression> CastWindowExpression(ClientContext &context, unique_ptr<Expression> bound,
+static unique_ptr<Expression> CastWindowExpression(Binder &binder, unique_ptr<Expression> bound,
                                                    const LogicalType &type) {
 	if (!bound) {
 		return nullptr;
 	}
-	return BoundCastExpression::AddCastToType(context, std::move(bound), type);
+	return BoundCastExpression::AddCastToType(binder, std::move(bound), type);
 }
 
 static bool IsRangeType(const LogicalType &type) {
@@ -122,7 +122,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 	//	Check for macros pretending to be aggregates
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(), error_context);
-	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	auto entry = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::RETURN_NULL);
 	if (entry && entry->type == CatalogType::MACRO_ENTRY) {
 		auto macro_expr = window.Copy();
 		auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(window.GetArgumentsMutable()),
@@ -154,11 +154,14 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	if (!entry ||
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
 		//	Not an aggregate or window function: Look it up to generate error
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
-		                                                 error_context);
+		GetCatalogEntry(AclMode::NoRights,
+		                EntryLookupInfo(CatalogType::AGGREGATE_FUNCTION_ENTRY,
+		                                QualifiedName(window.GetQualifiedName().Catalog(),
+		                                              window.GetQualifiedName().Schema(), window.FunctionName()),
+		                                error_context),
+		                OnEntryNotFound::THROW_EXCEPTION);
+		throw CatalogException(error_context, "%s is not an %s", window.FunctionName().GetIdentifierName(),
+		                       AggregateFunctionCatalogEntry::Name);
 	}
 
 	// If we have range expressions, then only one order by clause is allowed.
@@ -415,7 +418,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 		// Cast all three to match
 		auto &original_order = *bound_order;
-		bound_order = BoundCastExpression::AddCastToType(context, std::move(bound_order), order_type);
+		bound_order = BoundCastExpression::AddCastToType(binder, std::move(bound_order), order_type);
 		if (!WindowRangeCast::Capture(*bound_order, original_order, result->SQLRangeOrderCastsMutable())) {
 			result->SQLRangeStartBoundaryMutable().reset();
 			result->SQLRangeEndBoundaryMutable().reset();
@@ -438,11 +441,11 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		result->ArgOrdersMutable().emplace_back(type, null_order, std::move(bound_arg_orders[order_idx]));
 	}
 
-	result->FilterMutable() = CastWindowExpression(context, std::move(bound_filter), LogicalType::BOOLEAN);
+	result->FilterMutable() = CastWindowExpression(binder, std::move(bound_filter), LogicalType::BOOLEAN);
 	optional_ptr<const Expression> original_start = bound_start.get();
 	optional_ptr<const Expression> original_end = bound_end.get();
-	result->StartExprMutable() = CastWindowExpression(context, std::move(bound_start), start_type);
-	result->EndExprMutable() = CastWindowExpression(context, std::move(bound_end), end_type);
+	result->StartExprMutable() = CastWindowExpression(binder, std::move(bound_start), start_type);
+	result->EndExprMutable() = CastWindowExpression(binder, std::move(bound_end), end_type);
 	if (result->SQLRangeStartBoundary() &&
 	    !WindowRangeCast::Capture(*result->StartExpr(), *original_start,
 	                              result->SQLRangeStartBoundaryMutable()->result_casts)) {
