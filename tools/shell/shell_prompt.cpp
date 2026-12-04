@@ -6,6 +6,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb_shell {
 
@@ -327,14 +328,15 @@ string Prompt::HandleText(ShellState &state, const string &text, idx_t &length) 
 		length += render_length;
 		return text;
 	}
-	// length gets exceeded by this string - render whatever we can, reserving room for "... D ".
-	constexpr idx_t TRUNCATION_SUFFIX_LENGTH = 6; // "... D "
+	// length gets exceeded by this string - render whatever we can, reserving room for the truncation suffix
+	const string suffix = string("...") + DEFAULT_ENDING;
+	const idx_t suffix_length = state.RenderLength(suffix);
 	const idx_t max = max_length.GetIndex();
-	const idx_t truncate_budget = max > TRUNCATION_SUFFIX_LENGTH ? max - TRUNCATION_SUFFIX_LENGTH : 0;
+	const idx_t truncate_budget = max > suffix_length ? max - suffix_length : 0;
 	idx_t start_pos = 0;
 	string truncated_text;
 	for (idx_t i = 1; i <= text.size(); i++) {
-		if (i < text.size() && !state.IsCharacter(text[i])) {
+		if (i < text.size() && duckdb::Utf8Proc::IsContinuation(text[i])) {
 			// not a character - we cannot partially render at this position
 			continue;
 		}
@@ -353,8 +355,8 @@ string Prompt::HandleText(ShellState &state, const string &text, idx_t &length) 
 		start_pos = i;
 	}
 	// add the final components
-	truncated_text += "... D ";
-	length += 6;
+	truncated_text += suffix;
+	length = max + 1;
 	return truncated_text;
 }
 
