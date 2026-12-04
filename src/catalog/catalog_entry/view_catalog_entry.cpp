@@ -1,10 +1,11 @@
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
-#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/comment_on_column_info.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/query_result.hpp"
@@ -39,9 +40,13 @@ void ViewCatalogEntry::Initialize(CreateViewInfo &info) {
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
 	this->tags = info.tags;
+	this->permissions = info.permissions;
 	this->column_comments = info.column_comments_map;
+	this->security_invoker = info.security_invoker;
 	this->rule_oid = AssignPostgresOid(catalog, info.internal, info.rule_oid, 1);
 	this->row_type_oid = AssignPostgresOid(catalog, info.internal, info.row_type_oid, 2);
+	this->column_acls = info.column_acls;
+	this->immutable_indexes = info.immutable_indexes;
 }
 
 ViewCatalogEntry::ViewCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateViewInfo &info)
@@ -66,9 +71,13 @@ unique_ptr<CreateInfo> ViewCatalogEntry::GetInfo() const {
 	result->dependencies = dependencies;
 	result->comment = comment;
 	result->tags = tags;
+	result->permissions = permissions;
 	result->column_comments_map = column_comments;
+	result->security_invoker = security_invoker;
 	result->rule_oid = rule_oid;
 	result->row_type_oid = row_type_oid;
+	result->column_acls = column_acls;
+	result->immutable_indexes = immutable_indexes;
 	return std::move(result);
 }
 
@@ -82,8 +91,56 @@ vector<idx_t> ViewCatalogEntry::GetSubObjectOids() const {
 	return oids;
 }
 
+bool ViewCatalogEntry::BindsAsOwner() const {
+	return PermissionsOf(*this).owner != 0 && !ParentCatalog().IsTemporaryCatalog();
+}
+
 unique_ptr<CatalogEntry> ViewCatalogEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
 	D_ASSERT(!internal);
+
+	if (info.type == AlterType::REPLACE_DEFINITION) {
+		auto &definition = info.Cast<ReplaceDefinitionInfo>().definition->Cast<CreateViewInfo>();
+		auto columns = GetColumnInfo();
+		if (!columns) {
+			BindView(context);
+			columns = GetColumnInfo();
+		}
+		auto column_name = [](const vector<Identifier> &names, const vector<Identifier> &column_aliases, idx_t i) {
+			return i < column_aliases.size() ? column_aliases[i] : names[i];
+		};
+		if (definition.types.size() < columns->types.size()) {
+			throw BinderException("cannot drop columns from view");
+		}
+		for (idx_t i = 0; i < columns->types.size(); i++) {
+			auto old_name = column_name(columns->names, aliases, i);
+			auto new_name = column_name(definition.names, definition.aliases, i);
+			if (!(old_name == new_name)) {
+				throw BinderException("cannot change name of view column \"%s\" to \"%s\"",
+				                      old_name.GetIdentifierName(), new_name.GetIdentifierName());
+			}
+			if (columns->types[i] != definition.types[i]) {
+				throw BinderException("cannot change data type of view column \"%s\" from %s to %s",
+				                      old_name.GetIdentifierName(), columns->types[i].ToString(),
+				                      definition.types[i].ToString());
+			}
+		}
+		auto replaced = definition.Copy();
+		auto &replaced_view = replaced->Cast<CreateViewInfo>();
+		replaced_view.comment = comment;
+		replaced_view.tags = tags;
+		replaced_view.column_comments_map = column_comments;
+		replaced_view.rule_oid = rule_oid;
+		replaced_view.row_type_oid = row_type_oid;
+		replaced_view.column_acls = column_acls;
+		return make_uniq<ViewCatalogEntry>(catalog, ParentSchema(context), replaced_view);
+	}
+
+	if (info.type == AlterType::ALTER_PERMISSIONS) {
+		auto result = Copy(context);
+		auto &view = result->Cast<ViewCatalogEntry>();
+		info.Cast<AlterPermissionsInfo>().ApplyTo(view.permissions, type, &view.column_acls);
+		return result;
+	}
 
 	// Column comments have a special alter type
 	if (info.type == AlterType::SET_COLUMN_COMMENT) {
@@ -120,6 +177,14 @@ Value ViewCatalogEntry::GetColumnComment(idx_t column_index) {
 	return Value();
 }
 
+std::span<const AclItem> ViewCatalogEntry::ColumnAcl(idx_t column_index) const {
+	if (column_acls.empty()) {
+		return {};
+	}
+	return FindColumnAcl(column_acls,
+	                     column_index < aliases.size() ? aliases[column_index] : GetColumnInfo()->names[column_index]);
+}
+
 Identifier ViewCatalogEntry::ResolveColumnName(const Identifier &column_name) const {
 	auto view_columns = GetColumnInfo();
 	if (!view_columns) {
@@ -137,7 +202,7 @@ Identifier ViewCatalogEntry::ResolveColumnName(const Identifier &column_name) co
 
 void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	if (bind_state == ViewBindState::BINDING && bind_thread == ThreadUtil::GetThreadId()) {
-		throw InvalidInputException("View \"%s\" was requested to be bound but this thread is already binding that "
+		throw InvalidInputException("View %s was requested to be bound but this thread is already binding that "
 		                            "view - this likely means the view was attempted to be bound recursively",
 		                            name);
 	}
@@ -151,7 +216,9 @@ void ViewCatalogEntry::BindView(ClientContext &context, BindViewAction action) {
 	bind_thread = ThreadUtil::GetThreadId();
 	try {
 		auto columns = make_shared_ptr<ViewColumnInfo>();
-		Binder::BindView(context, GetQuery(), ParentCatalog().GetName(), ParentSchema(context).name, nullptr, aliases,
+		const bool as_owner = BindsAsOwner();
+		Binder::BindView(context, as_owner ? RoleAccess::System() : Role(context), GetQuery(),
+		                 ParentCatalog().GetName(), ParentSchema(context).name, nullptr, nullptr, as_owner, aliases,
 		                 columns->types, columns->names);
 		view_columns.atomic_store(columns);
 	} catch (...) {

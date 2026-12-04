@@ -15,7 +15,8 @@ namespace duckdb {
 ErrorData::ErrorData() : initialized(false), type(ExceptionType::INVALID) {
 }
 
-ErrorData::ErrorData(const std::exception &ex) : ErrorData(ex.what()) {
+ErrorData::ErrorData(const std::exception &ex, const std::exception_ptr &ptr) : ErrorData(ex.what()) {
+	this->exception_ptr = ptr;
 }
 
 ErrorData::ErrorData(ExceptionType type, std::string message)
@@ -67,9 +68,9 @@ string ErrorData::ConstructFinalMessage() const {
 	}
 	error += "Error: " + raw_message;
 	if (type == ExceptionType::INTERNAL) {
-		error += "\nThis error signals an assertion failure within DuckDB. This usually occurs due to "
-		         "unexpected conditions or errors in the program's logic.\nFor more information, see "
-		         "https://duckdb.org/docs/current/dev/internal_errors";
+		error += "\nThis error signals an assertion failure within SereneDB. This usually occurs due to "
+		         "unexpected conditions or errors in the program's logic.\nPlease open an issue at "
+		         "https://github.com/serenedb/serenedb/issues";
 
 		// Ensure that we print the stack trace for internal and fatal exceptions.
 		auto entry = extra_info.find("stack_trace_pointers");
@@ -83,11 +84,16 @@ string ErrorData::ConstructFinalMessage() const {
 
 void ErrorData::Throw(std::string_view prepended_message) const {
 	D_ASSERT(initialized);
-	if (!prepended_message.empty()) {
-		string new_message = prepended_message + raw_message;
-		throw Exception(extra_info, type, new_message);
+	try {
+		if (exception_ptr) {
+			std::rethrow_exception(exception_ptr);
+		}
+	} catch (const Exception &) {
+		if (prepended_message.empty()) {
+			throw;
+		}
 	}
-	throw Exception(extra_info, type, raw_message);
+	throw Exception(extra_info, type, prepended_message + raw_message);
 }
 
 const ExceptionType &ErrorData::Type() const {

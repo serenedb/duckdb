@@ -208,6 +208,9 @@ shared_ptr<AttachedDatabase> DatabaseInstance::CreateAttachedDatabase(ClientCont
 	shared_ptr<AttachedDatabase> attached_database;
 	auto &catalog = Catalog::GetSystemCatalog(*this);
 
+	if (options.create_catalog) {
+		return make_shared_ptr<AttachedDatabase>(*this, catalog, info.name, options);
+	}
 	if (!options.db_type.empty()) {
 		// Find the storage extension for this database file.
 		auto extension_name = ExtensionHelper::ApplyExtensionAlias(options.db_type);
@@ -285,7 +288,7 @@ void DatabaseInstance::LoadExtensionSettings() {
 			}
 			ExtensionOption extension_option;
 			if (!config.TryGetExtensionOption(name, extension_option)) {
-				throw InternalException("Extension %s did not provide the '%s' config setting", extension_name, name);
+				throw InternalException("Extension %s did not provide the %s config setting", extension_name, name);
 			}
 			// if the extension provided the option, it should no longer be unrecognized.
 			D_ASSERT(config.options.unrecognized_options.find(name) == config.options.unrecognized_options.end());
@@ -741,6 +744,26 @@ ResultSetManager &DatabaseInstance::GetResultSetManager() {
 	return *result_set_manager;
 }
 
+void DatabaseInstance::PublishSecurity(shared_ptr<const SecuritySnapshot> snapshot, idx_t catalog_version) {
+	lock_guard<mutex> guard(security_lock);
+	if (security && catalog_version <= security_version) {
+		return;
+	}
+	security_version = catalog_version;
+	current_security.store(snapshot.get(), std::memory_order_release);
+	security = std::move(snapshot);
+}
+
+bool DatabaseInstance::SecurityCurrent(idx_t catalog_version) const {
+	lock_guard<mutex> guard(security_lock);
+	return security && security_version >= catalog_version;
+}
+
+shared_ptr<const SecuritySnapshot> DatabaseInstance::GetSecurity() const {
+	lock_guard<mutex> guard(security_lock);
+	return security;
+}
+
 ConnectionManager &DatabaseInstance::GetConnectionManager() {
 	return *connection_manager;
 }
@@ -832,6 +855,8 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		    config.options.block_allocator_size);
 	}
 	config.replacement_scans = std::move(new_config.replacement_scans);
+	config.hidden_settings = std::move(new_config.hidden_settings);
+	config.credential_settings = std::move(new_config.credential_settings);
 	if (new_config.callback_manager) {
 		config.callback_manager = std::move(new_config.callback_manager);
 		new_config.callback_manager = make_uniq<ExtensionCallbackManager>();
@@ -855,6 +880,9 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 	}
 	config.db_cache_entry = std::move(new_config.db_cache_entry);
 	config.path_manager = std::move(new_config.path_manager);
+	config.create_internal_catalog = new_config.create_internal_catalog;
+	config.create_client_context = new_config.create_client_context;
+	config.create_secret_storage = new_config.create_secret_storage;
 }
 
 DBConfig &DBConfig::GetConfig(ClientContext &context) {
@@ -927,12 +955,9 @@ shared_ptr<EncryptionUtil> DatabaseInstance::GetEncryptionUtil(bool read_only) {
 		return GetMbedTLSUtil(force_mbedtls);
 	}
 
-	throw InvalidConfigurationException(" DuckDB currently has a read-only crypto module "
-	                                    "loaded. Please ensure httpfs is loaded using `LOAD httpfs`, or for DuckDB "
-	                                    "database files consider READONLY mode."
-	                                    " To write an encrypted database or parquet file that is NOT securely "
-	                                    "encrypted, one can use SET force_mbedtls_unsafe = "
-	                                    "'true'.");
+	throw InvalidConfigurationException("SereneDB currently has a read-only crypto module loaded. To write an "
+	                                    "encrypted database or parquet file that is NOT securely encrypted, one can "
+	                                    "use SET force_mbedtls_unsafe = 'true'.");
 }
 
 ValidChecker &DatabaseInstance::GetValidChecker() {

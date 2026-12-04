@@ -68,11 +68,27 @@ class HTTPUtil;
 class DatabaseFilePathManager;
 class ExtensionCallbackManager;
 class TypeManager;
+class AttachedDatabase;
+class Catalog;
+class DatabaseInstance;
+class SecretStorage;
+class TransactionManager;
 
 struct CompressionFunctionSet;
 struct DatabaseCacheEntry;
 struct DBConfig;
 struct SettingLookupResult;
+
+struct InternalCatalog {
+	unique_ptr<Catalog> catalog;
+	unique_ptr<TransactionManager> transaction_manager;
+};
+
+typedef std::function<InternalCatalog(AttachedDatabase &db)> create_internal_catalog_t;
+
+typedef shared_ptr<ClientContext> (*create_client_context_t)(DatabaseInstance &db);
+
+typedef unique_ptr<SecretStorage> (*create_secret_storage_t)(DatabaseInstance &db, const string &name, bool persistent);
 
 //! NOTE: DBConfigOptions is mostly deprecated.
 //! If you want to add a setting that can be set by the user, add it as a generic setting to `settings.json`.
@@ -118,12 +134,19 @@ struct DBConfigOptions {
 	//! Run a checkpoint on successful shutdown and delete the WAL, to leave only a single database file behind
 	bool checkpoint_on_shutdown = true;
 	//! Serialize the metadata on checkpoint with compatibility for a given DuckDB version.
-	StorageCompatibility storage_compatibility = StorageCompatibility::Default();
+	StorageCompatibility storage_compatibility = StorageCompatibility::DuckDBDefault();
 	//! Initialize the database with the standard set of DuckDB functions
 	//! You should probably not touch this unless you know what you are doing
 	bool initialize_default_database = true;
+	string system_object_prefix = "duckdb_";
+	string product_name = "DuckDB";
+	string product_version;
+	string product_source_id;
+	bool manage_extensions = true;
 	//! Enable mbedtls explicitly (overrides OpenSSL if available)
 	bool force_mbedtls = false;
+	//! Attached database names compare case-sensitively
+	bool case_sensitive_database_names = false;
 	//! The set of disabled optimizers (default empty)
 	set<OptimizerType> disabled_optimizers;
 	//! Force a specific schema for VARIANT shredding
@@ -210,8 +233,13 @@ public:
 	shared_ptr<DatabaseCacheEntry> db_cache_entry;
 	//! Reference to the database file path manager
 	shared_ptr<DatabaseFilePathManager> path_manager;
+	create_internal_catalog_t create_internal_catalog;
+	create_client_context_t create_client_context = nullptr;
+	create_secret_storage_t create_secret_storage = nullptr;
 	//! Database configuration variables as controlled by SET
 	GlobalUserSettings user_settings;
+	identifier_set_t hidden_settings;
+	identifier_set_t credential_settings;
 
 public:
 	DUCKDB_API static DBConfig &GetConfig(ClientContext &context);
@@ -225,6 +253,7 @@ public:
 	DUCKDB_API static idx_t GetAliasCount();
 	DUCKDB_API static vector<Identifier> GetOptionNames();
 	DUCKDB_API static bool IsInMemoryDatabase(const char *database_path);
+	DUCKDB_API string SystemObjectName(std::string_view name) const;
 
 	DUCKDB_API void AddExtensionOption(const Identifier &name, string description, LogicalType parameter,
 	                                   const Value &default_value = Value(), set_option_callback_t function = nullptr,
@@ -234,7 +263,8 @@ public:
 	                                   const Value &default_value, set_option_callback_t function,
 	                                   reset_option_callback_t reset_function,
 	                                   SetScope default_scope = SetScope::SESSION, bool no_reset_all = false,
-	                                   bool rebind = false, bool refuses_null = false);
+	                                   bool rebind = false, bool refuses_null = false,
+	                                   SettingAccess access = {SettingContext::SUPERUSER, true, false});
 	DUCKDB_API bool HasExtensionOption(const Identifier &name) const;
 	DUCKDB_API identifier_map_t<ExtensionOption> GetExtensionSettings() const;
 	DUCKDB_API bool TryGetExtensionOption(const Identifier &name, ExtensionOption &result) const;

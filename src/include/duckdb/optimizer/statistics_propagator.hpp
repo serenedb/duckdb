@@ -173,6 +173,7 @@ private:
 	unique_ptr<NodeStatistics> node_stats;
 	//! Whether statistics changed which relations a filter depends on
 	bool filter_bindings_changed = false;
+	bool statistics_hidden = false;
 };
 
 } // namespace duckdb

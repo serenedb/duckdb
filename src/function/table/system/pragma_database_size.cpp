@@ -76,7 +76,7 @@ unique_ptr<GlobalTableFunctionState> PragmaDatabaseSizeInit(ClientContext &conte
 		} catch (const std::exception &ex) {
 			auto message = StringUtil::Format("catalog listing skipped database \"%s\": %s", db.GetName(),
 			                                  ErrorData(ex).Message());
-			if (!context.EmitWarning(message.c_str())) {
+			if (!context.EmitWarning(message.c_str(), {})) {
 				DUCKDB_LOG_DEBUG(context, message);
 			}
 		}
@@ -105,12 +105,8 @@ void PragmaDatabaseSizeFunction(ClientContext &context, TableFunctionInput &data
 	auto &memory_limit = output.data[8];
 
 	for (; data.index < data.databases.size() && row < STANDARD_VECTOR_SIZE; data.index++) {
-		auto &db = *data.databases[data.index];
-		if (db.IsSystem() || db.IsTemporary()) {
-			continue;
-		}
-		auto ds = db.GetCatalog().GetDatabaseSize(context);
-		database_name.Append(Value(db.GetName()));
+		auto &ds = data.databases[data.index].size;
+		database_name.Append(Value(data.databases[data.index].name));
 		database_size.Append(Value(StringUtil::BytesToHumanReadableString(ds.bytes)));
 		block_size.Append(Value::BIGINT(NumericCast<int64_t>(ds.block_size)));
 		total_blocks.Append(Value::BIGINT(NumericCast<int64_t>(ds.total_blocks)));
@@ -125,8 +121,10 @@ void PragmaDatabaseSizeFunction(ClientContext &context, TableFunctionInput &data
 }
 
 void PragmaDatabaseSize::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("pragma_database_size", {}, PragmaDatabaseSizeFunction, PragmaDatabaseSizeBind,
-	                              PragmaDatabaseSizeInit));
+	TableFunction database_size("pragma_database_size", {}, PragmaDatabaseSizeFunction, PragmaDatabaseSizeBind,
+	                            PragmaDatabaseSizeInit);
+	database_size.required_capability = RoleCapability::Superuser;
+	set.AddFunction(database_size);
 }
 
 } // namespace duckdb

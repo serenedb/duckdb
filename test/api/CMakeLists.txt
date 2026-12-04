@@ -37,6 +37,7 @@ set(TEST_API_OBJECTS
     test_storage_extension_alias.cpp
     test_storage_extension_remote_path.cpp
     test_static_database_callback.cpp
+    test_system_object_prefix.cpp
     test_result_unit.cpp
     test_results.cpp
     test_reset.cpp
@@ -82,7 +83,6 @@ set(TEST_API_OBJECTS
     test_block_allocator_tls.cpp
     test_group_commit_bound.cpp
     test_commit_append_visibility.cpp
-    test_wal_sync_parallelism.cpp
     test_data_table_scan_without_row_groups.cpp)
 
 if(NOT WIN32)

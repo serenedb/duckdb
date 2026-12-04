@@ -10,6 +10,8 @@
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/catalog/role_graph.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -28,6 +30,7 @@
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
 #include "duckdb/common/query_context.hpp"
+#include "duckdb/logging/logging.hpp"
 #include "duckdb/main/query_parameters.hpp"
 
 namespace duckdb {
@@ -35,6 +38,7 @@ class Logger;
 
 class Appender;
 class AttachedDatabase;
+class Binder;
 class Catalog;
 class CatalogSearchPath;
 class ColumnDataCollection;
@@ -93,8 +97,9 @@ class ClientContext : public enable_shared_from_this<ClientContext> {
 	friend class PhysicalTransaction;
 
 public:
-	DUCKDB_API explicit ClientContext(shared_ptr<DatabaseInstance> db);
-	DUCKDB_API ~ClientContext();
+	DUCKDB_API explicit ClientContext(shared_ptr<DatabaseInstance> db,
+	                                  shared_ptr<AttachedDatabase> shared_temporary_objects = nullptr);
+	DUCKDB_API virtual ~ClientContext();
 
 	//! The database that this client is connected to
 	shared_ptr<DatabaseInstance> db;
@@ -106,6 +111,7 @@ public:
 	unique_ptr<RegisteredStateManager> registered_state;
 	//! The logger to be used by this ClientContext
 	shared_ptr<Logger> logger;
+	CachedLogConfig log_config;
 	//! The client configuration
 	ClientConfig config;
 	//! The set of client-specific data
@@ -113,33 +119,82 @@ public:
 	//! Data for the currently running transaction
 	TransactionContext transaction;
 
-	//! Validator called before accepting a new transaction isolation level.
-	//! When set, throws to reject unsupported values. Registered per-connection.
-	typedef void (*isolation_level_validator_t)(ClientContext &context, TransactionIsolationLevel level);
-	isolation_level_validator_t isolation_level_validator = nullptr;
-
-	//! Hook called when a warning needs to be emitted to the client (e.g. when a transaction state is invalid for a
-	//! given statement, such as COMMIT/ROLLBACK without an active transaction, or BEGIN inside a transaction). If set
-	//! and returns true, the statement is treated as a no-op; otherwise DuckDB throws as usual.
-	typedef bool (*warning_handler_t)(ClientContext &context, const char *message);
-	warning_handler_t warning_handler = nullptr;
-
 	//! PG session_user — the role the connection authenticated as. Used to
 	//! resolve the literal "$user" placeholder in catalog_search_path. Set by
 	//! the wire layer at connect time; updated on SET ROLE if applicable.
 	string session_user;
 
-	//! Filter for settings listings (duckdb_settings(), SHOW ALL, pg_settings).
-	//! Return false to hide the setting from listings. SET / SHOW <name> are
-	//! unaffected. nullptr = show everything.
-	typedef bool (*setting_visibility_t)(ClientContext &context, const string &name);
-	setting_visibility_t setting_visibility = nullptr;
+public:
+	virtual void ValidateIsolationLevel(TransactionIsolationLevel level) {
+	}
+	virtual bool EmitWarning(const char *message, std::string_view subtype) {
+		return false;
+	}
+	virtual void OnSettingChange(const string &name, SetScope scope, const Value &previous) {
+	}
+	virtual void OnQueryBegin() {
+	}
+	virtual void OnQueryEnd() {
+	}
+	virtual void OnTransactionPreCommit(MetaTransaction &transaction) {
+	}
+	virtual void OnTransactionPreRollback(MetaTransaction &transaction) {
+	}
+	virtual void OnTransactionCommit(MetaTransaction &transaction) {
+	}
+	virtual void OnTransactionRollback(MetaTransaction &transaction) {
+	}
+	virtual void OnBoundPlan(Binder &binder, LogicalOperator &plan) {
+	}
+	virtual void OnStatementEnd() {
+	}
+	idx_t BindingGeneration() const {
+		return binding_generation.load(std::memory_order_relaxed);
+	}
+	void BumpBindingGeneration() {
+		binding_generation.fetch_add(1, std::memory_order_relaxed);
+	}
 
-	//! Invoked before a SET/RESET <name> is applied. Used by SereneDB to track
-	//! session-level changes for PG-style rollback inside a transaction.
-	//! nullptr handler = no tracking.
-	typedef void (*setting_change_handler_t)(ClientContext &context, const string &name, SetScope scope);
-	setting_change_handler_t setting_change_handler = nullptr;
+	struct AccessScope {
+		optional_ptr<const RoleAccess> role;
+		bool catalog = false;
+		bool during_execution = false;
+		optional_ptr<StatementProperties> properties;
+		mutable vector<string> storage_locations;
+		mutable mutex recording;
+	};
+	optional_ptr<const AccessScope> access_scope;
+	optional_ptr<const StatementProperties> planned_properties;
+
+	SessionSecurity security;
+
+	class AccessScopeGuard {
+	public:
+		AccessScopeGuard(optional_ptr<ClientContext> context_p, const AccessScope &scope)
+		    : context(context_p && (scope.during_execution || !context_p->ActiveStatementProperties()) ? context_p
+		                                                                                               : nullptr),
+		      previous(context ? context->access_scope : nullptr) {
+			if (context) {
+				context->access_scope = &scope;
+			}
+		}
+		~AccessScopeGuard() {
+			if (context) {
+				context->access_scope = previous;
+			}
+		}
+		AccessScopeGuard(const AccessScopeGuard &) = delete;
+		AccessScopeGuard &operator=(const AccessScopeGuard &) = delete;
+
+	private:
+		optional_ptr<ClientContext> context;
+		optional_ptr<const AccessScope> previous;
+	};
+
+	bool SecretsVisible() const {
+		return !access_scope || !access_scope->role || access_scope->role->is_superuser;
+	}
+	DUCKDB_API bool FileSecretsVisible() const;
 
 public:
 	//! Connect this client to a remote-style AttachedDatabase. Subsequent non-control SQL routes via
@@ -163,13 +218,13 @@ public:
 		return transaction.ActiveTransaction();
 	}
 
-	//! Invokes warning_handler if set. Returns true if the caller should
-	//! treat the warned condition as a no-op.
-	bool EmitWarning(const char *message) {
-		return warning_handler && warning_handler(*this, message);
-	}
+	DUCKDB_API optional_ptr<const StatementProperties> ActiveStatementProperties() const;
+	DUCKDB_API void WarnUser(const string &message, std::string_view subtype = {});
+
+	DUCKDB_API void CheckFileAccess(const string &path, RoleCapability sufficient);
 
 	//! Interrupts the running query. Async-signal-safe: sets a flag and nothing else
+	DUCKDB_API void InterruptFromSignal();
 	DUCKDB_API void Interrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
@@ -179,6 +234,21 @@ public:
 
 	//! Check for interrupt or timeout, throws InterruptException if triggered
 	DUCKDB_API void InterruptCheck() const;
+	//! Whether InterruptCheck would throw
+	DUCKDB_API bool InterruptPending() const;
+
+	template <typename F>
+	void Await(const F &condition) {
+		if (condition()) {
+			return;
+		}
+		auto ready = [&] {
+			return condition() || IsInterrupted();
+		};
+		Block(absl::Condition(&ready));
+	}
+	DUCKDB_API static mutex &AwaitMutex();
+	DUCKDB_API static void Notify();
 
 	//! Enable query profiling
 	DUCKDB_API void EnableProfiling();
@@ -281,14 +351,14 @@ public:
 
 	//! Iterate a query's statements as a StatementIterator (iterator-style API). The caller drives
 	//! Peek() + GetStatement() to walk through ready-to-execute statements one by one
-	DUCKDB_API StatementIterator IterateStatements(const string &query);
+	DUCKDB_API StatementIterator IterateStatements(std::string_view query, bool wrap_multi = true);
 
 	//! Preprocess a peel of parse-facing statements into engine-facing ones (PRAGMA reparse,
 	//! MULTI_STATEMENT unpack, transaction wrapping), replacing `buffer` in place. Acquires the
 	//! context lock internally when `lock` is null (callers that do not already hold it, e.g. the
 	//! shell). Drives StatementIterator's preprocessing.
 	DUCKDB_API void PreprocessStatements(vector<unique_ptr<SQLStatement>> &buffer,
-	                                     optional_ptr<ClientContextLock> lock = nullptr);
+	                                     optional_ptr<ClientContextLock> lock = nullptr, bool wrap_multi = true);
 
 	//! Extract the logical plan of a query
 	DUCKDB_API unique_ptr<LogicalOperator> ExtractPlan(std::string_view query);
@@ -302,16 +372,27 @@ public:
 	                                                 bool requires_valid_transaction = true);
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
-	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
+	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const RoleAccess &role, const Identifier &key, Value &result);
+	DUCKDB_API SettingLookupResult TryGetCurrentSetting(NoCheckTag, const Identifier &key, Value &result) const;
+	[[deprecated("Pass NoCheck, or the role that reads the setting")]] SettingLookupResult
+	TryGetCurrentSetting(const Identifier &key, Value &result) const {
+		return TryGetCurrentSetting(NoCheck, key, result);
+	}
+	DUCKDB_API SettingLookupResult TryGetFileSetting(const Identifier &key, Value &result) const;
 	//! Typed variant, leaves result untouched if not found
 	template <class TYPE>
-	SettingLookupResult TryGetCurrentSetting(const Identifier &key, TYPE &result) const {
+	SettingLookupResult TryGetCurrentSetting(NoCheckTag, const Identifier &key, TYPE &result) const {
 		Value output;
-		auto lookup_result = TryGetCurrentSetting(key, output);
+		auto lookup_result = TryGetCurrentSetting(NoCheck, key, output);
 		if (lookup_result) {
 			result = output.GetValue<TYPE>();
 		}
 		return lookup_result;
+	}
+	template <class TYPE>
+	[[deprecated("Pass NoCheck, or the role that reads the setting")]] SettingLookupResult
+	TryGetCurrentSetting(const Identifier &key, TYPE &result) const {
+		return TryGetCurrentSetting(NoCheck, key, result);
 	}
 	//! Returns the value of the current setting set by the user - if the user has set it.
 	DUCKDB_API SettingLookupResult TryGetCurrentUserSetting(idx_t setting_index, Value &result) const;
@@ -350,6 +431,8 @@ private:
 	friend class ParseIterator;
 	ParserOptions GetParserOptions();
 	static idx_t DeadlineClockMs();
+
+	DUCKDB_API void Block(const absl::Condition &ready);
 
 	//! Runs a transaction statement without going through the local query processing pipeline.
 	void RunTransactionStatement(const TransactionInfo &info);
@@ -407,7 +490,8 @@ private:
 	//! Wait until a task is available to execute
 	void WaitForTask(ClientContextLock &lock, BaseQueryResult &result);
 	//! Run one partial task slice of the open result on the calling thread
-	QueryResultState ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result);
+	QueryResultState ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result,
+	                                     std::function<void()> on_reschedule_arg = {});
 	//! Report the execution state of the open result without running any task
 	QueryResultState PollInternal(ClientContextLock &lock, BaseQueryResult &result);
 	//! Record the error on the result, end the query and report EXECUTION_ERROR
@@ -433,6 +517,7 @@ private:
 	unique_ptr<ActiveQueryContext> active_query;
 	//! The current query progress
 	QueryProgress query_progress;
+	mutex query_progress_lock;
 	//! The connection corresponding to this client context
 	connection_t connection_id;
 	atomic<idx_t> binding_generation {0};

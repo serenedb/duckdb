@@ -195,8 +195,9 @@ unique_ptr<SecretEntry> SecretManager::RegisterSecretInternal(CatalogTransaction
 	if (!backend) {
 		if (!config.allow_persistent_secrets &&
 		    (persist_type == SecretPersistType::PERSISTENT || storage == LOCAL_FILE_STORAGE_NAME)) {
-			throw InvalidInputException("Persistent secrets are disabled. Restart DuckDB and enable persistent secrets "
-			                            "through 'SET allow_persistent_secrets=true'");
+			throw InvalidInputException(
+			    "Persistent secrets are disabled. Restart SereneDB and enable persistent secrets "
+			    "through 'SET allow_persistent_secrets=true'");
 		}
 		throw InvalidInputException("Secret storage '%s' not found!", resolved_storage);
 	}
@@ -206,7 +207,7 @@ unique_ptr<SecretEntry> SecretManager::RegisterSecretInternal(CatalogTransaction
 		if (backend->persistent) {
 			if (!config.allow_persistent_secrets) {
 				throw InvalidInputException(
-				    "Persistent secrets are currently disabled. To enable them, restart duckdb and "
+				    "Persistent secrets are currently disabled. To enable them, restart SereneDB and "
 				    "run 'SET allow_persistent_secrets=true'");
 			}
 		} else { // backend is temp
@@ -332,6 +333,9 @@ BoundStatement SecretManager::BindCreateSecret(CatalogTransaction transaction, C
 }
 
 SecretMatch SecretManager::LookupSecret(CatalogTransaction transaction, const string &path, const string &type) {
+	if (transaction.HasContext() && !transaction.GetContext().FileSecretsVisible()) {
+		return SecretMatch();
+	}
 	InitializeSecrets(transaction);
 
 	int64_t best_match_score = NumericLimits<int64_t>::Minimum();
@@ -364,6 +368,9 @@ SecretMatch SecretManager::LookupSecret(CatalogTransaction transaction, const st
 
 unique_ptr<SecretEntry> SecretManager::GetSecretByName(CatalogTransaction transaction, const string &name,
                                                        const string &storage_p) {
+	if (transaction.HasContext() && !transaction.GetContext().SecretsVisible()) {
+		return nullptr;
+	}
 	InitializeSecrets(transaction);
 	auto storage = Identifier(storage_p);
 	if (storage.empty() || storage == TRANSACTION_STORAGE_NAME) {
@@ -632,8 +639,12 @@ void SecretManager::InitializeSecrets(CatalogTransaction transaction) {
 			return;
 		}
 
+		auto create_storage = DBConfig::GetConfig(*transaction.db).create_secret_storage;
+
 		// load the tmp storage
-		LoadSecretStorageInternal(make_uniq<TemporarySecretStorage>(TEMPORARY_STORAGE_NAME, *transaction.db));
+		LoadSecretStorageInternal(create_storage
+		                              ? create_storage(*transaction.db, TEMPORARY_STORAGE_NAME, false)
+		                              : make_uniq<TemporarySecretStorage>(TEMPORARY_STORAGE_NAME, *transaction.db));
 
 		// load the connection-scoped storage: secrets created `IN connection_storage` are visible only to the
 		// connection that created them, and are dropped automatically when that connection closes.
@@ -641,8 +652,10 @@ void SecretManager::InitializeSecrets(CatalogTransaction transaction) {
 
 		if (config.allow_persistent_secrets) {
 			// load the persistent storage if enabled
-			LoadSecretStorageInternal(
-			    make_uniq<LocalFileSecretStorage>(*this, *transaction.db, LOCAL_FILE_STORAGE_NAME, config.secret_path));
+			LoadSecretStorageInternal(create_storage ? create_storage(*transaction.db, LOCAL_FILE_STORAGE_NAME, true)
+			                                         : make_uniq<LocalFileSecretStorage>(*this, *transaction.db,
+			                                                                             LOCAL_FILE_STORAGE_NAME,
+			                                                                             config.secret_path));
 		}
 
 		initialized = true;
@@ -663,7 +676,8 @@ void SecretManager::ThrowTypeNotFoundError(const Identifier &type, const string 
 	string error_message;
 
 	if (!entry.empty() && db && !db->ExtensionIsLoaded(entry)) {
-		error_message = "Secret type '" + type + "' does not exist, but it exists in the " + entry + " extension.";
+		error_message = "Secret type '" + type + "' does not exist in SereneDB (DuckDB provides it in its " + entry +
+		                " extension).";
 		error_message = ExtensionHelper::AddExtensionInstallHintToErrorMsg(*db, error_message, entry);
 
 		if (!secret_path.empty()) {
@@ -692,8 +706,9 @@ void SecretManager::ThrowProviderNotFoundError(const Identifier &type, const Ide
 	auto entry = ExtensionHelper::FindExtensionInEntries(SecretProviderKey(type, provider), EXTENSION_SECRET_PROVIDERS);
 	if (!entry.empty() && db && !db->ExtensionIsLoaded(entry)) {
 		string error_message = was_default ? "Default secret provider" : "Secret provider";
-		error_message += StringUtil::Format(" %s for type %s does not exist, but it exists in the %s extension.",
-		                                    provider, type, entry);
+		error_message +=
+		    StringUtil::Format(" %s for type %s does not exist in SereneDB (DuckDB provides it in its %s extension).",
+		                       provider, type, entry);
 		error_message = ExtensionHelper::AddExtensionInstallHintToErrorMsg(*db, error_message, entry);
 
 		throw InvalidInputException(error_message);
@@ -807,7 +822,7 @@ unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(cons
 		}
 	}
 
-	throw SerializationException("Failed to deserialize secret '%s' from '%s': file appears empty! Please remove the "
+	throw SerializationException("Failed to deserialize secret %s from '%s': file appears empty! Please remove the "
 	                             "file, restart and try again",
 	                             entry_name, secret_path);
 }

@@ -1,19 +1,26 @@
 #include "duckdb/main/client_context.hpp"
 
+#include <absl/algorithm/container.h>
+#include <absl/cleanup/cleanup.h>
+
+#include "duckdb/catalog/catalog.hpp"
 #include <ctime>
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/transaction_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/progress_bar/progress_bar.hpp"
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context_file_opener.hpp"
@@ -140,7 +147,8 @@ struct DebugClientContextState : public ClientContextState {
 };
 #endif
 
-ClientContext::ClientContext(shared_ptr<DatabaseInstance> database)
+ClientContext::ClientContext(shared_ptr<DatabaseInstance> database,
+                             shared_ptr<AttachedDatabase> shared_temporary_objects)
     : db(std::move(database)), interrupt_state(ClientInterruptState::NOT_INTERRUPTED), transaction(*this),
       connection_id(DConstants::INVALID_INDEX) {
 	registered_state = make_uniq<RegisteredStateManager>();
@@ -148,8 +156,8 @@ ClientContext::ClientContext(shared_ptr<DatabaseInstance> database)
 	registered_state->GetOrCreate<DebugClientContextState>("debug_client_context_state");
 #endif
 	LoggingContext context(LogContextScope::CONNECTION);
-	logger = db->GetLogManager().CreateLogger(context, true);
-	client_data = make_uniq<ClientData>(*this);
+	logger = db->GetLogManager().CreateLogger(context, log_config);
+	client_data = make_uniq<ClientData>(*this, std::move(shared_temporary_objects));
 
 #ifdef __APPLE__
 	if (OsxRosettaIsActive()) {
@@ -179,7 +187,7 @@ void ClientContext::ConnectToCatalog(const shared_ptr<AttachedDatabase> &target)
 	// return true MUST implement RemoteExecute(string). Validation runs before mutation so a throw
 	// leaves the client unbound.
 	if (!target->GetCatalog().Supports(RemoteCapability::CONNECT)) {
-		throw InvalidInputException("Database \"%s\" does not support CONNECT", target->GetName());
+		throw InvalidInputException("Database %s does not support CONNECT", target->GetName());
 	}
 	connected_to_database = target;
 	is_connected = true;
@@ -297,7 +305,13 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		D_ASSERT(logical_planner.plan || !logical_planner.properties.bound_all_parameters);
 	}
 
+	const auto previous_properties = planned_properties;
+	planned_properties = &logical_planner.properties;
+	absl::Cleanup restore_properties = [&]() noexcept {
+		planned_properties = previous_properties;
+	};
 	if (logical_planner.properties.bound_all_parameters) {
+		OnBoundPlan(*logical_planner.binder, *logical_planner.plan);
 		logical_planner.Optimize();
 	}
 	auto logical_plan = std::move(logical_planner.plan);
@@ -371,6 +385,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 }
 
 QueryProgress ClientContext::GetQueryProgress() {
+	lock_guard<mutex> guard(query_progress_lock);
 	return query_progress;
 }
 
@@ -386,7 +401,7 @@ void ClientContext::CheckIfPreparedStatementIsExecutable(PreparedStatementData &
 		auto entry = manager.GetDatabase(*this, modified_database);
 		if (!entry) {
 			// database has been detached
-			throw InvalidInputException("Database \"%s\" not found", modified_database);
+			throw InvalidInputException("Database %s not found", modified_database);
 		}
 		if (entry->IsReadOnly()) {
 			throw InvalidInputException(StringUtil::Format(
@@ -407,16 +422,16 @@ bool ClientContext::ErrorInvalidatesTransaction(ExceptionType type) {
 	}
 }
 
-StatementIterator ClientContext::IterateStatements(const string &query) {
+StatementIterator ClientContext::IterateStatements(std::string_view query, bool wrap_multi) {
 	// The iterator yields ready-to-execute (engine-facing) statements: PRAGMA reparse,
 	// MULTI_STATEMENT unpack and transaction wrapping per peel — matches the eager API users expect.
 	// Callers that want raw parse-facing statements and drive their own preprocessing construct a
 	// ParseIterator directly (e.g. Query / ParseStatementsInternal below, which hold the lock).
-	return StatementIterator(ParseIterator(*this, query));
+	return StatementIterator(ParseIterator(*this, query), wrap_multi);
 }
 
-void ClientContext::PreprocessStatements(vector<unique_ptr<SQLStatement>> &buffer,
-                                         optional_ptr<ClientContextLock> lock) {
+void ClientContext::PreprocessStatements(vector<unique_ptr<SQLStatement>> &buffer, optional_ptr<ClientContextLock> lock,
+                                         bool wrap_multi) {
 	// Acquire our own lock if the caller doesn't hold one (e.g. the shell); own_lock keeps it alive
 	// for the duration of the preprocess pass.
 	unique_ptr<ClientContextLock> own_lock;
@@ -427,7 +442,7 @@ void ClientContext::PreprocessStatements(vector<unique_ptr<SQLStatement>> &buffe
 	StatementPreprocessor preprocessor(*this);
 	const CurrentTransactionState transaction_state =
 	    transaction.HasActiveTransaction() ? IN_ACTIVE_TRANSACTION : NOT_IN_ACTIVE_TRANSACTION;
-	preprocessor.Preprocess(*lock, buffer, transaction_state);
+	preprocessor.Preprocess(*lock, buffer, transaction_state, wrap_multi);
 }
 
 vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientContextLock &lock,
@@ -1032,9 +1047,120 @@ unique_ptr<QueryResult> ClientContext::SubmitInternal(ClientContextLock &lock, u
 	return SubmitStatement(lock, std::move(statement), parameters);
 }
 
-void ClientContext::Interrupt() {
+void ClientContext::WarnUser(const string &message, std::string_view subtype) {
+	if (!EmitWarning(message.c_str(), subtype)) {
+		DUCKDB_LOG_WARNING(*this, message);
+	}
+}
+
+ABSL_CONST_INIT static mutex await_mutex(absl::kConstInit);
+
+static absl::Duration TimeLeft(const optional_idx &deadline) {
+	if (!deadline.IsValid()) {
+		return absl::InfiniteDuration();
+	}
+	auto left = static_cast<int64_t>(deadline.GetIndex()) - TimePoint::Now();
+	return absl::Nanoseconds(TimePoint::ToNanos(left));
+}
+
+const RoleAccess &Role(ClientContext &context, optional_idx bound) {
+	if (!bound.IsValid()) {
+		return context.security.CurrentRole();
+	}
+	static const RoleAccess NOBODY;
+	auto access = context.security.snapshot ? context.security.snapshot->Access(bound.GetIndex()) : nullptr;
+	return access ? *access : NOBODY;
+}
+
+bool ClientContext::FileSecretsVisible() const {
+	if (access_scope) {
+		return SecretsVisible();
+	}
+	auto properties = ActiveStatementProperties();
+	return !properties || !properties->hide_secrets;
+}
+
+void ClientContext::CheckFileAccess(const string &requested, RoleCapability sufficient) {
+	if (requested == "/dev/stdin" || requested == "/dev/stdout") {
+		return;
+	}
+	const auto holds = [&](const RoleAccess &role) {
+		return role.is_superuser || role.Uses(sufficient);
+	};
+	if (!access_scope && holds(security.CurrentRole())) {
+		return;
+	}
+	const auto path = DBConfig::GetConfig(*this).SanitizeAllowedPath(requested);
+	const auto covers = [&](const string &granted) {
+		if (granted == path) {
+			return true;
+		}
+		if (!granted.empty() && StringUtil::StartsWith(path, granted) &&
+		    (StringUtil::EndsWith(granted, "/") || path[granted.size()] == '/')) {
+			return true;
+		}
+		return FileSystem::HasGlob(granted) && Glob(path.c_str(), path.size(), granted.c_str(), granted.size());
+	};
+	const auto granted = [&](const FileGrant &grant) {
+		return (grant.capability & sufficient) != RoleCapability::None && covers(grant.path);
+	};
+	const auto stored = [&](const StatementProperties &properties) {
+		return absl::c_any_of(properties.storage_locations, covers);
+	};
+	bool allowed;
+	if (access_scope) {
+		auto properties = access_scope->properties.get_mutable();
+		auto &role = access_scope->role ? *access_scope->role : security.CurrentRole();
+		allowed = access_scope->catalog || absl::c_any_of(access_scope->storage_locations, covers);
+		if (!allowed && holds(role)) {
+			allowed = true;
+			if (properties) {
+				lock_guard<mutex> guard(access_scope->recording);
+				if (!role.is_superuser && !properties->hide_secrets) {
+					properties->hide_secrets = true;
+				}
+				if (&role != &security.CurrentRole() && absl::c_none_of(properties->file_grants, granted)) {
+					properties->file_grants.push_back(FileGrant {path, sufficient});
+				}
+			}
+		}
+	} else {
+		auto properties = ActiveStatementProperties();
+		allowed = properties && (stored(*properties) || absl::c_any_of(properties->file_grants, granted));
+	}
+	if (!allowed) {
+		throw PermissionException::WithDetail(
+		    sufficient == RoleCapability::WriteServerFiles
+		        ? "Only roles with privileges of the \"pg_write_server_files\" role may write to server files and URLs."
+		        : "Only roles with privileges of the \"pg_read_server_files\" role may read server files and URLs.",
+		    "permission denied to access \"%s\"", requested);
+	}
+}
+
+void ClientContext::InterruptFromSignal() {
 	ClientInterruptState expected = ClientInterruptState::NOT_INTERRUPTED;
 	interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+}
+
+void ClientContext::Interrupt() {
+	ClientInterruptState expected = ClientInterruptState::NOT_INTERRUPTED;
+	if (interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED)) {
+		Notify();
+	}
+}
+
+mutex &ClientContext::AwaitMutex() {
+	return await_mutex;
+}
+
+void ClientContext::Notify() {
+	lock_guard<mutex> wake(await_mutex);
+}
+
+void ClientContext::Block(const absl::Condition &ready) {
+	while (!await_mutex.AwaitWithTimeout(ready, TimeLeft(query_deadline)) || IsInterrupted()) {
+		InterruptCheck();
+	}
 }
 
 bool ClientContext::IsInterrupted() const {
@@ -1049,6 +1175,10 @@ void ClientContext::SuppressInterrupts() {
 	interrupt_state = ClientInterruptState::INTERRUPTS_SUPPRESSED;
 }
 
+static bool DeadlinePassed(const optional_idx &deadline) {
+	return deadline.IsValid() && static_cast<idx_t>(TimePoint::Now()) >= deadline.GetIndex();
+}
+
 idx_t ClientContext::DeadlineClockMs() {
 #ifdef CLOCK_MONOTONIC_COARSE
 	timespec now;
@@ -1060,16 +1190,16 @@ idx_t ClientContext::DeadlineClockMs() {
 }
 
 void ClientContext::InterruptCheck() const {
-	if (interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::INTERRUPTED) {
+	if (IsInterrupted()) {
 		throw InterruptException();
 	}
-	// Only check timeout every N calls to avoid expensive steady_clock::now() syscall
-	if (query_deadline.IsValid() && ++timeout_check_counter % TIMEOUT_CHECK_INTERVAL == 0) {
-		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
-		if (now >= query_deadline.GetIndex()) {
-			throw InterruptException("Query exceeded maximum execution time");
-		}
+	if (query_deadline.IsValid() && DeadlineClockMs() >= query_deadline.GetIndex()) {
+		throw InterruptException("Query exceeded maximum execution time");
 	}
+}
+
+bool ClientContext::InterruptPending() const {
+	return IsInterrupted() || DeadlinePassed(query_deadline);
 }
 
 void ClientContext::CancelTransaction() {
@@ -1118,11 +1248,10 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 	switch (type) {
 	case TransactionType::BEGIN_TRANSACTION: {
 		if (!transaction.IsAutoCommit()) {
-			const char *msg = "cannot start a transaction within a transaction";
-			if (EmitWarning(msg)) {
+			if (EmitWarning("there is already a transaction in progress", "ACTIVE_SQL_TRANSACTION")) {
 				break;
 			}
-			throw TransactionException(msg);
+			throw TransactionException("cannot start a transaction within a transaction");
 		}
 		// Resolve effective isolation level and read-only mode from defaults,
 		// then override with explicit BEGIN options if specified.
@@ -1156,11 +1285,10 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 	}
 	case TransactionType::COMMIT:
 		if (transaction.IsAutoCommit()) {
-			const char *msg = "cannot commit - no transaction is active";
-			if (EmitWarning(msg)) {
+			if (EmitWarning("there is no transaction in progress", "NO_ACTIVE_SQL_TRANSACTION")) {
 				break;
 			}
-			throw TransactionException(msg);
+			throw TransactionException("cannot commit - no transaction is active");
 		}
 		transaction.Commit();
 		// The commit is irreversible, so ignore interrupts until the next query.
@@ -1168,11 +1296,10 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		break;
 	case TransactionType::ROLLBACK: {
 		if (transaction.IsAutoCommit()) {
-			const char *msg = "cannot rollback - no transaction is active";
-			if (EmitWarning(msg)) {
+			if (EmitWarning("there is no transaction in progress", "NO_ACTIVE_SQL_TRANSACTION")) {
 				break;
 			}
-			throw TransactionException(msg);
+			throw TransactionException("cannot rollback - no transaction is active");
 		}
 		auto &valid_checker = ValidChecker::Get(transaction.ActiveTransaction());
 		if (valid_checker.IsInvalidated()) {
@@ -1406,7 +1533,7 @@ unique_ptr<QueryResult> ClientContext::Execute(const shared_ptr<Relation> &relat
 	return ErrorResult<QueryResult>(ErrorData(err_str));
 }
 
-SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, Value &result) const {
+SettingLookupResult ClientContext::TryGetCurrentSetting(NoCheckTag, const Identifier &key, Value &result) const {
 	optional_ptr<const ConfigurationOption> option;
 	// try to get the setting index
 	auto &db_config = DBConfig::GetConfig(*this);
@@ -1433,6 +1560,18 @@ SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, V
 	}
 	// setting is not set - get the default value
 	return DBConfig::TryGetDefaultValue(option, result);
+}
+
+SettingLookupResult ClientContext::TryGetFileSetting(const Identifier &key, Value &result) const {
+	if (!FileSecretsVisible() && DBConfig::GetConfig(*this).credential_settings.count(key)) {
+		return SettingLookupResult();
+	}
+	return TryGetCurrentSetting(NoCheck, key, result);
+}
+
+SettingLookupResult ClientContext::TryGetCurrentSetting(const RoleAccess &role, const Identifier &key, Value &result) {
+	Settings::CheckRead(*this, key, role);
+	return TryGetCurrentSetting(NoCheck, key, result);
 }
 
 SettingLookupResult ClientContext::TryGetCurrentUserSetting(idx_t setting_index, Value &result) const {

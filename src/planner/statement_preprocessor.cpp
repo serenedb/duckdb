@@ -4,6 +4,7 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -107,7 +108,7 @@ PreprocessingTransactionHandling GetTransactionHandling(vector<unique_ptr<SQLSta
 }
 
 void UnpackMultiStatement(MultiStatement &multi_statement, const CurrentTransactionState current_transaction_state,
-                          vector<unique_ptr<SQLStatement>> &new_statements) {
+                          vector<unique_ptr<SQLStatement>> &new_statements, bool wrap_multi) {
 #ifdef DEBUG // MultiStatement should not contain transaction statements
 	for (auto &sub_statement : multi_statement.statements) {
 		D_ASSERT(sub_statement->type != StatementType::TRANSACTION_STATEMENT);
@@ -120,7 +121,9 @@ void UnpackMultiStatement(MultiStatement &multi_statement, const CurrentTransact
 			has_select = true;
 		}
 	}
-	auto handling = GetTransactionHandling(multi_statement.statements, current_transaction_state, has_select);
+	// !wrap_multi: the caller owns the transaction (pg-wire extended Parse), so emit the bare body.
+	auto handling =
+	    GetTransactionHandling(multi_statement.statements, current_transaction_state, has_select || !wrap_multi);
 	AddStatements(multi_statement.statements, handling, new_statements);
 }
 
@@ -162,11 +165,15 @@ void StatementPreprocessor::ExpandTruncate(MultiStatement &multi_statement) cons
 	for (auto &statement : multi_statement.statements) {
 		auto &node = *statement->Cast<DeleteStatement>().node;
 		add(retriever.GetEntry<TableCatalogEntry>(
-		    Binder::BindTableName(retriever, node.table->Cast<BaseTableRef>().GetQualifiedName())));
+		    AclMode::NoRights, Binder::BindTableName(retriever, node.table->Cast<BaseTableRef>().GetQualifiedName())));
 	}
 	const auto named = group.size();
 	for (idx_t i = 0; cascade && i < group.size(); i++) {
 		for (auto &referencing : group[i].get().ReferencingTables(context)) {
+			if (!retriever.Shows(referencing.get())) {
+				throw PermissionException("permission denied for another table that references \"%s\"",
+				                          group[i].get().name.GetIdentifierName());
+			}
 			add(referencing.get());
 		}
 	}
@@ -221,7 +228,8 @@ void StatementPreprocessor::ResolveAddColumn(MultiStatement &multi_statement) co
 	}
 	auto &add_column = alter.Cast<AddColumnInfo>();
 	auto entry = CatalogEntryRetriever(context).GetEntry(
-	    EntryLookupInfo(CatalogType::TABLE_ENTRY, add_column.GetQualifiedName()), OnEntryNotFound::RETURN_NULL);
+	    AclMode::NoRights, EntryLookupInfo(CatalogType::TABLE_ENTRY, add_column.GetQualifiedName()),
+	    OnEntryNotFound::RETURN_NULL);
 	if (!entry) {
 		if (add_column.if_not_found == OnEntryNotFound::RETURN_NULL) {
 			statements.resize(1);
@@ -281,7 +289,8 @@ void StatementPreprocessor::ExpandCopyDatabase(vector<unique_ptr<SQLStatement>> 
 			continue;
 		}
 		auto &copy = expanded.back()->Cast<CopyDatabaseStatement>();
-		if (copy.copy_type != CopyDatabaseType::COPY_SCHEMA) {
+		if (copy.copy_type != CopyDatabaseType::COPY_SCHEMA ||
+		    !Check<StatementRule::CopyDatabase>(duckdb::Role(context))) {
 			continue;
 		}
 		auto &source = Catalog::GetCatalog(context, copy.from_database);
@@ -346,7 +355,7 @@ vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_
 }
 
 void StatementPreprocessor::Preprocess(ClientContextLock &lock, vector<unique_ptr<SQLStatement>> &statements,
-                                       CurrentTransactionState transaction_context_state) {
+                                       CurrentTransactionState transaction_context_state, bool wrap_multi) {
 	// Quick check: do we need preprocessing at all?
 	bool needs_preprocessing = false;
 	for (auto &stmt : statements) {
@@ -360,12 +369,13 @@ void StatementPreprocessor::Preprocess(ClientContextLock &lock, vector<unique_pt
 		return;
 	}
 
-	context.RunFunctionInTransactionInternal(lock,
-	                                         [&] { PreprocessInternal(lock, statements, transaction_context_state); });
+	context.RunFunctionInTransactionInternal(
+	    lock, [&] { PreprocessInternal(lock, statements, transaction_context_state, wrap_multi); });
 }
 
 void StatementPreprocessor::PreprocessInternal(ClientContextLock &lock, vector<unique_ptr<SQLStatement>> &statements,
-                                               const CurrentTransactionState transaction_context_state) {
+                                               const CurrentTransactionState transaction_context_state,
+                                               bool wrap_multi) {
 	CurrentTransactionState chained_transaction_state = NOT_IN_ACTIVE_TRANSACTION;
 	vector<unique_ptr<SQLStatement>> new_statements;
 	for (idx_t i = 0; i < statements.size(); i++) {
@@ -395,7 +405,7 @@ void StatementPreprocessor::PreprocessInternal(ClientContextLock &lock, vector<u
 			auto &multi_statement = statements[i]->Cast<MultiStatement>();
 			ExpandTruncate(multi_statement);
 			ResolveAddColumn(multi_statement);
-			UnpackMultiStatement(multi_statement, full_transaction_state, new_statements);
+			UnpackMultiStatement(multi_statement, full_transaction_state, new_statements, wrap_multi);
 			break;
 		}
 		case StatementType::TRANSACTION_STATEMENT: {

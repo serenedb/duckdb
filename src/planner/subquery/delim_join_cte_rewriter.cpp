@@ -1131,6 +1131,9 @@ bool GeneratedDedupRefEliminator::FilterIsGeneratedDedupCrossProduct(LogicalOper
 bool GeneratedDedupRefEliminator::RewriteSubtree(unique_ptr<LogicalOperator> &op, bool preserve_selected_domain,
                                                  BindingReplacementGraph &replacements, bool under_aggregate,
                                                  bool under_evidence_side) {
+	if (op->type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+		return false;
+	}
 	if (op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		if (!op->children.empty()) {
 			return RewriteSubtree(op->children[0], preserve_selected_domain, replacements, under_aggregate,
@@ -2420,6 +2423,9 @@ bool GeneratedDomainJoinEliminator::RemoveGeneratedDomainJoin(unique_ptr<Logical
 bool GeneratedDomainJoinEliminator::TryRewrite(unique_ptr<LogicalOperator> &op, BindingReplacementGraph &replacements,
                                                bool under_aggregate, bool under_evidence_side,
                                                bool negated_marker_filter_above) {
+	if (op->type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+		return false;
+	}
 	bool changed = false;
 	auto child_under_aggregate = under_aggregate || op->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {

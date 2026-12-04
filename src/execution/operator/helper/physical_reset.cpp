@@ -6,6 +6,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 
@@ -29,13 +30,12 @@ static bool ResetToStartValue(ClientContext &context, const Identifier &name, co
 	if (entry == start_values.end()) {
 		return false;
 	}
-	PhysicalSet::SetVariable(context, name, effective_scope, entry->second);
+	PhysicalSet::SetVariable(context, name, effective_scope, entry->second, false);
 	return true;
 }
 
 void PhysicalReset::ResetExtensionVariable(ClientContext &context, DBConfig &config, const Identifier &name,
-                                           ExtensionOption &extension_option, SetScope effective_scope,
-                                           bool reset_all) {
+                                           ExtensionOption &extension_option, SetScope effective_scope) {
 	// Compatibility: mirror the checks from PhysicalSet::SetExtensionVariable.
 	if (!CanResetAt(extension_option, effective_scope)) {
 		throw InvalidInputException("parameter \"%s\" cannot be reset locally", extension_option.description);
@@ -60,9 +60,8 @@ void PhysicalReset::ResetExtensionVariable(ClientContext &context, DBConfig &con
 
 	// The rollback observer only needs to see real changes; gate it with
 	// is_user_set so RESET ALL no-ops don't reach the sdb tracker.
-	if (context.client.setting_change_handler) {
-		context.client.setting_change_handler(context.client, name.GetIdentifierName(), effective_scope);
-	}
+	context.OnSettingChange(name.GetIdentifierName(), effective_scope,
+	                        PhysicalSet::SessionValue(context, name, extension_option.setting_index));
 
 	if (extension_option.reset_function) {
 		extension_option.reset_function(context, effective_scope);
@@ -80,7 +79,7 @@ void PhysicalReset::ResetExtensionVariable(ClientContext &context, DBConfig &con
 }
 
 void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const ConfigurationOption &option,
-                                const char *name, SetScope variable_scope, bool reset_all) {
+                                const char *name, SetScope variable_scope) {
 	config.CheckLock(option.name);
 	if (ResetToStartValue(context, Identifier(name), Identifier(option.name), variable_scope)) {
 		return;
@@ -97,9 +96,8 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 		}
 		// Gate the rollback observer on is_user_set so RESET ALL no-ops don't
 		// reach the sdb tracker.
-		if (context.client.setting_change_handler) {
-			context.client.setting_change_handler(context.client, name, variable_scope);
-		}
+		context.OnSettingChange(name, variable_scope,
+		                        PhysicalSet::SessionValue(context, Identifier(name), setting_index));
 		if (option.set_callback) {
 			SettingCallbackInfo info(context, variable_scope);
 			info.is_reset = true;
@@ -122,10 +120,8 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 		if (!option.set_global) {
 			throw CatalogException("option \"%s\" cannot be reset globally", option.name);
 		}
-		if (context.client.setting_change_handler) {
-			context.client.setting_change_handler(context.client, name, variable_scope);
-		}
-		auto &db = DatabaseInstance::GetDatabase(context.client);
+		context.OnSettingChange(name, variable_scope, Value());
+		auto &db = DatabaseInstance::GetDatabase(context);
 		config.ResetOption(&db, option);
 		break;
 	}
@@ -133,6 +129,15 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 	case SetScope::SESSION: {
 		if (!option.reset_local) {
 			throw CatalogException("option \"%s\" cannot be reset locally", option.name);
+		}
+		if (option.get_local) {
+			auto local_value = option.get_local(context);
+			if (local_value.IsNull()) {
+				return;
+			}
+			context.OnSettingChange(name, variable_scope, local_value);
+			option.reset_local(context);
+			break;
 		}
 		// Custom-impl reset: no is_user_set signal available. Wrap with
 		// pre/post equality and fire the handler only if the reset actually
@@ -143,8 +148,8 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 		Value post_value;
 		const bool had_post = context.TryGetCurrentSetting(option.name, post_value);
 		const bool changed = had_pre != had_post || !Value::NotDistinctFrom(pre_value, post_value);
-		if (changed && context.client.setting_change_handler) {
-			context.client.setting_change_handler(context.client, name, variable_scope);
+		if (changed) {
+			context.OnSettingChange(name, variable_scope, pre_value);
 		}
 		break;
 	}
@@ -158,16 +163,11 @@ void PhysicalReset::ResetOption(ClientContext &context, DBConfig &config, const 
 
 SourceResultType PhysicalReset::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                 OperatorSourceInput &input) const {
-	if (scope == SetScope::LOCAL && context.client.transaction.IsAutoCommit()) {
-		const char *msg = "RESET LOCAL can only be used in transaction blocks";
-		if (!context.client.EmitWarning(msg)) {
-			throw InvalidInputException(msg);
-		}
-	}
+	PhysicalSet::WarnOutsideTransaction(context.client, scope, "RESET LOCAL");
 	if (scope == SetScope::VARIABLE) {
 		// SQL user variables live in a separate namespace from configuration
-		// options. PhysicalSetVariable does not notify setting_change_handler
-		// either, so skip it here for symmetry — the handler is config-option
+		// options. PhysicalSetVariable does not notify OnSettingChange
+		// either, so skip it here for symmetry — the hook is config-option
 		// rollback infrastructure, not variable tracking.
 		auto &client_config = ClientConfig::GetConfig(context.client);
 		client_config.ResetUserVariable(name);
@@ -181,15 +181,19 @@ SourceResultType PhysicalReset::GetDataInternal(ExecutionContext &context, DataC
 	return SourceResultType::FINISHED;
 }
 
-void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name, SetScope scope) {
+void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name, SetScope scope,
+                                  optional_ptr<const RoleAccess> check_as) {
 	auto &config = DBConfig::GetConfig(context);
 
 	// Single-target RESET: the handler call moved inside ResetOption /
 	// ResetExtensionVariable so no-op RESETs don't reach sdb's tracker.
 	auto option = DBConfig::GetOptionByName(name);
 	if (option) {
-		ResetOption(context, config, *option, name.GetIdentifierName().c_str(),
-		            PhysicalSet::GetSettingScope(*option, scope), false);
+		const auto variable_scope = PhysicalSet::GetSettingScope(*option, scope);
+		if (check_as) {
+			Settings::CheckChange(*check_as, name, option->access, variable_scope);
+		}
+		ResetOption(context, config, *option, name.GetIdentifierName().c_str(), variable_scope);
 		return;
 	}
 	ExtensionOption extension_option;
@@ -203,8 +207,11 @@ void PhysicalReset::ResetVariable(ClientContext &context, const Identifier &name
 			throw InvalidInputException("Extension parameter %s was not found after autoloading", name);
 		}
 	}
-	ResetExtensionVariable(context, config, name, extension_option,
-	                       PhysicalSet::GetSettingScope(extension_option, scope), false);
+	const auto variable_scope = PhysicalSet::GetSettingScope(extension_option, scope);
+	if (check_as) {
+		Settings::CheckChange(*check_as, name, extension_option.access, variable_scope);
+	}
+	ResetExtensionVariable(context, config, name, extension_option, variable_scope);
 }
 
 void PhysicalReset::ResetAll(ClientContext &context, SetScope scope, bool discard) {
@@ -223,15 +230,15 @@ void PhysicalReset::ResetAll(ClientContext &context, SetScope scope, bool discar
 		if (variable_scope == SetScope::GLOBAL) {
 			continue;
 		}
-		ResetOption(context, config, *option, option->name, variable_scope, true);
+		ResetOption(context, config, *option, option->name, variable_scope);
 	}
 	for (auto &ext : config.GetExtensionSettings()) {
 		auto variable_scope = PhysicalSet::GetSettingScope(ext.second, scope);
-		if ((ext.second.no_reset_all && !(discard && ext.second.reset_function)) ||
+		if ((ext.second.no_reset_all && !(discard && ext.second.access.session_identity)) ||
 		    variable_scope == SetScope::GLOBAL || !CanResetAt(ext.second, variable_scope)) {
 			continue;
 		}
-		ResetExtensionVariable(context, config, ext.first, ext.second, variable_scope, true);
+		ResetExtensionVariable(context, config, ext.first, ext.second, variable_scope);
 	}
 	if (scope == SetScope::GLOBAL) {
 		return;

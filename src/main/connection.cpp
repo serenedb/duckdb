@@ -20,9 +20,18 @@
 
 namespace duckdb {
 
-Connection::Connection(DatabaseInstance &database)
-    : context(make_shared_ptr<ClientContext>(database.shared_from_this())) {
-	auto &connection_manager = ConnectionManager::Get(database);
+static shared_ptr<ClientContext> CreateClientContext(DatabaseInstance &database) {
+	if (auto create_client_context = DBConfig::GetConfig(database).create_client_context) {
+		return create_client_context(database);
+	}
+	return make_shared_ptr<ClientContext>(database.shared_from_this());
+}
+
+Connection::Connection(DatabaseInstance &database) : Connection(CreateClientContext(database)) {
+}
+
+Connection::Connection(shared_ptr<ClientContext> context_p) : context(std::move(context_p)) {
+	auto &connection_manager = ConnectionManager::Get(*context->db);
 	connection_manager.AssignConnectionId(*this);
 	connection_manager.AddConnection(*context);
 }
@@ -173,15 +182,19 @@ unique_ptr<TableDescription> Connection::TableInfo(const Identifier &table_name)
 	return TableInfo(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), table_name);
 }
 
-vector<unique_ptr<SQLStatement>> Connection::ExtractStatements(const string &query) {
+vector<unique_ptr<SQLStatement>> Connection::ExtractStatements(std::string_view query,
+                                                               vector<idx_t> *raw_statement_ends, bool wrap_multi) {
 	// Eager convenience over the lazy ClientContext::ExtractStatements iterator: drain the
 	// engine-facing statements into a vector.
 	auto &client_context = *context;
-	auto iterator = client_context.IterateStatements(query);
+	auto iterator = client_context.IterateStatements(query, wrap_multi);
 	vector<unique_ptr<SQLStatement>> result;
 	while (iterator.Peek()) {
 		if (auto statement = iterator.GetStatement()) {
 			result.push_back(std::move(statement));
+		}
+		if (raw_statement_ends && iterator.PeelDone()) {
+			raw_statement_ends->push_back(result.size());
 		}
 	}
 	return result;

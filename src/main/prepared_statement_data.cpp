@@ -4,6 +4,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/transaction/transaction.hpp"
@@ -133,16 +134,6 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 		// this statement must always be re-bound
 		return true;
 	}
-	if (properties.replication_role && *properties.replication_role != GetReplicationRole(context)) {
-		return true;
-	}
-	if (properties.search_path_generation.IsValid() &&
-	    properties.search_path_generation.GetIndex() != ClientData::Get(context).catalog_search_path->Generation()) {
-		return true;
-	}
-	if (properties.integer_overflow && *properties.integer_overflow != Settings::Get<IntegerOverflowSetting>(context)) {
-		return true;
-	}
 	if (!properties.bound_all_parameters) {
 		// parameters not yet bound: query always requires a rebind
 		return true;
@@ -160,7 +151,8 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 }
 
 bool PreparedStatementData::IsCurrent(ClientContext &context) const {
-	if (properties.binding_generation != context.BindingGeneration()) {
+	if (properties.binding_generation != context.BindingGeneration() ||
+	    context.security.current_role_id != current_role_id || context.security.Version() != security_version) {
 		return false;
 	}
 	for (auto &it : properties.read_databases) {

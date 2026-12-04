@@ -35,9 +35,6 @@ USE s1.nope;
 <REGEX>:.*No catalog \+ schema named.*
 
 # "a.b.x" is ambiguous: "a" can be an attached catalog (with schema "b") or a schema (with nested schema "b").
-# The leading component is resolved as the catalog whenever it names an attached database - the same rule for every
-# entry type. There is no fallback to the nested-schema reading, so a nested schema is unreachable while a catalog
-# of the same name is attached.
 
 statement ok
 ATTACH ':memory:' AS shadow;
@@ -84,10 +81,35 @@ CREATE SCHEMA shadow;
 statement error
 CREATE SCHEMA shadow.inner_schema;
 ----
-<REGEX>:.*already exists.*
+<REGEX>:.*Ambiguous reference to catalog or schema "shadow".*
 
 statement ok
 DETACH shadow;
+
+statement ok
+CREATE SCHEMA amb;
+
+statement ok
+CREATE SCHEMA amb.inner_schema;
+
+statement ok
+CREATE TABLE amb.inner_schema.tbl(i INTEGER);
+
+statement ok
+ATTACH ':memory:' AS amb;
+
+statement error
+SELECT * FROM amb.inner_schema.tbl;
+----
+<REGEX>:.*Ambiguous reference to catalog or schema "amb".*
+
+statement ok
+DETACH amb;
+
+query I
+SELECT count(*) FROM amb.inner_schema.tbl;
+----
+0
 
 # an explicitly qualified type that is not in that schema is an error - it does not fall back to the search path.
 # A nested qualification behaves exactly like a single-level one here.

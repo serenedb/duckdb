@@ -33,6 +33,7 @@
 #include "duckdb/common/algorithm.hpp"
 
 #include "duckdb/main/extension_entries.hpp"
+#include "duckdb/main/extension_helper.hpp"
 
 namespace duckdb {
 
@@ -46,14 +47,17 @@ static bool GetBooleanArg(ClientContext &context, const vector<Value> &arg) {
 	return arg.empty() || arg[0].CastAs(context, LogicalType::BOOLEAN).GetValue<bool>();
 }
 
-void IsFormatExtensionKnown(const string &format) {
+void IsFormatExtensionKnown(ClientContext &context, const string &format) {
 	for (auto &file_postfixes : EXTENSION_FILE_POSTFIXES) {
 		if (format == file_postfixes.name + 1 &&
 		    !DatabaseInstance::GetDatabase(context).ExtensionIsLoaded(file_postfixes.extension)) {
 			// It's a match, we must throw
-			throw CatalogException(
-			    "Copy Function with name \"%s\" is not in the catalog, but it exists in the %s extension.", format,
-			    file_postfixes.extension);
+			throw CatalogException(ExtensionHelper::AddExtensionInstallHintToErrorMsg(
+			    context,
+			    StringUtil::Format("Copy Function with name \"%s\" does not exist in SereneDB (DuckDB provides it in "
+			                       "its %s extension).",
+			                       format, file_postfixes.extension),
+			    file_postfixes.extension));
 		}
 	}
 }
@@ -658,7 +662,7 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 
 	// lookup the table to copy into
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
-	auto &table = Catalog::GetEntry<TableCatalogEntry>(context, stmt.info->GetQualifiedName());
+	auto &table = entry_retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, stmt.info->GetQualifiedName());
 	IndexVector<idx_t, PhysicalIndex> column_index_map;
 	vector<LogicalIndex> named_column_map;
 	vector<LogicalType> expected_types;
@@ -696,7 +700,7 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	D_ASSERT(!source_bindings.empty());
 
 	auto copy_from_function = function.copy_from_function;
-	CopyFromFunctionBindInput input(*stmt.info, copy_from_function);
+	CopyFromFunctionBindInput input(*stmt.info, copy_from_function, table);
 	auto function_data = function.copy_from_bind(context, input, expected_names, expected_types);
 	auto get = make_uniq<LogicalGet>(source_bindings[0].table_index, BoundTableFunction(copy_from_function),
 	                                 std::move(function_data), expected_types, expected_names);
@@ -823,6 +827,10 @@ void Binder::BindCopyOptions(CopyInfo &info) {
 BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	// bind the copy options
 	BindCopyOptions(*stmt.info);
+	const ClientContext::AccessScope access_scope {.role = &ActsAs(), .properties = &GetStatementProperties()};
+	ClientContext::AccessScopeGuard access_guard(context, access_scope);
+	context.CheckFileAccess(stmt.info->file_path,
+	                        stmt.info->is_from ? RoleCapability::ReadServerFiles : RoleCapability::WriteServerFiles);
 	if (stmt.info->is_from && stmt.info->parsed_options.find("partition_path") != stmt.info->parsed_options.end()) {
 		throw InvalidInputException("Option partition_path is not supported for reading - only for writing");
 	}
@@ -851,20 +859,24 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	    stmt.info->is_format_auto_detected ? OnEntryNotFound::RETURN_NULL : OnEntryNotFound::THROW_EXCEPTION;
 	CatalogEntryRetriever entry_retriever {context};
 	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto entry = catalog.GetEntry(
-	    entry_retriever,
-	    EntryLookupInfo(CatalogType::COPY_FUNCTION_ENTRY,
-	                    QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier(stmt.info->format))),
-	    on_entry_do);
+	auto entry = catalog
+	                 .LookupEntry(entry_retriever,
+	                              EntryLookupInfo(CatalogType::COPY_FUNCTION_ENTRY,
+	                                              QualifiedName(catalog.GetName(), *catalog.GetDefaultSchema(),
+	                                                            Identifier(stmt.info->format))),
+	                              on_entry_do)
+	                 .entry;
 
 	if (!entry) {
-		IsFormatExtensionKnown(stmt.info->format);
+		IsFormatExtensionKnown(context, stmt.info->format);
 		// If we did not find an entry, we default to a CSV
-		entry = catalog.GetEntry(
-		    entry_retriever,
-		    EntryLookupInfo(CatalogType::COPY_FUNCTION_ENTRY,
-		                    QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier("csv"))),
-		    OnEntryNotFound::THROW_EXCEPTION);
+		entry = catalog
+		            .LookupEntry(entry_retriever,
+		                         EntryLookupInfo(
+		                             CatalogType::COPY_FUNCTION_ENTRY,
+		                             QualifiedName(catalog.GetName(), *catalog.GetDefaultSchema(), Identifier("csv"))),
+		                         OnEntryNotFound::THROW_EXCEPTION)
+		            .entry;
 	}
 	auto &copy_function = entry->Cast<CopyFunctionCatalogEntry>();
 	auto &function = copy_function.function;

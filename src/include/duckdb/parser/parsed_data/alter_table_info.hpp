@@ -8,12 +8,17 @@
 
 #pragma once
 
+#include "duckdb/catalog/acl.hpp"
+#include "duckdb/catalog/role_graph.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/parser/column_definition.hpp"
+#include "duckdb/parser/column_list.hpp"
 #include "duckdb/parser/constraint.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/role_spec.hpp"
 
 #include "duckdb/common/identifier.hpp"
 namespace duckdb {
@@ -50,7 +55,7 @@ public:
 //===--------------------------------------------------------------------===//
 // Set Comment
 //===--------------------------------------------------------------------===//
-struct SetCommentInfo : public AlterInfo {
+struct SetCommentInfo : public AlterInfo, public RoutineReference {
 	SetCommentInfo(CatalogType entry_catalog_type, Identifier entry_catalog, Identifier entry_schema,
 	               Identifier entry_name, Value new_comment_value_p, OnEntryNotFound if_not_found);
 
@@ -71,7 +76,7 @@ public:
 //===--------------------------------------------------------------------===//
 // Set Schema
 //===--------------------------------------------------------------------===//
-struct SetSchemaInfo : public AlterInfo {
+struct SetSchemaInfo : public AlterInfo, public RoutineReference {
 	SetSchemaInfo(CatalogType entry_catalog_type, const AlterEntryData &data, Identifier new_schema);
 
 	CatalogType entry_catalog_type;
@@ -89,6 +94,158 @@ public:
 	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
 
 	explicit SetSchemaInfo();
+};
+
+struct AlterPermissionsInfo : public AlterInfo, public RoutineReference {
+	AlterPermissionsInfo(CatalogType entry_catalog_type, QualifiedName entry_name);
+
+	CatalogType entry_catalog_type;
+	RoleSpec new_owner;
+	idx_t new_owner_id = 0;
+	AclMode privileges = AclMode::NoRights;
+	vector<ColumnPrivilege> column_privileges;
+	RoleSpec grantee;
+	idx_t grantee_id = ACL_ID_PUBLIC;
+	RoleSpec granted_by;
+	vector<idx_t> grantors;
+	bool best_grantor = false;
+	vector<idx_t> inheriting_roles;
+	vector<idx_t> inherited_roles;
+	bool revoke = false;
+	bool with_grant_option = false;
+	bool option_only = false;
+	bool cascade = false;
+	CatalogType default_objtype = CatalogType::INVALID;
+	idx_t target_role = 0;
+	idx_t default_scope = 0;
+	idx_t default_acl_oid = 0;
+	bool all_in_schema = false;
+	idx_t drop_owned_role_id = 0;
+	vector<ObjectReference> objects;
+	vector<RoleSpec> grantees;
+	vector<idx_t> grantee_ids;
+	vector<RoleSpec> for_roles;
+	vector<idx_t> target_roles;
+	vector<string> default_schemas;
+	vector<idx_t> default_scopes;
+
+public:
+	CatalogType GetCatalogType() const override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+	void ApplyTo(Permissions &permissions, CatalogType entry_type, optional_ptr<vector<ColumnAcl>> columns) const;
+	void ApplyTo(Permissions &permissions, CatalogType entry_type, ColumnList &columns) const;
+	void ApplyToDatabase(CreatePermissions &permissions) const;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+
+	explicit AlterPermissionsInfo();
+};
+
+struct ReplaceDefinitionInfo : public AlterInfo {
+	explicit ReplaceDefinitionInfo(unique_ptr<CreateInfo> definition);
+	~ReplaceDefinitionInfo() override;
+
+	unique_ptr<CreateInfo> definition;
+
+public:
+	CatalogType GetCatalogType() const override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+};
+
+struct AlterRoleInfo : public AlterInfo {
+	explicit AlterRoleInfo(Identifier role);
+
+	RoleOption set_options = RoleOption::None;
+	RoleOption clear_options = RoleOption::None;
+	bool set_password = false;
+	bool null_password = false;
+	string password;
+	bool set_conn_limit = false;
+	int32_t conn_limit = -1;
+	bool set_valid_until = false;
+	int64_t valid_until = 0;
+	Identifier new_name;
+	bool reset_all_config = false;
+	vector<string> reset_config;
+	vector<string> set_config;
+	RoleSpec grant_role;
+	vector<RoleSpec> granted_roles;
+	vector<idx_t> grantor_ids;
+	vector<RoleSpec> members;
+	bool revoke = false;
+	bool option_only = false;
+	int8_t admin_option = -1;
+	int8_t inherit_option = -1;
+	int8_t set_option = -1;
+	idx_t grant_role_id = 0;
+	idx_t grantor_id = 0;
+	bool grantor_specific = false;
+	RoleSpec granted_by;
+	bool cascade = false;
+	bool alter_group = false;
+	RoleSpecType role_type = RoleSpecType::NAME;
+
+public:
+	RoleSpec Target() const;
+	CatalogType GetCatalogType() const override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+
+	explicit AlterRoleInfo();
+};
+
+struct AlterDatabaseSettingsInfo : public AlterInfo {
+	explicit AlterDatabaseSettingsInfo(Identifier database);
+
+	RoleSpec role;
+	idx_t role_id = 0;
+	bool all_roles = false;
+	bool reset_all_config = false;
+	vector<string> reset_config;
+	vector<string> set_config;
+	bool set_connection_limit = false;
+	int32_t connection_limit = -1;
+	bool set_allow_connections = false;
+	bool allow_connections = true;
+
+public:
+	CatalogType GetCatalogType() const override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
+
+	explicit AlterDatabaseSettingsInfo();
+};
+
+struct AlterOwnedInfo : public AlterInfo {
+	AlterOwnedInfo();
+
+	vector<RoleSpec> roles;
+	RoleSpec new_owner;
+	bool cascade = false;
+	vector<idx_t> role_ids;
+	idx_t new_owner_id = 0;
+	vector<idx_t> grantors;
+	vector<ObjectReference> objects;
+
+public:
+	CatalogType GetCatalogType() const override;
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterInfo> Deserialize(Deserializer &deserializer);
 };
 
 //===--------------------------------------------------------------------===//
@@ -114,8 +271,8 @@ enum class AlterTableType : uint8_t {
 	RENAME_FIELD = 16,
 	SET_TABLE_OPTIONS = 17,
 	RESET_TABLE_OPTIONS = 18,
-	DROP_CONSTRAINT = 19,
-	RENAME_CONSTRAINT = 20,
+	DROP_CONSTRAINT = 200,
+	RENAME_CONSTRAINT = 201,
 	SET_TRIGGER_FIRING = 202,
 	SET_COLUMN_COMPRESSION = 203,
 };
@@ -332,7 +489,7 @@ private:
 //===--------------------------------------------------------------------===//
 struct ChangeColumnTypeInfo : public AlterTableInfo {
 	ChangeColumnTypeInfo(const AlterEntryData &data, vector<Identifier> column_path, LogicalType target_type,
-	                     unique_ptr<ParsedExpression> expression);
+	                     unique_ptr<ParsedExpression> expression, idx_t catalog_oid_p = 0);
 	~ChangeColumnTypeInfo() override;
 
 	//! Path to the column to alter, e.g. ["s", "a"] for "s.a"
@@ -341,6 +498,7 @@ struct ChangeColumnTypeInfo : public AlterTableInfo {
 	LogicalType target_type;
 	//! The expression used for data conversion
 	unique_ptr<ParsedExpression> expression;
+	idx_t catalog_oid = 0;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;

@@ -41,6 +41,7 @@ class Connection {
 public:
 	DUCKDB_API explicit Connection(DuckDB &database);
 	DUCKDB_API explicit Connection(DatabaseInstance &database);
+	DUCKDB_API explicit Connection(shared_ptr<ClientContext> context);
 	// disable copy constructors
 	Connection(const Connection &other) = delete;
 	Connection &operator=(const Connection &) = delete;
@@ -138,7 +139,8 @@ public:
 	DUCKDB_API unique_ptr<TableDescription> TableInfo(const Identifier &table_name);
 
 	//! Extract a set of SQL statements from a specific query
-	DUCKDB_API vector<unique_ptr<SQLStatement>> ExtractStatements(const string &query);
+	DUCKDB_API vector<unique_ptr<SQLStatement>>
+	ExtractStatements(std::string_view query, vector<idx_t> *raw_statement_ends = nullptr, bool wrap_multi = true);
 	//! Extract the logical plan that corresponds to a query
 	DUCKDB_API unique_ptr<LogicalOperator> ExtractPlan(std::string_view query);
 

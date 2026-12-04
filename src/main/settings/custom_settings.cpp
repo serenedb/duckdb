@@ -621,11 +621,7 @@ void DisabledOptimizersSetting::ResetLocal(ClientContext &context) {
 	config.has_disabled_optimizers = false;
 }
 
-Value DisabledOptimizersSetting::GetSetting(const ClientContext &context) {
-	auto &client_config = ClientConfig::GetConfig(context);
-	auto &config = DBConfig::GetConfig(context);
-	auto &disabled =
-	    client_config.has_disabled_optimizers ? client_config.disabled_optimizers : config.options.disabled_optimizers;
+static Value DisabledOptimizersValue(const set<OptimizerType> &disabled) {
 	string result;
 	for (auto &optimizer : disabled) {
 		if (!result.empty()) {
@@ -634,6 +630,22 @@ Value DisabledOptimizersSetting::GetSetting(const ClientContext &context) {
 		result += OptimizerTypeToString(optimizer);
 	}
 	return Value(result);
+}
+
+Value DisabledOptimizersSetting::GetSetting(const ClientContext &context) {
+	auto disabled = GetLocal(context);
+	if (!disabled.IsNull()) {
+		return disabled;
+	}
+	return DisabledOptimizersValue(DBConfig::GetConfig(context).options.disabled_optimizers);
+}
+
+Value DisabledOptimizersSetting::GetLocal(const ClientContext &context) {
+	auto &client_config = ClientConfig::GetConfig(context);
+	if (!client_config.has_disabled_optimizers) {
+		return Value();
+	}
+	return DisabledOptimizersValue(client_config.disabled_optimizers);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1188,13 +1200,17 @@ void LogQueryPathSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 	}
 	auto &client_data = ClientData::Get(*info.context);
 	auto path = input.ToString();
+	auto &writer = client_data.log_query_writer;
 	if (path.empty()) {
 		// empty path: clean up query writer
-		client_data.log_query_writer = nullptr;
-	} else {
-		client_data.log_query_writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context), path,
-		                                                             BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+		writer = nullptr;
+		return;
 	}
+	if (writer && writer->path == path) {
+		writer = nullptr;
+	}
+	writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*info.context->db), path,
+	                                       BufferedFileWriter::DEFAULT_OPEN_FLAGS | FileFlags::FILE_FLAGS_APPEND);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1444,8 +1460,8 @@ void ProfilingModeSetting::SetLocal(ClientContext &context, const Value &input) 
 	if (parameter == "standard" || parameter == "detailed" || parameter == "all") {
 		// the profiling_mode setting is deprecated - detailed profiling information is always gathered, and all
 		// modes behave the same
-		DUCKDB_LOG_WARNING(context, "the profiling_mode setting is deprecated: detailed profiling information is "
-		                            "always collected - use \"PRAGMA enable_profiling\" to enable profiling instead");
+		context.WarnUser("the profiling_mode setting is deprecated: detailed profiling information is "
+		                 "always collected - use \"PRAGMA enable_profiling\" to enable profiling instead");
 		config.enable_profiler = true;
 	} else {
 		throw ParserException("Unrecognized profiling mode \"%s\", supported formats: [standard, detailed, all]",
@@ -1558,20 +1574,7 @@ void SearchPathSetting::ResetLocal(ClientContext &context) {
 }
 
 Value SearchPathSetting::GetSetting(const ClientContext &context) {
-	auto &client_data = ClientData::Get(context);
-	auto &set_paths = client_data.catalog_search_path->GetSetPaths();
-	// PG-compliant: only show schemas from the current database, without catalog prefix.
-	auto current_catalog = DatabaseManager::TryGetDefaultDatabase(const_cast<ClientContext &>(context));
-	vector<CatalogSearchEntry> filtered;
-	filtered.reserve(set_paths.size());
-	for (auto &entry : set_paths) {
-		// an entry set without a catalog qualifier belongs to whichever database is current
-		if (!entry.GetCatalog().empty() && entry.GetCatalog() != current_catalog) {
-			continue;
-		}
-		filtered.emplace_back(Identifier(), entry.GetSchema());
-	}
-	return Value(CatalogSearchEntry::ListToString(filtered));
+	return Value(ClientData::Get(context).catalog_search_path->SettingValue());
 }
 
 //===----------------------------------------------------------------------===//
@@ -1750,6 +1753,14 @@ Value ThreadsSetting::GetSetting(const ClientContext &context) {
 	return Value::BIGINT(NumericCast<int64_t>(config.options.maximum_threads));
 }
 
+Value ThreadsSetting::GetLocal(const ClientContext &context) {
+	auto &threads = ClientConfig::GetConfig(context).threads;
+	if (!threads.IsValid()) {
+		return Value();
+	}
+	return Value::BIGINT(NumericCast<int64_t>(threads.GetIndex()));
+}
+
 static void ResizeAutomaticHTTPClientPool(optional_ptr<DatabaseInstance> db, DBConfig &config) {
 	if (!db || config.options.http_client_pool_capacity != DConstants::INVALID_INDEX) {
 		return;
@@ -1878,9 +1889,9 @@ static void WarnDeprecatedSetting(SettingCallbackInfo &info, const char *name) {
 	}
 	auto message = StringUtil::Format("The '%s' setting is deprecated and will be removed in a future release.", name);
 	if (info.context) {
-		DUCKDB_LOG_WARNING(*info.context, message);
+		info.context->WarnUser(message);
 	} else if (info.db) {
-		DUCKDB_LOG_WARNING(*info.db, message);
+		DUCKDB_LOG_DEBUG(*info.db, message);
 	}
 }
 
@@ -1952,7 +1963,7 @@ void TransactionIsolationSetting::SetLocal(ClientContext &context, const Value &
 	if (context.transaction.IsAutoCommit()) {
 		// SET transaction_isolation outside a transaction has no effect;
 		// emit a PG-style warning if a handler is installed.
-		context.EmitWarning("SET TRANSACTION can only be used in transaction blocks");
+		context.EmitWarning("SET TRANSACTION can only be used in transaction blocks", "NO_ACTIVE_SQL_TRANSACTION");
 		return;
 	}
 	auto level = EnumUtil::FromString<TransactionIsolationLevel>(StringValue::Get(input));

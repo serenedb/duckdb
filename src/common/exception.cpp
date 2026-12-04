@@ -309,6 +309,10 @@ ConnectionException::ConnectionException(std::string_view msg) : Exception(Excep
 PermissionException::PermissionException(std::string_view msg) : Exception(ExceptionType::PERMISSION, msg) {
 }
 
+PermissionException::PermissionException(const unordered_map<string, string> &extra_info, std::string_view msg)
+    : Exception(extra_info, ExceptionType::PERMISSION, msg) {
+}
+
 SyntaxException::SyntaxException(std::string_view msg) : Exception(ExceptionType::SYNTAX, msg) {
 }
 
@@ -425,18 +429,14 @@ OutOfMemoryException::OutOfMemoryException(std::string_view msg)
 }
 
 string OutOfMemoryException::ExtendOutOfMemoryError(std::string_view msg) {
-	string link = "https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads";
-	if (StringUtil::Contains(msg, link)) {
+	if (StringUtil::Contains(msg, "Possible solutions:")) {
 		// already extended
 		return string(msg);
 	}
-	string new_msg = msg;
-	new_msg += "\n\nPossible solutions:\n";
-	new_msg += "* Reducing the number of threads (SET threads=X)\n";
-	new_msg += "* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n";
-	new_msg += "* Increasing the memory limit (SET memory_limit='...GB')\n";
-	new_msg += "\nSee also " + link;
-	return new_msg;
+	return absl::StrCat(msg, "\n\nPossible solutions:\n"
+	                         "* Reducing the number of threads (SET threads=X)\n"
+	                         "* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n"
+	                         "* Increasing the memory limit (SET memory_limit='...GB')");
 }
 
 ParameterNotAllowedException::ParameterNotAllowedException(std::string_view msg)

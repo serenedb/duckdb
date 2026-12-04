@@ -83,6 +83,7 @@ blacklist = [
     "ExternalFileCachePrefetch",
     "MappedFileAccess",
     "ReadAheadSteps",
+    "Denial",
 ]
 
 enum_util_header_file = os.path.join("..", "src", "include", "duckdb", "common", "enum_util.hpp")
@@ -119,8 +120,6 @@ overrides = {
         "DEBUG_ABORT_BEFORE_HEADER_NON_FATAL": "BEFORE_HEADER_NON_FATAL",
         "DEBUG_ABORT_IN_MEMORY_CHECKPOINT": "IN_MEMORY_CHECKPOINT",
         "DEBUG_ABORT_BEFORE_WAL_FLUSH": "BEFORE_WAL_FLUSH",
-        "DEBUG_ABORT_BEFORE_MOVING_CHECKPOINT_WAL": "BEFORE_MOVING_CHECKPOINT_WAL",
-        "DEBUG_ABORT_BEFORE_WAL_FINISH_NON_FATAL": "BEFORE_WAL_FINISH_NON_FATAL",
     },
     "SampleMethod": {"SYSTEM_SAMPLE": "System", "BERNOULLI_SAMPLE": "Bernoulli", "RESERVOIR_SAMPLE": "Reservoir"},
     "TableReferenceType": {"EMPTY_FROM": "EMPTY"},

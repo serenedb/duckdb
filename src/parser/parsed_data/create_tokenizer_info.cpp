@@ -14,6 +14,10 @@ unique_ptr<CreateInfo> CreateTokenizerInfo::Copy() const {
 	if (parsed_definition) {
 		result->parsed_definition = parsed_definition->Copy();
 	}
+	for (auto &entry : parsed_options) {
+		result->parsed_options[entry.first] = entry.second->Copy();
+	}
+	result->options = options;
 	return std::move(result);
 }
 

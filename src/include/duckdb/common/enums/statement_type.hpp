@@ -10,10 +10,13 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/result_eagerness.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/table_index.hpp"
+#include "duckdb/common/string.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/common/optional.hpp"
@@ -73,7 +76,13 @@ enum class StatementReturnType : uint8_t {
 std::string_view StatementReturnTypeToString(StatementReturnType type);
 
 class Catalog;
+class CatalogEntry;
 class ClientContext;
+
+struct FileGrant {
+	string path;
+	RoleCapability capability = RoleCapability::None;
+};
 
 //! A struct containing various properties of a SQL statement
 struct StatementProperties {
@@ -128,9 +137,11 @@ struct StatementProperties {
 	idx_t parameter_count;
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
-	optional<ReplicationRole> replication_role;
-	optional_idx search_path_generation;
-	optional<IntegerOverflowMode> integer_overflow;
+	bool executes_prepared_statement = false;
+	idx_t binding_generation = 0;
+	vector<FileGrant> file_grants;
+	vector<string> storage_locations;
+	bool hide_secrets = false;
 
 	bool IsReadOnly() {
 		return modified_databases.empty();

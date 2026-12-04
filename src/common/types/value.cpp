@@ -946,9 +946,13 @@ Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
 }
 
 Value Value::BLOB(const_data_ptr_t data, idx_t len) {
+	return BLOB_RAW(string(const_char_ptr_cast(data), len));
+}
+
+Value Value::BLOB_RAW(string data) { // NOLINT
 	Value result(LogicalType::BLOB);
 	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
+	result.value_info_ = make_shared_ptr<StringValueInfo>(std::move(data));
 	return result;
 }
 
@@ -982,7 +986,7 @@ Value Value::GEOMETRY(const_data_ptr_t data, idx_t len) {
 Value Value::TYPE(const LogicalType &type) {
 	MemoryStream stream;
 	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
+	options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 	BinarySerializer::Serialize(type, stream, options);
 	auto data_ptr = const_char_ptr_cast(stream.GetData());
 	auto data_len = stream.GetPosition();

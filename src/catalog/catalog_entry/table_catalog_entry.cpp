@@ -2,14 +2,12 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
-#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
@@ -33,36 +31,22 @@ namespace duckdb {
 
 constexpr const char *TableCatalogEntry::Name;
 
-static void AssignConstraintOids(Catalog &catalog, vector<unique_ptr<Constraint>> &constraints) {
-	auto &manager = catalog.GetDatabase().GetDatabaseManager();
-	const bool assign = catalog.Compatibility() == SqlCompatibility::POSTGRES;
-	auto assign_oid = [&](idx_t &oid) {
-		if (oid) {
-			manager.ClaimOid(oid);
-		} else if (assign) {
-			oid = manager.NextOid();
-		}
-	};
-	for (auto &constraint : constraints) {
-		assign_oid(constraint->oid);
-		if (constraint->type == ConstraintType::UNIQUE) {
-			assign_oid(constraint->Cast<UniqueConstraint>().index_oid);
-		}
-	}
-}
-
-bool TableCatalogEntry::OwnsIndex(const IndexCatalogEntry &index) const {
-	return index.table_oid == oid;
-}
-
-TableCatalogEntry::TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info)
+TableCatalogEntry::TableCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info,
+                                     shared_ptr<CatalogSet> inherited_triggers)
     : StandardEntry(CatalogType::TABLE_ENTRY, schema, catalog, info.GetTableName(), info.oid),
       row_type_oid(AssignPostgresOid(catalog, info.internal, info.row_type_oid, 2)),
-      constraints(std::move(info.constraints)) {
+      constraints(std::move(info.constraints)), triggers(std::move(inherited_triggers)) {
+	if (catalog.IsDuckCatalog() && !triggers) {
+		triggers = make_shared_ptr<CatalogSet>(catalog);
+	}
 	this->temporary = info.temporary;
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
 	this->tags = info.tags;
+	this->permissions = info.permissions;
+	for (auto &column : info.columns.Logical()) {
+		has_column_acls |= !column.Acl().empty();
+	}
 }
 
 bool TableCatalogEntry::HasGeneratedColumns() const {
@@ -270,11 +254,11 @@ const vector<unique_ptr<Constraint>> &TableCatalogEntry::GetConstraints() const 
 DataTable &TableCatalogEntry::GetStorage() {
 	throw InternalException("Calling GetStorage on a TableCatalogEntry that is not a DuckTableEntry");
 }
-// LCOV_EXCL_STOP
 
-DuckTableEntry &TableCatalogEntry::GetStorageTableEntry(ClientContext &context) {
-	return Cast<DuckTableEntry>();
+void TableCatalogEntry::InternalAppend(ClientContext &context, ColumnDataCollection &collection) {
+	throw InternalException("Calling InternalAppend on a TableCatalogEntry that does not support it");
 }
+// LCOV_EXCL_STOP
 
 static void BindMissingColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
                                LogicalUpdate &update, const physical_index_set_t &bound_columns,
@@ -564,6 +548,10 @@ vector<idx_t> TableCatalogEntry::GetSubObjectOids() const {
 	return oids;
 }
 
+std::string_view TableCatalogEntry::GetStorageLocation() const {
+	return {};
+}
+
 vector<column_t> TableCatalogEntry::GetRowIdColumns() const {
 	vector<column_t> result;
 	result.push_back(COLUMN_IDENTIFIER_ROW_ID);
@@ -576,21 +564,112 @@ unique_ptr<RowIdSet> TableCatalogEntry::GetMatchedRowSet(ClientContext &context,
 }
 
 optional_ptr<CatalogEntry> TableCatalogEntry::CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) {
-	throw NotImplementedException("Triggers are not supported for this table type");
+	if (!triggers) {
+		throw NotImplementedException("Triggers are not supported for this table type");
+	}
+	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, ParentSchema(transaction), info);
+	auto entry_name = trigger->name;
+	LogicalDependencyList dependencies = trigger->dependencies;
+	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
+		auto old_entry = triggers->GetEntry(transaction, entry_name);
+		if (old_entry) {
+			return nullptr;
+		}
+	} else if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+		auto old_entry = triggers->GetEntry(transaction, entry_name);
+		if (old_entry) {
+			triggers->DropEntry(transaction, entry_name, false);
+		}
+	}
+	if (!triggers->CreateEntry(transaction, entry_name, std::move(trigger), dependencies)) {
+		throw CatalogException::EntryAlreadyExists(CatalogType::TRIGGER_ENTRY, entry_name);
+	}
+	return triggers->GetEntry(transaction, entry_name);
 }
 
 void TableCatalogEntry::ScanTriggers(CatalogTransaction transaction,
                                      const std::function<void(CatalogEntry &)> &callback) const {
-	// Default: no triggers (non-DuckDB tables do not support triggers)
+	if (triggers) {
+		triggers->Scan(transaction, callback);
+	}
+}
+
+void TableCatalogEntry::ScanTriggersNonTransactional(const std::function<void(CatalogEntry &)> &callback) {
+	if (triggers) {
+		triggers->Scan(callback);
+	}
 }
 
 optional_ptr<CatalogEntry> TableCatalogEntry::GetTrigger(CatalogTransaction transaction, const Identifier &name) const {
-	// Default: no triggers (non-DuckDB tables do not support triggers)
-	return nullptr;
+	if (!triggers) {
+		return nullptr;
+	}
+	return triggers->GetEntry(transaction, name);
 }
 
 bool TableCatalogEntry::DropTrigger(CatalogTransaction transaction, const Identifier &name, bool cascade) {
-	throw NotImplementedException("Triggers are not supported for this table type");
+	if (!triggers) {
+		throw NotImplementedException("Triggers are not supported for this table type");
+	}
+	return triggers->DropEntry(transaction, name, cascade);
+}
+
+vector<reference<TableCatalogEntry>> TableCatalogEntry::ReferencingTables(ClientContext &context) {
+	vector<reference<TableCatalogEntry>> result;
+	for (auto &constraint : GetConstraints()) {
+		if (constraint->type != ConstraintType::FOREIGN_KEY) {
+			continue;
+		}
+		auto &foreign_key = constraint->Cast<ForeignKeyConstraint>();
+		if (foreign_key.info.type != ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE) {
+			continue;
+		}
+		result.push_back(Catalog::GetEntry<TableCatalogEntry>(
+		    context, QualifiedName(ParentCatalog().GetName(), foreign_key.info.schema, foreign_key.info.table)));
+	}
+	return result;
+}
+
+void TableCatalogEntry::RenameTriggerColumns(ClientContext &context, const RenameColumnInfo &info) {
+	if (!triggers) {
+		return;
+	}
+	// Update any UPDATE OF triggers whose column list references the renamed column.
+	// Also detect concurrent uncommitted (or recently-committed) triggers that reference the same
+	// column: the snapshot scan cannot see them, so we raise a write-write conflict so the caller
+	// retries after the concurrent transaction completes.
+	auto txn = catalog.GetCatalogTransaction(context);
+	vector<Identifier> triggers_to_update;
+	triggers->ScanWithConflictDetection(
+	    txn,
+	    [&](CatalogEntry &raw_entry) {
+		    auto &trig = raw_entry.Cast<TriggerCatalogEntry>();
+		    for (const auto &col : trig.columns) {
+			    if (col == info.old_name) {
+				    triggers_to_update.push_back(trig.name);
+				    break;
+			    }
+		    }
+	    },
+	    [&](CatalogEntry &concurrent_entry) {
+		    if (concurrent_entry.type != CatalogType::TRIGGER_ENTRY || concurrent_entry.deleted) {
+			    return;
+		    }
+		    auto &trig = concurrent_entry.Cast<TriggerCatalogEntry>();
+		    for (const auto &col : trig.columns) {
+			    if (col == info.old_name) {
+				    throw TransactionException("Catalog write-write conflict on alter with %s: trigger %s "
+				                               "references column %s which is being renamed",
+				                               name, trig.name, info.old_name);
+			    }
+		    }
+	    });
+	// Use a copy of info without new_dependencies so AlterObject does not
+	// replace the trigger's own dependency edges with the table's dep list.
+	auto trigger_alter_info = info.Copy();
+	for (const auto &trigger_name : triggers_to_update) {
+		triggers->AlterEntry(txn, trigger_name, *trigger_alter_info);
+	}
 }
 
 void TableCatalogEntry::SetTriggerFiring(ClientContext &context, const SetTriggerFiringInfo &info) {
@@ -691,7 +770,7 @@ void TableCatalogEntry::RenameColumn(ColumnList &columns, vector<unique_ptr<Cons
 			for (idx_t i = 0; i < fk_columns.size(); i++) {
 				if (same(fk_columns[i], info.old_name)) {
 					throw CatalogException(
-					    "Cannot rename column \"%s\" because this is involved in the foreign key constraint",
+					    "Cannot rename column %s because this is involved in the foreign key constraint",
 					    info.old_name);
 				}
 			}

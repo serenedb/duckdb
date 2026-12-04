@@ -11,8 +11,11 @@
 #include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/catalog/dependency.hpp"
+#include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/catalog/catalog_entry_map.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/stack.hpp"
 #include "duckdb/common/string_util.hpp"
 
@@ -91,6 +94,8 @@ public:
 	//! Scans all dependencies, returning pairs of (object, dependent)
 	void Scan(ClientContext &context,
 	          const std::function<void(CatalogEntry &, CatalogEntry &, const DependencyDependentFlags &)> &callback);
+	void ScanEdges(CatalogTransaction transaction, CatalogEntry &entry, bool subjects,
+	               const std::function<void(CatalogEntry &, const DependencyDependentFlags &)> &callback);
 	//! Removes the (dependent -> subject) dependency edge if present; one direction only, no-op when absent.
 	void RemoveDependencyBetween(CatalogTransaction transaction, CatalogEntry &dependent, CatalogEntry &subject);
 
@@ -100,11 +105,12 @@ public:
 	catalog_entry_vector_t FollowingDependents(CatalogTransaction transaction, const CatalogEntry &object);
 	optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &entry);
 
-	using created_by_owner_t = std::function<bool(const CatalogEntry &owned)>;
 	//! Get the order of entries needed by EXPORT, the objects with no dependencies are exported first
 	void ReorderEntries(catalog_entry_vector_t &entries);
-	void ReorderEntries(catalog_entry_vector_t &entries, ClientContext &context,
-	                    const created_by_owner_t &created_by_owner);
+
+	static bool CanDepend(Catalog &dependent, Catalog &subject);
+	void ScanDependentEntries(CatalogTransaction transaction, CatalogEntry &object,
+	                          const std::function<void(CatalogEntry &)> &callback);
 
 private:
 	DuckCatalog &catalog;
@@ -131,6 +137,7 @@ public:
 	static CatalogEntryInfo GetLookupProperties(const CatalogEntry &entry);
 	static CatalogEntryInfo GetLookupProperties(CatalogTransaction transaction, const CatalogEntry &entry);
 	optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, const LogicalDependency &dependency);
+	LogicalDependency WithCurrentNames(CatalogTransaction transaction, LogicalDependency dependency);
 	//! The drop error for an entry with dependents, for catalogs that track their own dependents.
 	DUCKDB_API static string FormatDropError(const CatalogEntry &object,
 	                                         const vector<reference<CatalogEntry>> &dependents);
@@ -141,17 +148,15 @@ public:
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_map_t<subdependency_set_t> CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object,
 	                                                               bool cascade);
+	catalog_entry_vector_t DropOrder(CatalogTransaction transaction, const catalog_entry_vector_t &entries);
 
 private:
 	void ReorderEntry(CatalogTransaction transaction, CatalogEntry &entry, catalog_entry_set_t &visited,
-	                  catalog_entry_vector_t &order, bool allow_internal, const created_by_owner_t &created_by_owner);
-	void ReorderEntries(catalog_entry_vector_t &entries, CatalogTransaction transaction, bool allow_internal,
-	                    const created_by_owner_t &created_by_owner);
+	                  catalog_entry_vector_t &order, bool allow_internal);
+	void ReorderEntries(catalog_entry_vector_t &entries, CatalogTransaction transaction, bool allow_internal);
 	void AddObject(CatalogTransaction transaction, CatalogEntry &object, const LogicalDependencyList &dependencies);
-	void VerifyExistence(CatalogTransaction transaction, VisibilityBound visibility_bound, DependencyEntry &object);
+	void VerifyExistence(CatalogTransaction transaction, DependencyEntry &object);
 	void VerifyCommitDrop(CatalogTransaction transaction, VisibilityBound visibility_bound, CatalogEntry &object);
-	void VerifyCommitAlter(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &previous,
-	                       CatalogEntry &altered);
 	void DropSubDependencies(CatalogTransaction transaction, CatalogEntry &table,
 	                         const subdependency_set_t &subdependencies);
 	void OrderDrop(CatalogTransaction transaction, CatalogEntry &entry,
@@ -159,7 +164,6 @@ private:
 	               catalog_entry_vector_t &order);
 	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
 	void AlterObject(CatalogTransaction transaction, CatalogEntry &old_obj, CatalogEntry &new_obj, AlterInfo &info);
-	void RenameSchema(CatalogTransaction transaction, CatalogEntry &old_schema, CatalogEntry &new_schema);
 
 private:
 	void RemoveDependency(CatalogTransaction transaction, const DependencyInfo &info);
@@ -175,6 +179,10 @@ private:
 	using dependency_callback_t = const std::function<void(DependencyEntry &)>;
 	void ScanDependents(CatalogTransaction transaction, const CatalogEntryInfo &info, dependency_callback_t &callback);
 	void ScanSubjects(CatalogTransaction transaction, const CatalogEntryInfo &info, dependency_callback_t &callback);
+	void ScanAllDependents(CatalogTransaction transaction, const CatalogEntryInfo &info,
+	                       dependency_callback_t &callback);
+	void RemoveDependencies(CatalogTransaction transaction, const CatalogEntry &object,
+	                        const LogicalDependencyList &dependencies);
 	void ScanSetInternal(CatalogTransaction transaction, const CatalogEntryInfo &info, bool subjects,
 	                     dependency_callback_t &callback);
 	void PrintSubjects(CatalogTransaction transaction, const CatalogEntryInfo &info);

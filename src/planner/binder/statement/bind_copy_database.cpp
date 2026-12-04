@@ -26,12 +26,36 @@ namespace duckdb {
 unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_database,
                                                            const Identifier &target_database_name) {
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
+	auto dependency_manager = from_database.GetDependencyManager();
+	auto transaction = from_database.GetCatalogTransaction(context);
+	auto catalog_entries = PhysicalExport::GetNaiveExportOrder(context, from_database);
+	PhysicalExport::OrderEntries(from_database, transaction, catalog_entries);
+	unordered_map<idx_t, QualifiedName> user_types;
+	for (auto &entry : catalog_entries) {
+		if (entry.get().type == CatalogType::TYPE_ENTRY && !entry.get().internal) {
+			user_types.emplace(entry.get().oid,
+			                   QualifiedName::FromCatalogSchema(target_database_name, entry.get().ParentSchemaPath(),
+			                                                    entry.get().name));
+		}
+	}
 	for (auto &entry : catalog_entries) {
 		if (entry.get().type == CatalogType::JOB_ENTRY || entry.get().type == CatalogType::INDEX_ENTRY) {
 			continue;
 		}
 		auto create_info = entry.get().GetInfo();
 		create_info->permissions = entry.get().permissions;
+		if (create_info->type == CatalogType::TABLE_ENTRY) {
+			auto &columns = create_info->Cast<CreateTableInfo>().columns;
+			for (idx_t i = 0; i < columns.LogicalColumnCount(); i++) {
+				auto &column = columns.GetColumnMutable(LogicalIndex(i));
+				auto type = column.Type();
+				if (PhysicalExport::QualifyUserTypes(type, user_types)) {
+					column.SetType(type);
+				}
+			}
+			RerootTableExpressions(context, create_info->Cast<CreateTableInfo>(), from_database.GetName(),
+			                       target_database_name);
+		}
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT
@@ -43,7 +67,13 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 				continue;
 			}
 			auto altered_dep = dep;
-			altered_dep.catalog = target_database_name;
+			if (dep.catalog == from_database.GetName()) {
+				if (dependency_manager) {
+					altered_dep = dependency_manager->WithCurrentNames(transaction, dep);
+				}
+				altered_dep.catalog = target_database_name;
+				altered_dep.oid = 0;
+			}
 			altered_dependencies.AddDependency(altered_dep);
 		}
 		create_info->dependencies = altered_dependencies;
@@ -116,6 +146,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 }
 
 BoundStatement Binder::Bind(CopyDatabaseStatement &stmt) {
+	Check<StatementRule::CopyDatabase>(CheckAs()).Require();
 	BoundStatement result;
 
 	unique_ptr<LogicalOperator> plan;

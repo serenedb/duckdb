@@ -109,14 +109,12 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformDropSubscriptionStateme
 	auto &list_pr = parse_result.Cast<ListParseResult>();
 	auto info = make_uniq<DropInfo>();
 	info->type = CatalogType::SUBSCRIPTION_ENTRY;
-	info->SetName(Identifier(transformer.Transform<string>(list_pr.GetChild(3))));
 	if (list_pr.Child<OptionalParseResult>(2).HasResult()) {
 		info->if_not_found = OnEntryNotFound::RETURN_NULL;
 	}
 	transformer.TransformOptional<bool>(list_pr, 4, info->cascade);
-	auto result = make_uniq<DropStatement>();
-	result->info = std::move(info);
-	return std::move(result);
+	return MakeDropStatement(std::move(info),
+	                         {QualifiedName(Identifier(transformer.Transform<string>(list_pr.GetChild(3))))});
 }
 
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterSubscriptionStatement(PEGTransformer &transformer,
@@ -133,8 +131,9 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterSubscriptionStatem
 	}
 	auto &action_list = action.Cast<ListParseResult>();
 	if (action_list.Name() == "SubscriptionOwnerAction") {
-		auto info = make_uniq<AlterPermissionsInfo>(CatalogType::SUBSCRIPTION_ENTRY, QualifiedName(name));
-		info->new_owner = TransformOwnerRoleSpec(transformer, action_list.GetChild(2)).GetIdentifierName();
+		auto info = make_uniq<AlterPermissionsInfo>(CatalogType::SUBSCRIPTION_ENTRY, QualifiedName());
+		info->objects.push_back(ObjectReference {QualifiedName(name)});
+		info->new_owner = TransformOwnerRoleSpec(transformer, action_list.GetChild(2));
 		result->info = std::move(info);
 		return std::move(result);
 	}
@@ -156,21 +155,15 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterSubscriptionStatem
 	} else if (action_list.Name() == "SubscriptionSkipAction") {
 		info = make_uniq<AlterSubscriptionInfo>(AlterSubscriptionType::SKIP, name);
 		SubscriptionOptionInto(transformer, PEGTransformerFactory::ExtractResultFromParens(action_list.GetChild(1)),
-		                       *result->info);
-		return std::move(result);
+		                       info->options);
+	} else if (action_list.Name() == "SubscriptionRenameAction") {
+		info = make_uniq<AlterSubscriptionInfo>(AlterSubscriptionType::RENAME, name);
+		info->new_name = Identifier(transformer.Transform<string>(action_list.GetChild(2)));
+	} else {
+		info = make_uniq<AlterSubscriptionInfo>(AlterSubscriptionType::SET_OPTIONS, name);
+		SubscriptionOptionListInto(transformer, action_list.GetChild(1), info->options);
 	}
-	if (action_list.Name() == "SubscriptionRenameAction") {
-		return AlterSubscriptionPragma(name, "rename", transformer.Transform<string>(action_list.GetChild(2)));
-	}
-	if (action_list.Name() == "SubscriptionOwnerAction") {
-		auto &role = SubscriptionUnwrap(action_list.GetChild(2));
-		auto owner = role.type == ParseResultType::KEYWORD
-		                 ? StringUtil::Upper(string(role.Cast<KeywordParseResult>().keyword))
-		                 : transformer.Transform<string>(role);
-		return AlterSubscriptionPragma(name, "owner", owner);
-	}
-	auto result = AlterSubscriptionPragma(name, "set", string());
-	SubscriptionOptionListInto(transformer, action_list.GetChild(1), *result->info);
+	result->info = std::move(info);
 	return std::move(result);
 }
 

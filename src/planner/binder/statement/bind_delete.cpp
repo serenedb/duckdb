@@ -23,11 +23,8 @@ BoundStatement Binder::Bind(DeleteStatement &stmt) {
 vector<QualifiedName> Binder::TruncateIdentitySequences(ClientContext &context, TableCatalogEntry &table) {
 	vector<QualifiedName> result;
 	auto &catalog = table.ParentCatalog();
-	auto dependencies = catalog.GetDependencyManager();
-	if (!dependencies) {
-		return result;
-	}
-	for (auto &owned : dependencies->OwnedEntries(catalog.GetCatalogTransaction(context), table)) {
+	auto transaction = catalog.GetCatalogTransaction(context);
+	for (auto &owned : catalog.OwnedEntries(transaction, table)) {
 		auto &entry = owned.get();
 		result.push_back(
 		    QualifiedName::FromCatalogSchema(catalog.GetName(), entry.ParentSchemaPath(transaction), entry.name));
@@ -39,7 +36,7 @@ vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry
 	vector<idx_t> group {table.oid};
 	for (auto &target : node.truncate_group) {
 		auto name = BindTableName(entry_retriever, target->Cast<BaseTableRef>().GetQualifiedName());
-		group.push_back(entry_retriever.GetEntry<TableCatalogEntry>(name).oid);
+		group.push_back(entry_retriever.GetEntry<TableCatalogEntry>(AclMode::NoRights, name).oid);
 	}
 	for (auto &entry : table.ReferencingTables(context)) {
 		auto &referencing = entry.get();
@@ -47,10 +44,17 @@ vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry
 			continue;
 		}
 		auto extra_info = Exception::InitializeExtraInfo("UNSUPPORTED", optional_idx());
-		extra_info["detail"] = StringUtil::Format("Table \"%s\" references \"%s\".",
-		                                          referencing.name.GetIdentifierName(), table.name.GetIdentifierName());
-		extra_info["hint"] = StringUtil::Format("Truncate table \"%s\" at the same time, or use TRUNCATE ... CASCADE.",
-		                                        referencing.name.GetIdentifierName());
+		if (entry_retriever.Shows(referencing)) {
+			extra_info["detail"] =
+			    StringUtil::Format("Table \"%s\" references \"%s\".", referencing.name.GetIdentifierName(),
+			                       table.name.GetIdentifierName());
+			extra_info["hint"] =
+			    StringUtil::Format("Truncate table \"%s\" at the same time, or use TRUNCATE ... CASCADE.",
+			                       referencing.name.GetIdentifierName());
+		} else {
+			extra_info["detail"] =
+			    StringUtil::Format("Another table references \"%s\".", table.name.GetIdentifierName());
+		}
 		throw CatalogException(extra_info, "cannot truncate a table referenced in a foreign key constraint");
 	}
 	return group;
@@ -58,7 +62,8 @@ vector<idx_t> Binder::BindTruncateGroup(DeleteQueryNode &node, TableCatalogEntry
 
 BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 	// visit the table reference
-	auto bound_table = Bind(*node.table);
+	auto bound_table =
+	    BindTarget(*node.table, TableRefUse::DML_TARGET, node.is_truncate ? AclMode::Truncate : AclMode::Delete);
 	auto root = std::move(bound_table.plan);
 	if (root->type != LogicalOperatorType::LOGICAL_GET) {
 		throw BinderException("Can only delete from base table");
@@ -72,6 +77,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 		get.function.verify_dml_target(context, get.bind_data.get());
 	}
 	auto &table = *table_ptr;
+	const auto target = NewRelationChecks();
 
 	if (auto expanded = TryExpandTriggers(node, table, TriggerEventType::DELETE_EVENT)) {
 		return std::move(*expanded);
@@ -168,7 +174,7 @@ BoundStatement Binder::BindNode(DeleteQueryNode &node) {
 		unique_ptr<LogicalOperator> del_as_logicaloperator = std::move(del);
 		// Include virtual columns (like rowid) so they can be referenced in RETURNING
 		auto virtual_columns = table.GetVirtualColumns();
-		return BindReturning(std::move(node.returning_list), table, node.table->alias, update_table_index,
+		return BindReturning(node, std::move(node.returning_list), table, target, node.table->alias, update_table_index,
 		                     std::move(del_as_logicaloperator), std::move(virtual_columns), &returned_virtual_columns);
 	}
 	BoundStatement result;

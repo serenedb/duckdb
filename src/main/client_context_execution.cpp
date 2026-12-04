@@ -46,7 +46,10 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, const SQLStateme
 	LogQueryInternal(lock, query);
 	active_query->query = query;
 
-	query_progress.Initialize();
+	{
+		lock_guard<mutex> guard(query_progress_lock);
+		query_progress.Initialize();
+	}
 	// Set query deadline if max_execution_time is configured
 	auto max_execution_time = Settings::Get<MaxExecutionTimeSetting>(*this);
 	if (max_execution_time > 0) {
@@ -54,10 +57,12 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, const SQLStateme
 	} else {
 		query_deadline.SetInvalid();
 	}
+	security.Refresh(*this);
 	// Notify any registered state of query begin
 	for (auto &state : registered_state->States()) {
 		state->QueryBegin(*this);
 	}
+	OnQueryBegin();
 
 	// Flush the old logger.
 	logger->Flush();
@@ -67,7 +72,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, const SQLStateme
 	logging_context.connection_id = connection_id;
 	logging_context.transaction_id = transaction.ActiveTransaction().global_transaction_id;
 	logging_context.query_id = transaction.GetActiveQuery();
-	logger = db->GetLogManager().CreateLogger(logging_context, true);
+	logger = db->GetLogManager().CreateLogger(logging_context, log_config);
 	DUCKDB_LOG(*this, QueryLogType, query);
 }
 
@@ -92,7 +97,10 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	D_ASSERT(active_query.get());
 	active_query.reset();
 	query_deadline.SetInvalid();
-	query_progress.Initialize();
+	{
+		lock_guard<mutex> guard(query_progress_lock);
+		query_progress.Initialize();
+	}
 	try {
 		if (transaction.HasActiveTransaction()) {
 			transaction.ResetActiveQuery();
@@ -134,7 +142,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	logger->Flush();
 	LoggingContext context(LogContextScope::CONNECTION);
 	context.connection_id = connection_id;
-	logger = db->GetLogManager().CreateLogger(context, true);
+	logger = db->GetLogManager().CreateLogger(context, log_config);
 
 	// Notify any registered state of query end
 	for (auto const &s : registered_state->States()) {
@@ -144,6 +152,7 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 			s->QueryEnd(*this, previous_error);
 		}
 	}
+	OnQueryEnd();
 	return error;
 }
 
@@ -189,6 +198,13 @@ const string &ClientContext::GetCurrentQuery() {
 	return active_query->query;
 }
 
+optional_ptr<const StatementProperties> ClientContext::ActiveStatementProperties() const {
+	if (!active_query || !active_query->prepared) {
+		return planned_properties;
+	}
+	return &active_query->prepared->properties;
+}
+
 void BindPreparedStatementParameters(ClientContext &context, PreparedStatementData &statement,
                                      const QueryParameters &parameters) {
 	identifier_map_t<BoundParameterData> owned_values;
@@ -221,8 +237,10 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 			    config.display_create_func ? config.display_create_func : ProgressBar::DefaultProgressBarDisplay;
 		}
 		active_query->progress_bar =
-		    make_uniq<ProgressBar>(executor, NumericCast<idx_t>(config.wait_time), display_create_func);
+		    make_uniq<ProgressBar>(executor, NumericCast<idx_t>(config.wait_time),
+		                           NumericCast<idx_t>(config.progress_update_interval_ms), display_create_func);
 		active_query->progress_bar->Start();
+		lock_guard<mutex> guard(query_progress_lock);
 		query_progress.Restart();
 	}
 
@@ -275,6 +293,7 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 		sink.SetResultBuffer(buffer);
 	}
 	executor.SetResultBuffer(buffer);
+	executor.SetCallerDrives(parameters.caller_drives);
 
 	executor.Initialize(std::move(collector));
 
@@ -284,7 +303,7 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	auto result = make_uniq<QueryResult>(shared_from_this(), statement_data, std::move(types),
 	                                     std::move(client_properties), std::move(buffer));
 	active_query->SetOpenResult(*result);
-	if (delegating) {
+	if (delegating && !parameters.caller_drives) {
 		// The collector builds its own result object: run the query and hand that object out. The
 		// handle is released first, so destroying it never takes the context lock held here
 		result->context.reset();
@@ -326,7 +345,8 @@ void ClientContext::WaitForTask(ClientContextLock &lock, BaseQueryResult &result
 	executor.WaitForTask();
 }
 
-QueryResultState ClientContext::ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result) {
+QueryResultState ClientContext::ExecuteTaskInternal(ClientContextLock &lock, BaseQueryResult &result,
+                                                    std::function<void()> on_reschedule_arg) {
 	D_ASSERT(active_query);
 	D_ASSERT(active_query->IsOpenResult(result));
 	try {
@@ -336,7 +356,7 @@ QueryResultState ClientContext::ExecuteTaskInternal(ClientContextLock &lock, Bas
 		if (IsInterrupted() && !active_query->executor->HasError()) {
 			throw InterruptException();
 		}
-		auto state = active_query->executor->ExecuteTask();
+		auto state = active_query->executor->ExecuteTask(std::move(on_reschedule_arg));
 		UpdateProgressInternal(state);
 		return state;
 	} catch (std::exception &ex) {
@@ -365,8 +385,11 @@ void ClientContext::UpdateProgressInternal(QueryResultState state) {
 		return;
 	}
 	// todo: this is not correct for streaming results
-	active_query->progress_bar->Update(IsObservable(state));
-	query_progress = active_query->progress_bar->GetDetailedQueryProgress();
+	if (active_query->progress_bar->Update(IsObservable(state))) {
+		auto progress = active_query->progress_bar->GetDetailedQueryProgress();
+		lock_guard<mutex> guard(query_progress_lock);
+		query_progress = progress;
+	}
 }
 
 QueryResultState ClientContext::FailQueryInternal(ClientContextLock &lock, BaseQueryResult &result, ErrorData error) {

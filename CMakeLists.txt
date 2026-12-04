@@ -1193,7 +1193,6 @@ link_libraries(
   zstd::zstd
   ZLIB::ZLIB
   ada::ada
-  roaring::roaring
   absl::strings
   absl::crc32c
   absl::node_hash_set

@@ -8,20 +8,10 @@
 
 namespace duckdb {
 
-static Value GetStringStatsMin(const BaseStatistics &stats) {
-	return Value::BLOB_RAW(StringStats::Min(stats));
-}
-
-static Value GetStringStatsMax(const BaseStatistics &stats) {
-	auto max = string(StringStats::Max(stats));
-	if (StringStats::GetMaxType(stats) == StringStatsType::EXACT_STATS) {
-		return Value::BLOB_RAW(max);
-	}
+static bool TryGetStringStatsMax(const BaseStatistics &stats, string &max) {
+	max = string(StringStats::Max(stats));
 	// A truncated max stores a prefix. Use the next prefix as its upper bound.
-	if (StringUtil::FindNextPrefix(max)) {
-		return Value::BLOB_RAW(max);
-	}
-	return Value();
+	return StringStats::GetMaxType(stats) == StringStatsType::EXACT_STATS || StringUtil::FindNextPrefix(max);
 }
 
 template <class T>

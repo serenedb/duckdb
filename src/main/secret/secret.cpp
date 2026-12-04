@@ -197,10 +197,7 @@ SettingLookupResult KeyValueSecretReader::TryGetSecretKeyOrSetting(const Identif
 		return SettingLookupResult(SettingScope::SECRET);
 	}
 	if (context) {
-		auto res = context->TryGetCurrentSetting(setting_name, result);
-		if (res) {
-			return res;
-		}
+		return context->TryGetFileSetting(setting_name, result);
 	}
 	if (db) {
 		db->TryGetCurrentSetting(setting_name, result);
@@ -260,7 +257,7 @@ void CreateSecretFunctionSet::AddFunction(CreateSecretFunction &function, OnCrea
 	if (ProviderExists(function.provider)) {
 		if (on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
 			throw InternalException(
-			    "Attempted to override a Create Secret Function with OnCreateConflict::ERROR_ON_CONFLICT for: '%s'",
+			    "Attempted to override a Create Secret Function with OnCreateConflict::ERROR_ON_CONFLICT for: %s",
 			    function.provider);
 		} else if (on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 			functions[function.provider] = function;

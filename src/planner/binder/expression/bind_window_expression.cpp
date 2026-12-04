@@ -115,7 +115,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 	//	Check for macros pretending to be aggregates
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(), error_context);
-	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	auto entry = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::RETURN_NULL);
 	if (entry && entry->type == CatalogType::MACRO_ENTRY) {
 		auto macro_expr = window.Copy();
 		auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(window.GetArgumentsMutable()),
@@ -146,11 +146,14 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	if (!entry ||
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
 		//	Not an aggregate or window function: Look it up to generate error
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
-		                                                 error_context);
+		GetCatalogEntry(AclMode::NoRights,
+		                EntryLookupInfo(CatalogType::AGGREGATE_FUNCTION_ENTRY,
+		                                QualifiedName(window.GetQualifiedName().Catalog(),
+		                                              window.GetQualifiedName().Schema(), window.FunctionName()),
+		                                error_context),
+		                OnEntryNotFound::THROW_EXCEPTION);
+		throw CatalogException(error_context, "%s is not an %s", window.FunctionName().GetIdentifierName(),
+		                       AggregateFunctionCatalogEntry::Name);
 	}
 
 	// If we have range expressions, then only one order by clause is allowed.
@@ -301,20 +304,20 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		// TODO: Move this into the binder
 		auto &bound_function = *window_bound_function->WindowFunction();
 		if (window.Distinct() && !bound_function.CanDistinct()) {
-			throw BinderException(error_context, "DISTINCT is not implemented for the window function \"%s\"",
+			throw BinderException(error_context, "DISTINCT is not implemented for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.Filter() && !bound_function.CanFilter()) {
-			throw BinderException(error_context, "FILTER is not implemented for the window function \"%s\"",
+			throw BinderException(error_context, "FILTER is not implemented for the window function %s",
 			                      window.FunctionName());
 		}
 		if (!window.ArgOrders().empty() && !bound_function.CanOrderBy()) {
-			throw BinderException(error_context, "ORDER BY is not supported for the window function \"%s\"",
+			throw BinderException(error_context, "ORDER BY is not supported for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.WindowExclude() != WindowExcludeMode::NO_OTHER && !window.ArgOrders().empty() &&
 		    !bound_function.CanExclude()) {
-			throw BinderException(error_context, "EXCLUDE is not supported for the window function \"%s\"",
+			throw BinderException(error_context, "EXCLUDE is not supported for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.HasIgnoreNulls() && !bound_function.CanIgnoreNulls()) {
@@ -409,7 +412,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 		// Cast all three to match
 		optional_ptr<const Expression> original_order = bound_order.get();
-		bound_order = BoundCastExpression::AddCastToType(context, std::move(bound_order), order_type);
+		bound_order = BoundCastExpression::AddCastToType(binder, std::move(bound_order), order_type);
 		if (!WindowRangeCast::Capture(*bound_order, original_order, result->SQLRangeOrderCastsMutable())) {
 			result->SQLRangeStartBoundaryMutable().reset();
 			result->SQLRangeEndBoundaryMutable().reset();
