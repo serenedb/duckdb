@@ -1,6 +1,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -410,14 +411,8 @@ timestamp_t Timestamp::FromString(const string &str, bool use_offset) {
 }
 
 string Timestamp::ToString(timestamp_t timestamp) {
-	if (!timestamp.IsFinite()) {
-		return Date::ToInfinity(timestamp);
-	}
-
-	date_t date;
-	dtime_t time;
-	Timestamp::Convert(timestamp, date, time);
-	return Date::ToString(date) + " " + Time::ToString(time);
+	char buffer[TimestampToStringCast::MAX_LENGTH];
+	return string(buffer, TimestampToStringCast::Write(timestamp, buffer));
 }
 
 date_t Timestamp::GetDate(timestamp_t timestamp) {
