@@ -13,7 +13,6 @@
 
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/shared_ptr.hpp"
-#include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/shared_object_cache.hpp"
 
 #include <cstddef>
@@ -51,12 +50,11 @@ public:
 struct TransformBuffer {
 	TransformBuffer() : TransformBuffer(Allocator::DefaultAllocator()) {
 	}
-	explicit TransformBuffer(Allocator &allocator) : arena(allocator), text(arena), scratch(arena) {
+	explicit TransformBuffer(Allocator &allocator) : text(allocator), scratch(allocator) {
 	}
 	TransformBuffer(const TransformBuffer &) = delete;
 	TransformBuffer &operator=(const TransformBuffer &) = delete;
 
-	ArenaAllocator arena;
 	CodePoints text;
 	CodePoints scratch;
 };

@@ -68,8 +68,9 @@ private:
 
 } // namespace
 
-BreakIterator::BreakIterator(BreakKind kind, const Locale &locale, BreakUnits units)
-    : rules(kind == BreakKind::WORD ? &break_rules_word : &break_rules_sentence), units(units) {
+BreakIterator::BreakIterator(BreakKind kind, const Locale &locale, BreakUnits units, Allocator &allocator)
+    : rules(kind == BreakKind::WORD ? &break_rules_word : &break_rules_sentence), units(units),
+      dictionary_breaks(allocator), engine_text(allocator), engine_breaks(allocator), engines(allocator) {
 	std::string name(locale.GetBaseName());
 	do {
 		for (uint32_t i = 0; i < break_rule_locale_count; i++) {

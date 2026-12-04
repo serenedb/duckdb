@@ -14,17 +14,18 @@
 #include <string_view>
 #include <vector>
 
-#include "duckdb/common/arena_containers/arena_vector.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/stl_allocator.hpp"
 
 namespace duckdb {
 namespace text {
 
-using CodePoints = unsafe_arena_vector<uint32_t>;
+using CodePoints = allocator_vector<uint32_t>;
 
-inline void ReserveCodePoints(CodePoints &code_points, size_t size) {
+template <class VECTOR>
+inline void ReserveCodePoints(VECTOR &code_points, size_t size) {
 	if (size > code_points.capacity()) {
-		code_points.reserve(MaxValue(size, 2 * code_points.capacity()));
+		code_points.reserve(MaxValue<size_t>(size, 2 * code_points.capacity()));
 	}
 }
 
