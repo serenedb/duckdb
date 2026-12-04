@@ -21,15 +21,21 @@ namespace duckdb {
 class ClientContext;
 
 struct BufferPoolPayload {
-	explicit BufferPoolPayload(unique_ptr<TempBufferPoolReservation> &&res) : reservation(std::move(res)) {
+	explicit BufferPoolPayload(unique_ptr<TempBufferPoolReservation> &&res)
+	    : reservation(std::move(res)), weight(reservation->size) {
+	}
+	explicit BufferPoolPayload(idx_t weight_p) : weight(weight_p) {
 	}
 	~BufferPoolPayload() {
-		reservation->Resize(0);
+		if (reservation) {
+			reservation->Resize(0);
+		}
 	}
 	idx_t GetWeight() const {
-		return reservation->size;
+		return weight;
 	}
 	unique_ptr<BufferPoolReservation> reservation;
+	idx_t weight;
 };
 
 // Forward declaration.
@@ -46,6 +52,12 @@ public:
 	//! Get the rough cache memory usage in bytes for this entry.
 	//! Used for eviction decisions. Return invalid index to prevent eviction.
 	virtual optional_idx GetEstimatedCacheMemory() const = 0;
+
+	//! True when the allocators that obtained the entry's memory count it in the buffer pool: the caches reserve
+	//! nothing for it, and GetEstimatedCacheMemory() is only its eviction weight.
+	virtual bool IsMemoryCounted() const {
+		return false;
+	}
 };
 
 struct CleanupBufferPool {
@@ -123,9 +135,7 @@ public:
 			return value;
 		}
 
-		auto reservation =
-		    make_uniq<TempBufferPoolReservation>(MemoryTag::OBJECT_CACHE, buffer_pool, estimated_memory.GetIndex());
-		lru_cache.Put(string(key), value, std::move(reservation));
+		PutEvictable(string(key), value, estimated_memory.GetIndex());
 		return value;
 	}
 
@@ -142,9 +152,7 @@ public:
 			return;
 		}
 
-		auto reservation =
-		    make_uniq<TempBufferPoolReservation>(MemoryTag::OBJECT_CACHE, buffer_pool, estimated_memory.GetIndex());
-		lru_cache.Put(std::move(key), std::move(value), std::move(reservation));
+		PutEvictable(std::move(key), std::move(value), estimated_memory.GetIndex());
 	}
 
 	void Delete(std::string_view key) {
@@ -233,6 +241,15 @@ private:
 	template <class T>
 	static string MakeCacheKey(std::string_view key) {
 		return StringUtil::Format("%s-%s", T::ObjectType(), key);
+	}
+
+	void PutEvictable(string key, shared_ptr<ObjectCacheEntry> value, idx_t weight) {
+		if (value->IsMemoryCounted()) {
+			lru_cache.Put(std::move(key), std::move(value), weight);
+			return;
+		}
+		auto reservation = make_uniq<TempBufferPoolReservation>(MemoryTag::OBJECT_CACHE, buffer_pool, weight);
+		lru_cache.Put(std::move(key), std::move(value), std::move(reservation));
 	}
 
 private:

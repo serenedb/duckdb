@@ -25,9 +25,10 @@ class BufferPool;
 //! Unlike ObjectCache it owns nothing: it keeps only weak references, so an entry lives exactly as long as some
 //! holder references it, every concurrent holder of a key gets the same object, and entries are never evicted or
 //! replaced. Each entry's GetEstimatedCacheMemory() is reserved in the buffer pool (counted toward memory_limit,
-//! shown in duckdb_memory()) for as long as the entry lives — an invalid estimate means unaccounted here — and the
-//! last holder releases it. Builds are single-flight: exactly one concurrent builder per key, other callers wait
-//! for its result; a throwing build hands the key over to the next waiter.
+//! shown in duckdb_memory()) for as long as the entry lives — an invalid estimate or an entry whose memory is counted
+//! by its allocators (IsMemoryCounted) reserves nothing — and the last holder releases it. Builds are single-flight:
+//! exactly one concurrent builder per key, other callers wait for its result; a throwing build hands the key over to
+//! the next waiter.
 class SharedObjectCache {
 public:
 	explicit SharedObjectCache(shared_ptr<BufferPool> buffer_pool);

@@ -62,6 +62,24 @@ struct EvictableTestObject : public ObjectCacheEntry {
 	}
 };
 
+struct CountedTestObject : public ObjectCacheEntry {
+	CountedTestObject(Allocator &allocator, idx_t size) : data(allocator.Allocate(size)) {
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	static string ObjectType() {
+		return "CountedTestObject";
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx(data.GetSize());
+	}
+	bool IsMemoryCounted() const override {
+		return true;
+	}
+	AllocatedData data;
+};
+
 } // namespace
 
 TEST_CASE("Test ObjectCache", "[api][object_cache]") {
@@ -105,6 +123,61 @@ TEST_CASE("Test ObjectCache memory accounting", "[api][object_cache]") {
 	cache.Delete("evictable1");
 	const idx_t after_delete_memory = buffer_pool.GetUsedMemory();
 	REQUIRE(after_delete_memory == initial_memory);
+}
+
+TEST_CASE("Test ObjectCache entries counted by their allocator", "[api][object_cache]") {
+	DuckDB db;
+	Connection con(db);
+	auto &context = *con.context;
+	auto &cache = ObjectCache::GetObjectCache(context);
+	auto &buffer_pool = DatabaseInstance::GetDatabase(context).GetBufferPool();
+	auto &allocator = BufferAllocator::Get(context);
+	const idx_t initial_memory = buffer_pool.GetUsedMemory();
+
+	constexpr idx_t obj_size = 1024 * 1024;
+	cache.Put("counted0", make_shared_ptr<CountedTestObject>(allocator, obj_size));
+	cache.Put("counted1", make_shared_ptr<CountedTestObject>(allocator, obj_size));
+	REQUIRE(buffer_pool.GetUsedMemory() == initial_memory + 2 * obj_size);
+	REQUIRE(cache.GetCurrentMemory() == 2 * obj_size);
+
+	auto held = cache.Get<CountedTestObject>("counted0");
+	REQUIRE(cache.EvictToReduceMemory(2 * obj_size) == 2 * obj_size);
+	REQUIRE(cache.IsEmpty());
+	REQUIRE(buffer_pool.GetUsedMemory() == initial_memory + obj_size);
+	held.reset();
+	REQUIRE(buffer_pool.GetUsedMemory() == initial_memory);
+
+	cache.Put("counted2", make_shared_ptr<CountedTestObject>(allocator, obj_size));
+	REQUIRE(buffer_pool.GetUsedMemory() == initial_memory + obj_size);
+	cache.Delete("counted2");
+	REQUIRE(buffer_pool.GetUsedMemory() == initial_memory);
+}
+
+TEST_CASE("Test the buffer pool evicts ObjectCache entries counted by their allocator", "[api][object_cache]") {
+	DuckDB db;
+	Connection con(db);
+	auto &context = *con.context;
+	auto &cache = ObjectCache::GetObjectCache(context);
+	auto &buffer_pool = DatabaseInstance::GetDatabase(context).GetBufferPool();
+	auto &allocator = BufferAllocator::Get(context);
+	const idx_t initial_memory = buffer_pool.GetUsedMemory();
+
+	constexpr idx_t obj_size = 1024 * 1024;
+	constexpr idx_t num_objects = 4;
+	const idx_t memory_limit = initial_memory + num_objects * obj_size;
+	buffer_pool.SetLimit(memory_limit);
+	for (idx_t idx = 0; idx < num_objects; ++idx) {
+		cache.Put(StringUtil::Format("counted%llu", idx), make_shared_ptr<CountedTestObject>(allocator, obj_size));
+	}
+	REQUIRE(cache.GetEntryCount() == num_objects);
+	REQUIRE(buffer_pool.GetUsedMemory() == memory_limit);
+
+	auto data = allocator.Allocate(2 * obj_size);
+	REQUIRE(cache.GetEntryCount() == num_objects - 2);
+	REQUIRE(cache.GetObject("counted0") == nullptr);
+	REQUIRE(cache.GetObject("counted1") == nullptr);
+	REQUIRE(cache.GetObject("counted2") != nullptr);
+	REQUIRE(buffer_pool.GetUsedMemory() == memory_limit);
 }
 
 TEST_CASE("Test ObjectCache Manual Eviction", "[api][object_cache]") {
