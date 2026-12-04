@@ -51,11 +51,7 @@ timestamp_t ParquetTimestampMicrosToTimestamp(const int64_t &raw_ts) {
 }
 
 timestamp_t ParquetTimestampMsToTimestamp(const int64_t &raw_ts) {
-	timestamp_t result;
-	if (!Timestamp::TryFromEpochUnits(raw_ts, Interval::MICROS_PER_MSEC, result.value)) {
-		throw ConversionException("Could not convert Timestamp(MS) to Timestamp(US)");
-	}
-	return result;
+	return Timestamp::FromEpochMsPossiblyInfinite(raw_ts);
 }
 
 timestamp_ns_t ParquetTimestampNsToTimestampNs(const int64_t &raw_ns) {
