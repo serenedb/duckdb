@@ -11,7 +11,7 @@ CopyDatabaseStatement::CopyDatabaseStatement(Identifier from_database_p, Identif
 
 CopyDatabaseStatement::CopyDatabaseStatement(const CopyDatabaseStatement &other)
     : SQLStatement(other), from_database(other.from_database), to_database(other.to_database),
-      copy_type(other.copy_type) {
+      copy_type(other.copy_type), expanded(other.expanded) {
 }
 
 unique_ptr<SQLStatement> CopyDatabaseStatement::Copy() const {

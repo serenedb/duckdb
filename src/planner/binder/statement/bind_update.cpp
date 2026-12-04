@@ -23,6 +23,7 @@
 #include <absl/algorithm/container.h>
 
 #include <algorithm>
+#include <ranges>
 
 namespace duckdb {
 
@@ -145,8 +146,18 @@ unique_ptr<LogicalProjection> Binder::StageProjection(unique_ptr<LogicalProjecti
 	}
 }
 
+void Binder::AddAssignedDefaults(const TableCatalogEntry &table, const UpdateSetInfo &set_info,
+                                 logical_index_set_t &defaults) {
+	for (idx_t i = 0; i < set_info.columns.size(); i++) {
+		if (set_info.expressions[i]->GetExpressionType() == ExpressionType::VALUE_DEFAULT &&
+		    table.ColumnExists(set_info.columns[i])) {
+			defaults.insert(table.GetColumn(set_info.columns[i]).Logical());
+		}
+	}
+}
+
 void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &root, UpdateSetInfo &set_info,
-                           TableCatalogEntry &table, vector<PhysicalIndex> &columns,
+                           TableCatalogEntry &table, const RelationChecks &target, vector<PhysicalIndex> &columns,
                            const vector<unique_ptr<Expression>> &bound_defaults,
                            vector<unique_ptr<Expression>> &update_expressions,
                            vector<unique_ptr<Expression>> &projection_expressions, bool prioritize_table_when_binding) {
@@ -161,6 +172,7 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 		expr_binder_ptr = binder_with_search_path.get();
 	}
 
+	const auto assigned = columns.size();
 	for (idx_t i = 0; i < set_info.columns.size(); i++) {
 		auto &colname = set_info.columns[i];
 		auto &expr = set_info.expressions[i];
@@ -203,19 +215,25 @@ void Binder::BindUpdateSet(TableIndex proj_index, unique_ptr<LogicalOperator> &r
 			    context, bound_type, column.Type(), source_binding, *bound_defaults[column.StorageOid()]));
 		}
 	}
+	auto &all_columns = table.GetColumns();
+	RequireColumns(
+	    table, target, AclMode::Update,
+	    std::views::transform(std::span<const PhysicalIndex>(columns).subspan(assigned),
+	                          [&](PhysicalIndex column) { return all_columns.GetColumn(column).Logical(); }));
 }
 
 // This creates a LogicalProjection and moves 'root' into it as a child
 // unless there are no expressions to project, in which case it just returns 'root'
 unique_ptr<LogicalOperator> Binder::BindUpdateSet(LogicalOperator &op, unique_ptr<LogicalOperator> root,
                                                   UpdateSetInfo &set_info, TableCatalogEntry &table,
+                                                  const RelationChecks &target,
                                                   const vector<unique_ptr<Expression>> &bound_defaults,
                                                   vector<PhysicalIndex> &columns, bool prioritize_table_when_binding) {
 	auto proj_index = GenerateTableIndex();
 
 	vector<unique_ptr<Expression>> projection_expressions;
-	BindUpdateSet(proj_index, root, set_info, table, columns, bound_defaults, op.expressions, projection_expressions,
-	              prioritize_table_when_binding);
+	BindUpdateSet(proj_index, root, set_info, table, target, columns, bound_defaults, op.expressions,
+	              projection_expressions, prioritize_table_when_binding);
 	if (op.type != LogicalOperatorType::LOGICAL_UPDATE && projection_expressions.empty()) {
 		return root;
 	}
@@ -260,7 +278,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	unique_ptr<LogicalOperator> root;
 
 	// visit the table reference
-	auto bound_table = Bind(*node.table);
+	auto bound_table = BindTarget(*node.table, TableRefUse::DML_TARGET);
 	if (bound_table.plan->type != LogicalOperatorType::LOGICAL_GET) {
 		throw BinderException("Can only update base table");
 	}
@@ -286,7 +304,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 			return std::move(*expanded);
 		}
 	}
-
+	const auto target = NewRelationChecks();
 	optional_ptr<LogicalGet> get;
 	if (node.from_table) {
 		auto from_binder = Binder::CreateBinder(context, this);
@@ -307,7 +325,8 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 
 	// Trigger expansion flags its generated base UPDATE for OLD capture via scoped binder state (keyed by node
 	// identity), so the parsed AST carries no trigger-internal state.
-	bool capture_old_rows = global_binder_state->trigger_old_capture.count(node) > 0;
+	auto trigger_base = global_binder_state->trigger_bases.find(node);
+	bool capture_old_rows = trigger_base != global_binder_state->trigger_bases.end() && !trigger_base->second.empty();
 
 	// set return_chunk boolean early because it needs uses update_is_del_and_insert logic
 	if (!node.returning_list.empty() || capture_old_rows) {
@@ -315,7 +334,10 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	}
 	update->capture_old_rows = capture_old_rows;
 	// bind the default values
-	BindDefaultValues(table.GetColumns(), update->bound_defaults, table.ParentSchema(context));
+	logical_index_set_t assigned_defaults;
+	AddAssignedDefaults(table, *node.set_info, assigned_defaults);
+	BindDefaultValues(table, update->bound_defaults,
+	                  [&](const ColumnDefinition &column) { return assigned_defaults.count(column.Logical()) != 0; });
 	update->bound_constraints = BindConstraints(table);
 
 	// project any additional columns required for the condition/expressions
@@ -332,12 +354,13 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	D_ASSERT(node.set_info);
 	D_ASSERT(node.set_info->columns.size() == node.set_info->expressions.size());
 
-	auto proj_tmp = BindUpdateSet(*update, std::move(root), *node.set_info, table, update->bound_defaults,
+	auto proj_tmp = BindUpdateSet(*update, std::move(root), *node.set_info, table, target, update->bound_defaults,
 	                              update->columns, node.prioritize_table_when_binding);
 	D_ASSERT(proj_tmp->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto proj = unique_ptr_cast<LogicalOperator, LogicalProjection>(std::move(proj_tmp));
 	AssignStoredGeneratedColumns(proj->table_index, table, *get, update->columns, update->expressions,
 	                             proj->expressions);
+	RequireIndexCalls(table, target, update->columns);
 
 	// bind any extra columns necessary for CHECK constraints or indexes;
 	// storage-derived decisions (index updates force delete+insert) come
@@ -366,14 +389,14 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 		bool capture_old = update->capture_old_rows;
 		unique_ptr<LogicalOperator> update_as_logicaloperator = std::move(update);
 
-		auto returning_result = BindReturning(std::move(node.returning_list), table, node.table->alias,
+		auto returning_result = BindReturning(node, std::move(node.returning_list), table, target, node.table->alias,
 		                                      update_table_index, std::move(update_as_logicaloperator));
 		if (capture_old) {
 			// Expose the captured OLD physical columns as extra output columns of the base CTE, under the reserved
 			// names computed once by trigger expansion (threaded via binder state), so the trigger's OLD transition
 			// alias can rename them. Public RETURNING (bound above) references only the NEW image, so its semantics
 			// are unchanged.
-			auto &old_capture_names = global_binder_state->trigger_old_capture_cte_names.at(node);
+			auto &old_capture_names = global_binder_state->trigger_bases.at(node);
 			auto &proj = returning_result.plan->Cast<LogicalProjection>();
 			auto new_column_count = table.GetTypes().size();
 			idx_t physical_index = 0;

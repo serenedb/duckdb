@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
@@ -90,10 +91,11 @@ unique_ptr<GlobalTableFunctionState> DuckDBConstraintsInit(ClientContext &contex
 
 	// scan all the schemas for tables and collect them
 	auto &bind_data = input.bind_data->Cast<SystemCatalogScannerData>();
-	for (auto &schema : Catalog::GetAllSchemas(context, bind_data.include_hidden)) {
+	CatalogEntryRetriever retriever(NoCheck, context);
+	for (auto &schema : Catalog::GetAllSchemas(retriever, bind_data.include_hidden)) {
 		vector<reference<CatalogEntry>> entries;
 
-		Catalog::ScanListedEntries(context, schema, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+		Catalog::ScanListedEntries(retriever, schema, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
 			if (entry.type == CatalogType::TABLE_ENTRY) {
 				entries.push_back(entry);
 			}
@@ -364,9 +366,10 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 }
 
 void DuckDBConstraintsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction constraints("duckdb_constraints", {}, DuckDBConstraintsFunction, DuckDBConstraintsBind,
+	TableFunction constraints(set.SystemObjectName("constraints"), {}, DuckDBConstraintsFunction, DuckDBConstraintsBind,
 	                          DuckDBConstraintsInit);
 	constraints.GetSignature().AddKeywordOnly("include_hidden", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	constraints.required_capability = RoleCapability::Superuser;
 	set.AddFunction(constraints);
 }
 

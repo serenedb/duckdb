@@ -41,7 +41,7 @@ public:
 		return name;
 	}
 
-	void WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type, const string &log_message,
+	void WriteLogEntry(timestamp_t timestamp, LogLevel level, std::string_view log_type, std::string_view log_message,
 	                   const RegisteredLoggingContext &context) override {
 		CV2LogSinkWriteInfo info(context.context);
 		CV2ErrorInfo err = {};

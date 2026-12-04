@@ -1,0 +1,52 @@
+# name: test/sql/optimizer/secure_view_filtered_estimate.test
+# group: [optimizer]
+
+statement ok
+CREATE TABLE large_dim AS SELECT i AS k FROM range(40000) t(i);
+
+statement ok
+CREATE TABLE small_dim AS SELECT i AS k FROM range(5000) t(i);
+
+statement ok
+CREATE TABLE events AS SELECT i AS id, i % 1000 AS k, i % 2 = 0 AS visible FROM range(100000) t(i);
+
+statement ok
+CREATE SECURE VIEW visible_events AS SELECT id, k FROM events WHERE visible;
+
+statement ok
+CREATE TABLE notes AS SELECT i AS id, i % 500 AS k, i % 1000 AS owner FROM range(100000) t(i);
+
+statement ok
+CREATE SECURE VIEW own_notes AS SELECT id, k FROM notes WHERE owner = 1;
+
+query II
+EXPLAIN (FORMAT compact) SELECT e.id, d.k FROM visible_events e JOIN large_dim d ON e.k = d.k WHERE e.id < 500
+----
+physical_plan	<REGEX>:.*HASH_JOIN .*SEQ_SCAN [^\n]*large_dim.*SECURE_VIEW .*
+
+query II
+SELECT count(*), sum(d.k) FROM visible_events e JOIN large_dim d ON e.k = d.k WHERE e.id < 500
+----
+250	62250
+
+query II
+EXPLAIN (FORMAT compact) SELECT n.id, d.k FROM own_notes n JOIN small_dim d ON n.k = d.k WHERE n.id > 10
+----
+physical_plan	<REGEX>:.*HASH_JOIN .*SEQ_SCAN [^\n]*small_dim.*SECURE_VIEW .*
+
+query II
+SELECT count(*), sum(d.k) FROM own_notes n JOIN small_dim d ON n.k = d.k WHERE n.id > 10
+----
+99	99
+
+query II nosort hidden_rows_plan
+EXPLAIN (FORMAT compact) SELECT e.id, d.k FROM visible_events e JOIN small_dim d ON e.k = d.k WHERE e.id > 5000000
+----
+
+statement ok
+CREATE OR REPLACE TABLE events AS
+SELECT CASE WHEN i % 2 = 0 THEN i ELSE i + 10000000 END AS id, i % 1000 AS k, i % 2 = 0 AS visible FROM range(100000) t(i);
+
+query II nosort hidden_rows_plan
+EXPLAIN (FORMAT compact) SELECT e.id, d.k FROM visible_events e JOIN small_dim d ON e.k = d.k WHERE e.id > 5000000
+----

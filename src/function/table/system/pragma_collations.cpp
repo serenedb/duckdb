@@ -48,8 +48,9 @@ static void PragmaCollateFunction(ClientContext &context, TableFunctionInput &da
 }
 
 void PragmaCollations::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(
-	    TableFunction("pragma_collations", {}, PragmaCollateFunction, PragmaCollateBind, PragmaCollateInit));
+	TableFunction fn("pragma_collations", {}, PragmaCollateFunction, PragmaCollateBind, PragmaCollateInit);
+	fn.required_capability = RoleCapability::Superuser;
+	set.AddFunction(fn);
 }
 
 } // namespace duckdb

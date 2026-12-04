@@ -2,6 +2,7 @@
 
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -28,7 +29,12 @@ struct ExtensionRepositoryUrlBindData : FunctionData {
 };
 
 unique_ptr<FunctionData> ExtensionRepositoryUrlBind(BindScalarFunctionInput &input) {
-	return make_uniq<ExtensionRepositoryUrlBindData>(input.GetClientContext());
+	auto &context = input.GetClientContext();
+	if (!DBConfig::GetConfig(context).options.manage_extensions) {
+		throw NotImplementedException("extension_repository_url is not supported by SereneDB: extensions are compiled "
+		                              "into the server binary and cannot be installed at runtime");
+	}
+	return make_uniq<ExtensionRepositoryUrlBindData>(context);
 }
 
 void ExtensionRepositoryUrlFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -62,6 +68,7 @@ ScalarFunction ExtensionRepositoryUrl::GetFunction() {
 	// a name that is not a host, a host that cannot be reached or a file that is not what it should be are all errors
 	// of the call, raised while it runs
 	function.SetFallible();
+	function.required_capability = RoleCapability::Superuser;
 	return function;
 }
 

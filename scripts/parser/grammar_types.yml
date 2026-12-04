@@ -59,6 +59,8 @@ SQLStatement:
   by_value: true
   rules:
     - Statement
+    - JobBody
+    - JobScript
     - AlterStatement
     - AnalyzeStatement
     - AttachStatement
@@ -69,12 +71,29 @@ SQLStatement:
     - ListenStatement
     - NotifyStatement
     - UnlistenStatement
+    - CreateRoleStatement
+    - DropRoleStatement
+    - ReassignOwnedStatement
+    - DropOwnedStatement
+    - AlterRoleStatement
+    - AlterGroupStatement
+    - AlterOwnerStatement
+    - AlterDefaultPrivilegesStatement
+    - GrantStatement
+    - RevokeStatement
+    - CreatePolicyStatement
+    - AlterPolicyStatement
+    - DropPolicyStatement
+    - AlterTableRowSecurityStatement
+    - CreateServerStatement
+    - DropServerStatement
     - CreateTablespaceStatement
     - DropTablespaceStatement
     - AlterTablespaceStatement
     - CallStatement
     - CheckpointStatement
     - CommentStatement
+    - CommentRoutineStatement
     - ConnectStatement
     - CopyStatement
     - CopyVariations
@@ -96,6 +115,7 @@ SQLStatement:
     - DropSubscriptionStatement
     - AlterSubscriptionStatement
     - ExecuteStatement
+    - ExecuteJobStatement
     - ExplainStatement
     - ExplainableStatements
     - ExplainSelectStatement
@@ -216,6 +236,7 @@ CreateStatement:
     - CreateTypeStmt
     - CreateViewStmt
     - CreateTriggerStmt
+    - CreateJobStmt
 
 DropStatement:
   type: "unique_ptr<DropStatement>"
@@ -232,6 +253,7 @@ DropStatement:
     - DropType
     - DropSecret
     - DropTrigger
+    - DropJob
 
 AlterInfo:
   type: "unique_ptr<AlterInfo>"
@@ -239,16 +261,26 @@ AlterInfo:
   rules:
     - AlterOptions
     - AlterSetSchemaStmt
+    - AlterRoutineSetSchemaStmt
     - AlterTableStmt
     - AlterDatabaseStmt
+    - AlterDatabaseConfigStmt
+    - AlterDatabaseOptionsStmt
     - AlterViewStmt
     - AlterIndexStmt
     - AlterFunctionStmt
+    - AlterFunctionAttributesStmt
     - AlterSchemaStmt
     - AlterSequenceStmt
     - AlterSequenceOptions
     - RenameAlterSequenceOptions
     - SetSequenceOption
+    - AlterJobStmt
+    - AlterJobAction
+    - AlterJobRename
+    - AlterJobSuspend
+    - AlterJobResume
+    - AlterJobSetSchedule
 
 AlterTableInfo:
   type: "unique_ptr<AlterTableInfo>"
@@ -386,6 +418,7 @@ SetScope:
     - SessionScope
     - VariableScope
     - SettingScope
+    - RoleScope
 
 SampleOptions:
   type: "unique_ptr<SampleOptions>"
@@ -429,6 +462,12 @@ Expression:
     - ColDefOrExpr
     - ColDefOrExpressionTail
     - LogicalAndExpression
+    - JobOffset
+    - JobRandomize
+    - JobInterval
+    - JobIntervalShort
+    - JobIntervalUnit
+    - JobIntervalExpression
     - LogicalAndExpressionTail
     - ColDefAndExpr
     - ColDefAndExpressionTail
@@ -1082,6 +1121,14 @@ ParameterMode:
     - InoutArgMode
     - VariadicArgMode
 
+JobScheduleInfo:
+  type: "JobScheduleInfo"
+  by_value: true
+  rules:
+    - JobSchedule
+    - JobEvery
+    - JobAfter
+
 TriggerEventInfo:
   type: "TriggerEventInfo"
   by_value: false
@@ -1164,6 +1211,7 @@ String:
     - ExternalResourceTypeName
     - ShowExternalResourcesType
     - DropOrSet
+    - DatabaseOwnerName
     - TriggerFireMode
     - ReplicaFireMode
     - AlwaysFireMode
@@ -1328,6 +1376,8 @@ Bool:
     - IncludeNulls
     - ExcludeNulls
     - PrecedingOrFollowing
+    - JobConcurrent
+    - JobSuspended
     - IfExists
     - IncludeOrExcludeNulls
     - AnalyzeVerbose
@@ -1343,6 +1393,7 @@ Bool:
     - FunctionKeyword
     - ProcedureKeyword
     - FunctionTypeProcedure
+    - FunctionTypeRoutine
     - DeallocatePrepare
     - CreateRecursive
     - CreateSecure
@@ -1384,7 +1435,6 @@ LogicalTypeList:
   by_value: false
   rules:
     - TypeList
-    - DropFunctionSignature
 
 TransactionModifierType:
   type: "TransactionModifierType"
@@ -1451,7 +1501,6 @@ CatalogType:
     - CommentOnType
     - CommentTable
     - CommentSequence
-    - CommentFunction
     - CommentMacroTable
     - CommentMacro
     - CommentView
@@ -1460,6 +1509,7 @@ CatalogType:
     - CommentSchema
     - CommentType
     - CommentColumn
+    - CommentRole
     - TableOrView
     - SetSchemaEntryType
     - SetSchemaDictionary
@@ -1808,6 +1858,15 @@ overrides:
   ColIdTypeList:
     type: "vector<pair<Identifier, unique_ptr<ParsedExpression>>>"
     by_value: true
+  # create_database.gram
+  CreateDatabaseOptions:
+    type: "case_insensitive_map_t<Value>"
+    by_value: true
+  CreateDatabaseOption: "pair<string, Value>"
+  CreateDatabaseOwner: "pair<string, Value>"
+  DatabaseOption: "pair<string, Value>"
+  DatabaseConnectionLimit: "pair<string, Value>"
+  DatabaseAllowConnections: "pair<string, Value>"
   # create_index.gram
   RelOption:
     type: "pair<Identifier, unique_ptr<ParsedExpression>>"
@@ -1834,6 +1893,8 @@ overrides:
   IncludedColumn:
     type: "IncludedColumnDefinition"
     by_value: true
+  # create_schema.gram
+  SchemaAuthorization: "RoleSpec"
   # create_table.gram
   ColumnDefinition:
     type: "ConstraintColumnDefinition"
@@ -2208,6 +2269,68 @@ excluded_rules:
   - TSDictionaryDefArg
   - TSDictionaryExpression
   - TSDictionaryWith
+  - CreateRoleClause
+  - RoleMembershipClause
+  - InRoleClause
+  - RoleMembersClause
+  - AdminClause
+  - AlterRoleRename
+  - AlterRoleConfig
+  - AlterRoleSet
+  - AlterRoleReset
+  - AlterRoleOptionList
+  - AlterRoleOption
+  - AlterGroupAction
+  - ConnLimitOption
+  - ValidUntilOption
+  - OwnerTarget
+  - GrantRoutineKind
+  - OwnerRoutineTarget
+  - OwnerUnqualifiedTarget
+  - OwnerNamedTarget
+  - OwnerRoleSpec
+  - GroupGrantee
+  - MemberOptionName
+  - AlterRoleTarget
+  - AlterRoleAll
+  - AlterRoleInDatabase
+  - DefaultPrivForRole
+  - DefaultPrivInSchema
+  - DefaultPrivAction
+  - DefaultPrivGrant
+  - DefaultPrivRevoke
+  - GrantTablePrivilege
+  - RevokeTablePrivilege
+  - GrantRoleMembership
+  - RevokeRoleMembership
+  - RevokeGrantOptionFor
+  - RevokeAdminOptionFor
+  - GrantTarget
+  - GrantAllInSchema
+  - GrantFunctionTarget
+  - RoutineSignature
+  - FuncArgSignature
+  - FuncArg
+  - GrantUnqualifiedTarget
+  - GrantNamedTarget
+  - GrantedBy
+  - MemberOptionList
+  - Grantee
+  - RoleOption
+  - SysIdOption
+  - PasswordOption
+  - PolicyRename
+  - PolicyAlterClauses
+  - PolicyToRoles
+  - PolicyRole
+  - PolicyUsing
+  - PolicyCheck
+  - PrivilegeList
+  - AllPrivileges
+  - Privilege
+  - PrivilegeColumns
+  - ServerOptions
+  - ServerOption
   - TablespaceOwner
   - Program
   - TopLevelStatement

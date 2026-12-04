@@ -323,7 +323,7 @@ Value Literal::ToValue(uint32_t max_decimal_width) const {
 			auto byte = StringUtil::GetHexValue(text[i]) * 16 + StringUtil::GetHexValue(text[i + 1]);
 			bytes.push_back(static_cast<char>(byte));
 		}
-		return Value::BLOB_RAW(bytes);
+		return Value::BLOB_RAW(std::move(bytes));
 	}
 	case LiteralKind::BIT:
 		return Value::BIT(text);

@@ -369,4 +369,61 @@ TEST_CASE("Test progress is not capped by a low cardinality estimate", "[progres
 	check_progress("CREATE TEMP TABLE ctas AS SELECT i FROM tbl WHERE j = 12345");
 }
 
+TEST_CASE("Test progress counts no work inside a secure view", "[progress-bar]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar=true"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_progress_bar_print=false"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hidden AS SELECT i FROM range(1000000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE shown AS SELECT i FROM range(3000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW regular_view AS SELECT i FROM hidden WHERE i % 1000 = 0"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SECURE VIEW filtered_view AS SELECT i FROM hidden WHERE i % 1000 = 0"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SECURE VIEW outer_view AS SELECT i FROM filtered_view"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SECURE VIEW whole_view AS SELECT i FROM hidden"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SECURE VIEW cte_view AS WITH c AS MATERIALIZED "
+	                          "(SELECT i FROM hidden WHERE i % 1000 = 0) SELECT i FROM c ORDER BY i LIMIT 3"));
+
+	double max_percentage = -1;
+	idx_t max_total_rows = 0;
+	auto run = [&](const string &query) {
+		auto result = con.Submit(query);
+		result->Materialize();
+		max_percentage = -1;
+		max_total_rows = 0;
+		while (!IsTerminal(result->ExecuteTask())) {
+			auto progress = con.context->GetQueryProgress();
+			max_percentage = MaxValue<double>(max_percentage, progress.GetPercentage());
+			max_total_rows = MaxValue<idx_t>(max_total_rows, progress.GetTotalRowsToProcess());
+		}
+		REQUIRE(!result->HasError());
+	};
+
+	run("SELECT sum(i) FROM regular_view");
+	CHECK(max_total_rows > 1);
+
+	run("SELECT sum(i) FROM filtered_view");
+	CHECK(max_total_rows == 0);
+	CHECK(max_percentage == -1);
+
+	run("SELECT i FROM outer_view ORDER BY i");
+	CHECK(max_total_rows == 0);
+	CHECK(max_percentage == -1);
+
+	run("SELECT sum(i) FROM whole_view");
+	CHECK(max_total_rows >= 1);
+	CHECK(max_total_rows < 1000000);
+
+	run("SELECT sum(i) FROM (SELECT i FROM filtered_view UNION ALL SELECT i FROM shown)");
+	CHECK(max_total_rows == 3000);
+
+	run("SELECT i FROM cte_view");
+	CHECK(max_total_rows == 0);
+	CHECK(max_percentage == -1);
+
+	run("WITH c AS MATERIALIZED (SELECT i FROM filtered_view) SELECT sum(i) FROM c");
+	CHECK(max_total_rows == 1);
+}
+
 #endif

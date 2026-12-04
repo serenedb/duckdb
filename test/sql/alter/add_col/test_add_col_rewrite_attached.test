@@ -1,0 +1,26 @@
+# name: test/sql/alter/add_col/test_add_col_rewrite_attached.test
+# description: ADD COLUMN that runs as several statements finds the table of an attached database
+# group: [add_col]
+
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+CREATE TABLE db2.t AS SELECT i FROM range(3) r(i)
+
+statement ok
+ALTER TABLE IF EXISTS db2.t ADD COLUMN x DOUBLE DEFAULT random()
+
+statement ok
+ALTER TABLE IF EXISTS db2.missing ADD COLUMN x DOUBLE DEFAULT random()
+
+statement ok
+ALTER TABLE IF EXISTS db2.main.t ADD COLUMN y INTEGER NOT NULL DEFAULT 1
+
+statement ok
+ALTER TABLE db2.t ADD COLUMN IF NOT EXISTS y INTEGER NOT NULL DEFAULT 2
+
+query III
+SELECT count(x), count(DISTINCT x) > 1, sum(y) FROM db2.t
+----
+3	true	3

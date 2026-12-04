@@ -500,9 +500,8 @@ struct ICUDatePart : public ICUDateFunc {
 			const auto part_name = part_constant->ToString();
 			const auto part_code = GetDatePartSpecifier(part_name);
 			arguments.erase(arguments.begin());
-			auto unary_name = bound_function.GetDefinition()->GetQualifiedName().WithName(
-			    Identifier(DatePartUnaryFunctionName(part_code)));
-			auto &entry = Catalog::GetEntry<ScalarFunctionCatalogEntry>(context, unary_name);
+			auto &entry = Catalog::GetBuiltinEntry<ScalarFunctionCatalogEntry>(
+			    context, Identifier(DatePartUnaryFunctionName(part_code)));
 			auto unary_function = entry.functions.GetFunctionByArguments(context, {arguments[0]->GetReturnType()});
 			FunctionBinder binder(context);
 			auto unary_expression = binder.BindScalarFunction(unary_function, std::move(arguments));

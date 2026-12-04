@@ -60,6 +60,7 @@ public:
 	static string ListToString(const vector<CatalogSearchEntry> &input);
 	static CatalogSearchEntry Parse(const string &input);
 	static vector<CatalogSearchEntry> ParseList(const string &input);
+	DUCKDB_API bool operator==(const CatalogSearchEntry &other) const;
 
 private:
 	static CatalogSearchEntry ParseInternal(const string &input, idx_t &pos);
@@ -79,7 +80,8 @@ enum class CatalogSetPathType { SET_SCHEMA, SET_SCHEMAS, SET_DIRECTLY };
 class CatalogSearchPath {
 public:
 	DUCKDB_API explicit CatalogSearchPath(ClientContext &client_p);
-	DUCKDB_API CatalogSearchPath(ClientContext &client_p, vector<CatalogSearchEntry> entries);
+	DUCKDB_API CatalogSearchPath(ClientContext &client_p, vector<CatalogSearchEntry> entries,
+	                             bool session_objects = true);
 	CatalogSearchPath(const CatalogSearchPath &other) = delete;
 
 	//! The path the expressions of a table in this schema of a PostgreSQL-compatible catalog are bound with
@@ -98,6 +100,17 @@ public:
 	const vector<CatalogSearchEntry> &GetSetPaths() const {
 		return set_paths;
 	}
+	bool PostgresMode() const {
+		return postgres_mode;
+	}
+	bool HidesTemporaryRoutines() const {
+		return postgres_mode && temporary_first;
+	}
+	bool FindsSessionObjects() const {
+		return session_objects;
+	}
+	DUCKDB_API bool operator==(const CatalogSearchPath &other) const;
+	DUCKDB_API string SettingValue() const;
 	//! Like GetSetPaths() but with the "$user" placeholder resolved via the
 	//! session_user. Entries that fail to resolve are dropped.
 	DUCKDB_API vector<CatalogSearchEntry> GetResolvedSetPaths() const;
@@ -133,10 +146,18 @@ private:
 	//! Set paths without checking if they exist
 	void SetPathsInternal(vector<CatalogSearchEntry> new_paths);
 	string GetSetName(CatalogSetPathType set_type);
+	bool IsBuiltinPath(const CatalogSearchEntry &path) const;
+	template <class F>
+	void ForEachInLookupOrder(F &&visit) const;
 
 private:
 	ClientContext &context;
 	vector<CatalogSearchEntry> paths;
+	bool session_objects = true;
+	bool temporary_first = false;
+	bool builtins_first_order = false;
+	bool postgres_mode = false;
+	bool system_by_name = false;
 	//! Only the paths that were explicitly set (minus the always included paths)
 	vector<CatalogSearchEntry> set_paths;
 	//! Connection-level defaults restored by Reset() (RESET search_path / RESET ALL).

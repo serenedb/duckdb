@@ -53,10 +53,11 @@ void DuckDBTemporaryFilesFunction(ClientContext &context, TableFunctionInput &da
 }
 
 void DuckDBTemporaryFilesFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction temp_files_fun("duckdb_temporary_files", {}, DuckDBTemporaryFilesFunction, DuckDBTemporaryFilesBind,
-	                             DuckDBTemporaryFilesInit);
+	TableFunction temp_files_fun(set.SystemObjectName("temporary_files"), {}, DuckDBTemporaryFilesFunction,
+	                             DuckDBTemporaryFilesBind, DuckDBTemporaryFilesInit);
 	// reads the live temporary file list of the buffer manager
 	temp_files_fun.stability = FunctionStability::VOLATILE;
+	temp_files_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(temp_files_fun));
 }
 

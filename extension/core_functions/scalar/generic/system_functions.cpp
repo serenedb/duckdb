@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/binder.hpp"
 
 #include <absl/algorithm/container.h>
 
@@ -24,19 +26,26 @@ void CurrentQueryFunction(DataChunk &input, ExpressionState &state, Vector &resu
 }
 
 template <class VISIT>
-bool VisitSearchPath(ClientContext &context, const CatalogSearchPath &search_path, VISIT &&visit) {
-	auto current_catalog = DatabaseManager::GetDefaultDatabase(context);
+bool VisitUsableSearchPath(ClientContext &context, const CatalogSearchPath &search_path, const RoleAccess &role,
+                           VISIT &&visit) {
+	auto &databases = DatabaseManager::Get(context);
+	const auto current_catalog = DatabaseManager::GetDefaultDatabase(context);
 	bool searched_current_catalog = false;
 	for (auto &entry : search_path.GetResolvedSetPaths()) {
-		if (!entry.GetCatalog().empty() && entry.GetCatalog() != current_catalog) {
+		if (!entry.GetCatalog().empty() && !databases.SameName(entry.GetCatalog(), current_catalog)) {
 			continue;
 		}
 		searched_current_catalog = true;
-		if (search_path.GetSchema(entry) && !visit(entry.GetSchemaName())) {
+		auto schema_entry = search_path.GetSchema(entry);
+		if (schema_entry && Check<AclMode::Usage>(context, role, *schema_entry) && !visit(entry.GetSchemaName())) {
 			break;
 		}
 	}
 	return searched_current_catalog;
+}
+
+const CatalogSearchPath &SearchPathOf(ClientContext &context, const shared_ptr<CatalogSearchPath> &function_path) {
+	return function_path ? *function_path : *ClientData::Get(context).catalog_search_path;
 }
 
 // current_database
@@ -77,7 +86,8 @@ unique_ptr<FunctionData> CurrentSchemasBind(BindScalarFunctionInput &input) {
 	} else {
 		auto implicit_schemas = BooleanValue::Get(schema_value);
 		vector<Value> schema_list;
-		auto &search_path = *ClientData::Get(context).catalog_search_path;
+		auto &search_path = SearchPathOf(
+		    context, input.HasBinder() ? input.GetBinder().EntryRetriever().FunctionSearchPath() : nullptr);
 		// PG-compliant implicit prefix: pg_temp (if the session has any temp
 		// objects), then pg_catalog. Then user-set schemas in the current DB.
 		if (implicit_schemas) {
@@ -109,7 +119,7 @@ unique_ptr<FunctionData> CurrentSchemasBind(BindScalarFunctionInput &input) {
 				schema_list.emplace_back("pg_catalog");
 			}
 		}
-		VisitSearchPath(context, search_path, [&](string schema) {
+		VisitUsableSearchPath(context, search_path, input.Role(), [&](string schema) {
 			schema_list.emplace_back(std::move(schema));
 			return true;
 		});
@@ -127,9 +137,10 @@ void CurrentSchemasFunction(DataChunk &input, ExpressionState &state, Vector &re
 
 unique_ptr<FunctionData> CurrentSchemaBind(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
-	auto &search_path = *ClientData::Get(context).catalog_search_path;
+	auto &search_path =
+	    SearchPathOf(context, input.HasBinder() ? input.GetBinder().EntryRetriever().FunctionSearchPath() : nullptr);
 	Value schema(LogicalType::VARCHAR);
-	const bool searched_current_catalog = VisitSearchPath(context, search_path, [&](string name) {
+	const bool searched_current_catalog = VisitUsableSearchPath(context, search_path, input.Role(), [&](string name) {
 		schema = Value(std::move(name));
 		return false;
 	});
@@ -137,7 +148,7 @@ unique_ptr<FunctionData> CurrentSchemaBind(BindScalarFunctionInput &input) {
 		auto current_catalog = DatabaseManager::GetDefaultDatabase(context);
 		auto default_schema = search_path.GetDefaultSchema(context, current_catalog);
 		if (default_schema &&
-		    Catalog::GetSchema(context, current_catalog, *default_schema, OnEntryNotFound::RETURN_NULL)) {
+		    Catalog::GetSchema(NoCheck, context, current_catalog, *default_schema, OnEntryNotFound::RETURN_NULL)) {
 			schema = Value(*default_schema);
 		}
 	}
@@ -164,7 +175,8 @@ void TransactionIdCurrent(DataChunk &input, ExpressionState &state, Vector &resu
 
 // version
 void VersionFunction(DataChunk &input, ExpressionState &state, Vector &result) {
-	auto val = Value(DuckDB::LibraryVersion());
+	auto &product_version = DBConfig::GetConfig(state.GetContext().GetDatabase()).options.product_version;
+	auto val = Value(product_version.empty() ? string(DuckDB::LibraryVersion()) : product_version);
 	result.Reference(val, count_t(input.size()));
 }
 

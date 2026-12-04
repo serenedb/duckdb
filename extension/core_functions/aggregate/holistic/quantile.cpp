@@ -689,7 +689,7 @@ static unique_ptr<FunctionExpression> QuantileUnbind(AggregateFunctionUnbindInpu
 	if (input.children.size() > definition.GetSignature().GetParameterCount()) {
 		input.children.pop_back();
 	}
-	return make_uniq<FunctionExpression>(definition.GetQualifiedName(), std::move(input.children));
+	return FunctionExpression::Builtin(definition.GetName(), std::move(input.children));
 }
 
 //===--------------------------------------------------------------------===//

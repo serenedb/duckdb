@@ -24,8 +24,9 @@ bool IsConstantExtract(optional_ptr<Expression> parent) {
 
 ListTransformUnrollingRule::ListTransformUnrollingRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
 	auto func = make_uniq<FunctionExpressionMatcher>();
-	func->function = make_uniq<ManyFunctionMatcher>(
-	    identifier_set_t {"list_transform", "array_transform", "list_apply", "array_apply", "apply"});
+	static const case_insensitive_set_view_t functions {"list_transform", "array_transform", "list_apply",
+	                                                    "array_apply", "apply"};
+	func->function = make_uniq<ManyFunctionMatcher>(&functions);
 	func->policy = SetMatcher::Policy::SOME;
 	root = std::move(func);
 }

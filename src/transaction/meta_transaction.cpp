@@ -7,6 +7,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
@@ -17,6 +18,8 @@ MetaTransaction::MetaTransaction(DatabaseInstance &db, shared_ptr<AttachedDataba
                                  timestamp_t start_timestamp_p, transaction_t transaction_id_p)
     : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p),
       transaction_validity(db, ValidChecker::Scope::TRANSACTION), modified_database(nullptr), is_read_only(false),
+      used_databases(0, IdentifierHashFunction(db.GetDatabaseManager().CaseSensitiveNames()),
+                     IdentifierEquality(db.GetDatabaseManager().CaseSensitiveNames())),
       temporary_objects(std::move(temporary_objects_p)), finished(false) {
 }
 
@@ -288,6 +291,10 @@ void MetaTransaction::Finalize(ClientContext &context) {
 	}
 }
 
+static bool IsFoundByName(AttachedDatabase &database) {
+	return !database.IsSystem() || database.GetCatalog().IsDuckCatalog();
+}
+
 optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	auto entry = used_databases.find(name);
@@ -300,7 +307,7 @@ optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Iden
 shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	for (auto &entry : referenced_databases) {
-		if (entry.first.get().name == name) {
+		if (IsFoundByName(entry.first) && used_databases.key_eq()(entry.first.get().name, name)) {
 			return entry.second;
 		}
 	}
@@ -322,7 +329,9 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 	lock_guard<mutex> guard(referenced_database_lock);
 	auto entry = referenced_databases.find(db_ref);
 	if (entry == referenced_databases.end()) {
-		used_databases.emplace(db_ref.GetName(), db_ref);
+		if (IsFoundByName(db_ref)) {
+			used_databases.emplace(db_ref.GetName(), db_ref);
+		}
 		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);
 	}
 	return db_ref;
@@ -350,7 +359,8 @@ void MetaTransaction::ModifyDatabase(ClientContext &context, AttachedDatabase &d
 		modified_database = &db;
 		return;
 	}
-	if (&db != modified_database.get()) {
+	if (&db != modified_database.get() && !(db.GetTransactionManager().CommitsAcrossDatabases() &&
+	                                        modified_database->GetTransactionManager().CommitsAcrossDatabases())) {
 		throw TransactionException(
 		    Exception::InitializeExtraInfo("CROSS_DATABASE_WRITE", optional_idx()),
 		    "Attempting to write to database %s in a transaction that has already modified database %s - a "

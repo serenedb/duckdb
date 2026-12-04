@@ -1,4 +1,5 @@
-// The TPC-H extension, written against the stable C++ API (duckdb_cpp.hpp) only.
+// The TPC-H extension, written against the stable C++ API (duckdb_cpp.hpp). Linked into a host, it also takes the
+// host's names and privileges from the engine (capi_v2_host.hpp).
 //
 // dbgen runs SQL in the transaction of the statement calling it, through a connection that inherits it: it creates
 // the tables, and inserts the generated rows by work item, in a deterministic order.
@@ -10,6 +11,10 @@
 #include "duckdb_cpp_extension.hpp"
 
 #include "dbgen/dbgen.hpp"
+
+#ifdef DUCKDB_BUILD_STATIC_EXTENSION
+#include "duckdb/main/capi_v2/capi_v2_host.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +31,28 @@ using namespace duckdb::cxx;
 namespace {
 
 constexpr int TPCH_QUERY_COUNT = 22;
+
+struct ContextHandle {
+	using handle = duckdb_v2_context_handle;
+};
+
+struct TableFunctionHandle {
+	using handle = duckdb_v2_table_function_handle;
+};
+
+std::string SystemObjectPrefix(const Context &context) {
+#ifdef DUCKDB_BUILD_STATIC_EXTENSION
+	return duckdb::capiv2::SystemObjectPrefix(context.handle<ContextHandle>());
+#else
+	return "duckdb_";
+#endif
+}
+
+void RequireSuperuser(const TableFunction &function) {
+#ifdef DUCKDB_BUILD_STATIC_EXTENSION
+	duckdb::capiv2::RequireSuperuser(function.handle<TableFunctionHandle>());
+#endif
+}
 
 //===--------------------------------------------------------------------===//
 // Helpers
@@ -117,28 +144,33 @@ std::string RenderPath(const std::string &catalog, const std::vector<std::string
 }
 
 //! The oid of the schema at the (possibly nested) path of the catalog, or empty if there is none
-std::string SchemaOid(Connection &conn, const std::string &catalog, const std::vector<std::string> &schema_path) {
+std::string SchemaOid(Connection &conn, const std::string &system_prefix, const std::string &catalog,
+                      const std::vector<std::string> &schema_path) {
+	auto schemas = system_prefix + "schemas()";
 	std::string path_list;
 	for (auto &part : schema_path) {
 		path_list += (path_list.empty() ? "" : ", ") + SQLString(Lower(part));
 	}
-	auto sql = "WITH RECURSIVE paths(oid, path) AS (SELECT oid, [lower(schema_name)] FROM duckdb_schemas() WHERE "
-	           "lower(database_name) = " +
-	           SQLString(Lower(catalog)) +
-	           " AND parent_schema_oid IS NULL UNION ALL SELECT s.oid, list_append(p.path, lower(s.schema_name)) "
-	           "FROM duckdb_schemas() s JOIN paths p ON s.parent_schema_oid = p.oid) "
-	           "SELECT coalesce(any_value(oid)::VARCHAR, '') FROM paths WHERE path = [" +
-	           path_list + "]";
+	auto sql =
+	    "WITH RECURSIVE paths(oid, path) AS (SELECT oid, [lower(schema_name)] FROM " + schemas +
+	    " WHERE lower(database_name) = " + SQLString(Lower(catalog)) +
+	    " AND parent_schema_oid IS NULL UNION ALL SELECT s.oid, list_append(p.path, lower(s.schema_name)) FROM " +
+	    schemas +
+	    " s JOIN paths p ON s.parent_schema_oid = p.oid) "
+	    "SELECT coalesce(any_value(oid)::VARCHAR, '') FROM paths WHERE path = [" +
+	    path_list + "]";
 	return QueryText(conn, sql);
 }
 
-bool SchemaExists(Connection &conn, const std::string &catalog, const std::vector<std::string> &schema_path) {
-	return !SchemaOid(conn, catalog, schema_path).empty();
+bool SchemaExists(Connection &conn, const std::string &system_prefix, const std::string &catalog,
+                  const std::vector<std::string> &schema_path) {
+	return !SchemaOid(conn, system_prefix, catalog, schema_path).empty();
 }
 
 //! Resolves a schema argument the way the engine's functions do: an unquoted dotted name prefers a nested schema
 //! path and falls back to a schema named literally like the argument. Returns the schema path.
-std::vector<std::string> ResolveSchema(Connection &conn, const std::string &catalog, const std::string &schema_arg) {
+std::vector<std::string> ResolveSchema(Connection &conn, const std::string &system_prefix, const std::string &catalog,
+                                       const std::string &schema_arg) {
 	std::vector<std::vector<std::string>> candidates;
 	std::string parse_error;
 	std::vector<std::string> nested_path;
@@ -158,7 +190,7 @@ std::vector<std::string> ResolveSchema(Connection &conn, const std::string &cata
 	}
 	if (candidates.size() > 1 || !parse_error.empty()) {
 		for (auto &candidate : candidates) {
-			if (SchemaExists(conn, catalog, candidate)) {
+			if (SchemaExists(conn, system_prefix, catalog, candidate)) {
 				return candidate;
 			}
 		}
@@ -169,33 +201,62 @@ std::vector<std::string> ResolveSchema(Connection &conn, const std::string &cata
 	return candidates[0];
 }
 
-//! The catalog and schema path of the current schema: the default database, as the engine resolved it, and the schema
-//! path of the first search path entry. The search path quotes the components of its entries, unlike
-//! current_schema(), so a schema named "a.b" is told from the schema b nested in a. The engine stores an entry either
-//! as a schema path of the default database or qualified by it.
-void GetCurrentSchemaPath(Connection &conn, std::string &catalog, std::vector<std::string> &schema_path) {
-	catalog = QueryText(conn, "SELECT current_database()");
-	auto search_path = QueryText(conn, "SELECT current_setting('search_path')");
-	std::string first_entry;
+//! The entries of the search_path setting: separated by commas outside of quotes
+std::vector<std::string> SearchPathEntries(const std::string &search_path) {
+	std::vector<std::string> entries(1);
 	bool quoted = false;
 	for (auto c : search_path) {
 		if (c == '"') {
 			quoted = !quoted;
-		} else if (c == ',' && !quoted) {
-			break;
 		}
-		first_entry += c;
+		if (c == ',' && !quoted) {
+			entries.emplace_back();
+		} else if (c != ' ' || quoted) {
+			entries.back() += c;
+		}
 	}
-	std::vector<std::string> components;
-	if (first_entry.empty() || !TryParseSchemaPath(first_entry, components) ||
-	    std::any_of(components.begin(), components.end(), [](const std::string &c) { return c.empty(); })) {
-		schema_path = {QueryText(conn, "SELECT current_schema()")};
-		return;
+	return entries;
+}
+
+//! The path of the current schema. current_schema() quotes the components of a nested path where needed, but not a
+//! single schema name, so "a.b" and the nested a.b both read as a.b; the search path tells them apart.
+std::vector<std::string> CurrentSchemaPath(Connection &conn, const std::string &system_prefix) {
+	auto schema = QueryText(conn, "SELECT coalesce(current_schema(), '')");
+	if (schema.empty()) {
+		throw InvalidInputException("no schema has been selected to create in");
 	}
-	if (components.size() >= 2 && Lower(components[0]) == Lower(catalog)) {
-		components.erase(components.begin());
+	std::vector<std::string> literal {schema};
+	std::vector<std::string> nested;
+	if (!TryParseSchemaPath(schema, nested) || nested.size() <= 1) {
+		return literal;
 	}
-	schema_path = std::move(components);
+	auto catalog = QueryText(conn, "SELECT current_database()");
+	auto nested_exists = SchemaExists(conn, system_prefix, catalog, nested);
+	auto literal_exists = SchemaExists(conn, system_prefix, catalog, literal);
+	if (nested_exists != literal_exists) {
+		return literal_exists ? literal : nested;
+	}
+	auto same_path = [](const std::vector<std::string> &left, const std::vector<std::string> &right) {
+		return left.size() == right.size() &&
+		       std::equal(left.begin(), left.end(), right.begin(),
+		                  [](const std::string &l, const std::string &r) { return Lower(l) == Lower(r); });
+	};
+	for (auto &entry : SearchPathEntries(QueryText(conn, "SELECT current_setting('search_path')"))) {
+		std::vector<std::string> path;
+		if (!TryParseSchemaPath(entry, path)) {
+			continue;
+		}
+		if (path.size() > 1 && Lower(path[0]) == Lower(catalog)) {
+			path.erase(path.begin());
+		}
+		if (same_path(path, literal)) {
+			return literal;
+		}
+		if (same_path(path, nested)) {
+			return nested;
+		}
+	}
+	return nested;
 }
 
 void SetNoResult(TableFunction::ExecInput &input) {
@@ -395,16 +456,14 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 	auto conn = context.ConnectInTransaction();
 
 	// By default, the tables go to the current schema
-	std::string default_catalog;
-	std::vector<std::string> default_schema_path;
-	GetCurrentSchemaPath(conn, default_catalog, default_schema_path);
-	auto catalog = data.catalog ? *data.catalog : default_catalog;
-	auto schema_path = data.schema ? ResolveSchema(conn, catalog, *data.schema) : default_schema_path;
+	auto system_prefix = SystemObjectPrefix(context);
+	auto catalog = data.catalog ? *data.catalog : QueryText(conn, "SELECT current_database()");
+	auto schema_path = data.schema ? ResolveSchema(conn, system_prefix, catalog, *data.schema)
+	                               : CurrentSchemaPath(conn, system_prefix);
 	auto target = RenderPath(catalog, schema_path) + ".";
 	// several connections may write to DuckDB tables of one transaction at once; other catalogs load one at a time
-	auto catalog_type = QueryText(conn, "SELECT coalesce(any_value(type), '') FROM duckdb_databases() WHERE "
-	                                    "lower(database_name) = " +
-	                                        SQLString(Lower(catalog)));
+	auto catalog_type = QueryText(conn, "SELECT coalesce(any_value(type), '') FROM " + system_prefix +
+	                                        "databases() WHERE lower(database_name) = " + SQLString(Lower(catalog)));
 	auto load_concurrently = catalog_type == "duckdb";
 	for (idx_t i = 0; i < tpch::TPCH_TABLE_COUNT; i++) {
 		auto &table = tpch::GetTPCHTableSchema(i);
@@ -431,11 +490,12 @@ void DbgenInitGlobal(TableFunction::InitGlobalInput &input) {
 	// per table, the tables it references
 	std::vector<std::vector<idx_t>> references(tpch::TPCH_TABLE_COUNT);
 	bool has_foreign_keys = false;
-	auto schema_oid = SchemaOid(conn, catalog, schema_path);
+	auto schema_oid = SchemaOid(conn, system_prefix, catalog, schema_path);
 	if (!schema_oid.empty()) {
-		auto result = conn.Execute("SELECT lower(table_name), lower(referenced_table) FROM duckdb_constraints() WHERE "
-		                           "constraint_type = 'FOREIGN KEY' AND schema_oid = " +
-		                           schema_oid + " AND lower(table_name) IN (" + table_list + ")");
+		auto result =
+		    conn.Execute("SELECT lower(table_name), lower(referenced_table) FROM " + system_prefix +
+		                 "constraints() WHERE constraint_type = 'FOREIGN KEY' AND schema_oid = " + schema_oid +
+		                 " AND lower(table_name) IN (" + table_list + ")");
 		while (auto chunk = result.FetchChunk()) {
 			for (idx_t row = 0; row < chunk.GetRowCount(); row++) {
 				has_foreign_keys = true;
@@ -790,6 +850,7 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	named(dbgen_signature, "children", "UINTEGER", Value::Create(factory, uint32_t {1}));
 	named(dbgen_signature, "step", "UINTEGER", Value::Create(factory, DBGEN_NO_STEP));
 	dbgen.GetDocs().SetDescription("Generates the TPC-H tables at the given scale factor");
+	RequireSuperuser(dbgen);
 	extension.Register(dbgen);
 
 	auto dbgen_table = TableFunction::Create(factory);
@@ -802,6 +863,7 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(Extension &extension, Context &context) {
 	    .SetPartitionDataCallback(DBGenTablePartitionData);
 	dbgen_table.GetSignature().AddParameter("run_id", type("BIGINT")).AddParameter("table_index", type("BIGINT"));
 	dbgen_table.GetDocs().SetDescription("Generates the rows of a TPC-H table for dbgen; internal to dbgen");
+	RequireSuperuser(dbgen_table);
 	extension.Register(dbgen_table);
 
 	auto queries = TableFunction::Create(factory);

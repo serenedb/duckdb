@@ -53,8 +53,7 @@ unique_ptr<ParsedExpression> UnionValueUnbind(FunctionUnbindInput &input) {
 	D_ASSERT(UnionType::GetMemberCount(expression.GetReturnType()) == 1);
 	vector<FunctionArgument> arguments;
 	arguments.emplace_back(UnionType::GetMemberName(expression.GetReturnType(), 0), std::move(input.children[0]));
-	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),
-	                                     std::move(arguments));
+	return FunctionExpression::Builtin(expression.Function().GetDefinition()->GetName(), std::move(arguments));
 }
 
 } // namespace

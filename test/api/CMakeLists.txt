@@ -26,6 +26,7 @@ set(TEST_API_OBJECTS
     test_runtime_filter_input.cpp
     test_state_layout_finalize.cpp
     test_caller_driven_query.cpp
+    test_client_await.cpp
     test_task_reschedule.cpp
     test_task_executor_concurrency.cpp
     test_inline_task_concurrency.cpp
@@ -51,6 +52,7 @@ set(TEST_API_OBJECTS
     test_postgres_dialect.cpp
     test_remote_pushdown_macro_arguments.cpp
     test_remote_pushdown_merge.cpp
+    test_roles.cpp
     test_os_util.cpp
     test_compression_select.cpp
     test_dictionary_filter_cache.cpp
@@ -70,6 +72,7 @@ set(TEST_API_OBJECTS
     test_storage_extension_alias.cpp
     test_storage_extension_remote_path.cpp
     test_static_database_callback.cpp
+    test_system_object_prefix.cpp
     test_result_unit.cpp
     test_results.cpp
     test_reset.cpp
@@ -132,6 +135,7 @@ set(TEST_API_OBJECTS
     test_constant_vector_reference.cpp
     test_allocator_unpurged.cpp
     test_group_commit_bound.cpp
+    test_commit_append_visibility.cpp
     test_deferred_checkpoint_publication.cpp
     test_data_table_scan_without_row_groups.cpp
     test_no_destructor.cpp)

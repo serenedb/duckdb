@@ -79,6 +79,16 @@ public:
 	DUCKDB_API void WarnDeprecated(const string &name) const;
 };
 
+enum class SettingContext : uint8_t { USER, SUPERUSER, INTERNAL };
+
+struct SettingAccess {
+	SettingContext context = SettingContext::SUPERUSER;
+	bool superuser_read = false;
+	bool no_show_all = false;
+	bool session_identity = false;
+	bool secret = false;
+};
+
 typedef void (*set_callback_t)(SettingCallbackInfo &info, Value &parameter);
 typedef void (*set_global_function_t)(DatabaseInstance *db, DBConfig &config, const Value &parameter);
 typedef void (*set_local_function_t)(ClientContext &context, const Value &parameter);
@@ -105,6 +115,7 @@ struct ConfigurationOption {
 	bool is_deprecated = false;
 	bool no_reset_all = false;
 	bool rebind = false;
+	SettingAccess access;
 	//! The typed default value of a generic setting
 	get_default_value_function_t get_default_value = nullptr;
 	//! Computes the default of a generic setting whose default is not a constant
@@ -171,6 +182,7 @@ struct ExtensionOption {
 	bool no_reset_all = false;
 	bool rebind = false;
 	bool refuses_null = false;
+	SettingAccess access {SettingContext::SUPERUSER, true, false};
 	//! Whether the option can be set globally, and per session
 	bool supports_global = true;
 	bool supports_session = true;

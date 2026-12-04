@@ -26,6 +26,7 @@ struct QueryParameters {
 	//! Arguments for a parameterized statement (may be null)
 	optional_ptr<identifier_map_t<BoundParameterData>> statement_args;
 	shared_ptr<ResultFormat> format;
+	bool caller_drives = false;
 };
 
 } // namespace duckdb

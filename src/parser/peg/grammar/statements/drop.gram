@@ -10,16 +10,17 @@ DropEntries <-
 	DropCollation /
 	DropType /
 	DropSecret /
-	DropTrigger
+	DropTrigger /
+	DropJob
 
 DropTrigger <- 'TRIGGER' IfExists? TriggerName 'ON' BaseTableName
+DropJob <- 'JOB' IfExists? List(QualifiedName)
 
 DropTable <- TableOrView IfExists? List(BaseTableName)
 DropTableFunction <- CommentMacroTable IfExists? List(DropTableFunctionItem)
-DropTableFunctionItem <- QualifiedTableFunction DropFunctionSignature?
+DropTableFunctionItem <- QualifiedTableFunction FuncArgSignature?
 DropFunction <- FunctionTypeMacro IfExists? List(DropFunctionItem)
-DropFunctionItem <- FunctionIdentifier DropFunctionSignature?
-DropFunctionSignature <- Parens(List(DropSignatureType)?)
+DropFunctionItem <- FunctionIdentifier FuncArgSignature?
 DropSignatureType <- DropSignatureAnyType / Type
 DropSignatureAnyType <- 'ANY'
 DropSchema <- 'SCHEMA' IfExists? List(QualifiedName)
@@ -35,10 +36,11 @@ DropSecret <- Temporary? 'SECRET' IfExists? SecretName DropSecretStorage?
 
 TableOrView <- CommentTable / CommentView / MaterializedViewEntry
 MaterializedViewEntry <- 'MATERIALIZED' 'VIEW'
-FunctionTypeMacro <- FunctionTypeMacroKeyword / FunctionTypeFunction / FunctionTypeProcedure
+FunctionTypeMacro <- FunctionTypeMacroKeyword / FunctionTypeFunction / FunctionTypeProcedure / FunctionTypeRoutine
 FunctionTypeMacroKeyword <- 'MACRO'
 FunctionTypeFunction <- 'FUNCTION'
 FunctionTypeProcedure <- 'PROCEDURE'
+FunctionTypeRoutine <- 'ROUTINE'
 
 DropBehavior <- CascadeDropBehavior / RestrictDropBehavior
 CascadeDropBehavior <- 'CASCADE'

@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "test_roles.hpp"
 #include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
@@ -62,8 +64,11 @@ struct PostgresDialectStorageExtension : StorageExtension {
 
 } // namespace
 
-static unique_ptr<DuckDB> DialectDatabase() {
+static unique_ptr<DuckDB> DialectDatabase(void (*configure)(DBConfig &) = nullptr) {
 	DBConfig config;
+	if (configure) {
+		configure(config);
+	}
 	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
 	auto db = make_uniq<DuckDB>(nullptr, &config);
 	REQUIRE_NO_FAIL(Connection(*db).Query("ATTACH 'dialect' AS pg (TYPE postgres_dialect)"));
@@ -540,4 +545,197 @@ TEST_CASE("An exported and a copied PostgreSQL catalog keep their definitions", 
 			}));
 		}
 	});
+}
+
+TEST_CASE("Exported SQL functions and procedures stay what they are", "[api][dialect]") {
+	DBConfig config;
+	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
+	DuckDB db(nullptr, &config);
+	ExtensionLoader loader(*db.instance, "void_type");
+	loader.RegisterType("void", LogicalType(LogicalTypeId::SQLNULL).WithAlias("void"));
+	Connection con(db);
+	auto run = [&](const string &query) {
+		INFO(query);
+		REQUIRE_NO_FAIL(con.Query(query));
+	};
+	auto directory_of = [](const string &database) {
+		return TestCreatePath("postgres_dialect_functions_" + database);
+	};
+	auto exported_schema = [&](const string &database) {
+		run("EXPORT DATABASE " + database + " TO '" + directory_of(database) + "'");
+		auto result = con.Query("SELECT content FROM read_text('" + directory_of(database) + "/schema.sql')");
+		REQUIRE_NO_FAIL(*result);
+		return result->Collection().GetValue(0, 0).ToString();
+	};
+	auto require_rows = [&](const string &query, const string &rows) {
+		INFO(query);
+		REQUIRE(Rows(con, query) == rows);
+	};
+	for (auto &database : {"src", "imported"}) {
+		run("ATTACH '" + string(database) + "' AS " + database + " (TYPE postgres_dialect)");
+	}
+	run("USE src");
+	run("CREATE SCHEMA s1");
+	run("CREATE TABLE s1.entries(x INTEGER)");
+	run("INSERT INTO s1.entries VALUES (1), (5)");
+	const vector<string> definitions = {
+	    "CREATE FUNCTION main.written (a INTEGER, b INTEGER DEFAULT 2) RETURNS INTEGER LANGUAGE sql IMMUTABLE "
+	    "AS 'SELECT a + $2';",
+	    R"(CREATE FUNCTION main.returned ("$1" INTEGER, b VARCHAR) RETURNS VARCHAR LANGUAGE sql STABLE STRICT )"
+	    "RETURN (concat($1, b));",
+	    "CREATE FUNCTION main.queried (a INTEGER) RETURNS INTEGER LANGUAGE sql STRICT "
+	    "BEGIN ATOMIC SELECT max(x) FROM s1.entries WHERE (x > (SELECT $1)); END;",
+	    "CREATE FUNCTION main.split (INOUT total INTEGER, part INTEGER, OUT rest INTEGER) LANGUAGE sql "
+	    "AS 'SELECT part, total - part';",
+	    "CREATE FUNCTION main.strict_split (INOUT total INTEGER, part INTEGER, OUT rest INTEGER) LANGUAGE sql STRICT "
+	    "BEGIN ATOMIC SELECT part, total; END;",
+	    R"(CREATE FUNCTION main.unnamed ("$1" INTEGER, OUT column1 INTEGER, INOUT "$2" INTEGER) LANGUAGE sql )"
+	    "AS 'SELECT $1, $2';",
+	    "CREATE FUNCTION main.one_output (OUT x BIGINT) LANGUAGE sql AS 'SELECT 7';",
+	    "CREATE FUNCTION main.records (n INTEGER, OUT i BIGINT, OUT label VARCHAR) RETURNS SETOF record LANGUAGE sql "
+	    "AS 'SELECT range, ''row'' FROM range(n)';",
+	    "CREATE FUNCTION main.numbers (n INTEGER, OUT i BIGINT) RETURNS SETOF BIGINT LANGUAGE sql "
+	    "AS 'SELECT range FROM range(n)';",
+	    R"(CREATE FUNCTION main.labelled (a INTEGER) RETURNS TABLE(x INTEGER, "odd name" VARCHAR) LANGUAGE sql STRICT )"
+	    "BEGIN ATOMIC SELECT x, 'row' FROM s1.entries WHERE (x > $1); END;",
+	    "CREATE FUNCTION main.definer () RETURNS INTEGER LANGUAGE sql SECURITY DEFINER SET search_path TO 's1' "
+	    "AS 'SELECT max(x) FROM entries';",
+	    "CREATE FUNCTION main.quiet (x INTEGER) RETURNS void LANGUAGE sql BEGIN ATOMIC SELECT x; END, "
+	    "(x VARCHAR) RETURNS void LANGUAGE sql BEGIN ATOMIC SELECT x; END;",
+	    "CREATE MACRO main.strict_macro (a, b := 5) STRICT AS (concat(a, b));",
+	    "CREATE PROCEDURE main.add_entry (x INTEGER) LANGUAGE sql AS 'INSERT INTO s1.entries VALUES (x)', "
+	    "(x INTEGER, y INTEGER) LANGUAGE sql AS 'INSERT INTO s1.entries VALUES (x + y)';",
+	};
+	for (auto &definition : definitions) {
+		run(definition);
+	}
+	const auto schema = exported_schema("src");
+	INFO(schema);
+	for (auto &definition : definitions) {
+		INFO(definition);
+		REQUIRE(StringUtil::Contains(schema, definition));
+	}
+	run("USE imported");
+	run("IMPORT DATABASE '" + directory_of("src") + "'");
+	REQUIRE(exported_schema("imported") == schema);
+	for (auto &database : {"src", "imported"}) {
+		INFO(database);
+		run("USE " + string(database));
+		require_rows("SELECT written(1) AS r, written(1, 10) AS s", "r,s | 3,11");
+		require_rows("SELECT returned(1, 'a') AS r, returned(NULL, 'a') AS s", "r,s | 1a,NULL");
+		require_rows("SELECT queried(2) AS r, queried(NULL) AS s, definer() AS t", "r,s,t | 5,NULL,5");
+		require_rows("SELECT * FROM split(7, 2)", "total,rest | 2,5");
+		require_rows("SELECT strict_split(7, 2) AS r, strict_split(NULL, 2) AS s",
+		             "r,s | {'total': 2, 'rest': 7},NULL");
+		require_rows("SELECT * FROM unnamed(1, 2)", "column1,column2 | 1,2");
+		require_rows("SELECT one_output() AS r", "r | 7");
+		require_rows("SELECT * FROM records(2) ORDER BY i", "i,label | 0,row | 1,row");
+		require_rows("SELECT * FROM numbers(2) ORDER BY i", "i | 0 | 1");
+		require_rows("SELECT * FROM labelled(2)", "x,odd name | 5,row");
+		require_rows("SELECT count(*) AS n FROM labelled(NULL)", "n | 0");
+		require_rows("SELECT quiet(1) IS NULL AS r, quiet('a') IS NULL AS s", "r,s | true,true");
+		require_rows("SELECT strict_macro(1) AS r, strict_macro(NULL) AS s", "r,s | 15,NULL");
+		run("CALL add_entry(7)");
+		run("CALL add_entry(1, 2)");
+		require_rows("SELECT x FROM s1.entries ORDER BY x", "x | 1 | 3 | 5 | 7");
+	}
+}
+
+TEST_CASE("The body of a void SQL function stays as it is when an overload is added", "[api][dialect]") {
+	auto db = DialectDatabase();
+	ExtensionLoader loader(*db->instance, "void_type");
+	loader.RegisterType("void", LogicalType(LogicalTypeId::SQLNULL).WithAlias("void"));
+	Connection con(*db);
+	const string body = "SELECT macro_definition FROM duckdb_functions() WHERE function_name = 'quiet' "
+	                    "AND parameter_types = ['INTEGER']";
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION quiet(x INTEGER) RETURNS void BEGIN ATOMIC SELECT x; END"));
+	const auto created = Rows(con, body);
+	REQUIRE(StringUtil::Contains(created, "SELECT x"));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION quiet(x VARCHAR) RETURNS void BEGIN ATOMIC SELECT x; END"));
+	REQUIRE(Rows(con, body) == created);
+	REQUIRE_NO_FAIL(con.Query("ALTER FUNCTION quiet(INTEGER) STABLE"));
+	REQUIRE(Rows(con, body) == created);
+}
+
+TEST_CASE("A view of a PostgreSQL catalog reads the schema that is named like its database", "[api][dialect]") {
+	DBConfig config;
+	StorageExtension::Register(config, "postgres_dialect", make_shared_ptr<PostgresDialectStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	for (auto &statement : {
+	         "ATTACH 'dialect' AS app (TYPE postgres_dialect)",
+	         "USE app",
+	         "CREATE TABLE app.main.t(a INTEGER)",
+	         "INSERT INTO app.main.t VALUES (2)",
+	         "CREATE MACRO app.main.f(x) AS x + 200",
+	         "CREATE VIEW app.main.before AS SELECT app.t.a FROM app.t",
+	         "CREATE SCHEMA app",
+	         "CREATE TABLE app.t(a INTEGER)",
+	         "INSERT INTO app.t VALUES (1)",
+	         "CREATE MACRO app.f(x) AS x + 100",
+	         "CREATE TYPE app.mood AS ENUM ('low', 'high')",
+	         "CREATE VIEW main.in_schema AS SELECT app.t.a, app.f(app.t.a) AS f, 'low'::app.mood AS m FROM app.t",
+	         "CREATE VIEW main.in_database AS SELECT app.main.t.a, app.main.f(a) AS f FROM app.main.t",
+	     }) {
+		INFO(statement);
+		REQUIRE_NO_FAIL(con.Query(statement));
+	}
+	auto result = con.Query("SELECT a, f, m::VARCHAR FROM main.in_schema");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {101}));
+	REQUIRE(CHECK_COLUMN(result, 2, {"low"}));
+	result = con.Query("SELECT a, f FROM main.in_database");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {202}));
+	result = con.Query("SELECT a FROM main.before");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	result = con.Query("SELECT count(*) FROM duckdb_views() WHERE contains(sql, 'app.main')");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+}
+
+TEST_CASE("Virtual generated columns of a PostgreSQL catalog are the same for every reader", "[api][dialect]") {
+	auto db = DialectDatabase();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("USE pg"));
+	REQUIRE_NO_FAIL(con.Query("CREATE FUNCTION twice(x INT) RETURNS INT LANGUAGE sql IMMUTABLE RETURN x * 2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(a INT, b INT GENERATED ALWAYS AS (a * 2) VIRTUAL)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (21)"));
+	REQUIRE(Rows(con, "SELECT b FROM t") == "b | 42");
+	RequireError(con, "CREATE TABLE u(a INT, b DOUBLE GENERATED ALWAYS AS (random()) VIRTUAL)",
+	             "generation expression is not immutable");
+	RequireError(con, "CREATE TABLE u(a INT, b TEXT GENERATED ALWAYS AS (now()::TEXT) VIRTUAL)",
+	             "generation expression is not immutable");
+	RequireError(con, "CREATE TABLE u(a INT, b INT GENERATED ALWAYS AS (twice(a)) VIRTUAL)",
+	             "generation expression uses user-defined function");
+}
+
+TEST_CASE("Column privileges tell columns apart that differ only in case", "[api][dialect][roles]") {
+	auto db = DialectDatabase(UseTestRoles);
+	PublishTestRoles(*db);
+	Connection admin(*db);
+	Connection reader(*db);
+	ActAs(admin, TEST_ADMIN);
+	ActAs(reader, TEST_READER);
+	REQUIRE_NO_FAIL(admin.Query("USE pg"));
+	REQUIRE_NO_FAIL(reader.Query("USE pg"));
+	REQUIRE_NO_FAIL(admin.Query(R"(CREATE TABLE t(a INT, "A" INT))"));
+	REQUIRE_NO_FAIL(admin.Query("INSERT INTO t VALUES (1, 2)"));
+	REQUIRE_NO_FAIL(admin.Query(R"(CREATE VIEW v AS SELECT a, "A" FROM t)"));
+	REQUIRE_NO_FAIL(admin.Query("CREATE TABLE lower_only(a INT)"));
+	RequireError(admin, R"(GRANT SELECT ("A") ON lower_only TO reader)", "does not exist");
+	for (string relation : {"t", "v"}) {
+		const auto from = " FROM " + relation;
+		const auto grantee = " ON " + relation + " TO reader";
+		REQUIRE_NO_FAIL(admin.Query("GRANT SELECT (a)" + grantee));
+		REQUIRE(Rows(reader, "SELECT a" + from) == "a | 1");
+		RequireError(reader, R"(SELECT "A")" + from, "permission denied for");
+		RequireError(reader, "SELECT *" + from, "permission denied for");
+		REQUIRE_NO_FAIL(admin.Query("REVOKE SELECT (a) ON " + relation + " FROM reader"));
+		REQUIRE_NO_FAIL(admin.Query(R"(GRANT SELECT ("A"))" + grantee));
+		REQUIRE(Rows(reader, R"(SELECT "A")" + from) == "A | 2");
+		RequireError(reader, "SELECT a" + from, "permission denied for");
+		REQUIRE_NO_FAIL(admin.Query(R"(GRANT SELECT (a, "A"))" + grantee));
+		REQUIRE(Rows(reader, "SELECT *" + from) == "a,A | 1,2");
+	}
 }

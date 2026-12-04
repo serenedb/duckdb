@@ -61,7 +61,12 @@ unique_ptr<GlobalTableFunctionState> PragmaDatabaseSizeInit(ClientContext &conte
 	for (auto &entry : DatabaseManager::Get(context).GetDatabases(context)) {
 		auto &db = *entry;
 		if (!db.IsSystem() && !db.IsTemporary() && db.GetVisibility() != AttachVisibility::HIDDEN) {
-			result->databases.emplace_back(db.GetName(), db.GetCatalog().GetDatabaseSize(context));
+			auto name = [&] {
+				return StringUtil::Format("database %s", SQLIdentifier(db.GetName()));
+			};
+			Catalog::TryReadListed(context, name, [&] {
+				result->databases.emplace_back(db.GetName(), db.GetCatalog().GetDatabaseSize(context));
+			});
 		}
 		// a concurrent DETACH can have left this as the last reference
 		AttachedDatabase::InvokeCloseIfLastReference(entry, context);
@@ -110,6 +115,7 @@ void PragmaDatabaseSize::RegisterFunction(BuiltinFunctions &set) {
 	                                PragmaDatabaseSizeInit);
 	// reads live storage, WAL, and memory statistics
 	database_size_fun.stability = FunctionStability::VOLATILE;
+	database_size_fun.required_capability = RoleCapability::Superuser;
 	set.AddFunction(std::move(database_size_fun));
 }
 

@@ -18,6 +18,7 @@ namespace duckdb {
 struct DBConfig;
 struct ExtensionOption;
 struct ConfigurationOption;
+struct RoleAccess;
 
 //! PhysicalReset represents a RESET operation (e.g. RESET a = 42)
 class PhysicalReset : public PhysicalOperator {
@@ -40,7 +41,8 @@ public:
 	}
 
 	static void ResetAll(ClientContext &context, SetScope scope, bool discard);
-	static void ResetVariable(ClientContext &context, const Identifier &name, SetScope scope);
+	static void ResetVariable(ClientContext &context, const Identifier &name, SetScope scope,
+	                          optional_ptr<const RoleAccess> check_as = nullptr);
 
 public:
 	const String name;
@@ -48,9 +50,9 @@ public:
 
 private:
 	static void ResetOption(ClientContext &context, DBConfig &config, const ConfigurationOption &option,
-	                        const char *name, SetScope effective_scope, bool reset_all);
+	                        const char *name, SetScope effective_scope);
 	static void ResetExtensionVariable(ClientContext &context, DBConfig &config, const Identifier &name,
-	                                   ExtensionOption &extension_option, SetScope effective_scope, bool reset_all);
+	                                   ExtensionOption &extension_option, SetScope effective_scope);
 };
 
 } // namespace duckdb

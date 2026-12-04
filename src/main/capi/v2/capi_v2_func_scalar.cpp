@@ -262,7 +262,6 @@ static auto QueryBinder(BindScalarFunctionInput &input) -> optional_ptr<Binder> 
 static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifier &schema, const string &name,
                                  const vector<idx_t> &arg_indices, const optional<FunctionStability> &bind_stability)
     -> unique_ptr<FunctionData> {
-	auto &context = input.GetClientContext();
 	auto &arguments = input.GetArguments();
 	vector<unique_ptr<Expression>> children;
 	for (auto index : arg_indices) {
@@ -272,12 +271,10 @@ static auto CV2ScalarReplaceCall(BindScalarFunctionInput &input, const Identifie
 		children.push_back(arguments[index]->Copy());
 	}
 	CV2ReplacementDepthGuard depth_guard;
-	auto &catalog = Catalog::GetSystemCatalog(context);
-	QualifiedName qualified_name(catalog.GetName(), schema, Identifier(name));
-	auto &entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name);
 	auto binder = input.NestedFunctionBinder();
 	ErrorData error;
-	auto expression = binder.BindScalarFunction(entry, std::move(children), error, false, QueryBinder(input));
+	auto expression =
+	    binder.BindScalarFunction(schema, Identifier(name), std::move(children), error, false, QueryBinder(input));
 	if (!expression) {
 		error.Throw();
 	}

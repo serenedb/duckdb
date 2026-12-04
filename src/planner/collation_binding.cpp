@@ -42,11 +42,12 @@ void CollationFunctions::SetCombinable(ScalarFunction &function) {
 
 CollationFunction CollationFunctions::Lookup(ClientContext &context, const string &collation) {
 	auto &catalog = Catalog::GetSystemCatalog(context);
-	QualifiedName qualified_name(catalog.GetName(), GetSchema(), Identifier(collation));
-	auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);
+	auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(NoCheck, context, GetSchema(), Identifier(collation),
+	                                                          OnEntryNotFound::RETURN_NULL);
 	if (!entry &&
 	    Catalog::AutoLoadExtensionByCatalogEntry(*context.db, CatalogType::COLLATION_ENTRY, Identifier(collation))) {
-		entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);
+		entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(NoCheck, context, GetSchema(), Identifier(collation),
+		                                                     OnEntryNotFound::RETURN_NULL);
 	}
 	if (!entry) {
 		auto candidates = StringUtil::TopNJaroWinkler(GetCollations(context), collation, 1);
@@ -64,7 +65,8 @@ CollationFunction CollationFunctions::Lookup(ClientContext &context, const strin
 vector<string> CollationFunctions::GetCollations(ClientContext &context) {
 	// only list what Lookup resolves: scalar functions in the collation schema that take a single VARCHAR
 	vector<string> result;
-	auto schema = Catalog::GetSystemCatalog(context).GetSchema(context, GetSchema(), OnEntryNotFound::RETURN_NULL);
+	auto schema =
+	    Catalog::GetSystemCatalog(context).GetSchema(NoCheck, context, GetSchema(), OnEntryNotFound::RETURN_NULL);
 	if (!schema) {
 		return result;
 	}
@@ -189,12 +191,10 @@ static unique_ptr<Expression> ApplyCollationFunction(ClientContext &context, con
 		function = function_binder.BindScalarFunction(function_name.schema, function_name.name, std::move(children));
 	} else {
 		// functions outside of the default schema, such as the collations, live in the system catalog
-		auto &catalog = Catalog::GetSystemCatalog(context);
-		auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(
-		    context, QualifiedName(catalog.GetName(), function_name.schema, function_name.name),
-		    OnEntryNotFound::THROW_EXCEPTION);
+		auto &entry = Catalog::GetSystemCatalog(context).GetEntry<ScalarFunctionCatalogEntry>(
+		    NoCheck, context, function_name.schema, function_name.name);
 		ErrorData error;
-		function = function_binder.BindScalarFunction(*entry, std::move(children), error);
+		function = function_binder.BindScalarFunction(entry, std::move(children), error);
 		if (!function) {
 			error.Throw();
 		}
@@ -282,10 +282,8 @@ static bool PushNestedCollation(ClientContext &context, unique_ptr<Expression> &
 		return false;
 	}
 
-	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto list_transform = catalog.GetEntry<ScalarFunctionCatalogEntry>(
-	    context, QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), "list_transform"),
-	    OnEntryNotFound::RETURN_NULL);
+	auto list_transform = Catalog::GetBuiltinEntry<ScalarFunctionCatalogEntry>(context, Identifier("list_transform"),
+	                                                                           OnEntryNotFound::RETURN_NULL);
 	if (!list_transform) {
 		// list_transform is not available - cannot push the collation into the list
 		return false;

@@ -159,7 +159,7 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 				// plan inspection needs the complete current representation, not the default
 				// storage compatibility
 				SerializationOptions serialization_options;
-				serialization_options.storage_compatibility = StorageCompatibility::Latest();
+				serialization_options.storage_compatibility = StorageCompatibility::SereneDBLatest();
 				auto plan_json = JsonSerializer::Serialize(*plan, doc, info.skip_if_null, info.skip_if_empty,
 				                                           info.skip_if_default, std::move(serialization_options));
 				yyjson_mut_arr_append(plans_arr, plan_json);
@@ -221,6 +221,7 @@ ScalarFunctionSet JSONFunctions::GetSerializePlanFunction() {
 	    .AddParameter("skip_default", LogicalType::BOOLEAN, Value::BOOLEAN(false))
 	    .AddParameter("format", LogicalType::BOOLEAN, Value::BOOLEAN(false))
 	    .AddParameter("optimize", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	func.required_capability = RoleCapability::Superuser;
 
 	set.AddFunction(std::move(func));
 

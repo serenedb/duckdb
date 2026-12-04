@@ -162,7 +162,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	auto it = info.options.find("storage_version");
 	if (it != info.options.end()) {
 		// If this is an existing index with a saved storage version, use it.
-		storage_version = static_cast<StorageVersion>(it->second.GetValue<uint64_t>());
+		storage_version = StorageVersionFromDisk(it->second.GetValue<uint64_t>());
 	} else {
 		// Otherwise, this must be an existing index without a saved storage version.
 		// We started saving the storage version in v1.5.0, so if it is not present,
@@ -1195,7 +1195,7 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 
 	// It never hurts to serialize the storage version, even to older formats
 	if (storage_version != StorageVersion::INVALID) {
-		info.options["storage_version"] = Value::UBIGINT(static_cast<uint64_t>(storage_version));
+		info.options["storage_version"] = Value::UBIGINT(StorageVersionToDisk(storage_version));
 	}
 	// From the storage version of wide decimals on, the types of the keys are recorded: the stored keys are encoded
 	// from them, so an index whose expressions bind to other types when it is loaded (the result type of a key

@@ -41,6 +41,10 @@ struct ClientConfig {
 
 	//! system-wide progress bar disable.
 	const char *system_progress_bar_disable_reason = nullptr;
+	//! Minimum interval between progress recomputations when the bar is not printed
+	int progress_update_interval_ms = 0;
+	//! Called per chunk flowing into a write sink (INSERT, COPY ... TO) so an embedding server can report progress
+	std::function<void(idx_t rows, idx_t bytes)> sink_progress_callback;
 
 	//! Session-scoped override of the disabled_optimizers setting; when unset
 	//! the database-wide DBConfig set applies.

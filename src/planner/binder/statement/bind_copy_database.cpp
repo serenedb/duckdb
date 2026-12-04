@@ -22,18 +22,21 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
+#include "duckdb/main/database_manager.hpp"
 
 namespace duckdb {
 
 unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_database,
                                                            const Identifier &target_database_name) {
+	auto transaction = from_database.GetCatalogTransaction(context);
 	auto catalog_entries = PhysicalExport::GetExportOrder(context, from_database);
-	PhysicalExport::VerifyNoForeignKeyCycle(from_database, from_database.GetCatalogTransaction(context),
-	                                        catalog_entries);
+	PhysicalExport::VerifyNoForeignKeyCycle(from_database, transaction, catalog_entries);
 	const auto user_types = PhysicalExport::GetUserTypes(catalog_entries, target_database_name);
 
 	auto info = make_uniq<CopyDatabaseInfo>(target_database_name);
 	auto &target_catalog = Catalog::GetCatalog(context, target_database_name);
+	auto dependency_manager = from_database.GetDependencyManager();
+	auto &databases = DatabaseManager::Get(context);
 	for (auto &entry : catalog_entries) {
 		if (entry.get().type == CatalogType::JOB_ENTRY || entry.get().type == CatalogType::INDEX_ENTRY) {
 			continue;
@@ -48,6 +51,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		}
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
+		CopyPermissions(entry, *create_info, target_catalog);
 		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
 			// this path bypasses the CREATE binder, enforce the storage-version gate here
 			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
@@ -62,7 +66,10 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 				continue;
 			}
 			auto altered_dep = dep;
-			if (dep.catalog == from_database.GetName()) {
+			if (databases.SameName(dep.catalog, from_database.GetName())) {
+				if (dependency_manager) {
+					altered_dep = dependency_manager->WithCurrentNames(transaction, dep);
+				}
 				altered_dep.catalog = target_database_name;
 				altered_dep.oid = 0;
 			}
@@ -134,6 +141,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseData(Catalog &source_catalog
 }
 
 BoundStatement Binder::Bind(CopyDatabaseStatement &stmt) {
+	Check<StatementRule::CopyDatabase>(CheckAs()).Require();
 	BoundStatement result;
 
 	unique_ptr<LogicalOperator> plan;

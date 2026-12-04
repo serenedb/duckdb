@@ -230,6 +230,7 @@ private:
 	bool attach_verification_stats = true;
 	//! The chain of operators from the root down to the operator currently being propagated
 	vector<reference<unique_ptr<LogicalOperator>>> propagation_path;
+	bool statistics_hidden = false;
 };
 
 } // namespace duckdb

@@ -9,6 +9,27 @@ Statement <-
 	DropDatabaseStatement /
 	CreateTSDictionaryStatement /
 	DropTSDictionaryStatement /
+	CreateServerStatement /
+	DropServerStatement /
+	CreateTablespaceStatement /
+	DropTablespaceStatement /
+	AlterTablespaceStatement /
+	DropSubscriptionStatement /
+	AlterSubscriptionStatement /
+	CreateRoleStatement /
+	DropRoleStatement /
+	ReassignOwnedStatement /
+	DropOwnedStatement /
+	CreatePolicyStatement /
+	AlterPolicyStatement /
+	DropPolicyStatement /
+	AlterTableRowSecurityStatement /
+	AlterOwnerStatement /
+	AlterDefaultPrivilegesStatement /
+	AlterRoleStatement /
+	AlterGroupStatement /
+	GrantStatement /
+	RevokeStatement /
 	CreateStatement /
 	SelectStatement /
 	SetStatement /
@@ -21,6 +42,7 @@ Statement <-
 	ExplainStatement /
 	UpdateStatement /
 	PrepareStatement /
+	ExecuteJobStatement /
 	ExecuteStatement /
 	AlterStatement /
 	TransactionStatement /
@@ -34,6 +56,7 @@ Statement <-
 	ResetStatement /
 	ExportStatement /
 	ImportStatement /
+	CommentRoutineStatement /
 	CommentStatement /
 	DeallocateStatement /
 	DiscardStatement /
@@ -64,7 +87,7 @@ ReservedColumnName <- Identifier
 IndexName <- Identifier
 ReservedIndexName <- Identifier
 SettingName <- Identifier
-SettingPath <- SettingName ('.' ColId)*
+SettingPath <- SettingName DotIdentifier*
 PragmaName <- Identifier
 FunctionName <- Identifier
 ReservedFunctionName <- Identifier

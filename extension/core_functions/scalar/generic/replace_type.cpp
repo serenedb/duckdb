@@ -1,5 +1,5 @@
 #include "core_functions/scalar/generic_functions.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
 
 namespace duckdb {
@@ -20,7 +20,7 @@ static unique_ptr<Expression> BindReplaceTypeFunction(FunctionBindExpressionInpu
 	}
 	const auto return_type = TypeVisitor::VisitReplace(
 	    input.children[0]->GetReturnType(), [&from, &to](const LogicalType &type) { return type == from ? to : type; });
-	return BoundCastExpression::AddCastToType(input.context, std::move(input.children[0]), return_type);
+	return input.AddCastToType(std::move(input.children[0]), return_type);
 }
 
 ScalarFunction ReplaceTypeFun::GetFunction() {

@@ -330,7 +330,7 @@ ClientConfig &Context::GetClientConfig() const {
 
 SettingLookupResult Context::TryGetCurrentSetting(const Identifier &key, Value &result) const {
 	if (context) {
-		return context->TryGetCurrentSetting(key, result);
+		return context->TryGetFileSetting(key, result);
 	}
 	return db.TryGetCurrentSetting(key, result);
 }

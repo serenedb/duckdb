@@ -1,5 +1,5 @@
 #include "core_functions/scalar/generic_functions.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
@@ -18,7 +18,7 @@ unique_ptr<Expression> BindCastToTypeFunction(FunctionBindExpressionInput &input
 	if (return_type.id() == LogicalTypeId::SQLNULL) {
 		throw InvalidInputException("cast_to_type cannot be used to cast to NULL");
 	}
-	auto result = BoundCastExpression::AddCastToType(input.context, std::move(input.children[0]), return_type);
+	auto result = input.AddCastToType(std::move(input.children[0]), return_type);
 	return Expression::PreserveReturnType(return_type, std::move(result));
 }
 

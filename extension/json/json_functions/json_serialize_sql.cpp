@@ -110,7 +110,7 @@ static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vecto
 				auto options = make_uniq<SerializationOptions>();
 				auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
 				options->storage_compatibility =
-				    compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
+				    compatibility.manually_set ? compatibility : StorageCompatibility::SereneDBLatest();
 				if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
 				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
 					// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
@@ -329,7 +329,7 @@ struct ExecuteSqlTableFunction {
 
 		auto result = make_uniq<BindData>();
 
-		result->con = make_uniq<Connection>(*context.db);
+		result->con = make_uniq<Connection>(Connection::CreateInternal(context));
 		if (input.inputs[0].IsNull()) {
 			throw BinderException("json_execute_serialized_sql cannot execute NULL plan");
 		}

@@ -12,7 +12,7 @@ LogicalCreateTable::LogicalCreateTable(SchemaCatalogEntry &schema, unique_ptr<Bo
 static SchemaCatalogEntry &ResolveCreateSchema(ClientContext &context, CreateInfo &info) {
 	auto &path = info.GetQualifiedName().Path();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
-	return *Catalog::GetSchema(context, path.front(), schema_path, OnEntryNotFound::THROW_EXCEPTION);
+	return *Catalog::GetSchema(NoCheck, context, path.front(), schema_path, OnEntryNotFound::THROW_EXCEPTION);
 }
 
 LogicalCreateTable::LogicalCreateTable(ClientContext &context, unique_ptr<CreateInfo> unbound_info)

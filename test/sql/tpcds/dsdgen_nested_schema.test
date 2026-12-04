@@ -137,3 +137,24 @@ SELECT count(*) FROM dsdgen_nested.a."b.c".customer_address_quoted;
 
 statement ok
 RESET threads;
+
+# A search path entry whose schema is gone doesn't hide the quoted name after it.
+statement ok
+USE dsdgen_nested;
+
+statement ok
+CREATE SCHEMA gone;
+
+statement ok
+SET search_path = gone, "a.b";
+
+statement ok
+DROP SCHEMA gone;
+
+statement ok
+CALL dsdgen(sf=0, suffix='_search_path');
+
+query I
+SELECT count(*) FROM dsdgen_nested."a.b".customer_address_search_path;
+----
+0

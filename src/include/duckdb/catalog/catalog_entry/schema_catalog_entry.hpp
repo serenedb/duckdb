@@ -31,6 +31,8 @@ struct CreateViewInfo;
 struct BoundCreateTableInfo;
 struct CreatePragmaFunctionInfo;
 struct CreateSequenceInfo;
+struct CreateJobInfo;
+struct CreateTokenizerInfo;
 struct CreateSchemaInfo;
 struct CreateTableFunctionInfo;
 struct CreateCopyFunctionInfo;
@@ -56,6 +58,7 @@ public:
 	SchemaCatalogEntry(Catalog &catalog, CreateSchemaInfo &info,
 	                   optional_ptr<SchemaCatalogEntry> parent_schema = nullptr,
 	                   shared_ptr<SchemaInfo> schema_info = nullptr);
+	~SchemaCatalogEntry() override;
 
 public:
 	unique_ptr<CreateInfo> GetInfo() const override;
@@ -100,6 +103,9 @@ public:
 	virtual optional_ptr<CatalogEntry> CreateIndex(CatalogTransaction transaction, CreateIndexInfo &info,
 	                                               TableCatalogEntry &table) = 0;
 	optional_ptr<CatalogEntry> CreateIndex(ClientContext &context, CreateIndexInfo &info, TableCatalogEntry &table);
+	virtual optional_ptr<CatalogEntry> CreateIndex(CatalogTransaction transaction, CreateIndexInfo &info,
+	                                               CatalogEntry &relation);
+	optional_ptr<CatalogEntry> CreateIndex(ClientContext &context, CreateIndexInfo &info, CatalogEntry &relation);
 	//! Create a scalar or aggregate function within the given schema
 	virtual optional_ptr<CatalogEntry> CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) = 0;
 	//! Creates a table with the given name in the schema
@@ -108,6 +114,12 @@ public:
 	virtual optional_ptr<CatalogEntry> CreateView(CatalogTransaction transaction, CreateViewInfo &info) = 0;
 	//! Creates a sequence with the given name in the schema
 	virtual optional_ptr<CatalogEntry> CreateSequence(CatalogTransaction transaction, CreateSequenceInfo &info) = 0;
+	virtual optional_ptr<CatalogEntry> CreateJob(CatalogTransaction transaction, CreateJobInfo &info) {
+		throw NotImplementedException("Jobs are not supported in schema %s", name);
+	}
+	virtual optional_ptr<CatalogEntry> CreateTokenizer(CatalogTransaction transaction, CreateTokenizerInfo &info) {
+		throw NotImplementedException("Text search dictionaries are not supported in schema %s", name);
+	}
 	//! Create a table function within the given schema
 	virtual optional_ptr<CatalogEntry> CreateTableFunction(CatalogTransaction transaction,
 	                                                       CreateTableFunctionInfo &info) {

@@ -90,6 +90,7 @@ unique_ptr<LogicalOperator> Binder::UnionOperators(vector<unique_ptr<LogicalOper
 }
 
 BoundStatement Binder::Bind(ExportStatement &stmt) {
+	Check<StatementRule::Export>(CheckAs()).Require();
 	// COPY TO a file
 	BoundStatement result;
 	result.types = {LogicalType::BOOLEAN};
@@ -103,9 +104,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	}
 
 	// lookup the format in the catalog
-	auto &copy_function = Catalog::GetEntry<CopyFunctionCatalogEntry>(
-	    context,
-	    QualifiedName(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), Identifier(stmt.info->format)));
+	auto &copy_function = Catalog::GetBuiltinEntry<CopyFunctionCatalogEntry>(context, Identifier(stmt.info->format));
 	// bind copy options
 	BindCopyOptions(*stmt.info, copy_function.function);
 	if (!copy_function.function.copy_to_bind && !copy_function.function.plan) {

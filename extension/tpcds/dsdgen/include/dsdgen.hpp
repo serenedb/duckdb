@@ -47,6 +47,7 @@ struct DSDGenOptions {
 	uint32_t children = 1;
 	//! The step to generate, 0-based; every step when not given
 	std::optional<uint32_t> step;
+	std::string system_prefix;
 
 	bool PartialGeneration() const {
 		return step.has_value();

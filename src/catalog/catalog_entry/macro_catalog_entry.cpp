@@ -2,10 +2,18 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
-#include "duckdb/parser/parsed_data/alter_macro_info.hpp"
-#include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/common/exception/catalog_exception.hpp"
+#include "duckdb/common/fault_points.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
+#include "duckdb/parser/parsed_data/alter_macro_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/storage/storage_info.hpp"
+#include "duckdb/storage/storage_manager.hpp"
+
+#include <absl/algorithm/container.h>
 
 namespace duckdb {
 
@@ -20,6 +28,53 @@ MacroCatalogEntry::MacroCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schem
 	this->dependencies = info.dependencies;
 	this->comment = info.comment;
 	this->tags = info.tags;
+	this->permissions = info.permissions;
+	if (catalog.IsSystemCatalog()) {
+		return;
+	}
+	auto &manager = catalog.GetDatabase().GetDatabaseManager();
+	bool entry_oid_taken = false;
+	for (auto &macro : macros) {
+		if (macro->oid) {
+			manager.ClaimOid(macro->oid);
+		} else if (entry_oid_taken && !info.oid) {
+			macro->oid = manager.NextOid();
+		} else {
+			entry_oid_taken = true;
+		}
+	}
+}
+
+idx_t MacroCatalogEntry::OverloadOid(const MacroFunction &overload) const {
+	return overload.oid ? overload.oid : oid;
+}
+
+const Permissions &MacroCatalogEntry::OverloadPermissions(const MacroFunction &overload) const {
+	return overload.permissions.owner ? overload.permissions : permissions;
+}
+
+PrivilegeTarget MacroCatalogEntry::OverloadTarget(const MacroFunction &overload) const {
+	return PrivilegeTarget::Overload(*this, OverloadPermissions(overload), OverloadOid(overload));
+}
+
+const Value &MacroCatalogEntry::OverloadComment(const MacroFunction &overload) const {
+	return overload.oid ? overload.comment : comment;
+}
+
+optional_ptr<MacroFunction> MacroCatalogEntry::FindOverload(idx_t overload_oid) const {
+	auto overload = absl::c_find_if(
+	    macros, [&](const unique_ptr<MacroFunction> &macro) { return OverloadOid(*macro) == overload_oid; });
+	return overload == macros.end() ? nullptr : overload->get();
+}
+
+vector<idx_t> MacroCatalogEntry::GetSubObjectOids() const {
+	vector<idx_t> oids;
+	for (auto &macro : macros) {
+		if (macro->oid) {
+			oids.push_back(macro->oid);
+		}
+	}
+	return oids;
 }
 
 unique_ptr<MacroCatalogEntry> MacroCatalogEntry::Create(Catalog &catalog, SchemaCatalogEntry &schema,
@@ -63,6 +118,7 @@ unique_ptr<CreateInfo> MacroCatalogEntry::GetInfo() const {
 	info->dependencies = dependencies;
 	info->comment = comment;
 	info->tags = tags;
+	info->permissions = permissions;
 	return std::move(info);
 }
 
@@ -70,7 +126,7 @@ optional_idx MacroCatalogEntry::FindMember(const vector<LogicalType> &signature)
 	// the signature names a declared overload exactly: a type matches an equal declared type and
 	// ANY matches an untyped slot, which the create-time conflict rules keep unique
 	for (idx_t i = 0; i < macros.size(); i++) {
-		if (macros[i]->MatchesSignature(signature)) {
+		if (macros[i]->HasParameterTypes(signature)) {
 			return i;
 		}
 	}
@@ -87,11 +143,8 @@ bool MacroCatalogEntry::InvalidatesDependents(const CatalogEntry &previous) cons
 	return previous.type == type && previous.Cast<MacroCatalogEntry>().macros.size() > macros.size();
 }
 
-unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transaction, AlterInfo &info) {
-	if (info.type != AlterType::ALTER_MACRO) {
-		return CatalogEntry::AlterEntry(transaction, info);
-	}
-	auto &macro_info = info.Cast<AlterMacroInfo>();
+unique_ptr<CatalogEntry> MacroCatalogEntry::RemoveOverload(CatalogTransaction transaction,
+                                                           const AlterMacroInfo &macro_info) {
 	if (macro_info.alter_macro_type != AlterMacroType::REMOVE_OVERLOAD) {
 		throw InternalException("Unsupported ALTER MACRO type");
 	}
@@ -114,14 +167,8 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transa
 			// IF EXISTS at member granularity: nothing to drop, siblings are unaffected
 			return nullptr;
 		}
-		string signature_text;
-		for (auto &sig_type : remove_info.signature) {
-			if (!signature_text.empty()) {
-				signature_text += ", ";
-			}
-			signature_text += sig_type.ToString();
-		}
-		throw CatalogException("Function %s has no overload with signature (%s)", name, signature_text);
+		throw CatalogException("Function %s has no overload with signature (%s)", name,
+		                       MacroFunction::ParameterTypesToString(remove_info.signature));
 	}
 	if (macros.size() == 1) {
 		// an alter keeps the entry, like ALTER TABLE DROP COLUMN cannot drop the last column
@@ -135,6 +182,82 @@ unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transa
 	auto function = MacroCatalogEntry::Create(ParentCatalog(), ParentSchema(transaction), new_info);
 	function->internal = internal;
 	return std::move(function);
+}
+
+unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transaction, AlterInfo &info) {
+	auto alter_overload = [&](idx_t overload_oid, auto &&alter) {
+		auto altered = GetInfo();
+		auto &altered_macros = altered->Cast<CreateMacroInfo>().macros;
+		auto target = absl::c_find_if(altered_macros, [&](const unique_ptr<MacroFunction> &macro) {
+			return OverloadOid(*macro) == overload_oid;
+		});
+		if (target == altered_macros.end()) {
+			throw CatalogException("function with OID %llu does not exist", overload_oid);
+		}
+		alter(**target);
+		return Create(catalog, ParentSchema(transaction), altered->Cast<CreateMacroInfo>());
+	};
+	if (info.type == AlterType::ALTER_PERMISSIONS && info.Cast<AlterPermissionsInfo>().overload_oid) {
+		auto &grant = info.Cast<AlterPermissionsInfo>();
+		return alter_overload(grant.overload_oid, [&](MacroFunction &overload) {
+			if (!overload.permissions.owner) {
+				overload.permissions = permissions;
+			}
+			grant.ApplyTo(overload.permissions, type, nullptr);
+		});
+	}
+	if (info.type == AlterType::SET_COMMENT && info.Cast<SetCommentInfo>().overload_oid &&
+	    info.Cast<SetCommentInfo>().overload_oid != oid) {
+		auto &comment_info = info.Cast<SetCommentInfo>();
+		return alter_overload(comment_info.overload_oid,
+		                      [&](MacroFunction &overload) { overload.comment = comment_info.comment_value; });
+	}
+	if (info.type == AlterType::ALTER_MACRO) {
+		return RemoveOverload(transaction, info.Cast<AlterMacroInfo>());
+	}
+	if (info.type != AlterType::REPLACE_DEFINITION) {
+		return CatalogEntry::AlterEntry(transaction, info);
+	}
+	auto &definition = info.Cast<ReplaceDefinitionInfo>().definition->Cast<CreateMacroInfo>();
+	definition.permissions = permissions;
+	const auto entry_overload =
+	    absl::c_find_if(macros, [](const unique_ptr<MacroFunction> &macro) { return !macro->oid; });
+	for (auto &function : definition.macros) {
+		if (function->oid && info.bind_mode == AlterBindMode::SKIP_BINDING) {
+			continue;
+		}
+		auto existing = absl::c_find_if(macros, [&](const unique_ptr<MacroFunction> &macro) {
+			return macro->HasParameterTypes(function->ParameterTypes());
+		});
+		if (existing != macros.end()) {
+			if ((*existing)->is_procedure != function->is_procedure) {
+				auto extra_info = Exception::InitializeExtraInfo("WRONG_OBJECT_TYPE", QueryLocation());
+				extra_info["detail"] = StringUtil::Format("\"%s\" is a %s.", name.GetIdentifierName(),
+				                                          (*existing)->is_procedure ? "procedure" : "function");
+				throw CatalogException(extra_info, "cannot change routine kind");
+			}
+			function->permissions = (*existing)->permissions;
+			if ((*existing)->oid || existing == entry_overload) {
+				function->oid = (*existing)->oid;
+				function->comment = (*existing)->comment;
+				continue;
+			}
+			function->comment = comment;
+		}
+		if (function->oid || catalog.IsSystemCatalog() || info.bind_mode == AlterBindMode::SKIP_BINDING) {
+			continue;
+		}
+		SDB_IF_FAILURE("overload_oid_unassigned") {
+			continue;
+		}
+		function->oid = catalog.GetDatabase().GetDatabaseManager().NextOid();
+	}
+	auto replaced = definition.Copy();
+	auto &replaced_macro = replaced->Cast<CreateMacroInfo>();
+	replaced_macro.oid = oid;
+	replaced_macro.comment = comment;
+	replaced_macro.tags = tags;
+	return Create(catalog, ParentSchema(transaction), replaced_macro);
 }
 
 } // namespace duckdb

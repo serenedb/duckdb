@@ -393,14 +393,17 @@ void FileLogSink::SetPaths(const string &base_path) {
 	}
 
 	auto &fs = FileSystem::GetFileSystem(db);
+	auto &config = DBConfig::GetConfig(db);
 	if (normalize_contexts) {
-		tables[LoggingTargetTable::LOG_CONTEXTS].path = fs.JoinPath(base_path, "duckdb_log_contexts.csv");
-		tables[LoggingTargetTable::LOG_ENTRIES].path = fs.JoinPath(base_path, "duckdb_log_entries.csv");
+		tables[LoggingTargetTable::LOG_CONTEXTS].path =
+		    fs.JoinPath(base_path, config.SystemObjectName("log_contexts.csv"));
+		tables[LoggingTargetTable::LOG_ENTRIES].path =
+		    fs.JoinPath(base_path, config.SystemObjectName("log_entries.csv"));
 	} else {
 		if (StringUtil::EndsWith(base_path, ".csv")) {
 			tables[LoggingTargetTable::ALL_LOGS].path = base_path;
 		} else {
-			tables[LoggingTargetTable::ALL_LOGS].path = fs.JoinPath(base_path, "duckdb_logs.csv");
+			tables[LoggingTargetTable::ALL_LOGS].path = fs.JoinPath(base_path, config.SystemObjectName("logs.csv"));
 		}
 	}
 }
@@ -435,8 +438,8 @@ void FileLogSink::UpdateConfigInternal(DatabaseInstance &db, case_insensitive_ma
 
 	if (StringUtil::EndsWith(new_path, ".csv") && normalize_contexts_new_value) {
 		throw InvalidConfigurationException(
-		    "Can not set path to '%s' while normalize is true. Normalize will make DuckDB write multiple log files to "
-		    "more efficiently store log entries. Please specify a directory path instead of a csv file path, or set "
+		    "Can not set path to '%s' while normalize is true. Normalize writes multiple log files to more "
+		    "efficiently store log entries. Please specify a directory path instead of a csv file path, or set "
 		    "normalize to false.",
 		    new_path);
 	}
@@ -504,6 +507,7 @@ unique_ptr<TableRef> FileLogSink::BindReplace(ClientContext &context, TableFunct
 
 	// We start by flushing the table to ensure we scan the latest version
 	FlushInternal(table);
+	Initialize(table);
 
 	if (normalize_contexts && table == LoggingTargetTable::ALL_LOGS) {
 		throw InvalidConfigurationException("Can not scan ALL_LOGS table when logs are normalized");
@@ -638,17 +642,21 @@ static void WriteLoggingContextsToChunk(DataChunk &chunk, const RegisteredLoggin
 	chunk.SetChildCardinality(size + 1);
 }
 
-void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, const string &log_type,
-                                     const string &log_message, const RegisteredLoggingContext &context) {
+void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, std::string_view log_type,
+                                     std::string_view log_message, const RegisteredLoggingContext &context) {
 	unique_lock<mutex> lck(lock);
 
 	auto &log_entries_buffer =
 	    normalize_contexts ? buffers[LoggingTargetTable::LOG_ENTRIES] : buffers[LoggingTargetTable::ALL_LOGS];
 
-	auto size = log_entries_buffer->size();
-	if (size >= buffer_limit && buffer_limit != 0) {
-		throw InternalException("Log buffer limit exceeded: code should have flushed before");
+	// The buffer holds at most MaxValue(buffer_limit, 1) rows. It can still be full on entry when
+	// buffer_limit is 0 (capacity 1) or when a previous flush threw (e.g. a file I/O error left the
+	// row un-reset): flush before writing so we never index past the buffer's capacity.
+	if (log_entries_buffer->size() >= MaxValue<idx_t>(buffer_limit, 1)) {
+		FlushInternal(normalize_contexts ? LoggingTargetTable::LOG_ENTRIES : LoggingTargetTable::ALL_LOGS);
 	}
+
+	auto size = log_entries_buffer->size();
 
 	if (registered_contexts.find(context.context_id) == registered_contexts.end()) {
 		WriteLoggingContext(context);
@@ -669,14 +677,15 @@ void BufferingLogSink::WriteLogEntry(timestamp_t timestamp, LogLevel level, cons
 	timestamp_data[size] = timestamp;
 
 	auto type_data = FlatVector::GetDataMutable<string_t>(log_entries_buffer->data[col]);
-	type_data[size] = StringVector::AddString(log_entries_buffer->data[col++], log_type);
+	type_data[size] = StringVector::AddString(log_entries_buffer->data[col++], log_type.data(), log_type.size());
 
 	auto level_data = FlatVector::GetDataMutable<string_t>(log_entries_buffer->data[col]);
 	level_data[size] = StringVector::AddString(log_entries_buffer->data[col++],
 	                                           EnumUtil::ToString(level)); // TODO: do cast on write out
 
 	auto message_data = FlatVector::GetDataMutable<string_t>(log_entries_buffer->data[col]);
-	message_data[size] = StringVector::AddString(log_entries_buffer->data[col++], log_message);
+	message_data[size] =
+	    StringVector::AddString(log_entries_buffer->data[col++], log_message.data(), log_message.size());
 
 	log_entries_buffer->SetChildCardinality(size + 1);
 
@@ -736,6 +745,10 @@ void BufferingLogSink::FlushInternal(LoggingTargetTable table) {
 	if (!IsEnabledInternal(table)) {
 		throw InvalidConfigurationException("Cannot flush disabled logging target");
 	}
+	if (buffers[table]->size() == 0) {
+		// Nothing buffered -- skip the cast + CSV write of an empty chunk.
+		return;
+	}
 	FlushChunk(table, *buffers[table]);
 	buffers[table]->Reset();
 }
@@ -752,7 +765,10 @@ void BufferingLogSink::WriteLoggingContext(const RegisteredLoggingContext &conte
 
 	auto &log_contexts_buffer = buffers[LoggingTargetTable::LOG_CONTEXTS];
 
-	if (log_contexts_buffer->size() + 1 > buffer_limit) {
+	// Flush before writing whenever the buffer is full so we never index past its capacity
+	// (MaxValue(buffer_limit, 1)). The buffer can be full on entry when buffer_limit is 0 or when a
+	// previous flush threw and left the row un-reset.
+	if (log_contexts_buffer->size() >= MaxValue<idx_t>(buffer_limit, 1)) {
 		FlushInternal(LoggingTargetTable::LOG_CONTEXTS);
 	}
 

@@ -88,6 +88,7 @@ struct MultiFileBindData : public TableFunctionData {
 	virtual_column_map_t virtual_columns;
 	//! Table column names - set when using COPY tbl FROM file.parquet
 	vector<string> table_columns;
+	shared_ptr<const StatementIdentity> bound_as;
 	shared_ptr<BaseFileReader> initial_reader;
 	//! Bound file descriptions, retained independently of consumable readers.
 	//! Contains the first file or all files opened for schema discovery.
@@ -101,6 +102,12 @@ struct MultiFileBindData : public TableFunctionData {
 	}
 	bool SupportStatementCache() const override {
 		return false;
+	}
+	shared_ptr<const StatementIdentity> BoundAs() const override {
+		return bound_as;
+	}
+	void SetBoundAs(shared_ptr<const StatementIdentity> identity) override {
+		bound_as = std::move(identity);
 	}
 
 	unique_ptr<FunctionData> Copy() const override;

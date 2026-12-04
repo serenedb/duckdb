@@ -163,6 +163,18 @@ string PhysicalOperatorToString(PhysicalOperatorType type) {
 		return "CREATE_TRIGGER";
 	case PhysicalOperatorType::CREATE_SUBSCRIPTION:
 		return "CREATE_SUBSCRIPTION";
+	case PhysicalOperatorType::CREATE_JOB:
+		return "CREATE_JOB";
+	case PhysicalOperatorType::CREATE_ROLE:
+		return "CREATE_ROLE";
+	case PhysicalOperatorType::CREATE_FOREIGN_SERVER:
+		return "CREATE_FOREIGN_SERVER";
+	case PhysicalOperatorType::CREATE_TOKENIZER:
+		return "CREATE_TOKENIZER";
+	case PhysicalOperatorType::CREATE_TABLESPACE:
+		return "CREATE_TABLESPACE";
+	case PhysicalOperatorType::CREATE_DATABASE:
+		return "CREATE_DATABASE";
 	case PhysicalOperatorType::ATTACH:
 		return "ATTACH";
 	case PhysicalOperatorType::DETACH:

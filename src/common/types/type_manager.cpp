@@ -78,7 +78,7 @@ static LogicalType TransformStringToUnboundType(const string &str, ClientContext
 		                                      "MAP(INTEGER, VARCHAR)",
 		                                      "UNION(num INTEGER, text VARCHAR)"};
 		std::ostringstream error;
-		error << "Value \"" << str << "\" can not be converted to a DuckDB Type." << '\n';
+		error << "Value \"" << str << "\" can not be converted to a valid type." << '\n';
 		error << "Possible examples as suggestions: " << '\n';
 		auto suggestions = StringUtil::TopNJaroWinkler(suggested_types, str);
 		for (auto &suggestion : suggestions) {
@@ -100,6 +100,9 @@ static LogicalType ParseLogicalTypeInternal(const string &type_str, ClientContex
 			    "Context does not have a transaction active, try running ClientContext::BindLogicalType instead");
 		}
 		auto binder = Binder::CreateBinder(context, nullptr);
+		if (auto scope = context.access_scope) {
+			binder->BindWithin(*scope);
+		}
 		binder->SetDecimalWidthLimit(decimal_width_limit);
 		binder->BindLogicalType(type);
 	}
