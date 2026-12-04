@@ -27,12 +27,8 @@ static constexpr char AVRO_MAGIC[AVRO_MAGIC_SIZE] = {'O', 'b', 'j', 1};
 static constexpr idx_t AVRO_MAX_VARINT_SIZE = EncodingUtil::MaxLEB128Size<uint64_t>();
 static constexpr idx_t AVRO_PADDING = 64;
 
-enum class AvroCodec : uint8_t { NONE, DEFLATE, SNAPPY, ZSTANDARD };
-
-AvroCodec AvroCodecFromName(std::string_view name);
-std::string_view AvroCodecName(AvroCodec codec);
-AvroCodec AvroCodecOption(const string &value);
-int AvroCompressionLevel(AvroCodec codec, optional<int64_t> level);
+optional<BlockCodec> AvroCodecFromName(std::string_view name);
+std::string_view AvroCodecName(optional<BlockCodec> codec);
 
 inline bool AvroReadLong(const char *&pos, int64_t &value) {
 	auto at = const_data_ptr_cast(pos);
@@ -65,7 +61,7 @@ struct AvroMetadataEntry {
 struct AvroHeader {
 	vector<AvroMetadataEntry> metadata;
 	string schema;
-	AvroCodec codec = AvroCodec::NONE;
+	optional<BlockCodec> codec;
 	char sync[AVRO_SYNC_SIZE] = {};
 	idx_t size = 0;
 };
@@ -77,7 +73,7 @@ class AvroDecompressor {
 public:
 	explicit AvroDecompressor(Allocator &allocator);
 
-	idx_t Decompress(AvroCodec codec, const char *data, idx_t size, AllocatedData &out);
+	idx_t Decompress(BlockCodec codec, const char *data, idx_t size, AllocatedData &out);
 
 private:
 	Allocator &allocator;
@@ -86,18 +82,14 @@ private:
 
 class AvroCompressor {
 public:
-	AvroCompressor(Allocator &allocator, AvroCodec codec, int level);
+	AvroCompressor(optional<BlockCodec> codec, int level);
 
-	std::string_view Compress(const char *data, idx_t size);
-
-private:
-	data_ptr_t Reserve(idx_t need);
+	idx_t MaxCompressedSize(idx_t size);
+	idx_t Compress(const char *data, idx_t size, data_ptr_t out, idx_t capacity);
 
 private:
-	Allocator &allocator;
-	const AvroCodec codec;
+	const optional<BlockCodec> codec;
 	unique_ptr<BlockCompressor> compressor;
-	AllocatedData out;
 };
 
 } // namespace duckdb

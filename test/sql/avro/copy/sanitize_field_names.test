@@ -34,7 +34,7 @@ SELECT parent_x20name.child_x20name FROM read_avro('{TEST_DIR}/sanitize_ids.avro
 42
 
 query I
-SELECT regexp_extract_all(value, '"field-id":([0-9]+)', 1) FROM avro_metadata('{TEST_DIR}/sanitize_ids.avro') WHERE key = 'avro.schema';
+SELECT regexp_extract_all(decode(value), '"field-id":([0-9]+)', 1) FROM avro_metadata('{TEST_DIR}/sanitize_ids.avro') WHERE key = 'avro.schema';
 ----
 [11, 10]
 
@@ -76,26 +76,25 @@ COPY (SELECT 1 AS valid) TO '{TEST_DIR}/sanitize.avro' (SANITIZE_FIELD_NAMES tru
 ----
 is not a valid Avro identifier
 
-statement error
+# a boolean option given without a value is set
+statement ok
 COPY (SELECT 1 AS valid) TO '{TEST_DIR}/sanitize.avro' (SANITIZE_FIELD_NAMES);
-----
-SANITIZE_FIELD_NAMES requires a non-NULL BOOLEAN value
 
 statement error
 COPY (SELECT 1 AS valid) TO '{TEST_DIR}/sanitize.avro' (SANITIZE_FIELD_NAMES NULL);
 ----
-SANITIZE_FIELD_NAMES requires a non-NULL BOOLEAN value
+<REGEX>:(?i).*sanitize_field_names.*non-null boolean.*
 
 statement error
-COPY (SELECT 1 AS valid) TO '{TEST_DIR}/sanitize.avro' (SANITIZE_FIELD_NAMES 'yes');
+COPY (SELECT 1 AS valid) TO '{TEST_DIR}/sanitize.avro' (SANITIZE_FIELD_NAMES 'maybe');
 ----
-SANITIZE_FIELD_NAMES requires a non-NULL BOOLEAN value
+<REGEX>:.*maybe.*
 
 # Field IDs inside a list and a map also use original names.
 statement ok
 COPY (SELECT [{'list child': 8}] AS items, MAP {'a b': {'map child': 9}} AS mapping)
 TO '{TEST_DIR}/sanitize_nested_ids.avro' (SANITIZE_FIELD_NAMES true, FIELD_IDS {
-    'items': {'__duckdb_field_id': 1, 'list': {'__duckdb_field_id': 2, 'list child': 3}},
+    'items': {'__duckdb_field_id': 1, 'element': {'__duckdb_field_id': 2, 'list child': 3}},
     'mapping': {'__duckdb_field_id': 4, 'key': 5, 'value': {'__duckdb_field_id': 6, 'map child': 7}}
 });
 
@@ -106,7 +105,7 @@ FROM read_avro('{TEST_DIR}/sanitize_nested_ids.avro');
 8	9
 
 query I
-SELECT regexp_extract_all(value, '"field-id":([0-9]+)', 1) FROM avro_metadata('{TEST_DIR}/sanitize_nested_ids.avro') WHERE key = 'avro.schema';
+SELECT regexp_extract_all(decode(value), '"field-id":([0-9]+)', 1) FROM avro_metadata('{TEST_DIR}/sanitize_nested_ids.avro') WHERE key = 'avro.schema';
 ----
 [3, 1, 5, 7, 6, 4]
 

@@ -52,54 +52,43 @@ void StoreBigEndian(uint32_t value, data_ptr_t out) {
 	Store<uint32_t>(BSwapIfLE(value), out);
 }
 
-[[noreturn]] void ThrowCorrupt(AvroCodec codec, const string &detail) {
+[[noreturn]] void ThrowCorrupt(BlockCodec codec, const string &detail) {
 	throw InvalidInputException("Avro %s block is corrupt: %s", string(AvroCodecName(codec)), detail);
-}
-
-BlockCodec AvroBlockCodec(AvroCodec codec) {
-	switch (codec) {
-	case AvroCodec::DEFLATE:
-		return BlockCodec::DEFLATE;
-	case AvroCodec::SNAPPY:
-		return BlockCodec::SNAPPY;
-	case AvroCodec::ZSTANDARD:
-		return BlockCodec::ZSTD;
-	default:
-		throw InternalException("An Avro block without a codec reached the block codecs");
-	}
 }
 
 } // namespace
 
-AvroCodec AvroCodecFromName(std::string_view name) {
+optional<BlockCodec> AvroCodecFromName(std::string_view name) {
 	if (name == "null") {
-		return AvroCodec::NONE;
+		return nullopt;
 	}
 	if (name == "deflate") {
-		return AvroCodec::DEFLATE;
+		return BlockCodec::DEFLATE;
 	}
 	if (name == "snappy") {
-		return AvroCodec::SNAPPY;
+		return BlockCodec::SNAPPY;
 	}
 	if (name == "zstandard") {
-		return AvroCodec::ZSTANDARD;
+		return BlockCodec::ZSTD;
 	}
 	throw InvalidInputException("Unknown codec %s, the supported codecs are null, deflate, snappy and zstandard",
 	                            string(name));
 }
 
-std::string_view AvroCodecName(AvroCodec codec) {
-	switch (codec) {
-	case AvroCodec::NONE:
+std::string_view AvroCodecName(optional<BlockCodec> codec) {
+	if (!codec) {
 		return "null";
-	case AvroCodec::DEFLATE:
-		return "deflate";
-	case AvroCodec::SNAPPY:
-		return "snappy";
-	case AvroCodec::ZSTANDARD:
-		return "zstandard";
 	}
-	throw InternalException("Unknown Avro codec");
+	switch (*codec) {
+	case BlockCodec::DEFLATE:
+		return "deflate";
+	case BlockCodec::SNAPPY:
+		return "snappy";
+	case BlockCodec::ZSTD:
+		return "zstandard";
+	default:
+		throw InternalException("Avro has no codec for this block codec");
+	}
 }
 
 bool AvroParseHeader(const char *data, idx_t size, AvroHeader &header) {
@@ -143,7 +132,7 @@ bool AvroParseHeader(const char *data, idx_t size, AvroHeader &header) {
 	memcpy(header.sync, reader.Data() + reader.Position(), AVRO_SYNC_SIZE);
 	header.size = AVRO_MAGIC_SIZE + reader.Position() + AVRO_SYNC_SIZE;
 	bool has_schema = false;
-	header.codec = AvroCodec::NONE;
+	header.codec = nullopt;
 	for (auto &entry : header.metadata) {
 		if (entry.key == "avro.schema") {
 			header.schema = entry.value;
@@ -174,9 +163,9 @@ void AvroWriteHeader(const vector<AvroMetadataEntry> &metadata, const char *sync
 AvroDecompressor::AvroDecompressor(Allocator &allocator_p) : allocator(allocator_p) {
 }
 
-idx_t AvroDecompressor::Decompress(AvroCodec codec, const char *data, idx_t size, AllocatedData &out) {
+idx_t AvroDecompressor::Decompress(BlockCodec codec, const char *data, idx_t size, AllocatedData &out) {
 	auto compressed = size;
-	if (codec == AvroCodec::SNAPPY) {
+	if (codec == BlockCodec::SNAPPY) {
 		if (size < sizeof(uint32_t)) {
 			ThrowCorrupt(codec, "the block is shorter than its checksum");
 		}
@@ -184,11 +173,11 @@ idx_t AvroDecompressor::Decompress(AvroCodec codec, const char *data, idx_t size
 	}
 	idx_t length;
 	string error;
-	if (!decompressor.TryDecompress(AvroBlockCodec(codec), const_data_ptr_cast(data), compressed, allocator,
-	                                AVRO_PADDING, out, length, error)) {
+	if (!decompressor.TryDecompress(codec, const_data_ptr_cast(data), compressed, allocator, AVRO_PADDING, out, length,
+	                                error)) {
 		ThrowCorrupt(codec, error);
 	}
-	if (codec == AvroCodec::SNAPPY && crc32_z(0, out.get(), length) != LoadBigEndian(data + compressed)) {
+	if (codec == BlockCodec::SNAPPY && crc32_z(0, out.get(), length) != LoadBigEndian(data + compressed)) {
 		ThrowCorrupt(codec, "CRC32 checksum mismatch");
 	}
 	return length;
@@ -221,26 +210,26 @@ AvroCompressor::AvroCompressor(Allocator &allocator_p, AvroCodec codec_p, int le
 	}
 }
 
-data_ptr_t AvroCompressor::Reserve(idx_t need) {
-	if (out.GetSize() < need) {
-		out = allocator.Allocate(MaxValue(need, out.GetSize() * 2));
+idx_t AvroCompressor::MaxCompressedSize(idx_t size) {
+	if (!compressor) {
+		return size;
 	}
-	return out.get();
+	const idx_t checksum = codec == BlockCodec::SNAPPY ? sizeof(uint32_t) : 0;
+	return compressor->MaxCompressedSize(size) + checksum;
 }
 
-std::string_view AvroCompressor::Compress(const char *data, idx_t size) {
+idx_t AvroCompressor::Compress(const char *data, idx_t size, data_ptr_t out, idx_t capacity) {
 	if (!compressor) {
-		return {data, size};
+		memcpy(out, data, size);
+		return size;
 	}
-	const auto checksum = codec == AvroCodec::SNAPPY ? sizeof(uint32_t) : 0;
-	const auto bound = compressor->MaxCompressedSize(size);
-	auto base = Reserve(bound + checksum);
-	auto length = compressor->Compress(const_data_ptr_cast(data), size, base, bound);
+	const idx_t checksum = codec == BlockCodec::SNAPPY ? sizeof(uint32_t) : 0;
+	auto length = compressor->Compress(const_data_ptr_cast(data), size, out, capacity - checksum);
 	if (checksum) {
-		StoreBigEndian(static_cast<uint32_t>(crc32_z(0, const_data_ptr_cast(data), size)), base + length);
+		StoreBigEndian(static_cast<uint32_t>(crc32_z(0, const_data_ptr_cast(data), size)), out + length);
 		length += checksum;
 	}
-	return {const_char_ptr_cast(base), length};
+	return length;
 }
 
 } // namespace duckdb

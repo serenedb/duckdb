@@ -13,7 +13,6 @@ set(AVRO_EXTENSION_FILES
     avro_metadata.cpp
     avro_reader.cpp
     avro_schema.cpp
-    field_ids.cpp
     read_avro.cpp)
 
 build_extension_library(avro ${AVRO_EXTENSION_FILES})

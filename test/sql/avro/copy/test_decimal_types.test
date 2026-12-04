@@ -183,7 +183,7 @@ SELECT * FROM read_avro('{TEST_DIR}/decimal_widths.avro');
 9999999	-9999999	99999.99	999999999999	-999999999999	9999999999999999999	-9999999999999999999	999999999999999999999999	-999999999999999999999999	999999999999999999999999999999999999	-999999999999999999999999999999999999
 
 query II
-SELECT regexp_extract_all(value, '"size":([0-9]+)', 1)[1:5], regexp_extract_all(value, '"precision":([0-9]+)', 1)[1:5]
+SELECT regexp_extract_all(decode(value), '"size":([0-9]+)', 1)[1:5], regexp_extract_all(decode(value), '"precision":([0-9]+)', 1)[1:5]
 FROM avro_metadata('{TEST_DIR}/decimal_widths.avro') WHERE key = 'avro.schema';
 ----
 [4, 4, 4, 6, 6]	[7, 7, 7, 12, 12]

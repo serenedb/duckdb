@@ -19,7 +19,6 @@
 #include "duckdb/formats/value_parsers.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
-#include "simdutf.h"
 #include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
@@ -90,13 +89,6 @@ inline idx_t ReadBranch(const AvroNode &node, const char *&pos, const char *end)
 		ThrowData("a union branch index is out of range");
 	}
 	return static_cast<idx_t>(branch);
-}
-
-[[gnu::always_inline]] inline int64_t TimeMicros(int64_t micros) {
-	if (!Time::InDay(micros, Interval::MICROS_PER_DAY)) {
-		ThrowData("a time value is outside of a day");
-	}
-	return micros;
 }
 
 [[gnu::always_inline]] inline void StringRef(const char *pos, idx_t length, const char *end, string_t &out) {
@@ -617,6 +609,18 @@ AvroFast FastOf(AvroDecode decode) {
 	}
 }
 
+bool ValidatesUtf8(const AvroNode &node) {
+	if (node.decode == AvroDecode::STRING || node.decode == AvroDecode::MAP) {
+		return true;
+	}
+	for (auto &child : node.children) {
+		if (ValidatesUtf8(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void HoldStrings(Vector &target, const vector<shared_ptr<RowBytes>> &pins) {
 	switch (target.GetType().InternalType()) {
 	case PhysicalType::VARCHAR:
@@ -668,7 +672,9 @@ AvroNode AvroNode::Plan(const AvroType &type, Utf8Validation utf8_validation) {
 		node.decode = AvroDecode::DOUBLE;
 		break;
 	case AvroKind::STRING:
-		node.decode = id == LogicalTypeId::UUID ? AvroDecode::UUID_STRING : AvroDecode::STRING;
+		node.decode = id == LogicalTypeId::UUID ? AvroDecode::UUID_STRING
+		              : ascii                   ? AvroDecode::BYTES
+		                                        : AvroDecode::STRING;
 		break;
 	case AvroKind::BYTES:
 		node.physical = type.duckdb_type.InternalType();
@@ -793,6 +799,7 @@ AvroReaderGlobal::AvroReaderGlobal(ClientContext &context_p, shared_ptr<AvroSour
 	for (auto &read : columns.reads) {
 		auto &field = fields[read.file_column];
 		field.output = read.output_column;
+		ascii_blocks = ascii_blocks || ValidatesUtf8(field.node);
 		const bool filter = read.output_column < filtered.size() && filtered[read.output_column];
 		if (has_filters && !filter) {
 			field.role = AvroFieldRole::DEFER;
@@ -1070,21 +1077,24 @@ void AvroReader::Pin(const shared_ptr<RowBytes> &bytes) {
 }
 
 void AvroReader::OpenBlock(idx_t data_start, idx_t size) {
-	if (header.codec == AvroCodec::NONE) {
-		cursor = At(data_start);
-		block_end = cursor + size;
-		block_bytes = window.bytes;
-		Pin(block_bytes);
-		return;
+	InstallBlock(At(data_start), size, window.bytes);
+}
+
+void AvroReader::InstallBlock(const char *data, idx_t size, shared_ptr<RowBytes> source) {
+	if (header.codec) {
+		auto buffer = PoolBuffer();
+		const idx_t length = decompressor.Decompress(*header.codec, data, size, buffer->owned);
+		buffer->data = const_char_ptr_cast(buffer->owned.get());
+		buffer->size = length;
+		buffer->capacity = buffer->owned.GetSize();
+		data = buffer->data;
+		size = length;
+		source = std::move(buffer);
 	}
-	auto buffer = PoolBuffer();
-	const idx_t length = decompressor.Decompress(header.codec, At(data_start), size, buffer->owned);
-	buffer->data = const_char_ptr_cast(buffer->owned.get());
-	buffer->size = length;
-	buffer->capacity = buffer->owned.GetSize();
-	cursor = buffer->data;
-	block_end = cursor + length;
-	block_bytes = std::move(buffer);
+	cursor = data;
+	block_end = data + size;
+	block_ascii = global.ascii_blocks && Utf8Proc::IsAscii(data, size);
+	block_bytes = std::move(source);
 	Pin(block_bytes);
 }
 
@@ -1172,7 +1182,7 @@ void AvroReader::Walk(idx_t first, idx_t count, DataChunk &output) {
 				SkipFast(field.node, pos, end);
 				break;
 			case AvroFieldRole::DECODE:
-				DecodeFast(field.node, pos, end, targets[f], row);
+				DecodeFast(block_ascii ? field.ascii_node : field.node, pos, end, targets[f], row);
 				break;
 			case AvroFieldRole::DEFER:
 				positions[field.deferred * STANDARD_VECTOR_SIZE + row] = pos;
@@ -1369,24 +1379,7 @@ bool AvroReader::LookupBlock(RowLookup &lookup, idx_t block, idx_t &records) {
 	if (memcmp(data + length, header.sync, AVRO_SYNC_SIZE) != 0) {
 		return false;
 	}
-	if (header.codec == AvroCodec::NONE) {
-		cursor = data;
-		block_end = data + length;
-		block_bytes = lookup.bytes;
-		Pin(block_bytes);
-		block_offset = block;
-		records = static_cast<idx_t>(count);
-		return true;
-	}
-	auto buffer = PoolBuffer();
-	const idx_t decoded = decompressor.Decompress(header.codec, data, length, buffer->owned);
-	buffer->data = const_char_ptr_cast(buffer->owned.get());
-	buffer->size = decoded;
-	buffer->capacity = buffer->owned.GetSize();
-	cursor = buffer->data;
-	block_end = cursor + decoded;
-	block_bytes = std::move(buffer);
-	Pin(block_bytes);
+	InstallBlock(data, length, lookup.bytes);
 	block_offset = block;
 	records = static_cast<idx_t>(count);
 	return true;
@@ -1432,7 +1425,7 @@ idx_t AvroReader::Lookup(std::span<const int64_t> rows, std::span<idx_t> survivo
 			for (; next_record < index; next_record++) {
 				if (RootBranch(cursor, block_end)) {
 					for (auto &field : global.fields) {
-						Skip(field.node, cursor, block_end);
+						SkipFast(field.node, cursor, block_end);
 					}
 				}
 			}
@@ -1440,10 +1433,11 @@ idx_t AvroReader::Lookup(std::span<const int64_t> rows, std::span<idx_t> survivo
 			for (auto &field : global.fields) {
 				if (field.role == AvroFieldRole::SKIP) {
 					if (present) {
-						Skip(field.node, cursor, block_end);
+						SkipFast(field.node, cursor, block_end);
 					}
 				} else if (present) {
-					Decode(field.node, cursor, block_end, output.data[field.output], found);
+					Decode(block_ascii ? field.ascii_node : field.node, cursor, block_end, output.data[field.output],
+					       found);
 				} else {
 					SetNull(output.data[field.output], found);
 				}

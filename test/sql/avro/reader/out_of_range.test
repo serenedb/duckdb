@@ -7,17 +7,17 @@ require avro
 statement error
 SELECT * FROM read_avro('data/avro/reader/out_of_range_time_negative.avro')
 ----
-a time value is outside of a day
+<REGEX>:.*Avro time -[0-9]+ is outside of a day.*
 
 statement error
 SELECT * FROM read_avro('data/avro/reader/out_of_range_time_millis.avro')
 ----
-a time value is outside of a day
+<REGEX>:.*Avro time [0-9]+ is outside of a day.*
 
 statement error
 SELECT * FROM read_avro('data/avro/reader/out_of_range_time_micros.avro')
 ----
-a time value is outside of a day
+<REGEX>:.*Avro time [0-9]+ is outside of a day.*
 
 statement error
 SELECT * FROM read_avro('data/avro/reader/out_of_range_timestamp_millis.avro')

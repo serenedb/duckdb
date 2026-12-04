@@ -70,7 +70,7 @@ Unsupported COMPRESSION 'nope' for Avro
 statement error
 COPY (select 1 a) TO '{TEST_DIR}/codec_empty.avro' (FORMAT AVRO, CODEC);
 ----
-CODEC can not be provided without a value
+CODEC requires exactly one argument
 
 # COMPRESSION_LEVEL sets the deflate and zstandard level, a higher one writes a smaller file.
 statement ok
@@ -129,12 +129,12 @@ COMPRESSION_LEVEL is only supported for the deflate, gzip, zstd, lz4 and brotli 
 statement error
 COPY src TO '{TEST_DIR}/codec_level_bad.avro' (FORMAT AVRO, CODEC 'deflate', COMPRESSION_LEVEL);
 ----
-COMPRESSION_LEVEL expects one integer
+COMPRESSION_LEVEL requires exactly one argument
 
 statement error
 COPY src TO '{TEST_DIR}/codec_level_bad.avro' (FORMAT AVRO, CODEC 'deflate', COMPRESSION_LEVEL NULL);
 ----
-COMPRESSION_LEVEL expects one integer
+<REGEX>:(?i).*compression_level.*non-null integer.*
 
 # A gzip container compresses the whole file, each thread its own blocks.
 statement ok

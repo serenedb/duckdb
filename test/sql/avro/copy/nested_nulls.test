@@ -60,3 +60,26 @@ query I
 SELECT count(*) FROM read_avro('{TEST_DIR}/nested_nulls_many.avro');
 ----
 10000
+
+# NULL structs over non-NULL fields, constant nested lists and lists of structs of lists, over several chunks.
+statement ok
+CREATE TABLE shapes AS SELECT
+	i AS id,
+	CASE WHEN i % 3 = 0 THEN NULL ELSE {'a': i, 'b': [repeat('y', i % 40)]} END AS s,
+	[[1, 2], [3]] AS c,
+	[{'c': i, 'd': [i, NULL]}, {'c': NULL, 'd': []}] AS ls,
+	CASE WHEN i % 5 = 0 THEN NULL ELSE MAP {'k': [i]} END AS m
+FROM range(5000) t(i);
+
+statement ok
+COPY shapes TO '{TEST_DIR}/nested_shapes.avro' (FORMAT AVRO);
+
+query I
+SELECT count(*) FROM (SELECT * FROM shapes EXCEPT SELECT * FROM read_avro('{TEST_DIR}/nested_shapes.avro'));
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM read_avro('{TEST_DIR}/nested_shapes.avro') EXCEPT SELECT * FROM shapes);
+----
+0

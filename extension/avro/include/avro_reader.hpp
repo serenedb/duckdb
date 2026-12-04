@@ -92,6 +92,7 @@ struct AvroNode {
 	PhysicalType physical = PhysicalType::INVALID;
 	idx_t size = 0;
 	bool strings = false;
+	bool ascii = false;
 	Utf8Validation utf8_validation = Utf8Validation::STRICT_UTF8;
 	vector<AvroNode> children;
 	vector<idx_t> members;
@@ -101,6 +102,7 @@ enum class AvroFieldRole : uint8_t { SKIP, DECODE, DEFER };
 
 struct AvroField {
 	AvroNode node;
+	AvroNode ascii_node;
 	AvroFieldRole role = AvroFieldRole::SKIP;
 	idx_t output = DConstants::INVALID_INDEX;
 	idx_t deferred = DConstants::INVALID_INDEX;
@@ -153,6 +155,7 @@ public:
 	idx_t deferred = 0;
 	vector<bool> deferred_outputs;
 	bool walk = false;
+	bool ascii_blocks = false;
 
 private:
 	mutex chain_lock;
@@ -196,6 +199,7 @@ private:
 	}
 	bool ParseBlock(idx_t start, int64_t &count, idx_t &data_start, idx_t &size);
 	void OpenBlock(idx_t data_start, idx_t size);
+	void InstallBlock(const char *data, idx_t size, shared_ptr<RowBytes> source);
 	shared_ptr<RowBytes> PoolBuffer();
 	bool LookupBlock(RowLookup &lookup, idx_t block, idx_t &records);
 	void Pin(const shared_ptr<RowBytes> &bytes);
@@ -227,6 +231,7 @@ private:
 	idx_t record_index = 0;
 	const char *cursor = nullptr;
 	const char *block_end = nullptr;
+	bool block_ascii = false;
 	shared_ptr<RowBytes> block_bytes;
 	unique_ptr<RowLookup> row_lookup;
 	vector<shared_ptr<RowBytes>> pins;
