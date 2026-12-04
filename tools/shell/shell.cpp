@@ -1072,6 +1072,8 @@ SuccessState ShellState::ExecuteStatement(unique_ptr<duckdb::SQLStatement> state
 */
 void ShellState::SetupPrettyExplain(duckdb::SQLStatement &statement) {
 	auto &explain = statement.Cast<duckdb::ExplainStatement>();
+	last_explain_analyze = explain.explain_type == duckdb::ExplainType::EXPLAIN_ANALYZE;
+	last_explain_sql = explain.explain_type == duckdb::ExplainType::EXPLAIN_SQL;
 	if (explain.explain_type == duckdb::ExplainType::EXPLAIN_SQL) {
 		return;
 	}
