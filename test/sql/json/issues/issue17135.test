@@ -22,17 +22,26 @@ select typeof(id), id from read_json('{TEST_DIR}/ubigint_max.json')
 ----
 HUGEINT	18446744073709551615
 
-# json_structure should still detect UBIGINT for large values
+# json_structure detects UBIGINT only for values past the BIGINT range
 query T
 select json_structure('{"id":9223372036854775808}')
 ----
 {"id":"UBIGINT"}
 
-# json_structure detects UBIGINT for small positive integers too
 query T
 select json_structure('{"id":42}')
 ----
-{"id":"UBIGINT"}
+{"id":"BIGINT"}
+
+query TTTT
+select json_type('42'), json_type('-42'), json_type('9223372036854775807'), json_type('9223372036854775808')
+----
+BIGINT	BIGINT	BIGINT	UBIGINT
+
+query T
+select json_structure('[42, -5]')
+----
+["BIGINT"]
 
 # small positive integers should still be BIGINT from read_json
 statement ok

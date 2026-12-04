@@ -117,6 +117,10 @@ struct JSONNode {
 	bool IsInteger() const {
 		return type == JSONValueType::UNSIGNED_INTEGER || type == JSONValueType::SIGNED_INTEGER;
 	}
+	bool IsUnsignedInteger() const {
+		return type == JSONValueType::UNSIGNED_INTEGER ||
+		       (type == JSONValueType::SIGNED_INTEGER && signed_integer >= 0);
+	}
 	bool IsNumber() const {
 		return IsInteger() || type == JSONValueType::DOUBLE;
 	}

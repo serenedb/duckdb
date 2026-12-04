@@ -170,12 +170,12 @@ Parser Error: Expected but did not find property 'type' in json object: '{}'
 statement error
 SELECT json_deserialize_sql('{"statements":[{"node":{"type":42}}]}');
 ----
-Parser Error: property 'type' expected type 'string', but got type: 'uint'
+Parser Error: property 'type' expected type 'string', but got type: 'sint'
 
 statement error
 SELECT json_deserialize_sql('{"statements":[{"node":42}]}');
 ----
-Parser Error: property 'node' expected type 'object', but got type: 'uint'
+Parser Error: property 'node' expected type 'object', but got type: 'sint'
 
 statement error
 SELECT json_deserialize_sql('{"statements":[{"node":{"type":"SELECT_NODE","modifiers":{}}}]}');
@@ -185,7 +185,7 @@ Parser Error: property 'modifiers' expected type 'array', but got type: 'object'
 statement error
 SELECT json_deserialize_sql('{"statements":[{"node":{"type":"SELECT_NODE","modifiers":[42]}}]}');
 ----
-Parser Error: Sequence expect child of type 'object', but got type: uint
+Parser Error: Sequence expect child of type 'object', but got type: sint
 
 # json_deserialize_sql can throw and should not be pushed down before the JSON shape guard
 statement ok
@@ -330,7 +330,7 @@ Parser Error: property 'value' expected type 'double', but got type: 'string'
 statement error
 SELECT json_deserialize_sql(replace(json_serialize_sql('SELECT 1')::VARCHAR, '"INTEGER"', '"HUGEINT"'));
 ----
-Parser Error: property 'value' expected type 'object', but got type: 'uint'
+Parser Error: property 'value' expected type 'object', but got type: 'sint'
 
 statement error
 SELECT json_deserialize_sql(replace(replace(json_serialize_sql('SELECT 1')::VARCHAR, '"INTEGER"', '"UHUGEINT"'), '"value":1}', '"value":"x"}'));

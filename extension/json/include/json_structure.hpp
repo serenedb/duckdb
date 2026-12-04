@@ -89,9 +89,6 @@ public:
 	//! Candidate types (if auto-detecting and type == LogicalTypeId::VARCHAR)
 	vector<LogicalTypeId> candidate_types;
 
-	//! Whether any UBIGINT value exceeds the BIGINT range (i.e., >= 2^63)
-	bool has_large_ubigint = false;
-
 	//! MIXED clears the timestamp candidates (VARCHAR): neither TIMESTAMPTZ nor TIMESTAMP is safe
 	TimestampOffsetState timestamp_offset_state = TimestampOffsetState::UNKNOWN;
 };

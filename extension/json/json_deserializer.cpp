@@ -142,7 +142,7 @@ int8_t JsonDeserializer::ReadSignedInt8() {
 
 uint8_t JsonDeserializer::ReadUnsignedInt8() {
 	auto val = GetNextValue();
-	if (val->type != JSONValueType::UNSIGNED_INTEGER) {
+	if (!val->IsUnsignedInteger()) {
 		ThrowTypeError(val, "uint8_t");
 	}
 	return val->unsigned_integer;
@@ -158,7 +158,7 @@ int16_t JsonDeserializer::ReadSignedInt16() {
 
 uint16_t JsonDeserializer::ReadUnsignedInt16() {
 	auto val = GetNextValue();
-	if (val->type != JSONValueType::UNSIGNED_INTEGER) {
+	if (!val->IsUnsignedInteger()) {
 		ThrowTypeError(val, "uint16_t");
 	}
 	return val->unsigned_integer;
@@ -174,7 +174,7 @@ int32_t JsonDeserializer::ReadSignedInt32() {
 
 uint32_t JsonDeserializer::ReadUnsignedInt32() {
 	auto val = GetNextValue();
-	if (val->type != JSONValueType::UNSIGNED_INTEGER) {
+	if (!val->IsUnsignedInteger()) {
 		ThrowTypeError(val, "uint32_t");
 	}
 	return val->unsigned_integer;
@@ -190,7 +190,7 @@ int64_t JsonDeserializer::ReadSignedInt64() {
 
 uint64_t JsonDeserializer::ReadUnsignedInt64() {
 	auto val = GetNextValue();
-	if (val->type != JSONValueType::UNSIGNED_INTEGER) {
+	if (!val->IsUnsignedInteger()) {
 		ThrowTypeError(val, "uint64_t");
 	}
 	return val->unsigned_integer;

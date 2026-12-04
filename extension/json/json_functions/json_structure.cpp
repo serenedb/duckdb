@@ -485,7 +485,6 @@ static void SwapJSONStructureDescription(JSONStructureDescription &a, JSONStruct
 	std::swap(a.key_map, b.key_map);
 	std::swap(a.children, b.children);
 	std::swap(a.candidate_types, b.candidate_types);
-	std::swap(a.has_large_ubigint, b.has_large_ubigint);
 	std::swap(a.timestamp_offset_state, b.timestamp_offset_state);
 }
 
@@ -560,12 +559,7 @@ static void ExtractStructureObject(const JSONNode &obj, JSONStructureNode &node,
 
 static void ExtractStructureVal(const JSONNode &val, JSONStructureNode &node) {
 	D_ASSERT(!val.IsContainer());
-	const auto val_type = JSONCommon::ValTypeToLogicalTypeId(val);
-	auto &desc = node.GetOrCreateDescription(val_type);
-	if (val_type == LogicalTypeId::UBIGINT &&
-	    val.unsigned_integer > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum())) {
-		desc.has_large_ubigint = true;
-	}
+	node.GetOrCreateDescription(JSONCommon::ValTypeToLogicalTypeId(val));
 }
 
 void JSONStructure::ExtractStructure(const JSONNode &val, JSONStructureNode &node, const bool detect_geojson) {
@@ -695,9 +689,6 @@ static void MergeNodeVal(JSONStructureNode &merged, const JSONStructureDescripti
                          const bool node_initialized) {
 	D_ASSERT(child_desc.type != LogicalTypeId::LIST && child_desc.type != LogicalTypeId::STRUCT);
 	auto &merged_desc = merged.GetOrCreateDescription(child_desc.type);
-	if (child_desc.has_large_ubigint) {
-		merged_desc.has_large_ubigint = true;
-	}
 	if (merged_desc.type != LogicalTypeId::VARCHAR || !node_initialized || merged.descriptions.size() != 1) {
 		return;
 	}
@@ -960,10 +951,7 @@ LogicalType JSONStructure::StructureToType(ClientContext &context, const JSONStr
 	case LogicalTypeId::VARCHAR:
 		return StructureToTypeString(node);
 	case LogicalTypeId::UBIGINT:
-		if (desc.has_large_ubigint) {
-			return LogicalTypeId::HUGEINT;
-		}
-		return LogicalTypeId::BIGINT;
+		return LogicalTypeId::HUGEINT;
 	case LogicalTypeId::SQLNULL:
 		return LogicalType::SQLNULL;
 	case LogicalTypeId::GEOMETRY:

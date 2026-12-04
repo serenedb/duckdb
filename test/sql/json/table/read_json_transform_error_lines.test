@@ -10,7 +10,7 @@ COPY (SELECT * FROM (VALUES ('{"id": 1, "l": [1, 2]}'), ('{"id": 2, "l": 5}')) t
 statement error
 SELECT * FROM read_ndjson('{TEST_DIR}/list_shape.ndjson', columns := {id: 'BIGINT', l: 'BIGINT[]'});
 ----
-in line 2: Expected ARRAY, but got UBIGINT: 5
+in line 2: Expected ARRAY, but got BIGINT: 5
 
 statement ok
 COPY (SELECT * FROM (VALUES ('{"id": 1, "l": [1, 2]}'), ('{"id": 2, "l": [3, "x"]}')) t(line)) TO '{TEST_DIR}/list_element.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
@@ -26,7 +26,7 @@ COPY (SELECT * FROM (VALUES ('{"id": 1, "l": 5}'), ('{"id": 2, "l": [3, "x"]}'))
 statement error
 SELECT * FROM read_ndjson('{TEST_DIR}/list_shape_first.ndjson', columns := {id: 'BIGINT', l: 'BIGINT[]'});
 ----
-in line 1: Expected ARRAY, but got UBIGINT: 5
+in line 1: Expected ARRAY, but got BIGINT: 5
 
 statement ok
 COPY (SELECT * FROM (VALUES ('{"id": 1, "l": [3, "x"]}'), ('{"id": 2, "l": 5}')) t(line)) TO '{TEST_DIR}/list_element_first.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
@@ -66,4 +66,4 @@ COPY (SELECT * FROM (VALUES ('{"id": 1, "m": 5}'), ('{"id": 2, "m": {"c": "x"}}'
 statement error
 SELECT * FROM read_ndjson('{TEST_DIR}/map_shape_first.ndjson', columns := {id: 'BIGINT', m: 'MAP(VARCHAR, BIGINT)'});
 ----
-in line 1: Expected OBJECT, but got UBIGINT: 5
+in line 1: Expected OBJECT, but got BIGINT: 5
