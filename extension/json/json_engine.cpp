@@ -487,7 +487,7 @@ JsonScanGlobal::JsonScanGlobal(ClientContext &context_p, const JSONScanData &bin
 		read_flags = read_flags | JSONReadFlags::ALLOW_INVALID_UNICODE;
 	}
 	for (auto &type : columns.types) {
-		if (TypeVisitor::Contains(type, LogicalTypeId::DECIMAL) || TypeVisitor::Contains(type, LogicalTypeId::BIGNUM)) {
+		if (JSONTransform::ReadsRawNumbers(type)) {
 			read_flags = read_flags | JSONReadFlags::NUMBER_AS_RAW;
 			break;
 		}
