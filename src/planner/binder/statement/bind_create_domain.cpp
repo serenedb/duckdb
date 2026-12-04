@@ -101,7 +101,6 @@ void Binder::BindDomainInfo(SchemaCatalogEntry &schema, const Identifier &domain
 	};
 	binder->SetCatalogLookupCallback(add_dependency);
 
-	// base_type lies under the whole chain of domains, so a domain over a domain depends on that domain by its oid
 	auto transaction = catalog.GetCatalogTransaction(context);
 	auto depend_on = [&](idx_t oid) {
 		if (auto entry = catalog.LookupOid(transaction, oid)) {

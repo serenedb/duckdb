@@ -350,7 +350,6 @@ LogicalType MacroFunction::ResultType() const {
 
 LogicalType MacroFunction::WithoutTypmod(const LogicalType &type, optional_ptr<ClientContext> context) {
 	if (type.HasAlias() || ExtensionTypeInfo::GetCatalogOid(type).IsValid()) {
-		// a user type, a domain included, is the type itself
 		return type;
 	}
 	if (type.id() == LogicalTypeId::DECIMAL) {

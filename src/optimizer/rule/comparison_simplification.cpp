@@ -1,8 +1,8 @@
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/optimizer/rule/comparison_simplification.hpp"
 
-#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -242,11 +242,12 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 			return nullptr;
 		}
 
-		// Can we cast the constant at all? A domain compares as its base type, so the constant is cast to the base
-		// type, without the checks of the domain, and takes the type of the column only once it is final
+		// Can we cast the constant at all?
 		string error_message;
-		auto new_constant = constant_value.TryCastAs(rewriter.context, TypeCatalogEntry::WithoutDomain(target_type),
-		                                             &error_message, true);
+		auto new_constant =
+		    BoundCastExpression::GetBoundCast(cast_expression).UsesFunction(DefaultCasts::ReinterpretCast)
+		        ? optional<Value>(constant_value.WithType(target_type))
+		        : constant_value.TryCastAs(rewriter.context, target_type, &error_message, true);
 		if (!new_constant) {
 			return nullptr;
 		}
@@ -264,7 +265,7 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 
 		//! We can cast, now we change our column_ref_expression from an operator cast to a column reference
 		auto child_expression = std::move(BoundCastExpression::ChildMutable(cast_expression));
-		auto new_constant_expr = make_uniq<BoundConstantExpression>(cast_constant.WithType(target_type));
+		auto new_constant_expr = make_uniq<BoundConstantExpression>(cast_constant);
 		if (column_ref_left) {
 			left = std::move(child_expression);
 			right = std::move(new_constant_expr);

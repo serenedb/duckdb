@@ -2,7 +2,6 @@
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/filename_pattern.hpp"
@@ -695,11 +694,6 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	vector<LogicalType> expected_types;
 	vector<Identifier> expected_names;
 	BindInsertColumnList(table, stmt.info->select_list, false, named_column_map, expected_types, column_index_map);
-	// the reader parses straight into these types, so a domain column is read as its base type, and the INSERT casts
-	// it to the domain, which checks it
-	for (auto &expected_type : expected_types) {
-		expected_type = TypeCatalogEntry::StripDomains(expected_type);
-	}
 	expected_names.reserve(named_column_map.size());
 	for (auto &column_index : named_column_map) {
 		expected_names.push_back(table.GetColumn(column_index).Name());

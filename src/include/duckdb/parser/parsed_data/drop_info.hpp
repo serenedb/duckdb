@@ -42,7 +42,6 @@ public:
 	bool has_func_args = false;
 	//! Whether this is DROP PROCEDURE (vs DROP FUNCTION)
 	bool is_procedure = false;
-	//! Whether this is DROP DOMAIN
 	bool is_domain = false;
 
 	//! Extra info related to this drop

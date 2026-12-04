@@ -32,14 +32,11 @@ public:
 	//! no modifiers has a single constructor that resolves to user_type.
 	TypeConstructorSet constructors;
 
-	//! CREATE DOMAIN: default and constraints; null for a type that is not a domain
 	unique_ptr<DomainInfo> domain_info;
 
 public:
 	static optional_ptr<TypeCatalogEntry> TryGetDomain(ClientContext &context, const LogicalType &type);
-	//! The type without its domain: under the whole chain of domains; a domain nested in it stays
 	static LogicalType WithoutDomain(const LogicalType &type);
-	//! The type with each domain in it, nested ones included, replaced by its base type
 	static LogicalType StripDomains(const LogicalType &type);
 	static bool ContainsDomain(const LogicalType &type);
 

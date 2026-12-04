@@ -141,8 +141,6 @@ struct BoundCastInfo {
 	    init_cast_local_state_t init_local_state = nullptr);
 
 	bucket_rewrite_t bucket_rewrite = nullptr;
-	//! Whether the cast checks the values it converts, as a cast to a domain does: it runs for NULL input too, and
-	//! optimizer rules do not strip it as a plain conversion
 	bool has_value_checks = false;
 
 	bool Cast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) const {

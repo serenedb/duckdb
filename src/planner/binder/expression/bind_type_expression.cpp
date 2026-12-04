@@ -80,9 +80,7 @@ LogicalType ExpressionBinder::BindTypeExpression(TypeExpression &type_expr) {
 	// By this point we have to have found a type in the catalog
 	D_ASSERT(entry != nullptr);
 	auto &type_entry = entry->Cast<TypeCatalogEntry>();
-	if (type_entry.IsDomain()) {
-		// a cast to a domain checks its constraints as the catalog has them, so the statement is bound again when they
-		// change
+	if (!type_entry.internal) {
 		Binder::RegisterEntryRead(&binder, context, type_entry);
 	}
 

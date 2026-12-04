@@ -24,8 +24,6 @@ bool ExtensionTypeInfo::Equals(optional_ptr<ExtensionTypeInfo> lhs, optional_ptr
 	if (lhs.get() == rhs.get()) {
 		return true;
 	}
-	// A domain never equals a type that is not a domain, its base type included, so a value that takes a domain
-	// type is cast to it
 	if (HasBaseOid(lhs) != HasBaseOid(rhs)) {
 		return false;
 	}

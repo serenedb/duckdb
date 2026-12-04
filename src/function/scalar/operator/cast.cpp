@@ -41,7 +41,6 @@ static void SetCastNullHandling(FUNC &function, const LogicalType &target_type, 
 static bool BoundCastCanThrow(const BoundCastInfo &bound_cast, const LogicalType &source_type,
                               const LogicalType &target_type, bool try_cast) {
 	if (bound_cast.has_value_checks) {
-		// a check can raise an error of its own even under TRY_CAST
 		return true;
 	}
 	if (bound_cast.IsNopCast()) {
@@ -212,7 +211,6 @@ bool BoundCastExpression::IsCast(const Expression &expr) {
 	    expr.GetExpressionType() != ExpressionType::OPERATOR_CAST) {
 		return false;
 	}
-	// a cast that checks the values it converts is not a plain conversion that rules may look through or strip
 	auto &cast = expr.Cast<BoundFunctionExpression>();
 	return !cast.BindInfo() || !GetBoundCast(cast).has_value_checks;
 }

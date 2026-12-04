@@ -58,7 +58,6 @@ TypeCatalogEntry::TypeCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema,
 		auto extension_info = user_type.HasExtensionInfo() ? make_uniq<ExtensionTypeInfo>(*user_type.GetExtensionInfo())
 		                                                   : make_uniq<ExtensionTypeInfo>();
 		if (domain_info && ExtensionTypeInfo::GetCatalogOid(user_type) != oid) {
-			// over a domain, the type under its chain; otherwise the base itself
 			auto base = ExtensionTypeInfo::GetBaseOid(user_type);
 			if (!base.IsValid()) {
 				base = ExtensionTypeInfo::GetCatalogOid(user_type);

@@ -94,6 +94,29 @@ static void VerifyCompressionType(ClientContext &context, optional_ptr<StorageMa
 	}
 }
 
+static unique_ptr<BoundConstraint> BindCheckExpression(Binder &binder, unique_ptr<BoundCheckConstraint> bound_check,
+                                                       const Identifier &table, const ColumnList &columns) {
+	// Bind the CHECK expression.
+	CheckBinder check_binder(binder, binder.context, table, columns, bound_check->bound_columns);
+
+	// Create a copy of the unbound expression because binding can invalidate it.
+	auto check_copy = bound_check->source.expression->Copy();
+
+	// Bind the constraint and reset the original expression.
+	bound_check->expression = check_binder.Bind(check_copy);
+	return std::move(bound_check);
+}
+
+static unique_ptr<BoundConstraint> BindDomainCheck(Binder &binder, const ColumnDefinition &column,
+                                                   const Identifier &table, const ColumnList &columns) {
+	auto value = make_uniq<CastExpression>(TypeCatalogEntry::StripDomains(column.Type()),
+	                                       make_uniq<ColumnRefExpression>(column.Name()));
+	auto checked = make_uniq<CastExpression>(column.Type(), std::move(value));
+	auto check = make_uniq<CheckConstraint>(make_uniq<ComparisonExpression>(
+	    ExpressionType::COMPARE_NOT_DISTINCT_FROM, std::move(checked), make_uniq<ColumnRefExpression>(column.Name())));
+	return BindCheckExpression(binder, make_uniq<BoundCheckConstraint>(std::move(check)), table, columns);
+}
+
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &context,
                                                             const vector<unique_ptr<Constraint>> &constraints,
                                                             const Identifier &table_name, const ColumnList &columns) {
@@ -103,7 +126,13 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
 	auto binder = CreateTableBinder(context, table.ParentSchema(context), this);
-	return binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	auto bound_constraints = binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	for (auto &column : table.GetColumns().Physical()) {
+		if (TypeCatalogEntry::ContainsDomain(column.Type())) {
+			bound_constraints.push_back(BindDomainCheck(*binder, column, table.name, table.GetColumns()));
+		}
+	}
+	return bound_constraints;
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
@@ -363,8 +392,6 @@ void Binder::RerootTableExpressions(ClientContext &context, CreateTableInfo &inf
 	}
 }
 
-//! What a column of a domain without a DEFAULT of its own takes: the DEFAULT of its domain, as PostgreSQL's
-//! get_typdefault, or else a NULL cast to the domain, which a NOT NULL domain rejects; null for any other column
 static unique_ptr<ParsedExpression> DomainDefaultValue(ClientContext &context, const LogicalType &type) {
 	auto domain = TypeCatalogEntry::TryGetDomain(context, type);
 	if (!domain) {
@@ -577,19 +604,8 @@ vector<unique_ptr<BoundConstraint>> Binder::BindNewConstraints(BoundCreateTableI
 
 unique_ptr<BoundConstraint> BindCheckConstraint(Binder &binder, const Constraint &constraint, const Identifier &table,
                                                 const ColumnList &columns) {
-	auto &check = constraint.Cast<CheckConstraint>();
-	auto bound_constraint = make_uniq<BoundCheckConstraint>(check);
-	auto &bound_check = bound_constraint->Cast<BoundCheckConstraint>();
-
-	// Bind the CHECK expression.
-	CheckBinder check_binder(binder, binder.context, table, columns, bound_check.bound_columns);
-
-	// Create a copy of the unbound expression because binding can invalidate it.
-	auto check_copy = check.expression->Copy();
-
-	// Bind the constraint and reset the original expression.
-	bound_check.expression = check_binder.Bind(check_copy);
-	return std::move(bound_constraint);
+	return BindCheckExpression(binder, make_uniq<BoundCheckConstraint>(constraint.Cast<CheckConstraint>()), table,
+	                           columns);
 }
 
 void Binder::VerifyConstraintCheckModeStorageVersion(const Constraint &constraint, Catalog &catalog, bool temporary) {

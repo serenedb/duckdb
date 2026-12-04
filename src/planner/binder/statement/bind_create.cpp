@@ -1332,7 +1332,6 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			result.plan->AddChild(std::move(query));
 		} else {
 			if (create_type_info.domain_info) {
-				// a domain is found by the oid of its type, which only a PostgreSQL-compatible catalog assigns
 				if (catalog.Compatibility() != SqlCompatibility::POSTGRES) {
 					throw NotImplementedException("domains are supported only in a PostgreSQL-compatible database");
 				}

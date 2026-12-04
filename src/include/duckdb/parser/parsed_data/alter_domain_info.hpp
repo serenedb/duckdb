@@ -31,17 +31,11 @@ struct AlterDomainInfo : public AlterInfo {
 	~AlterDomainInfo() override = default;
 
 	AlterDomainType alter_domain_type;
-	//! SET DEFAULT: the new default expression
 	unique_ptr<ParsedExpression> default_value;
-	//! ADD CONSTRAINT: the CHECK constraint to add, always NOT VALID
 	unique_ptr<Constraint> constraint;
-	//! DROP / RENAME CONSTRAINT: the constraint the action applies to
 	string constraint_name;
-	//! RENAME CONSTRAINT: the new constraint name
 	string new_constraint_name;
-	//! DROP CONSTRAINT: IF EXISTS
 	bool constraint_if_exists = false;
-	//! RENAME: the new domain name
 	Identifier new_name;
 
 public:

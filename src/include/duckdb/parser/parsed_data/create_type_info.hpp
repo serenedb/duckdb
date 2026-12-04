@@ -35,7 +35,6 @@ struct CreateTypeInfo : public CreateInfo {
 	unique_ptr<SQLStatement> query;
 	//! The constructors used to bind type modifiers to the type
 	TypeConstructorSet constructors;
-	//! Used by create domain
 	unique_ptr<DomainInfo> domain_info;
 	string collation;
 

@@ -1313,6 +1313,17 @@ static void HandleCollations(ClientContext &context, BoundSimpleFunction &bound_
 	}
 }
 
+static void HandleDomains(const LogicalType &declared_return_type, BoundSimpleFunction &bound_function) {
+	if (ExtensionTypeInfo::GetBaseOid(declared_return_type).IsValid() ||
+	    !ExtensionTypeInfo::GetBaseOid(bound_function.GetReturnType()).IsValid()) {
+		return;
+	}
+	bound_function.SetReturnType(TypeCatalogEntry::WithoutDomain(bound_function.GetReturnType()));
+	for (auto &argument : bound_function.GetArguments()) {
+		argument = TypeCatalogEntry::StripDomains(argument);
+	}
+}
+
 static void InferTemplateType(ClientContext &context, const LogicalType &source, const LogicalType &target,
                               case_insensitive_map_t<vector<LogicalType>> &bindings, const Expression &current_expr,
                               const BoundSimpleFunction &function) {
@@ -1642,21 +1653,6 @@ static void VerifyArgumentCount(const BoundSimpleFunction &bound_function, idx_t
 	}
 }
 
-//! A result has no domain unless the signature declares one, and a function whose result loses its domain works on
-//! base types: its arguments lose their domains too, so it reads vectors of the type it writes, as list_extract slices
-//! the elements of its list into its result, and lead and lag cast their default value to the base type without the
-//! checks of the domain
-static void ResultWithoutDomain(const LogicalType &declared_return_type, BoundSimpleFunction &bound_function) {
-	if (ExtensionTypeInfo::GetBaseOid(declared_return_type).IsValid() ||
-	    !ExtensionTypeInfo::GetBaseOid(bound_function.GetReturnType()).IsValid()) {
-		return;
-	}
-	bound_function.SetReturnType(TypeCatalogEntry::WithoutDomain(bound_function.GetReturnType()));
-	for (auto &argument : bound_function.GetArguments()) {
-		argument = TypeCatalogEntry::StripDomains(argument);
-	}
-}
-
 static vector<LogicalType> CaptureLogicalArguments(const BoundSimpleFunction &function,
                                                    const vector<unique_ptr<Expression>> &arguments) {
 	D_ASSERT(function.GetArguments().size() == arguments.size());
@@ -1711,7 +1707,7 @@ FunctionBinder::ResolveFunction(shared_ptr<const ScalarFunction> function_p, vec
 	}
 
 	HandleCollations(context, bound_function, bound_function.GetProperties(), arguments);
-	ResultWithoutDomain(function.GetReturnType(), bound_function);
+	HandleDomains(function.GetReturnType(), bound_function);
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	// check if we need to add casts to the children
@@ -1795,7 +1791,7 @@ FunctionBinder::ResolveFunction(shared_ptr<const AggregateFunction> function_p,
 	}
 
 	CheckTemplateTypesResolved(bound_function);
-	ResultWithoutDomain(function.GetReturnType(), bound_function);
+	HandleDomains(function.GetReturnType(), bound_function);
 	bound_function.SetLogicalReturnType(bound_function.GetReturnType());
 
 	// check if we need to add casts to the children
@@ -1885,7 +1881,7 @@ FunctionBinder::ResolveFunction(shared_ptr<const WindowFunction> function_p, vec
 	}
 
 	CheckTemplateTypesResolved(bound_function);
-	ResultWithoutDomain(function.GetReturnType(), bound_function);
+	HandleDomains(function.GetReturnType(), bound_function);
 	for (idx_t i = 0; i < argument_types.size() && i < bound_function.GetArguments().size(); i++) {
 		if (!argument_types[i].IsComplete() && bound_function.GetArguments()[i].IsComplete()) {
 			logical_arguments[i] = bound_function.GetArguments()[i];
