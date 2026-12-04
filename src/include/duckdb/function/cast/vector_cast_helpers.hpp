@@ -231,22 +231,7 @@ struct VectorCastHelpers {
 		return QuotedLength(string.AsView());
 	}
 
-	struct NestedChildText {
-		idx_t (*length)(const string_t &string, bool &needs_quotes);
-		idx_t (*write)(void *dest, const string_t &string, bool needs_quotes);
-	};
-
-	static NestedChildText ChildText(const LogicalType &type, bool own_text) {
-		if (!type.IsNested()) {
-			return {CalculateEscapedStringLength<false>, WriteEscapedString<false>};
-		}
-		if (own_text) {
-			return {CalculateOwnTextLength, WriteEscapedString<false>};
-		}
-		return {CalculateStringLength, WriteString};
-	}
-
-	static bool WritesOwnText(BindCastInput &input, const LogicalType &type);
+	static NestedChildText BindChildText(BindCastInput &input, const LogicalType &type);
 
 	template <bool STRUCT_KEY>
 	static idx_t WriteEscapedString(void *dest, const string_t &string, bool needs_quotes) {

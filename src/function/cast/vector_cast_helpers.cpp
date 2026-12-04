@@ -7,8 +7,14 @@
 
 namespace duckdb {
 
-bool VectorCastHelpers::WritesOwnText(BindCastInput &input, const LogicalType &type) {
-	return type.IsNested() && type.HasAlias() && input.function_set.HasExactRegisteredCast(type, LogicalType::VARCHAR);
+NestedChildText VectorCastHelpers::BindChildText(BindCastInput &input, const LogicalType &type) {
+	if (!type.IsNested()) {
+		return {CalculateEscapedStringLength<false>, WriteEscapedString<false>};
+	}
+	if (type.HasAlias() && input.function_set.HasExactRegisteredCast(type, LogicalType::VARCHAR)) {
+		return {CalculateOwnTextLength, WriteEscapedString<false>};
+	}
+	return {CalculateStringLength, WriteString};
 }
 
 // ------- Helper functions for splitting string nested types  -------
