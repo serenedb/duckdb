@@ -1161,7 +1161,7 @@ KeyPress Linenoise::Search(KeyPress key_press) {
 	case CTRL_H:    /* ctrl-h */
 	case CTRL_W:    /* ctrl-w */
 		// remove trailing UTF-8 bytes (if any)
-		while (!search_buf.empty() && ((search_buf.back() & 0xc0) == 0x80)) {
+		while (!search_buf.empty() && Utf8Proc::IsContinuation(search_buf.back())) {
 			search_buf.pop_back();
 		}
 		// finally remove the first UTF-8 byte

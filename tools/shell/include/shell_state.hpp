@@ -80,6 +80,15 @@ enum class RenderMode : uint32_t {
 	PSQL
 };
 
+struct OutputModeSpec {
+	const char *name;
+	const char *spelling;
+	RenderMode mode;
+	uint8_t min_prefix;
+	const char *column_separator;
+	const char *row_separator;
+};
+
 enum class PsqlFormat : uint8_t { ALIGNED, UNALIGNED, CSV };
 
 enum class PsqlExpanded : uint8_t { OFF, ON, AUTO };
@@ -398,7 +407,6 @@ public:
 	static idx_t RenderLength(const char *str, idx_t str_len);
 	static idx_t RenderLength(duckdb::string_t str);
 	static idx_t RenderLength(const string &str);
-	static bool IsCharacter(char c);
 	void SetBinaryMode();
 	void SetTextMode();
 	static idx_t StringLength(const char *z);
@@ -571,6 +579,8 @@ public:
 	void CloseOutputFile(FILE *file);
 	FILE *OpenOutputFile(const char *zFile, int bTextMode);
 	static void SetPrompt(char prompt[], const string &new_value);
+	static const vector<OutputModeSpec> &OutputModes();
+	static const OutputModeSpec *FindOutputMode(std::string_view name);
 	static string ModeToString(RenderMode mode);
 	MetadataResult FormatSQL(string &sql);
 	void HighlightSQL(string &sql);

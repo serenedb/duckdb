@@ -177,17 +177,23 @@ bool ParsePsqlBoolean(const char *value, bool &result) {
 	return false;
 }
 
-const char *const DUCKDB_MODES[] = {"ascii",    "box",   "column",    "csv",   "duckbox", "html",
-                                    "insert",   "json",  "jsonlines", "latex", "line",    "list",
-                                    "markdown", "quote", "table",     "tabs",  "tcl",     "trash"};
-
 bool IsDuckDBMode(const string &name) {
-	for (auto mode : DUCKDB_MODES) {
-		if (name == mode) {
-			return true;
+	const auto spec = ShellState::FindOutputMode(name);
+	return spec && spec->mode != RenderMode::PSQL;
+}
+
+string DuckDBModeNames() {
+	string names;
+	for (auto &entry : ShellState::OutputModes()) {
+		if (entry.mode == RenderMode::PSQL) {
+			continue;
 		}
+		if (!names.empty()) {
+			names += ", ";
+		}
+		names += entry.name;
 	}
-	return false;
+	return names;
 }
 
 string PrintFormatName(ShellState &state) {
@@ -560,10 +566,9 @@ bool ShellState::SetPrintOption(const string &name, const char *value, bool sile
 			} else if (IsDuckDBMode(format)) {
 				SetOutputMode(format, nullptr);
 			} else {
-				auto modes = StringUtil::Join(DUCKDB_MODES, ", ", [](const char *entry) { return string(entry); });
 				return fail(StringUtil::Format("format \"%s\" is not supported; use a psql format (aligned, unaligned, "
 				                               "wrapped, csv, html, latex) or a duckdb mode (%s)",
-				                               value, modes));
+				                               value, DuckDBModeNames()));
 			}
 			cMode = mode;
 		}

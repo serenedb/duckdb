@@ -52,6 +52,7 @@
 #include <assert.h>
 
 #include "duckdb/common/string_format.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -504,17 +505,13 @@ idx_t ShellState::StringLength(const char *z) {
 /*
 ** Return the length of a string in characters.
 */
-bool ShellState::IsCharacter(char c) {
-	return (c & 0xc0) != 0x80;
-}
-
 idx_t ShellState::RenderLength(const char *str, idx_t str_len) {
 #ifdef HAVE_LINENOISE
 	return linenoiseComputeRenderWidth(str, str_len);
 #else
 	idx_t n = 0;
 	for (idx_t i = 0; i < str_len; i++) {
-		if (IsCharacter(str[i])) {
+		if (!duckdb::Utf8Proc::IsContinuation(str[i])) {
 			n++;
 		}
 	}
@@ -719,56 +716,6 @@ int64_t ShellState::StringToInt(const string &arg) {
 	return isNeg ? -v : v;
 }
 
-string ShellState::ModeToString(RenderMode mode) {
-	switch (mode) {
-	case RenderMode::LINE:
-		return "line";
-	case RenderMode::COLUMN:
-		return "column";
-	case RenderMode::LIST:
-		return "list";
-	case RenderMode::SEMI:
-		return "semi";
-	case RenderMode::HTML:
-		return "html";
-	case RenderMode::INSERT:
-		return "insert";
-	case RenderMode::QUOTE:
-		return "quote";
-	case RenderMode::TCL:
-		return "tcl";
-	case RenderMode::CSV:
-		return "csv";
-	case RenderMode::EXPLAIN:
-		return "explain";
-	case RenderMode::DESCRIBE:
-		return "describe";
-	case RenderMode::ASCII:
-		return "ascii";
-	case RenderMode::EQP:
-		return "eqp";
-	case RenderMode::JSON:
-		return "json";
-	case RenderMode::MARKDOWN:
-		return "markdown";
-	case RenderMode::TABLE:
-		return "table";
-	case RenderMode::BOX:
-		return "box";
-	case RenderMode::LATEX:
-		return "latex";
-	case RenderMode::TRASH:
-		return "trash";
-	case RenderMode::JSONLINES:
-		return "jsonlines";
-	case RenderMode::DUCKBOX:
-		return "duckbox";
-	case RenderMode::PSQL:
-		return "psql";
-	}
-	return "invalid";
-}
-
 /*
 ** These are the column/row/line separators used by the various
 ** import/export modes.
@@ -781,6 +728,60 @@ string ShellState::ModeToString(RenderMode mode) {
 #define SEP_CrLf   "\r\n"
 #define SEP_Unit   "\x1F"
 #define SEP_Record "\x1E"
+
+const vector<OutputModeSpec> &ShellState::OutputModes() {
+	static const vector<OutputModeSpec> MODES = {
+	    {"ascii", "ascii", RenderMode::ASCII, 1, SEP_Unit, SEP_Record},
+	    {"box", "box", RenderMode::BOX, 1, nullptr, nullptr},
+	    {"column", "columns", RenderMode::COLUMN, 1, nullptr, SEP_Row},
+	    {"csv", "csv", RenderMode::CSV, 1, SEP_Comma, SEP_CrLf},
+	    {"duckbox", "duckbox", RenderMode::DUCKBOX, 1, nullptr, nullptr},
+	    {"html", "html", RenderMode::HTML, 1, nullptr, nullptr},
+	    {"insert", "insert", RenderMode::INSERT, 1, nullptr, nullptr},
+	    {"json", "json", RenderMode::JSON, 1, nullptr, nullptr},
+	    {"jsonlines", "jsonlines", RenderMode::JSONLINES, 1, nullptr, nullptr},
+	    {"latex", "latex", RenderMode::LATEX, 1, nullptr, nullptr},
+	    {"line", "lines", RenderMode::LINE, 3, nullptr, SEP_Row},
+	    {"list", "list", RenderMode::LIST, 3, SEP_Column, SEP_Row},
+	    {"markdown", "markdown", RenderMode::MARKDOWN, 1, nullptr, nullptr},
+	    {"psql", "psql", RenderMode::PSQL, 1, nullptr, nullptr},
+	    {"quote", "quote", RenderMode::QUOTE, 1, SEP_Comma, SEP_Row},
+	    {"table", "table", RenderMode::TABLE, 4, nullptr, nullptr},
+	    {"tabs", "tabs", RenderMode::LIST, 2, SEP_Tab, nullptr},
+	    {"tcl", "tcl", RenderMode::TCL, 1, SEP_Space, SEP_Row},
+	    {"trash", "trash", RenderMode::TRASH, 2, nullptr, nullptr},
+	};
+	return MODES;
+}
+
+const OutputModeSpec *ShellState::FindOutputMode(std::string_view name) {
+	for (auto &entry : OutputModes()) {
+		if (name == entry.name) {
+			return &entry;
+		}
+	}
+	return nullptr;
+}
+
+string ShellState::ModeToString(RenderMode mode) {
+	for (auto &entry : OutputModes()) {
+		if (entry.mode == mode) {
+			return entry.name;
+		}
+	}
+	switch (mode) {
+	case RenderMode::SEMI:
+		return "semi";
+	case RenderMode::EXPLAIN:
+		return "explain";
+	case RenderMode::DESCRIBE:
+		return "describe";
+	case RenderMode::EQP:
+		return "eqp";
+	default:
+		return "invalid";
+	}
+}
 
 /*
 ** Save or restore the current output mode
@@ -1908,73 +1909,37 @@ MetadataResult ShellState::EnableSafeMode(ShellState &state, const vector<string
 }
 
 bool ShellState::SetOutputMode(const string &mode_name, const char *tbl_name) {
-	auto mode_str = mode_name.c_str();
-	idx_t n2 = mode_name.size();
-	char c2 = mode_str[0];
-	if (tbl_name && !(c2 == 'i' && strncmp(mode_str, "insert", n2) == 0)) {
+	const OutputModeSpec *spec = nullptr;
+	for (auto &entry : OutputModes()) {
+		if (mode_name.size() >= entry.min_prefix && std::string_view(entry.spelling).starts_with(mode_name)) {
+			spec = &entry;
+			break;
+		}
+	}
+	if (tbl_name && (!spec || spec->mode != RenderMode::INSERT)) {
 		PrintF(PrintOutput::STDERR, "TABLE argument can only be used with .mode insert");
 		return false;
 	}
-	if (c2 == 'l' && n2 > 2 && strncmp(mode_str, "lines", n2) == 0) {
-		mode = RenderMode::LINE;
-		rowSeparator = SEP_Row;
-	} else if (c2 == 'c' && strncmp(mode_str, "columns", n2) == 0) {
-		mode = RenderMode::COLUMN;
-		if (ShellHasFlag(ShellFlags::SHFLG_HeaderSet)) {
-			showHeader = true;
+	if (!spec) {
+		string names;
+		for (auto &entry : OutputModes()) {
+			names += entry.name;
+			names += ' ';
 		}
-		rowSeparator = SEP_Row;
-	} else if (c2 == 'l' && n2 > 2 && strncmp(mode_str, "list", n2) == 0) {
-		mode = RenderMode::LIST;
-		colSeparator = SEP_Column;
-		rowSeparator = SEP_Row;
-	} else if (c2 == 'h' && strncmp(mode_str, "html", n2) == 0) {
-		mode = RenderMode::HTML;
-	} else if (c2 == 't' && strncmp(mode_str, "tcl", n2) == 0) {
-		mode = RenderMode::TCL;
-		colSeparator = SEP_Space;
-		rowSeparator = SEP_Row;
-	} else if (c2 == 'c' && strncmp(mode_str, "csv", n2) == 0) {
-		mode = RenderMode::CSV;
-		colSeparator = SEP_Comma;
-		rowSeparator = SEP_CrLf;
-	} else if (c2 == 't' && strncmp(mode_str, "tabs", n2) == 0) {
-		mode = RenderMode::LIST;
-		colSeparator = SEP_Tab;
-	} else if (c2 == 'i' && strncmp(mode_str, "insert", n2) == 0) {
-		mode = RenderMode::INSERT;
-		SetTableName(tbl_name ? tbl_name : "table");
-	} else if (c2 == 'q' && strncmp(mode_str, "quote", n2) == 0) {
-		mode = RenderMode::QUOTE;
-		colSeparator = SEP_Comma;
-		rowSeparator = SEP_Row;
-	} else if (c2 == 'a' && strncmp(mode_str, "ascii", n2) == 0) {
-		mode = RenderMode::ASCII;
-		colSeparator = SEP_Unit;
-		rowSeparator = SEP_Record;
-	} else if (c2 == 'm' && strncmp(mode_str, "markdown", n2) == 0) {
-		mode = RenderMode::MARKDOWN;
-	} else if (c2 == 't' && strncmp(mode_str, "table", n2) == 0) {
-		mode = RenderMode::TABLE;
-	} else if (c2 == 'b' && strncmp(mode_str, "box", n2) == 0) {
-		mode = RenderMode::BOX;
-	} else if (c2 == 'd' && strncmp(mode_str, "duckbox", n2) == 0) {
-		mode = RenderMode::DUCKBOX;
-	} else if (c2 == 'j' && strncmp(mode_str, "json", n2) == 0) {
-		mode = RenderMode::JSON;
-	} else if (c2 == 'l' && strncmp(mode_str, "latex", n2) == 0) {
-		mode = RenderMode::LATEX;
-	} else if (c2 == 't' && strncmp(mode_str, "trash", n2) == 0) {
-		mode = RenderMode::TRASH;
-	} else if (c2 == 'j' && strncmp(mode_str, "jsonlines", n2) == 0) {
-		mode = RenderMode::JSONLINES;
-	} else if (c2 == 'p' && strncmp(mode_str, "psql", n2) == 0) {
-		mode = RenderMode::PSQL;
-	} else {
-		PrintF(PrintOutput::STDERR, "Error: mode should be one of: "
-		                            "ascii box column csv duckbox html insert json jsonlines latex line "
-		                            "list markdown psql quote table tabs tcl trash \n");
+		PrintF(PrintOutput::STDERR, "Error: mode should be one of: %s\n", names);
 		return false;
+	}
+	mode = spec->mode;
+	if (spec->column_separator) {
+		colSeparator = spec->column_separator;
+	}
+	if (spec->row_separator) {
+		rowSeparator = spec->row_separator;
+	}
+	if (mode == RenderMode::COLUMN && ShellHasFlag(ShellFlags::SHFLG_HeaderSet)) {
+		showHeader = true;
+	} else if (mode == RenderMode::INSERT) {
+		SetTableName(tbl_name ? tbl_name : "table");
 	}
 	cMode = mode;
 	return true;
