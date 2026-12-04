@@ -10,7 +10,7 @@
 namespace duckdb {
 
 SettingLookupResult ClientContextFileOpener::TryGetCurrentSetting(const Identifier &key, Value &result) {
-	return context.TryGetCurrentSetting(key, result);
+	return context.TryGetFileSetting(key, result);
 }
 
 Logger &ClientContextFileOpener::GetLogger() const {
@@ -20,7 +20,7 @@ Logger &ClientContextFileOpener::GetLogger() const {
 // LCOV_EXCL_START
 SettingLookupResult ClientContextFileOpener::TryGetCurrentSetting(const Identifier &key, Value &result,
                                                                   FileOpenerInfo &) {
-	return context.TryGetCurrentSetting(key, result);
+	return context.TryGetFileSetting(key, result);
 }
 
 optional_ptr<DatabaseInstance> ClientContextFileOpener::TryGetDatabase() {

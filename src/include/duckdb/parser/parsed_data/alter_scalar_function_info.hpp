@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/types.hpp"
+#include "duckdb/function/function.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 
 namespace duckdb {
@@ -16,9 +18,14 @@ struct CreateScalarFunctionInfo;
 //===--------------------------------------------------------------------===//
 // Alter Scalar Function
 //===--------------------------------------------------------------------===//
-enum class AlterScalarFunctionType : uint8_t { INVALID = 0, ADD_FUNCTION_OVERLOADS = 1, RENAME_SCALAR_FUNCTION = 200 };
+enum class AlterScalarFunctionType : uint8_t {
+	INVALID = 0,
+	ADD_FUNCTION_OVERLOADS = 1,
+	RENAME_SCALAR_FUNCTION = 200,
+	SET_FUNCTION_ATTRIBUTES = 201
+};
 
-struct AlterScalarFunctionInfo : public AlterInfo {
+struct AlterScalarFunctionInfo : public AlterInfo, public RoutineReference {
 	AlterScalarFunctionInfo(AlterScalarFunctionType type, const AlterEntryData &data);
 	~AlterScalarFunctionInfo() override;
 
@@ -45,11 +52,35 @@ struct RenameScalarFunctionInfo : public RenameEntryInfo<RenameScalarFunctionInf
 	using RenameEntryInfo::RenameEntryInfo;
 
 public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<AlterScalarFunctionInfo> Deserialize(Deserializer &deserializer);
 
 private:
 	RenameScalarFunctionInfo() = default;
+};
+
+struct AlterFunctionAttributesInfo : public AlterScalarFunctionInfo {
+	explicit AlterFunctionAttributesInfo(const AlterEntryData &data);
+
+	bool set_security = false;
+	bool security_definer = false;
+	bool set_stability = false;
+	FunctionStability stability = FunctionStability::VOLATILE;
+	bool set_strict = false;
+	bool strict = false;
+	bool replace_config = false;
+	vector<string> config;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
+	void Serialize(Serializer &serializer) const override;
+	static unique_ptr<AlterScalarFunctionInfo> Deserialize(Deserializer &deserializer);
+
+private:
+	AlterFunctionAttributesInfo();
 };
 
 //===--------------------------------------------------------------------===//

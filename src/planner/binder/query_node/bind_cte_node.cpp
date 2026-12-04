@@ -107,8 +107,9 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 	return result;
 }
 
-CTEBindState::CTEBindState(Binder &parent_binder_p, QueryNode &cte_def_p, const vector<Identifier> &aliases_p)
-    : parent_binder(parent_binder_p), cte_def(cte_def_p), aliases(aliases_p),
+CTEBindState::CTEBindState(Binder &parent_binder_p, QueryNode &cte_def_p, const vector<Identifier> &aliases_p,
+                           optional_ptr<const TriggerCatalogEntry> trigger_p)
+    : parent_binder(parent_binder_p), cte_def(cte_def_p), aliases(aliases_p), trigger(trigger_p),
       active_binder_count(parent_binder.GetEnclosingScopes().size()) {
 }
 
@@ -124,6 +125,9 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	// we need to bind it as if we were binding it during PrepareCTE
 	query_binder = Binder::CreateBinder(parent_binder.context, parent_binder);
 	query_binder->SetCanContainNulls(true);
+	if (trigger) {
+		query_binder->BindAsTriggerBody(*trigger);
+	}
 
 	// we clear any expression binders that were added in the mean-time, to ensure we are not binding to any newly added
 	// correlated columns
@@ -168,7 +172,8 @@ BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpression
 
 	// instead of eagerly binding the CTE here we add the CTE bind state to the list of CTE bindings
 	// the CTE is bound lazily - when referenced for the first time we perform the binding
-	result.cte_bind_state = make_shared_ptr<CTEBindState>(*this, *statement.query_node, statement.aliases);
+	result.cte_bind_state =
+	    make_shared_ptr<CTEBindState>(*this, *statement.query_node, statement.aliases, statement.trigger);
 
 	result.child_binder = Binder::CreateBinder(context, this);
 
@@ -176,6 +181,7 @@ BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpression
 	// as we are binding a CTE currently, we take precedence over the existing binding.
 	// This implements the CTE shadowing behavior.
 	auto cte_binding = make_uniq<CTEBinding>(BindingAlias(ctename), result.cte_bind_state, result.setop_index);
+	cte_binding->trigger_generated = statement.is_trigger_generated;
 	auto &binding = *cte_binding;
 	auto &child = *result.child_binder;
 	child.bind_context.AddCTEBinding(std::move(cte_binding));

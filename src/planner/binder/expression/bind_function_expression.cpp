@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/common/assert.hpp"
@@ -356,35 +357,79 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(FunctionExpression &function, i
 	                  json_bind_result.error.RawMessage());
 }
 
-CatalogEntry &ExpressionBinder::BindFunction(FunctionExpression &function) {
+CatalogEntryLookup ExpressionBinder::BindFunction(FunctionExpression &function) {
 	QueryErrorContext error_context(function.GetQueryLocation());
 
 	ColumnQualifier qualifier(binder);
-	auto func = qualifier.QualifyFunction(function);
-	if (!func) {
-		// scalar lookup missed - fall back to table function / table macro so the
-		// outer switch can route to the unnest rewrite (PG-compat SRF in SELECT)
-		// or surface the canonical procedure error.
-		EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(),
-		                                      error_context);
-		auto table_func = GetCatalogEntry(table_function_lookup, OnEntryNotFound::RETURN_NULL);
-		if (table_func) {
-			if (table_func->type == CatalogType::TABLE_MACRO_ENTRY) {
-				auto &macro = table_func->Cast<MacroCatalogEntry>();
-				if (macro.is_procedure) {
-					throw BinderException(function, "%s() is a procedure\nHINT: To call a procedure, use CALL.",
-					                      function.FunctionName().GetIdentifierName());
-				}
-			}
-			func = table_func;
-		}
+	auto found = qualifier.QualifyFunction(function);
+	if (found.entry) {
+		return found;
 	}
-	if (!func) {
+	// scalar lookup missed - fall back to table function / table macro so the
+	// outer switch can route to the unnest rewrite (PG-compat SRF in SELECT)
+	// or surface the canonical procedure error.
+	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(),
+	                                      error_context);
+	found.entry = GetCatalogEntry(AclMode::NoRights, table_function_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!found.entry) {
 		// not a table function - rebind to throw a real catalog-missing error
 		EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(), error_context);
-		func = GetCatalogEntry(function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+		found.entry = GetCatalogEntry(AclMode::NoRights, function_lookup, OnEntryNotFound::THROW_EXCEPTION);
 	}
-	return *func;
+	return found;
+}
+
+template <class T>
+static void CheapestOverload(ClientContext &context, const FunctionSet<T> &functions, const vector<LogicalType> &types,
+                             optional_idx &cheapest) {
+	for (auto &overload : functions.functions) {
+		auto cost = FunctionOverloads::Cost(context, *overload, types, {});
+		if (cost.IsValid() && (!cheapest.IsValid() || cost.GetIndex() < cheapest.GetIndex())) {
+			cheapest = cost;
+		}
+	}
+}
+
+bool ExpressionBinder::PrefersShadowedRoutine(FunctionExpression &function, const EntryLookupInfo &lookup,
+                                              const CatalogEntry &builtin, CatalogEntry &routine, idx_t depth) {
+	switch (builtin.type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		break;
+	default:
+		return false;
+	}
+	vector<LogicalType> types;
+	ExpressionBinder probe(binder, context);
+	probe.lambda_bindings = lambda_bindings;
+	for (auto &argument : function.GetArguments()) {
+		if (argument.GetExpression().IsNamedParameter()) {
+			return false;
+		}
+		auto copy = argument.GetExpression().Copy();
+		const auto correlated_columns = binder.correlated_columns;
+		auto bound = probe.BindMacroArgumentType(copy, depth + 1);
+		binder.correlated_columns = correlated_columns;
+		if (bound.HasError()) {
+			return false;
+		}
+		types.push_back(GetExpressionReturnType(*bound.expression));
+	}
+	optional_idx builtin_cost;
+	if (builtin.type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+		CheapestOverload(context, builtin.Cast<ScalarFunctionCatalogEntry>().functions, types, builtin_cost);
+	} else if (builtin.type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+		CheapestOverload(context, builtin.Cast<AggregateFunctionCatalogEntry>().functions, types, builtin_cost);
+	} else {
+		CheapestOverload(context, builtin.Cast<TableFunctionCatalogEntry>().functions, types, builtin_cost);
+	}
+	const auto routine_cost = MacroFunction::Cost(context, routine.Cast<MacroCatalogEntry>(), types);
+	if (!routine_cost.IsValid() || (builtin_cost.IsValid() && builtin_cost.GetIndex() <= routine_cost.GetIndex())) {
+		return false;
+	}
+	binder.EntryRetriever().Adopt(lookup, routine);
+	return true;
 }
 
 //! Runs `fun` with the select-list set-returning rewrite disabled, so a nested
@@ -407,7 +452,15 @@ static BindResult BindWithoutSetReturningExpansionImpl(ExpressionBinder &binder,
 BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t depth,
                                             unique_ptr<ParsedExpression> &expr_ptr) {
 	const bool whole_row = std::exchange(whole_row_call, false);
-	reference<CatalogEntry> func = BindFunction(function);
+	auto found = BindFunction(function);
+	reference<CatalogEntry> func = *found.entry;
+	if (found.shadowed &&
+	    PrefersShadowedRoutine(function,
+	                           EntryLookupInfo(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(),
+	                                           QueryErrorContext(function.GetQueryLocation())),
+	                           func.get(), *found.shadowed, depth)) {
+		func = *found.shadowed;
+	}
 
 	// PG compat: in a SELECT list, if the scalar lookup won but a table
 	// function with the same name exists, prefer the table function so it
@@ -424,7 +477,7 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 	    IsSelectListSetReturningFunction(function.FunctionName())) {
 		QueryErrorContext error_context(function.GetQueryLocation());
 		EntryLookupInfo tbl_lookup(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(), error_context);
-		auto tbl_func = GetCatalogEntry(tbl_lookup, OnEntryNotFound::RETURN_NULL);
+		auto tbl_func = GetCatalogEntry(AclMode::NoRights, tbl_lookup, OnEntryNotFound::RETURN_NULL);
 		if (tbl_func && tbl_func->type == CatalogType::TABLE_FUNCTION_ENTRY) {
 			func = *tbl_func;
 		}
@@ -481,18 +534,9 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 		}
 		return BindFunction(function, func.get().Cast<ScalarFunctionCatalogEntry>(), depth);
 	}
-	case CatalogType::MACRO_ENTRY: {
-		// PG-compat: SELECT proc() / SELECT proc(...) when `proc` is a procedure
-		// must yield the canonical PG error pointing the user at CALL, matching
-		// the table-function path in bind_table_function.cpp.
-		auto &macro_entry = func.get().Cast<ScalarMacroCatalogEntry>();
-		if (macro_entry.is_procedure) {
-			throw BinderException(function, "%s() is a procedure\nHINT: To call a procedure, use CALL.",
-			                      function.FunctionName().GetIdentifierName());
-		}
+	case CatalogType::MACRO_ENTRY:
 		// macro function
-		return BindMacro(function, macro_entry, depth, expr_ptr);
-	}
+		return BindMacro(function, func.get().Cast<ScalarMacroCatalogEntry>(), depth, expr_ptr);
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY: {
 		// an aggregate belongs to the innermost query level in which one of its arguments resolves a
 		// column of that level, so that the level collecting it is the one the arguments refer to
@@ -512,13 +556,6 @@ BindResult ExpressionBinder::BindExpression(FunctionExpression &function, idx_t 
 		return BindWindow(function, func.get().Cast<WindowFunctionCatalogEntry>(), depth);
 	case CatalogType::TABLE_FUNCTION_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY: {
-		// PG-compat: procedures with a table body are catalogued as TABLE_MACRO.
-		// `SELECT proc()` for a procedure (CALL-only) must surface the canonical PG error.
-		if (func.get().type == CatalogType::TABLE_MACRO_ENTRY &&
-		    func.get().Cast<TableMacroCatalogEntry>().is_procedure) {
-			throw BinderException(function, "%s() is a procedure\nHINT: To call a procedure, use CALL.",
-			                      function.FunctionName().GetIdentifierName());
-		}
 		// PG compat: table functions in SELECT -> unnest their results as rows.
 		// Routes through SelectBinder::BindUnnest, sharing BoundUnnestNode with other SRFs.
 		const bool record = func.get().type == CatalogType::TABLE_MACRO_ENTRY || whole_row;
@@ -867,15 +904,9 @@ string ExpressionBinder::UnsupportedUnnestMessage() {
 	return "UNNEST not supported here";
 }
 
-optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-                                                             const EntryLookupInfo &lookup_info,
+optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
                                                              OnEntryNotFound on_entry_not_found) {
-	return binder.GetCatalogEntry(catalog, schema, lookup_info, on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> ExpressionBinder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
-                                                             OnEntryNotFound on_entry_not_found) {
-	return binder.GetCatalogEntry(lookup_info, on_entry_not_found);
+	return binder.GetCatalogEntry(use, lookup_info, on_entry_not_found);
 }
 
 } // namespace duckdb

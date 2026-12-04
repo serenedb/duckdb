@@ -464,27 +464,6 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreatePragmaFunction(CatalogTransact
 	return AddEntry(transaction, std::move(pragma_function), info.on_conflict);
 }
 
-static void AlterAllInSchema(DuckSchemaEntry &schema, CatalogTransaction transaction, AlterPermissionsInfo &info) {
-	vector<CatalogType> kinds {info.entry_catalog_type};
-	if (info.entry_catalog_type == CatalogType::MACRO_ENTRY) {
-		kinds.push_back(CatalogType::TABLE_MACRO_ENTRY);
-	}
-	info.all_in_schema = false;
-	for (auto kind : kinds) {
-		vector<Identifier> names;
-		schema.GetCatalogSet(kind).Scan(transaction, [&](CatalogEntry &entry) {
-			if (!entry.internal) {
-				names.push_back(entry.name);
-			}
-		});
-		info.entry_catalog_type = kind;
-		for (auto &name : names) {
-			info.SetQualifiedName(schema.GetQualifiedName(name));
-			schema.Alter(transaction, info);
-		}
-	}
-}
-
 static void MoveAlong(DuckSchemaEntry &schema, CatalogTransaction transaction, const catalog_entry_vector_t &entries,
                       AlterInfo &info) {
 	for (auto &part : entries) {
@@ -495,10 +474,6 @@ static void MoveAlong(DuckSchemaEntry &schema, CatalogTransaction transaction, c
 }
 
 void DuckSchemaEntry::Alter(CatalogTransaction transaction, AlterInfo &info) {
-	if (info.type == AlterType::ALTER_PERMISSIONS && info.Cast<AlterPermissionsInfo>().all_in_schema) {
-		AlterAllInSchema(*this, transaction, info.Cast<AlterPermissionsInfo>());
-		return;
-	}
 	CatalogType type = info.GetCatalogType();
 
 	if (info.type == AlterType::ALTER_SCALAR_FUNCTION &&
@@ -617,10 +592,11 @@ void DuckSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 		                       CatalogTypeToString(info.type));
 	}
 	if (info.has_func_args) {
-		auto create_info = existing_entry->Cast<MacroCatalogEntry>().GetInfo();
+		auto &macro = existing_entry->Cast<MacroCatalogEntry>();
+		auto create_info = macro.GetInfo();
 		auto &macros = create_info->Cast<CreateMacroInfo>().macros;
 		auto overload = std::find_if(macros.begin(), macros.end(), [&](const unique_ptr<MacroFunction> &function) {
-			return function->HasParameterTypes(info.func_parameters);
+			return macro.OverloadOid(*function) == info.overload_oid;
 		});
 		if (overload == macros.end()) {
 			if (info.if_not_found == OnEntryNotFound::RETURN_NULL) {

@@ -5,6 +5,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/printer.hpp"
+#include "duckdb/common/render_tree.hpp"
 #include "duckdb/common/tree_renderer/base_tree_renderer.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/tree_renderer.hpp"
@@ -924,7 +925,7 @@ string QueryProfiler::ToJSON() const {
 }
 
 void QueryProfiler::WriteToFile(const char *path, string &info) const {
-	auto &fs = FileSystem::GetFileSystem(context);
+	auto &fs = FileSystem::GetFileSystem(*context.db);
 	auto flags = FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW;
 	auto file = fs.OpenFile(path, flags);
 	if (!file) {
@@ -1039,15 +1040,23 @@ static double SumSubtreeTime(ProfilingNode &node) {
 //! contents of the view - how many rows it processed internally, how much of the table it scanned.
 //! This runs before any profiling output is produced, so every consumer (EXPLAIN ANALYZE in any format, the
 //! profiling output, the query profile result) sees the collapsed tree.
-static void CollapseSecureViews(ProfilingNode &node) {
-	if (node.GetOperatorMetrics().operator_type == PhysicalOperatorType::SECURE_VIEW) {
-		node.GetOperatorMetrics().time = SumSubtreeTime(node);
+static bool CollapseSecureViews(ProfilingNode &node) {
+	auto &metrics = node.GetOperatorMetrics();
+	bool hides_estimate = false;
+	if (metrics.operator_type == PhysicalOperatorType::SECURE_VIEW) {
+		metrics.time = SumSubtreeTime(node);
 		node.children.clear();
-		return;
+		hides_estimate = RenderTreeNode::HidesEstimate(metrics.GetExtraInfo());
 	}
 	for (idx_t i = 0; i < node.GetChildCount(); i++) {
-		CollapseSecureViews(*node.GetChild(i));
+		hides_estimate = CollapseSecureViews(*node.GetChild(i)) || hides_estimate;
 	}
+	if (hides_estimate) {
+		auto extra_info = metrics.GetExtraInfo();
+		extra_info.erase(RenderTreeNode::ESTIMATED_CARDINALITY);
+		metrics.SetExtraInfo(std::move(extra_info));
+	}
+	return hides_estimate;
 }
 
 void QueryProfiler::FinalizeMetricsInternal() {

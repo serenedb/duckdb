@@ -238,6 +238,8 @@ public:
 	create_secret_storage_t create_secret_storage = nullptr;
 	//! Database configuration variables as controlled by SET
 	GlobalUserSettings user_settings;
+	identifier_set_t hidden_settings;
+	identifier_set_t credential_settings;
 
 public:
 	DUCKDB_API static DBConfig &GetConfig(ClientContext &context);
@@ -261,7 +263,8 @@ public:
 	                                   const Value &default_value, set_option_callback_t function,
 	                                   reset_option_callback_t reset_function,
 	                                   SetScope default_scope = SetScope::SESSION, bool no_reset_all = false,
-	                                   bool rebind = false, bool refuses_null = false);
+	                                   bool rebind = false, bool refuses_null = false,
+	                                   SettingAccess access = {SettingContext::SUPERUSER, true, false});
 	DUCKDB_API bool HasExtensionOption(const Identifier &name) const;
 	DUCKDB_API identifier_map_t<ExtensionOption> GetExtensionSettings() const;
 	DUCKDB_API bool TryGetExtensionOption(const Identifier &name, ExtensionOption &result) const;

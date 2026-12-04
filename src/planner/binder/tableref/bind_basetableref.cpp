@@ -49,7 +49,7 @@ BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTable
 	if (!context.config.use_replacement_scans) {
 		return BoundStatement();
 	}
-	ReplacementScanInput input(ref.GetQualifiedName());
+	ReplacementScanInput input(ref.GetQualifiedName(), entry_retriever);
 	unique_ptr<TableRef> replacement_function;
 
 	// Connection-scoped replacement scans are consulted first
@@ -118,7 +118,7 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }
 
-vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const Identifier &schema_name,
+vector<CatalogSearchEntry> Binder::GetSearchPath(const Catalog &catalog, const Identifier &schema_name,
                                                  bool default_schema_precedence) {
 	vector<CatalogSearchEntry> view_search_path;
 	auto &catalog_name = catalog.GetName();
@@ -134,12 +134,27 @@ vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const Identif
 	return view_search_path;
 }
 
-void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema) {
+void Binder::SetSearchPath(const Catalog &catalog, const Identifier &schema) {
 	auto search_path = GetSearchPath(catalog, schema);
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
-BoundStatement Binder::Bind(BaseTableRef &ref) {
+void Binder::SetBodySearchPath(const Catalog &catalog, const Identifier &schema, bool as_owner) {
+	auto search_path = GetSearchPath(catalog, schema, true);
+	if (catalog.Compatibility() == SqlCompatibility::POSTGRES) {
+		search_path.emplace(search_path.begin(), catalog.GetName(), "pg_catalog");
+		if (auto default_schema = catalog.GetDefaultSchema(); default_schema && *default_schema != schema) {
+			search_path.emplace(search_path.begin() + 2, catalog.GetName(), *default_schema);
+		}
+	}
+	if (as_owner) {
+		entry_retriever.SetSearchPath(std::move(search_path), catalog.GetName());
+	} else {
+		entry_retriever.SetSearchPath(std::move(search_path));
+	}
+}
+
+BoundStatement Binder::Bind(BaseTableRef &ref, TableRefUse use, AclMode target) {
 	QueryErrorContext error_context(ref.query_location);
 	// CTEs and views are also referred to using BaseTableRefs, hence need to distinguish here
 	// check if the table name refers to a CTE
@@ -175,11 +190,12 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	auto at_clause = BindAtClause(ref.at_clause);
 	auto entry_at_clause = at_clause ? at_clause.get() : entry_retriever.GetAtClause();
 	EntryLookupInfo table_lookup(CatalogType::TABLE_ENTRY, QualifiedName(ref.Table()), entry_at_clause, error_context);
+	const auto lookup_use = use == TableRefUse::UTILITY_TARGET ? target : AclMode::NoRights;
 	// resolve the catalog/schema qualification for the lookup only - the reference itself keeps the name as written,
 	// which is what name extraction and replacement scans report
 	auto bound_name = BindTableName(entry_retriever, ref.GetQualifiedName());
 	auto table_or_view =
-	    entry_retriever.GetEntry(EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+	    entry_retriever.GetEntry(lookup_use, EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
 	// we still didn't find the table
 	if (GetBindingMode() == BindingMode::EXTRACT_NAMES || GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		if (!table_or_view || table_or_view->type == CatalogType::TABLE_ENTRY) {
@@ -223,7 +239,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		}
 		auto &config = DBConfig::GetConfig(context);
 		if (context.config.use_replacement_scans && Settings::Get<EnableExternalAccessSetting>(config) &&
-		    ExtensionHelper::IsFullPath(full_path)) {
+		    ExtensionHelper::IsFullPath(full_path) &&
+		    Check<AclMode::Usage>(ActsAs(), PrivilegeTarget::Role(RoleCapability::ReadServerFiles))) {
 			auto &fs = FileSystem::GetFileSystem(context);
 			if (!fs.IsDisabledForPath(full_path) && fs.FileExists(full_path)) {
 				throw BinderException(
@@ -244,8 +261,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// could not find an alternative: bind again to get the error
 		// note: this will always throw when using DuckDB as a catalog, but a second look-up might succeed
 		// in catalogs that do not have transactional DDL
-		table_or_view =
-		    entry_retriever.GetEntry(EntryLookupInfo(table_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
+		table_or_view = entry_retriever.GetEntry(lookup_use, EntryLookupInfo(table_lookup, bound_name),
+		                                         OnEntryNotFound::THROW_EXCEPTION);
 	}
 	switch (table_or_view->type) {
 	case CatalogType::TABLE_ENTRY: {
@@ -256,6 +273,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		GetStatementProperties().RegisterDataRead(table, context, table_index);
 
 		unique_ptr<FunctionData> bind_data;
+		const ClientContext::AccessScope access_scope {.catalog = true};
+		ClientContext::AccessScopeGuard access_guard(context, access_scope);
 		auto scan_function = table.GetScanFunction(context, bind_data, table_lookup);
 		if (bind_data && !bind_data->SupportStatementCache()) {
 			SetAlwaysRequireRebind();
@@ -288,13 +307,15 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		if (entry_at_clause) {
 			logical_get->at_clause = make_uniq<BoundAtClause>(entry_at_clause->Unit(), entry_at_clause->GetValue());
 		}
+		logical_get->bound_role = BoundRole();
 		auto &col_ids = logical_get->GetMutableColumnIds();
 		// The binding carries this entry, and column binding reads the table's
 		// column model from it (star-expansion, generated-column expansion,
 		// column validation). A facade catalog delegates the scan to a storage
 		// table in another catalog, so bind the alias to the catalog-resolved
 		// entry the user named -- not the storage table inside the LogicalGet.
-		bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, table);
+		bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, table).checks =
+		    ReadChecks(table, use, target);
 		BoundStatement result;
 		result.types = table_types;
 		result.names = table_names;
@@ -304,13 +325,29 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	case CatalogType::VIEW_ENTRY: {
 		// the node is a view: get the query that the view represents
 		auto &view_catalog_entry = table_or_view->Cast<ViewCatalogEntry>();
-		const auto scope_begin = global_binder_state->bound_tables;
-		const auto resolved_begin = GetStatementProperties().resolved_entries.size();
+		auto &role = CheckAs();
+		const auto owner = PermissionsOf(view_catalog_entry).owner;
+		auto checks =
+		    use == TableRefUse::UTILITY_TARGET ? RelationChecks() : ReadChecks(view_catalog_entry, NewRelationChecks());
+		if (checks.role) {
+			Check<AclMode::Select>(context, role, PrivilegeTarget::Columns(view_catalog_entry, {})).Require();
+		}
 		// We need to use a new binder for the view that doesn't reference any CTEs
 		// defined for this binder so there are no collisions between the CTEs defined
 		// for the view and for the current query
 		auto view_binder = Binder::CreateBinder(context, this, BinderType::VIEW_BINDER);
 		view_binder->SetCanContainNulls(true);
+		const bool system = ActsAs().IsSystem();
+		if (!system && owner != 0 && use == TableRefUse::UTILITY_TARGET) {
+			view_binder->BindAsFunctionBody(duckdb::Role(context, owner, view_catalog_entry));
+			view_binder->BindStoredDefinition();
+			view_binder->acting.security_definer = true;
+			view_binder->acting.restricted = true;
+		} else if (!system && view_catalog_entry.security_invoker) {
+			view_binder->acting.privileges = acting.current_user;
+		} else if (!system && owner != 0) {
+			view_binder->acting.privileges = &duckdb::Role(context, owner, view_catalog_entry);
+		}
 
 		// The view may contain CTEs, but maybe only in the cte_map, so we need create CTE nodes for them
 		auto query = view_catalog_entry.GetQuery().Copy();
@@ -329,10 +366,9 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			}
 		}
 
-		// when binding a view, we always look into the catalog/schema where the view is stored first
-		auto view_search_path =
-		    GetSearchPath(view_catalog_entry.ParentCatalog(), view_catalog_entry.ParentSchema(context).name, true);
-		view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
+		view_binder->SetBodySearchPath(view_catalog_entry.ParentCatalog(),
+		                               view_catalog_entry.ParentSchema(context).name,
+		                               view_catalog_entry.BindsAsOwner());
 		// propagate the AT clause through the view
 		view_binder->entry_retriever.SetAtClause(entry_at_clause);
 
@@ -352,10 +388,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			    view_catalog_entry.ParentSchema(context).GetQualifiedName(view_catalog_entry.name), bound_child.types,
 			    entry_at_clause, std::move(bound_child.plan));
 		}
-		bind_context.AddView(root_index, subquery.alias, subquery, bound_child, view_catalog_entry);
-		GetStatementProperties().view_scopes.push_back({&view_catalog_entry, scope_begin,
-		                                                global_binder_state->bound_tables, resolved_begin,
-		                                                GetStatementProperties().resolved_entries.size()});
+		bind_context.AddView(root_index, subquery.alias, subquery, bound_child, view_catalog_entry).checks = checks;
 		return bound_child;
 	}
 	default:

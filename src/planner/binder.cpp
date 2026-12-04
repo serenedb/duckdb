@@ -1,8 +1,10 @@
 #include "duckdb/planner/binder.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/enums/cte_materialize.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -35,6 +37,7 @@
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/types/uuid.hpp"
 
+#include <absl/algorithm/container.h>
 #include <algorithm>
 
 namespace duckdb {
@@ -46,22 +49,40 @@ shared_ptr<Binder> Binder::CreateBinder(ClientContext &context, optional_ptr<Bin
 Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType binder_type)
     : context(context), bind_context(*this), parent(std::move(parent_p)), binder_type(binder_type),
       global_binder_state(parent ? parent->global_binder_state : make_shared_ptr<GlobalBinderState>()),
-      entry_retriever(context) {
+      entry_retriever(context, acting) {
 	if (parent) {
 		entry_retriever.Inherit(parent->entry_retriever);
 		inside_subquery = parent->inside_subquery;
 		macro_binding = parent->macro_binding;
+		acting = parent->acting;
+		cte_barrier = parent->binds_function_body;
 		if (binder_type != BinderType::VIEW_BINDER) {
 			// inherit expression binders from parent
 			active_binders = parent->active_binders;
+		} else {
+			BindStoredDefinition();
 		}
 	} else {
 		entry_retriever.SetCallback([this](CatalogEntry &entry) {
 			auto &properties = GetStatementProperties();
-			properties.resolved_entries.push_back(&entry);
-			if (auto &catalog = entry.ParentCatalog(); !catalog.IsSystemCatalog()) {
-				properties.RegisterDBRead(catalog, this->context);
+			if (entry.type == CatalogType::TABLE_ENTRY) {
+				const auto location = entry.Cast<TableCatalogEntry>().GetStorageLocation();
+				if (!location.empty()) {
+					auto path = DBConfig::GetConfig(this->context).SanitizeAllowedPath(string(location));
+					if (auto scope = this->context.access_scope) {
+						scope->storage_locations.push_back(path);
+					}
+					auto &locations = properties.storage_locations;
+					if (!absl::c_linear_search(locations, path)) {
+						locations.push_back(std::move(path));
+					}
+				}
 			}
+			auto &catalog = entry.ParentCatalog();
+			if (catalog.IsSystemCatalog() || properties.read_databases.count(catalog.GetName())) {
+				return;
+			}
+			properties.RegisterDBRead(catalog, this->context);
 		});
 	}
 }
@@ -190,18 +211,21 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 	auto get_by_walk = [&] {
 		reference<Binder> current_binder(*this);
 		optional_ptr<CTEBinding> result;
+		bool generated_only = false;
 		while (true) {
 			auto &current = current_binder.get();
 			auto entry = current.bind_context.GetCTEBinding(name);
-			if (entry) {
+			if (entry && (!generated_only || entry->trigger_generated)) {
 				if (entry->CanBeReferenced()) {
 					return entry;
 				}
 				result = entry;
 			}
-			if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER) {
+			if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER ||
+			    (current.cte_barrier && !current.acting.trigger_body)) {
 				break;
 			}
+			generated_only |= current.cte_barrier;
 			current_binder = *current.parent;
 		}
 		return result;
@@ -209,6 +233,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 #endif
 	reference<Binder> current_binder(*this);
 	optional_ptr<CTEBinding> result;
+	bool generated_only = false;
 	while (true) {
 		auto &current = current_binder.get();
 		if (current.cte_chain) {
@@ -221,7 +246,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 						continue;
 					}
 					auto &binding = candidate.second.get();
-					if (!binding.GetBindingAlias().Matches(name)) {
+					if (!binding.GetBindingAlias().Matches(name) || (generated_only && !binding.trigger_generated)) {
 						continue;
 					}
 					// we only directly return the CTE if it can be referenced
@@ -237,7 +262,7 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			current_binder = chain.root;
 		} else {
 			auto entry = current.bind_context.GetCTEBinding(name);
-			if (entry) {
+			if (entry && (!generated_only || entry->trigger_generated)) {
 				if (entry->CanBeReferenced()) {
 					D_ASSERT_V(entry == get_by_walk());
 					return entry;
@@ -246,9 +271,11 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			}
 		}
 		auto &last = current_binder.get();
-		if (!last.parent || last.binder_type != BinderType::REGULAR_BINDER) {
+		if (!last.parent || last.binder_type != BinderType::REGULAR_BINDER ||
+		    (last.cte_barrier && !last.acting.trigger_body)) {
 			break;
 		}
+		generated_only |= last.cte_barrier;
 		current_binder = *last.parent;
 	}
 	D_ASSERT_V(result == get_by_walk());
@@ -598,9 +625,10 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 	}
 }
 
-BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
-                                     const Identifier &alias, TableIndex update_table_index,
-                                     unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns,
+BoundStatement Binder::BindReturning(QueryNode &node, vector<unique_ptr<ParsedExpression>> returning_list,
+                                     TableCatalogEntry &table, const RelationChecks &target, const Identifier &alias,
+                                     TableIndex update_table_index, unique_ptr<LogicalOperator> child_operator,
+                                     virtual_column_map_t virtual_columns,
                                      optional_ptr<vector<column_t>> bound_virtual_columns) {
 	vector<LogicalType> types;
 	vector<Identifier> names;
@@ -619,8 +647,10 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	}
 	const auto table_column_count = bound_columns.size();
 
-	binder->bind_context.AddBaseTable(update_table_index, alias, names, types, bound_columns, table,
-	                                  std::move(virtual_columns));
+	binder->acting = acting;
+	binder->bind_context
+	    .AddBaseTable(update_table_index, alias, names, types, bound_columns, table, std::move(virtual_columns))
+	    .checks = global_binder_state->trigger_bases.count(node) ? RelationChecks() : ReadChecks(table, target);
 	ReturningBinder returning_binder(*binder, context);
 
 	vector<unique_ptr<Expression>> projection_expressions;
@@ -655,20 +685,13 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	auto &properties = GetStatementProperties();
 	properties.result_eagerness = ResultEagerness::FORCED;
 	properties.return_type = StatementReturnType::QUERY_RESULT;
+	AdoptPrivilegeChecks(*binder);
 	return result;
 }
 
-optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-                                                   const EntryLookupInfo &lookup_info,
+optional_ptr<CatalogEntry> Binder::GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
                                                    OnEntryNotFound on_entry_not_found) {
-	return entry_retriever.GetEntry(
-	    EntryLookupInfo(lookup_info, QualifiedName(catalog, schema, lookup_info.GetEntryIdentifier())),
-	    on_entry_not_found);
-}
-
-optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
-                                                   OnEntryNotFound on_entry_not_found) {
-	return entry_retriever.GetEntry(lookup_info, on_entry_not_found);
+	return entry_retriever.GetEntry(use, lookup_info, on_entry_not_found);
 }
 
 optional_ptr<CatalogEntry> Binder::GetBuiltinEntry(const EntryLookupInfo &lookup_info,

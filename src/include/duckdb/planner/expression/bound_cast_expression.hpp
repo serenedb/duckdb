@@ -10,6 +10,7 @@
 
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
 
@@ -50,6 +51,8 @@ struct BoundCastExpression {
 	                                                   bool try_cast = false);
 	//! Cast an expression to the specified SQL type if required
 	DUCKDB_API static unique_ptr<Expression> AddCastToType(ClientContext &context, unique_ptr<Expression> expr,
+	                                                       const LogicalType &target_type, bool try_cast = false);
+	DUCKDB_API static unique_ptr<Expression> AddCastToType(Binder &binder, unique_ptr<Expression> expr,
 	                                                       const LogicalType &target_type, bool try_cast = false);
 
 	//! If the expression returns an array, cast it to return a list with the same child type. Otherwise do nothing.

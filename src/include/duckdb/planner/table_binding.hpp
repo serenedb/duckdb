@@ -8,12 +8,14 @@
 
 #pragma once
 
+#include "duckdb/catalog/role_graph.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/catalog/catalog_entry/table_column_type.hpp"
+#include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/planner/binding_alias.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/table_column.hpp"
@@ -31,6 +33,11 @@ class StandardEntry;
 struct ColumnBinding;
 
 enum class BindingType { BASE, TABLE, DUMMY, CATALOG_ENTRY, CTE };
+
+struct RelationChecks {
+	optional_ptr<const RoleAccess> role;
+	idx_t reference = 0;
+};
 
 //! A Binding represents a binding to a table, table-producing function or subquery with a specified table index.
 struct Binding {
@@ -103,6 +110,9 @@ protected:
 	identifier_map_t<column_t> name_map;
 	//! Whether rows of this binding can be NULL-extended by an outer join
 	bool null_extended = false;
+
+public:
+	RelationChecks checks;
 };
 
 struct EntryBinding : public Binding {
@@ -180,12 +190,14 @@ enum class CTEType { CAN_BE_REFERENCED, CANNOT_BE_REFERENCED };
 struct CTEBinding;
 
 struct CTEBindState {
-	CTEBindState(Binder &parent_binder, QueryNode &cte_def, const vector<Identifier> &aliases);
+	CTEBindState(Binder &parent_binder, QueryNode &cte_def, const vector<Identifier> &aliases,
+	             optional_ptr<const TriggerCatalogEntry> trigger);
 	~CTEBindState();
 
 	Binder &parent_binder;
 	QueryNode &cte_def;
 	const vector<Identifier> &aliases;
+	optional_ptr<const TriggerCatalogEntry> trigger;
 	idx_t active_binder_count;
 	shared_ptr<Binder> query_binder;
 	BoundStatement query;
@@ -209,6 +221,8 @@ public:
 	bool CanBeReferenced() const;
 	bool IsReferenced() const;
 	void Reference();
+
+	bool trigger_generated = false;
 
 private:
 	CTEType cte_type;

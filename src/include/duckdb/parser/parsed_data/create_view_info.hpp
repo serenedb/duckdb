@@ -52,6 +52,8 @@ public:
 	bool security_invoker = false;
 	idx_t rule_oid = 0;
 	idx_t row_type_oid = 0;
+	vector<ColumnAcl> column_acls;
+	bool immutable_indexes = false;
 
 public:
 	unique_ptr<CreateInfo> Copy() const override;

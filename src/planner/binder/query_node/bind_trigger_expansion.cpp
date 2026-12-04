@@ -358,6 +358,7 @@ static void AddAfterTriggerCTEs(ClientContext &context, SelectNode &outer,
 		trig_cte->query_node = trigger.trigger_action->Copy();
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
+		trig_cte->trigger = &trigger;
 
 		// Scoped to this body so sibling triggers can't see the alias.
 		auto &body_map = trig_cte->query_node->cte_map.map;
@@ -377,13 +378,14 @@ static void AddAfterTriggerCTEs(ClientContext &context, SelectNode &outer,
 
 // Build the trigger CTE chain as a SelectNode: BEFORE bodies → base DML → AFTER bodies.
 // For RETURNING the outer projection is a plain SELECT *, rebound through ReturningBinder later.
-static unique_ptr<SelectNode>
-BuildTriggerChain(ClientContext &context, const QueryNode &node, const TableCatalogEntry &table,
-                  const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
-                  const vector<const_reference<TriggerCatalogEntry>> &after_triggers, const string &uuid_suffix,
-                  const Identifier &base_cte_name, bool has_returning,
-                  const vector<pair<column_t, Identifier>> &injected_virtuals,
-                  const vector<Identifier> &old_capture_names, optional_ptr<QueryNode> &out_capture_base) {
+static unique_ptr<SelectNode> BuildTriggerChain(ClientContext &context, const QueryNode &node,
+                                                const TableCatalogEntry &table,
+                                                const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
+                                                const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
+                                                const string &uuid_suffix, const Identifier &base_cte_name,
+                                                bool has_returning,
+                                                const vector<pair<column_t, Identifier>> &injected_virtuals,
+                                                const vector<Identifier> &old_capture_names) {
 	auto outer = make_uniq<SelectNode>();
 	if (has_returning) {
 		outer->select_list.push_back(make_uniq<StarExpression>());
@@ -399,10 +401,12 @@ BuildTriggerChain(ClientContext &context, const QueryNode &node, const TableCata
 	// BEFORE bodies (no transition tables — REFERENCING is rejected at CREATE time).
 	for (idx_t i = 0; i < before_triggers.size(); i++) {
 		Identifier body_cte_name(string(TRIGGER_BEFORE_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
+		auto &trigger = before_triggers[i].get();
 		auto trig_cte = make_uniq<CommonTableExpressionInfo>();
-		trig_cte->query_node = before_triggers[i].get().trigger_action->Copy();
+		trig_cte->query_node = trigger.trigger_action->Copy();
 		trig_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
 		trig_cte->is_trigger_generated = true;
+		trig_cte->trigger = &trigger;
 		outer->cte_map.map[body_cte_name] = std::move(trig_cte);
 	}
 
@@ -420,16 +424,19 @@ BuildTriggerChain(ClientContext &context, const QueryNode &node, const TableCata
 	base_cte->query_node = std::move(base_node);
 	base_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
 	base_cte->is_trigger_generated = true;
-	// Expose the base UPDATE node so ExpandTriggers can flag it for OLD capture in scoped binder state
-	// (instead of a transient field on the parsed AST).
-	if (!old_capture_names.empty()) {
-		out_capture_base = base_cte->query_node.get();
-	}
 	outer->cte_map.map[base_cte_name] = std::move(base_cte);
 
 	AddAfterTriggerCTEs(context, *outer, after_triggers, base_cte_name, uuid_suffix, injected_names, table,
 	                    old_capture_names);
 	return outer;
+}
+
+BoundStatement Binder::BindTriggerChain(QueryNode &chain, QueryNode &base, vector<Identifier> old_capture_names) {
+	auto &trigger_bases = global_binder_state->trigger_bases;
+	trigger_bases.emplace(base, std::move(old_capture_names));
+	auto result = Bind(chain);
+	trigger_bases.erase(base);
+	return result;
 }
 
 BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
@@ -459,21 +466,9 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		old_capture_names = OldCaptureColumnNames(table);
 	}
 
-	optional_ptr<QueryNode> capture_base;
 	auto outer = BuildTriggerChain(context, node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
-	                               has_returning, injected_virtuals, old_capture_names, capture_base);
-	// Request OLD capture on the generated base UPDATE in scoped binder state, active only while binding this
-	// chain. BindNode(UpdateQueryNode) reads the request by node identity, so it never touches the parsed AST.
-	// The reserved CTE presentation names are separate, optional state for the statement-trigger CTE consumer.
-	if (capture_base) {
-		global_binder_state->trigger_old_capture.insert(*capture_base);
-		global_binder_state->trigger_old_capture_cte_names[*capture_base] = old_capture_names;
-	}
-	auto chain = Bind(*outer);
-	if (capture_base) {
-		global_binder_state->trigger_old_capture.erase(*capture_base);
-		global_binder_state->trigger_old_capture_cte_names.erase(*capture_base);
-	}
+	                               has_returning, injected_virtuals, old_capture_names);
+	auto chain = BindTriggerChain(*outer, *outer->cte_map.map[base_cte_name]->query_node, std::move(old_capture_names));
 
 	if (!has_returning) {
 		auto &properties = GetStatementProperties();
@@ -503,8 +498,11 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		bound_columns.emplace_back(logical_count);
 		logical_count++;
 	}
-	returning_binder_owner->bind_context.AddBaseTable(base_index, GetReturningAlias(node), col_names, col_types,
-	                                                  bound_columns, table, std::move(virtual_columns));
+	returning_binder_owner->acting = acting;
+	returning_binder_owner->bind_context
+	    .AddBaseTable(base_index, GetReturningAlias(node), col_names, col_types, bound_columns, table,
+	                  std::move(virtual_columns))
+	    .checks = ReadChecks(table, NewRelationChecks());
 	ReturningBinder returning_binder(*returning_binder_owner, context);
 
 	vector<unique_ptr<ParsedExpression>> expanded_returning;
@@ -552,6 +550,7 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	auto &properties = GetStatementProperties();
 	properties.result_eagerness = ResultEagerness::FORCED;
 	properties.return_type = StatementReturnType::QUERY_RESULT;
+	AdoptPrivilegeChecks(*returning_binder_owner);
 	return result;
 }
 
@@ -656,7 +655,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 	outer->from_table = std::move(from_ref);
 	outer->cte_map.map[base_cte_name] = std::move(base_cte);
 
-	auto bound = Bind(*outer);
+	auto bound = BindTriggerChain(*outer, *outer->cte_map.map[base_cte_name]->query_node, vector<Identifier>());
 	auto &base_mat_cte = bound.plan->Cast<LogicalMaterializedCTE>();
 	auto cte_table_idx = base_mat_cte.table_index;
 
@@ -690,6 +689,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
+		child_binder->BindAsTriggerBody(trigger);
 		auto body_copy = trigger.trigger_action->Copy();
 		auto bound_body = child_binder->Bind(*body_copy);
 

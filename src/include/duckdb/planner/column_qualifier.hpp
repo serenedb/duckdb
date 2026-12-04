@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/planner/binder.hpp"
 
 namespace duckdb {
@@ -42,7 +43,7 @@ public:
 	void QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params,
 	                        const bool within_function_expression = false);
 
-	optional_ptr<CatalogEntry> QualifyFunction(FunctionExpression &function);
+	CatalogEntryLookup QualifyFunction(FunctionExpression &function);
 
 private:
 	Binder &binder;

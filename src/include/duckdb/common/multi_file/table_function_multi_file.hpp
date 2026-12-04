@@ -55,13 +55,7 @@ struct TableFunctionFileBindInput {
 	}
 	//! The file a single-file function reads - the file of the multi-file scan when it is part of one, the path it
 	//! was given otherwise
-	static OpenFileInfo GetFile(const TableFunctionBindInput &input) {
-		auto &file_input = Get(input);
-		if (file_input.file) {
-			return *file_input.file;
-		}
-		return OpenFileInfo(StringValue::Get(input.inputs[0]));
-	}
+	static OpenFileInfo GetFile(ClientContext &context, const TableFunctionBindInput &input);
 };
 
 //! What the multi-file scan tells the initialization of the single-file function that reads one of its files - see

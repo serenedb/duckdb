@@ -100,15 +100,17 @@ LogicalType BindTypeByNameV2(ClientContext &context, const QualifiedName &name, 
 	optional_ptr<CatalogEntry> entry;
 	if (name.Path().size() > 1) {
 		// The caller named a catalog or schema: resolve exactly that, without falling back to the system catalog.
-		entry = retriever.GetEntry(lookup, OnEntryNotFound::THROW_EXCEPTION);
+		entry = retriever.GetEntry(AclMode::NoRights, lookup, OnEntryNotFound::THROW_EXCEPTION);
 	} else if (!DatabaseManager::Get(context).HasAttachedDatabase()) {
-		entry = retriever.GetEntry(
-		    EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::InvalidSchema(),
-		                                          lookup.GetEntryIdentifier())));
+		entry =
+		    retriever.GetEntry(AclMode::NoRights, EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(),
+		                                                                                Identifier::InvalidSchema(),
+		                                                                                lookup.GetEntryIdentifier())));
 	} else {
-		entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		entry = retriever.GetEntry(AclMode::NoRights, lookup, OnEntryNotFound::RETURN_NULL);
 		if (!IsValidTypeEntry(entry)) {
 			entry = retriever.GetEntry(
+			    AclMode::NoRights,
 			    EntryLookupInfo(lookup, QualifiedName(Identifier::SystemCatalog(), Identifier::DefaultSchema(),
 			                                          lookup.GetEntryIdentifier())),
 			    OnEntryNotFound::THROW_EXCEPTION);

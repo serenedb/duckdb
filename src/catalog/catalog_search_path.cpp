@@ -3,6 +3,8 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_retriever.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -12,8 +14,10 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
+#include <absl/algorithm/container.h>
 #include <absl/strings/ascii.h>
 #include <algorithm>
 
@@ -152,8 +156,9 @@ vector<CatalogSearchEntry> CatalogSearchEntry::ParseList(const string &input) {
 	return result;
 }
 
-CatalogSearchPath::CatalogSearchPath(ClientContext &context_p, vector<CatalogSearchEntry> entries)
-    : context(context_p) {
+CatalogSearchPath::CatalogSearchPath(ClientContext &context_p, vector<CatalogSearchEntry> entries,
+                                     bool session_objects_p)
+    : context(context_p), session_objects(session_objects_p) {
 	SetPathsInternal(std::move(entries));
 }
 
@@ -230,6 +235,7 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 	if (set_type == CatalogSetPathType::SET_SCHEMA && new_paths.size() != 1) {
 		throw CatalogException("%s can set only 1 schema. This has %d", GetSetName(set_type), new_paths.size());
 	}
+	CatalogEntryRetriever retriever(context);
 	for (auto &path : new_paths) {
 		if (set_type == CatalogSetPathType::SET_DIRECTLY) {
 			if (path.GetCatalog().empty() || path.GetSchema().empty()) {
@@ -238,7 +244,11 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 			continue;
 		}
 		auto schema_entry =
-		    Catalog::GetSchema(context, path.GetCatalog(), path.GetSchema(), OnEntryNotFound::RETURN_NULL);
+		    Catalog::FindSchema(retriever,
+		                        EntryLookupInfo(CatalogType::SCHEMA_ENTRY,
+		                                        QualifiedName(path.GetCatalog(), Identifier(), path.GetSchema())),
+		                        OnEntryNotFound::RETURN_NULL)
+		        .schema;
 		if (schema_entry) {
 			// we are setting a schema - update the catalog and schema
 			if (path.GetCatalog().empty()) {
@@ -248,8 +258,12 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 		}
 		// only schema supplied - check if this is a catalog instead
 		if (path.GetCatalog().empty()) {
-			auto catalog = Catalog::GetCatalogEntry(context, path.GetSchema());
-			if (catalog) {
+			auto catalog = path.GetSchema() == "$user" ? optional_ptr<Catalog>()
+			                                           : Catalog::GetCatalogEntry(retriever, path.GetSchema());
+			const bool schema_only = set_type == CatalogSetPathType::SET_SCHEMAS && catalog &&
+			                         (catalog->Compatibility() == SqlCompatibility::POSTGRES ||
+			                          catalog->GetAttached().ForeignServer().IsValid());
+			if (catalog && !schema_only && retriever.Shows(catalog->GetAttached())) {
 				auto default_schema = catalog->GetDefaultSchema();
 				if (default_schema) {
 					auto schema = catalog->GetSchema(context, *default_schema, OnEntryNotFound::RETURN_NULL);
@@ -274,13 +288,16 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 		// Explicit catalog.schema. A valid catalog with an unknown schema is
 		// PG-compliant (the entry is just skipped at lookup). Only reject when
 		// the catalog itself doesn't exist.
-		if (set_type != CatalogSetPathType::SET_SCHEMA && Catalog::GetCatalogEntry(context, path.GetCatalog())) {
-			continue;
+		if (set_type != CatalogSetPathType::SET_SCHEMA) {
+			auto catalog = Catalog::GetCatalogEntry(retriever, path.GetCatalog());
+			if (catalog && retriever.Shows(catalog->GetAttached())) {
+				continue;
+			}
 		}
 		if (!path.GetCatalog().empty()) {
 			// "a.b" can also name a nested schema - give a clearer error in that case
 			vector<Identifier> nested_path {path.GetCatalog(), path.GetSchema()};
-			if (Catalog::GetSchema(context, Identifier(), nested_path, OnEntryNotFound::RETURN_NULL)) {
+			if (Catalog::FindSchema(retriever, Identifier(), nested_path, OnEntryNotFound::RETURN_NULL).schema) {
 				throw NotImplementedException("%s: \"%s\" is a nested schema - nested schemas cannot be used in the "
 				                              "search path",
 				                              GetSetName(set_type), path.ToString());
@@ -329,16 +346,44 @@ static string ResolveSchema(ClientContext &context, const CatalogSearchEntry &en
 	return entry.GetSchema().GetIdentifierName();
 }
 
+static bool IsBuiltinPath(const CatalogSearchEntry &path) {
+	return path.GetCatalog() == SYSTEM_CATALOG || path.GetSchema() == "pg_catalog";
+}
+
+template <class F>
+static void ForEachInLookupOrder(const vector<CatalogSearchEntry> &paths, bool builtins_first, bool temporary_first,
+                                 F &&visit) {
+	if (!builtins_first) {
+		for (auto &path : paths) {
+			visit(path);
+		}
+		return;
+	}
+	const idx_t first = temporary_first ? 1 : 0;
+	if (temporary_first) {
+		visit(paths[0]);
+	}
+	for (idx_t i = first; i < paths.size(); i++) {
+		if (IsBuiltinPath(paths[i])) {
+			visit(paths[i]);
+		}
+	}
+	for (idx_t i = first; i < paths.size(); i++) {
+		if (!IsBuiltinPath(paths[i])) {
+			visit(paths[i]);
+		}
+	}
+}
+
 vector<CatalogSearchEntry> CatalogSearchPath::Get() const {
 	vector<CatalogSearchEntry> res;
 	res.reserve(paths.size());
-	for (auto &path : paths) {
+	ForEachInLookupOrder(paths, builtins_first_order, temporary_first, [&](const CatalogSearchEntry &path) {
 		auto resolved = ResolveSchema(context, path);
-		if (resolved.empty()) {
-			continue;
+		if (!resolved.empty()) {
+			res.emplace_back(path.GetCatalog(), Identifier(std::move(resolved)));
 		}
-		res.emplace_back(path.GetCatalog(), Identifier(std::move(resolved)));
-	}
+	});
 	return res;
 }
 
@@ -353,6 +398,19 @@ vector<CatalogSearchEntry> CatalogSearchPath::GetResolvedSetPaths() const {
 		res.emplace_back(path.GetCatalog(), Identifier(std::move(resolved)));
 	}
 	return res;
+}
+
+string CatalogSearchPath::SettingValue() const {
+	auto current_catalog = DatabaseManager::TryGetDefaultDatabase(context);
+	vector<CatalogSearchEntry> shown;
+	shown.reserve(set_paths.size());
+	for (auto &entry : set_paths) {
+		if (!entry.GetCatalog().empty() && entry.GetCatalog() != current_catalog) {
+			continue;
+		}
+		shown.emplace_back(Identifier(), entry.GetSchema());
+	}
+	return CatalogSearchEntry::ListToString(shown);
 }
 
 Identifier CatalogSearchPath::GetDefaultSchema(const Identifier &catalog) const {
@@ -497,35 +555,42 @@ vector<CatalogSearchEntry> CatalogSearchPath::GetImplicitSearchCatalogs() const 
 
 vector<CatalogSearchEntry> CatalogSearchPath::GetWithPrecedenceSchemas(ClientContext &context) const {
 	vector<CatalogSearchEntry> res;
-	for (auto &path : paths) {
+	ForEachInLookupOrder(paths, builtins_first_order, temporary_first, [&](const CatalogSearchEntry &path) {
 		// Resolve implicit entries with default_schema_precedence to the catalog's default schema.
-		if (path.GetSchema().empty()) {
-			if (path.GetCatalog().empty() || !path.DefaultSchemaPrecedence()) {
-				continue;
+		if (!path.GetSchema().empty()) {
+			auto resolved = ResolveSchema(context, path);
+			if (!resolved.empty()) {
+				res.emplace_back(path.GetCatalog(), Identifier(std::move(resolved)));
 			}
-			auto catalog_entry = Catalog::GetCatalogEntry(context, path.GetCatalog());
-			if (!catalog_entry) {
-				continue;
-			}
-			auto default_schema = catalog_entry->GetDefaultSchema();
-			if (!default_schema) {
-				continue;
-			}
-			res.emplace_back(path.GetCatalog(), *default_schema);
-		} else {
-			res.emplace_back(path);
+			return;
 		}
-	}
+		if (path.GetCatalog().empty() || !path.DefaultSchemaPrecedence()) {
+			return;
+		}
+		auto catalog_entry = Catalog::GetCatalogEntry(context, path.GetCatalog());
+		if (!catalog_entry) {
+			return;
+		}
+		auto default_schema = catalog_entry->GetDefaultSchema();
+		if (default_schema) {
+			res.emplace_back(path.GetCatalog(), *default_schema);
+		}
+	});
 	return res;
 }
 
 const CatalogSearchEntry &CatalogSearchPath::GetDefault() const {
-	D_ASSERT(paths.size() >= 2);
-	return paths[1];
+	for (idx_t i = temporary_first ? 1 : 0; i < paths.size(); i++) {
+		if (paths[i].GetCatalog() != TEMP_CATALOG) {
+			return paths[i];
+		}
+	}
+	throw InternalException("a search path has no default entry");
 }
 
 CatalogSearchEntry CatalogSearchPath::GetResolvedDefault() const {
-	D_ASSERT(paths.size() >= set_paths.size() + 2);
+	const idx_t first = temporary_first ? 1 : 0;
+	D_ASSERT(paths.size() >= set_paths.size() + first + 1);
 	// No user-set entries -> no default schema (PG: current_schema is NULL,
 	// CREATE without schema prefix errors with "no schema has been selected").
 	if (set_paths.empty()) {
@@ -534,17 +599,32 @@ CatalogSearchEntry CatalogSearchPath::GetResolvedDefault() const {
 	// Walk the user-set range and return the first entry whose schema resolves
 	// AND actually exists in the target catalog. PG falls through to the next
 	// search_path entry when "$user" doesn't match a real schema.
-	auto user_end = 1 + set_paths.size();
+	auto user_end = first + set_paths.size();
 	const bool can_check_existence = context.transaction.HasActiveTransaction();
-	for (idx_t i = 1; i < user_end; i++) {
+	bool skipped_unusable = false;
+	for (idx_t i = first; i < user_end; i++) {
+		if (paths[i].GetCatalog() == TEMP_CATALOG) {
+			continue;
+		}
 		auto resolved = ResolveSchema(context, paths[i]);
 		if (resolved.empty()) {
 			continue;
 		}
-		if (!can_check_existence ||
-		    Catalog::GetSchema(context, paths[i].GetCatalog(), Identifier(resolved), OnEntryNotFound::RETURN_NULL)) {
+		if (!can_check_existence) {
 			return CatalogSearchEntry(paths[i].GetCatalog(), Identifier(std::move(resolved)));
 		}
+		auto schema = Catalog::GetSchema(NoCheck, context, paths[i].GetCatalog(), Identifier(resolved),
+		                                 OnEntryNotFound::RETURN_NULL);
+		if (!schema) {
+			continue;
+		}
+		if (Check<AclMode::Usage>(context, Role(context), *schema)) {
+			return CatalogSearchEntry(paths[i].GetCatalog(), Identifier(std::move(resolved)));
+		}
+		skipped_unusable = true;
+	}
+	if (skipped_unusable) {
+		return CatalogSearchEntry(Identifier(), Identifier());
 	}
 	return GetDefault();
 }
@@ -558,26 +638,61 @@ static Identifier TemporarySchema(ClientContext &context) {
 	return Identifier::DefaultSchema();
 }
 
+static bool PostgresDatabase(ClientContext &context, const Identifier &name) {
+	if (context.transaction.HasActiveTransaction()) {
+		if (auto database = MetaTransaction::Get(context).GetReferencedDatabase(name)) {
+			return database->GetCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+		}
+	}
+	auto database = DatabaseManager::Get(context).GetDatabase(name);
+	return database && database->GetCatalog().Compatibility() == SqlCompatibility::POSTGRES;
+}
+
 void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 	this->set_paths = std::move(new_paths);
-
 	paths.clear();
-	paths.reserve(set_paths.size() + 4);
-	paths.emplace_back(TEMP_CATALOG, TemporarySchema(context));
+	paths.reserve(set_paths.size() + 5);
+	const auto temporary = TemporarySchema(context);
+	const auto names_temporary = [&](const CatalogSearchEntry &path) {
+		return session_objects &&
+		       (path.GetCatalog() == TEMP_CATALOG || (temporary != DEFAULT_SCHEMA && path.GetSchema() == temporary));
+	};
+	temporary_first = session_objects && absl::c_none_of(set_paths, names_temporary);
+	if (temporary_first) {
+		paths.emplace_back(TEMP_CATALOG, temporary);
+	}
 	for (auto &path : set_paths) {
-		paths.push_back(path);
+		if (names_temporary(path)) {
+			paths.emplace_back(TEMP_CATALOG, temporary);
+		} else {
+			paths.push_back(path);
+		}
 	}
 	if (!Catalog::GetSystemCatalog(context).IsDuckCatalog()) {
 		paths.emplace_back(INVALID_CATALOG, "pg_catalog");
-		return;
+	} else {
+		paths.emplace_back(INVALID_CATALOG, DEFAULT_SCHEMA);
+		paths.emplace_back(SYSTEM_CATALOG, DEFAULT_SCHEMA);
+		paths.emplace_back(INVALID_CATALOG, "pg_catalog");
+		paths.emplace_back(SYSTEM_CATALOG, "pg_catalog");
+		// set extension schemas on the search path, if any
+		for (auto &schema : ExtensionCallbackManager::Get(context).GetExtensionSchemas()) {
+			paths.emplace_back(Identifier(SYSTEM_CATALOG), Identifier(schema));
+		}
 	}
-	paths.emplace_back(INVALID_CATALOG, DEFAULT_SCHEMA);
-	paths.emplace_back(SYSTEM_CATALOG, DEFAULT_SCHEMA);
-	paths.emplace_back(INVALID_CATALOG, "pg_catalog");
-	paths.emplace_back(SYSTEM_CATALOG, "pg_catalog");
-	// set extension schemas on the search path, if any
-	for (auto &schema : ExtensionCallbackManager::Get(context).GetExtensionSchemas()) {
-		paths.emplace_back(Identifier(SYSTEM_CATALOG), Identifier(schema));
+	if (context.client_data) {
+		auto &session_path = *context.client_data->catalog_search_path;
+		auto &default_catalog = GetDefault().GetCatalog();
+		const bool pg_catalog_named =
+		    absl::c_any_of(set_paths, [](const CatalogSearchEntry &path) { return path.GetSchema() == "pg_catalog"; });
+		if (&session_path == this) {
+			postgres_mode = PostgresDatabase(context, DatabaseManager::TryGetDefaultDatabase(context));
+		} else if (IsInvalidCatalog(default_catalog)) {
+			postgres_mode = session_path.postgres_mode;
+		} else if (!pg_catalog_named) {
+			postgres_mode = PostgresDatabase(context, default_catalog);
+		}
+		builtins_first_order = postgres_mode && !pg_catalog_named;
 	}
 }
 

@@ -48,6 +48,9 @@ string FormatMacroFunction(const MacroFunction &function, const Identifier &name
 }
 
 static int64_t ArgumentCastCost(ClientContext &context, const LogicalType &argument, const LogicalType &parameter) {
+	if (parameter.id() == LogicalTypeId::UNKNOWN) {
+		return 1000000;
+	}
 	if (argument.id() == LogicalTypeId::INTEGER_LITERAL && parameter.IsIntegral() && parameter.IsSigned() &&
 	    !parameter.HasAlias()) {
 		return CastFunctionSet::ImplicitCastCost(context, IntegerLiteral::GetType(argument), parameter);
@@ -55,13 +58,42 @@ static int64_t ArgumentCastCost(ClientContext &context, const LogicalType &argum
 	return CastFunctionSet::ImplicitCastCost(context, argument, parameter);
 }
 
+optional_idx MacroFunction::Cost(ClientContext &context, const MacroCatalogEntry &macro,
+                                 const vector<LogicalType> &arguments) {
+	optional_idx result;
+	for (auto &function : macro.macros) {
+		auto &parameters = function->parameters;
+		if (arguments.size() > parameters.size() ||
+		    arguments.size() + function->default_parameters.size() < parameters.size()) {
+			continue;
+		}
+		idx_t cost = 0;
+		bool castable = true;
+		for (idx_t i = 0; castable && i < arguments.size(); i++) {
+			const auto cast_cost = ArgumentCastCost(
+			    context, arguments[i], i < function->types.size() ? function->types[i] : LogicalType::UNKNOWN);
+			castable = cast_cost >= 0;
+			cost += castable ? NumericCast<idx_t>(cast_cost) : 0;
+		}
+		if (castable && (!result.IsValid() || cost < result.GetIndex())) {
+			result = cost;
+		}
+	}
+	return result;
+}
+
 MacroBindResult MacroFunction::BindMacroFunction(
-    Binder &binder, const vector<unique_ptr<MacroFunction>> &functions, const Identifier &name,
-    SqlCompatibility compatibility, FunctionExpression &function_expr,
+    Binder &binder, const MacroCatalogEntry &macro, FunctionExpression &function_expr,
     vector<unique_ptr<ParsedExpression>> &positional_arguments,
     InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
     idx_t depth, optional_ptr<vector<DummyBinding>> lambda_bindings, optional_ptr<ExpressionBinder> argument_binder,
     optional_ptr<MacroBoundArguments> bound_arguments) {
+	const auto &functions = macro.macros;
+	const auto &name = macro.name;
+	const auto compatibility = macro.ParentCatalog().Compatibility();
+	const auto shown = [&](const MacroFunction &function) {
+		return binder.EntryRetriever().ShowsOverload(macro, function);
+	};
 	ExpressionBinder expr_binder(binder, binder.context);
 	expr_binder.lambda_bindings = lambda_bindings;
 
@@ -181,17 +213,13 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				bail = true;
 				break;
 			}
-			const auto &param_type = parameter_types[param_idx];
-			if (param_type == LogicalType::UNKNOWN) {
-				macro_cost += 1000000;
-			} else {
-				const auto cast_cost = ArgumentCastCost(binder.context, positional_arg_types[param_idx], param_type);
-				if (cast_cost < 0) {
-					bail = true;
-					break;
-				}
-				macro_cost += NumericCast<idx_t>(cast_cost);
+			const auto cast_cost =
+			    ArgumentCastCost(binder.context, positional_arg_types[param_idx], parameter_types[param_idx]);
+			if (cast_cost < 0) {
+				bail = true;
+				break;
 			}
+			macro_cost += NumericCast<idx_t>(cast_cost);
 		}
 		if (bail) {
 			continue; // Couldn't find one of the supplied named arguments, or one of the casts is not possible
@@ -210,16 +238,12 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			}
 
 			// Supplied arg, add cost
-			const auto &param_type = parameter_types[param_idx];
-			if (param_type == LogicalType::UNKNOWN) {
-				macro_cost += 1000000;
-			} else {
-				const auto cast_cost = ArgumentCastCost(binder.context, named_arg_types[param_name], param_type);
-				if (cast_cost < 0) {
-					break; // No cast possible
-				}
-				macro_cost += NumericCast<idx_t>(cast_cost);
+			const auto cast_cost =
+			    ArgumentCastCost(binder.context, named_arg_types[param_name], parameter_types[param_idx]);
+			if (cast_cost < 0) {
+				break; // No cast possible
 			}
+			macro_cost += NumericCast<idx_t>(cast_cost);
 		}
 
 		if (param_idx == function->parameters.size() && macro_cost <= lowest_cost) {
@@ -240,7 +264,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			error += " You might need to add explicit type casts.\n";
 			error += "Candidate macros:";
 			for (auto &function : functions) {
-				error += "\n\t" + FormatMacroFunction(*function, name);
+				if (shown(*function)) {
+					error += "\n\t" + FormatMacroFunction(*function, name);
+				}
 			}
 		} else {
 			// Multiple matching functions found
@@ -249,7 +275,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			error += "In order to select one, please supply all arguments by name, and/or add explicit type casts.\n";
 			error += "Candidate macros:";
 			for (const auto &result_idx : result_indices) {
-				error += "\n\t" + FormatMacroFunction(*functions[result_idx], name);
+				if (shown(*functions[result_idx])) {
+					error += "\n\t" + FormatMacroFunction(*functions[result_idx], name);
+				}
 			}
 		}
 
@@ -270,8 +298,7 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			positional_arg = make_uniq<CastExpression>(parameter_types[param_idx], std::move(positional_arg));
 			if (bound_arguments && bound_arguments->positional[param_idx]) {
 				auto &bound = bound_arguments->positional[param_idx];
-				bound =
-				    BoundCastExpression::AddCastToType(binder.context, std::move(bound), parameter_types[param_idx]);
+				bound = BoundCastExpression::AddCastToType(binder, std::move(bound), parameter_types[param_idx]);
 			}
 		}
 	}
@@ -289,7 +316,7 @@ MacroBindResult MacroFunction::BindMacroFunction(
 				if (bound_arguments) {
 					auto bound = bound_arguments->named.find(param_name);
 					if (bound != bound_arguments->named.end()) {
-						bound->second = BoundCastExpression::AddCastToType(binder.context, std::move(bound->second),
+						bound->second = BoundCastExpression::AddCastToType(binder, std::move(bound->second),
 						                                                   parameter_types[param_idx]);
 					}
 				}
@@ -401,8 +428,13 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 	other.parameter_modes = parameter_modes;
 	other.is_procedure = is_procedure;
 	other.strict = strict;
+	other.security_definer = security_definer;
 	other.stability = stability;
+	other.config = config;
 	other.source = source;
+	other.oid = oid;
+	other.permissions = permissions;
+	other.comment = comment;
 }
 
 vector<unique_ptr<ParsedExpression>>

@@ -8,9 +8,12 @@
 
 #pragma once
 
+#include "duckdb/catalog/acl.hpp"
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry_map.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
+#include "duckdb/catalog/role_graph.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/enums/catalog_lookup_behavior.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
@@ -27,12 +30,16 @@
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/types/string.hpp"
+#include "duckdb/parser/parsed_data/alter_subscription_info.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
+#include "duckdb/parser/parsed_data/create_subscription_info.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 
+#include <absl/functional/function_ref.h>
 #include <functional>
 
 namespace duckdb {
@@ -242,10 +249,18 @@ public:
 	                                                                  CreateForeignServerInfo &info);
 	DUCKDB_API virtual optional_ptr<CatalogEntry> CreateTablespace(CatalogTransaction transaction,
 	                                                               CreateTablespaceInfo &info);
-	DUCKDB_API virtual void DropRole(CatalogTransaction transaction, DropInfo &info);
+	DUCKDB_API virtual optional_ptr<CatalogEntry> CreateSubscription(CatalogTransaction transaction,
+	                                                                 CreateSubscriptionInfo &info);
+	DUCKDB_API virtual void DropRole(CatalogTransaction transaction, const DropInfo &info);
 	DUCKDB_API virtual void DropDatabase(CatalogTransaction transaction, DropInfo &info);
+	DUCKDB_API virtual void Scan(CatalogTransaction transaction, CatalogType type,
+	                             const std::function<void(CatalogEntry &)> &callback);
+	DUCKDB_API virtual optional_ptr<CatalogEntry> LookupOwner(CatalogTransaction transaction, idx_t oid);
+	DUCKDB_API virtual optional_ptr<CatalogEntry> LookupEntry(CatalogTransaction transaction, CatalogType type,
+	                                                          const Identifier &name);
 	DUCKDB_API virtual void DropForeignServer(CatalogTransaction transaction, DropInfo &info);
 	DUCKDB_API virtual void DropTablespace(CatalogTransaction transaction, DropInfo &info);
+	DUCKDB_API virtual void DropSubscription(CatalogTransaction transaction, DropInfo &info);
 	//! Creates a Enum in the catalog.
 	DUCKDB_API optional_ptr<CatalogEntry> CreateType(CatalogTransaction transaction, CreateTypeInfo &info);
 	DUCKDB_API optional_ptr<CatalogEntry> CreateType(ClientContext &context, CreateTypeInfo &info);
@@ -295,6 +310,8 @@ public:
 
 	//! Drops an entry from the catalog
 	DUCKDB_API void DropEntry(ClientContext &context, DropInfo &info);
+	DUCKDB_API virtual void DropEntries(ClientContext &context, const catalog_entry_vector_t &entries,
+	                                    catalog_entry_map_t<vector<DropInfo>> &drops);
 	static bool InRelationNamespace(CatalogType type);
 
 	DUCKDB_API virtual optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction transaction,
@@ -313,93 +330,129 @@ public:
 	DUCKDB_API SchemaCatalogEntry &ResolveSchema(ClientContext &context, const string &schema_arg);
 
 	//! Returns the schema object with the specified name, or throws an exception if it does not exist
-	DUCKDB_API SchemaCatalogEntry &GetSchema(ClientContext &context, const EntryLookupInfo &schema_lookup);
-	DUCKDB_API optional_ptr<SchemaCatalogEntry> GetSchema(ClientContext &context, const EntryLookupInfo &schema_lookup,
-	                                                      OnEntryNotFound if_not_found);
+	DUCKDB_API SchemaCatalogEntry &GetSchema(NoCheckTag, ClientContext &context, const EntryLookupInfo &schema_lookup);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] SchemaCatalogEntry &
+	GetSchema(ClientContext &context, const EntryLookupInfo &schema_lookup) {
+		return GetSchema(NoCheck, context, schema_lookup);
+	}
+	DUCKDB_API optional_ptr<SchemaCatalogEntry>
+	GetSchema(NoCheckTag, ClientContext &context, const EntryLookupInfo &schema_lookup, OnEntryNotFound if_not_found);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] optional_ptr<SchemaCatalogEntry>
+	GetSchema(ClientContext &context, const EntryLookupInfo &schema_lookup, OnEntryNotFound if_not_found) {
+		return GetSchema(NoCheck, context, schema_lookup, if_not_found);
+	}
 	//! Overloadable method for giving warnings on ambiguous naming id.tab due to a database and schema with name id
 	DUCKDB_API virtual bool CheckAmbiguousCatalogOrSchema(ClientContext &context, const Identifier &schema);
 
-	DUCKDB_API SchemaCatalogEntry &GetSchema(ClientContext &context, const Identifier &schema);
-	DUCKDB_API SchemaCatalogEntry &GetSchema(CatalogTransaction transaction, const Identifier &schema);
-	DUCKDB_API SchemaCatalogEntry &GetSchema(CatalogTransaction transaction, const EntryLookupInfo &schema_lookup);
-	//! Resolves the catalog qualification carried in the schema_lookup and returns the matching schema
-	DUCKDB_API static optional_ptr<SchemaCatalogEntry>
-	GetSchema(CatalogEntryRetriever &retriever, const EntryLookupInfo &schema_lookup, OnEntryNotFound if_not_found);
-	[[deprecated("Fold the catalog into the EntryLookupInfo and use GetSchema(context, "
-	             "EntryLookupInfo)")]] DUCKDB_API static SchemaCatalogEntry &
-	GetSchema(ClientContext &context, const Identifier &catalog_name, const EntryLookupInfo &schema_lookup);
-	DUCKDB_API optional_ptr<SchemaCatalogEntry> GetSchema(ClientContext &context, const Identifier &schema,
+	DUCKDB_API SchemaCatalogEntry &GetSchema(NoCheckTag, ClientContext &context, const Identifier &schema);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] SchemaCatalogEntry &
+	GetSchema(ClientContext &context, const Identifier &schema) {
+		return GetSchema(NoCheck, context, schema);
+	}
+	DUCKDB_API SchemaCatalogEntry &GetSchema(NoCheckTag, CatalogTransaction transaction, const Identifier &schema);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] SchemaCatalogEntry &
+	GetSchema(CatalogTransaction transaction, const Identifier &schema) {
+		return GetSchema(NoCheck, transaction, schema);
+	}
+	DUCKDB_API SchemaCatalogEntry &GetSchema(NoCheckTag, CatalogTransaction transaction,
+	                                         const EntryLookupInfo &schema_lookup);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] SchemaCatalogEntry &
+	GetSchema(CatalogTransaction transaction, const EntryLookupInfo &schema_lookup) {
+		return GetSchema(NoCheck, transaction, schema_lookup);
+	}
+	DUCKDB_API static CatalogEntryLookup FindSchema(CatalogEntryRetriever &retriever,
+	                                                const EntryLookupInfo &schema_lookup, OnEntryNotFound if_not_found);
+	DUCKDB_API optional_ptr<SchemaCatalogEntry> GetSchema(NoCheckTag, ClientContext &context, const Identifier &schema,
 	                                                      OnEntryNotFound if_not_found);
-	DUCKDB_API optional_ptr<SchemaCatalogEntry> GetSchema(CatalogTransaction transaction, const Identifier &schema,
-	                                                      OnEntryNotFound if_not_found);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] optional_ptr<SchemaCatalogEntry>
+	GetSchema(ClientContext &context, const Identifier &schema, OnEntryNotFound if_not_found) {
+		return GetSchema(NoCheck, context, schema, if_not_found);
+	}
+	DUCKDB_API optional_ptr<SchemaCatalogEntry> GetSchema(NoCheckTag, CatalogTransaction transaction,
+	                                                      const Identifier &schema, OnEntryNotFound if_not_found);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] optional_ptr<SchemaCatalogEntry>
+	GetSchema(CatalogTransaction transaction, const Identifier &schema, OnEntryNotFound if_not_found) {
+		return GetSchema(NoCheck, transaction, schema, if_not_found);
+	}
 	//! Look up a (possibly nested) schema by its path (outermost first) in this catalog
-	DUCKDB_API optional_ptr<SchemaCatalogEntry>
-	GetSchema(CatalogTransaction transaction, const vector<Identifier> &schema_path, OnEntryNotFound if_not_found);
+	DUCKDB_API optional_ptr<SchemaCatalogEntry> GetSchema(NoCheckTag, CatalogTransaction transaction,
+	                                                      const vector<Identifier> &schema_path,
+	                                                      OnEntryNotFound if_not_found);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] optional_ptr<SchemaCatalogEntry>
+	GetSchema(CatalogTransaction transaction, const vector<Identifier> &schema_path, OnEntryNotFound if_not_found) {
+		return GetSchema(NoCheck, transaction, schema_path, if_not_found);
+	}
 	//! Resolve the (possibly nested) schema an entry lives in from its qualified name ([catalog, schema..., name])
-	DUCKDB_API SchemaCatalogEntry &GetEntrySchema(CatalogTransaction transaction, const QualifiedName &name);
-	[[deprecated("Fold the catalog into the EntryLookupInfo and use GetSchema(context, "
-	             "EntryLookupInfo)")]] DUCKDB_API static optional_ptr<SchemaCatalogEntry>
-	GetSchema(ClientContext &context, const Identifier &catalog_name, const EntryLookupInfo &schema_lookup,
-	          OnEntryNotFound if_not_found);
-	DUCKDB_API static SchemaCatalogEntry &GetSchema(ClientContext &context, const Identifier &catalog_name,
+	DUCKDB_API SchemaCatalogEntry &GetEntrySchema(NoCheckTag, CatalogTransaction transaction,
+	                                              const QualifiedName &name);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] SchemaCatalogEntry &
+	GetEntrySchema(CatalogTransaction transaction, const QualifiedName &name) {
+		return GetEntrySchema(NoCheck, transaction, name);
+	}
+	DUCKDB_API static SchemaCatalogEntry &GetSchema(NoCheckTag, ClientContext &context, const Identifier &catalog_name,
 	                                                const Identifier &schema);
-	DUCKDB_API static optional_ptr<SchemaCatalogEntry> GetSchema(ClientContext &context, const Identifier &catalog_name,
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static SchemaCatalogEntry &
+	GetSchema(ClientContext &context, const Identifier &catalog_name, const Identifier &schema) {
+		return GetSchema(NoCheck, context, catalog_name, schema);
+	}
+	DUCKDB_API static optional_ptr<SchemaCatalogEntry> GetSchema(NoCheckTag, ClientContext &context,
+	                                                             const Identifier &catalog_name,
 	                                                             const Identifier &schema,
 	                                                             OnEntryNotFound if_not_found);
+	[[deprecated(
+	    "Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static optional_ptr<SchemaCatalogEntry>
+	GetSchema(ClientContext &context, const Identifier &catalog_name, const Identifier &schema,
+	          OnEntryNotFound if_not_found) {
+		return GetSchema(NoCheck, context, catalog_name, schema, if_not_found);
+	}
 	//! Look up a (possibly nested) schema by its path (outermost first). A single-element path is the normal top-level
 	//! lookup; deeper paths navigate the nested-schema chain.
-	DUCKDB_API static optional_ptr<SchemaCatalogEntry> GetSchema(ClientContext &context, const Identifier &catalog_name,
+	DUCKDB_API static optional_ptr<SchemaCatalogEntry> GetSchema(NoCheckTag, ClientContext &context,
+	                                                             const Identifier &catalog_name,
 	                                                             const vector<Identifier> &schema_path,
 	                                                             OnEntryNotFound if_not_found);
-	[[deprecated("Fold the catalog into the EntryLookupInfo and use GetSchema(retriever, "
-	             "EntryLookupInfo)")]] DUCKDB_API static optional_ptr<SchemaCatalogEntry>
-	GetSchema(CatalogEntryRetriever &retriever, const Identifier &catalog_name, const EntryLookupInfo &schema_lookup,
-	          OnEntryNotFound if_not_found);
+	[[deprecated(
+	    "Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static optional_ptr<SchemaCatalogEntry>
+	GetSchema(ClientContext &context, const Identifier &catalog_name, const vector<Identifier> &schema_path,
+	          OnEntryNotFound if_not_found) {
+		return GetSchema(NoCheck, context, catalog_name, schema_path, if_not_found);
+	}
+	DUCKDB_API static CatalogEntryLookup FindSchema(CatalogEntryRetriever &retriever, const Identifier &catalog_name,
+	                                                const vector<Identifier> &schema_path,
+	                                                OnEntryNotFound if_not_found);
 	//! Scans all the schemas in the system one-by-one, invoking the callback for each entry
 	DUCKDB_API virtual void ScanSchemas(ClientContext &context, std::function<void(SchemaCatalogEntry &)> callback) = 0;
 
 	//! Gets the entry described by the (optionally catalog/schema-qualified) EntryLookupInfo. If the entry does not
 	//! exist behavior depends on OnEntryNotFound
+	DUCKDB_API static CatalogEntryLookup Find(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info,
+	                                          OnEntryNotFound if_not_found);
 	DUCKDB_API static optional_ptr<CatalogEntry>
-	GetEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found);
-	DUCKDB_API static optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info,
-	                                                      OnEntryNotFound if_not_found);
-	DUCKDB_API static CatalogEntry &GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info);
-	DUCKDB_API optional_ptr<CatalogEntry> GetEntry(ClientContext &context, CatalogType catalog_type,
+	GetEntry(NoCheckTag, ClientContext &context, const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found);
+	[[deprecated(
+	    "Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static optional_ptr<CatalogEntry>
+	GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found) {
+		return GetEntry(NoCheck, context, lookup_info, if_not_found);
+	}
+	DUCKDB_API static CatalogEntry &GetEntry(NoCheckTag, ClientContext &context, const EntryLookupInfo &lookup_info);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static CatalogEntry &
+	GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info) {
+		return GetEntry(NoCheck, context, lookup_info);
+	}
+	DUCKDB_API optional_ptr<CatalogEntry> GetEntry(NoCheckTag, ClientContext &context, CatalogType catalog_type,
 	                                               const Identifier &schema, const Identifier &name,
-	                                               OnEntryNotFound if_not_found);
-
-	//! Deprecated: the schema/catalog qualification is now carried inside the EntryLookupInfo - fold it in there
-	//! (e.g. via QualifiedName) and use the GetEntry(EntryLookupInfo) overloads instead.
-	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(context, EntryLookupInfo)")]] DUCKDB_API
-	    optional_ptr<CatalogEntry>
-	    GetEntry(ClientContext &context, const Identifier &schema, const EntryLookupInfo &lookup_info,
-	             OnEntryNotFound if_not_found);
-	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(retriever, EntryLookupInfo)")]] DUCKDB_API
-	    optional_ptr<CatalogEntry>
-	    GetEntry(CatalogEntryRetriever &retriever, const Identifier &schema, const EntryLookupInfo &lookup_info,
-	             OnEntryNotFound if_not_found);
-	[[deprecated("Fold the schema into the EntryLookupInfo and use GetEntry(context, EntryLookupInfo)")]] DUCKDB_API
-	    CatalogEntry &
-	    GetEntry(ClientContext &context, const Identifier &schema, const EntryLookupInfo &lookup_info);
-	[[deprecated("Fold catalog/schema into the EntryLookupInfo and use GetEntry(context, "
-	             "EntryLookupInfo)")]] DUCKDB_API static optional_ptr<CatalogEntry>
-	GetEntry(ClientContext &context, const Identifier &catalog, const Identifier &schema,
-	         const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found);
-	[[deprecated("Fold catalog/schema into the EntryLookupInfo and use GetEntry(retriever, "
-	             "EntryLookupInfo)")]] DUCKDB_API static optional_ptr<CatalogEntry>
-	GetEntry(CatalogEntryRetriever &retriever, const Identifier &catalog, const Identifier &schema,
-	         const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found);
-	[[deprecated("Fold catalog/schema into the EntryLookupInfo and use GetEntry(context, "
-	             "EntryLookupInfo)")]] DUCKDB_API static CatalogEntry &
-	GetEntry(ClientContext &context, const Identifier &catalog, const Identifier &schema,
-	         const EntryLookupInfo &lookup_info);
+	                                               OnEntryNotFound if_not_found,
+	                                               QueryErrorContext error_context = QueryErrorContext());
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] optional_ptr<CatalogEntry>
+	GetEntry(ClientContext &context, CatalogType catalog_type, const Identifier &schema, const Identifier &name,
+	         OnEntryNotFound if_not_found) {
+		return GetEntry(NoCheck, context, catalog_type, schema, name, if_not_found);
+	}
 
 	template <class T>
-	optional_ptr<T> GetEntry(ClientContext &context, const Identifier &schema_name, const Identifier &name,
+	optional_ptr<T> GetEntry(NoCheckTag, ClientContext &context, const Identifier &schema_name, const Identifier &name,
 	                         OnEntryNotFound if_not_found, QueryErrorContext error_context = QueryErrorContext()) {
-		EntryLookupInfo lookup_info(T::Type, QualifiedName(GetName(), schema_name, name), error_context);
-		auto entry = GetEntry(context, schema_name, lookup_info, if_not_found);
+		auto entry = GetEntry(NoCheck, context, T::Type, schema_name, name, if_not_found, error_context);
 		if (!entry) {
 			return nullptr;
 		}
@@ -408,11 +461,23 @@ public:
 		}
 		return &entry->template Cast<T>();
 	}
+	template <class T>
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] optional_ptr<T>
+	GetEntry(ClientContext &context, const Identifier &schema_name, const Identifier &name,
+	         OnEntryNotFound if_not_found, QueryErrorContext error_context = QueryErrorContext()) {
+		return GetEntry<T>(NoCheck, context, schema_name, name, if_not_found, error_context);
+	}
 
 	template <class T>
-	T &GetEntry(ClientContext &context, const Identifier &schema_name, const Identifier &name,
+	T &GetEntry(NoCheckTag, ClientContext &context, const Identifier &schema_name, const Identifier &name,
 	            QueryErrorContext error_context = QueryErrorContext()) {
-		return *GetEntry<T>(context, schema_name, name, OnEntryNotFound::THROW_EXCEPTION, error_context);
+		return *GetEntry<T>(NoCheck, context, schema_name, name, OnEntryNotFound::THROW_EXCEPTION, error_context);
+	}
+	template <class T>
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] T &
+	GetEntry(ClientContext &context, const Identifier &schema_name, const Identifier &name,
+	         QueryErrorContext error_context = QueryErrorContext()) {
+		return GetEntry<T>(NoCheck, context, schema_name, name, error_context);
 	}
 
 	DUCKDB_API static optional_ptr<CatalogEntry> GetBuiltinEntry(ClientContext &context, CatalogType type,
@@ -444,12 +509,18 @@ public:
 	}
 
 	//! Gets the "catalog.schema.name" entry of the specified type from a QualifiedName
-	static CatalogEntry &GetEntry(ClientContext &context, CatalogType catalog_type, const QualifiedName &name);
-	[[deprecated("Use GetEntry(context, catalog_type, QualifiedName) instead")]] static CatalogEntry &
-	GetEntry(ClientContext &context, CatalogType catalog_type, const Identifier &catalog_name,
-	         const Identifier &schema_name, const Identifier &name);
-	CatalogEntry &GetEntry(ClientContext &context, CatalogType catalog_type, const Identifier &schema_name,
+	static CatalogEntry &GetEntry(NoCheckTag, ClientContext &context, CatalogType catalog_type,
+	                              const QualifiedName &name);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static CatalogEntry &
+	GetEntry(ClientContext &context, CatalogType catalog_type, const QualifiedName &name) {
+		return GetEntry(NoCheck, context, catalog_type, name);
+	}
+	CatalogEntry &GetEntry(NoCheckTag, ClientContext &context, CatalogType catalog_type, const Identifier &schema_name,
 	                       const Identifier &name);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] CatalogEntry &
+	GetEntry(ClientContext &context, CatalogType catalog_type, const Identifier &schema_name, const Identifier &name) {
+		return GetEntry(NoCheck, context, catalog_type, schema_name, name);
+	}
 
 	//! Append a scalar or aggregate function to the catalog
 	DUCKDB_API optional_ptr<CatalogEntry> AddFunction(ClientContext &context, CreateFunctionInfo &info);
@@ -545,19 +616,31 @@ public:
 	//! Returns the dependency manager of this catalog - if the catalog has any
 	virtual optional_ptr<DependencyManager> GetDependencyManager();
 	virtual void ScanSubjects(CatalogTransaction transaction, CatalogEntry &entry,
-	                          const std::function<void(CatalogEntry &)> &callback);
+	                          absl::FunctionRef<void(CatalogEntry &)> callback);
+	virtual void ScanIndexes(ClientContext &context, const TableCatalogEntry &table,
+	                         absl::FunctionRef<void(IndexCatalogEntry &)> callback);
+	DUCKDB_API void AssignOwner(ClientContext &context, Permissions &permissions, CatalogType objtype,
+	                            optional_ptr<SchemaCatalogEntry> schema, idx_t owner);
+	virtual optional_ptr<CatalogEntry> PlacementTablespace(ClientContext &context, const CreateInfo &info,
+	                                                       optional_ptr<const CatalogEntry> indexed);
+	virtual void RequireSubscription(ClientContext &context, const RoleAccess &role,
+	                                 const CreateSubscriptionInfo &info);
+	virtual void RequireSubscription(ClientContext &context, const RoleAccess &role, CatalogEntry &subscription,
+	                                 optional_ptr<const AlterSubscriptionInfo> alter);
 	virtual catalog_entry_vector_t OwnedEntries(CatalogTransaction transaction, const CatalogEntry &owner);
 	virtual optional_ptr<CatalogEntry> OwnerOf(CatalogTransaction transaction, CatalogEntry &owned);
+	virtual void ScanOwned(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback);
 
 	//! Whether attaching a catalog with the given path and attach options would be considered a conflict
 	virtual bool HasConflictingAttachOptions(const string &path, const AttachOptions &options);
 
 public:
 	template <class T>
-	static optional_ptr<T> GetEntry(ClientContext &context, const QualifiedName &name, OnEntryNotFound if_not_found,
+	static optional_ptr<T> GetEntry(NoCheckTag, ClientContext &context, const QualifiedName &name,
+	                                OnEntryNotFound if_not_found,
 	                                QueryErrorContext error_context = QueryErrorContext()) {
 		EntryLookupInfo lookup_info(T::Type, name, error_context);
-		auto entry = GetEntry(context, lookup_info, if_not_found);
+		auto entry = GetEntry(NoCheck, context, lookup_info, if_not_found);
 		if (!entry) {
 			return nullptr;
 		}
@@ -567,24 +650,21 @@ public:
 		return &entry->template Cast<T>();
 	}
 	template <class T>
-	static T &GetEntry(ClientContext &context, const QualifiedName &name,
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static optional_ptr<T>
+	GetEntry(ClientContext &context, const QualifiedName &name, OnEntryNotFound if_not_found,
+	         QueryErrorContext error_context = QueryErrorContext()) {
+		return GetEntry<T>(NoCheck, context, name, if_not_found, error_context);
+	}
+	template <class T>
+	static T &GetEntry(NoCheckTag, ClientContext &context, const QualifiedName &name,
 	                   QueryErrorContext error_context = QueryErrorContext()) {
-		auto entry = GetEntry<T>(context, name, OnEntryNotFound::THROW_EXCEPTION, error_context);
+		auto entry = GetEntry<T>(NoCheck, context, name, OnEntryNotFound::THROW_EXCEPTION, error_context);
 		return *entry;
 	}
-
 	template <class T>
-	[[deprecated("Use GetEntry<T>(context, QualifiedName, ...) instead")]] static optional_ptr<T>
-	GetEntry(ClientContext &context, const Identifier &catalog_name, const Identifier &schema_name,
-	         const Identifier &name, OnEntryNotFound if_not_found,
-	         QueryErrorContext error_context = QueryErrorContext()) {
-		return GetEntry<T>(context, QualifiedName(catalog_name, schema_name, name), if_not_found, error_context);
-	}
-	template <class T>
-	[[deprecated("Use GetEntry<T>(context, QualifiedName, ...) instead")]] static T &
-	GetEntry(ClientContext &context, const Identifier &catalog_name, const Identifier &schema_name,
-	         const Identifier &name, QueryErrorContext error_context = QueryErrorContext()) {
-		return GetEntry<T>(context, QualifiedName(catalog_name, schema_name, name), error_context);
+	[[deprecated("Pass NoCheck, or look the name up through a CatalogEntryRetriever")]] static T &
+	GetEntry(ClientContext &context, const QualifiedName &name, QueryErrorContext error_context = QueryErrorContext()) {
+		return GetEntry<T>(NoCheck, context, name, error_context);
 	}
 
 	DUCKDB_API vector<reference<SchemaCatalogEntry>> GetSchemas(ClientContext &context);
@@ -593,12 +673,13 @@ public:
 	DUCKDB_API static vector<reference<SchemaCatalogEntry>> GetSchemas(CatalogEntryRetriever &retriever,
 	                                                                   const string &catalog_name);
 	DUCKDB_API static vector<reference<SchemaCatalogEntry>>
-	GetAllSchemas(ClientContext &context, bool include_hidden = false,
+	GetAllSchemas(const CatalogEntryRetriever &retriever, bool include_hidden = false,
 	              const std::function<bool(AttachedDatabase &)> &needs_database = nullptr);
-	DUCKDB_API static void ScanListedEntries(ClientContext &context, SchemaCatalogEntry &schema, CatalogType type,
-	                                         const std::function<void(CatalogEntry &)> &callback);
+	DUCKDB_API static void ScanListedEntries(const CatalogEntryRetriever &retriever, SchemaCatalogEntry &schema,
+	                                         CatalogType type, const std::function<void(CatalogEntry &)> &callback);
 
-	static vector<reference<CatalogEntry>> GetAllEntries(ClientContext &context, CatalogType catalog_type);
+	static vector<reference<CatalogEntry>> GetAllEntries(const CatalogEntryRetriever &retriever,
+	                                                     CatalogType catalog_type);
 
 	virtual void Verify();
 
@@ -617,7 +698,8 @@ protected:
 	//! Resolve a bound schema path, preserving time travel and error context at every level.
 	DUCKDB_API optional_ptr<SchemaCatalogEntry>
 	LookupSchemaPath(CatalogTransaction transaction, const EntryLookupInfo &schema_lookup, OnEntryNotFound if_not_found,
-	                 const std::function<optional_ptr<CatalogEntry>(const EntryLookupInfo &)> &lookup_root);
+	                 const std::function<optional_ptr<CatalogEntry>(const EntryLookupInfo &)> &lookup_root,
+	                 const std::function<bool(CatalogEntry &)> &visible = nullptr);
 
 	//! Reference to the database
 	AttachedDatabase &db;
@@ -630,11 +712,6 @@ public:
 	//! Lookup an entry using TryLookupEntry, throws if entry not found and if_not_found == THROW_EXCEPTION
 	CatalogEntryLookup LookupEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info,
 	                               OnEntryNotFound if_not_found);
-	[[deprecated(
-	    "Fold the schema into the EntryLookupInfo and use LookupEntry(retriever, EntryLookupInfo)")]] DUCKDB_API
-	    CatalogEntryLookup
-	    LookupEntry(CatalogEntryRetriever &retriever, const string &schema, const EntryLookupInfo &lookup_info,
-	                OnEntryNotFound if_not_found);
 
 private:
 	//! Look up an entry within this catalog and handle autoloading and errors

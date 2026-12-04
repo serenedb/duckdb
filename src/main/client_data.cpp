@@ -35,6 +35,22 @@ public:
 		return ClientData::Get(context).file_opener.get();
 	}
 
+	bool CreateDirectoryExtended(const string &directory, const CreateDirectoryOptions &options,
+	                             optional_ptr<FileOpener> opener) override {
+		auto shared = options;
+		shared.shared = true;
+		return OpenerFileSystem::CreateDirectoryExtended(directory, shared, opener);
+	}
+
+protected:
+	unique_ptr<FileHandle> OpenFileExtended(const OpenFileInfo &file, FileOpenFlags flags,
+	                                        optional_ptr<FileOpener> opener) override {
+		if (!flags.CreatePrivateFile()) {
+			flags |= FileFlags::FILE_FLAGS_SHARED;
+		}
+		return OpenerFileSystem::OpenFileExtended(file, flags, opener);
+	}
+
 private:
 	ClientContext &context;
 };

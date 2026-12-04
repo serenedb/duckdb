@@ -725,8 +725,8 @@ private:
 	};
 
 	struct StackNode {
-		StackNode(unique_ptr<LogicalOperator> &op_p, idx_t visit_order_p)
-		    : op(op_p), visit_order(visit_order_p), child_index(0) {
+		StackNode(unique_ptr<LogicalOperator> &op_p, idx_t visit_order_p, bool secure_p)
+		    : op(op_p), visit_order(visit_order_p), child_index(0), secure(secure_p) {
 		}
 
 		bool HasMoreChildren() const {
@@ -741,6 +741,7 @@ private:
 		unique_ptr<LogicalOperator> &op;
 		idx_t visit_order;
 		idx_t child_index;
+		bool secure;
 	};
 
 	struct SubplanStats {
@@ -759,7 +760,7 @@ public:
 		// Recurse through query plan using stack-based recursion
 		arena_vector<StackNode> stack(state.allocator);
 		idx_t visit_order = 0;
-		stack.emplace_back(root, visit_order);
+		stack.emplace_back(root, visit_order, false);
 		operator_infos.emplace(root, OperatorInfo(root, visit_order));
 
 		while (!stack.empty()) {
@@ -770,11 +771,12 @@ public:
 				auto &child = current.GetNextChild();
 				visit_order++;
 				operator_infos.emplace(child, OperatorInfo(current.op, visit_order));
-				stack.emplace_back(child, visit_order);
+				const bool secure = current.secure || current.op->type == LogicalOperatorType::LOGICAL_SECURE_VIEW;
+				stack.emplace_back(child, visit_order, secure);
 				continue;
 			}
 
-			if (!RefersToSameObject(current.op, root.get())) {
+			if (!current.secure && !RefersToSameObject(current.op, root.get())) {
 				// We have all child information for this operator now, compute signature
 				D_ASSERT(operator_infos.find(current.op) != operator_infos.end());
 				auto &signature = operator_infos.find(current.op)->second.signature;
