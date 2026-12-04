@@ -40,11 +40,6 @@ idx_t RenderLength(const string &str) {
 	return Utf8Proc::RenderWidth(visible);
 }
 
-//! Whether the byte starts a codepoint (i.e. is not a UTF8 continuation byte)
-bool IsCharacter(char c) {
-	return (static_cast<uint8_t>(c) & 0xC0) != 0x80;
-}
-
 string TruncateText(const string &text, idx_t max_width) {
 	if (RenderLength(text) <= max_width) {
 		return text;
@@ -56,7 +51,7 @@ string TruncateText(const string &text, idx_t max_width) {
 	idx_t width = 0;
 	for (idx_t i = 0; i < text.size();) {
 		idx_t next = i + 1;
-		while (next < text.size() && !IsCharacter(text[next])) {
+		while (next < text.size() && duckdb::Utf8Proc::IsContinuation(text[next])) {
 			next++;
 		}
 		auto char_width = RenderLength(text.substr(i, next - i));
