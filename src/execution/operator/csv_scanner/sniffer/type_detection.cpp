@@ -262,9 +262,12 @@ static bool ParsesWithoutDetection(const LogicalType &type, const HasType &has_t
 
 static idx_t FirstUnparsedValue(const LogicalType &type, const string_t *values, const ValidityMask &validity,
                                 idx_t row, idx_t end, const ValueParseContext &context) {
-	for (; row < end; row++) {
-		if (validity.RowIsValid(row) && !ValueParses(type, values[row].GetData(), values[row].GetSize(), context)) {
-			break;
+	WithValueParser<TextForm::DuckDBStrict>(type, context, [&](auto parsed, auto parse) {
+		typename decltype(parsed)::type out;
+		for (; row < end; row++) {
+			if (validity.RowIsValid(row) && !parse(values[row].GetData(), values[row].GetSize(), out)) {
+				break;
+			}
 		}
 	}
 	return row;
