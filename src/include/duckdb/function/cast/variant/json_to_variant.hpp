@@ -13,6 +13,7 @@
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/text_parse.hpp"
 
 #include <absl/container/flat_hash_map.h>
 
@@ -197,8 +198,10 @@ static bool ConvertJSONPrimitive(const JSONNode &val, ToVariantGlobalResultData 
 		double value;
 		if (WRITE_DATA) {
 			if (val.type == JSONValueType::RAW) {
-				auto success = TryCast::Operation<string_t, double>(string_t(val.GetString()), value, true);
-				if (!success) {
+				const auto token = val.GetString();
+				const auto parsed = TextParse::Float<TextForm::Json>(token.data(), token.size(),
+				                                                     token.data() + token.size(), '.', value);
+				if (parsed.failure != TextFailure::NONE) {
 					return false;
 				}
 			} else {
@@ -329,7 +332,7 @@ bool ConvertJSONToVariant(ToVariantSourceData &source, ToVariantGlobalResultData
 		}
 
 		auto &val = source_data[source_index];
-		auto root = parser.Parse(val.GetData(), val.GetSize(), error);
+		auto root = WRITE_DATA ? inputs.Parsed(val, error) : inputs.Parse(val, error);
 		if (!root) {
 			if (!IGNORE_NULLS) {
 				HandleVariantNull<WRITE_DATA>(result, result_index, values_offset_data, blob_offset_data[result_index],

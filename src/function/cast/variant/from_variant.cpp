@@ -22,7 +22,7 @@ namespace {
 struct FromVariantConversionData {
 public:
 	FromVariantConversionData(RecursiveUnifiedVectorFormat &variant_format, optional_ptr<ClientContext> client)
-	    : variant(variant_format), client(client) {
+	    : variant(variant_format), client(client), json_writer(client) {
 	}
 
 	optional<Value> TryCastAs(const Value &value, const LogicalType &target_type, string *error_message = nullptr,
@@ -525,7 +525,8 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
 			result_data.WriteNull();
 			continue;
 		}
-		const auto serialized = conversion_data.json_writer.Write(variant, row_index, sel[i], error);
+		const auto serialized =
+		    conversion_data.json_writer.Write(variant, row_index, sel[i], result_data.GetHeap(), error);
 		if (!serialized) {
 			// same as the list path: a TRY_CAST returns false instead of throwing, so the writer must be
 			// told it is deliberately short of count
@@ -533,7 +534,7 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
 			return false;
 		}
 
-		result_data.WriteValue(*serialized);
+		result_data.WriteStringRef(*serialized);
 	}
 
 	return true;

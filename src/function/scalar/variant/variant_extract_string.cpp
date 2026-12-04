@@ -23,12 +23,12 @@ public:
 			return;
 		}
 
-		const auto text = json_writer.WriteText(*node, error);
+		const auto text = json_writer.WriteText(*node, string_writer.GetHeap(), error);
 		if (!text) {
 			throw SerializationException(error.c_str());
 		}
 
-		string_writer.WriteValue(*text);
+		string_writer.WriteStringRef(*text);
 	}
 
 private:
@@ -38,7 +38,7 @@ private:
 
 static void VariantExtractStringFunction(DataChunk &input, ExpressionState &state, Vector &result) {
 	string error;
-	VariantJSONWriter json_writer;
+	VariantJSONWriter json_writer(&state.GetContext());
 	VariantPathFunction::Execute<string_t>(input, state, result, VariantStringWriter(json_writer, error));
 }
 
