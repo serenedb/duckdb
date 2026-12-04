@@ -67,4 +67,4 @@ COPY (SELECT * FROM (VALUES ('{"s": {"m": {"k": 1}}}'), ('{"s": {"m": {"k": "x"}
 statement error
 SELECT * FROM read_ndjson('{TEST_DIR}/map_leaf.ndjson', columns := {s: 'STRUCT(m MAP(VARCHAR, INTEGER))'});
 ----
-in line 2: Failed to cast value to numerical: "x"
+in line 2: Could not convert string '"x"' to INTEGER
