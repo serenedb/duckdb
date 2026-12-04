@@ -1216,14 +1216,13 @@ static bool JSONPaddingReadable(const char *data, idx_t len) {
 static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags, const char *data, idx_t len,
                                    idx_t readable, bool append, JSONParseError &error, optional_ptr<idx_t> consumed) {
 	if (readable < len + JSONTreeParser::PADDING) {
-		readable = len + JSONTreeParser::PADDING;
-		if (readable > st.input.GetSize()) {
-			st.input = st.buffers.allocator.Allocate(MaxValue<idx_t>(readable, st.input.GetSize() * 2));
+		if (!borrowed || !JSONPaddingReadable(data, len)) {
+			if (borrowed && !original) {
+				original = data;
+			}
+			data = PadJSONInput(st, data, len);
 		}
-		auto input = char_ptr_cast(st.input.get());
-		memcpy(input, data, len);
-		memset(input + len, 0, JSONTreeParser::PADDING);
-		data = input;
+		readable = len + JSONTreeParser::PADDING;
 	}
 
 	const idx_t root = st.nodes.size();

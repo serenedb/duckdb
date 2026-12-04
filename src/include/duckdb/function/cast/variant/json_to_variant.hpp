@@ -311,7 +311,7 @@ bool ConvertJSONToVariant(ToVariantSourceData &source, ToVariantGlobalResultData
 	auto blob_offset_data = OffsetData::GetBlob(result.offsets);
 
 	auto &variant = result.variant;
-	auto &parser = result.json_parser;
+	auto &inputs = result.json_inputs;
 	JSONParseError error;
 	JSONConversionStack stack;
 	for (idx_t i = 0; i < count; i++) {
