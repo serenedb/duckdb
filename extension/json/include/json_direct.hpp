@@ -13,6 +13,8 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/json_document.hpp"
 #include "duckdb/common/json_parser_buffers.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
+#include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/formats/value_parsers.hpp"
 #include "json_scalar.hpp"
 #include "json_transform.hpp"
