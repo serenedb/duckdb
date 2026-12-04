@@ -742,7 +742,7 @@ void IPCFileStreamReader::ReadAll(const vector<FileRead> &reads) {
 
 void IPCFileStreamReader::ReadInPlace(idx_t location, idx_t size) {
 	rows->Want(location, location + size);
-	file_reader.handle->ReadInPlace(QueryContext(), size, location);
+	file_reader.handle->ReadInPlace(context, size, location);
 }
 
 const_data_ptr_t IPCFileStreamReader::Mapped(idx_t location, idx_t size) const {
