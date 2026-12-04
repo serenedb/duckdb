@@ -198,7 +198,7 @@ COPY (SELECT line FROM (VALUES
 statement error
 SELECT d, n FROM read_ndjson('{TEMP_DIR}/number_forms.ndjson', columns := {d: 'DOUBLE', n: 'BIGINT'}, records := true);
 ----
-<REGEX>:.*in line 5: Failed to cast value to numerical: 9223372036854775808\n.*
+<REGEX>:.*in line 5: Could not convert string '9223372036854775808' to BIGINT\n.*
 
 query III
 SELECT d, signbit(d), n FROM read_ndjson('{TEMP_DIR}/number_forms.ndjson', columns := {d: 'DOUBLE', n: 'BIGINT'}, records := true, ignore_errors := true);
@@ -216,7 +216,7 @@ COPY (SELECT line FROM (VALUES (1, '{"m": 1.5}'), (2, '{"m": 123456}'), (3, '{"m
 statement error
 SELECT m FROM read_ndjson('{TEMP_DIR}/decimal_range.ndjson', columns := {m: 'DECIMAL(4,1)'}, records := true);
 ----
-<REGEX>:.*in line 2: Failed to cast value to decimal: 123456\n.*
+<REGEX>:.*in line 2: Could not convert string '123456' to DECIMAL\(4,1\)\n.*
 
 statement ok
 COPY (SELECT line FROM (VALUES (1, '{"abcdefgh_x": 1}'), (2, '{"abcdefgh_y": 2}'), (3, '{"abcdefgh_x": 3}')) t(i, line) ORDER BY i) TO '{TEMP_DIR}/key_words.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
