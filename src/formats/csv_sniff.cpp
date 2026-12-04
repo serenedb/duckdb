@@ -273,13 +273,7 @@ bool CsvCandidateBytes::Covers(idx_t end) {
 	if (end <= covered) {
 		return true;
 	}
-	const char *data = first->Ptr();
-	for (idx_t byte = 1; byte < 256; byte++) {
-		if (tracked[byte] && !present[byte] && memchr(data + covered, static_cast<int>(byte), end - covered)) {
-			present.set(byte);
-		}
-	}
-	MarkRequoted(data, covered, end, doubling, requoted);
+	MarkCandidateBytes(first->Ptr(), covered, end, tracked, doubling, present, requoted);
 	covered = end;
 	return true;
 }
