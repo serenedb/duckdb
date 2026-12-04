@@ -181,6 +181,7 @@ public:
 				return;
 			}
 			case CacheBlockState::LOADING: {
+				const TaskScheduler::BlockingScope blocking;
 				while (block->state == CacheBlockState::LOADING) {
 					block->cv.Wait(&block->mtx);
 				}
@@ -602,8 +603,7 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 		}
 	}
 	if (first_pending < num_blocks) {
-		auto &scheduler = TaskScheduler::GetScheduler(db);
-		TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+		TaskExecutor executor(context, TaskSchedulerType::ASYNC);
 		for (idx_t idx = first_pending; idx < num_blocks; idx++) {
 			executor.ScheduleTask(make_uniq<FetchBlockTask>(
 			    *this, executor, context, external_file_cache.GetBufferManager(), blocks[idx], pins[idx].handle));
@@ -643,9 +643,10 @@ optional<FileBufferHandleGroup> CachingFileHandle::ReadInternal(const idx_t nr_b
 
 void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location) {
 	const idx_t max_block_size = external_file_cache.GetCacheMaxBlockSize(path.path);
-	auto &scheduler = TaskScheduler::GetScheduler(db);
 	// idle worker threads also run async tasks, so the pieces are only sure to run serially without any other thread
-	const bool single_threaded = scheduler.NumberOfThreads() <= 1 && scheduler.NumberOfAsyncThreads() == 0;
+	const bool single_threaded =
+	    !TaskScheduler::GetScheduler(db).HasWorkers() ||
+	    (TaskScheduler::QueryThreads(context) <= 1 && TaskScheduler::QueryAsyncThreads(context) == 0);
 	const bool exact_uncached =
 	    !external_file_cache.IsEnabled() &&
 	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT;
@@ -655,7 +656,7 @@ void CachingFileHandle::ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t lo
 		return;
 	}
 	// Split at the same block size as cached reads.
-	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+	TaskExecutor executor(context, TaskSchedulerType::ASYNC);
 	for (idx_t offset = 0; offset < nr_bytes; offset += max_block_size) {
 		executor.ScheduleTask(make_uniq<ReadRangeTask>(*this, executor, context, buffer + offset,
 		                                               MinValue(max_block_size, nr_bytes - offset), location + offset));

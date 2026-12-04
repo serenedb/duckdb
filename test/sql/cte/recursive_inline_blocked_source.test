@@ -21,7 +21,7 @@ require tpch
 set query_timeout 60
 
 statement ok
-SET threads=1;
+SET GLOBAL threads=1;
 
 statement ok
 SET external_threads=1;

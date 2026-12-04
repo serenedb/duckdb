@@ -551,7 +551,7 @@ public:
 			InternalException::Throw("parallel_lock is not held in TryOpenNextFile, this should not happen");
 		}
 
-		const auto file_lookahead_limit = TaskScheduler::GetScheduler(context).NumberOfThreads();
+		const auto file_lookahead_limit = TaskScheduler::QueryThreads(context);
 
 		idx_t file_index = global_state.file_index;
 		idx_t i = 0;
@@ -592,7 +592,11 @@ public:
 			// To get the file lock, we first need to release the parallel_lock to prevent deadlocking. Note that this
 			// requires getting the ref to the file mutex pointer with the lock still held: readers get be resized
 			parallel_lock.unlock();
-			unique_lock<mutex> current_file_lock(file_mutex);
+			unique_lock<mutex> current_file_lock(file_mutex, std::defer_lock);
+			{
+				const TaskScheduler::BlockingScope blocking;
+				current_file_lock.lock();
+			}
 			parallel_lock.lock();
 
 			// Here we have both locks which means we can stop waiting if:
@@ -626,7 +630,10 @@ public:
 			}
 			// the open is in flight: sleep until it settles; the timeout bounds interrupt latency and
 			// covers a cancellation that signals without the lock
-			gstate.async_open_settled.WaitWithTimeout(parallel_lock.mutex(), absl::Milliseconds(10));
+			{
+				const TaskScheduler::BlockingScope blocking;
+				gstate.async_open_settled.WaitWithTimeout(parallel_lock.mutex(), absl::Milliseconds(10));
+			}
 			parallel_lock.unlock();
 			// the throttled FastInterruptCheck() would only read the clock every ~2.5s of waiting here
 			context.InterruptCheck();
@@ -840,8 +847,8 @@ public:
 		}
 		idx_t affinity_shards = 0;
 		// These jobs retain input buffers before decoding, so affinity also requires read-ahead.
-		const bool prefetch = TaskScheduler::GetScheduler(context).NumberOfAsyncThreads() > 0 &&
-		                      Settings::Get<ReadAheadDepthSetting>(context) != 0;
+		const bool prefetch =
+		    TaskScheduler::QueryAsyncThreads(context) > 0 && Settings::Get<ReadAheadDepthSetting>(context) != 0;
 		if (prefetch && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1 &&
 		    type == MultiFileReadAhead::AFFINITY) {
 			const auto shards = BlockAllocator::Get(*context.db).GetFallbackShardCount();
@@ -912,7 +919,7 @@ public:
 		result->filters = input.filters.get();
 		result->op = input.op;
 		result->global_state = bind_data.interface->InitializeGlobalState(context, bind_data, *result);
-		result->max_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+		result->max_threads = TaskScheduler::QueryThreads(context);
 
 		// Ensure all readers are initialized and FileListScan is sync with readers list
 		for (auto &reader_data : result->readers) {

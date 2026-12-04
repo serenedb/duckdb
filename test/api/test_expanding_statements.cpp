@@ -366,7 +366,7 @@ TEST_CASE("Stepping a group to FINISHED commits it", "[api][expanding_statements
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 1000);
 
 	auto handle = SubmitGroup(con, VOLATILE_DEFAULT);
@@ -404,7 +404,7 @@ TEST_CASE("A poll-only consumer reaches the result statement of a group", "[api]
 TEST_CASE("A single-threaded consumer drives a group itself", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 
 	auto handle = SubmitGroup(con, SALES_PIVOT);
@@ -418,7 +418,7 @@ TEST_CASE("A single-threaded consumer drives a group itself", "[api][expanding_s
 TEST_CASE("A single-threaded consumer sees a later statement's bind failure", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 10);
 
 	auto handle = SubmitGroup(con, FAILING_DEFAULT);
@@ -432,7 +432,7 @@ TEST_CASE("A single-threaded consumer sees a later statement's bind failure", "[
 TEST_CASE("ExecutionIsFinished stays false between the statements of a group", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 100000);
 
 	auto handle = SubmitGroup(con, VOLATILE_DEFAULT);
@@ -504,7 +504,7 @@ TEST_CASE("Query refuses a statement that expands into two row-returning stateme
 TEST_CASE("A group's metadata is deferred until its result statement is bound", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 
 	auto handle = SubmitGroup(con, SALES_PIVOT);
@@ -525,7 +525,7 @@ TEST_CASE("A group's metadata is deferred until its result statement is bound", 
 TEST_CASE("A group without rows reports NOTHING when it ends", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 10);
 
 	auto handle = SubmitGroup(con, VOLATILE_DEFAULT);
@@ -613,7 +613,7 @@ TEST_CASE("An expanded statement abandoned at any step applies all or nothing", 
 	for (idx_t steps = 0; !finished; steps++) {
 		DuckDB db(nullptr);
 		Connection con(db);
-		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 		CreateNumbers(con, 10);
 		if (user_transaction) {
 			REQUIRE_NO_FAIL(con.Query("BEGIN"));
@@ -640,7 +640,7 @@ TEST_CASE("An expanded statement abandoned at any step applies all or nothing", 
 TEST_CASE("A PIVOT that does not finish in autocommit leaves no enum type", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	auto before = PivotEnumCount(con);
 
@@ -666,7 +666,7 @@ TEST_CASE("A PIVOT abandoned during its SELECT keeps the user's transaction", "[
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO sales VALUES ('utr', 2023, 50)"));
@@ -683,7 +683,7 @@ TEST_CASE("A PIVOT abandoned before its SELECT is bound invalidates the user's t
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO sales VALUES ('utr', 2023, 50)"));
@@ -699,7 +699,7 @@ TEST_CASE("A group abandoned before a writing statement started invalidates the 
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
 	auto set_variable = con.Query("SET VARIABLE expanding_marker = 0");
 	REQUIRE_NO_FAIL(*set_variable);
@@ -719,7 +719,7 @@ TEST_CASE("A read-only statement before a failing one keeps the user's transacti
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query(SYNTACTIC_ERRORS_POLICY));
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
@@ -752,7 +752,7 @@ TEST_CASE("A stream on a group inside a user transaction ends it as the handle d
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	CreateNumbers(con, 10);
 	REQUIRE_NO_FAIL(con.Query(SYNTACTIC_ERRORS_POLICY));
@@ -777,7 +777,7 @@ TEST_CASE("An error inside a group rolls it back", "[api][expanding_statements]"
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 10);
 
 	SECTION("autocommit") {
@@ -853,7 +853,7 @@ TEST_CASE("A PIVOT whose SELECT fails invalidates the user's transaction", "[api
 TEST_CASE("An interrupt during a group cancels it and rolls it back", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 1000000);
 
 	auto handle = SubmitGroup(con, VOLATILE_DEFAULT);
@@ -985,7 +985,7 @@ TEST_CASE("The v1 C API reports no columns for a dynamic PIVOT that failed", "[a
 TEST_CASE("A collector hook sees only the result statement of a group", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	CreateNumbers(con, 10);
 
@@ -1020,7 +1020,7 @@ TEST_CASE("A collector that builds its own result completes a group inside the s
           "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 
 	auto &config = ClientConfig::GetConfig(*con.context);
@@ -1080,7 +1080,7 @@ TEST_CASE("The query log records each statement of a group", "[api][expanding_st
 TEST_CASE("max_execution_time bounds the whole group", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 10);
 	REQUIRE_NO_FAIL(con.Query("SET max_execution_time=20"));
 
@@ -1138,7 +1138,7 @@ TEST_CASE("Registered states see a StatementBegin and StatementEnd per statement
 TEST_CASE("A group holds the connection between its statements", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 100000);
 
 	auto handle = SubmitGroup(con, VOLATILE_DEFAULT);
@@ -1192,7 +1192,7 @@ TEST_CASE("Query on a statement that expands matches the reference", "[api][expa
 TEST_CASE("A stream opened on a group drains the rows of its result statement", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 
 	QueryResultStream<> stream(SubmitGroup(con, SALES_PIVOT));
@@ -1211,7 +1211,7 @@ TEST_CASE("A stream opened on a group drains the rows of its result statement", 
 TEST_CASE("Closing a stream on a group before its result statement started ends it", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	auto before = PivotEnumCount(con);
 
@@ -1235,7 +1235,7 @@ TEST_CASE("A stream on a group without rows ends empty and keeps its effect", "[
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection observer(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateNumbers(con, 10);
 
 	QueryResultStream<> stream(SubmitGroup(con, VOLATILE_DEFAULT));
@@ -1288,7 +1288,7 @@ TEST_CASE("TryFetch on a group reaches the rows of its result statement", "[api]
 TEST_CASE("A stream does not open on a group that is retained", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 
 	auto handle = SubmitGroup(con, SALES_PIVOT);
@@ -1300,7 +1300,7 @@ TEST_CASE("A stream does not open on a group that is retained", "[api][expanding
 TEST_CASE("An interrupt reaches a stream on a group", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 
 	SECTION("while an earlier statement runs") {
 		CreateNumbers(con, 1000000);
@@ -1330,7 +1330,7 @@ TEST_CASE("An interrupt reaches a stream on a group", "[api][expanding_statement
 TEST_CASE("An error in an earlier statement reaches a stream on a group", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	CreateNumbers(con, 10);
 	auto before = PivotEnumCount(con);
@@ -1386,7 +1386,7 @@ TEST_CASE("A poll-only consumer of a stream on a group reaches its rows", "[api]
 TEST_CASE("A stream on a group reports its format state once its metadata is known", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	CreateNumbers(con, 10);
 
@@ -1465,7 +1465,7 @@ TEST_CASE("A handle on a group that outlives its connection ends safely", "[api]
 TEST_CASE("A stream on a group that outlives its connection drains safely", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	auto con = make_uniq<Connection>(db);
-	REQUIRE_NO_FAIL(con->Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con->Query("SET GLOBAL threads=1"));
 	CreateSales(*con);
 	auto stream = make_uniq<QueryResultStream<>>(SubmitGroup(*con, SALES_PIVOT));
 	con.reset();
@@ -1484,7 +1484,7 @@ TEST_CASE("A stream on a group that outlives its connection drains safely", "[ap
 TEST_CASE("A stream on a group without rows that outlives its connection ends safely", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	auto con = make_uniq<Connection>(db);
-	REQUIRE_NO_FAIL(con->Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con->Query("SET GLOBAL threads=1"));
 	CreateNumbers(*con, 10);
 	auto stream = make_uniq<QueryResultStream<>>(SubmitGroup(*con, VOLATILE_DEFAULT));
 	con.reset();
@@ -1719,7 +1719,7 @@ TEST_CASE("A prepared statement that expands expands again at each execution", "
 TEST_CASE("Submitting a prepared statement that expands defers the result's metadata", "[api][expanding_statements]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL threads=1"));
 	CreateSales(con);
 	auto prepared = PrepareGroup(con, SALES_PIVOT);
 

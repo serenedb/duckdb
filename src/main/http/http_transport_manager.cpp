@@ -6,6 +6,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -241,12 +242,13 @@ void HTTPTransportManager::Initialize(const DBConfig &config) {
 	initialized = true;
 }
 
-idx_t HTTPTransportManager::AutomaticCapacity(const DBConfig &config, optional_idx async_threads) {
-	if (!async_threads.IsValid()) {
-		async_threads = NumericCast<idx_t>(Settings::Get<AsyncThreadsSetting>(config));
-	}
+idx_t HTTPTransportManager::AutomaticCapacity(const DBConfig &config) {
+	return AutomaticCapacity(config, Settings::Get<AsyncThreadsSetting>(config));
+}
+
+idx_t HTTPTransportManager::AutomaticCapacity(const DBConfig &config, int64_t async_threads) {
 	return CalculateCapacity(DBConfig::GetSystemMaxThreads(), FileSystem::GetFileDescriptorLimit(),
-	                         async_threads.GetIndex());
+	                         config.GetAsyncThreads(async_threads));
 }
 
 idx_t HTTPTransportManager::GetCapacity() const {
@@ -443,6 +445,7 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 		throw InvalidInputException("HTTP parameters do not belong to this transport session");
 	}
 
+	TaskScheduler::BlockingScope blocking;
 	auto &state = *session.state;
 	if (state.reuse_policy == HTTPTransportReusePolicy::CLIENT_FREE) {
 		{

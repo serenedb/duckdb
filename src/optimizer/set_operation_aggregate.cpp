@@ -281,7 +281,7 @@ bool SetOperationAggregate::CanUseAggregate(LogicalSetOperation &setop) {
 //! the child is taken for one group, so that the join is kept where there are enough rows for many copies of it.
 bool SetOperationAggregate::FewGroupsOfManyRows(LogicalSetOperation &setop) {
 	auto &context = optimizer.context;
-	auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	auto threads = TaskScheduler::QueryThreads(context);
 	if (threads <= 1) {
 		return false;
 	}
