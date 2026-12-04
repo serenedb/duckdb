@@ -1406,9 +1406,7 @@ int64_t ArrowIpcDecoder::CountedLength(const ArrowIpcMessage &message, const Arr
 		SkipField(root.children[i], state);
 	}
 	const auto &field = tree.Field(root.children[column]);
-	if (state.node >= message.NodeCount()) {
-		ThrowIpc("a record batch has fewer nodes than its schema has fields");
-	}
+	const auto node = CheckedNode(message, state.node);
 	if (state.buffer + field.ipc_buffers > message.BufferCount()) {
 		ThrowIpc("a record batch has fewer buffers than its schema needs");
 	}
