@@ -180,6 +180,18 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 		parse_context.limit = value_ptr + value_size;
 		return ValueParses(type, value_ptr, value_size, parse_context);
 	}
+	if (type.id() == LogicalTypeId::TIMESTAMP_TZ) {
+		timestamp_t timestamp;
+		bool has_offset = false;
+		string_t zone(nullptr, 0);
+		if (Timestamp::TryConvertTimestampTZ(value_ptr, value_size, timestamp, true, has_offset, zone, nullptr, true) !=
+		    TimestampCastResult::SUCCESS) {
+			return false;
+		}
+		if (has_offset && zone.GetSize() == 0) {
+			return true;
+		}
+	}
 	switch (type.id()) {
 	case LogicalTypeId::BIGNUM:
 		return CanYouCastBignum(value_ptr, value_size);
