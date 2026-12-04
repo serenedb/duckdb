@@ -647,8 +647,10 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformAlterOwnerStatement(PEG
 	// LIST is the CHOICE (mirrors LoginOption handling above).
 	auto &obj_kw =
 	    list_pr.GetChild(1).Cast<ListParseResult>().Child<ChoiceParseResult>(0).GetResult().Cast<KeywordParseResult>();
-	auto info = make_uniq<AlterPermissionsInfo>(GrantObjectType(StringUtil::Upper(obj_kw.keyword)),
+	auto keyword = StringUtil::Upper(obj_kw.keyword);
+	auto info = make_uniq<AlterPermissionsInfo>(GrantObjectType(keyword),
 	                                            transformer.Transform<QualifiedName>(list_pr.GetChild(3)));
+	info->is_domain = keyword == "DOMAIN";
 	if (list_pr.Child<OptionalParseResult>(2).HasResult()) {
 		info->if_not_found = OnEntryNotFound::RETURN_NULL;
 	}

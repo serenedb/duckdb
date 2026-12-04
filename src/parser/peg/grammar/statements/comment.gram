@@ -4,7 +4,8 @@ CommentTarget <- DottedIdentifier / CommentStringLiteralIdentifier
 CommentStringLiteralIdentifier <- StringLiteralIdentifier
 
 CommentOnType <-    CommentTable / CommentSequence / CommentFunction / CommentMacroTable / CommentMacro /
-                    CommentView / CommentDatabase / CommentIndex / CommentSchema / CommentType / CommentColumn
+                    CommentView / CommentDatabase / CommentIndex / CommentSchema / CommentType / CommentDomain /
+                    CommentColumn
 
 CommentTable <- 'TABLE'
 CommentSequence <- 'SEQUENCE'
@@ -16,6 +17,7 @@ CommentDatabase <- 'DATABASE'
 CommentIndex <- 'INDEX'
 CommentSchema <- 'SCHEMA'
 CommentType <- 'TYPE'
+CommentDomain <- 'DOMAIN'
 CommentColumn <- 'COLUMN'
 
 CommentValue <- NullLiteral / StringLiteralValue

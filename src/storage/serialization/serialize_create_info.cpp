@@ -10,6 +10,7 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_data/domain_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_sequence_info.hpp"
@@ -502,12 +503,16 @@ void CreateTypeInfo::Serialize(Serializer &serializer) const {
 	CreateInfo::Serialize(serializer);
 	serializer.WritePropertyWithDefault<Identifier>(200, "name", qualified_name.Name());
 	serializer.WriteProperty<LogicalType>(201, "logical_type", type);
+	if (serializer.ShouldSerialize(StorageVersion::SDB_V1)) {
+		serializer.WritePropertyWithDefault<unique_ptr<DomainInfo>>(16586, "domain_info", domain_info, nullptr);
+	}
 }
 
 unique_ptr<CreateInfo> CreateTypeInfo::Deserialize(Deserializer &deserializer) {
 	auto result = duckdb::unique_ptr<CreateTypeInfo>(new CreateTypeInfo());
 	auto name = deserializer.ReadPropertyWithDefault<Identifier>(200, "name");
 	deserializer.ReadProperty<LogicalType>(201, "logical_type", result->type);
+	deserializer.ReadPropertyWithExplicitDefault<unique_ptr<DomainInfo>>(16586, "domain_info", result->domain_info, nullptr);
 	result->SetName(std::move(name));
 	return std::move(result);
 }
@@ -555,6 +560,20 @@ unique_ptr<CreateInfo> CreateViewInfo::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(16586, "row_type_oid", result->row_type_oid, 0);
 	result->SetName(std::move(view_name));
 	return std::move(result);
+}
+
+void DomainInfo::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(100, "default_value", default_value, nullptr);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<Constraint>>>(101, "constraints", constraints);
+	serializer.WritePropertyWithDefault<idx_t>(102, "base_domain_oid", base_domain_oid, 0);
+}
+
+unique_ptr<DomainInfo> DomainInfo::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<DomainInfo>(new DomainInfo());
+	deserializer.ReadPropertyWithExplicitDefault<unique_ptr<ParsedExpression>>(100, "default_value", result->default_value, nullptr);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<Constraint>>>(101, "constraints", result->constraints);
+	deserializer.ReadPropertyWithExplicitDefault<idx_t>(102, "base_domain_oid", result->base_domain_oid, 0);
+	return result;
 }
 
 void SubscriptionRelation::Serialize(Serializer &serializer) const {

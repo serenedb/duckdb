@@ -112,12 +112,14 @@ CatalogType SetSchemaInfo::GetCatalogType() const {
 }
 
 unique_ptr<AlterInfo> SetSchemaInfo::Copy() const {
-	return make_uniq_base<AlterInfo, SetSchemaInfo>(entry_catalog_type, GetAlterEntryData(), new_schema);
+	auto result = make_uniq<SetSchemaInfo>(entry_catalog_type, GetAlterEntryData(), new_schema);
+	result->is_domain = is_domain;
+	return std::move(result);
 }
 
 string SetSchemaInfo::ToString() const {
 	string result = "ALTER ";
-	result += ParseInfo::TypeToString(entry_catalog_type);
+	result += is_domain ? "DOMAIN" : ParseInfo::TypeToString(entry_catalog_type);
 	result += " ";
 	if (if_not_found == OnEntryNotFound::RETURN_NULL) {
 		result += "IF EXISTS ";
@@ -165,6 +167,7 @@ unique_ptr<AlterInfo> AlterPermissionsInfo::Copy() const {
 	result->target_role = target_role;
 	result->default_scope = default_scope;
 	result->all_in_schema = all_in_schema;
+	result->is_domain = is_domain;
 	return std::move(result);
 }
 

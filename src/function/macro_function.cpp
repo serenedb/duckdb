@@ -9,6 +9,7 @@
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/catalog/default/default_types.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -348,7 +349,8 @@ LogicalType MacroFunction::ResultType() const {
 }
 
 LogicalType MacroFunction::WithoutTypmod(const LogicalType &type, optional_ptr<ClientContext> context) {
-	if (type.HasAlias()) {
+	if (type.HasAlias() || ExtensionTypeInfo::GetCatalogOid(type).IsValid()) {
+		// a user type, a domain included, is the type itself
 		return type;
 	}
 	if (type.id() == LogicalTypeId::DECIMAL) {

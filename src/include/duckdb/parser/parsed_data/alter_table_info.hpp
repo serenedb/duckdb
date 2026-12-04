@@ -79,6 +79,8 @@ struct SetSchemaInfo : public AlterInfo {
 
 	CatalogType entry_catalog_type;
 	Identifier new_schema;
+	//! Whether this is ALTER DOMAIN, which takes only a domain
+	bool is_domain = false;
 
 public:
 	CatalogType GetCatalogType() const override;
@@ -116,6 +118,8 @@ struct AlterPermissionsInfo : public AlterInfo {
 	idx_t target_role = 0;
 	idx_t default_scope = 0;
 	bool all_in_schema = false;
+	//! Whether this is ALTER DOMAIN, which takes only a domain
+	bool is_domain = false;
 
 public:
 	CatalogType GetCatalogType() const override;
