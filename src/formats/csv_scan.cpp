@@ -103,6 +103,14 @@ struct LeanFields {
 			if (begin > end) {
 				return LeanField::EMPTY;
 			}
+			if (source.copy_text) {
+				value = data + begin;
+				size = end - begin;
+				if (size == source.copy_null->size() && memcmp(value, source.copy_null->data(), size) == 0) {
+					return LeanField::NULL_VALUE;
+				}
+				return IsDefault(value, size) ? LeanField::RETRY : LeanField::ESCAPED;
+			}
 			if (source.retry_flagged) {
 				if (!source.copy_quoted || end - begin < 2 || end == source.open_end || data[begin] != quote ||
 				    data[end - 1] != quote || memchr(data + begin + 1, quote, end - begin - 2)) {
