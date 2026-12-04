@@ -2,6 +2,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -381,6 +382,9 @@ bool BufferPool::EvictAccount(QueryContext context, MemoryAccount &account) {
 	const auto fits = [&] {
 		return account.Used() <= account.Limit();
 	};
+	if (fits()) {
+		return true;
+	}
 	for (auto &queue : queues) {
 		idx_t budget = DConstants::INVALID_INDEX;
 		while (!fits()) {
@@ -398,6 +402,8 @@ bool BufferPool::EvictAccount(QueryContext context, MemoryAccount &account) {
 			}
 		}
 		if (fits()) {
+			SDB_PARK_ONCE_ON_FAILURE("buffer_pool_account_evicted");
+			SDB_PARK_ONCE_ON_FAILURE("buffer_pool_account_evicted_beside_parked");
 			return true;
 		}
 	}
