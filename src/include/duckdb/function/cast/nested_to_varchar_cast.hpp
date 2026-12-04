@@ -1,8 +1,14 @@
 #pragma once
 
+#include "duckdb/common/types/string_type.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
 
 namespace duckdb {
+
+struct NestedChildText {
+	idx_t (*length)(const string_t &string, bool &needs_quotes);
+	idx_t (*write)(void *dest, const string_t &string, bool needs_quotes);
+};
 
 struct NestedToVarcharCast {
 public:
