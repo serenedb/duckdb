@@ -10,8 +10,10 @@
 
 #include <vector>
 #include <string>
+#include <string_view>
 #include <cstdint>
 #include <memory>
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -19,6 +21,7 @@
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb.hpp"
+#include "duckdb_shell.hpp"
 
 namespace duckdb_shell {
 using duckdb::make_uniq;
@@ -73,8 +76,24 @@ enum class RenderMode : uint32_t {
 	LATEX,     /* Latex tabular formatting */
 	TRASH,     /* Discard output */
 	JSONLINES, /* Output JSON Lines */
-	DUCKBOX    /* Unicode box drawing - using DuckDB's own renderer */
+	DUCKBOX,   /* Unicode box drawing - using DuckDB's own renderer */
+	PSQL
 };
+
+struct OutputModeSpec {
+	const char *name;
+	const char *spelling;
+	RenderMode mode;
+	uint8_t min_prefix;
+	const char *column_separator;
+	const char *row_separator;
+};
+
+enum class PsqlFormat : uint8_t { ALIGNED, UNALIGNED, CSV };
+
+enum class PsqlExpanded : uint8_t { OFF, ON, AUTO };
+
+enum class CopyInSource : uint8_t { PROCESS_STDIN, FILE, INLINE };
 
 enum class PrintOutput { STDOUT, STDERR };
 
@@ -247,6 +266,7 @@ public:
 	** true if translation is required.
 	*/
 	bool stdout_is_console = true;
+	bool stdout_is_terminal = true;
 	bool stderr_is_console = true;
 
 	//! Whether to render for an AI coding agent: forced on/off from the command line, or auto-detected (DEFAULT)
@@ -257,7 +277,7 @@ public:
 	string agent_name;
 	//! The environment variable that switched agent mode on (e.g. "CLAUDECODE"), empty when forced with -agent
 	string agent_marker;
-	//! Whether DUCKDB_AGENT_MODE forced agent mode on or off (no -agent / -no-agent was given)
+	//! Whether the AGENT_MODE environment variable forced agent mode on or off (no -agent / -no-agent was given)
 	bool agent_mode_from_environment = false;
 	//! Whether an output mode was given on the command line (-csv, -json, ...): detected agent mode then stays off
 	bool output_mode_flag = false;
@@ -268,6 +288,40 @@ public:
 	atomic<idx_t> seenInterrupt;
 	//! Name of our program
 	const char *program_name;
+	//! Subcommand context for help rendering. Drives the Usage line, the
+	//! help-section layout, and (for PSQL) the auto-ATTACH wiring after
+	//! option parsing.
+	ShellSubcommand subcommand = ShellSubcommand::SHELL;
+	ShellEngine engine {};
+	//! PSQL connection parameters. The `-h`/`-p`/`-d`/`-U` flags (plus
+	//! their long forms and the DBNAME/USERNAME positionals) populate
+	//! these; we synthesise an ATTACH against them after option parsing.
+	//! Defaults track psql's behaviour with serened-specific tweaks
+	//! (TCP not Unix socket; `postgres` final fallback for user).
+	string psql_host = "localhost";
+	string psql_port = "5432";
+	string psql_dbname;
+	string psql_user;
+	//! psql `-1`/`--single-transaction`: when a -c/-f is queued, wrap the
+	//! whole batch in BEGIN/COMMIT.
+	bool psql_single_transaction = false;
+	PsqlFormat psql_format = PsqlFormat::ALIGNED;
+	PsqlExpanded psql_expanded = PsqlExpanded::OFF;
+	int64_t psql_border = 1;
+	char psql_csv_separator = ',';
+	bool psql_footer = true;
+	bool null_value_set = false;
+	bool quiet = false;
+	bool quit_requested = false;
+	string last_query;
+	bool executing_from_input = false;
+	CopyInSource copy_in_source = CopyInSource::PROCESS_STDIN;
+	FILE *copy_in_file = nullptr;
+	FILE *copy_out_file = nullptr;
+	string copy_in_line;
+	idx_t copy_in_offset = 0;
+	bool copy_in_done = false;
+	duckdb::mutex copy_lock;
 
 	//! Whether or not syntax highlighting is enabled
 	bool highlighting_enabled = true;
@@ -353,7 +407,6 @@ public:
 	static idx_t RenderLength(const char *str, idx_t str_len);
 	static idx_t RenderLength(duckdb::string_t str);
 	static idx_t RenderLength(const string &str);
-	static bool IsCharacter(char c);
 	void SetBinaryMode();
 	void SetTextMode();
 	static idx_t StringLength(const char *z);
@@ -380,6 +433,7 @@ public:
 	unique_ptr<ShellRenderer> GetRenderer(RenderMode mode);
 	vector<string> TableColumnList(const char *zTab);
 	SuccessState ExecuteStatement(unique_ptr<duckdb::SQLStatement> statement);
+	bool TryForwardClusterDdl(const duckdb::SQLStatement &statement, const string &original_sql, SuccessState &result);
 	static bool UseDescribeRenderMode(const duckdb::SQLStatement &stmt, string &describe_table_name);
 	//! Route EXPLAIN ANALYZE output through the shell's direct-printing renderer when on an interactive console
 	void SetupPrettyExplain(duckdb::SQLStatement &statement);
@@ -420,6 +474,10 @@ public:
 	//! The terminal height in rows, or 0 when it cannot be determined
 	idx_t GetScreenHeight();
 	idx_t GetMaxRenderWidth() const;
+	string EnvironmentVariable(const char *name) const;
+	string InitFileName() const;
+	string HistoryFileName() const;
+	string FormatHelpText(const string &text) const;
 	string GetSystemPager();
 	unique_ptr<PagerState> SetupPager();
 	static void StartPagerDisplay();
@@ -427,6 +485,22 @@ public:
 	void ClearTempFile();
 	void NewTempFile(const char *zSuffix);
 	int DoMetaCommand(const string &zLine);
+	int DoBackslashCommand(std::string_view line, std::string_view query_buffer, bool &query_consumed);
+	bool SetPrintOption(const string &option, const char *value, bool silent, const char *context);
+	void PrintPrintOptions();
+	void PrintBackslashHelp();
+	const char *PsqlNullValue() const;
+	SuccessState RunQueryBuffer(const string &query, const string &target, bool expanded);
+	SuccessState CopyClientSide(const string &arguments);
+	idx_t ReadCopyData(char *buffer, idx_t size);
+	bool CopyInputIsFile();
+	void WriteCopyData(const char *data, idx_t size);
+	void OpenCopyInput(bool binary);
+	void CloseCopyInput();
+	bool ReadCopyLine();
+	unique_ptr<PagerState> OpenCopyOutput();
+	static bool TimerEnabled();
+	bool SetTimer(bool enable);
 	idx_t PrintHelp(const char *zPattern);
 
 	void ShellAddHistory(const char *line);
@@ -435,13 +509,15 @@ public:
 	int ShellSetHistoryMaxLength(idx_t max_length);
 	char *OneInputLine(FILE *in, char *zPrior, int isContinuation);
 
-	int RunOneSqlLine(InputMode mode, char *zSql);
+	int RunOneSqlLine(InputMode mode, const string &zSql);
 	string GetDefaultDuckDBRC();
 	bool ProcessDuckDBRC(const char *file);
 	bool ProcessFile(const string &file, InputMode input_mode = InputMode::FILE, bool default_duckdb_rc = false);
 	int ProcessInput(InputMode mode);
 	bool GetBailOnError(InputMode mode);
 	static bool SQLIsComplete(const char *zSql);
+	static bool SQLEndsInsideLiteral(const char *zSql);
+	static bool EndsWithBackslashCommand(const char *zSql);
 	static bool IsSpace(char c);
 	static bool IsDigit(char c);
 	static int64_t StringToInt(const string &arg);
@@ -471,7 +547,8 @@ public:
 	static string Win32MbcsToUtf8(const string &zText, bool useAnsi);
 	static string Win32Utf8ToMbcs(const string &zText, bool useAnsi);
 #endif
-	optional_ptr<const CommandLineOption> FindCommandLineOption(const string &option, string &error_msg) const;
+	optional_ptr<const CommandLineOption> FindCommandLineOption(const string &option, const string &raw_arg,
+	                                                            string &error_msg) const;
 	optional_ptr<const MetadataCommand> FindMetadataCommand(const string &option, string &error_msg) const;
 	static vector<string> GetMetadataCompletions(const char *zLine, idx_t nLine);
 
@@ -502,6 +579,8 @@ public:
 	void CloseOutputFile(FILE *file);
 	FILE *OpenOutputFile(const char *zFile, int bTextMode);
 	static void SetPrompt(char prompt[], const string &new_value);
+	static const vector<OutputModeSpec> &OutputModes();
+	static const OutputModeSpec *FindOutputMode(std::string_view name);
 	static string ModeToString(RenderMode mode);
 	MetadataResult FormatSQL(string &sql);
 	void HighlightSQL(string &sql);
@@ -520,5 +599,7 @@ struct PagerState {
 	optional_ptr<ShellState> state;
 	uint32_t win_console_cp_before_pager = 0;
 };
+
+void RegisterCopyFileSystem(duckdb::DatabaseInstance &db);
 
 } // namespace duckdb_shell
