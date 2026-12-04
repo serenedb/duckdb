@@ -102,6 +102,8 @@ private:
 	void AllocateEmptyBlock(idx_t size);
 	BufferHandle AllocateBlock(idx_t size);
 	BufferHandle Pin(uint32_t block_id);
+	template <class BLOCK_IDS, class CONTAINS>
+	void PinOnly(ChunkManagementState &state, const BLOCK_IDS &block_ids, CONTAINS &&contains);
 
 	bool HasBlocks() const {
 		return !blocks.empty();

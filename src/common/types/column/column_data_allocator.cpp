@@ -321,52 +321,27 @@ BufferManager &ColumnDataAllocator::GetBufferManager() {
 	return *alloc.buffer_manager;
 }
 
-void ColumnDataAllocator::InitializeChunkState(ChunkManagementState &state, ChunkMetaData &chunk) {
-	if (type != ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR && type != ColumnDataAllocatorType::HYBRID) {
-		// nothing to pin
-		return;
-	}
-	// release any handles that are no longer required
-	bool found_handle;
-	do {
-		found_handle = false;
-		for (auto it = state.handles.begin(); it != state.handles.end(); it++) {
-			if (chunk.block_ids.find(NumericCast<uint32_t>(it->first)) != chunk.block_ids.end()) {
-				// still required: do not release
-				continue;
-			}
-			state.handles.erase(it);
-			found_handle = true;
-			break;
-		}
-	} while (found_handle);
-
-	// grab any handles that are now required
-	for (auto &block_id : chunk.block_ids) {
-		if (state.handles.find(block_id) != state.handles.end()) {
-			// already pinned: don't need to do anything
-			continue;
-		}
-		state.handles[block_id] = Pin(block_id);
-	}
-}
-
-void ColumnDataAllocator::InitializeChunkState(ChunkManagementState &state, const vector<uint32_t> &sorted_block_ids) {
+template <class BLOCK_IDS, class CONTAINS>
+void ColumnDataAllocator::PinOnly(ChunkManagementState &state, const BLOCK_IDS &block_ids, CONTAINS &&contains) {
 	if (type != ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR && type != ColumnDataAllocatorType::HYBRID) {
 		return;
 	}
-	for (auto it = state.handles.begin(); it != state.handles.end();) {
-		if (std::binary_search(sorted_block_ids.begin(), sorted_block_ids.end(), NumericCast<uint32_t>(it->first))) {
-			++it;
-		} else {
-			state.handles.erase(it++);
-		}
-	}
-	for (const auto block_id : sorted_block_ids) {
+	absl::erase_if(state.handles, [&](const auto &entry) { return !contains(NumericCast<uint32_t>(entry.first)); });
+	for (const auto block_id : block_ids) {
 		if (state.handles.find(block_id) == state.handles.end()) {
 			state.handles[block_id] = Pin(block_id);
 		}
 	}
+}
+
+void ColumnDataAllocator::InitializeChunkState(ChunkManagementState &state, ChunkMetaData &chunk) {
+	PinOnly(state, chunk.block_ids, [&](uint32_t block_id) { return chunk.block_ids.count(block_id) != 0; });
+}
+
+void ColumnDataAllocator::InitializeChunkState(ChunkManagementState &state, const vector<uint32_t> &sorted_block_ids) {
+	PinOnly(state, sorted_block_ids, [&](uint32_t block_id) {
+		return std::binary_search(sorted_block_ids.begin(), sorted_block_ids.end(), block_id);
+	});
 }
 
 shared_ptr<BlockHandle> BlockMetaData::GetHandle() const {
