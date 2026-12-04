@@ -122,7 +122,7 @@ template <bool IS_UPPER>
 [[gnu::always_inline]] inline idx_t ConvertSameSize(const CaseTable<IS_UPPER> &table, const char *input, idx_t size,
                                                     char *output) {
 	auto lead = static_cast<uint8_t>(input[0]);
-	if (lead >= 0xC2 && lead < 0xE0 && size >= 2 && !IsCharacter(input[1])) {
+	if (lead >= 0xC2 && lead < 0xE0 && size >= 2 && Utf8Proc::IsContinuation(input[1])) {
 		auto codepoint = (lead & 0x1F) << 6 | (static_cast<uint8_t>(input[1]) & 0x3F);
 		auto bytes = table.two_byte[codepoint - 0x80];
 		if (!bytes) {
@@ -131,7 +131,8 @@ template <bool IS_UPPER>
 		memcpy(output, &bytes, sizeof(bytes));
 		return sizeof(bytes);
 	}
-	if (lead >= 0xE0 && lead < 0xF0 && size >= 3 && !IsCharacter(input[1]) && !IsCharacter(input[2])) {
+	if (lead >= 0xE0 && lead < 0xF0 && size >= 3 && Utf8Proc::IsContinuation(input[1]) &&
+	    Utf8Proc::IsContinuation(input[2])) {
 		auto codepoint = (lead & 0x0F) << 12 | (static_cast<uint8_t>(input[1]) & 0x3F) << 6 |
 		                 (static_cast<uint8_t>(input[2]) & 0x3F);
 		if (codepoint >= 0x800 && !table.Changing(codepoint)) {
@@ -171,7 +172,7 @@ static idx_t GetResultLength(const char *input_data, idx_t input_length) {
 	for (idx_t i = 0; i < input_length;) {
 		if (!(input_data[i] & 0x80)) {
 			// ASCII.
-			auto ascii = FirstNonAscii(input_data + i, input_length - i);
+			auto ascii = Utf8Proc::AsciiPrefix(input_data + i, input_length - i);
 			output_length += ascii;
 			i += ascii;
 			continue;
@@ -229,7 +230,7 @@ idx_t LowerCase(const char *input_data, idx_t input_length, char *result_data, i
 
 template <bool IS_UPPER>
 static string_t UnicodeCaseConvert(StringHeap &heap, const char *input_data, idx_t input_length) {
-	if (FirstNonAscii(input_data, input_length) == input_length) {
+	if (Utf8Proc::AsciiPrefix(input_data, input_length) == input_length) {
 		// ASCII: code points and bytes coincide
 		return ASCIICaseConvert<IS_UPPER>(heap, input_data, input_length);
 	}

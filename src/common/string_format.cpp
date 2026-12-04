@@ -2,6 +2,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "fmt/format.h"
+#include "utf8proc_wrapper.hpp"
 
 #include <absl/container/inlined_vector.h>
 #include <absl/strings/str_cat.h>
@@ -284,7 +285,7 @@ void AppendPrintfString(string &out, std::string_view value, const PrintfSpecs &
 	}
 	idx_t code_points = 0;
 	for (auto c : value) {
-		if ((static_cast<uint8_t>(c) & 0xC0) != 0x80) {
+		if (!Utf8Proc::IsContinuation(c)) {
 			code_points++;
 		}
 	}

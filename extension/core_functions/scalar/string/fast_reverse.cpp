@@ -47,7 +47,7 @@ static void ReverseSimple(const char *input, idx_t begin, idx_t end, idx_t size,
 	if (begin == end) {
 		return;
 	}
-	if (FirstNonAscii(input + begin, end - begin) == end - begin && !memchr(input + begin, '\r', end - begin)) {
+	if (Utf8Proc::AsciiPrefix(input + begin, end - begin) == end - begin && !memchr(input + begin, '\r', end - begin)) {
 		ReverseBytes(input, begin, end, size, output);
 		return;
 	}
@@ -75,7 +75,7 @@ static void ReverseClusters(const char *input, idx_t begin, idx_t end, idx_t siz
 }
 
 void FastReverse::Reverse(const char *input, idx_t size, char *output) {
-	if (FirstNonAscii(input, size) == size) {
+	if (Utf8Proc::AsciiPrefix(input, size) == size) {
 		ReverseBytes(input, 0, size, size, output);
 		return;
 	}

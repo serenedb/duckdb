@@ -37,8 +37,8 @@ bool AsciiTranslate::TryExecute(DataChunk &args, Vector &result) {
 	}
 	auto needle = ConstantVector::GetData<string_t>(needle_vector)[0];
 	auto thread = ConstantVector::GetData<string_t>(thread_vector)[0];
-	if (FirstNonAscii(needle.GetData(), needle.GetSize()) != needle.GetSize() ||
-	    FirstNonAscii(thread.GetData(), thread.GetSize()) != thread.GetSize()) {
+	if (Utf8Proc::AsciiPrefix(needle.GetData(), needle.GetSize()) != needle.GetSize() ||
+	    Utf8Proc::AsciiPrefix(thread.GetData(), thread.GetSize()) != thread.GetSize()) {
 		return false;
 	}
 	int16_t table[128];

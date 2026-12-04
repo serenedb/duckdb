@@ -11,7 +11,7 @@ struct NFCNormalizeOperator {
 	static RESULT_TYPE Operation(INPUT_TYPE input, StringHeap &heap) {
 		auto input_data = input.GetData();
 		auto input_length = input.GetSize();
-		if (IsAscii(input_data, input_length)) {
+		if (Utf8Proc::IsAscii(input_data, input_length)) {
 			return input;
 		}
 		auto normalized_str = Utf8Proc::Normalize(input_data, input_length);
