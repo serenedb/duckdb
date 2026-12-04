@@ -47,16 +47,6 @@ bool CSVFileHandle::CanSeek() const {
 	return can_seek;
 }
 
-void CSVFileHandle::Seek(const idx_t position) const {
-	if (!can_seek) {
-		if (is_pipe) {
-			throw InternalException("Trying to seek a piped CSV File.");
-		}
-		throw InternalException("Trying to seek a compressed CSV File.");
-	}
-	file_handle->Seek(position);
-}
-
 bool CSVFileHandle::OnDiskFile() const {
 	return on_disk_file;
 }

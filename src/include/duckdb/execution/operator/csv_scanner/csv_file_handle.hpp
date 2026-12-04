@@ -29,7 +29,6 @@ public:
 	mutex main_mutex;
 
 	bool CanSeek() const;
-	void Seek(idx_t position) const;
 	bool OnDiskFile() const;
 	bool IsPipe() const;
 

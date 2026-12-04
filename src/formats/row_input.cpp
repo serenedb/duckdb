@@ -68,22 +68,14 @@ idx_t MemoryRowSource::Read(char *out, idx_t count, idx_t offset) const {
 	return available;
 }
 
-shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, const string &path) {
-	const bool compressed = handle.GetFileCompressionType().IsCompressed();
-	idx_t capacity = handle.GetFileSize();
-	if (!compressed) {
-		auto mapped = MappedRowSource::Open(context, handle, path, capacity);
-		if (mapped) {
-			return mapped;
-		}
-	}
-	auto &allocator = Allocator::DefaultAllocator();
-	if (compressed) {
-		capacity = MaxValue<idx_t>(NextPowerOfTwo(capacity), ROW_STREAM_READ_BYTES);
-	}
-	auto owned = allocator.Allocate(capacity + RowWindow::PADDING);
+idx_t ReadFileToEnd(ClientContext &context, FileHandle &handle, const string &path, Allocator &allocator,
+                    AllocatedData &data, idx_t padding, idx_t max_size) {
+	const idx_t file_size = handle.GetFileSize();
+	const bool until_end = handle.GetFileCompressionType().IsCompressed() || handle.IsPipe() || file_size == 0;
+	idx_t capacity = until_end ? MaxValue<idx_t>(NextPowerOfTwo(file_size), ROW_STREAM_READ_BYTES) : file_size;
+	GrowAllocatedData(allocator, data, 0, capacity, padding);
 	idx_t size = 0;
-	while (size < capacity || compressed) {
+	while ((size < capacity || until_end) && size <= max_size) {
 		if (size == capacity) {
 			capacity *= 2;
 			GrowAllocatedData(allocator, data, size, capacity, padding);
@@ -97,7 +89,19 @@ shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, 
 		}
 		size += read;
 	}
-	memset(owned.get() + size, 0, RowWindow::PADDING);
+	memset(data.get() + size, 0, padding);
+	return size;
+}
+
+shared_ptr<RowSource> ReadWholeFile(ClientContext &context, FileHandle &handle, const string &path) {
+	if (!handle.GetFileCompressionType().IsCompressed()) {
+		auto mapped = MappedRowSource::Open(context, handle, path, handle.GetFileSize());
+		if (mapped) {
+			return mapped;
+		}
+	}
+	AllocatedData owned;
+	const idx_t size = ReadFileToEnd(context, handle, path, Allocator::DefaultAllocator(), owned, RowWindow::PADDING);
 	const auto data = const_char_ptr_cast(owned.get());
 	return make_shared_ptr<MemoryRowSource>(make_shared_ptr<OwnedRowBuffer>(std::move(owned)), data, size);
 }
