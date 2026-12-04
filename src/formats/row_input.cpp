@@ -404,19 +404,7 @@ idx_t FileRowSource::View(idx_t offset, idx_t want, vector<RowView> &views) cons
 
 idx_t FileRowSource::Read(char *data, idx_t count, idx_t offset) const {
 	if (Viewable()) {
-		idx_t done = 0;
-		vector<RowView> views;
-		while (done < count) {
-			views.clear();
-			if (View(offset + done, count - done, views) == 0) {
-				break;
-			}
-			for (const auto &view : views) {
-				memcpy(data + done, view.data, view.size);
-				done += view.size;
-			}
-		}
-		return done;
+		return ReadViews(data, count, offset);
 	}
 	if (manager.HasKnownBufferRanges()) {
 		const idx_t available = offset < size ? MinValue(count, size - offset) : 0;
