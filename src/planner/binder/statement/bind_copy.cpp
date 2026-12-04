@@ -603,60 +603,29 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 
 	auto written_type = DBConfig::GetConfig(context).copy_to_written_type;
 	if (function.writes_typed_columns && written_type) {
-		auto bindings = select_node.plan->GetColumnBindings();
-		vector<unique_ptr<Expression>> select_list;
-		select_list.reserve(bindings.size());
+		auto select_list = CopySelectColumns(select_node);
 		bool changed = false;
-		for (idx_t i = 0; i < bindings.size(); i++) {
+		for (idx_t i = 0; i < select_list.size(); i++) {
 			auto &type = select_node.types[i];
-			unique_ptr<Expression> expr = make_uniq<BoundColumnRefExpression>(select_node.names[i], type, bindings[i]);
 			auto target = written_type(type);
 			if (target != type) {
-				expr = BoundCastExpression::AddCastToType(context, std::move(expr), target, false);
-				expr->SetAlias(select_node.names[i]);
+				select_list[i] = BoundCastExpression::AddCastToType(context, std::move(select_list[i]), target, false);
+				select_list[i]->SetAlias(select_node.names[i]);
 				changed = true;
 			}
-			select_list.push_back(std::move(expr));
 		}
 		if (changed) {
-			auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(select_list));
-			projection->children.push_back(std::move(select_node.plan));
-			projection->ResolveOperatorTypes();
-			select_node.types = projection->types;
-			select_node.plan = std::move(projection);
+			auto names = std::move(select_node.names);
+			ProjectCopySelect(*this, select_node, std::move(select_list));
+			select_node.names = std::move(names);
 		}
 	}
 
-	// Allow the copy function to intercept the select list and types and push a new projection on top of the plan
 	if (function.copy_to_select) {
-		auto bindings = select_node.plan->GetColumnBindings();
-
-		CopyToSelectInput input = {context, stmt.info->options, {}, copy_to_type};
-		input.select_list.reserve(bindings.size());
-
-		// Create column references for the select list
-		for (idx_t i = 0; i < bindings.size(); i++) {
-			auto &binding = bindings[i];
-			auto &name = select_node.names[i];
-			auto &type = select_node.types[i];
-			input.select_list.push_back(make_uniq<BoundColumnRefExpression>(name, type, binding));
-		}
-
+		CopyToSelectInput input = {context, stmt.info->options, CopySelectColumns(select_node), copy_to_type};
 		auto new_select_list = function.copy_to_select(input);
 		if (!new_select_list.empty()) {
-			// We have a new select list, create a projection on top of the current plan
-			auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(new_select_list));
-			projection->children.push_back(std::move(select_node.plan));
-			projection->ResolveOperatorTypes();
-
-			// Update the names and types of the select node
-			select_node.names.clear();
-			select_node.types.clear();
-			for (auto &expr : projection->expressions) {
-				select_node.names.push_back(expr->GetName());
-				select_node.types.push_back(expr->GetReturnType());
-			}
-			select_node.plan = std::move(projection);
+			ProjectCopySelect(*this, select_node, std::move(new_select_list));
 		}
 	}
 
