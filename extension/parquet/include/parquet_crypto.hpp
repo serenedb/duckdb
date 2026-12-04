@@ -13,7 +13,6 @@
 #include <unordered_map>
 
 #include "parquet_types.h"
-#include "parquet_types.h"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/encryption_functions.hpp"

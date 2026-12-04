@@ -14,7 +14,6 @@
 #include "duckdb/storage/object_cache.hpp"
 #include "parquet_geometry.hpp"
 #include "parquet_types.h"
-#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/optional_idx.hpp"

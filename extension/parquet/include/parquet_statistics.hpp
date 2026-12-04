@@ -14,7 +14,6 @@
 #include "duckdb.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "parquet_types.h"
-#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/typedefs.hpp"

@@ -24,7 +24,6 @@ set(PARQUET_EXTENSION_FILES
     parquet_metadata.cpp
     parquet_prefetch_cost_model.cpp
     parquet_reader.cpp
-    parquet_field_id.cpp
     parquet_statistics.cpp
     parquet_timestamp.cpp
     parquet_writer.cpp

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -1063,19 +1064,9 @@ ParquetColumnSchema ParquetReader::ParseSchemaRecursive(idx_t depth, idx_t max_d
 			child_schemas.push_back(std::move(child_schema));
 			c_idx++;
 		}
-		// rename child type entries if there are case-insensitive duplicates by appending _1, _2 etc.
-		// behavior consistent with CSV reader fwiw
-		case_insensitive_map_t<idx_t> name_collision_count;
-		for (auto &child_schema : child_schemas) {
-			auto &col_name = child_schema.name;
-			// avoid duplicate header names
-			while (name_collision_count.find(col_name) != name_collision_count.end()) {
-				name_collision_count[col_name] += 1;
-				col_name = col_name + "_" + to_string(name_collision_count[col_name]);
-			}
-			child_schema.name = col_name;
-			name_collision_count[col_name] = 0;
-		}
+		QueryResult::DeduplicateNames(
+		    child_schemas.size(), [&](idx_t i) -> const string & { return child_schemas[i].name; },
+		    [&](idx_t i, string &&name) { child_schemas[i].name = std::move(name); }, [](idx_t) { return true; }, "_");
 
 		bool is_repeated = repetition_type == FieldRepetitionType::REPEATED;
 		const bool is_list = s_ele.__isset.converted_type && s_ele.converted_type == ConvertedType::LIST;

@@ -10,6 +10,7 @@
 
 #include "column_writer.hpp"
 #include "parquet_geometry.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -148,10 +149,6 @@ public:
 		has_stats = true;
 	}
 
-	static inline bool IsCharacter(char c) {
-		return (c & 0xc0) != 0x80;
-	}
-
 	string TruncateMin(string_t str, idx_t max_size) {
 		// truncate a string for the min value
 		// since 'AAA' < 'AAAA', we can just truncate the string
@@ -164,7 +161,7 @@ public:
 		// for varchar we need to truncate to a valid UTF8 string - so we need to truncate to the last valid UTF8 byte
 		auto str_data = str.GetData();
 		for (; max_size > 0; max_size--) {
-			if (IsCharacter(str_data[max_size])) {
+			if (!Utf8Proc::IsContinuation(str_data[max_size])) {
 				break;
 			}
 		}

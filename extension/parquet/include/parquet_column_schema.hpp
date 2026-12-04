@@ -12,7 +12,6 @@
 
 #include "duckdb.hpp"
 #include "parquet_types.h"
-#include "parquet_types.h"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"

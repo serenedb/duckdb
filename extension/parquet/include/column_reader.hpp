@@ -16,7 +16,6 @@
 #include "parquet_bss_decoder.hpp"
 #include "parquet_statistics.hpp"
 #include "parquet_types.h"
-#include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "thrift_tools.hpp"
 #include "decoder/byte_stream_split_decoder.hpp"
