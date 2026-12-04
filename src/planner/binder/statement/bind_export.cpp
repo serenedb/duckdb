@@ -155,6 +155,7 @@ unique_ptr<LogicalOperator> Binder::UnionOperators(vector<unique_ptr<LogicalOper
 }
 
 BoundStatement Binder::Bind(ExportStatement &stmt) {
+	Check<StatementRule::Export>(CheckAs()).Require();
 	// COPY TO a file
 	BoundStatement result;
 	result.types = {LogicalType::BOOLEAN};
@@ -168,9 +169,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	}
 
 	// lookup the format in the catalog
-	auto &copy_function = Catalog::GetEntry<CopyFunctionCatalogEntry>(
-	    context,
-	    QualifiedName(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), Identifier(stmt.info->format)));
+	auto &copy_function = Catalog::GetBuiltinEntry<CopyFunctionCatalogEntry>(context, Identifier(stmt.info->format));
 	if (!copy_function.function.copy_to_bind && !copy_function.function.plan) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);
 	}
@@ -204,7 +203,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 			}
 			auto &fk = constraint->Cast<ForeignKeyConstraint>();
 			if (fk.info.type == ForeignKeyType::FK_TYPE_SELF_REFERENCE_TABLE) {
-				throw BinderException("Failed to export database: table \"%s\" has a self-referencing foreign key "
+				throw BinderException("Failed to export database: table %s has a self-referencing foreign key "
 				                      "constraint which is currently not supported for exporting",
 				                      table.name);
 			}

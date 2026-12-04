@@ -1,4 +1,5 @@
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
@@ -26,6 +27,7 @@ void Binder::BindExternalResourceParams(case_insensitive_map_t<unique_ptr<Parsed
 }
 
 BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
+	Check<StatementRule::ExternalResource>(CheckAs()).Require();
 	if (stmt.operation == ExternalResourceOperation::SHOW) {
 		// SHOW [ALL] EXTERNAL RESOURCES desugars to `SELECT * FROM duckdb_external_resources(all := <all>)`.
 		vector<unique_ptr<ParsedExpression>> children;
@@ -35,7 +37,8 @@ BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
 			children.push_back(std::move(all_expr));
 		}
 		auto table_function = make_uniq<TableFunctionRef>();
-		table_function->function = make_uniq<FunctionExpression>("duckdb_external_resources", std::move(children));
+		table_function->function = make_uniq<FunctionExpression>(
+		    Identifier(DBConfig::GetConfig(context).SystemObjectName("external_resources")), std::move(children));
 
 		auto select_node = make_uniq<SelectNode>();
 		select_node->select_list.push_back(make_uniq<StarExpression>());

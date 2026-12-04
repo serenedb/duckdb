@@ -91,6 +91,11 @@ SinkResultType PhysicalInsert::Sink(ExecutionContext &context, DataChunk &insert
 	auto &storage = table.GetStorage();
 	insert_chunk.Flatten();
 
+	auto &progress_callback = ClientConfig::GetConfig(context.client).sink_progress_callback;
+	if (progress_callback) {
+		progress_callback(insert_chunk.size(), insert_chunk.GetAllocationSize());
+	}
+
 	if (!parallel) {
 		gstate.insert_count += insert_chunk.size();
 		if (return_chunk) {

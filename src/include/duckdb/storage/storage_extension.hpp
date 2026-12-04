@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include "duckdb/common/enums/on_entry_not_found.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
 namespace duckdb {
@@ -37,6 +38,9 @@ public:
 
 	//! Additional info passed to the various storage functions
 	shared_ptr<StorageExtensionInfo> storage_info;
+	vector<string> user_options;
+	vector<string> password_options;
+	case_insensitive_map_t<Value> user_forced_options;
 
 	virtual ~StorageExtension() {
 	}
@@ -45,10 +49,6 @@ public:
 	}
 
 	virtual void OnCheckpointEnd(AttachedDatabase &db, CheckpointOptions checkpoint_options) {
-	}
-
-	virtual optional_idx NeededWALGeneration(AttachedDatabase &db) {
-		return optional_idx();
 	}
 
 	static optional_ptr<StorageExtension> Find(const DBConfig &config, const string &extension_name);

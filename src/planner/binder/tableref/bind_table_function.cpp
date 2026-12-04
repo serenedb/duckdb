@@ -15,9 +15,12 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/function/macro_function.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -64,20 +67,20 @@ static TableFunctionBindType GetTableFunctionBindType(TableFunctionCatalogEntry 
 		} else if (function.function || function.bind_replace || function.bind_operator) {
 			has_standard_table_function = true;
 		} else {
-			throw InternalException("Function \"%s\" has neither in_out_function nor function defined",
+			throw InternalException("Function %s has neither in_out_function nor function defined",
 			                        table_function.name);
 		}
 	}
 	if (has_table_parameter) {
 		if (table_function.functions.Size() != 1) {
 			throw InternalException(
-			    "Function \"%s\" has a TABLE parameter, and multiple function overloads - this is not supported",
+			    "Function %s has a TABLE parameter, and multiple function overloads - this is not supported",
 			    table_function.name);
 		}
 		return TableFunctionBindType::TABLE_PARAMETER_FUNCTION;
 	}
 	if (has_in_out_function && has_standard_table_function) {
-		throw InternalException("Function \"%s\" is both an in_out_function and a table function", table_function.name);
+		throw InternalException("Function %s is both an in_out_function and a table function", table_function.name);
 	}
 	return has_in_out_function ? TableFunctionBindType::TABLE_IN_OUT_FUNCTION
 	                           : TableFunctionBindType::STANDARD_TABLE_FUNCTION;
@@ -257,6 +260,8 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	// the function binder has placed them already, but not for a table in-out call or a direct bind
 	table_function.GetSignature().FillNamedDefaults(context, named_parameters);
 	table_function.SetCallArguments(parameters, named_parameters);
+	const ClientContext::AccessScope access_scope {.role = &ActsAs(), .properties = &GetStatementProperties()};
+	ClientContext::AccessScopeGuard access_guard(context, access_scope);
 	if (table_function.bind || table_function.bind_replace || table_function.bind_operator) {
 		TableFunctionBindInput bind_input(parameters, named_parameters, input_table_types, input_table_names,
 		                                  table_function.function_info.get(), this, table_function, ref, input_plan);
@@ -269,14 +274,13 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 				}
 				new_plan->ResolveOperatorTypes();
 				if (new_plan->types.size() != return_names.size()) {
-					throw InternalException("Failed to bind \"%s\": return_types/names must have same size",
+					throw InternalException("Failed to bind %s: return_types/names must have same size",
 					                        table_function.GetName());
 				}
 				for (auto &binding : new_plan->GetColumnBindings()) {
 					if (binding.table_index != bind_index) {
-						throw InternalException(
-						    "Failed to bind \"%s\": root bind index must be the passed in bind index",
-						    table_function.GetName());
+						throw InternalException("Failed to bind %s: root bind index must be the passed in bind index",
+						                        table_function.GetName());
 					}
 				}
 				auto setof_column_name = ApplyPostgresSetofAliasCompatibility(table_function, ref, return_names);
@@ -302,7 +306,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 			}
 		}
 		if (!table_function.bind) {
-			throw BinderException("Failed to bind \"%s\": nullptr returned from bind_replace without bind function",
+			throw BinderException("Failed to bind %s: nullptr returned from bind_replace without bind function",
 			                      table_function.GetName());
 		}
 		bind_data = table_function.bind(context, bind_input, return_types, return_names);
@@ -328,18 +332,17 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 			}
 		}
 	} else {
-		throw InvalidInputException("Cannot call function \"%s\" directly - it has no bind function",
+		throw InvalidInputException("Cannot call function %s directly - it has no bind function",
 		                            table_function.GetName());
 	}
 	if (bind_data && !bind_data->SupportStatementCache()) {
 		SetAlwaysRequireRebind();
 	}
 	if (return_types.size() != return_names.size()) {
-		throw InternalException("Failed to bind \"%s\": return_types/names must have same size",
-		                        table_function.GetName());
+		throw InternalException("Failed to bind %s: return_types/names must have same size", table_function.GetName());
 	}
 	if (return_types.empty()) {
-		throw InternalException("Failed to bind \"%s\": Table function must return at least one column",
+		throw InternalException("Failed to bind %s: Table function must return at least one column",
 		                        table_function.GetName());
 	}
 	auto setof_column_name = ApplyPostgresSetofAliasCompatibility(table_function, ref, return_names);
@@ -364,6 +367,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	auto get = make_uniq<LogicalGet>(bind_index, table_function, std::move(bind_data), return_types, return_names,
 	                                 virtual_columns);
 	get->bind_info = ref.bind_info;
+	get->bound_role = BoundRole();
 	get->parameters = parameters;
 	get->named_parameters = named_parameters;
 	get->source_ordinality = ref.with_ordinality;
@@ -378,12 +382,17 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 		}
 	}
 
-	if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY && correlated_columns.empty()) {
-		bind_context.AddTableFunction(bind_index, Identifier(function_name), return_names, return_types,
-		                              get->GetMutableColumnIds(), get->GetTable().get(), std::move(virtual_columns),
-		                              std::move(row_id_columns));
-		AddPostgresSetofColumnAlias(bind_context, bind_index, setof_column_name);
+	// now add the table function to the bind context so its columns can be bound
+	auto table = get->GetTable();
+	bind_context.AddTableFunction(bind_index, Identifier(function_name), return_names, return_types,
+	                              get->GetMutableColumnIds(), table.get(), std::move(virtual_columns),
+	                              std::move(row_id_columns));
+	if (table) {
+		GetStatementProperties().RegisterDBRead(table->ParentCatalog(), context);
+	}
+	AddPostgresSetofColumnAlias(bind_context, bind_index, setof_column_name);
 
+	if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY && correlated_columns.empty()) {
 		auto window_index = GenerateTableIndex();
 		auto window = make_uniq<duckdb::LogicalWindow>(window_index);
 		auto row_number = GetBuiltinWindowFunction(context, RowNumberFun::Name, {})->Bind(context);
@@ -410,12 +419,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 		result.plan = std::move(window);
 		return result;
 	}
-	// now add the table function to the bind context so its columns can be bound
 	BoundStatement result;
-	bind_context.AddTableFunction(bind_index, Identifier(function_name), return_names, return_types,
-	                              get->GetMutableColumnIds(), get->GetTable().get(), std::move(virtual_columns),
-	                              std::move(row_id_columns));
-	AddPostgresSetofColumnAlias(bind_context, bind_index, setof_column_name);
 	result.names = std::move(return_names);
 	result.types = std::move(return_types);
 	result.plan = std::move(get);
@@ -465,13 +469,23 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	D_ASSERT(ref.function->GetExpressionType() == ExpressionType::FUNCTION);
 	auto &fexpr = ref.function->Cast<FunctionExpression>();
 
-	// fetch the function from the catalog. Resolve the qualification first: a leading component is the catalog when
-	// it names an attached database, and otherwise the outermost schema of a (possibly nested) schema path.
 	EntryLookupInfo table_function_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(fexpr.FunctionName()),
 	                                      error_context);
 	auto bound_name = BindTableName(fexpr.GetQualifiedName());
-	auto func_catalog_ptr =
-	    GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
+	optional_ptr<CatalogEntry> func_catalog_ptr;
+	if (fexpr.IsBuiltin()) {
+		func_catalog_ptr = GetBuiltinEntry(table_function_lookup, OnEntryNotFound::THROW_EXCEPTION);
+	} else {
+		auto found = entry_retriever.Find(
+		    AclMode::NoRights, EntryLookupInfo(table_function_lookup, bound_name, fexpr.PositionalArgumentCount()),
+		    OnEntryNotFound::RETURN_NULL);
+		func_catalog_ptr = found.entry;
+		if (found.shadowed &&
+		    ExpressionBinder(*this, context)
+		        .PrefersShadowedRoutine(fexpr, table_function_lookup, *found.entry, *found.shadowed, 0)) {
+			func_catalog_ptr = found.shadowed;
+		}
+	}
 
 	// DuckDB's typed catalog lookup can return a MACRO_ENTRY even when asked
 	// for TABLE_FUNCTION_ENTRY (internal fallback). If we found a MACRO_ENTRY
@@ -488,10 +502,11 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	if (need_scalar_wrap) {
 		if (!func_catalog_ptr) {
 			EntryLookupInfo scalar_function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, bound_name, error_context);
-			func_catalog_ptr = GetCatalogEntry(scalar_function_lookup, OnEntryNotFound::RETURN_NULL);
+			func_catalog_ptr = GetCatalogEntry(AclMode::NoRights, scalar_function_lookup, OnEntryNotFound::RETURN_NULL);
 			if (!func_catalog_ptr) {
 				EntryLookupInfo scalar_macro_lookup(CatalogType::MACRO_ENTRY, bound_name, error_context);
-				func_catalog_ptr = GetCatalogEntry(scalar_macro_lookup, OnEntryNotFound::RETURN_NULL);
+				func_catalog_ptr =
+				    GetCatalogEntry(AclMode::NoRights, scalar_macro_lookup, OnEntryNotFound::RETURN_NULL);
 			}
 		}
 		if (func_catalog_ptr && func_catalog_ptr->type != CatalogType::MACRO_ENTRY) {
@@ -519,19 +534,16 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			return Bind(subquery_ref);
 		}
 		if (!func_catalog_ptr) {
-			func_catalog_ptr =
-			    GetCatalogEntry(EntryLookupInfo(table_function_lookup, bound_name), OnEntryNotFound::THROW_EXCEPTION);
+			func_catalog_ptr = GetCatalogEntry(AclMode::NoRights, EntryLookupInfo(table_function_lookup, bound_name),
+			                                   OnEntryNotFound::THROW_EXCEPTION);
 		}
 	}
 	auto &func_catalog = *func_catalog_ptr;
 	if (func_catalog.type == CatalogType::MACRO_ENTRY || func_catalog.type == CatalogType::TABLE_MACRO_ENTRY) {
 		auto &macro_func = func_catalog.Cast<MacroCatalogEntry>();
-		if (macro_func.is_procedure && !allow_procedure_call) {
-			throw BinderException("%s() is a procedure\nHINT: To call a procedure, use CALL.",
-			                      fexpr.FunctionName().GetIdentifierName());
-		}
 		optional_ptr<MacroFunction> definition;
-		auto query_node = BindTableMacro(fexpr, macro_func, 0, definition);
+		BodyScope scope;
+		auto query_node = BindTableMacro(fexpr, macro_func, 0, definition, scope);
 		D_ASSERT(query_node);
 		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
 			query_node = WithOrdinality(std::move(query_node));
@@ -540,6 +552,15 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		auto binder_child = Binder::CreateBinder(context, this);
 		binder_child->SetCanContainNulls(true);
 		binder_child->alias = ref.alias.empty() ? "unnamed_query" : ref.alias;
+		binder_child->allow_procedure_call = scope.lifted && allow_procedure_call;
+		binder_child->cte_barrier = scope.role || scope.search_path;
+		if (scope.role) {
+			binder_child->BindAsFunctionBody(*scope.role);
+			binder_child->acting.security_definer |= definition->security_definer;
+		}
+		if (scope.search_path) {
+			binder_child->UseFunctionSearchPath(definition->config, macro_func.ParentCatalog(), entry_retriever);
+		}
 		BoundStatement query;
 		try {
 			query = binder_child->BindNode(*query_node);
@@ -547,6 +568,9 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			ErrorData error(ex);
 			error.AddQueryLocation(ref);
 			error.Throw();
+		}
+		if (scope.role && definition->security_definer) {
+			query.plan = make_uniq<LogicalSecureView>(macro_func.name.GetIdentifierName(), std::move(query.plan));
 		}
 		auto targets = ReturnTypesOf(query, definition->return_types);
 		query.plan = CastLogicalOperatorToTypes(query.types, targets, std::move(query.plan));
@@ -594,6 +618,7 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		error.AddQueryLocation(ref);
 		error.Throw();
 	}
+	Execute(function);
 	// copied out of the set: BindTableFunctionInternal fills in the bound return types
 	BoundTableFunction table_function(function.functions.GetFunctionByOffset(best_function_idx.GetIndex()));
 

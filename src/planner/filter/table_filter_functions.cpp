@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
 
 namespace duckdb {
 
@@ -22,15 +23,10 @@ unique_ptr<FunctionData> TableFilterFunctions::Bind(BindScalarFunctionInput &inp
 }
 
 bool TableFilterFunctions::IsTableFilterFunction(const Identifier &name) {
-	static const char *const TABLE_FILTER_FUNCTIONS[] = {BloomFilterScalarFun::NAME, DynamicFilterScalarFun::NAME,
-	                                                     OptionalFilterScalarFun::NAME, PrefixRangeScalarFun::NAME,
-	                                                     SelectivityOptionalFilterScalarFun::NAME};
-	for (auto function_name : TABLE_FILTER_FUNCTIONS) {
-		if (name == function_name) {
-			return true;
-		}
-	}
-	return false;
+	static const case_insensitive_set_view_t table_filter_functions {
+	    BloomFilterScalarFun::NAME, DynamicFilterScalarFun::NAME, OptionalFilterScalarFun::NAME,
+	    PrefixRangeScalarFun::NAME, SelectivityOptionalFilterScalarFun::NAME};
+	return table_filter_functions.contains(name.GetIdentifierName());
 }
 // LCOV_EXCL_STOP
 
@@ -134,7 +130,7 @@ unique_ptr<FunctionData> TableFilterFunctionDeserialize(Deserializer &deserializ
 	if (function.GetName() == DynamicFilterScalarFun::NAME) {
 		return make_uniq<DynamicFilterFunctionData>(nullptr);
 	}
-	throw InternalException("Unsupported table filter function \"%s\" during deserialization", function.GetName());
+	throw InternalException("Unsupported table filter function %s during deserialization", function.GetName());
 }
 
 } // namespace duckdb

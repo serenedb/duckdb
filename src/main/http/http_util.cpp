@@ -507,8 +507,8 @@ void HTTPParams::Initialize(optional_ptr<FileOpener> opener) {
 			http_proxy = host;
 			http_proxy_port = port;
 		}
-		http_proxy_username = Settings::Get<HTTPProxyUsernameSetting>(*db);
-		http_proxy_password = Settings::Get<HTTPProxyPasswordSetting>(*db);
+		FileOpener::TryGetCurrentSetting(opener, HTTPProxyUsernameSetting::Name, http_proxy_username, nullptr);
+		FileOpener::TryGetCurrentSetting(opener, HTTPProxyPasswordSetting::Name, http_proxy_password, nullptr);
 	}
 
 	auto client_context = FileOpener::TryGetClientContext(opener);

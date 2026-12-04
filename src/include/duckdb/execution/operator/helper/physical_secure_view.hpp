@@ -20,12 +20,13 @@ public:
 
 public:
 	PhysicalSecureView(PhysicalPlan &physical_plan, PhysicalOperator &child, string view_name,
-	                   vector<string> pushed_filters, idx_t estimated_cardinality);
+	                   vector<string> pushed_filters, idx_t estimated_cardinality, bool hides_estimate);
 
 	//! The name of the view - used for printing the plan
 	string view_name;
 	//! The filters that were pushed into the view - reported here because the operators inside are never shown
 	vector<string> pushed_filters;
+	bool hides_estimate;
 
 public:
 	OperatorResultType Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,

@@ -124,16 +124,24 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, AttachedDatabaseType ty
       close_lock(make_shared_ptr<mutex>()) {
 	// This database does not have storage, or uses temporary_objects for in-memory storage.
 	D_ASSERT(type == AttachedDatabaseType::TEMP_DATABASE || type == AttachedDatabaseType::SYSTEM_DATABASE);
+	internal = true;
+	if (auto &create_internal_catalog = DBConfig::GetConfig(db).create_internal_catalog) {
+		if (type == AttachedDatabaseType::SYSTEM_DATABASE) {
+			visibility = AttachVisibility::HIDDEN;
+		}
+		auto internal_catalog = create_internal_catalog(*this);
+		catalog = std::move(internal_catalog.catalog);
+		transaction_manager = std::move(internal_catalog.transaction_manager);
+		return;
+	}
 	if (type == AttachedDatabaseType::TEMP_DATABASE) {
 		unordered_map<string, Value> options;
 		AttachOptions attach_options(options, AccessMode::READ_WRITE);
-		options["storage_version"] = "latest";
 		storage = make_uniq<SingleFileStorageManager>(*this, string(IN_MEMORY_PATH), attach_options);
 	}
 
 	catalog = make_uniq<DuckCatalog>(*this);
 	transaction_manager = make_uniq<DuckTransactionManager>(*this);
-	internal = true;
 }
 
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Identifier name_p, string file_path_p,
@@ -144,6 +152,8 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Ide
 	SetAccessMode(options.access_mode);
 	recovery_mode = options.recovery_mode;
 	visibility = options.visibility;
+	owner = options.owner;
+	foreign_server = options.foreign_server;
 	ephemeral = options.ephemeral;
 	vacuum_rebuild_threshold = options.vacuum_rebuild_indexes_threshold;
 	original_path = options.original_path;
@@ -162,6 +172,22 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Ide
 	internal = true;
 }
 
+AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Identifier name_p, AttachOptions &options)
+    : CatalogEntry(CatalogType::DATABASE_ENTRY, std::move(name_p), DatabaseManager::Get(db).NextOid()), db(db),
+      validity(db, ValidChecker::Scope::DATABASE), opened_read_only(options.access_mode == AccessMode::READ_ONLY),
+      parent_catalog(&catalog_p), close_lock(make_shared_ptr<mutex>()) {
+	SetAccessMode(options.access_mode);
+	recovery_mode = options.recovery_mode;
+	visibility = options.visibility;
+	owner = options.owner;
+	foreign_server = options.foreign_server;
+	auto internal_catalog = options.create_catalog(*this);
+	catalog = std::move(internal_catalog.catalog);
+	transaction_manager = std::move(internal_catalog.transaction_manager);
+	attach_options = options.options;
+	internal = true;
+}
+
 AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, StorageExtension &storage_extension_p,
                                    ClientContext &context, Identifier name_p, AttachInfo &info, AttachOptions &options)
     : CatalogEntry(CatalogType::DATABASE_ENTRY, std::move(name_p), DatabaseManager::Get(db).NextOid()), db(db),
@@ -170,6 +196,8 @@ AttachedDatabase::AttachedDatabase(DatabaseInstance &db, Catalog &catalog_p, Sto
 	SetAccessMode(options.access_mode);
 	recovery_mode = options.recovery_mode;
 	visibility = options.visibility;
+	owner = options.owner;
+	foreign_server = options.foreign_server;
 	ephemeral = options.ephemeral;
 	vacuum_rebuild_threshold = options.vacuum_rebuild_indexes_threshold;
 	original_path = options.original_path;
@@ -252,6 +280,14 @@ Identifier AttachedDatabase::ExtractDatabaseName(DatabaseInstance &db, const str
 	return Identifier(name);
 }
 
+static bool IsLastReference(const shared_ptr<AttachedDatabase> &attached_db) {
+	if (attached_db.use_count() != 1) {
+		return false;
+	}
+	shared_ptr<AttachedDatabase>(attached_db).reset();
+	return true;
+}
+
 void AttachedDatabase::InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &attached_db, ClientContext &context) {
 	auto close_action = DatabaseCloseAction::CHECKPOINT;
 	auto checkpoint_on_detach = Settings::Get<CheckpointOnDetachSetting>(context);
@@ -266,7 +302,7 @@ void AttachedDatabase::InvokeCloseIfLastReference(shared_ptr<AttachedDatabase> &
 	auto close_lock = attached_db->close_lock;
 	{
 		lock_guard<mutex> guard(*close_lock);
-		if (attached_db.use_count() != 1) {
+		if (!IsLastReference(attached_db)) {
 			attached_db.reset();
 			return;
 		}
@@ -397,7 +433,7 @@ void AttachedDatabase::Close(const DatabaseCloseAction action) {
 		auto create_checkpoint = true;
 		if (action == DatabaseCloseAction::TRY_CHECKPOINT && Exception::UncaughtException()) {
 			create_checkpoint = false;
-		} else if (!storage || storage->InMemory() || catalog->IsDropped() || ValidChecker::IsInvalidated(db) ||
+		} else if (!storage || storage->InMemory() || ValidChecker::IsInvalidated(db) ||
 		           ValidChecker::IsInvalidated(*this)) {
 			create_checkpoint = false;
 		}

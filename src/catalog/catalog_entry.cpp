@@ -6,6 +6,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_info.hpp"
 
 namespace duckdb {
@@ -46,6 +47,12 @@ void CatalogEntry::SetAsRoot(optional_ptr<CatalogTransaction> transaction, optio
 
 // LCOV_EXCL_START
 unique_ptr<CatalogEntry> CatalogEntry::AlterEntry(ClientContext &context, AlterInfo &info) {
+	if (info.type == AlterType::ALTER_PERMISSIONS) {
+		auto result = Copy(context);
+		result->permissions = permissions;
+		info.Cast<AlterPermissionsInfo>().ApplyTo(result->permissions, type, nullptr);
+		return result;
+	}
 	if (auto new_name = info.GetNewName()) {
 		auto result = Copy(context);
 		result->name = *new_name;
@@ -74,6 +81,10 @@ void CatalogEntry::UndoAlter(ClientContext &context, AlterInfo &info) {
 
 unique_ptr<CatalogEntry> CatalogEntry::Copy(ClientContext &context) const {
 	throw InternalException("Unsupported copy type for catalog entry!");
+}
+
+vector<idx_t> CatalogEntry::GetSubObjectOids() const {
+	return {};
 }
 
 unique_ptr<CreateInfo> CatalogEntry::GetInfo() const {
@@ -161,6 +172,7 @@ idx_t CatalogEntry::ParentSchemaOid() const {
 
 unique_ptr<CreateInfo> CatalogEntry::GetSerializedInfo() const {
 	auto info = GetInfo();
+	info->permissions = permissions;
 	info->oid = oid;
 	info->schema_oid = ParentSchemaOid();
 	return info;

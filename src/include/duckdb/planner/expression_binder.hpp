@@ -11,6 +11,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambdaref_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
@@ -37,6 +38,7 @@ class ScalarFunctionCatalogEntry;
 class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
+class MacroFunction;
 class ScalarMacroFunction;
 class CatalogEntry;
 class SimpleFunction;
@@ -116,8 +118,16 @@ public:
 	void ExpandSqlFunctionBody(DummyBinding &binding, vector<unique_ptr<ParsedExpression>> &arguments,
 	                           unique_ptr<ParsedExpression> &expr, optional_ptr<const ExpressionBinder> caller);
 	BindResult BindMacroArgumentType(unique_ptr<ParsedExpression> &argument, idx_t depth);
+	bool PrefersShadowedRoutine(FunctionExpression &function, const EntryLookupInfo &lookup,
+	                            const CatalogEntry &builtin, CatalogEntry &routine, idx_t depth);
 	unique_ptr<TableRef> BindTableMacroArguments(QueryNode &body, DummyBinding &binding,
 	                                             vector<unique_ptr<ParsedExpression>> &arguments);
+	bool BindsAnywhere(const ParsedExpression &argument);
+	bool BindAnywhere(const vector<unique_ptr<ParsedExpression>> &arguments);
+	void FoldArguments(vector<unique_ptr<ParsedExpression>> &arguments);
+	static unique_ptr<TableRef> LiftArguments(const Identifier &alias, const MacroFunction &overload, idx_t positional,
+	                                          DummyBinding &binding, vector<unique_ptr<ParsedExpression>> &arguments,
+	                                          vector<FunctionArgument> &call_arguments);
 	void ShareAliasReferences(unique_ptr<ParsedExpression> &expr, SelectBindState &bind_state);
 
 	//! The target type that should result from the binder. If the result is not of this type, a cast to this type will
@@ -309,7 +319,7 @@ protected:
 
 	BindResult BindUnsupportedExpression(ParsedExpression &expr, idx_t depth, const string &message);
 
-	CatalogEntry &BindFunction(FunctionExpression &function);
+	CatalogEntryLookup BindFunction(FunctionExpression &function);
 
 protected:
 	virtual BindResult BindGroupingFunction(OperatorExpression &op, idx_t depth);
@@ -332,7 +342,8 @@ protected:
 	void UnfoldWindowMacroExpression(unique_ptr<ParsedExpression> &expr, ScalarMacroFunction &macro_def);
 	ScalarMacroFunction &UnfoldMacroExpression(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                           unique_ptr<ParsedExpression> &expr, idx_t depth,
-	                                           vector<unique_ptr<Expression>> &shared_arguments, bool &probed);
+	                                           vector<unique_ptr<Expression>> &shared_arguments, bool &probed,
+	                                           optional_ptr<const RoleAccess> &body_role, bool &body_search_path);
 	MacroFunctionLookup LookupMacroFunction(const FunctionExpression &function);
 	const MacroBodyUse &GetMacroBodyUse(const ScalarMacroFunction &macro_def, const Identifier &name);
 	vector<bool> MacroArgumentsBindInPlace(FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
@@ -360,16 +371,17 @@ protected:
 	bool ResolvesInScope(ParsedExpression &argument);
 	void LiftCallerExpressions(unique_ptr<ParsedExpression> &expr, idx_t depth);
 	unique_ptr<Expression> BindSubqueryArgument(const ParsedExpression &argument, idx_t depth, ErrorData &error);
+	virtual unique_ptr<Expression> BindAggregateInput(const ParsedExpression &input, idx_t depth, ErrorData &error);
+	void BindInCaller(unique_ptr<ParsedExpression> &expr, idx_t depth, bool aggregated);
 	void ScanMacroArgument(ParsedExpression &argument, MacroArgumentScan &scan);
 	const MacroArgumentScan &ScanMacroArgument(ParsedExpression &argument, std::optional<MacroArgumentScan> &scan);
 
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();
 	virtual string UnsupportedUnnestMessage();
-	optional_ptr<CatalogEntry> GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
-	                                           const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	//! Look up an entry using the (possibly nested) qualification carried in the lookup itself
-	optional_ptr<CatalogEntry> GetCatalogEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
+	optional_ptr<CatalogEntry> GetCatalogEntry(AclMode use, const EntryLookupInfo &lookup_info,
+	                                           OnEntryNotFound on_entry_not_found);
 
 	Binder &binder;
 	ClientContext &context;

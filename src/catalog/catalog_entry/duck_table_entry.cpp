@@ -10,6 +10,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -21,6 +22,7 @@
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/constraints/check_constraint.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/constraints/bound_foreign_key_constraint.hpp"
@@ -148,12 +150,9 @@ virtual_column_map_t DuckTableEntry::GetVirtualColumns() const {
 
 DuckTableEntry::DuckTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, BoundCreateTableInfo &info,
                                shared_ptr<DataTable> inherited_storage, shared_ptr<CatalogSet> inherited_triggers)
-    : TableCatalogEntry(catalog, schema, info.Base()), columns(std::move(info.Base().columns)),
-      storage(std::move(inherited_storage)), triggers(std::move(inherited_triggers)),
+    : TableCatalogEntry(catalog, schema, info.Base(), std::move(inherited_triggers)),
+      columns(std::move(info.Base().columns)), storage(std::move(inherited_storage)),
       column_dependency_manager(std::move(info.column_dependency_manager)) {
-	if (!triggers) {
-		triggers = make_shared_ptr<CatalogSet>(catalog);
-	}
 	if (storage) {
 		if (!info.indexes.empty()) {
 			storage->SetIndexStorageInfo(std::move(info.indexes));
@@ -314,41 +313,20 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(CatalogTransaction transacti
 	return AddForeignKeyConstraint(transaction, foreign_key_constraint_info);
 }
 
-// The indexes over a table keep the table and its columns by name: in their key expressions, in their
-// dependency list and in the CREATE INDEX SQL. All three are read back when the database is loaded, so a
-// rename has to reach them as well - otherwise the index only resolves until the next restart.
-static void UpdateDependentIndexes(CatalogTransaction transaction, DuckTableEntry &table,
-                                   const std::function<void(DuckIndexEntry &)> &update) {
-	auto &data_table_info = table.GetStorage().GetDataTableInfo();
-	auto &schema = table.ParentSchema(transaction).Cast<DuckSchemaEntry>();
-	schema.GetCatalogSet(CatalogType::INDEX_ENTRY).Scan(transaction, [&](CatalogEntry &entry) {
-		auto &index = entry.Cast<DuckIndexEntry>();
-		if (RefersToSameObject(index.GetDataTableInfo(), *data_table_info)) {
-			update(index);
-			index.sql = index.GetInfo()->ToString();
-		}
-	});
-}
-
-static void RewriteIndexExpressions(DuckIndexEntry &index, const std::function<void(ParsedExpression &)> &rewrite) {
-	for (auto &expr : index.expressions) {
-		rewrite(*expr);
-	}
-	for (auto &expr : index.parsed_expressions) {
-		rewrite(*expr);
-	}
-}
-
-static void RewriteIndexDependencies(DuckIndexEntry &index, const Identifier &old_name, const Identifier &new_name) {
+static bool RewriteIndexDependencies(LogicalDependencyList &dependencies, const Identifier &old_name,
+                                     const Identifier &new_name) {
+	bool changed = false;
 	LogicalDependencyList updated;
-	for (auto &dependency : index.dependencies.Set()) {
+	for (auto &dependency : dependencies.Set()) {
 		auto renamed = dependency;
 		if (renamed.entry.type == CatalogType::TABLE_ENTRY && renamed.entry.name == old_name) {
 			renamed.entry.name = new_name;
+			changed = true;
 		}
 		updated.AddDependency(renamed);
 	}
-	index.dependencies = std::move(updated);
+	dependencies = std::move(updated);
+	return changed;
 }
 
 static string NotSupportedForTables(const Catalog &catalog) {
@@ -364,7 +342,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 		auto &comment_on_column_info = info.Cast<SetColumnCommentInfo>();
 		return SetColumnComment(context, comment_on_column_info);
 	}
-	if (info.GetNewName() && info.GetCatalogType() == CatalogType::TABLE_ENTRY) {
+	if (info.type == AlterType::ALTER_PERMISSIONS) {
+		return AlterPermissions(context, info.Cast<AlterPermissionsInfo>());
+	}
+	if ((info.GetNewName() || info.GetNewSchema()) && info.GetCatalogType() == CatalogType::TABLE_ENTRY) {
 		storage->GetDataTableInfo()->BindIndexes(context);
 		return CatalogEntry::AlterEntry(context, info);
 	}
@@ -456,7 +437,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 
 void DuckTableEntry::UndoAlter(ClientContext &context, AlterInfo &info) {
 	D_ASSERT(!internal);
-	D_ASSERT(info.GetNewName());
+	D_ASSERT(info.GetNewName() || info.GetNewSchema());
 	storage->SetTableName(this->name);
 }
 
@@ -496,44 +477,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
 	SetAlterDependencies(*bound_create_info, info);
-
-	// Update any UPDATE OF triggers whose column list references the renamed column.
-	// Also detect concurrent uncommitted (or recently-committed) triggers that reference the same
-	// column: the snapshot scan cannot see them, so we raise a write-write conflict so the caller
-	// retries after the concurrent transaction completes.
-	auto txn = catalog.GetCatalogTransaction(context);
-	vector<Identifier> triggers_to_update;
-	triggers->ScanWithConflictDetection(
-	    txn,
-	    [&](CatalogEntry &raw_entry) {
-		    auto &trig = raw_entry.Cast<TriggerCatalogEntry>();
-		    for (const auto &col : trig.columns) {
-			    if (col == info.old_name) {
-				    triggers_to_update.push_back(trig.name);
-				    break;
-			    }
-		    }
-	    },
-	    [&](CatalogEntry &concurrent_entry) {
-		    if (concurrent_entry.type != CatalogType::TRIGGER_ENTRY || concurrent_entry.deleted) {
-			    return;
-		    }
-		    auto &trig = concurrent_entry.Cast<TriggerCatalogEntry>();
-		    for (const auto &col : trig.columns) {
-			    if (col == info.old_name) {
-				    throw TransactionException("Catalog write-write conflict on alter with \"%s\": trigger \"%s\" "
-				                               "references column \"%s\" which is being renamed",
-				                               name, trig.name, info.old_name);
-			    }
-		    }
-	    });
-	// Use a copy of info without new_dependencies so AlterObject does not
-	// replace the trigger's own dependency edges with the table's dep list.
-	auto trigger_alter_info = info.Copy();
-	for (const auto &trigger_name : triggers_to_update) {
-		triggers->AlterEntry(txn, trigger_name, *trigger_alter_info);
-	}
-
+	RenameTriggerColumns(context, info);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
@@ -767,8 +711,7 @@ void DuckTableEntry::UpdateConstraintsOnColumnDrop(const LogicalIndex &removed_i
 			}
 			auto physical_index = columns.LogicalToPhysical(removed_index);
 			if (bound_check.bound_columns.find(physical_index) != bound_check.bound_columns.end()) {
-				const bool drop_shared_checks = catalog.Compatibility() == SqlCompatibility::POSTGRES;
-				if (bound_check.bound_columns.size() > 1 && !drop_shared_checks) {
+				if (bound_check.bound_columns.size() > 1) {
 					throw CatalogException(
 					    "Cannot drop column %s because there is a CHECK constraint that depends on it",
 					    info.removed_column);
@@ -867,38 +810,32 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveColumn(ClientContext &context, Re
 		}
 		create_info->columns.AddColumn(col.Copy());
 	}
-	const bool allow_zero_columns = catalog.Compatibility() == SqlCompatibility::POSTGRES;
-	if (create_info->columns.empty() && !allow_zero_columns) {
+	if (create_info->columns.empty()) {
 		throw CatalogException("Cannot drop column: table only has one column remaining!");
 	}
 
 	auto binder = Binder::CreateBinder(context);
-	auto bound_constraints = binder->BindConstraints(constraints, name, columns);
+	auto bound_constraints = binder->BindConstraints(*this);
 
 	UpdateConstraintsOnColumnDrop(removed_index, adjusted_indices, info, *create_info, bound_constraints,
 	                              dropped_column_is_generated);
 
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
 	SetAlterDependencies(*bound_create_info, info);
-	if (columns.GetColumn(LogicalIndex(removed_index)).Generated()) {
-		return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
-	}
-	const bool cascade_drops_column_dependents = info.cascade && catalog.Compatibility() == SqlCompatibility::POSTGRES;
-	if (cascade_drops_column_dependents) {
-		auto transaction = catalog.GetCatalogTransaction(context);
-		SubDependency removed {AlterTableType::REMOVE_COLUMN, info.removed_column};
-		for (auto &entry : catalog.GetDependencyManager()->CheckDropDependencies(transaction, *this, true)) {
-			auto &dependent = entry.first.get();
-			const bool plain_index =
-			    dependent.type != CatalogType::INDEX_ENTRY ||
-			    dependent.Cast<IndexCatalogEntry>().index_constraint_type == IndexConstraintType::NONE;
-			if (plain_index && entry.second.contains(removed)) {
-				dependent.set->DropEntry(transaction, dependent.name, true);
-			}
+	vector<idx_t> removed_physical;
+	for (auto &col : columns.Physical()) {
+		if (col.Logical() == removed_index || removed_columns.contains(col.Logical())) {
+			removed_physical.push_back(col.Physical().index);
 		}
 	}
-	auto new_storage =
-	    make_shared_ptr<DataTable>(context, *storage, columns.LogicalToPhysical(LogicalIndex(removed_index)).index);
+	if (removed_physical.empty()) {
+		return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
+	}
+	std::sort(removed_physical.rbegin(), removed_physical.rend());
+	auto new_storage = storage;
+	for (auto physical : removed_physical) {
+		new_storage = make_shared_ptr<DataTable>(context, *new_storage, physical);
+	}
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, new_storage, triggers);
 }
 
@@ -965,7 +902,7 @@ DroppedFieldMapping DropFieldFromStruct(const LogicalType &type, const vector<Id
 	}
 
 	if (!found) {
-		result.error = ErrorData(CatalogException("Cannot drop field \"%s\" - it does not exist", dropped_entry));
+		result.error = ErrorData(CatalogException("Cannot drop field %s - it does not exist", dropped_entry));
 	} else {
 		result.mapping = Value::STRUCT(std::move(child_mapping));
 		result.new_type = LogicalType::ConstructNestedType(type, std::move(new_type_children));
@@ -1309,6 +1246,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 
 	// Bind the USING expression.
 	auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.name);
 	vector<LogicalIndex> bound_columns;
 	AlterBinder expr_binder(*binder, context, *this, bound_columns, info.target_type);
 	auto expression = info.expression->Copy();
@@ -1339,8 +1277,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 		// TODO: check if the generated_expression breaks, only delete it if it does
 		if (copy.Generated() && column_dependency_manager.IsDependencyOf(col.Logical(), change_idx)) {
 			throw BinderException(
-			    "This column is referenced by the generated column \"%s\", so its type can not be changed",
-			    copy.Name());
+			    "This column is referenced by the generated column %s, so its type can not be changed", copy.Name());
 		}
 		create_info->columns.AddColumn(std::move(copy));
 	}
@@ -1425,6 +1362,18 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetColumnComment(ClientContext &context
 	// Modify the column that was specified by 'column_name'
 	auto &col = table_info.columns.GetColumnMutable(col_idx);
 	col.SetComment(info.comment_value);
+
+	auto binder = Binder::CreateBinder(context);
+	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
+	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
+}
+
+unique_ptr<CatalogEntry> DuckTableEntry::AlterPermissions(ClientContext &context, AlterPermissionsInfo &info) {
+	auto &schema = ParentSchema(context);
+	auto create_info = GetInfo();
+	auto &table_info = create_info->Cast<CreateTableInfo>();
+	table_info.permissions = permissions;
+	info.ApplyTo(table_info.permissions, type, table_info.columns);
 
 	auto binder = Binder::CreateBinder(context);
 	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
@@ -1555,6 +1504,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddConstraint(ClientContext &context, A
 
 	// We create a physical table with a new constraint and a new unique index.
 	const auto binder = Binder::CreateBinder(context);
+	binder->SetSearchPath(catalog, schema.name);
 	const auto bound_constraint =
 	    binder->BindConstraint(*info.constraint, table_info.GetTableName(), table_info.columns);
 	const auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
@@ -1580,63 +1530,111 @@ void DuckTableEntry::ReplaceStorage(DuckTableEntry &source) {
 	idx_t column_count = 0;
 	for (auto &column : columns.Physical()) {
 		if (column_count >= source_columns.size() || source_columns[column_count].Type() != column.Type()) {
-			throw IOException("The stored rows of table \"%s\" do not match its columns", name);
+			throw IOException("The stored rows of table %s do not match its columns", name);
 		}
 		column_count++;
 	}
 	if (column_count != source_columns.size()) {
-		throw IOException("The stored rows of table \"%s\" do not match its columns", name);
+		throw IOException("The stored rows of table %s do not match its columns", name);
 	}
 	storage = source.storage;
-	SetAsRoot(nullptr);
+	SetAsRoot(nullptr, nullptr);
 }
 
-void DuckTableEntry::SetAsRoot(optional_ptr<CatalogTransaction> transaction) {
-	storage->SetAsMainTable();
-	IdentifierEquality same(columns.IsCaseSensitive());
-	auto previous_name = storage->GetTableName();
-	vector<pair<Identifier, Identifier>> renamed_columns;
-	auto &storage_columns = storage->Columns();
-	for (auto &column : columns.Physical()) {
-		auto &previous_column = storage_columns[column.Physical().index].Name();
-		if (!same(previous_column, column.Name())) {
-			renamed_columns.emplace_back(previous_column, column.Name());
+static vector<pair<Identifier, Identifier>> RenamedColumns(const ColumnList &previous, const ColumnList &current) {
+	IdentifierEquality same(current.IsCaseSensitive());
+	vector<pair<Identifier, Identifier>> renamed;
+	for (auto &column : current.Logical()) {
+		if (column.Physical().index >= previous.PhysicalColumnCount()) {
+			continue;
+		}
+		auto &previous_column = previous.GetColumn(column.Physical());
+		if (!same(previous_column.Name(), column.Name())) {
+			renamed.emplace_back(previous_column.Name(), column.Name());
 		}
 	}
-	storage->SetTableName(name);
+	return renamed;
+}
+
+void DuckTableEntry::SetAsRoot(optional_ptr<CatalogTransaction> transaction, optional_ptr<CatalogEntry> previous) {
+	storage->SetAsMainTable();
 	storage->GetDataTableInfo()->SetTableOid(oid);
+	storage->GetDataTableInfo()->SetSchemaInfo(schema_info);
+	storage->SetTableName(name);
 	for (auto &column : columns.Physical()) {
 		storage->SetColumnName(column.Physical(), column.Name());
 	}
 	if (!transaction) {
 		return;
 	}
-	if (!same(previous_name, name) || !renamed_columns.empty()) {
-		UpdateDependentIndexes(*transaction, *this, [&](DuckIndexEntry &index) {
-			RewriteIndexExpressions(index, [&](ParsedExpression &expr) {
-				ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(
-				    expr, [&](ColumnRefExpression &colref) {
-					    auto &names = colref.ColumnNamesMutable();
-					    for (idx_t i = 0; i + 1 < names.size(); i++) {
-						    if (same(names[i], previous_name)) {
-							    names[i] = name;
-						    }
-					    }
-					    for (auto &renamed : renamed_columns) {
-						    if (same(names.back(), renamed.first)) {
-							    names.back() = renamed.second;
-						    }
-					    }
-				    });
-			});
-			RewriteIndexDependencies(index, previous_name, name);
-		});
-	}
 	if (transaction->context) {
 		auto lstorage = LocalStorage::Get(*transaction->context, storage->db).GetStorage(*storage);
 		if (lstorage) {
 			lstorage->table_entry = this;
 		}
+	}
+}
+
+void DuckTableEntry::AlterDependentIndexes(CatalogTransaction transaction, DuckTableEntry &previous) {
+	IdentifierEquality same(columns.IsCaseSensitive());
+	const bool renamed_table = !same(previous.name, name);
+	auto renamed_columns = RenamedColumns(previous.columns, columns);
+	if (!renamed_table && renamed_columns.empty()) {
+		return;
+	}
+	auto rename = [&](ParsedExpression &expr) {
+		bool changed = false;
+		ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(expr, [&](ColumnRefExpression &colref) {
+			auto &names = colref.ColumnNamesMutable();
+			for (idx_t i = 0; i + 1 < names.size(); i++) {
+				if (renamed_table && same(names[i], previous.name)) {
+					names[i] = name;
+					changed = true;
+				}
+			}
+			for (auto &renamed : renamed_columns) {
+				if (same(names.back(), renamed.first)) {
+					names.back() = renamed.second;
+					changed = true;
+					break;
+				}
+			}
+		});
+		return changed;
+	};
+	auto &data_table_info = storage->GetDataTableInfo();
+	auto &indexes = ParentSchema(transaction).Cast<DuckSchemaEntry>().GetCatalogSet(CatalogType::INDEX_ENTRY);
+	vector<pair<Identifier, unique_ptr<CreateInfo>>> definitions;
+	indexes.Scan(transaction, [&](CatalogEntry &entry) {
+		auto &index = entry.Cast<DuckIndexEntry>();
+		if (!index.info || !index.info->info || !RefersToSameObject(index.GetDataTableInfo(), *data_table_info)) {
+			return;
+		}
+		auto definition = index.GetInfo();
+		auto &index_info = definition->Cast<CreateIndexInfo>();
+		bool changed = false;
+		for (auto &expr : index_info.expressions) {
+			changed |= rename(*expr);
+		}
+		for (auto &expr : index_info.parsed_expressions) {
+			changed |= rename(*expr);
+		}
+		if (index_info.where_clause) {
+			changed |= rename(*index_info.where_clause);
+		}
+		if (renamed_table) {
+			changed |= RewriteIndexDependencies(index_info.dependencies, previous.name, name);
+		}
+		if (!changed) {
+			return;
+		}
+		index_info.sql = definition->ToString();
+		definitions.emplace_back(index.name, std::move(definition));
+	});
+	for (auto &definition : definitions) {
+		ReplaceDefinitionInfo replace(std::move(definition.second));
+		replace.allow_internal = true;
+		indexes.AlterEntry(transaction, definition.first, replace);
 	}
 }
 
@@ -1694,6 +1692,12 @@ DataTable &DuckTableEntry::GetStorage() {
 	return *storage;
 }
 
+void DuckTableEntry::InternalAppend(ClientContext &context, ColumnDataCollection &collection) {
+	auto binder = Binder::CreateBinder(context);
+	auto bound_constraints = binder->BindConstraints(*this);
+	storage->LocalAppend(*this, context, collection, bound_constraints, nullptr);
+}
+
 TableFunction DuckTableEntry::GetScanFunction(ClientContext &context, unique_ptr<FunctionData> &bind_data) {
 	bind_data = make_uniq<TableScanBindData>(*this);
 	return TableScanFunction::GetFunction();
@@ -1715,44 +1719,6 @@ bool DuckTableEntry::ScanColumnSegmentInfo(const QueryContext &context, ColumnSe
 
 TableStorageInfo DuckTableEntry::GetStorageInfo(ClientContext &context) {
 	return storage->GetStorageInfo();
-}
-
-optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) {
-	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, ParentSchema(transaction), info);
-	auto entry_name = trigger->name;
-	LogicalDependencyList dependencies = trigger->dependencies;
-	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
-		auto old_entry = triggers->GetEntry(transaction, entry_name);
-		if (old_entry) {
-			return nullptr;
-		}
-	} else if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
-		auto old_entry = triggers->GetEntry(transaction, entry_name);
-		if (old_entry) {
-			triggers->DropEntry(transaction, entry_name, false);
-		}
-	}
-	if (!triggers->CreateEntry(transaction, entry_name, std::move(trigger), dependencies)) {
-		throw CatalogException::EntryAlreadyExists(CatalogType::TRIGGER_ENTRY, entry_name);
-	}
-	return triggers->GetEntry(transaction, entry_name);
-}
-
-void DuckTableEntry::ScanTriggers(CatalogTransaction transaction,
-                                  const std::function<void(CatalogEntry &)> &callback) const {
-	triggers->Scan(transaction, callback);
-}
-
-optional_ptr<CatalogEntry> DuckTableEntry::GetTrigger(CatalogTransaction transaction, const Identifier &name) const {
-	return triggers->GetEntry(transaction, name);
-}
-
-void DuckTableEntry::ScanTriggersNonTransactional(const std::function<void(CatalogEntry &)> &callback) {
-	triggers->Scan(callback);
-}
-
-bool DuckTableEntry::DropTrigger(CatalogTransaction transaction, const Identifier &name, bool cascade) {
-	return triggers->DropEntry(transaction, name, cascade);
 }
 
 } // namespace duckdb

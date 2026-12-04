@@ -10,7 +10,6 @@
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
@@ -99,7 +98,7 @@ bool Binding::TryGetBindingIndex(const Identifier &column_name, column_t &result
 column_t Binding::GetBindingIndex(const Identifier &column_name) {
 	column_t result;
 	if (!TryGetBindingIndex(column_name, result)) {
-		throw InternalException("Binding index for column \"%s\" not found", column_name);
+		throw InternalException("Binding index for column %s not found", column_name);
 	}
 	return result;
 }
@@ -195,8 +194,7 @@ TableBinding::TableBinding(BindingAlias alias, vector<LogicalType> types_p, vect
 		auto &name = ventry.second.name;
 		if (idx < VIRTUAL_COLUMN_START) {
 			throw BinderException(
-			    "Virtual column index must be larger than VIRTUAL_COLUMN_START - found %d for column \"%s\"", idx,
-			    name);
+			    "Virtual column index must be larger than VIRTUAL_COLUMN_START - found %d for column %s", idx, name);
 		}
 		if (idx == COLUMN_IDENTIFIER_EMPTY) {
 			// the empty column cannot be queried by the user
@@ -386,9 +384,9 @@ optional_ptr<StandardEntry> TableBinding::GetStandardEntry() {
 }
 
 ErrorData TableBinding::ColumnNotFoundError(const Identifier &column_name) const {
-	auto candidate_message = StringUtil::CandidatesErrorMessage(
-	    IdentifiersToStrings(names), column_name.GetIdentifierName(), "Candidate bindings: ");
-	return ErrorData(ExceptionType::BINDER, StringUtil::Format("Table %s does not have a column named %s\n%s",
+	auto candidate_message = StringUtil::CandidatesErrorMessage(IdentifiersToStrings(names),
+	                                                            column_name.GetIdentifierName(), "Candidate bindings");
+	return ErrorData(ExceptionType::BINDER, StringUtil::Format("Table %s does not have a column named %s%s",
 	                                                           alias.GetAlias(), column_name, candidate_message));
 }
 

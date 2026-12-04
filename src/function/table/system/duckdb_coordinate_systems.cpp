@@ -15,7 +15,11 @@ struct DuckDBCoordinateSystemsData : public GlobalTableFunctionState {
 	DuckDBCoordinateSystemsData() : offset(0) {
 	}
 
-	vector<reference<CoordinateSystemCatalogEntry>> entries;
+	struct ListedCoordinateSystem {
+		reference<SchemaCatalogEntry> schema;
+		reference<CoordinateSystemCatalogEntry> entry;
+	};
+	vector<ListedCoordinateSystem> entries;
 	idx_t offset;
 	unordered_set<int64_t> oids;
 };
@@ -59,11 +63,14 @@ static unique_ptr<FunctionData> DuckDBCoordinateSystemsBind(ClientContext &conte
 static unique_ptr<GlobalTableFunctionState> DuckDBCoordinateSystemsInit(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBCoordinateSystemsData>();
-	auto schemas = Catalog::GetAllSchemas(context);
+	CatalogEntryRetriever retriever(NoCheck, context);
+	auto schemas = Catalog::GetAllSchemas(retriever);
 	for (auto &schema : schemas) {
-		Catalog::ScanListedEntries(
-		    context, schema.get(), CatalogType::COORDINATE_SYSTEM_ENTRY,
-		    [&](CatalogEntry &entry) { result->entries.push_back(entry.Cast<CoordinateSystemCatalogEntry>()); });
+		Catalog::ScanListedEntries(retriever, schema.get(), CatalogType::COORDINATE_SYSTEM_ENTRY,
+		                           [&](CatalogEntry &entry) {
+			                           result->entries.push_back(DuckDBCoordinateSystemsData::ListedCoordinateSystem {
+			                               schema, entry.Cast<CoordinateSystemCatalogEntry>()});
+		                           });
 	};
 	return std::move(result);
 }
@@ -100,12 +107,13 @@ static void DuckDBCoordinateSystemsFunction(ClientContext &context, TableFunctio
 	auto &wkt2_2019 = output.data[9];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &crs_entry = data.entries[data.offset++].get();
+		auto &listed_schema = data.entries[data.offset].schema.get();
+		auto &crs_entry = data.entries[data.offset++].entry.get();
 
-		database_name.Append(Value(crs_entry.catalog.GetName()));
-		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(crs_entry.catalog.GetOid())));
-		schema_name.Append(Value(crs_entry.ParentSchemaName(CatalogTransaction(crs_entry.ParentCatalog(), context))));
-		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(crs_entry.ParentSchemaOid())));
+		database_name.Append(Value(listed_schema.ParentCatalog().GetName()));
+		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(listed_schema.ParentCatalog().GetOid())));
+		schema_name.Append(Value(listed_schema.name));
+		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(listed_schema.oid)));
 		int64_t oid = NumericCast<int64_t>(crs_entry.oid);
 		Value oid_val;
 		if (data.oids.find(oid) == data.oids.end()) {
@@ -126,8 +134,10 @@ static void DuckDBCoordinateSystemsFunction(ClientContext &context, TableFunctio
 }
 
 void DuckDBCoordinateSystemsFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_coordinate_systems", {}, DuckDBCoordinateSystemsFunction,
-	                              DuckDBCoordinateSystemsBind, DuckDBCoordinateSystemsInit));
+	TableFunction fn(set.SystemObjectName("coordinate_systems"), {}, DuckDBCoordinateSystemsFunction,
+	                 DuckDBCoordinateSystemsBind, DuckDBCoordinateSystemsInit);
+	fn.required_capability = RoleCapability::Superuser;
+	set.AddFunction(fn);
 }
 
 } // namespace duckdb

@@ -166,6 +166,12 @@
         "type": "optional_idx",
         "serialize_skip": true,
         "hash_skip": true
+      },
+      {
+        "name": "macro_argument",
+        "type": "bool",
+        "serialize_skip": true,
+        "hash_skip": true
       }
     ]
   },
@@ -311,12 +317,21 @@
         "accessor": "IsOperator()"
       },
       {
-        "id": 210,
+        "id": 16584,
         "name": "from_operator",
         "type": "bool",
+        "version": "sdb_v1",
         "equals_skip": true,
         "accessor_mut": "FromOperatorMutable()",
         "accessor": "IsFromOperator()"
+      },
+      {
+        "id": 16585,
+        "name": "builtin",
+        "type": "bool",
+        "version": "sdb_v1",
+        "accessor_mut": "BuiltinMutable()",
+        "accessor": "IsBuiltin()"
       },
       {
         "id": 207,

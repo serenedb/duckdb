@@ -60,6 +60,7 @@ public:
 
 	//! Returns the underlying storage of the table
 	DataTable &GetStorage() override;
+	void InternalAppend(ClientContext &context, ColumnDataCollection &collection) override;
 
 	//! Get statistics of a column (physical or virtual) within the table
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const StorageIndex &storage_index);
@@ -70,10 +71,8 @@ public:
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
 
 	void SetAsRoot(optional_ptr<CatalogTransaction> transaction, optional_ptr<CatalogEntry> previous) override;
+	void AlterDependentIndexes(CatalogTransaction transaction, DuckTableEntry &previous);
 	void ReplaceStorage(DuckTableEntry &source);
-	static vector<idx_t> SyncIndexColumnLayout(DataTableInfo &info, const ColumnList &columns,
-	                                           vector<idx_t> &logical_oids);
-	vector<column_t> StorageColumnIds(const IndexCatalogEntry &index) const;
 
 	void CommitAlter(const string &column_name, const AlterInfo &info, CommitDropState &drop_state);
 	void CommitDropConstraint(const AlterInfo &info, CommitDropState &drop_state);
@@ -103,15 +102,6 @@ public:
 	//! Returns the virtual columns for this table
 	virtual_column_map_t GetVirtualColumns() const override;
 
-	optional_ptr<CatalogEntry> CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) override;
-	optional_ptr<CatalogEntry> GetTrigger(CatalogTransaction transaction, const Identifier &name) const override;
-	void ScanTriggers(CatalogTransaction transaction,
-	                  const std::function<void(CatalogEntry &)> &callback) const override;
-	//! Scan all triggers without a transaction (used by checkpoint writer)
-	void ScanTriggersNonTransactional(const std::function<void(CatalogEntry &)> &callback);
-	//! Drop a trigger by name
-	bool DropTrigger(CatalogTransaction transaction, const Identifier &name, bool cascade) override;
-
 private:
 	unique_ptr<CatalogEntry> RenameColumn(ClientContext &context, RenameColumnInfo &info);
 	unique_ptr<CatalogEntry> RenameField(ClientContext &context, RenameFieldInfo &info);
@@ -129,6 +119,7 @@ private:
 	unique_ptr<CatalogEntry> AddForeignKeyConstraint(CatalogTransaction transaction, AlterForeignKeyInfo &info);
 	unique_ptr<CatalogEntry> DropForeignKeyConstraint(ClientContext &context, AlterForeignKeyInfo &info);
 	unique_ptr<CatalogEntry> SetColumnComment(ClientContext &context, SetColumnCommentInfo &info);
+	unique_ptr<CatalogEntry> AlterPermissions(ClientContext &context, AlterPermissionsInfo &info);
 	unique_ptr<CatalogEntry> AddConstraint(ClientContext &context, AddConstraintInfo &info);
 
 	void UpdateConstraintsOnColumnDrop(const LogicalIndex &removed_index, const vector<LogicalIndex> &adjusted_indices,
@@ -136,16 +127,12 @@ private:
 	                                   const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool is_generated);
 
 protected:
-	bool OwnsIndex(const IndexCatalogEntry &index) const override;
-
 	//! A list of columns that are part of this table
 	ColumnList columns;
 
 private:
 	//! A reference to the underlying storage unit used for this table
 	shared_ptr<DataTable> storage;
-	//! The catalog set holding triggers for this table
-	shared_ptr<CatalogSet> triggers;
 	//! Manages dependencies of the individual columns of the table
 	ColumnDependencyManager column_dependency_manager;
 };

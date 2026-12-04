@@ -78,8 +78,8 @@ static void WriteComments(stringstream &ss, CatalogEntry &entry) {
 	}
 }
 
-static bool QualifyUserTypes(LogicalType &type, const unordered_map<idx_t, QualifiedName> &user_types,
-                             bool nested_only = false) {
+bool PhysicalExport::QualifyUserTypes(LogicalType &type, const unordered_map<idx_t, QualifiedName> &user_types,
+                                      bool nested_only) {
 	if (!nested_only && type.HasExtensionInfo()) {
 		auto &properties = type.GetExtensionInfo()->properties;
 		auto oid = properties.find(ExtensionTypeInfo::CATALOG_OID_PROPERTY);
@@ -169,7 +169,8 @@ static AlterJobInfo AlterJob(AlterJobType type, const CatalogEntry &job, const I
 }
 
 static void WriteJobState(stringstream &ss, const CatalogEntry &owner, const CatalogEntry &job) {
-	if (job.name != owner.name) {
+	const IdentifierEquality same_name(owner.ParentCatalog().IsCaseSensitive());
+	if (!same_name(job.name, owner.name)) {
 		auto rename = AlterJob(AlterJobType::RENAME, job, owner.name);
 		rename.new_name = job.name;
 		ss << rename.ToString() << '\n';
@@ -184,8 +185,9 @@ static void WriteJobState(stringstream &ss, const CatalogEntry &owner, const Cat
 	}
 }
 
-static optional_ptr<const ColumnDefinition> OwningColumn(CatalogTransaction transaction, const TableCatalogEntry &table,
-                                                         const CatalogEntry &owned) {
+optional_ptr<const ColumnDefinition> PhysicalExport::OwningColumn(CatalogTransaction transaction,
+                                                                  const TableCatalogEntry &table,
+                                                                  const CatalogEntry &owned) {
 	if (owned.type != CatalogType::SEQUENCE_ENTRY) {
 		return nullptr;
 	}
@@ -206,7 +208,7 @@ static void WriteOwnedBy(stringstream &ss, CatalogTransaction transaction, const
 	if (table.ParentCatalog().Compatibility() != SqlCompatibility::POSTGRES || owned.internal) {
 		return;
 	}
-	auto column = OwningColumn(transaction, table, owned);
+	auto column = PhysicalExport::OwningColumn(transaction, table, owned);
 	if (!column) {
 		return;
 	}
@@ -218,9 +220,8 @@ static void WriteOwnedBy(stringstream &ss, CatalogTransaction transaction, const
 	ss << ownership.ToString() << '\n';
 }
 
-static void WriteOwnedEntries(stringstream &ss, DependencyManager &dependencies, CatalogTransaction transaction,
-                              CatalogEntry &owner) {
-	for (auto &owned : dependencies.OwnedEntries(transaction, owner)) {
+static void WriteOwnedEntries(stringstream &ss, Catalog &catalog, CatalogTransaction transaction, CatalogEntry &owner) {
+	for (auto &owned : catalog.OwnedEntries(transaction, owner)) {
 		if (owned.get().type == CatalogType::JOB_ENTRY) {
 			WriteJobState(ss, owner, owned);
 		} else if (owner.type == CatalogType::TABLE_ENTRY) {
@@ -229,8 +230,8 @@ static void WriteOwnedEntries(stringstream &ss, DependencyManager &dependencies,
 	}
 }
 
-static void WriteCatalogEntries(stringstream &ss, CatalogTransaction transaction, catalog_entry_vector_t &entries,
-                                optional_ptr<DependencyManager> dependencies) {
+static void WriteCatalogEntries(stringstream &ss, Catalog &catalog, CatalogTransaction transaction,
+                                catalog_entry_vector_t &entries) {
 	unordered_map<idx_t, QualifiedName> user_types;
 	for (auto &entry : entries) {
 		if (entry.get().type == CatalogType::TYPE_ENTRY && !entry.get().internal) {
@@ -242,10 +243,8 @@ static void WriteCatalogEntries(stringstream &ss, CatalogTransaction transaction
 		                             entry.get().name == entry.get().ParentCatalog().GetDefaultSchema())) {
 			continue;
 		}
-		if (dependencies) {
-			if (CreatedByOwner(entry) && dependencies->OwnerOf(transaction, entry)) {
-				continue;
-			}
+		if (CreatedByOwner(entry) && catalog.OwnerOf(transaction, entry)) {
+			continue;
 		}
 		auto create_info = entry.get().GetInfo(transaction);
 		if (create_info->type == CatalogType::TABLE_ENTRY) {
@@ -253,20 +252,20 @@ static void WriteCatalogEntries(stringstream &ss, CatalogTransaction transaction
 			for (idx_t i = 0; i < columns.LogicalColumnCount(); i++) {
 				auto &column = columns.GetColumnMutable(LogicalIndex(i));
 				auto type = column.Type();
-				if (QualifyUserTypes(type, user_types)) {
+				if (PhysicalExport::QualifyUserTypes(type, user_types)) {
 					column.SetType(type);
 				}
 			}
 		} else if (create_info->type == CatalogType::TYPE_ENTRY) {
-			QualifyUserTypes(create_info->Cast<CreateTypeInfo>().type, user_types, true);
+			PhysicalExport::QualifyUserTypes(create_info->Cast<CreateTypeInfo>().type, user_types, true);
 		} else if (create_info->type == CatalogType::MACRO_ENTRY ||
 		           create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
 			for (auto &macro : create_info->Cast<CreateMacroInfo>().macros) {
 				for (auto &type : macro->types) {
-					QualifyUserTypes(type, user_types);
+					PhysicalExport::QualifyUserTypes(type, user_types);
 				}
 				for (auto &type : macro->return_types) {
-					QualifyUserTypes(type, user_types);
+					PhysicalExport::QualifyUserTypes(type, user_types);
 				}
 			}
 		}
@@ -289,11 +288,35 @@ static void WriteCatalogEntries(stringstream &ss, CatalogTransaction transaction
 		ss << '\n';
 		ss << setval;
 		WriteComments(ss, entry.get());
-		if (dependencies) {
-			WriteOwnedEntries(ss, *dependencies, transaction, entry);
-		}
+		WriteOwnedEntries(ss, catalog, transaction, entry);
 	}
 	ss << '\n';
+}
+
+static void OrderEntry(Catalog &catalog, CatalogTransaction transaction, const catalog_entry_set_t &exported,
+                       CatalogEntry &entry, catalog_entry_set_t &visited, catalog_entry_vector_t &order) {
+	if (!exported.count(entry) || !visited.insert(entry).second) {
+		return;
+	}
+	if (CreatedByOwner(entry)) {
+		if (auto owner = catalog.OwnerOf(transaction, entry)) {
+			OrderEntry(catalog, transaction, exported, *owner, visited, order);
+		}
+	}
+	catalog.ScanSubjects(transaction, entry, [&](CatalogEntry &subject) {
+		OrderEntry(catalog, transaction, exported, subject, visited, order);
+	});
+	order.push_back(entry);
+}
+
+void PhysicalExport::OrderEntries(Catalog &catalog, CatalogTransaction transaction, catalog_entry_vector_t &entries) {
+	catalog_entry_set_t exported(entries.begin(), entries.end());
+	catalog_entry_set_t visited;
+	catalog_entry_vector_t order;
+	for (auto &entry : entries) {
+		OrderEntry(catalog, transaction, exported, entry, visited, order);
+	}
+	entries = std::move(order);
 }
 
 static void WriteStringStreamToFile(FileSystem &fs, stringstream &ss, const string &path) {
@@ -422,6 +445,9 @@ void PhysicalExport::ExtractEntries(ClientContext &context, vector<reference<Sch
 				result.macros.push_back(entry);
 			}
 		});
+		if (catalog.IsDuckCatalog()) {
+			continue;
+		}
 		schema.Scan(context, CatalogType::TOKENIZER_ENTRY, [&](CatalogEntry &entry) {
 			if (!entry.internal) {
 				result.tokenizers.push_back(entry);
@@ -492,16 +518,14 @@ SourceResultType PhysicalExport::GetDataInternal(ExecutionContext &context, Data
 
 	auto &catalog = Catalog::GetCatalog(ccontext, info->GetQualifiedName().Catalog());
 
+	auto transaction = catalog.GetCatalogTransaction(ccontext);
 	catalog_entry_vector_t catalog_entries;
 	catalog_entries = GetNaiveExportOrder(context.client, catalog);
-	auto dependency_manager = catalog.GetDependencyManager();
-	if (dependency_manager) {
-		dependency_manager->ReorderEntries(catalog_entries, ccontext, CreatedByOwner);
-	}
+	OrderEntries(catalog, transaction, catalog_entries);
 
 	// write the schema.sql file
 	stringstream ss;
-	WriteCatalogEntries(ss, catalog.GetCatalogTransaction(ccontext), catalog_entries, dependency_manager);
+	WriteCatalogEntries(ss, catalog, transaction, catalog_entries);
 	WriteStringStreamToFile(fs, ss, fs.JoinPath(info->file_path, "schema.sql"));
 
 	// write the load.sql file

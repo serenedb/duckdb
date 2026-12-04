@@ -10,11 +10,14 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/result_eagerness.hpp"
+#include "duckdb/common/enums/role_capability.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/table_index.hpp"
+#include "duckdb/common/string.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
-#include "duckdb/common/enums/integer_overflow_mode.hpp"
 #include "duckdb/common/enums/trigger_type.hpp"
 #include "duckdb/common/optional.hpp"
 
@@ -73,7 +76,13 @@ enum class StatementReturnType : uint8_t {
 std::string_view StatementReturnTypeToString(StatementReturnType type);
 
 class Catalog;
+class CatalogEntry;
 class ClientContext;
+
+struct FileGrant {
+	string path;
+	RoleCapability capability = RoleCapability::None;
+};
 
 //! A struct containing various properties of a SQL statement
 struct StatementProperties {
@@ -103,6 +112,8 @@ struct StatementProperties {
 	struct DataRead {
 		const CatalogEntry *entry = nullptr;
 		idx_t version = 0;
+		TableIndex table_index;
+		idx_t layout_version = 0;
 	};
 
 	//! The set of databases this statement will read from
@@ -110,6 +121,8 @@ struct StatementProperties {
 	//! The set of databases this statement will modify
 	identifier_map_t<ModificationInfo> modified_databases;
 	vector<DataRead> data_reads;
+	bool point_reads_only = false;
+	bool layout_dependent = false;
 	//! Whether or not the statement requires a valid transaction. Almost all statements require this, with the
 	//! exception of ROLLBACK
 	bool requires_valid_transaction;
@@ -124,9 +137,11 @@ struct StatementProperties {
 	idx_t parameter_count;
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
-	optional<ReplicationRole> replication_role;
-	optional_idx search_path_generation;
-	optional<IntegerOverflowMode> integer_overflow;
+	bool executes_prepared_statement = false;
+	idx_t binding_generation = 0;
+	vector<FileGrant> file_grants;
+	vector<string> storage_locations;
+	bool hide_secrets = false;
 
 	bool IsReadOnly() {
 		return modified_databases.empty();
@@ -134,7 +149,7 @@ struct StatementProperties {
 
 	void RegisterDBRead(Catalog &catalog, ClientContext &context);
 	void RegisterDBModify(Catalog &catalog, ClientContext &context, DatabaseModificationType modification);
-	void RegisterDataRead(const CatalogEntry &entry, ClientContext &context);
+	void RegisterDataRead(const CatalogEntry &entry, ClientContext &context, TableIndex table_index = TableIndex());
 };
 
 } // namespace duckdb

@@ -90,6 +90,7 @@ struct FunctionStatisticsInput {
 	optional_ptr<FunctionData> bind_data;
 	vector<BaseStatistics> &child_stats;
 	unique_ptr<Expression> *expr_ptr;
+	bool statistics_hidden = false;
 };
 
 struct FunctionModifiedDatabasesInput {
@@ -719,10 +720,11 @@ public:
 	}
 	Binder &GetBinder() {
 		if (binder == nullptr) {
-			throw InternalException("Function '%s' has cannot be bound without a Binder!", bound_function.GetName());
+			throw InternalException("Function %s has cannot be bound without a Binder!", bound_function.GetName());
 		}
 		return *binder;
 	}
+	DUCKDB_API const RoleAccess &Role() const;
 
 private:
 	BoundScalarFunction &bound_function;

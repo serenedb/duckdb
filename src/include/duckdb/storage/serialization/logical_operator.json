@@ -833,7 +833,7 @@
         "type": "vector<idx_t>"
       },
       {
-        "id": 205,
+        "id": 16584,
         "name": "is_truncate",
         "type": "bool"
       },
@@ -918,7 +918,7 @@
         "default": "RowIdHandling::ASSUME_UNIQUE"
       },
       {
-        "id": 210,
+        "id": 16584,
         "name": "update_column_count",
         "type": "idx_t"
       },
@@ -1024,7 +1024,7 @@
         "type": "bool"
       },
       {
-        "id": 206,
+        "id": 16584,
         "name": "update_column_count",
         "type": "idx_t"
       },
@@ -1077,7 +1077,14 @@
       "LOGICAL_CREATE_SCHEMA",
       "LOGICAL_CREATE_MACRO",
       "LOGICAL_CREATE_TYPE",
-      "LOGICAL_CREATE_TRIGGER"
+      "LOGICAL_CREATE_TRIGGER",
+      "LOGICAL_CREATE_JOB",
+      "LOGICAL_CREATE_ROLE",
+      "LOGICAL_CREATE_FOREIGN_SERVER",
+      "LOGICAL_CREATE_TOKENIZER",
+      "LOGICAL_CREATE_DATABASE",
+      "LOGICAL_CREATE_TABLESPACE",
+      "LOGICAL_CREATE_SUBSCRIPTION"
     ],
     "members": [
       {

@@ -180,6 +180,12 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlanInternal(LogicalOperator &op)
 	case LogicalOperatorType::LOGICAL_CREATE_MACRO:
 	case LogicalOperatorType::LOGICAL_CREATE_TYPE:
 	case LogicalOperatorType::LOGICAL_CREATE_TRIGGER:
+	case LogicalOperatorType::LOGICAL_CREATE_JOB:
+	case LogicalOperatorType::LOGICAL_CREATE_ROLE:
+	case LogicalOperatorType::LOGICAL_CREATE_FOREIGN_SERVER:
+	case LogicalOperatorType::LOGICAL_CREATE_TOKENIZER:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLESPACE:
+	case LogicalOperatorType::LOGICAL_CREATE_DATABASE:
 	case LogicalOperatorType::LOGICAL_CREATE_SUBSCRIPTION:
 		return CreatePlan(op.Cast<LogicalCreate>());
 	case LogicalOperatorType::LOGICAL_PRAGMA:

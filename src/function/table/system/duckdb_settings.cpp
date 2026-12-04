@@ -2,6 +2,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/catalog/permissions.hpp"
 #include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
@@ -84,8 +85,9 @@ unique_ptr<GlobalTableFunctionState> DuckDBSettingsInit(ClientContext &context, 
 	}
 
 	auto &config = DBConfig::GetConfig(context);
+	const auto &role = Role(context, input.bound_role);
 	auto visible = [&](const string &name) {
-		return !context.setting_visibility || context.setting_visibility(context, name);
+		return Settings::IsVisible(context, role, Identifier(name));
 	};
 	auto options_count = DBConfig::GetOptionCount();
 	for (idx_t i = 0; i < options_count; i++) {
@@ -201,7 +203,8 @@ void DuckDBSettingsFunction(ClientContext &context, TableFunctionInput &data_p, 
 }
 
 void DuckDBSettingsFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction settings_fun("duckdb_settings", {}, DuckDBSettingsFunction, DuckDBSettingsBind, DuckDBSettingsInit);
+	TableFunction settings_fun(set.SystemObjectName("settings"), {}, DuckDBSettingsFunction, DuckDBSettingsBind,
+	                           DuckDBSettingsInit);
 	settings_fun.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("debug", LogicalType::BOOLEAN).Add("deprecated", LogicalType::BOOLEAN);
 	});
