@@ -252,8 +252,13 @@ optional_idx TableFunctionFileReader::MaxThreads(ClientContext &context, GlobalT
 
 void TableFunctionFileReader::SetScanState(GlobalTableFunctionState &gstate) {
 	auto &scan_state = gstate.Cast<TableFunctionMultiFileGlobalState>();
-	scan_op = scan_state.op;
-	scan_file_count = scan_state.file_count;
+	lock_guard<mutex> guard(lock);
+	if (scan_op != scan_state.op) {
+		scan_op = scan_state.op;
+	}
+	if (scan_file_count != scan_state.file_count) {
+		scan_file_count = scan_state.file_count;
+	}
 }
 
 void TableFunctionFileReader::InitializeFunctionState(ClientContext &context) {
