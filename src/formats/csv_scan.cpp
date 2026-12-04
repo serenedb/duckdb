@@ -538,17 +538,9 @@ void CsvScanGlobal::FindStart(idx_t size, const RowSource &rows) {
 		return;
 	}
 	RowSkip skip(copy ? lean->Dialect() : RowDialect::DuckDB(grammar), skip_rows);
-	string chunk(HEAD_READ_BYTES, '\0');
-	idx_t offset = 0;
-	while (true) {
-		const idx_t got = rows.Read(&chunk[0], chunk.size(), offset);
-		const bool last = got == 0 || (got < chunk.size() && !rows.Live());
-		const bool found = skip.Feed(chunk.data(), offset, offset + got, last);
-		offset += got;
-		if (found || last) {
-			break;
-		}
-	}
+	const idx_t offset = ReadHead(rows, false, [&](std::string_view chunk, idx_t at, bool last) {
+		return skip.Feed(chunk.data(), at, at + chunk.size(), last);
+	});
 	if (skip.Start() == DConstants::INVALID_INDEX && source.sniffing) {
 		start = 0;
 		start_lines = 0;
