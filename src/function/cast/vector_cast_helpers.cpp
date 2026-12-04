@@ -1,6 +1,5 @@
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/formats/array_tokenizer.hpp"
-#include "duckdb/common/stack.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
@@ -47,7 +46,7 @@ static string_t HandleString(Vector &vec, const char *buf, idx_t start, idx_t en
 	auto string_data = allocated_string.GetDataWriteable();
 	bool quoted = false;
 	char quote_char = '\0';
-	stack<char> scopes;
+	vector<char> scopes;
 	const char *written = RewriteSpecials(string_data, text, NESTED_TEXT_SPECIALS, [&](char *&out, idx_t at) -> idx_t {
 		const char current_char = text[at];
 		if (current_char == '\\' &&
@@ -75,11 +74,11 @@ static string_t HandleString(Vector &vec, const char *buf, idx_t start, idx_t en
 				}
 			}
 		}
-		if (!quoted && !scopes.empty() && current_char == scopes.top()) {
-			scopes.pop();
+		if (!quoted && !scopes.empty() && current_char == scopes.back()) {
+			scopes.pop_back();
 		}
 		if (RESPECT_SCOPES && !quoted && (current_char == '[' || current_char == '{' || current_char == '(')) {
-			scopes.push(current_char == '[' ? ']' : current_char == '{' ? '}' : ')');
+			scopes.push_back(DuckDBListGrammar::Closer(current_char));
 		}
 		*out++ = current_char;
 		return at + 1;
