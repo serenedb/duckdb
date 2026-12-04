@@ -9,7 +9,7 @@ SELECT json_valid('[1, 2,]'), json_valid('{"a": 1 ,	}'), json_valid('{"a": nan}'
 ----
 true	true	true	true
 
-# a sign other than '-' is not accepted, as with yyjson
+# a sign other than '-' is not accepted
 query IIII
 SELECT json_valid('[+inf]'), json_valid('+inf'), json_valid('{"a": +NaN}'), json_valid('[-nan, -inf]');
 ----

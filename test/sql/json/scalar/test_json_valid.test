@@ -4,8 +4,6 @@
 
 require json
 
-# there was a bug with infinity handling in yyjson, therefore we have these tests
-# it has since been fixed
 query T
 select json_valid('{"bla": inf}')
 ----

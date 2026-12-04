@@ -14,7 +14,6 @@
 */extension/jemalloc/*
 */extension/tpcds/*
 */extension/tpch/*
-*/extension/json/yyjson/*
 */extension_helper.cpp
 */adbc/*
 */enum_util.cpp

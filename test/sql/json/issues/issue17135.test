@@ -28,7 +28,7 @@ select json_structure('{"id":9223372036854775808}')
 ----
 {"id":"UBIGINT"}
 
-# json_structure detects UBIGINT for small positive integers too (yyjson tags all positive ints as UINT)
+# json_structure detects UBIGINT for small positive integers too
 query T
 select json_structure('{"id":42}')
 ----
