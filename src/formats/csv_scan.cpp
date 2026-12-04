@@ -276,15 +276,8 @@ string CastMessage(const char *value, idx_t size, const string &type) {
 } // namespace
 
 bool CsvDecodesDirectly(const LogicalType &type, bool icu_loaded) {
-	switch (type.id()) {
-	case LogicalTypeId::BIGNUM:
-	case LogicalTypeId::VARCHAR:
-		return true;
-	case LogicalTypeId::TIMESTAMP_TZ:
-		return !icu_loaded;
-	default:
-		return HasValueParser(type);
-	}
+	return type.id() == LogicalTypeId::BIGNUM || type.id() == LogicalTypeId::VARCHAR ||
+	       ParsesTextDirectly(type, '\0', icu_loaded);
 }
 
 string_t CsvRemoveEscape(const char *value, idx_t size, char escape, char quote, bool strict_mode, Vector &vector) {
@@ -307,9 +300,7 @@ string_t CsvRemoveEscape(const char *value, idx_t size, char escape, char quote,
 }
 
 void CsvSanitize(string &text) {
-	text.push_back('\0');
-	Utf8Proc::MakeValid(&text[0], text.size());
-	text.pop_back();
+	text.resize(Utf8Proc::MakeValid(&text[0], text.size()));
 }
 
 static CsvScanSource FileSource(CSVFileScan &file) {

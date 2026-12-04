@@ -163,15 +163,9 @@ bool CSVSniffer::CanYouCastIt(ClientContext &context, const string_t value, cons
 	if (is_null) {
 		return true;
 	}
-	auto value_ptr = value.GetData();
-	auto value_size = value.GetSize();
-	string strip_thousands;
-	if ((type.IsNumeric() || type.id() == LogicalTypeId::BIGNUM) && thousands_separator != '\0') {
-		// If we have a thousands separator we should try to use that
-		strip_thousands = CsvStripSeparator(value_ptr, value_size, thousands_separator);
-		value_ptr = strip_thousands.c_str();
-		value_size = strip_thousands.size();
-	}
+	const auto number = CsvNumberText(type, value.AsView(), thousands_separator, number_buffer);
+	const auto value_ptr = number.data();
+	const auto value_size = number.size();
 	if (type.id() == LogicalTypeId::DECIMAL && decimal_separator != ',' && decimal_separator != '.') {
 		throw InvalidInputException("Decimals can only have ',' and '.' as decimal separators");
 	}
