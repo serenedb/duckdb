@@ -1100,11 +1100,16 @@ bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t s
 		});
 	} else {
 		auto &out = FlatVector::GetDataMutable<string_t>(vector)[row];
-		if (column.validate_utf8 && !Utf8Proc::IsValid(value, UnsafeNumericCast<uint32_t>(size))) {
-			if (options.utf8_validation != Utf8Validation::STRICT_UTF8) {
-				out = RepairUtf8(options.utf8_validation, vector, value, size);
-				return true;
-			}
+		const auto checked = column.validate_utf8 && !known_valid
+		                         ? ValidateOrRepairUtf8(options.utf8_validation, &vector, value, size, out)
+		                         : Utf8Checked::VALID;
+		switch (checked) {
+		case Utf8Checked::VALID:
+			out = string_t(value, UnsafeNumericCast<uint32_t>(size));
+			break;
+		case Utf8Checked::REPAIRED:
+			return true;
+		case Utf8Checked::INVALID:
 			out = string_t();
 			error = {CSVErrorType::INVALID_ENCODING, column.file_column, position, string()};
 			if (owned) {

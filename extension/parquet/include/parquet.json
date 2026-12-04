@@ -153,46 +153,6 @@
     "pointer_type": "none"
   },
   {
-    "class": "FieldID",
-    "includes": [
-      "parquet_field_id.hpp"
-    ],
-    "members": [
-      {
-        "id": 100,
-        "name": "set",
-        "type": "bool"
-      },
-      {
-        "id": 101,
-        "name": "field_id",
-        "type": "int32_t"
-      },
-      {
-        "id": 102,
-        "name": "child_field_ids",
-        "type": "ChildFieldIDs"
-      }
-    ],
-    "pointer_type": "none"
-  },
-  {
-    "class": "ChildFieldIDs",
-    "includes": [
-      "parquet_field_id.hpp"
-    ],
-    "members": [
-      {
-        "id": 100,
-        "name": "ids",
-        "type": "identifier_map_t<FieldID>",
-        "serialize_property": "ids.operator*()",
-        "deserialize_property": "ids.operator*()"
-      }
-    ],
-    "pointer_type": "none"
-  },
-  {
     "class": "ShreddingType",
     "includes": [
       "parquet_shredding.hpp"

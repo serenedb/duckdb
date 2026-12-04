@@ -3,7 +3,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/vector.hpp"
-#include "simdutf.h"
 
 namespace duckdb {
 
@@ -21,48 +20,61 @@ Utf8Validation ParseUtf8Validation(const string &value) {
 	                      value);
 }
 
+bool Utf8TextValid(const char *data, idx_t size) {
+	idx_t non_ascii = size;
+	for (idx_t at = 0; at < size; at += CSV_BLOCK_BYTES) {
+		const idx_t available = MinValue<idx_t>(size - at, CSV_BLOCK_BYTES);
+		const uint64_t valid = BlockMask(available);
+		const auto block = LoadBlock(data + at, available);
+		if (block.Equal('\0') & valid) {
+			return false;
+		}
+		if (non_ascii == size && (block.NonAscii() & valid)) {
+			non_ascii = at;
+		}
+	}
+	return non_ascii == size || Utf8Proc::IsValid(data + non_ascii, size - non_ascii);
+}
+
+const ByteSet &NonAsciiBytes() {
+	static const ByteSet bytes = [] {
+		ByteSet set;
+		set.AddRange(static_cast<char>(0x80), static_cast<char>(0xFF));
+		return set;
+	}();
+	return bytes;
+}
+
 std::string_view Utf8Replacement(Utf8Validation mode) {
 	return mode == Utf8Validation::REPLACE_UTF8 ? "?" : "";
 }
 
-namespace {
-
-template <class VALID, class INVALID>
-void WalkUtf8(const char *data, idx_t size, VALID &&valid, INVALID &&invalid) {
-	idx_t i = 0;
-	while (i < size) {
-		const auto result = simdutf::validate_utf8_with_errors(data + i, size - i);
-		if (result.error == simdutf::SUCCESS) {
-			valid(data + i, size - i);
-			return;
-		}
-		valid(data + i, result.count);
-		invalid();
-		i += result.count + 1;
-		while (i < size && (static_cast<uint8_t>(data[i]) & 0xC0) == 0x80) {
-			i++;
-		}
-	}
-}
-
-} // namespace
-
 void RepairUtf8(const char *data, idx_t size, std::string_view replacement, string &out) {
 	out.reserve(out.size() + size);
-	WalkUtf8(
+	Utf8Proc::ForEachValidRun(
 	    data, size, [&](const char *run, idx_t length) { out.append(run, length); },
 	    [&]() { out.append(replacement.data(), replacement.size()); });
+}
+
+Utf8Checked RepairInvalidUtf8(Utf8Validation mode, Vector *result, const char *data, idx_t size, string_t &repaired) {
+	if (mode == Utf8Validation::STRICT_UTF8) {
+		return Utf8Checked::INVALID;
+	}
+	if (!result) {
+		throw InternalException("Repairing invalid UTF-8 requires a target vector");
+	}
+	repaired = RepairUtf8(mode, *result, data, size);
+	return Utf8Checked::REPAIRED;
 }
 
 string_t RepairUtf8(Utf8Validation mode, Vector &result, const char *data, idx_t size) {
 	D_ASSERT(mode != Utf8Validation::STRICT_UTF8);
 	const auto replacement = Utf8Replacement(mode);
-	idx_t length = 0;
-	WalkUtf8(
-	    data, size, [&](const char *, idx_t run) { length += run; }, [&]() { length += replacement.size(); });
-	auto target = StringVector::EmptyString(result, length);
-	auto out = target.GetDataWriteable();
-	WalkUtf8(
+	D_ASSERT(replacement.size() <= 1);
+	auto target = StringVector::EmptyString(result, size);
+	const auto begin = target.GetDataWriteable();
+	auto out = begin;
+	Utf8Proc::ForEachValidRun(
 	    data, size,
 	    [&](const char *run, idx_t run_length) {
 		    memcpy(out, run, run_length);
@@ -72,8 +84,7 @@ string_t RepairUtf8(Utf8Validation mode, Vector &result, const char *data, idx_t
 		    memcpy(out, replacement.data(), replacement.size());
 		    out += replacement.size();
 	    });
-	target.Finalize();
-	return target;
+	return string_t(begin, UnsafeNumericCast<uint32_t>(out - begin));
 }
 
 } // namespace duckdb

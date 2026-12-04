@@ -1,5 +1,6 @@
 #include "parquet_multi_file_info.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include <stdint.h>
@@ -107,19 +108,6 @@ void ParquetMultiFileInfo::BindReader(ClientContext &context, vector<LogicalType
 	auto &parquet_bind = bind_data.bind_data->Cast<ParquetReadBindData>();
 	bind_data.reader_bind = bind_data.multi_file_reader->BindReader(
 	    context, return_types, names, *bind_data.file_list, bind_data, *parquet_bind.options, bind_data.file_options);
-}
-
-static bool GetBooleanArgument(const Identifier &key, const vector<Value> &option_values) {
-	if (option_values.empty()) {
-		return true;
-	}
-	string error_message;
-	auto boolean_value = option_values[0].DefaultTryCastAs(LogicalType::BOOLEAN, &error_message);
-	if (!boolean_value) {
-		throw InvalidInputException("Unable to cast \"%s\" to BOOLEAN for Parquet option %s",
-		                            option_values[0].ToString(), key);
-	}
-	return BooleanValue::Get(*boolean_value);
 }
 
 static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
@@ -463,51 +451,17 @@ unique_ptr<BaseFileReaderOptions> ParquetMultiFileInfo::InitializeOptions(Client
 }
 
 bool ParquetMultiFileInfo::ParseCopyOption(ClientContext &context, const Identifier &key, const vector<Value> &values,
-                                           BaseFileReaderOptions &file_options, vector<Identifier> &expected_names,
-                                           vector<LogicalType> &expected_types) {
-	auto &parquet_options = file_options.Cast<ParquetFileReaderOptions>();
-	auto &options = parquet_options.options;
-	if (key == "compression" || key == "codec" || key == "row_group_size") {
-		// CODEC/COMPRESSION and ROW_GROUP_SIZE options have no effect on parquet read.
-		// These options are determined from the file.
-		return true;
+                                           BaseFileReaderOptions &file_options, vector<Identifier> &,
+                                           vector<LogicalType> &) {
+	const auto declared =
+	    TableFunctionMultiFileWrapper::GetDeclaredOption(ParquetScanFunction::GetSingleFileFunction(), key);
+	if (!declared) {
+		return false;
 	}
-	if (key == "binary_as_string") {
-		options.binary_as_string = GetBooleanArgument(key, values);
-		return true;
-	}
-	if (key == "debug_use_openssl") {
-		return true; // deprecated
-	}
-	if (key == "encryption_config") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet encryption_config cannot be empty!");
-		}
-		options.encryption_config = ParquetEncryptionConfig::Create(context, values[0]);
-		return true;
-	}
-	if (key == "can_have_nan") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet can_have_nan cannot be empty!");
-		}
-		options.can_have_nan = GetBooleanArgument(key, values);
-		return true;
-	}
-	if (key == "prefetch_strategy") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet prefetch_strategy cannot be empty!");
-		}
-		options.prefetch_strategy = ParquetPrefetchStrategyOptionFromString(StringValue::Get(values[0]));
-		return true;
-	}
-	if (key == "utf8_validation") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet utf8_validation cannot be empty!");
-		}
-		options.utf8_validation_option = ParseUtf8Validation(StringValue::Get(values[0]));
-		return true;
-	}
-	return false;
+	MultiFileOptions multi_file_options;
+	return ParseOption(context, declared->first,
+	                   TableFunctionMultiFileWrapper::CopyOptionValue(key, declared->second, values),
+	                   multi_file_options, file_options);
 }
 
 bool ParquetMultiFileInfo::ParseOption(ClientContext &context, const Identifier &key, const Value &val,

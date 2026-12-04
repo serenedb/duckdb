@@ -82,7 +82,7 @@ enum class AvroFast : uint8_t {
 };
 
 struct AvroNode {
-	static AvroNode Plan(const AvroType &type, Utf8Validation utf8_validation);
+	static AvroNode Plan(const AvroType &type, Utf8Validation utf8_validation, bool ascii);
 
 	AvroDecode decode = AvroDecode::NULL_VALUE;
 	AvroKind kind = AvroKind::NULL_TYPE;

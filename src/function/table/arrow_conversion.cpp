@@ -427,15 +427,16 @@ static void ArrowToDuckDBMapVerify(const Vector &vector, idx_t count) {
 }
 
 static bool VerifyUtf8(const char *data, idx_t size, Utf8Validation mode, Vector &vector, string_t &out) {
-	if (Utf8Proc::IsValid(data, size)) {
+	switch (ValidateOrRepairUtf8(mode, &vector, data, size, out)) {
+	case Utf8Checked::VALID:
 		return false;
+	case Utf8Checked::REPAIRED:
+		return true;
+	case Utf8Checked::INVALID:
+		break;
 	}
-	if (mode == Utf8Validation::STRICT_UTF8) {
-		throw InvalidInputException("Invalid string encoding found in Arrow data: value \"%s\" is not valid UTF8!",
-		                            Blob::ToString(string_t(data, UnsafeNumericCast<uint32_t>(size))));
-	}
-	out = RepairUtf8(mode, vector, data, size);
-	return true;
+	throw InvalidInputException("Invalid string encoding found in Arrow data: value \"%s\" is not valid UTF8!",
+	                            Blob::ToString(string_t(data, UnsafeNumericCast<uint32_t>(size))));
 }
 
 template <class T>

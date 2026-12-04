@@ -56,17 +56,8 @@ string_t StringColumnReader::VerifyString(const char *str_data, uint32_t str_len
 	case Utf8Checked::INVALID:
 		break;
 	}
-
-	const auto mode = reader.parquet_options.utf8_validation_option;
-	if (mode == Utf8Validation::STRICT_UTF8) {
-		throw InvalidInputException(
-		    "Invalid string encoding found in Parquet file \"%s\": value \"%s\" is not valid UTF8!",
-		    reader.GetFileName(), Blob::ToString(string_t(str_data, str_len)));
-	}
-	if (!current_plain_result) {
-		throw InternalException("VerifyString: REPLACE and IGNORE require current_plain_result to be set");
-	}
-	return RepairUtf8(mode, *current_plain_result, str_data, str_len);
+	throw InvalidInputException("Invalid string encoding found in Parquet file \"%s\": value \"%s\" is not valid UTF8!",
+	                            reader.GetFileName(), Blob::ToString(string_t(str_data, str_len)));
 }
 
 string_t StringColumnReader::VerifyString(const char *str_data, uint32_t str_len) const {

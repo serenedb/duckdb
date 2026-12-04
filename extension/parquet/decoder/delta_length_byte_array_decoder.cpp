@@ -13,6 +13,7 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "resizable_buffer.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 class Vector;
@@ -41,17 +42,13 @@ void DeltaLengthByteArrayDecoder::InitializePage() {
 	length_idx = 0;
 }
 
-bool IsContinuationByte(uint8_t b) {
-	return (b & 0xC0) == 0x80;
-}
-
 bool TouchesUtf8Boundary(const char *data, uint32_t len) {
 	if (len == 0) {
 		return false;
 	}
 	const uint8_t first = static_cast<uint8_t>(data[0]);
 	const uint8_t last = static_cast<uint8_t>(data[len - 1]);
-	return IsContinuationByte(first) || (last & 0x80) != 0;
+	return Utf8Proc::IsContinuation(first) || (last & 0x80) != 0;
 }
 
 void DeltaLengthByteArrayDecoder::Read(shared_ptr<ResizeableBuffer> &block_ref, uint8_t *defines, idx_t read_count,
