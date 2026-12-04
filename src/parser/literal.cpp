@@ -9,6 +9,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/value.hpp"
 
+#include <absl/numeric/int128.h>
 #include <absl/strings/str_replace.h>
 
 namespace duckdb {
@@ -41,41 +42,52 @@ static idx_t PrefixedIntegerDigitsStart(const string &text) {
 	return text[0] == '-' ? 3 : 2;
 }
 
-static uint8_t PrefixedIntegerDigitBits(const string &text) {
-	const auto prefix = StringUtil::CharacterToLower(text[PrefixedIntegerDigitsStart(text) - 1]);
+static int PrefixedIntegerDigitBits(const string &text, idx_t digits_start) {
+	const auto prefix = StringUtil::CharacterToLower(text[digits_start - 1]);
 	return prefix == 'x' ? 4 : prefix == 'o' ? 3 : 1;
 }
 
-static bool TryPrefixedIntegerToInt64(const string &text, int64_t &result) {
-	const bool negative = text[0] == '-';
-	const auto digit_bits = PrefixedIntegerDigitBits(text);
-	uint64_t magnitude = 0;
-	for (idx_t pos = PrefixedIntegerDigitsStart(text); pos < text.size(); pos++) {
+static uint32_t PrefixedIntegerDigit(char c) {
+	return static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+}
+
+static bool TryPrefixedIntegerMagnitude(const string &text, absl::uint128 &result) {
+	const auto digits_start = PrefixedIntegerDigitsStart(text);
+	const auto digit_bits = PrefixedIntegerDigitBits(text, digits_start);
+	absl::uint128 magnitude = 0;
+	for (idx_t pos = digits_start; pos < text.size(); pos++) {
 		if (text[pos] == '_') {
 			continue;
 		}
-		if (magnitude >> (64 - digit_bits) != 0) {
+		if (absl::Uint128High64(magnitude) >> (64 - digit_bits) != 0) {
 			return false;
 		}
-		magnitude = magnitude << digit_bits | StringUtil::GetHexValue(text[pos]);
+		magnitude = magnitude << digit_bits | PrefixedIntegerDigit(text[pos]);
 	}
-	if (magnitude > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum()) + negative) {
-		return false;
-	}
-	result = static_cast<int64_t>(negative ? ~magnitude + 1 : magnitude);
+	result = magnitude;
 	return true;
 }
 
-static string PrefixedIntegerToDecimal(const string &text) {
-	const auto digit_bits = PrefixedIntegerDigitBits(text);
+static bool TryMagnitudeToInt64(bool negative, absl::uint128 magnitude, int64_t &result) {
+	if (magnitude > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum()) + negative) {
+		return false;
+	}
+	const auto low = absl::Uint128Low64(magnitude);
+	result = static_cast<int64_t>(negative ? ~low + 1 : low);
+	return true;
+}
+
+static string PrefixedIntegerToBignum(const string &text) {
+	const auto digits_start = PrefixedIntegerDigitsStart(text);
+	const auto digit_bits = PrefixedIntegerDigitBits(text, digits_start);
 	vector<uint8_t> bytes;
 	uint32_t pending = 0;
-	uint8_t pending_bits = 0;
-	for (idx_t pos = text.size(); pos > PrefixedIntegerDigitsStart(text); pos--) {
+	int pending_bits = 0;
+	for (idx_t pos = text.size(); pos > digits_start; pos--) {
 		if (text[pos - 1] == '_') {
 			continue;
 		}
-		pending |= static_cast<uint32_t>(StringUtil::GetHexValue(text[pos - 1])) << pending_bits;
+		pending |= PrefixedIntegerDigit(text[pos - 1]) << pending_bits;
 		pending_bits += digit_bits;
 		if (pending_bits >= 8) {
 			bytes.push_back(static_cast<uint8_t>(pending));
@@ -88,8 +100,29 @@ static string PrefixedIntegerToDecimal(const string &text) {
 		bytes.pop_back();
 	}
 	std::reverse(bytes.begin(), bytes.end());
-	const auto blob = Bignum::FromByteArray(bytes.data(), bytes.size(), text[0] == '-');
-	return Bignum::BignumToVarchar(bignum_t(string_t(blob)));
+	return Bignum::FromByteArray(bytes.data(), bytes.size(), text[0] == '-');
+}
+
+static Value PrefixedIntegerToValue(const string &text) {
+	const bool negative = text[0] == '-';
+	absl::uint128 magnitude;
+	if (TryPrefixedIntegerMagnitude(text, magnitude)) {
+		int64_t value;
+		if (TryMagnitudeToInt64(negative, magnitude, value)) {
+			if (value >= NumericLimits<int32_t>::Minimum() && value <= NumericLimits<int32_t>::Maximum()) {
+				return Value::INTEGER(static_cast<int32_t>(value));
+			}
+			return Value::BIGINT(value);
+		}
+		const auto hugeint_limit = absl::uint128(1) << 127;
+		if (negative ? magnitude <= hugeint_limit : magnitude < hugeint_limit) {
+			return Value::HUGEINT(hugeint_t::FromUint128(negative ? -magnitude : magnitude));
+		}
+		if (!negative) {
+			return Value::UHUGEINT(uhugeint_t::FromUint128(magnitude));
+		}
+	}
+	return Value::BIGNUM(PrefixedIntegerToBignum(text));
 }
 
 Literal Literal::Number(string text) {
@@ -149,7 +182,8 @@ bool Literal::TryGetInt64(int64_t &result) const {
 		return false;
 	}
 	if (IsPrefixedInteger(text)) {
-		return TryPrefixedIntegerToInt64(text, result);
+		absl::uint128 magnitude;
+		return TryPrefixedIntegerMagnitude(text, magnitude) && TryMagnitudeToInt64(text[0] == '-', magnitude, result);
 	}
 	return TryCast::Operation<string_t, int64_t>(string_t(text), result);
 }
@@ -164,14 +198,7 @@ Literal Literal::Negate() const {
 
 static Value NumberToValue(const string &val) {
 	if (IsPrefixedInteger(val)) {
-		int64_t value;
-		if (!TryPrefixedIntegerToInt64(val, value)) {
-			return NumberToValue(PrefixedIntegerToDecimal(val));
-		}
-		if (value >= NumericLimits<int32_t>::Minimum() && value <= NumericLimits<int32_t>::Maximum()) {
-			return Value::INTEGER(static_cast<int32_t>(value));
-		}
-		return Value::BIGINT(value);
+		return PrefixedIntegerToValue(val);
 	}
 	string_t str_val(val);
 	bool try_cast_as_integer = true;
