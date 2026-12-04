@@ -1909,10 +1909,14 @@ idx_t ArrowTableFunction::ArrowToDuckDBFiltered(ArrowScanLocalState &scan_state,
 		if (!rows) {
 			return kept;
 		}
-		for (idx_t i = 0; i < n; i++) {
-			scan_state.filter_rows.set_index(i, rows->get_index(kept->get_index(i)));
+		if (composed == scan_state.filter_rows.size()) {
+			scan_state.filter_rows.emplace_back(STANDARD_VECTOR_SIZE);
 		}
-		return &scan_state.filter_rows;
+		auto &target = scan_state.filter_rows[composed++];
+		for (idx_t i = 0; i < n; i++) {
+			target.set_index(i, rows->get_index(kept->get_index(i)));
+		}
+		return &target;
 	};
 	auto &filters = scan_state.scan_filters;
 	const auto approved = filters.Scan(output, count, [&](idx_t column, const SelectionVector *kept, idx_t n) {
