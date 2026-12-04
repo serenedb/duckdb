@@ -2,9 +2,14 @@
 
 #include "duckdb.hpp"
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+struct cmark_syntax_extension;
+
 namespace duckdb {
+
+class ByteSet;
 
 namespace markdown_utils {
 
@@ -27,11 +32,17 @@ struct MarkdownSection {
 	std::string section_path; // Full hierarchical path (e.g., "parent/child/grandchild")
 	int level;                // Heading level (1-6)
 	std::string title;        // Heading text
-	std::string content;      // Section content (including subsections)
-	std::string parent_id;    // Parent section ID (empty for top-level)
-	idx_t position;           // Position within parent
-	idx_t start_line;         // Starting line number
-	idx_t end_line;           // Ending line number
+	std::string_view content; // Section content (including subsections)
+	shared_ptr<const std::string> owned_content;
+
+	void OwnContent(std::string text) {
+		owned_content = make_shared_ptr<const std::string>(std::move(text));
+		content = *owned_content;
+	}
+	std::string parent_id; // Parent section ID (empty for top-level)
+	idx_t position;        // Position within parent
+	idx_t start_line;      // Starting line number
+	idx_t end_line;        // Ending line number
 };
 
 struct MarkdownMetadata {
@@ -57,10 +68,10 @@ struct MarkdownStats {
 //===--------------------------------------------------------------------===//
 
 // Convert Markdown to HTML
-std::string MarkdownToHTML(const std::string &markdown_str, MarkdownFlavor flavor = MarkdownFlavor::GFM);
+std::string MarkdownToHTML(std::string_view markdown_str, MarkdownFlavor flavor = MarkdownFlavor::GFM);
 
 // Convert Markdown to plain text (for FTS)
-std::string MarkdownToText(const std::string &markdown_str);
+std::string MarkdownToText(std::string_view markdown_str);
 
 // Extract frontmatter metadata
 MarkdownMetadata ExtractMetadata(std::string_view markdown_str);
@@ -72,11 +83,6 @@ std::string ExtractRawFrontmatter(std::string_view markdown_str);
 // Strip frontmatter from markdown content, returning only the body
 // This is needed because cmark-gfm doesn't understand YAML frontmatter
 std::string_view StripFrontmatter(std::string_view markdown_str);
-
-// Like StripFrontmatter, but replaces the removed region with the same number of
-// newlines rather than deleting it: byte offsets shift, LINE numbers do not.
-// Extractors that report line_number use this; md_stats deliberately does not.
-std::string StripFrontmatterKeepLines(const std::string &markdown_str);
 
 // Calculate document statistics.
 //
@@ -107,18 +113,22 @@ MarkdownStats CalculateStats(std::string_view markdown_str, bool exact = false);
 // - "full": Content until next same-or-higher level heading (includes subsections)
 // - "smart": Adaptive - include small subsections, summarize large ones
 
+void CheckContentMode(const std::string &content_mode);
+
 // Parse document into sections
 std::vector<MarkdownSection> ParseSections(std::string_view markdown_str, int32_t min_level = 1, int32_t max_level = 6,
                                            bool include_content = true, const std::string &content_mode = "minimal",
                                            idx_t max_content_length = 0);
 
-// Generate stable section IDs
-std::string GenerateSectionId(const std::string &heading_text,
-                              const std::unordered_map<std::string, int32_t> &id_counts);
+using SectionIdCounts = std::unordered_map<std::string, int32_t>;
+
+// The GitHub anchor of a heading: its slug, suffixed -1, -2, ... when an earlier
+// heading of the same document already took it
+std::string GenerateSectionId(std::string_view heading_text, SectionIdCounts &id_counts);
 
 // Extract specific section by ID
 // include_subsections: true = 'full' mode, false = 'minimal' mode
-std::string ExtractSection(const std::string &markdown_str, const std::string &section_id,
+std::string ExtractSection(std::string_view markdown_str, std::string_view section_id,
                            bool include_subsections = false);
 
 //===--------------------------------------------------------------------===//
@@ -140,13 +150,11 @@ struct MarkdownBlock {
 	int32_t block_order;                           // Optional ordering for table storage
 };
 
-// Parse document into blocks (block-level AST). When structured_inlines is true,
-// formatted paragraphs/headings emit their rich text as kind='inline' child
-// blocks (bold/italic/code/link/text at level+1) instead of markdown-in-content;
-// a block whose inline content is a single plain-text run keeps that text in
-// `content` (per the md_blocks spec's content rules).
-std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool structured_inlines = false,
-                                       bool with_frontmatter = true);
+// Parse document into blocks (block-level AST). Formatted paragraphs/headings
+// emit their rich text as kind='inline' child blocks (bold/italic/code/link/text
+// at level+1); a block whose inline content is a single plain-text run keeps
+// that text in `content` (per the md_blocks spec's content rules).
+std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool with_frontmatter = true);
 
 //===--------------------------------------------------------------------===//
 // Content Extraction
@@ -175,17 +183,17 @@ struct MarkdownImage {
 };
 
 // Obsidian / wiki-style inline elements (not part of CommonMark, so cmark-gfm does
-// not see them — extracted with a line-by-line regex pass, like the reference-link scan).
+// not see them -- extracted with a line-by-line regex pass, like the reference-link scan).
 struct MarkdownWikilink {
-	std::string target; // [[target]] — the page/note name (before #, ^, |)
-	std::string alias;  // [[target|alias]] — display text, "" if none
+	std::string target; // [[target]] -- the page/note name (before #, ^, |)
+	std::string alias;  // [[target|alias]] -- display text, "" if none
 	std::string anchor; // [[target#heading]] -> "#heading", [[target^block]] -> "^block", "" if none
 	bool is_embed;      // ![[...]] transclusion
 	idx_t line_number;
 };
 
 struct MarkdownTag {
-	std::string tag; // #tag / #nested/tag — without the leading '#'
+	std::string tag; // #tag / #nested/tag -- without the leading '#'
 	idx_t line_number;
 };
 
@@ -199,7 +207,7 @@ struct MarkdownTable {
 };
 
 // Extract code blocks
-std::vector<CodeBlock> ExtractCodeBlocks(const std::string &markdown_str, const std::string &language_filter = "");
+std::vector<CodeBlock> ExtractCodeBlocks(std::string_view markdown_str, const std::string &language_filter = "");
 
 // Extract sections using cmark-gfm AST (replacement for regex-based ParseSections)
 std::vector<MarkdownSection> ExtractSections(std::string_view markdown_str, int32_t min_level = 1,
@@ -207,68 +215,50 @@ std::vector<MarkdownSection> ExtractSections(std::string_view markdown_str, int3
                                              const std::string &content_mode = "minimal", idx_t max_content_length = 0);
 
 // Extract links
-std::vector<MarkdownLink> ExtractLinks(const std::string &markdown_str);
+std::vector<MarkdownLink> ExtractLinks(std::string_view markdown_str);
 
 // Extract images
-std::vector<MarkdownImage> ExtractImages(const std::string &markdown_str);
+std::vector<MarkdownImage> ExtractImages(std::string_view markdown_str);
 
 // Extract Obsidian/wiki-style links: [[target]], [[target|alias]], [[target#heading]],
 // [[target^block]], and embeds ![[...]]. Linear scan, line-by-line (no std::regex).
-std::vector<MarkdownWikilink> ExtractWikilinks(const std::string &markdown_str);
+std::vector<MarkdownWikilink> ExtractWikilinks(std::string_view markdown_str);
 
 // Extract inline #tags (including #nested/tags), skipping fenced code blocks and inline code.
-std::vector<MarkdownTag> ExtractTags(const std::string &markdown_str);
+std::vector<MarkdownTag> ExtractTags(std::string_view markdown_str);
 
 // Extract tables
-std::vector<MarkdownTable> ExtractTables(const std::string &markdown_str);
+std::vector<MarkdownTable> ExtractTables(std::string_view markdown_str);
 
 // Extract headings for TOC
-std::vector<MarkdownSection> ExtractHeadings(const std::string &markdown_str, int32_t max_level = 6);
+std::vector<MarkdownSection> ExtractHeadings(std::string_view markdown_str, int32_t max_level = 6);
 
 //===--------------------------------------------------------------------===//
 // Utility Functions
 //===--------------------------------------------------------------------===//
 
-// UTF-8-safe whitespace trim. Use this instead of StringUtil::Trim on anything
-// derived from document text.
-//
-// Issue #32: duckdb::StringUtil::RTrim scans backwards with the predicate
-// `[](char ch) { return ch > 0 && !CharacterIsSpace(ch); }` (duckdb/src/common/
-// string_util.cpp:97-100). `char` is signed on x86-64 and on Apple's arm64 ABI,
-// so every UTF-8 continuation/lead byte >= 0x80 is negative, fails `ch > 0`, and
-// is treated as "keep trimming". A cell ending in `é` (C3 A9) lost both bytes; a
-// cell holding only `🎆` (F0 9F 8E 86) was erased entirely. Silent, and only
-// visible when the *last* byte of the string is non-ASCII.
-//
-// This version only ever removes the six ASCII whitespace bytes, by explicit
-// comparison, so it is independent of char signedness, <cctype> and the locale.
-inline bool IsAsciiSpace(char c) {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
-}
-
-inline void TrimWhitespace(std::string &str) {
-	size_t begin = 0;
-	size_t end = str.size();
-	while (begin < end && IsAsciiSpace(str[begin])) {
-		begin++;
+inline bool NextLine(std::string_view text, size_t &position, std::string_view &line) {
+	if (position >= text.size()) {
+		return false;
 	}
-	while (end > begin && IsAsciiSpace(str[end - 1])) {
-		end--;
+	size_t end = text.find('\n', position);
+	if (end == std::string_view::npos) {
+		end = text.size();
 	}
-	if (begin != 0 || end != str.size()) {
-		str = str.substr(begin, end - begin);
-	}
+	line = text.substr(position, end - position);
+	position = end + 1;
+	return true;
 }
 
 // Generate breadcrumb path for a section (returns "Title1 > Title2 > Title3" format)
 // Parameters: markdown_content - the markdown document
 //             section_id - the target section ID (lowercase)
 //             separator - the separator between titles (default " > ")
-std::string GenerateBreadcrumb(const std::string &markdown_content, const std::string &section_id,
-                               const std::string &separator = " > ");
+std::string GenerateBreadcrumb(std::string_view markdown_content, std::string_view section_id,
+                               std::string_view separator = " > ");
 
 // Validate internal links
-bool ValidateInternalLink(const std::string &markdown_str, const std::string &link_target);
+bool ValidateInternalLink(std::string_view markdown_str, std::string_view link_target);
 
 // Normalize Markdown content
 std::string NormalizeMarkdown(std::string_view markdown_str);

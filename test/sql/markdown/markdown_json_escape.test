@@ -25,7 +25,7 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| x' || chr(9) || 'y | z |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a", "b"], "rows": [["x\ty", "z"]]}
+{"headers":["a","b"],"rows":[["x\ty","z"]]}
 
 # NOTE: a literal CR cannot reach a cell from Markdown source -- cmark
 # normalises CR and CRLF to LF before parsing, so `| x<CR>y | z |` is two
@@ -37,15 +37,23 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| x' || chr(13) || 'y | z |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a", "b"], "rows": [["x", ""], ["y", "z"]]}
+{"headers":["a","b"],"rows":[["x",""],["y","z"]]}
 
-# CR is still escaped correctly when it does occur (blocks can also be built by
-# hand and handed to md_block_to_md), and must decode back to a real CR.
+# A CR in a hand-built table cell is written as COPY writes cells: it cannot stay in the line
 query I
 SELECT md_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
         '{"headers": ["a"], "rows": [["x' || chr(92) || 'ry"]]}', 'level': 1,
         'encoding': 'json', 'attributes': MAP{}::MAP(VARCHAR, VARCHAR),
-        'element_order': 1}) LIKE '%x' || chr(13) || 'y%';
+        'element_order': 1}) LIKE '%| x<br>y |%';
+----
+true
+
+# CRLF in a hand-built table cell is one line break
+query I
+SELECT md_block_to_md({'kind': 'block', 'element_type': 'table', 'content':
+        '{"headers": ["a"], "rows": [["x' || chr(92) || 'r' || chr(92) || 'ny"]]}', 'level': 1,
+        'encoding': 'json', 'attributes': MAP{}::MAP(VARCHAR, VARCHAR),
+        'element_order': 1}) LIKE '%| x<br>y |%';
 ----
 true
 
@@ -57,7 +65,7 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| x' || chr(1) || 'y | z |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a", "b"], "rows": [["x\u0001y", "z"]]}
+{"headers":["a","b"],"rows":[["x\u0001y","z"]]}
 
 # Quote and backslash in a table cell.
 query I
@@ -67,7 +75,7 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| he said "hi" | c:' || chr(92) || chr(92) || 'tmp |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a", "b"], "rows": [["he said \"hi\"", "c:\\tmp"]]}
+{"headers":["a","b"],"rows":[["he said \"hi\"","c:\\tmp"]]}
 
 # The list path is no longer a JSON path. Items are list_item children with
 # their text in paragraph content, so control characters need no escaping and

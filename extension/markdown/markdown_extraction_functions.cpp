@@ -20,9 +20,7 @@ namespace duckdb {
 static void CodeBlockExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [](const std::string &markdown, idx_t) {
-		    return std::optional(markdown_utils::ExtractCodeBlocks(markdown, ""));
-	    },
+	    [](std::string_view markdown, idx_t) { return std::optional(markdown_utils::ExtractCodeBlocks(markdown, "")); },
 	    [](Vector &block, idx_t row, const markdown_utils::CodeBlock &code_block) {
 		    markdown_writer::WriteString(StructVector::GetEntries(block)[0], row, code_block.language);
 		    markdown_writer::WriteString(StructVector::GetEntries(block)[1], row, code_block.code);
@@ -39,7 +37,7 @@ static void CodeBlockExtractionFunction(DataChunk &args, ExpressionState &state,
 static void LinkExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [](const std::string &markdown, idx_t) { return std::optional(markdown_utils::ExtractLinks(markdown)); },
+	    [](std::string_view markdown, idx_t) { return std::optional(markdown_utils::ExtractLinks(markdown)); },
 	    [](Vector &entry, idx_t row, const markdown_utils::MarkdownLink &link) {
 		    markdown_writer::WriteString(StructVector::GetEntries(entry)[0], row, link.text);
 		    markdown_writer::WriteString(StructVector::GetEntries(entry)[1], row, link.url);
@@ -57,7 +55,7 @@ static void LinkExtractionFunction(DataChunk &args, ExpressionState &state, Vect
 static void ImageExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [](const std::string &markdown, idx_t) { return std::optional(markdown_utils::ExtractImages(markdown)); },
+	    [](std::string_view markdown, idx_t) { return std::optional(markdown_utils::ExtractImages(markdown)); },
 	    [](Vector &entry, idx_t row, const markdown_utils::MarkdownImage &image) {
 		    markdown_writer::WriteString(StructVector::GetEntries(entry)[0], row, image.alt_text);
 		    markdown_writer::WriteString(StructVector::GetEntries(entry)[1], row, image.url);
@@ -74,7 +72,7 @@ static void ImageExtractionFunction(DataChunk &args, ExpressionState &state, Vec
 static void WikilinkExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [](const std::string &markdown, idx_t) { return std::optional(markdown_utils::ExtractWikilinks(markdown)); },
+	    [](std::string_view markdown, idx_t) { return std::optional(markdown_utils::ExtractWikilinks(markdown)); },
 	    markdown_writer::WriteWikilink);
 }
 
@@ -85,7 +83,7 @@ static void WikilinkExtractionFunction(DataChunk &args, ExpressionState &state, 
 static void TagExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [](const std::string &markdown, idx_t) { return std::optional(markdown_utils::ExtractTags(markdown)); },
+	    [](std::string_view markdown, idx_t) { return std::optional(markdown_utils::ExtractTags(markdown)); },
 	    markdown_writer::WriteTag);
 }
 
@@ -106,7 +104,7 @@ static void TableRowExtractionFunction(DataChunk &args, ExpressionState &state, 
 	vector<markdown_utils::MarkdownTable> tables;
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [&](const std::string &markdown, idx_t) {
+	    [&](std::string_view markdown, idx_t) {
 		    tables = markdown_utils::ExtractTables(markdown);
 		    vector<TableCell> cells;
 		    for (idx_t table_idx = 0; table_idx < tables.size(); table_idx++) {
@@ -161,21 +159,20 @@ static void WriteSection(Vector &entry, idx_t row, const markdown_utils::Markdow
 static void SectionExtractionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [](const std::string &markdown, idx_t) {
+	    [](std::string_view markdown, idx_t) {
 		    return std::optional(markdown_utils::ExtractSections(markdown, 1, 6, true));
 	    },
 	    WriteSection);
 }
 
 static void SectionExtractionFunctionWithLevels(DataChunk &args, ExpressionState &state, Vector &result) {
-	const auto count = args.size();
 	UnifiedVectorFormat min_levels;
 	UnifiedVectorFormat max_levels;
 	args.data[1].ToUnifiedFormat(min_levels);
 	args.data[2].ToUnifiedFormat(max_levels);
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [&](const std::string &markdown, idx_t row) -> std::optional<vector<markdown_utils::MarkdownSection>> {
+	    [&](std::string_view markdown, idx_t row) -> std::optional<vector<markdown_utils::MarkdownSection>> {
 		    const auto min_idx = min_levels.sel->get_index(row);
 		    const auto max_idx = max_levels.sel->get_index(row);
 		    if (!min_levels.validity.RowIsValid(min_idx) || !max_levels.validity.RowIsValid(max_idx)) {
@@ -188,7 +185,6 @@ static void SectionExtractionFunctionWithLevels(DataChunk &args, ExpressionState
 }
 
 static void SectionExtractionFunctionWithContentMode(DataChunk &args, ExpressionState &state, Vector &result) {
-	const auto count = args.size();
 	UnifiedVectorFormat min_levels;
 	UnifiedVectorFormat max_levels;
 	UnifiedVectorFormat content_modes;
@@ -197,7 +193,7 @@ static void SectionExtractionFunctionWithContentMode(DataChunk &args, Expression
 	args.data[3].ToUnifiedFormat(content_modes);
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [&](const std::string &markdown, idx_t row) -> std::optional<vector<markdown_utils::MarkdownSection>> {
+	    [&](std::string_view markdown, idx_t row) -> std::optional<vector<markdown_utils::MarkdownSection>> {
 		    const auto min_idx = min_levels.sel->get_index(row);
 		    const auto max_idx = max_levels.sel->get_index(row);
 		    if (!min_levels.validity.RowIsValid(min_idx) || !max_levels.validity.RowIsValid(max_idx)) {
@@ -223,7 +219,7 @@ static void TableJSONExtractionFunction(DataChunk &args, ExpressionState &state,
 	vector<markdown_utils::MarkdownTable> tables;
 	markdown_writer::ExecuteListExtraction(
 	    args, result,
-	    [&](const std::string &markdown, idx_t) {
+	    [&](std::string_view markdown, idx_t) {
 		    tables = markdown_utils::ExtractTables(markdown);
 		    vector<idx_t> indexes(tables.size());
 		    for (idx_t table_idx = 0; table_idx < tables.size(); table_idx++) {
@@ -272,14 +268,8 @@ void MarkdownExtractionFunctions::Register(ExtensionLoader &loader) {
 	                                              {"title", LogicalType(LogicalTypeId::VARCHAR)},
 	                                              {"line_number", LogicalType(LogicalTypeId::BIGINT)}});
 
-	auto wikilink_struct_type = LogicalType::STRUCT({{"target", LogicalType(LogicalTypeId::VARCHAR)},
-	                                                 {"alias", LogicalType(LogicalTypeId::VARCHAR)},
-	                                                 {"anchor", LogicalType(LogicalTypeId::VARCHAR)},
-	                                                 {"is_embed", LogicalType(LogicalTypeId::BOOLEAN)},
-	                                                 {"line_number", LogicalType(LogicalTypeId::BIGINT)}});
-
-	auto tag_struct_type = LogicalType::STRUCT(
-	    {{"tag", LogicalType(LogicalTypeId::VARCHAR)}, {"line_number", LogicalType(LogicalTypeId::BIGINT)}});
+	auto wikilink_struct_type = markdown_writer::WikilinkType();
+	auto tag_struct_type = markdown_writer::TagType();
 
 	auto table_row_struct_type = LogicalType::STRUCT({{"table_index", LogicalType(LogicalTypeId::BIGINT)},
 	                                                  {"row_type", LogicalType(LogicalTypeId::VARCHAR)},
@@ -440,6 +430,8 @@ void MarkdownExtractionFunctions::Register(ExtensionLoader &loader) {
 	ScalarFunction sections_content_mode_func(
 	    "md_extract_sections", {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::VARCHAR},
 	    LogicalType::LIST(section_struct_type), SectionExtractionFunctionWithContentMode);
+
+	sections_content_mode_func.SetFallible();
 
 	ScalarFunctionSet sections_set("md_extract_sections");
 	sections_set.AddFunction(sections_func);

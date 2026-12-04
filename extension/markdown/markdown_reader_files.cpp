@@ -230,18 +230,6 @@ vector<OpenFileInfo> MarkdownReader::GetGlobFiles(ClientContext &context, const 
 // File Reading
 //===--------------------------------------------------------------------===//
 
-namespace {
-
-class NormalizedMarkdown : public RowBuffer {
-public:
-	explicit NormalizedMarkdown(string text_p) : text(std::move(text_p)) {
-	}
-
-	const string text;
-};
-
-} // namespace
-
 MarkdownReader::MarkdownText MarkdownReader::ReadMarkdownFile(ClientContext &context, const string &file_path,
                                                               const MarkdownReadOptions &options) {
 	auto &fs = FileSystem::GetFileSystem(context);
@@ -259,8 +247,8 @@ MarkdownReader::MarkdownText MarkdownReader::ReadMarkdownFile(ClientContext &con
 
 	// Normalize content if requested
 	if (options.normalize_content && content.find('\r') != std::string_view::npos) {
-		auto normalized = make_shared_ptr<NormalizedMarkdown>(markdown_utils::NormalizeMarkdown(content));
-		const std::string_view text = normalized->text;
+		auto normalized = make_shared_ptr<HeldRowBuffer<string>>(markdown_utils::NormalizeMarkdown(content));
+		const std::string_view text = normalized->held;
 		return {std::move(normalized), text};
 	}
 
@@ -288,38 +276,24 @@ MarkdownReader::ProcessSections(std::string_view content, const MarkdownReadOpti
 unique_ptr<TableRef> MarkdownReader::ReadMarkdownReplacement(ClientContext &context, ReplacementScanInput &input,
                                                              optional_ptr<ReplacementScanData> data) {
 	auto &table_name = input.table_name;
+	if (!IsMarkdownFileName(table_name)) {
+		return nullptr;
+	}
 	auto &fs = FileSystem::GetFileSystem(context);
-
-	// Check if this looks like a markdown file or pattern
-	bool is_markdown_file = IsMarkdownFileName(table_name);
-
-	// Check if this is a glob pattern that might contain markdown files
 	bool is_glob_pattern = false;
 	try {
 		is_glob_pattern = fs.HasGlob(table_name);
 	} catch (const NotImplementedException &) {
-		// File system doesn't support glob detection
-		is_glob_pattern = false;
 	}
 
-	if (is_markdown_file || is_glob_pattern) {
-		// Create read_markdown function call
-		vector<unique_ptr<ParsedExpression>> children;
-		children.push_back(ConstantExpression::FromValue(Value(table_name)));
-
-		auto function_expr = make_uniq<FunctionExpression>("read_markdown", std::move(children));
-		auto result = make_uniq<TableFunctionRef>();
-		result->function = std::move(function_expr);
-
-		// Set alias for non-glob patterns
-		if (!is_glob_pattern) {
-			result->alias = Identifier(fs.ExtractBaseName(table_name));
-		}
-
-		return std::move(result);
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(ConstantExpression::FromValue(Value(table_name)));
+	auto result = make_uniq<TableFunctionRef>();
+	result->function = make_uniq<FunctionExpression>("read_markdown", std::move(children));
+	if (!is_glob_pattern) {
+		result->alias = Identifier(fs.ExtractBaseName(table_name));
 	}
-
-	return nullptr;
+	return std::move(result);
 }
 
 //===--------------------------------------------------------------------===//

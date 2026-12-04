@@ -57,3 +57,10 @@ query I
 SELECT count(*) FROM read_markdown('data/markdown/markdown/simple.md');
 ----
 1
+
+# The scan claims only names of markdown files: a glob over other files reaches
+# the scans and errors of their own format instead of "not a markdown file".
+statement error
+SELECT count(*) FROM 'data/markdown/data/*.png@HEAD';
+----
+does not exist

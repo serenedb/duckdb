@@ -47,14 +47,9 @@ void MarkdownFunctions::RegisterValidationFunction(ExtensionLoader &loader) {
 		                            // null inputs -- that silently turns NULL into FALSE for
 		                            // non-constant inputs, which is the regression this
 		                            // comment exists to prevent.
-		                            UnaryExecutor::Execute<string_t, bool>(input_vector, result, args.size(),
-		                                                                   [](string_t md_str) {
-			                                                                   try {
-				                                                                   return !md_str.GetString().empty();
-			                                                                   } catch (...) {
-				                                                                   return false;
-			                                                                   }
-		                                                                   });
+		                            UnaryExecutor::Execute<string_t, bool>(
+		                                input_vector, result, args.size(),
+		                                [](string_t md_str) { return md_str.GetSize() != 0; });
 	                            });
 
 	CreateScalarFunctionInfo info(std::move(md_valid_fun));
@@ -82,7 +77,8 @@ void MarkdownFunctions::RegisterConversionFunctions(ExtensionLoader &loader) {
 			        }
 
 			        try {
-				        const std::string html_str = markdown_utils::MarkdownToHTML(md_str.GetString());
+				        const std::string html_str =
+				            markdown_utils::MarkdownToHTML(std::string_view(md_str.GetData(), md_str.GetSize()));
 				        return StringVector::AddString(result, html_str.c_str(), html_str.length());
 			        } catch (const std::exception &e) {
 				        ThrowMarkdownError("converting Markdown to HTML", e);
@@ -101,7 +97,8 @@ void MarkdownFunctions::RegisterConversionFunctions(ExtensionLoader &loader) {
 			        }
 
 			        try {
-				        const std::string text_str = markdown_utils::MarkdownToText(md_str.GetString());
+				        const std::string text_str =
+				            markdown_utils::MarkdownToText(std::string_view(md_str.GetData(), md_str.GetSize()));
 				        return StringVector::AddString(result, text_str.c_str(), text_str.length());
 			        } catch (const std::exception &e) {
 				        ThrowMarkdownError("converting Markdown to text", e);
@@ -156,22 +153,22 @@ void MarkdownFunctions::RegisterMarkdownTypeFunctions(ExtensionLoader &loader) {
 	auto markdown_type = MarkdownTypes::MarkdownType();
 
 	// value_to_md function (convert any value to Markdown)
-	ScalarFunction value_to_md_fun(
-	    "value_to_md", {LogicalType::ANY}, markdown_type, [](DataChunk &args, ExpressionState &state, Vector &result) {
-		    const auto count = args.size();
-		    Vector text(LogicalType::VARCHAR, count);
-		    VectorOperations::DefaultCast(args.data[0], text, count);
-		    UnifiedVectorFormat texts;
-		    text.ToUnifiedFormat(texts);
-		    const auto data = UnifiedVectorFormat::GetData<string_t>(texts);
-		    result.SetVectorType(VectorType::FLAT_VECTOR);
-		    auto result_data = FlatVector::GetDataMutable<string_t>(result);
-		    for (idx_t row = 0; row < count; row++) {
-			    const auto idx = texts.sel->get_index(row);
-			    result_data[row] =
-			        texts.validity.RowIsValid(idx) ? StringVector::AddString(result, data[idx]) : string_t();
-		    }
-	    });
+	ScalarFunction value_to_md_fun("value_to_md", {LogicalType::ANY}, markdown_type,
+	                               [](DataChunk &args, ExpressionState &state, Vector &result) {
+		                               const auto count = args.size();
+		                               Vector text(LogicalType::VARCHAR, count);
+		                               VectorOperations::DefaultCast(args.data[0], text, count);
+		                               UnifiedVectorFormat texts;
+		                               text.ToUnifiedFormat(texts);
+		                               const auto data = UnifiedVectorFormat::GetData<string_t>(texts);
+		                               result.SetVectorType(VectorType::FLAT_VECTOR);
+		                               StringVector::AddHeapReference(result, text);
+		                               auto result_data = FlatVector::GetDataMutable<string_t>(result);
+		                               for (idx_t row = 0; row < count; row++) {
+			                               const auto idx = texts.sel->get_index(row);
+			                               result_data[row] = texts.validity.RowIsValid(idx) ? data[idx] : string_t();
+		                               }
+	                               });
 
 	CreateScalarFunctionInfo info(std::move(value_to_md_fun));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
@@ -214,10 +211,54 @@ void ExecuteStats(DataChunk &args, Vector &result, bool has_exact_arg) {
 				exact = exacts.validity.RowIsValid(exact_idx) && UnifiedVectorFormat::GetData<bool>(exacts)[exact_idx];
 			}
 
-			const auto md_str = UnifiedVectorFormat::GetData<string_t>(markdowns)[idx].GetString();
+			const auto md_str = UnifiedVectorFormat::GetData<string_t>(markdowns)[idx].AsView();
 			markdown_writer::WriteStats(result, row, markdown_utils::CalculateStats(md_str, exact));
 		} catch (const std::exception &e) {
 			ThrowMarkdownError("computing Markdown stats", e);
+		}
+	}
+}
+
+void ExtractSectionFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	const auto count = args.size();
+	const bool has_include = args.ColumnCount() == 3;
+	UnifiedVectorFormat markdowns;
+	UnifiedVectorFormat section_ids;
+	UnifiedVectorFormat include_subsections;
+	args.data[0].ToUnifiedFormat(markdowns);
+	args.data[1].ToUnifiedFormat(section_ids);
+	if (has_include) {
+		args.data[2].ToUnifiedFormat(include_subsections);
+	}
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+
+	for (idx_t row = 0; row < count; row++) {
+		const auto markdown_idx = markdowns.sel->get_index(row);
+		const auto section_idx = section_ids.sel->get_index(row);
+		if (!markdowns.validity.RowIsValid(markdown_idx) || !section_ids.validity.RowIsValid(section_idx)) {
+			markdown_writer::WriteNull(result, row);
+			continue;
+		}
+
+		const auto markdown_str = UnifiedVectorFormat::GetData<string_t>(markdowns)[markdown_idx].AsView();
+		const auto section_id_str = UnifiedVectorFormat::GetData<string_t>(section_ids)[section_idx].AsView();
+		bool include = false;
+		if (has_include) {
+			const auto include_idx = include_subsections.sel->get_index(row);
+			include = include_subsections.validity.RowIsValid(include_idx) &&
+			          UnifiedVectorFormat::GetData<bool>(include_subsections)[include_idx];
+		}
+
+		if (markdown_str.empty() || section_id_str.empty()) {
+			markdown_writer::WriteString(result, row, std::string_view());
+			continue;
+		}
+
+		try {
+			markdown_writer::WriteString(result, row,
+			                             markdown_utils::ExtractSection(markdown_str, section_id_str, include));
+		} catch (const std::exception &e) {
+			ThrowMarkdownError("extracting a Markdown section", e);
 		}
 	}
 }
@@ -228,16 +269,7 @@ void MarkdownFunctions::RegisterStatsFunctions(ExtensionLoader &loader) {
 	auto markdown_type = MarkdownTypes::MarkdownType();
 
 	// md_stats function - returns a struct with document statistics
-	child_list_t<LogicalType> stats_struct_types;
-	stats_struct_types.push_back(std::make_pair("word_count", LogicalType::BIGINT));
-	stats_struct_types.push_back(std::make_pair("char_count", LogicalType::BIGINT));
-	stats_struct_types.push_back(std::make_pair("line_count", LogicalType::BIGINT));
-	stats_struct_types.push_back(std::make_pair("heading_count", LogicalType::BIGINT));
-	stats_struct_types.push_back(std::make_pair("code_block_count", LogicalType::BIGINT));
-	stats_struct_types.push_back(std::make_pair("link_count", LogicalType::BIGINT));
-	stats_struct_types.push_back(std::make_pair("reading_time_minutes", LogicalType::DOUBLE));
-
-	auto stats_struct_type = LogicalType::STRUCT(stats_struct_types);
+	auto stats_struct_type = markdown_writer::StatsType();
 
 	ScalarFunction md_stats_fun(
 	    "md_stats", {markdown_type}, stats_struct_type,
@@ -271,72 +303,11 @@ void MarkdownFunctions::RegisterStatsFunctions(ExtensionLoader &loader) {
 	stats_info.descriptions.push_back(stats_desc2);
 	loader.RegisterFunction(std::move(stats_info));
 
-	// Register md_extract_section function (2-arg version: uses minimal mode)
-	ScalarFunction md_extract_section(
-	    "md_extract_section", {markdown_type, LogicalType::VARCHAR}, markdown_type,
-	    [](DataChunk &args, ExpressionState &state, Vector &result) {
-		    auto &markdown_vector = args.data[0];
-		    auto &section_id_vector = args.data[1];
-
-		    BinaryExecutor::Execute<string_t, string_t, string_t>(
-		        markdown_vector, section_id_vector, result, args.size(),
-		        [&](string_t markdown_str, string_t section_id_str) -> string_t {
-			        if (markdown_str.GetSize() == 0 || section_id_str.GetSize() == 0) {
-				        return string_t();
-			        }
-
-			        try {
-				        const std::string section_content =
-				            markdown_utils::ExtractSection(markdown_str.GetString(), section_id_str.GetString(), false);
-				        return StringVector::AddString(result, section_content);
-			        } catch (const std::exception &e) {
-				        ThrowMarkdownError("extracting a Markdown section", e);
-			        }
-		        });
-	    });
-
-	// Register md_extract_section overload with include_subsections parameter
-	// include_subsections=true uses 'full' mode, false uses 'minimal' mode
-	ScalarFunction md_extract_section_with_subsections(
-	    "md_extract_section", {markdown_type, LogicalType::VARCHAR, LogicalType::BOOLEAN}, markdown_type,
-	    [](DataChunk &args, ExpressionState &state, Vector &result) {
-		    const auto count = args.size();
-		    UnifiedVectorFormat markdowns;
-		    UnifiedVectorFormat section_ids;
-		    UnifiedVectorFormat include_subsections;
-		    args.data[0].ToUnifiedFormat(markdowns);
-		    args.data[1].ToUnifiedFormat(section_ids);
-		    args.data[2].ToUnifiedFormat(include_subsections);
-		    result.SetVectorType(VectorType::FLAT_VECTOR);
-
-		    for (idx_t row = 0; row < count; row++) {
-			    const auto markdown_idx = markdowns.sel->get_index(row);
-			    const auto section_idx = section_ids.sel->get_index(row);
-			    if (!markdowns.validity.RowIsValid(markdown_idx) || !section_ids.validity.RowIsValid(section_idx)) {
-				    markdown_writer::WriteNull(result, row);
-				    continue;
-			    }
-
-			    const auto markdown_str = UnifiedVectorFormat::GetData<string_t>(markdowns)[markdown_idx].GetString();
-			    const auto section_id_str =
-			        UnifiedVectorFormat::GetData<string_t>(section_ids)[section_idx].GetString();
-			    const auto include_idx = include_subsections.sel->get_index(row);
-			    const bool include = include_subsections.validity.RowIsValid(include_idx) &&
-			                         UnifiedVectorFormat::GetData<bool>(include_subsections)[include_idx];
-
-			    if (markdown_str.empty() || section_id_str.empty()) {
-				    markdown_writer::WriteString(result, row, std::string());
-				    continue;
-			    }
-
-			    try {
-				    markdown_writer::WriteString(result, row,
-				                                 markdown_utils::ExtractSection(markdown_str, section_id_str, include));
-			    } catch (const std::exception &e) {
-				    ThrowMarkdownError("extracting a Markdown section", e);
-			    }
-		    }
-	    });
+	ScalarFunction md_extract_section("md_extract_section", {markdown_type, LogicalType::VARCHAR}, markdown_type,
+	                                  ExtractSectionFunction);
+	ScalarFunction md_extract_section_with_subsections("md_extract_section",
+	                                                   {markdown_type, LogicalType::VARCHAR, LogicalType::BOOLEAN},
+	                                                   markdown_type, ExtractSectionFunction);
 
 	ScalarFunctionSet extract_sec_set("md_extract_section");
 	md_extract_section.SetFallible();
@@ -348,16 +319,15 @@ void MarkdownFunctions::RegisterStatsFunctions(ExtensionLoader &loader) {
 	sec_info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
 	FunctionDescription sec_desc1;
 	sec_desc1.parameter_names = {"markdown", "section_id"};
-	sec_desc1.description = "Extract content of a specific section by heading title or ID.";
-	sec_desc1.examples = {"md_extract_section('# Intro\nText', 'Intro')"};
+	sec_desc1.description = "Extract the content of the section with this ID.";
+	sec_desc1.examples = {"md_extract_section('# Intro\nText', 'intro')"};
 	sec_desc1.categories = {"markdown"};
 	sec_info.descriptions.push_back(sec_desc1);
 
 	FunctionDescription sec_desc2;
 	sec_desc2.parameter_names = {"markdown", "section_id", "include_subsections"};
-	sec_desc2.description =
-	    "Extract content of a specific section by heading title or ID, optionally including subsections.";
-	sec_desc2.examples = {"md_extract_section('# Intro\n## Sub\nText', 'Intro', true)"};
+	sec_desc2.description = "Extract the content of the section with this ID, optionally including its subsections.";
+	sec_desc2.examples = {"md_extract_section('# Intro\n## Sub\nText', 'intro', true)"};
 	sec_desc2.categories = {"markdown"};
 	sec_info.descriptions.push_back(sec_desc2);
 	loader.RegisterFunction(std::move(sec_info));
@@ -366,18 +336,15 @@ void MarkdownFunctions::RegisterStatsFunctions(ExtensionLoader &loader) {
 	ScalarFunction md_section_breadcrumb(
 	    "md_section_breadcrumb", {LogicalType::VARCHAR, LogicalType::VARCHAR}, LogicalType::VARCHAR,
 	    [](DataChunk &args, ExpressionState &state, Vector &result) {
-		    auto &file_path_vector = args.data[0];
-		    auto &section_id_vector = args.data[1];
-
 		    BinaryExecutor::Execute<string_t, string_t, string_t>(
-		        file_path_vector, section_id_vector, result, args.size(),
-		        [&](string_t file_path_str, string_t section_id_str) -> string_t {
-			        if (file_path_str.GetSize() == 0 || section_id_str.GetSize() == 0) {
+		        args.data[0], args.data[1], result, args.size(),
+		        [&](string_t markdown_str, string_t section_id_str) -> string_t {
+			        if (markdown_str.GetSize() == 0 || section_id_str.GetSize() == 0) {
 				        return string_t();
 			        }
 
 			        const std::string breadcrumb =
-			            markdown_utils::GenerateBreadcrumb(file_path_str.GetString(), section_id_str.GetString());
+			            markdown_utils::GenerateBreadcrumb(markdown_str.AsView(), section_id_str.AsView());
 			        return StringVector::AddString(result, breadcrumb);
 		        });
 	    });
@@ -414,7 +381,7 @@ void MarkdownFunctions::RegisterMetadataFunctions(ExtensionLoader &loader) {
 				    continue;
 			    }
 
-			    const auto md_str = UnifiedVectorFormat::GetData<string_t>(markdowns)[idx].GetString();
+			    const auto md_str = UnifiedVectorFormat::GetData<string_t>(markdowns)[idx].AsView();
 			    if (md_str.empty()) {
 				    markdown_writer::WriteStringMap(result, row, no_fields);
 				    continue;
@@ -462,7 +429,7 @@ void MarkdownFunctions::RegisterMetadataFunctions(ExtensionLoader &loader) {
 				    markdown_writer::WriteOptionalString(
 				        result, row,
 				        markdown_utils::ExtractRawFrontmatter(
-				            UnifiedVectorFormat::GetData<string_t>(markdowns)[idx].GetString()));
+				            UnifiedVectorFormat::GetData<string_t>(markdowns)[idx].AsView()));
 			    } catch (const std::exception &e) {
 				    ThrowMarkdownError("extracting Markdown frontmatter", e);
 			    }

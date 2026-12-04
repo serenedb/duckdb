@@ -310,12 +310,12 @@ FROM (SELECT UNNEST(md_extract_sections(E'# Single\nOnly content here', 1, 6, 'm
 ----
 single	true
 
-# Test invalid content_mode falls back gracefully (treated as minimal)
-query I
+# Test invalid content_mode is an error
+statement error
 SELECT count(*)
 FROM (SELECT UNNEST(md_extract_sections(E'# H1\n## H2', 1, 6, 'invalid_mode')) as section);
 ----
-2
+content_mode must be
 
 # Test content_mode with frontmatter
 query TI

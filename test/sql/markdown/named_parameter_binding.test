@@ -198,3 +198,19 @@ SELECT count(*) FROM read_markdown_sections('data/markdown/markdown/simple.md', 
 statement error
 SELECT count(*) FROM read_markdown_blocks('data/markdown/markdown/simple.md', no_such_parameter := true);
 ----
+
+# filename names no other column: a column name is a binder error, never a cast of the name to BOOLEAN
+statement error
+SELECT * FROM read_markdown('data/markdown/markdown/simple.md', filename := 'col');
+----
+FILENAME takes a boolean
+
+statement error
+SELECT * FROM read_markdown_blocks('data/markdown/markdown/simple.md', filename := 'col');
+----
+FILENAME takes a boolean
+
+query I
+SELECT count(filename) FROM read_markdown('data/markdown/markdown/simple.md', FILENAME := true);
+----
+1

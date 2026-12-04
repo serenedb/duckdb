@@ -19,18 +19,18 @@ inline void WriteNull(Vector &vector, idx_t row) {
 	FlatVector::ValidityMutable(vector).SetInvalid(row);
 }
 
-inline void WriteString(Vector &vector, idx_t row, const std::string &value) {
+inline void WriteString(Vector &vector, idx_t row, std::string_view value) {
 	FlatVector::GetDataMutable<string_t>(vector)[row] = StringVector::AddString(vector, value.data(), value.size());
 }
 
-inline void WriteCheckedString(Vector &vector, idx_t row, const std::string &value) {
+inline void WriteCheckedString(Vector &vector, idx_t row, std::string_view value) {
 	if (!Value::StringIsValid(value.data(), value.size())) {
-		throw ErrorManager::InvalidUnicodeError(value, "value construction");
+		throw ErrorManager::InvalidUnicodeError(string(value), "value construction");
 	}
 	WriteString(vector, row, value);
 }
 
-inline void WriteOptionalString(Vector &vector, idx_t row, const std::string &value) {
+inline void WriteOptionalString(Vector &vector, idx_t row, std::string_view value) {
 	if (value.empty()) {
 		WriteNull(vector, row);
 		return;
@@ -143,7 +143,7 @@ inline void ExecuteListExtraction(DataChunk &args, Vector &result, EXTRACT &&ext
 			WriteNull(result, row);
 			continue;
 		}
-		const auto items = extract(inputs[idx].GetString(), row);
+		const auto items = extract(std::string_view(inputs[idx].GetData(), inputs[idx].GetSize()), row);
 		if (!items) {
 			WriteNull(result, row);
 			continue;

@@ -206,6 +206,16 @@ SELECT content LIKE '%Custom body text.%' FROM read_text('{TEST_DIR}/doc_custom.
 ----
 true
 
+# one column can serve two options
+statement ok
+COPY (SELECT 1 AS depth, 'Same text' AS body) TO '{TEST_DIR}/doc_shared_column.md' (FORMAT MARKDOWN,
+    markdown_mode 'document', level_column 'depth', title_column 'body', content_column 'body');
+
+query I
+SELECT content LIKE '%# Same text%Same text%' FROM read_text('{TEST_DIR}/doc_shared_column.md');
+----
+true
+
 # =============================================================================
 # Test: Document Mode - Level 0 as frontmatter
 # =============================================================================
@@ -1173,3 +1183,21 @@ DROP TABLE doc_with_fm;
 
 statement ok
 DROP TABLE empty_table;
+
+# A column name is a table cell like any other: its pipe is escaped
+statement ok
+COPY (SELECT 1 AS "a|b") TO '{TEST_DIR}/table_pipe_header.md' (FORMAT MARKDOWN);
+
+query I
+SELECT content = E'| a\\|b |\n|---:|\n| 1 |\n' FROM read_text('{TEST_DIR}/table_pipe_header.md');
+----
+true
+
+# A level past 6 keeps its title, as the deepest heading
+statement ok
+COPY (SELECT 7 AS level, 'Deep' AS title, 'x' AS content) TO '{TEST_DIR}/doc_deep_level.md' (FORMAT MARKDOWN, markdown_mode 'document');
+
+query I
+SELECT content LIKE E'###### Deep\n%' FROM read_text('{TEST_DIR}/doc_deep_level.md');
+----
+true

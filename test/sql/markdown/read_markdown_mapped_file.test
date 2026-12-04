@@ -44,8 +44,8 @@ query III
 SELECT section_id, parent_id, section_path FROM read_markdown_sections('{TEST_DIR}/mapped.md')
 ORDER BY start_line DESC LIMIT 2;
 ----
-sub-1-59998	title-1-59998	title-1-59998/sub-1-59998
-title-1-59998	NULL	title-1-59998
+sub-59999	title-59999	title-59999/sub-59999
+title-59999	NULL	title-59999
 
 query II
 SELECT count(*), count(*) FILTER (WHERE element_type = 'heading')

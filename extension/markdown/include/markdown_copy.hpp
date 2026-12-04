@@ -85,11 +85,11 @@ struct MarkdownTextCell {
 };
 
 struct WriteMarkdownLocalState {
-	//! Blocks mode: the elements seen so far, rendered as ONE list in Combine.
-	//! Not rendered per row: a block absorbs the inline run that follows it, and
-	//! a row-at-a-time renderer has already emitted the block's trailing newlines
-	//! before it can see whether inlines follow. Accumulating across the local
-	//! state also keeps a run intact when it spans two DataChunks.
+	//! Blocks mode: the elements seen so far, rendered as ONE list when the
+	//! encoder finishes. Not rendered per row: a block absorbs the inline run that
+	//! follows it, and a row-at-a-time renderer has already emitted the block's
+	//! trailing newlines before it can see whether inlines follow. Accumulating
+	//! across chunks also keeps a run intact when it spans two DataChunks.
 	vector<MdBlockView> blocks;
 	ArenaAllocator block_arena {Allocator::DefaultAllocator()};
 	LogicalType block_type;
@@ -131,11 +131,8 @@ public:
 	//! Detect alignment based on column type
 	static string DetectAlignment(const LogicalType &type);
 
-	//! Render the header row for table mode
+	//! Render the header row and the separator row with alignment indicators
 	static string RenderTableHeader(const WriteMarkdownBindData &bind_data);
-
-	//! Render the separator row with alignment indicators
-	static string RenderTableSeparator(const WriteMarkdownBindData &bind_data);
 
 	static void AppendTableRows(WriteMarkdownLocalState &lstate, idx_t count, message::Buffer &out);
 
@@ -154,16 +151,8 @@ public:
 	static string RenderFrontmatter(const WriteMarkdownBindData &bind_data);
 
 	//! Render a section heading and content
-	static string RenderSection(int32_t level, const string &title, const string &content,
-	                            const WriteMarkdownBindData &bind_data);
-
-	//===--------------------------------------------------------------------===//
-	// Blocks Mode
-	//
-	// No render helpers here: blocks mode uses the SHARED md_block renderer
-	// (MdBlockFunctions::RenderMdBlocksToMarkdown), called once per local
-	// state in Combine, or once over every batch's rows in Finalize. Sink only
-	// rebuilds each row into a md_block struct.
+	static void WriteSection(message::Writer &writer, int32_t level, std::string_view title, std::string_view content,
+	                         const WriteMarkdownBindData &bind_data);
 };
 
 } // namespace duckdb

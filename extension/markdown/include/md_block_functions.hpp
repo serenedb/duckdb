@@ -136,27 +136,25 @@ private:
 	static void RegisterMdBlocksToSectionsFunction(ExtensionLoader &loader);
 
 	// Render block-level element to markdown
-	static string RenderBlockElementToMarkdown(JSONTreeParser &parser, const string &element_type,
-	                                           const string &content, int32_t level, const string &encoding,
+	static string RenderBlockElementToMarkdown(JSONTreeParser &parser, std::string_view element_type,
+	                                           std::string_view content, int32_t level, std::string_view encoding,
 	                                           const MdBlockAttributes &attributes);
 
 	// Render inline element to markdown
-	static string RenderInlineElementToMarkdown(const string &element_type, const string &content,
+	static string RenderInlineElementToMarkdown(std::string_view element_type, std::string_view content,
 	                                            const MdBlockAttributes &attributes);
 
 	// Helper to parse JSON list items
-	static vector<string> ParseJsonListItems(JSONTreeParser &parser, const string &content);
+	static vector<string> ParseJsonListItems(const JSONNode *root);
 
 	// Helper to parse JSON table
-	static void ParseJsonTable(JSONTreeParser &parser, const string &content, vector<string> &headers,
-	                           vector<vector<string>> &rows);
+	static void ParseJsonTable(const JSONNode *root, vector<string> &headers, vector<vector<string>> &rows);
 
 	// Check if content looks like Pandoc table format
-	static bool IsPandocTableFormat(JSONTreeParser &parser, const string &content);
+	static bool IsPandocTableFormat(const JSONNode *root);
 
 	// Parse Pandoc table format into headers and rows
-	static void ParsePandocTable(JSONTreeParser &parser, const string &content, vector<string> &headers,
-	                             vector<vector<string>> &rows);
+	static void ParsePandocTable(const JSONNode *root, vector<string> &headers, vector<vector<string>> &rows);
 };
 
 } // namespace duckdb

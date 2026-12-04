@@ -89,6 +89,17 @@ Test	test
 Duplicate	duplicate-1
 Test	test-1
 
+# A third duplicate counts on from the same slug, as GitHub numbers its anchors
+query TT
+SELECT section.title, section.section_id
+FROM (SELECT UNNEST(md_extract_sections(E'# Dup\n# Dup\n# Dup\n# Dup-1')) as section)
+ORDER BY section.start_line;
+----
+Dup	dup
+Dup	dup-1
+Dup	dup-2
+Dup-1	dup-1-1
+
 # Test that content between sections is properly captured
 query TT
 SELECT section.title, section.content LIKE '%between sections%' as captures_between_content

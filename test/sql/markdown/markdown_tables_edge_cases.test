@@ -80,7 +80,7 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| x ' || chr(92) || '| z | y |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a", "b"], "rows": [["x | z", "y"]]}
+{"headers":["a","b"],"rows":[["x | z","y"]]}
 
 # A table inside a fenced code block is code, not a table.
 query I
@@ -171,7 +171,7 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| **bold** | [text](http://example.com) |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a", "b"], "rows": [["bold", "[text](http://example.com)"]]}
+{"headers":["a","b"],"rows":[["bold","[text](http://example.com)"]]}
 
 # Entities and backslash escapes are resolved, as cmark resolves them
 # everywhere else in this extension.
@@ -390,7 +390,7 @@ FROM (SELECT UNNEST(parse_markdown_to_md_blocks(
         '| a |' || chr(10) || '|---|' || chr(10) || '| [D](https://duckdb.org) |')) b)
 WHERE b.element_type = 'table';
 ----
-{"headers": ["a"], "rows": [["[D](https://duckdb.org)"]]}
+{"headers":["a"],"rows":[["[D](https://duckdb.org)"]]}
 
 # A link in a list ITEM is no longer serialised at all. It used to be flattened
 # into the list's JSON string as the literal text "see [D](https://duckdb.org)",

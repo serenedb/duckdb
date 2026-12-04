@@ -46,7 +46,7 @@ public:
 
 		// Optional add-on extractors enabled via the `extract_extensions` named param.
 		// When set, the reader appends LIST<STRUCT> columns populated from each row's
-		// content. These cover the Obsidian/wiki superset that cmark-gfm cannot parse —
+		// content. These cover the Obsidian/wiki superset that cmark-gfm cannot parse --
 		// opt-in (linear scan). Implementations use markdown_utils::ExtractWikilinks /
 		// ExtractTags (the same primitives behind md_extract_wikilinks / md_extract_tags).
 		bool extract_wikilinks = false; // Adds `wikilinks` column ([[X]], ![[X]], #h, ^b, |alias)
@@ -63,10 +63,6 @@ public:
 		int32_t max_depth = 6;                // Maximum depth to include (relative to min_level)
 		idx_t max_content_length = 0;         // For smart mode (0 = auto, uses 2000 chars)
 		std::string section_filter = "";      // Fragment filter (#section-id)
-
-		// User-specified column types
-		vector<string> column_names;      // User-provided column names
-		vector<LogicalType> column_types; // User-provided column types
 	};
 
 	/**
@@ -81,7 +77,8 @@ public:
 	/**
 	 * @brief Replace a markdown file string with 'read_markdown'
 	 *
-	 * Performs a ReadReplacement on any paths containing .md or .markdown
+	 * Claims a path or glob whose file name ends in .md or .markdown (optionally
+	 * compressed), and nothing else, so other formats reach their own scans
 	 *
 	 * @param context Client context for the query
 	 * @param input Input expression for replacement

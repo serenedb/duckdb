@@ -390,3 +390,17 @@ query I
 SELECT len(md_extract_tags(repeat('#', 200000)));
 ----
 0
+
+# A fence is indented by spaces or tabs only, the same for tags and md_stats:
+# a form feed before ``` does not open a code block for either
+query II
+SELECT len(md_extract_tags(chr(12) || '```' || chr(10) || '#tag' || chr(10) || chr(12) || '```')),
+       md_stats(chr(12) || '```' || chr(10) || '# H' || chr(10) || chr(12) || '```').heading_count;
+----
+1	1
+
+query II
+SELECT len(md_extract_tags(chr(9) || '```' || chr(10) || '#tag' || chr(10) || chr(9) || '```')),
+       md_stats(chr(9) || '```' || chr(10) || '# H' || chr(10) || chr(9) || '```').heading_count;
+----
+0	0
