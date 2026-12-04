@@ -974,9 +974,7 @@ void CsvScan::DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output)
 	}
 	LeanRowNumbers(count, output);
 	if (!global.filters.empty()) {
-		for (idx_t row = 0; row < count; row++) {
-			selected[row] = true;
-		}
+		std::fill(selected.begin(), selected.begin() + NumericCast<int64_t>(count), true);
 		Filter(count, output);
 	}
 	FinishLeanChunk(count, output);
