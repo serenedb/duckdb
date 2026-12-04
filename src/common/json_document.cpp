@@ -12,7 +12,6 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/common/swar.hpp"
 #include "duckdb/common/text_parse.hpp"
 #include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
