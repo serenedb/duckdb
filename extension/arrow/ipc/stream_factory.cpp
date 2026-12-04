@@ -88,7 +88,7 @@ unique_ptr<IPCFileStreamReader> FileIPCStreamFactory::OpenReader() const {
 	FileOpenFlags flags = FileOpenFlags::FILE_FLAGS_READ;
 	flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
 	unique_ptr<FileHandle> handle = fs.OpenFile(file, flags);
-	return make_uniq<IPCFileStreamReader>(fs, std::move(handle), allocator, &scheduler, rows, host);
+	return make_uniq<IPCFileStreamReader>(fs, std::move(handle), allocator, &scheduler, rows, host, context);
 }
 
 } // namespace ext_arrow

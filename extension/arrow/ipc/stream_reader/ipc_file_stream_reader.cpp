@@ -74,8 +74,9 @@ bool CheckFooterBlocks(const vector<ArrowIpcBlock> &blocks, idx_t file_size) {
 } // namespace
 IPCFileStreamReader::IPCFileStreamReader(FileSystem &fs, unique_ptr<FileHandle> handle, Allocator &allocator,
                                          optional_ptr<TaskScheduler> scheduler, shared_ptr<MappedRowSource> rows,
-                                         shared_ptr<RowSource> host_p)
-    : IPCStreamReader(allocator), file_reader(fs, std::move(handle)), rows(std::move(rows)), host(std::move(host_p)) {
+                                         shared_ptr<RowSource> host_p, QueryContext context_p)
+    : IPCStreamReader(allocator), file_reader(fs, std::move(handle)), rows(std::move(rows)), host(std::move(host_p)),
+      context(context_p) {
 	if (host) {
 		return;
 	}
