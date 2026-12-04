@@ -172,27 +172,12 @@ static vector<unique_ptr<Expression>> CreateCastExpressions(WriteCSVData &bind_d
 	vector<unique_ptr<Expression>> expressions;
 	for (idx_t i = 0; i < sql_types.size(); i++) {
 		auto &type = sql_types[i];
-		auto &name = names[i];
-		auto column = make_uniq_base<Expression, BoundReferenceExpression>(name, type, i);
-
-		bool is_timestamp = type.id() == LogicalTypeId::TIMESTAMP || type.id() == LogicalTypeId::TIMESTAMP_TZ;
-		unique_ptr<Expression> expr;
-		if ((has_dateformat && type.id() == LogicalTypeId::DATE) || (has_timestampformat && is_timestamp)) {
-			// strftime(<name>, 'format')
-			auto &format =
-			    type.id() == LogicalTypeId::DATE ? formats[LogicalTypeId::DATE] : formats[LogicalTypeId::TIMESTAMP];
-			vector<unique_ptr<Expression>> children;
-			children.push_back(std::move(column));
-			children.push_back(make_uniq<BoundConstantExpression>(format));
-			FunctionBinder function_binder(context);
-			expr = function_binder.BindScalarFunction(Identifier::DefaultSchema(), "strftime", std::move(children));
-		} else {
-			const bool forced = i < options.force_quote.size() && options.force_quote[i];
-			if (!forced && CsvWritesDirectly(type, writer_options.specials, options.null_str[0])) {
-				expressions.push_back(std::move(column));
-				continue;
-			}
-			expr = std::move(column);
+		unique_ptr<Expression> expr = make_uniq<BoundReferenceExpression>(names[i], type, i);
+		if (auto formatted = BindCopyTimeFormat(context, expr, date_format, timestamp_format)) {
+			expr = std::move(formatted);
+		} else if (ValueTextColumn::Supports(type)) {
+			expressions.push_back(std::move(expr));
+			continue;
 		}
 		expressions.push_back(BoundCastExpression::AddCastToType(context, std::move(expr), LogicalType::VARCHAR));
 	}

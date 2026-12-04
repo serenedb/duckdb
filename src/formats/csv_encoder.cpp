@@ -4,6 +4,7 @@
 #include "duckdb/common/number_text.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/formats/nested_text.hpp"
 #include "duckdb/formats/value_text.hpp"
 
 namespace duckdb {
@@ -164,22 +165,6 @@ TextColumn BindCsvColumn(CsvColumnState &state, Vector &vector, idx_t count) {
 }
 
 } // namespace
-
-bool CsvWritesDirectly(const LogicalType &type, const ByteSet &specials, const string &null_str) {
-	if (!ValueTextColumn::Supports<TextForm::DuckDB>(type)) {
-		return false;
-	}
-	const auto alphabet = ValueTextColumn::Alphabet<TextForm::DuckDB>(type);
-	if (specials.In(alphabet)) {
-		return false;
-	}
-	for (auto c : null_str) {
-		if (alphabet.find(c) == std::string_view::npos) {
-			return true;
-		}
-	}
-	return null_str.empty();
-}
 
 void CsvEncodeChunk(const CsvEncoding &encoding, DataChunk &input, message::Buffer &out, bool first_without_before,
                     CsvEncodeScratch &scratch) {
