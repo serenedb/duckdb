@@ -589,16 +589,13 @@ TEST_CASE("COPY's text format reads hex escapes of either case and stops at the 
 	REQUIRE_FALSE(escaped_high_or_nul);
 }
 
-TEST_CASE("COPY's line break finder steps over the byte an escape at the end of a piece escapes", "[copy]") {
+TEST_CASE("COPY's line break search steps over the byte an escape at the end of a piece escapes", "[copy]") {
 	CopyFormatOptions options;
 	options.format = CopyFormat::CSV;
 	options.escape = '\\';
 	for (const string second : {"\\b\"\r", "nb\"\r"}) {
 		INFO("second piece " << Escaped(second));
-		CopyLineBreakFinder finder(options);
-		REQUIRE(finder.Feed("\"a\\") == '\0');
-		REQUIRE(finder.Feed(second) == '\0');
-		REQUIRE(finder.Finish() == '\r');
+		REQUIRE(FirstLineBreak(options, {"\"a\\", second}) == '\r');
 	}
 }
 

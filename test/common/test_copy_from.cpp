@@ -19,7 +19,7 @@ namespace {
 template <CopyFormat FORMAT>
 unique_ptr<FunctionData> BindPostgresCopy(ClientContext &context, CopyFromFunctionBindInput &input,
                                           vector<Identifier> &names, vector<LogicalType> &types) {
-	return PostgresCopyFromBind(context, input, names, types, FORMAT);
+	return PostgresCopyFromBind(context, input, names, types, FORMAT, false);
 }
 
 template <CopyFormat FORMAT>
