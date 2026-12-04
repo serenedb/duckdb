@@ -832,7 +832,7 @@ void RowWindow::Prepare(idx_t keep_from, idx_t need) {
 		}
 		const idx_t lead = Lead(window);
 		const idx_t capacity = MaxValue(WINDOW_BYTES, lead + kept * 2 + need);
-		window.owned.Reallocate(capacity + RowWindow::PADDING);
+		GrowAllocatedData(ranges.allocator, window.owned, lead + kept, capacity, RowWindow::PADDING);
 		window.capacity = capacity;
 		window.data = OwnedData(window) + lead;
 		return;
