@@ -125,6 +125,16 @@ void Blob::ToBlob(string_t str, data_ptr_t output) {
 	}
 }
 
+bool Blob::TryToBlob(string_t str, data_ptr_t output, idx_t &size, CastParameters &parameters) {
+	size = 0;
+	const auto parsed = TextParse::Blob<TextForm::DuckDB>(str.GetData(), str.GetSize(), char_ptr_cast(output), size);
+	if (parsed.Ok()) {
+		return true;
+	}
+	HandleCastError::AssignError(BlobTextError(str, parsed), parameters);
+	return false;
+}
+
 string Blob::ToBlob(string_t str) {
 	CastParameters parameters;
 	return Blob::ToBlob(str, parameters);

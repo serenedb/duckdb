@@ -362,9 +362,6 @@ struct TextParse {
 		return Parsed(position);
 	}
 
-	static bool WideIntegerWithFraction(const char *value, idx_t size, hugeint_t &out);
-	static bool WideIntegerWithFraction(const char *value, idx_t size, uhugeint_t &out);
-
 	template <class FORM, class T>
 	[[gnu::always_inline]] static TextParsed Float(const char *value, idx_t size, const char *limit, char separator,
 	                                               T &out) {
@@ -946,30 +943,134 @@ private:
 	}
 
 	template <class T>
-	static TextParsed IntegerWithFraction(const char *value, idx_t size, T &out) {
-		if constexpr (WIDE_INTEGER<T>) {
-			return WideIntegerWithFraction(value, size, out) ? Parsed(size) : Failed(TextFailure::SYNTAX, size);
-		} else {
-			IntegerDecimalCastData<T> data;
-			if (!TryIntegerCast<IntegerDecimalCastData<T>, std::is_signed<T>::value, true, IntegerDecimalCastOperation>(
-			        value, size, data, false)) {
-				return Failed(TextFailure::SYNTAX, size);
+	struct IntegerFractionState {
+		using Result = T;
+		using Store = typename std::conditional<WIDE_INTEGER<T> || std::is_same<T, uint64_t>::value, T, int64_t>::type;
+		using M = IntegerMagnitude<T>;
+		static constexpr idx_t DIGITS =
+		    WIDE_INTEGER<T> ? NumericLimits<uhugeint_t>::Digits() : NumericLimits<uint64_t>::Digits();
+		static constexpr uint8_t NO_DIGIT = 10;
+		static constexpr std::array<M, DIGITS> POWERS = [] {
+			std::array<M, DIGITS> powers {};
+			M power = 1;
+			for (idx_t i = 0; i < DIGITS; i++) {
+				powers[i] = power;
+				if (i + 1 < DIGITS) {
+					power *= 10;
+				}
 			}
-			out = static_cast<T>(data.result);
-			return Parsed(size);
+			return powers;
+		}();
+
+		static uint8_t DigitAt(M value, idx_t position) {
+			return position > DIGITS ? 0 : static_cast<uint8_t>(value / POWERS[position - 1] % 10);
 		}
+		static M Shift(M value, idx_t places) {
+			return places < DIGITS ? value / POWERS[places] : M(0);
+		}
+		static bool Scale(M &value, idx_t places, M bound) {
+			return value == 0 ||
+			       (places < DIGITS && !__builtin_mul_overflow(value, POWERS[places], &value) && value <= bound);
+		}
+		static bool Append(M &value, uint8_t digit, M bound) {
+			return !__builtin_mul_overflow(value, M(10), &value) && !__builtin_add_overflow(value, M(digit), &value) &&
+			       value <= bound;
+		}
+
+		M integer = 0;
+		M fraction = 0;
+		idx_t fraction_digits = 0;
+		uint8_t dropped = NO_DIGIT;
+		bool negative = false;
+	};
+
+	struct IntegerFractionDigits {
+		template <class S, bool NEGATIVE>
+		static bool HandleDigit(S &state, uint8_t digit) {
+			return S::Append(state.integer, digit, IntegerBound<typename S::Store>(NEGATIVE));
+		}
+
+		template <class S, bool NEGATIVE>
+		static bool HandleDecimal(S &state, uint8_t digit) {
+			if (state.dropped != S::NO_DIGIT) {
+				return true;
+			}
+			auto fraction = state.fraction;
+			if (!S::Append(fraction, digit, IntegerBound<typename S::Store>(NEGATIVE))) {
+				state.dropped = digit;
+				return true;
+			}
+			state.fraction = fraction;
+			state.fraction_digits++;
+			return true;
+		}
+
+		template <class S, bool NEGATIVE>
+		static bool HandleExponent(S &state, int16_t exponent) {
+			return Resolve<S, NEGATIVE>(state, exponent);
+		}
+
+		template <class S, bool NEGATIVE>
+		static bool Finalize(S &state) {
+			return Resolve<S, NEGATIVE>(state, 0);
+		}
+
+		template <class S, bool NEGATIVE>
+		static bool Resolve(S &state, int32_t exponent) {
+			using M = typename S::M;
+			const M store_bound = IntegerBound<typename S::Store>(NEGATIVE);
+			M total = state.integer;
+			M fraction = 0;
+			uint8_t rounding = 0;
+			if (exponent < 0) {
+				const auto places = static_cast<idx_t>(-exponent);
+				rounding = S::DigitAt(total, places);
+				total = S::Shift(total, places);
+			} else {
+				const auto places = static_cast<idx_t>(exponent);
+				if (!S::Scale(total, places, store_bound)) {
+					return false;
+				}
+				if (places < state.fraction_digits) {
+					const auto dropped = state.fraction_digits - places;
+					rounding = S::DigitAt(state.fraction, dropped);
+					fraction = S::Shift(state.fraction, dropped);
+				} else {
+					fraction = state.fraction;
+					if (!S::Scale(fraction, places - state.fraction_digits, store_bound)) {
+						return false;
+					}
+					if (state.dropped != S::NO_DIGIT) {
+						if (places != state.fraction_digits) {
+							return false;
+						}
+						rounding = state.dropped;
+					}
+				}
+			}
+			if (__builtin_add_overflow(total, fraction, &total) ||
+			    (rounding >= 5 && __builtin_add_overflow(total, M(1), &total)) ||
+			    total > IntegerBound<typename S::Result>(NEGATIVE)) {
+				return false;
+			}
+			state.integer = total;
+			state.negative = NEGATIVE;
+			return true;
+		}
+	};
+
+	template <class T>
+	static TextParsed IntegerWithFraction(const char *value, idx_t size, T &out) {
+		IntegerFractionState<T> state;
+		if (!ScanNumberText<IntegerFractionDigits>(value, size, '.', SIGNED_INTEGER<T>, state)) {
+			return Failed(TextFailure::SYNTAX, size);
+		}
+		StoreInteger<T>(state.integer, state.negative, out);
+		return Parsed(size);
 	}
 
 	static bool PostgresHexBlob(const char *value, idx_t size) {
 		return size >= 2 && value[0] == '\\' && value[1] == 'x';
-	}
-
-	static int HexValue(char c) {
-		return Blob::HEX_MAP[static_cast<uint8_t>(c)];
-	}
-
-	static bool OctalDigit(char c, char last) {
-		return c >= '0' && c <= last;
 	}
 
 	template <class FORM, bool WRITE>
@@ -982,6 +1083,12 @@ private:
 			}
 			written++;
 		};
+		const auto copy = [&](idx_t from, idx_t to) {
+			if constexpr (WRITE) {
+				memcpy(out + written, value + from, to - from);
+			}
+			written += to - from;
+		};
 		if constexpr (POSTGRES_FORM<FORM>) {
 			if (PostgresHexBlob(value, size)) {
 				for (idx_t i = 2; i < size;) {
@@ -990,14 +1097,14 @@ private:
 						i++;
 						continue;
 					}
-					const int high = HexValue(c);
+					const int high = Blob::HexValue(c);
 					if (high < 0) {
 						return Failed(TextFailure::HEX_DIGIT, i);
 					}
 					if (i + 1 == size) {
 						return Failed(TextFailure::ODD_DIGITS, i);
 					}
-					const int low = HexValue(value[i + 1]);
+					const int low = Blob::HexValue(value[i + 1]);
 					if (low < 0) {
 						return Failed(TextFailure::HEX_DIGIT, i + 1);
 					}
@@ -1008,18 +1115,20 @@ private:
 				return Parsed(size);
 			}
 			for (idx_t i = 0; i < size;) {
-				if (value[i] != '\\') {
-					emit(value[i]);
-					i++;
-					continue;
+				const auto *slash = static_cast<const char *>(memchr(value + i, '\\', size - i));
+				const idx_t next = slash ? static_cast<idx_t>(slash - value) : size;
+				copy(i, next);
+				i = next;
+				if (i == size) {
+					break;
 				}
 				if (i + 1 < size && value[i + 1] == '\\') {
 					emit('\\');
 					i += 2;
 					continue;
 				}
-				if (i + 3 >= size || !OctalDigit(value[i + 1], '3') || !OctalDigit(value[i + 2], '7') ||
-				    !OctalDigit(value[i + 3], '7')) {
+				if (i + 3 >= size || !Blob::OctalDigit(value[i + 1], '3') || !Blob::OctalDigit(value[i + 2], '7') ||
+				    !Blob::OctalDigit(value[i + 3], '7')) {
 					return Failed(TextFailure::ESCAPE, i);
 				}
 				emit(static_cast<char>(((value[i + 1] - '0') << 6) | ((value[i + 2] - '0') << 3) |
@@ -1027,21 +1136,32 @@ private:
 				i += 4;
 			}
 		} else {
-			for (idx_t i = 0; i < size; i++) {
+			const std::string_view text(value, size);
+			const auto special = [](const CsvVector &block) {
+				return block.Equal('\\') | block.NonAscii();
+			};
+			for (idx_t i = 0; i < size;) {
+				const idx_t next = FindSpecial(text, i, special);
+				copy(i, next);
+				i = next;
+				if (i == size) {
+					break;
+				}
 				const auto byte = static_cast<uint8_t>(value[i]);
 				if (byte == '\\') {
 					if (i + 3 >= size) {
 						return Failed(TextFailure::UNTERMINATED, i);
 					}
-					const int high = HexValue(value[i + 2]);
-					const int low = HexValue(value[i + 3]);
+					const int high = Blob::HexValue(value[i + 2]);
+					const int low = Blob::HexValue(value[i + 3]);
 					if (value[i + 1] != 'x' || high < 0 || low < 0) {
 						return Failed(TextFailure::ESCAPE, i);
 					}
 					emit(static_cast<char>((high << 4) + low));
-					i += 3;
+					i += 4;
 				} else if (byte <= 127) {
 					emit(static_cast<char>(byte));
+					i++;
 				} else {
 					return Failed(TextFailure::NON_ASCII, i);
 				}
