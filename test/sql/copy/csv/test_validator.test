@@ -32,17 +32,17 @@ one
 statement error
 FROM read_csv('{DATA_DIR}/csv/validator/single_column.csv', header = 0, columns = {'a': 'integer'}, auto_detect = false)
 ----
-Error when converting column "a". Could not convert string "one" to 'INTEGER'
+Error when converting column "a". Could not convert string 'one' to INTEGER
 
 statement error
 FROM read_csv('{DATA_DIR}/csv/validator/single_column.csv', header = 0, columns = {'a': 'integer'}, auto_detect = false, buffer_size = 11)
 ----
-Error when converting column "a". Could not convert string "one" to 'INTEGER'
+Error when converting column "a". Could not convert string 'one' to INTEGER
 
 statement error
 FROM read_csv('{DATA_DIR}/csv/validator/single_column.csv', header = 0, columns = {'a': 'integer'}, auto_detect = false, buffer_size = 11, parallel = false)
 ----
-Error when converting column "a". Could not convert string "one" to 'INTEGER'
+Error when converting column "a". Could not convert string 'one' to INTEGER
 
 statement ok
 FROM read_csv('{DATA_DIR}/csv/validator/quoted_new_value.csv')

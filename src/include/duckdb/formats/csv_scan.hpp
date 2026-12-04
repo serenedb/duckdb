@@ -29,6 +29,8 @@
 
 namespace duckdb {
 
+struct CopyFormatOptions;
+
 bool CsvDecodesDirectly(const LogicalType &type, bool icu_loaded);
 string_t CsvRemoveEscape(const char *value, idx_t size, char escape, char quote, bool strict_mode, Vector &vector);
 void CsvSanitize(string &text);
@@ -179,7 +181,7 @@ public:
 	StrpTimeFormat date_format;
 	StrpTimeFormat timestamp_format;
 	char decimal_separator = '.';
-	vector<string> null_strings;
+	CsvNullMatcher extra_nulls;
 	bool empty_is_null = false;
 	bool ignore_errors = false;
 	bool print_line = true;
@@ -276,8 +278,9 @@ private:
 	idx_t SourceRow(idx_t row) const {
 		return survivors ? survivors->get_index(row) : row;
 	}
-	bool DecodeValue(const CsvScanColumn &column, const CsvField &field, Vector &vector, idx_t row, CsvRowError &error);
-	bool DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, bool utf8_valid,
+	bool DecodeValue(const CsvScanColumn &column, const CsvField &field, Vector &vector, idx_t row, idx_t valid_to,
+	                 CsvRowError &error);
+	bool DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &vector, idx_t target, idx_t valid_to,
 	                     CsvRowError &error);
 	bool TextValid(idx_t from, idx_t to) const;
 	bool ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, idx_t position,

@@ -8,7 +8,6 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
-#include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -27,6 +26,8 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "simdutf.h"
 #include "utf8proc_wrapper.hpp"
+
+#include <absl/strings/ascii.h>
 
 namespace duckdb {
 
@@ -267,7 +268,7 @@ void LeanStrings(const LeanSource &source, idx_t count, const CsvScanColumn &col
 }
 
 string CastMessage(const char *value, idx_t size, const string &type) {
-	string message = "Could not convert string \"" + string(value, size) + "\" to '" + type + "'";
+	string message = CastStringExceptionText(std::string_view(value, size), type);
 	CsvSanitize(message);
 	return message;
 }
@@ -407,9 +408,18 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	date_format = options.dialect_options.date_format.at(LogicalTypeId::DATE).GetValue();
 	timestamp_format = options.dialect_options.date_format.at(LogicalTypeId::TIMESTAMP).GetValue();
 	decimal_separator = options.decimal_separator[0];
-	null_strings = options.null_str;
-	for (auto &null_string : null_strings) {
+	for (auto &null_string : options.null_str) {
 		empty_is_null = empty_is_null || null_string.empty();
+	}
+	extra_nulls = CsvNullMatcher(options.null_str, grammar.escape, options.allow_quoted_nulls);
+	for (auto &column : columns) {
+		if (!copy) {
+			column.nulls = CsvNullMatcher(options.null_str, grammar.escape, column.quoted_null);
+		} else if (column.match_null) {
+			column.nulls = CsvNullMatcher(options.null_str, '\0', false);
+		} else {
+			column.nulls = CsvNullMatcher(vector<string>(), '\0', false);
+		}
 	}
 	ignore_errors = options.IgnoreErrors();
 	print_line = options.store_rejects.GetValue() || !options.ignore_errors.GetValue();
@@ -951,28 +961,11 @@ void CsvScan::DecodeLookupRuns(idx_t count, RowCursor merged, DataChunk &output)
 	FinishLeanChunk(count, output);
 }
 
-bool CsvScan::IsNull(const CsvScanColumn &column, const CsvField &field, const char *value, idx_t size) const {
-	const bool quoted = field.flags & CSV_FIELD_QUOTED;
-	if (quoted && !column.quoted_null) {
-		return false;
-	}
-	const bool escaped_null = !grammar.strict_mode && (field.flags & CSV_FIELD_ESCAPED) && !quoted && size == 1;
-	for (auto &null_string : global.null_strings) {
-		if (null_string.size() == 2 && null_string[0] == grammar.escape) {
-			if (escaped_null && null_string[1] == value[0]) {
-				return true;
-			}
-		} else if (size == null_string.size() && !escaped_null && memcmp(null_string.c_str(), value, size) == 0) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool CsvScan::DecodeValue(const CsvScanColumn &column, const CsvField &field, Vector &vector, idx_t row,
+bool CsvScan::DecodeValue(const CsvScanColumn &column, const CsvField &field, Vector &vector, idx_t row, idx_t valid_to,
                           CsvRowError &error) {
 	const char *value = bytes->data + field.offset;
 	idx_t size = field.size;
+	const bool known_valid = base + field.offset + field.size <= valid_to;
 	const auto parse_id = column.parse_type.id();
 	string_t unescaped;
 	if (field.flags & CSV_FIELD_ESCAPED) {
@@ -1057,29 +1050,17 @@ bool CsvScan::DecodeCopyValue(const CsvScanColumn &column, idx_t row, Vector &ve
 bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t size, bool owned, idx_t position,
                          Vector &vector, idx_t row, CsvRowError &error) {
 	const auto parse_id = column.parse_type.id();
-	string thousands;
-	if ((LogicalType::IsNumeric(parse_id) || parse_id == LogicalTypeId::BIGNUM) &&
-	    options.thousands_separator != '\0') {
-		thousands = CsvStripSeparator(value, size, options.thousands_separator);
-		value = thousands.c_str();
-		size = thousands.size();
-	}
+	const auto number =
+	    CsvNumberText(column.parse_type, std::string_view(value, size), options.thousands_separator, number_buffer);
+	value = number.data();
+	size = number.size();
 	bool success = true;
 	if (parse_id == LogicalTypeId::BIGNUM) {
-		while (size > 0 && StringUtil::CharacterIsSpace(*value)) {
-			value++;
-			size--;
-		}
-		while (size > 0 && StringUtil::CharacterIsSpace(value[size - 1])) {
-			size--;
-		}
-		try {
-			auto bignum = Bignum::VarcharToBignum(string_t(value, NumericCast<uint32_t>(size)));
-			FlatVector::GetDataMutable<string_t>(vector)[row] =
-			    StringVector::AddStringOrBlob(vector, bignum.data(), bignum.size());
-		} catch (const ConversionException &) {
-			success = false;
-		}
+		const auto trimmed = absl::StripAsciiWhitespace(std::string_view(value, size));
+		value = trimmed.data();
+		size = trimmed.size();
+		success = Bignum::TryVarcharToBignum(string_t(value, NumericCast<uint32_t>(size)), vector,
+		                                     FlatVector::GetDataMutable<string_t>(vector)[row]);
 	} else if (parse_id != LogicalTypeId::VARCHAR) {
 		const ValueParseContext context {&global.date_format, &global.timestamp_format, value + size,
 		                                 global.decimal_separator};
@@ -1100,11 +1081,6 @@ bool CsvScan::ParseField(const CsvScanColumn &column, const char *value, idx_t s
 				error.value = string(value, size);
 			}
 			return false;
-		}
-		if (owned || !thousands.empty()) {
-			out = StringVector::AddStringOrBlob(vector, value, size);
-		} else {
-			out = string_t(value, UnsafeNumericCast<uint32_t>(size));
 		}
 	}
 	if (!success) {
@@ -1128,7 +1104,7 @@ string CsvScan::LineText(const CsvRow &row, bool &first_nl) const {
 	if (lost) {
 		line.assign(bytes->data, MinValue(row.end - base, bytes->size));
 	} else if (row.begin < base) {
-		line.resize(row.end - row.begin);
+		line.resize_and_overwrite(row.end - row.begin, [](char *, size_t size) { return size; });
 		line.resize(ranges.source.ReadFully(line.data(), line.size(), row.begin));
 		first_nl = line[0] == '\n' || line[0] == '\r';
 		line.erase(0, first_nl);
