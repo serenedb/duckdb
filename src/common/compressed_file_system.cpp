@@ -1,21 +1,122 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/main/client_context.hpp"
+
+#define ZLIB_CONST
+#include <zlib.h>
 
 namespace duckdb {
 
 static constexpr idx_t DIRECT_READ_BYTES = 1 << 16;
 
-data_ptr_t CompressedPiece::Reserve(idx_t count) {
-	if (capacity - size < count) {
-		auto grown = MaxValue(size + count, 2 * capacity);
-		auto bytes = make_unsafe_uniq_array_uninitialized<data_t>(grown);
-		if (size > 0) {
-			memcpy(bytes.get(), data.get(), size);
+namespace {
+
+class CodecStreamWrapper : public StreamWrapper {
+public:
+	CodecStreamWrapper(BlockCodec codec_p, string name_p, bool require_stream_p)
+	    : codec(codec_p), name(std::move(name_p)), require_stream(require_stream_p) {
+	}
+
+	void Initialize(QueryContext context, CompressedFile &file_p, bool write) override {
+		D_ASSERT(!write);
+		file = &file_p;
+		started = false;
+		decoder = make_uniq<BlockStreamDecoder>(codec);
+		if (file->ignore_checksums) {
+			decoder->IgnoreChecksums();
 		}
-		data = std::move(bytes);
-		capacity = grown;
+	}
+	bool Read(StreamData &sd) override {
+		if (sd.in_buff_start == sd.in_buff_end) {
+			return false;
+		}
+		started = true;
+		const_data_ptr_t in = sd.in_buff_start;
+		idx_t in_size = NumericCast<idx_t>(sd.in_buff_end - sd.in_buff_start);
+		data_ptr_t out = sd.out_buff_end;
+		idx_t out_size = NumericCast<idx_t>(sd.out_buff_limit - sd.out_buff_end);
+		string error;
+		if (!decoder->Decode(in, in_size, out, out_size, error)) {
+			if (require_stream && error == "incorrect header check") {
+				throw IOException("Input is not a %s stream: %s", name, file->path);
+			}
+			throw IOException("Failed to decode %s stream %s: %s", name, file->path, error);
+		}
+		sd.in_buff_start = const_cast<data_ptr_t>(in);
+		sd.out_buff_end = out;
+		return false;
+	}
+	void FinalizeRead(StreamData &) override {
+		if (require_stream && !started) {
+			throw IOException("Input is not a %s stream: %s", name, file->path);
+		}
+		if (decoder->InStream()) {
+			throw IOException("Unexpected end of %s stream: %s", name, file->path);
+		}
+	}
+	void IgnoreChecksums() override {
+		if (decoder) {
+			decoder->IgnoreChecksums();
+		}
+	}
+	void Close() override {
+		decoder.reset();
+		file = nullptr;
+	}
+
+private:
+	const BlockCodec codec;
+	const string name;
+	const bool require_stream;
+	CompressedFile *file = nullptr;
+	unique_ptr<BlockStreamDecoder> decoder;
+	bool started = false;
+};
+
+class CodecPieceCompressor : public PieceCompressor {
+public:
+	CodecPieceCompressor(BlockCodec codec, int level, bool whole_frames_p, bool crc_p)
+	    : compressor(codec, level), whole_frames(whole_frames_p), crc(crc_p) {
+	}
+
+	void Compress(std::span<const std::span<const data_t>> inputs, bool last, CompressedPiece &piece) override {
+		idx_t total = 0;
+		auto checksum = crc32_z(0, nullptr, 0);
+		for (auto &input : inputs) {
+			total += input.size();
+			if (crc) {
+				checksum = crc32_z(checksum, input.data(), input.size());
+			}
+		}
+		piece.size = 0;
+		piece.Reserve(compressor.MaxCompressedSize(total));
+		piece.size = compressor.Compress(inputs, whole_frames || last, piece.data.get(), piece.data.GetSize());
+		piece.input_size = total;
+		piece.input_crc = crc ? UnsafeNumericCast<uint32_t>(checksum) : 0;
+		piece.last = last;
+	}
+
+private:
+	BlockCompressor compressor;
+	const bool whole_frames;
+	const bool crc;
+};
+
+} // namespace
+
+unique_ptr<StreamWrapper> CreateCodecStream(BlockCodec codec, string name, bool require_stream) {
+	return make_uniq<CodecStreamWrapper>(codec, std::move(name), require_stream);
+}
+
+unique_ptr<PieceCompressor> CreateCodecPieceCompressor(BlockCodec codec, int level, bool whole_frames, bool crc) {
+	return make_uniq<CodecPieceCompressor>(codec, level, whole_frames, crc);
+}
+
+data_ptr_t CompressedPiece::Reserve(idx_t count) {
+	if (data.GetSize() - size < count) {
+		GrowAllocatedData(Allocator::DefaultAllocator(), data, size, MaxValue(size + count, 2 * data.GetSize()));
 	}
 	return data.get() + size;
 }

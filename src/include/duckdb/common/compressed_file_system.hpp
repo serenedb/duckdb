@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/allocator.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -30,8 +31,7 @@ public:
 	}
 	DUCKDB_API data_ptr_t Reserve(idx_t count);
 
-	unsafe_unique_array<data_t> data;
-	idx_t capacity = 0;
+	AllocatedData data;
 	idx_t size = 0;
 	idx_t input_size = 0;
 	uint32_t input_crc = 0;
@@ -123,6 +123,12 @@ public:
 	DUCKDB_API virtual bool FindPieces(const_data_ptr_t data, idx_t size, vector<PieceSpan> &pieces);
 	DUCKDB_API virtual unique_ptr<PieceDecompressor> CreateDecompressor();
 };
+
+enum class BlockCodec : uint8_t;
+
+DUCKDB_API unique_ptr<StreamWrapper> CreateCodecStream(BlockCodec codec, string name, bool require_stream);
+DUCKDB_API unique_ptr<PieceCompressor> CreateCodecPieceCompressor(BlockCodec codec, int level, bool whole_frames,
+                                                                  bool crc);
 
 DUCKDB_API unique_ptr<PiecedFile> CreatePiecedFile(FileSystem &fs, const FileCompressionType &compression,
                                                    const string &path, optional<int64_t> level);
