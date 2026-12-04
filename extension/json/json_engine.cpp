@@ -1807,9 +1807,14 @@ void JsonScan::CollectStringTargets(idx_t id) {
 			CollectStringTargets(child);
 		}
 		return;
+	case JsonDirectKind::MAP:
+		if (node.fast == JsonDirectFast::STRING) {
+			string_targets.push_back(&MapVector::GetKeys(decoder.Target(id)));
+		}
+		CollectStringTargets(node.child);
+		return;
 	case JsonDirectKind::LIST:
 	case JsonDirectKind::ARRAY:
-	case JsonDirectKind::MAP:
 		CollectStringTargets(node.child);
 		return;
 	case JsonDirectKind::VALUE:
