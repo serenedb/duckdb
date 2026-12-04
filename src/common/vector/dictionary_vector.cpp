@@ -188,7 +188,11 @@ const Vector &DictionaryVector::GetCachedHashes(const Vector &input) {
 	if (!entry.cached_hashes) {
 		// Uninitialized: hash the dictionary
 		const auto dictionary_size = DictionarySize(input).GetIndex();
-		entry.cached_hashes = make_uniq<Vector>(LogicalType::HASH, dictionary_size);
+		auto allocator = entry.data.Buffer().GetAllocator();
+		entry.cached_hashes = make_uniq<Vector>(
+		    LogicalType::HASH,
+		    make_buffer<StandardVectorBuffer>(allocator ? *allocator : Allocator::DefaultAllocator(),
+		                                      capacity_t(dictionary_size), sizeof(hash_t)));
 		VectorOperations::Hash(entry.data, *entry.cached_hashes);
 	}
 	return *entry.cached_hashes;
