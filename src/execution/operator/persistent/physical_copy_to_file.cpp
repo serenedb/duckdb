@@ -3969,6 +3969,9 @@ static GlobalFunctionData &SinkFileData(CopyToFileGlobalState &gstate, FileState
 
 static bool PhysicalCopyRotateNow(const PhysicalCopyToFile &op, GlobalFileState &global_state)
     DUCKDB_REQUIRES(global_state.lock) {
+	if (global_state.num_batches == 0) {
+		return false;
+	}
 	if (op.file_size_bytes.IsValid()) {
 		return op.function.file_size_bytes(*global_state.data) >= op.file_size_bytes.GetIndex();
 	}
