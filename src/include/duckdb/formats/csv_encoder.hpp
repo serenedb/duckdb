@@ -39,32 +39,100 @@ struct CsvQuoting {
 	bool null_any_case = false;
 };
 
+static constexpr uint8_t CSV_CHECK_NULL_ANY_CASE = 1;
+static constexpr uint8_t CSV_CHECK_EMPTY = 2;
+static constexpr uint8_t CSV_CHECK_END_MARKER = 4;
+
+inline uint8_t CsvQuoteChecks(const CsvQuoting &quoting) {
+	return (quoting.null_any_case ? CSV_CHECK_NULL_ANY_CASE : 0) | (quoting.empty ? CSV_CHECK_EMPTY : 0) |
+	       (quoting.end_marker ? CSV_CHECK_END_MARKER : 0);
+}
+
+template <class FN>
+[[gnu::always_inline]] inline auto WithCsvQuoteChecks(uint8_t checks, FN &&fn) {
+	switch (checks) {
+	case 0:
+		return fn(std::integral_constant<uint8_t, 0>());
+	case 1:
+		return fn(std::integral_constant<uint8_t, 1>());
+	case 2:
+		return fn(std::integral_constant<uint8_t, 2>());
+	case 3:
+		return fn(std::integral_constant<uint8_t, 3>());
+	case 4:
+		return fn(std::integral_constant<uint8_t, 4>());
+	case 5:
+		return fn(std::integral_constant<uint8_t, 5>());
+	case 6:
+		return fn(std::integral_constant<uint8_t, 6>());
+	default:
+		return fn(std::integral_constant<uint8_t, 7>());
+	}
+}
+
+template <uint8_t CHECKS>
 [[gnu::always_inline]] inline bool CsvQuotes(const CsvQuoting &quoting, const ByteSet &specials,
                                              std::string_view field) {
-	if (quoting.null_any_case ? StringUtil::CIEquals(field, quoting.null_str) : field == quoting.null_str) {
-		return true;
+	if constexpr (CHECKS & CSV_CHECK_NULL_ANY_CASE) {
+		if (StringUtil::CIEquals(field, quoting.null_str)) {
+			return true;
+		}
+	} else {
+		if (field == quoting.null_str) {
+			return true;
+		}
 	}
-	return quoting.force || specials.In(field) || (quoting.empty && field.empty()) ||
-	       (quoting.end_marker && field == "\\.");
+	if constexpr (CHECKS & CSV_CHECK_EMPTY) {
+		if (field.empty()) {
+			return true;
+		}
+	}
+	if constexpr (CHECKS & CSV_CHECK_END_MARKER) {
+		if (field == "\\.") {
+			return true;
+		}
+	}
+	return specials.In(field);
 }
 
-[[gnu::always_inline]] inline bool CsvQuotes(const CsvQuoting &quoting, std::string_view field) {
-	return CsvQuotes(quoting, *quoting.specials, field);
+template <bool FORCE, uint8_t CHECKS>
+[[gnu::always_inline]] inline uint8_t CsvClassify(const CsvQuoting &quoting, const ByteSet &specials,
+                                                  std::string_view field, uint32_t &field_size) {
+	if constexpr (!FORCE) {
+		if (quoting.quote == '\0' || !CsvQuotes<CHECKS>(quoting, specials, field)) {
+			field_size = NumericCast<uint32_t>(field.size());
+			return 0;
+		}
+	}
+	const idx_t escapes = CsvEscapes(field, quoting.quote, quoting.escape);
+	field_size = NumericCast<uint32_t>(field.size() + 2 + escapes);
+	return escapes ? CSV_FIELD_QUOTED | CSV_FIELD_ESCAPED : CSV_FIELD_QUOTED;
 }
 
-class CsvStringColumn {
-public:
-	TextColumn Bind(const CsvQuoting &quoting, const UnifiedVectorFormat &data);
+inline uint8_t CsvClassify(const CsvQuoting &quoting, const ByteSet &specials, std::string_view field,
+                           uint32_t &field_size) {
+	if (quoting.force && quoting.quote != '\0') {
+		return CsvClassify<true, 0>(quoting, specials, field, field_size);
+	}
+	return WithCsvQuoteChecks(CsvQuoteChecks(quoting), [&](auto checks) {
+		return CsvClassify<false, decltype(checks)::value>(quoting, specials, field, field_size);
+	});
+}
 
-private:
-	static void Size(const TextColumn &column, idx_t begin, idx_t count, uint32_t *sizes);
-	static void Write(const TextColumn &column, idx_t begin, idx_t count, char **cursors);
-
-	CsvQuoting quoting {};
-	const UnifiedVectorFormat *data = nullptr;
-	idx_t measured = 0;
-	vector<uint8_t> classes;
-};
+inline char *CsvWriteClassified(const CsvQuoting &quoting, char *out, std::string_view field, uint8_t flags) {
+	if (!(flags & CSV_FIELD_QUOTED)) {
+		memcpy(out, field.data(), field.size());
+		return out + field.size();
+	}
+	if (flags & CSV_FIELD_ESCAPED) {
+		return out + CsvWriteQuoted(out, field, quoting.quote, quoting.escape);
+	}
+	*out++ = quoting.quote;
+	memcpy(out, field.data(), field.size());
+	out += field.size();
+	*out++ = quoting.quote;
+	return out;
+}
 
 struct CsvEncoding {
 	char delimiter;
