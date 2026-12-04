@@ -32,6 +32,15 @@ public:
 	}
 };
 
+template <class T>
+class HeldRowBuffer final : public RowBuffer {
+public:
+	explicit HeldRowBuffer(T held_p) : held(std::move(held_p)) {
+	}
+
+	const T held;
+};
+
 struct RowBytes {
 	shared_ptr<RowBuffer> buffer;
 	AllocatedData owned;
@@ -41,23 +50,8 @@ struct RowBytes {
 	idx_t size = 0;
 };
 
-class RowBytesHolder : public AuxiliaryDataHolder {
-public:
-	explicit RowBytesHolder(shared_ptr<RowBytes> bytes_p) : bytes(std::move(bytes_p)) {
-	}
-
-private:
-	shared_ptr<RowBytes> bytes;
-};
-
-class RowBufferHolder : public AuxiliaryDataHolder {
-public:
-	explicit RowBufferHolder(shared_ptr<RowBuffer> buffer_p) : buffer(std::move(buffer_p)) {
-	}
-
-private:
-	shared_ptr<RowBuffer> buffer;
-};
+using RowBytesHolder = SharedDataHolder<RowBytes>;
+using RowBufferHolder = SharedDataHolder<RowBuffer>;
 
 struct RowMemory {
 	shared_ptr<RowBuffer> buffer;

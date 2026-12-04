@@ -3,10 +3,13 @@
 #include "absl/cleanup/cleanup.h"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/formats/block_codecs.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
 #include "duckdb/formats/csv_simd.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
-#include "simdutf.h"
+#include "duckdb/storage/external_file_cache/read_ahead_window.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -22,6 +25,12 @@ constexpr idx_t INTAKE_AHEAD = 2;
 constexpr idx_t INTAKE_OWNERS = 2;
 constexpr idx_t CUT_SEARCH_BYTES = 1 << 16;
 constexpr idx_t LINE_WALK_BYTES = 1 << 12;
+
+[[noreturn]] void ThrowRowTooLong(idx_t at, const string &path) {
+	throw InvalidInputException(
+	    "The row at byte %llu of \"%s\" is longer than %llu bytes, the longest row that can be read", at, path,
+	    ROW_LIMIT);
+}
 
 class RowCarry final : public RowBuffer {
 public:
@@ -119,24 +128,16 @@ idx_t FirstNewline(const RowDialect &dialect, const char *bytes, idx_t base, idx
 		return true;
 	};
 	idx_t found;
-	idx_t block = begin;
-	for (; block + CSV_BLOCK_BYTES <= end; block += CSV_BLOCK_BYTES) {
-		const CsvVector vector(bytes + (block - base));
-		uint64_t candidates =
-		    dialect.carriage_terms ? vector.Equal('\n') | vector.Equal('\r') : vector.Equal(dialect.line_break);
+	const std::string_view range(bytes + (begin - base), end - begin);
+	for (idx_t block = 0; block < range.size(); block += CSV_BLOCK_BYTES) {
+		uint64_t candidates = dialect.carriage_terms ? SpecialBits(range, block, MatchAny('\n', '\r'))
+		                                             : SpecialBits(range, block, MatchAny(dialect.line_break));
 		while (candidates) {
-			const idx_t position = block + CountZeros<uint64_t>::Trailing(candidates);
+			const idx_t position = begin + block + CountZeros<uint64_t>::Trailing(candidates);
 			candidates &= candidates - 1;
 			if (ends(position, found)) {
 				return found;
 			}
-		}
-	}
-	for (; block < end; block++) {
-		const char byte = at(block);
-		const bool candidate = dialect.carriage_terms ? byte == '\n' || byte == '\r' : byte == dialect.line_break;
-		if (candidate && ends(block, found)) {
-			return found;
 		}
 	}
 	return DConstants::INVALID_INDEX;
@@ -410,6 +411,15 @@ void RowRanges::ReadInto(RowBytes &bytes, idx_t offset, idx_t count) {
 		} else if (bytes.size > 0 && !source.Live()) {
 			FoundEnd(offset + bytes.size);
 		}
+	}
+}
+
+void RowRanges::SourceEnded(idx_t read_to) {
+	const auto known = source.End();
+	if (known.IsValid()) {
+		FoundEnd(known.GetIndex());
+	} else if (!source.Live()) {
+		FoundEnd(read_to);
 	}
 }
 
@@ -2001,7 +2011,7 @@ bool RowRangeReader::CheckCountUtf8(idx_t end) {
 		return true;
 	}
 	const auto &bytes = window.bytes;
-	if (!simdutf::validate_utf8(bytes->data + (validated_to - bytes->offset), end - validated_to)) {
+	if (!Utf8Proc::IsValid(bytes->data + (validated_to - bytes->offset), end - validated_to)) {
 		return false;
 	}
 	validated_to = end;
@@ -2137,10 +2147,7 @@ void RowRangeReader::Rebase() {
 void RowRangeReader::OpenRowFits() {
 	Rebase();
 	if (cursor.pos - cursor.anchor >= ROW_LIMIT) {
-		throw InvalidInputException(
-		    "The row at byte %llu of \"%s\" is longer than %llu bytes, the longest row that can "
-		    "be read",
-		    cursor.anchor, ranges.path, ROW_LIMIT);
+		ThrowRowTooLong(cursor.anchor, ranges.path);
 	}
 }
 

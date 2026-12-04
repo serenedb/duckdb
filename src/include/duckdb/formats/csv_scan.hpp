@@ -35,14 +35,7 @@ bool CsvDecodesDirectly(const LogicalType &type, bool icu_loaded);
 string_t CsvRemoveEscape(const char *value, idx_t size, char escape, char quote, bool strict_mode, Vector &vector);
 void CsvSanitize(string &text);
 
-class CsvBufferView : public RowBuffer {
-public:
-	explicit CsvBufferView(shared_ptr<CSVBufferHandle> handle_p) : handle(std::move(handle_p)) {
-	}
-
-private:
-	shared_ptr<CSVBufferHandle> handle;
-};
+using CsvBufferView = HeldRowBuffer<shared_ptr<CSVBufferHandle>>;
 
 enum class CsvSniffDecode : uint8_t { STRINGS, CHECK, SKIP };
 

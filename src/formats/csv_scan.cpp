@@ -795,9 +795,7 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 		}
 		LeanRowNumbers(chunk_decoded, output);
 		if (!global.filters.empty()) {
-			for (idx_t row = 0; row < chunk_decoded; row++) {
-				selected[row] = true;
-			}
+			std::fill(selected.begin(), selected.begin() + NumericCast<int64_t>(chunk_decoded), true);
 			Filter(chunk_decoded, output);
 		}
 		FinishLeanChunk(chunk_decoded, output);
