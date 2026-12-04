@@ -42,23 +42,6 @@ struct WriteBlobBindData final : public CopyRowsBindData {
 	}
 };
 
-string ParseStringOption(const Value &value, const Identifier &option_name) {
-	if (value.IsNull()) {
-		return string();
-	}
-	if (value.type().id() == LogicalTypeId::LIST) {
-		auto &children = ListValue::GetChildren(value);
-		if (children.size() != 1) {
-			throw BinderException("%s expects a single argument as a string value", option_name);
-		}
-		return ParseStringOption(children[0], option_name);
-	}
-	if (value.type().id() != LogicalTypeId::VARCHAR) {
-		throw BinderException("%s expects a string argument!", option_name);
-	}
-	return value.GetValue<string>();
-}
-
 unique_ptr<FunctionData> WriteBlobBind(ClientContext &context, CopyFunctionBindInput &input,
                                        const vector<Identifier> &names, const vector<LogicalType> &sql_types) {
 	if (sql_types.size() != 1 || sql_types.back().id() != LogicalTypeId::BLOB) {
@@ -68,15 +51,13 @@ unique_ptr<FunctionData> WriteBlobBind(ClientContext &context, CopyFunctionBindI
 	auto result = make_uniq<WriteBlobBindData>();
 
 	for (auto &[option_name, option_values] : input.info.options) {
-		if (option_name == "compression") {
-			auto compression_str = ParseStringOption(option_values[0], option_name);
-			result->compression_type = FileCompressionType(compression_str);
-		} else if (option_name == "compression_level") {
-			result->compression_level = option_values[0].GetValue<int64_t>();
-		} else {
+		if (option_name != "compression" && option_name != "compression_level") {
 			throw BinderException("Unrecognized option for COPY (FORMAT BLOB): %s", SQLIdentifier(option_name));
 		}
 	}
+	auto compression = ParseCompressionOptions(input.info.options);
+	result->compression_type = std::move(compression.file);
+	result->compression_level = compression.level;
 	AppendCompressionExtension(input.file_extension, result->compression_type);
 
 	return std::move(result);
