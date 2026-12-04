@@ -14,6 +14,8 @@
 #include "duckdb/execution/operator/csv_scanner/csv_state.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
 
+#include <string_view>
+
 namespace duckdb {
 
 struct CsvGrammar {
@@ -99,6 +101,8 @@ constexpr idx_t CSV_RANGE_ORIGINS = static_cast<idx_t>(CSVState::MAYBE_QUOTED) +
 
 using CsvRangeTransfer = array<CsvRangeEntry, CSV_RANGE_ORIGINS>;
 
-string CsvStripSeparator(const char *value, idx_t size, char separator);
+bool CsvStripsThousands(const LogicalType &type, char separator);
+std::string_view CsvStripThousands(std::string_view value, char separator, char *out);
+std::string_view CsvNumberText(const LogicalType &type, std::string_view value, char separator, string &buffer);
 
 } // namespace duckdb

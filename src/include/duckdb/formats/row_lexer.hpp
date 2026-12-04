@@ -249,6 +249,24 @@ private:
 	vector<uint64_t> patterns;
 };
 
+class RowLineBreakSearch {
+public:
+	RowLineBreakSearch(RowDialect dialect, bool merge_carriage);
+
+	bool Feed(const char *data, idx_t end, bool last);
+	NewLineIdentifier Kind() const {
+		return kind;
+	}
+
+private:
+	static RowDialect CarriageTerms(RowDialect dialect);
+
+	RowLexer lexer;
+	RowCursor cursor;
+	const bool merge_carriage;
+	NewLineIdentifier kind = NewLineIdentifier::NOT_SET;
+};
+
 class RowSkip {
 public:
 	RowSkip(const RowDialect &dialect, idx_t rows, idx_t start = 0);

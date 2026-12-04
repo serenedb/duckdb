@@ -703,30 +703,20 @@ NewLineIdentifier CSVSniffer::DetectNewLineDelimiter(CSVBufferManager &buffer_ma
 	                                    CSVStateMachineOptions(dialect.delimiter.GetValue(), dialect.quote.GetValue(),
 	                                                           dialect.escape.GetValue(), dialect.comment.GetValue(),
 	                                                           NewLineIdentifier::CARRY_ON, false));
-	const RowLexer lexer(RowDialect::DuckDB(CsvGrammar::For(state_machine)), 1, NumericLimits<idx_t>::Maximum(), false);
+	RowLineBreakSearch search(RowDialect::DuckDB(CsvGrammar::For(state_machine)), true);
 	const bool sniffing = buffer_manager.sniffing;
 	buffer_manager.sniffing = true;
 	auto buffer = buffer_manager.GetBuffer(0);
 	buffer_manager.sniffing = sniffing;
 	const char *data = buffer->Ptr();
 	const idx_t size = buffer->actual_size;
-	RowCursor cursor;
-	lexer.Start(cursor, 0, true, false);
-	cursor.file_start = true;
-	for (idx_t end = 0, piece = NEW_LINE_FIRST_PIECE; end < size && cursor.first_term == DConstants::INVALID_INDEX;
-	     piece = MinValue(piece * 2, NEW_LINE_PIECE)) {
+	for (idx_t end = 0, piece = NEW_LINE_FIRST_PIECE; end < size; piece = MinValue(piece * 2, NEW_LINE_PIECE)) {
 		end = MinValue<idx_t>(size, end + piece);
-		lexer.Feed(cursor, data, 0, end, end == size, nullptr);
+		if (search.Feed(data, end, end == size)) {
+			break;
+		}
 	}
-	const idx_t first = cursor.first_term;
-	if (first == DConstants::INVALID_INDEX || data[first] == '\n') {
-		return NewLineIdentifier::SINGLE_N;
-	}
-	idx_t next = first + 1;
-	while (next < size && data[next] == '\r') {
-		next++;
-	}
-	return next < size && data[next] == '\n' ? NewLineIdentifier::CARRY_ON : NewLineIdentifier::SINGLE_R;
+	return search.Kind() == NewLineIdentifier::NOT_SET ? NewLineIdentifier::SINGLE_N : search.Kind();
 }
 
 // Dialect Detection consists of five steps:

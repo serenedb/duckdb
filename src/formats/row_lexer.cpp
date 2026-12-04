@@ -1755,25 +1755,40 @@ bool RowSkip::Feed(const char *data, idx_t base, idx_t end, bool last) {
 	if (start != DConstants::INVALID_INDEX) {
 		return true;
 	}
-	const idx_t window_end = window_start + window.size();
-	if (end > window_end) {
-		const idx_t from = MaxValue(base, window_end);
-		window.insert(window.end(), data + (from - base), data + (end - base));
+	const bool direct = window.empty() && base <= window_start;
+	const char *view = data;
+	idx_t view_start = base;
+	if (!direct) {
+		const idx_t window_end = window_start + window.size();
+		if (end > window_end) {
+			const idx_t from = MaxValue(base, window_end);
+			window.insert(window.end(), data + (from - base), data + (end - base));
+		}
+		view = window.data();
+		view_start = window_start;
 	}
-	const idx_t available = window_start + window.size();
+	const idx_t available = direct ? end : window_start + window.size();
 	RowShapes shapes {skipped, rows, true};
-	lexer.CountRows(cursor, window.data(), window_start, available, last, shapes);
-	if (skipped.size() < rows) {
-		window.erase(window.begin(), window.begin() + static_cast<std::ptrdiff_t>(cursor.pos - window_start));
+	lexer.CountRows(cursor, view, view_start, available, last, shapes);
+	const auto keep_rest = [&]() {
+		if (direct) {
+			window.assign(data + (cursor.pos - base), data + (end - base));
+		} else {
+			window.erase(window.begin(), window.begin() + static_cast<std::ptrdiff_t>(cursor.pos - window_start));
+		}
 		window_start = cursor.pos;
+	};
+	if (skipped.size() < rows) {
+		keep_rest();
 		return false;
 	}
 	const bool pair = lexer.Dialect().carry_on && cursor.after_cr;
 	if (pair && cursor.pos == available && !last) {
+		keep_rest();
 		return false;
 	}
 	start = cursor.pos;
-	if (pair && start < available && window[start - window_start] == '\n') {
+	if (pair && start < available && view[start - view_start] == '\n') {
 		start++;
 	}
 	return true;

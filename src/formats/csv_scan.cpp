@@ -1582,11 +1582,8 @@ void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 				FlatVector::SetNull(vector, i, true);
 				continue;
 			}
-			const idx_t index = row * columns + column.file_column;
-			const uint32_t end_bits = fields.ends[index];
-			const idx_t begin = column.file_column == 0
-			                        ? fields.rows[row]
-			                        : (fields.ends[index - 1] & ROW_FIELD_MASK) + grammar.delimiter_size;
+			const uint32_t end_bits = fields.ends[row * columns + column.file_column];
+			const idx_t begin = FieldBegin(column.file_column, row);
 			if ((end_bits & ROW_FIELD_FLAG) && begin > (end_bits & ROW_FIELD_MASK)) {
 				FlatVector::SetNull(vector, i, true);
 				continue;

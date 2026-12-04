@@ -1,5 +1,8 @@
 #include "duckdb/formats/csv_grammar.hpp"
 
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/formats/byte_escaper.hpp"
+
 namespace duckdb {
 
 CsvGrammar CsvGrammar::For(const CSVStateMachine &state_machine) {
@@ -29,14 +32,25 @@ CsvGrammar CsvGrammar::For(const CSVStateMachine &state_machine) {
 	return grammar;
 }
 
-string CsvStripSeparator(const char *value, idx_t size, char separator) {
-	string result;
-	result.reserve(size);
-	for (idx_t i = 0; i < size; i++) {
-		if (value[i] != separator) {
-			result.push_back(value[i]);
-		}
+bool CsvStripsThousands(const LogicalType &type, char separator) {
+	return separator != '\0' && (type.IsNumeric() || type.id() == LogicalTypeId::BIGNUM);
+}
+
+std::string_view CsvStripThousands(std::string_view value, char separator, char *out) {
+	const char *end =
+	    RewriteSpecials(out, value, MatchAny(separator), [](char *&, idx_t at) -> idx_t { return at + 1; });
+	return {out, static_cast<size_t>(end - out)};
+}
+
+std::string_view CsvNumberText(const LogicalType &type, std::string_view value, char separator, string &buffer) {
+	if (!CsvStripsThousands(type, separator)) {
+		return value;
 	}
+	std::string_view result;
+	buffer.resize_and_overwrite(value.size(), [&](char *out, size_t) {
+		result = CsvStripThousands(value, separator, out);
+		return result.size();
+	});
 	return result;
 }
 
