@@ -107,7 +107,7 @@ private:
 			full = true;
 			limit_key = keys.back();
 		}
-		next_compaction = 2 * MaxValue(limit, keys.size());
+		next_compaction = 2 * MaxValue<idx_t>(limit, keys.size());
 	}
 
 	idx_t width;
@@ -168,7 +168,7 @@ private:
 			full = true;
 			limit_key = keys.back();
 		}
-		next_compaction = 2 * MaxValue(limit, keys.size());
+		next_compaction = 2 * MaxValue<idx_t>(limit, keys.size());
 	}
 
 	Allocator &allocator;
