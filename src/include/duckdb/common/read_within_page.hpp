@@ -21,6 +21,9 @@
 #if !defined(DUCKDB_READS_PAST_OBJECTS) && (defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__))
 #define DUCKDB_READS_PAST_OBJECTS 0
 #endif
+#if !defined(DUCKDB_READS_PAST_OBJECTS) && !defined(__GNUC__)
+#define DUCKDB_READS_PAST_OBJECTS 0
+#endif
 #ifndef DUCKDB_READS_PAST_OBJECTS
 #define DUCKDB_READS_PAST_OBJECTS 1
 #endif
@@ -29,9 +32,15 @@ namespace duckdb {
 
 static constexpr idx_t READ_WITHIN_PAGE_BYTES = 4096;
 
-inline bool ReadableWithinPage(const void *data, idx_t count) {
-	return DUCKDB_READS_PAST_OBJECTS && count <= READ_WITHIN_PAGE_BYTES &&
-	       (reinterpret_cast<uintptr_t>(data) & (READ_WITHIN_PAGE_BYTES - 1)) <= READ_WITHIN_PAGE_BYTES - count;
+inline const char *ReadableWithinPage(const char *data, idx_t count) {
+#if DUCKDB_READS_PAST_OBJECTS
+	if (count <= READ_WITHIN_PAGE_BYTES &&
+	    (reinterpret_cast<uintptr_t>(data) & (READ_WITHIN_PAGE_BYTES - 1)) <= READ_WITHIN_PAGE_BYTES - count) {
+		asm("" : "+r"(data));
+		return data;
+	}
+#endif
+	return nullptr;
 }
 
 } // namespace duckdb
