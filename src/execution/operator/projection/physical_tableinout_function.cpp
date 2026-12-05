@@ -121,21 +121,20 @@ OperatorResultType PhysicalTableInOutFunction::Execute(ExecutionContext &context
 		state.new_row = false;
 		state.current_ordinality_idx = 1;
 	}
-	// set up the output data in "chunk"
 	D_ASSERT(chunk.ColumnCount() > projected_input.size());
 	D_ASSERT(state.row_index > 0);
-	idx_t base_idx = chunk.ColumnCount() - projected_input.size();
-	for (idx_t project_idx = 0; project_idx < projected_input.size(); project_idx++) {
-		auto source_idx = projected_input[project_idx];
-		auto target_idx = base_idx + project_idx;
-		ConstantVector::Reference(chunk.data[target_idx], count_t(chunk.size()), input.data[source_idx],
-		                          state.row_index - 1, input.size());
-	}
 	auto result = function.in_out_function(context, data, state.input_chunk, chunk);
 	if (this->ordinality_idx.IsValid()) {
 		const idx_t ordinality = chunk.size();
 		SetOrdinality(chunk, this->ordinality_idx, state.current_ordinality_idx, ordinality);
 		state.current_ordinality_idx += ordinality;
+	}
+	if (chunk.size() > 0) {
+		idx_t base_idx = chunk.ColumnCount() - projected_input.size();
+		for (idx_t project_idx = 0; project_idx < projected_input.size(); project_idx++) {
+			ConstantVector::Reference(chunk.data[base_idx + project_idx], count_t(chunk.size()),
+			                          input.data[projected_input[project_idx]], state.row_index - 1, input.size());
+		}
 	}
 	chunk.SetChildCardinality(chunk.size());
 	if (result == OperatorResultType::FINISHED) {
