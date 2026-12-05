@@ -54,22 +54,22 @@ public:
 	atomic<idx_t> total_memory_allocated;
 
 public:
-	void UpdateMetric(const string &key, idx_t addition) {
+	void UpdateMetric(std::string_view key, idx_t addition) {
 		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
 		string_timings[key].Add(addition);
 	}
 
-	void UpdateMetric(const string &key, idx_t addition, timestamp_t start_time, timestamp_t end_time) {
+	void UpdateMetric(std::string_view key, idx_t addition, timestamp_t start_time, timestamp_t end_time) {
 		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
 		string_timings[key].Add(addition, start_time, end_time);
 	}
 
-	void UpdateMetricCounter(const string &key, idx_t addition) {
+	void UpdateMetricCounter(std::string_view key, idx_t addition) {
 		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
 		string_counters[key] += addition;
 	}
 
-	void SetMetricValue(const string &key, Value value) {
+	void SetMetricValue(std::string_view key, Value value) {
 		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
 		string_values[key] = std::move(value);
 	}
@@ -97,7 +97,7 @@ public:
 		total_memory_allocated += n;
 	}
 
-	double GetStringMetricInSeconds(const string &key) const {
+	double GetStringMetricInSeconds(std::string_view key) const {
 		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
 		auto it = string_timings.find(key);
 		if (it == string_timings.end()) {
@@ -106,7 +106,7 @@ public:
 		return static_cast<double>(it->second.duration) / 1e9;
 	}
 
-	idx_t GetStringCounter(const string &key) const {
+	idx_t GetStringCounter(std::string_view key) const {
 		annotated_lock_guard<annotated_mutex> guard(string_metrics_lock);
 		auto it = string_counters.find(key);
 		if (it == string_counters.end()) {

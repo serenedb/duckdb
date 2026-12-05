@@ -48,7 +48,7 @@ ExtensionCallbackManager &ExtensionCallbackManager::Get(DatabaseInstance &db) {
 }
 
 ExtensionCallbackManager::ExtensionCallbackManager() {
-	PublishRegistry(make_shared_ptr<ExtensionCallbackRegistry>());
+	PublishRegistry(make_uniq<ExtensionCallbackRegistry>());
 }
 ExtensionCallbackManager::~ExtensionCallbackManager() {
 }
@@ -63,13 +63,18 @@ vector<string> ExtensionCallbackManager::GetExtensionSchemas() const {
 	return extension_schemas;
 }
 
-shared_ptr<ExtensionCallbackRegistry> ExtensionCallbackManager::CopyRegistry() const {
-	return make_shared_ptr<ExtensionCallbackRegistry>(*callback_registry.load());
+unique_ptr<ExtensionCallbackRegistry> ExtensionCallbackManager::CopyRegistry() const {
+	return make_uniq<ExtensionCallbackRegistry>(Current());
 }
 
-void ExtensionCallbackManager::PublishRegistry(shared_ptr<ExtensionCallbackRegistry> new_registry) {
-	callback_registry.store(new_registry.get());
+void ExtensionCallbackManager::PublishRegistry(unique_ptr<ExtensionCallbackRegistry> new_registry) {
+	auto &registry = *new_registry;
 	registry_versions.push_back(std::move(new_registry));
+	callback_registry.store(&registry, std::memory_order_release);
+}
+
+const ExtensionCallbackRegistry &ExtensionCallbackManager::Current() const {
+	return *callback_registry.load(std::memory_order_acquire);
 }
 
 void ExtensionCallbackManager::Register(ParserExtension extension) {
@@ -166,81 +171,67 @@ ExtensionCallbackIteratorHelper<T>::~ExtensionCallbackIteratorHelper() {
 }
 
 ExtensionCallbackIteratorHelper<shared_ptr<OperatorExtension>> ExtensionCallbackManager::OperatorExtensions() const {
-	auto registry = callback_registry.load();
-	auto &operator_extensions = registry->operator_extensions;
-	return ExtensionCallbackIteratorHelper<shared_ptr<OperatorExtension>>(operator_extensions);
+	return ExtensionCallbackIteratorHelper<shared_ptr<OperatorExtension>>(Current().operator_extensions);
 }
 
 case_insensitive_map_t<shared_ptr<GrammarExtension>> ExtensionCallbackManager::GrammarExtensions() const {
-	auto registry = callback_registry.load();
-	return registry->grammar_extensions;
+	return Current().grammar_extensions;
 }
 
 ExtensionCallbackIteratorHelper<OptimizerExtension> ExtensionCallbackManager::OptimizerExtensions() const {
-	auto registry = callback_registry.load();
-	auto &optimizer_extensions = registry->optimizer_extensions;
-	return ExtensionCallbackIteratorHelper<OptimizerExtension>(optimizer_extensions);
+	return ExtensionCallbackIteratorHelper<OptimizerExtension>(Current().optimizer_extensions);
 }
 
 ExtensionCallbackIteratorHelper<ParserExtension> ExtensionCallbackManager::ParserExtensions() const {
-	auto registry = callback_registry.load();
-	auto &parser_extensions = registry->parser_extensions;
-	return ExtensionCallbackIteratorHelper<ParserExtension>(parser_extensions);
+	return ExtensionCallbackIteratorHelper<ParserExtension>(Current().parser_extensions);
 }
 
 ExtensionCallbackIteratorHelper<shared_ptr<DialectExtension>> ExtensionCallbackManager::DialectExtensions() const {
-	auto registry = callback_registry.load();
-	auto &dialect_extensions = registry->dialect_extensions;
-	return ExtensionCallbackIteratorHelper<shared_ptr<DialectExtension>>(dialect_extensions);
+	return ExtensionCallbackIteratorHelper<shared_ptr<DialectExtension>>(Current().dialect_extensions);
 }
 
 ExtensionCallbackIteratorHelper<PlannerExtension> ExtensionCallbackManager::PlannerExtensions() const {
-	auto registry = callback_registry.load();
-	auto &planner_extensions = registry->planner_extensions;
-	return ExtensionCallbackIteratorHelper<PlannerExtension>(planner_extensions);
+	return ExtensionCallbackIteratorHelper<PlannerExtension>(Current().planner_extensions);
 }
 
 ExtensionCallbackIteratorHelper<shared_ptr<ExtensionCallback>> ExtensionCallbackManager::ExtensionCallbacks() const {
-	auto registry = callback_registry.load();
-	auto &extension_callbacks = registry->extension_callbacks;
-	return ExtensionCallbackIteratorHelper<shared_ptr<ExtensionCallback>>(extension_callbacks);
+	return ExtensionCallbackIteratorHelper<shared_ptr<ExtensionCallback>>(Current().extension_callbacks);
 }
 
 optional_ptr<GrammarExtension> ExtensionCallbackManager::FindGrammarExtension(const string &name) const {
-	auto registry = callback_registry.load();
-	auto entry = registry->grammar_extensions.find(name);
-	if (entry == registry->grammar_extensions.end()) {
+	auto &registry = Current();
+	auto entry = registry.grammar_extensions.find(name);
+	if (entry == registry.grammar_extensions.end()) {
 		return nullptr;
 	}
 	return entry->second.get();
 }
 
 optional_ptr<StorageExtension> ExtensionCallbackManager::FindStorageExtension(const string &name) const {
-	auto registry = callback_registry.load();
-	auto entry = registry->storage_extensions.find(name);
-	if (entry == registry->storage_extensions.end()) {
+	auto &registry = Current();
+	auto entry = registry.storage_extensions.find(name);
+	if (entry == registry.storage_extensions.end()) {
 		return nullptr;
 	}
 	return entry->second.get();
 }
 
 optional_ptr<ProfilerExtension> ExtensionCallbackManager::FindProfilerExtension(const string &name) const {
-	auto registry = callback_registry.load();
-	auto entry = registry->profiler_extensions.find(name);
-	if (entry == registry->profiler_extensions.end()) {
+	auto &registry = Current();
+	auto entry = registry.profiler_extensions.find(name);
+	if (entry == registry.profiler_extensions.end()) {
 		return nullptr;
 	}
 	return entry->second.get();
 }
 
 bool ExtensionCallbackManager::HasParserExtensions() const {
-	auto registry = callback_registry.load();
-	return !registry->parser_extensions.empty();
+	return !Current().parser_extensions.empty();
 }
 
 optional_ptr<DialectExtension> ExtensionCallbackManager::GetDialectExtension(const string &name) const {
-	auto registry = callback_registry.load();
-	for (auto &dialect : registry->dialect_extensions) {
+	auto &registry = Current();
+	for (auto &dialect : registry.dialect_extensions) {
 		if (StringUtil::CIEquals(dialect->Name(), name)) {
 			return dialect.get();
 		}

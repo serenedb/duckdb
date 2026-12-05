@@ -296,7 +296,7 @@ ErrorData LocalTableStorage::RevertAppendToIndexes(DuckTransaction &transaction,
 		current_row += UnsafeNumericCast<row_t>(chunk.size());
 	}
 
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
 	// Verify that our index memory is stable.
 	table.VerifyIndexBuffers();
 #endif
@@ -718,7 +718,7 @@ idx_t LocalStorage::Delete(Context &context, DataTable &table, DuckTableEntry &t
 }
 
 void LocalStorage::Update(DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
-                          const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
+                          std::span<const PhysicalIndex> column_ids, DataChunk &updates) {
 	D_ASSERT(updates.size() >= 1);
 	auto storage = table_manager.GetStorage(table);
 	D_ASSERT(storage);
@@ -797,7 +797,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 		error.Throw();
 	}
 
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
 	// Verify that our index memory is stable.
 	table.VerifyIndexBuffers();
 #endif

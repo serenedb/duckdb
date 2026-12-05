@@ -130,7 +130,7 @@ template <>
 const char *EnumUtil::ToChars<ParquetPrefetchStrategyOption>(ParquetPrefetchStrategyOption value);
 
 template <>
-ParquetPrefetchStrategyOption EnumUtil::FromString<ParquetPrefetchStrategyOption>(const char *value);
+ParquetPrefetchStrategyOption EnumUtil::FromString<ParquetPrefetchStrategyOption>(std::string_view value);
 
 //! How INT96 (deprecated Impala timestamp) columns are exposed by the Parquet reader
 enum class ParquetInt96AsOption : uint8_t {
@@ -145,14 +145,14 @@ template <>
 const char *EnumUtil::ToChars<ParquetInt96AsOption>(ParquetInt96AsOption value);
 
 template <>
-ParquetInt96AsOption EnumUtil::FromString<ParquetInt96AsOption>(const char *value);
+ParquetInt96AsOption EnumUtil::FromString<ParquetInt96AsOption>(std::string_view value);
 
 template <>
 const char *EnumUtil::ToChars<StringColumnReader::Utf8ValidationOption>(StringColumnReader::Utf8ValidationOption value);
 
 template <>
 StringColumnReader::Utf8ValidationOption
-EnumUtil::FromString<StringColumnReader::Utf8ValidationOption>(const char *value);
+EnumUtil::FromString<StringColumnReader::Utf8ValidationOption>(std::string_view value);
 
 struct ParquetScanFilter {
 	ParquetScanFilter(ProjectionIndex filter_idx, TableFilter &filter);
@@ -370,7 +370,8 @@ template <>
 const char *EnumUtil::ToChars<ParquetReaderProjectionExpressionType>(ParquetReaderProjectionExpressionType value);
 
 template <>
-ParquetReaderProjectionExpressionType EnumUtil::FromString<ParquetReaderProjectionExpressionType>(const char *value);
+ParquetReaderProjectionExpressionType
+EnumUtil::FromString<ParquetReaderProjectionExpressionType>(std::string_view value);
 
 struct ParquetReaderProjectionExpression {
 	ParquetReaderProjectionExpressionType type;
