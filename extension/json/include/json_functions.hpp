@@ -72,8 +72,12 @@ public:
 public:
 	const TimestampTzZone *Zone(ClientContext &context);
 	ArenaAllocator &Results(Vector &strings);
-	const JSONPathTrie &RowTrie(const string_t &path, bool integral);
-	const JSONPathTrie &RootTrie();
+	const JSONPathTree &RowTree(const string_t &path, bool integral);
+	const JSONPathTree &RootTree();
+	template <JSONPathOutput OUTPUT>
+	JSONPathMatches<typename JSONPathValue<OUTPUT>::T> &Matches() {
+		return std::get<JSONPathMatches<typename JSONPathValue<OUTPUT>::T>>(matches);
+	}
 
 	shared_ptr<ArenaAllocator> results;
 	ArenaAllocator arena;
