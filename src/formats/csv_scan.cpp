@@ -1707,7 +1707,8 @@ idx_t CsvScan::CopyEndMarker(idx_t first, idx_t count, idx_t &tail) {
 			tail = row;
 			break;
 		}
-		if (RawField(0, row) == "\\.") {
+		const auto marker = RawField(0, row);
+		if (marker == "\\." && marker.data() + marker.size() < bytes->data + bytes->size) {
 			const auto *anomaly = fields.HasAnomalies() ? fields.Anomaly(row) : nullptr;
 			if ((anomaly ? anomaly->fields : global.num_columns) == 1) {
 				copy_ended = true;
