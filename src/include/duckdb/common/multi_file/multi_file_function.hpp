@@ -619,16 +619,34 @@ public:
 		}
 	}
 
-	static void InitializeDecodeChunk(ClientContext &context, MultiFileLocalState &lstate,
-	                                  MultiFileGlobalState &gstate) {
+	static void InitializeDecodeChunk(ClientContext &context, MultiFileLocalState &lstate, MultiFileGlobalState &gstate,
+	                                  idx_t output_columns) {
 		auto &job = *lstate.job;
-		InitializeDecodeChunk(context, *job.reader, *job.reader_data, gstate, lstate.scan_chunk, lstate.executor);
+		lstate.scans_into_output = InitializeDecodeChunk(context, *job.reader, *job.reader_data, gstate,
+		                                                 lstate.scan_chunk, lstate.executor, output_columns);
 		lstate.scan_chunk_file_index = job.file_index;
 	}
 
-	static void InitializeDecodeChunk(ClientContext &context, BaseFileReader &reader, MultiFileReaderData &reader_data,
-	                                  MultiFileGlobalState &gstate, DataChunk &scan_chunk,
-	                                  ExpressionExecutor &executor) {
+	static bool ScansIntoOutput(const BaseFileReader &reader, const MultiFileReaderData &reader_data,
+	                            const MultiFileGlobalState &gstate, idx_t output_columns) {
+		auto &expressions = reader_data.expressions;
+		if (!reader.CanScanIntoOutput() || !gstate.projection_ids.empty() || expressions.size() != output_columns ||
+		    reader.column_indexes.size() != output_columns) {
+			return false;
+		}
+		for (idx_t i = 0; i < output_columns; i++) {
+			auto &expression = *expressions[i];
+			if (expression.GetExpressionClass() != ExpressionClass::BOUND_REF ||
+			    expression.Cast<BoundReferenceExpression>().Index() != i) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static bool InitializeDecodeChunk(ClientContext &context, BaseFileReader &reader, MultiFileReaderData &reader_data,
+	                                  MultiFileGlobalState &gstate, DataChunk &scan_chunk, ExpressionExecutor &executor,
+	                                  idx_t output_columns) {
 		auto &projection_ids = gstate.projection_ids;
 
 		if (!reader_data.extra_columns.empty()) {
@@ -664,6 +682,11 @@ public:
 				}
 			}
 		}
+		executor.ClearExpressions();
+		if (ScansIntoOutput(reader, reader_data, gstate, output_columns)) {
+			scan_chunk.Destroy();
+			return true;
+		}
 		//! Initialize the intermediate chunk to be used by the underlying reader before being finalized
 		vector<LogicalType> intermediate_chunk_types;
 		auto &local_column_ids = reader.column_indexes;
@@ -697,7 +720,6 @@ public:
 			scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
 		}
 
-		executor.ClearExpressions();
 		if (!projection_ids.empty()) {
 			for (auto &id : projection_ids) {
 				executor.AddExpression(*reader_data.expressions[id]);
@@ -707,6 +729,7 @@ public:
 				executor.AddExpression(*expr);
 			}
 		}
+		return false;
 	}
 
 	//! Whether the plan pins the partitions the scan reads (rather than only ordering them) - they are then numbered
@@ -1479,22 +1502,27 @@ public:
 		}
 		auto &reader = *reader_data.reader;
 		if (workspace.scan_chunk_file_index != group.file_index) {
-			InitializeDecodeChunk(context, reader, reader_data, gstate, workspace.scan_chunk, workspace.executor);
+			workspace.scans_into_output =
+			    InitializeDecodeChunk(context, reader, reader_data, gstate, workspace.scan_chunk, workspace.executor,
+			                          workspace.file_output.ColumnCount());
 			workspace.scan_chunk_file_index = group.file_index;
 		}
+		auto &scan_chunk = workspace.scans_into_output ? workspace.file_output : workspace.scan_chunk;
 		const auto count = group.end - group.begin;
 		workspace.survivors.resize(count);
-		workspace.scan_chunk.Reset();
+		scan_chunk.Reset();
 		reader.Lookup(context, *gstate.global_state, *lstate.scan_states.at(group.file_index),
 		              std::span<const int64_t>(lstate.rows.data() + group.begin, count), workspace.survivors,
-		              workspace.scan_chunk);
-		const auto read = workspace.scan_chunk.size();
+		              scan_chunk);
+		const auto read = scan_chunk.size();
 		if (read == 0) {
 			return;
 		}
-		workspace.file_output.Reset();
-		workspace.file_output.SetChildCardinality(read);
-		bind_data.multi_file_reader->FinalizeChunk(context, bind_data, reader, reader_data, workspace.scan_chunk,
+		if (!workspace.scans_into_output) {
+			workspace.file_output.Reset();
+			workspace.file_output.SetChildCardinality(read);
+		}
+		bind_data.multi_file_reader->FinalizeChunk(context, bind_data, reader, reader_data, scan_chunk,
 		                                           workspace.file_output, workspace.executor,
 		                                           gstate.multi_file_reader_state);
 		lock_guard<mutex> guard(result.lock);
@@ -1589,10 +1617,10 @@ public:
 		auto &job = *data.job;
 		if (data.scan_chunk_file_index != job.file_index) {
 			// if the file changes we need to initialize the chunk again
-			InitializeDecodeChunk(context, data, gstate);
+			InitializeDecodeChunk(context, data, gstate, output.ColumnCount());
 		}
-		auto &scan_chunk = data.scan_chunk;
-		if (!data.resuming_blocked_scan) {
+		auto &scan_chunk = data.scans_into_output ? output : data.scan_chunk;
+		if (!data.resuming_blocked_scan && !data.scans_into_output) {
 			// A BLOCKED scan leaves partial data in the chunk (e.g. filter prefetch from parquet) that the resume must
 			// keep. Hence, we only reset if we are not resuming from a blocked scan.
 			scan_chunk.Reset();
@@ -1608,7 +1636,9 @@ public:
 			                                 : MultiFileDecodeResult::CONTINUE;
 		}
 
-		output.SetChildCardinality(scan_chunk.size());
+		if (!data.scans_into_output) {
+			output.SetChildCardinality(scan_chunk.size());
+		}
 		if (scan_chunk.size() > 0) {
 			data.rows_scanned += scan_chunk.size();
 			bind_data.multi_file_reader->FinalizeChunk(context, bind_data, *job.reader, *job.reader_data, scan_chunk,
@@ -1735,7 +1765,7 @@ public:
 			}
 			switch (DecodeCurrentJob(context, data_p, data, gstate, bind_data, output)) {
 			case MultiFileDecodeResult::CONTINUE:
-				continue;
+				break;
 			case MultiFileDecodeResult::RETURN_TO_CALLER:
 				return;
 			case MultiFileDecodeResult::JOB_FINISHED: {
@@ -1748,8 +1778,11 @@ public:
 				if (EmitOutput(data_p, output)) {
 					return;
 				}
-				continue;
+				break;
 			}
+			}
+			if (data.scans_into_output) {
+				output.Reset();
 			}
 		} while (true);
 	}

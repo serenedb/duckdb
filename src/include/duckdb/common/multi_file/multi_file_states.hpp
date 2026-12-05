@@ -302,6 +302,7 @@ public:
 	bool resuming_blocked_scan = false;
 	//! The file index that scan_chunk is initialized for.
 	idx_t scan_chunk_file_index = DConstants::INVALID_INDEX;
+	bool scans_into_output = false;
 	//! The executor to transform scan_chunk into the final result with FinalizeChunk
 	ExpressionExecutor executor;
 	//! Number of rows scanned by this thread (for profiling)
@@ -317,6 +318,7 @@ struct MultiFileLookupWorkspace {
 
 	DataChunk scan_chunk;
 	idx_t scan_chunk_file_index = DConstants::INVALID_INDEX;
+	bool scans_into_output = false;
 	ExpressionExecutor executor;
 	DataChunk file_output;
 	vector<idx_t> survivors;

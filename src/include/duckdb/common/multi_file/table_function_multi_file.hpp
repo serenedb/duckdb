@@ -286,6 +286,9 @@ public:
 	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	bool NeedsLocalState(const LocalTableFunctionState &lstate) const override;
+	bool CanScanIntoOutput() const override {
+		return true;
+	}
 	void PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate) override;
 	bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;

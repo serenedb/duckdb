@@ -108,6 +108,9 @@ public:
 	virtual bool NeedsLocalState(const LocalTableFunctionState &lstate) const {
 		return false;
 	}
+	virtual bool CanScanIntoOutput() const {
+		return false;
+	}
 	virtual void PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate) {
 	}
 	//! Try to initialize a scan over the reader - this is done while the global lock is held
