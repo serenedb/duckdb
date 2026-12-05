@@ -96,7 +96,7 @@ static string PrefixedIntegerToBignum(const string &text) {
 		}
 	}
 	bytes.push_back(static_cast<uint8_t>(pending));
-	while (bytes.size() > 1 && bytes.back() == 0) {
+	while (bytes.back() == 0) {
 		bytes.pop_back();
 	}
 	std::reverse(bytes.begin(), bytes.end());
