@@ -18,14 +18,20 @@ SELECT count(*), sum(id), count(DISTINCT name), sum(pair[2]) FROM target
 ----
 5000	12497500	5000	24995000
 
-# the options of COPY ... TO, as EXPORT DATABASE writes them, do not stop the file from being read back
+# CODEC is accepted and ignored on read, as Parquet's COMPRESSION is
 statement ok
-COPY target FROM '{TEST_DIR}/copy_from.avro' (FORMAT avro, CODEC 'deflate', ROOT_NAME 'r');
+COPY target FROM '{TEST_DIR}/copy_from.avro' (FORMAT avro, CODEC 'deflate');
 
 query I
 SELECT count(*) FROM target
 ----
 10000
+
+# an option only COPY ... TO uses is refused on read, as Parquet's are
+statement error
+COPY target FROM '{TEST_DIR}/copy_from.avro' (FORMAT avro, ROOT_NAME 'r');
+----
+is not supported for reading - only for writing
 
 # columns are matched by position, as for every format COPY ... FROM reads
 statement ok
