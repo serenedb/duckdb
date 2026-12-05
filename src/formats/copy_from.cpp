@@ -1,6 +1,5 @@
 #include "duckdb/formats/copy_from.hpp"
 
-#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/function/table/read_csv.hpp"
@@ -57,7 +56,7 @@ unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFu
                                               vector<Identifier> &expected_names, vector<LogicalType> &expected_types,
                                               CopyFormat format, bool end_marker_stripped) {
 	auto options = ParseCopyFormatOptions(format, true, input.info.options);
-	if (!CopyFromKeepsOrder(context, input.info)) {
+	if (!CopyFromKeepsOrder(context, input.table)) {
 		input.tf.get_partition_data = nullptr;
 		input.tf.order_preservation_type = OrderPreservationType::NO_ORDER;
 	}
@@ -78,8 +77,7 @@ unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFu
 	    CopyColumnMask(options.force_not_null, expected_names, "FORCE_NOT_NULL", CopyDialectKind::PG_COPY);
 	rules->force_null = CopyColumnMask(options.force_null, expected_names, "FORCE_NULL", CopyDialectKind::PG_COPY);
 	if (options.has_default) {
-		auto &table = Catalog::GetEntry<TableCatalogEntry>(context, input.info.GetQualifiedName());
-		rules->defaults = BindDefaults(context, table, expected_names);
+		rules->defaults = BindDefaults(context, input.table, expected_names);
 	}
 	rules->options = std::move(options);
 	rules->end_marker_stripped = end_marker_stripped;
@@ -87,10 +85,8 @@ unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFu
 	                                                             std::move(rules));
 }
 
-bool CopyFromKeepsOrder(ClientContext &context, const CopyInfo &info) {
-	const auto table =
-	    Catalog::GetEntry<TableCatalogEntry>(context, info.GetQualifiedName(), OnEntryNotFound::RETURN_NULL);
-	return table && table->IsDuckTable() && Settings::Get<PreserveInsertionOrderSetting>(context);
+bool CopyFromKeepsOrder(ClientContext &context, TableCatalogEntry &table) {
+	return table.IsDuckTable() && Settings::Get<PreserveInsertionOrderSetting>(context);
 }
 
 } // namespace duckdb

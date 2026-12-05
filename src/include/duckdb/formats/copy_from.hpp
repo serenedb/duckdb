@@ -41,6 +41,6 @@ unique_ptr<FunctionData> PostgresCopyFromBind(ClientContext &context, CopyFromFu
                                               vector<Identifier> &expected_names, vector<LogicalType> &expected_types,
                                               CopyFormat format, bool end_marker_stripped);
 
-bool CopyFromKeepsOrder(ClientContext &context, const CopyInfo &info);
+bool CopyFromKeepsOrder(ClientContext &context, TableCatalogEntry &table);
 
 } // namespace duckdb
