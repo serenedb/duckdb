@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb.hpp"
+#include <array>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -272,7 +273,12 @@ char *WriteTableCell(char *out, std::string_view value, const ByteSet &specials)
 void AppendTableRow(std::string &out, const std::vector<std::string> &cells, const ByteSet &specials);
 void AppendTableSeparator(std::string &out, idx_t columns, const std::vector<std::string> &alignments);
 
-cmark_syntax_extension *FindCmarkExtension(const char *name);
+struct CmarkExtensions {
+	std::array<cmark_syntax_extension *, 5> gfm;
+	std::array<cmark_syntax_extension *, 1> table;
+};
+
+const CmarkExtensions &GetCmarkExtensions();
 
 } // namespace markdown_utils
 

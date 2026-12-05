@@ -1,6 +1,6 @@
 #include "markdown_utils.hpp"
 #include "md_block_vocabulary.hpp"
-#include <mutex>
+#include <span>
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/json_document.hpp"
@@ -398,21 +398,27 @@ static FrontmatterMatch FindFrontmatter(std::string_view s) {
 // nine-row query: intermittent, so it passed every single-document test forever.
 //
 // Registering exactly once, before any parse can proceed, is what cmark-gfm's own
-// documentation requires. std::call_once also gives the memory barrier, so a
-// thread that observes registration as done observes the registrations too.
+// documentation requires. A static's initialization also gives the memory barrier,
+// so a thread that observes registration as done observes the registrations too.
 // Every user of the extensions, in this extension or outside it, looks them up
 // here, so this is the only registration.
-cmark_syntax_extension *FindCmarkExtension(const char *name) {
-	static std::once_flag cmark_extensions_once;
-	std::call_once(cmark_extensions_once, [] { cmark_gfm_core_extensions_ensure_registered(); });
-	return cmark_find_syntax_extension(name);
+const CmarkExtensions &GetCmarkExtensions() {
+	static const CmarkExtensions extensions = [] {
+		cmark_gfm_core_extensions_ensure_registered();
+		const auto table = cmark_find_syntax_extension("table");
+		return CmarkExtensions {{table, cmark_find_syntax_extension("strikethrough"),
+		                         cmark_find_syntax_extension("autolink"), cmark_find_syntax_extension("tagfilter"),
+		                         cmark_find_syntax_extension("tasklist")},
+		                        {table}};
+	}();
+	return extensions;
 }
 
 static cmark_node *ParseCmark(const CmarkArenaScope &arena, std::string_view text, int options = CMARK_OPT_DEFAULT,
-                              std::initializer_list<const char *> extensions = {}) {
+                              std::span<cmark_syntax_extension *const> extensions = {}) {
 	cmark_parser *parser = cmark_parser_new_with_mem(options, arena.Mem());
-	for (const auto name : extensions) {
-		if (auto extension = FindCmarkExtension(name)) {
+	for (const auto extension : extensions) {
+		if (extension) {
 			cmark_parser_attach_syntax_extension(parser, extension);
 		}
 	}
@@ -446,8 +452,7 @@ std::string MarkdownToHTML(std::string_view markdown_str, MarkdownFlavor flavor)
 	const int options = gfm ? CMARK_OPT_DEFAULT | CMARK_OPT_GITHUB_PRE_LANG : CMARK_OPT_DEFAULT;
 	const CmarkArenaScope arena;
 	cmark_node *doc =
-	    gfm ? ParseCmark(arena, content, options, {"table", "strikethrough", "autolink", "tagfilter", "tasklist"})
-	        : ParseCmark(arena, content, options);
+	    gfm ? ParseCmark(arena, content, options, GetCmarkExtensions().gfm) : ParseCmark(arena, content, options);
 	const CmarkText html {cmark_render_html(doc, options, nullptr)};
 
 	// cmark can return NULL on allocation failure; guard against constructing
@@ -1840,7 +1845,7 @@ std::vector<MarkdownBlock> ParseBlocks(std::string_view markdown_str, bool with_
 	const std::string_view body = StripFrontmatter(markdown_str);
 
 	const CmarkArenaScope arena;
-	cmark_node *doc = ParseCmark(arena, body, CMARK_OPT_DEFAULT, {"table"});
+	cmark_node *doc = ParseCmark(arena, body, CMARK_OPT_DEFAULT, GetCmarkExtensions().table);
 
 	if (!doc) {
 		return blocks;
@@ -2046,7 +2051,7 @@ std::vector<MarkdownTable> ExtractTables(std::string_view markdown_str_in) {
 	// line_number is an absolute line in the input -- matching ExtractLinks and
 	// ExtractImages, which also use cmark's native line tracking.
 	const CmarkArenaScope arena;
-	cmark_node *doc = ParseCmark(arena, markdown_str, CMARK_OPT_DEFAULT, {"table"});
+	cmark_node *doc = ParseCmark(arena, markdown_str, CMARK_OPT_DEFAULT, GetCmarkExtensions().table);
 	if (!doc) {
 		return tables;
 	}
