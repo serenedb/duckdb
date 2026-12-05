@@ -4,6 +4,7 @@
 #include "absl/cleanup/cleanup.h"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/formats/json_ranges.hpp"
@@ -698,27 +699,25 @@ JsonScan::JsonScan(JsonScanGlobal &global_p)
 		candidates.Initialize(STANDARD_VECTOR_SIZE);
 		direct_found.Resize(global.columns.names.size());
 	}
-	walk_tries.resize(global.column_walk.size());
+	walk_trees.resize(global.column_walk.size());
 	for (idx_t column = 0; column < global.column_walk.size(); column++) {
 		const auto &predicates = global.column_walk[column];
-		auto &tries = walk_tries[column];
+		auto &trees = walk_trees[column];
 		for (idx_t path = 0; path < predicates.size(); path++) {
-			const auto &steps = global.walk_steps[predicates[path]];
-			const bool fold = !global.walk[predicates[path]].text;
+			const auto &path_steps = global.walk_steps[predicates[path]];
 			bool added = false;
-			for (auto &trie : tries) {
-				if (trie.Add(steps, fold, path)) {
+			for (auto &walk : trees) {
+				if (walk.tree.Add(path_steps, walk.predicates.size())) {
+					walk.predicates.push_back(path);
 					added = true;
 					break;
 				}
 			}
 			if (!added) {
-				tries.emplace_back();
-				tries.back().Add(steps, fold, path);
+				trees.emplace_back();
+				trees.back().tree.Add(path_steps, 0);
+				trees.back().predicates.push_back(path);
 			}
-		}
-		for (auto &trie : tries) {
-			trie.Finish();
 		}
 		walk_leaves.resize(MaxValue<idx_t>(walk_leaves.size(), predicates.size()));
 	}
