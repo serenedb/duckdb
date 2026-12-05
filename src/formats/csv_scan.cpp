@@ -732,6 +732,7 @@ void CsvScan::Start(idx_t range_p) {
 }
 
 bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
+	bool output_used = false;
 	while (true) {
 		if (counting) {
 			if (lean_rows == 0) {
@@ -771,7 +772,10 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 			continue;
 		}
 		if (!chunk_open) {
-			output.Reset();
+			if (output_used) {
+				output.Reset();
+			}
+			output_used = true;
 			parse_chunk.Reset();
 			scratch_chunk.Reset();
 			chunk_rows = 0;
