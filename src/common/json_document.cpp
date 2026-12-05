@@ -2923,7 +2923,7 @@ simdjson::error_code JSONReader::Open(JSONTreeParser &parser, const char *data, 
 	source.input = input;
 	source.original = input == text ? nullptr : text;
 	source.commas = uncommaed == text ? nullptr : &st.commas;
-	source.checked = !first || HasFlag(flags, JSONReadFlags::VALIDATE_PATHS);
+	source.checked = !first || HasFlag(flags, JSONReadFlags::VALIDATE_PATHS | JSONReadFlags::VALIDATED);
 	if (auto error = IterateJSON(st, input, len, document)) {
 		return error;
 	}

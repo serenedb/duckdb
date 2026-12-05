@@ -43,7 +43,8 @@ enum class JSONReadFlags : uint32_t {
 	ALLOW_TRAILING_COMMAS = 1 << 2,
 	BIGNUM_AS_RAW = 1 << 3,
 	NUMBER_AS_RAW = 1 << 4,
-	VALIDATE_PATHS = 1 << 5
+	VALIDATE_PATHS = 1 << 5,
+	VALIDATED = 1 << 6
 };
 
 constexpr JSONReadFlags operator|(JSONReadFlags a, JSONReadFlags b) {
