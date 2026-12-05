@@ -402,8 +402,12 @@ private:
 	unique_ptr<JSONTreeParserState> state;
 };
 
-inline bool JSONPaddingReadable(const char *data, idx_t len) {
-	return len != 0 && ReadableWithinPage(data + len - 1, JSONTreeParser::PADDING + 1);
+inline const char *JSONPaddingReadable(const char *data, idx_t len) {
+	if (len == 0) {
+		return nullptr;
+	}
+	const char *last = ReadableWithinPage(data + len - 1, JSONTreeParser::PADDING + 1);
+	return last ? last - (len - 1) : nullptr;
 }
 
 inline void CopyPaddedJSON(char *out, const char *data, idx_t len) {
