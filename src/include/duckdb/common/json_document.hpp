@@ -326,7 +326,7 @@ struct JSONPathValue<JSONPathOutput::LEAF> {
 
 template <class T>
 struct JSONPathMatches {
-	void Reset(idx_t paths) {
+	[[gnu::always_inline]] void Reset(idx_t paths) {
 		found.resize(paths);
 		std::fill(found.begin(), found.end(), 0);
 		if constexpr (std::is_same<T, JSONPathLeaf>::value) {

@@ -1262,7 +1262,7 @@ static bool JSONVisitable(JSONReadFlags flags, const char *data, idx_t len) {
 	return (static_cast<uint32_t>(flags) & rewritten) == 0 && !HasJSONByteOrderMark(data, len);
 }
 
-static const char *ReadableJSONInput(JSONTreeParserState &st, const char *data, idx_t len) {
+[[gnu::always_inline]] static const char *ReadableJSONInput(JSONTreeParserState &st, const char *data, idx_t len) {
 	if (data == st.uncommaed.data()) {
 		return data;
 	}
@@ -1270,8 +1270,8 @@ static const char *ReadableJSONInput(JSONTreeParserState &st, const char *data, 
 	return readable ? readable : PadJSONInput(st, data, len);
 }
 
-static simdjson::error_code IterateJSON(JSONTreeParserState &st, const char *input, idx_t len,
-                                        ondemand::document &document) {
+[[gnu::always_inline]] static simdjson::error_code IterateJSON(JSONTreeParserState &st, const char *input, idx_t len,
+                                                               ondemand::document &document) {
 	auto code = ReserveJSONParser(st.parser, len);
 	if (!code) {
 		code = st.parser.iterate(input, len, len + JSONTreeParser::PADDING).get(document);
@@ -2111,17 +2111,33 @@ private:
 				if (auto error = std::move(member).get(field)) {
 					return error;
 				}
-				std::string_view name;
-				uint64_t prefix;
-				if (auto error = JSONMemberName(field, capture.replace, name, prefix)) {
-					return error;
+				if (step.fold || step.escaped) {
+					std::string_view name;
+					uint64_t prefix;
+					if (auto error = JSONMemberName(field, capture.replace, name, prefix)) {
+						return error;
+					}
+					if (step.fold ? !StringUtil::CIEquals(step.key, name) : tree.FindKey(node, name, prefix) != child) {
+						continue;
+					}
+				} else {
+					auto name = field.escaped_key();
+					if (name.size() != step.key.size()) {
+						if (name.size() < step.key.size() || !memchr(name.data(), '\\', name.size())) {
+							continue;
+						}
+						if (auto error = field.unescaped_key(capture.replace).get(name)) {
+							return error;
+						}
+					}
+					if (name != step.key) {
+						continue;
+					}
 				}
-				if (step.fold ? StringUtil::CIEquals(step.key, name) : tree.FindKey(node, name, prefix) == child) {
-					next = field.value();
-					id = child;
-					found = true;
-					return simdjson::SUCCESS;
-				}
+				next = field.value();
+				id = child;
+				found = true;
+				return simdjson::SUCCESS;
 			}
 			return simdjson::SUCCESS;
 		}
