@@ -563,11 +563,11 @@ TEST_CASE("Test JSON Parsing", "[string_util]") {
 	)JSON_LITERAL");
 }
 
-TEST_CASE("Test JSON map parsing replaces each invalid UTF-8 sequence with one replacement character",
+TEST_CASE("Test JSON map parsing replaces each maximal invalid UTF-8 subpart with one replacement character",
           "[string_util]") {
 	auto json_map = StringUtil::ParseJSONMap("{\"message\": \"bad \xE9\x80 bytes \x80\x80\x80 end\", "
 	                                         "\"code\": 18446744073709551616}");
-	REQUIRE(json_map["message"] == "bad \xEF\xBF\xBD bytes \xEF\xBF\xBD end");
+	REQUIRE(json_map["message"] == "bad \xEF\xBF\xBD bytes \xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD end");
 	REQUIRE(json_map["code"] == "18446744073709551616.000000");
 
 	REQUIRE_THROWS_AS(StringUtil::ParseJSONMap("{\"message\": \"cut \xE9"), SerializationException);

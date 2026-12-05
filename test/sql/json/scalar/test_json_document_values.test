@@ -13,9 +13,9 @@ SELECT json_contains('-0', '0'), json_contains('[0]', '-0'), json_contains('-0',
 true	true	false	false	false	false	false	true	true	true
 
 query II
-SELECT json('0.' || repeat('1', 1100)), json('[0.' || repeat('1', 1100) || ']');
+SELECT json('0.' || repeat('1', 1100)) = '0.' || repeat('1', 1100), json('[0.' || repeat('1', 1100) || ']') = '[0.' || repeat('1', 1100) || ']';
 ----
-0.1111111111111111	[0.1111111111111111]
+true	true
 
 query I
 SELECT json_object('k', '[-1, 1e400, 18446744073709551616]'::JSON);
