@@ -1552,7 +1552,7 @@ struct JSONPathCapture {
 			result = KeepJSONText(arena, source.Original(text), matches.borrowed);
 			return simdjson::SUCCESS;
 		}
-		if (trailing) {
+		if (trailing && !validate) {
 			FindJSONLenientTokens(text.data(), text.size(), *trailing, nullptr);
 			if (!trailing->empty()) {
 				return simdjson::TAPE_ERROR;
@@ -2024,21 +2024,19 @@ private:
 		if (type != ondemand::json_type::object && type != ondemand::json_type::array) {
 			return capture.Scalar(value, type, result, valid);
 		}
-		if (!capture.validate) {
-			return CaptureContainer(value, type, result, valid);
-		}
-		if (auto error = capture.ValidateContainer(value)) {
-			return error;
-		}
-		const auto trailing = capture.trailing;
-		capture.trailing = nullptr;
-		const auto error = CaptureContainer(value, type, result, valid);
-		capture.trailing = trailing;
-		return error;
+		return CaptureContainer(value, type, result, valid);
+	}
+
+	template <class VALUE>
+	simdjson::error_code CheckContainer(VALUE &value) {
+		return capture.validate ? capture.ValidateContainer(value) : simdjson::SUCCESS;
 	}
 
 	template <class VALUE>
 	simdjson::error_code CaptureContainer(VALUE &value, ondemand::json_type type, T &result, bool &valid) {
+		if (auto error = CheckContainer(value)) {
+			return error;
+		}
 		if (type == ondemand::json_type::object) {
 			ondemand::object object;
 			if (auto error = value.get_object().get(object)) {
@@ -2202,6 +2200,11 @@ private:
 			members = members || node.keys != 0 || wild;
 			elements = elements || node.indexes != 0 || wild;
 		}
+		if (capturing && (type == ondemand::json_type::object || type == ondemand::json_type::array)) {
+			if (auto error = CheckContainer(value)) {
+				return error;
+			}
+		}
 		T result {};
 		bool valid = false;
 		switch (type) {
@@ -2318,6 +2321,11 @@ private:
 	template <class VALUE>
 	simdjson::error_code Plain(VALUE &value, ondemand::json_type type, idx_t id) {
 		const auto &node = tree.Node(id);
+		if (!node.paths.empty() && (type == ondemand::json_type::object || type == ondemand::json_type::array)) {
+			if (auto error = CheckContainer(value)) {
+				return error;
+			}
+		}
 		T result {};
 		bool valid = false;
 		switch (type) {
