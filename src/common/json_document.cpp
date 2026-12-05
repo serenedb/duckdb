@@ -1373,19 +1373,24 @@ static simdjson::error_code WriteMinifiedJSON(JSONStringWriter &writer, std::str
 
 bool JSONTreeParser::Write(const char *data, idx_t len, JSONStringWriter &writer, JSONParseError &error) {
 	writer.Clear();
+	bool written = false;
 	if (!writer.Pretty() &&
-	    JSONReader::Read(*this, data, len, error, [&](ondemand::document &document, const JSONSource &) {
-		    if (auto failed = document.validate()) {
-			    return failed;
-		    }
-		    document.rewind();
-		    std::string_view text;
-		    if (auto failed = document.raw_json().get(text)) {
-			    return failed;
-		    }
-		    writer.Clear();
-		    return WriteMinifiedJSON(writer, text);
-	    })) {
+	    JSONReader::Read(*this, data, len, error,
+	                     [&](ondemand::document &document, const JSONSource &) {
+		                     if (auto failed = document.validate()) {
+			                     state->buffers.ThrowIfFailed(failed);
+			                     return simdjson::SUCCESS;
+		                     }
+		                     document.rewind();
+		                     std::string_view text;
+		                     if (auto failed = document.raw_json().get(text)) {
+			                     return failed;
+		                     }
+		                     writer.Clear();
+		                     written = true;
+		                     return WriteMinifiedJSON(writer, text);
+	                     }) &&
+	    written) {
 		return true;
 	}
 	writer.Clear();
@@ -1425,21 +1430,11 @@ static bool KeyBefore(const JSONPathKey &key, idx_t size, uint64_t prefix) {
 	return key.size != size ? key.size < size : key.prefix < prefix;
 }
 
-idx_t JSONPathTree::FindKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
-	static constexpr idx_t SCANNED_KEYS = 8;
-	auto at = node.keyed.begin();
+idx_t JSONPathTree::FindSortedKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
 	const auto end = node.keyed.end();
-	if (node.keyed.size() > SCANNED_KEYS) {
-		at = std::lower_bound(at, end, key.size(),
-		                      [&](const JSONPathKey &known, idx_t size) { return KeyBefore(known, size, prefix); });
-	}
-	for (; at != end; ++at) {
-		if (at->size != key.size() || at->prefix != prefix) {
-			if (node.keyed.size() > SCANNED_KEYS) {
-				break;
-			}
-			continue;
-		}
+	auto at = std::lower_bound(node.keyed.begin(), end, key.size(),
+	                           [&](const JSONPathKey &known, idx_t size) { return KeyBefore(known, size, prefix); });
+	for (; at != end && at->size == key.size() && at->prefix == prefix; ++at) {
 		if (key.size() <= 8 || nodes[at->child].step.key.substr(8) == key.substr(8)) {
 			return at->child;
 		}
@@ -1678,9 +1673,13 @@ struct JSONPathCapture {
 			if (auto error = value.get_string(replace).get(content)) {
 				return error;
 			}
+			Unescaped(content);
 		}
 		result = KeepJSONText(arena, content, matches.borrowed);
 		return simdjson::SUCCESS;
+	}
+	void Unescaped(std::string_view text) {
+		matches.nul = matches.nul || memchr(text.data(), 0, text.size()) != nullptr;
 	}
 	template <class VALUE>
 	void Leaf(VALUE &value, ondemand::json_type type, JSONPathLeaf &leaf) {
@@ -1796,6 +1795,7 @@ struct JSONPathCapture {
 				if (auto error = field.unescaped_key(replace).get(key)) {
 					return error;
 				}
+				Unescaped(key);
 			}
 			if (size == capacity) {
 				ListVector::SetListSize(list, size);
@@ -1819,18 +1819,23 @@ struct JSONPathCapture {
 };
 
 static simdjson::error_code JSONMemberName(ondemand::field &field, bool replace, std::string_view &name,
-                                           uint64_t &prefix) {
+                                           uint64_t &prefix, bool *unescaped = nullptr) {
 	name = field.escaped_key();
-	prefix = 0;
-	bool escaped = false;
-	const idx_t head = name.size() < 8 ? name.size() : 8;
-	for (idx_t i = 0; i < head; i++) {
-		const auto byte = static_cast<uint8_t>(name[i]);
-		escaped = escaped || byte == '\\';
-		prefix |= static_cast<uint64_t>(byte) << (8 * i);
-	}
-	if (!escaped && name.size() > 8) {
-		escaped = memchr(name.data() + 8, '\\', name.size() - 8) != nullptr;
+	bool escaped;
+	if (DUCKDB_IS_BIG_ENDIAN) {
+		prefix = JSONKeyPrefix(name);
+		escaped = memchr(name.data(), '\\', name.size()) != nullptr;
+	} else {
+		memcpy(&prefix, name.data(), sizeof(prefix));
+		if (name.size() < sizeof(prefix)) {
+			prefix &= (uint64_t(1) << (8 * name.size())) - 1;
+		}
+		constexpr uint64_t ONES = 0x0101010101010101ULL;
+		const uint64_t backslashes = prefix ^ (ONES * '\\');
+		escaped = ((backslashes - ONES) & ~backslashes & (ONES << 7)) != 0;
+		if (!escaped && name.size() > sizeof(prefix)) {
+			escaped = memchr(name.data() + sizeof(prefix), '\\', name.size() - sizeof(prefix)) != nullptr;
+		}
 	}
 	if (!escaped) {
 		return simdjson::SUCCESS;
@@ -1839,6 +1844,9 @@ static simdjson::error_code JSONMemberName(ondemand::field &field, bool replace,
 		return error;
 	}
 	prefix = JSONKeyPrefix(name);
+	if (unescaped) {
+		*unescaped = true;
+	}
 	return simdjson::SUCCESS;
 }
 
@@ -2034,20 +2042,24 @@ private:
 		}
 	}
 
-	void AssignNode(const JSONPathNode &node, const T &result, bool valid) {
-		for (const auto path : node.paths) {
-			if (tree.Wildcard()) {
-				matches.items.push_back(result);
-				matches.valid.push_back(valid);
-				if (matches.named) {
-					matches.names.push_back(KeepJSONText(*matches.arena, member, matches.borrowed));
-				}
-			} else {
-				matches.values[path] = result;
-				matches.found[path] = valid;
-				remaining--;
+	[[gnu::flatten]] void AssignNode(const JSONPathNode &node, const T &result, bool valid) {
+		if (tree.Wildcard()) {
+			if (node.paths.empty()) {
+				return;
 			}
+			matches.items.push_back(result);
+			matches.valid.push_back(valid);
+			if (matches.named) {
+				matches.names.push_back(KeepJSONText(*matches.arena, member, matches.borrowed));
+			}
+			return;
 		}
+		auto found = matches.found.data();
+		for (const auto path : node.paths) {
+			matches.values[path] = result;
+			found[path] = valid;
+		}
+		remaining -= node.paths.size();
 	}
 
 	idx_t EveryElement(const JSONPathNode &node) const {
@@ -2135,8 +2147,12 @@ private:
 				}
 				if (matches.named) {
 					uint64_t prefix;
-					if (auto error = JSONMemberName(field, capture.replace, member, prefix)) {
+					bool unescaped = false;
+					if (auto error = JSONMemberName(field, capture.replace, member, prefix, &unescaped)) {
 						return error;
+					}
+					if (unescaped) {
+						capture.Unescaped(member);
 					}
 				}
 				ondemand::value value = field.value();
@@ -2394,8 +2410,12 @@ private:
 		}
 		std::string_view name;
 		uint64_t prefix;
-		if (auto error = JSONMemberName(field, capture.replace, name, prefix)) {
+		bool unescaped = false;
+		if (auto error = JSONMemberName(field, capture.replace, name, prefix, &unescaped)) {
 			return error;
+		}
+		if (unescaped && matches.named) {
+			capture.Unescaped(name);
 		}
 		member = name;
 		const idx_t mark = active.size();

@@ -254,7 +254,18 @@ public:
 	idx_t NodeCount() const {
 		return size;
 	}
-	idx_t FindKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const;
+	idx_t FindKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
+		if (node.keyed.size() > SCANNED_KEYS) {
+			return FindSortedKey(node, key, prefix);
+		}
+		for (const auto &known : node.keyed) {
+			if (known.size == key.size() && known.prefix == prefix &&
+			    (key.size() <= 8 || nodes[known.child].step.key.substr(8) == key.substr(8))) {
+				return known.child;
+			}
+		}
+		return DConstants::INVALID_INDEX;
+	}
 	idx_t PathCount() const {
 		return paths;
 	}
@@ -269,6 +280,10 @@ public:
 	}
 
 private:
+	static constexpr idx_t SCANNED_KEYS = 8;
+
+	idx_t FindSortedKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const;
+
 	vector<JSONPathNode> nodes;
 	idx_t size = 0;
 	idx_t paths = 0;
@@ -318,20 +333,26 @@ struct JSONPathValue<JSONPathOutput::LEAF> {
 template <class T>
 struct JSONPathMatches {
 	void Reset(idx_t paths) {
-		found.assign(paths, false);
-		values.assign(paths, T());
+		found.assign(paths, 0);
+		if constexpr (std::is_same<T, JSONPathLeaf>::value) {
+			values.assign(paths, T());
+		} else if (values.size() < paths) {
+			values.resize(paths);
+		}
 		items.clear();
 		valid.clear();
 		names.clear();
+		nul = false;
 	}
 
 	vector<T> values;
-	vector<bool> found;
+	vector<uint8_t> found;
 	vector<T> items;
-	vector<bool> valid;
+	vector<uint8_t> valid;
 	vector<string_t> names;
 	bool named = false;
 	bool borrowed = false;
+	bool nul = false;
 	JSONValueType root = JSONValueType::INVALID;
 	optional_ptr<ArenaAllocator> arena;
 	optional_ptr<Vector> keys;
