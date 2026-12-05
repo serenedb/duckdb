@@ -643,6 +643,7 @@ struct CsvSniffRowsPerFileSetting {
 	static constexpr bool IsDeprecated = false;
 	static constexpr bool NoResetAll = false;
 	static constexpr bool Rebind = false;
+	static constexpr SettingAccess Access = {SettingContext::SUPERUSER, false, false};
 	static constexpr const char *DefaultValue = "2048";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
