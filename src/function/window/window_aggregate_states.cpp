@@ -11,19 +11,19 @@ void WindowAggregateStates::Initialize(idx_t count_p) {
 	// Don't leak - every Initialize must be matched with a Destroy
 	D_ASSERT(count == 0);
 
-	count = count_p;
-	if (count > 0) {
-		states = BufferAllocator::Get(client).Allocate(count * state_size);
+	if (count_p > 0) {
+		states = BufferAllocator::Get(client).Allocate(count_p * state_size);
 	}
 	auto state_ptr = states.get();
 
-	statef = make_uniq<Vector>(LogicalType::POINTER, count);
-	auto state_f_data = FlatVector::Writer<data_ptr_t>(*statef, count);
+	statef = make_uniq<Vector>(LogicalType::POINTER, count_p);
+	auto state_f_data = FlatVector::Writer<data_ptr_t>(*statef, count_p);
 	AggregateStateInput state_input(aggr.function, aggr.GetFunctionData());
-	for (idx_t i = 0; i < count; ++i, state_ptr += state_size) {
+	for (idx_t i = 0; i < count_p; ++i, state_ptr += state_size) {
 		state_f_data.WriteValue(state_ptr);
 		aggr.function.GetStateInitCallback()(state_input, &state_ptr, 1);
 	}
+	count = count_p;
 
 	// Prevent conversion of results to constants
 	statef->SetVectorType(VectorType::FLAT_VECTOR);

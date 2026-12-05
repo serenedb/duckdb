@@ -69,6 +69,12 @@ void TableScanState::Initialize(TableScanInput input, optional_ptr<ClientContext
 	}
 }
 
+void TableScanState::ResetForReuse() {
+	table_state.ResetForReuse();
+	local_state.ResetForReuse();
+	filters.CheckAllFilters();
+}
+
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
 	// a scan can be initialized without columns - it then only produces the cardinality
 	return column_ids;
@@ -295,6 +301,24 @@ RandomEngine &CollectionScanState::GetRandomEngine() {
 		random = make_uniq<RandomEngine>();
 	}
 	return *random;
+}
+
+void CollectionScanState::ResetForReuse() {
+	ReleasePins();
+	vector_index = 0;
+	max_row_group_row = 0;
+	row_groups.reset();
+	max_row = 0;
+	batch_index = 0;
+	row_number_base = optional_idx();
+	assignment_io_registered = false;
+	rows_scanned = 0;
+	pk_lookups_it = nullptr;
+	pk_lookups_end = nullptr;
+	lookup_count = 0;
+	lookup_base = 0;
+	local_row_groups_lock.reset();
+	local_storage.reset();
 }
 
 optional_ptr<SegmentNode<RowGroup>> CollectionScanState::GetRowGroup() const {

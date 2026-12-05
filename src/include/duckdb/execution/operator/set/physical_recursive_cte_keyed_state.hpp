@@ -123,8 +123,7 @@ public:
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) override;
 	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) override;
-	SourceResultType GetData(ExecutionContext &context, DataChunk &chunk, RecursiveCTEGlobalSourceState &source,
-	                         const InterruptState &interrupt_state) override;
+	SourceResultType GetData(ExecutionContext &context, DataChunk &chunk, OperatorSourceInput &input) override;
 	const ColumnDataCollection &CurrentInputTable() const override;
 	idx_t RecurringStateRows() const override;
 	idx_t RecurringStateChunks() const override;
@@ -194,6 +193,7 @@ private:
 	idx_t FinalizeUsingKeyDelta(bool update_partial_indexes, bool collect_metrics);
 
 private:
+	RecursiveCTESourcePhase source_phase = RecursiveCTESourcePhase::INITIAL;
 	unique_ptr<GroupedAggregateHashTable> ht;
 	vector<unique_ptr<RecursiveCTEPartialKeyIndex>> partial_key_indexes;
 	RecursiveCTEFinalizedValues finalized;

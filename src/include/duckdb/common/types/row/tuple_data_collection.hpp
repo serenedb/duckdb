@@ -108,6 +108,7 @@ public:
 	//! Earlier rows must no longer be read; blocks needed at or after the end boundary are retained.
 	//! Nonzero offsets require subsequent fetches to skip the preceding parts in the boundary chunk.
 	void DestroyChunks(idx_t chunk_idx_begin, idx_t chunk_idx_end, idx_t begin_offset = 0, idx_t end_offset = 0);
+	void RemoveFirstChunks(idx_t chunk_count);
 
 	//! Gets the scatter function for the given type
 	static TupleDataScatterFunction GetScatterFunction(const LogicalType &type, bool within_collection = false);

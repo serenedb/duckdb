@@ -55,6 +55,21 @@ static bool HasTransitiveJoinBounds(const vector<unique_ptr<Filter>> &filters) {
 	return false;
 }
 
+static void SplitJoinBetweens(vector<unique_ptr<Filter>> &filters, const unordered_set<TableIndex> &left_bindings,
+                              const unordered_set<TableIndex> &right_bindings) {
+	const auto filter_count = filters.size();
+	for (idx_t filter_idx = 0; filter_idx < filter_count; filter_idx++) {
+		auto &lower = *filters[filter_idx];
+		auto upper = LogicalComparisonJoin::TrySplitBetween(lower.filter, left_bindings, right_bindings);
+		if (!upper) {
+			continue;
+		}
+		lower.ExtractBindings();
+		filters.push_back(make_uniq<Filter>(std::move(upper)));
+		filters.back()->ExtractBindings();
+	}
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->children.size() > 1);
 	auto left_pushdown = CreateChildPushdown();
@@ -70,6 +85,11 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 	}
 	unordered_set<TableIndex> left_bindings, right_bindings;
 	if (!filters.empty()) {
+		// check to see into which side we should push the filters
+		// first get the LHS and RHS bindings
+		LogicalJoin::GetTableReferences(*op->children[0], left_bindings);
+		LogicalJoin::GetTableReferences(*op->children[1], right_bindings);
+		SplitJoinBetweens(filters, left_bindings, right_bindings);
 		// Recombine useful join bounds before distributing filters to the inputs.
 		if (HasTransitiveJoinBounds(filters)) {
 			if (PushFilters() == FilterResult::UNSATISFIABLE) {
@@ -77,10 +97,6 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 			}
 			GenerateFilters();
 		}
-		// check to see into which side we should push the filters
-		// first get the LHS and RHS bindings
-		LogicalJoin::GetTableReferences(*op->children[0], left_bindings);
-		LogicalJoin::GetTableReferences(*op->children[1], right_bindings);
 		// now check the set of filters
 		for (auto &f : filters) {
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);

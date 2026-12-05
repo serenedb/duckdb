@@ -182,6 +182,28 @@ static bool PipelineExceedsThreadCount(Pipeline &pipeline, const idx_t thread_co
 #endif
 }
 
+bool MetaPipeline::AnyExceedsThreadCount(const vector<shared_ptr<Pipeline>> &candidates) const {
+	const auto thread_count = TaskScheduler::QueryThreads(executor.context);
+	for (auto &candidate : candidates) {
+		if (PipelineExceedsThreadCount(*candidate, thread_count)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool GetMetaPipelinesAfter(const MetaPipeline &last_child, const MetaPipeline &parent,
+                                  vector<reference<MetaPipeline>> &result) {
+	auto &children = parent.GetChildren();
+	for (auto child = children.rbegin(); child != children.rend(); ++child) {
+		if (GetMetaPipelinesAfter(last_child, **child, result) || RefersToSameObject(last_child, **child)) {
+			return true;
+		}
+		result.push_back(**child);
+	}
+	return false;
+}
+
 void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &new_dependencies,
                                             const MetaPipeline &last_child, RecursiveDependencyMode dependency_mode,
                                             DataflowDependencyMode dataflow_mode) {
@@ -189,25 +211,18 @@ void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &
 		return; // let's not burn our fingers on this for now
 	}
 
-	vector<shared_ptr<MetaPipeline>> child_meta_pipelines;
-	this->GetMetaPipelines(child_meta_pipelines, true, false);
-
-	// find the meta pipeline that has the same sink as 'pipeline'
-	auto it = child_meta_pipelines.begin();
-	for (; !RefersToSameObject(last_child, **it); it++) {
+	vector<reference<MetaPipeline>> child_meta_pipelines;
+	if (!GetMetaPipelinesAfter(last_child, *this, child_meta_pipelines)) {
+		D_ASSERT(RefersToSameObject(last_child, *this));
 	}
-	D_ASSERT(it != child_meta_pipelines.end());
-
-	// skip over it
-	it++;
 
 	// we try to limit the performance impact of these dependencies on smaller workloads,
 	// by only adding the dependencies if the source operator can likely keep all threads busy.
 	// when dependencies are forced (e.g. for DML CTEs), we always add them regardless,
 	// because the ordering is required for correctness, not just performance.
 	const auto thread_count = TaskScheduler::QueryThreads(executor.context);
-	for (; it != child_meta_pipelines.end(); it++) {
-		for (auto &pipeline : it->get()->pipelines) {
+	for (auto it = child_meta_pipelines.rbegin(); it != child_meta_pipelines.rend(); ++it) {
+		for (auto &pipeline : it->get().pipelines) {
 			if (dependency_mode == RecursiveDependencyMode::RESPECT_PARALLELISM &&
 			    !PipelineExceedsThreadCount(*pipeline, thread_count)) {
 				continue;

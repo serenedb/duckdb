@@ -22,6 +22,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/time_point.hpp"
 
 namespace duckdb {
@@ -134,14 +135,6 @@ static RecursiveCTEParallelism GetRecursiveParallelism(const RecursiveCTEState &
 	return RecursiveCTEParallelism(worker_count);
 }
 
-//! Combined worker bound of all producer pipelines that feed one sink
-struct RecursiveSinkWorkerBound {
-	idx_t worker_bound = 0;
-	idx_t producer_count = 0;
-	//! Whether the per-iteration reset already ran for this sink; shared sinks must reset exactly once
-	bool reset_done = false;
-};
-
 //! A sink with a single producer learns the exact worker count here, before any of its data flows
 static void AdjustRecursiveSinkWorkers(Pipeline &pipeline, idx_t max_threads) {
 	auto sink = pipeline.GetSink();
@@ -170,6 +163,9 @@ static idx_t GetRecursiveProducerWorkerBound(Pipeline &pipeline, idx_t worker_li
 }
 
 static idx_t GetRecursivePipelineMaxThreads(Pipeline &pipeline, idx_t worker_limit) {
+	if (worker_limit <= 1) {
+		return 1;
+	}
 	auto max_threads = pipeline.GetMaxThreads();
 	if (max_threads < 1) {
 		max_threads = 1;
@@ -241,6 +237,9 @@ public:
 	PipelineExecutor &pipeline_executor;
 
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
+		SDB_IF_FAILURE("recursive_cte_task_lost") {
+			return TaskExecutionResult::TASK_FINISHED;
+		}
 		pipeline_executor.SetTaskForInterrupts(shared_from_this());
 		const auto execute_start = COLLECT_METRICS ? TimePoint::Tick() : TimePoint();
 		const auto result = pipeline_executor.Execute(mode);
@@ -361,6 +360,11 @@ static bool IsDirectRecursiveKeyProbe(const PhysicalOperator &op, TableIndex cte
 	return key_join.StateScan().cte_index == cte_index;
 }
 
+static bool ScansInvariantTable(Pipeline &pipeline, const PhysicalRecursiveCTE &recursive_cte) {
+	auto source = pipeline.GetSource();
+	return source && source->type == PhysicalOperatorType::TABLE_SCAN && pipeline.GetSink().get() != &recursive_cte;
+}
+
 static unique_ptr<RecursiveCTEPipelineSchedulePlan>
 BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
                                    const PhysicalRecursiveCTE &recursive_cte) {
@@ -372,7 +376,8 @@ BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_
 	// 2. a per-iteration Event graph for the multi-threaded path
 	auto plan = make_uniq<RecursiveCTEPipelineSchedulePlan>();
 	reference_map_t<const Pipeline, RecursiveCTEPipelineMetricType> pipeline_metric_types;
-	reference_set_t<const Pipeline> invariant_build_pipelines;
+	reference_set_t<const Pipeline> independent_pipelines;
+	reference_map_t<const PhysicalOperator, idx_t> sink_indices;
 	for (auto &meta_pipeline : meta_pipelines) {
 		auto metric_type = RecursiveCTEPipelineMetricType::RECURSIVE;
 		bool is_invariant_build = false;
@@ -389,10 +394,20 @@ BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_
 		meta_pipeline->GetPipelines(pipelines, false);
 		for (auto &pipeline : pipelines) {
 			pipeline_metric_types.emplace(*pipeline, metric_type);
-			if (is_invariant_build) {
-				invariant_build_pipelines.insert(*pipeline);
+			const auto scans_invariant_table = ScansInvariantTable(*pipeline, recursive_cte);
+			if (is_invariant_build || scans_invariant_table) {
+				independent_pipelines.insert(*pipeline);
 			}
-			plan->pipelines.emplace_back(*pipeline, is_invariant);
+			plan->pipelines.emplace_back(*pipeline);
+			auto sink = pipeline->GetSink();
+			if (sink.get() == &recursive_cte) {
+				continue;
+			}
+			const auto entry = sink_indices.emplace(*sink, plan->sinks.size());
+			if (entry.second) {
+				plan->sinks.emplace_back();
+			}
+			plan->sinks[entry.first->second].emplace_back(*pipeline, is_invariant || scans_invariant_table);
 		}
 	}
 	// Retained invariant meta-pipelines are absent after the first epoch, so build the induced schedule for
@@ -430,7 +445,7 @@ BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_
 		auto metric_type = pipeline_metric_types.find(pipeline);
 		D_ASSERT(metric_type != pipeline_metric_types.end());
 		plan->stages.emplace_back(stage.type, pipeline, has_source_tasks, metric_type->second,
-		                          invariant_build_pipelines.find(pipeline) != invariant_build_pipelines.end());
+		                          independent_pipelines.find(pipeline) != independent_pipelines.end());
 	}
 	for (idx_t stage_idx = 0; stage_idx < schedule->stages.size(); stage_idx++) {
 		const auto recursive_stage_idx = recursive_stage_indices[stage_idx];
@@ -726,7 +741,7 @@ static void ScheduleRecursivePlan(const RecursiveCTEPipelineSchedulePlan &plan, 
 		case PipelineScheduleStageType::EXECUTE:
 			events.push_back(make_shared_ptr<RecursiveCTEPipelineEvent>(
 			    std::move(pipeline), state,
-			    stage.is_invariant_build ? configured_threads : parallelism.WorkerCount(stage.has_source_tasks),
+			    stage.has_independent_work ? configured_threads : parallelism.WorkerCount(stage.has_source_tasks),
 			    stage.metric_type));
 			break;
 		case PipelineScheduleStageType::PREPARE_FINISH:
@@ -789,9 +804,10 @@ static bool DriveRecursiveInlinePlan(RecursiveCTEState &state, Executor &executo
 				// use; state shared with an earlier stage is already initialized and kept.
 				pipeline.InitializeOperatorState();
 				pipeline.ResetSourceForReschedule();
-				// Invariant builds have independent source work even when the recursive frontier is tiny.
+				// Invariant builds and table scans have independent source work even when the recursive frontier is
+				// tiny.
 				const auto worker_limit =
-				    stage.is_invariant_build ? TaskScheduler::QueryThreads(executor.context) : idx_t(1);
+				    stage.has_independent_work ? TaskScheduler::QueryThreads(executor.context) : idx_t(1);
 				const auto max_threads = GetRecursivePipelineMaxThreads(pipeline, worker_limit);
 				if (max_threads > 1) {
 					auto event = make_shared_ptr<RecursiveCTEPipelineEvent>(pipeline.shared_from_this(), state,
@@ -957,42 +973,30 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 			}
 		}
 
-		// Establish a conservative per-sink worker bound before any sink state is mutated: several
-		// producer pipelines can share one sink, so the bound is the maximum over all of its producers.
-		// A producer's bound defaults to its epoch worker limit, where invariant meta pipelines keep the
-		// configured thread count because their source work is independent of the recursive frontier.
+		// Reset sink state from the main thread so recursive iterations can reuse or recreate
+		// pipeline-local global sinks without tearing down the rest of the runtime state graph.
+		// Every sink is reset once, with a conservative worker bound: several producer pipelines can share
+		// one sink, so the bound adds up its producers, or takes their maximum if they run one by one.
+		// A producer's bound defaults to its epoch worker limit, where invariant meta pipelines and table
+		// scans keep the configured thread count because their source work is independent of the
+		// recursive frontier.
 		// Frontier and recurring-table contents are final for this iteration at this point, so a producer
 		// scanning them refines its bound to that scan's parallelism. Any other source, such as a
-		// materialized CTE that this iteration refills, stays at the epoch limit.
+		// materialized CTE that this iteration refills, stays at the epoch limit. A sink with a single
+		// producer additionally learns the exact worker count at schedule time.
+		const auto inline_execution = allow_reuse && parallelism.IsInline();
 		const auto configured_threads = TaskScheduler::QueryThreads(executor.context);
-		reference_map_t<const PhysicalOperator, RecursiveSinkWorkerBound> sink_worker_bounds;
-		for (auto &entry : schedule_plan->pipelines) {
-			auto &pipeline = entry.pipeline.get();
-			auto sink = pipeline.GetSink();
-			if (sink.get() != this) {
-				const auto worker_limit = entry.is_invariant ? configured_threads : parallelism.MaxWorkerCount();
-				auto &sink_bound = sink_worker_bounds[*sink];
-				sink_bound.worker_bound =
-				    MaxValue(sink_bound.worker_bound, GetRecursiveProducerWorkerBound(pipeline, worker_limit));
-				sink_bound.producer_count++;
+		for (auto &producers : schedule_plan->sinks) {
+			idx_t worker_bound = 0;
+			for (auto &producer : producers) {
+				const auto worker_limit =
+				    producer.has_independent_work ? configured_threads : parallelism.MaxWorkerCount();
+				const auto producer_bound = GetRecursiveProducerWorkerBound(producer.pipeline, worker_limit);
+				worker_bound =
+				    inline_execution ? MaxValue(worker_bound, producer_bound) : worker_bound + producer_bound;
 			}
-		}
-
-		// Reset sink state from the main thread so recursive iterations can reuse or recreate
-		// pipeline-local global sinks without tearing down the rest of the runtime state graph. A sink
-		// with a single producer additionally learns the exact worker count at schedule time.
-		for (auto &entry : schedule_plan->pipelines) {
-			auto &pipeline = entry.pipeline.get();
-			auto sink = pipeline.GetSink();
-			if (sink.get() != this) {
-				auto &sink_bound = sink_worker_bounds[*sink];
-				if (sink_bound.reset_done) {
-					// several producer pipelines feed this sink; it was already reset for this iteration
-					continue;
-				}
-				sink_bound.reset_done = true;
-				pipeline.ResetSinkForReschedule(sink_bound.worker_bound, sink_bound.producer_count == 1);
-			}
+			producers[0].pipeline.get().ResetSinkForReschedule(MinValue(worker_bound, configured_threads),
+			                                                   producers.size() == 1);
 		}
 
 		// Invalidate global operator state from the main thread while nothing executes: reusable
@@ -1017,9 +1021,9 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 		// entries only need to be registered once for each recursive state.
 		if (prepare_cached_executor_entries) {
 			reference_set_t<Pipeline> prepared_pipelines;
-			for (auto &entry : schedule_plan->pipelines) {
-				if (prepared_pipelines.insert(entry.pipeline.get()).second) {
-					gstate.GetScheduler().PrepareExecutorEntry(entry.pipeline.get());
+			for (auto &pipeline : schedule_plan->pipelines) {
+				if (prepared_pipelines.insert(pipeline.get()).second) {
+					gstate.GetScheduler().PrepareExecutorEntry(pipeline.get());
 				}
 			}
 		}
@@ -1053,7 +1057,7 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 		}
 		progress.scheduler_input_rows = scheduler_input_rows;
 		progress.epoch_start = collect_metrics ? TimePoint::Tick() : TimePoint();
-		progress.inline_execution = allow_reuse && parallelism.IsInline();
+		progress.inline_execution = inline_execution;
 		progress.active = true;
 
 		if (progress.inline_execution) {
@@ -1081,6 +1085,7 @@ RecursiveEpochResult PhysicalRecursiveCTE::ExecuteRecursivePipelines(ExecutionCo
 		complete = !progress.wake_event->Cast<RecursiveCTEWakeEvent>().Arm();
 	}
 	if (!complete) {
+		SDB_PARK_ONCE_ON_FAILURE("recursive_cte_wait");
 		return RecursiveEpochResult::BLOCKED;
 	}
 
@@ -1188,6 +1193,7 @@ void PhysicalRecursiveCTE::BuildPipelines(Pipeline &current, MetaPipeline &meta_
 
 	auto &state = meta_pipeline.GetState();
 	state.SetPipelineSource(current, *this);
+	parallel_source = !UsingKey() && !current.IsOrderDependent();
 
 	auto &executor = meta_pipeline.GetExecutor();
 	executor.AddRecursiveCTE(*this);
