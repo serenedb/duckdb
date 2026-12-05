@@ -9,6 +9,7 @@ os.chdir(os.path.dirname(__file__))
 # Dont generate serialization for these enums
 blacklist = [
     "CMExpressionType",
+    "Layout",
     "MacroFunctionKind",
     "RegexOptions",
     "Flags",
@@ -48,7 +49,6 @@ blacklist = [
     "PartitionKeyTrackerState",
     "ClaimState",
     "MoveBufferResult",
-    "CSVBufferResidency",
     "AppendAdmission",
     "AppendReservationState",
     "BufferedPushState",
@@ -101,6 +101,13 @@ blacklist = [
     "ReadAheadSteps",
     "QueryCompleteness",
     "Denial",
+    "JSONValueType",
+    "JSONReadFlags",
+    "JSONWriteFlags",
+    "TextEncoding",
+    "Utf8DecodeStatus",
+    "BlockCodec",
+    "RawPredicateKind",
 ]
 
 enum_util_header_file = os.path.join("..", "src", "include", "duckdb", "common", "enum_util.hpp")
@@ -116,6 +123,7 @@ overrides = {
         "TIMESTAMP_TZ_NS": "TIMESTAMPTZ_NS",
     },
     "JoinType": {"OUTER": "FULL"},
+    "Utf8Validation": {"STRICT_UTF8": "STRICT", "REPLACE_UTF8": "REPLACE", "IGNORE_UTF8": "IGNORE"},
     "OrderType": {
         "ORDER_DEFAULT": ["ORDER_DEFAULT", "DEFAULT"],
         "DESCENDING": ["DESCENDING", "DESC"],

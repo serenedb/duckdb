@@ -41,6 +41,10 @@ public:
 	//! Applies compression and pipes on top of a handle that was opened uncompressed
 	DUCKDB_API unique_ptr<FileHandle> WrapOpenedFile(Context &context, unique_ptr<FileHandle> handle,
 	                                                 const OpenFileInfo &file, const FileOpenFlags &flags);
+	//! The file system of a compression, nullptr if compression is not involved. Throws if compression is requested but
+	//! no usable file system is registered.
+	DUCKDB_API optional_ptr<CompressedFileSystem> GetCompressedFileSystem(const FileCompressionType &compression,
+	                                                                      const string &path, bool for_writing);
 	//! The file system that handles a path: a registered sub-system, or the default file system. Throws if it is
 	//! disabled. The overload with a context first loads the extension that provides the file system, if any.
 	DUCKDB_API BaseFileSystem &FindFileSystem(const string &path);
@@ -88,10 +92,6 @@ private:
 	optional_ptr<SubSystem> FindRegistered(const string &name);
 	optional_ptr<SubSystem> FindRemovable(const string &name) DUCKDB_REQUIRES(registry_lock);
 	optional_ptr<CompressedFileSystem> FindRegisteredCompression(const string &compression);
-	// Return nullptr if compression is not involved, throw exception if compression is requested but no usable
-	// filesystem gets registered.
-	optional_ptr<BaseFileSystem> FindCompressionFileSystem(const FileCompressionType &compression, const string &path,
-	                                                       bool for_writing);
 
 private:
 	annotated_mutex registry_lock;

@@ -34,16 +34,28 @@ struct MapVector {
 
 class MapValidityChecker {
 public:
-	DUCKDB_API MapValidityChecker(const Vector &lists, const Vector &keys);
+	DUCKDB_API MapValidityChecker(const Vector &lists, const Vector &keys, idx_t first_key = 0);
 
 	DUCKDB_API MapInvalidReason CheckRow(idx_t row);
 
 private:
+	static constexpr idx_t PAIRWISE_KEYS = 8;
+
+	void LoadComparableKeys();
+	const string_t &ComparableKey(idx_t key) const {
+		return (*comparable_keys)[key - first_comparable].GetValue();
+	}
+	bool RepeatsValidMap(const list_entry_t &list) const;
+	bool SeenBefore(const list_entry_t &list, idx_t key);
+
 	VectorIterator<list_entry_t> entries;
 	const Vector &keys;
 	VectorValidityIterator key_validity;
-	unique_ptr<Vector> sort_key_data;
-	unique_ptr<VectorIterator<string_t>> sort_keys;
+	idx_t first_key;
+	idx_t first_comparable = 0;
+	unique_ptr<Vector> sort_keys;
+	unique_ptr<VectorIterator<string_t>> comparable_keys;
+	list_entry_t valid_map {0, 0};
 	absl::flat_hash_set<string_t, StringHash, StringEquality> seen;
 };
 

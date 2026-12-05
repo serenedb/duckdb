@@ -2,7 +2,6 @@
 #include "duckdb/parser/statement/export_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_export.hpp"
-#include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -97,17 +96,12 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	result.names = {"Success"};
 
 	BindCopyFormat(*stmt.info);
-	stmt.info->format = StringUtil::Lower(stmt.info->format);
 	if (stmt.info->format == "csv" && !stmt.info->parsed_options.contains("header") &&
 	    !stmt.info->options.contains("header")) {
 		stmt.info->options["header"] = {Value::INTEGER(1)};
 	}
-
-	// lookup the format in the catalog
-	auto &copy_function = Catalog::GetBuiltinEntry<CopyFunctionCatalogEntry>(context, Identifier(stmt.info->format));
-	// bind copy options
-	BindCopyOptions(*stmt.info, copy_function.function);
-	if (!copy_function.function.copy_to_bind && !copy_function.function.plan) {
+	auto &function = BindCopyInfo(*stmt.info);
+	if (!function.copy_to_bind && !function.plan) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);
 	}
 
@@ -159,7 +153,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 		idx_t id = 0;
 		while (true) {
 			string id_suffix = id == 0 ? string() : "_" + to_string(id);
-			auto name = CreateFileName(id_suffix, table, copy_function.function.extension);
+			auto name = CreateFileName(id_suffix, table, function.extension);
 			auto directory = stmt.info->file_path;
 			auto full_path = fs.JoinPath(directory, name);
 			info->file_path = full_path;
@@ -237,7 +231,6 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	}
 	// for any options that are write-only, use them for writing but don't put them in the COPY statements we generate
 	// for reading
-	auto &function = copy_function.function;
 	if (function.copy_options) {
 		auto copy_options = GetFullCopyOptionsList(function, CopyOptionMode::READ_ONLY);
 		vector<Identifier> erased_options;
@@ -252,8 +245,7 @@ BoundStatement Binder::Bind(ExportStatement &stmt) {
 	}
 
 	// create the export node
-	auto export_node =
-	    make_uniq<LogicalExport>(copy_function.function, std::move(stmt.info), std::move(exported_tables));
+	auto export_node = make_uniq<LogicalExport>(function, std::move(stmt.info), std::move(exported_tables));
 
 	if (child_operator) {
 		export_node->children.push_back(std::move(child_operator));

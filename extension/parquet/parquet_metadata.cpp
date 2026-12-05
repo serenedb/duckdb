@@ -53,7 +53,6 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_file_metadata_cache.hpp"
 #include "parquet_types.h"
-#include "thrift/protocol/TCompactProtocol.h"
 #include "thrift_tools.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
@@ -200,16 +199,16 @@ static string ConvertParquetElementToString(T &&entry) {
 template <class T>
 static string PrintParquetElementToString(T &&entry) {
 	duckdb::stringstream ss;
-	entry.printTo(ss);
+	ThriftPrint(ss, entry);
 	return ss.str();
 }
 
 //! Text of the file that is not valid UTF-8 is shown with its bytes escaped, like the string statistics
-static Value ParquetStringValue(const string &value) {
-	if (!Value::StringIsValid(value)) {
-		return Value(Blob::ToString(string_t(value)));
+static Value ParquetStringValue(std::string_view value) {
+	if (!Value::StringIsValid(value.data(), value.size())) {
+		return Value(Blob::ToString(string_t(value.data(), UnsafeNumericCast<uint32_t>(value.size()))));
 	}
-	return Value(value);
+	return Value(string(value));
 }
 
 template <class T>
@@ -220,7 +219,7 @@ static Value ParquetElementString(T &&value, bool is_set) {
 	return ParquetStringValue(ConvertParquetElementToString(value));
 }
 
-static Value ParquetElementStringVal(const string &value, bool is_set) {
+static Value ParquetElementStringVal(std::string_view value, bool is_set) {
 	if (!is_set) {
 		return Value();
 	}
@@ -393,7 +392,7 @@ void ParquetMetaDataOperator::BindSchema<ParquetMetadataOperatorType::META_DATA>
 }
 
 static Value ConvertParquetStats(const LogicalType &type, const ParquetColumnSchema &schema_ele, bool stats_is_set,
-                                 const std::string &stats) {
+                                 std::string_view stats) {
 	if (!stats_is_set) {
 		return Value(LogicalType::VARCHAR);
 	}
@@ -527,8 +526,7 @@ void ParquetRowGroupMetadataProcessor::ReadRow(vector<reference<Vector>> &output
 	// num_values
 	output[7].get().Append(Value::BIGINT(col_meta.num_values));
 	// path_in_schema
-	output[8].get().Append(ParquetStringValue(StringUtil::Join(
-	    col_meta.path_in_schema, ", ", [](const duckdb_parquet::ParquetString &part) { return string(part); })));
+	output[8].get().Append(ParquetStringValue(JoinArenaStrings(col_meta.path_in_schema, ", ")));
 	// type
 	output[9].get().Append(ConvertParquetElementToString(col_meta.type));
 	// stats_min
@@ -744,7 +742,7 @@ void ParquetSchemaProcessor::ReadRow(vector<reference<Vector>> &output, idx_t ro
 	// file_name
 	output[0].get().Append(reader.file.path);
 	// name
-	output[1].get().Append(ParquetStringValue(string(column.name)));
+	output[1].get().Append(ParquetStringValue(column.name));
 	// type
 	output[2].get().Append(ParquetElementString(column.type, column.__isset.type));
 	// type_length
@@ -907,7 +905,7 @@ private:
 	Value probe_constant;
 	optional_idx probe_column_idx;
 
-	unique_ptr<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>> protocol;
+	unique_ptr<ThriftFileTransport> transport;
 	unique_ptr<ExpressionFilter> filter;
 	optional<ParquetBloomFilterHashStrategy> hash_strategy;
 };
@@ -943,8 +941,7 @@ void ParquetBloomProbeProcessor::InitializeInternal(ClientContext &context, Parq
 		throw InvalidInputException("Column %s not found in %s", probe_column_name, reader.file.path);
 	}
 
-	auto transport = duckdb_base_std::make_shared<ThriftFileTransport>(context, reader.GetHandle(), false);
-	protocol = make_uniq<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>>(std::move(transport));
+	transport = make_uniq<ThriftFileTransport>(context, reader.GetHandle(), false);
 	auto column_type = reader.GetColumns()[probe_column_idx.GetIndex()].type;
 	filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL,
 	                                                  probe_constant.CastAs(context, column_type));
@@ -960,14 +957,17 @@ idx_t ParquetBloomProbeProcessor::TotalRowCount(ParquetReader &reader) {
 void ParquetBloomProbeProcessor::ReadRow(vector<reference<Vector>> &output, idx_t row_idx, ParquetReader &reader) {
 	auto meta_data = reader.GetFileMetadata();
 	auto &row_group = meta_data->row_groups[row_idx];
-	auto &column = row_group.columns[probe_column_idx.GetIndex()];
 
 	D_ASSERT(!probe_constant.IsNull());
 
 	auto &column_schema = reader.root_schema->children[probe_column_idx.GetIndex()];
-	auto bloom_excludes = hash_strategy && ParquetStatisticsUtils::BloomFilterExcludes(
-	                                           *filter, column.meta_data, *protocol, reader.allocator, column_schema,
-	                                           *hash_strategy, reader, row_group.ordinal, probe_column_idx.GetIndex());
+	bool bloom_excludes = false;
+	if (hash_strategy) {
+		const auto column_chunk_idx = column_schema.column_index;
+		bloom_excludes = ParquetStatisticsUtils::BloomFilterExcludes(
+		    *filter, row_group.columns[column_chunk_idx].meta_data, *transport, reader.allocator, column_schema,
+		    *hash_strategy, reader, row_group.ordinal, column_chunk_idx);
+	}
 
 	output[0].get().Append(Value(reader.file.path));
 	output[1].get().Append(Value::BIGINT(NumericCast<int64_t>(row_idx)));
@@ -996,13 +996,9 @@ private:
 		duckdb_parquet::ColumnIndex column_index;
 		bool has_offset_index = false;
 		duckdb_parquet::OffsetIndex offset_index;
-
-		explicit ColumnChunkPageIndex(ArenaAllocator &arena) : column_index(arena), offset_index(arena) {
-		}
 	};
 
 	vector<ParquetColumnSchema> column_schemas;
-	//! Backs the Thrift page index objects of the file
 	ArenaAllocator arena {Allocator::DefaultAllocator()};
 	//! The column chunks that have a page index, in file order
 	vector<ColumnChunkPageIndex> chunks;
@@ -1071,15 +1067,14 @@ void ParquetPageIndexProcessor::InitializeInternal(ClientContext &context, Parqu
 	}
 
 	chunks.clear();
+	arena.Reset();
 	total_rows = 0;
 	current_chunk = 0;
 	if (reader.parquet_options.encryption_config) {
 		// the page index of an encrypted file is encrypted as well - not supported (yet)
 		return;
 	}
-	auto transport = duckdb_base_std::make_shared<ThriftFileTransport>(context, reader.GetHandle(), false);
-	auto &trans = *transport;
-	duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport> protocol(std::move(transport));
+	ThriftFileTransport transport(context, reader.GetHandle(), false);
 	for (idx_t row_group_idx = 0; row_group_idx < meta_data->row_groups.size(); row_group_idx++) {
 		auto &row_group = meta_data->row_groups[row_group_idx];
 		// the indexes of a row group are stored next to each other: fetch them in one go
@@ -1100,25 +1095,28 @@ void ParquetPageIndexProcessor::InitializeInternal(ClientContext &context, Parqu
 		if (index_end == 0) {
 			continue;
 		}
-		if (index_end > trans.GetSize()) {
+		if (index_end > transport.GetSize()) {
 			throw InvalidInputException(
 			    "Failed to read file \"%s\": metadata is corrupt. Page index lies outside the file", reader.file.path);
 		}
-		trans.Prefetch(index_begin, index_end - index_begin);
+		const auto index_size = index_end - index_begin;
+		const auto index_data = arena.Allocate(index_size);
+		reader.GetHandle().Read(index_size, index_begin).CopyTo(index_data, index_size);
+		transport.AddFilledReadHead(index_begin, index_size, index_data);
 		for (idx_t column_idx = 0; column_idx < row_group.columns.size(); column_idx++) {
 			auto &column = row_group.columns[column_idx];
-			ColumnChunkPageIndex chunk(arena);
+			ColumnChunkPageIndex chunk;
 			chunk.row_group_idx = row_group_idx;
 			chunk.column_idx = column_idx;
 			chunk.first_row = total_rows;
 			chunk.page_count = 0;
 			if (ParquetPageIndexUtils::HasOffsetIndex(column)) {
-				ParquetPageIndexUtils::ReadOffsetIndex(protocol, column, chunk.offset_index);
+				ParquetPageIndexUtils::ReadOffsetIndex(transport, arena, column, chunk.offset_index);
 				chunk.has_offset_index = true;
 				chunk.page_count = chunk.offset_index.page_locations.size();
 			}
 			if (ParquetPageIndexUtils::HasColumnIndex(column)) {
-				ParquetPageIndexUtils::ReadColumnIndex(protocol, column, chunk.column_index);
+				ParquetPageIndexUtils::ReadColumnIndex(transport, arena, column, chunk.column_index);
 				chunk.has_column_index = true;
 				chunk.page_count = MaxValue<idx_t>(chunk.page_count, chunk.column_index.null_pages.size());
 			}
@@ -1128,7 +1126,7 @@ void ParquetPageIndexProcessor::InitializeInternal(ClientContext &context, Parqu
 			total_rows += chunk.page_count;
 			chunks.push_back(std::move(chunk));
 		}
-		trans.ClearPrefetch();
+		transport.ClearPrefetch();
 	}
 }
 
@@ -1157,9 +1155,7 @@ void ParquetPageIndexProcessor::ReadRow(vector<reference<Vector>> &output, idx_t
 	// column_id
 	output[2].get().Append(Value::BIGINT(NumericCast<int64_t>(chunk.column_idx)));
 	// path_in_schema
-	output[3].get().Append(
-	    ParquetStringValue(StringUtil::Join(column.meta_data.path_in_schema, ", ",
-	                                        [](const duckdb_parquet::ParquetString &part) { return string(part); })));
+	output[3].get().Append(ParquetStringValue(JoinArenaStrings(column.meta_data.path_in_schema, ", ")));
 	// page_id
 	output[4].get().Append(Value::BIGINT(NumericCast<int64_t>(page_idx)));
 

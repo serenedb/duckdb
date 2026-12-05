@@ -690,7 +690,7 @@ private:
 
 	bool expanded;
 	char separator;
-	duckdb::CsvSpecials specials;
+	duckdb::ByteSet specials;
 };
 
 } // namespace

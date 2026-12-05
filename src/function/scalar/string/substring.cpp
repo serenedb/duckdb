@@ -117,7 +117,7 @@ string_t SubstringUnicode(Vector &result, string_t input, int64_t offset, int64_
 		// ASCII, code points and bytes coincide and we can slice directly
 		const auto needed =
 		    MinValue<int64_t>(UnsafeNumericCast<int64_t>(input_size), offset - 1 + MaxValue<int64_t>(length, 0));
-		if (IsAscii(input_data, UnsafeNumericCast<idx_t>(needed))) {
+		if (Utf8Proc::IsAscii(input_data, UnsafeNumericCast<idx_t>(needed))) {
 			return SubstringASCII(result, input, offset, length);
 		}
 	}
@@ -145,7 +145,7 @@ string_t SubstringUnicode(Vector &result, string_t input, int64_t offset, int64_
 		}
 		int64_t current_character = 0;
 		for (idx_t i = input_size; i > 0; i--) {
-			if (IsCharacter(input_data[i - 1])) {
+			if (!Utf8Proc::IsContinuation(input_data[i - 1])) {
 				current_character++;
 				if (current_character == start) {
 					start_pos = i;
@@ -155,10 +155,10 @@ string_t SubstringUnicode(Vector &result, string_t input, int64_t offset, int64_
 				}
 			}
 		}
-		while (start_pos < input_size && !IsCharacter(input_data[start_pos])) {
+		while (start_pos < input_size && Utf8Proc::IsContinuation(input_data[start_pos])) {
 			start_pos++;
 		}
-		while (end_pos < input_size && !IsCharacter(input_data[end_pos])) {
+		while (end_pos < input_size && Utf8Proc::IsContinuation(input_data[end_pos])) {
 			end_pos++;
 		}
 
@@ -174,7 +174,7 @@ string_t SubstringUnicode(Vector &result, string_t input, int64_t offset, int64_
 
 		int64_t current_character = 0;
 		for (idx_t i = 0; i < input_size; i++) {
-			if (IsCharacter(input_data[i])) {
+			if (!Utf8Proc::IsContinuation(input_data[i])) {
 				if (current_character == start) {
 					start_pos = i;
 				} else if (current_character == end) {
@@ -217,7 +217,7 @@ string_t SubstringGrapheme(Vector &result, string_t input, int64_t offset, int64
 		// counted from the start, check up to one after the window (a combining diacritic, e.g. i + diacritic is ï)
 		ascii_end = MinValue<idx_t>(UnsafeNumericCast<idx_t>(end + 1), input_size);
 	}
-	if (IsAscii(input_data + ascii_start, ascii_end - ascii_start)) {
+	if (Utf8Proc::IsAscii(input_data + ascii_start, ascii_end - ascii_start)) {
 		// all characters are ascii, we can just slice the substring
 		return SubstringSlice(input_data, start, end - start);
 	}

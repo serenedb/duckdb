@@ -1,0 +1,30 @@
+# name: test/sql/json/table/read_json_deep_schema.test
+# description: the schema of deeply nested values is detected 128 levels down, deeper values are JSON
+# group: [table]
+
+require json
+
+foreach depth 1000 100000
+
+statement ok
+COPY (SELECT ('{"a":' || repeat('[', {depth}) || repeat(']', {depth}) || '}')::BLOB) TO '{TEMP_DIR}/deep_lists.json' (FORMAT BLOB);
+
+query II
+SELECT typeof(a) = 'JSON' || repeat('[]', 127), a IS NOT NULL FROM read_json('{TEMP_DIR}/deep_lists.json')
+----
+true	true
+
+query I
+SELECT typeof(a) FROM read_json('{TEMP_DIR}/deep_lists.json', maximum_depth=2)
+----
+JSON[]
+
+statement ok
+COPY (SELECT (repeat('{"a":', {depth}) || '1' || repeat('}', {depth}))::BLOB) TO '{TEMP_DIR}/deep_objects.json' (FORMAT BLOB);
+
+query I
+SELECT a.a.a IS NOT NULL FROM read_json('{TEMP_DIR}/deep_objects.json')
+----
+true
+
+endloop

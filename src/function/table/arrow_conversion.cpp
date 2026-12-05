@@ -12,9 +12,15 @@
 #include "duckdb/common/types/arrow_aux_data.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
+#include "duckdb/common/types/blob.hpp"
+#include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/uuid.hpp"
+#include "duckdb/formats/value_parsers.hpp"
 #include "duckdb/function/table/arrow.hpp"
 
-#include "duckdb/common/bswap.hpp"
+#include "simdutf.h"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -58,45 +64,20 @@ static bool IsAligned(const_data_ptr_t ptr, idx_t alignment) {
 	return reinterpret_cast<uintptr_t>(ptr) % alignment == 0;
 }
 
-//! Arrow buffers are not required to be aligned to their value type, and reading an unaligned buffer through a
-//! typed pointer is undefined behavior. This reads the values in place when they are aligned, and from an aligned
-//! copy of the [offset, offset + count) range when they are not.
 template <class T>
-class ArrowAlignedBufferData {
+class ArrowBufferValues {
 public:
-	ArrowAlignedBufferData(const ArrowArray &array, idx_t buffer_idx, idx_t offset, idx_t count) {
-		auto source = static_cast<const_data_ptr_t>(array.buffers[buffer_idx]) + offset * sizeof(T);
-		if (IsAligned(source, alignof(T))) {
-			data = reinterpret_cast<const T *>(source);
-			return;
-		}
-		copy = make_unsafe_uniq_array_uninitialized<T>(count);
-		memcpy(static_cast<void *>(copy.get()), source, count * sizeof(T));
-		data = copy.get();
+	ArrowBufferValues(const ArrowArray &array, idx_t buffer_idx, idx_t offset)
+	    : data(static_cast<const_data_ptr_t>(array.buffers[buffer_idx]) + offset * sizeof(T)) {
 	}
 
-	const T &operator[](idx_t idx) const {
-		return data[idx];
-	}
-	const T *get() const {
-		return data;
+	T operator[](idx_t idx) const {
+		return Load<T>(data + idx * sizeof(T));
 	}
 
 private:
-	const T *data;
-	unsafe_unique_array<T> copy;
+	const_data_ptr_t data;
 };
-
-//! Points the vector to the values when they are aligned to their type, and copies them into it when they are not
-static void SetVectorData(Vector &vector, data_ptr_t data, idx_t size) {
-	auto type_size = GetTypeIdSize(vector.GetType().InternalType());
-	if (IsAligned(data, MinValue<idx_t>(type_size, sizeof(uint64_t)))) {
-		FlatVector::SetData(vector, data, count_t(size));
-		return;
-	}
-	memcpy(FlatVector::GetDataMutable(vector), data, type_size * size);
-	FlatVector::SetSize(vector, size);
-}
 
 static void GetValidityMask(ValidityMask &mask, ArrowArray &array, idx_t chunk_offset, idx_t size,
                             int64_t parent_offset, int64_t nested_offset = -1, bool add_null = false) {
@@ -159,7 +140,87 @@ struct ArrowListOffsetData {
 	idx_t start_offset = 0;
 };
 
+struct ArrowSliceRows {
+	static constexpr bool SELECTED = false;
+
+	idx_t operator[](idx_t row) const {
+		return row;
+	}
+};
+
+struct ArrowSelectedRows {
+	static constexpr bool SELECTED = true;
+
+	idx_t operator[](idx_t row) const {
+		return sel.get_index(row);
+	}
+
+	const SelectionVector &sel;
+};
+
 } // namespace
+
+template <class ROWS>
+static void SetValidityRows(Vector &vector, ArrowArray &array, idx_t chunk_offset, idx_t size, int64_t parent_offset,
+                            int64_t nested_offset, const ROWS &rows) {
+	if constexpr (ROWS::SELECTED) {
+		if (array.null_count == 0 || array.n_buffers == 0 || !array.buffers[0]) {
+			return;
+		}
+		auto &mask = FlatVector::ValidityMutable(vector);
+		auto bit_offset = GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset);
+		auto bits = ArrowBufferData<uint8_t>(array, 0);
+		mask.EnsureWritable();
+		for (idx_t row = 0; row < size; row++) {
+			auto bit = bit_offset + rows[row];
+			mask.Set(row, bits[bit / 8] & (1 << (bit % 8)));
+		}
+	} else {
+		ArrowToDuckDBConversion::SetValidityMask(vector, array, chunk_offset, size, parent_offset, nested_offset);
+	}
+}
+
+template <class T, class ROWS>
+static void GatherValues(data_ptr_t target, const_data_ptr_t source, idx_t size, const ROWS &rows) {
+	auto result = reinterpret_cast<T *>(target);
+	for (idx_t row = 0; row < size; row++) {
+		result[row] = Load<T>(source + rows[row] * sizeof(T));
+	}
+}
+
+template <class ROWS>
+static void SetDirectData(Vector &vector, data_ptr_t data, idx_t size, const ROWS &rows) {
+	const auto width = GetTypeIdSize(vector.GetType().InternalType());
+	if constexpr (ROWS::SELECTED) {
+		auto target = FlatVector::GetDataMutable(vector);
+		switch (width) {
+		case 1:
+			GatherValues<uint8_t>(target, data, size, rows);
+			break;
+		case 2:
+			GatherValues<uint16_t>(target, data, size, rows);
+			break;
+		case 4:
+			GatherValues<uint32_t>(target, data, size, rows);
+			break;
+		case 8:
+			GatherValues<uint64_t>(target, data, size, rows);
+			break;
+		case 16:
+			GatherValues<hugeint_t>(target, data, size, rows);
+			break;
+		default:
+			for (idx_t row = 0; row < size; row++) {
+				memcpy(target + row * width, data + rows[row] * width, width);
+			}
+		}
+	} else if (IsAligned(data, MinValue<idx_t>(width, sizeof(uint64_t)))) {
+		FlatVector::SetData(vector, data, count_t(size));
+	} else {
+		memcpy(FlatVector::GetDataMutable(vector), data, width * size);
+		FlatVector::SetSize(vector, count_t(size));
+	}
+}
 
 template <class BUFFER_TYPE>
 static ArrowListOffsetData ConvertArrowListOffsetsTemplated(Vector &vector, ArrowArray &array, idx_t size,
@@ -175,7 +236,7 @@ static ArrowListOffsetData ConvertArrowListOffsetsTemplated(Vector &vector, Arro
 	}
 
 	idx_t cur_offset = 0;
-	ArrowAlignedBufferData<BUFFER_TYPE> offsets(array, 1, effective_offset, size + 1);
+	ArrowBufferValues<BUFFER_TYPE> offsets(array, 1, effective_offset);
 	start_offset = offsets[0];
 	auto list_data = FlatVector::Writer<list_entry_t>(vector, size);
 	for (idx_t i = 0; i < size; i++) {
@@ -198,8 +259,8 @@ static ArrowListOffsetData ConvertArrowListViewOffsetsTemplated(Vector &vector, 
 	auto &list_size = result.list_size;
 
 	list_size = 0;
-	ArrowAlignedBufferData<BUFFER_TYPE> offsets(array, 1, effective_offset, size);
-	ArrowAlignedBufferData<BUFFER_TYPE> sizes(array, 2, effective_offset, size);
+	ArrowBufferValues<BUFFER_TYPE> offsets(array, 1, effective_offset);
+	ArrowBufferValues<BUFFER_TYPE> sizes(array, 2, effective_offset);
 
 	// In ListArrays the offsets have to be sequential
 	// ListViewArrays do not have this same constraint
@@ -400,78 +461,146 @@ static void ArrowToDuckDBMapVerify(const Vector &vector, idx_t count) {
 	}
 }
 
+static bool VerifyUtf8(const char *data, idx_t size, Utf8Validation mode, Vector &vector, string_t &out) {
+	switch (ValidateOrRepairUtf8(mode, &vector, data, size, out)) {
+	case Utf8Checked::VALID:
+		return false;
+	case Utf8Checked::REPAIRED:
+		return true;
+	case Utf8Checked::INVALID:
+		break;
+	}
+	throw InvalidInputException("Invalid string encoding found in Arrow data: value \"%s\" is not valid UTF8!",
+	                            Blob::ToString(string_t(data, UnsafeNumericCast<uint32_t>(size))));
+}
+
 template <class T>
-static void SetVectorString(Vector &vector, idx_t size, char *cdata, const T *offsets) {
+static bool IsUtf8Run(const char *cdata, const ArrowBufferValues<T> &offsets, idx_t size) {
+	bool ascending = true;
+	for (idx_t row = 0; row < size; row++) {
+		ascending &= offsets[row] <= offsets[row + 1];
+	}
+	if (!ascending) {
+		return false;
+	}
+	const T begin = offsets[0];
+	const T end = offsets[size];
+	const auto ascii = Utf8Proc::AsciiPrefix(cdata + begin, end - begin);
+	if (ascii == static_cast<idx_t>(end - begin)) {
+		return true;
+	}
+	const T first = begin + UnsafeNumericCast<T>(ascii);
+	if (!simdutf::validate_utf8(cdata + first, end - first)) {
+		return false;
+	}
+	idx_t row = 1;
+	for (idx_t rows_end = size; row < rows_end;) {
+		const auto middle = row + (rows_end - row) / 2;
+		if (offsets[middle] > first) {
+			rows_end = middle;
+		} else {
+			row = middle + 1;
+		}
+	}
+	for (; row < size; row++) {
+		const T offset = offsets[row];
+		if (offset < end && Utf8Proc::IsContinuation(static_cast<uint8_t>(cdata[offset]))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+template <class T, class ROWS>
+static void SetVectorString(Vector &vector, idx_t size, const char *cdata, const ArrowBufferValues<T> &offsets,
+                            const ROWS &rows, bool utf8, Utf8Validation mode) {
+	if (utf8 && !ROWS::SELECTED && size > 0 && IsUtf8Run(cdata, offsets, size)) {
+		utf8 = false;
+	}
 	auto strings = FlatVector::GetDataMutable<string_t>(vector);
+	const auto &validity = FlatVector::Validity(vector);
+	const char *limit = ROWS::SELECTED || size == 0 ? cdata : cdata + offsets[size];
 	for (idx_t row_idx = 0; row_idx < size; row_idx++) {
-		if (FlatVector::IsNull(vector, row_idx)) {
+		if (!validity.RowIsValid(row_idx)) {
 			continue;
 		}
-		if (offsets[row_idx + 1] < offsets[row_idx]) {
+		const auto source_idx = rows[row_idx];
+		const T begin = offsets[source_idx];
+		const T end = offsets[source_idx + 1];
+		if (end < begin) {
 			throw ConversionException("Arrow string offsets must be non-decreasing");
 		}
-		auto cptr = cdata + offsets[row_idx];
-		auto str_len = offsets[row_idx + 1] - offsets[row_idx];
+		const auto cptr = cdata + begin;
+		const auto str_len = end - begin;
 		if (str_len > NumericLimits<uint32_t>::Maximum()) { // LCOV_EXCL_START
 			throw ConversionException("Strings over 4GB are not supported");
 		} // LCOV_EXCL_STOP
-		strings[row_idx] = string_t(cptr, UnsafeNumericCast<uint32_t>(str_len));
+		if (utf8 && VerifyUtf8(cptr, str_len, mode, vector, strings[row_idx])) {
+			continue;
+		}
+		MakeString(cptr, str_len, limit, strings[row_idx]);
 	}
 }
 
-static void SetVectorStringView(Vector &vector, idx_t size, ArrowArray &array, idx_t current_pos) {
-	auto strings = FlatVector::Writer<string_t>(vector, size);
-	ArrowAlignedBufferData<arrow_string_view_t> arrow_string(array, 1, current_pos, size);
+template <class ROWS>
+static void SetVectorStringView(Vector &vector, idx_t size, ArrowArray &array, idx_t current_pos, const ROWS &rows,
+                                bool utf8, Utf8Validation mode) {
+	auto strings = FlatVector::GetDataMutable<string_t>(vector);
+	const auto &validity = FlatVector::Validity(vector);
+	const auto views = ArrowBufferData<data_t>(array, 1) + current_pos * sizeof(arrow_string_view_t);
 
 	for (idx_t row_idx = 0; row_idx < size; row_idx++) {
-		if (FlatVector::IsNull(vector, row_idx)) {
-			strings.WriteNull();
+		if (!validity.RowIsValid(row_idx)) {
 			continue;
 		}
-		auto length = UnsafeNumericCast<uint32_t>(arrow_string[row_idx].Length());
-		if (arrow_string[row_idx].IsInline()) {
+		const auto view = views + rows[row_idx] * sizeof(arrow_string_view_t);
+		const auto source = Load<arrow_string_view_t>(view);
+		const auto length = UnsafeNumericCast<uint32_t>(source.Length());
+		const char *data;
+		if (source.IsInline()) {
 			//	This string is inlined
 			//  | Bytes 0-3  | Bytes 4-15                            |
 			//  |------------|---------------------------------------|
 			//  | length     | data (padded with 0)                  |
-			strings.WriteValue(string_t(arrow_string[row_idx].GetInlineData(), length));
+			data = const_char_ptr_cast(view) + sizeof(int32_t);
 		} else {
 			//  This string is not inlined, we have to check a different buffer and offsets
 			//  | Bytes 0-3  | Bytes 4-7  | Bytes 8-11 | Bytes 12-15 |
 			//  |------------|------------|------------|-------------|
 			//  | length     | prefix     | buf. index | offset      |
-			auto buffer_index = UnsafeNumericCast<uint32_t>(arrow_string[row_idx].GetBufferIndex());
-			int32_t offset = arrow_string[row_idx].GetOffset();
+			auto buffer_index = UnsafeNumericCast<uint32_t>(source.GetBufferIndex());
+			int32_t offset = source.GetOffset();
 			D_ASSERT(array.n_buffers > 2 + buffer_index);
-			auto c_data = ArrowBufferData<char>(array, 2 + buffer_index);
-			strings.WriteStringRef(string_t(&c_data[offset], length));
+			data = ArrowBufferData<char>(array, 2 + buffer_index) + offset;
 		}
+		if (utf8 && VerifyUtf8(data, length, mode, vector, strings[row_idx])) {
+			continue;
+		}
+		MakeString(data, length, const_char_ptr_cast(view) + sizeof(arrow_string_view_t), strings[row_idx]);
 	}
 }
 
+template <class ROWS>
 static void DirectConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                             uint64_t parent_offset, idx_t size) {
+                             uint64_t parent_offset, idx_t size, const ROWS &rows) {
 	auto internal_type = GetTypeIdSize(vector.GetType().InternalType());
 	auto data_ptr =
 	    ArrowBufferData<data_t>(array, 1) +
 	    internal_type * GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
-	SetVectorData(vector, data_ptr, size);
+	SetDirectData(vector, data_ptr, size, rows);
 }
 
-template <class T>
+template <class T, class ROWS>
 static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                           int64_t parent_offset, idx_t size, int64_t conversion) {
+                           int64_t parent_offset, idx_t size, int64_t conversion, const ROWS &rows) {
 	auto tgt_writer = FlatVector::Writer<dtime_t>(vector, size);
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
-	ArrowAlignedBufferData<T> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset),
-	                                  size);
+	ArrowBufferValues<T> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
+	const int64_t day = Interval::MICROS_PER_DAY / conversion;
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			int64_t result;
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, result)) {
-				throw ConversionException("Could not convert Time to Microsecond");
-			}
-			tgt_writer.WriteValue(dtime_t(result));
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow data");
+			tgt_writer.WriteValue(dtime_t(value * conversion));
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
@@ -479,77 +608,65 @@ static void TimeConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset
 				tgt_writer.WriteNull();
 				continue;
 			}
-			int64_t result;
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, result)) {
-				throw ConversionException("Could not convert Time to Microsecond");
-			}
-			tgt_writer.WriteValue(dtime_t(result));
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow data");
+			tgt_writer.WriteValue(dtime_t(value * conversion));
 		}
 	}
 }
 
-template <class T>
+template <class T, class ROWS>
 static void TimeNSConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                             int64_t parent_offset, idx_t size, int64_t conversion) {
+                             int64_t parent_offset, idx_t size, int64_t conversion, const ROWS &rows) {
 	auto tgt_ptr = FlatVector::GetDataMutable<dtime_ns_t>(vector);
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
-	ArrowAlignedBufferData<T> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset),
-	                                  size);
+	ArrowBufferValues<T> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
+	const int64_t day = Interval::NANOS_PER_DAY / conversion;
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			// dtime_ns_t.micros actually holds nanos (!)
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, tgt_ptr[row].value)) {
-				throw ConversionException("Could not convert TimeNS to Nanoseconds");
-			}
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow data");
+			tgt_ptr[row].value = value * conversion;
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			// dtime_ns_t.micros actually holds nanos (!)
-			if (!TryMultiplyOperator::Operation(static_cast<int64_t>(src_ptr[row]), conversion, tgt_ptr[row].value)) {
-				throw ConversionException("Could not convert TimeNS to Nanoseconds");
-			}
+			const auto value = Time::CheckInDay(static_cast<int64_t>(src_ptr[rows[row]]), day, "Arrow data");
+			tgt_ptr[row].value = value * conversion;
 		}
 	}
 }
 
+template <class ROWS>
 static void UUIDConversion(Vector &vector, const ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                           int64_t parent_offset, idx_t size) {
+                           int64_t parent_offset, idx_t size, const ROWS &rows) {
 	auto tgt_ptr = FlatVector::GetDataMutable<hugeint_t>(vector);
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
-	ArrowAlignedBufferData<hugeint_t> src_ptr(
-	    array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset), size);
+	const auto src_ptr = static_cast<const_data_ptr_t>(array.buffers[1]) +
+	                     GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset) * sizeof(hugeint_t);
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			tgt_ptr[row].lower = static_cast<uint64_t>(BSwapIfLE(src_ptr[row].upper));
-			// flip Upper MSD
-			tgt_ptr[row].upper = static_cast<int64_t>(static_cast<uint64_t>(BSwapIfLE(src_ptr[row].lower)) ^
-			                                          (static_cast<uint64_t>(1) << 63));
+			tgt_ptr[row] = BaseUUID::FromBlob(src_ptr + rows[row] * sizeof(hugeint_t));
 		}
 	} else {
 		for (idx_t row = 0; row < size; row++) {
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			tgt_ptr[row].lower = static_cast<uint64_t>(BSwapIfLE(src_ptr[row].upper));
-			// flip Upper MSD
-			tgt_ptr[row].upper = static_cast<int64_t>(static_cast<uint64_t>(BSwapIfLE(src_ptr[row].lower)) ^
-			                                          (static_cast<uint64_t>(1) << 63));
+			tgt_ptr[row] = BaseUUID::FromBlob(src_ptr + rows[row] * sizeof(hugeint_t));
 		}
 	}
 }
 
+template <class ROWS>
 static void TimestampTZConversion(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                                  int64_t parent_offset, idx_t size, int64_t conversion) {
+                                  int64_t parent_offset, idx_t size, int64_t conversion, const ROWS &rows) {
 	auto tgt_ptr = FlatVector::GetDataMutable<timestamp_t>(vector);
 	auto &validity_mask = FlatVector::ValidityMutable(vector);
-	ArrowAlignedBufferData<int64_t> src_ptr(
-	    array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset), size);
+	ArrowBufferValues<int64_t> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
 	if (validity_mask.CannotHaveNull()) {
 		for (idx_t row = 0; row < size; row++) {
-			if (!TryMultiplyOperator::Operation(src_ptr[row], conversion, tgt_ptr[row].value)) {
+			if (!Timestamp::TryFromEpochUnits(src_ptr[rows[row]], conversion, tgt_ptr[row].value)) {
 				throw ConversionException("Could not convert TimestampTZ to Microsecond");
 			}
 		}
@@ -558,48 +675,74 @@ static void TimestampTZConversion(Vector &vector, ArrowArray &array, idx_t chunk
 			if (!validity_mask.RowIsValid(row)) {
 				continue;
 			}
-			if (!TryMultiplyOperator::Operation(src_ptr[row], conversion, tgt_ptr[row].value)) {
+			if (!Timestamp::TryFromEpochUnits(src_ptr[rows[row]], conversion, tgt_ptr[row].value)) {
 				throw ConversionException("Could not convert TimestampTZ to Microsecond");
 			}
 		}
 	}
 }
 
+template <class ROWS>
 static void IntervalConversionUs(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                                 int64_t parent_offset, idx_t size, int64_t conversion) {
+                                 int64_t parent_offset, idx_t size, int64_t conversion, const ROWS &rows) {
 	auto tgt_ptr = FlatVector::GetDataMutable<interval_t>(vector);
-	ArrowAlignedBufferData<int64_t> src_ptr(
-	    array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset), size);
+	auto &validity_mask = FlatVector::ValidityMutable(vector);
+	ArrowBufferValues<int64_t> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
 	for (idx_t row = 0; row < size; row++) {
+		if (!validity_mask.RowIsValid(row)) {
+			continue;
+		}
 		tgt_ptr[row].days = 0;
 		tgt_ptr[row].months = 0;
-		if (!TryMultiplyOperator::Operation(src_ptr[row], conversion, tgt_ptr[row].micros)) {
+		if (!TryMultiplyOperator::Operation(src_ptr[rows[row]], conversion, tgt_ptr[row].micros)) {
 			throw ConversionException("Could not convert Interval to Microsecond");
 		}
 	}
 }
 
-static void IntervalConversionMonths(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
-                                     int64_t parent_offset, idx_t size) {
+struct ArrowDayTime {
+	int32_t days;
+	int32_t milliseconds;
+};
+
+template <class ROWS>
+static void IntervalConversionDayTime(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
+                                      int64_t parent_offset, idx_t size, const ROWS &rows) {
 	auto tgt_ptr = FlatVector::GetDataMutable<interval_t>(vector);
-	ArrowAlignedBufferData<int32_t> src_ptr(
-	    array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset), size);
+	ArrowBufferValues<ArrowDayTime> src_ptr(array, 1,
+	                                        GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
 	for (idx_t row = 0; row < size; row++) {
-		tgt_ptr[row].days = 0;
-		tgt_ptr[row].micros = 0;
-		tgt_ptr[row].months = src_ptr[row];
+		const auto source = src_ptr[rows[row]];
+		tgt_ptr[row].months = 0;
+		tgt_ptr[row].days = source.days;
+		tgt_ptr[row].micros = source.milliseconds * Interval::MICROS_PER_MSEC;
 	}
 }
 
-static void IntervalConversionMonthDayNanos(Vector &vector, ArrowArray &array, idx_t chunk_offset,
-                                            int64_t nested_offset, int64_t parent_offset, idx_t size) {
+template <class ROWS>
+static void IntervalConversionMonths(Vector &vector, ArrowArray &array, idx_t chunk_offset, int64_t nested_offset,
+                                     int64_t parent_offset, idx_t size, const ROWS &rows) {
 	auto tgt_ptr = FlatVector::GetDataMutable<interval_t>(vector);
-	ArrowAlignedBufferData<ArrowInterval> src_ptr(
-	    array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset), size);
+	ArrowBufferValues<int32_t> src_ptr(array, 1, GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
 	for (idx_t row = 0; row < size; row++) {
-		tgt_ptr[row].days = src_ptr[row].days;
-		tgt_ptr[row].micros = src_ptr[row].nanoseconds / Interval::NANOS_PER_MICRO;
-		tgt_ptr[row].months = src_ptr[row].months;
+		tgt_ptr[row].days = 0;
+		tgt_ptr[row].micros = 0;
+		tgt_ptr[row].months = src_ptr[rows[row]];
+	}
+}
+
+template <class ROWS>
+static void IntervalConversionMonthDayNanos(Vector &vector, ArrowArray &array, idx_t chunk_offset,
+                                            int64_t nested_offset, int64_t parent_offset, idx_t size,
+                                            const ROWS &rows) {
+	auto tgt_ptr = FlatVector::GetDataMutable<interval_t>(vector);
+	ArrowBufferValues<ArrowInterval> src_ptr(array, 1,
+	                                         GetEffectiveOffset(array, parent_offset, chunk_offset, nested_offset));
+	for (idx_t row = 0; row < size; row++) {
+		const auto source = src_ptr[rows[row]];
+		tgt_ptr[row].days = source.days;
+		tgt_ptr[row].micros = source.nanoseconds / Interval::NANOS_PER_MICRO;
+		tgt_ptr[row].months = source.months;
 	}
 }
 
@@ -819,118 +962,425 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBRunEndEncoded(Vector &vector, c
 		throw NotImplementedException("Type '%s' not implemented for RunEndEncoding", TypeIdToString(physical_type));
 	}
 }
-template <class SRC>
-static void ConvertDecimal(Vector &vector, ArrowArray &array, idx_t size, idx_t offset) {
-	if (sizeof(SRC) == GetTypeIdSize(vector.GetType().InternalType())) {
-		auto data = ArrowBufferData<data_t>(array, 1) + offset * sizeof(SRC);
-		SetVectorData(vector, data, size);
-		return;
-	}
 
-	ArrowAlignedBufferData<SRC> src_ptr(array, 1, offset, size);
-	auto &val_mask = FlatVector::Validity(vector);
+template <class SRC, class TGT>
+static bool TryConvertDecimal(const SRC &value, TGT &result) {
+	if constexpr (std::is_same_v<SRC, ArrowDecimal256>) {
+		hugeint_t low;
+		low.lower = value.words[0];
+		low.upper = static_cast<int64_t>(value.words[1]);
+		const auto sign = static_cast<uint64_t>(low.upper >> 63);
+		const bool fits = (value.words[2] == sign) & (value.words[3] == sign);
+		return fits & TryConvertDecimal(low, result);
+	} else if constexpr (std::is_same_v<SRC, TGT>) {
+		result = value;
+		return true;
+	} else if constexpr (std::is_same_v<SRC, hugeint_t>) {
+		const auto low = static_cast<int64_t>(value.lower);
+		result = static_cast<TGT>(low);
+		return (value.upper == (low >> 63)) & (static_cast<int64_t>(result) == low);
+	} else if constexpr (std::is_same_v<TGT, hugeint_t>) {
+		result = hugeint_t(static_cast<int64_t>(value));
+		return true;
+	} else {
+		result = static_cast<TGT>(value);
+		return static_cast<SRC>(result) == value;
+	}
+}
+
+template <class SRC, class TGT, class ROWS>
+static void ConvertDecimalTo(Vector &vector, ArrowArray &array, idx_t offset, idx_t size, const ROWS &rows) {
+	if constexpr (sizeof(SRC) == sizeof(TGT)) {
+		SetDirectData(vector, ArrowBufferData<data_t>(array, 1) + offset * sizeof(SRC), size, rows);
+	} else {
+		ArrowBufferValues<SRC> values(array, 1, offset);
+		auto &validity = FlatVector::Validity(vector);
+		auto target = FlatVector::GetDataMutable<TGT>(vector);
+		bool fits = true;
+		if (validity.CannotHaveNull()) {
+			for (idx_t row = 0; row < size; row++) {
+				fits &= TryConvertDecimal(values[rows[row]], target[row]);
+			}
+		} else {
+			for (idx_t row = 0; row < size; row++) {
+				if (validity.RowIsValid(row)) {
+					fits &= TryConvertDecimal(values[rows[row]], target[row]);
+				}
+			}
+		}
+		if (!fits) {
+			throw ConversionException("Arrow decimal%d value does not fit in %s", sizeof(SRC) * 8,
+			                          vector.GetType().ToString());
+		}
+	}
+}
+
+template <class SRC, class ROWS>
+static void ConvertWideDecimal(Vector &vector, ArrowArray &array, idx_t offset, idx_t size, const ROWS &rows) {
+	const auto values = ArrowBufferData<data_t>(array, 1) + offset * sizeof(SRC);
+	auto &validity = FlatVector::Validity(vector);
+	auto target = FlatVector::GetDataMutable<bignum_t>(vector);
+	for (idx_t row = 0; row < size; row++) {
+		if (!validity.RowIsValid(row)) {
+			continue;
+		}
+		const auto value =
+		    DecimalHelper<bignum_t>::FromTwosComplement(values + rows[row] * sizeof(SRC), sizeof(SRC), false);
+		target[row] = bignum_t(StringVector::AddStringOrBlob(vector, value.data(), value.size()));
+	}
+}
+
+template <class SRC, class ROWS>
+static void ConvertDecimal(Vector &vector, ArrowArray &array, idx_t offset, idx_t size, const ROWS &rows) {
 	switch (vector.GetType().InternalType()) {
-	case PhysicalType::INT16: {
-		auto tgt_ptr = FlatVector::GetDataMutable<int16_t>(vector);
-		for (idx_t row = 0; row < size; row++) {
-			if (val_mask.RowIsValid(row)) {
-				auto result = TryCast::Operation(src_ptr[row], tgt_ptr[row]);
-				D_ASSERT(result);
-				(void)result;
-			}
-		}
+	case PhysicalType::INT16:
+		ConvertDecimalTo<SRC, int16_t>(vector, array, offset, size, rows);
 		break;
-	}
-	case PhysicalType::INT32: {
-		auto tgt_ptr = FlatVector::GetDataMutable<int32_t>(vector);
-		for (idx_t row = 0; row < size; row++) {
-			if (val_mask.RowIsValid(row)) {
-				auto result = TryCast::Operation(src_ptr[row], tgt_ptr[row]);
-				D_ASSERT(result);
-				(void)result;
-			}
-		}
+	case PhysicalType::INT32:
+		ConvertDecimalTo<SRC, int32_t>(vector, array, offset, size, rows);
 		break;
-	}
-	case PhysicalType::INT64: {
-		auto tgt_ptr = FlatVector::GetDataMutable<int64_t>(vector);
-		for (idx_t row = 0; row < size; row++) {
-			if (val_mask.RowIsValid(row)) {
-				auto result = TryCast::Operation(src_ptr[row], tgt_ptr[row]);
-				D_ASSERT(result);
-				(void)result;
-			}
-		}
+	case PhysicalType::INT64:
+		ConvertDecimalTo<SRC, int64_t>(vector, array, offset, size, rows);
 		break;
-	}
-	case PhysicalType::INT128: {
-		auto tgt_ptr = FlatVector::GetDataMutable<hugeint_t>(vector);
-		for (idx_t row = 0; row < size; row++) {
-			if (val_mask.RowIsValid(row)) {
-				auto result = TryCast::Operation(src_ptr[row], tgt_ptr[row]);
-				D_ASSERT(result);
-				(void)result;
-			}
-		}
+	case PhysicalType::INT128:
+		ConvertDecimalTo<SRC, hugeint_t>(vector, array, offset, size, rows);
 		break;
-	}
+	case PhysicalType::VARCHAR:
+		ConvertWideDecimal<SRC>(vector, array, offset, size, rows);
+		break;
 	default:
 		throw NotImplementedException("Unsupported physical type for Decimal: %s",
 		                              TypeIdToString(vector.GetType().InternalType()));
 	}
 }
 
-//! Converts 32-byte little-endian two's complement Arrow decimal256 values into wide or fixed-size decimals
-static void ConvertDecimal256(const_data_ptr_t src_ptr, Vector &vector, idx_t size, ValidityMask &val_mask) {
-	constexpr idx_t DECIMAL256_BYTES = 32;
-	switch (vector.GetType().InternalType()) {
-	case PhysicalType::VARCHAR: {
-		auto tgt_ptr = FlatVector::GetDataMutable<bignum_t>(vector);
-		for (idx_t row = 0; row < size; row++) {
-			if (!val_mask.RowIsValid(row)) {
-				continue;
+template <class ROWS>
+static bool ColumnArrowToDuckDBFlat(Vector &vector, ArrowArray &array, idx_t chunk_offset, idx_t size,
+                                    const ArrowType &arrow_type, int64_t nested_offset, uint64_t parent_offset,
+                                    const ROWS &rows, Utf8Validation utf8_validation) {
+	switch (vector.GetType().id()) {
+	case LogicalTypeId::SQLNULL:
+		ConstantVector::SetNull(vector, count_t(size));
+		break;
+	case LogicalTypeId::BOOLEAN: {
+		//! Arrow bit-packs boolean values
+		//! Lets first figure out where we are in the source array
+		auto effective_offset =
+		    GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
+		auto tgt_ptr = (uint8_t *)FlatVector::GetDataMutable(vector);
+		if constexpr (ROWS::SELECTED) {
+			auto bits = ArrowBufferData<uint8_t>(array, 1);
+			for (idx_t row = 0; row < size; row++) {
+				auto bit = effective_offset + rows[row];
+				tgt_ptr[row] = static_cast<uint8_t>((bits[bit / 8] >> (bit % 8)) & 1);
 			}
-			auto blob =
-			    DecimalHelper<bignum_t>::FromTwosComplement(src_ptr + row * DECIMAL256_BYTES, DECIMAL256_BYTES, false);
-			tgt_ptr[row] = bignum_t(StringVector::AddStringOrBlob(vector, blob.data(), blob.size()));
+		} else {
+			auto src_ptr = ArrowBufferData<uint8_t>(array, 1) + effective_offset / 8;
+			int src_pos = 0;
+			idx_t cur_bit = effective_offset % 8;
+			for (idx_t row = 0; row < size; row++) {
+				if ((src_ptr[src_pos] & (1 << cur_bit)) == 0) {
+					tgt_ptr[row] = 0;
+				} else {
+					tgt_ptr[row] = 1;
+				}
+				cur_bit++;
+				if (cur_bit == 8) {
+					src_pos++;
+					cur_bit = 0;
+				}
+			}
 		}
 		break;
 	}
-	case PhysicalType::INT16:
-	case PhysicalType::INT32:
-	case PhysicalType::INT64:
-	case PhysicalType::INT128: {
-		for (idx_t row = 0; row < size; row++) {
-			if (!val_mask.RowIsValid(row)) {
-				continue;
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UHUGEINT:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIME_TZ: {
+		DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size, rows);
+		break;
+	}
+	case LogicalTypeId::UUID:
+		UUIDConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size, rows);
+		break;
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::BIT:
+	case LogicalTypeId::BIGNUM:
+	case LogicalTypeId::VARCHAR: {
+		auto &string_info = arrow_type.GetTypeInfo<ArrowStringInfo>();
+		auto size_type = string_info.GetSizeType();
+		const auto utf8 = vector.GetType().id() == LogicalTypeId::VARCHAR;
+		const auto offset = GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
+		switch (size_type) {
+		case ArrowVariableSizeType::SUPER_SIZE: {
+			auto cdata = ArrowBufferData<char>(array, 2);
+			ArrowBufferValues<uint64_t> offsets(array, 1, offset);
+			SetVectorString(vector, size, cdata, offsets, rows, utf8, utf8_validation);
+			break;
+		}
+		case ArrowVariableSizeType::NORMAL: {
+			auto cdata = ArrowBufferData<char>(array, 2);
+			ArrowBufferValues<uint32_t> offsets(array, 1, offset);
+			SetVectorString(vector, size, cdata, offsets, rows, utf8, utf8_validation);
+			break;
+		}
+		case ArrowVariableSizeType::VIEW: {
+			SetVectorStringView(vector, size, array, offset, rows, utf8, utf8_validation);
+			break;
+		}
+		case ArrowVariableSizeType::FIXED_SIZE: {
+			SetValidityRows(vector, array, chunk_offset, size, NumericCast<int64_t>(parent_offset), nested_offset,
+			                rows);
+			auto fixed_size = string_info.FixedSize();
+			// Have to check validity mask before setting this up
+			auto cdata = ArrowBufferData<char>(array, 1);
+			auto blob_len = fixed_size;
+			auto result = FlatVector::ScatterWriter<string_t>(vector);
+			for (idx_t row_idx = 0; row_idx < size; row_idx++) {
+				if (FlatVector::IsNull(vector, row_idx)) {
+					continue;
+				}
+				auto bptr = cdata + (offset + rows[row_idx]) * blob_len;
+				result[row_idx] = string_t(bptr, UnsafeNumericCast<uint32_t>(blob_len));
 			}
-			auto blob =
-			    DecimalHelper<bignum_t>::FromTwosComplement(src_ptr + row * DECIMAL256_BYTES, DECIMAL256_BYTES, false);
-			hugeint_t value;
-			if (!DecimalHelper<bignum_t>::TryToHugeint(bignum_t(string_t(blob)), value)) {
-				throw ConversionException("Arrow decimal256 value does not fit in %s", vector.GetType().ToString());
+		}
+		}
+		break;
+	}
+	case LogicalTypeId::DATE: {
+		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
+		auto precision = datetime_info.GetDateTimeType();
+		switch (precision) {
+		case ArrowDateTimeType::DAYS: {
+			DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size, rows);
+			break;
+		}
+		case ArrowDateTimeType::MILLISECONDS: {
+			//! convert date from nanoseconds to days
+			ArrowBufferValues<int64_t> src_ptr(
+			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset));
+			auto tgt_ptr = FlatVector::GetDataMutable<date_t>(vector);
+			for (idx_t row = 0; row < size; row++) {
+				tgt_ptr[row] =
+				    date_t(UnsafeNumericCast<int32_t>(src_ptr[rows[row]] / static_cast<int64_t>(1000 * 60 * 60 * 24)));
 			}
-			switch (vector.GetType().InternalType()) {
-			case PhysicalType::INT16:
-				FlatVector::GetDataMutable<int16_t>(vector)[row] = Cast::Operation<hugeint_t, int16_t>(value);
-				break;
-			case PhysicalType::INT32:
-				FlatVector::GetDataMutable<int32_t>(vector)[row] = Cast::Operation<hugeint_t, int32_t>(value);
-				break;
-			case PhysicalType::INT64:
-				FlatVector::GetDataMutable<int64_t>(vector)[row] = Cast::Operation<hugeint_t, int64_t>(value);
-				break;
-			default:
-				FlatVector::GetDataMutable<hugeint_t>(vector)[row] = value;
-				break;
+			break;
+		}
+		default:
+			throw NotImplementedException("Unsupported precision for Date Type ");
+		}
+		break;
+	}
+	case LogicalTypeId::TIME: {
+		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
+		auto precision = datetime_info.GetDateTimeType();
+		switch (precision) {
+		case ArrowDateTimeType::SECONDS: {
+			TimeConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                        size, 1000000, rows);
+			break;
+		}
+		case ArrowDateTimeType::MILLISECONDS: {
+			TimeConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                        size, 1000, rows);
+			break;
+		}
+		case ArrowDateTimeType::MICROSECONDS: {
+			TimeConversion<int64_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                        size, 1, rows);
+			break;
+		}
+		case ArrowDateTimeType::NANOSECONDS: {
+			auto tgt_ptr = FlatVector::GetDataMutable<dtime_t>(vector);
+			ArrowBufferValues<int64_t> src_ptr(
+			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset));
+			auto &validity_mask = FlatVector::ValidityMutable(vector);
+			for (idx_t row = 0; row < size; row++) {
+				if (!validity_mask.RowIsValid(row)) {
+					continue;
+				}
+				const auto value = Time::CheckInDay(src_ptr[rows[row]], Interval::NANOS_PER_DAY, "Arrow data");
+				tgt_ptr[row].value = value / Interval::NANOS_PER_MICRO;
 			}
+			break;
+		}
+		default:
+			throw NotImplementedException("Unsupported precision for Time Type ");
+		}
+		break;
+	}
+	case LogicalTypeId::TIME_NS: {
+		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
+		auto precision = datetime_info.GetDateTimeType();
+		switch (precision) {
+		case ArrowDateTimeType::SECONDS: {
+			TimeNSConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                          size, 1000000000, rows);
+			break;
+		}
+		case ArrowDateTimeType::MILLISECONDS: {
+			TimeNSConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                          size, 1000000, rows);
+			break;
+		}
+		case ArrowDateTimeType::MICROSECONDS: {
+			TimeNSConversion<int64_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                          size, 1000, rows);
+			break;
+		}
+		case ArrowDateTimeType::NANOSECONDS: {
+			TimeNSConversion<int64_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                          size, 1, rows);
+			break;
+		}
+		default:
+			throw NotImplementedException("Unsupported precision for TimeNS Type ");
+		}
+		break;
+	}
+	case LogicalTypeId::TIMESTAMP_TZ: {
+		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
+		auto precision = datetime_info.GetDateTimeType();
+		switch (precision) {
+		case ArrowDateTimeType::SECONDS: {
+			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                      Interval::MICROS_PER_SEC, rows);
+			break;
+		}
+		case ArrowDateTimeType::MILLISECONDS: {
+			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                      Interval::MICROS_PER_MSEC, rows);
+			break;
+		}
+		case ArrowDateTimeType::MICROSECONDS: {
+			DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size, rows);
+			break;
+		}
+		case ArrowDateTimeType::NANOSECONDS: {
+			auto tgt_ptr = FlatVector::GetDataMutable<timestamp_t>(vector);
+			ArrowBufferValues<int64_t> src_ptr(
+			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset));
+			for (idx_t row = 0; row < size; row++) {
+				tgt_ptr[row] = Timestamp::FromEpochNanoSecondsPossiblyInfinite(src_ptr[rows[row]]);
+			}
+			break;
+		}
+		default:
+			throw NotImplementedException("Unsupported precision for TimestampTZ(us) Type ");
+		}
+		break;
+	}
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
+		auto precision = datetime_info.GetDateTimeType();
+		switch (precision) {
+		case ArrowDateTimeType::SECONDS:
+			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                      Interval::NANOS_PER_SEC, rows);
+			break;
+		case ArrowDateTimeType::MILLISECONDS:
+			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                      Interval::NANOS_PER_MSEC, rows);
+			break;
+		case ArrowDateTimeType::MICROSECONDS:
+			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                      Interval::NANOS_PER_MICRO, rows);
+			break;
+		case ArrowDateTimeType::NANOSECONDS:
+			DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size, rows);
+			break;
+		default:
+			throw NotImplementedException("Unsupported precision for TimestampTZ(ns) Type ");
+		}
+		break;
+	}
+	case LogicalTypeId::INTERVAL: {
+		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
+		auto precision = datetime_info.GetDateTimeType();
+		switch (precision) {
+		case ArrowDateTimeType::SECONDS: {
+			IntervalConversionUs(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                     1000000, rows);
+			break;
+		}
+		case ArrowDateTimeType::DAYS: {
+			IntervalConversionDayTime(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                          size, rows);
+			break;
+		}
+		case ArrowDateTimeType::MILLISECONDS: {
+			IntervalConversionUs(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                     1000, rows);
+			break;
+		}
+		case ArrowDateTimeType::MICROSECONDS: {
+			IntervalConversionUs(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
+			                     1, rows);
+			break;
+		}
+		case ArrowDateTimeType::NANOSECONDS: {
+			auto tgt_ptr = FlatVector::GetDataMutable<interval_t>(vector);
+			ArrowBufferValues<int64_t> src_ptr(
+			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset));
+			for (idx_t row = 0; row < size; row++) {
+				tgt_ptr[row].micros = src_ptr[rows[row]] / 1000;
+				tgt_ptr[row].days = 0;
+				tgt_ptr[row].months = 0;
+			}
+			break;
+		}
+		case ArrowDateTimeType::MONTHS: {
+			IntervalConversionMonths(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
+			                         size, rows);
+			break;
+		}
+		case ArrowDateTimeType::MONTH_DAY_NANO: {
+			IntervalConversionMonthDayNanos(vector, array, chunk_offset, nested_offset,
+			                                NumericCast<int64_t>(parent_offset), size, rows);
+			break;
+		}
+		default:
+			throw NotImplementedException("Unsupported precision for Interval/Duration Type ");
+		}
+		break;
+	}
+	case LogicalTypeId::DECIMAL: {
+		const auto offset = GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
+		switch (arrow_type.GetTypeInfo<ArrowDecimalInfo>().GetBitWidth()) {
+		case DecimalBitWidth::DECIMAL_32:
+			ConvertDecimal<int32_t>(vector, array, offset, size, rows);
+			break;
+		case DecimalBitWidth::DECIMAL_64:
+			ConvertDecimal<int64_t>(vector, array, offset, size, rows);
+			break;
+		case DecimalBitWidth::DECIMAL_128:
+			ConvertDecimal<hugeint_t>(vector, array, offset, size, rows);
+			break;
+		case DecimalBitWidth::DECIMAL_256:
+			ConvertDecimal<ArrowDecimal256>(vector, array, offset, size, rows);
+			break;
+		default:
+			throw NotImplementedException("Unsupported precision for Arrow Decimal Type.");
 		}
 		break;
 	}
 	default:
-		throw NotImplementedException("Unsupported physical type for Decimal: %s",
-		                              TypeIdToString(vector.GetType().InternalType()));
+		return false;
 	}
+	return true;
 }
 
 void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &array, idx_t chunk_offset,
@@ -959,322 +1409,6 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 	}
 
 	switch (vector.GetType().id()) {
-	case LogicalTypeId::SQLNULL:
-		ConstantVector::SetNull(vector, count_t(size));
-		break;
-	case LogicalTypeId::BOOLEAN: {
-		//! Arrow bit-packs boolean values
-		//! Lets first figure out where we are in the source array
-		auto effective_offset =
-		    GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
-		auto src_ptr = ArrowBufferData<uint8_t>(array, 1) + effective_offset / 8;
-		auto tgt_ptr = (uint8_t *)FlatVector::GetDataMutable(vector);
-		int src_pos = 0;
-		idx_t cur_bit = effective_offset % 8;
-		for (idx_t row = 0; row < size; row++) {
-			if ((src_ptr[src_pos] & (1 << cur_bit)) == 0) {
-				tgt_ptr[row] = 0;
-			} else {
-				tgt_ptr[row] = 1;
-			}
-			cur_bit++;
-			if (cur_bit == 8) {
-				src_pos++;
-				cur_bit = 0;
-			}
-		}
-		break;
-	}
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIME_TZ: {
-		DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size);
-		break;
-	}
-	case LogicalTypeId::UUID:
-		UUIDConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size);
-		break;
-	case LogicalTypeId::BLOB:
-	case LogicalTypeId::BIT:
-	case LogicalTypeId::BIGNUM:
-	case LogicalTypeId::VARCHAR: {
-		auto &string_info = arrow_type.GetTypeInfo<ArrowStringInfo>();
-		auto size_type = string_info.GetSizeType();
-		switch (size_type) {
-		case ArrowVariableSizeType::SUPER_SIZE: {
-			auto cdata = ArrowBufferData<char>(array, 2);
-			ArrowAlignedBufferData<uint64_t> offsets(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size + 1);
-			SetVectorString(vector, size, cdata, offsets.get());
-			break;
-		}
-		case ArrowVariableSizeType::NORMAL: {
-			auto cdata = ArrowBufferData<char>(array, 2);
-			ArrowAlignedBufferData<uint32_t> offsets(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size + 1);
-			SetVectorString(vector, size, cdata, offsets.get());
-			break;
-		}
-		case ArrowVariableSizeType::VIEW: {
-			SetVectorStringView(
-			    vector, size, array,
-			    GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset));
-			break;
-		}
-		case ArrowVariableSizeType::FIXED_SIZE: {
-			SetValidityMask(vector, array, chunk_offset, size, NumericCast<int64_t>(parent_offset), nested_offset);
-			auto fixed_size = string_info.FixedSize();
-			// Have to check validity mask before setting this up
-			idx_t offset = GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset) *
-			               fixed_size;
-			auto cdata = ArrowBufferData<char>(array, 1);
-			auto blob_len = fixed_size;
-			auto result = FlatVector::ScatterWriter<string_t>(vector);
-			for (idx_t row_idx = 0; row_idx < size; row_idx++) {
-				if (FlatVector::IsNull(vector, row_idx)) {
-					offset += blob_len;
-					continue;
-				}
-				auto bptr = cdata + offset;
-				result[row_idx] = string_t(bptr, UnsafeNumericCast<uint32_t>(blob_len));
-				offset += blob_len;
-			}
-		}
-		}
-		break;
-	}
-	case LogicalTypeId::DATE: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
-		auto precision = datetime_info.GetDateTimeType();
-		switch (precision) {
-		case ArrowDateTimeType::DAYS: {
-			DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size);
-			break;
-		}
-		case ArrowDateTimeType::MILLISECONDS: {
-			//! convert date from nanoseconds to days
-			ArrowAlignedBufferData<uint64_t> src_ptr(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size);
-			auto tgt_ptr = FlatVector::GetDataMutable<date_t>(vector);
-			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row] = date_t(UnsafeNumericCast<int32_t>(static_cast<int64_t>(src_ptr[row]) /
-				                                                 static_cast<int64_t>(1000 * 60 * 60 * 24)));
-			}
-			break;
-		}
-		default:
-			throw NotImplementedException("Unsupported precision for Date Type ");
-		}
-		break;
-	}
-	case LogicalTypeId::TIME: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
-		auto precision = datetime_info.GetDateTimeType();
-		switch (precision) {
-		case ArrowDateTimeType::SECONDS: {
-			TimeConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                        size, 1000000);
-			break;
-		}
-		case ArrowDateTimeType::MILLISECONDS: {
-			TimeConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                        size, 1000);
-			break;
-		}
-		case ArrowDateTimeType::MICROSECONDS: {
-			TimeConversion<int64_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                        size, 1);
-			break;
-		}
-		case ArrowDateTimeType::NANOSECONDS: {
-			auto tgt_ptr = FlatVector::GetDataMutable<dtime_t>(vector);
-			ArrowAlignedBufferData<int64_t> src_ptr(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size);
-			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].value = src_ptr[row] / 1000;
-			}
-			break;
-		}
-		default:
-			throw NotImplementedException("Unsupported precision for Time Type ");
-		}
-		break;
-	}
-	case LogicalTypeId::TIME_NS: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
-		auto precision = datetime_info.GetDateTimeType();
-		switch (precision) {
-		case ArrowDateTimeType::SECONDS: {
-			TimeNSConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                          size, 1000000000);
-			break;
-		}
-		case ArrowDateTimeType::MILLISECONDS: {
-			TimeNSConversion<int32_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                          size, 1000000);
-			break;
-		}
-		case ArrowDateTimeType::MICROSECONDS: {
-			TimeNSConversion<int64_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                          size, 1000);
-			break;
-		}
-		case ArrowDateTimeType::NANOSECONDS: {
-			TimeNSConversion<int64_t>(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                          size, 1);
-			break;
-		}
-		default:
-			throw NotImplementedException("Unsupported precision for TimeNS Type ");
-		}
-		break;
-	}
-	case LogicalTypeId::TIMESTAMP_TZ: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
-		auto precision = datetime_info.GetDateTimeType();
-		switch (precision) {
-		case ArrowDateTimeType::SECONDS: {
-			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                      Interval::MICROS_PER_SEC);
-			break;
-		}
-		case ArrowDateTimeType::MILLISECONDS: {
-			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                      Interval::MICROS_PER_MSEC);
-			break;
-		}
-		case ArrowDateTimeType::MICROSECONDS: {
-			DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size);
-			break;
-		}
-		case ArrowDateTimeType::NANOSECONDS: {
-			auto tgt_ptr = FlatVector::GetDataMutable<timestamp_t>(vector);
-			ArrowAlignedBufferData<int64_t> src_ptr(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size);
-			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].value = src_ptr[row] / 1000;
-			}
-			break;
-		}
-		default:
-			throw NotImplementedException("Unsupported precision for TimestampTZ(us) Type ");
-		}
-		break;
-	}
-	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
-		auto precision = datetime_info.GetDateTimeType();
-		switch (precision) {
-		case ArrowDateTimeType::SECONDS:
-			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                      Interval::NANOS_PER_SEC);
-			break;
-		case ArrowDateTimeType::MILLISECONDS:
-			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                      Interval::NANOS_PER_MSEC);
-			break;
-		case ArrowDateTimeType::MICROSECONDS:
-			TimestampTZConversion(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                      Interval::NANOS_PER_MICRO);
-			break;
-		case ArrowDateTimeType::NANOSECONDS:
-			DirectConversion(vector, array, chunk_offset, nested_offset, parent_offset, size);
-			break;
-		default:
-			throw NotImplementedException("Unsupported precision for TimestampTZ(ns) Type ");
-		}
-		break;
-	}
-	case LogicalTypeId::INTERVAL: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDateTimeInfo>();
-		auto precision = datetime_info.GetDateTimeType();
-		switch (precision) {
-		case ArrowDateTimeType::SECONDS: {
-			IntervalConversionUs(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                     1000000);
-			break;
-		}
-		case ArrowDateTimeType::DAYS:
-		case ArrowDateTimeType::MILLISECONDS: {
-			IntervalConversionUs(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                     1000);
-			break;
-		}
-		case ArrowDateTimeType::MICROSECONDS: {
-			IntervalConversionUs(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset), size,
-			                     1);
-			break;
-		}
-		case ArrowDateTimeType::NANOSECONDS: {
-			auto tgt_ptr = FlatVector::GetDataMutable<interval_t>(vector);
-			ArrowAlignedBufferData<int64_t> src_ptr(
-			    array, 1, GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset),
-			    size);
-			for (idx_t row = 0; row < size; row++) {
-				tgt_ptr[row].micros = src_ptr[row] / 1000;
-				tgt_ptr[row].days = 0;
-				tgt_ptr[row].months = 0;
-			}
-			break;
-		}
-		case ArrowDateTimeType::MONTHS: {
-			IntervalConversionMonths(vector, array, chunk_offset, nested_offset, NumericCast<int64_t>(parent_offset),
-			                         size);
-			break;
-		}
-		case ArrowDateTimeType::MONTH_DAY_NANO: {
-			IntervalConversionMonthDayNanos(vector, array, chunk_offset, nested_offset,
-			                                NumericCast<int64_t>(parent_offset), size);
-			break;
-		}
-		default:
-			throw NotImplementedException("Unsupported precision for Interval/Duration Type ");
-		}
-		break;
-	}
-	case LogicalTypeId::DECIMAL: {
-		auto &datetime_info = arrow_type.GetTypeInfo<ArrowDecimalInfo>();
-		auto offset = GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
-		switch (datetime_info.GetBitWidth()) {
-		case DecimalBitWidth::DECIMAL_32:
-			ConvertDecimal<int32_t>(vector, array, size, offset);
-			break;
-		case DecimalBitWidth::DECIMAL_64:
-			ConvertDecimal<int64_t>(vector, array, size, offset);
-			break;
-		case DecimalBitWidth::DECIMAL_128:
-			ConvertDecimal<hugeint_t>(vector, array, size, offset);
-			break;
-		case DecimalBitWidth::DECIMAL_256: {
-			auto src_ptr = ArrowBufferData<data_t>(array, 1) + 32 * offset;
-			auto &val_mask = FlatVector::ValidityMutable(vector);
-			ConvertDecimal256(src_ptr, vector, size, val_mask);
-			break;
-		}
-		default:
-			throw NotImplementedException("Unsupported precision for Arrow Decimal Type.");
-		}
-		break;
-	}
 	case LogicalTypeId::LIST: {
 		ArrowToDuckDBList(vector, array, chunk_offset, array_state, size, arrow_type, nested_offset, parent_mask,
 		                  NumericCast<int64_t>(parent_offset));
@@ -1385,12 +1519,11 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 		}
 
 		for (idx_t row_idx = 0; row_idx < size; row_idx++) {
-			auto tag = NumericCast<uint8_t>(type_ids[row_idx]);
-
-			auto out_of_range = tag >= array.n_children;
-			if (out_of_range) {
-				throw InvalidInputException("Arrow union tag out of range: %d", tag);
+			const auto member = union_info.GetUnionMember(type_ids[row_idx]);
+			if (!member.IsValid() || member.GetIndex() >= children.size()) {
+				throw InvalidInputException("Arrow union tag out of range: %d", type_ids[row_idx]);
 			}
+			const auto tag = NumericCast<uint8_t>(member.GetIndex());
 
 			const Value &value = children[tag].GetValue(row_idx);
 			vector.SetValue(row_idx, value.IsNull() ? Value() : Value::UNION(members, tag, value));
@@ -1399,7 +1532,10 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 		break;
 	}
 	default:
-		throw NotImplementedException("Unsupported type for arrow conversion: %s", vector.GetType().ToString());
+		if (!ColumnArrowToDuckDBFlat(vector, array, chunk_offset, size, arrow_type, nested_offset, parent_offset,
+		                             ArrowSliceRows(), array_state.utf8_validation)) {
+			throw NotImplementedException("Unsupported type for arrow conversion: %s", vector.GetType().ToString());
+		}
 	}
 	if (vector.GetBufferRef()) {
 		vector.BufferMutable().AddAuxiliaryData(make_uniq<ArrowAuxiliaryData>(array_state.owned_data));
@@ -1407,31 +1543,29 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDB(Vector &vector, ArrowArray &ar
 }
 
 template <class T>
-static void SetSelectionVectorLoop(SelectionVector &sel, data_ptr_t indices_p, idx_t size) {
-	auto indices = reinterpret_cast<T *>(indices_p);
+static void SetSelectionVectorLoop(SelectionVector &sel, const_data_ptr_t indices_p, idx_t size) {
 	for (idx_t row = 0; row < size; row++) {
-		sel.set_index(row, UnsafeNumericCast<idx_t>(indices[row]));
+		sel.set_index(row, UnsafeNumericCast<idx_t>(Load<T>(indices_p + row * sizeof(T))));
 	}
 }
 
 template <class T>
-static void SetSelectionVectorLoopWithChecks(SelectionVector &sel, data_ptr_t indices_p, idx_t size) {
-	auto indices = reinterpret_cast<T *>(indices_p);
+static void SetSelectionVectorLoopWithChecks(SelectionVector &sel, const_data_ptr_t indices_p, idx_t size) {
 	for (idx_t row = 0; row < size; row++) {
-		if (indices[row] > NumericLimits<uint32_t>::Maximum()) {
+		const auto index = Load<T>(indices_p + row * sizeof(T));
+		if (index > NumericLimits<uint32_t>::Maximum()) {
 			throw ConversionException("Only indices that fit on an uint32 are supported");
 		}
-		sel.set_index(row, NumericCast<idx_t>(indices[row]));
+		sel.set_index(row, NumericCast<idx_t>(index));
 	}
 }
 
 template <class T>
-static void SetMaskedSelectionVectorLoop(SelectionVector &sel, data_ptr_t indices_p, idx_t size, ValidityMask &mask,
-                                         idx_t last_element_pos) {
-	auto indices = reinterpret_cast<T *>(indices_p);
+static void SetMaskedSelectionVectorLoop(SelectionVector &sel, const_data_ptr_t indices_p, idx_t size,
+                                         ValidityMask &mask, idx_t last_element_pos) {
 	for (idx_t row = 0; row < size; row++) {
 		if (mask.RowIsValid(row)) {
-			sel.set_index(row, UnsafeNumericCast<idx_t>(indices[row]));
+			sel.set_index(row, UnsafeNumericCast<idx_t>(Load<T>(indices_p + row * sizeof(T))));
 		} else {
 			//! Need to point out to last element
 			sel.set_index(row, last_element_pos);
@@ -1439,8 +1573,8 @@ static void SetMaskedSelectionVectorLoop(SelectionVector &sel, data_ptr_t indice
 	}
 }
 
-static void SetSelectionVector(SelectionVector &sel, data_ptr_t indices_p, const LogicalType &logical_type, idx_t size,
-                               ValidityMask *mask = nullptr, idx_t last_element_pos = 0) {
+static void SetSelectionVector(SelectionVector &sel, const_data_ptr_t indices_p, const LogicalType &logical_type,
+                               idx_t size, ValidityMask *mask = nullptr, idx_t last_element_pos = 0) {
 	sel.Initialize(size);
 
 	if (mask) {
@@ -1609,16 +1743,9 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 	}
 	auto offset_type = arrow_type.GetDuckType();
 	//! Get Pointer to Indices of Dictionary
-	auto index_size = GetTypeIdSize(offset_type.InternalType());
-	auto indices =
-	    ArrowBufferData<data_t>(array, 1) +
-	    index_size * GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
-	unsafe_unique_array<uint64_t> aligned_indices;
-	if (!IsAligned(indices, index_size)) {
-		aligned_indices = make_unsafe_uniq_array_uninitialized<uint64_t>((index_size * size + 7) / 8);
-		memcpy(aligned_indices.get(), indices, index_size * size);
-		indices = reinterpret_cast<data_ptr_t>(aligned_indices.get());
-	}
+	auto indices = ArrowBufferData<data_t>(array, 1) +
+	               GetTypeIdSize(offset_type.InternalType()) *
+	                   GetEffectiveOffset(array, NumericCast<int64_t>(parent_offset), chunk_offset, nested_offset);
 
 	SelectionVector sel;
 	if (has_nulls) {
@@ -1644,14 +1771,197 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 	vector.Verify();
 }
 
+template <class T>
+static void GatherDictionaryIndices(const_data_ptr_t indices_p, const SelectionVector &rows, idx_t count,
+                                    idx_t dictionary_length, ValidityMask &mask, SelectionVector &positions) {
+	for (idx_t i = 0; i < count; i++) {
+		if (!mask.RowIsValid(i)) {
+			positions.set_index(i, 0);
+			continue;
+		}
+		const auto index = Load<T>(indices_p + rows.get_index(i) * sizeof(T));
+		bool negative = false;
+		if constexpr (std::is_signed<T>::value) {
+			negative = index < 0;
+		}
+		if (negative || static_cast<uint64_t>(index) >= dictionary_length) {
+			throw InvalidInputException("Arrow dictionary index %s is out of range for a dictionary of %llu values",
+			                            std::to_string(index), dictionary_length);
+		}
+		positions.set_index(i, static_cast<idx_t>(index));
+	}
+}
+
+static bool GatherDictionaryRows(Vector &vector, ArrowArray &array, idx_t chunk_offset,
+                                 ArrowArrayScanState &array_state, const SelectionVector &rows, idx_t count,
+                                 const ArrowType &arrow_type) {
+	auto &dictionary_type = arrow_type.GetDictionary();
+	auto &dictionary = *array.dictionary;
+	const auto dictionary_length = NumericCast<idx_t>(dictionary.length);
+	if (!array_state.CacheOutdated(array.dictionary) || dictionary_length == 0 || vector.GetType().IsNested() ||
+	    dictionary_type.GetPhysicalType() != ArrowArrayPhysicalType::DEFAULT ||
+	    (dictionary_type.HasExtension() && dictionary_type.extension_data->arrow_to_duckdb)) {
+		return false;
+	}
+	if (array_state.gathered_dictionary.get() != array.dictionary) {
+		array_state.gathered_dictionary = array.dictionary;
+		array_state.gathered_rows = 0;
+	}
+	array_state.gathered_rows += count;
+	if (array_state.gathered_rows >= dictionary_length) {
+		return false;
+	}
+	ValidityMask index_validity(count);
+	if (array.null_count != 0 && array.n_buffers != 0 && array.buffers[0]) {
+		const auto bit_offset = GetEffectiveOffset(array, 0, chunk_offset);
+		const auto bits = ArrowBufferData<uint8_t>(array, 0);
+		for (idx_t i = 0; i < count; i++) {
+			const auto bit = bit_offset + rows.get_index(i);
+			if (!(bits[bit / 8] & (1 << (bit % 8)))) {
+				index_validity.SetInvalid(i);
+			}
+		}
+	}
+	const auto offset_type = arrow_type.GetDuckType();
+	const auto indices = ArrowBufferData<data_t>(array, 1) +
+	                     GetTypeIdSize(offset_type.InternalType()) * GetEffectiveOffset(array, 0, chunk_offset);
+	SelectionVector positions(count);
+	switch (offset_type.id()) {
+	case LogicalTypeId::UTINYINT:
+		GatherDictionaryIndices<uint8_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::TINYINT:
+		GatherDictionaryIndices<int8_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::USMALLINT:
+		GatherDictionaryIndices<uint16_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::SMALLINT:
+		GatherDictionaryIndices<int16_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::UINTEGER:
+		GatherDictionaryIndices<uint32_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::INTEGER:
+		GatherDictionaryIndices<int32_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::UBIGINT:
+		GatherDictionaryIndices<uint64_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	case LogicalTypeId::BIGINT:
+		GatherDictionaryIndices<int64_t>(indices, rows, count, dictionary_length, index_validity, positions);
+		break;
+	default:
+		return false;
+	}
+	ArrowSelectedRows selected {positions};
+	SetValidityRows(vector, dictionary, 0, count, 0, -1, selected);
+	if (!ColumnArrowToDuckDBFlat(vector, dictionary, 0, count, dictionary_type, -1, 0, selected,
+	                             array_state.utf8_validation)) {
+		return false;
+	}
+	if (index_validity.CanHaveNull()) {
+		auto &mask = FlatVector::ValidityMutable(vector);
+		for (idx_t i = 0; i < count; i++) {
+			if (!index_validity.RowIsValid(i)) {
+				mask.SetInvalid(i);
+			}
+		}
+	}
+	if (vector.GetBufferRef()) {
+		vector.BufferMutable().AddAuxiliaryData(make_uniq<ArrowAuxiliaryData>(array_state.owned_data));
+	}
+	return true;
+}
+
+static void ArrowRowNumbers(const ArrowScanLocalState &scan_state, Vector &vector,
+                            optional_ptr<const SelectionVector> rows, idx_t count) {
+	auto first = NumericCast<int64_t>(scan_state.row_number + scan_state.chunk_offset);
+	auto numbers = FlatVector::Writer<int64_t>(vector, count);
+	for (idx_t row = 0; row < count; row++) {
+		numbers.WriteValue(first + static_cast<int64_t>(rows ? rows->get_index(row) : row));
+	}
+}
+
+static void ArrowColumnToDuckDB(ArrowScanLocalState &scan_state, const arrow_column_map_t &arrow_convert_data,
+                                idx_t col_idx, idx_t arrow_array_idx, Vector &vector, idx_t size,
+                                optional_ptr<const SelectionVector> rows, idx_t count) {
+	auto &parent_array = scan_state.chunk->arrow_array;
+	auto &array = *parent_array.children[arrow_array_idx];
+	if (!array.release) {
+		throw InvalidInputException("arrow_scan: released array passed");
+	}
+	if (array.length != parent_array.length) {
+		throw InvalidInputException("arrow_scan: array length mismatch");
+	}
+
+	D_ASSERT(arrow_convert_data.find(col_idx) != arrow_convert_data.end());
+	auto &arrow_type = *arrow_convert_data.at(col_idx);
+	auto &array_state = scan_state.GetState(col_idx);
+
+	// Make sure this Vector keeps the Arrow chunk alive in case we can zero-copy the data
+	if (!array_state.owned_data) {
+		array_state.owned_data = scan_state.chunk;
+	}
+	auto array_physical_type = arrow_type.GetPhysicalType();
+	if (rows && array_physical_type == ArrowArrayPhysicalType::DEFAULT && !vector.GetType().IsNested() &&
+	    !(arrow_type.HasExtension() && arrow_type.extension_data->arrow_to_duckdb)) {
+		ArrowSelectedRows selected {*rows};
+		SetValidityRows(vector, array, scan_state.chunk_offset, count, parent_array.offset, -1, selected);
+		if (!ColumnArrowToDuckDBFlat(vector, array, scan_state.chunk_offset, count, arrow_type, -1, 0, selected,
+		                             array_state.utf8_validation)) {
+			throw NotImplementedException("Unsupported type for arrow conversion: %s", vector.GetType().ToString());
+		}
+		if (vector.GetBufferRef()) {
+			vector.BufferMutable().AddAuxiliaryData(make_uniq<ArrowAuxiliaryData>(array_state.owned_data));
+		}
+		FlatVector::SetSize(vector, count);
+		return;
+	}
+
+	if (rows && array_physical_type == ArrowArrayPhysicalType::DICTIONARY_ENCODED &&
+	    GatherDictionaryRows(vector, array, scan_state.chunk_offset, array_state, *rows, count, arrow_type)) {
+		FlatVector::SetSize(vector, count);
+		return;
+	}
+	switch (array_physical_type) {
+	case ArrowArrayPhysicalType::DICTIONARY_ENCODED:
+		ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(vector, array, scan_state.chunk_offset, array_state,
+		                                                       size, arrow_type);
+		break;
+	case ArrowArrayPhysicalType::RUN_END_ENCODED:
+		ArrowToDuckDBConversion::ColumnArrowToDuckDBRunEndEncoded(vector, array, scan_state.chunk_offset, array_state,
+		                                                          size, arrow_type);
+		break;
+	case ArrowArrayPhysicalType::DEFAULT:
+		ArrowToDuckDBConversion::SetValidityMask(vector, array, scan_state.chunk_offset, size, parent_array.offset, -1);
+		ArrowToDuckDBConversion::ColumnArrowToDuckDB(vector, array, scan_state.chunk_offset, array_state, size,
+		                                             arrow_type);
+		break;
+	default:
+		throw NotImplementedException("ArrowArrayPhysicalType not recognized");
+	}
+	FlatVector::SetSize(vector, size);
+	if (rows) {
+		vector.Slice(*rows, count);
+	}
+}
+
 void ArrowTableFunction::ArrowToDuckDB(ArrowScanLocalState &scan_state, const arrow_column_map_t &arrow_convert_data,
                                        DataChunk &output, bool arrow_scan_is_projected, idx_t rowid_column_index) {
+	idx_t projected_idx = 0;
 	for (idx_t idx = 0; idx < output.ColumnCount(); idx++) {
 		auto col_idx = scan_state.column_ids.empty() ? idx : scan_state.column_ids[idx];
+		if (rowid_column_index == COLUMN_IDENTIFIER_ROW_ID && IsVirtualColumn(col_idx)) {
+			if (col_idx == COLUMN_IDENTIFIER_ROW_NUMBER) {
+				ArrowRowNumbers(scan_state, output.data[idx], nullptr, output.size());
+			}
+			continue;
+		}
 
 		// If projection was not pushed down into the arrow scanner, but projection pushdown is enabled on the
 		// table function, we need to use original column ids here.
-		auto arrow_array_idx = arrow_scan_is_projected ? idx : col_idx;
+		auto arrow_array_idx = arrow_scan_is_projected ? projected_idx++ : col_idx;
 
 		if (rowid_column_index != COLUMN_IDENTIFIER_ROW_ID) {
 			if (col_idx == COLUMN_IDENTIFIER_ROW_ID) {
@@ -1663,53 +1973,73 @@ void ArrowTableFunction::ArrowToDuckDB(ArrowScanLocalState &scan_state, const ar
 				col_idx += 1;
 				arrow_array_idx += 1;
 			}
-		} else {
-			// If there isn't any defined row_id_index, and we're asked for it, skip the column.
-			// This is the incumbent behavior.
-			if (col_idx == COLUMN_IDENTIFIER_ROW_ID) {
-				continue;
-			}
 		}
-
-		auto &parent_array = scan_state.chunk->arrow_array;
-		auto &array = *scan_state.chunk->arrow_array.children[arrow_array_idx];
-		if (!array.release) {
-			throw InvalidInputException("arrow_scan: released array passed");
-		}
-		if (array.length != scan_state.chunk->arrow_array.length) {
-			throw InvalidInputException("arrow_scan: array length mismatch");
-		}
-
-		D_ASSERT(arrow_convert_data.find(col_idx) != arrow_convert_data.end());
-		auto &arrow_type = *arrow_convert_data.at(col_idx);
-		auto &array_state = scan_state.GetState(col_idx);
-
-		// Make sure this Vector keeps the Arrow chunk alive in case we can zero-copy the data
-		if (!array_state.owned_data) {
-			array_state.owned_data = scan_state.chunk;
-		}
-		auto array_physical_type = arrow_type.GetPhysicalType();
-
-		switch (array_physical_type) {
-		case ArrowArrayPhysicalType::DICTIONARY_ENCODED:
-			ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(output.data[idx], array, scan_state.chunk_offset,
-			                                                       array_state, output.size(), arrow_type);
-			break;
-		case ArrowArrayPhysicalType::RUN_END_ENCODED:
-			ArrowToDuckDBConversion::ColumnArrowToDuckDBRunEndEncoded(output.data[idx], array, scan_state.chunk_offset,
-			                                                          array_state, output.size(), arrow_type);
-			break;
-		case ArrowArrayPhysicalType::DEFAULT:
-			ArrowToDuckDBConversion::SetValidityMask(output.data[idx], array, scan_state.chunk_offset, output.size(),
-			                                         parent_array.offset, -1);
-			ArrowToDuckDBConversion::ColumnArrowToDuckDB(output.data[idx], array, scan_state.chunk_offset, array_state,
-			                                             output.size(), arrow_type);
-			break;
-		default:
-			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
-		}
-		FlatVector::SetSize(output.data[idx], count_t(output.size()));
+		ArrowColumnToDuckDB(scan_state, arrow_convert_data, col_idx, arrow_array_idx, output.data[idx], output.size(),
+		                    nullptr, output.size());
 	}
+}
+
+static void ArrowScanColumnToDuckDB(ArrowScanLocalState &scan_state, const arrow_column_map_t &arrow_convert_data,
+                                    DataChunk &output, idx_t idx, idx_t size, optional_ptr<const SelectionVector> rows,
+                                    idx_t count) {
+	auto col_idx = scan_state.column_ids[idx];
+	if (IsVirtualColumn(col_idx)) {
+		if (col_idx == COLUMN_IDENTIFIER_ROW_NUMBER) {
+			ArrowRowNumbers(scan_state, output.data[idx], rows, count);
+		}
+		return;
+	}
+	auto entry = scan_state.column_expressions.find(idx);
+	if (entry == scan_state.column_expressions.end()) {
+		ArrowColumnToDuckDB(scan_state, arrow_convert_data, col_idx, scan_state.arrow_columns[idx], output.data[idx],
+		                    size, rows, count);
+		return;
+	}
+	auto &expression = *entry->second;
+	expression.input.Reset();
+	for (idx_t i = 0; i < expression.input.ColumnCount(); i++) {
+		ArrowColumnToDuckDB(scan_state, arrow_convert_data, scan_state.column_ids[idx + i],
+		                    scan_state.arrow_columns[idx + i], expression.input.data[i], size, rows, count);
+	}
+	expression.input.SetChildCardinality(count);
+	expression.executor->ExecuteExpression(expression.input, output.data[idx]);
+}
+
+idx_t ArrowTableFunction::ArrowToDuckDBFiltered(ArrowScanLocalState &scan_state,
+                                                const arrow_column_map_t &arrow_convert_data, DataChunk &output,
+                                                idx_t size, optional_ptr<const SelectionVector> rows, idx_t count) {
+	idx_t composed = 0;
+	const auto source = [&](const SelectionVector *kept, idx_t n) -> optional_ptr<const SelectionVector> {
+		if (!kept) {
+			return rows;
+		}
+		if (!rows) {
+			return kept;
+		}
+		if (composed == scan_state.filter_rows.size()) {
+			scan_state.filter_rows.emplace_back(STANDARD_VECTOR_SIZE);
+		}
+		auto &target = scan_state.filter_rows[composed++];
+		for (idx_t i = 0; i < n; i++) {
+			target.set_index(i, rows->get_index(kept->get_index(i)));
+		}
+		return &target;
+	};
+	auto &filters = scan_state.scan_filters;
+	const auto approved = filters.Scan(output, count, [&](idx_t column, const SelectionVector *kept, idx_t n) {
+		ArrowScanColumnToDuckDB(scan_state, arrow_convert_data, output, column, size, source(kept, n), n);
+	});
+	if (approved == 0) {
+		return 0;
+	}
+	const auto remaining = source(approved < count ? &filters.Rows() : nullptr, approved);
+	for (idx_t idx = 0; idx < output.ColumnCount(); idx++) {
+		if (!scan_state.filtered_columns[idx]) {
+			ArrowScanColumnToDuckDB(scan_state, arrow_convert_data, output, idx, size, remaining, approved);
+		}
+	}
+	output.SetChildCardinality(approved);
+	return approved;
 }
 
 } // namespace duckdb

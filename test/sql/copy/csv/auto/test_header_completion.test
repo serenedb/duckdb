@@ -32,11 +32,13 @@ DROP TABLE test;
 statement ok
 CREATE TABLE test AS SELECT * FROM read_csv_auto ('{DATA_DIR}/csv/auto/duplicate_header_collision.csv');
 
-query ITTT
-SELECT a, b, a_1, a_1_1 FROM test ORDER BY a;
+query T
+SELECT column_name FROM (DESCRIBE test);
 ----
-123	TEST2	text1	text1
-345	TEST2	text2	text2
+a
+b
+a_2
+a_1
 
 statement ok
 DROP TABLE test;

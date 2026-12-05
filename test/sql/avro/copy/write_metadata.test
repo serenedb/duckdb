@@ -1,0 +1,15 @@
+# name: test/sql/avro/copy/write_metadata.test
+# group: [copy]
+
+require avro
+
+statement ok
+COPY (
+	select 42 a
+) TO '{TEST_DIR}/test3.avro' (
+	METADATA {
+		'key': 'value',
+		'key2': 42
+	},
+	ROOT_NAME 'test'
+);

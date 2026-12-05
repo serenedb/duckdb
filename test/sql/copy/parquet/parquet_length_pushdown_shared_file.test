@@ -1,0 +1,55 @@
+# name: test/sql/copy/parquet/parquet_length_pushdown_shared_file.test
+# description: A scan that reads the lengths of a string column leaves the other scans of the file alone
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (
+	SELECT repeat(chr((97 + i % 26)::INTEGER), 3000 - i) AS s, i AS t FROM range(3000) r(i)
+) TO '{TEST_DIR}/length_pushdown.parquet' (FORMAT parquet, ROW_GROUP_SIZE 1000)
+
+statement ok
+SET late_materialization_lookup_max_rows = 0
+
+query II
+SELECT s, t FROM '{TEST_DIR}/length_pushdown.parquet' ORDER BY strlen(s) LIMIT 3
+----
+j	2999
+ii	2998
+hhh	2997
+
+query III
+SELECT strlen(s), s, t FROM '{TEST_DIR}/length_pushdown.parquet' ORDER BY strlen(s) LIMIT 3
+----
+1	j	2999
+2	ii	2998
+3	hhh	2997
+
+statement ok
+RESET late_materialization_lookup_max_rows
+
+query II
+SELECT s, t FROM '{TEST_DIR}/length_pushdown.parquet' ORDER BY strlen(s) LIMIT 3
+----
+j	2999
+ii	2998
+hhh	2997
+
+statement ok
+COPY (SELECT repeat('x', i + 1) AS s, i % 2 AS part FROM range(10) r(i))
+TO '{TEST_DIR}/length_pushdown_parts' (FORMAT parquet, PARTITION_BY (part))
+
+query II
+SELECT sum(strlen(s)), count(*)
+FROM read_parquet('{TEST_DIR}/length_pushdown_parts/*/*.parquet', hive_partitioning = true, maximum_files_for_stats = 2)
+WHERE part = 1
+----
+30	5
+
+query II
+SELECT sum(strlen(s)), count(*)
+FROM read_parquet('{TEST_DIR}/length_pushdown_parts/*/*.parquet', hive_partitioning = true, maximum_files_for_stats = 2)
+WHERE part = 0
+----
+25	5

@@ -17,8 +17,8 @@ ArrowTypeInfo::~ArrowTypeInfo() {
 // ArrowStructInfo
 //===--------------------------------------------------------------------===//
 
-ArrowStructInfo::ArrowStructInfo(vector<shared_ptr<ArrowType>> children)
-    : ArrowTypeInfo(ArrowTypeInfoType::STRUCT), children(std::move(children)) {
+ArrowStructInfo::ArrowStructInfo(vector<shared_ptr<ArrowType>> children, vector<idx_t> union_members)
+    : ArrowTypeInfo(ArrowTypeInfoType::STRUCT), children(std::move(children)), union_members(std::move(union_members)) {
 }
 
 idx_t ArrowStructInfo::ChildCount() const {
@@ -35,6 +35,14 @@ const ArrowType &ArrowStructInfo::GetChild(idx_t index) const {
 
 const vector<shared_ptr<ArrowType>> &ArrowStructInfo::GetChildren() const {
 	return children;
+}
+
+optional_idx ArrowStructInfo::GetUnionMember(int8_t type_id) const {
+	const auto id = static_cast<idx_t>(type_id);
+	if (type_id < 0 || id >= union_members.size() || union_members[id] == DConstants::INVALID_INDEX) {
+		return optional_idx();
+	}
+	return union_members[id];
 }
 
 //===--------------------------------------------------------------------===//

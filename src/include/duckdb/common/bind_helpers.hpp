@@ -25,8 +25,8 @@ class Binder;
 
 Value ConvertVectorToValue(vector<Value> set);
 idx_t ParseBytesArg(Context &context, const Identifier &name, const Value &arg);
-vector<bool> ParseColumnList(const vector<Value> &set, const vector<Identifier> &names, const Identifier &option_name);
-vector<bool> ParseColumnList(const Value &value, const vector<Identifier> &names, const Identifier &option_name);
+void ParseColumnsParameter(ClientContext &context, const Value &value, const string &function,
+                           vector<Identifier> &names, vector<LogicalType> &types);
 vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identifier> &names,
                                   const Identifier &option_name, bool case_sensitive = false);
 vector<idx_t> ParseColumnsOrdered(const Value &value, const vector<Identifier> &names, const Identifier &option_name,

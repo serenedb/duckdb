@@ -2,16 +2,12 @@
 
 namespace duckdb {
 
-static inline optional<bool> JSONExists(yyjson_val *val, yyjson_alc *, Vector &) {
-	return val != nullptr;
-}
-
 static void BinaryExistsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<bool, false>(args, state, result, JSONExists);
+	JSONExecutors::ExecutePath<JSONPathOutput::EXISTS>(args, state, result);
 }
 
 static void ManyExistsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<bool, false>(args, state, result, JSONExists);
+	JSONExecutors::ExecutePaths<JSONPathOutput::EXISTS>(args, state, result);
 }
 
 static void GetExistsFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

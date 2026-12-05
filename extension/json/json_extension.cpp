@@ -25,6 +25,8 @@ static const DefaultMacro JSON_MACROS[] = {
     {DEFAULT_SCHEMA, "json_copy_strftime_if_timestamp",
      "(x, format) AS x, (x TIMESTAMP, format) AS strftime(x, format), "
      "(x TIMESTAMP_NS, format) AS strftime(x, format), "
+     "(x TIMESTAMP_MS, format) AS strftime(x, format), "
+     "(x TIMESTAMP_S, format) AS strftime(x, format), "
      "(x TIMESTAMPTZ, format) AS strftime(x, format), "
      "(x TIMESTAMPTZ_NS, format) AS strftime(x, format);"},
     {nullptr, nullptr, nullptr}};
@@ -36,7 +38,13 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    "json_geometry_format",
 	    "How GEOMETRY values are written to JSON: 'wkt' for Well-Known Text, or 'geojson' for GeoJSON geometry "
 	    "objects. COPY ... TO ... (FORMAT GEOJSON) always writes GeoJSON regardless of this setting.",
-	    LogicalType::VARCHAR, Value("wkt"), JSONFunctions::ValidateGeometryFormat);
+	    LogicalType::VARCHAR, Value("wkt"), JSONFunctions::ValidateGeometryFormat, nullptr, SetScope::SESSION, false,
+	    true);
+	config.AddExtensionOption(
+	    "json_strict_paths",
+	    "Whether the JSON path functions (->, ->>, json_extract, json_value, ...) reject a malformed "
+	    "document even when the error is outside the part they read",
+	    LogicalType::BOOLEAN, Value::BOOLEAN(false), nullptr, nullptr, SetScope::SESSION, false, true);
 
 	// JSON type
 	auto json_type = LogicalType::JSON();

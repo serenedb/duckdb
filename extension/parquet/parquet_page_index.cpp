@@ -21,32 +21,39 @@ bool ParquetPageIndexUtils::HasOffsetIndex(const duckdb_parquet::ColumnChunk &co
 	       column_chunk.offset_index_offset > 0 && column_chunk.offset_index_length > 0;
 }
 
-static void ValidateIndexLocation(const ThriftFileTransport &transport, int64_t offset, int32_t length,
-                                  const char *index_name) {
+template <class T>
+static void ReadIndex(ThriftFileTransport &transport, ArenaAllocator &arena, int64_t offset, int32_t length,
+                      const char *index_name, T &result) {
 	if (offset < 0 || length <= 0 || NumericCast<idx_t>(offset) + NumericCast<idx_t>(length) > transport.GetSize()) {
 		throw InvalidInputException("Parquet file is corrupt: %s at offset %lld with length %d lies outside the file",
 		                            index_name, offset, length);
 	}
+	const auto size = NumericCast<uint32_t>(length);
+	transport.SetLocation(NumericCast<idx_t>(offset));
+	auto data = transport.Borrow(size);
+	if (!data) {
+		auto copy = arena.Allocate(size);
+		transport.read(copy, size);
+		data = copy;
+	}
+	ThriftCompactReader reader(data, size);
+	ThriftRead(reader, arena, result);
 }
 
-void ParquetPageIndexUtils::ReadColumnIndex(duckdb_apache::thrift::protocol::TProtocol &protocol,
+void ParquetPageIndexUtils::ReadColumnIndex(ThriftFileTransport &transport, ArenaAllocator &arena,
                                             const duckdb_parquet::ColumnChunk &column_chunk,
                                             duckdb_parquet::ColumnIndex &result) {
 	D_ASSERT(HasColumnIndex(column_chunk));
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*protocol.getTransport());
-	ValidateIndexLocation(transport, column_chunk.column_index_offset, column_chunk.column_index_length, "ColumnIndex");
-	transport.SetLocation(NumericCast<idx_t>(column_chunk.column_index_offset));
-	result.read(&protocol);
+	ReadIndex(transport, arena, column_chunk.column_index_offset, column_chunk.column_index_length, "ColumnIndex",
+	          result);
 }
 
-void ParquetPageIndexUtils::ReadOffsetIndex(duckdb_apache::thrift::protocol::TProtocol &protocol,
+void ParquetPageIndexUtils::ReadOffsetIndex(ThriftFileTransport &transport, ArenaAllocator &arena,
                                             const duckdb_parquet::ColumnChunk &column_chunk,
                                             duckdb_parquet::OffsetIndex &result) {
 	D_ASSERT(HasOffsetIndex(column_chunk));
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*protocol.getTransport());
-	ValidateIndexLocation(transport, column_chunk.offset_index_offset, column_chunk.offset_index_length, "OffsetIndex");
-	transport.SetLocation(NumericCast<idx_t>(column_chunk.offset_index_offset));
-	result.read(&protocol);
+	ReadIndex(transport, arena, column_chunk.offset_index_offset, column_chunk.offset_index_length, "OffsetIndex",
+	          result);
 }
 
 bool ParquetPageIndexUtils::OffsetIndexIsValid(const duckdb_parquet::OffsetIndex &offset_index,
@@ -124,7 +131,6 @@ void ParquetPageIndexUtils::FilterPages(const ParquetColumnSchema &schema,
 	D_ASSERT(ColumnIndexIsValid(column_index, page_count));
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "ParquetPageIndexUtils::FilterPages");
 	result.assign(page_count, true);
-	ArenaAllocator stats_arena(Allocator::DefaultAllocator());
 	for (idx_t page_idx = 0; page_idx < page_count; page_idx++) {
 		unique_ptr<BaseStatistics> stats;
 		const bool has_null_count = column_index.__isset.null_counts;
@@ -135,7 +141,7 @@ void ParquetPageIndexUtils::FilterPages(const ParquetColumnSchema &schema,
 			stats->Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
 		} else {
 			// the bounds of a page are stored like the bounds of a column chunk, but may be truncated
-			duckdb_parquet::Statistics page_stats(stats_arena);
+			duckdb_parquet::Statistics page_stats;
 			page_stats.__set_min_value(column_index.min_values[page_idx]);
 			page_stats.__set_max_value(column_index.max_values[page_idx]);
 			if (has_null_count) {

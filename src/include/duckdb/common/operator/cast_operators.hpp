@@ -61,12 +61,20 @@ struct TryCastErrorMessageCommaSeparated {
 	}
 };
 
+inline string CastStringExceptionText(std::string_view input, const string &target) {
+	string text = "Could not convert string '";
+	text.append(input);
+	text += "' to ";
+	text += target;
+	return text;
+}
+
 //! The message of a failed cast to the physical type target; instantiated per source type only
 template <class SRC>
 static string CastExceptionText(SRC input, PhysicalType target, bool target_is_number) {
 	auto value = ConvertToString::Operation<SRC>(input);
 	if (std::is_same<SRC, string_t>()) {
-		return "Could not convert string '" + value + "' to " + TypeIdToString(target);
+		return CastStringExceptionText(value, TypeIdToString(target));
 	}
 	if (TypeIsNumber<SRC>() && target_is_number) {
 		return "Type " + TypeIdToString(GetTypeId<SRC>()) + " with value " + value +
@@ -90,8 +98,7 @@ template <class SRC>
 template <class SRC>
 static string CastExceptionText(SRC input, const LogicalType &target_type) {
 	if constexpr (std::is_same<SRC, string_t>::value) {
-		return StringUtil::Format("Could not convert string '%s' to %s", ConvertToString::Operation<SRC>(input),
-		                          target_type.ToString());
+		return CastStringExceptionText(ConvertToString::Operation<SRC>(input), target_type.ToString());
 	}
 	return StringUtil::Format("Type %s with value %s can't be cast to the destination type %s",
 	                          TypeIdToString(GetTypeId<SRC>()), ConvertToString::Operation<SRC>(input),

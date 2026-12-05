@@ -3,6 +3,8 @@
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/enums/cache_validation_mode.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/memory_mapped_file.hpp"
+#include "duckdb/formats/row_input.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -16,6 +18,8 @@
 namespace duckdb {
 
 namespace {
+
+constexpr idx_t MAPPED_READ_MIN_BYTES = idx_t(1) << 20;
 
 FileBufferHandleGroup OnePin(FilePin pin) {
 	vector<FilePin> pins;
@@ -65,7 +69,8 @@ CachingFileHandle::CachingFileHandle(Context &context, CachingFileSystem &cachin
                                      const OpenFileInfo &path_p, FileOpenFlags flags_p)
     : context(context), file_system(caching_file_system_p.file_system), db(caching_file_system_p.db), path(path_p),
       flags(std::move(flags_p)),
-      validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)), position(0) {
+      validate(ExternalFileCacheUtil::GetCacheValidationMode(path_p, context, caching_file_system_p.db)),
+      caching_mode(path_p.GetCachingMode(CachingMode::ALWAYS_CACHE)), position(0) {
 }
 
 bool CachingFileHandle::Initialize() {
@@ -117,7 +122,8 @@ bool CachingFileHandle::StripForceFullDownloadIfPresent() {
 }
 
 bool CachingFileHandle::CacheAllowed() const {
-	return CachingFileSystem::ShouldCacheFile(db, path.path) && ExternalFileCache::Get(db).IsEnabled();
+	return caching_mode != CachingMode::NO_CACHING && CachingFileSystem::ShouldCacheFile(db, path.path) &&
+	       ExternalFileCache::Get(db).IsEnabled();
 }
 
 shared_ptr<FileHandle> CachingFileHandle::GetFileHandle() {
@@ -217,14 +223,10 @@ bool CachingFileHandle::OpenSource(InputFile &file) {
 		return true;
 	}
 	ExternalFileCache::Get(db).ForbidReuse(file);
-	{
-		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
-		if (cached_file.get() == &file) {
-			cached_file.reset();
-		}
+	annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
+	if (cached_file.get() == &file) {
+		cached_file.reset();
 	}
-	annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-	ahead_next = NumericLimits<idx_t>::Maximum();
 	return false;
 }
 
@@ -271,23 +273,34 @@ FileBufferHandleGroup CachingFileHandle::ReadUncached(idx_t nr_bytes, idx_t loca
 	return OnePin(std::move(buf));
 }
 
-FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
-	return Read(nr_bytes, location, {}, false);
+void CachingFileHandle::MapLocalFile() {
+	auto client = context.TryGetClientContext();
+	if (!client || CacheAllowed() || !OnDiskFile()) {
+		return;
+	}
+	auto mapping = MapForReading(*client, path.path, true, GetFileSize(), 0);
+	if (mapping) {
+		rows = make_shared_ptr<MappedRowSource>(shared_ptr<MemoryMappedFile>(std::move(mapping)));
+	}
+}
+
+FileBufferHandleGroup CachingFileHandle::PinMapped(idx_t nr_bytes, idx_t location) {
+	const auto &mapping = rows->Mapping();
+	const auto data = mapping->GetData(location, nr_bytes);
+	GetFileHandle()->ReadInPlace(context, nr_bytes, location);
+	vector<FilePin> pins;
+	pins.emplace_back(make_shared_ptr<MappedRange>(mapping, location, location + nr_bytes), data, nr_bytes);
+	return FileBufferHandleGroup(std::move(pins));
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location,
-                                              const vector<FileRange> &absorb_ranges) {
-	return Read(nr_bytes, location, absorb_ranges, false);
-}
-
-FileBufferHandleGroup CachingFileHandle::ReadInOrder(const idx_t nr_bytes, const idx_t location) {
-	return Read(nr_bytes, location, {}, true);
-}
-
-FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location,
-                                              const std::span<const FileRange> absorb, const bool in_order) {
+                                              const std::span<const FileRange> absorb_ranges) {
 	if (nr_bytes == 0) {
 		return FileBufferHandleGroup();
+	}
+	if (rows && nr_bytes >= MAPPED_READ_MIN_BYTES) {
+		rows->Want(location, location + nr_bytes);
+		return PinMapped(nr_bytes, location);
 	}
 	auto file = GetInputFile();
 	if (!file) {
@@ -308,19 +321,17 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 	if (!file->HasSource()) {
 		pins = cache.TryPinRange(*file, location, nr_bytes, context);
 		if (pins.empty() && !OpenSource(*file)) {
-			return Read(nr_bytes, location, absorb, in_order);
+			return Read(nr_bytes, location, absorb_ranges);
 		}
 	}
 	if (pins.empty()) {
-		pins = cache.PinRangeOfWhole(*file, location, nr_bytes, {context, absorb});
+		pins = cache.PinRangeOfWhole(*file, location, nr_bytes, {context, absorb_ranges});
 	}
 	if (file->ReuseForbidden()) {
 		cache.ForbidReuse(*file);
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 		cached_file.reset();
 		cache_valid_until = timestamp_t::ninfinity();
-	} else if (in_order && !file->IsMapped() && !file->IsUnbacked()) {
-		ReadAhead(*file, nr_bytes, location);
 	}
 	return FileBufferHandleGroup(std::move(pins));
 }
@@ -328,6 +339,12 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 optional<FileBufferHandleGroup> CachingFileHandle::TryReadResident(const idx_t nr_bytes, const idx_t location) {
 	if (nr_bytes == 0) {
 		return FileBufferHandleGroup();
+	}
+	if (rows && nr_bytes >= MAPPED_READ_MIN_BYTES) {
+		if (!rows->Mapping()->IsCached(location, nr_bytes)) {
+			return nullopt;
+		}
+		return PinMapped(nr_bytes, location);
 	}
 	auto file = GetInputFile();
 	if (!file || location >= file->GetSize() || nr_bytes > file->GetSize() - location) {
@@ -341,29 +358,21 @@ optional<FileBufferHandleGroup> CachingFileHandle::TryReadResident(const idx_t n
 	return FileBufferHandleGroup(std::move(pins));
 }
 
-void CachingFileHandle::ReadAhead(InputFile &file, const idx_t nr_bytes, const idx_t location) {
-	const auto end = MinValue(location + nr_bytes, file.GetSize());
-	FileRange range;
-	{
-		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-		if (location == ahead_next) {
-			range = ahead.Extend(end, ExternalFileCache::MAX_READ_AHEAD, 2 * file.BlockSize());
-		} else {
-			ahead.Arm(end, file.GetSize(), 0);
-		}
-		ahead_next = end;
+optional_idx CachingFileHandle::ReadAhead(const idx_t nr_bytes, const idx_t location, const idx_t needed) {
+	auto file = GetInputFile();
+	if (!file || file->IsUnbacked()) {
+		return optional_idx();
 	}
-	if (range.size == 0 || file.GetCache().IsHeld(file, range.offset, range.size) ||
+	const auto end = MinValue(location + nr_bytes, file->GetSize());
+	if (location >= end || file->GetCache().IsHeld(*file, location, end - location) ||
 	    Settings::Get<ExternalFileCacheRequestSizingSetting>(db) == ExternalFileCacheRequestSizing::EXACT) {
-		return;
+		return location + nr_bytes;
 	}
-	if (!file.HasSource() && !OpenSource(file)) {
-		return;
+	if (!file->HasSource() && !OpenSource(*file)) {
+		return ReadAhead(nr_bytes, location, needed);
 	}
-	if (const auto asked = file.ReadAhead(range.offset, range.size, 0, context); asked < range.offset + range.size) {
-		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-		ahead.Rewind(asked);
-	}
+	const auto asked = file->ReadAhead(location, end - location, MinValue(needed, end - location), context);
+	return asked < end ? MaxValue(asked, location) : location + nr_bytes;
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
@@ -392,7 +401,7 @@ FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
 	}
 
 	nr_bytes = MinValue(nr_bytes, file_size - position);
-	auto group = ReadInOrder(nr_bytes, position);
+	auto group = Read(nr_bytes, position);
 	position += nr_bytes;
 	return group;
 }

@@ -1,0 +1,27 @@
+# name: test/sql/copy/csv/copy_csv_header_default.test
+# description: copy_csv_header_default decides the header of every COPY that writes CSV, however the format was chosen
+# group: [csv]
+
+statement ok
+SET copy_csv_header_default = false;
+
+foreach target header_default.csv header_default.tsv header_default.unknown header_default
+
+statement ok
+COPY (SELECT 42 AS a) TO '{TEST_DIR}/{target}';
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/{target}', header = false, columns = {'a': 'VARCHAR'});
+----
+42
+
+endloop
+
+statement ok
+COPY (SELECT 42 AS a) TO '{TEST_DIR}/header_default.unknown' (HEADER);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/header_default.unknown', header = false, columns = {'a': 'VARCHAR'});
+----
+a
+42

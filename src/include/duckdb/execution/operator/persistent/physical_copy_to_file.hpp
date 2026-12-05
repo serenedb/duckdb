@@ -61,6 +61,7 @@ public:
 	                              const vector<LogicalType> &query_types);
 
 	bool Rotate() const;
+	bool DirectSink() const;
 
 	void PrepareAndFlushBatch(ClientContext &context, GlobalSinkState &gstate_p, FileStateHandle &file_state,
 	                          const std::function<void(FileStateHandle &)> &create_file_state_fun,

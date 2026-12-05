@@ -24,7 +24,7 @@ Found empty object, instead of union
 statement error
 SELECT * FROM read_ndjson('{DATA_DIR}/json/malformed/union/non_object.ndjson', columns={data: 'UNION(name VARCHAR, age INT, veteran BOOL)'})
 ----
-Expected an object representing a union, got uint
+Expected an object representing a union, got sint
 
 statement error
 SELECT * FROM read_ndjson('{DATA_DIR}/json/malformed/union/too_many_keys.ndjson', columns={data: 'UNION(name VARCHAR, age INT, veteran BOOL)'})

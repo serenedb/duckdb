@@ -46,6 +46,7 @@ class Catalog;
 class CatalogEntryRetriever;
 class CatalogSearchPath;
 class ColumnDataCollection;
+class CopyOutputGate;
 class DatabaseInstance;
 class Context;
 class LogicalOperator;
@@ -173,6 +174,10 @@ public:
 	}
 	virtual bool SharesTransactions() const {
 		return true;
+	}
+
+	virtual optional_ptr<CopyOutputGate> GetCopyOutputGate(const string &file_path) {
+		return nullptr;
 	}
 
 	struct AccessScope {

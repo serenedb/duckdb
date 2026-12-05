@@ -1,6 +1,7 @@
 #include "parquet_multi_file_info.hpp"
 #include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/main/client_context.hpp"
 
 #include <stdint.h>
@@ -110,19 +111,6 @@ void ParquetMultiFileInfo::BindReader(ClientContext &context, vector<LogicalType
 	    context, return_types, names, *bind_data.file_list, bind_data, *parquet_bind.options, bind_data.file_options);
 }
 
-static bool GetBooleanArgument(Context &context, const Identifier &key, const vector<Value> &option_values) {
-	if (option_values.empty()) {
-		return true;
-	}
-	string error_message;
-	auto boolean_value = option_values[0].TryCastAs(context, LogicalType::BOOLEAN, &error_message);
-	if (!boolean_value) {
-		throw InvalidInputException("Unable to cast \"%s\" to BOOLEAN for Parquet option %s",
-		                            option_values[0].ToString(), key);
-	}
-	return BooleanValue::Get(*boolean_value);
-}
-
 static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
 	return true;
 }
@@ -224,7 +212,7 @@ GetCachedPartitionStats(ClientContext &context, const vector<ParquetMetadataCach
 
 	// all caches are valid! we can return the partition stats
 	for (auto &cache : cached_metadata) {
-		ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
+		ParquetReader::GetPartitionStats(*cache.metadata->metadata, result);
 	}
 	return result;
 }
@@ -235,26 +223,7 @@ static vector<PartitionStatistics> ParquetMultiFileGetPartitionStats(ClientConte
                                                                      GetPartitionStatsInput &input) {
 	auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
 	if (bind_data.file_list->GetExpandResult() == FileExpandResult::SINGLE_FILE) {
-		if (TableFunctionQueryFilter::HasFilterQuery(bind_data.file_list->GetFirstFile())) {
-			// the filter query decides which rows are scanned - the metadata does not tell how many the scan produces
-			return vector<PartitionStatistics>();
-		}
-		auto result = TableFunctionMultiFileWrapper::GetPartitionStats(context, input);
-		// Column accessors address physical ordinals and types, not the mapped output or generated roles.
-		bool identity = false;
-		if (bind_data.initial_reader) {
-			identity = bind_data.HasIdentityMapping(bind_data.initial_reader->GetColumns());
-		} else if (!bind_data.union_readers.empty()) {
-			auto &file = *bind_data.union_readers[0];
-			identity = bind_data.HasIdentityMapping(
-			    MultiFileColumnDefinition::ColumnsFromNamesAndTypes(StringsToIdentifiers(file.names), file.types));
-		}
-		if (!identity) {
-			for (auto &partition : result) {
-				partition.partition_row_group.reset();
-			}
-		}
-		return result;
+		return TableFunctionMultiFileWrapper::GetPartitionStats(context, input);
 	}
 	// without the bind of a file we do not know the key the files are encrypted with - encrypted files are then not
 	// answered from their metadata
@@ -285,9 +254,9 @@ namespace {
 
 // Synchronously drain an AsyncResult: while BLOCKED, run the I/O tasks at the
 // call site and continue. The lookup TF has no pipeline to suspend onto.
-void DrainAsync(AsyncResult result) {
+void DrainAsync(ClientContext &context, AsyncResult result) {
 	while (result.GetResultType() == AsyncResultType::BLOCKED) {
-		result.ExecuteTasksSynchronously();
+		result.ExecuteTasksSynchronously(context);
 	}
 }
 
@@ -360,7 +329,7 @@ void LookupRowGroup(ClientContext &context, ParquetReader &reader, ParquetReadGl
 		    cursor.can_prefetch &&
 		    (LookupUsesPageIndex(reader, scan_state) ||
 		     LookupReadsMostOfGroup(pks.subspan(begin, end - begin), group_start, group_start + group_rows));
-		DrainAsync(reader.ScheduleIO(context, reader_gstate, cursor.reader_lstate));
+		DrainAsync(context, reader.ScheduleIO(context, reader_gstate, cursor.reader_lstate));
 		ranges.clear();
 		cursor.cur_group = group;
 	}
@@ -381,10 +350,10 @@ void LookupRowGroup(ClientContext &context, ParquetReader &reader, ParquetReadGl
 		}
 		scan_state.lookup_rows = std::span<const sel_t>(cursor.selection.data(), selected);
 		cursor.scan_chunk.Reset();
-		auto result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk);
+		auto result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk, nullptr);
 		while (result.GetResultType() == AsyncResultType::BLOCKED) {
-			result.ExecuteTasksSynchronously();
-			result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk);
+			result.ExecuteTasksSynchronously(context);
+			result = reader.Scan(context, reader_gstate, cursor.reader_lstate, cursor.scan_chunk, nullptr);
 		}
 		scan_state.lookup_rows = {};
 		const auto first = w;
@@ -412,7 +381,7 @@ void LookupRowGroup(ClientContext &context, ParquetReader &reader, ParquetReadGl
 			}
 		}
 	}
-	output.SetCardinality(w);
+	output.SetChildCardinality(w);
 }
 
 } // namespace
@@ -463,7 +432,7 @@ void ParquetLookupRows(ClientContext &context, ParquetReader &reader, ParquetRea
 	for (idx_t t = 0; t < workers; t++) {
 		w = cursor.workers[t]->AppendFound(output, cursor.output_to_scan_col.data(), survivors.data(), w);
 	}
-	output.SetCardinality(w);
+	output.SetChildCardinality(w);
 }
 
 void ParquetScanFunction::AddNamedParameters(TableFunction &table_function) {
@@ -511,6 +480,7 @@ TableFunction ParquetScanFunction::GetMultiFileFunction(Identifier name) {
 	result.pushdown_expression = ParquetScanPushdownExpression;
 	result.get_partition_stats = ParquetMultiFileGetPartitionStats;
 	result.projection_expression_pushdown = ParquetScanFunction::ProjectionExpressionPushdown;
+	result.sampling_pushdown = true;
 	return result;
 }
 
@@ -520,58 +490,18 @@ unique_ptr<BaseFileReaderOptions> ParquetMultiFileInfo::InitializeOptions(Client
 }
 
 bool ParquetMultiFileInfo::ParseCopyOption(ClientContext &context, const Identifier &key, const vector<Value> &values,
-                                           BaseFileReaderOptions &file_options, vector<Identifier> &expected_names,
-                                           vector<LogicalType> &expected_types) {
-	auto &parquet_options = file_options.Cast<ParquetFileReaderOptions>();
-	auto &options = parquet_options.options;
-	if (key == "compression" || key == "codec" || key == "row_group_size") {
-		// CODEC/COMPRESSION and ROW_GROUP_SIZE options have no effect on parquet read.
-		// These options are determined from the file.
-		return true;
+                                           BaseFileReaderOptions &file_options, vector<Identifier> &,
+                                           vector<LogicalType> &) {
+	const auto declared =
+	    TableFunctionMultiFileWrapper::GetDeclaredOption(ParquetScanFunction::GetSingleFileFunction(), key);
+	if (!declared) {
+		return false;
 	}
-	if (key == "binary_as_string") {
-		options.binary_as_string = GetBooleanArgument(context.GetContext(), key, values);
-		return true;
-	}
-	if (key == "debug_use_openssl") {
-		return true; // deprecated
-	}
-	if (key == "encryption_config") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet encryption_config cannot be empty!");
-		}
-		options.encryption_config = ParquetEncryptionConfig::Create(context, values[0]);
-		return true;
-	}
-	if (key == "can_have_nan") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet can_have_nan cannot be empty!");
-		}
-		options.can_have_nan = GetBooleanArgument(context.GetContext(), key, values);
-		return true;
-	}
-	if (key == "prefetch_strategy") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet prefetch_strategy cannot be empty!");
-		}
-		options.prefetch_strategy = ParquetPrefetchStrategyOptionFromString(StringValue::Get(values[0]));
-		return true;
-	}
-	if (key == "utf8_validation") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet utf8_validation cannot be empty!");
-		}
-		options.utf8_validation_option = StringColumnReader::GetUtf8ValidationOption(StringValue::Get(values[0]));
-		return true;
-	}
-	if (key == "int96_as") {
-		if (values.size() != 1) {
-			throw BinderException("Parquet int96_as cannot be empty!");
-		}
-		options.int96_as = ParquetInt96AsOptionFromString(StringValue::Get(values[0]));
-		return true;
-	}
-	return false;
+	MultiFileOptions multi_file_options;
+	return ParseOption(
+	    context, declared->first,
+	    TableFunctionMultiFileWrapper::CopyOptionValue(context.GetContext(), key, declared->second, values),
+	    multi_file_options, file_options);
 }
 
 bool ParquetMultiFileInfo::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
@@ -610,7 +540,7 @@ bool ParquetMultiFileInfo::ParseOption(ClientContext &context, const Identifier 
 		return true;
 	}
 	if (key == "utf8_validation") {
-		options.utf8_validation_option = StringColumnReader::GetUtf8ValidationOption(StringValue::Get(val));
+		options.utf8_validation_option = ParseUtf8Validation(StringValue::Get(val));
 		return true;
 	}
 	if (key == "int96_as") {
@@ -687,7 +617,7 @@ unique_ptr<NodeStatistics> ParquetMultiFileInfo::GetCardinality(ClientContext &c
 		idx_t cardinality = 0;
 		for (auto &cache : caches) {
 			// note: since this is just an estimate we don't need to look at whether or not the cache is valid
-			cardinality += cache.metadata->metadata->file_metadata.num_rows;
+			cardinality += cache.metadata->metadata->num_rows;
 		}
 		return make_uniq<NodeStatistics>(cardinality);
 	}
@@ -729,11 +659,14 @@ double ParquetReader::GetProgressInFile(ClientContext &context) {
 	return 100.0 * (static_cast<double>(read_rows) / static_cast<double>(num_rows));
 }
 
+void ParquetMultiFileInfo::AddVirtualColumns(virtual_column_map_t &result) {
+	MultiFileReader::AddFileRowNumberColumn(result);
+	result.emplace(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
+	               TableColumn("file_row_group_number", LogicalType::UBIGINT));
+}
+
 void ParquetMultiFileInfo::GetVirtualColumns(ClientContext &, MultiFileBindData &, virtual_column_map_t &result) {
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
-	result.insert(make_pair(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
-	                        TableColumn("file_row_group_number", LogicalType::UBIGINT)));
+	AddVirtualColumns(result);
 }
 
 shared_ptr<BaseFileReader> ParquetMultiFileInfo::CreateReader(ClientContext &context, GlobalTableFunctionState &,
@@ -791,12 +724,13 @@ bool ParquetReader::TryInitializeScan(ClientContext &context, GlobalTableFunctio
                                       LocalTableFunctionState &lstate_p) {
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	auto &lstate = lstate_p.Cast<ParquetReadLocalState>();
-	if (gstate.row_group_index >= NumRowGroups()) {
+	const auto &order = gstate.row_group_order;
+	if (gstate.row_group_index >= (order ? order->size() : NumRowGroups())) {
 		// scanned all row groups in this file
 		return false;
 	}
 	// The current reader has rowgroups left to be scanned
-	lstate.group_index = gstate.row_group_index;
+	lstate.group_index = order ? (*order)[gstate.row_group_index] : gstate.row_group_index;
 	gstate.row_group_index++;
 	return true;
 }
@@ -812,15 +746,9 @@ void ParquetReader::PrepareScan(ClientContext &context, GlobalTableFunctionState
 AsyncResult ParquetReader::ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate_p,
                                       LocalTableFunctionState &lstate_p) {
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
-	auto &lstate = lstate_p.Cast<ParquetReadLocalState>();
-	auto &scan_state = lstate.scan_state;
-	auto read_before = scan_state.row_groups_read;
-	auto skipped_before = scan_state.row_groups_skipped;
-	auto strategy = RegisterRowGroupReads(context, scan_state);
-	auto read = scan_state.row_groups_read - read_before;
-	auto skipped = scan_state.row_groups_skipped - skipped_before;
-	gstate.row_groups_scanned_unreported += read;
-	gstate.total_row_groups_to_scan += read + skipped;
+	auto &scan_state = lstate_p.Cast<ParquetReadLocalState>().scan_state;
+	const auto strategy = RegisterRowGroupReads(context, scan_state);
+	gstate.total_row_groups_to_scan++;
 	return ScheduleRowGroupReads(scan_state, strategy);
 }
 
@@ -834,7 +762,8 @@ optional_idx ParquetReader::GetScanAffinity(LocalTableFunctionState &lstate) {
 }
 
 AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate_p,
-                                LocalTableFunctionState &local_state_p, DataChunk &chunk) {
+                                LocalTableFunctionState &local_state_p, DataChunk &chunk,
+                                optional_ptr<const InterruptState>) {
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
 	{
 		AsyncResult test_result;
@@ -844,11 +773,14 @@ AsyncResult ParquetReader::Scan(ClientContext &context, GlobalTableFunctionState
 	}
 #endif
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
-	auto &local_state = local_state_p.Cast<ParquetReadLocalState>();
-	// a row group's bytes are counted when its scan starts, in Process
-	auto bytes_before = local_state.scan_state.bytes_scanned;
-	auto result = Process(context, local_state.scan_state, chunk);
-	gstate.bytes_scanned_unreported += local_state.scan_state.bytes_scanned - bytes_before;
+	auto &scan_state = local_state_p.Cast<ParquetReadLocalState>().scan_state;
+	const auto row_groups_before = scan_state.row_groups_read;
+	const auto bytes_before = scan_state.bytes_scanned;
+	auto result = Process(context, scan_state, chunk);
+	if (scan_state.row_groups_read != row_groups_before) {
+		gstate.row_groups_scanned_unreported += scan_state.row_groups_read - row_groups_before;
+		gstate.bytes_scanned_unreported += scan_state.bytes_scanned - bytes_before;
+	}
 	return result;
 }
 

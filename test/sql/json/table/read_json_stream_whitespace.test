@@ -1,0 +1,34 @@
+# name: test/sql/json/table/read_json_stream_whitespace.test
+# description: white space before a line of a compressed file doesn't count into the size of the line
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT (repeat(' ', 33554424) || '{"pad":"x"}' || chr(10) || repeat(chr(9), 20000000) || '{"pad":"y"}' || chr(10) || repeat(' ', 20000000))::BLOB) TO '{TEMP_DIR}/stream_whitespace.jsonl.gz' (FORMAT BLOB, COMPRESSION 'gzip');
+
+query II
+SELECT count(*), string_agg(pad, '' ORDER BY pad) FROM read_json('{TEMP_DIR}/stream_whitespace.jsonl.gz', format='newline_delimited', columns={pad: 'VARCHAR'})
+----
+2	xy
+
+statement error
+SELECT count(*) FROM read_json('{TEMP_DIR}/stream_whitespace.jsonl.gz', format='newline_delimited', columns={pad: 'INTEGER'})
+----
+in line 1: Could not convert string
+
+statement ok
+COPY (SELECT (from_hex('EFBBBF') || encode(repeat(' ', 20000000) || '{"pad":"x"}'))) TO '{TEMP_DIR}/stream_bom_whitespace.jsonl.gz' (FORMAT BLOB, COMPRESSION 'gzip');
+
+query I
+SELECT pad FROM read_json('{TEMP_DIR}/stream_bom_whitespace.jsonl.gz', format='newline_delimited', columns={pad: 'VARCHAR'})
+----
+x
+
+statement ok
+COPY (SELECT ('{"pad":"' || repeat('x', 20000000) || '"}')::BLOB) TO '{TEMP_DIR}/stream_long_line.jsonl.gz' (FORMAT BLOB, COMPRESSION 'gzip');
+
+statement error
+SELECT count(*) FROM read_json('{TEMP_DIR}/stream_long_line.jsonl.gz', format='newline_delimited', columns={pad: 'VARCHAR'})
+----
+"maximum_object_size" of 16777216 bytes exceeded

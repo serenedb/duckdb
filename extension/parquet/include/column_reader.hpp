@@ -28,6 +28,7 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_crypto.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -47,16 +48,6 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
-
 namespace duckdb {
 class ParquetReader;
 struct TableFilterState;
@@ -64,8 +55,6 @@ class Allocator;
 class RleBpDecoder;
 class ThriftFileTransport;
 class Vector;
-
-using duckdb_apache::thrift::protocol::TProtocol;
 
 using duckdb_parquet::ColumnChunk;
 using duckdb_parquet::CompressionCodec;
@@ -111,8 +100,8 @@ public:
 
 public:
 	static unique_ptr<ColumnReader> CreateReader(const ParquetReader &reader, const ParquetColumnSchema &schema);
-	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows,
-	                            const duckdb_parquet::ColumnChunkList &columns, TProtocol &protocol_p);
+	virtual void InitializeRead(idx_t row_group_index, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
+	                            ThriftFileTransport &transport_p);
 	virtual idx_t Read(ColumnReaderInput &input, Vector &result);
 	virtual void Select(ColumnReaderInput &input, Vector &result, const SelectionVector &sel,
 	                    idx_t approved_tuple_count);
@@ -167,7 +156,7 @@ public:
 	//! match the filters. Called after InitializeRead, only for row groups where the page index prunes pages.
 	virtual void InitializePageIndex(const ParquetRowGroupPageIndex &page_index);
 
-	virtual unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const duckdb_parquet::ColumnChunkList &columns);
+	virtual unique_ptr<BaseStatistics> Stats(idx_t row_group_idx_p, const ArenaSpan<ColumnChunk> &columns);
 	void ValidateColumnMetadata(idx_t row_group_num_rows, const ColumnChunk &column);
 
 	template <class VALUE_TYPE, class CONVERSION, bool HAS_DEFINES>
@@ -211,13 +200,13 @@ public:
 
 	template <class VALUE_TYPE, class CONVERSION>
 	void PlainSelectTemplated(ByteBuffer &plain_data, const uint8_t *defines, uint64_t num_values, Vector &result,
-	                          const SelectionVector &sel, idx_t approved_tuple_count) {
+	                          const SelectionVector &sel, idx_t approved_tuple_count, idx_t result_offset) {
 		if (HasDefines() && defines) {
 			PlainSelectTemplatedInternal<VALUE_TYPE, CONVERSION, true, true>(plain_data, defines, num_values, result,
-			                                                                 sel, approved_tuple_count);
+			                                                                 sel, approved_tuple_count, result_offset);
 		} else {
 			PlainSelectTemplatedInternal<VALUE_TYPE, CONVERSION, false, true>(plain_data, defines, num_values, result,
-			                                                                  sel, approved_tuple_count);
+			                                                                  sel, approved_tuple_count, result_offset);
 		}
 	}
 
@@ -239,10 +228,17 @@ protected:
 	virtual bool SupportsDirectSelect() const {
 		return false;
 	}
+	virtual bool PlainFilters(const TableFilter &filter) {
+		return false;
+	}
+	virtual void PlainFilter(shared_ptr<ResizeableBuffer> &plain_data, uint8_t *defines, idx_t num_values,
+	                         Vector &result, SelectionVector &sel, idx_t &approved_tuple_count) {
+		throw InternalException("PlainFilter called on a column reader that does not filter plain pages");
+	}
 	void DirectFilter(ColumnReaderInput &input, Vector &result, const TableFilter &filter,
 	                  TableFilterState &filter_state, SelectionVector &sel, idx_t &approved_tuple_count);
 	void DirectSelect(ColumnReaderInput &input, Vector &result, const SelectionVector &sel, idx_t approved_tuple_count);
-	void ReadEncrypted(duckdb_apache::thrift::TBase &object);
+	void ReadEncrypted(PageHeader &page_hdr);
 	void ReadDataEncrypted(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type module);
 	void Read(PageHeader &page_hdr);
 	void ReadData(const data_ptr_t buffer, const uint32_t buffer_size, PageType::type page_type);
@@ -321,8 +317,8 @@ private:
 	template <class VALUE_TYPE, class CONVERSION, bool HAS_DEFINES, bool CHECKED>
 	void PlainSelectTemplatedInternal(ByteBuffer &plain_data, const uint8_t *__restrict defines,
 	                                  const uint64_t num_values, Vector &result, const SelectionVector &sel,
-	                                  idx_t approved_tuple_count) {
-		auto result_ptr = FlatVector::GetDataMutable<VALUE_TYPE>(result);
+	                                  idx_t approved_tuple_count, idx_t result_offset) {
+		auto result_ptr = FlatVector::GetDataMutable<VALUE_TYPE>(result) + result_offset;
 		auto &result_mask = FlatVector::ValidityMutable(result);
 		idx_t current_entry = 0;
 		for (idx_t i = 0; i < approved_tuple_count; i++) {
@@ -334,7 +330,7 @@ private:
 			ZeroSkippedRows<VALUE_TYPE>(result_ptr, current_entry, next_entry - current_entry);
 			// read this row
 			if (HAS_DEFINES && defines[next_entry] != MaxDefine()) {
-				result_mask.SetInvalid(next_entry);
+				result_mask.SetInvalid(result_offset + next_entry);
 			} else {
 				result_ptr[next_entry] = CONVERSION::template PlainRead<CHECKED>(plain_data, *this);
 			}
@@ -357,7 +353,7 @@ protected:
 	virtual void Plain(shared_ptr<ResizeableBuffer> &plain_data, uint8_t *defines, idx_t num_values,
 	                   idx_t result_offset, Vector &result);
 	virtual void PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t *defines, idx_t num_values,
-	                         Vector &result, const SelectionVector &sel, idx_t count);
+	                         Vector &result, const SelectionVector &sel, idx_t count, idx_t result_offset);
 
 	// applies any skips that were registered using Skip()
 	virtual void ApplyPendingSkips(data_ptr_t define_out, data_ptr_t repeat_out);
@@ -378,6 +374,8 @@ protected:
 	bool page_is_filtered_out = false;
 
 	virtual void ResetPage();
+	virtual void PlainPage(const ByteBuffer &values) {
+	}
 
 private:
 	void AllocateBlock(idx_t payload_size);
@@ -419,11 +417,12 @@ private:
 	uint32_t GetOnDiskPageSize(const PageHeader &page_hdr) const;
 	void DecompressInternal(CompressionCodec::type codec, const_data_ptr_t src, idx_t src_size, data_ptr_t dst,
 	                        idx_t dst_size);
+	BlockDecompressor decompressor;
 	const ColumnChunk *chunk = nullptr;
 	//! The composite reader this reader is a child of (struct/list/variant/expression). Null for top-level readers.
 	optional_ptr<ColumnReader> parent;
 
-	TProtocol *protocol;
+	ThriftFileTransport *transport;
 	idx_t page_rows_available;
 	idx_t group_rows_available;
 	idx_t chunk_read_offset;
@@ -457,8 +456,11 @@ private:
 	DeltaByteArrayDecoder delta_byte_array_decoder;
 	ByteStreamSplitDecoder byte_stream_split_decoder;
 	CryptoMetaData aad_crypto_metadata;
-	//! Backs the Thrift page header of the page that is currently being read
+	//! Back the page header that is being read: its strings point into the prefetched bytes, or into one of the
+	//! buffers where they could not be read in place
 	ArenaAllocator page_header_arena;
+	ResizeableBuffer header_copy;
+	AllocatedData header_plain;
 
 	//! Resizeable buffers used for the various encodings above
 	ResizeableBuffer encoding_buffers[2];
