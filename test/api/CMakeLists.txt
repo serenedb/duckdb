@@ -19,10 +19,12 @@ set(TEST_API_OBJECTS
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
+    test_aggregate_interrupt.cpp
     test_config.cpp
     test_connection_secrets.cpp
     test_copy_output_lifecycle.cpp
     test_custom_allocator.cpp
+    test_tuple_data_collection.cpp
     test_extension_repositories.cpp
     test_external_extension_provider.cpp
     test_extension_setting_autoload.cpp

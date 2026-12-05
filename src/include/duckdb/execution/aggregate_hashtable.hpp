@@ -117,6 +117,8 @@ public:
 	                              Vector &new_group_addresses, SelectionVector &new_groups_out);
 	optional_idx TryAddCompressedGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	optional_idx TryAddDictionaryGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
+	optional_idx TryAddDictionaryCombinationGroups(DataChunk &groups, DataChunk &payload,
+	                                               const unsafe_vector<idx_t> &filter);
 	optional_idx TryAddConstantGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 
 	//! Fetch the aggregates for specific groups from the HT and place them in the result
@@ -145,7 +147,7 @@ public:
 	                  idx_t group_count, DataChunk &result) const;
 
 	const PartitionedTupleData &GetPartitionedData() const;
-	unique_ptr<PartitionedTupleData> AcquirePartitionedData();
+	unique_ptr<PartitionedTupleData> AcquirePartitionedData(unique_ptr<PartitionedTupleData> replacement = nullptr);
 	void Abandon();
 	void Repartition();
 	shared_ptr<ArenaAllocator> GetAggregateAllocator();
@@ -179,6 +181,9 @@ public:
 	                     optional_ptr<atomic<idx_t>> combined_chunks);
 	idx_t CombineSliced(unique_ptr<TupleDataCollection> &data, ValidityMask &alive, idx_t radix_bits, idx_t slice_bits,
 	                    optional_ptr<atomic<idx_t>> combined_chunks);
+	static void DestroyStates(RowOperationsState &row_state, TupleDataCollection &data, idx_t chunk_from,
+	                          idx_t row_offset, optional_ptr<const ValidityMask> alive);
+	static void DestroyStates(PartitionedTupleData &data);
 	//! Reset the HT for a new execution while reusing internal allocations where possible
 	void ResetForNewIteration(idx_t radix_bits);
 
@@ -192,6 +197,8 @@ private:
 
 		//! The current dictionary vector id (if any)
 		string dictionary_id;
+		string combined_id;
+		SelectionVector combined_entries;
 		DataChunk unique_values;
 		Vector hashes;
 		Vector new_dictionary_pointers;
@@ -286,6 +293,12 @@ private:
 	//! Reinserts tuples (triggered by Resize)
 	void ReinsertTuples(PartitionedTupleData &data);
 	void ReinsertEntries(const ht_entry_t *old_entries, idx_t old_capacity);
+
+	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
+	template <class SLICE>
+	optional_idx AddDictionaryGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter,
+	                                 idx_t dict_size, const string &dictionary_id, const SelectionVector &offsets,
+	                                 const SLICE &slice);
 
 	void UpdateAggregates(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
 	                      bool ht_offsets_valid = true);

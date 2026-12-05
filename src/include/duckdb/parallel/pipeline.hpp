@@ -144,11 +144,13 @@ public:
 	void Ready();
 	void Reset();
 	void ResetSink();
-	void ResetSinkForReschedule();
-	void ResetForReschedule(bool reset_sink);
+	void ResetSinkForReschedule(idx_t thread_count);
+	void ResetOperatorsForReschedule(reference_set_t<PhysicalOperator> &reset_operators);
+	void ResetSourceForReschedule();
 	void ResetSource(bool force);
 	void PrepareExternalInput();
 	void ClearSource();
+	void ClearStates();
 	void Schedule(shared_ptr<Event> &event);
 	void PrepareFinalize();
 

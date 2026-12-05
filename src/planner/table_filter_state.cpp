@@ -46,7 +46,6 @@ void ExpressionFilterExecutor::FilterMask(Vector &vector, idx_t count, uint64_t 
 
 static constexpr idx_t MASK_WORDS = STANDARD_VECTOR_SIZE / 64;
 static constexpr idx_t SPARSE_WORD_ROWS = 4;
-static constexpr idx_t MAX_STRING_IN_COMPARISONS = 4;
 
 static constexpr auto BYTE_POSITIONS = [] {
 	array<array<uint8_t, 8>, 256> positions {};
@@ -211,6 +210,61 @@ static auto DispatchComparison(PhysicalType type, ExpressionType comparison, FUN
 	return VisitPhysicalType<STRINGS>(type, [&]<class T>() { return DispatchComparison<T>(comparison, func); });
 }
 
+struct InlineComparison {
+	template <class T>
+	static constexpr bool IS_WIDE = std::is_same_v<T, hugeint_t> || std::is_same_v<T, uhugeint_t>;
+
+	template <class T>
+	static constexpr bool COMPARES_ANY_BITS = std::is_arithmetic_v<T> || IS_WIDE<T>;
+
+	template <class T>
+	static bool EqualsInline(const T &left, const T &right) {
+		if constexpr (IS_WIDE<T>) {
+			return ((left.lower ^ right.lower) | (uint64_t(left.upper) ^ uint64_t(right.upper))) == 0;
+		} else {
+			return (left == right) | ((left != left) & (right != right));
+		}
+	}
+
+	template <class T>
+	static bool GreaterThanInline(const T &left, const T &right) {
+		if constexpr (IS_WIDE<T>) {
+			return (left.upper > right.upper) | ((left.upper == right.upper) & (left.lower > right.lower));
+		} else {
+			return (right == right) & ((left != left) | (left > right));
+		}
+	}
+
+	template <class T>
+	static bool GreaterThanEqualsInline(const T &left, const T &right) {
+		if constexpr (IS_WIDE<T>) {
+			return (left.upper > right.upper) | ((left.upper == right.upper) & (left.lower >= right.lower));
+		} else {
+			return !GreaterThanInline(right, left);
+		}
+	}
+
+	template <class T, class OP>
+	static bool CompareInline(const T &left, const T &right) {
+		if constexpr (!IS_WIDE<T> && !std::is_floating_point_v<T>) {
+			return OP::Operation(left, right);
+		} else if constexpr (std::is_same_v<OP, Equals>) {
+			return EqualsInline(left, right);
+		} else if constexpr (std::is_same_v<OP, NotEquals>) {
+			return !EqualsInline(left, right);
+		} else if constexpr (std::is_same_v<OP, GreaterThan>) {
+			return GreaterThanInline(left, right);
+		} else if constexpr (std::is_same_v<OP, GreaterThanEquals>) {
+			return GreaterThanEqualsInline(left, right);
+		} else if constexpr (std::is_same_v<OP, LessThan>) {
+			return GreaterThanInline(right, left);
+		} else {
+			static_assert(std::is_same_v<OP, LessThanEquals>);
+			return GreaterThanEqualsInline(right, left);
+		}
+	}
+};
+
 class ComparisonFilterExecutor final : public ExpressionFilterExecutor {
 public:
 	ComparisonFilterExecutor(ExpressionType comparison_type_p, Value constant_p)
@@ -280,59 +334,6 @@ public:
 	}
 
 private:
-	template <class T>
-	static constexpr bool IS_WIDE = std::is_same_v<T, hugeint_t> || std::is_same_v<T, uhugeint_t>;
-
-	template <class T>
-	static constexpr bool COMPARES_ANY_BITS = std::is_arithmetic_v<T> || IS_WIDE<T>;
-
-	template <class T>
-	static bool EqualsInline(const T &left, const T &right) {
-		if constexpr (IS_WIDE<T>) {
-			return ((left.lower ^ right.lower) | (uint64_t(left.upper) ^ uint64_t(right.upper))) == 0;
-		} else {
-			return (left == right) | ((left != left) & (right != right));
-		}
-	}
-
-	template <class T>
-	static bool GreaterThanInline(const T &left, const T &right) {
-		if constexpr (IS_WIDE<T>) {
-			return (left.upper > right.upper) | ((left.upper == right.upper) & (left.lower > right.lower));
-		} else {
-			return (right == right) & ((left != left) | (left > right));
-		}
-	}
-
-	template <class T>
-	static bool GreaterThanEqualsInline(const T &left, const T &right) {
-		if constexpr (IS_WIDE<T>) {
-			return (left.upper > right.upper) | ((left.upper == right.upper) & (left.lower >= right.lower));
-		} else {
-			return !GreaterThanInline(right, left);
-		}
-	}
-
-	template <class T, class OP>
-	static bool CompareInline(const T &left, const T &right) {
-		if constexpr (!IS_WIDE<T> && !std::is_floating_point_v<T>) {
-			return OP::Operation(left, right);
-		} else if constexpr (std::is_same_v<OP, Equals>) {
-			return EqualsInline(left, right);
-		} else if constexpr (std::is_same_v<OP, NotEquals>) {
-			return !EqualsInline(left, right);
-		} else if constexpr (std::is_same_v<OP, GreaterThan>) {
-			return GreaterThanInline(left, right);
-		} else if constexpr (std::is_same_v<OP, GreaterThanEquals>) {
-			return GreaterThanEqualsInline(left, right);
-		} else if constexpr (std::is_same_v<OP, LessThan>) {
-			return GreaterThanInline(right, left);
-		} else {
-			static_assert(std::is_same_v<OP, LessThanEquals>);
-			return GreaterThanEqualsInline(right, left);
-		}
-	}
-
 	template <class T, class OP>
 	void MaskFlat(const Vector &vector, idx_t count, uint64_t *mask) const {
 		using STORED = std::conditional_t<std::is_same_v<T, bool>, uint8_t, T>;
@@ -341,7 +342,7 @@ private:
 		const auto predicate = constant.GetValueUnsafe<T>();
 		for (idx_t first = 0; first < count; first += 64) {
 			const auto rows = MinValue<idx_t>(64, count - first);
-			const auto dense = rows == 64 && (COMPARES_ANY_BITS<T> || valid == in_rows);
+			const auto dense = rows == 64 && (InlineComparison::COMPARES_ANY_BITS<T> || valid == in_rows);
 			uint64_t bits = 0;
 			for (idx_t j = 0; j < rows; j++) {
 				bits |= uint64_t(OP::Operation(static_cast<T>(data[first + j]), predicate)) << j;
@@ -440,67 +441,172 @@ private:
 	unique_ptr<ComparisonFilterExecutor> comparison;
 };
 
+template <class T>
 class InFilterExecutor final : public ExpressionFilterExecutor {
 public:
-	explicit InFilterExecutor(vector<unique_ptr<ComparisonFilterExecutor>> children_p)
-	    : children(std::move(children_p)), input_sel(STANDARD_VECTOR_SIZE), result_sel(STANDARD_VECTOR_SIZE),
-	      merge_sel(STANDARD_VECTOR_SIZE) {
+	explicit InFilterExecutor(vector<Value> literals_p) : literals(std::move(literals_p)) {
+		constants.reserve(literals.size());
+		for (const auto &literal : literals) {
+			constants.push_back(literal.GetValueUnsafe<T>());
+		}
 	}
 
 	idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                      idx_t &approved_tuple_count) override {
+		(void)scan_count;
 		if (approved_tuple_count == 0) {
 			return 0;
 		}
-		if (approved_tuple_count > input_sel.Capacity()) {
-			input_sel.Initialize(approved_tuple_count);
-			result_sel.Initialize(approved_tuple_count);
-			merge_sel.Initialize(approved_tuple_count);
+		PrepareCapacity(approved_tuple_count);
+		const auto before_count = approved_tuple_count;
+		if (!sel.IsSet() && vector.GetVectorType() == VectorType::FLAT_VECTOR &&
+		    approved_tuple_count <= STANDARD_VECTOR_SIZE) {
+			uint64_t mask[MASK_WORDS];
+			std::fill_n(mask, (approved_tuple_count + 63) / 64, ~uint64_t(0));
+			MaskFlat(vector, approved_tuple_count, mask);
+			approved_tuple_count = MaskToSelection(mask, approved_tuple_count, result_sel.data());
+		} else if (vector.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+		           PrepareVerdicts(vector, approved_tuple_count)) {
+			auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
+			approved_tuple_count =
+			    SelectByVerdicts(DictionaryVector::SelVector(vector), current_sel, approved_tuple_count);
+		} else {
+			UnifiedVectorFormat vdata;
+			vector.ToUnifiedFormat(vdata);
+			auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();
+			approved_tuple_count = vdata.validity.CannotHaveNull()
+			                           ? Select<false>(vdata, current_sel, approved_tuple_count)
+			                           : Select<true>(vdata, current_sel, approved_tuple_count);
 		}
-		const auto has_selection = sel.IsSet();
-		if (has_selection) {
-			for (idx_t i = 0; i < approved_tuple_count; i++) {
-				input_sel.set_index(i, sel.get_index(i));
-			}
+		if (approved_tuple_count != before_count) {
+			sel.Initialize(result_sel);
 		}
-		idx_t result_count = 0;
-		for (auto &child : children) {
-			SelectionVector child_sel;
-			if (has_selection) {
-				child_sel.Initialize(input_sel);
-			}
-			auto child_count = approved_tuple_count;
-			child->FilterSelection(child_sel, vector, scan_count, child_count);
-			if (child_count == approved_tuple_count) {
-				if (has_selection) {
-					sel.Initialize(input_sel);
-				}
-				return approved_tuple_count;
-			}
-			idx_t left = 0;
-			idx_t right = 0;
-			idx_t merged_count = 0;
-			while (left < result_count || right < child_count) {
-				auto left_index = left < result_count ? result_sel.get_index(left) : scan_count;
-				auto right_index = right < child_count ? child_sel.get_index(right) : scan_count;
-				auto index = MinValue(left_index, right_index);
-				merge_sel.set_index(merged_count++, index);
-				left += left_index == index;
-				right += right_index == index;
-			}
-			std::swap(result_sel, merge_sel);
-			result_count = merged_count;
-		}
-		sel.Initialize(result_sel);
-		approved_tuple_count = result_count;
-		return result_count;
+		return approved_tuple_count;
+	}
+
+	bool FiltersMasks() const override {
+		return !std::is_same_v<T, string_t>;
+	}
+
+	void FilterMask(Vector &vector, idx_t count, uint64_t *mask) override {
+		D_ASSERT(vector.GetVectorType() == VectorType::FLAT_VECTOR && FiltersMasks());
+		MaskFlat(vector, count, mask);
+	}
+
+	bool FiltersValues() const override {
+		return true;
+	}
+
+	bool FilterValue(const_data_ptr_t value, bool valid) override {
+		return valid && Contains(Load<T>(value));
 	}
 
 private:
-	vector<unique_ptr<ComparisonFilterExecutor>> children;
-	SelectionVector input_sel;
+	bool Contains(const T &value) const {
+		bool match = false;
+		for (const auto &constant : constants) {
+			match |= InlineComparison::CompareInline<T, Equals>(value, constant);
+		}
+		return match;
+	}
+
+	void MaskFlat(const Vector &vector, idx_t count, uint64_t *mask) const {
+		using STORED = std::conditional_t<std::is_same_v<T, bool>, uint8_t, T>;
+		const auto data = FlatVector::GetData<STORED>(vector);
+		const auto validity = FlatVector::Validity(vector).GetData();
+		for (idx_t first = 0; first < count; first += 64) {
+			const auto rows = MinValue<idx_t>(64, count - first);
+			const auto in_rows = rows == 64 ? ~uint64_t(0) : (uint64_t(1) << rows) - 1;
+			const auto valid = validity ? validity[first / 64] & in_rows : in_rows;
+			const auto dense = rows == 64 && (InlineComparison::COMPARES_ANY_BITS<T> || valid == in_rows);
+			uint64_t bits = 0;
+			if (dense) {
+				for (const auto &constant : constants) {
+					for (idx_t j = 0; j < 64; j++) {
+						bits |= uint64_t(InlineComparison::CompareInline<T, Equals>(static_cast<T>(data[first + j]),
+						                                                            constant))
+						        << j;
+					}
+				}
+				bits &= valid;
+			} else {
+				for (auto rest = valid; rest != 0; rest &= rest - 1) {
+					const auto j = std::countr_zero(rest);
+					bits |= uint64_t(Contains(static_cast<T>(data[first + j]))) << j;
+				}
+			}
+			mask[first / 64] &= bits;
+		}
+	}
+
+	template <bool CAN_HAVE_NULL>
+	idx_t Select(const UnifiedVectorFormat &vdata, const SelectionVector &sel, idx_t approved_tuple_count) {
+		const auto data = UnifiedVectorFormat::GetData<T>(vdata);
+		idx_t result_count = 0;
+		for (idx_t i = 0; i < approved_tuple_count; i++) {
+			const auto idx = sel.get_index(i);
+			const auto vector_idx = vdata.sel->get_index(idx);
+			result_sel.set_index(result_count, idx);
+			result_count += (!CAN_HAVE_NULL || vdata.validity.RowIsValid(vector_idx)) && Contains(data[vector_idx]);
+		}
+		return result_count;
+	}
+
+	bool PrepareVerdicts(const Vector &vector, idx_t approved_tuple_count) {
+		const auto entries = DictionaryVector::DictionarySize(vector);
+		const auto &id = DictionaryVector::DictionaryId(vector);
+		if (!entries.IsValid() || id.empty()) {
+			return false;
+		}
+		if (id == verdicts_id) {
+			return true;
+		}
+		const auto count = entries.GetIndex();
+		if (count > MAX_VERDICT_ENTRIES ||
+		    (count > STANDARD_VECTOR_SIZE && approved_tuple_count * 2 <= STANDARD_VECTOR_SIZE)) {
+			return false;
+		}
+		auto &dictionary = DictionaryVector::Child(vector);
+		D_ASSERT(dictionary.GetVectorType() == VectorType::FLAT_VECTOR);
+		using STORED = std::conditional_t<std::is_same_v<T, bool>, uint8_t, T>;
+		const auto data = FlatVector::GetData<STORED>(dictionary);
+		const auto &validity = FlatVector::Validity(dictionary);
+		verdicts.resize(count);
+		for (idx_t entry = 0; entry < count; entry++) {
+			verdicts[entry] = validity.RowIsValid(entry) && Contains(static_cast<T>(data[entry]));
+		}
+		verdicts_id = id;
+		return true;
+	}
+
+	idx_t SelectByVerdicts(const SelectionVector &dictionary_sel, const SelectionVector &sel,
+	                       idx_t approved_tuple_count) {
+		const auto accepted = verdicts.data();
+		idx_t result_count = 0;
+		for (idx_t i = 0; i < approved_tuple_count; i++) {
+			const auto idx = sel.get_index(i);
+			result_sel.set_index(result_count, idx);
+			result_count += accepted[dictionary_sel.get_index(idx)];
+		}
+		return result_count;
+	}
+
+	void PrepareCapacity(idx_t count) {
+		if (current_capacity >= count) {
+			return;
+		}
+		current_capacity = AlignValue<idx_t, 8>(count);
+		result_sel.Initialize(current_capacity);
+	}
+
+	static constexpr idx_t MAX_VERDICT_ENTRIES = 200000;
+
+	vector<Value> literals;
+	vector<T> constants;
 	SelectionVector result_sel;
-	SelectionVector merge_sel;
+	idx_t current_capacity = 0;
+	string verdicts_id;
+	vector<uint8_t> verdicts;
 };
 
 template <bool IS_NULL>
@@ -938,11 +1044,10 @@ static unique_ptr<ExpressionFilterExecutor> TryCreateInExecutor(const BoundOpera
 		return nullptr;
 	}
 	const auto type = expressions[0]->GetReturnType().InternalType();
-	if (!IsSupportedComparisonType(type) ||
-	    (type == PhysicalType::VARCHAR && expressions.size() - 1 > MAX_STRING_IN_COMPARISONS)) {
+	if (!IsSupportedComparisonType(type)) {
 		return nullptr;
 	}
-	vector<unique_ptr<ComparisonFilterExecutor>> children;
+	vector<Value> literals;
 	for (idx_t i = 1; i < expressions.size(); i++) {
 		if (expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 			return nullptr;
@@ -951,9 +1056,13 @@ static unique_ptr<ExpressionFilterExecutor> TryCreateInExecutor(const BoundOpera
 		if (constant.type().InternalType() != type) {
 			return nullptr;
 		}
-		children.push_back(make_uniq<ComparisonFilterExecutor>(ExpressionType::COMPARE_EQUAL, constant));
+		if (!constant.IsNull()) {
+			literals.push_back(constant);
+		}
 	}
-	return make_uniq<InFilterExecutor>(std::move(children));
+	return VisitPhysicalType<true>(type, [&]<class T>() -> unique_ptr<ExpressionFilterExecutor> {
+		return make_uniq<InFilterExecutor<T>>(std::move(literals));
+	});
 }
 
 static unique_ptr<ExpressionFilterExecutor> TryCreateFunctionExecutor(const BoundFunctionExpression &func,

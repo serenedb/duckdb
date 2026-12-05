@@ -283,6 +283,11 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 	}
 }
 
+bool Executor::IsCancelled() {
+	lock_guard<mutex> elock(executor_lock);
+	return cancelled;
+}
+
 void Executor::CancelTasks() {
 	task.reset();
 	{
@@ -326,15 +331,22 @@ void Executor::CancelTasks() {
 	}
 #endif
 	// Now safe to destroy pipelines, events and states — no tasks reference them
-	lock_guard<mutex> elock(executor_lock);
-	for (auto &rec_cte_ref : recursive_ctes) {
-		auto &rec_cte = rec_cte_ref.get().Cast<PhysicalRecursiveCTE>();
-		rec_cte.recursive_meta_pipeline.reset();
+	vector<shared_ptr<Pipeline>> finished;
+	{
+		lock_guard<mutex> elock(executor_lock);
+		for (auto &rec_cte_ref : recursive_ctes) {
+			auto &rec_cte = rec_cte_ref.get().Cast<PhysicalRecursiveCTE>();
+			rec_cte.recursive_meta_pipeline.reset();
+		}
+		finished = std::move(pipelines);
+		pipelines.clear();
+		root_pipelines.clear();
+		to_be_rescheduled_tasks.clear();
+		events.clear();
 	}
-	pipelines.clear();
-	root_pipelines.clear();
-	to_be_rescheduled_tasks.clear();
-	events.clear();
+	for (auto &pipeline : finished) {
+		pipeline->ClearStates();
+	}
 }
 
 bool Executor::WorkOnTasks() {
@@ -372,6 +384,10 @@ void Executor::UnregisterTask() {
 }
 
 void Executor::WaitForTask() {
+	WaitForTask([] { return false; });
+}
+
+void Executor::WaitForTask(absl::FunctionRef<bool()> is_done) {
 #ifndef DUCKDB_NO_THREADS
 	static constexpr std::chrono::microseconds WAIT_TIME_MS = std::chrono::microseconds(WAIT_TIME * 1000);
 	auto begin = TimePoint::Tick();
@@ -379,7 +395,7 @@ void Executor::WaitForTask() {
 	auto end = TimePoint::Tick();
 	auto blocked_micros = NumericCast<idx_t>(TimePoint::ElapsedMicros(begin, end));
 
-	if (ExecutionIsFinished()) {
+	if (ExecutionIsFinished() || is_done()) {
 		blocked_thread_time += blocked_micros;
 		return;
 	}
@@ -605,6 +621,9 @@ void Executor::ThrowException() {
 }
 
 void Executor::Flush(ThreadContext &thread_context) {
+	if (!thread_context.profiler.IsEnabled()) {
+		return;
+	}
 	auto global_profiler = profiler;
 	if (global_profiler) {
 		global_profiler->Flush(thread_context.profiler);

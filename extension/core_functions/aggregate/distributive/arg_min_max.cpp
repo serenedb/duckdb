@@ -782,9 +782,22 @@ void SpecializeArgMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction 
 	case PhysicalType::DOUBLE:
 		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<double>, COMPARATOR>(function);
 		break;
+	case PhysicalType::INT128:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<hugeint_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<uhugeint_t>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INTERVAL:
+		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFixedValue<interval_t>, COMPARATOR>(function);
+		break;
 #endif
 	default:
-		SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFallbackValue, COMPARATOR>(function);
+		if (MinMaxWidenedValue::CanWiden(arg_type)) {
+			SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxWidenedValue, COMPARATOR>(function);
+		} else {
+			SpecializeArgMinMaxNFunction<VAL_TYPE, MinMaxFallbackValue, COMPARATOR>(function);
+		}
 		break;
 	}
 }
@@ -847,9 +860,24 @@ void SpecializeArgMinMaxNullNFunction(PhysicalType arg_type, BoundAggregateFunct
 	case PhysicalType::DOUBLE:
 		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<double, NULLS_LAST>, COMPARATOR>(function);
 		break;
+	case PhysicalType::INT128:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<hugeint_t, NULLS_LAST>, COMPARATOR>(function);
+		break;
+	case PhysicalType::UINT128:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<uhugeint_t, NULLS_LAST>, COMPARATOR>(
+		    function);
+		break;
+	case PhysicalType::INTERVAL:
+		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFixedValueOrNull<interval_t, NULLS_LAST>, COMPARATOR>(
+		    function);
+		break;
 #endif
 	default:
-		SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFallbackValue, COMPARATOR>(function);
+		if (MinMaxWidenedValue::CanWiden(arg_type)) {
+			SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxWidenedValueOrNull<NULLS_LAST>, COMPARATOR>(function);
+		} else {
+			SpecializeArgMinMaxNullNFunction<VAL_TYPE, MinMaxFallbackValue, COMPARATOR>(function);
+		}
 		break;
 	}
 }

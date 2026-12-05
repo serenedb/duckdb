@@ -4,6 +4,7 @@
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/string_type.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "pdqsort.h"
 #include <new>
 
 namespace duckdb {
@@ -31,50 +33,60 @@ struct HeapEntry {
 	}
 };
 
-// For strings that require arena allocation
 template <>
-struct HeapEntry<string_t> {
+struct HeapEntry<string_t>;
+
+inline string_t StoreArenaString(ArenaAllocator &allocator, const string_t &new_val, uint32_t &capacity,
+                                 data_ptr_t &allocated_data) {
+	if (new_val.IsInlined()) {
+		return new_val;
+	}
+
+	// Short path for first assignment
+	if (allocated_data == nullptr) {
+		auto new_size = UnsafeNumericCast<uint32_t>(new_val.GetSize());
+		auto new_capacity = NextPowerOfTwo(new_size);
+		if (new_capacity > string_t::MAX_STRING_SIZE) {
+			throw ObjectSizeException("Resulting string/blob too large!");
+		}
+		capacity = UnsafeNumericCast<uint32_t>(new_capacity);
+		allocated_data = allocator.Allocate(capacity);
+		memcpy(allocated_data, new_val.GetData(), new_size);
+		return string_t(const_char_ptr_cast(allocated_data), new_size);
+	}
+
+	// double allocation until value fits
+	if (capacity < new_val.GetSize()) {
+		auto old_size = capacity;
+		auto new_size = UnsafeNumericCast<uint32_t>(new_val.GetSize());
+		auto new_capacity = NextPowerOfTwo(new_size);
+		if (new_capacity > string_t::MAX_STRING_SIZE) {
+			throw ObjectSizeException("Resulting string/blob too large!");
+		}
+		do {
+			capacity *= 2;
+		} while (capacity < new_val.GetSize());
+		allocated_data = allocator.Reallocate(allocated_data, old_size, capacity);
+	}
+	auto new_size = UnsafeNumericCast<uint32_t>(new_val.GetSize());
+	memcpy(allocated_data, new_val.GetData(), new_size);
+	return string_t(const_char_ptr_cast(allocated_data), new_size);
+}
+
+struct PrefixedString {
+	uint64_t high;
+	uint64_t low;
 	string_t value;
-	uint32_t capacity;
-	data_ptr_t allocated_data;
 
-	HeapEntry() : value(), capacity(0), allocated_data(nullptr) {
+	static PrefixedString Make(const string_t &value) {
+		uint64_t words[2] = {0, 0};
+		memcpy(words, value.GetData(), MinValue<idx_t>(value.GetSize(), sizeof(words)));
+		return PrefixedString {BSwapIfLE(words[0]), BSwapIfLE(words[1]), value};
 	}
 
-	// Not copyable
-	HeapEntry(const HeapEntry &other) = delete;
-	HeapEntry &operator=(const HeapEntry &other) = delete;
-
-	// But movable
-	HeapEntry(HeapEntry &&other) noexcept {
-		if (other.value.IsInlined()) {
-			value = other.value;
-			capacity = 0;
-			allocated_data = nullptr;
-		} else {
-			capacity = other.capacity;
-			allocated_data = other.allocated_data;
-			value = string_t(const_char_ptr_cast(allocated_data), UnsafeNumericCast<uint32_t>(other.value.GetSize()));
-			other.allocated_data = nullptr;
-		}
-	}
-
-	HeapEntry &operator=(HeapEntry &&other) noexcept {
-		if (other.value.IsInlined()) {
-			value = other.value;
-		} else {
-			capacity = other.capacity;
-			allocated_data = other.allocated_data;
-			value = string_t(const_char_ptr_cast(allocated_data), UnsafeNumericCast<uint32_t>(other.value.GetSize()));
-			other.allocated_data = nullptr;
-		}
-		return *this;
-	}
-
-	void Assign(ArenaAllocator &allocator, const string_t &new_val) {
-		if (new_val.IsInlined()) {
-			value = new_val;
-			return;
+	friend bool operator>(const PrefixedString &left, const PrefixedString &right) {
+		if (left.high != right.high) {
+			return left.high > right.high;
 		}
 
 		// Short path for first assignment
@@ -99,14 +111,36 @@ struct HeapEntry<string_t> {
 			if (new_capacity > string_t::MAX_STRING_SIZE) {
 				throw InvalidInputException("Resulting string/blob too large!");
 			}
-			do {
-				capacity *= 2;
-			} while (capacity < new_val.GetSize());
-			allocated_data = allocator.Reallocate(allocated_data, old_size, capacity);
 		}
-		auto new_size = UnsafeNumericCast<uint32_t>(new_val.GetSize());
-		memcpy(allocated_data, new_val.GetData(), new_size);
-		value = string_t(const_char_ptr_cast(allocated_data), new_size);
+		return left_size > right_size;
+	}
+};
+
+template <>
+struct HeapEntry<PrefixedString> {
+	PrefixedString value;
+	uint32_t capacity;
+	data_ptr_t allocated_data;
+
+	HeapEntry(const HeapEntry &other) = delete;
+	HeapEntry &operator=(const HeapEntry &other) = delete;
+
+	HeapEntry(HeapEntry &&other) noexcept : value(other.value), capacity(other.capacity) {
+		allocated_data = other.allocated_data;
+		other.allocated_data = nullptr;
+	}
+
+	HeapEntry &operator=(HeapEntry &&other) noexcept {
+		value = other.value;
+		capacity = other.capacity;
+		allocated_data = other.allocated_data;
+		other.allocated_data = nullptr;
+		return *this;
+	}
+
+	void Assign(ArenaAllocator &allocator, const PrefixedString &new_val) {
+		value = PrefixedString {new_val.high, new_val.low,
+		                        StoreArenaString(allocator, new_val.value, capacity, allocated_data)};
 	}
 };
 
@@ -339,15 +373,15 @@ struct MinMaxFixedValue {
 };
 
 struct MinMaxStringValue {
-	using TYPE = string_t;
+	using TYPE = PrefixedString;
 	using EXTRA_STATE = bool;
 
 	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
-		return UnifiedVectorFormat::GetData<string_t>(format)[idx];
+		return PrefixedString::Make(UnifiedVectorFormat::GetData<string_t>(format)[idx]);
 	}
 
 	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
-		FlatVector::GetDataMutable<string_t>(vector)[idx] = StringVector::AddStringOrBlob(vector, value);
+		FlatVector::GetDataMutable<string_t>(vector)[idx] = StringVector::AddStringOrBlob(vector, value.value);
 	}
 
 	// Nothing to do here
@@ -362,17 +396,17 @@ struct MinMaxStringValue {
 
 // Use sort key to serialize/deserialize values
 struct MinMaxFallbackValue {
-	using TYPE = string_t;
+	using TYPE = PrefixedString;
 	using EXTRA_STATE = Vector;
 
 	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
-		return UnifiedVectorFormat::GetData<string_t>(format)[idx];
+		return PrefixedString::Make(UnifiedVectorFormat::GetData<string_t>(format)[idx]);
 	}
 
 	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
 		auto order_by_null_type = nulls_last ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST;
 		OrderModifiers modifiers(OrderType::ASCENDING, order_by_null_type);
-		CreateSortKeyHelpers::DecodeSortKey(value, vector, idx, modifiers);
+		CreateSortKeyHelpers::DecodeSortKey(value.value, vector, idx, modifiers);
 	}
 
 	static EXTRA_STATE CreateExtraState() {
@@ -431,6 +465,93 @@ struct MinMaxFixedValueOrNull {
 	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
 	                        const bool nulls_last) {
 		input.ToUnifiedFormat(format);
+	}
+};
+
+struct MinMaxWidenedValue {
+	using TYPE = int64_t;
+	using EXTRA_STATE = Vector;
+
+	static bool CanWiden(PhysicalType type) {
+		switch (type) {
+		case PhysicalType::BOOL:
+		case PhysicalType::INT8:
+		case PhysicalType::INT16:
+		case PhysicalType::UINT8:
+		case PhysicalType::UINT16:
+		case PhysicalType::UINT32:
+		case PhysicalType::UINT64:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
+		return UnifiedVectorFormat::GetData<int64_t>(format)[idx];
+	}
+
+	static EXTRA_STATE CreateExtraState() {
+		return Vector(LogicalType::BIGINT);
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
+	                        const bool nulls_last) {
+		switch (input.GetType().InternalType()) {
+		case PhysicalType::BOOL:
+			Widen<bool>(input, extra_state);
+			break;
+		case PhysicalType::INT8:
+			Widen<int8_t>(input, extra_state);
+			break;
+		case PhysicalType::INT16:
+			Widen<int16_t>(input, extra_state);
+			break;
+		case PhysicalType::UINT8:
+			Widen<uint8_t>(input, extra_state);
+			break;
+		case PhysicalType::UINT16:
+			Widen<uint16_t>(input, extra_state);
+			break;
+		case PhysicalType::UINT32:
+			Widen<uint32_t>(input, extra_state);
+			break;
+		case PhysicalType::UINT64:
+			Widen<uint64_t>(input, extra_state);
+			break;
+		default:
+			throw InternalException("MinMaxWidenedValue: unsupported type %s", input.GetType().ToString());
+		}
+		extra_state.ToUnifiedFormat(format);
+	}
+
+private:
+	template <class T>
+	static void Widen(const Vector &input, Vector &result) {
+		auto writer = FlatVector::Writer<int64_t>(result, input.size());
+		for (auto entry : input.Values<T>()) {
+			if (!entry.IsValid()) {
+				writer.WriteNull();
+			} else if (std::is_same_v<T, uint64_t>) {
+				writer.WriteValue(static_cast<int64_t>(static_cast<uint64_t>(entry.GetValue()) ^ (uint64_t(1) << 63)));
+			} else {
+				writer.WriteValue(static_cast<int64_t>(entry.GetValue()));
+			}
+		}
+	}
+};
+
+template <bool NULLS_LAST>
+struct MinMaxWidenedValueOrNull : MinMaxFixedValueOrNull<int64_t, NULLS_LAST> {
+	using EXTRA_STATE = MinMaxWidenedValue::EXTRA_STATE;
+
+	static EXTRA_STATE CreateExtraState() {
+		return MinMaxWidenedValue::CreateExtraState();
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
+	                        const bool nulls_last) {
+		MinMaxWidenedValue::PrepareData(input, extra_state, format, nulls_last);
 	}
 };
 
