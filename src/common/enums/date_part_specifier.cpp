@@ -3,6 +3,8 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/types/string_type.hpp"
 
+#include <absl/strings/ascii.h>
+
 namespace duckdb {
 
 namespace {
@@ -129,33 +131,35 @@ static constexpr DatePartEntry DATE_PART_ENTRIES[101] = {{nullptr, DatePartSpeci
                                                          {"hours", DatePartSpecifier::HOUR}};
 
 static uint8_t DatePartHashChar(char c) {
-	return DATE_PART_ASSO_VALUES[StringUtil::ASCII_TO_LOWER_MAP[static_cast<uint8_t>(c)]];
+	return DATE_PART_ASSO_VALUES[static_cast<uint8_t>(absl::ascii_tolower(static_cast<unsigned char>(c)))];
 }
 
-static bool DatePartEquals(string_t input, const char *expected) {
-	const auto input_data = input.GetData();
-	const auto input_size = input.GetSize();
-	for (idx_t i = 0; i < input_size; i++) {
+static bool DatePartEquals(std::string_view input, const char *expected) {
+	for (idx_t i = 0; i < input.size(); i++) {
 		if (expected[i] == '\0') {
 			return false;
 		}
-		if (StringUtil::ASCII_TO_LOWER_MAP[static_cast<uint8_t>(input_data[i])] !=
-		    StringUtil::ASCII_TO_LOWER_MAP[static_cast<uint8_t>(expected[i])]) {
+		if (absl::ascii_tolower(static_cast<unsigned char>(input[i])) !=
+		    absl::ascii_tolower(static_cast<unsigned char>(expected[i]))) {
 			return false;
 		}
 	}
-	return expected[input_size] == '\0';
+	return expected[input.size()] == '\0';
 }
 
 } // namespace
 
 bool TryGetDatePartSpecifier(const string &specifier, DatePartSpecifier &result) {
-	return TryGetDatePartSpecifier(string_t(specifier), result);
+	return TryGetDatePartSpecifier(std::string_view(specifier), result);
 }
 
 bool TryGetDatePartSpecifier(string_t specifier, DatePartSpecifier &result) {
-	const auto specifier_data = specifier.GetData();
-	const auto specifier_size = specifier.GetSize();
+	return TryGetDatePartSpecifier(specifier.AsView(), result);
+}
+
+bool TryGetDatePartSpecifier(std::string_view specifier, DatePartSpecifier &result) {
+	const auto specifier_data = specifier.data();
+	const auto specifier_size = specifier.size();
 	if (specifier_size == 0 || specifier_size > 15) {
 		return false;
 	}
@@ -183,7 +187,7 @@ bool TryGetDatePartSpecifier(string_t specifier, DatePartSpecifier &result) {
 	return true;
 }
 
-DatePartSpecifier GetDatePartSpecifier(const string &specifier) {
+DatePartSpecifier GetDatePartSpecifier(std::string_view specifier) {
 	DatePartSpecifier result;
 	if (!TryGetDatePartSpecifier(specifier, result)) {
 		throw ConversionException("extract specifier \"%s\" not recognized", specifier);
@@ -191,12 +195,12 @@ DatePartSpecifier GetDatePartSpecifier(const string &specifier) {
 	return result;
 }
 
+DatePartSpecifier GetDatePartSpecifier(const string &specifier) {
+	return GetDatePartSpecifier(std::string_view(specifier));
+}
+
 DatePartSpecifier GetDatePartSpecifier(string_t specifier) {
-	DatePartSpecifier result;
-	if (!TryGetDatePartSpecifier(specifier, result)) {
-		throw ConversionException("extract specifier \"%s\" not recognized", specifier.GetString());
-	}
-	return result;
+	return GetDatePartSpecifier(specifier.AsView());
 }
 
 } // namespace duckdb

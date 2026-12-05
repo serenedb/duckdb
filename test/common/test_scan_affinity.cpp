@@ -12,7 +12,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <exception>
 #include <thread>
 #endif
@@ -127,48 +126,46 @@ public:
 class ScanReadySignal {
 public:
 	void Notify() {
-		std::lock_guard<std::mutex> guard(lock);
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
 		++count;
-		cv.notify_all();
 	}
 	bool Wait(idx_t expected) {
-		std::unique_lock<std::mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(10), [&]() { return count >= expected; });
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
+		auto reached = [&]() {
+			return count >= expected;
+		};
+		return lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(10));
 	}
 	idx_t Count() {
-		std::lock_guard<std::mutex> guard(lock);
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
 		return count;
 	}
 
 private:
-	std::mutex lock;
-	std::condition_variable cv;
+	duckdb::mutex lock;
 	idx_t count = 0;
 };
 
 class ScanReadyReadGate {
 public:
 	void Read() {
-		std::unique_lock<std::mutex> guard(lock);
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
 		entered = true;
-		cv.notify_all();
-		if (!cv.wait_for(guard, std::chrono::seconds(10), [&]() { return released; })) {
+		if (!lock.AwaitWithTimeout(absl::Condition(&released), absl::Seconds(10))) {
 			throw IOException("Test did not release the cooperative read");
 		}
 	}
 	bool WaitForRead() {
-		std::unique_lock<std::mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(10), [&]() { return entered; });
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
+		return lock.AwaitWithTimeout(absl::Condition(&entered), absl::Seconds(10));
 	}
 	void Release() {
-		std::lock_guard<std::mutex> guard(lock);
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
 		released = true;
-		cv.notify_all();
 	}
 
 private:
-	std::mutex lock;
-	std::condition_variable cv;
+	duckdb::mutex lock;
 	bool entered = false;
 	bool released = false;
 };
@@ -883,8 +880,7 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
-	std::mutex lock;
-	std::condition_variable cv;
+	duckdb::mutex lock;
 	bool allow_read = false;
 	bool read_entered = false;
 	bool removal_requested = false;
@@ -899,10 +895,9 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 		auto job = make_uniq<ReadyTestJob>(produced++);
 		if (job->batch_index == 0) {
 			tasks.push_back(make_uniq<TestScanRead>([&]() {
-				std::unique_lock<std::mutex> guard(lock);
+				duckdb::lock_guard<duckdb::mutex> guard(lock);
 				read_entered = true;
-				cv.notify_all();
-				if (!cv.wait_for(guard, std::chrono::seconds(10), [&]() { return allow_read; })) {
+				if (!lock.AwaitWithTimeout(absl::Condition(&allow_read), absl::Seconds(10))) {
 					throw IOException("Test did not release the read");
 				}
 				read_done = true;
@@ -927,8 +922,8 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 	}
 	bool entered;
 	{
-		std::unique_lock<std::mutex> guard(lock);
-		entered = cv.wait_for(guard, std::chrono::seconds(10), [&]() { return read_entered; });
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
+		entered = lock.AwaitWithTimeout(absl::Condition(&read_entered), absl::Seconds(10));
 	}
 	std::thread remove;
 	std::exception_ptr removal_error;
@@ -939,22 +934,20 @@ TEST_CASE("Scan affinity consumes cached work while a read is pending", "[api][s
 				auto &scheduler = TaskScheduler::GetScheduler(*con.context);
 				scheduler.SetAsyncThreads(0);
 				{
-					std::lock_guard<std::mutex> guard(lock);
+					duckdb::lock_guard<duckdb::mutex> guard(lock);
 					removal_requested = true;
-					cv.notify_all();
 				}
 				scheduler.RelaunchThreads();
 			} catch (...) {
 				removal_error = std::current_exception();
 			}
 		});
-		std::unique_lock<std::mutex> guard(lock);
-		requested = cv.wait_for(guard, std::chrono::seconds(10), [&]() { return removal_requested; });
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
+		requested = lock.AwaitWithTimeout(absl::Condition(&removal_requested), absl::Seconds(10));
 	}
 	{
-		std::lock_guard<std::mutex> guard(lock);
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
 		allow_read = true;
-		cv.notify_all();
 	}
 	if (remove_workers) {
 		remove.join();
@@ -975,8 +968,7 @@ TEST_CASE("Scan affinity teardown joins readiness publication", "[api][storage]"
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
-	std::mutex lock;
-	std::condition_variable cv;
+	duckdb::mutex lock;
 	bool allow_read = false;
 	bool publishing = false;
 	bool release = false;
@@ -991,16 +983,15 @@ TEST_CASE("Scan affinity teardown joins readiness publication", "[api][storage]"
 		auto job = make_uniq<ReadyTestJob>(produced++);
 		if (job->batch_index == 0) {
 			tasks.push_back(make_uniq<TestScanRead>([&]() {
-				std::unique_lock<std::mutex> guard(lock);
-				if (!cv.wait_for(guard, std::chrono::seconds(10), [&]() { return allow_read; })) {
+				duckdb::lock_guard<duckdb::mutex> guard(lock);
+				if (!lock.AwaitWithTimeout(absl::Condition(&allow_read), absl::Seconds(10))) {
 					throw IOException("Test did not release the read");
 				}
 			}));
 			job->on_ready = [&]() {
-				std::unique_lock<std::mutex> guard(lock);
+				duckdb::lock_guard<duckdb::mutex> guard(lock);
 				publishing = true;
-				cv.notify_all();
-				if (!cv.wait_for(guard, std::chrono::seconds(10), [&]() { return release; })) {
+				if (!lock.AwaitWithTimeout(absl::Condition(&release), absl::Seconds(10))) {
 					throw IOException("Test did not release publication");
 				}
 				return optional_idx(1);
@@ -1014,23 +1005,23 @@ TEST_CASE("Scan affinity teardown joins readiness publication", "[api][storage]"
 	const auto acquired = scan->AcquireReadyJob(*con.context, input, produce, job, 0);
 	bool entered;
 	{
-		std::unique_lock<std::mutex> guard(lock);
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
 		// The producer sentinel has dropped; the worker must perform the last completion.
 		allow_read = true;
-		cv.notify_all();
-		entered = cv.wait_for(guard, std::chrono::seconds(10), [&]() { return publishing; });
+		entered = lock.AwaitWithTimeout(absl::Condition(&publishing), absl::Seconds(10));
 	}
 	std::thread drain([&]() {
 		scan->CancelAndDrain();
 		drained = true;
-		cv.notify_all();
 	});
 	bool returned_early;
 	{
-		std::unique_lock<std::mutex> guard(lock);
-		returned_early = cv.wait_for(guard, std::chrono::milliseconds(50), [&]() { return drained.load(); });
+		duckdb::lock_guard<duckdb::mutex> guard(lock);
+		auto drain_returned = [&]() {
+			return drained.load();
+		};
+		returned_early = lock.AwaitWithTimeout(absl::Condition(&drain_returned), absl::Milliseconds(50));
 		release = true;
-		cv.notify_all();
 	}
 	drain.join();
 	REQUIRE(acquired == ScanReadAheadAcquire::ACQUIRED);

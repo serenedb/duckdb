@@ -12,6 +12,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 
@@ -74,15 +75,16 @@ public:
 	optional_ptr<DialectExtension> GetDialectExtension(const string &name) const;
 
 private:
-	shared_ptr<ExtensionCallbackRegistry> CopyRegistry() const;
-	void PublishRegistry(shared_ptr<ExtensionCallbackRegistry> new_registry);
+	unique_ptr<ExtensionCallbackRegistry> CopyRegistry() const;
+	void PublishRegistry(unique_ptr<ExtensionCallbackRegistry> new_registry);
+	const ExtensionCallbackRegistry &Current() const;
 
 private:
 	mutable mutex registry_lock;
 	//! The current registry, read without locking or reference counting
 	atomic<ExtensionCallbackRegistry *> callback_registry;
 	//! Every published registry, kept alive so that readers of an older one stay valid
-	vector<shared_ptr<ExtensionCallbackRegistry>> registry_versions;
+	vector<unique_ptr<ExtensionCallbackRegistry>> registry_versions;
 	vector<string> extension_schemas;
 	atomic<idx_t> grammar_registry_version {0};
 };

@@ -4,6 +4,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/csv_writer.hpp"
+#include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/async_memory_governor.hpp"
@@ -16,7 +17,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <stdexcept>
 #include <thread>
 
@@ -352,8 +352,11 @@ public:
 	}
 
 	bool WaitForBlockedWrites(idx_t count) {
-		unique_lock<mutex> guard(block_lock);
-		return cv.wait_for(guard, std::chrono::seconds(5), [&]() { return blocked_writes >= count; });
+		lock_guard<mutex> guard(block_lock);
+		auto reached = [&]() {
+			return blocked_writes >= count;
+		};
+		return block_lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(5));
 	}
 
 	idx_t BlockedWrites() {
@@ -362,11 +365,8 @@ public:
 	}
 
 	void ReleaseWrites() {
-		{
-			lock_guard<mutex> guard(block_lock);
-			release_writes = true;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(block_lock);
+		release_writes = true;
 	}
 
 	idx_t MaxActiveWrites() {
@@ -376,28 +376,23 @@ public:
 
 private:
 	void EnterWrite() {
-		unique_lock<mutex> guard(block_lock);
+		lock_guard<mutex> guard(block_lock);
 		active_writes++;
 		max_active_writes = MaxValue(max_active_writes, active_writes);
 		blocked_writes++;
-		cv.notify_all();
-		cv.wait(guard, [&]() { return release_writes; });
+		block_lock.Await(absl::Condition(&release_writes));
 	}
 
 	void LeaveWrite() {
-		{
-			lock_guard<mutex> guard(block_lock);
-			D_ASSERT(active_writes > 0);
-			active_writes--;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(block_lock);
+		D_ASSERT(active_writes > 0);
+		active_writes--;
 	}
 
 private:
 	const FileWriteMode write_mode;
 
 	mutex block_lock;
-	std::condition_variable cv;
 	idx_t active_writes = 0;
 	idx_t max_active_writes = 0;
 	idx_t blocked_writes = 0;
@@ -460,9 +455,11 @@ public:
 
 		auto write_size = UnsafeNumericCast<idx_t>(nr_bytes);
 		{
-			unique_lock<mutex> guard(state_lock);
-			if (!state_cv.wait_for(guard, std::chrono::seconds(5),
-			                       [&]() { return location == next_admission_offset; })) {
+			lock_guard<mutex> guard(state_lock);
+			auto admitted = [&]() {
+				return location == next_admission_offset;
+			};
+			if (!state_lock.AwaitWithTimeout(absl::Condition(&admitted), absl::Seconds(5))) {
 				throw InternalException("Concurrent-sequential write was not admitted in stream order");
 			}
 			admitted_offsets.push_back(location);
@@ -470,56 +467,54 @@ public:
 			active_backend_writes++;
 			max_active_backend_writes = MaxValue(max_active_backend_writes, active_backend_writes);
 			entered_backend_writes++;
-			state_cv.notify_all();
 			if (block_backend_writes) {
-				state_cv.wait(guard, [&]() { return release_all_writes || IsReleased(location); });
+				auto released = [&]() {
+					return release_all_writes || IsReleased(location);
+				};
+				state_lock.Await(absl::Condition(&released));
 			}
 		}
 
 		try {
 			TrackingWriteFileSystem::Write(handle, buffer, nr_bytes, location);
-			{
-				lock_guard<mutex> guard(state_lock);
-				D_ASSERT(active_backend_writes > 0);
-				active_backend_writes--;
-				completed_offsets.push_back(location);
-			}
-			state_cv.notify_all();
+			lock_guard<mutex> guard(state_lock);
+			D_ASSERT(active_backend_writes > 0);
+			active_backend_writes--;
+			completed_offsets.push_back(location);
 		} catch (...) {
 			{
 				lock_guard<mutex> guard(state_lock);
 				D_ASSERT(active_backend_writes > 0);
 				active_backend_writes--;
 			}
-			state_cv.notify_all();
 			throw;
 		}
 	}
 
 	bool WaitForBackendWrites(idx_t count) {
-		unique_lock<mutex> guard(state_lock);
-		return state_cv.wait_for(guard, std::chrono::seconds(5), [&]() { return entered_backend_writes >= count; });
+		lock_guard<mutex> guard(state_lock);
+		auto reached = [&]() {
+			return entered_backend_writes >= count;
+		};
+		return state_lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(5));
 	}
 
 	bool WaitForCompletedWrites(idx_t count) {
-		unique_lock<mutex> guard(state_lock);
-		return state_cv.wait_for(guard, std::chrono::seconds(5), [&]() { return completed_offsets.size() >= count; });
+		lock_guard<mutex> guard(state_lock);
+		auto reached = [&]() {
+			return completed_offsets.size() >= count;
+		};
+		return state_lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(5));
 	}
 
 	void ReleaseWrite(idx_t offset) {
-		{
-			lock_guard<mutex> guard(state_lock);
-			released_offsets.push_back(offset);
-		}
-		state_cv.notify_all();
+		lock_guard<mutex> guard(state_lock);
+		released_offsets.push_back(offset);
 	}
 
 	void ReleaseAllWrites() {
-		{
-			lock_guard<mutex> guard(state_lock);
-			release_all_writes = true;
-		}
-		state_cv.notify_all();
+		lock_guard<mutex> guard(state_lock);
+		release_all_writes = true;
 	}
 
 	idx_t EnteredBackendWrites() {
@@ -555,7 +550,6 @@ private:
 private:
 	const bool block_backend_writes;
 	mutex state_lock;
-	std::condition_variable state_cv;
 	vector<idx_t> admitted_offsets;
 	vector<idx_t> released_offsets;
 	vector<idx_t> completed_offsets;
@@ -583,13 +577,12 @@ public:
 
 		idx_t write_id;
 		{
-			unique_lock<mutex> guard(block_lock);
+			lock_guard<mutex> guard(block_lock);
 			write_id = ++entered_writes;
-			cv.notify_all();
 			if (write_id == 1) {
-				cv.wait(guard, [&]() { return fail_first_write; });
+				block_lock.Await(absl::Condition(&fail_first_write));
 			} else if (write_id == 2) {
-				cv.wait(guard, [&]() { return release_second_write; });
+				block_lock.Await(absl::Condition(&release_second_write));
 			}
 		}
 
@@ -600,29 +593,25 @@ public:
 	}
 
 	bool WaitForEnteredWrites(idx_t count) {
-		unique_lock<mutex> guard(block_lock);
-		return cv.wait_for(guard, std::chrono::seconds(5), [&]() { return entered_writes >= count; });
+		lock_guard<mutex> guard(block_lock);
+		auto reached = [&]() {
+			return entered_writes >= count;
+		};
+		return block_lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(5));
 	}
 
 	void FailFirstWrite() {
-		{
-			lock_guard<mutex> guard(block_lock);
-			fail_first_write = true;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(block_lock);
+		fail_first_write = true;
 	}
 
 	void ReleaseSecondWrite() {
-		{
-			lock_guard<mutex> guard(block_lock);
-			release_second_write = true;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(block_lock);
+		release_second_write = true;
 	}
 
 private:
 	mutex block_lock;
-	std::condition_variable cv;
 	idx_t entered_writes = 0;
 	bool fail_first_write = false;
 	bool release_second_write = false;
@@ -648,32 +637,27 @@ private:
 class BlockingMaterializationState {
 public:
 	void Materialize() {
-		unique_lock<mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		entered = true;
-		cv.notify_all();
-		cv.wait(guard, [&]() { return released; });
+		lock.Await(absl::Condition(&released));
 		if (fail) {
 			throw IOException("Injected payload materialization failure");
 		}
 	}
 
 	bool WaitForEntered() {
-		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(5), [&]() { return entered; });
+		lock_guard<mutex> guard(lock);
+		return lock.AwaitWithTimeout(absl::Condition(&entered), absl::Seconds(5));
 	}
 
 	void Release(bool fail_p) {
-		{
-			lock_guard<mutex> guard(lock);
-			fail = fail_p;
-			released = true;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(lock);
+		fail = fail_p;
+		released = true;
 	}
 
 private:
 	mutex lock;
-	std::condition_variable cv;
 	bool entered = false;
 	bool released = false;
 	bool fail = false;
@@ -726,29 +710,27 @@ class BlockingAsyncWriteTarget : public AsyncWriteTarget {
 public:
 	void Write(data_ptr_t buffer, idx_t size, idx_t offset) override {
 		(void)buffer;
-		unique_lock<mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		active_writes++;
 		max_active_writes = MaxValue(max_active_writes, active_writes);
 		entered_writes++;
-		cv.notify_all();
-		cv.wait(guard, [&]() { return release_writes; });
+		lock.Await(absl::Condition(&release_writes));
 		write_sizes.push_back(size);
 		offsets.push_back(offset);
 		active_writes--;
-		cv.notify_all();
 	}
 
 	bool WaitForEnteredWrites(idx_t count) {
-		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(5), [&]() { return entered_writes >= count; });
+		lock_guard<mutex> guard(lock);
+		auto reached = [&]() {
+			return entered_writes >= count;
+		};
+		return lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(5));
 	}
 
 	void ReleaseWrites() {
-		{
-			lock_guard<mutex> guard(lock);
-			release_writes = true;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(lock);
+		release_writes = true;
 	}
 
 	idx_t MaxActiveWrites() {
@@ -757,7 +739,6 @@ public:
 	}
 
 	mutex lock;
-	std::condition_variable cv;
 	vector<idx_t> write_sizes;
 	vector<idx_t> offsets;
 	idx_t entered_writes = 0;
@@ -798,28 +779,26 @@ private:
 class BlockingAsyncTaskState {
 public:
 	bool WaitForStarted(idx_t count) {
-		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(5), [&]() { return started_tasks >= count; });
+		lock_guard<mutex> guard(lock);
+		auto reached = [&]() {
+			return started_tasks >= count;
+		};
+		return lock.AwaitWithTimeout(absl::Condition(&reached), absl::Seconds(5));
 	}
 
 	void Release() {
-		{
-			lock_guard<mutex> guard(lock);
-			released = true;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(lock);
+		released = true;
 	}
 
 	void Enter() {
-		unique_lock<mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		started_tasks++;
-		cv.notify_all();
-		cv.wait(guard, [&]() { return released; });
+		lock.Await(absl::Condition(&released));
 	}
 
 private:
 	mutex lock;
-	std::condition_variable cv;
 	idx_t started_tasks = 0;
 	bool released = false;
 };
@@ -964,8 +943,8 @@ TEST_CASE("AsyncWriteQueue classifies serialized write errors without exception 
 	                    Catch::Contains("Injected serialized write failure"));
 	REQUIRE(completion_error.HasError());
 	CHECK(completion_error.Type() == error_type);
-	CHECK(StringUtil::Contains(completion_error.RawMessage(), "Async write failed for range [offset=7, size=3]") ==
-	      (error_type == ExceptionType::IO || error_type == ExceptionType::HTTP));
+	CHECK(StringUtil::Contains(completion_error.RawMessage(), "Injected serialized write failure"));
+	CHECK(!StringUtil::Contains(completion_error.RawMessage(), "Async write failed"));
 }
 
 TEST_CASE("AsyncWriteQueue drains positional requests on multiple async threads", "[async_write_queue]") {
@@ -1069,7 +1048,6 @@ TEST_CASE("ManagedAsyncWriteStreamQueue abort permits an in-flight completion re
 	auto &underlying_queue = ManagedAsyncWriteQueueTest::UnderlyingQueue(queue);
 	REQUIRE(underlying_queue.IsAsync());
 	mutex completion_lock;
-	std::condition_variable completion_cv;
 	bool completion_entered = false;
 	bool release_completion = false;
 	atomic<bool> completion_released {false};
@@ -1077,11 +1055,10 @@ TEST_CASE("ManagedAsyncWriteStreamQueue abort permits an in-flight completion re
 	// Stand in for a completion that already selected a refill before the stream was closed.
 	auto completion = [&](idx_t, idx_t, optional_ptr<const ErrorData>) {
 		{
-			unique_lock<mutex> guard(completion_lock);
+			lock_guard<mutex> guard(completion_lock);
 			completion_entered = true;
-			completion_cv.notify_all();
 			completion_released =
-			    completion_cv.wait_for(guard, std::chrono::seconds(5), [&]() { return release_completion; });
+			    completion_lock.AwaitWithTimeout(absl::Condition(&release_completion), absl::Seconds(5));
 		}
 		if (completion_released) {
 			refill_finished = ManagedAsyncWriteQueueTest::TryCompletionRefill(queue);
@@ -1090,9 +1067,8 @@ TEST_CASE("ManagedAsyncWriteStreamQueue abort permits an in-flight completion re
 	underlying_queue.RegisterWrite(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("abc"), 0, completion));
 	bool entered_completion;
 	{
-		unique_lock<mutex> guard(completion_lock);
-		entered_completion =
-		    completion_cv.wait_for(guard, std::chrono::seconds(5), [&]() { return completion_entered; });
+		lock_guard<mutex> guard(completion_lock);
+		entered_completion = completion_lock.AwaitWithTimeout(absl::Condition(&completion_entered), absl::Seconds(5));
 	}
 
 	queue.RegisterWrite(make_uniq<StringAsyncWriteBuffer>("pending"), 0,
@@ -1114,7 +1090,6 @@ TEST_CASE("ManagedAsyncWriteStreamQueue abort permits an in-flight completion re
 	{
 		lock_guard<mutex> guard(completion_lock);
 		release_completion = true;
-		completion_cv.notify_all();
 	}
 	abort_thread.join();
 
@@ -2041,7 +2016,6 @@ TEST_CASE("AsyncFileWriter rethrows non-positional async write errors on close",
 	} catch (const std::exception &ex) {
 		string error = ex.what();
 		CAPTURE(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=") != string::npos);
 		REQUIRE(error.find("Injected async write failure") != string::npos);
 	}
 
@@ -2049,6 +2023,61 @@ TEST_CASE("AsyncFileWriter rethrows non-positional async write errors on close",
 		fs.RemoveFile(TestContext(), path);
 	}
 }
+
+#ifdef SDB_FAULT_INJECTION
+TEST_CASE("AsyncFileWriter stops a sequential stream at a failed write before its task reports it",
+          "[async_file_writer]") {
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db, 1);
+	BlockingWriteFileSystem fs(FileWriteMode::SEQUENTIAL, false);
+	auto path = TestCreatePath("async_file_writer_failed_completion.tmp");
+	if (fs.FileExists(TestContext(), path)) {
+		fs.RemoveFile(TestContext(), path);
+	}
+	fs.fail_writes = true;
+
+	string first(AsyncWriteConfig::REMOTE_COALESCE_THRESHOLD + 17, 'x');
+	string next(AsyncWriteConfig::REMOTE_COALESCE_THRESHOLD, 'y');
+
+	FaultPoints::Arm("async_write_failure_completed");
+	BoundFileSystem bound_fs(fs, TestContext());
+	AsyncFileWriter writer(con->context->GetContext(), bound_fs, path);
+	writer.WriteData(make_uniq<StringAsyncWriteBuffer>(first));
+	REQUIRE(fs.WaitForBlockedWrites(1));
+	writer.WriteData(make_uniq<StringAsyncWriteBuffer>("tail"));
+	fs.ReleaseWrites();
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!FaultPoints::Armed("async_write_failure_completed:parked") && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	auto parked = FaultPoints::Armed("async_write_failure_completed:parked");
+
+	string write_error;
+	try {
+		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(next));
+	} catch (const Exception &ex) {
+		write_error = ex.what();
+	}
+	FaultPoints::Clear();
+	REQUIRE(parked);
+	INFO(write_error);
+	REQUIRE(write_error.find("Injected async write failure") != string::npos);
+
+	string close_error;
+	try {
+		writer.Close();
+	} catch (const Exception &ex) {
+		close_error = ex.what();
+	}
+	INFO(close_error);
+	REQUIRE(close_error.find("Injected async write failure") != string::npos);
+	REQUIRE(fs.BlockedWrites() == 1);
+
+	if (fs.FileExists(TestContext(), path)) {
+		fs.RemoveFile(TestContext(), path);
+	}
+}
+#endif
 
 TEST_CASE("AsyncFileWriter close drains an open batch", "[async_file_writer]") {
 	DuckDB db(nullptr);
@@ -2092,7 +2121,6 @@ TEST_CASE("AsyncFileWriter rethrows asynchronous write errors on close", "[async
 	} catch (const std::exception &ex) {
 		string error = ex.what();
 		CAPTURE(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=4]") != string::npos);
 		REQUIRE(error.find("Injected async write failure") != string::npos);
 	}
 
@@ -2182,7 +2210,6 @@ TEST_CASE("AsyncFileWriter close discards unscheduled writes after async write e
 	} catch (const std::exception &ex) {
 		string error = ex.what();
 		CAPTURE(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=") != string::npos);
 		REQUIRE(error.find("Injected async write failure") != string::npos);
 	}
 

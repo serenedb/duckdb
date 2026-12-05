@@ -160,7 +160,8 @@ void UpdateInfo::Initialize(UpdateInfo &info, DuckTableEntry &table_entry, trans
 }
 
 void UpdateInfo::Verify() {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	D_ASSERT(N <= max);
 	D_ASSERT(value_mask_offset == 0 || GetValueMask().CountValid(N) <= value_max);
 	auto tuples = GetTuples();

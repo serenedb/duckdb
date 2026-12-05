@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 
 namespace duckdb {

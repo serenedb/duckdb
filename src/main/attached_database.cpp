@@ -55,19 +55,18 @@ static StaticStringMap<bool> AccessModeOptions() {
 	return StaticStringMap<bool>(OPTIONS);
 }
 
-string AttachOptions::OptionSetting(const string &name) {
-	auto lower = StringUtil::Lower(name);
-	if (AccessModeOptions().Find(lower)) {
+string AttachOptions::OptionSetting(std::string_view name) {
+	if (AccessModeOptions().FindCaseInsensitive(name)) {
 		return "access_mode";
 	}
-	return lower;
+	return StringUtil::Lower(name);
 }
 
 AttachOptions::AttachOptions(Context &context, const unordered_map<string, Value> &attach_options,
                              const AccessMode default_access_mode)
     : access_mode(default_access_mode) {
 	for (auto &entry : attach_options) {
-		auto access_mode_option = AccessModeOptions().Find(entry.first);
+		auto access_mode_option = AccessModeOptions().FindCaseInsensitive(entry.first);
 		if (access_mode_option) {
 			// Extract the access mode; the option reads inverted for the readwrite spellings.
 			auto value = BooleanValue::Get(entry.second.CastAs(context, LogicalType::BOOLEAN));

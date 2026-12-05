@@ -734,9 +734,9 @@ void ScanReadAhead::ReleaseSlot() {
 
 void ScanReadAhead::WakeWaiters(bool wake_all) {
 	if (wake_all) {
-		progress.notify_all();
+		progress.SignalAll();
 	} else {
-		progress.notify_one();
+		progress.Signal();
 	}
 }
 
@@ -791,10 +791,12 @@ void ScanReadAhead::ResumeScan(const InterruptState &interrupt_state) {
 void ScanReadAhead::WaitForProgress(ClientContext &context, idx_t epoch) {
 	context.InterruptCheck();
 	{
-		unique_lock<mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		++waiting_threads;
 		// the timeout bounds the interrupt latency
-		progress.wait_for(guard, std::chrono::milliseconds(10), [&]() { return progress_epoch.load() != epoch; });
+		if (progress_epoch.load() == epoch) {
+			progress.WaitWithTimeout(&lock, absl::Milliseconds(10));
+		}
 		--waiting_threads;
 	}
 	context.InterruptCheck();

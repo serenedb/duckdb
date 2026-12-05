@@ -39,14 +39,9 @@ static uint64_t EntropySeed() {
 #endif
 }
 
-RandomEngine::RandomEngine(int64_t seed) : random_state(make_uniq<RandomState>()), explicitly_seeded(seed >= 0) {
-	if (seed < 0) {
-#ifdef __linux__
-		random_state->pcg.seed(EntropySeed());
-#else
-		random_state->pcg.seed(pcg_extras::seed_seq_from<std::random_device>());
-#endif
-	} else {
+RandomEngine::RandomEngine(int64_t seed) : explicitly_seeded(seed >= 0) {
+	if (seed >= 0) {
+		random_state = make_uniq<RandomState>();
 		random_state->pcg.seed(NumericCast<uint64_t>(seed));
 	}
 }
@@ -54,12 +49,25 @@ RandomEngine::RandomEngine(int64_t seed) : random_state(make_uniq<RandomState>()
 RandomEngine::~RandomEngine() {
 }
 
+RandomState &RandomEngine::GetState() {
+	if (random_state) {
+		return *random_state;
+	}
+	random_state = make_uniq<RandomState>();
+#ifdef __linux__
+	random_state->pcg.seed(EntropySeed());
+#else
+	random_state->pcg.seed(pcg_extras::seed_seq_from<std::random_device>());
+#endif
+	return *random_state;
+}
+
 double RandomEngine::NextRandom(double min, double max) {
-	return NextRandom(random_state->pcg, min, max);
+	return NextRandom(GetState().pcg, min, max);
 }
 
 double RandomEngine::NextRandom() {
-	return NextRandom(random_state->pcg);
+	return NextRandom(GetState().pcg);
 }
 
 double RandomEngine::NextRandom32(double min, double max) {
@@ -68,15 +76,15 @@ double RandomEngine::NextRandom32(double min, double max) {
 }
 
 double RandomEngine::NextRandom32() {
-	return NextRandom32(random_state->pcg);
+	return NextRandom32(GetState().pcg);
 }
 
 uint32_t RandomEngine::NextRandomInteger() {
-	return random_state->pcg();
+	return GetState().pcg();
 }
 
 uint64_t RandomEngine::NextRandomInteger64() {
-	return NextRandomInteger64(random_state->pcg);
+	return NextRandomInteger64(GetState().pcg);
 }
 
 uint32_t RandomEngine::NextRandomInteger(uint32_t min, uint32_t max) {
@@ -88,6 +96,9 @@ uint32_t RandomEngine::NextRandomInteger32(uint32_t min, uint32_t max) {
 }
 
 void RandomEngine::SetSeed(uint64_t seed) {
+	if (!random_state) {
+		random_state = make_uniq<RandomState>();
+	}
 	random_state->pcg.seed(seed);
 	explicitly_seeded = true;
 }

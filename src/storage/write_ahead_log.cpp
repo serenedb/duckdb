@@ -586,11 +586,15 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 	// durable_offset only advances on successful syncs, so an offset it covers stays durable
 	while (durable_offset < offset) {
 		if (sync_failed) {
-			throw IOException("Cannot sync WAL \"%s\": a previous sync of this WAL has failed", wal_path);
+			throw IOException("Cannot sync WAL \"%s\": a previous sync of this WAL has failed: %s", wal_path,
+			                  sync_failure);
 		}
 		if (sync_in_flight) {
 			// one sync at a time: the next syncer covers every marker flushed meanwhile
-			sync_cv.wait(guard);
+			auto sync_settled = [this]() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+				return !sync_in_flight;
+			};
+			sync_lock.Await(absl::Condition(&sync_settled));
 			continue;
 		}
 		// sync everything flushed so far, on behalf of every waiter
@@ -614,6 +618,7 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 		if (error.HasError()) {
 			// the OS may have dropped the dirty pages: this WAL must never be synced again
 			sync_failed = true;
+			sync_failure = error.RawMessage();
 			auto &attached = GetDatabase();
 			if (attached.SupportsScopedInvalidation()) {
 				attached.Invalidate("syncing its WAL failed", error.RawMessage());
@@ -621,7 +626,6 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 		} else {
 			durable_offset = target;
 		}
-		sync_cv.notify_all();
 		if (error.HasError()) {
 			error.Throw();
 		}

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/optional.hpp"
 
 namespace duckdb {
@@ -33,8 +34,8 @@ public:
 		index.reset();
 	}
 
-	idx_t GetIndex() const {
-		if (!index.has_value()) {
+	[[gnu::always_inline]] idx_t GetIndex() const {
+		if (DUCKDB_UNLIKELY(!index.has_value())) {
 			ThrowNotSet();
 		}
 		return *index;

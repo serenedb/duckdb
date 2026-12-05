@@ -8,6 +8,8 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "utf8proc_wrapper.hpp"
 
+#include <absl/strings/ascii.h>
+
 namespace duckdb {
 
 //! Returns the code point of the (UTF-8 encoded) character at pos, and sets its length in bytes
@@ -202,7 +204,7 @@ struct ASCIILCaseReader {
 	}
 
 	static char Operation(const char *data, idx_t pos) {
-		return (char)StringUtil::ASCII_TO_LOWER_MAP[(uint8_t)data[pos]];
+		return (char)absl::ascii_tolower((uint8_t)data[pos]);
 	}
 };
 

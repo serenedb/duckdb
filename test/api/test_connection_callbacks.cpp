@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -6,7 +7,6 @@
 #include "test_helpers.hpp"
 
 #include <atomic>
-#include <condition_variable>
 #include <thread>
 
 using namespace duckdb;
@@ -53,13 +53,12 @@ public:
 			} catch (...) {
 				helper_failed = true;
 			}
-			std::lock_guard<std::mutex> guard(lock);
+			lock_guard<mutex> guard(lock);
 			done = true;
-			cv.notify_all();
 		});
 		{
-			std::unique_lock<std::mutex> guard(lock);
-			drained = cv.wait_for(guard, std::chrono::seconds(5), [&]() { return done; });
+			lock_guard<mutex> guard(lock);
+			drained = lock.AwaitWithTimeout(absl::Condition(&done), absl::Seconds(5));
 		}
 		// Join outside the callback. If the manager lock is held, the wait fails without hanging the test.
 		if (drained && !helper_failed) {
@@ -88,8 +87,7 @@ public:
 
 private:
 	std::thread helper;
-	std::mutex lock;
-	std::condition_variable cv;
+	mutex lock;
 	bool done = false;
 };
 
