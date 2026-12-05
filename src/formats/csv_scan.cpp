@@ -1572,7 +1572,7 @@ void CsvScan::DecodeLeanColumn(idx_t column_idx, idx_t first, idx_t count, DataC
 	const bool force = column.force_not_null;
 	retry.clear();
 	if (column.parse_type.id() == LogicalTypeId::VARCHAR) {
-		if (hold) {
+		if (hold && (decoded_text_shared || !NeedsFlushCast(column))) {
 			StringVector::AddAuxiliaryData(vector, make_uniq<RowBytesHolder>(window));
 		}
 		LeanStrings(source, count, column, column.validate_utf8, grammar, vector, retry);
