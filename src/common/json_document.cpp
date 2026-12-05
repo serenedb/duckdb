@@ -1302,26 +1302,28 @@ static simdjson::error_code ValidateJSON(JSONTreeParserState &st, const char *in
 	return document.validate();
 }
 
-simdjson::error_code FindJSONMember(ondemand::object &object, std::string_view key, bool escaped,
-                                    ondemand::value &value, bool &found) {
-	found = false;
-	for (auto member : object) {
-		ondemand::field field;
-		if (auto error = std::move(member).get(field)) {
-			return error;
+template <class VALUE>
+const JSONNode *JSONTreeParser::ParseValue(VALUE &value, const char *input, const char *input_end) {
+	auto &st = *state;
+	st.nodes.clear();
+	st.frames.clear();
+	JSONBuildContext context {flags, st.nodes, st.frames, nullptr, input, input_end, true, nullptr};
+	if (!HasFlag(flags, JSONReadFlags::NUMBER_AS_RAW)) {
+		JSONNodeVisitor visitor(context, st.open, 0);
+		const auto error = value.visit(visitor);
+		st.buffers.ThrowIfFailed(error);
+		if (!error) {
+			visitor.Finish();
+			return st.nodes.data();
 		}
-		JSONMemberKey name(field);
-		bool equal;
-		if (auto error = name.Equals(key, escaped, equal)) {
-			return error;
-		}
-		if (equal) {
-			value = field.value();
-			found = true;
-			return simdjson::SUCCESS;
-		}
+		st.nodes.clear();
+		st.frames.clear();
 	}
-	return simdjson::SUCCESS;
+	if (BuildJSONValue(value, context)) {
+		st.nodes.clear();
+		return nullptr;
+	}
+	return st.nodes.data();
 }
 
 template const JSONNode *JSONTreeParser::ParseValue<ondemand::value>(ondemand::value &value, const char *input,
