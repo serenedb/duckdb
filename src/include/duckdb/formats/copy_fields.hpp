@@ -86,6 +86,9 @@ public:
 private:
 	std::string_view Hold(std::string_view chunk, idx_t at);
 	std::string_view ScanChunk(std::string_view chunk);
+	template <char LINE_BREAK>
+	std::string_view ScanBlocks(std::string_view chunk);
+	bool StopsAtMarker(std::string_view chunk, idx_t offset, uint64_t candidates, std::string_view &result);
 	void LearnLineBreak(const char *data, idx_t at, idx_t size);
 
 private:

@@ -1,5 +1,6 @@
 #include "duckdb/formats/copy_fields.hpp"
 
+#include "duckdb/common/likely.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/formats/byte_escaper.hpp"
@@ -187,54 +188,78 @@ std::string_view CopyEndMarkerScanner::Finish() {
 }
 
 std::string_view CopyEndMarkerScanner::Hold(std::string_view chunk, idx_t at) {
-	pending = string(chunk.substr(at));
+	pending = chunk.substr(at);
 	return chunk.substr(0, at);
 }
 
-std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
+DUCKDB_NOINLINE bool CopyEndMarkerScanner::StopsAtMarker(std::string_view chunk, idx_t offset, uint64_t candidates,
+                                                         std::string_view &result) {
+	const char *data = chunk.data();
+	const idx_t size = chunk.size();
+	for (; candidates; candidates &= candidates - 1) {
+		const idx_t at = offset + NumericCast<idx_t>(std::countr_zero(candidates));
+		if (at + 1 == size) {
+			result = Hold(chunk, at);
+			return true;
+		}
+		if (data[at + 1] != '.') {
+			continue;
+		}
+		const auto marker = AfterMarker(line_break, crlf, data + at + 2, size - at - 2);
+		if (marker == Marker::DATA) {
+			continue;
+		}
+		if (marker == Marker::MORE) {
+			result = Hold(chunk, at);
+			return true;
+		}
+		ended = true;
+		result = chunk.substr(0, at);
+		return true;
+	}
+	return false;
+}
+
+template <char LINE_BREAK>
+std::string_view CopyEndMarkerScanner::ScanBlocks(std::string_view chunk) {
 	const char *data = chunk.data();
 	const idx_t size = chunk.size();
 	std::string_view result = chunk;
-	CsvScanEscapedBlocks(data, size, '\\', escape_carry, [&](const CsvEscapedBlock &block) {
-		const idx_t last = block.available - 1;
-		uint64_t candidates = block.escapes & ~block.escaped;
-		const bool line_start = at_line_start;
-		if (line_break == '\0' && !cr_pending) {
-			const uint64_t breaks = block.vector.EqualAny('\n', '\r') & ~block.escaped & block.valid;
-			if (breaks) {
-				LearnLineBreak(data, block.offset + NumericCast<idx_t>(std::countr_zero(breaks)), size);
-			}
-		}
-		at_line_start = line_break != '\0' && data[block.offset + last] == line_break && !((block.escaped >> last) & 1);
-		if (!candidates) {
-			return true;
-		}
-		const uint64_t starts = line_break == '\0' ? 0 : (block.vector.Equal(line_break) & ~block.escaped) << 1;
-		candidates &= starts | uint64_t(line_start);
-		for (; candidates; candidates &= candidates - 1) {
-			const idx_t at = block.offset + NumericCast<idx_t>(std::countr_zero(candidates));
-			if (at + 1 == size) {
-				result = Hold(chunk, at);
-				return false;
-			}
-			if (data[at + 1] != '.') {
-				continue;
-			}
-			const auto marker = AfterMarker(line_break, crlf, data + at + 2, size - at - 2);
-			if (marker == Marker::DATA) {
-				continue;
-			}
-			if (marker == Marker::MORE) {
-				result = Hold(chunk, at);
-				return false;
-			}
-			ended = true;
-			result = chunk.substr(0, at);
-			return false;
-		}
-		return true;
-	});
+	bool line_start = at_line_start;
+	uint64_t escape_state = escape_carry;
+	CsvScanEscapedBlocks(
+	    data, size, '\\', escape_state, [&](const CsvEscapedBlock &block) __attribute__((always_inline)) {
+		    if constexpr (LINE_BREAK == '\0') {
+			    if (line_break == '\0' && !cr_pending) {
+				    const uint64_t breaks = block.vector.EqualAny('\n', '\r') & ~block.escaped & block.valid;
+				    if (breaks) {
+					    LearnLineBreak(data, block.offset + NumericCast<idx_t>(std::countr_zero(breaks)), size);
+				    }
+			    }
+		    }
+		    const char known_break = LINE_BREAK == '\0' ? line_break : LINE_BREAK;
+		    const idx_t last = block.available - 1;
+		    const bool block_line_start = line_start;
+		    line_start =
+		        known_break != '\0' && data[block.offset + last] == known_break && !((block.escaped >> last) & 1);
+		    uint64_t candidates = block.escapes & ~block.escaped;
+		    if (!candidates) {
+			    return true;
+		    }
+		    const uint64_t starts = known_break == '\0' ? 0 : (block.vector.Equal(known_break) & ~block.escaped) << 1;
+		    candidates &= starts | uint64_t(block_line_start);
+		    return !candidates || !StopsAtMarker(chunk, block.offset, candidates, result);
+	    });
+	at_line_start = line_start;
+	escape_carry = escape_state;
 	return result;
+}
+
+std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
+	if (line_break == '\0') {
+		return ScanBlocks<'\0'>(chunk);
+	}
+	return line_break == '\n' ? ScanBlocks<'\n'>(chunk) : ScanBlocks<'\r'>(chunk);
 }
 
 string CopyPrintout(std::string_view value) {
