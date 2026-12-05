@@ -21,7 +21,7 @@ ALTER TABLE t ADD COLUMN u VARCHAR USING COMPRESSION lz4;
 that type is only available on SereneDB tables
 
 statement error
-ALTER TABLE t ALTER COLUMN s SET COMPRESSION dict_zxc;
+ALTER TABLE t ALTER COLUMN s SET COMPRESSION dict_zstd;
 ----
 that type is only available on SereneDB tables
 
@@ -36,6 +36,6 @@ ALTER TABLE t ALTER COLUMN rowid SET COMPRESSION zstd;
 Table "t" does not have a column with name "rowid"
 
 statement error
-CREATE TEMPORARY TABLE tt (s VARCHAR USING COMPRESSION zxc);
+CREATE TEMPORARY TABLE tt (s VARCHAR USING COMPRESSION delta_zstd);
 ----
 that type is only available on SereneDB tables
