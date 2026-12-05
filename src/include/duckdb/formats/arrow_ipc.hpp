@@ -229,8 +229,6 @@ public:
 	//! Decodes a RECORD_BATCH as a struct of the given top level columns in their order, of all columns if empty
 	void DecodeBatch(const ArrowIpcMessage &message, const ArrowIpcBody &body, const vector<idx_t> &columns,
 	                 ArrowArray &out);
-	//! Decodes one top level column of a RECORD_BATCH
-	void DecodeColumn(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t column, ArrowArray &out);
 	//! Checks the values that address other data (offsets, views, union ids and offsets, run ends, dictionary
 	//! indices) of a batch this decoder made with these columns, or of a slice of its columns. Decoding does it
 	//! with FULL validation
@@ -238,8 +236,9 @@ public:
 	//! The length of a RECORD_BATCH once a top level column's own buffers are checked to hold it; of the body it
 	//! reads only the length prefixes of compressed buffers
 	int64_t CountedLength(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t column) const;
-	//! The body ranges [begin, end) a top level column's buffers occupy
-	void ColumnRanges(const ArrowIpcMessage &message, idx_t column, vector<pair<idx_t, idx_t>> &ranges) const;
+	//! The body ranges [begin, end) the buffers of these top level columns occupy
+	void ColumnRanges(const ArrowIpcMessage &message, const vector<idx_t> &columns,
+	                  vector<pair<idx_t, idx_t>> &ranges) const;
 
 	//! The dictionaries decoded so far, which decoders of the same stream share
 	const shared_ptr<ArrowIpcDictionaries> &Dictionaries() const {
@@ -251,6 +250,14 @@ public:
 
 private:
 	struct State;
+	struct ColumnStart {
+		idx_t node;
+		idx_t buffer;
+		idx_t variadic;
+	};
+	void ColumnStarts(const ArrowIpcMessage &message, const vector<idx_t> &columns, vector<ColumnStart> &starts) const;
+	void DecodeColumn(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t column, const ColumnStart &start,
+	                  ArrowArray &out);
 	void Decode(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t field, State &state, ArrowArray &out);
 	void SkipField(idx_t field, State &state) const;
 	void ValidateField(idx_t field, const ArrowArray &array, int64_t offset, int64_t length, idx_t depth) const;

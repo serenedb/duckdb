@@ -1357,6 +1357,10 @@ void ArrowIpcDecoder::DecodeBatch(const ArrowIpcMessage &message, const ArrowIpc
 	out.children = nullptr;
 	data->children.reserve(count);
 	State state {message, body};
+	vector<ColumnStart> starts;
+	if (!columns.empty()) {
+		ColumnStarts(message, columns, starts);
+	}
 	for (idx_t i = 0; i < count; i++) {
 		auto child = new ArrowArray();
 		child->release = nullptr;
@@ -1369,7 +1373,7 @@ void ArrowIpcDecoder::DecodeBatch(const ArrowIpcMessage &message, const ArrowIpc
 				ThrowIpc("a column is shorter than its record batch");
 			}
 		} else {
-			DecodeColumn(message, body, columns[i], *child);
+			DecodeColumn(message, body, columns[i], starts[columns[i]], *child);
 		}
 	}
 	if (validation == ArrowIpcValidation::FULL && columns.empty()) {
@@ -1378,24 +1382,15 @@ void ArrowIpcDecoder::DecodeBatch(const ArrowIpcMessage &message, const ArrowIpc
 }
 
 void ArrowIpcDecoder::DecodeColumn(const ArrowIpcMessage &message, const ArrowIpcBody &body, idx_t column,
-                                   ArrowArray &out) {
-	if (message.type != ArrowIpcMessageType::RECORD_BATCH) {
-		throw InternalException("DecodeColumn takes a record batch");
-	}
-	const auto &root = tree.Root();
-	if (column >= root.children.size()) {
-		throw InternalException("DecodeColumn column is out of range");
-	}
-	State state {message, body};
-	for (idx_t i = 0; i < column; i++) {
-		SkipField(root.children[i], state);
-	}
-	Decode(message, body, root.children[column], state, out);
+                                   const ColumnStart &start, ArrowArray &out) {
+	const auto field = tree.Root().children[column];
+	State state {message, body, start.node, start.buffer, start.variadic};
+	Decode(message, body, field, state, out);
 	if (out.length < message.length) {
 		ThrowIpc("a column is shorter than its record batch");
 	}
 	if (validation == ArrowIpcValidation::FULL) {
-		ValidateField(root.children[column], out, 0, out.length, 1);
+		ValidateField(field, out, 0, out.length, 1);
 	}
 }
 
@@ -1475,23 +1470,41 @@ int64_t ArrowIpcDecoder::CountedLength(const ArrowIpcMessage &message, const Arr
 	return message.length;
 }
 
-void ArrowIpcDecoder::ColumnRanges(const ArrowIpcMessage &message, idx_t column,
-                                   vector<pair<idx_t, idx_t>> &ranges) const {
+void ArrowIpcDecoder::ColumnStarts(const ArrowIpcMessage &message, const vector<idx_t> &columns,
+                                   vector<ColumnStart> &starts) const {
 	const auto &root = tree.Root();
+	const auto count = *std::max_element(columns.begin(), columns.end()) + 1;
+	if (count > root.children.size()) {
+		throw InternalException("A projected Arrow IPC column is out of range");
+	}
 	ArrowIpcBody body;
 	State state {message, body};
-	for (idx_t i = 0; i < column; i++) {
+	starts.resize(count + 1);
+	for (idx_t i = 0; i < count; i++) {
+		starts[i] = {state.node, state.buffer, state.variadic};
 		SkipField(root.children[i], state);
 	}
-	const auto begin = state.buffer;
-	SkipField(root.children[column], state);
-	if (state.buffer > message.BufferCount()) {
-		ThrowIpc("a record batch has fewer buffers than its schema needs");
+	starts[count] = {state.node, state.buffer, state.variadic};
+}
+
+void ArrowIpcDecoder::ColumnRanges(const ArrowIpcMessage &message, const vector<idx_t> &columns,
+                                   vector<pair<idx_t, idx_t>> &ranges) const {
+	if (columns.empty()) {
+		return;
 	}
-	for (idx_t i = begin; i < state.buffer; i++) {
-		const auto span = CheckedSpan(message, i, static_cast<idx_t>(message.body_length));
-		if (span.length > 0) {
-			ranges.emplace_back(static_cast<idx_t>(span.offset), static_cast<idx_t>(span.offset + span.length));
+	vector<ColumnStart> starts;
+	ColumnStarts(message, columns, starts);
+	for (const auto column : columns) {
+		const auto begin = starts[column].buffer;
+		const auto end = starts[column + 1].buffer;
+		if (end > message.BufferCount()) {
+			ThrowIpc("a record batch has fewer buffers than its schema needs");
+		}
+		for (idx_t i = begin; i < end; i++) {
+			const auto span = CheckedSpan(message, i, static_cast<idx_t>(message.body_length));
+			if (span.length > 0) {
+				ranges.emplace_back(static_cast<idx_t>(span.offset), static_cast<idx_t>(span.offset + span.length));
+			}
 		}
 	}
 }

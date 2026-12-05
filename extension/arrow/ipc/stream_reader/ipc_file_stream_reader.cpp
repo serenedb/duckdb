@@ -389,9 +389,7 @@ bool IPCFileStreamReader::ProjectedRanges(const_data_ptr_t base, idx_t body_size
 		// Compressed buffers are found at the same offsets, only their contents differ
 		vector<pair<idx_t, idx_t>> spans;
 		try {
-			for (const auto column : projected_columns) {
-				decoder->ColumnRanges(message, column, spans);
-			}
+			decoder->ColumnRanges(message, projected_columns, spans);
 		} catch (IOException &) {
 			return false;
 		}
