@@ -1153,12 +1153,14 @@ static optional_idx ParseCleanJSON(JSONTreeParserState &st, JSONReadFlags flags,
                                    idx_t readable, bool append, bool borrowed, JSONParseError &error,
                                    optional_ptr<idx_t> consumed, const char *original) {
 	if (readable < len + JSONTreeParser::PADDING) {
-		if (!borrowed || !JSONPaddingReadable(data, len)) {
+		const char *padded = borrowed ? JSONPaddingReadable(data, len) : nullptr;
+		if (!padded) {
 			if (borrowed && !original) {
 				original = data;
 			}
-			data = PadJSONInput(st, data, len);
+			padded = PadJSONInput(st, data, len);
 		}
+		data = padded;
 		readable = len + JSONTreeParser::PADDING;
 	}
 
