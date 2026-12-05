@@ -11,3 +11,4 @@ DuckDB customizations:
 * Retry failed initial implicit-producer block-index allocation on allocating enqueue.
 * Detect C++ exceptions with __has_feature(cxx_exceptions) where the compiler has it (upstream issue #435).
 * Spin 100 times by default before a LightweightSemaphore waits on the OS semaphore.
+* Order the reuse of a block on its empty flags and counter instead of on fences, which thread sanitizer does not model.

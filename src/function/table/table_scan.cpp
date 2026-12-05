@@ -560,6 +560,32 @@ public:
 		return ScanReadAheadAcquire::ACQUIRED;
 	}
 
+	bool ResetForReuse(ClientContext &context) override {
+		auto &blocks = storage.GetTableIOManager().GetBlockManagerForRowData();
+		const bool may_use_affinity = total_row_groups_to_scan > 1 && !blocks.InMemory();
+		if (read_ahead || may_use_affinity || bind_data.order_options || bind_data.is_create_index || sample_options) {
+			return false;
+		}
+		storage.InitializeParallelScan(context, state, vector<ColumnIndex>());
+		if (state.scan_state.row_number_base.IsValid()) {
+			state.scan_state.row_number_base = 0;
+		}
+		state.local_state.row_number_base = optional_idx();
+		for (auto &counter : progress) {
+			counter.store(0, std::memory_order_relaxed);
+		}
+		return true;
+	}
+
+	bool ResetLocalStateForReuse(ExecutionContext &context, LocalTableFunctionState &local_state) override {
+		auto &l_state = local_state.Cast<TableScanLocalState>();
+		l_state.scan_state.ResetForReuse();
+		l_state.assignment_progress = ScanAssignmentProgress();
+		l_state.row_groups_scanned = 0;
+		ClaimAssignment(context.client, l_state);
+		return true;
+	}
+
 	//! Claims the next assignment into the thread's own scan state, returns false when none are left
 	bool ClaimAssignment(ClientContext &context, TableScanLocalState &l_state) {
 		AddProgress(l_state, l_state.assignment_progress.Finish());

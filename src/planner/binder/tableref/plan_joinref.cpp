@@ -2,6 +2,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -178,6 +179,40 @@ static bool CreateJoinCondition(Expression &expr, const unordered_set<TableIndex
 	return false;
 }
 
+unique_ptr<Expression> LogicalComparisonJoin::TrySplitBetween(unique_ptr<Expression> &expr,
+                                                              const unordered_set<TableIndex> &left_bindings,
+                                                              const unordered_set<TableIndex> &right_bindings) {
+	if (expr->GetExpressionType() != ExpressionType::COMPARE_BETWEEN) {
+		return nullptr;
+	}
+	auto &between = expr->Cast<BoundFunctionExpression>();
+	auto &input = BoundBetweenExpression::Input(between);
+	auto &lower_bound = BoundBetweenExpression::LowerBound(between);
+	auto &upper_bound = BoundBetweenExpression::UpperBound(between);
+	const auto input_side = JoinSide::GetJoinSide(input, left_bindings, right_bindings);
+	const auto lower_side = JoinSide::GetJoinSide(lower_bound, left_bindings, right_bindings);
+	const auto upper_side = JoinSide::GetJoinSide(upper_bound, left_bindings, right_bindings);
+	if (input_side == JoinSide::BOTH || (lower_side == JoinSide::BOTH && upper_side == JoinSide::BOTH)) {
+		return nullptr;
+	}
+	const auto bound_side = JoinSide::CombineJoinSide(lower_side, upper_side);
+	if (JoinSide::CombineJoinSide(input_side, bound_side) != JoinSide::BOTH) {
+		return nullptr;
+	}
+	if (input.IsVolatile() || input.HasSubquery() || expr->IsScored()) {
+		return nullptr;
+	}
+	auto upper = BoundComparisonExpression::Create(BoundBetweenExpression::UpperComparisonType(between), input.Copy(),
+	                                               std::move(BoundBetweenExpression::UpperBoundMutable(between)));
+	auto lower = BoundComparisonExpression::Create(BoundBetweenExpression::LowerComparisonType(between),
+	                                               std::move(BoundBetweenExpression::InputMutable(between)),
+	                                               std::move(BoundBetweenExpression::LowerBoundMutable(between)));
+	upper->SetRewriteGuard(expr->GetRewriteGuard());
+	lower->SetRewriteGuard(expr->GetRewriteGuard());
+	expr = std::move(lower);
+	return upper;
+}
+
 //! Extract join conditions, pushing single-side filters to children when it's safe
 void LogicalComparisonJoin::ExtractJoinConditions(ClientContext &context, JoinType type, JoinRefType ref_type,
                                                   unique_ptr<LogicalOperator> &left_child,
@@ -186,7 +221,14 @@ void LogicalComparisonJoin::ExtractJoinConditions(ClientContext &context, JoinTy
                                                   const unordered_set<TableIndex> &right_bindings,
                                                   vector<unique_ptr<Expression>> &expressions,
                                                   vector<JoinCondition> &conditions) {
-	for (auto &expr : expressions) {
+	for (idx_t expr_idx = 0; expr_idx < expressions.size(); expr_idx++) {
+		if (ref_type != JoinRefType::ASOF) {
+			auto upper = TrySplitBetween(expressions[expr_idx], left_bindings, right_bindings);
+			if (upper) {
+				expressions.push_back(std::move(upper));
+			}
+		}
+		auto &expr = expressions[expr_idx];
 		auto side = JoinSide::GetJoinSide(*expr, left_bindings, right_bindings);
 
 		if (side == JoinSide::NONE) {

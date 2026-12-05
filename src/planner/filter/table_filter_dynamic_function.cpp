@@ -33,7 +33,7 @@ void DynamicFilterData::SetValue(Value val) {
 	}
 	annotated_lock_guard<annotated_shared_mutex> l(lock);
 	constant = std::move(val);
-	version.store(version.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+	version.store(++last_version, std::memory_order_release);
 }
 
 void DynamicFilterData::Reset() {
