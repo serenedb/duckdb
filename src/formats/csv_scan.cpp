@@ -456,14 +456,14 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	for (auto &null_string : options.null_str) {
 		empty_is_null = empty_is_null || null_string.empty();
 	}
-	extra_nulls = CsvNullMatcher(options.null_str, grammar.escape, options.allow_quoted_nulls);
+	extra_nulls = CsvNullMatcher(options.null_str, options.allow_quoted_nulls);
 	for (auto &column : columns) {
 		if (!copy) {
-			column.nulls = CsvNullMatcher(options.null_str, grammar.escape, column.quoted_null);
+			column.nulls = CsvNullMatcher(options.null_str, column.quoted_null);
 		} else if (column.match_null) {
-			column.nulls = CsvNullMatcher(options.null_str, '\0', false);
+			column.nulls = CsvNullMatcher(options.null_str, false);
 		} else {
-			column.nulls = CsvNullMatcher(vector<string>(), '\0', false);
+			column.nulls = CsvNullMatcher(vector<string>(), false);
 		}
 	}
 	ignore_errors = options.IgnoreErrors();
@@ -979,22 +979,8 @@ bool CsvScan::DecodeValue(const CsvScanColumn &column, const CsvField &field, Ve
                           CsvRowError &error) {
 	const char *value = bytes->data + field.offset;
 	idx_t size = field.size;
-	const bool known_valid = base + field.offset + field.size <= valid_to;
 	const auto parse_id = column.parse_type.id();
-	string_t unescaped;
-	if (field.flags & CSV_FIELD_ESCAPED) {
-		if (parse_id != LogicalTypeId::VARCHAR) {
-			error = {CSVErrorType::CAST_ERROR, column.file_column, base + field.start,
-			         global.ignore_errors ? string() : CastMessage(value, size, LogicalTypeIdToString(parse_id))};
-			return false;
-		}
-		unescaped = CsvRemoveEscape(value, size, grammar.escape, grammar.quote, grammar.strict_mode, vector);
-		value = unescaped.GetData();
-		size = unescaped.GetSize();
-	}
-	const bool quoted = field.flags & CSV_FIELD_QUOTED;
-	const bool escaped_null = !grammar.strict_mode && (field.flags & CSV_FIELD_ESCAPED) && !quoted && size == 1;
-	if (column.nulls.Match(value, size, quoted, escaped_null)) {
+	if (column.nulls.Match(value, size, field.flags & CSV_FIELD_QUOTED)) {
 		if (column.force_not_null) {
 			if (parse_id != LogicalTypeId::VARCHAR) {
 				error = {CSVErrorType::CAST_ERROR, column.file_column, base + field.start, string()};
@@ -1005,6 +991,18 @@ bool CsvScan::DecodeValue(const CsvScanColumn &column, const CsvField &field, Ve
 			FlatVector::SetNull(vector, row, true);
 		}
 		return true;
+	}
+	const bool known_valid = base + field.offset + field.size <= valid_to;
+	string_t unescaped;
+	if (field.flags & CSV_FIELD_ESCAPED) {
+		if (parse_id != LogicalTypeId::VARCHAR) {
+			error = {CSVErrorType::CAST_ERROR, column.file_column, base + field.start,
+			         global.ignore_errors ? string() : CastMessage(value, size, LogicalTypeIdToString(parse_id))};
+			return false;
+		}
+		unescaped = CsvRemoveEscape(value, size, grammar.escape, grammar.quote, grammar.strict_mode, vector);
+		value = unescaped.GetData();
+		size = unescaped.GetSize();
 	}
 	return ParseField(column, value, size, field.flags & CSV_FIELD_ESCAPED, known_valid, base + field.start, vector,
 	                  row, error);
