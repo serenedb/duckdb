@@ -59,7 +59,7 @@ unique_ptr<FunctionData> ReadSingleAvroFileBind(ClientContext &context, TableFun
                                                 vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto &file_input = TableFunctionFileBindInput::Get(input);
 	auto result = make_uniq<ReadSingleAvroFileData>();
-	result->file = TableFunctionFileBindInput::GetFile(input);
+	result->file = TableFunctionFileBindInput::GetFile(context, input);
 	auto utf8_validation = input.named_parameters.find("utf8_validation");
 	if (utf8_validation != input.named_parameters.end() && !utf8_validation->second.IsNull()) {
 		result->utf8_validation = ParseUtf8Validation(StringValue::Get(utf8_validation->second));

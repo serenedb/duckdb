@@ -284,7 +284,7 @@ static unique_ptr<FunctionData> MarkdownFileBind(ClientContext &context, TableFu
                                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<MarkdownFileBindData>();
 	ParseMarkdownOptions(input.named_parameters, result->options);
-	result->file_info = TableFunctionFileBindInput::GetFile(input);
+	result->file_info = TableFunctionFileBindInput::GetFile(context, input);
 	result->file = result->file_info.path;
 	switch (KIND) {
 	case MarkdownReadKind::DOCUMENTS:
