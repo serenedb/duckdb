@@ -1426,27 +1426,24 @@ const char *JSONTypeName(JSONValueType type) {
 	}
 }
 
-static bool KeyBefore(const JSONPathKey &key, idx_t size, uint64_t prefix) {
-	return key.size != size ? key.size < size : key.prefix < prefix;
-}
-
-idx_t JSONPathTree::FindSortedKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
-	const auto end = node.keyed.end();
-	auto at = std::lower_bound(node.keyed.begin(), end, key.size(),
-	                           [&](const JSONPathKey &known, idx_t size) { return KeyBefore(known, size, prefix); });
-	for (; at != end && at->size == key.size() && at->prefix == prefix; ++at) {
-		if (key.size() <= 8 || nodes[at->child].step.key.substr(8) == key.substr(8)) {
-			return at->child;
-		}
-	}
-	return DConstants::INVALID_INDEX;
+static void ResetNode(JSONPathNode &node, const JSONPathStep &step) {
+	node.step = step;
+	node.children.clear();
+	node.keyed.clear();
+	node.folded.clear();
+	node.spread.clear();
+	node.paths.clear();
+	node.keys = 0;
+	node.indexes = 0;
+	node.from_end = false;
+	node.wild = false;
 }
 
 void JSONPathTree::Clear() {
 	if (nodes.empty()) {
 		nodes.emplace_back();
 	}
-	nodes[0] = JSONPathNode();
+	ResetNode(nodes[0], JSONPathStep());
 	size = 1;
 	paths = 0;
 	depth = 0;
@@ -1471,29 +1468,14 @@ bool JSONPathTree::Add(const vector<JSONPathStep> &steps, idx_t path) {
 			if (size == nodes.size()) {
 				nodes.emplace_back();
 			}
-			auto &node = nodes[size];
-			node.step = step;
-			node.children.clear();
-			node.keyed.clear();
-			node.folded.clear();
-			node.spread.clear();
-			node.paths.clear();
-			node.keys = 0;
-			node.indexes = 0;
-			node.from_end = false;
-			node.wild = false;
+			ResetNode(nodes[size], step);
 			auto &parent = nodes[id];
 			const auto child = NumericCast<uint32_t>(size);
 			parent.children.push_back(child);
 			if (step.IsKey() && step.fold) {
 				parent.folded.push_back(child);
 			} else if (step.IsKey()) {
-				const JSONPathKey key {JSONKeyPrefix(step.key), NumericCast<uint32_t>(step.key.size()), child};
-				const auto at = std::lower_bound(parent.keyed.begin(), parent.keyed.end(), key,
-				                                 [&](const JSONPathKey &known, const JSONPathKey &added) {
-					                                 return KeyBefore(known, added.size, added.prefix);
-				                                 });
-				parent.keyed.insert(at, key);
+				parent.keyed.push_back({JSONKeyPrefix(step.key), NumericCast<uint32_t>(step.key.size()), child});
 			} else if (step.type == JSONPathStepType::MEMBERS || step.type == JSONPathStepType::DESCENT) {
 				parent.spread.push_back(child);
 			}
@@ -1864,14 +1846,19 @@ public:
 	static constexpr idx_t PLAIN_DEPTH = 256;
 
 	simdjson::error_code Walk(ondemand::document &document) {
-		if (stamps.size() < tree.NodeCount()) {
-			stamps.resize(tree.NodeCount(), 0);
-		}
 		ondemand::json_type type;
 		if (auto error = document.type().get(type)) {
 			return error;
 		}
 		matches.root = RootType(type);
+		if constexpr (!EXHAUSTIVE) {
+			if (tree.PathCount() == 1 && !tree.Wildcard() && !tree.Descends()) {
+				return Chain(document, type);
+			}
+		}
+		if (stamps.size() < tree.NodeCount()) {
+			stamps.resize(tree.NodeCount(), 0);
+		}
 		if (!tree.Descends() && tree.Depth() <= PLAIN_DEPTH) {
 			remaining = EXHAUSTIVE || tree.Wildcard() ? NumericLimits<idx_t>::Maximum() : tree.PathCount();
 			return Plain(document, type, 0);
@@ -1906,6 +1893,142 @@ public:
 	}
 
 private:
+	simdjson::error_code Chain(ondemand::document &document, ondemand::json_type type) {
+		if (!tree.Node(0).paths.empty()) {
+			return Leaf(document, type, tree.Node(0).paths[0]);
+		}
+		idx_t id = 0;
+		ondemand::value value;
+		bool found;
+		if (auto error = Step(document, type, id, value, found)) {
+			return error;
+		}
+		while (found) {
+			if (auto error = value.type().get(type)) {
+				return error;
+			}
+			if (!tree.Node(id).paths.empty()) {
+				return Leaf(value, type, tree.Node(id).paths[0]);
+			}
+			if (auto error = Step(value, type, id, value, found)) {
+				return error;
+			}
+		}
+		return simdjson::SUCCESS;
+	}
+
+	template <class VALUE>
+	simdjson::error_code Capture(VALUE &value, ondemand::json_type type, T &result, bool &valid) {
+		switch (type) {
+		case ondemand::json_type::object: {
+			ondemand::object object;
+			if (auto error = value.get_object().get(object)) {
+				return error;
+			}
+			return capture.Object(object, result, valid);
+		}
+		case ondemand::json_type::array: {
+			ondemand::array array;
+			if (auto error = value.get_array().get(array)) {
+				return error;
+			}
+			return capture.Array(array, result, valid);
+		}
+		default:
+			return capture.Scalar(value, type, result, valid);
+		}
+	}
+
+	template <class VALUE>
+	simdjson::error_code Leaf(VALUE &value, ondemand::json_type type, idx_t path) {
+		T result {};
+		bool valid = false;
+		if (auto error = Capture(value, type, result, valid)) {
+			return error;
+		}
+		matches.values[path] = result;
+		matches.found[path] = valid;
+		return simdjson::SUCCESS;
+	}
+
+	template <class VALUE>
+	simdjson::error_code Item(VALUE &value, ondemand::json_type type) {
+		T result {};
+		bool valid = false;
+		if (auto error = Capture(value, type, result, valid)) {
+			return error;
+		}
+		Append(result, valid);
+		return simdjson::SUCCESS;
+	}
+
+	void Append(const T &result, bool valid) {
+		matches.items.push_back(result);
+		matches.valid.push_back(valid);
+		if (matches.named) {
+			matches.names.push_back(KeepJSONText(*matches.arena, member, matches.borrowed));
+		}
+	}
+
+	template <class VALUE>
+	simdjson::error_code Step(VALUE &current, ondemand::json_type type, idx_t &id, ondemand::value &next, bool &found) {
+		found = false;
+		const auto &node = tree.Node(id);
+		const auto child = node.children[0];
+		const auto &step = tree.Node(child).step;
+		if (type == ondemand::json_type::object && step.IsKey()) {
+			ondemand::object object;
+			if (auto error = current.get_object().get(object)) {
+				return error;
+			}
+			for (auto member : object) {
+				ondemand::field field;
+				if (auto error = std::move(member).get(field)) {
+					return error;
+				}
+				std::string_view name;
+				uint64_t prefix;
+				if (auto error = JSONMemberName(field, capture.replace, name, prefix)) {
+					return error;
+				}
+				if (step.fold ? StringUtil::CIEquals(step.key, name) : tree.FindKey(node, name, prefix) == child) {
+					next = field.value();
+					id = child;
+					found = true;
+					return simdjson::SUCCESS;
+				}
+			}
+			return simdjson::SUCCESS;
+		}
+		if (type != ondemand::json_type::array || !step.IsIndex()) {
+			return simdjson::SUCCESS;
+		}
+		ondemand::array array;
+		if (auto error = current.get_array().get(array)) {
+			return error;
+		}
+		size_t count = 0;
+		if (step.from_end) {
+			if (auto error = array.count_elements().get(count)) {
+				return error;
+			}
+		}
+		idx_t target;
+		if (!Target(step, count, target)) {
+			return simdjson::SUCCESS;
+		}
+		const auto error = array.at(target).get(next);
+		if (error == simdjson::INDEX_OUT_OF_BOUNDS || error == simdjson::OUT_OF_BOUNDS) {
+			return simdjson::SUCCESS;
+		}
+		if (error) {
+			return error;
+		}
+		id = child;
+		found = true;
+		return simdjson::SUCCESS;
+	}
+
 	static JSONValueType RootType(ondemand::json_type type) {
 		switch (type) {
 		case ondemand::json_type::object:
@@ -2042,15 +2165,10 @@ private:
 		}
 	}
 
-	[[gnu::flatten]] void AssignNode(const JSONPathNode &node, const T &result, bool valid) {
+	void AssignNode(const JSONPathNode &node, const T &result, bool valid) {
 		if (tree.Wildcard()) {
-			if (node.paths.empty()) {
-				return;
-			}
-			matches.items.push_back(result);
-			matches.valid.push_back(valid);
-			if (matches.named) {
-				matches.names.push_back(KeepJSONText(*matches.arena, member, matches.borrowed));
+			if (!node.paths.empty()) {
+				Append(result, valid);
 			}
 			return;
 		}
@@ -2108,7 +2226,8 @@ private:
 			if constexpr (EXHAUSTIVE) {
 				ResolveKeys(node, type);
 			}
-			const bool elements = node.indexes != 0 || EveryElement(node) != DConstants::INVALID_INDEX;
+			const auto every = EveryElement(node);
+			const bool elements = node.indexes != 0 || every != DConstants::INVALID_INDEX;
 			if (!node.paths.empty()) {
 				if (auto error = capture.Array(array, result, valid)) {
 					return error;
@@ -2121,7 +2240,7 @@ private:
 					return error;
 				}
 			}
-			return elements ? PlainElements(array, node) : simdjson::SUCCESS;
+			return elements ? PlainElements(array, node, every) : simdjson::SUCCESS;
 		}
 		default:
 			if constexpr (EXHAUSTIVE) {
@@ -2140,6 +2259,7 @@ private:
 	simdjson::error_code PlainMembers(ondemand::object &object, const JSONPathNode &node) {
 		if (!node.spread.empty()) {
 			const auto every = node.spread[0];
+			const bool leaf = !EXHAUSTIVE && tree.Node(every).children.empty();
 			for (auto member_result : object) {
 				ondemand::field field;
 				if (auto error = std::move(member_result).get(field)) {
@@ -2160,7 +2280,7 @@ private:
 				if (auto error = value.type().get(type)) {
 					return error;
 				}
-				if (auto error = Plain(value, type, every)) {
+				if (auto error = leaf ? Item(value, type) : Plain(value, type, every)) {
 					return error;
 				}
 			}
@@ -2226,9 +2346,9 @@ private:
 		return simdjson::SUCCESS;
 	}
 
-	simdjson::error_code PlainElements(ondemand::array &array, const JSONPathNode &node) {
-		const auto every = EveryElement(node);
+	simdjson::error_code PlainElements(ondemand::array &array, const JSONPathNode &node, idx_t every) {
 		if (every != DConstants::INVALID_INDEX) {
+			const bool leaf = !EXHAUSTIVE && tree.Node(every).children.empty();
 			for (auto element : array) {
 				ondemand::value value;
 				if (auto error = std::move(element).get(value)) {
@@ -2238,7 +2358,7 @@ private:
 				if (auto error = value.type().get(type)) {
 					return error;
 				}
-				if (auto error = Plain(value, type, every)) {
+				if (auto error = leaf ? Item(value, type) : Plain(value, type, every)) {
 					return error;
 				}
 			}
@@ -2583,7 +2703,7 @@ bool JSONTreeParser::MatchPaths(const char *data, idx_t len, const JSONPathTree 
 		key_base = ListVector::GetListSize(*matches.keys);
 		matches.key_rows++;
 	}
-	return JSONReader::Read(*this, data, len, error, [&](ondemand::document &document, const JSONSource &source) {
+	const auto match = [&](ondemand::document &document, const JSONSource &source) {
 		matches.Reset(tree.PathCount());
 		if constexpr (OUTPUT == JSONPathOutput::KEYS) {
 			ListVector::SetListSize(*matches.keys, key_base);
@@ -2597,7 +2717,13 @@ bool JSONTreeParser::MatchPaths(const char *data, idx_t len, const JSONPathTree 
 		                                 HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN)};
 		JSONPathWalker<OUTPUT> walker(tree, capture, st);
 		return walker.Walk(document);
-	});
+	};
+	ondemand::document document;
+	JSONSource source;
+	if (!JSONReader::Open(*this, data, len, true, document, source) && !match(document, source)) {
+		return true;
+	}
+	return JSONReader::Read(*this, data, len, error, match);
 }
 
 template bool JSONTreeParser::MatchPaths<JSONPathOutput::JSON>(const char *, idx_t, const JSONPathTree &,

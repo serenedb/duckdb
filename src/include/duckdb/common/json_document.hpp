@@ -255,9 +255,6 @@ public:
 		return size;
 	}
 	idx_t FindKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
-		if (node.keyed.size() > SCANNED_KEYS) {
-			return FindSortedKey(node, key, prefix);
-		}
 		for (const auto &known : node.keyed) {
 			if (known.size == key.size() && known.prefix == prefix &&
 			    (key.size() <= 8 || nodes[known.child].step.key.substr(8) == key.substr(8))) {
@@ -280,10 +277,6 @@ public:
 	}
 
 private:
-	static constexpr idx_t SCANNED_KEYS = 8;
-
-	idx_t FindSortedKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const;
-
 	vector<JSONPathNode> nodes;
 	idx_t size = 0;
 	idx_t paths = 0;
