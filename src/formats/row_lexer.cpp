@@ -1716,9 +1716,17 @@ RowLineBreakSearch::RowLineBreakSearch(RowDialect dialect, bool merge_carriage_p
 
 bool RowLineBreakSearch::Feed(const char *data, idx_t end, bool last) {
 	lexer.Feed(cursor, data, 0, end, last, nullptr);
-	const idx_t first = cursor.first_term;
+	idx_t first = cursor.first_term;
 	if (first == DConstants::INVALID_INDEX) {
-		return last;
+		if (last) {
+			return true;
+		}
+		auto tail = cursor;
+		lexer.Feed(tail, data, 0, end, true, nullptr);
+		first = tail.first_term;
+		if (first == DConstants::INVALID_INDEX) {
+			return false;
+		}
 	}
 	if (data[first] == '\n') {
 		kind = NewLineIdentifier::SINGLE_N;
