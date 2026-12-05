@@ -315,7 +315,8 @@ idx_t GroupedAggregateHashTable::ApplyBitMask(hash_t hash) const {
 }
 
 void GroupedAggregateHashTable::Verify() {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	if (skip_lookups) {
 		return;
 	}
@@ -770,6 +771,11 @@ optional_idx GroupedAggregateHashTable::TryAddConstantGroups(DataChunk &groups, 
 	return new_group_count;
 }
 
+void GroupedAggregateHashTable::SliceNewGroups(DataChunk &result, idx_t new_group_count) {
+	D_ASSERT(state.created_from && state.created);
+	result.Slice(*state.created_from, *state.created, new_group_count);
+}
+
 optional_idx GroupedAggregateHashTable::TryAddCompressedGroups(DataChunk &groups, DataChunk &payload,
                                                                const unsafe_vector<idx_t> &filter) {
 	// all groups must be compressed
@@ -1006,7 +1012,7 @@ idx_t GroupedAggregateHashTable::AddChunk(DataChunk &groups, Vector &group_hashe
 #ifdef DEBUG
 	D_ASSERT(groups.ColumnCount() + 1 == layout_ptr->ColumnCount());
 	for (idx_t i = 0; i < groups.ColumnCount(); i++) {
-		D_ASSERT(groups.GetTypes()[i] == layout_ptr->GetTypes()[i]);
+		D_ASSERT(groups.data[i].GetType() == layout_ptr->GetTypes()[i]);
 	}
 #endif
 
@@ -1082,6 +1088,8 @@ idx_t GroupedAggregateHashTable::FindOrCreateGroupsInternal(DataChunk &groups, V
 	D_ASSERT(state.initialized && state.owner.get() == this);
 	D_ASSERT(groups.ColumnCount() + 1 == layout_ptr->ColumnCount());
 	D_ASSERT(group_hashes_v.GetType() == LogicalType::HASH);
+	state.created_from = &groups;
+	state.created = &new_groups_out;
 	D_ASSERT(state.ht_offsets.GetVectorType() == VectorType::FLAT_VECTOR);
 	D_ASSERT(state.ht_offsets.GetType() == LogicalType::UBIGINT);
 	D_ASSERT(addresses_v.GetType() == LogicalType::POINTER);

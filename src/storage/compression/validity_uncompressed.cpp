@@ -620,19 +620,16 @@ void ValidityRevertAppend(ColumnSegment &segment, idx_t new_count) {
 	D_ASSERT(new_count <= segment.count);
 	auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
 	auto handle = buffer_manager.Pin(segment.GetBlockHandle());
-	auto buffer_ptr = handle.GetDataMutable() + segment.GetBlockOffset();
-	idx_t revert_start;
-	if (start_bit % 8 != 0) {
-		// handle sub-bit stuff (yay)
-		idx_t byte_pos = start_bit / 8;
-		idx_t bit_end = (byte_pos + 1) * 8;
-		ValidityMask mask(reinterpret_cast<validity_t *>(buffer_ptr), segment.count);
-		for (idx_t i = start_bit; i < bit_end && i < segment.count; i++) {
-			mask.SetValid(i);
-		}
-		revert_start = bit_end / 8;
-	} else {
-		revert_start = start_bit / 8;
+	auto entries = reinterpret_cast<validity_t *>(handle.GetDataMutable() + segment.GetBlockOffset());
+	auto entry_idx = new_count / ValidityMask::BITS_PER_VALUE;
+	if (const auto kept_bits = new_count % ValidityMask::BITS_PER_VALUE; kept_bits != 0) {
+		auto &entry = entries[entry_idx];
+		StoreRacy(entry, entry | ~ValidityUncompressed::LOWER_MASKS[kept_bits]);
+		entry_idx++;
+	}
+	const auto entry_end = ValidityEntryCount(segment.count);
+	if (entry_idx < entry_end) {
+		FillRacy(entries + entry_idx, entry_end - entry_idx, ValidityMask::ValidityBuffer::MAX_ENTRY);
 	}
 }
 

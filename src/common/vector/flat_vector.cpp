@@ -25,6 +25,7 @@ StandardVectorBuffer::StandardVectorBuffer(capacity_t capacity, idx_t type_size_
 StandardVectorBuffer::StandardVectorBuffer(data_ptr_t data_ptr_p, count_t count, idx_t type_size_p)
     : VectorBuffer(VectorType::FLAT_VECTOR, VectorBufferType::STANDARD_BUFFER, count), data_ptr(data_ptr_p),
       type_size(type_size_p), capacity(count) {
+	validity.Resize(capacity);
 }
 StandardVectorBuffer::StandardVectorBuffer(AllocatedData &&data_p, count_t count, idx_t type_size_p)
     : VectorBuffer(VectorType::FLAT_VECTOR, VectorBufferType::STANDARD_BUFFER, count), data_ptr(data_p.get()),
@@ -32,6 +33,7 @@ StandardVectorBuffer::StandardVectorBuffer(AllocatedData &&data_p, count_t count
 	if (count > capacity) {
 		throw InternalException("Count is out of range for capacity");
 	}
+	validity.Resize(capacity);
 }
 
 void StandardVectorBuffer::SetVectorType(VectorType new_vector_type) {
@@ -39,6 +41,9 @@ void StandardVectorBuffer::SetVectorType(VectorType new_vector_type) {
 }
 
 void StandardVectorBuffer::ResetCapacity(idx_t capacity_p) {
+	if (allocated_data.IsSet() && type_size != 0) {
+		capacity_p = MaxValue<idx_t>(capacity_p, allocated_data.GetSize() / type_size);
+	}
 	capacity = capacity_p;
 	validity.Reset(capacity);
 }
@@ -225,11 +230,14 @@ void StandardVectorBuffer::ToUnifiedFormat(UnifiedVectorFormat &format) const {
 template <idx_t TYPE_SIZE>
 void FixedSizeCopy(data_ptr_t target_data, const_data_ptr_t source_data, const SelectionVector &sel,
                    idx_t base_source_offset, idx_t base_target_offset, idx_t copy_count) {
+	auto target = target_data + base_target_offset * TYPE_SIZE;
+	const auto indexes = sel.data();
+	if (!indexes) {
+		memcpy(target, source_data + base_source_offset * TYPE_SIZE, copy_count * TYPE_SIZE);
+		return;
+	}
 	for (idx_t i = 0; i < copy_count; i++) {
-		auto source_idx = sel.get_index(base_source_offset + i);
-		auto target_offset = (base_target_offset + i) * TYPE_SIZE;
-		auto source_offset = source_idx * TYPE_SIZE;
-		memcpy(target_data + target_offset, source_data + source_offset, TYPE_SIZE);
+		memcpy(target + i * TYPE_SIZE, source_data + indexes[base_source_offset + i] * TYPE_SIZE, TYPE_SIZE);
 	}
 }
 

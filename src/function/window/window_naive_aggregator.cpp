@@ -48,7 +48,7 @@ public:
 		WindowNaiveLocalState &state;
 	};
 
-	using RowSet = std::unordered_set<idx_t, HashRow, EqualRow>;
+	using RowSet = absl::flat_hash_set<HashedRow, HashRow, EqualRow>;
 
 	WindowNaiveLocalState(ExecutionContext &context, const WindowNaiveAggregator &aggregator);
 

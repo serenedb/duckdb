@@ -709,17 +709,13 @@ idx_t AdmitGroups(ClientContext &context, const RadixPartitionedHashTable &radix
 void FreezeGroupBound(ClientContext &context, const RadixPartitionedHashTable &radix_ht,
                       RadixHTGlobalSinkState &gstate) {
 	auto &bound = *gstate.group_bound;
-	vector<string> keys;
+	vector<string_t> keys;
 	if (!bound.Freeze(keys)) {
 		return;
 	}
 	auto &allocator = BufferAllocator::Get(context);
 	DataChunk decoded;
 	decoded.Initialize(allocator, bound.Types());
-	for (idx_t i = 0; i < keys.size(); i++) {
-		CreateSortKeyHelpers::DecodeSortKey(string_t(keys[i]), decoded, i, bound.Order());
-	}
-	decoded.SetChildCardinality(keys.size());
 	DataChunk groups;
 	groups.InitializeEmpty(radix_ht.group_types);
 	Vector addresses(LogicalType::POINTER);
@@ -1067,18 +1063,21 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	auto &ht = *lstate.ht;
 	if (op.group_limit.limit.IsValid() && (gstate.group_bound || op.group_limit.columns.empty())) {
 		idx_t admitted;
+		optional_ptr<GroupLimitBoundSink> bound;
 		if (gstate.group_bound && !gstate.frozen.load(std::memory_order_acquire)) {
 			if (!lstate.bound) {
 				lstate.bound =
 				    make_uniq<GroupLimitBoundSink>(BufferAllocator::Get(context.client), *gstate.group_bound);
 			}
-			admitted = lstate.bound->Select(*gstate.group_bound, group_chunk, lstate.admitted_sel);
+			bound = lstate.bound.get();
+			admitted = bound->Select(*gstate.group_bound, group_chunk, lstate.admitted_sel);
 		} else {
 			admitted = AdmitGroups(context.client, *this, gstate, lstate, group_chunk);
 		}
 		if (admitted == 0) {
 			return;
 		}
+		idx_t new_groups;
 		if (admitted < group_chunk.size()) {
 			if (lstate.admitted_groups.ColumnCount() == 0) {
 				lstate.admitted_groups.InitializeEmpty(group_chunk.GetTypes());
@@ -1086,9 +1085,12 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 			}
 			lstate.admitted_groups.Slice(group_chunk, lstate.admitted_sel, admitted);
 			lstate.admitted_payload.Slice(payload_input, lstate.admitted_sel, admitted);
-			ht.AddChunk(lstate.admitted_groups, lstate.admitted_payload, filter);
+			new_groups = ht.AddChunk(lstate.admitted_groups, lstate.admitted_payload, filter);
 		} else {
-			ht.AddChunk(group_chunk, payload_input, filter);
+			new_groups = ht.AddChunk(group_chunk, payload_input, filter);
+		}
+		if (bound && new_groups != 0) {
+			bound->AddNewGroups(*gstate.group_bound, ht, new_groups, group_chunk.GetTypes(), gstate.any_abandoned);
 		}
 	} else {
 		ht.AddChunk(group_chunk, payload_input, filter);

@@ -38,10 +38,16 @@ public:
 	void Reset();
 
 private:
+	struct Point {
+		const string *key;
+		idx_t rows;
+	};
+
 	mutable annotated_mutex lock;
 	string key DUCKDB_GUARDED_BY(lock);
 	bool is_set DUCKDB_GUARDED_BY(lock) = false;
 	vector<vector<Quantile>> reports DUCKDB_GUARDED_BY(lock);
+	vector<Point> points DUCKDB_GUARDED_BY(lock);
 	atomic<idx_t> producers {0};
 	atomic<idx_t> version {0};
 	const shared_ptr<DynamicFilterData> dynamic_filter;
@@ -56,6 +62,7 @@ public:
 
 	bool Refresh(const SortKeyBoundary &boundary);
 	idx_t Select(DataChunk &keys, bool inclusive, SelectionVector &sel, idx_t &before);
+	idx_t Admit(DataChunk &keys, SelectionVector &sel);
 	const string &Key() const {
 		return key;
 	}
@@ -63,6 +70,9 @@ public:
 private:
 	void Compare(const Vector &input, idx_t col, Vector &result, idx_t count);
 	const int8_t *DictionaryOrders(const Vector &input, idx_t count);
+	void GatherOrders(const int8_t *dictionary, const Vector &input, idx_t count);
+	void Orders(const Vector &input, idx_t col, idx_t count);
+	idx_t SelectOrdered(DataChunk &keys, bool inclusive, SelectionVector &sel, idx_t &before);
 
 private:
 	const vector<OrderModifiers> modifiers;

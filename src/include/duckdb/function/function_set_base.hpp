@@ -37,7 +37,7 @@ public:
 	void AddFunction(shared_ptr<const T> function) {
 		functions.push_back(std::move(function));
 	}
-	idx_t Size() {
+	idx_t Size() const {
 		return functions.size();
 	}
 

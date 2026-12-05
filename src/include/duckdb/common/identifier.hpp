@@ -12,10 +12,14 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/vector.hpp"
 
+#include <absl/hash/hash.h>
+#include <concepts>
 #include <iosfwd>
+#include <string_view>
 
 namespace duckdb {
 
@@ -81,13 +85,32 @@ public:
 	}
 
 	//! Whether the identifier starts with the given prefix (case-insensitive)
-	DUCKDB_API bool StartsWith(const string &prefix) const;
+	bool StartsWith(std::string_view prefix) const {
+		return StringUtil::CIStartsWith(value, prefix);
+	}
 
 	//! Whether the identifier ends with the given suffix (case-insensitive)
-	DUCKDB_API bool EndsWith(const string &suffix) const;
+	bool EndsWith(std::string_view suffix) const {
+		return StringUtil::CIEndsWith(value, suffix);
+	}
 
 	//! Case-insensitive hash of the identifier
-	DUCKDB_API hash_t Hash() const;
+	hash_t Hash() const {
+		return StringUtil::CIHash(value);
+	}
+
+	//! Equality (case-insensitive)
+	friend bool operator==(const Identifier &a, const Identifier &b) {
+		return StringUtil::CIEquals(a.value, b.value);
+	}
+	friend bool operator==(const Identifier &a, const std::convertible_to<std::string_view> auto &b) {
+		return StringUtil::CIEquals(a.value, b);
+	}
+
+	//! Ordering (case-insensitive)
+	friend bool operator<(const Identifier &a, const Identifier &b) {
+		return StringUtil::CILessThan(a.value, b.value);
+	}
 
 private:
 	string value;
@@ -95,32 +118,6 @@ private:
 
 //! Generate an internal name: the given prefix followed by a random UUID
 Identifier GenerateInternalName(const char *prefix);
-
-//! Equality (case-insensitive)
-DUCKDB_API bool operator==(const Identifier &a, const Identifier &b);
-DUCKDB_API bool operator==(const Identifier &a, const string &b);
-DUCKDB_API bool operator==(const string &a, const Identifier &b);
-DUCKDB_API bool operator==(const Identifier &a, const char *b);
-DUCKDB_API bool operator==(const char *a, const Identifier &b);
-
-inline bool operator!=(const Identifier &a, const Identifier &b) {
-	return !(a == b);
-}
-inline bool operator!=(const Identifier &a, const string &b) {
-	return !(a == b);
-}
-inline bool operator!=(const string &a, const Identifier &b) {
-	return !(a == b);
-}
-inline bool operator!=(const Identifier &a, const char *b) {
-	return !(a == b);
-}
-inline bool operator!=(const char *a, const Identifier &b) {
-	return !(a == b);
-}
-
-//! Ordering (case-insensitive)
-DUCKDB_API bool operator<(const Identifier &a, const Identifier &b);
 
 //! Streaming an identifier writes its raw name (without quotes) - this mirrors writing the underlying string
 DUCKDB_API std::ostream &operator<<(std::ostream &os, const Identifier &id);
@@ -154,19 +151,32 @@ inline string &operator+=(string &a, const Identifier &b) {
 	return a;
 }
 
+inline std::string_view IdentifierView(const Identifier &id) {
+	return id.GetIdentifierName();
+}
+inline std::string_view IdentifierView(const std::convertible_to<std::string_view> auto &name) {
+	return name;
+}
+
 struct IdentifierHashFunction {
+	using is_transparent = void;
+
 	uint64_t operator()(const Identifier &id) const {
 		return id.Hash();
 	}
 };
 
 struct IdentifierEquality {
+	using is_transparent = void;
+
 	bool operator()(const Identifier &a, const Identifier &b) const {
 		return a == b;
 	}
 };
 
 struct IdentifierCompare {
+	using is_transparent = void;
+
 	bool operator()(const Identifier &a, const Identifier &b) const {
 		return a < b;
 	}

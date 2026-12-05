@@ -234,87 +234,106 @@ unique_ptr<GroupLimitBound> GroupLimitBound::TryCreate(const vector<LogicalType>
 	return make_uniq<GroupLimitBound>(group_types, group_limit);
 }
 
-void GroupLimitBound::Publish(const vector<string> &candidates, const string &limit_key) {
-	const annotated_lock_guard<annotated_mutex> guard {lock};
-	if (!frozen && boundary.Update(string_t(limit_key))) {
-		keys.assign(candidates.begin(), candidates.begin() + NumericCast<int64_t>(limit));
+void GroupLimitBound::Publish(GroupBoundKeys &keys) {
+	if (ordered) {
+		boundary.Update(keys.LimitKey());
+		return;
 	}
+	const annotated_lock_guard<annotated_mutex> guard {lock};
+	if (frozen || !boundary.Update(keys.LimitKey())) {
+		return;
+	}
+	key_bytes.clear();
+	key_ends.clear();
+	keys.AppendKeys(key_bytes, key_ends);
 }
 
-bool GroupLimitBound::Freeze(vector<string> &result) {
+bool GroupLimitBound::Freeze(vector<string_t> &result) {
 	const annotated_lock_guard<annotated_mutex> guard {lock};
 	if (frozen) {
 		return false;
 	}
 	frozen = true;
-	result = std::move(keys);
+	result.clear();
+	idx_t begin = 0;
+	for (const auto end : key_ends) {
+		result.emplace_back(key_bytes.data() + begin, UnsafeNumericCast<uint32_t>(end - begin));
+		begin = end;
+	}
 	return true;
 }
 
 void GroupLimitBound::Reset() {
 	boundary.Reset();
 	const annotated_lock_guard<annotated_mutex> guard {lock};
-	keys.clear();
+	key_bytes.clear();
+	key_ends.clear();
 	frozen = false;
 }
 
 GroupLimitBoundSink::GroupLimitBoundSink(Allocator &allocator, const GroupLimitBound &bound)
-    : filter(allocator, bound.Types(), bound.Order()), keys_cache(allocator, LogicalType::BLOB), keys(keys_cache) {
+    : filter(allocator, bound.Types(), bound.Order()), candidate_sel(STANDARD_VECTOR_SIZE),
+      keys(bound.CreateKeys(allocator)) {
 	ordered.InitializeEmpty(bound.Types());
 	candidate_groups.InitializeEmpty(bound.Types());
 }
 
 idx_t GroupLimitBoundSink::Select(GroupLimitBound &bound, DataChunk &groups, SelectionVector &sel) {
+	filtered = filter.Refresh(bound.Boundary());
+	if (!filtered) {
+		return groups.size();
+	}
 	ordered.ReferenceColumns(groups, bound.Columns());
-	auto selected = groups.size();
-	if (filter.Refresh(bound.Boundary())) {
-		idx_t before;
-		selected = filter.Select(ordered, true, sel, before);
-		if (before == 0) {
-			return selected;
+	return filter.Admit(ordered, sel);
+}
+
+void GroupLimitBoundSink::AddNewGroups(GroupLimitBound &bound, GroupedAggregateHashTable &ht, idx_t new_groups,
+                                       const vector<LogicalType> &group_types, bool abandoned) {
+	if (created_groups >= bound.Limit()) {
+		if (ht.Count() < table_groups + new_groups) {
+			keys->MayRepeat();
 		}
-		candidate_groups.Slice(ordered, sel, before);
+		table_groups = ht.Count();
+		if (new_group_chunk.ColumnCount() == 0) {
+			new_group_chunk.InitializeEmpty(group_types);
+		}
+		ht.SliceNewGroups(new_group_chunk, new_groups);
+		Add(bound, new_group_chunk);
+		return;
+	}
+	created_groups += new_groups;
+	if (created_groups < bound.Limit()) {
+		return;
+	}
+	if (abandoned) {
+		keys->MayRepeat();
+	}
+	AggregateHTScanState scan_state;
+	ht.InitializeScan(scan_state);
+	DataChunk groups;
+	groups.Initialize(Allocator::DefaultAllocator(), group_types);
+	while (ht.ScanGroups(scan_state, groups)) {
+		if (groups.size() != 0) {
+			Add(bound, groups);
+		}
+	}
+	table_groups = ht.Count();
+}
+
+void GroupLimitBoundSink::Add(GroupLimitBound &bound, DataChunk &groups) {
+	ordered.ReferenceColumns(groups, bound.Columns());
+	if (filtered) {
+		idx_t before;
+		filter.Select(ordered, false, candidate_sel, before);
+		if (before == 0) {
+			return;
+		}
+		candidate_groups.Slice(ordered, candidate_sel, before);
 	} else {
 		candidate_groups.Reference(ordered);
 	}
-	AddCandidates(bound);
-	return selected;
-}
-
-void GroupLimitBoundSink::AddCandidates(GroupLimitBound &bound) {
-	const auto limit = bound.Limit();
-	keys.ResetFromCache(keys_cache);
-	CreateSortKeyHelpers::CreateSortKey(candidate_groups, bound.Order(), keys);
-	string_t limit_value(limit_key);
-	bool compacted = false;
-	for (auto entry : keys.Values<string_t>()) {
-		const auto key = entry.GetValueUnsafe();
-		if (full && !(key < limit_value)) {
-			continue;
-		}
-		candidates.emplace_back(key.GetData(), key.GetSize());
-		if (candidates.size() >= 2 * limit) {
-			Compact(limit);
-			limit_value = string_t(limit_key);
-			compacted = true;
-		}
-	}
-	if (!full && candidates.size() >= limit) {
-		Compact(limit);
-		compacted = true;
-	}
-	if (compacted && full) {
-		bound.Publish(candidates, limit_key);
-	}
-}
-
-void GroupLimitBoundSink::Compact(idx_t limit) {
-	absl::c_sort(candidates);
-	candidates.erase(std::ranges::unique(candidates).begin(), candidates.end());
-	if (candidates.size() >= limit) {
-		candidates.resize(limit);
-		limit_key = candidates.back();
-		full = true;
+	if (keys->Add(candidate_groups, bound.Order())) {
+		bound.Publish(*keys);
 	}
 }
 

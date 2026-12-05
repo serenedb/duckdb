@@ -24,7 +24,6 @@
 #include "fmt/format.h"
 
 #include <algorithm>
-#include <condition_variable>
 #include <exception>
 #include <functional>
 #include <type_traits>
@@ -133,7 +132,7 @@ private:
 
 private:
 	mutex lock;
-	std::condition_variable condition;
+	absl::CondVar condition;
 	unordered_map<string, DirectoryEntry> directories;
 };
 
@@ -1747,7 +1746,7 @@ bool CopyDirectoryManager::EnsureDirectory(FileSystem &fs, const string &dir_pat
 			if (entry->second.state == CopyDirectoryState::FAILED) {
 				std::rethrow_exception(entry->second.error);
 			}
-			condition.wait(guard);
+			condition.Wait(guard.mutex());
 		}
 	}
 
@@ -1770,7 +1769,7 @@ bool CopyDirectoryManager::EnsureDirectory(FileSystem &fs, const string &dir_pat
 		entry->second.error = error;
 		entry->second.created = created;
 	}
-	condition.notify_all();
+	condition.SignalAll();
 
 	if (error) {
 		std::rethrow_exception(error);

@@ -66,8 +66,8 @@ public:
 			case CacheBlockState::LOADED: {
 				auto pin = buffer_manager.Pin(block->block_handle);
 				if (pin.IsValid()) {
-#ifdef DEBUG
-					D_ASSERT(Checksum(pin.Ptr(), block->nr_bytes) == block->checksum);
+#ifdef D_ASSERT_IS_ENABLED
+					D_ASSERT_V(Checksum(pin.Ptr(), block->nr_bytes) == block->checksum);
 #endif
 					result_pin = std::move(pin);
 					return;
@@ -108,7 +108,7 @@ public:
 					block->block_handle = buf.GetBlockHandle();
 					block->nr_bytes = to_read;
 					block->state = CacheBlockState::LOADED;
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
 					block->checksum = Checksum(buf.Ptr(), to_read);
 #endif
 					result_pin = std::move(buf);
@@ -122,8 +122,9 @@ public:
 				return;
 			}
 			case CacheBlockState::LOADING: {
-				block->cv.wait(lk,
-				               [&]() DUCKDB_REQUIRES(block->mtx) { return block->state != CacheBlockState::LOADING; });
+				while (block->state == CacheBlockState::LOADING) {
+					block->cv.Wait(&block->mtx);
+				}
 				continue;
 			}
 			case CacheBlockState::IO_ERROR: {
@@ -480,7 +481,7 @@ string CachingFileHandle::GetVersionTag() {
 }
 
 bool CachingFileHandle::Validate() const {
-	if (!external_file_cache.ShouldCacheFile(path.path)) {
+	if (!CachingFileSystem::ShouldCacheFile(db, path.path)) {
 		// uncached files have no stale state to serve, so their metadata must always be read fresh
 		return true;
 	}

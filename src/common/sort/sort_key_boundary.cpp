@@ -54,38 +54,45 @@ void SortKeyBoundary::Contribute(idx_t producer, vector<Quantile> quantiles, idx
 			reports.resize(producer + 1);
 		}
 		reports[producer] = std::move(quantiles);
-		struct Point {
-			const Quantile *quantile;
-			idx_t producer;
-		};
-		vector<Point> points;
+		points.clear();
 		idx_t total = 0;
-		for (idx_t p = 0; p < reports.size(); p++) {
-			for (auto &quantile : reports[p]) {
-				points.push_back({&quantile, p});
-			}
-			if (!reports[p].empty()) {
-				total += reports[p].back().rows;
+		for (auto &report : reports) {
+			idx_t counted = 0;
+			for (auto &quantile : report) {
+				if (!is_set || quantile.key < key) {
+					points.push_back({&quantile.key, quantile.rows - counted});
+					total += quantile.rows - counted;
+				}
+				counted = quantile.rows;
 			}
 		}
 		if (total < limit) {
 			return;
 		}
-		std::sort(points.begin(), points.end(),
-		          [](const Point &l, const Point &r) { return l.quantile->key < r.quantile->key; });
-		vector<idx_t> counted(reports.size(), 0);
-		total = 0;
-		for (auto &point : points) {
-			total += point.quantile->rows - counted[point.producer];
-			counted[point.producer] = point.quantile->rows;
-			if (total >= limit) {
-				if (is_set && !(point.quantile->key < key)) {
-					return;
-				}
-				bound = point.quantile->key;
+		const auto by_key = [](const Point &l, const Point &r) {
+			return *l.key < *r.key;
+		};
+		auto first = points.begin();
+		auto last = points.end();
+		auto need = limit;
+		while (last - first > 1) {
+			const auto mid = first + (last - first) / 2;
+			std::nth_element(first, mid, last, by_key);
+			idx_t left = 0;
+			for (auto it = first; it != mid; ++it) {
+				left += it->rows;
+			}
+			if (left >= need) {
+				last = mid;
+			} else if (left + mid->rows >= need) {
+				first = mid;
 				break;
+			} else {
+				need -= left + mid->rows;
+				first = mid + 1;
 			}
 		}
+		bound = *first->key;
 	}
 	Update(string_t(bound));
 }
@@ -168,32 +175,84 @@ const int8_t *SortKeyBoundaryFilter::DictionaryOrders(const Vector &input, idx_t
 	return FlatVector::GetData<int8_t>(*dictionary_orders);
 }
 
+void SortKeyBoundaryFilter::GatherOrders(const int8_t *dictionary, const Vector &input, idx_t count) {
+	comparison.ResetFromCache(comparison_cache);
+	const auto &rows = DictionaryVector::SelVector(input);
+	auto result = FlatVector::GetDataMutable<int8_t>(comparison);
+	for (idx_t i = 0; i < count; i++) {
+		result[i] = dictionary[rows.get_index(i)];
+	}
+	FlatVector::SetSize(comparison, count);
+}
+
+void SortKeyBoundaryFilter::Orders(const Vector &input, idx_t col, idx_t count) {
+	if (const auto dictionary = col == 0 ? DictionaryOrders(input, count) : nullptr) {
+		GatherOrders(dictionary, input, count);
+		return;
+	}
+	comparison.ResetFromCache(comparison_cache);
+	Compare(input, col, comparison, count);
+}
+
+idx_t SortKeyBoundaryFilter::Admit(DataChunk &keys, SelectionVector &sel) {
+	D_ASSERT(is_set);
+	const auto count = keys.size();
+	boundary_values.SetChildCardinality(count);
+	const auto after_order = modifiers[0].order_type == OrderType::DESCENDING ? int8_t(-1) : int8_t(1);
+	auto &input = keys.data[0];
+	bool any_after = false;
+	bool any_tie = false;
+	if (const auto orders = DictionaryOrders(input, count)) {
+		const auto &rows = DictionaryVector::SelVector(input);
+		for (idx_t i = 0; i < count; i++) {
+			const auto order = orders[rows.get_index(i)];
+			any_after |= order == after_order;
+			any_tie |= order == 0;
+		}
+		if (!any_after && (!any_tie || modifiers.size() == 1)) {
+			return count;
+		}
+		GatherOrders(orders, input, count);
+	} else {
+		comparison.ResetFromCache(comparison_cache);
+		Compare(input, 0, comparison, count);
+		if (comparison.GetVectorType() == VectorType::FLAT_VECTOR) {
+			const auto compared = FlatVector::GetData<int8_t>(comparison);
+			for (idx_t i = 0; i < count; i++) {
+				any_after |= compared[i] == after_order;
+				any_tie |= compared[i] == 0;
+			}
+			if (!any_after && (!any_tie || modifiers.size() == 1)) {
+				return count;
+			}
+		}
+	}
+	idx_t before;
+	return SelectOrdered(keys, true, sel, before);
+}
+
 idx_t SortKeyBoundaryFilter::Select(DataChunk &keys, bool inclusive, SelectionVector &sel, idx_t &before) {
 	D_ASSERT(is_set);
 	boundary_values.SetChildCardinality(keys.size());
+	Orders(keys.data[0], 0, keys.size());
+	return SelectOrdered(keys, inclusive, sel, before);
+}
+
+idx_t SortKeyBoundaryFilter::SelectOrdered(DataChunk &keys, bool inclusive, SelectionVector &sel, idx_t &before) {
 	idx_t selected = 0;
 	idx_t remaining = keys.size();
 	bool all_rows = true;
 	for (idx_t col = 0; col < modifiers.size() && remaining > 0; col++) {
-		auto &input = compare_chunk.data[col];
-		if (all_rows) {
-			input.Reference(keys.data[col]);
-		} else {
-			input.Slice(keys.data[col], ties, remaining);
+		if (col != 0) {
+			auto &input = compare_chunk.data[col];
+			if (all_rows) {
+				input.Reference(keys.data[col]);
+			} else {
+				input.Slice(keys.data[col], ties, remaining);
+			}
+			Orders(input, col, remaining);
 		}
 		const bool descending = modifiers[col].order_type == OrderType::DESCENDING;
-		comparison.ResetFromCache(comparison_cache);
-		const auto dictionary = col == 0 ? DictionaryOrders(input, remaining) : nullptr;
-		if (dictionary) {
-			const auto &rows = DictionaryVector::SelVector(input);
-			auto result = FlatVector::GetDataMutable<int8_t>(comparison);
-			for (idx_t i = 0; i < remaining; i++) {
-				result[i] = dictionary[rows.get_index(i)];
-			}
-			FlatVector::SetSize(comparison, remaining);
-		} else {
-			Compare(input, col, comparison, remaining);
-		}
 		const auto before_order = descending ? int8_t(1) : int8_t(-1);
 		auto sel_data = sel.data();
 		auto tie_data = ties.data();

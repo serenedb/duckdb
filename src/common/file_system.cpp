@@ -69,7 +69,8 @@ const FileOpenFlags FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL =
     FileOpenFlags(FileOpenFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
 
 void FileOpenFlags::Verify() {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	bool is_read = flags & FileOpenFlags::FILE_FLAGS_READ;
 	bool is_write = flags & FileOpenFlags::FILE_FLAGS_WRITE;
 	bool is_create =
@@ -795,6 +796,10 @@ FileWriteMode FileSystem::GetWriteMode(FileHandle &handle) {
 	return FileWriteMode::SEQUENTIAL;
 }
 
+bool FileSystem::WritesMayBlock(FileHandle &handle) {
+	return true;
+}
+
 unique_ptr<FileHandle> FileSystem::OpenCompressedFile(QueryContext context, unique_ptr<FileHandle> handle, bool write) {
 	throw NotImplementedException("%s: OpenCompressedFile is not implemented!", GetName());
 }
@@ -901,6 +906,10 @@ bool FileHandle::CanSeek() {
 
 FileWriteMode FileHandle::GetWriteMode() {
 	return file_system.GetWriteMode(*this);
+}
+
+bool FileHandle::WritesMayBlock() {
+	return file_system.WritesMayBlock(*this);
 }
 
 FileCompressionType FileHandle::GetFileCompressionType() {
