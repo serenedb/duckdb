@@ -80,10 +80,11 @@ public:
 	JSONTreeParser parser;
 	JSONTreeParser second_parser;
 	JSONStringWriter writer;
-	JSONPathTrieState walk;
-	JSONPathMatches matches;
+	std::tuple<JSONPathMatches<string_t>, JSONPathMatches<bool>, JSONPathMatches<uint64_t>,
+	           JSONPathMatches<JSONValueType>, JSONPathMatches<list_entry_t>>
+	    matches;
 	JSONPath row_path;
-	JSONPathTrie row_trie;
+	JSONPathTree row_tree;
 
 private:
 	shared_ptr<const TimestampTzZone> zone;

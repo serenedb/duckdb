@@ -426,60 +426,6 @@ vector<JSONPathElement> JSONCommon::ParsePathElements(const char *ptr, idx_t len
 	return elements;
 }
 
-static void GetWildcardPathInternal(const JSONNode *val, const JSONPathElement *element, const JSONPathElement *end,
-                                    vector<const JSONNode *> &vals) {
-	while (val != nullptr && element != end) {
-		const auto &current = *element++;
-		switch (current.type) {
-		case JSONPathElementType::RECURSIVE_WILDCARD: {
-			vector<const JSONNode *> rec_vals;
-			rec_vals.emplace_back(val);
-			for (idx_t i = 0; i < rec_vals.size(); i++) {
-				const JSONNode *rec_val = rec_vals[i];
-				if (rec_val->type == JSONValueType::ARRAY) {
-					for (auto &child : rec_val->Elements()) {
-						rec_vals.emplace_back(&child);
-					}
-				} else if (rec_val->type == JSONValueType::OBJECT) {
-					for (auto &key : rec_val->Keys()) {
-						rec_vals.emplace_back(&key + 1);
-					}
-				}
-				if (i > 0 || element != end) {
-					GetWildcardPathInternal(rec_val, element, end, vals);
-				}
-			}
-			return;
-		}
-		case JSONPathElementType::KEY_WILDCARD:
-			if (val->type == JSONValueType::OBJECT) {
-				for (auto &key : val->Keys()) {
-					GetWildcardPathInternal(&key + 1, element, end, vals);
-				}
-			}
-			return;
-		case JSONPathElementType::WILDCARD:
-			if (val->type == JSONValueType::ARRAY) {
-				for (auto &child : val->Elements()) {
-					GetWildcardPathInternal(&child, element, end, vals);
-				}
-			}
-			return;
-		default:
-			val = GetPathElement(val, current);
-			break;
-		}
-	}
-	if (val != nullptr) {
-		vals.emplace_back(val);
-	}
-}
-
-void JSONCommon::GetWildcardPath(const JSONNode *val, const vector<JSONPathElement> &elements, idx_t from,
-                                 vector<const JSONNode *> &vals) {
-	GetWildcardPathInternal(val, elements.data() + from, elements.data() + elements.size(), vals);
-}
-
 bool JSONCommon::ReadPointerToken(const char *&ptr, const char *end, string &token) {
 	token.clear();
 	while (ptr < end && *ptr != '/') {

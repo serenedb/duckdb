@@ -21,100 +21,37 @@ template <class T>
 using json_function_t = optional<T> (*)(const JSONNode *, JSONFunctionLocalState &, Vector &);
 
 template <JSONPathOutput OUTPUT>
-struct JSONPathEmit {
+struct JSONPathResult {
+	using T = typename JSONPathValue<OUTPUT>::T;
+	static T Convert(const T &value) {
+		return value;
+	}
+};
+
+template <>
+struct JSONPathResult<JSONPathOutput::TYPE> {
 	using T = string_t;
-	static constexpr idx_t CHUNK_CAPACITY = 16384;
-
-	JSONPathEmit() = default;
-	JSONPathEmit(const JSONPathEmit &) = delete;
-	JSONPathEmit &operator=(const JSONPathEmit &) = delete;
-	~JSONPathEmit() {
-		if (writer) {
-			writer->Detach();
-		}
-	}
-
-	void Bind(JSONFunctionLocalState &lstate, Vector &target, idx_t) {
-		auto &arena = lstate.Results(target);
-		writer = &lstate.writer;
-		writer->Into(char_ptr_cast(arena.Allocate(CHUNK_CAPACITY)), CHUNK_CAPACITY, &arena);
-	}
-	[[gnu::always_inline]] optional<T> Emit(const JSONFunctionLocalState &lstate, idx_t path) {
-		if (!lstate.matches.Found(path)) {
-			return nullopt;
-		}
-		const auto &match = lstate.matches.items[path];
-		return string_t(writer->View().data() + match.offset, UnsafeNumericCast<uint32_t>(match.size));
-	}
-
-	JSONStringWriter *writer = nullptr;
-};
-
-template <>
-struct JSONPathEmit<JSONPathOutput::EXISTS> {
-	using T = bool;
-
-	void Bind(JSONFunctionLocalState &, Vector &, idx_t) {
-	}
-	[[gnu::always_inline]] optional<T> Emit(const JSONFunctionLocalState &lstate, idx_t path) {
-		return lstate.matches.Found(path);
-	}
-};
-
-template <>
-struct JSONPathEmit<JSONPathOutput::LENGTH> {
-	using T = uint64_t;
-
-	void Bind(JSONFunctionLocalState &, Vector &, idx_t) {
-	}
-	[[gnu::always_inline]] optional<T> Emit(const JSONFunctionLocalState &lstate, idx_t path) {
-		if (!lstate.matches.Found(path)) {
-			return nullopt;
-		}
-		return static_cast<T>(lstate.matches.items[path].size);
-	}
-};
-
-template <>
-struct JSONPathEmit<JSONPathOutput::KEYS> {
-	using T = list_entry_t;
-
-	void Bind(JSONFunctionLocalState &lstate, Vector &target, idx_t count) {
-		auto &matches = lstate.matches;
-		matches.key_list = &target;
-		matches.key_arena = &lstate.Results(ListVector::GetChildMutable(target));
-		matches.key_rows = 0;
-		matches.key_expected = count;
-	}
-	[[gnu::always_inline]] optional<T> Emit(const JSONFunctionLocalState &lstate, idx_t path) {
-		if (!lstate.matches.Found(path)) {
-			return nullopt;
-		}
-		const auto &match = lstate.matches.items[path];
-		return list_entry_t {match.offset, match.size};
+	static string_t Convert(JSONValueType type) {
+		return string_t(JSONTypeName(type));
 	}
 };
 
 struct JSONExecutors {
 public:
-	//! A path function: a constant path's trie is built at bind time, a path from a column is read per row
 	template <JSONPathOutput OUTPUT>
-	static void ExecutePath(DataChunk &args, ExpressionState &state, Vector &result,
-	                        const json_function_t<typename JSONPathEmit<OUTPUT>::T> wildcard) {
-		using T = typename JSONPathEmit<OUTPUT>::T;
+	static void ExecutePath(DataChunk &args, ExpressionState &state, Vector &result) {
+		using T = typename JSONPathResult<OUTPUT>::T;
 		const auto &info = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<JSONReadFunctionData>();
 		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
-		if (info.constant && info.path_type == JSONCommon::JSONPathType::WILDCARD) {
-			ExecuteWildcard<T>(args, lstate, info, result, wildcard);
+		auto &matches = lstate.Matches<OUTPUT>();
+		if (info.constant && info.tree.Wildcard()) {
+			ExecuteWildcard<OUTPUT>(args, lstate, info.tree, result);
 			return;
 		}
-		JSONPathEmit<OUTPUT> emit;
-		emit.Bind(lstate, result, args.size());
+		Bind<OUTPUT>(lstate, matches, result, args.size());
 		if (info.constant) {
-			Strict(lstate, [&](auto validate) {
-				UnaryExecutor::Execute<string_t, T>(args.data[0], result, args.size(), [&](string_t input) {
-					return Match<OUTPUT, decltype(validate)::value>(lstate, emit, input, info.trie);
-				});
+			UnaryExecutor::Execute<string_t, T>(args.data[0], result, args.size(), [&](string_t input) {
+				return Match<OUTPUT>(lstate, matches, input, info.tree);
 			});
 			return;
 		}
@@ -126,37 +63,33 @@ public:
 			VectorOperations::DefaultCast(args.data[1], *paths, args.size(), true);
 		}
 		const bool integral = args.data[1].GetType().IsIntegral();
-		Strict(lstate, [&](auto validate) {
-			BinaryExecutor::Execute<string_t, string_t, T>(args.data[0], *paths, result, args.size(),
-			                                               [&](string_t input, string_t path) {
-				                                               return Match<OUTPUT, decltype(validate)::value>(
-				                                                   lstate, emit, input, lstate.RowTrie(path, integral));
-			                                               });
-		});
+		BinaryExecutor::Execute<string_t, string_t, T>(
+		    args.data[0], *paths, result, args.size(), [&](string_t input, string_t path) {
+			    return Match<OUTPUT>(lstate, matches, input, lstate.RowTree(path, integral));
+		    });
 	}
 
 	//! A path function applied at the document root
 	template <JSONPathOutput OUTPUT>
 	static void ExecuteRoot(DataChunk &args, ExpressionState &state, Vector &result) {
-		using T = typename JSONPathEmit<OUTPUT>::T;
-		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
-		const auto &trie = lstate.RootTrie();
-		JSONPathEmit<OUTPUT> emit;
-		emit.Bind(lstate, result, args.size());
+		using T = typename JSONPathResult<OUTPUT>::T;
 		static_assert(OUTPUT == JSONPathOutput::KEYS, "every document has keys, so no root row is NULL");
-		Strict(lstate, [&](auto validate) {
-			UnaryExecutor::Execute<string_t, T>(args.data[0], result, args.size(), [&](string_t input) {
-				return Match<OUTPUT, decltype(validate)::value>(lstate, emit, input, trie).value();
-			});
+		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
+		auto &matches = lstate.Matches<OUTPUT>();
+		const auto &tree = lstate.RootTree();
+		Bind<OUTPUT>(lstate, matches, result, args.size());
+		UnaryExecutor::Execute<string_t, T>(args.data[0], result, args.size(), [&](string_t input) {
+			return Match<OUTPUT>(lstate, matches, input, tree).value();
 		});
 	}
 
 	//! A path function with a list of constant paths, i.e. json_type('[1, 2, 3]', ['$[0]', '$[1]'])
 	template <JSONPathOutput OUTPUT>
 	static void ExecutePaths(DataChunk &args, ExpressionState &state, Vector &result) {
-		using T = typename JSONPathEmit<OUTPUT>::T;
+		using T = typename JSONPathResult<OUTPUT>::T;
 		const auto &info = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<JSONReadManyFunctionData>();
 		auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
+		auto &matches = lstate.Matches<OUTPUT>();
 		const idx_t num_paths = info.paths.size();
 		const auto count = args.size();
 
@@ -171,8 +104,7 @@ public:
 		auto child_data = FlatVector::GetDataMutable<T>(child);
 		auto &child_validity = FlatVector::ValidityMutable(child);
 
-		JSONPathEmit<OUTPUT> emit;
-		emit.Bind(lstate, child, count);
+		Bind<OUTPUT>(lstate, matches, child, count);
 		idx_t offset = 0;
 		Strict(lstate, [&](auto validate) {
 			for (idx_t i = 0; i < count; i++) {
@@ -190,10 +122,10 @@ public:
 						child_validity.SetInvalid(offset + path);
 					}
 				}
-				list_entries[i] = list_entry_t {offset, num_paths};
-				offset += num_paths;
 			}
-		});
+			list_entries[i] = list_entry_t {offset, num_paths};
+			offset += num_paths;
+		}
 		ListVector::SetListSize(result, offset);
 	}
 
@@ -208,57 +140,73 @@ public:
 	}
 
 private:
-	template <class RUN>
-	static void Strict(const JSONFunctionLocalState &lstate, RUN &&run) {
-		if (HasFlag(lstate.parser.Flags(), JSONReadFlags::VALIDATE_PATHS)) {
-			run(std::true_type());
-		} else {
-			run(std::false_type());
+	template <JSONPathOutput OUTPUT>
+	static void Bind(JSONFunctionLocalState &lstate, JSONPathMatches<typename JSONPathValue<OUTPUT>::T> &matches,
+	                 Vector &target, idx_t count) {
+		matches.arena = lstate.results.get();
+		if constexpr (OUTPUT == JSONPathOutput::KEYS) {
+			matches.keys = &target;
+			matches.key_rows = 0;
+			matches.key_expected = count;
+			lstate.Results(ListVector::GetChildMutable(target));
+		} else if constexpr (std::is_same<typename JSONPathValue<OUTPUT>::T, string_t>::value) {
+			lstate.Results(target);
 		}
 	}
 
-	template <JSONPathOutput OUTPUT, bool VALIDATE>
-	static void Walk(JSONFunctionLocalState &lstate, const string_t &input, const JSONPathTrie &trie) {
+	template <JSONPathOutput OUTPUT>
+	static void Walk(JSONFunctionLocalState &lstate, JSONPathMatches<typename JSONPathValue<OUTPUT>::T> &matches,
+	                 const string_t &input, const JSONPathTree &tree) {
 		JSONParseError error;
-		if (!lstate.parser.MatchPaths<OUTPUT, VALIDATE>(input.GetData(), input.GetSize(), trie, lstate.walk,
-		                                                lstate.writer, lstate.matches, error)) {
+		if (!lstate.parser.MatchPaths<OUTPUT>(input.GetData(), input.GetSize(), tree, matches, error)) {
 			JSONCommon::ThrowParseError(input.GetData(), input.GetSize(), error);
 		}
 	}
 
-	template <JSONPathOutput OUTPUT, bool VALIDATE>
-	static optional<typename JSONPathEmit<OUTPUT>::T> Match(JSONFunctionLocalState &lstate, JSONPathEmit<OUTPUT> &emit,
-	                                                        const string_t &input, const JSONPathTrie &trie) {
-		Walk<OUTPUT, VALIDATE>(lstate, input, trie);
-		return emit.Emit(lstate, 0);
+	template <JSONPathOutput OUTPUT>
+	static optional<typename JSONPathResult<OUTPUT>::T>
+	Emit(const JSONPathMatches<typename JSONPathValue<OUTPUT>::T> &matches, idx_t path) {
+		if constexpr (OUTPUT == JSONPathOutput::EXISTS) {
+			return static_cast<bool>(matches.found[path]);
+		} else {
+			if (!matches.found[path]) {
+				return nullopt;
+			}
+			return JSONPathResult<OUTPUT>::Convert(matches.values[path]);
+		}
 	}
 
-	template <class T>
-	static void ExecuteWildcard(DataChunk &args, JSONFunctionLocalState &lstate, const JSONReadFunctionData &info,
-	                            Vector &result, const json_function_t<T> fun) {
-		vector<const JSONNode *> vals;
+	template <JSONPathOutput OUTPUT>
+	static optional<typename JSONPathResult<OUTPUT>::T>
+	Match(JSONFunctionLocalState &lstate, JSONPathMatches<typename JSONPathValue<OUTPUT>::T> &matches,
+	      const string_t &input, const JSONPathTree &tree) {
+		Walk<OUTPUT>(lstate, matches, input, tree);
+		return Emit<OUTPUT>(matches, 0);
+	}
+
+	template <JSONPathOutput OUTPUT>
+	static void ExecuteWildcard(DataChunk &args, JSONFunctionLocalState &lstate, const JSONPathTree &tree,
+	                            Vector &result) {
+		using T = typename JSONPathResult<OUTPUT>::T;
+		auto &matches = lstate.Matches<OUTPUT>();
+		Bind<OUTPUT>(lstate, matches, ListVector::GetChildMutable(result), args.size());
 		UnaryExecutor::Execute<string_t, list_entry_t>(args.data[0], result, args.size(), [&](string_t input) {
-			vals.clear();
-			auto &root = JSONCommon::ReadBorrowedDocument(lstate.parser, input);
-			JSONCommon::GetWildcardPath(&root, info.parsed.elements, 0, vals);
-			const auto current_size = ListVector::GetListSize(result);
-			const auto new_size = current_size + vals.size();
-			if (ListVector::GetListCapacity(result) < new_size) {
-				ListVector::Reserve(result, new_size);
-			}
+			Walk<OUTPUT>(lstate, matches, input, tree);
+			const auto offset = ListVector::GetListSize(result);
+			const auto size = matches.items.size();
+			ListVector::Reserve(result, offset + size);
 			auto &child = ListVector::GetChildMutable(result);
 			auto child_data = FlatVector::GetDataMutable<T>(child);
 			auto &child_validity = FlatVector::ValidityMutable(child);
-			for (idx_t i = 0; i < vals.size(); i++) {
-				auto value = fun(vals[i], lstate, child);
-				if (value.has_value()) {
-					child_data[current_size + i] = value.value();
+			for (idx_t i = 0; i < size; i++) {
+				if (OUTPUT == JSONPathOutput::EXISTS || matches.valid[i]) {
+					child_data[offset + i] = JSONPathResult<OUTPUT>::Convert(matches.items[i]);
 				} else {
-					child_validity.SetInvalid(current_size + i);
+					child_validity.SetInvalid(offset + i);
 				}
 			}
-			ListVector::SetListSize(result, new_size);
-			return list_entry_t {current_size, vals.size()};
+			ListVector::SetListSize(result, offset + size);
+			return list_entry_t {offset, size};
 		});
 	}
 };

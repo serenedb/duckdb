@@ -3,10 +3,6 @@
 
 namespace duckdb {
 
-static inline optional<uint64_t> GetArrayLength(const JSONNode *val, JSONFunctionLocalState &, Vector &) {
-	return val->type == JSONValueType::ARRAY ? static_cast<uint64_t>(val->size) : 0;
-}
-
 static void UnaryArrayLengthFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &lstate = JSONFunctionLocalState::ResetAndGet(state);
 	UnaryExecutor::Execute<string_t, uint64_t>(args.data[0], result, [&](string_t input) -> optional<uint64_t> {

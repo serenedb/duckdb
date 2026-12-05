@@ -2,22 +2,6 @@
 
 namespace duckdb {
 
-static inline optional<string_t> ExtractFromVal(const JSONNode *val, JSONFunctionLocalState &lstate, Vector &result) {
-	return JSONCommon::WriteVal(*val, lstate.writer, result);
-}
-
-static inline optional<string_t> ExtractStringFromVal(const JSONNode *val, JSONFunctionLocalState &lstate,
-                                                      Vector &result) {
-	switch (val->type) {
-	case JSONValueType::JSON_NULL:
-		return {};
-	case JSONValueType::STRING:
-		return StringVector::AddString(result, val->GetString());
-	default:
-		return JSONCommon::WriteVal(*val, lstate.writer, result);
-	}
-}
-
 static void ExtractFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	JSONExecutors::ExecutePath<JSONPathOutput::JSON>(args, state, result, ExtractFromVal);
 }

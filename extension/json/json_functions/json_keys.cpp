@@ -2,30 +2,12 @@
 
 namespace duckdb {
 
-static inline optional<list_entry_t> GetJSONKeys(const JSONNode *val, JSONFunctionLocalState &, Vector &result) {
-	const idx_t num_keys = val->type == JSONValueType::OBJECT ? val->size : 0;
-	const auto current_size = ListVector::GetListSize(result);
-	const auto new_size = current_size + num_keys;
-	if (ListVector::GetListCapacity(result) < new_size) {
-		ListVector::Reserve(result, new_size);
-	}
-	auto &child = ListVector::GetChildMutable(result);
-	auto keys = FlatVector::GetDataMutable<string_t>(child) + current_size;
-	if (num_keys != 0) {
-		for (auto &key : val->Keys()) {
-			*keys++ = StringVector::AddString(child, key.GetString());
-		}
-	}
-	ListVector::SetListSize(result, new_size);
-	return list_entry_t {current_size, num_keys};
-}
-
 static void UnaryJSONKeysFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	JSONExecutors::ExecuteRoot<JSONPathOutput::KEYS>(args, state, result);
 }
 
 static void BinaryJSONKeysFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecutePath<JSONPathOutput::KEYS>(args, state, result, GetJSONKeys);
+	JSONExecutors::ExecutePath<JSONPathOutput::KEYS>(args, state, result);
 }
 
 static void ManyJSONKeysFunction(DataChunk &args, ExpressionState &state, Vector &result) {
