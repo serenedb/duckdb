@@ -46,6 +46,7 @@
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/catalog/job_schedule.hpp"
+#include "duckdb/formats/field_ids.hpp"
 
 namespace duckdb {
 
@@ -234,6 +235,16 @@ CaseCheck CaseCheck::Deserialize(Deserializer &deserializer) {
 	CaseCheck result;
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(100, "when_expr", result.when_expr);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "then_expr", result.then_expr);
+	return result;
+}
+
+void ChildFieldIDs::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", ids.operator*());
+}
+
+ChildFieldIDs ChildFieldIDs::Deserialize(Deserializer &deserializer) {
+	ChildFieldIDs result;
+	deserializer.ReadPropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", result.ids.operator*());
 	return result;
 }
 
@@ -446,6 +457,22 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadProperty<optional_idx>(102, "filtered_files", result.filtered_files);
 	deserializer.ReadPropertyWithDefault<unique_ptr<SampleOptions>>(103, "sample_options", result.sample_options);
 	deserializer.ReadPropertyWithDefault<optional<vector<unique_ptr<Expression>>>>(104, "file_filter_expressions", result.file_filter_expressions);
+	return result;
+}
+
+void FieldID::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<bool>(100, "set", set);
+	serializer.WritePropertyWithDefault<int32_t>(101, "field_id", field_id);
+	serializer.WriteProperty<ChildFieldIDs>(102, "child_field_ids", child_field_ids);
+	serializer.WritePropertyWithDefault<bool>(103, "nullable", nullable, true);
+}
+
+FieldID FieldID::Deserialize(Deserializer &deserializer) {
+	FieldID result;
+	deserializer.ReadPropertyWithDefault<bool>(100, "set", result.set);
+	deserializer.ReadPropertyWithDefault<int32_t>(101, "field_id", result.field_id);
+	deserializer.ReadProperty<ChildFieldIDs>(102, "child_field_ids", result.child_field_ids);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(103, "nullable", result.nullable, true);
 	return result;
 }
 
@@ -834,6 +861,10 @@ void SerializedCSVReaderOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(142, "multi_file_reader", options.multi_file_reader);
 	serializer.WriteProperty<CSVOption<idx_t>>(143, "buffer_size_option", options.buffer_size_option);
 	serializer.WritePropertyWithDefault<idx_t>(144, "rejects_line_size_limit", options.rejects_line_size_limit, 10000);
+	serializer.WritePropertyWithDefault<ValueRendering>(16529, "rendering", options.rendering, ValueRendering::NATIVE);
+	serializer.WritePropertyWithDefault<vector<bool>>(16530, "force_null", options.force_null);
+	serializer.WritePropertyWithDefault<bool>(16531, "escape_sequences", options.escape_sequences, false);
+	serializer.WritePropertyWithDefault<Utf8Validation>(16532, "utf8_validation", options.utf8_validation, Utf8Validation::STRICT_UTF8);
 }
 
 SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer &deserializer) {
@@ -920,6 +951,10 @@ SerializedCSVReaderOptions SerializedCSVReaderOptions::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithDefault<bool>(142, "multi_file_reader", result.options.multi_file_reader);
 	deserializer.ReadProperty<CSVOption<idx_t>>(143, "buffer_size_option", result.options.buffer_size_option);
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(144, "rejects_line_size_limit", result.options.rejects_line_size_limit, 10000);
+	deserializer.ReadPropertyWithExplicitDefault<ValueRendering>(16529, "rendering", result.options.rendering, ValueRendering::NATIVE);
+	deserializer.ReadPropertyWithDefault<vector<bool>>(16530, "force_null", result.options.force_null);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(16531, "escape_sequences", result.options.escape_sequences, false);
+	deserializer.ReadPropertyWithExplicitDefault<Utf8Validation>(16532, "utf8_validation", result.options.utf8_validation, Utf8Validation::STRICT_UTF8);
 	return result;
 }
 

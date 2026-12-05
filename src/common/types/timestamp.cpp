@@ -1,6 +1,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -41,7 +42,8 @@ static bool DateTookEra(const char *str, idx_t pos) {
 
 TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, bool use_offset,
                                                      bool &has_offset, string_t &tz, optional_ptr<int32_t> nanos,
-                                                     bool strict, optional_ptr<dtime_t> time_of_day) {
+                                                     bool strict, optional_ptr<bool> month_range,
+                                                     optional_ptr<dtime_t> time_of_day) {
 	idx_t pos;
 	date_t date;
 	dtime_t time;
@@ -54,7 +56,8 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	}
 	bool bc = false;
 	const bool cut_era = Date::TryCutEra(str, len, bc);
-	switch (Date::TryConvertDate(str, len, pos, date, has_offset, false, strict, bc)) {
+	bool special = false;
+	switch (Date::TryConvertDate(str, len, pos, date, special, false, strict, month_range, bc)) {
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	case DateCastResult::ERROR_RANGE:
@@ -65,6 +68,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 	if (cut_era && DateTookEra(str, pos)) {
 		return TimestampCastResult::ERROR_INCORRECT_FORMAT;
 	}
+	has_offset = special;
 	if (pos == len) {
 		// no time: only a date or special
 		if (date == date_t::infinity()) {
@@ -164,16 +168,17 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 }
 
 TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, timestamp_t &result, bool use_offset,
-                                                   optional_ptr<int32_t> nanos, bool strict) {
+                                                   optional_ptr<int32_t> nanos, bool strict,
+                                                   optional_ptr<bool> month_range) {
 	string_t tz(nullptr, 0);
 	bool has_offset = false;
-	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos, strict);
+	auto success = TryConvertTimestampTZ(str, len, result, use_offset, has_offset, tz, nanos, strict, month_range);
 	if (success != TimestampCastResult::SUCCESS) {
 		return success;
 	}
 	if (tz.GetSize() == 0) {
 		// no timezone provided - success!
-		if (strict && has_offset) {
+		if (strict && has_offset && !Date::IsSpecialText(str, len)) {
 			return TimestampCastResult::STRICT_UTC;
 		}
 		return TimestampCastResult::SUCCESS;
@@ -210,10 +215,10 @@ bool Timestamp::TryFromTimestampNanos(timestamp_t input, int32_t nanos, timestam
 }
 
 TimestampCastResult Timestamp::TryConvertTimestamp(const char *str, idx_t len, timestamp_ns_t &result, bool use_offset,
-                                                   bool strict) {
+                                                   bool strict, optional_ptr<bool> month_range) {
 	int32_t nanos = 0;
 	timestamp_t micros;
-	auto success = TryConvertTimestamp(str, len, micros, use_offset, &nanos, strict);
+	auto success = TryConvertTimestamp(str, len, micros, use_offset, &nanos, strict, month_range);
 	if (success != TimestampCastResult::SUCCESS && success != TimestampCastResult::STRICT_UTC) {
 		return success;
 	}
@@ -406,14 +411,8 @@ timestamp_t Timestamp::FromString(const string &str, bool use_offset) {
 }
 
 string Timestamp::ToString(timestamp_t timestamp) {
-	if (!timestamp.IsFinite()) {
-		return Date::ToInfinity(timestamp);
-	}
-
-	date_t date;
-	dtime_t time;
-	Timestamp::Convert(timestamp, date, time);
-	return Date::ToString(date) + " " + Time::ToString(time);
+	char buffer[TimestampToStringCast::MAX_LENGTH];
+	return string(buffer, TimestampToStringCast::Write(timestamp, buffer));
 }
 
 date_t Timestamp::GetDate(timestamp_t timestamp) {
@@ -515,12 +514,8 @@ timestamp_t Timestamp::GetCurrentTimestamp() {
 }
 
 timestamp_t Timestamp::FromEpochSecondsPossiblyInfinite(int64_t sec) {
-	timestamp_t input(sec);
-	if (!input.IsFinite()) {
-		return input;
-	}
 	int64_t result;
-	if (!TryMultiplyOperator::Operation(sec, Interval::MICROS_PER_SEC, result)) {
+	if (!TryFromEpochUnits(sec, Interval::MICROS_PER_SEC, result)) {
 		throw ConversionException("Could not convert Timestamp(S) to Timestamp(US)");
 	}
 	return timestamp_t(result);
@@ -533,7 +528,7 @@ timestamp_t Timestamp::FromEpochSeconds(int64_t sec) {
 
 timestamp_t Timestamp::FromEpochMsPossiblyInfinite(int64_t ms) {
 	int64_t result;
-	if (!TryMultiplyOperator::Operation(ms, Interval::MICROS_PER_MSEC, result)) {
+	if (!TryFromEpochUnits(ms, Interval::MICROS_PER_MSEC, result)) {
 		throw ConversionException("Could not convert Timestamp(MS) to Timestamp(US)");
 	}
 	return timestamp_t(result);
@@ -549,6 +544,12 @@ timestamp_t Timestamp::FromEpochMicroSeconds(int64_t micros) {
 }
 
 timestamp_t Timestamp::FromEpochNanoSecondsPossiblyInfinite(int64_t ns) {
+	if (ns == NumericLimits<int64_t>::Maximum()) {
+		return timestamp_t::infinity();
+	}
+	if (ns == -NumericLimits<int64_t>::Maximum()) {
+		return timestamp_t::ninfinity();
+	}
 	return timestamp_t(ns / Interval::NANOS_PER_MICRO);
 }
 

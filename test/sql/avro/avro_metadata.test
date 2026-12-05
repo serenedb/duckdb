@@ -1,0 +1,35 @@
+# name: test/sql/avro/avro_metadata.test
+# group: [avro]
+
+require avro
+
+query II
+from avro_metadata('data/avro/iceberg/snap-3776207205136740581-1-cf3d0be5-cf70-453d-ad8f-48fdc412e608.avro') where key = 'sequence-number';
+----
+sequence-number	1
+
+query II
+from avro_metadata('data/avro/iceberg/snap-3776207205136740581-1-cf3d0be5-cf70-453d-ad8f-48fdc412e608.avro') where key = 'avro.codec';
+----
+avro.codec	deflate
+
+query I
+from read_avro('data/avro/reader/binary_metadata.avro');
+----
+1
+
+# the Avro specification defines file metadata as a map of bytes, whose keys are strings: a value that is not valid UTF-8 is returned as is
+query I
+select count(*) from avro_metadata('data/avro/reader/binary_metadata.avro') where key = 'user.binary' and octet_length(value) > 0;
+----
+1
+
+query I
+from read_avro('data/avro/reader/binary_metadata_key.avro');
+----
+1
+
+statement error
+select count(*) from avro_metadata('data/avro/reader/binary_metadata_key.avro');
+----
+has a metadata key that is not valid UTF-8

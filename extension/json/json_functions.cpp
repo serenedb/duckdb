@@ -2,12 +2,15 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "json_functions.hpp"
+#include "duckdb/main/client_context.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/function/replacement_scan.hpp"
+#include "duckdb/formats/json_ranges.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
@@ -28,14 +31,19 @@ JSONPathType JSONReadFunctionData::CheckPath(const Value &path_val, string &path
 	JSONPathType path_type = JSONPathType::REGULAR;
 	// Copy over string to the bind data
 	if (len != 0) {
-		if (*ptr == '/' || *ptr == '$') {
-			path = string(ptr, len);
-		} else if (path_val.type().IsIntegral()) {
+		switch (GetJSONPathForm(ptr, len, path_val.type().IsIntegral())) {
+		case JSONPathForm::INDEX:
 			path = "$[" + string(ptr, len) + "]";
-		} else if (memchr(ptr, '"', len)) {
+			break;
+		case JSONPathForm::POINTER_KEY:
 			path = "/" + string(ptr, len);
-		} else {
+			break;
+		case JSONPathForm::QUOTED_KEY:
 			path = "$.\"" + string(ptr, len) + "\"";
+			break;
+		default:
+			path = string(ptr, len);
+			break;
 		}
 		len = path.length();
 		if (*path.c_str() == '$') {
@@ -46,12 +54,12 @@ JSONPathType JSONReadFunctionData::CheckPath(const Value &path_val, string &path
 }
 
 JSONReadFunctionData::JSONReadFunctionData(bool constant, string path_p, idx_t len, JSONPathType path_type_p)
-    : constant(constant), path(std::move(path_p)), path_type(path_type_p), ptr(path.c_str()), len(len) {
-	if (constant && len != 0 && path[0] == '$' && path_type == JSONPathType::REGULAR) {
-		// The path was validated in CheckPath, parse it once so execution can skip tokenizing it per row
-		elements = JSONCommon::ParsePathElements(ptr, len, false);
-		use_elements = true;
+    : constant(constant), path(std::move(path_p)), path_type(path_type_p), len(len) {
+	if (!constant) {
+		return;
 	}
+	JSONCommon::ParsePath(path.c_str(), len, false, false, parsed);
+	tree.Add(parsed.steps, 0);
 }
 
 unique_ptr<FunctionData> JSONReadFunctionData::Copy() const {
@@ -88,19 +96,10 @@ unique_ptr<FunctionData> JSONReadFunctionData::Bind(BindScalarFunctionInput &inp
 }
 
 JSONReadManyFunctionData::JSONReadManyFunctionData(vector<string> paths_p, vector<idx_t> lens_p)
-    : paths(std::move(paths_p)), lens(std::move(lens_p)) {
-	for (const auto &path : paths) {
-		ptrs.push_back(path.c_str());
-	}
+    : paths(std::move(paths_p)), lens(std::move(lens_p)), parsed(paths.size()) {
 	for (idx_t i = 0; i < paths.size(); i++) {
-		if (lens[i] != 0 && paths[i][0] == '$') {
-			// The paths were validated in CheckPath, parse them once
-			elements.push_back(JSONCommon::ParsePathElements(ptrs[i], lens[i], false));
-			use_elements.push_back(true);
-		} else {
-			elements.emplace_back();
-			use_elements.push_back(false);
-		}
+		JSONCommon::ParsePath(paths[i].c_str(), lens[i], false, false, parsed[i]);
+		tree.Add(parsed[i].steps, i);
 	}
 }
 
@@ -131,12 +130,50 @@ unique_ptr<FunctionData> JSONReadManyFunctionData::Bind(BindScalarFunctionInput 
 	return make_uniq<JSONReadManyFunctionData>(std::move(paths), std::move(lens));
 }
 
-JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator)
-    : json_allocator(make_shared_ptr<JSONAllocator>(allocator)) {
+JSONFunctionLocalState::JSONFunctionLocalState(Allocator &allocator, JSONReadFlags read_flags)
+    : results(make_shared_ptr<ArenaAllocator>(allocator)), arena(allocator), parser(read_flags, allocator),
+      second_parser(read_flags, allocator), writer(JSONCommon::WRITE_FLAG) {
+}
+
+ArenaAllocator &JSONFunctionLocalState::Results(Vector &strings) {
+	StringVector::AddAuxiliaryData(strings, make_uniq<SharedDataHolder<ArenaAllocator>>(results));
+	return *results;
+}
+
+const JSONPathTree &JSONFunctionLocalState::RowTree(const string_t &path, bool integral) {
+	if (JSONCommon::ParsePath(path.GetData(), path.GetSize(), integral, false, row_path) == JSONPathType::WILDCARD) {
+		throw InvalidInputException("JSON path cannot contain wildcards if the path is not a constant parameter");
+	}
+	row_tree.Clear();
+	row_tree.Add(row_path.steps, 0);
+	return row_tree;
+}
+
+const JSONPathTree &JSONFunctionLocalState::RootTree() {
+	row_path.steps.clear();
+	row_tree.Clear();
+	row_tree.Add(row_path.steps, 0);
+	return row_tree;
+}
+
+static JSONReadFlags ClientReadFlags(ClientContext &context) {
+	Value strict;
+	if (context.TryGetCurrentSetting("json_strict_paths", strict) && !strict.IsNull() && strict.GetValue<bool>()) {
+		return JSONCommon::READ_FLAG | JSONReadFlags::VALIDATE_PATHS;
+	}
+	return JSONCommon::READ_FLAG;
 }
 
 JSONFunctionLocalState::JSONFunctionLocalState(ClientContext &context)
-    : JSONFunctionLocalState(BufferAllocator::Get(context)) {
+    : JSONFunctionLocalState(BufferAllocator::Get(context), ClientReadFlags(context)) {
+}
+
+const TimestampTzZone *JSONFunctionLocalState::Zone(ClientContext &context) {
+	if (!zone_ready) {
+		zone = TimestampTzZone::ForContext(context);
+		zone_ready = true;
+	}
+	return zone.get();
 }
 
 unique_ptr<FunctionLocalState> JSONFunctionLocalState::Init(ExpressionState &state, const BoundFunctionExpression &expr,
@@ -151,7 +188,8 @@ unique_ptr<FunctionLocalState> JSONFunctionLocalState::InitCastLocalState(CastLo
 
 JSONFunctionLocalState &JSONFunctionLocalState::ResetAndGet(ExpressionState &state) {
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
+	lstate.arena.Reset();
+	lstate.results->Reset();
 	return lstate;
 }
 
@@ -167,7 +205,6 @@ vector<ScalarFunctionSet> JSONFunctions::GetScalarFunctions() {
 	functions.push_back(GetObjectFunction());
 	AddAliases({"to_json", "json_quote"}, GetToJSONFunction(), functions);
 	functions.push_back(ScalarFunctionSet(GetJSONCopyToJSONFunction()));
-	functions.push_back(ScalarFunctionSet(GetJSONCopyToGeoJSONFunction()));
 	functions.push_back(GetArrayToJSONFunction());
 	functions.push_back(GetRowToJSONFunction());
 	functions.push_back(GetMergePatchFunction());
@@ -256,18 +293,14 @@ unique_ptr<TableRef> JSONFunctions::ReadJSONReplacement(ClientContext &context, 
 
 static bool CastVarcharToJSON(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
-	auto alc = lstate.json_allocator->GetYYAlc();
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, string_t>(source, result, count, [&](string_t input) -> optional<string_t> {
-		auto data = input.GetDataWriteable();
+		auto data = input.GetData();
 		const auto length = input.GetSize();
 
-		yyjson_read_err error;
-		auto doc = JSONCommon::ReadDocumentUnsafe(data, length, JSONCommon::READ_FLAG, alc, &error);
-
-		if (!doc) {
+		JSONParseError error;
+		if (!lstate.parser.IsValid(data, length, error)) {
 			if (success) {
 				HandleCastError::AssignError(JSONCommon::FormatParseError(data, length, error), parameters);
 				success = false;
@@ -337,24 +370,65 @@ static bool CastJSONListToVarchar(Vector &source, Vector &result, idx_t count, C
 	return true;
 }
 
+static bool StartsArrayLiteral(const string_t &input) {
+	const auto data = input.GetData();
+	const auto size = input.GetSize();
+	const idx_t pos = JsonSkipSpace(data, size, 0);
+	return pos < size && data[pos] == '{';
+}
+
+static optional<list_entry_t> CastArrayLiteralToJSONList(const string_t &input, Vector &result,
+                                                         JSONFunctionLocalState &lstate, CastParameters &parameters,
+                                                         bool &success) {
+	const auto current_size = ListVector::GetListSize(result);
+	ListVector::Reserve(result, current_size + VectorStringToList::CountPartsList(input, parameters));
+	auto &child = ListVector::GetChildMutable(result);
+	const auto elements = FlatVector::GetDataMutable<string_t>(child);
+	idx_t end = current_size;
+	string error_message;
+	if (!VectorStringToList::SplitStringList(input, elements, end, child, parameters)) {
+		error_message = StringUtil::Format("Type VARCHAR with value '%s' can't be cast to the destination type %s",
+		                                   input.GetString(), result.GetType().ToString());
+	}
+	for (idx_t i = current_size; error_message.empty() && i < end; i++) {
+		JSONParseError error;
+		if (!FlatVector::IsNull(child, i) &&
+		    !lstate.parser.IsValid(elements[i].GetData(), elements[i].GetSize(), error)) {
+			error_message = JSONCommon::FormatParseError(elements[i].GetData(), elements[i].GetSize(), error);
+		}
+	}
+	if (!error_message.empty()) {
+		for (idx_t i = current_size; i < end; i++) {
+			FlatVector::SetNull(child, i, false);
+		}
+		if (success) {
+			HandleCastError::AssignError(error_message, parameters);
+			success = false;
+		}
+		return nullopt;
+	}
+	ListVector::SetListSize(result, end);
+	return list_entry_t {current_size, end - current_size};
+}
+
 static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &lstate = parameters.local_state->Cast<JSONFunctionLocalState>();
-	lstate.json_allocator->Reset();
-	auto alc = lstate.json_allocator->GetYYAlc();
 
 	bool success = true;
 	UnaryExecutor::Execute<string_t, list_entry_t>(
 	    source, result, count, [&](const string_t &input) -> optional<list_entry_t> {
+		    if (StartsArrayLiteral(input)) {
+			    return CastArrayLiteralToJSONList(input, result, lstate, parameters, success);
+		    }
 		    // Figure out if the cast can succeed
-		    yyjson_read_err error;
-		    const auto doc = JSONCommon::ReadDocumentUnsafe(input.GetDataWriteable(), input.GetSize(),
-		                                                    JSONCommon::READ_FLAG, alc, &error);
-		    if (!doc || !unsafe_yyjson_is_arr(doc->root)) {
+		    JSONParseError error;
+		    const auto doc = JSONCommon::ReadDocumentUnsafe(lstate.parser, input, error);
+		    if (!doc || doc->type != JSONValueType::ARRAY) {
 			    if (success) {
 				    if (!doc) {
 					    HandleCastError::AssignError(
-					        JSONCommon::FormatParseError(input.GetDataWriteable(), input.GetSize(), error), parameters);
-				    } else if (!unsafe_yyjson_is_arr(doc->root)) {
+					        JSONCommon::FormatParseError(input.GetData(), input.GetSize(), error), parameters);
+				    } else {
 					    auto truncated_input =
 					        input.GetSize() > 50 ? string(input.GetData(), 47) + "..." : input.GetString();
 					    HandleCastError::AssignError(
@@ -367,7 +441,7 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    }
 
 		    auto current_size = ListVector::GetListSize(result);
-		    const auto arr_len = unsafe_yyjson_get_len(doc->root);
+		    const idx_t arr_len = doc->size;
 		    const auto new_size = current_size + arr_len;
 
 		    // Grow list if needed
@@ -376,11 +450,11 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    }
 
 		    // Populate list
-		    const auto result_jsons = FlatVector::GetDataMutable<string_t>(ListVector::GetChildMutable(result));
-		    size_t arr_idx, max;
-		    yyjson_val *val;
-		    yyjson_arr_foreach(doc->root, arr_idx, max, val) {
-			    result_jsons[current_size + arr_idx] = JSONCommon::WriteVal(val, alc);
+		    auto &child = ListVector::GetChildMutable(result);
+		    const auto result_jsons = FlatVector::GetDataMutable<string_t>(child);
+		    idx_t arr_idx = 0;
+		    for (auto &val : doc->Elements()) {
+			    result_jsons[current_size + arr_idx++] = JSONCommon::WriteVal(val, lstate.writer, child);
 		    }
 
 		    // Update size
@@ -389,7 +463,6 @@ static bool CastVarcharToJSONList(Vector &source, Vector &result, idx_t count, C
 		    return list_entry_t {current_size, arr_len};
 	    });
 
-	JSONAllocator::AddBuffer(ListVector::GetChildMutable(result), alc);
 	return success;
 }
 

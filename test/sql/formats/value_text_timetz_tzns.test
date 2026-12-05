@@ -1,0 +1,37 @@
+# name: test/sql/formats/value_text_timetz_tzns.test
+# description: CSV and JSON write TIMETZ and TIMESTAMPTZ_NS as their casts to VARCHAR
+# group: [formats]
+
+require icu
+
+require json
+
+statement ok
+CREATE TABLE tt AS SELECT * FROM (VALUES
+    ('12:34:56.5+02'::TIMETZ, '2024-03-31 01:30:00.123456789+00'::TIMESTAMPTZ_NS),
+    ('00:00:00-15:59:59'::TIMETZ, '1850-06-01 12:00:00.000000001+00'::TIMESTAMPTZ_NS),
+    ('23:59:59.999999+00'::TIMETZ, '1677-09-22 00:00:00+00'::TIMESTAMPTZ_NS),
+    (NULL, 'infinity'::TIMESTAMPTZ_NS)) t(a, b);
+
+foreach setting TimeZone='UTC' TimeZone='Europe/Amsterdam' TimeZone='Asia/Kolkata' Calendar='hebrew'
+
+statement ok
+SET {setting};
+
+statement ok
+COPY tt TO '{TEST_DIR}/tt.csv' (HEADER false);
+
+query I
+SELECT content = (SELECT string_agg(coalesce(a::VARCHAR, '') || ',' || b::VARCHAR, chr(10)) || chr(10) FROM tt) FROM read_text('{TEST_DIR}/tt.csv');
+----
+true
+
+statement ok
+COPY tt TO '{TEST_DIR}/tt.json';
+
+query I
+SELECT content = (SELECT string_agg('{"a":' || coalesce('"' || a::VARCHAR || '"', 'null') || ',"b":"' || b::VARCHAR || '"}', chr(10)) || chr(10) FROM tt) FROM read_text('{TEST_DIR}/tt.json');
+----
+true
+
+endloop

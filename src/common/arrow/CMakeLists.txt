@@ -5,6 +5,7 @@ add_library_unity(
   arrow_converter.cpp
   arrow_type_extension.cpp
   arrow_format.cpp
+  arrow_schema_util.cpp
   arrow_wrapper.cpp
   schema_metadata.cpp)
 add_subdirectory(appender)

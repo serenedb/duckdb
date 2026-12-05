@@ -1,3 +1,4 @@
+#include "duckdb/common/types/civil_date.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -113,6 +114,13 @@ void Date::ExtractYearOffset(int32_t &n, int32_t &year, int32_t &year_offset) {
 }
 
 void Date::Convert(date_t d, int32_t &year, int32_t &month, int32_t &day) {
+	if (d.days >= CIVIL_MIN_DAYS && d.days <= CIVIL_MAX_DAYS) {
+		const auto civil = DaysToCivil(d.days);
+		year = civil.year;
+		month = static_cast<int32_t>(civil.month);
+		day = static_cast<int32_t>(civil.day);
+		return;
+	}
 	auto n = d.days;
 	int32_t year_offset;
 	Date::ExtractYearOffset(n, year, year_offset);
@@ -133,7 +141,7 @@ void Date::Convert(date_t d, int32_t &year, int32_t &month, int32_t &day) {
 	D_ASSERT(month > 0 && month <= 12);
 }
 
-bool Date::TryFromDate(int32_t year, int32_t month, int32_t day, date_t &result) {
+bool Date::TryFromDateSlow(int32_t year, int32_t month, int32_t day, date_t &result) {
 	int32_t n = 0;
 	if (!Date::IsValid(year, month, day)) {
 		return false;
@@ -187,6 +195,17 @@ bool Date::ParseDoubleDigit(const char *buf, idx_t len, idx_t &pos, int32_t &res
 	return false;
 }
 
+bool Date::IsSpecialText(const char *buf, idx_t len) {
+	idx_t pos = 0;
+	while (pos < len && StringUtil::CharacterIsSpace(buf[pos])) {
+		pos++;
+	}
+	if (pos < len && buf[pos] == '-') {
+		pos++;
+	}
+	return pos < len && StringUtil::CharacterIsAlpha(buf[pos]);
+}
+
 bool Date::TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const DateSpecial &s) {
 	auto p = pos;
 	auto special = s.str;
@@ -226,7 +245,7 @@ bool Date::TryCutEra(const char *buf, idx_t &len, bool &bc) {
 }
 
 DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result, bool &special, bool strict,
-                                    bool canonical, bool bc) {
+                                    bool canonical, optional_ptr<bool> month_range, bool bc) {
 	canonical = canonical || strict;
 	special = false;
 	pos = 0;
@@ -366,6 +385,9 @@ DateCastResult Date::TryConvertDate(const char *buf, idx_t len, idx_t &pos, date
 		}
 	}
 
+	if (month_range) {
+		*month_range = month < 1 || month > 12;
+	}
 	return Date::TryFromDate(year, month, day, result) ? DateCastResult::SUCCESS : DateCastResult::ERROR_RANGE;
 }
 
@@ -407,20 +429,8 @@ date_t Date::FromString(const string &str, bool strict) {
 }
 
 string Date::ToString(date_t date) {
-	// PG displays temporal infinities in lowercase,
-	// but numerics in Titlecase.
-	if (!date.IsFinite()) {
-		return ToInfinity(date);
-	}
-	int32_t date_units[3];
-	idx_t year_length;
-	bool add_bc;
-	Date::Convert(date, date_units[0], date_units[1], date_units[2]);
-
-	auto length = DateToStringCast::Length(date_units, year_length, add_bc);
-	auto buffer = make_unsafe_uniq_array_uninitialized<char>(length);
-	DateToStringCast::Format(buffer.get(), date_units, year_length, add_bc);
-	return string(buffer.get(), length);
+	char buffer[DateToStringCast::MAX_LENGTH];
+	return string(buffer, DateToStringCast::Write(date, buffer));
 }
 
 string Date::Format(int32_t year, int32_t month, int32_t day) {

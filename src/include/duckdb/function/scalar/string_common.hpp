@@ -10,35 +10,6 @@
 
 namespace duckdb {
 
-bool IsAscii(const char *input, idx_t n);
-
-//! Returns the index of the first byte with the high bit set, or n if all bytes are ASCII
-inline idx_t FirstNonAscii(const char *input, idx_t n) {
-	// Check 8 bytes at a time
-	idx_t i = 0;
-	for (; i + SwarWord::SIZE <= n; i += SwarWord::SIZE) {
-		auto high = Load<uint64_t>(const_data_ptr_cast(input + i)) & SwarWord::MSB;
-		if (high) {
-			// non-ascii character in the next 8 bytes
-			return i + SwarWord::FirstFlagged(high);
-		}
-	}
-	if (i == n) {
-		return n;
-	}
-	if (n >= SwarWord::SIZE) {
-		auto high = Load<uint64_t>(const_data_ptr_cast(input + n - SwarWord::SIZE)) & SwarWord::MSB;
-		return high ? n - SwarWord::SIZE + SwarWord::FirstFlagged(high) : n;
-	}
-	// Less than 8 bytes remain
-	for (; i < n; i++) {
-		if (input[i] & 0x80) {
-			return i;
-		}
-	}
-	return n;
-}
-
 //! Decodes one codepoint and returns its length - throws an InternalException on invalid UTF-8
 idx_t DecodeCodepoint(const char *input, idx_t size, int32_t &codepoint);
 void FillRepeated(ExpressionState &state, char *data, idx_t unit_size, idx_t size);
@@ -61,7 +32,7 @@ inline idx_t Utf8CharacterCount(const char *input, idx_t n) {
 		return n - continuation - std::popcount(Utf8ContinuationBytes(last) & unseen);
 	}
 	for (; i < n; i++) {
-		continuation += (static_cast<uint8_t>(input[i]) & 0xC0) == 0x80;
+		continuation += Utf8Proc::IsContinuation(input[i]);
 	}
 	return n - continuation;
 }
@@ -85,10 +56,6 @@ FilterPropagateResult PrefixFilterPrune(const FunctionStatisticsPruneInput &inpu
 ScalarFunction GetStringContains();
 DUCKDB_API bool Glob(const char *s, idx_t slen, const char *pattern, idx_t plen, bool allow_question_mark = true);
 
-static inline bool IsCharacter(char c) {
-	return (c & 0xc0) != 0x80;
-}
-
 template <class TA, class TR>
 static inline TR Length(TA input) {
 	return UnsafeNumericCast<TR>(Utf8CharacterCount(input.GetData(), input.GetSize()));
@@ -98,7 +65,7 @@ template <class TA, class TR>
 static inline TR GraphemeCount(TA input) {
 	auto input_data = input.GetData();
 	auto input_length = input.GetSize();
-	if (FirstNonAscii(input_data, input_length) == input_length) {
+	if (Utf8Proc::AsciiPrefix(input_data, input_length) == input_length) {
 		// ASCII: every byte is a grapheme cluster
 		return UnsafeNumericCast<TR>(input_length);
 	}

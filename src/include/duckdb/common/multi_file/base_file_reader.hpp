@@ -27,6 +27,7 @@ namespace duckdb {
 class BaseStatistics;
 class BaseUnionData;
 class AsyncResult;
+class InterruptState;
 class DataChunk;
 struct GlobalTableFunctionState;
 struct LocalTableFunctionState;
@@ -104,6 +105,11 @@ public:
 	//! Called after opening when the scan is driven by read-ahead, lets the reader pre-open scan resources
 	DUCKDB_API virtual void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &);
 
+	virtual bool NeedsLocalState(const LocalTableFunctionState &lstate) const {
+		return false;
+	}
+	virtual void PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate) {
+	}
 	//! Try to initialize a scan over the reader - this is done while the global lock is held
 	virtual bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                               LocalTableFunctionState &lstate) = 0;
@@ -114,7 +120,8 @@ public:
 	                                          LocalTableFunctionState &lstate);
 	//! Scan a chunk
 	virtual AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                         LocalTableFunctionState &local_state, DataChunk &chunk) = 0;
+	                         LocalTableFunctionState &local_state, DataChunk &chunk,
+	                         optional_ptr<const InterruptState> interrupt_state) = 0;
 	DUCKDB_API virtual void Lookup(ClientContext &context, GlobalTableFunctionState &global_state,
 	                               LocalTableFunctionState &local_state, std::span<const int64_t> rows,
 	                               std::span<idx_t> survivors, DataChunk &chunk);

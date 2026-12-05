@@ -787,6 +787,79 @@ TEST_CASE("Mapped files take read-ahead hints", "[file_system]") {
 	fs.RemoveFile(path);
 }
 
+TEST_CASE("A read-only mapping reads zeros in the tail it asks for past the end of its file", "[file_system]") {
+	LocalFileSystem fs;
+	auto path = TestCreatePath("mapped_file_tail.bin");
+	for (const idx_t size : {idx_t(0), idx_t(1), idx_t(4095), idx_t(4096), idx_t(65536), idx_t(65537)}) {
+		INFO("size " << size);
+		vector<data_t> data(size, 0x5A);
+		{
+			auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+			if (size > 0) {
+				handle->Write(QueryContext(), data.data(), size, 0);
+			}
+		}
+		MMapOptions options;
+		options.tail = 64;
+		auto mapped = fs.MemoryMapFile(path, FileFlags::FILE_FLAGS_READ, options);
+		REQUIRE(mapped->Size() == size);
+		REQUIRE(mapped->Tail() >= 64);
+		const auto bytes = mapped->GetData(0, size);
+		REQUIRE((size == 0 || memcmp(bytes, data.data(), size) == 0));
+		idx_t nonzero = 0;
+		for (idx_t i = 0; i < mapped->Tail(); i++) {
+			nonzero += bytes[size + i] != 0;
+		}
+		REQUIRE(nonzero == 0);
+		mapped->Close();
+		REQUIRE(mapped->Tail() == 0);
+	}
+	auto plain = fs.MemoryMapFile(path, FileFlags::FILE_FLAGS_READ, MMapOptions());
+	REQUIRE(plain->Tail() == 0);
+	plain->Close();
+	fs.RemoveFile(path);
+}
+
+TEST_CASE("A file the system cannot map fails to map, with or without a tail", "[file_system]") {
+	LocalFileSystem fs;
+	auto dir = TestCreatePath("unmappable_dir");
+	fs.CreateDirectory(dir);
+	{
+		auto handle = fs.OpenFile(fs.JoinPath(dir, "entry.bin"),
+		                          FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	}
+	for (const idx_t tail : {idx_t(0), idx_t(4096)}) {
+		INFO("tail " << tail);
+		MMapOptions options;
+		options.tail = tail;
+		REQUIRE_THROWS_AS(fs.MemoryMapFile(dir, FileFlags::FILE_FLAGS_READ, options), IOException);
+	}
+	fs.RemoveFile(fs.JoinPath(dir, "entry.bin"));
+	fs.RemoveDirectory(dir);
+}
+
+TEST_CASE("A mapped file that knows its pages are cached says so for every part of it", "[file_system]") {
+	LocalFileSystem fs;
+	auto path = TestCreatePath("mapped_file_cached.bin");
+	constexpr idx_t size = 256 * 1024 + 5;
+	vector<data_t> data(size, 0x42);
+	{
+		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		handle->Write(QueryContext(), data.data(), size, 0);
+	}
+	auto mapped = fs.MemoryMapFile(path, FileFlags::FILE_FLAGS_READ, MMapOptions());
+	REQUIRE(memcmp(mapped->GetData(0, size), data.data(), size) == 0);
+	if (mapped->IsCached(0, size)) {
+		REQUIRE(mapped->IsCached(4097, 100));
+		REQUIRE(mapped->IsCached(size - 1, 10));
+		REQUIRE(mapped->IsCached(size, 10));
+	}
+	mapped->Release(0, size);
+	REQUIRE(memcmp(mapped->GetData(0, size), data.data(), size) == 0);
+	mapped->Close();
+	fs.RemoveFile(path);
+}
+
 TEST_CASE("Mapped files read evicted ranges back from the file", "[file_system]") {
 	LocalFileSystem fs;
 	auto path = TestCreatePath("mapped_file_evict.bin");
@@ -2344,4 +2417,43 @@ TEST_CASE("A scattered read tells its progress once of each target its published
 	}
 	REQUIRE(told.counts.empty());
 	fs->RemoveFile(path);
+}
+
+TEST_CASE("A gzip or zstd file written through the file system in writes of any size reads back whole",
+          "[file_system]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &fs = FileSystem::GetFileSystem(*con.context);
+	string data;
+	for (idx_t i = 0; data.size() < 3 * CompressedFile::PIECE_BYTES; i++) {
+		data += to_string(i * 7919 % 1000003) + "\n";
+	}
+	const idx_t writes[] = {CompressedFile::PIECE_BYTES, 10, CompressedFile::PIECE_BYTES + 5, 3};
+	for (const string extension : {".gz", ".zst"}) {
+		CAPTURE(extension);
+		const auto path = TestCreatePath("written_in_pieces" + extension);
+		{
+			auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+			                                    FileCompressionType::AUTO_DETECT);
+			idx_t offset = 0;
+			for (auto size : writes) {
+				fs.Write(*handle, &data[offset], NumericCast<int64_t>(size));
+				offset += size;
+			}
+			fs.Write(*handle, &data[offset], NumericCast<int64_t>(data.size() - offset));
+			handle->Close();
+		}
+		auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | FileCompressionType::AUTO_DETECT);
+		string read(data.size() + 1, '\0');
+		idx_t total = 0;
+		while (true) {
+			const auto got = fs.Read(*handle, &read[total], NumericCast<int64_t>(read.size() - total));
+			if (got <= 0) {
+				break;
+			}
+			total += NumericCast<idx_t>(got);
+		}
+		read.resize(total);
+		REQUIRE(read == data);
+	}
 }

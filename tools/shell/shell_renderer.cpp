@@ -6,6 +6,9 @@
 #include "duckdb/logging/log_storage.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/json_document.hpp"
+#include "duckdb/formats/csv_encoder.hpp"
+#include "utf8proc_wrapper.hpp"
 #include <absl/strings/str_cat.h>
 #include <stdexcept>
 #include <cstring>
@@ -786,7 +789,7 @@ public:
 		char_count = 0;
 		cut = str_len;
 		for (idx_t i = 0; i < str_len; i++) {
-			if ((static_cast<unsigned char>(value[i]) & 0xC0) == 0x80) {
+			if (duckdb::Utf8Proc::IsContinuation(value[i])) {
 				continue; // UTF-8 continuation byte
 			}
 			if (char_count == max_cell_width) {
@@ -1388,6 +1391,13 @@ public:
 class ModeCsvRenderer : public RowRenderer {
 public:
 	explicit ModeCsvRenderer(ShellState &state) : RowRenderer(state) {
+		quote_bytes.AddRange('\0', '\x1f');
+		quote_bytes.AddRange('\x7f', '\xff');
+		quote_bytes.Add('"');
+		quote_bytes.Add('\'');
+		if (state.colSeparator.size() == 1) {
+			quote_bytes.Add(state.colSeparator[0]);
+		}
 	}
 
 	void RenderHeader(PrintStream &out, ResultMetadata &result) override {
@@ -1419,42 +1429,23 @@ public:
 		out.SetTextMode();
 	}
 
-	bool CharacterNeedsQuote(unsigned char c) {
-		if (c <= 31) {
-			// non-printable - needs quote
-			return true;
-		}
-		if (c == '"' || c == '\'') {
-			return true;
-		}
-		if (c >= 127) {
-			return true;
-		}
-		return false;
-	}
-
 	void PrintEscapedCSV(PrintStream &out, const char *str, idx_t str_len) {
-		bool needs_quote = false;
-		idx_t col_sep_size = state.colSeparator.size();
-		for (idx_t idx = 0; idx < str_len; idx++) {
-			if (CharacterNeedsQuote((unsigned char)str[idx])) {
-				needs_quote = true;
-				break;
-			}
-			if (idx + col_sep_size <= str_len) {
-				if (memcmp((const void *)(str + idx), (const void *)state.colSeparator.c_str(), col_sep_size) == 0) {
-					needs_quote = true;
-					break;
-				}
-			}
-		}
+		const std::string_view field(str, str_len);
+		const auto &separator = state.colSeparator;
+		const bool needs_quote =
+		    separator.empty() ? !field.empty()
+		                      : quote_bytes.In(field) || (separator.size() > 1 && field.find(separator) != field.npos);
 		if (!needs_quote) {
 			out.Print(duckdb::string_t(str, str_len));
 			return;
 		}
-		auto result = StringUtil::Format("%s", SQLIdentifier(string(str, str_len)));
-		out.Print(result);
+		quoted.resize_and_overwrite(field.size() + duckdb::CsvEscapes(field, '"', '"') + 2,
+		                            [&](char *data, size_t) { return duckdb::CsvWriteQuoted(data, field, '"', '"'); });
+		out.Print(quoted);
 	}
+
+	duckdb::ByteSet quote_bytes;
+	string quoted;
 
 	bool ShouldUsePager(RenderingQueryResult &result, PagerMode global_mode) override {
 		// this mode never uses the pager in automatic mode
@@ -1589,7 +1580,7 @@ public:
 			if (i > 0) {
 				out.Print(",");
 			}
-			out.Print(EscapeJSONString(col_names[i]));
+			PrintJSONString(out, col_names[i]);
 			out.Print(":");
 			if (is_null[i]) {
 				out.Print("null");
@@ -1601,43 +1592,19 @@ public:
 				out.Print(data[i]);
 			} else {
 				// not a nested type - escape here
-				out.Print(EscapeJSONString(data[i].GetString()));
+				PrintJSONString(out, std::string_view(data[i].GetData(), data[i].GetSize()));
 			}
 		}
 		out.Print("}");
 	}
 
-	string EscapeJSONString(const string &str) {
-		string result = "\"";
-		for (auto c_ : str) {
-			auto c = (unsigned char)c_;
-			if (c == '\\' || c == '"') {
-				// escape \ and "
-				result += "\\";
-				result += c_;
-			} else if (c <= 0x1f) {
-				result += "\\";
-				if (c == '\b') {
-					result += "b";
-				} else if (c == '\f') {
-					result += "f";
-				} else if (c == '\n') {
-					result += "n";
-				} else if (c == '\r') {
-					result += "r";
-				} else if (c == '\t') {
-					result += "t";
-				} else {
-					char buf[10];
-					snprintf(buf, 10, "u%04x", c);
-					result += buf;
-				}
-			} else {
-				result += c_;
-			}
-		}
-		result += "\"";
-		return result;
+	void PrintJSONString(PrintStream &out, std::string_view text) {
+		escaped.resize_and_overwrite(duckdb::JSONStringWriter::MaxStringLength(text.size()), [&](char *data, size_t) {
+			const char *end =
+			    duckdb::JSONStringWriter::WriteString(data, text, duckdb::JSONWriteFlags::ALLOW_INVALID_UNICODE);
+			return static_cast<size_t>(end - data);
+		});
+		out.Print(escaped);
 	}
 
 	static bool RequiresJSONCast(const duckdb::LogicalType &type) {
@@ -1692,6 +1659,7 @@ public:
 	}
 
 	bool json_array;
+	string escaped;
 };
 
 class ModeInsertRenderer : public RowRenderer {
@@ -2093,6 +2061,8 @@ unique_ptr<ShellRenderer> ShellState::GetRenderer(RenderMode mode) {
 		return make_uniq<ModeDescribeRenderer>(*this);
 	case RenderMode::TRASH:
 		return make_uniq<ModeTrashRenderer>(*this);
+	case RenderMode::PSQL:
+		return CreatePsqlRenderer(*this);
 	default:
 		throw std::runtime_error("Unsupported mode for GetRenderer");
 	}

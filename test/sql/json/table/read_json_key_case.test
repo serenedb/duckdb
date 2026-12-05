@@ -1,0 +1,12 @@
+# name: test/sql/json/table/read_json_key_case.test
+# group: [table]
+
+require json
+
+query II
+SELECT a, s.a FROM read_json('data/json/key_case.ndjson', columns={a: 'INT', s: 'STRUCT(a INT)'}, format='newline_delimited')
+----
+1	1
+2	2
+3	3
+4	4

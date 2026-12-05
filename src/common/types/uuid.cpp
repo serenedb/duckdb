@@ -8,7 +8,7 @@ namespace duckdb {
 //////////////////
 // Base UUID
 //////////////////
-bool BaseUUID::FromString(const string &str, hugeint_t &result, bool strict) {
+bool BaseUUID::FromString(std::string_view str, hugeint_t &result, bool strict) {
 	auto hex2char = [](char ch) -> unsigned char {
 		if (ch >= '0' && ch <= '9') {
 			return UnsafeNumericCast<unsigned char>(ch - '0');
@@ -41,8 +41,7 @@ bool BaseUUID::FromString(const string &str, hugeint_t &result, bool strict) {
 		if (str.length() != 36) {
 			return false;
 		}
-		const auto c_str = str.c_str();
-		if (c_str[8] != '-' || c_str[13] != '-' || c_str[18] != '-' || c_str[23] != '-') {
+		if (str[8] != '-' || str[13] != '-' || str[18] != '-' || str[23] != '-') {
 			return false;
 		}
 	}
@@ -221,23 +220,6 @@ hugeint_t UUIDv7::GenerateRandomUUID(RandomEngine &engine) {
 hugeint_t UUIDv7::GenerateRandomUUID() {
 	RandomEngine engine;
 	return GenerateRandomUUID(engine);
-}
-
-hugeint_t BaseUUID::FromBlob(const_data_ptr_t input) {
-	// Based on UUIDValueConversion::ReadParquetUUID from parquet extension
-	hugeint_t result;
-	result.lower = 0;
-	uint64_t unsigned_upper = 0;
-	for (idx_t i = 0; i < sizeof(uint64_t); i++) {
-		unsigned_upper <<= 8;
-		unsigned_upper += static_cast<uint64_t>(input[i]);
-	}
-	for (idx_t i = sizeof(uint64_t); i < sizeof(hugeint_t); i++) {
-		result.lower <<= 8;
-		result.lower += static_cast<uint64_t>(input[i]);
-	}
-	result.upper = static_cast<int64_t>(unsigned_upper ^ (uint64_t(1) << 63));
-	return result;
 }
 
 void BaseUUID::ToBlob(hugeint_t input, data_ptr_t output) {

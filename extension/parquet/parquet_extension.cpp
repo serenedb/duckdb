@@ -30,6 +30,9 @@
 #include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/formats/block_codecs.hpp"
+#include "duckdb/formats/copy_options.hpp"
+#include "parquet_codecs.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -77,7 +80,7 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_info.hpp"
-#include "parquet_field_id.hpp"
+#include "duckdb/formats/field_ids.hpp"
 #include "parquet_types.h"
 #include "duckdb/common/types/variant/parquet_variant_iterator.hpp"
 
@@ -89,7 +92,7 @@ class PhysicalOperator;
 struct ParquetWriteBindData : public TableFunctionData {
 	vector<LogicalType> sql_types;
 	vector<string> column_names;
-	duckdb_parquet::CompressionCodec::type codec = duckdb_parquet::CompressionCodec::SNAPPY;
+	duckdb_parquet::CompressionCodec::type codec = duckdb_parquet::CompressionCodec::ZSTD;
 	vector<pair<string, string>> kv_metadata;
 	idx_t row_group_size = DEFAULT_ROW_GROUP_SIZE;
 	idx_t row_group_size_bytes = NumericLimits<idx_t>::Maximum();
@@ -142,6 +145,9 @@ ParquetWriteLocalState::ParquetWriteLocalState(ClientContext &context, const vec
 	buffer.InitializeAppend(append_state);
 }
 
+constexpr std::initializer_list<BlockCodec> PARQUET_BLOCK_CODECS = {
+    BlockCodec::SNAPPY, BlockCodec::GZIP, BlockCodec::ZSTD, BlockCodec::BROTLI, BlockCodec::LZ4};
+
 static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &input) {
 	auto &copy_options = input.options;
 	copy_options["compression"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
@@ -177,52 +183,27 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
                                                  const vector<Identifier> &names,
                                                  const vector<LogicalType> &sql_types) {
 	D_ASSERT(names.size() == sql_types.size());
-	bool compression_level_set = false;
 	auto bind_data = make_uniq<ParquetWriteBindData>();
+	const auto compression =
+	    ParseCompressionOptions(input.info.options, PARQUET_BLOCK_CODECS, BlockCodec::ZSTD, "Parquet");
+	bind_data->codec = compression.block ? ParquetCompressionCodec(*compression.block)
+	                                     : duckdb_parquet::CompressionCodec::UNCOMPRESSED;
+	if (compression.level) {
+		bind_data->compression_level = *compression.level;
+	} else if (bind_data->codec != CompressionCodec::ZSTD) {
+		bind_data->compression_level = BlockCompressor::DEFAULT_LEVEL;
+	}
 	for (auto &[option_name, option_values] : input.info.options) {
 		if (option_values.size() != 1) {
 			// All parquet write options require exactly one argument
 			throw BinderException("%s requires exactly one argument",
 			                      StringUtil::Upper(option_name.GetIdentifierName()));
 		}
-		if (option_name == "compression" || option_name == "codec") {
-			const auto roption = StringUtil::Lower(option_values[0].ToString());
-			if (roption == "uncompressed") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::UNCOMPRESSED;
-			} else if (roption == "snappy") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::SNAPPY;
-			} else if (roption == "gzip") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::GZIP;
-			} else if (roption == "zstd") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::ZSTD;
-			} else if (roption == "brotli") {
-				bind_data->codec = duckdb_parquet::CompressionCodec::BROTLI;
-			} else if (roption == "lz4" || roption == "lz4_raw") {
-				/* LZ4 is technically another compression scheme, but deprecated and arrow also uses them
-				 * interchangeably */
-				bind_data->codec = duckdb_parquet::CompressionCodec::LZ4_RAW;
-			} else {
-				throw BinderException(
-				    "Expected %s argument to be any of [uncompressed, brotli, gzip, snappy, lz4, lz4_raw or zstd]",
-				    option_name);
-			}
-		} else if (option_name == "field_ids") {
-			if (option_values[0].type().id() == LogicalTypeId::VARCHAR &&
-			    StringUtil::Lower(StringValue::Get(option_values[0])) == "auto") {
-				idx_t field_id = 0;
-				FieldID::GenerateFieldIDs(bind_data->field_ids, field_id, names, sql_types);
-			} else {
-				unordered_set<uint32_t> unique_field_ids;
-				case_insensitive_map_t<LogicalType> name_to_type_map;
-				for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
-					if (names[col_idx] == FieldID::DUCKDB_FIELD_ID) {
-						throw BinderException("Cannot have a column named \"%s\" when writing FIELD_IDS",
-						                      FieldID::DUCKDB_FIELD_ID);
-					}
-					name_to_type_map.emplace(names[col_idx], sql_types[col_idx]);
-				}
-				FieldID::GetFieldIDs(option_values[0], bind_data->field_ids, unique_field_ids, name_to_type_map);
-			}
+		if (option_name == "compression" || option_name == "codec" || option_name == "compression_level") {
+			continue;
+		}
+		if (option_name == "field_ids") {
+			bind_data->field_ids = FieldID::Parse(option_values[0], names, sql_types);
 		} else if (option_name == "shredding") {
 			if (option_values[0].type().id() == LogicalTypeId::VARCHAR &&
 			    StringUtil::Lower(StringValue::Get(option_values[0])) == "auto") {
@@ -273,23 +254,7 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 				}
 			}
 		} else if (option_name == "kv_metadata") {
-			auto &kv_struct = option_values[0];
-			auto &kv_struct_type = kv_struct.type();
-			if (kv_struct_type.id() != LogicalTypeId::STRUCT) {
-				throw BinderException("Expected kv_metadata argument to be a STRUCT");
-			}
-			auto values = StructValue::GetChildren(kv_struct);
-			for (idx_t i = 0; i < values.size(); i++) {
-				auto &value = values[i];
-				auto key = StructType::GetChildName(kv_struct_type, i);
-				// If the value is a blob, write the raw blob bytes
-				// otherwise, cast to string
-				if (value.type().id() == LogicalTypeId::BLOB) {
-					bind_data->kv_metadata.emplace_back(key, StringValue::Get(value));
-				} else {
-					bind_data->kv_metadata.emplace_back(key, value.ToString());
-				}
-			}
+			bind_data->kv_metadata = CopyOptionKeyValues(option_values[0], "kv_metadata argument", false);
 		} else if (option_name == "encryption_config") {
 			bind_data->encryption_config = ParquetEncryptionConfig::Create(context, option_values[0]);
 		} else if (option_name == "dictionary_compression_ratio_threshold" || option_name == "debug_use_openssl" ||
@@ -318,22 +283,13 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			}
 			bind_data->data_page_size_limit = val;
 		} else if (option_name == "write_bloom_filter") {
-			bind_data->enable_bloom_filters = BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
+			bind_data->enable_bloom_filters = CopyOptionBool(option_values, option_name);
 		} else if (option_name == "bloom_filter_false_positive_ratio") {
 			auto val = option_values[0].GetValue<double>();
 			if (val <= 0) {
 				throw BinderException("bloom_filter_false_positive_ratio must be greater than 0");
 			}
 			bind_data->bloom_filter_false_positive_ratio = val;
-		} else if (option_name == "compression_level") {
-			const auto val = option_values[0].GetValue<int64_t>();
-			if (val < ZStdFileSystem::MinimumCompressionLevel() || val > ZStdFileSystem::MaximumCompressionLevel()) {
-				throw BinderException("Compression level must be between %lld and %lld",
-				                      ZStdFileSystem::MinimumCompressionLevel(),
-				                      ZStdFileSystem::MaximumCompressionLevel());
-			}
-			bind_data->compression_level = val;
-			compression_level_set = true;
 		} else if (option_name == "parquet_version") {
 			const auto roption = StringUtil::Upper(option_values[0].ToString());
 			if (roption == "V1") {
@@ -357,18 +313,13 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 				throw BinderException("Expected geoparquet_version 'NONE', 'V1' or 'BOTH'");
 			}
 		} else if (option_name == "write_timestamp_as_int96") {
-			bind_data->write_timestamp_as_int96 =
-			    BooleanValue::Get(option_values[0].DefaultCastAs(LogicalType::BOOLEAN));
+			bind_data->write_timestamp_as_int96 = CopyOptionBool(option_values, option_name);
 		} else if (option_name == "timestamp_is_adjusted_to_utc") {
 			bind_data->timestamp_is_adjusted_to_utc =
 			    EnumUtil::FromString<TimeStampIsAdjustedToUTC>(StringUtil::Upper(option_values[0].ToString()));
 		} else {
 			throw InternalException("Unrecognized option for PARQUET: %s", option_name.c_str());
 		}
-	}
-
-	if (compression_level_set && bind_data->codec != CompressionCodec::ZSTD) {
-		throw BinderException("Compression level is only supported for the ZSTD compression codec");
 	}
 
 	bind_data->sql_types = sql_types;
@@ -417,19 +368,8 @@ static unique_ptr<GlobalFunctionData> ParquetWriteInitializeGlobal(ClientContext
 	options.timestamp_is_adjusted_to_utc = parquet_bind.timestamp_is_adjusted_to_utc;
 	options.not_null_columns = parquet_bind.not_null_columns;
 
-	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
-	if (!fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
-		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
-	}
-	options.open_flags = flags;
 	global_state->writer = make_uniq<ParquetWriter>(context, fs, std::move(options), parquet_bind.kv_metadata);
 	return std::move(global_state);
-}
-
-static void ParquetWriteGetWrittenStatistics(ClientContext &context, FunctionData &bind_data,
-                                             GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics) {
-	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
-	global_state.writer->SetWrittenStatistics(statistics);
 }
 
 static void ParquetWriteSink(ExecutionContext &context, FunctionData &bind_data_p, GlobalFunctionData &gstate,
@@ -605,36 +545,6 @@ ParquetPrefetchStrategyOption EnumUtil::FromString<ParquetPrefetchStrategyOption
 	}
 	if (StringUtil::Equals(value, "WHOLE_GROUP")) {
 		return ParquetPrefetchStrategyOption::WHOLE_GROUP;
-	}
-	throw NotImplementedException(StringUtil::Format("Enum value: '%s' not implemented", value));
-}
-
-template <>
-const char *
-EnumUtil::ToChars<StringColumnReader::Utf8ValidationOption>(StringColumnReader::Utf8ValidationOption value) {
-	switch (value) {
-	case StringColumnReader::Utf8ValidationOption::STRICT_UTF8:
-		return "STRICT";
-	case StringColumnReader::Utf8ValidationOption::REPLACE_UTF8:
-		return "REPLACE";
-	case StringColumnReader::Utf8ValidationOption::IGNORE_UTF8:
-		return "IGNORE";
-	default:
-		throw NotImplementedException(StringUtil::Format("Enum value: '%s' not implemented", value));
-	}
-}
-
-template <>
-StringColumnReader::Utf8ValidationOption
-EnumUtil::FromString<StringColumnReader::Utf8ValidationOption>(std::string_view value) {
-	if (StringUtil::Equals(value, "STRICT")) {
-		return StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
-	}
-	if (StringUtil::Equals(value, "REPLACE")) {
-		return StringColumnReader::Utf8ValidationOption::REPLACE_UTF8;
-	}
-	if (StringUtil::Equals(value, "IGNORE")) {
-		return StringColumnReader::Utf8ValidationOption::IGNORE_UTF8;
 	}
 	throw NotImplementedException(StringUtil::Format("Enum value: '%s' not implemented", value));
 }
@@ -833,18 +743,6 @@ static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserialize
 // LCOV_EXCL_STOP
 
 //===--------------------------------------------------------------------===//
-// Execution Mode
-//===--------------------------------------------------------------------===//
-static CopyFunctionExecutionMode ParquetWriteExecutionMode(bool preserve_insertion_order, bool supports_batch_index) {
-	if (!preserve_insertion_order) {
-		return CopyFunctionExecutionMode::PARALLEL_COPY_TO_FILE;
-	}
-	if (supports_batch_index) {
-		return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
-	}
-	return CopyFunctionExecutionMode::REGULAR_COPY_TO_FILE;
-}
-//===--------------------------------------------------------------------===//
 // Initialize Logger
 //===--------------------------------------------------------------------===//
 static void ParquetWriteInitializeOperator(GlobalFunctionData &gstate, const PhysicalOperator &op) {
@@ -884,14 +782,6 @@ static void ParquetWriteFlushBatch(ClientContext &context, FunctionData &bind_da
 static optional_idx ParquetWriteDesiredBatchSize(ClientContext &context, FunctionData &bind_data_p) {
 	auto &bind_data = bind_data_p.Cast<ParquetWriteBindData>();
 	return bind_data.row_group_size;
-}
-
-//===--------------------------------------------------------------------===//
-// File Size Bytes
-//===--------------------------------------------------------------------===//
-static idx_t ParquetWriteFileSizeBytes(GlobalFunctionData &gstate) {
-	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
-	return global_state.writer->FileSize();
 }
 
 //===--------------------------------------------------------------------===//
@@ -1050,10 +940,8 @@ static vector<unique_ptr<Expression>> ParquetWriteSelect(CopyToSelectInput &inpu
 static unique_ptr<FunctionData> ParquetCopyFromBind(ClientContext &context, CopyFromFunctionBindInput &input,
                                                     vector<Identifier> &expected_names,
                                                     vector<LogicalType> &expected_types) {
-	// write options (e.g. written by EXPORT DATABASE) have no effect on reading - the codec is read from the file
 	auto info = input.info.Copy();
-	info->options.erase("codec");
-	info->options.erase("row_group_size");
+	TakeBlockCompressionOptions(info->options, PARQUET_BLOCK_CODECS, "Parquet");
 	CopyFromFunctionBindInput read_input(*info, input.tf);
 	return TableFunctionMultiFileWrapper::MultiFileBindCopyWith(context, read_input, expected_names, expected_types,
 	                                                            ParquetScanFunction::GetSingleFileFunction(),
@@ -1107,24 +995,24 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(VariantColumnWriter::GetBytesToVariantFunction());
 
 	CopyFunction function("parquet");
+	function.writes_typed_columns = true;
 	function.copy_to_select = ParquetWriteSelect;
 	function.copy_to_bind = ParquetWriteBind;
 	function.copy_to_propagate_statistics = ParquetCopyToPropagateStatistics;
 	function.copy_options = ParquetListCopyOptions;
 	function.copy_to_initialize_global = ParquetWriteInitializeGlobal;
 	function.copy_to_initialize_local = ParquetWriteInitializeLocal;
-	function.copy_to_get_written_statistics = ParquetWriteGetWrittenStatistics;
 	function.copy_to_sink = ParquetWriteSink;
 	function.copy_to_combine = ParquetWriteCombine;
 	function.copy_to_finalize = ParquetWriteFinalize;
-	function.execution_mode = ParquetWriteExecutionMode;
+	function.execution_mode = CopyFunction::ParallelUnlessOrdered;
 	function.initialize_operator = ParquetWriteInitializeOperator;
 	function.copy_from_bind = ParquetCopyFromBind;
 	function.copy_from_function = *scan_fun.functions[0];
 
 	function.prepare_batch = ParquetWritePrepareBatch;
 	function.flush_batch = ParquetWriteFlushBatch;
-	function.file_size_bytes = ParquetWriteFileSizeBytes;
+	SetCopyFileCallbacks(function);
 
 	function.desired_batch_size = ParquetWriteDesiredBatchSize;
 

@@ -166,25 +166,11 @@ bignum_t HugeintCastToBignum::Operation(hugeint_t int_value, StringHeap &heap) {
 template <>
 bool TryCastToBignum::Operation(string_t input_value, bignum_t &result_value, Vector &result,
                                 CastParameters &parameters) {
-	idx_t start_pos, end_pos;
-	bool is_negative, is_zero;
-	bool should_round_up;
-	if (!Bignum::VarcharFormatting(input_value, start_pos, end_pos, is_negative, is_zero, should_round_up)) {
+	string_t encoded;
+	if (!Bignum::TryVarcharToBignum(input_value, result, encoded)) {
 		return false;
 	}
-
-	auto blob_string =
-	    Bignum::EncodeVarcharBignum(input_value, start_pos, end_pos, is_negative, is_zero, should_round_up);
-
-	uint32_t blob_size = static_cast<uint32_t>(blob_string.size());
-	result_value = bignum_t(StringVector::EmptyString(result, blob_size));
-	auto writable_blob = result_value.data.GetDataWriteable();
-
-	// Write string_blob into blob
-	for (idx_t i = 0; i < blob_string.size(); i++) {
-		writable_blob[i] = blob_string[i];
-	}
-	result_value.data.Finalize();
+	result_value = bignum_t(encoded);
 	return true;
 }
 

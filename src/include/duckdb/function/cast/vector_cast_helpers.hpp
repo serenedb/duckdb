@@ -182,7 +182,6 @@ struct VectorCastHelpers {
 	template <bool STRUCT_KEY>
 	static idx_t CalculateEscapedStringLength(const string_t &string, bool &needs_quotes) {
 		auto base_length = string.GetSize();
-		idx_t length = 0;
 		auto string_data = string.GetData();
 		needs_quotes = false;
 
@@ -201,27 +200,38 @@ struct VectorCastHelpers {
 		} else if (StringUtil::CIEquals(string_data, base_length, "null", 4)) {
 			needs_quotes = true;
 		} else {
-			const bool *table = NestedToVarcharCast::LOOKUP_TABLE;
-			for (idx_t i = 0; i < base_length; i++) {
-				needs_quotes |= table[(uint8_t)string_data[i]];
-			}
+			needs_quotes = NestedToVarcharCast::QUOTE_BYTES.In(string.AsView());
 		}
 
 		if (!needs_quotes) {
 			return base_length;
 		}
+		return QuotedLength(string.AsView());
+	}
 
-		for (idx_t i = 0; i < base_length; i++) {
-			length += 1 + (string_data[i] == '\'' || string_data[i] == '\\');
-		}
-		length += 2;
-		return length;
+	static idx_t QuotedLength(std::string_view text) {
+		return text.size() + CountSpecials(text, MatchAny('\'', '\\')) + 2;
 	}
 
 	static idx_t CalculateStringLength(const string_t &string, bool &needs_quotes) {
 		needs_quotes = false;
 		return string.GetSize();
 	}
+
+	static idx_t CalculateOwnTextLength(const string_t &string, bool &needs_quotes) {
+		const auto base_length = string.GetSize();
+		const auto string_data = string.GetData();
+		needs_quotes = base_length == 0 || StringUtil::CharacterIsSpace(string_data[0]) ||
+		               StringUtil::CharacterIsSpace(string_data[base_length - 1]) ||
+		               StringUtil::CIEquals(string_data, base_length, "null", 4);
+		needs_quotes = needs_quotes || NestedToVarcharCast::OWN_TEXT_QUOTE_BYTES.In(string.AsView());
+		if (!needs_quotes) {
+			return base_length;
+		}
+		return QuotedLength(string.AsView());
+	}
+
+	static NestedChildText BindChildText(BindCastInput &input, const LogicalType &type);
 
 	template <bool STRUCT_KEY>
 	static idx_t WriteEscapedString(void *dest, const string_t &string, bool needs_quotes) {
@@ -232,27 +242,16 @@ struct VectorCastHelpers {
 			return 2;
 		}
 
-		auto string_start = string.GetData();
-		auto string_data = string_start;
-
 		auto destination = reinterpret_cast<char *>(dest);
 		if (!needs_quotes) {
-			memcpy(destination, string_data, base_length);
+			memcpy(destination, string.GetData(), base_length);
 			return base_length;
 		}
 
-		idx_t offset = 0;
-		destination[offset++] = '\'';
-
-		for (idx_t i = 0; i < base_length; i++) {
-			const bool needs_quote = string_data[i] == '\\' || string_data[i] == '\'';
-			destination[offset] = '\\';
-			destination[offset + needs_quote] = string_data[i];
-			offset += 1 + needs_quote;
-		}
-
-		destination[offset++] = '\'';
-		return offset;
+		*destination = '\'';
+		char *end = WritePrefixed(destination + 1, string.AsView(), MatchAny('\'', '\\'), '\\');
+		*end++ = '\'';
+		return NumericCast<idx_t>(end - destination);
 	}
 
 	static idx_t WriteString(void *dest, const string_t &string, bool needs_quotes) {

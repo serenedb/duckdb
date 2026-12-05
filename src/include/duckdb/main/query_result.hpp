@@ -10,6 +10,7 @@
 
 #include "duckdb/common/enums/query_result_state.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -109,11 +110,37 @@ public:
 	unique_ptr<QueryResult> next;
 
 public:
-	//! Deduplicate column names for interop with external libraries. `can_rename` restricts which repeated
-	//! names may be renamed - a repeated name it rejects is left alone
+	//! Deduplicate column names for interop with external libraries: a repeated name becomes the name, `separator`
+	//! and the lowest repetition number no column has. `can_rename` restricts which repeated names may be renamed -
+	//! a repeated name it rejects is left alone
 	static void DeduplicateColumns(vector<Identifier> &names,
-	                               const std::function<bool(const Identifier &)> &can_rename = nullptr);
-	static void DeduplicateColumns(vector<string> &names);
+	                               const std::function<bool(const Identifier &)> &can_rename = nullptr,
+	                               const string &separator = ":");
+	static void DeduplicateColumns(vector<string> &names, const string &separator = ":");
+	template <class NAME_OF, class RENAME, class CAN_RENAME>
+	static void DeduplicateNames(idx_t count, NAME_OF &&name_of, RENAME &&rename, CAN_RENAME &&can_rename,
+	                             const string &separator) {
+		case_insensitive_set_t taken;
+		taken.reserve(count);
+		for (idx_t i = 0; i < count; i++) {
+			taken.insert(name_of(i));
+		}
+		case_insensitive_set_t seen;
+		seen.reserve(count);
+		for (idx_t i = 0; i < count; i++) {
+			const string &name = name_of(i);
+			if (seen.insert(name).second || !can_rename(i)) {
+				continue;
+			}
+			idx_t index = 1;
+			string renamed = name + separator + std::to_string(index);
+			while (!taken.insert(renamed).second) {
+				renamed = name + separator + std::to_string(++index);
+			}
+			seen.insert(renamed);
+			rename(i, std::move(renamed));
+		}
+	}
 
 public:
 	//! Returns the query's current state. Does not participate in execution.

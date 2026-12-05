@@ -1,13 +1,13 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/compressed_file_system.hpp"
-#include "duckdb/common/csv_writer.hpp"
 #include "duckdb/common/fault_points.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/serializer/async_memory_governor.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
+#include "duckdb/formats/copy_file_writer.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -1147,7 +1147,7 @@ TEST_CASE("AsyncFileWriter requires a client context", "[async_file_writer]") {
 	REQUIRE(!fs.FileExists(path));
 }
 
-TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_file_writer][csv_writer]") {
+TEST_CASE("CopyFileWriter applies backpressure on row writes", "[async_file_writer][copy_file_writer]") {
 	DuckDB db(nullptr);
 	auto con = make_uniq<Connection>(db);
 	REQUIRE_NO_FAIL(con->Query("SET threads=1"));
@@ -1157,19 +1157,11 @@ TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_f
 	REQUIRE(async_thread_blocker.WaitForStarted());
 
 	BlockingWriteFileSystem fs(FileWriteMode::POSITIONAL, false);
-	auto path = TestCreatePath("csv_writer_async_backpressure.tmp");
+	auto path = TestCreatePath("copy_file_writer_async_backpressure.tmp");
 	fs.TryRemoveFile(path);
 
-	AsyncFileWriter file_writer(*con->context, fs, path);
-	CSVReaderOptions options;
-	options.force_quote.push_back(false);
-	CSVWriter writer(options, file_writer);
-	CSVWriterState local_state(*con->context, writer.writer_options.flush_size);
-	string data(writer.writer_options.flush_size, 'x');
-	DataChunk input;
-	input.Initialize(Allocator::Get(*con->context), {LogicalType::VARCHAR});
-	input.SetChildCardinality(1);
-	input.data[0].SetValue(0, Value(data));
+	CopyFileWriter copy_file(*con->context, fs, path, FileCompressionType::UNCOMPRESSED, "\n");
+	string data(32768, 'x');
 	auto &scheduler = TaskScheduler::GetScheduler(*con->context);
 	const auto regular_threads = MaxValue<idx_t>(NumericCast<idx_t>(scheduler.NumberOfThreads()), 1);
 	const auto max_pending_bytes = ManagedAsyncMemoryConfig::MAX_PENDING_BYTES_PER_THREAD * regular_threads;
@@ -1180,7 +1172,7 @@ TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_f
 	std::thread write_thread([&]() {
 		try {
 			for (idx_t write_idx = 0; write_idx < write_count; write_idx++) {
-				writer.WriteChunk(input, local_state);
+				copy_file.WriteRows(const_data_ptr_cast(data.data()), data.size());
 			}
 		} catch (...) {
 			write_error = std::current_exception();
@@ -1199,8 +1191,7 @@ TEST_CASE("CSVWriter applies backpressure on automatic async flushes", "[async_f
 	if (write_error) {
 		std::rethrow_exception(write_error);
 	}
-	file_writer.Close();
-	REQUIRE(file_writer.GetTotalWritten() == writer.BytesWritten());
+	REQUIRE(copy_file.Close() == write_count * (data.size() + 1) - 1);
 	fs.RemoveFile(path);
 }
 
@@ -1412,6 +1403,40 @@ TEST_CASE("AsyncFileWriter drains positional writes on multiple async threads", 
 	}
 	REQUIRE(saw_first_offset);
 	REQUIRE(saw_second_offset);
+	fs.RemoveFile(path);
+}
+
+TEST_CASE("AsyncFileWriter drains the positional writes of a local file one at a time", "[async_file_writer]") {
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db, 2);
+	BlockingWriteFileSystem fs(FileWriteMode::POSITIONAL, true);
+	auto path = TestCreatePath("async_file_writer_local_positional.tmp");
+	if (fs.FileExists(path)) {
+		fs.RemoveFile(path);
+	}
+
+	string first(AsyncWriteConfig::DRAIN_TASK_BYTE_BUDGET + 1, 'a');
+	string second(AsyncWriteConfig::DRAIN_TASK_BYTE_BUDGET + 1, 'b');
+
+	AsyncFileWriter writer(*con->context, fs, path);
+	{
+		auto batch_guard = writer.StartBatch();
+		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(first));
+		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(second));
+		batch_guard.Finish();
+	}
+
+	REQUIRE(fs.WaitForBlockedWrites(1));
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	auto blocked_writes = fs.BlockedWrites();
+	auto max_active_writes = fs.MaxActiveWrites();
+
+	fs.ReleaseWrites();
+	writer.Close();
+
+	REQUIRE(blocked_writes == 1);
+	REQUIRE(max_active_writes == 1);
+	REQUIRE(ReadFile(path) == first + second);
 	fs.RemoveFile(path);
 }
 
@@ -1873,7 +1898,6 @@ TEST_CASE("AsyncFileWriter rethrows non-positional async write errors on close",
 	} catch (const Exception &ex) {
 		string error = ex.what();
 		INFO(error);
-		REQUIRE(error.find("Async write failed for range [offset=0, size=") != string::npos);
 		REQUIRE(error.find("Injected async write failure") != string::npos);
 	}
 
@@ -1918,7 +1942,7 @@ TEST_CASE("AsyncFileWriter stops a sequential stream at a failed write before it
 	FaultPoints::Clear();
 	REQUIRE(parked);
 	INFO(write_error);
-	REQUIRE(write_error.find("Async write failed for range [offset=0, size=") != string::npos);
+	REQUIRE(write_error.find("Injected async write failure") != string::npos);
 
 	string close_error;
 	try {
@@ -1927,7 +1951,7 @@ TEST_CASE("AsyncFileWriter stops a sequential stream at a failed write before it
 		close_error = ex.what();
 	}
 	INFO(close_error);
-	REQUIRE(close_error.find("Async write failed for range [offset=0, size=") != string::npos);
+	REQUIRE(close_error.find("Injected async write failure") != string::npos);
 	REQUIRE(fs.BlockedWrites() == 1);
 
 	if (fs.FileExists(path)) {
@@ -1973,7 +1997,6 @@ TEST_CASE("AsyncFileWriter rethrows asynchronous write errors on close", "[async
 		FAIL("Expected async write failure");
 	} catch (const Exception &ex) {
 		string error = ex.what();
-		REQUIRE(error.find("Async write failed for range [offset=0, size=4]") != string::npos);
 		REQUIRE(error.find("Injected async write failure") != string::npos);
 	}
 
@@ -2058,7 +2081,6 @@ TEST_CASE("AsyncFileWriter close discards unscheduled writes after async write e
 		FAIL("Expected async write failure");
 	} catch (const Exception &ex) {
 		string error = ex.what();
-		REQUIRE(error.find("Async write failed for range [offset=0, size=") != string::npos);
 		REQUIRE(error.find("Injected async write failure") != string::npos);
 	}
 

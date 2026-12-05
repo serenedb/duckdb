@@ -58,14 +58,14 @@ FROM (DESCRIBE SELECT * FROM read_json('data/json/geojson/pseudo_columns_nasty.g
 geometry	GEOMETRY
 id	VARCHAR
 bbox	DOUBLE[]
+id_2	VARCHAR
 id_1	VARCHAR
-id_1_1	VARCHAR
 name	VARCHAR
 geometry_1	VARCHAR
 
 # Every column still reads from the right place despite the renaming
 query IIIIII
-SELECT ST_AsText(geometry), id, id_1, id_1_1, name, geometry_1
+SELECT ST_AsText(geometry), id, id_2, id_1, name, geometry_1
 FROM read_json('data/json/geojson/pseudo_columns_nasty.geojsonl');
 ----
 POINT (1 2)	FEATURE	P-collides	P-collides-again	P-plain	P-geom

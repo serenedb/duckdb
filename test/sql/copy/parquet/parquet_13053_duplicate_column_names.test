@@ -33,4 +33,4 @@ SELECT column_name FROM (DESCRIBE FROM '{DATA_DIR}/parquet-testing/bug13053-2.pa
 ----
 column
 column_1
-column_1_1
+column_2

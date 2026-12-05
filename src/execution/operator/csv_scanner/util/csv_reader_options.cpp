@@ -6,7 +6,7 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
+#include "duckdb/formats/copy_options.hpp"
 
 namespace duckdb {
 
@@ -43,66 +43,6 @@ CSVReaderOptions::CSVReaderOptions(const CSVOption<char> single_byte_delimiter,
 		dialect_options.state_machine_options.delimiter = multi_byte_delimiter;
 	}
 }
-static bool ParseBoolean(const Value &value, const Identifier &loption);
-
-static bool ParseBoolean(const vector<Value> &set, const Identifier &loption) {
-	if (set.empty()) {
-		// no option specified: default to true
-		return true;
-	}
-	if (set.size() > 1) {
-		throw BinderException("%s expects a single argument as a boolean value (e.g. TRUE or 1)", loption);
-	}
-	return ParseBoolean(set[0], loption);
-}
-
-static bool ParseBoolean(const Value &value, const Identifier &loption) {
-	if (value.IsNull()) {
-		throw BinderException("%s expects a non-null boolean value (e.g. TRUE or 1)", loption);
-	}
-	if (value.type().id() == LogicalTypeId::LIST) {
-		auto &children = ListValue::GetChildren(value);
-		return ParseBoolean(children, loption);
-	}
-	if (value.type() == LogicalType::FLOAT || value.type() == LogicalType::DOUBLE ||
-	    value.type().id() == LogicalTypeId::DECIMAL) {
-		throw BinderException("%s expects a boolean value (e.g. TRUE or 1)", loption);
-	}
-	return BooleanValue::Get(value.DefaultCastAs(LogicalType::BOOLEAN));
-}
-
-static string ParseString(const Value &value, const Identifier &loption) {
-	if (value.IsNull()) {
-		return string();
-	}
-	if (value.type().id() == LogicalTypeId::LIST) {
-		auto &children = ListValue::GetChildren(value);
-		if (children.size() != 1) {
-			throw BinderException("%s expects a single argument as a string value", loption);
-		}
-		return ParseString(children[0], loption);
-	}
-	if (value.type().id() != LogicalTypeId::VARCHAR) {
-		throw BinderException("%s expects a string argument!", loption);
-	}
-	return value.GetValue<string>();
-}
-
-static int64_t ParseInteger(const Value &value, const Identifier &loption) {
-	if (value.IsNull()) {
-		throw BinderException("%s expects a non-null integer value", loption);
-	}
-	if (value.type().id() == LogicalTypeId::LIST) {
-		auto &children = ListValue::GetChildren(value);
-		if (children.size() != 1) {
-			// no option specified or multiple options specified
-			throw BinderException("%s expects a single argument as an integer value", loption);
-		}
-		return ParseInteger(children[0], loption);
-	}
-	return value.GetValue<int64_t>();
-}
-
 bool CSVReaderOptions::GetHeader() const {
 	return this->dialect_options.header.GetValue();
 }
@@ -111,34 +51,12 @@ void CSVReaderOptions::SetHeader(bool input) {
 	this->dialect_options.header.Set(input);
 }
 
-void CSVReaderOptions::SetCompression(const string &compression_p) {
-	this->compression = FileCompressionType(compression_p);
-}
-
 string CSVReaderOptions::GetEscape() const {
 	return std::string(1, this->dialect_options.state_machine_options.escape.GetValue());
 }
 
-void CSVReaderOptions::SetEscape(const string &input) {
-	auto escape_str = input;
-	if (escape_str.size() > 1) {
-		throw InvalidInputException("The escape option cannot exceed a size of 1 byte.");
-	}
-	if (escape_str.empty()) {
-		escape_str = string("\0", 1);
-	}
-	this->dialect_options.state_machine_options.escape.Set(escape_str[0]);
-}
-
 idx_t CSVReaderOptions::GetSkipRows() const {
 	return NumericCast<idx_t>(this->dialect_options.skip_rows.GetValue());
-}
-
-void CSVReaderOptions::SetSkipRows(int64_t skip_rows) {
-	if (skip_rows < 0) {
-		throw InvalidInputException("skip_rows option from read_csv scanner, must be equal or higher than 0");
-	}
-	dialect_options.skip_rows.Set(NumericCast<idx_t>(skip_rows));
 }
 
 string CSVReaderOptions::GetDelimiter() const {
@@ -146,45 +64,18 @@ string CSVReaderOptions::GetDelimiter() const {
 }
 
 void CSVReaderOptions::SetDelimiter(const string &input) {
-	auto delim_str = StringUtil::Replace(input, "\\t", "\t");
-	if (delim_str.size() > 4) {
-		throw InvalidInputException("The delimiter option cannot exceed a size of 4 bytes.");
-	}
 	if (this->dialect_options.state_machine_options.delimiter.IsSetByUser()) {
-		// we can't know in which order delim and sep were specified, so we throw an exception here
 		throw BinderException("CSV Reader function option delim and sep are aliases, only one can be supplied");
 	}
-	this->dialect_options.state_machine_options.delimiter.Set(delim_str);
+	this->dialect_options.state_machine_options.delimiter.Set(input);
 }
 
 string CSVReaderOptions::GetQuote() const {
 	return std::string(1, this->dialect_options.state_machine_options.quote.GetValue());
 }
 
-void CSVReaderOptions::SetQuote(const string &quote_p) {
-	auto quote_str = quote_p;
-	if (quote_str.size() > 1) {
-		throw InvalidInputException("The quote option cannot exceed a size of 1 byte.");
-	}
-	if (quote_str.empty()) {
-		quote_str = string("\0", 1);
-	}
-	this->dialect_options.state_machine_options.quote.Set(quote_str[0]);
-}
-
 string CSVReaderOptions::GetComment() const {
 	return std::string(1, this->dialect_options.state_machine_options.comment.GetValue());
-}
-
-void CSVReaderOptions::SetComment(const string &comment_p) {
-	auto comment_str = comment_p;
-	if (comment_str.size() > 1) {
-		throw InvalidInputException("The comment option cannot exceed a size of 1 byte.");
-	}
-	if (comment_str.empty()) {
-		comment_str = string("\0", 1);
-	}
-	this->dialect_options.state_machine_options.comment.Set(comment_str[0]);
 }
 
 string CSVReaderOptions::GetNewline() const {
@@ -199,18 +90,6 @@ string CSVReaderOptions::GetNewline() const {
 		return "";
 	default:
 		throw NotImplementedException("New line type not supported");
-	}
-}
-
-void CSVReaderOptions::SetNewline(const string &input) {
-	if (input == "\\n") {
-		dialect_options.state_machine_options.new_line.Set(NewLineIdentifier::SINGLE_N);
-	} else if (input == "\\r") {
-		dialect_options.state_machine_options.new_line.Set(NewLineIdentifier::SINGLE_R);
-	} else if (input == "\\r\\n") {
-		dialect_options.state_machine_options.new_line.Set(NewLineIdentifier::CARRY_ON);
-	} else {
-		throw InvalidInputException("This is not accepted as a newline: " + input);
 	}
 }
 
@@ -248,8 +127,7 @@ CSVOption<string> CSVReaderOptions::GetMultiByteDelimiter() const {
 
 void CSVReaderOptions::SetDateFormat(LogicalTypeId type, const string &format, bool read_format) {
 	string error;
-	const string auto_format = StringUtil::Lower(format);
-	if (auto_format != "auto") {
+	if (!format.empty()) {
 		if (read_format) {
 			StrpTimeFormat strpformat;
 			error = StrTimeFormat::ParseFormatSpecifier(format, strpformat);
@@ -265,237 +143,161 @@ void CSVReaderOptions::SetDateFormat(LogicalTypeId type, const string &format, b
 
 void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &value,
                                      const vector<Identifier> &expected_names) {
-	if (SetBaseOption(loption, value)) {
-		return;
-	}
-	if (loption == "auto_detect") {
-		auto_detect = ParseBoolean(value, loption);
-	} else if (loption == "sample_size") {
-		const auto sample_size_option = ParseInteger(value, loption);
-		if (sample_size_option < 1 && sample_size_option != -1) {
-			throw BinderException("Unsupported parameter for SAMPLE_SIZE: cannot be smaller than 1");
+	ApplyOption(ParseCopyOption(CopyDialect::ForDuckDB(true), loption, {value}), loption, expected_names, false);
+}
+
+void CSVReaderOptions::ApplyOption(const CsvOptionValue &option, const Identifier &key,
+                                   const vector<Identifier> &expected_names, bool write) {
+	auto &state = dialect_options.state_machine_options;
+	switch (option.id) {
+	case CopyOptionId::DELIMITER:
+		SetDelimiter(option.text);
+		break;
+	case CopyOptionId::QUOTE:
+		state.quote.Set(option.byte);
+		break;
+	case CopyOptionId::ESCAPE:
+		state.escape.Set(option.byte);
+		break;
+	case CopyOptionId::COMMENT:
+		state.comment.Set(option.byte);
+		break;
+	case CopyOptionId::NEW_LINE:
+		if (write) {
+			write_newline = option.text;
+		} else {
+			state.new_line.Set(option.new_line);
 		}
-		if (sample_size_option == -1) {
-			// If -1, we basically read the whole thing
+		break;
+	case CopyOptionId::HEADER:
+		SetHeader(option.flag);
+		break;
+	case CopyOptionId::NULL_STR:
+		null_str = option.texts;
+		break;
+	case CopyOptionId::COMPRESSION:
+		compression = option.compression;
+		break;
+	case CopyOptionId::STRICT_MODE:
+		SetRFC4180(option.flag);
+		break;
+	case CopyOptionId::AUTO_DETECT:
+		auto_detect = option.flag;
+		break;
+	case CopyOptionId::SAMPLE_SIZE:
+		if (option.number == -1) {
 			sample_size_chunks = NumericLimits<idx_t>().Maximum();
 		} else {
-			sample_size_chunks = NumericCast<idx_t>(sample_size_option / STANDARD_VECTOR_SIZE);
-			if (sample_size_option % STANDARD_VECTOR_SIZE != 0) {
+			sample_size_chunks = NumericCast<idx_t>(option.number / STANDARD_VECTOR_SIZE);
+			if (option.number % STANDARD_VECTOR_SIZE != 0) {
 				sample_size_chunks++;
 			}
 		}
-
-	} else if (loption == "skip") {
-		SetSkipRows(ParseInteger(value, loption));
-	} else if (loption == "max_line_size" || loption == "maximum_line_size") {
-		auto line_size = ParseInteger(value, loption);
-		if (line_size < 0) {
-			throw BinderException("Invalid value for MAX_LINE_SIZE parameter: it cannot be smaller than 0");
-		}
-		maximum_line_size.Set(NumericCast<idx_t>(line_size));
+		break;
+	case CopyOptionId::SKIP:
+		dialect_options.skip_rows.Set(NumericCast<idx_t>(option.number));
+		break;
+	case CopyOptionId::MAX_LINE_SIZE:
+		maximum_line_size.Set(NumericCast<idx_t>(option.number));
 		if (buffer_size_option.IsSetByUser() && maximum_line_size.GetValue() > buffer_size_option.GetValue()) {
 			throw InvalidInputException("Buffer Size of %d must be a higher value than the maximum line size %d",
 			                            buffer_size_option.GetValue(), maximum_line_size.GetValue());
 		}
-	} else if (loption == "date_format" || loption == "dateformat") {
-		string format = ParseString(value, loption);
-		SetDateFormat(LogicalTypeId::DATE, format, true);
-	} else if (loption == "timestamp_format" || loption == "timestampformat") {
-		string format = ParseString(value, loption);
-		SetDateFormat(LogicalTypeId::TIMESTAMP, format, true);
-	} else if (loption == "ignore_errors") {
-		ignore_errors.Set(ParseBoolean(value, loption));
-	} else if (loption == "buffer_size") {
-		buffer_size_option.Set(NumericCast<idx_t>(ParseInteger(value, loption)));
-		if (buffer_size_option == 0) {
-			throw InvalidInputException("Buffer Size option must be higher than 0");
+		break;
+	case CopyOptionId::DATE_FORMAT:
+		SetDateFormat(LogicalTypeId::DATE, option.text, !write);
+		break;
+	case CopyOptionId::TIMESTAMP_FORMAT:
+		SetDateFormat(LogicalTypeId::TIMESTAMP, option.text, !write);
+		if (write) {
+			SetDateFormat(LogicalTypeId::TIMESTAMP_TZ, option.text, false);
 		}
+		break;
+	case CopyOptionId::IGNORE_ERRORS:
+		ignore_errors.Set(option.flag);
+		break;
+	case CopyOptionId::BUFFER_SIZE:
+		buffer_size_option.Set(NumericCast<idx_t>(option.number));
 		if (maximum_line_size.IsSetByUser() && maximum_line_size.GetValue() > buffer_size_option.GetValue()) {
 			throw InvalidInputException("Buffer Size of %d must be a higher value than the maximum line size %d",
 			                            buffer_size_option.GetValue(), maximum_line_size.GetValue());
-		} else {
-			maximum_line_size.Set(buffer_size_option.GetValue(), false);
 		}
-	} else if (loption == "decimal_separator") {
-		decimal_separator = ParseString(value, loption);
-		if (decimal_separator != "." && decimal_separator != ",") {
-			throw BinderException("Unsupported parameter for DECIMAL_SEPARATOR: should be '.' or ','");
-		}
-	} else if (loption == "null_padding") {
-		null_padding = ParseBoolean(value, loption);
-	} else if (loption == "parallel") {
-		parallel = ParseBoolean(value, loption);
-	} else if (loption == "allow_quoted_nulls") {
-		allow_quoted_nulls = ParseBoolean(value, loption);
-	} else if (loption == "store_rejects") {
-		store_rejects.Set(ParseBoolean(value, loption));
-	} else if (loption == "force_not_null") {
+		maximum_line_size.Set(buffer_size_option.GetValue(), false);
+		break;
+	case CopyOptionId::DECIMAL_SEPARATOR:
+		decimal_separator = option.text;
+		break;
+	case CopyOptionId::NULL_PADDING:
+		null_padding = option.flag;
+		break;
+	case CopyOptionId::PARALLEL:
+		parallel = option.flag;
+		break;
+	case CopyOptionId::RENDERING:
+		rendering = option.rendering;
+		break;
+	case CopyOptionId::ALLOW_QUOTED_NULLS:
+		allow_quoted_nulls = option.flag;
+		break;
+	case CopyOptionId::STORE_REJECTS:
+		store_rejects.Set(option.flag);
+		break;
+	case CopyOptionId::FORCE_NOT_NULL:
+	case CopyOptionId::FORCE_NULL: {
+		const bool not_null = option.id == CopyOptionId::FORCE_NOT_NULL;
 		if (!expected_names.empty()) {
-			force_not_null = ParseColumnList(value, expected_names, loption);
+			(not_null ? force_not_null : force_null) =
+			    CopyColumnMask(option.columns, expected_names, key, CopyDialectKind::DUCKDB_CSV);
 		} else {
-			if (value.IsNull()) {
-				throw BinderException("Invalid value for 'force_not_null' parameter");
-			}
-			// Get the list of columns to use as a recovery key
-			auto &children = ListValue::GetChildren(value);
-			for (auto &child : children) {
-				auto col_name = child.GetValue<string>();
-				force_not_null_names.insert(col_name);
-			}
+			(not_null ? force_not_null_columns : force_null_columns) = option.columns;
 		}
-
-	} else if (loption == "rejects_table") {
-		// skip, handled in SetRejectsOptions
-		auto table_name = ParseString(value, loption);
-		if (table_name.empty()) {
-			throw BinderException("REJECTS_TABLE option cannot be empty");
+		break;
+	}
+	case CopyOptionId::FORCE_QUOTE:
+		force_quote = CopyColumnMask(option.columns, name_list, key, CopyDialectKind::DUCKDB_CSV);
+		break;
+	case CopyOptionId::ESCAPE_SEQUENCES:
+		escape_sequences = option.flag;
+		break;
+	case CopyOptionId::REJECTS_TABLE:
+		rejects_table_name.Set(option.text);
+		break;
+	case CopyOptionId::REJECTS_SCAN:
+		rejects_scan_name.Set(option.text);
+		break;
+	case CopyOptionId::REJECTS_LIMIT:
+		rejects_limit = NumericCast<idx_t>(option.number);
+		break;
+	case CopyOptionId::REJECTS_LINE_SIZE_LIMIT:
+		rejects_line_size_limit = NumericCast<idx_t>(option.number);
+		break;
+	case CopyOptionId::ENCODING:
+		encoding = option.text;
+		break;
+	case CopyOptionId::UTF8_VALIDATION:
+		utf8_validation = option.utf8;
+		break;
+	case CopyOptionId::THOUSANDS:
+		if (option.flag) {
+			thousands_separator = option.byte;
 		}
-		if (KeywordHelper::RequiresQuotes(table_name)) {
-			throw BinderException("rejects_scan option: %s requires quotes to be used as an identifier", table_name);
-		}
-		rejects_table_name.Set(table_name);
-	} else if (loption == "rejects_scan") {
-		// skip, handled in SetRejectsOptions
-		auto table_name = ParseString(value, loption);
-		if (table_name.empty()) {
-			throw BinderException("rejects_scan option cannot be empty");
-		}
-		if (KeywordHelper::RequiresQuotes(table_name)) {
-			throw BinderException("rejects_scan option: %s requires quotes to be used as an identifier", table_name);
-		}
-		rejects_scan_name.Set(table_name);
-	} else if (loption == "rejects_limit") {
-		auto limit = ParseInteger(value, loption);
-		if (limit < 0) {
-			throw BinderException("Unsupported parameter for REJECTS_LIMIT: cannot be negative");
-		}
-		rejects_limit = NumericCast<idx_t>(limit);
-	} else if (loption == "rejects_line_size_limit") {
-		auto limit = ParseInteger(value, loption);
-		if (limit < 0) {
-			throw BinderException("Unsupported parameter for REJECTS_LINE_SIZE_LIMIT: cannot be negative");
-		}
-		rejects_line_size_limit = NumericCast<idx_t>(limit);
-	} else if (loption == "encoding") {
-		encoding = ParseString(value, loption);
-	} else if (loption == "thousands") {
-		if (!value.IsNull()) {
-			auto thousands_separator_string = ParseString(value, loption);
-			if (thousands_separator_string.size() > 1) {
-				throw BinderException("Unsupported parameter for THOUSANDS: should be max one character");
-			}
-			if (!thousands_separator_string.empty()) {
-				thousands_separator = thousands_separator_string[0];
-			}
-		}
-	} else {
-		throw BinderException("Unrecognized option for CSV reader %s", loption);
+		break;
+	case CopyOptionId::PREFIX:
+		prefix = option.text;
+		break;
+	case CopyOptionId::SUFFIX:
+		suffix = option.text;
+		break;
+	case CopyOptionId::COMPRESSION_LEVEL:
+		compression_level = option.number;
+		break;
+	default:
+		break;
 	}
 }
 
 void CSVReaderOptions::SetWriteOption(const Identifier &loption, const Value &value) {
-	if (loption == "new_line") {
-		// Steal this from SetBaseOption so we can write different newlines (e.g., format JSON ARRAY)
-		write_newline = ParseString(value, loption);
-		return;
-	}
-
-	if (SetBaseOption(loption, value, true)) {
-		return;
-	}
-
-	if (loption == "force_quote") {
-		force_quote = ParseColumnList(value, name_list, loption);
-	} else if (loption == "date_format" || loption == "dateformat") {
-		string format = ParseString(value, loption);
-		SetDateFormat(LogicalTypeId::DATE, format, false);
-	} else if (loption == "timestamp_format" || loption == "timestampformat") {
-		string format = ParseString(value, loption);
-		if (StringUtil::Lower(format) == "iso") {
-			format = "%Y-%m-%dT%H:%M:%S.%fZ";
-		}
-		SetDateFormat(LogicalTypeId::TIMESTAMP, format, false);
-		SetDateFormat(LogicalTypeId::TIMESTAMP_TZ, format, false);
-	} else if (loption == "prefix") {
-		prefix = ParseString(value, loption);
-	} else if (loption == "suffix") {
-		suffix = ParseString(value, loption);
-	} else {
-		throw BinderException("Unrecognized option CSV writer %s", loption);
-	}
-}
-
-bool CSVReaderOptions::SetBaseOption(const Identifier &loption, const Value &value, bool write_option) {
-	if (loption.StartsWith("delim") || loption.StartsWith("sep")) {
-		SetDelimiter(ParseString(value, loption));
-	} else if (loption == "quote") {
-		SetQuote(ParseString(value, loption));
-	} else if (loption == "comment") {
-		SetComment(ParseString(value, loption));
-	} else if (loption == "new_line") {
-		SetNewline(ParseString(value, loption));
-	} else if (loption == "escape") {
-		SetEscape(ParseString(value, loption));
-	} else if (loption == "header") {
-		SetHeader(ParseBoolean(value, loption));
-	} else if (loption == "nullstr" || loption == "null") {
-		auto &child_type = value.type();
-		null_str.clear();
-		if (child_type.id() != LogicalTypeId::LIST && child_type.id() != LogicalTypeId::VARCHAR) {
-			throw BinderException("CSV Reader function option %s requires a string or a list as input", loption);
-		}
-		if (!null_str.empty()) {
-			throw BinderException("CSV Reader function option nullstr can only be supplied once");
-		}
-		if (child_type.id() == LogicalTypeId::LIST) {
-			auto &list_child = ListType::GetChildType(child_type);
-			const vector<Value> *children = nullptr;
-			if (list_child.id() == LogicalTypeId::LIST) {
-				// This can happen if it comes from a copy FROM/TO
-				auto &list_grandchild = ListType::GetChildType(list_child);
-				auto &children_ref = ListValue::GetChildren(value);
-				if (list_grandchild.id() != LogicalTypeId::VARCHAR || children_ref.size() != 1) {
-					throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
-					                      "strings (varchar) as input",
-					                      loption);
-				}
-				children = &ListValue::GetChildren(children_ref.back());
-			} else if (list_child.id() != LogicalTypeId::VARCHAR) {
-				throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
-				                      "strings (varchar) as input",
-				                      loption);
-			}
-			if (!children) {
-				children = &ListValue::GetChildren(value);
-			}
-			if (children->empty()) {
-				throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
-				                      "strings (varchar) as input",
-				                      loption);
-			}
-			for (auto &child : *children) {
-				if (child.IsNull()) {
-					throw BinderException(
-					    "CSV Reader function option %s does not accept NULL values as a valid nullstr option", loption);
-				}
-				null_str.push_back(StringValue::Get(child));
-			}
-		} else {
-			null_str.push_back(StringValue::Get(ParseString(value, loption)));
-		}
-		if (null_str.size() > 1 && write_option) {
-			throw BinderException("CSV Writer function option %s only accepts one nullstr value.", loption);
-		}
-
-	} else if (loption == "compression") {
-		SetCompression(ParseString(value, loption));
-	} else if (loption == "strict_mode") {
-		SetRFC4180(ParseBoolean(value, loption));
-	} else {
-		// unrecognized option in base CSV
-		return false;
-	}
-	return true;
+	ApplyOption(ParseCopyOption(CopyDialect::ForDuckDB(false), loption, {value}), loption, name_list, true);
 }
 
 template <class T>
@@ -598,6 +400,22 @@ bool StoreUserDefinedParameter(const Identifier &option) {
 }
 
 void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
+	const auto &dialect = dialect_options.state_machine_options;
+	if (dialect.delimiter.GetValue().find_first_of("\r\n") != string::npos) {
+		throw InvalidInputException("The delimiter option cannot contain a newline character.");
+	}
+	const auto newline = [](char value) {
+		return value == '\n' || value == '\r';
+	};
+	if (newline(dialect.quote.GetValue())) {
+		throw InvalidInputException("The quote option cannot be a newline character.");
+	}
+	if (newline(dialect.escape.GetValue())) {
+		throw InvalidInputException("The escape option cannot be a newline character.");
+	}
+	if (newline(dialect.comment.GetValue())) {
+		throw InvalidInputException("The comment option cannot be a newline character.");
+	}
 	if (rejects_table_name.IsSetByUser() && !store_rejects.GetValue() && store_rejects.IsSetByUser()) {
 		throw BinderException("REJECTS_TABLE option is only supported when store_rejects is not manually set to false");
 	}
@@ -640,13 +458,6 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 	}
 }
 
-bool GetBooleanValue(const Identifier &loption, const Value &val) {
-	if (val.IsNull()) {
-		throw BinderException("read_csv %s cannot be NULL", loption);
-	}
-	return BooleanValue::Get(val);
-}
-
 string CSVReaderOptions::GetUserDefinedParameters() const {
 	string result;
 	for (auto &udf_parameter : user_defined_parameters) {
@@ -680,29 +491,12 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 			throw BinderException("read_csv column_names/names can only be supplied once");
 		}
 		columns_set = true;
-		auto &child_type = val.type();
-		if (child_type.id() != LogicalTypeId::STRUCT) {
-			throw BinderException("read_csv columns requires a struct as input");
-		}
-		auto &struct_children = StructValue::GetChildren(val);
-		D_ASSERT(StructType::GetChildCount(child_type) == struct_children.size());
-
-		// Parse into temporary lists first
 		vector<Identifier> parsed_names;
 		vector<LogicalType> parsed_types;
+		ParseColumnsParameter(context, val, "read_csv", parsed_names, parsed_types);
 		identifier_map_t<idx_t> parsed_types_per_column;
-		for (idx_t i = 0; i < struct_children.size(); i++) {
-			auto &name = StructType::GetChildName(child_type, i);
-			auto &val = struct_children[i];
-			parsed_names.emplace_back(name);
-			if (val.type().id() != LogicalTypeId::VARCHAR) {
-				throw BinderException("read_csv requires a type specification as string");
-			}
-			parsed_types_per_column[name] = i;
-			parsed_types.emplace_back(TransformStringToLogicalType(StringValue::Get(val), context));
-		}
-		if (parsed_names.empty()) {
-			throw BinderException("read_csv requires at least a single column as input!");
+		for (idx_t i = 0; i < parsed_names.size(); i++) {
+			parsed_types_per_column[parsed_names[i]] = i;
 		}
 		// If types were already set by 'types'/'dtypes'/'column_types', verify they match
 		if (!sql_type_list.empty()) {
@@ -822,15 +616,15 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 			}
 		}
 	} else if (key == "all_varchar") {
-		all_varchar = GetBooleanValue(key, val);
+		all_varchar = CopyOptionBool(val, key);
 	} else if (key == "files_to_sniff") {
-		files_to_sniff = ParseInteger(val, key);
+		files_to_sniff = CopyOptionInteger(val, key);
 		if (files_to_sniff < 1 && files_to_sniff != -1) {
 			throw BinderException(
 			    "Unsupported parameter for files_to_sniff: value must be -1 for all files or higher than one.");
 		}
 	} else if (key == "normalize_names") {
-		normalize_names = GetBooleanValue(key, val);
+		normalize_names = CopyOptionBool(val, key);
 	} else {
 		SetReadOption(key, val, name_list);
 	}

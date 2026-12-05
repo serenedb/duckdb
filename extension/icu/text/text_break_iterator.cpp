@@ -1,6 +1,7 @@
 #include "text_break_iterator.hpp"
 
 #include "text_utf8.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include <string>
 
@@ -144,10 +145,10 @@ int64_t BreakIterator::Preceding(size_t offset) {
 		return current.position;
 	}
 	auto adjusted = offset;
-	if (adjusted < size && (data[adjusted] & 0xC0) == 0x80) {
+	if (adjusted < size && Utf8Proc::IsContinuation(data[adjusted])) {
 		auto start = adjusted;
 		auto limit = adjusted > 3 ? adjusted - 3 : 0;
-		while (start > limit && (data[start] & 0xC0) == 0x80) {
+		while (start > limit && Utf8Proc::IsContinuation(data[start])) {
 			start--;
 		}
 		auto index = start;
@@ -334,7 +335,7 @@ BreakIterator::Boundary BreakIterator::FilteredNext() {
 size_t BreakIterator::PreviousCodePoint(size_t position, uint32_t &c) const {
 	auto start = position - 1;
 	auto limit = position > 4 ? position - 4 : 0;
-	while (start > limit && (data[start] & 0xC0) == 0x80) {
+	while (start > limit && Utf8Proc::IsContinuation(data[start])) {
 		start--;
 	}
 	auto index = start;

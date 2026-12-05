@@ -307,26 +307,26 @@ $
 query IIIIIIII
 SELECT * FROM JSON_EACH('{"a":1, "b":2}');
 ----
-a	1	UBIGINT	1	2	NULL	$.a	$
-b	2	UBIGINT	2	4	NULL	$.b	$
+a	1	BIGINT	1	2	NULL	$.a	$
+b	2	BIGINT	2	4	NULL	$.b	$
 
 query IIIIIIII
 SELECT xyz.* FROM JSON_EACH('{"a":1, "b":2}') AS xyz;
 ----
-a	1	UBIGINT	1	2	NULL	$.a	$
-b	2	UBIGINT	2	4	NULL	$.b	$
+a	1	BIGINT	1	2	NULL	$.a	$
+b	2	BIGINT	2	4	NULL	$.b	$
 
 query IIIIIIII
 SELECT * FROM (FROM JSON_EACH('{"a":1, "b":2}'));
 ----
-a	1	UBIGINT	1	2	NULL	$.a	$
-b	2	UBIGINT	2	4	NULL	$.b	$
+a	1	BIGINT	1	2	NULL	$.a	$
+b	2	BIGINT	2	4	NULL	$.b	$
 
 query IIIIIIII
 SELECT xyz.* FROM (FROM JSON_EACH('{"a":1, "b":2}')) AS xyz;
 ----
-a	1	UBIGINT	1	2	NULL	$.a	$
-b	2	UBIGINT	2	4	NULL	$.b	$
+a	1	BIGINT	1	2	NULL	$.a	$
+b	2	BIGINT	2	4	NULL	$.b	$
 
 ### JSON101-17 ###
 query I
@@ -686,7 +686,7 @@ INSERT INTO t6 VALUES
 
 query III
 SELECT * FROM t6
- WHERE (EXISTS (SELECT 1 FROM json_each(t6.c) AS x WHERE x.type = 'UBIGINT' AND x.value=1));
+ WHERE (EXISTS (SELECT 1 FROM json_each(t6.c) AS x WHERE x.type = 'BIGINT' AND x.value=1));
 ----
 1	NULL	{"a":1,"b":[3,4,5],"c":{"x":4.5,"y":7.8}}
 

@@ -7,20 +7,9 @@
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_crypto.hpp"
-#include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
 
 namespace duckdb {
-
-void ChildFieldIDs::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", ids.operator*());
-}
-
-ChildFieldIDs ChildFieldIDs::Deserialize(Deserializer &deserializer) {
-	ChildFieldIDs result;
-	deserializer.ReadPropertyWithDefault<identifier_map_t<FieldID>>(100, "ids", result.ids.operator*());
-	return result;
-}
 
 void ChildShreddingTypes::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<unordered_map<string, ShreddingType>>(100, "types", types.operator*());
@@ -29,20 +18,6 @@ void ChildShreddingTypes::Serialize(Serializer &serializer) const {
 ChildShreddingTypes ChildShreddingTypes::Deserialize(Deserializer &deserializer) {
 	ChildShreddingTypes result;
 	deserializer.ReadPropertyWithDefault<unordered_map<string, ShreddingType>>(100, "types", result.types.operator*());
-	return result;
-}
-
-void FieldID::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<bool>(100, "set", set);
-	serializer.WritePropertyWithDefault<int32_t>(101, "field_id", field_id);
-	serializer.WriteProperty<ChildFieldIDs>(102, "child_field_ids", child_field_ids);
-}
-
-FieldID FieldID::Deserialize(Deserializer &deserializer) {
-	FieldID result;
-	deserializer.ReadPropertyWithDefault<bool>(100, "set", result.set);
-	deserializer.ReadPropertyWithDefault<int32_t>(101, "field_id", result.field_id);
-	deserializer.ReadProperty<ChildFieldIDs>(102, "child_field_ids", result.child_field_ids);
 	return result;
 }
 
@@ -88,7 +63,7 @@ void ParquetOptionsSerialization::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<idx_t>(106, "explicit_cardinality", parquet_options.explicit_cardinality, 0);
 	serializer.WritePropertyWithDefault<bool>(107, "can_have_nan", parquet_options.can_have_nan, false);
 	serializer.WritePropertyWithDefault<ParquetPrefetchStrategyOption>(108, "prefetch_strategy", parquet_options.prefetch_strategy, ParquetPrefetchStrategyOption::AUTO);
-	serializer.WritePropertyWithDefault<StringColumnReader::Utf8ValidationOption>(109, "utf8_validation", parquet_options.utf8_validation_option, StringColumnReader::Utf8ValidationOption::STRICT_UTF8);
+	serializer.WritePropertyWithDefault<Utf8Validation>(109, "utf8_validation", parquet_options.utf8_validation_option, Utf8Validation::STRICT_UTF8);
 }
 
 ParquetOptionsSerialization ParquetOptionsSerialization::Deserialize(Deserializer &deserializer) {
@@ -102,7 +77,7 @@ ParquetOptionsSerialization ParquetOptionsSerialization::Deserialize(Deserialize
 	deserializer.ReadPropertyWithExplicitDefault<idx_t>(106, "explicit_cardinality", result.parquet_options.explicit_cardinality, 0);
 	deserializer.ReadPropertyWithExplicitDefault<bool>(107, "can_have_nan", result.parquet_options.can_have_nan, false);
 	deserializer.ReadPropertyWithExplicitDefault<ParquetPrefetchStrategyOption>(108, "prefetch_strategy", result.parquet_options.prefetch_strategy, ParquetPrefetchStrategyOption::AUTO);
-	deserializer.ReadPropertyWithExplicitDefault<StringColumnReader::Utf8ValidationOption>(109, "utf8_validation", result.parquet_options.utf8_validation_option, StringColumnReader::Utf8ValidationOption::STRICT_UTF8);
+	deserializer.ReadPropertyWithExplicitDefault<Utf8Validation>(109, "utf8_validation", result.parquet_options.utf8_validation_option, Utf8Validation::STRICT_UTF8);
 	return result;
 }
 

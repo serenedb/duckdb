@@ -1,7 +1,3 @@
-if(NOT CLANG_TIDY)
-  add_subdirectory(adbc)
-endif()
-
 add_subdirectory(allocator)
 add_subdirectory(arrow)
 add_subdirectory(crypto)
@@ -60,6 +56,7 @@ add_library_unity(
   memory_safety.cpp
   hive_partitioning.cpp
   json_document.cpp
+  number_text.cpp
   pipe_file_system.cpp
   process_util.cpp
   local_file_system.cpp
@@ -77,6 +74,7 @@ add_library_unity(
   stack_depth.cpp
   stacktrace.cpp
   string_format.cpp
+  message_buffer.cpp
   string_util.cpp
   enum_util.cpp
   storage_compatibility.cpp

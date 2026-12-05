@@ -2,7 +2,7 @@
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/function/table/direct_file_reader.hpp"
 
-#include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/formats/row_input.hpp"
 #include "duckdb/function/table/read_file.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 #include "duckdb/storage/caching_mode.hpp"
@@ -50,7 +50,8 @@ static inline void VERIFY(const string &filename, const string_t &content) {
 }
 
 AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-                                   LocalTableFunctionState &local_state, DataChunk &output) {
+                                   LocalTableFunctionState &local_state, DataChunk &output,
+                                   optional_ptr<const InterruptState>) {
 	auto &state = global_state.Cast<ReadFileGlobalState>();
 	if (done.load(std::memory_order_relaxed) || file_list_idx.GetIndex() >= state.file_list->GetTotalFileCount()) {
 		return AsyncResult(SourceResultType::FINISHED);
@@ -109,50 +110,16 @@ AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionSt
 				FlatVector::GetDataMutable<string_t>(file_name_vector)[out_idx] = file_name_string;
 			} break;
 			case ReadFileBindData::FILE_CONTENT_COLUMN: {
-				const auto file_size = file_handle->GetFileSize();
-				AssertMaxFileSize(file.path, file_size);
-				// Zero-sized files could be a special file, so read until EOF.
-				const bool read_until_eof = file_handle->IsPipe() || file_size == 0;
-
-				// Initialize write stream if not yet done
-				auto &stream = local_state.Cast<ReadFileLocalState>().stream;
-				if (!stream) {
-					stream = make_uniq<MemoryStream>(BufferAllocator::Get(context), NextPowerOfTwo(file_size));
-				}
-				stream->Rewind();
-
-				// Read in batches of 128mb
-				constexpr idx_t MAX_READ_SIZE = 128LL * 1024 * 1024;
-				constexpr idx_t UNKNOWN_FILE_READ_SIZE = 64LL * 1024;
-				const auto read_size = read_until_eof ? UNKNOWN_FILE_READ_SIZE : MAX_READ_SIZE;
-				auto remaining_bytes = read_until_eof ? read_size : file_size;
-				while (remaining_bytes > 0) {
-					const auto bytes_to_read = MinValue(remaining_bytes, read_size);
-					stream->GrowCapacity(bytes_to_read);
-					idx_t actually_read = NumericCast<idx_t>(
-					    file_handle->Read(context, stream->GetData() + stream->GetPosition(), bytes_to_read));
-					stream->SetPosition(stream->GetPosition() + actually_read);
-					AssertMaxFileSize(file.path, stream->GetPosition());
-
-					if (read_until_eof) {
-						if (actually_read == 0) {
-							remaining_bytes = 0;
-						}
-						continue;
-					}
-
-					if (actually_read == 0) {
-						// Uh oh, random EOF?
-						throw IOException("Failed to read file '%s' at offset %lu, unexpected EOF", file.path,
-						                  file_size - remaining_bytes);
-					}
-					remaining_bytes -= actually_read;
-				}
+				AssertMaxFileSize(file.path, file_handle->GetFileSize());
+				auto &content = local_state.Cast<ReadFileLocalState>().content;
+				const auto max_size = NumericLimits<uint32_t>::Maximum();
+				const auto size = ReadFileToEnd(context, *file_handle, file.path, BufferAllocator::Get(context),
+				                                content, 0, max_size);
+				AssertMaxFileSize(file.path, size);
 
 				auto &file_content_vector = output.data[col_idx];
 				auto &content_string = FlatVector::GetDataMutable<string_t>(file_content_vector)[out_idx];
-				content_string =
-				    string_t(char_ptr_cast(stream->GetData()), NumericCast<uint32_t>(stream->GetPosition()));
+				content_string = string_t(char_ptr_cast(content.get()), NumericCast<uint32_t>(size));
 
 				if (type == LogicalType::VARCHAR) {
 					VERIFY(file.path, content_string);
@@ -212,7 +179,7 @@ void DirectFileReader::Lookup(ClientContext &context, GlobalTableFunctionState &
 			continue;
 		}
 		done.store(false, std::memory_order_relaxed);
-		Scan(context, global_state, local_state, chunk);
+		Scan(context, global_state, local_state, chunk, nullptr);
 		if (chunk.size() != 0) {
 			survivors[0] = i;
 		}

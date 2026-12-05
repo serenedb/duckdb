@@ -1,7 +1,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "duckdb/common/adbc/single_batch_array_stream.hpp"
 
 using namespace duckdb;
 
@@ -29,8 +28,7 @@ void AssertExpectedResult(ArrowSchema *schema, ArrowArrayWrapper &array, T expec
 	struct_array.release = EmptyRelease;
 	struct_array.offset = 0;
 
-	AdbcError unused;
-	(void)duckdb_adbc::BatchToArrayStream(&struct_array, schema, &stream, &unused);
+	ArrowTestHelper::SingleBatchStream(stream, *schema, struct_array);
 
 	DuckDB db(nullptr);
 	Connection conn(db);

@@ -14,17 +14,18 @@ static bool TupleToVarcharCast(Vector &source, Vector &result, idx_t count, Cast
 	Vector varchar_tuple(cast_data.target, count);
 	FlatVector::SetSize(varchar_tuple, count);
 	StructBoundCastData::StructToStructCast(source, varchar_tuple, count, parameters);
-	auto &base_children = StructVector::GetEntries(source);
 
 	auto &children = StructVector::GetEntries(varchar_tuple);
 	auto source_validity = varchar_tuple.Validity();
 	vector<VectorIterator<string_t>> child_iterators;
+	child_iterators.reserve(children.size());
 	for (auto &child : children) {
 		child_iterators.emplace_back(child.Values<string_t>());
 	}
 	static constexpr idx_t SEP_LENGTH = 2;
 	static constexpr idx_t NULL_LENGTH = 4;
 	auto value_needs_quotes = make_unsafe_uniq_array_uninitialized<bool>(children.size());
+	auto &child_texts = cast_data.child_texts;
 
 	auto result_data = FlatVector::Writer<string_t>(result, count);
 	for (idx_t r = 0; r < count; r++) {
@@ -39,13 +40,10 @@ static bool TupleToVarcharCast(Vector &source, Vector &result, idx_t count, Cast
 			if (c > 0) {
 				string_length += SEP_LENGTH;
 			}
-			auto add_escapes = !base_children[c].GetType().IsNested();
-			auto string_length_func = add_escapes ? VectorCastHelpers::CalculateEscapedStringLength<false>
-			                                      : VectorCastHelpers::CalculateStringLength;
 			auto child_entry = child_iterators[c][r];
 			if (child_entry.IsValid()) {
 				//! Skip the `\`, not a special character outside quotes
-				string_length += string_length_func(child_entry.GetValue(), value_needs_quotes[c]);
+				string_length += child_texts[c].length(child_entry.GetValue(), value_needs_quotes[c]);
 			} else {
 				string_length += NULL_LENGTH;
 			}
@@ -66,9 +64,7 @@ static bool TupleToVarcharCast(Vector &source, Vector &result, idx_t count, Cast
 				memcpy(dataptr + offset, ", ", SEP_LENGTH);
 				offset += SEP_LENGTH;
 			}
-			auto add_escapes = !base_children[c].GetType().IsNested();
-			auto write_string_func =
-			    add_escapes ? VectorCastHelpers::WriteEscapedString<false> : VectorCastHelpers::WriteString;
+			auto write_string_func = child_texts[c].write;
 			auto child_entry = child_iterators[c][r];
 			if (child_entry.IsValid()) {
 				//! Skip the `\`, not a special character outside quotes
@@ -100,13 +96,18 @@ BoundCastInfo DefaultCasts::TupleCastSwitch(BindCastInput &input, const LogicalT
 		// bind a cast in which we convert all child entries to VARCHAR entries
 		auto &tuple_children = StructType::GetChildTypes(source);
 		child_list_t<LogicalType> varchar_children;
+		varchar_children.reserve(tuple_children.size());
 		for (auto &child_entry : tuple_children) {
-			varchar_children.push_back(make_pair(child_entry.first, LogicalType::VARCHAR));
+			varchar_children.emplace_back(child_entry.first, LogicalType::VARCHAR);
 		}
 		auto varchar_type = LogicalType::TUPLE(std::move(varchar_children));
-		return BoundCastInfo(TupleToVarcharCast,
-		                     StructBoundCastData::BindStructToStructCast(input, source, varchar_type),
-		                     StructBoundCastData::InitStructCastLocalState);
+		auto data = StructBoundCastData::BindStructToStructCast(input, source, varchar_type);
+		auto &child_texts = data->Cast<StructBoundCastData>().child_texts;
+		child_texts.reserve(tuple_children.size());
+		for (auto &child_entry : tuple_children) {
+			child_texts.push_back(VectorCastHelpers::BindChildText(input, child_entry.second));
+		}
+		return BoundCastInfo(TupleToVarcharCast, std::move(data), StructBoundCastData::InitStructCastLocalState);
 	}
 	case LogicalTypeId::MAP:
 		// a TUPLE is unnamed, so (unlike a named STRUCT) it cannot be cast to a MAP

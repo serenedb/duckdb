@@ -12,6 +12,11 @@ const vector<FilePin> &FileBufferHandleGroup::GetHandles() const {
 	return handles;
 }
 
+FilePin FileBufferHandleGroup::Share(idx_t index, idx_t offset, idx_t size) {
+	D_ASSERT(index < handles.size());
+	return handles[index].Share(offset, size);
+}
+
 void FileBufferHandleGroup::CopyTo(data_ptr_t dest, idx_t nr_bytes) const {
 	idx_t copied = 0;
 	for (auto &pin : handles) {

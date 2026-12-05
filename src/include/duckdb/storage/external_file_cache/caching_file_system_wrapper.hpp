@@ -21,6 +21,8 @@ namespace duckdb {
 class DatabaseInstance;
 class CachingFileSystemWrapper;
 struct CachingFileHandle;
+class RemoteRowSource;
+class RowSourceCursor;
 
 //! CachingFileHandleWrapper wraps CachingFileHandle to conform to FileHandle API.
 class CachingFileHandleWrapper : public FileHandle {
@@ -40,6 +42,8 @@ private:
 	shared_ptr<CachingFileSystemWrapper> caching_file_system;
 
 	unique_ptr<CachingFileHandle> caching_handle;
+	unique_ptr<RemoteRowSource> ahead_source;
+	unique_ptr<RowSourceCursor> ahead;
 };
 
 //! [CachingFileSystemWrapper] is an adapter class, which wraps [CachingFileSystem] to conform to FileSystem API.
@@ -57,12 +61,15 @@ public:
 
 	DUCKDB_API std::string GetName() const override;
 
+	DUCKDB_API static optional_ptr<CachingFileHandle> CachingHandle(FileHandle &handle);
+
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags,
 	                                           optional_ptr<FileOpener> opener = nullptr) override;
 	DUCKDB_API unique_ptr<FileHandle> OpenFile(const OpenFileInfo &path, FileOpenFlags flags,
 	                                           optional_ptr<FileOpener> opener = nullptr);
 
 	DUCKDB_API void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
+	DUCKDB_API void ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) override;
 	DUCKDB_API void Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
 	DUCKDB_API int64_t Read(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
 	DUCKDB_API int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override;
@@ -126,6 +133,8 @@ public:
 
 	DUCKDB_API unique_ptr<FileHandle> OpenCompressedFile(QueryContext context, unique_ptr<FileHandle> handle,
 	                                                     bool write) override;
+	DUCKDB_API optional_ptr<CompressedFileSystem> GetCompressedFileSystem(const FileCompressionType &compression,
+	                                                                      const string &path) override;
 
 	DUCKDB_API void SetDisabledFileSystems(const vector<string> &names) override;
 	DUCKDB_API bool SubSystemIsDisabled(const string &name) override;

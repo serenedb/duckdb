@@ -55,23 +55,16 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "parquet_column_schema.hpp"
-#include "thrift/protocol/TProtocol.h"
 #include "reader/string_column_reader.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-class TBase;
-} // namespace thrift
-} // namespace duckdb_apache
-
 namespace duckdb_parquet {
-class EncryptionAlgorithm;
-class FileMetaData;
-class RowGroup;
-class SchemaElement;
+struct EncryptionAlgorithm;
+struct FileMetaData;
+struct RowGroup;
+struct SchemaElement;
 
 namespace format {
-class FileMetaData;
+struct FileMetaData;
 }
 } // namespace duckdb_parquet
 
@@ -125,13 +118,6 @@ const char *EnumUtil::ToChars<ParquetPrefetchStrategyOption>(ParquetPrefetchStra
 template <>
 ParquetPrefetchStrategyOption EnumUtil::FromString<ParquetPrefetchStrategyOption>(std::string_view value);
 
-template <>
-const char *EnumUtil::ToChars<StringColumnReader::Utf8ValidationOption>(StringColumnReader::Utf8ValidationOption value);
-
-template <>
-StringColumnReader::Utf8ValidationOption
-EnumUtil::FromString<StringColumnReader::Utf8ValidationOption>(std::string_view value);
-
 struct ParquetScanFilter {
 	ParquetScanFilter(ClientContext &context, ProjectionIndex filter_idx, TableFilter &filter);
 	~ParquetScanFilter();
@@ -173,7 +159,7 @@ struct ParquetLoggerPrefetchMetrics {
 
 	//! Build a prefetch group
 	void GeneratePrefetchGroup(ThriftFileTransport &trans, vector<ParquetPrefetchColumn> &requested_columns,
-	                           const vector<duckdb_parquet::ColumnChunk> &all_chunks);
+	                           const ArenaSpan<duckdb_parquet::ColumnChunk> &all_chunks);
 };
 
 struct ParquetPrefetchMetrics {
@@ -217,7 +203,7 @@ public:
 	idx_t chunk_row_base = 0;
 	shared_ptr<CachingFileHandle> file_handle;
 	vector<unique_ptr<ColumnReader>> column_readers;
-	duckdb_base_std::unique_ptr<duckdb_apache::thrift::protocol::TProtocol> thrift_file_proto;
+	unique_ptr<ThriftFileTransport> transport;
 
 	//! Set while resuming payload-column decode after the filter-column I/O blocked (vs a fresh row-group pass)
 	bool resuming_payload = false;
@@ -242,6 +228,11 @@ public:
 
 	//! Per-thread adaptive filter cache
 	MultiFileAdaptiveFilterCache adaptive_filter_cache;
+	optional_ptr<AdaptiveFilter> filter_order;
+
+	AdaptiveFilter &FilterOrder() {
+		return filter_order ? *filter_order : adaptive_filter_cache.GetAdaptiveFilter();
+	}
 	//! Table filter list
 	vector<ParquetScanFilter> scan_filters;
 	//! The position in scan_filters of the filter on each column
@@ -300,8 +291,7 @@ struct ParquetOptions {
 	idx_t explicit_cardinality = 0;
 	bool can_have_nan = false; // if floats or doubles can contain NaN values (ignored if nan_count is present)
 	ParquetPrefetchStrategyOption prefetch_strategy = ParquetPrefetchStrategyOption::AUTO;
-	StringColumnReader::Utf8ValidationOption utf8_validation_option =
-	    StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
+	Utf8Validation utf8_validation_option = Utf8Validation::STRICT_UTF8;
 };
 
 struct ParquetOptionsSerialization {
@@ -396,7 +386,8 @@ public:
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
+	                 LocalTableFunctionState &local_state, DataChunk &chunk,
+	                 optional_ptr<const InterruptState> interrupt_state) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	//! Skip `num_rows` forward in the currently-open row group WITHOUT decoding them -- each column reader
 	//! walks page headers (ColumnReader::Skip) instead of decompressing -- and advance offset_in_group. Lets
@@ -419,15 +410,11 @@ public:
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
 		return interval_bloom_filter_version;
 	}
-	string static GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm);
 
-	uint32_t Read(duckdb_apache::thrift::TBase &object, TProtocol &iprot) const;
-	uint32_t ReadEncrypted(duckdb_apache::thrift::TBase &object, TProtocol &iprot,
-	                       CryptoMetaData &aad_crypto_metadata) const;
-	uint32_t ReadData(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
-	                  const uint32_t buffer_size) const;
-	uint32_t ReadDataEncrypted(duckdb_apache::thrift::protocol::TProtocol &iprot, const data_ptr_t buffer,
-	                           const uint32_t buffer_size, CryptoMetaData &aad_crypto_metadata) const;
+	AllocatedData ReadEncrypted(ThriftFileTransport &transport, CryptoMetaData &aad_crypto_metadata) const;
+	uint32_t ReadData(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size) const;
+	uint32_t ReadDataEncrypted(ThriftFileTransport &transport, const data_ptr_t buffer, const uint32_t buffer_size,
+	                           CryptoMetaData &aad_crypto_metadata) const;
 
 	unique_ptr<BaseStatistics> ReadStatistics(const Identifier &name);
 

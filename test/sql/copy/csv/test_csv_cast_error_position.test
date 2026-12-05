@@ -1,0 +1,11 @@
+# name: test/sql/copy/csv/test_csv_cast_error_position.test
+# description: A value cast after decoding reports the row it came from, an empty first row at the start of the file
+# group: [csv]
+
+statement ok
+COPY (SELECT encode(chr(10) || '00000000-0000-0000-0000-000000000001' || chr(10))) TO '{TEMP_DIR}/empty_first_uuid.csv' (FORMAT blob);
+
+statement error
+SELECT * FROM read_csv('{TEMP_DIR}/empty_first_uuid.csv', columns = {'a': 'UUID'}, header = false, auto_detect = false, force_not_null = ['a']);
+----
+CSV Error on Line: 1

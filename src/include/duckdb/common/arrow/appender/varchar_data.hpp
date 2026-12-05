@@ -10,6 +10,7 @@
 
 #include "duckdb/common/arrow/appender/append_data.hpp"
 #include "duckdb/common/arrow/appender/scalar_data.hpp"
+#include "duckdb/common/types/string_copy.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/common/types/uuid.hpp"
 
@@ -19,18 +20,22 @@ namespace duckdb {
 // Varchar
 //===--------------------------------------------------------------------===//
 struct ArrowVarcharConverter {
+	static constexpr idx_t WRITE_SLACK = STRING_COPY_SLACK;
+
 	template <class SRC>
-	static idx_t GetLength(SRC input) {
+	static idx_t GetLength(const SRC &input) {
 		return input.GetSize();
 	}
 
 	template <class SRC>
-	static void WriteData(data_ptr_t target, SRC input) {
-		memcpy(target, input.GetData(), input.GetSize());
+	static void WriteData(data_ptr_t target, const SRC &input) {
+		CopyStringWithSlack(target, input);
 	}
 };
 
 struct ArrowUUIDConverter {
+	static constexpr idx_t WRITE_SLACK = 0;
+
 	template <class SRC>
 	static idx_t GetLength(SRC input) {
 		return UUID::STRING_SIZE;
@@ -71,43 +76,40 @@ struct ArrowVarcharData {
 			// first entry
 			offset_data[0] = 0;
 		}
-		// now append the string data to the auxiliary buffer
-		// the auxiliary buffer's length depends on the string lengths, so we resize as required
-		auto last_offset = offset_data[append_data.row_count];
-		for (idx_t i = from; i < to; i++) {
-			auto source_idx = format.sel->get_index(i);
-			auto offset_idx = append_data.row_count + i + 1 - from;
-
-			if (!format.validity.RowIsValid(source_idx)) {
+		auto offsets = offset_data + append_data.row_count + 1;
+		auto total = UnsafeNumericCast<idx_t>(offset_data[append_data.row_count]);
+		const bool all_valid = format.validity.AllValid();
+		for (idx_t i = 0; i < size; i++) {
+			auto source_idx = format.sel->get_index(from + i);
+			if (!all_valid && !format.validity.RowIsValid(source_idx)) {
 				uint8_t current_bit;
 				idx_t current_byte;
-				ArrowAppendData::GetBitPosition(append_data.row_count + i - from, current_byte, current_bit);
+				ArrowAppendData::GetBitPosition(append_data.row_count + i, current_byte, current_bit);
 				append_data.SetNull(validity_data, current_byte, current_bit);
-				offset_data[offset_idx] = last_offset;
-				continue;
+			} else {
+				total += OP::GetLength(data[source_idx]);
 			}
-
-			auto string_length = OP::GetLength(data[source_idx]);
-
-			// append the offset data
-			auto current_offset = UnsafeNumericCast<idx_t>(last_offset) + string_length;
-			if (!LARGE_STRING &&
-			    UnsafeNumericCast<idx_t>(last_offset) + string_length > NumericLimits<int32_t>::Maximum()) {
-				D_ASSERT(append_data.options.arrow_offset_size == ArrowOffsetSize::REGULAR);
-				throw InvalidInputException(
-				    "Arrow Appender: The maximum total string size for regular string buffers is "
-				    "%u but the offset of %lu exceeds this.\n* SET arrow_large_buffer_size=true to use large string "
-				    "buffers",
-				    NumericLimits<int32_t>::Maximum(), current_offset);
-			}
-			offset_data[offset_idx] = UnsafeNumericCast<BUFTYPE>(current_offset);
-
-			// resize the string buffer if required, and write the string data
-			aux_buffer.resize(current_offset);
-			OP::WriteData(aux_buffer.data() + last_offset, data[source_idx]);
-
-			last_offset = UnsafeNumericCast<BUFTYPE>(current_offset);
+			offsets[i] = static_cast<BUFTYPE>(total);
 		}
+		if (!LARGE_STRING && total > NumericLimits<int32_t>::Maximum()) {
+			D_ASSERT(append_data.options.arrow_offset_size == ArrowOffsetSize::REGULAR);
+			throw InvalidInputException(
+			    "Arrow Appender: The maximum total string size for regular string buffers is "
+			    "%u but the offset of %lu exceeds this.\n* SET arrow_large_buffer_size=true to use large string "
+			    "buffers",
+			    NumericLimits<int32_t>::Maximum(), total);
+		}
+		aux_buffer.reserve(total + OP::WRITE_SLACK);
+		auto aux = aux_buffer.data();
+		auto previous = UnsafeNumericCast<idx_t>(offset_data[append_data.row_count]);
+		for (idx_t i = 0; i < size; i++) {
+			const auto current = UnsafeNumericCast<idx_t>(offsets[i]);
+			if (current != previous) {
+				OP::WriteData(aux + previous, data[format.sel->get_index(from + i)]);
+			}
+			previous = current;
+		}
+		aux_buffer.resize(total);
 		append_data.row_count += size;
 	}
 
@@ -179,11 +181,12 @@ struct ArrowVarcharToStringViewData {
 				arrow_data[result_idx] = arrow_string_view_t(UnsafeNumericCast<int32_t>(string_length), string_data, 0,
 				                                             UnsafeNumericCast<int32_t>(append_data.offset));
 				auto current_offset = append_data.offset + string_length;
-				aux_buffer.resize(current_offset);
+				aux_buffer.reserve(current_offset + ArrowVarcharConverter::WRITE_SLACK);
 				ArrowVarcharConverter::WriteData(aux_buffer.data() + append_data.offset, data[source_idx]);
 				append_data.offset = current_offset;
 			}
 		}
+		aux_buffer.resize(append_data.offset);
 		append_data.row_count += size;
 	}
 

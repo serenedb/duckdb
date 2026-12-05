@@ -6,7 +6,6 @@ include_directories = [
     for x in [
         'extension/parquet/include',
         'third_party/parquet',
-        'third_party/thrift',
         'third_party/lz4',
         'third_party/brotli/include',
         'third_party/brotli/common',
@@ -30,14 +29,11 @@ def list_files_recursive(rootdir, suffix):
 
 source_files = list_files_recursive(prefix, '.cpp')
 
-# parquet/thrift/snappy
+# parquet/snappy
 source_files += [
     os.path.sep.join(x.split('/'))
     for x in [
         'third_party/parquet/parquet_types.cpp',
-        'third_party/thrift/thrift/protocol/TProtocol.cpp',
-        'third_party/thrift/thrift/transport/TTransportException.cpp',
-        'third_party/thrift/thrift/transport/TBufferTransports.cpp',
         'third_party/snappy/snappy.cc',
         'third_party/snappy/snappy-sinksource.cc',
     ]

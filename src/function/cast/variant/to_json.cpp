@@ -1,13 +1,17 @@
-#include "yyjson.hpp"
-#include "duckdb/common/typedefs.hpp"
-#include "duckdb/common/types/decimal.hpp"
-#include "duckdb/common/types/time.hpp"
-#include "duckdb/common/types/timestamp.hpp"
-#include "duckdb/common/types/variant.hpp"
-#include "duckdb/common/types/variant_iterator.hpp"
-#include "duckdb/common/types/variant_visitor.hpp"
+#include "duckdb/function/cast/variant/variant_json_writer.hpp"
 
-using namespace duckdb_yyjson; // NOLINT
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/typedefs.hpp"
+#include "duckdb/common/types/bignum.hpp"
+#include "duckdb/common/types/bit.hpp"
+#include "duckdb/common/types/blob.hpp"
+#include "duckdb/common/types/geometry.hpp"
+#include "duckdb/common/types/string_copy.hpp"
+#include "duckdb/common/types/variant_visitor.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+
+#include "simdutf.h"
 
 namespace duckdb {
 
@@ -15,231 +19,313 @@ namespace duckdb {
 
 namespace {
 
-struct JSONConverterBase {
-	using result_type = yyjson_mut_val *;
+template <class MEMBER, class KEY, class EMIT>
+void WriteOrderedMembers(vector<MEMBER> &members, KEY &&key, EMIT &&emit) {
+	const auto by_key = [&](const MEMBER &lhs, const MEMBER &rhs) {
+		return key(lhs) < key(rhs);
+	};
+	if (!std::is_sorted(members.begin(), members.end(), by_key)) {
+		std::stable_sort(members.begin(), members.end(), by_key);
+	}
+	for (idx_t i = 0; i < members.size();) {
+		auto last = i;
+		while (last + 1 < members.size() && key(members[last + 1]) == key(members[i])) {
+			last++;
+		}
+		emit(members[last]);
+		i = last + 1;
+	}
+}
 
-	static yyjson_mut_val *VisitNull(yyjson_mut_doc *doc) {
-		return yyjson_mut_null(doc);
+template <bool TEXT>
+struct JSONConverterBase {
+	using result_type = void;
+
+	static void WriteString(std::string_view text, VariantJSONWriter &json) {
+		if constexpr (TEXT) {
+			if (!simdutf::validate_utf8(text.data(), text.size())) {
+				throw SerializationException("Failed to write JSON: a string is not valid UTF-8");
+			}
+			json.Writer().Raw(text);
+		} else {
+			json.Writer().String(text);
+		}
 	}
 
-	static yyjson_mut_val *VisitBoolean(bool val, yyjson_mut_doc *doc) {
-		return val ? yyjson_mut_true(doc) : yyjson_mut_false(doc);
+	template <class T>
+	static void WriteScalar(LogicalTypeId type, const T &value, VariantJSONWriter &json) {
+		json.WriteScalar(type, 0, 0, &value, TEXT);
+	}
+
+	static void VisitNull(VariantJSONWriter &json) {
+		json.Writer().Null();
+	}
+
+	static void VisitBoolean(bool val, VariantJSONWriter &json) {
+		json.Writer().Boolean(val);
 	}
 
 	template <typename T>
-	static yyjson_mut_val *VisitInteger(T val, yyjson_mut_doc *doc) {
+	static void VisitInteger(T val, VariantJSONWriter &json) {
 		if constexpr (std::is_same_v<T, int8_t> || std::is_same_v<T, int16_t> || std::is_same_v<T, int32_t> ||
 		              std::is_same_v<T, int64_t> || std::is_same_v<T, uint8_t> || std::is_same_v<T, uint16_t> ||
 		              std::is_same_v<T, uint32_t>) {
-			return yyjson_mut_sint(doc, val);
+			json.Writer().SignedInteger(val);
 		} else if constexpr (std::is_same_v<T, uint64_t>) {
-			return yyjson_mut_uint(doc, val);
+			json.Writer().UnsignedInteger(val);
+		} else if constexpr (std::is_same_v<T, hugeint_t>) {
+			WriteScalar(LogicalType::HUGEINT, val, json);
 		} else {
-			auto val_str = val.ToString();
-			return yyjson_mut_rawncpy(doc, val_str.c_str(), val_str.size());
+			WriteScalar(LogicalType::UHUGEINT, val, json);
 		}
 	}
 
-	static yyjson_mut_val *VisitTime(dtime_t val, yyjson_mut_doc *doc) {
-		auto val_str = Time::ToString(val);
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTime(dtime_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIME, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimeNanos(dtime_ns_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIME_NS(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimeNanos(dtime_ns_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIME_NS, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimeTZ(dtime_tz_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIMETZ(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimeTZ(dtime_tz_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIME_TZ, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimestampSec(timestamp_sec_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIMESTAMPSEC(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimestampSec(timestamp_sec_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIMESTAMP_S, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimestampMs(timestamp_ms_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIMESTAMPMS(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimestampMs(timestamp_ms_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIMESTAMP_MS, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimestamp(timestamp_t val, yyjson_mut_doc *doc) {
-		auto val_str = Timestamp::ToString(val);
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimestamp(timestamp_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIMESTAMP, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimestampNanos(timestamp_ns_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIMESTAMPNS(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimestampNanos(timestamp_ns_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIMESTAMP_NS, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimestampTZ(timestamp_tz_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIMESTAMPTZ(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimestampTZ(timestamp_tz_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIMESTAMP_TZ, val, json);
 	}
 
-	static yyjson_mut_val *VisitTimestampTZNanos(timestamp_tz_ns_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::TIMESTAMPTZNS(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitTimestampTZNanos(timestamp_tz_ns_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::TIMESTAMP_TZ_NS, val, json);
 	}
 
-	static yyjson_mut_val *VisitFloat(float val, yyjson_mut_doc *doc) {
-		return yyjson_mut_real(doc, val);
+	static void VisitFloat(float val, VariantJSONWriter &json) {
+		json.Writer().Double(val);
 	}
 
-	static yyjson_mut_val *VisitDouble(double val, yyjson_mut_doc *doc) {
-		return yyjson_mut_real(doc, val);
+	static void VisitDouble(double val, VariantJSONWriter &json) {
+		json.Writer().Double(val);
 	}
 
-	static yyjson_mut_val *VisitUUID(hugeint_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::UUID(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitUUID(hugeint_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::UUID, val, json);
 	}
 
-	static yyjson_mut_val *VisitDate(date_t val, yyjson_mut_doc *doc) {
-		auto val_str = Date::ToString(val);
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitDate(date_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::DATE, val, json);
 	}
 
-	static yyjson_mut_val *VisitInterval(interval_t val, yyjson_mut_doc *doc) {
-		auto val_str = Value::INTERVAL(val).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitInterval(interval_t val, VariantJSONWriter &json) {
+		WriteScalar(LogicalType::INTERVAL, val, json);
 	}
 
-	static yyjson_mut_val *VisitString(const string_t &str, yyjson_mut_doc *doc) {
-		return yyjson_mut_strncpy(doc, str.GetData(), str.GetSize());
+	static void VisitString(const string_t &str, VariantJSONWriter &json) {
+		WriteString(std::string_view(str.GetData(), str.GetSize()), json);
 	}
 
-	static yyjson_mut_val *VisitBlob(const string_t &str, yyjson_mut_doc *doc) {
-		auto val_str = Value::BLOB(const_data_ptr_cast(str.GetData()), str.GetSize()).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitBlob(const string_t &str, VariantJSONWriter &json) {
+		const auto size = Blob::GetStringSize(str);
+		const auto buffer = json.ScalarBuffer(size);
+		Blob::ToString(str, buffer);
+		WriteString(std::string_view(buffer, size), json);
 	}
 
-	static yyjson_mut_val *VisitBignum(const string_t &str, yyjson_mut_doc *doc) {
-		auto val_str = Value::BIGNUM(const_data_ptr_cast(str.GetData()), str.GetSize()).ToString();
-		return yyjson_mut_rawncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitBignum(const string_t &str, VariantJSONWriter &json) {
+		json.Writer().Raw(Bignum::BignumToVarchar(bignum_t(str)));
 	}
 
-	static yyjson_mut_val *VisitGeometry(const string_t &str, yyjson_mut_doc *doc) {
-		auto val_str = Value::GEOMETRY(const_data_ptr_cast(str.GetData()), str.GetSize()).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitGeometry(const string_t &str, VariantJSONWriter &json) {
+		auto &writer = json.Writer();
+		char *cursor = writer.RawSpace(Geometry::TextBound(str) + 2);
+		if constexpr (!TEXT) {
+			*cursor++ = '"';
+		}
+		cursor = Geometry::WriteText(str, cursor);
+		if constexpr (!TEXT) {
+			*cursor++ = '"';
+		}
+		writer.RawEnd(cursor);
 	}
 
-	static yyjson_mut_val *VisitBitstring(const string_t &str, yyjson_mut_doc *doc) {
-		auto val_str = Value::BIT(const_data_ptr_cast(str.GetData()), str.GetSize()).ToString();
-		return yyjson_mut_strncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitBitstring(const string_t &str, VariantJSONWriter &json) {
+		const auto size = Bit::BitLength(str);
+		const auto buffer = json.ScalarBuffer(size);
+		Bit::ToString(str, buffer);
+		WriteString(std::string_view(buffer, size), json);
 	}
 
 	template <typename T>
-	static yyjson_mut_val *VisitDecimal(T val, uint32_t width, uint32_t scale, yyjson_mut_doc *doc) {
-		string val_str;
-		if constexpr (std::is_same_v<T, int16_t>) {
-			val_str = Decimal::ToString(val, static_cast<uint8_t>(width), static_cast<uint8_t>(scale));
-		} else if constexpr (std::is_same_v<T, int32_t>) {
-			val_str = Decimal::ToString(val, static_cast<uint8_t>(width), static_cast<uint8_t>(scale));
-		} else if constexpr (std::is_same_v<T, int64_t>) {
-			val_str = Decimal::ToString(val, static_cast<uint8_t>(width), static_cast<uint8_t>(scale));
-		} else if constexpr (std::is_same_v<T, hugeint_t>) {
-			val_str = Decimal::ToString(val, static_cast<uint8_t>(width), static_cast<uint8_t>(scale));
-		} else {
-			throw InternalException("Unhandled decimal type");
-		}
-		return yyjson_mut_rawncpy(doc, val_str.c_str(), val_str.size());
+	static void VisitDecimal(T val, uint32_t width, uint32_t scale, VariantJSONWriter &json) {
+		json.WriteScalar(LogicalTypeId::DECIMAL, static_cast<uint8_t>(width), static_cast<uint8_t>(scale), &val, TEXT);
 	}
 
-	static yyjson_mut_val *VisitDefault(VariantLogicalType type_id, const_data_ptr_t, yyjson_mut_doc *) {
+	static void VisitDefault(VariantLogicalType type_id, const_data_ptr_t, VariantJSONWriter &) {
 		throw InternalException("VariantLogicalType(%s) not handled", EnumUtil::ToString(type_id));
 	}
 };
 
-struct JSONConverter : JSONConverterBase {
-	static yyjson_mut_val *VisitArray(const UnifiedVariantVectorData &variant, idx_t row,
-	                                  const VariantNestedData &nested_data, idx_t depth, yyjson_mut_doc *doc) {
-		auto arr = yyjson_mut_arr(doc);
-		auto array_items = VariantVisitor<JSONConverter>::VisitArrayItems(variant, row, nested_data, depth, doc);
-		for (auto &entry : array_items) {
-			yyjson_mut_arr_add_val(arr, entry);
-		}
-		return arr;
+struct JSONConverter : JSONConverterBase<false> {
+	static void VisitArray(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested_data,
+	                       idx_t depth, VariantJSONWriter &json) {
+		json.Writer().StartArray();
+		VariantVisitor<JSONConverter>::VisitArrayItems(variant, row, nested_data, depth, json);
+		json.Writer().EndArray();
 	}
 
-	static yyjson_mut_val *VisitObject(const UnifiedVariantVectorData &variant, idx_t row,
-	                                   const VariantNestedData &nested_data, idx_t depth, yyjson_mut_doc *doc) {
-		struct Child {
-			const string_t *key;
-			uint32_t values_idx;
-
-			std::string_view Key() const {
-				return std::string_view(key->GetData(), key->GetSize());
-			}
-		};
-		vector<Child> children;
-		children.reserve(nested_data.child_count);
+	static void VisitObject(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested_data,
+	                        idx_t depth, VariantJSONWriter &json) {
+		auto &members = json.UnifiedMembers(depth);
+		members.clear();
 		for (idx_t i = 0; i < nested_data.child_count; i++) {
 			const auto child = nested_data.children_idx + i;
-			children.push_back(
-			    {&variant.GetKey(row, variant.GetKeysIndex(row, child)), variant.GetValuesIndex(row, child)});
+			const auto &key = variant.GetKey(row, variant.GetKeysIndex(row, child));
+			members.emplace_back(std::string_view(key.GetData(), key.GetSize()), variant.GetValuesIndex(row, child));
 		}
-		const auto by_key = [](const Child &lhs, const Child &rhs) {
-			return lhs.Key() < rhs.Key();
-		};
-		if (!std::is_sorted(children.begin(), children.end(), by_key)) {
-			std::stable_sort(children.begin(), children.end(), by_key);
-		}
-		auto obj = yyjson_mut_obj(doc);
-		for (idx_t i = 0; i < children.size();) {
-			auto last = i;
-			while (last + 1 < children.size() && children[last + 1].Key() == children[i].Key()) {
-				last++;
-			}
-			const auto &key = *children[i].key;
-			auto value = VariantVisitor<JSONConverter>::Visit(variant, row, children[last].values_idx, depth + 1, doc);
-			yyjson_mut_obj_add(obj, yyjson_mut_strn(doc, key.GetData(), key.GetSize()), value);
-			i = last + 1;
-		}
-		return obj;
+		json.Writer().StartObject();
+		WriteOrderedMembers(
+		    members, [](const std::pair<std::string_view, uint32_t> &member) { return member.first; },
+		    [&](const std::pair<std::string_view, uint32_t> &member) {
+			    json.Writer().Key(member.first);
+			    VariantVisitor<JSONConverter>::Visit(variant, row, member.second, depth + 1, json);
+		    });
+		json.Writer().EndObject();
 	}
 };
 
-template <VariantIterationOrder OBJECT_ORDER>
-struct NodeJSONConverter : JSONConverterBase {
-	static yyjson_mut_val *VisitArray(const VariantNode &variant, idx_t depth, yyjson_mut_doc *doc) {
-		const auto arr = yyjson_mut_arr(doc);
-		const auto array_items = VariantVisitor<NodeJSONConverter<OBJECT_ORDER>>::VisitArrayItems(variant, depth, doc);
-		for (const auto &entry : array_items) {
-			yyjson_mut_arr_add_val(arr, entry);
-		}
-		return arr;
+template <bool TEXT>
+struct NodeJSONConverter : JSONConverterBase<TEXT> {
+	static void VisitArray(const VariantNode &variant, idx_t depth, VariantJSONWriter &json) {
+		json.Writer().StartArray();
+		VariantVisitor<NodeJSONConverter<false>>::VisitArrayItems(variant, depth, json);
+		json.Writer().EndArray();
 	}
 
-	static yyjson_mut_val *VisitObject(const VariantNode &variant, idx_t depth, yyjson_mut_doc *doc) {
-		const auto obj = yyjson_mut_obj(doc);
-		for (const auto &[key, value] : variant.GetObjectChildren(OBJECT_ORDER)) {
-			const auto key_value = yyjson_mut_strncpy(doc, key.GetData(), key.GetSize());
-			const auto json_value = VariantVisitor<NodeJSONConverter<OBJECT_ORDER>>::Visit(value, depth + 1, doc);
-			if (!yyjson_mut_obj_add(obj, key_value, json_value)) {
-				throw InternalException("Failed to append VARIANT object child to yyjson value");
-			}
+	static void VisitObject(const VariantNode &variant, idx_t depth, VariantJSONWriter &json) {
+		auto &members = json.NodeMembers(depth);
+		members.clear();
+		for (const auto &entry : variant.GetObjectChildren(VariantIterationOrder::INTERNAL)) {
+			members.push_back(entry);
 		}
-		return obj;
+		json.Writer().StartObject();
+		WriteOrderedMembers(
+		    members,
+		    [](const VariantObjectEntry &member) {
+			    return std::string_view(member.key.GetData(), member.key.GetSize());
+		    },
+		    [&](const VariantObjectEntry &member) {
+			    json.Writer().Key(std::string_view(member.key.GetData(), member.key.GetSize()));
+			    VariantVisitor<NodeJSONConverter<false>>::Visit(member.value, depth + 1, json);
+		    });
+		json.Writer().EndObject();
 	}
 };
 
 } // namespace
 
-yyjson_mut_val *VariantCasts::ConvertVariantToJSON(yyjson_mut_doc *doc, const VariantNode &variant,
-                                                   bool sort_object_keys) {
-	if (sort_object_keys) {
-		return VariantVisitor<NodeJSONConverter<VariantIterationOrder::LEXICOGRAPHIC>>::Visit(variant, 0, doc);
-	}
-	return VariantVisitor<NodeJSONConverter<VariantIterationOrder::INTERNAL>>::Visit(variant, 0, doc);
+VariantJSONWriter::VariantJSONWriter(optional_ptr<ClientContext> context_p)
+    : writer(JSONWriteFlags::ALLOW_INF_AND_NAN), context(context_p) {
 }
 
-yyjson_mut_val *VariantCasts::ConvertVariantToJSON(yyjson_mut_doc *doc, const UnifiedVariantVectorData &variant,
-                                                   idx_t row, uint32_t values_idx) {
-	return VariantVisitor<JSONConverter>::Visit(variant, row, values_idx, 0, doc);
+VariantJSONWriter::~VariantJSONWriter() {
+}
+
+void VariantJSONWriter::WriteScalar(LogicalTypeId id, uint8_t width, uint8_t scale, const void *value, bool text) {
+	auto &entry = id == LogicalTypeId::DECIMAL ? decimals[(static_cast<uint32_t>(width) << 8) | scale]
+	                                           : scalars[static_cast<uint8_t>(id)];
+	if (!entry) {
+		const auto type = id == LogicalTypeId::DECIMAL ? LogicalType::DECIMAL(width, scale) : LogicalType(id);
+		entry = make_uniq<ScalarText>();
+		entry->format.sel = FlatVector::IncrementalSelectionVector();
+		entry->format.physical_type = type.InternalType();
+		entry->format.data = static_cast<const_data_ptr_t>(value);
+		const bool zoned = id == LogicalTypeId::TIMESTAMP_TZ || id == LogicalTypeId::TIMESTAMP_TZ_NS;
+		if (zoned && context && !zone) {
+			zone = TimestampTzZone::ForContext(*context);
+		}
+		ValueTextFraming framing;
+		framing.null_text = JSONStringWriter::NULL_TEXT;
+		framing.zone = zone.get();
+		entry->column = entry->value_text.Bind<TextForm::Json>(type, entry->format, framing);
+	}
+	entry->format.data = static_cast<const_data_ptr_t>(value);
+	uint32_t size;
+	entry->column.size(entry->column, 0, 1, &size);
+	char *const out = writer.RawSpace(size + STRING_COPY_SLACK);
+	char *cursor = out;
+	entry->column.write(entry->column, 0, 1, &cursor);
+	if (text && cursor - out >= 2 && *out == '"') {
+		const auto inner = NumericCast<idx_t>(cursor - out) - 2;
+		memmove(out, out + 1, inner);
+		cursor = out + inner;
+	}
+	writer.RawEnd(cursor);
+}
+
+char *VariantJSONWriter::ScalarBuffer(idx_t size) {
+	if (scalar_buffer.size() < size) {
+		scalar_buffer.resize(size);
+	}
+	return scalar_buffer.data();
+}
+
+vector<std::pair<std::string_view, uint32_t>> &VariantJSONWriter::UnifiedMembers(idx_t depth) {
+	while (unified_members.size() <= depth) {
+		unified_members.push_back(make_uniq<vector<std::pair<std::string_view, uint32_t>>>());
+	}
+	return *unified_members[depth];
+}
+
+vector<VariantObjectEntry> &VariantJSONWriter::NodeMembers(idx_t depth) {
+	while (node_members.size() <= depth) {
+		node_members.push_back(make_uniq<vector<VariantObjectEntry>>());
+	}
+	return *node_members[depth];
+}
+
+template <class VISIT>
+optional<string_t> VariantJSONWriter::Into(StringHeap &target, idx_t blob_size, string &error, VISIT &&visit) {
+	string_t result;
+	const bool written = JSONWriteToHeap(target, 2 * blob_size, writer, result, [&]() {
+		try {
+			visit();
+		} catch (SerializationException &) {
+			return false;
+		}
+		return true;
+	});
+	if (!written) {
+		error = "Failed to serialize JSON: invalid utf-8 encoding in string";
+		return {};
+	}
+	return result;
+}
+
+optional<string_t> VariantJSONWriter::Write(const UnifiedVariantVectorData &variant, idx_t row, uint32_t values_idx,
+                                            StringHeap &target, string &error) {
+	return Into(target, variant.GetData(row).GetSize(), error,
+	            [&]() { VariantVisitor<JSONConverter>::Visit(variant, row, values_idx, 0, *this); });
+}
+
+optional<string_t> VariantJSONWriter::WriteText(const VariantNode &variant, StringHeap &target, string &error) {
+	return Into(target, variant.BlobSize(), error,
+	            [&]() { VariantVisitor<NodeJSONConverter<true>>::Visit(variant, 0, *this); });
 }
 
 } // namespace duckdb

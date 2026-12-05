@@ -127,7 +127,8 @@ void ListColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterState *pa
 			}
 		} else {
 			if (!can_have_nulls) {
-				throw IOException("Parquet writer: map key column is not allowed to contain NULL values");
+				throw IOException("Parquet writer: a REQUIRED column (a map key, or a field FIELD_IDS marks as not "
+				                  "nullable) is not allowed to contain NULL values");
 			}
 			state.own_null_count++;
 			state.num_values++;
@@ -204,7 +205,7 @@ idx_t ListColumnWriter::FinalizeSchema(vector<duckdb_parquet::SchemaElement> &sc
 	optional_element.__isset.type = false;
 	optional_element.__isset.repetition_type = true;
 	optional_element.__isset.converted_type = true;
-	optional_element.name = name;
+	optional_element.name = writer.KeepString(name);
 	if (field_id.IsValid()) {
 		optional_element.__isset.field_id = true;
 		optional_element.field_id = NumericCast<int32_t>(field_id.GetIndex());

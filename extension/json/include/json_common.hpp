@@ -8,14 +8,14 @@
 
 #pragma once
 
+#include "duckdb/common/json_document.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/vector.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "yyjson.hpp"
-
-using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 
@@ -49,22 +49,6 @@ struct JSONKeyEquality {
 
 template <typename T>
 using json_key_map_t = unordered_map<JSONKey, T, JSONKeyHash, JSONKeyEquality>;
-using json_key_set_t = unordered_set<JSONKey, JSONKeyHash, JSONKeyEquality>;
-
-struct JSONKeyCIHash {
-	inline std::size_t operator()(const JSONKey &k) const {
-		return StringUtil::CIHash(k.ptr, k.len);
-	}
-};
-
-struct JSONKeyCIEquality {
-	inline bool operator()(const JSONKey &a, const JSONKey &b) const {
-		return StringUtil::CIEquals(a.ptr, a.len, b.ptr, b.len);
-	}
-};
-
-template <typename T>
-using json_key_ci_map_t = unordered_map<JSONKey, T, JSONKeyCIHash, JSONKeyCIEquality>;
 
 //! The type of a single element of a JSON path
 enum class JSONPathElementType : uint8_t {
@@ -76,10 +60,14 @@ enum class JSONPathElementType : uint8_t {
 	REVERSE_INDEX,
 	//! The position after the last array element ($[#])
 	APPEND,
-	//! Wildcard ($.* or $[*])
+	//! Array wildcard ($[*])
 	WILDCARD,
-	//! Recursive wildcard ($.**)
+	//! Object wildcard ($.*)
+	KEY_WILDCARD,
+	//! Recursive wildcard ($.**), followed by a KEY element for $..key
 	RECURSIVE_WILDCARD,
+	//! JSON Pointer reference token: a member key, or an array index when [index] is valid
+	POINTER,
 };
 
 //! A single element of a JSON path
@@ -91,6 +79,17 @@ struct JSONPathElement {
 	idx_t index = 0;
 };
 
+inline bool IsWildcardElement(const JSONPathElement &element) {
+	return element.type == JSONPathElementType::WILDCARD || element.type == JSONPathElementType::KEY_WILDCARD ||
+	       element.type == JSONPathElementType::RECURSIVE_WILDCARD;
+}
+
+struct JSONPath {
+	vector<JSONPathElement> elements;
+	idx_t count = 0;
+	vector<JSONPathStep> steps;
+};
+
 //! Iterates over the elements of a JSON path ($.field[index]... syntax)
 class JSONPathIterator {
 public:
@@ -98,12 +97,29 @@ public:
 	JSONPathIterator(const char *ptr, idx_t len, bool binder);
 	//! Get the next path element, returns false when the path is exhausted. Throws on a malformed path.
 	bool Next(JSONPathElement &element);
+	const char *Position() const {
+		return ptr;
+	}
 
 private:
 	const char *ptr;
 	const char *const end;
 	const bool binder;
+	string pending_key;
+	bool pending = false;
 };
+
+enum class JSONPathForm : uint8_t { AS_GIVEN, INDEX, POINTER_KEY, QUOTED_KEY };
+
+inline JSONPathForm GetJSONPathForm(const char *ptr, idx_t len, bool integral) {
+	if (len == 0 || *ptr == '/' || *ptr == '$') {
+		return JSONPathForm::AS_GIVEN;
+	}
+	if (integral) {
+		return JSONPathForm::INDEX;
+	}
+	return memchr(ptr, '"', len) ? JSONPathForm::POINTER_KEY : JSONPathForm::QUOTED_KEY;
+}
 
 //! Common JSON functionality for most JSON functions
 struct JSONCommon {
@@ -111,12 +127,10 @@ public:
 	//! Maximum recursion depth for recursive functions
 	static constexpr idx_t MAX_RECURSION_DEPTH = 128;
 	//! Read/Write flags
-	static constexpr auto READ_FLAG =
-	    YYJSON_READ_ALLOW_INF_AND_NAN | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_BIGNUM_AS_RAW;
-	static constexpr auto READ_STOP_FLAG = READ_FLAG | YYJSON_READ_STOP_WHEN_DONE;
-	static constexpr auto READ_INSITU_FLAG = READ_STOP_FLAG | YYJSON_READ_INSITU;
-	static constexpr auto WRITE_FLAG = YYJSON_WRITE_ALLOW_INF_AND_NAN;
-	static constexpr auto WRITE_PRETTY_FLAG = YYJSON_WRITE_ALLOW_INF_AND_NAN | YYJSON_WRITE_PRETTY;
+	static constexpr auto READ_FLAG = JSON_TYPE_READ_FLAGS;
+	static constexpr auto STRICT_READ_FLAG = JSONReadFlags::BIGNUM_AS_RAW;
+	static constexpr auto WRITE_FLAG = JSONWriteFlags::ALLOW_INF_AND_NAN;
+	static constexpr auto WRITE_PRETTY_FLAG = JSONWriteFlags::ALLOW_INF_AND_NAN | JSONWriteFlags::PRETTY;
 
 public:
 	//! Constant JSON type strings
@@ -130,130 +144,103 @@ public:
 	static constexpr char const *TYPE_STRING_ARRAY = "ARRAY";
 	static constexpr char const *TYPE_STRING_OBJECT = "OBJECT";
 
-	static inline const char *ValTypeToString(yyjson_val *val) {
-		switch (yyjson_get_tag(val)) {
-		case YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE:
-			return TYPE_STRING_NULL;
-		case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
-		case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE:
-			return TYPE_STRING_VARCHAR;
-		case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE:
-			return TYPE_STRING_ARRAY;
-		case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE:
-			return TYPE_STRING_OBJECT;
-		case YYJSON_TYPE_BOOL | YYJSON_SUBTYPE_TRUE:
-		case YYJSON_TYPE_BOOL | YYJSON_SUBTYPE_FALSE:
-			return TYPE_STRING_BOOLEAN;
-		case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_UINT:
-			return TYPE_STRING_UBIGINT;
-		case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_SINT:
-			return TYPE_STRING_BIGINT;
-		case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL:
-		case YYJSON_TYPE_RAW | YYJSON_SUBTYPE_NONE:
-			return TYPE_STRING_DOUBLE;
-		default:
-			throw InternalException("Unexpected yyjson tag in ValTypeToString");
-		}
+	static inline const char *ValTypeToString(const JSONNode &val) {
+		return JSONTypeName(val.type);
 	}
 
-	static inline string_t ValTypeToStringT(yyjson_val *val) {
+	static inline string_t ValTypeToStringT(const JSONNode &val) {
 		return string_t(ValTypeToString(val));
 	}
 
-	static inline LogicalTypeId ValTypeToLogicalTypeId(yyjson_val *val) {
-		switch (yyjson_get_tag(val)) {
-		case YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE:
+	static inline LogicalTypeId ValTypeToLogicalTypeId(const JSONNode &val) {
+		switch (val.type) {
+		case JSONValueType::JSON_NULL:
 			return LogicalTypeId::SQLNULL;
-		case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
-		case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE:
+		case JSONValueType::STRING:
 			return LogicalTypeId::VARCHAR;
-		case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE:
+		case JSONValueType::ARRAY:
 			return LogicalTypeId::LIST;
-		case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE:
+		case JSONValueType::OBJECT:
 			return LogicalTypeId::STRUCT;
-		case YYJSON_TYPE_BOOL | YYJSON_SUBTYPE_TRUE:
-		case YYJSON_TYPE_BOOL | YYJSON_SUBTYPE_FALSE:
+		case JSONValueType::BOOLEAN:
 			return LogicalTypeId::BOOLEAN;
-		case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_UINT:
+		case JSONValueType::UNSIGNED_INTEGER:
 			return LogicalTypeId::UBIGINT;
-		case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_SINT:
+		case JSONValueType::SIGNED_INTEGER:
 			return LogicalTypeId::BIGINT;
-		case YYJSON_TYPE_NUM | YYJSON_SUBTYPE_REAL:
-		case YYJSON_TYPE_RAW | YYJSON_SUBTYPE_NONE:
+		case JSONValueType::DOUBLE:
+		case JSONValueType::RAW:
 			return LogicalTypeId::DOUBLE;
 		default:
-			throw InternalException("Unexpected yyjson tag in ValTypeToLogicalTypeId");
+			throw InternalException("Unexpected JSON value type in ValTypeToLogicalTypeId");
 		}
 	}
 
 public:
-	//===--------------------------------------------------------------------===//
-	// Document creation / reading / writing
-	//===--------------------------------------------------------------------===//
-	template <class T>
-	static T *AllocateArray(yyjson_alc *alc, idx_t count) {
-		return reinterpret_cast<T *>(alc->malloc(alc->ctx, sizeof(T) * count));
+	static inline const JSONNode *ReadDocumentUnsafe(JSONTreeParser &parser, const string_t &input,
+	                                                 JSONParseError &error) {
+		return parser.ParseBorrowed(input.GetData(), input.GetSize(), error);
 	}
-
-	template <class T>
-	static T *AllocateArray(yyjson_mut_doc *doc, idx_t count) {
-		return AllocateArray<T>(&doc->alc, count);
-	}
-
-	static inline yyjson_mut_doc *CreateDocument(yyjson_alc *alc) {
-		D_ASSERT(alc);
-		return yyjson_mut_doc_new(alc);
-	}
-	static inline yyjson_doc *ReadDocumentUnsafe(char *data, idx_t size, const yyjson_read_flag flg, yyjson_alc *alc,
-	                                             yyjson_read_err *err = nullptr) {
-		D_ASSERT(alc);
-		return yyjson_read_opts(data, size, flg, alc, err);
-	}
-	static inline yyjson_doc *ReadDocumentUnsafe(const string_t &input, const yyjson_read_flag flg, yyjson_alc *alc,
-	                                             yyjson_read_err *err = nullptr) {
-		return ReadDocumentUnsafe(input.GetDataWriteable(), input.GetSize(), flg, alc, err);
-	}
-	static inline yyjson_doc *ReadDocument(char *data, idx_t size, const yyjson_read_flag flg, yyjson_alc *alc) {
-		yyjson_read_err error;
-		auto result = ReadDocumentUnsafe(data, size, flg, alc, &error);
-		if (error.code != YYJSON_READ_SUCCESS) {
+	static inline const JSONNode &ReadDocument(JSONTreeParser &parser, const char *data, idx_t size) {
+		JSONParseError error;
+		auto root = parser.Parse(data, size, error);
+		if (!root) {
 			ThrowParseError(data, size, error);
 		}
-		return result;
+		return *root;
 	}
-	static inline yyjson_doc *ReadDocument(const string_t &input, const yyjson_read_flag flg, yyjson_alc *alc) {
-		return ReadDocument(input.GetDataWriteable(), input.GetSize(), flg, alc);
+	static inline const JSONNode &ReadDocument(JSONTreeParser &parser, const string_t &input) {
+		return ReadDocument(parser, input.GetData(), input.GetSize());
 	}
-
-	static string FormatParseError(const char *data, idx_t length, yyjson_read_err &error, const string &extra = "") {
-		D_ASSERT(error.code != YYJSON_READ_SUCCESS);
+	static inline const JSONNode &ReadBorrowedDocument(JSONTreeParser &parser, const string_t &input) {
+		JSONParseError error;
+		auto root = parser.ParseBorrowed(input.GetData(), input.GetSize(), error);
+		if (!root) {
+			ThrowParseError(input.GetData(), input.GetSize(), error);
+		}
+		return *root;
+	}
+	static string FormatParseError(const char *data, idx_t length, const JSONParseError &error,
+	                               const string &extra = "") {
+		D_ASSERT(error.HasError());
 		// Truncate, so we don't print megabytes worth of JSON
 		auto input = length > 50 ? string(data, 47) + "..." : string(data, length);
 		// Have to replace \r, otherwise output is unreadable
 		input = StringUtil::Replace(input, "\r", "\\r");
-		return StringUtil::Format("Malformed JSON at byte %lld of input: %s. %s Input: \"%s\"", error.pos, error.msg,
-		                          extra, input);
+		return StringUtil::Format("Malformed JSON at byte %lld of input: %s. %s Input: \"%s\"", error.position,
+		                          error.message, extra, input);
 	}
-	static void ThrowParseError(const char *data, idx_t length, yyjson_read_err &error, const string &extra = "") {
+	static void ThrowParseError(const char *data, idx_t length, const JSONParseError &error, const string &extra = "") {
 		throw InvalidInputException(FormatParseError(data, length, error, extra));
 	}
-
-	template <class YYJSON_VAL_T>
-	static inline char *WriteVal(YYJSON_VAL_T *val, yyjson_alc *alc, idx_t &len) {
-		throw InternalException("Unknown yyjson val type");
+	static inline string_t WriteDocument(JSONTreeParser &parser, const string_t &input, JSONStringWriter &writer,
+	                                     Vector &vector) {
+		JSONParseError error;
+		string_t result;
+		if (!JSONWriteToVector(vector, input.GetSize(), writer, result,
+		                       [&]() { return parser.Write(input.GetData(), input.GetSize(), writer, error); })) {
+			ThrowParseError(input.GetData(), input.GetSize(), error);
+		}
+		return result;
 	}
-	template <class YYJSON_VAL_T>
-	static inline string_t WriteVal(YYJSON_VAL_T *val, yyjson_alc *alc) {
-		D_ASSERT(alc);
-		idx_t len;
-		auto data = WriteVal<YYJSON_VAL_T>(val, alc, len);
-		return string_t::Safe({data, len});
+	template <class WRITE>
+	static string_t WriteTo(Vector &vector, idx_t size_hint, JSONStringWriter &writer, WRITE &&write) {
+		string_t result;
+		JSONWriteToVector(vector, size_hint, writer, result, [&]() {
+			write();
+			return true;
+		});
+		return result;
 	}
-
+	static inline string_t WriteVal(const JSONNode &val, JSONStringWriter &writer, Vector &vector) {
+		return WriteTo(vector, 0, writer, [&]() { writer.Value(val); });
+	}
+	static string Truncate(std::string_view text, idx_t max_len) {
+		return max_len < text.size() ? string(text.substr(0, max_len)) + "..." : string(text);
+	}
 	//! Slow and easy ToString for errors
-	static string ValToString(yyjson_val *val, idx_t max_len = DConstants::INVALID_INDEX);
-	//! Throw an error with the printed yyjson_val
-	static void ThrowValFormatError(string error_string, yyjson_val *val);
+	static string ValToString(const JSONNode &val, idx_t max_len = DConstants::INVALID_INDEX);
+	static void ThrowValFormatError(string error_string, const JSONNode &val);
 
 public:
 	//===--------------------------------------------------------------------===//
@@ -266,125 +253,19 @@ public:
 		WILDCARD = 1,
 	};
 
-	//! Get JSON value using JSON path query (safe, checks the path query)
-	static inline yyjson_val *Get(yyjson_val *val, const string_t &path_str, bool integral_argument) {
-		auto ptr = path_str.GetData();
-		auto len = path_str.GetSize();
-		if (len == 0) {
-			return GetUnsafe(val, ptr, len);
-		}
-		if (integral_argument) {
-			auto str = "$[" + path_str.GetString() + "]";
-			return GetUnsafe(val, str.c_str(), str.length());
-		}
-		switch (*ptr) {
-		case '/': {
-			// '/' notation must be '\0'-terminated
-			auto str = string(ptr, len);
-			return GetUnsafe(val, str.c_str(), len);
-		}
-		case '$': {
-			if (ValidatePath(ptr, len, false) == JSONPathType::WILDCARD) {
-				throw InvalidInputException(
-				    "JSON path cannot contain wildcards if the path is not a constant parameter");
-			}
-			return GetUnsafe(val, ptr, len);
-		}
-		default: {
-			string path;
-			if (memchr(ptr, '"', len)) {
-				path = "/" + string(ptr, len);
-			} else {
-				path = "$.\"" + path_str.GetString() + "\"";
-			}
-			return GetUnsafe(val, path.c_str(), path.length());
-		}
-		}
-	}
-
-	//! Get JSON value using JSON path query (unsafe)
-	static inline yyjson_val *GetUnsafe(yyjson_val *val, const char *ptr, const idx_t &len) {
-		if (len == 0) {
-			return val;
-		}
-		switch (*ptr) {
-		case '/':
-			return GetPointer(val, ptr, len);
-		case '$':
-			return GetPath(val, ptr, len);
-		default:
-			throw InternalException("JSON pointer/path does not start with '/' or '$'");
-		}
-	}
-
-	//! Get JSON value using JSON path query (unsafe)
-	static void GetWildcardPath(yyjson_val *val, const char *ptr, const idx_t &len, vector<yyjson_val *> &vals);
-
 	//! Validate JSON Path ($.field[index]... syntax), returns true if there are wildcards in the path
 	static JSONPathType ValidatePath(const char *ptr, const idx_t &len, const bool binder);
 
+	static JSONPathType ParsePath(const char *ptr, idx_t len, bool integral, bool binder, JSONPath &path);
+	//! Get JSON path ($.field[index]... syntax)
+	static const JSONNode *GetPath(const JSONNode *val, const char *ptr, const idx_t &len);
 	//! Parse a JSON path ($.field[index]... syntax, no wildcards) into path elements
 	static vector<JSONPathElement> ParsePathElements(const char *ptr, idx_t len, bool binder);
-	//! Get JSON value by walking pre-parsed path elements
-	static yyjson_val *GetPathElements(yyjson_val *val, const vector<JSONPathElement> &elements);
 
-public:
-	//! Same as BigQuery json_value
-	static inline optional<string_t> JSONValue(yyjson_val *val, yyjson_alc *alc, Vector &) {
-		switch (yyjson_get_tag(val)) {
-		case YYJSON_TYPE_NULL | YYJSON_SUBTYPE_NONE:
-		case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE:
-		case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE:
-			return nullopt;
-		default:
-			return JSONCommon::WriteVal<yyjson_val>(val, alc);
-		}
-	}
-
-private:
-	//! Get JSON pointer (/field/index/... syntax)
-	static inline yyjson_val *GetPointer(yyjson_val *val, const char *ptr, const idx_t &len) {
-		yyjson_ptr_err err;
-		return unsafe_yyjson_ptr_getx(val, ptr, len, &err);
-	}
-	//! Get JSON path ($.field[index]... syntax)
-	static yyjson_val *GetPath(yyjson_val *val, const char *ptr, const idx_t &len);
+	//! Decodes the JSON Pointer reference token at [ptr] up to the next '/', false on an invalid '~' escape
+	static bool ReadPointerToken(const char *&ptr, const char *end, string &token);
+	//! The array index a JSON Pointer reference token spells, false when it is not one
+	static bool PointerIndex(std::string_view token, idx_t &index);
 };
-
-template <>
-inline char *JSONCommon::WriteVal(yyjson_val *val, yyjson_alc *alc, idx_t &len) {
-	size_t len_size_t;
-	// yyjson_val_write_opts must not throw
-	auto ret = yyjson_val_write_opts(val, JSONCommon::WRITE_FLAG, alc, &len_size_t, nullptr);
-	len = len_size_t;
-	return ret;
-}
-template <>
-inline char *JSONCommon::WriteVal(yyjson_mut_val *val, yyjson_alc *alc, idx_t &len) {
-	size_t len_size_t;
-	// yyjson_mut_val_write_opts must not throw
-	auto ret = yyjson_mut_val_write_opts(val, JSONCommon::WRITE_FLAG, alc, &len_size_t, nullptr);
-	len = len_size_t;
-	return ret;
-}
-
-struct yyjson_doc_deleter {
-	void operator()(yyjson_doc *doc) {
-		if (doc) {
-			yyjson_doc_free(doc);
-		}
-	}
-};
-
-struct yyjson_mut_doc_deleter {
-	void operator()(yyjson_mut_doc *doc) {
-		if (doc) {
-			yyjson_mut_doc_free(doc);
-		}
-	}
-};
-
-using yyjson_doc_ptr = unique_ptr<yyjson_doc, yyjson_doc_deleter>;
-using yyjson_mut_doc_ptr = unique_ptr<yyjson_mut_doc, yyjson_mut_doc_deleter>;
 
 } // namespace duckdb

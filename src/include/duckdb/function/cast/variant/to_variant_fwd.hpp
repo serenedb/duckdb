@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/json_document.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -44,12 +45,51 @@ public:
 	}
 };
 
+class JSONVariantInputs {
+public:
+	JSONVariantInputs(JSONReadFlags flags, Allocator &allocator) : parser(flags, allocator) {
+	}
+
+	void Start() {
+		parser.Clear();
+		parsed.clear();
+		next = 0;
+	}
+	void Rewind() {
+		next = 0;
+	}
+	const JSONNode *Parse(const string_t &input, JSONParseError &error) {
+		const auto root = parser.ParseAppendBorrowed(input.GetData(), input.GetSize(), error);
+		parsed.push_back({input.GetData(), root});
+		return root.IsValid() ? parser.Node(root.GetIndex()) : nullptr;
+	}
+	const JSONNode *Parsed(const string_t &input, JSONParseError &error) {
+		if (next < parsed.size() && parsed[next].data == input.GetData()) {
+			const auto root = parsed[next++].root;
+			return root.IsValid() ? parser.Node(root.GetIndex()) : nullptr;
+		}
+		const auto root = parser.ParseAppendBorrowed(input.GetData(), input.GetSize(), error);
+		return root.IsValid() ? parser.Node(root.GetIndex()) : nullptr;
+	}
+
+private:
+	struct Input {
+		const char *data;
+		optional_idx root;
+	};
+
+	JSONTreeParser parser;
+	vector<Input> parsed;
+	idx_t next = 0;
+};
+
 struct ToVariantGlobalResultData {
 public:
 	ToVariantGlobalResultData(VariantVectorData &variant, DataChunk &offsets,
 	                          OrderedOwningStringMap<uint32_t> &dictionary, SelectionVector &keys_selvec,
-	                          Allocator &allocator)
-	    : variant(variant), offsets(offsets), dictionary(dictionary), keys_selvec(keys_selvec), allocator(allocator) {
+	                          JSONVariantInputs &json_inputs)
+	    : variant(variant), offsets(offsets), dictionary(dictionary), keys_selvec(keys_selvec),
+	      json_inputs(json_inputs) {
 	}
 
 public:
@@ -66,8 +106,7 @@ public:
 	OrderedOwningStringMap<uint32_t> &dictionary;
 	//! The selection vector to populate with mapping from keys index -> dictionary index
 	SelectionVector &keys_selvec;
-	//! Allocator for temporary conversion memory (e.g. JSON parsing), tracked by DuckDB's memory accounting
-	Allocator &allocator;
+	JSONVariantInputs &json_inputs;
 };
 
 template <bool WRITE_DATA>

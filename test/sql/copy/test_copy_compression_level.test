@@ -1,0 +1,107 @@
+# name: test/sql/copy/test_copy_compression_level.test
+# description: COMPRESSION_LEVEL sets the level of a gzip or zstd COPY TO file
+# group: [copy]
+
+require parquet
+
+require json
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE texts AS SELECT i, 'row ' || (i % 977) || ' of a compressible column ' || (i % 13) AS s FROM range(50000) t(i)
+
+foreach format csv json
+
+statement ok
+COPY texts TO '{TEMP_DIR}/gzip_1.{format}.gz' (FORMAT {format}, COMPRESSION_LEVEL 1);
+
+statement ok
+COPY texts TO '{TEMP_DIR}/gzip_9.{format}.gz' (FORMAT {format}, COMPRESSION gzip, COMPRESSION_LEVEL 9);
+
+statement ok
+COPY texts TO '{TEMP_DIR}/gzip_6.{format}.gz' (FORMAT {format}, COMPRESSION_LEVEL 6);
+
+statement ok
+COPY texts TO '{TEMP_DIR}/gzip_default.{format}.gz' (FORMAT {format});
+
+statement ok
+COPY texts TO '{TEMP_DIR}/zstd_1.{format}.zst' (FORMAT {format}, COMPRESSION_LEVEL 1);
+
+statement ok
+COPY texts TO '{TEMP_DIR}/zstd_19.{format}.zst' (FORMAT {format}, COMPRESSION zstd, COMPRESSION_LEVEL 19);
+
+statement ok
+COPY texts TO '{TEMP_DIR}/zstd_3.{format}.zst' (FORMAT {format}, COMPRESSION_LEVEL 3);
+
+statement ok
+COPY texts TO '{TEMP_DIR}/zstd_default.{format}.zst' (FORMAT {format});
+
+statement ok
+COPY texts TO '{TEMP_DIR}/zstd_fast.{format}.zst' (FORMAT {format}, COMPRESSION_LEVEL -100);
+
+query IIIII
+SELECT (SELECT size FROM read_blob('{TEMP_DIR}/gzip_1.{format}.gz')) > (SELECT size FROM read_blob('{TEMP_DIR}/gzip_9.{format}.gz')),
+       (SELECT size FROM read_blob('{TEMP_DIR}/gzip_6.{format}.gz')) = (SELECT size FROM read_blob('{TEMP_DIR}/gzip_default.{format}.gz')),
+       (SELECT size FROM read_blob('{TEMP_DIR}/zstd_1.{format}.zst')) > (SELECT size FROM read_blob('{TEMP_DIR}/zstd_19.{format}.zst')),
+       (SELECT size FROM read_blob('{TEMP_DIR}/zstd_3.{format}.zst')) = (SELECT size FROM read_blob('{TEMP_DIR}/zstd_default.{format}.zst')),
+       (SELECT size FROM read_blob('{TEMP_DIR}/zstd_fast.{format}.zst')) > (SELECT size FROM read_blob('{TEMP_DIR}/zstd_1.{format}.zst'))
+----
+true	true	true	true	true
+
+query I
+SELECT count(*) FROM (FROM '{TEMP_DIR}/gzip_1.{format}.gz' EXCEPT ALL FROM texts)
+UNION ALL SELECT count(*) FROM (FROM '{TEMP_DIR}/gzip_9.{format}.gz' EXCEPT ALL FROM texts)
+UNION ALL SELECT count(*) FROM (FROM '{TEMP_DIR}/zstd_19.{format}.zst' EXCEPT ALL FROM texts)
+UNION ALL SELECT count(*) FROM (FROM '{TEMP_DIR}/zstd_fast.{format}.zst' EXCEPT ALL FROM texts)
+UNION ALL SELECT count(*) FROM '{TEMP_DIR}/zstd_fast.{format}.zst'
+----
+0
+0
+0
+0
+50000
+
+statement error
+COPY texts TO '{TEMP_DIR}/bad.{format}.gz' (FORMAT {format}, COMPRESSION_LEVEL 10);
+----
+Compression level for gzip must be between 0 and 9
+
+statement error
+COPY texts TO '{TEMP_DIR}/bad.{format}.zst' (FORMAT {format}, COMPRESSION_LEVEL 23);
+----
+Compression level for zstd must be between -131072 and 22
+
+statement error
+COPY texts TO '{TEMP_DIR}/bad.{format}' (FORMAT {format}, COMPRESSION_LEVEL 3);
+----
+COMPRESSION_LEVEL needs a gzip or zstd compressed file
+
+# a named compression has its level checked when the COPY is bound, and 'null' names no compression as for every format
+statement error
+COPY texts TO '{TEMP_DIR}/bad_named.{format}' (FORMAT {format}, COMPRESSION 'gzip', COMPRESSION_LEVEL 10);
+----
+Compression level for gzip must be between 0 and 9
+
+statement error
+COPY texts TO '{TEMP_DIR}/bad_null.{format}' (FORMAT {format}, COMPRESSION 'null', COMPRESSION_LEVEL 3);
+----
+COMPRESSION_LEVEL needs a gzip or zstd compressed file
+
+statement ok
+COPY texts TO '{TEMP_DIR}/null_named.{format}' (FORMAT {format}, COMPRESSION 'null');
+
+endloop
+
+statement ok
+RESET threads
+
+statement ok
+COPY texts TO '{TEMP_DIR}/parallel' (FORMAT csv, COMPRESSION gzip, COMPRESSION_LEVEL 1, PER_THREAD_OUTPUT);
+
+query II
+SELECT (SELECT count(*) FROM (FROM '{TEMP_DIR}/parallel/*.csv.gz' EXCEPT ALL FROM texts)),
+       (SELECT count(*) FROM '{TEMP_DIR}/parallel/*.csv.gz')
+----
+0	50000

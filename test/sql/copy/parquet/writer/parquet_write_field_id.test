@@ -393,3 +393,31 @@ element2	2
 
 statement ok
 SET debug_verify_serializer=false
+
+# __duckdb_nullable: false writes the field as REQUIRED, with or without an id, and a NULL in it fails the COPY
+statement ok
+copy (select 1 as i, {'a': 2, 'b': 3} as s) to '{TEST_DIR}/required.parquet'
+    (FORMAT parquet, FIELD_IDS {i: {__duckdb_field_id: 1, __duckdb_nullable: false}, s: {a: {__duckdb_nullable: false}, b: 4}})
+
+query III
+select name, field_id, repetition_type from parquet_schema('{TEST_DIR}/required.parquet') where name in ('i', 'a', 'b') order by name
+----
+a	NULL	REQUIRED
+b	4	OPTIONAL
+i	1	REQUIRED
+
+query II
+select i, s from '{TEST_DIR}/required.parquet'
+----
+1	{'a': 2, 'b': 3}
+
+statement error
+copy (select NULL::INTEGER as i) to '{TEST_DIR}/required_null.parquet'
+    (FORMAT parquet, FIELD_IDS {i: {__duckdb_field_id: 1, __duckdb_nullable: false}})
+----
+is not allowed to contain NULL values
+
+statement error
+copy (select 1 as __duckdb_nullable) to '{TEST_DIR}/reserved.parquet' (FORMAT parquet, FIELD_IDS {__duckdb_nullable: 1})
+----
+Cannot have a column named "__duckdb_nullable" when writing FIELD_IDS

@@ -455,7 +455,7 @@ posix_interval:
 }
 
 string Interval::ToString(const interval_t &interval) {
-	char buffer[70];
+	char buffer[IntervalToStringCast::MAX_LENGTH];
 	idx_t length = IntervalToStringCast::Format(interval, buffer);
 	return string(buffer, length);
 }
@@ -618,6 +618,10 @@ interval_t Interval::GetDifference(timestamp_t timestamp_1, timestamp_t timestam
 		throw ConversionException("Timestamp difference is out of bounds");
 	}
 	return FromMicro(delta_us);
+}
+
+void Interval::ThrowMonthDayMillisRange() {
+	throw InvalidInputException("a duration is out of range");
 }
 
 interval_t Interval::FromMicro(int64_t delta_us) {

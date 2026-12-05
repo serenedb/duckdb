@@ -20,6 +20,38 @@ public:
 	ArrowSchemaWrapper() {
 		arrow_schema.release = nullptr;
 	}
+	ArrowSchemaWrapper(ArrowSchemaWrapper &&other) noexcept : arrow_schema(other.arrow_schema) {
+		other.arrow_schema.release = nullptr;
+	}
+	ArrowSchemaWrapper &operator=(ArrowSchemaWrapper &&other) noexcept {
+		if (this != &other) {
+			if (arrow_schema.release) {
+				arrow_schema.release(&arrow_schema);
+			}
+			arrow_schema = other.arrow_schema;
+			other.arrow_schema.release = nullptr;
+		}
+		return *this;
+	}
+	ArrowSchema *get() {
+		return &arrow_schema;
+	}
+	const ArrowSchema *get() const {
+		return &arrow_schema;
+	}
+	ArrowSchema *operator->() {
+		return &arrow_schema;
+	}
+	const ArrowSchema *operator->() const {
+		return &arrow_schema;
+	}
+	//! Releases the schema, leaving the wrapper empty
+	void reset() {
+		if (arrow_schema.release) {
+			arrow_schema.release(&arrow_schema);
+		}
+		arrow_schema.release = nullptr;
+	}
 
 	~ArrowSchemaWrapper();
 };
@@ -36,6 +68,25 @@ public:
 	//! Hands the array to the caller, who releases it from then on
 	void MoveTo(ArrowArray &out) {
 		out = arrow_array;
+		arrow_array.release = nullptr;
+	}
+	ArrowArray *get() {
+		return &arrow_array;
+	}
+	const ArrowArray *get() const {
+		return &arrow_array;
+	}
+	ArrowArray *operator->() {
+		return &arrow_array;
+	}
+	const ArrowArray *operator->() const {
+		return &arrow_array;
+	}
+	//! Releases the array, leaving the wrapper empty
+	void reset() {
+		if (arrow_array.release) {
+			arrow_array.release(&arrow_array);
+		}
 		arrow_array.release = nullptr;
 	}
 	ArrowArrayWrapper &operator=(ArrowArrayWrapper &&other) noexcept {

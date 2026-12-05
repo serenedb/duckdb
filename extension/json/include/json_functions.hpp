@@ -8,10 +8,13 @@
 
 #pragma once
 
+#include "duckdb/common/message_buffer.hpp"
+#include "duckdb/formats/value_text.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
+#include "duckdb/common/json_raw_reader.hpp"
 #include "json_common.hpp"
-#include "yyjson_memory.hpp"
 
 namespace duckdb {
 
@@ -38,11 +41,9 @@ public:
 	const bool constant;
 	const string path;
 	const JSONCommon::JSONPathType path_type;
-	const char *ptr;
 	const idx_t len;
-	//! Path elements parsed once at bind time (constant regular '$' paths only)
-	vector<JSONPathElement> elements;
-	bool use_elements = false;
+	JSONPath parsed;
+	JSONPathTree tree;
 };
 
 struct JSONReadManyFunctionData : public FunctionData {
@@ -54,16 +55,14 @@ public:
 
 public:
 	const vector<string> paths;
-	vector<const char *> ptrs;
 	const vector<idx_t> lens;
-	//! Per-path elements parsed once at bind time (regular '$' paths only)
-	vector<vector<JSONPathElement>> elements;
-	vector<bool> use_elements;
+	vector<JSONPath> parsed;
+	JSONPathTree tree;
 };
 
 struct JSONFunctionLocalState : public FunctionLocalState {
 public:
-	explicit JSONFunctionLocalState(Allocator &allocator);
+	explicit JSONFunctionLocalState(Allocator &allocator, JSONReadFlags read_flags = JSONCommon::READ_FLAG);
 	explicit JSONFunctionLocalState(ClientContext &context);
 	static unique_ptr<FunctionLocalState> Init(ExpressionState &state, const BoundFunctionExpression &expr,
 	                                           FunctionData *bind_data);
@@ -71,7 +70,29 @@ public:
 	static JSONFunctionLocalState &ResetAndGet(ExpressionState &state);
 
 public:
-	shared_ptr<JSONAllocator> json_allocator;
+	const TimestampTzZone *Zone(ClientContext &context);
+	ArenaAllocator &Results(Vector &strings);
+	const JSONPathTree &RowTree(const string_t &path, bool integral);
+	const JSONPathTree &RootTree();
+	template <JSONPathOutput OUTPUT>
+	JSONPathMatches<typename JSONPathValue<OUTPUT>::T> &Matches() {
+		return std::get<JSONPathMatches<typename JSONPathValue<OUTPUT>::T>>(matches);
+	}
+
+	shared_ptr<ArenaAllocator> results;
+	ArenaAllocator arena;
+	JSONTreeParser parser;
+	JSONTreeParser second_parser;
+	JSONStringWriter writer;
+	std::tuple<JSONPathMatches<string_t>, JSONPathMatches<bool>, JSONPathMatches<uint64_t>,
+	           JSONPathMatches<JSONValueType>, JSONPathMatches<list_entry_t>>
+	    matches;
+	JSONPath row_path;
+	JSONPathTree row_tree;
+
+private:
+	shared_ptr<const TimestampTzZone> zone;
+	bool zone_ready = false;
 };
 
 class JSONFunctions {
@@ -84,11 +105,19 @@ public:
 	static TableFunction GetJSONTableFunction(Identifier name, shared_ptr<JSONScanInfo> function_info);
 	static CopyFunction GetJSONCopyFunction();
 	static ScalarFunction GetJSONCopyToJSONFunction();
-	static ScalarFunction GetJSONCopyToGeoJSONFunction();
 	static CopyFunction GetGeoJSONCopyFunction();
-	static unique_ptr<Expression> CreateJSONCopyToJSONExpression(ClientContext &context, unique_ptr<Expression> payload,
-	                                                             unique_ptr<Expression> date_format,
-	                                                             unique_ptr<Expression> timestamp_format);
+	static LogicalType GetJSONCopyPayloadType(ClientContext &context, const LogicalType &type);
+	static unique_ptr<FunctionData> BindJSONCopyFormats(ClientContext &context, const string &date_format,
+	                                                    const string &timestamp_format);
+	static unique_ptr<FunctionData> BindGeoJSONCopy(ClientContext &context, const LogicalType &payload_type,
+	                                                optional_ptr<const string> geometry_column,
+	                                                optional_ptr<const string> id_column, bool write_bbox,
+	                                                const string &date_format, const string &timestamp_format);
+	static void WriteJSONCopyRows(ClientContext &context, const FunctionData &formats, JSONFunctionLocalState &lstate,
+	                              Vector &payload, idx_t count, std::string_view separator, message::Buffer &out);
+	static void WriteGeoJSONCopyRows(ClientContext &context, const FunctionData &geojson,
+	                                 JSONFunctionLocalState &lstate, Vector &payload, idx_t count,
+	                                 std::string_view separator, message::Buffer &out);
 	//! Validation callback for the json_geometry_format setting, so an invalid value is rejected by SET rather
 	//! than by every subsequent conversion
 	static void ValidateGeometryFormat(ClientContext &context, SetScope scope, Value &parameter);

@@ -23,57 +23,26 @@ Value ConvertVectorToValue(vector<Value> set) {
 	return Value::LIST(std::move(set));
 }
 
-vector<bool> ParseColumnList(const vector<Value> &set, const vector<Identifier> &names, const Identifier &option_name) {
-	vector<bool> result;
-
-	if (set.empty()) {
-		throw BinderException("%s expects a column list or * as parameter", option_name);
+void ParseColumnsParameter(ClientContext &context, const Value &value, const string &function,
+                           vector<Identifier> &names, vector<LogicalType> &types) {
+	auto &type = value.type();
+	if (type.id() != LogicalTypeId::STRUCT) {
+		throw BinderException("%s \"columns\" requires a struct of column names and type names", function);
 	}
-	// list of options: parse the list
-	identifier_map_t<bool> option_map;
-	for (idx_t i = 0; i < set.size(); i++) {
-		option_map[Identifier(set[i].ToString())] = false;
-	}
-	result.resize(names.size(), false);
-	for (idx_t i = 0; i < names.size(); i++) {
-		auto entry = option_map.find(names[i]);
-		if (entry != option_map.end()) {
-			result[i] = true;
-			entry->second = true;
+	auto &children = StructValue::GetChildren(value);
+	for (idx_t i = 0; i < children.size(); i++) {
+		auto &name = StructType::GetChildName(type, i);
+		auto &child = children[i];
+		if (child.IsNull() || child.type().id() != LogicalTypeId::VARCHAR) {
+			throw BinderException("%s requires a type specification as string for column \"%s\"", function,
+			                      name.GetIdentifierName());
 		}
+		names.emplace_back(name);
+		types.push_back(TransformStringToLogicalType(StringValue::Get(child), context));
 	}
-	for (auto &entry : option_map) {
-		if (!entry.second) {
-			throw BinderException("%s expected to find %s, but it was not found in the table", option_name,
-			                      entry.first.c_str());
-		}
+	if (names.empty()) {
+		throw BinderException("%s \"columns\" needs at least one column", function);
 	}
-	return result;
-}
-
-vector<bool> ParseColumnList(const Value &value, const vector<Identifier> &names, const Identifier &option_name) {
-	vector<bool> result;
-
-	// Only accept a list of arguments
-	if (value.type().id() != LogicalTypeId::LIST) {
-		// Support a single argument if it's '*'
-		if (value.type().id() == LogicalTypeId::VARCHAR && value.GetValue<string>() == "*") {
-			result.resize(names.size(), true);
-			return result;
-		}
-		throw BinderException("%s expects a column list or * as parameter", option_name);
-	}
-	if (value.IsNull()) {
-		throw BinderException("%s expects a column list or * as parameter, it can't be a NULL value", option_name);
-	}
-	auto &children = ListValue::GetChildren(value);
-	// accept '*' as single argument
-	if (children.size() == 1 && children[0].type().id() == LogicalTypeId::VARCHAR &&
-	    children[0].GetValue<string>() == "*") {
-		result.resize(names.size(), true);
-		return result;
-	}
-	return ParseColumnList(children, names, option_name);
 }
 
 vector<idx_t> ParseColumnsOrdered(const vector<Value> &set, const vector<Identifier> &names,

@@ -248,7 +248,16 @@ bool MultiFileList::FileIsAvailable(idx_t i) const {
 //===--------------------------------------------------------------------===//
 // SimpleMultiFileList
 //===--------------------------------------------------------------------===//
-SimpleMultiFileList::SimpleMultiFileList(vector<OpenFileInfo> paths_p) : paths(std::move(paths_p)) {
+static vector<OpenFileInfo> NumberedFiles(vector<OpenFileInfo> files) {
+	for (idx_t i = 0; i < files.size(); i++) {
+		if (!files[i].file_index.IsValid()) {
+			files[i].file_index = i;
+		}
+	}
+	return files;
+}
+
+SimpleMultiFileList::SimpleMultiFileList(vector<OpenFileInfo> paths_p) : paths(NumberedFiles(std::move(paths_p))) {
 }
 
 vector<OpenFileInfo> SimpleMultiFileList::GetAllFiles() const {

@@ -108,37 +108,38 @@ static string PrettifyKey(const string &key) {
 	return StringUtil::Title(result);
 }
 
-static JSONMutableValue BuildNodeJSON(JSONWriter &writer, RenderTree &tree, idx_t x, idx_t y, double &total_time,
-                                      bool &has_timing) {
+static JSONBuildValue *BuildNodeJSON(JSONBuilder &builder, RenderTree &tree, idx_t x, idx_t y, double &total_time,
+                                     bool &has_timing) {
 	auto node_p = tree.GetNode(x, y);
 	D_ASSERT(node_p);
 	auto &node = *node_p;
 
-	auto obj = writer.CreateObject();
-	obj.AddString("name", node.name);
+	auto obj = builder.Object();
+	JSONBuilder::Add(*obj, "name", builder.String(node.name));
 
 	bool is_leaf = node.child_positions.empty();
-	obj.AddString("kind", ClassifyKind(node.name, is_leaf, node.extra_text));
+	JSONBuilder::Add(*obj, "kind", builder.String(ClassifyKind(node.name, is_leaf, node.extra_text)));
 
-	auto details = writer.CreateArray();
+	auto details = builder.Array();
 	for (auto &entry : node.extra_text) {
 		auto &key = entry.first;
 		auto value = entry.second.ToString();
 		if (key == RenderTreeNode::CARDINALITY) {
 			if (!value.empty()) {
-				obj.Add("cardinality", writer.CreateSignedInteger(std::strtoll(value.c_str(), nullptr, 10)));
+				JSONBuilder::Add(*obj, "cardinality", builder.SignedInteger(std::strtoll(value.c_str(), nullptr, 10)));
 			}
 			continue;
 		}
 		if (key == RenderTreeNode::ESTIMATED_CARDINALITY) {
 			if (!value.empty()) {
-				obj.Add("estimated_cardinality", writer.CreateSignedInteger(std::strtoll(value.c_str(), nullptr, 10)));
+				JSONBuilder::Add(*obj, "estimated_cardinality",
+				                 builder.SignedInteger(std::strtoll(value.c_str(), nullptr, 10)));
 			}
 			continue;
 		}
 		if (key == RenderTreeNode::TIMING) {
 			double seconds = std::strtod(value.c_str(), nullptr);
-			obj.Add("timing", writer.CreateDouble(seconds));
+			JSONBuilder::Add(*obj, "timing", builder.Double(seconds));
 			total_time += seconds;
 			has_timing = true;
 			continue;
@@ -146,55 +147,57 @@ static JSONMutableValue BuildNodeJSON(JSONWriter &writer, RenderTree &tree, idx_
 		if (value.empty()) {
 			continue;
 		}
-		auto detail = writer.CreateObject();
-		detail.AddString("key", PrettifyKey(key));
-		auto values = writer.CreateArray();
+		auto detail = builder.Object();
+		JSONBuilder::Add(*detail, "key", builder.String(PrettifyKey(key)));
+		auto values = builder.Array();
 		for (auto &split : StringUtil::Split(value, "\n")) {
-			values.AppendString(split);
+			JSONBuilder::Append(*values, builder.String(split));
 		}
-		detail.Add("values", values);
-		details.Append(detail);
+		JSONBuilder::Add(*detail, "values", values);
+		JSONBuilder::Append(*details, detail);
 	}
-	obj.Add("details", details);
+	JSONBuilder::Add(*obj, "details", details);
 
-	auto children = writer.CreateArray();
+	auto children = builder.Array();
 	for (auto &child_pos : node.child_positions) {
-		children.Append(BuildNodeJSON(writer, tree, child_pos.x, child_pos.y, total_time, has_timing));
+		JSONBuilder::Append(*children, BuildNodeJSON(builder, tree, child_pos.x, child_pos.y, total_time, has_timing));
 	}
-	obj.Add("children", children);
+	JSONBuilder::Add(*obj, "children", children);
 	return obj;
 }
 
 void HTMLTreeRenderer::ToStreamInternal(RenderTree &root, BaseTreeRenderer &ss) {
-	JSONWriter writer;
+	ArenaAllocator arena(Allocator::DefaultAllocator());
+	JSONBuilder builder(arena);
 	double total_time = 0;
 	bool has_timing = false;
-	auto root_node = BuildNodeJSON(writer, root, 0, 0, total_time, has_timing);
+	auto root_node = BuildNodeJSON(builder, root, 0, 0, total_time, has_timing);
 
-	auto doc = writer.CreateObject();
-	doc.Add("analyze", writer.CreateBoolean(has_timing));
-	doc.Add("total_time", writer.CreateDouble(total_time));
+	auto doc = builder.Object();
+	JSONBuilder::Add(*doc, "analyze", builder.Boolean(has_timing));
+	JSONBuilder::Add(*doc, "total_time", builder.Double(total_time));
 	if (has_query_metrics) {
-		auto query = writer.CreateObject();
-		query.Add("real_time", writer.CreateDouble(query_real_time));
-		query.Add("cpu_time", writer.CreateDouble(query_cpu_time));
-		query.Add("bytes_read", writer.CreateUnsignedInteger(query_bytes_read));
-		query.Add("bytes_written", writer.CreateUnsignedInteger(query_bytes_written));
-		query.AddString("sql", query_sql);
-		auto timings = writer.CreateArray();
+		auto query = builder.Object();
+		JSONBuilder::Add(*query, "real_time", builder.Double(query_real_time));
+		JSONBuilder::Add(*query, "cpu_time", builder.Double(query_cpu_time));
+		JSONBuilder::Add(*query, "bytes_read", builder.UnsignedInteger(query_bytes_read));
+		JSONBuilder::Add(*query, "bytes_written", builder.UnsignedInteger(query_bytes_written));
+		JSONBuilder::Add(*query, "sql", builder.String(query_sql));
+		auto timings = builder.Array();
 		for (auto &entry : query_timings) {
-			auto t = writer.CreateObject();
-			t.AddString("key", entry.first);
-			t.Add("seconds", writer.CreateDouble(entry.second));
-			timings.Append(t);
+			auto t = builder.Object();
+			JSONBuilder::Add(*t, "key", builder.String(entry.first));
+			JSONBuilder::Add(*t, "seconds", builder.Double(entry.second));
+			JSONBuilder::Append(*timings, t);
 		}
-		query.Add("timings", timings);
-		doc.Add("query", query);
+		JSONBuilder::Add(*query, "timings", timings);
+		JSONBuilder::Add(*doc, "query", query);
 	}
-	doc.Add("root", root_node);
-	writer.SetRoot(doc);
+	JSONBuilder::Add(*doc, "root", root_node);
 
-	auto json = writer.ToString(JSONWriteFlags::ALLOW_INF_AND_NAN);
+	JSONStringWriter writer(JSONWriteFlags::ALLOW_INF_AND_NAN);
+	writer.Value(*doc);
+	auto json = writer.ToString();
 	// escape angle brackets so the JSON cannot break out of the <script> tag it is embedded in
 	json = StringUtil::Replace(json, "<", "\\u003c");
 	json = StringUtil::Replace(json, ">", "\\u003e");

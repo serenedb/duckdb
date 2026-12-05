@@ -24,6 +24,8 @@
 #include "duckdb/storage/external_file_cache/cache_validation.hpp"
 #include "duckdb/storage/external_file_cache/input_file_reader.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
+#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
+#include "duckdb/formats/row_remote.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/external_file_cache/read_ahead_window.hpp"
 
@@ -4429,6 +4431,37 @@ TEST_CASE("External file cache benchmark: concurrent buffer manager allocations 
 		                threads, double(threads * ALLOCATIONS) / elapsed / 1000.0,
 		                elapsed * 1000000.0 / double(ALLOCATIONS));
 	}
+}
+
+TEST_CASE("A remote row source has the cache fetch its next batch while its reader is still in the batch before",
+          "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	CountingSourceFileSystem fs;
+	TestFile file("remote_row_source_ahead.bin", 40 * BLOCK);
+	auto wrapper = make_shared_ptr<CachingFileSystemWrapper>(fs, *db.instance, CachingMode::ALWAYS_CACHE);
+	OpenFileInfo info(file.path);
+	info.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+	info.extended_info->options["validate_external_file_cache"] = Value::BOOLEAN(false);
+	auto handle = wrapper->OpenFile(info, FileFlags::FILE_FLAGS_READ);
+	RemoteRowSource source(*handle, 40 * BLOCK, Allocator::Get(*db.instance),
+	                       TaskScheduler::GetScheduler(*db.instance));
+	REQUIRE(source.cached);
+	auto cursor = source.Cursor();
+	fs.Hold(true);
+	fs.ReleaseRead(0);
+	fs.ReleaseRead(8 * BLOCK);
+	vector<uint8_t> bytes(40 * BLOCK);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data()), 8 * BLOCK, 0) == 8 * BLOCK);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data() + 8 * BLOCK), 1, 8 * BLOCK) == 1);
+	fs.AwaitReads(3);
+	auto reads = fs.TakeReads();
+	std::sort(reads.begin(), reads.end());
+	REQUIRE(reads == vector<pair<idx_t, idx_t>> {{0, 8 * BLOCK}, {8 * BLOCK, 16 * BLOCK}, {24 * BLOCK, 16 * BLOCK}});
+	fs.Hold(false);
+	const idx_t rest = 40 * BLOCK - (8 * BLOCK + 1);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data() + 8 * BLOCK + 1), rest, 8 * BLOCK + 1) == rest);
+	REQUIRE(HoldsExpectedBytesAt(bytes.data(), bytes.size(), 0));
+	REQUIRE(fs.TakeReads().empty());
 }
 
 TEST_CASE("External file cache benchmark: cold reads of a 16 MiB range from a slow source",

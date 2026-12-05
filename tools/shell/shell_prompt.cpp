@@ -6,6 +6,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb_shell {
 
@@ -336,7 +337,7 @@ string Prompt::HandleText(ShellState &state, const string &text, idx_t &length) 
 	idx_t start_pos = 0;
 	string truncated_text;
 	for (idx_t i = 1; i <= text.size(); i++) {
-		if (i < text.size() && !state.IsCharacter(text[i])) {
+		if (i < text.size() && duckdb::Utf8Proc::IsContinuation(text[i])) {
 			// not a character - we cannot partially render at this position
 			continue;
 		}

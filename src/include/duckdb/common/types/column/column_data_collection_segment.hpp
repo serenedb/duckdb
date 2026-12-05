@@ -121,6 +121,7 @@ public:
 	                                   VectorDataIndex prev_index = VectorDataIndex());
 
 	void InitializeChunkState(idx_t chunk_index, ChunkManagementState &state);
+	void InitializeChunkState(idx_t chunk_index, ChunkManagementState &state, const vector<column_t> &column_ids);
 	void ReadChunk(idx_t chunk_index, ChunkManagementState &state, DataChunk &chunk,
 	               const vector<column_t> &column_ids);
 
@@ -155,6 +156,7 @@ public:
 
 private:
 	idx_t ReadVectorInternal(ChunkManagementState &state, VectorDataIndex vector_index, Vector &result);
+	void CollectBlocks(const LogicalType &type, VectorDataIndex vector_index, vector<uint32_t> &blocks);
 	VectorDataIndex AllocateVectorInternal(const LogicalType &type, ChunkMetaData &chunk_meta,
 	                                       ChunkManagementState *chunk_state);
 };

@@ -9,8 +9,10 @@
 #pragma once
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/multi_file/multi_file_adaptive_filter_cache.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/formats/copy_from.hpp"
 
 namespace duckdb {
 
@@ -19,6 +21,8 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 //! What the multi-file scan tells the bind of the single-file function that reads one of its files - see
 //! TableFunctionBindInput::multi_file_input
+class TableFunctionMultiFileLocalState;
+
 struct TableFunctionFileBindInput {
 	//! The file to read, with the options it is opened with (e.g. its size or encryption key) - the path the bind
 	//! receives as its input does not carry those
@@ -44,6 +48,7 @@ struct TableFunctionFileBindInput {
 	//! (Optional) The bind data an earlier bind of this same file produced, when it was bound before to determine
 	//! the schema of the scan. The bind can take whatever it read from the file from there again
 	optional_ptr<const FunctionData> file_bind_data;
+	shared_ptr<const CopyFromRules> copy_rules;
 
 	bool HasExpectedSchema() const {
 		return expected_names && expected_types;
@@ -98,6 +103,19 @@ struct TableFunctionFileInitInput {
 	static const TableFunctionFileInitInput &Get(const TableFunctionInitInput &input) {
 		static const TableFunctionFileInitInput EMPTY;
 		return input.multi_file_input ? *input.multi_file_input : EMPTY;
+	}
+
+	column_t VirtualColumn(column_t column_id) const {
+		if (IsVirtualColumn(column_id)) {
+			return column_id;
+		}
+		if (virtual_columns) {
+			auto entry = virtual_columns->find(column_id);
+			if (entry != virtual_columns->end()) {
+				return entry->second;
+			}
+		}
+		return DConstants::INVALID_INDEX;
 	}
 };
 
@@ -155,6 +173,7 @@ public:
 	shared_ptr<FunctionData> schema_bind_data;
 	//! Whether the scan reads several files
 	bool multi_file_scan = false;
+	shared_ptr<const CopyFromRules> copy_rules;
 };
 
 //! What the bind of a wrapped single-file table function reports about the file it binds, beyond its names and types
@@ -272,12 +291,14 @@ public:
 	void PrepareReader(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) override;
+	bool NeedsLocalState(const LocalTableFunctionState &lstate) const override;
+	void PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate) override;
 	bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
-	                 DataChunk &chunk) override;
+	                 DataChunk &chunk, optional_ptr<const InterruptState> interrupt_state) override;
 	void Lookup(ClientContext &context, GlobalTableFunctionState &gstate, LocalTableFunctionState &lstate,
 	            std::span<const int64_t> rows, std::span<idx_t> survivors, DataChunk &chunk) override;
 	double GetProgressInFile(ClientContext &context) override;
@@ -338,6 +359,9 @@ private:
 	TableFunctionInitInput GetInitInput(TableFunctionFileInitInput &file_input) const;
 	//! Initialize the global state of the wrapped function (if it has not been initialized yet)
 	void InitializeFunctionState(ClientContext &context);
+	void InitLocalState(ClientContext &context, TableFunctionMultiFileLocalState &lstate);
+	void StartFile(ClientContext &context, TableFunctionMultiFileLocalState &lstate);
+	TableFunctionInput FunctionInput(TableFunctionMultiFileLocalState &lstate) const;
 
 private:
 	//! The named parameters that are passed on to the wrapped function
@@ -389,6 +413,11 @@ public:
 	                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
 	                                                  TableFunction single_file_function,
 	                                                  TableFunctionMultiFileSettings settings);
+	static unique_ptr<FunctionData> MultiFileBindWith(ClientContext &context, TableFunctionBindInput &input,
+	                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
+	                                                  TableFunction single_file_function,
+	                                                  TableFunctionMultiFileSettings settings,
+	                                                  vector<OpenFileInfo> expanded);
 
 	//! Binds a COPY ... FROM over the wrapped function - assign this to CopyFunction::copy_from_bind, together with
 	//! the wrapped multi-file function as CopyFunction::copy_from_function
@@ -403,6 +432,11 @@ public:
 	                                                      vector<LogicalType> &expected_types,
 	                                                      TableFunction single_file_function,
 	                                                      TableFunctionMultiFileSettings settings);
+
+	static unique_ptr<FunctionData> MultiFileBindCopyRules(ClientContext &context, CopyFromFunctionBindInput &input,
+	                                                       vector<Identifier> &expected_names,
+	                                                       vector<LogicalType> &expected_types,
+	                                                       shared_ptr<const CopyFromRules> rules);
 
 	//! The row groups of a scan that reads a single file, as the wrapped function describes them - the files of a
 	//! scan over several files have not been opened at this point, so their row groups are unknown
@@ -453,12 +487,15 @@ public:
 	unique_ptr<MultiFileReaderInterface> Copy() override;
 	FileGlobInput GetGlobInput() override;
 
+	//! The name and type of the option of that name or alias that a function declares - a keyword-only parameter or
+	//! an option its "**kwargs" declares - or empty if it declares none
+	static optional<pair<Identifier, LogicalType>> GetDeclaredOption(const TableFunction &function,
+	                                                                 const Identifier &key);
+	static Value CopyOptionValue(const Identifier &key, const LogicalType &type, const vector<Value> &values);
+
 private:
 	//! Parse a named parameter of the wrapped function - returns false if the function has no such parameter
 	bool ParseNamedParameter(const Identifier &key, const Value &val, TableFunctionFileReaderOptions &options) const;
-	//! The name and type of the wrapped function's option of that name or alias - a keyword-only parameter or an
-	//! option its "**kwargs" declares - or empty if it declares none
-	optional<pair<Identifier, LogicalType>> GetDeclaredOption(const Identifier &key) const;
 	//! Release the per-file bind data that is only needed while combining schemas
 	static void ReleaseBindData(const vector<shared_ptr<BaseUnionData>> &union_data);
 
@@ -473,6 +510,7 @@ public:
 	vector<Identifier> combined_names;
 	vector<LogicalType> combined_types;
 	shared_ptr<FunctionData> combined_bind_data;
+	shared_ptr<const CopyFromRules> copy_rules;
 };
 
 } // namespace duckdb

@@ -7,15 +7,8 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 namespace duckdb_parquet {
-class ColumnChunk;
+struct ColumnChunk;
 } // namespace duckdb_parquet
 
 namespace duckdb {
@@ -67,13 +60,13 @@ void ExpressionColumnReader::InitializeChunk() {
 }
 
 void ExpressionColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
-                                            const vector<ColumnChunk> &columns, TProtocol &protocol_p) {
+                                            const ArenaSpan<ColumnChunk> &columns, ThriftFileTransport &transport_p) {
 	for (auto &child_reader : child_readers) {
-		child_reader->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p);
+		child_reader->InitializeRead(row_group_idx_p, row_group_num_rows, columns, transport_p);
 	}
 }
 
-unique_ptr<BaseStatistics> ExpressionColumnReader::Stats(idx_t row_group_idx_p, const vector<ColumnChunk> &columns) {
+unique_ptr<BaseStatistics> ExpressionColumnReader::Stats(idx_t row_group_idx_p, const ArenaSpan<ColumnChunk> &columns) {
 	if (Schema().schema_type != ParquetColumnSchemaType::EXPRESSION) {
 		return ColumnReader::Stats(row_group_idx_p, columns);
 	}

@@ -3,6 +3,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/swar.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/function/scalar/like_matcher.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -171,7 +172,7 @@ namespace {
 struct StandardCharacterReader {
 	static void NextCharacter(const char *sdata, idx_t slen, idx_t &sidx) {
 		sidx++;
-		while (sidx < slen && !IsCharacter(sdata[sidx])) {
+		while (sidx < slen && Utf8Proc::IsContinuation(sdata[sidx])) {
 			sidx++;
 		}
 	}
@@ -259,187 +260,6 @@ bool TemplatedLikeOperator(const char *sdata, idx_t slen, const char *pdata, idx
 	}
 	return pidx == plen && sidx == slen;
 }
-
-struct LikeSegment {
-	explicit LikeSegment(string pattern_p) : pattern(std::move(pattern_p)), finder(pattern) {
-	}
-
-	template <bool IGNORE_CASE>
-	bool At(const_data_ptr_t str) const {
-		if constexpr (IGNORE_CASE) {
-			return duckdb_re2::LiteralFinder::EqualIgnoreCase(const_char_ptr_cast(str), pattern.c_str(),
-			                                                  pattern.size());
-		}
-		return memcmp(str, pattern.c_str(), pattern.size()) == 0;
-	}
-
-	template <bool IGNORE_CASE>
-	idx_t Find(const_data_ptr_t str, idx_t str_len) const {
-		if constexpr (IGNORE_CASE) {
-			auto begin = const_char_ptr_cast(str);
-			auto found = finder.FindIgnoreCase(pattern, begin, begin + str_len);
-			return found ? UnsafeNumericCast<idx_t>(found - begin) : DConstants::INVALID_INDEX;
-		}
-		return FindStrInStr(str, str_len, const_uchar_ptr_cast(pattern.c_str()), pattern.size(), finder);
-	}
-
-	string pattern;
-	duckdb_re2::LiteralFinder finder;
-};
-
-struct LikeMatcher : public FunctionData {
-	LikeMatcher(string like_pattern_p, bool has_escape, char escape, vector<LikeSegment> segments,
-	            bool has_start_percentage, bool has_end_percentage, shared_ptr<const duckdb_re2::SegmentPlan> plan_p)
-	    : like_pattern(std::move(like_pattern_p)), has_escape(has_escape), escape(escape),
-	      segments(std::move(segments)), has_start_percentage(has_start_percentage),
-	      has_end_percentage(has_end_percentage), plan(std::move(plan_p)) {
-	}
-
-	bool HasPlan() const {
-		return plan != nullptr;
-	}
-
-	bool MatchPlan(string_t &str) {
-		return plan->Match(absl::string_view(str.GetData(), str.GetSize()));
-	}
-
-	template <bool IGNORE_CASE = false>
-	bool Match(string_t &str) {
-		auto str_data = const_uchar_ptr_cast(str.GetData());
-		auto str_len = str.GetSize();
-		idx_t segment_idx = 0;
-		idx_t end_idx = segments.size() - 1;
-		if (!has_start_percentage) {
-			// no start sample_size: match the first part of the string directly
-			auto &segment = segments[0];
-			if (str_len < segment.pattern.size()) {
-				return false;
-			}
-			if (!segment.At<IGNORE_CASE>(str_data)) {
-				return false;
-			}
-			str_data += segment.pattern.size();
-			str_len -= segment.pattern.size();
-			segment_idx++;
-			if (segments.size() == 1) {
-				// only one segment, and it matches
-				// we have a match if there is an end sample_size, OR if the memcmp was an exact match (remaining str is
-				// empty)
-				return has_end_percentage || str_len == 0;
-			}
-		}
-		// main match loop: for every segment in the middle, use Contains to find the needle in the haystack
-		for (; segment_idx < end_idx; segment_idx++) {
-			auto &segment = segments[segment_idx];
-			// find the pattern of the current segment
-			idx_t next_offset = segment.Find<IGNORE_CASE>(str_data, str_len);
-			if (next_offset == DConstants::INVALID_INDEX) {
-				// could not find this pattern in the string: no match
-				return false;
-			}
-			idx_t offset = next_offset + segment.pattern.size();
-			str_data += offset;
-			str_len -= offset;
-		}
-		if (!has_end_percentage) {
-			end_idx--;
-			// no end sample_size: match the final segment now
-			auto &segment = segments.back();
-			if (str_len < segment.pattern.size()) {
-				return false;
-			}
-			if (!segment.At<IGNORE_CASE>(str_data + str_len - segment.pattern.size())) {
-				return false;
-			}
-			return true;
-		} else {
-			auto &segment = segments.back();
-			// find the pattern of the current segment
-			return segment.Find<IGNORE_CASE>(str_data, str_len) != DConstants::INVALID_INDEX;
-		}
-	}
-
-	static unique_ptr<LikeMatcher> CreateLikeMatcher(string like_pattern, bool has_escape = true, char escape = '\\') {
-		return Create(std::move(like_pattern), has_escape, escape, true);
-	}
-
-	static unique_ptr<LikeMatcher> CreateLiteralMatcher(string like_pattern, bool has_escape, char escape) {
-		return Create(std::move(like_pattern), has_escape, escape, false);
-	}
-
-	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<LikeMatcher>(like_pattern, has_escape, escape, segments, has_start_percentage,
-		                              has_end_percentage, plan);
-	}
-
-	bool Equals(const FunctionData &other_p) const override {
-		auto &other = other_p.Cast<LikeMatcher>();
-		return like_pattern == other.like_pattern && has_escape == other.has_escape && escape == other.escape;
-	}
-
-private:
-	static unique_ptr<LikeMatcher> Create(string like_pattern, bool has_escape, char escape, bool single_characters) {
-		vector<LikeSegment> segments;
-		string literal;
-		bool has_start_percentage = false;
-		bool has_end_percentage = false;
-		for (idx_t i = 0; i < like_pattern.size(); i++) {
-			auto ch = like_pattern[i];
-			if (has_escape && ch == escape) {
-				if (i + 1 == like_pattern.size()) {
-					return nullptr;
-				}
-				literal += like_pattern[++i];
-				continue;
-			}
-			if (ch == '_') {
-				if (!single_characters) {
-					// underscore: could not create efficient like matcher
-					return nullptr;
-				}
-				shared_ptr<const duckdb_re2::SegmentPlan> plan(
-				    duckdb_re2::SegmentPlan::MakeLike(like_pattern, has_escape, escape, true));
-				if (!plan) {
-					return nullptr;
-				}
-				return make_uniq<LikeMatcher>(std::move(like_pattern), has_escape, escape, vector<LikeSegment>(), false,
-				                              false, std::move(plan));
-			}
-			if (ch != '%') {
-				literal += ch;
-				continue;
-			}
-			// special character, push a constant pattern
-			if (!literal.empty()) {
-				segments.emplace_back(std::move(literal));
-				literal.clear();
-			}
-			// sample_size
-			if (i == 0) {
-				has_start_percentage = true;
-			}
-			if (i + 1 == like_pattern.size()) {
-				has_end_percentage = true;
-			}
-		}
-		if (!literal.empty()) {
-			segments.emplace_back(std::move(literal));
-		}
-		if (segments.empty()) {
-			return nullptr;
-		}
-		return make_uniq<LikeMatcher>(std::move(like_pattern), has_escape, escape, std::move(segments),
-		                              has_start_percentage, has_end_percentage, nullptr);
-	}
-
-	string like_pattern;
-	bool has_escape;
-	char escape;
-	vector<LikeSegment> segments;
-	bool has_start_percentage;
-	bool has_end_percentage;
-	shared_ptr<const duckdb_re2::SegmentPlan> plan;
-};
 
 unique_ptr<FunctionData> LikeBindFunction(BindScalarFunctionInput &input) {
 	auto &arguments = input.GetArguments();
@@ -697,8 +517,8 @@ struct ILikeMatcher {
 			memcpy(copy, lowered.pattern.GetData(), size);
 			lowered.pattern = string_t(copy, UnsafeNumericCast<uint32_t>(size));
 		}
-		// Build a case-insensitive matcher from the lowercased pattern. Returns null for patterns with '_' or only
-		// '%'; in that case we fall back to the generic matcher, which folds ASCII case as it reads a string that is
+		// Build a case-insensitive matcher from the lowercased pattern. Returns null for patterns with '_'; in that
+		// case we fall back to the generic matcher, which folds ASCII case as it reads a string that is
 		// not lowercased.
 		matcher = LikeMatcher::CreateLiteralMatcher(string(lowered.pattern.GetData(), size), lowered.has_escape,
 		                                            lowered.escape);
@@ -707,7 +527,7 @@ struct ILikeMatcher {
 	template <bool KNOWN_ASCII>
 	bool Match(string_t &str, ILikeBuffer &lowered_str) {
 		if (!KNOWN_ASCII) {
-			auto ascii_end = FirstNonAscii(str.GetData(), str.GetSize());
+			auto ascii_end = Utf8Proc::AsciiPrefix(str.GetData(), str.GetSize());
 			if (ascii_end != str.GetSize()) {
 				return MatchNonAscii(str, ascii_end, lowered_str);
 			}
@@ -755,7 +575,7 @@ struct ILikeLocalState : public FunctionLocalState {
 			escape_char = '\\';
 		}
 		auto lowered = pattern.Lower(input);
-		auto ascii = FirstNonAscii(lowered.GetData(), lowered.GetSize()) == lowered.GetSize();
+		auto ascii = Utf8Proc::AsciiPrefix(lowered.GetData(), lowered.GetSize()) == lowered.GetSize();
 		return {lowered, has_escape, escape_char, ascii};
 	}
 
@@ -777,7 +597,7 @@ template <bool KNOWN_ASCII>
 bool ILikeOperatorFunction(ILikeLocalState &lstate, string_t str, string_t pattern, string_t escape) {
 	auto pat_lcase = lstate.LowerPattern(pattern, escape);
 	if (!KNOWN_ASCII) {
-		auto ascii_end = FirstNonAscii(str.GetData(), str.GetSize());
+		auto ascii_end = Utf8Proc::AsciiPrefix(str.GetData(), str.GetSize());
 		if (ascii_end != str.GetSize() && pat_lcase.MustLower(str, ascii_end)) {
 			auto str_lcase = lstate.str.Lower(str);
 			return pat_lcase.Match(str_lcase);

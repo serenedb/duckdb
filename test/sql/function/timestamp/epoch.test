@@ -54,3 +54,8 @@ statement error
 SELECT to_timestamp(1284352323::DOUBLE * 100000000);
 ----
 Conversion Error: Epoch seconds out of range for TIMESTAMP WITH TIME ZONE
+
+query III
+SELECT epoch_ms(-9223372036854775808), epoch_ms(-9223372036854775807), epoch_ms(9223372036854775807)
+----
+-infinity	-infinity	infinity

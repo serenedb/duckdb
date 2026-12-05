@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/common/multi_file/multi_file_function.hpp"
-#include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/allocator.hpp"
 #include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
@@ -34,7 +34,7 @@ struct ReadFileGlobalState : public GlobalTableFunctionState {
 };
 
 struct ReadFileLocalState : public LocalTableFunctionState {
-	unique_ptr<MemoryStream> stream;
+	AllocatedData content;
 };
 
 } // namespace duckdb

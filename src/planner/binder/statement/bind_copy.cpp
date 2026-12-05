@@ -8,6 +8,7 @@
 #include "duckdb/common/index_vector.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
@@ -24,6 +25,8 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/column_data_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
@@ -87,30 +90,123 @@ identifier_map_t<CopyOption> Binder::GetFullCopyOptionsList(const CopyFunction &
 		}
 	}
 
-	// now we have a list of all options for this copy type
-	// add generic options
 	if (mode != CopyOptionMode::READ_ONLY) {
-		copy_options["use_tmp_file"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["overwrite_or_ignore"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["overwrite"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["append"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["filename_pattern"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
-		copy_options["file_extension"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
-		copy_options["per_thread_output"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["row_group_size"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
-		copy_options["row_group_size_bytes"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
-		copy_options["row_groups_per_file"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
-		copy_options["file_size_bytes"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
-		copy_options["partition_by"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
-		copy_options["order_by"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
-		copy_options["return_files"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["preserve_order"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["return_stats"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["write_partition_columns"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["write_empty_file"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-		copy_options["hive_file_pattern"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+		AddGenericCopyOptions(copy_options);
 	}
 	return copy_options;
+}
+
+void Binder::AddGenericCopyOptions(identifier_map_t<CopyOption> &copy_options) {
+	copy_options["use_tmp_file"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["overwrite_or_ignore"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["overwrite"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["append"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["filename_pattern"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	copy_options["file_extension"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	copy_options["per_thread_output"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["row_group_size"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
+	copy_options["row_group_size_bytes"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["row_groups_per_file"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
+	copy_options["file_size_bytes"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["partition_by"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["order_by"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
+	copy_options["return_files"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["preserve_order"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["return_stats"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["write_partition_columns"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["write_empty_file"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["hive_file_pattern"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+}
+
+void Binder::CheckCopyOptions(const identifier_map_t<CopyOption> &copy_options, CopyInfo &info) {
+	auto copy_mode = info.is_from ? CopyOptionMode::READ_ONLY : CopyOptionMode::WRITE_ONLY;
+	for (auto &[provided_option, provided_values] : info.options) {
+		auto option_entry = copy_options.find(provided_option);
+		if (option_entry == copy_options.end()) {
+			// option not found - offer an alternative suggestion
+			vector<string> candidates;
+			for (auto &[candidate_option, candidate] : copy_options) {
+				candidates.push_back(candidate_option.GetIdentifierName());
+			}
+			string candidate_str = StringUtil::CandidatesMessage(
+			    StringUtil::TopNJaroWinkler(candidates, provided_option), "Candidate options");
+
+			throw NotImplementedException("Unrecognized option %s for %s\n%s", provided_option, info.format,
+			                              candidate_str);
+		}
+		auto &copy_option = option_entry->second;
+		// check if this matches the mode
+		if (copy_option.mode != CopyOptionMode::READ_WRITE && copy_option.mode != copy_mode) {
+			throw InvalidInputException("Option %s is not supported for %s - only for %s", provided_option,
+			                            info.is_from ? "reading" : "writing", info.is_from ? "writing" : "reading");
+		}
+		if (copy_option.type.id() != LogicalTypeId::ANY) {
+			if (provided_values.empty()) {
+				if (copy_option.type.id() == LogicalTypeId::BOOLEAN) {
+					// boolean can be empty (e.g. "HEADER")
+					continue;
+				}
+				throw InvalidInputException("Copy option %s requires an argument of type %s", provided_option,
+				                            copy_option.type.ToString());
+			}
+			if (provided_values.size() > 1) {
+				throw InvalidInputException("Copy option %s did not expect a list as argument", provided_option);
+			}
+			auto &original_value = provided_values[0];
+			if (original_value.IsNull()) {
+				throw BinderException("NULL is not supported as a valid option for COPY option %s", provided_option);
+			}
+			if (copy_option.type == original_value.type()) {
+				// types match
+				continue;
+			}
+			bool can_cast = CastFunctionSet::ImplicitCastCost(context, original_value.type(), copy_option.type) >= 0;
+			if (!can_cast) {
+				// for backwards compatibility - we are more lax on casting rules for copy options
+				if (copy_option.type.IsNumeric()) {
+					can_cast = original_value.type().IsNumeric();
+				} else if (copy_option.type.id() == LogicalTypeId::BOOLEAN) {
+					can_cast = original_value.type().IsIntegral();
+				}
+				if (original_value.type().id() == LogicalTypeId::VARCHAR) {
+					can_cast = true;
+				}
+			}
+
+			auto new_value = can_cast ? original_value.TryCastAs(context, copy_option.type) : nullopt;
+			if (!new_value) {
+				throw InvalidInputException("Copy option %s expected an argument of type %s - the argument "
+				                            "\"%s\" of type %s could not be cast as this type",
+				                            provided_option, copy_option.type, original_value.ToString(),
+				                            original_value.type());
+			}
+			original_value = std::move(*new_value);
+		}
+	}
+}
+
+static vector<unique_ptr<Expression>> CopySelectColumns(const BoundStatement &select_node) {
+	auto bindings = select_node.plan->GetColumnBindings();
+	vector<unique_ptr<Expression>> select_list;
+	select_list.reserve(bindings.size());
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		select_list.push_back(
+		    make_uniq<BoundColumnRefExpression>(select_node.names[i], select_node.types[i], bindings[i]));
+	}
+	return select_list;
+}
+
+static void ProjectCopySelect(Binder &binder, BoundStatement &select_node, vector<unique_ptr<Expression>> select_list) {
+	auto projection = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(select_list));
+	projection->children.push_back(std::move(select_node.plan));
+	projection->ResolveOperatorTypes();
+	select_node.names.clear();
+	select_node.types.clear();
+	for (auto &expr : projection->expressions) {
+		select_node.names.push_back(expr->GetName());
+		select_node.types.push_back(expr->GetReturnType());
+	}
+	select_node.plan = std::move(projection);
 }
 
 static idx_t ParseBytesArg(const Identifier &name, Value &arg) {
@@ -493,6 +589,9 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 				throw BinderException("BATCHES_PER_FILE/ROW_GROUPS_PER_FILE cannot be empty");
 			}
 			parsed_options.batches_per_file = option_values[0].GetValue<uint64_t>();
+			if (parsed_options.batches_per_file.GetIndex() == 0) {
+				throw BinderException("BATCHES_PER_FILE/ROW_GROUPS_PER_FILE must be greater than 0");
+			}
 		} else if (option_name == "partition_by") {
 			auto converted = ConvertVectorToValue(std::move(option_values));
 			parsed_options.partition_cols = ParseColumnsOrdered(converted, select_node.names, option_name);
@@ -526,36 +625,31 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	ValidateCopyToOptionCombinations(parsed_options, function, stmt.info->format);
 	auto resolved_options = ResolveCopyToOptions(context, stmt.info->file_path, std::move(parsed_options));
 
-	// Allow the copy function to intercept the select list and types and push a new projection on top of the plan
-	if (function.copy_to_select) {
-		auto bindings = select_node.plan->GetColumnBindings();
-
-		CopyToSelectInput input = {context, stmt.info->options, {}, copy_to_type};
-		input.select_list.reserve(bindings.size());
-
-		// Create column references for the select list
-		for (idx_t i = 0; i < bindings.size(); i++) {
-			auto &binding = bindings[i];
-			auto &name = select_node.names[i];
+	auto written_type = DBConfig::GetConfig(context).copy_to_written_type;
+	if (function.writes_typed_columns && written_type) {
+		auto select_list = CopySelectColumns(select_node);
+		bool changed = false;
+		for (idx_t i = 0; i < select_list.size(); i++) {
 			auto &type = select_node.types[i];
-			input.select_list.push_back(make_uniq<BoundColumnRefExpression>(name, type, binding));
+			auto target = written_type(type);
+			if (target != type) {
+				select_list[i] = BoundCastExpression::AddCastToType(context, std::move(select_list[i]), target, false);
+				select_list[i]->SetAlias(select_node.names[i]);
+				changed = true;
+			}
 		}
+		if (changed) {
+			auto names = std::move(select_node.names);
+			ProjectCopySelect(*this, select_node, std::move(select_list));
+			select_node.names = std::move(names);
+		}
+	}
 
+	if (function.copy_to_select) {
+		CopyToSelectInput input = {context, stmt.info->options, CopySelectColumns(select_node), copy_to_type};
 		auto new_select_list = function.copy_to_select(input);
 		if (!new_select_list.empty()) {
-			// We have a new select list, create a projection on top of the current plan
-			auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(new_select_list));
-			projection->children.push_back(std::move(select_node.plan));
-			projection->ResolveOperatorTypes();
-
-			// Update the names and types of the select node
-			select_node.names.clear();
-			select_node.types.clear();
-			for (auto &expr : projection->expressions) {
-				select_node.names.push_back(expr->GetName());
-				select_node.types.push_back(expr->GetReturnType());
-			}
-			select_node.plan = std::move(projection);
+			ProjectCopySelect(*this, select_node, std::move(new_select_list));
 		}
 	}
 
@@ -669,26 +763,6 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	// lookup the table to copy into
 	stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(context, stmt.info->GetQualifiedName());
-	const bool postgres_csv =
-	    stmt.info->format == "csv" && table.ParentCatalog().Compatibility() == SqlCompatibility::POSTGRES;
-	if (postgres_csv) {
-		auto &options = stmt.info->options;
-		options.try_emplace("allow_quoted_nulls", vector<Value> {Value::BOOLEAN(false)});
-		if (!stmt.info->is_format_auto_detected && !options.contains("auto_detect")) {
-			bool delimiter_given = false;
-			for (auto &option : options) {
-				delimiter_given |= option.first.StartsWith("delim") || option.first.StartsWith("sep");
-			}
-			if (!delimiter_given) {
-				options.emplace("delimiter", vector<Value> {Value(",")});
-			}
-			auto quote = options.try_emplace("quote", vector<Value> {Value("\"")}).first->second;
-			options.try_emplace("escape", std::move(quote));
-			options.try_emplace("comment", vector<Value> {Value("")});
-			options.try_emplace("skip", vector<Value> {Value::BIGINT(0)});
-			options.try_emplace("header", vector<Value> {Value::BOOLEAN(false)});
-		}
-	}
 	IndexVector<idx_t, PhysicalIndex> column_index_map;
 	vector<LogicalIndex> named_column_map;
 	vector<LogicalType> expected_types;
@@ -844,31 +918,9 @@ void Binder::BindCopyOptions(CopyInfo &info) {
 			info.is_format_auto_detected = false;
 			continue;
 		}
-		// PG compat aliases: ON_ERROR 'ignore' -> ignore_errors true,
-		// REJECT_LIMIT N -> rejects_limit N.
-		if (option_name == "on_error") {
-			auto val = inputs.empty() ? "" : inputs[0].ToString();
-			if (StringUtil::CIEquals(val, "ignore")) {
-				info.options["ignore_errors"] = {Value::BOOLEAN(true)};
-			} else if (StringUtil::CIEquals(val, "stop")) {
-				// STOP is the default — do nothing.
-			} else {
-				throw ParserException("invalid value for parameter %s: \"%s\"", option_name, val);
-			}
-			continue;
-		}
-		if (option_name == "reject_limit") {
-			if (!inputs.empty()) {
-				auto limit = inputs[0].GetValue<int64_t>();
-				if (limit <= 0) {
-					throw ParserException("REJECT_LIMIT (%lld) must be greater than zero", limit);
-				}
-			}
-			info.options["rejects_limit"] = std::move(inputs);
-			continue;
-		}
 		info.options[option_name] = std::move(inputs);
 	}
+	NormalizeCopyErrorOptions(info.options);
 	// An expression source (e.g. getvariable()) only resolves to a path here, so the
 	// parse-time format guess can be wrong (it defaults to "text" for an unknown path).
 	// Re-derive from the resolved extension when the user didn't specify a format. Limit
@@ -953,75 +1005,8 @@ BoundStatement Binder::Bind(CopyStatement &stmt, CopyToType copy_to_type) {
 	auto &function = copy_function.function;
 
 	if (function.copy_options) {
-		// list all copy options - then bind them and offer alternatives
-		auto copy_mode = stmt.info->is_from ? CopyOptionMode::READ_ONLY : CopyOptionMode::WRITE_ONLY;
 		auto copy_options = GetFullCopyOptionsList(function, CopyOptionMode::READ_WRITE);
-		for (auto &[provided_option, provided_values] : stmt.info->options) {
-			auto option_entry = copy_options.find(provided_option);
-			if (option_entry == copy_options.end()) {
-				// option not found - offer an alternative suggestion
-				vector<string> candidates;
-				for (auto &[candidate_option, candidate] : copy_options) {
-					candidates.push_back(candidate_option.GetIdentifierName());
-				}
-				string candidate_str = StringUtil::CandidatesMessage(
-				    StringUtil::TopNJaroWinkler(candidates, provided_option), "Candidate options");
-
-				throw NotImplementedException("Unrecognized option %s for %s\n%s", provided_option, stmt.info->format,
-				                              candidate_str);
-			}
-			auto &copy_option = option_entry->second;
-			// check if this matches the mode
-			if (copy_option.mode != CopyOptionMode::READ_WRITE && copy_option.mode != copy_mode) {
-				throw InvalidInputException("Option %s is not supported for %s - only for %s", provided_option,
-				                            stmt.info->is_from ? "reading" : "writing",
-				                            stmt.info->is_from ? "writing" : "reading");
-			}
-			if (copy_option.type.id() != LogicalTypeId::ANY) {
-				if (provided_values.empty()) {
-					if (copy_option.type.id() == LogicalTypeId::BOOLEAN) {
-						// boolean can be empty (e.g. "HEADER")
-						continue;
-					}
-					throw InvalidInputException("Copy option %s requires an argument of type %s", provided_option,
-					                            copy_option.type.ToString());
-				}
-				if (provided_values.size() > 1) {
-					throw InvalidInputException("Copy option %s did not expect a list as argument", provided_option);
-				}
-				auto &original_value = provided_values[0];
-				if (original_value.IsNull()) {
-					throw BinderException("NULL is not supported as a valid option for COPY option %s",
-					                      provided_option);
-				}
-				if (copy_option.type == original_value.type()) {
-					// types match
-					continue;
-				}
-				bool can_cast =
-				    CastFunctionSet::ImplicitCastCost(context, original_value.type(), copy_option.type) >= 0;
-				if (!can_cast) {
-					// for backwards compatibility - we are more lax on casting rules for copy options
-					if (copy_option.type.IsNumeric()) {
-						can_cast = original_value.type().IsNumeric();
-					} else if (copy_option.type.id() == LogicalTypeId::BOOLEAN) {
-						can_cast = original_value.type().IsIntegral();
-					}
-					if (original_value.type().id() == LogicalTypeId::VARCHAR) {
-						can_cast = true;
-					}
-				}
-
-				auto new_value = can_cast ? original_value.TryCastAs(context, copy_option.type) : nullopt;
-				if (!new_value) {
-					throw InvalidInputException("Copy option %s expected an argument of type %s - the argument "
-					                            "\"%s\" of type %s could not be cast as this type",
-					                            provided_option, copy_option.type, original_value.ToString(),
-					                            original_value.type());
-				}
-				original_value = std::move(*new_value);
-			}
-		}
+		CheckCopyOptions(copy_options, *stmt.info);
 	}
 
 	auto &properties = GetStatementProperties();

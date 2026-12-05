@@ -26,9 +26,9 @@ public:
 
 	void ApplyPendingSkips(data_ptr_t define_out, data_ptr_t repeat_out) override;
 
-	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const vector<ColumnChunk> &columns,
-	                    TProtocol &protocol_p) override {
-		child_column_reader->InitializeRead(row_group_idx_p, row_group_num_rows, columns, protocol_p);
+	void InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows, const ArenaSpan<ColumnChunk> &columns,
+	                    ThriftFileTransport &transport_p) override {
+		child_column_reader->InitializeRead(row_group_idx_p, row_group_num_rows, columns, transport_p);
 	}
 
 	idx_t GroupRowsAvailable() override {

@@ -26,8 +26,7 @@
 #include "duckdb/common/types.hpp"
 #include "fast_float/fast_float.h"
 #include "duckdb/common/types/bit.hpp"
-#include "duckdb/common/operator/integer_cast_operator.hpp"
-#include "duckdb/common/operator/double_cast_operator.hpp"
+#include "duckdb/common/text_parse.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -945,6 +944,15 @@ bool TryCast::Operation(double input, double &result, bool strict) {
 // Cast String -> Numeric
 //===--------------------------------------------------------------------===//
 
+template <class T>
+static bool TryParseNumber(string_t input, T &result, bool strict, char separator) {
+	return TextParse::WithDuckDBForm(strict, [&](auto form) {
+		return TextParse::Number<decltype(form)>(input.GetData(), input.GetSize(), TextParse::Limit(input), separator,
+		                                         result)
+		    .Ok();
+	});
+}
+
 template <>
 bool TryCast::Operation(string_t input, bool &result, bool strict) {
 	auto input_data = reinterpret_cast<const char *>(input.GetData());
@@ -953,51 +961,51 @@ bool TryCast::Operation(string_t input, bool &result, bool strict) {
 }
 template <>
 bool TryCast::Operation(string_t input, int8_t &result, bool strict) {
-	return TrySimpleIntegerCast<int8_t>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 template <>
 bool TryCast::Operation(string_t input, int16_t &result, bool strict) {
-	return TrySimpleIntegerCast<int16_t>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 template <>
 bool TryCast::Operation(string_t input, int32_t &result, bool strict) {
-	return TrySimpleIntegerCast<int32_t>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 template <>
 bool TryCast::Operation(string_t input, int64_t &result, bool strict) {
-	return TrySimpleIntegerCast<int64_t>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 
 template <>
 bool TryCast::Operation(string_t input, uint8_t &result, bool strict) {
-	return TrySimpleIntegerCast<uint8_t, false>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 template <>
 bool TryCast::Operation(string_t input, uint16_t &result, bool strict) {
-	return TrySimpleIntegerCast<uint16_t, false>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 template <>
 bool TryCast::Operation(string_t input, uint32_t &result, bool strict) {
-	return TrySimpleIntegerCast<uint32_t, false>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 template <>
 bool TryCast::Operation(string_t input, uint64_t &result, bool strict) {
-	return TrySimpleIntegerCast<uint64_t, false>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 
 template <>
 bool TryCast::Operation(string_t input, float &result, bool strict) {
-	return TryDoubleCast<float>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 
 template <>
 bool TryCast::Operation(string_t input, double &result, bool strict) {
-	return TryDoubleCast<double>(input.GetData(), input.GetSize(), result, strict);
+	return TryParseNumber(input, result, strict, '.');
 }
 
 template <>
 bool TryCastErrorMessageCommaSeparated::Operation(string_t input, float &result, CastParameters &parameters) {
-	if (!TryDoubleCast<float>(input.GetData(), input.GetSize(), result, parameters.strict, ',')) {
+	if (!TryParseNumber(input, result, parameters.strict, ',')) {
 		HandleCastError::AssignError(StringUtil::Format("Could not cast string to float: \"%s\"", input.GetString()),
 		                             parameters);
 		return false;
@@ -1007,7 +1015,7 @@ bool TryCastErrorMessageCommaSeparated::Operation(string_t input, float &result,
 
 template <>
 bool TryCastErrorMessageCommaSeparated::Operation(string_t input, double &result, CastParameters &parameters) {
-	if (!TryDoubleCast<double>(input.GetData(), input.GetSize(), result, parameters.strict, ',')) {
+	if (!TryParseNumber(input, result, parameters.strict, ',')) {
 		HandleCastError::AssignError(StringUtil::Format("Could not cast string to double: \"%s\"", input.GetString()),
 		                             parameters);
 		return false;
@@ -1550,22 +1558,22 @@ dtime_t Cast::Operation(timestamp_sec_t input) {
 //===--------------------------------------------------------------------===//
 // Cast To Timestamp
 //===--------------------------------------------------------------------===//
+template <class T>
+static bool TryParseTimestamp(string_t input, T &result, bool strict) {
+	const auto failure = TextParse::WithDuckDBForm(strict, [&](auto form) {
+		                     return TextParse::Timestamp<decltype(form)>(input.GetData(), input.GetSize(), result);
+	                     }).failure;
+	return failure == TextFailure::NONE || failure == TextFailure::OFFSET;
+}
+
 template <>
 bool TryCast::Operation(string_t input, timestamp_ms_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<string_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	return TryCastTimestampBase<timestamp_t, timestamp_ms_t>(us, result, strict);
+	return TryParseTimestamp(input, result, strict);
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_sec_t &result, bool strict) {
-	timestamp_t us;
-	if (!TryCast::Operation<string_t, timestamp_t>(input, us, strict)) {
-		return false;
-	}
-	return TryCastTimestampBase<timestamp_t, timestamp_sec_t>(us, result, strict);
+	return TryParseTimestamp(input, result, strict);
 }
 
 template <>
@@ -1678,14 +1686,13 @@ string_t CastFromType::Operation(string_t input, StringHeap &heap) {
 //===--------------------------------------------------------------------===//
 template <>
 bool TryCastToBlob::Operation(string_t input, string_t &result, Vector &result_vector, CastParameters &parameters) {
+	const idx_t capacity = input.GetSize();
+	result = StringVector::EmptyString(result_vector, capacity);
 	idx_t result_size;
-	if (!Blob::TryGetBlobSize(input, result_size, parameters)) {
+	if (!Blob::TryToBlob(input, data_ptr_cast(result.GetDataWriteable()), result_size, parameters)) {
 		return false;
 	}
-
-	result = StringVector::EmptyString(result_vector, result_size);
-	Blob::ToBlob(input, data_ptr_cast(result.GetDataWriteable()));
-	result.Finalize();
+	result.SetSizeAndFinalize(UnsafeNumericCast<uint32_t>(result_size), capacity);
 	return true;
 }
 
@@ -1769,7 +1776,7 @@ string_t CastFromUUIDToBlob::Operation(hugeint_t input, StringHeap &heap) {
 //===--------------------------------------------------------------------===//
 template <>
 bool TryCastToUUID::Operation(string_t input, hugeint_t &result, Vector &result_vector, CastParameters &parameters) {
-	return UUID::FromString(input.GetString(), result, parameters.strict);
+	return UUID::FromString(std::string_view(input.GetData(), input.GetSize()), result, parameters.strict);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1847,78 +1854,43 @@ bool TryCastToGeometry::Operation(string_t input, string_t &result, Vector &resu
 //===--------------------------------------------------------------------===//
 // Cast To Date
 //===--------------------------------------------------------------------===//
-static DateCastResult TryConvertDateCast(string_t input, date_t &result, bool strict) {
-	idx_t pos = 0;
-	bool special = false;
-	auto len = input.GetSize();
-	bool bc = false;
-	Date::TryCutEra(input.GetData(), len, bc);
-	auto date_result = Date::TryConvertDate(input.GetData(), len, pos, result, special, strict, false, bc);
-	auto timestamp_suffix_pos = pos;
-	if (date_result == DateCastResult::SUCCESS) {
-		while (pos < len && StringUtil::CharacterIsSpace(input.GetData()[pos])) {
-			pos++;
-		}
-		if (pos == len) {
-			return date_result;
-		}
-	}
-	if (strict || date_result != DateCastResult::SUCCESS) {
-		return date_result;
-	}
-
-	timestamp_t timestamp;
-	auto timestamp_result =
-	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), timestamp, /*use_offset=*/false, nullptr,
-	                                   /*strict=*/false);
-	if (timestamp_result == TimestampCastResult::SUCCESS) {
-		return DateCastResult::SUCCESS;
-	}
-	if (timestamp_result == TimestampCastResult::ERROR_RANGE) {
-		string timestamp_input = "2000-01-01"; // placeholder
-		timestamp_input.append(input.GetData() + timestamp_suffix_pos, input.GetSize() - timestamp_suffix_pos);
-		timestamp_result = Timestamp::TryConvertTimestamp(timestamp_input.c_str(), timestamp_input.size(), timestamp,
-		                                                  /*use_offset=*/false, /*nanos=*/nullptr, /*strict=*/false);
-		if (timestamp_result == TimestampCastResult::SUCCESS) {
-			return DateCastResult::SUCCESS;
-		}
-	}
-	return timestamp_result == TimestampCastResult::ERROR_RANGE ? DateCastResult::ERROR_RANGE
-	                                                            : DateCastResult::ERROR_INCORRECT_FORMAT;
+static TextParsed TryConvertDateCast(string_t input, date_t &result, bool strict) {
+	return TextParse::WithDuckDBForm(
+	    strict, [&](auto form) { return TextParse::Date<decltype(form)>(input.GetData(), input.GetSize(), result); });
 }
 
 template <>
 bool TryCastErrorMessage::Operation(string_t input, date_t &result, CastParameters &parameters) {
-	switch (TryConvertDateCast(input, result, parameters.strict)) {
-	case DateCastResult::SUCCESS:
-		break;
-	case DateCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Date::FormatError(input), parameters);
-		return false;
-	case DateCastResult::ERROR_RANGE:
+	switch (TryConvertDateCast(input, result, parameters.strict).failure) {
+	case TextFailure::NONE:
+		return true;
+	case TextFailure::RANGE:
+	case TextFailure::MONTH:
 		HandleCastError::AssignError(Date::RangeError(input), parameters);
 		return false;
+	default:
+		HandleCastError::AssignError(Date::FormatError(input), parameters);
+		return false;
 	}
-	return true;
 }
 
 template <>
 bool TryCast::Operation(string_t input, date_t &result, bool strict) {
-	return TryConvertDateCast(input, result, strict) == DateCastResult::SUCCESS;
+	return TryConvertDateCast(input, result, strict).Ok();
 }
 
 template <>
 date_t Cast::Operation(string_t input) {
 	date_t result;
-	switch (TryConvertDateCast(input, result, false)) {
-	case DateCastResult::SUCCESS:
+	switch (TryConvertDateCast(input, result, false).failure) {
+	case TextFailure::NONE:
 		return result;
-	case DateCastResult::ERROR_INCORRECT_FORMAT:
-		throw ConversionException(Date::FormatError(input));
-	case DateCastResult::ERROR_RANGE:
+	case TextFailure::RANGE:
+	case TextFailure::MONTH:
 		throw ConversionException(Date::RangeError(input));
+	default:
+		throw ConversionException(Date::FormatError(input));
 	}
-	throw InternalException("Unknown DateCastResult");
 }
 
 //===--------------------------------------------------------------------===//
@@ -1935,8 +1907,9 @@ bool TryCastErrorMessage::Operation(string_t input, dtime_t &result, CastParamet
 
 template <>
 bool TryCast::Operation(string_t input, dtime_t &result, bool strict) {
-	idx_t pos;
-	return Time::TryConvertTime(input.GetData(), input.GetSize(), pos, result, strict);
+	return TextParse::WithDuckDBForm(strict, [&](auto form) {
+		return TextParse::Time<decltype(form)>(input.GetData(), input.GetSize(), result).Ok();
+	});
 }
 
 template <>
@@ -1958,16 +1931,9 @@ bool TryCastErrorMessage::Operation(string_t input, dtime_ns_t &result, CastPara
 
 template <>
 bool TryCast::Operation(string_t input, dtime_ns_t &result, bool strict) {
-	idx_t pos;
-	dtime_t micros;
-	int32_t nanos = 0;
-	if (!Time::TryConvertTime(input.GetData(), input.GetSize(), pos, micros, strict, &nanos)) {
-		return false;
-	}
-	if (!TryCast::Operation(micros, result)) {
-		return false;
-	}
-	return TryAddOperator::Operation<int64_t, int64_t, int64_t>(result.value, nanos, result.value);
+	return TextParse::WithDuckDBForm(strict, [&](auto form) {
+		return TextParse::Time<decltype(form)>(input.GetData(), input.GetSize(), result).Ok();
+	});
 }
 
 template <>
@@ -2010,24 +1976,26 @@ dtime_tz_t Cast::Operation(string_t input) {
 //===--------------------------------------------------------------------===//
 // Cast To Timestamp
 //===--------------------------------------------------------------------===//
+static TextParsed TryConvertTimestampCast(string_t input, timestamp_t &result, bool strict) {
+	return TextParse::WithDuckDBForm(strict, [&](auto form) {
+		return TextParse::Timestamp<decltype(form)>(input.GetData(), input.GetSize(), result);
+	});
+}
+
 template <>
 bool TryCastErrorMessage::Operation(string_t input, timestamp_t &result, CastParameters &parameters) {
-	switch (
-	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, nullptr, parameters.strict)) {
-	case TimestampCastResult::SUCCESS:
-	case TimestampCastResult::STRICT_UTC:
+	switch (TryConvertTimestampCast(input, result, parameters.strict).failure) {
+	case TextFailure::NONE:
+	case TextFailure::OFFSET:
 		return true;
-	case TimestampCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
-		break;
-	case TimestampCastResult::ERROR_NON_UTC_TIMEZONE:
-		HandleCastError::AssignError(Timestamp::UnsupportedTimezoneError(input), parameters);
-		break;
-	case TimestampCastResult::ERROR_RANGE:
+	case TextFailure::RANGE:
+	case TextFailure::MONTH:
 		HandleCastError::AssignError(Timestamp::RangeError(input), parameters);
-		break;
+		return false;
+	default:
+		HandleCastError::AssignError(Timestamp::FormatError(input), parameters);
+		return false;
 	}
-	return false;
 }
 
 template <>
@@ -2077,13 +2045,13 @@ static bool TimestampParsed(TimestampCastResult result) {
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_t &result, bool strict) {
-	return TimestampParsed(
-	    Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, nullptr, strict));
+	const auto failure = TryConvertTimestampCast(input, result, strict).failure;
+	return failure == TextFailure::NONE || failure == TextFailure::OFFSET;
 }
 
 template <>
 bool TryCast::Operation(string_t input, timestamp_ns_t &result, bool strict) {
-	return TimestampParsed(Timestamp::TryConvertTimestamp(input.GetData(), input.GetSize(), result, false, strict));
+	return TryParseTimestamp(input, result, strict);
 }
 
 template <>
@@ -2145,318 +2113,77 @@ bool TryCastErrorMessage::Operation(string_t input, interval_t &result, CastPara
 //===--------------------------------------------------------------------===//
 // Cast to hugeint / uhugeint
 //===--------------------------------------------------------------------===//
-// parsing hugeint from string is done a bit differently for performance reasons
-// for other integer types we keep track of a single value
-// and multiply that value by 10 for every digit we read
-// however, for hugeints, multiplication is very expensive (>20X as expensive as for int64)
-// for that reason, we parse numbers first into an int64 value
-// when that value is full, we perform a HUGEINT multiplication to flush it into the hugeint
-// this takes the number of HUGEINT multiplications down from [0-38] to [0-2]
-
-template <typename T, typename OP, typename INTERMEDIATE_T>
-struct HugeIntCastData {
-	using ResultType = T;
-	using IntermediateType = INTERMEDIATE_T;
-	using Operation = OP;
-	ResultType result;
-	IntermediateType intermediate;
-	idx_t digits;
-
-	ResultType decimal;
-	uint16_t decimal_total_digits;
-	ResultType decimal_intermediate;
-	uint16_t decimal_intermediate_digits;
-
-	bool Flush() {
-		if (digits == 0 && intermediate == 0) {
-			return true;
-		}
-		if (result.lower != 0 || result.upper != 0) {
-			if (digits > 38) {
-				return false;
-			}
-			if (!OP::TryMultiply(result, OP::POWERS_OF_TEN[digits], result)) {
-				return false;
-			}
-		}
-		if (!OP::TryAddInPlace(result, ResultType(intermediate))) {
-			return false;
-		}
-		digits = 0;
-		intermediate = 0;
-		return true;
-	}
-
-	bool FlushDecimal() {
-		if (decimal_intermediate_digits == 0 && decimal_intermediate == 0) {
-			return true;
-		}
-		if (decimal.lower != 0 || decimal.upper != 0) {
-			if (decimal_intermediate_digits > 38) {
-				return false;
-			}
-			if (!OP::TryMultiply(decimal, OP::POWERS_OF_TEN[decimal_intermediate_digits], decimal)) {
-				return false;
-			}
-		}
-		if (!OP::TryAddInPlace(decimal, ResultType(decimal_intermediate))) {
-			return false;
-		}
-		decimal_total_digits += decimal_intermediate_digits;
-		decimal_intermediate_digits = 0;
-		decimal_intermediate = 0;
-		return true;
-	}
-};
-
-struct HugeIntegerCastOperation {
-	template <class T, bool NEGATIVE>
-	static bool HandleDigit(T &state, uint8_t digit) {
-		if (NEGATIVE) {
-			if (DUCKDB_UNLIKELY(state.intermediate <
-			                    (NumericLimits<typename T::IntermediateType>::Minimum() + digit) / 10)) {
-				// intermediate is full: need to flush it
-				if (!state.Flush()) {
-					return false;
-				}
-			}
-			state.intermediate = state.intermediate * 10 - digit;
-		} else {
-			if (DUCKDB_UNLIKELY(state.intermediate >
-			                    (NumericLimits<typename T::IntermediateType>::Maximum() - digit) / 10)) {
-				if (!state.Flush()) {
-					return false;
-				}
-			}
-			state.intermediate = state.intermediate * 10 + digit;
-		}
-		state.digits++;
-		return true;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool HandleHexDigit(T &state, uint8_t digit) {
-		static_assert(!NEGATIVE, "HugeInt hex cast does not support negative values");
-		const uint64_t upper = static_cast<uint64_t>(state.result.upper);
-		const uint64_t lower = static_cast<uint64_t>(state.result.lower);
-		if (DUCKDB_UNLIKELY(upper >> 60)) {
-			return false;
-		}
-		state.result.upper = static_cast<decltype(state.result.upper)>((upper << 4) | (lower >> 60));
-		state.result.lower = static_cast<decltype(state.result.lower)>((lower << 4) | digit);
-		if constexpr (std::is_signed<decltype(state.result.upper)>::value) {
-			if (DUCKDB_UNLIKELY(state.result.upper < 0)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool HandleBinaryDigit(T &state, uint8_t digit) {
-		static_assert(!NEGATIVE, "HugeInt binary cast does not support negative values");
-		const uint64_t upper = static_cast<uint64_t>(state.result.upper);
-		const uint64_t lower = static_cast<uint64_t>(state.result.lower);
-		if (DUCKDB_UNLIKELY(upper >> 63)) {
-			return false;
-		}
-		state.result.upper = static_cast<decltype(state.result.upper)>((upper << 1) | (lower >> 63));
-		state.result.lower = static_cast<decltype(state.result.lower)>((lower << 1) | digit);
-		if constexpr (std::is_signed<decltype(state.result.upper)>::value) {
-			if (DUCKDB_UNLIKELY(state.result.upper < 0)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool HandleExponent(T &state, int32_t exponent) {
-		using result_t = typename T::ResultType;
-		if (!state.Flush()) {
-			return false;
-		}
-
-		int32_t e = exponent;
-		if (e < -38) {
-			state.result = 0;
-			return true;
-		}
-
-		// Negative Exponent
-		result_t remainder = 0;
-		if (e < 0) {
-			state.result = T::Operation::DivMod(state.result, T::Operation::POWERS_OF_TEN[-e], remainder);
-			if (remainder < 0) {
-				result_t negate_result;
-				if (!T::Operation::TryNegate(remainder, negate_result)) {
-					return false;
-				}
-				remainder = negate_result;
-			}
-			state.decimal = remainder;
-			state.decimal_total_digits = static_cast<uint16_t>(-e);
-			state.decimal_intermediate = 0;
-			state.decimal_intermediate_digits = 0;
-			return Finalize<T, NEGATIVE>(state);
-		}
-
-		// Positive Exponent
-		if (state.result != 0) {
-			if (e > 38 || !TryMultiplyOperator::Operation(state.result, T::Operation::POWERS_OF_TEN[e], state.result)) {
-				return false;
-			}
-		}
-		if (!state.FlushDecimal()) {
-			return false;
-		}
-		if (state.decimal == 0) {
-			return Finalize<T, NEGATIVE>(state);
-		}
-
-		e = exponent - state.decimal_total_digits;
-		if (e < 0) {
-			if (e < -38) {
-				return false;
-			}
-			state.decimal = T::Operation::DivMod(state.decimal, T::Operation::POWERS_OF_TEN[-e], remainder);
-			state.decimal_total_digits -= (exponent);
-		} else {
-			if (e > 38 ||
-			    !TryMultiplyOperator::Operation(state.decimal, T::Operation::POWERS_OF_TEN[e], state.decimal)) {
-				return false;
-			}
-		}
-
-		if (NEGATIVE) {
-			if (!TrySubtractOperator::Operation(state.result, state.decimal, state.result)) {
-				return false;
-			}
-		} else if (!TryAddOperator::Operation(state.result, state.decimal, state.result)) {
-			return false;
-		}
-		state.decimal = remainder;
-		return Finalize<T, NEGATIVE>(state);
-	}
-
-	template <class T, bool NEGATIVE, bool ALLOW_EXPONENT>
-	static bool HandleDecimal(T &state, uint8_t digit) {
-		if (!state.Flush()) {
-			return false;
-		}
-		if (DUCKDB_UNLIKELY(state.decimal_intermediate > (NumericLimits<int64_t>::Maximum() - digit) / 10)) {
-			if (!state.FlushDecimal()) {
-				return false;
-			}
-		}
-		state.decimal_intermediate = state.decimal_intermediate * 10 + digit;
-		state.decimal_intermediate_digits++;
-		return true;
-	}
-
-	template <class T, bool NEGATIVE>
-	static bool Finalize(T &state) {
-		using result_t = typename T::ResultType;
-		if (!state.Flush() || !state.FlushDecimal()) {
-			return false;
-		}
-
-		if (state.decimal == 0 || state.decimal_total_digits == 0) {
-			return true;
-		}
-
-		// Get the first (left-most) digit of the decimals
-		constexpr auto MAX_DIGITS = T::Operation::CACHED_POWERS_OF_TEN - 1;
-		while (state.decimal_total_digits > MAX_DIGITS) {
-			state.decimal /= T::Operation::POWERS_OF_TEN[MAX_DIGITS];
-			state.decimal_total_digits -= MAX_DIGITS;
-		}
-		D_ASSERT((state.decimal_total_digits - 1) >= 0 && (state.decimal_total_digits - 1) <= MAX_DIGITS);
-		state.decimal /= T::Operation::POWERS_OF_TEN[state.decimal_total_digits - 1];
-
-		if (state.decimal >= 5) {
-			if (NEGATIVE) {
-				return TrySubtractOperator::Operation(state.result, result_t(1), state.result);
-			} else {
-				return TryAddOperator::Operation(state.result, result_t(1), state.result);
-			}
-		}
-		return true;
-	}
-};
-
 template <>
 bool TryCast::Operation(string_t input, hugeint_t &result, bool strict) {
-	HugeIntCastData<hugeint_t, Hugeint, int64_t> state {};
-	if (!TryIntegerCast<HugeIntCastData<hugeint_t, Hugeint, int64_t>, true, true, HugeIntegerCastOperation>(
-	        input.GetData(), input.GetSize(), state, strict)) {
-		return false;
-	}
-	result = state.result;
-	return true;
+	return TryParseNumber(input, result, strict, '.');
 }
 
 template <>
 bool TryCast::Operation(string_t input, uhugeint_t &result, bool strict) {
-	HugeIntCastData<uhugeint_t, Uhugeint, uint64_t> state {};
-	if (!TryIntegerCast<HugeIntCastData<uhugeint_t, Uhugeint, uint64_t>, false, true, HugeIntegerCastOperation>(
-	        input.GetData(), input.GetSize(), state, strict)) {
-		return false;
-	}
-	result = state.result;
-	return true;
+	return TryParseNumber(input, result, strict, '.');
 }
 
 //===--------------------------------------------------------------------===//
 // Decimal String Cast
 //===--------------------------------------------------------------------===//
 
+template <class T>
+static bool TryParseDecimal(string_t input, T &result, CastParameters &parameters, uint8_t width, uint8_t scale,
+                            char separator) {
+	if (TextParse::Decimal(input.GetData(), input.GetSize(), TextParse::Limit(input), separator, width, scale, result)
+	        .Ok()) {
+		return true;
+	}
+	HandleCastError::AssignStringToDecimalError(input, width, scale, separator, parameters);
+	return false;
+}
+
 template <>
 bool TryCastToDecimal::Operation(string_t input, int16_t &result, CastParameters &parameters, uint8_t width,
                                  uint8_t scale) {
-	return TryDecimalStringCast<int16_t>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, '.');
 }
 
 template <>
 bool TryCastToDecimal::Operation(string_t input, int32_t &result, CastParameters &parameters, uint8_t width,
                                  uint8_t scale) {
-	return TryDecimalStringCast<int32_t>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, '.');
 }
 
 template <>
 bool TryCastToDecimal::Operation(string_t input, int64_t &result, CastParameters &parameters, uint8_t width,
                                  uint8_t scale) {
-	return TryDecimalStringCast<int64_t>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, '.');
 }
 
 template <>
 bool TryCastToDecimal::Operation(string_t input, hugeint_t &result, CastParameters &parameters, uint8_t width,
                                  uint8_t scale) {
-	return TryDecimalStringCast<hugeint_t>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, '.');
 }
 
 template <>
 bool TryCastToDecimalCommaSeparated::Operation(string_t input, int16_t &result, CastParameters &parameters,
                                                uint8_t width, uint8_t scale) {
-	return TryDecimalStringCast<int16_t, ','>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, ',');
 }
 
 template <>
 bool TryCastToDecimalCommaSeparated::Operation(string_t input, int32_t &result, CastParameters &parameters,
                                                uint8_t width, uint8_t scale) {
-	return TryDecimalStringCast<int32_t, ','>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, ',');
 }
 
 template <>
 bool TryCastToDecimalCommaSeparated::Operation(string_t input, int64_t &result, CastParameters &parameters,
                                                uint8_t width, uint8_t scale) {
-	return TryDecimalStringCast<int64_t, ','>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, ',');
 }
 
 template <>
 bool TryCastToDecimalCommaSeparated::Operation(string_t input, hugeint_t &result, CastParameters &parameters,
                                                uint8_t width, uint8_t scale) {
-	return TryDecimalStringCast<hugeint_t, ','>(input, result, parameters, width, scale);
+	return TryParseDecimal(input, result, parameters, width, scale, ',');
 }
 
 template <>

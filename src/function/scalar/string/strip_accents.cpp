@@ -3,13 +3,8 @@
 #include "duckdb/common/exception.hpp"
 
 #include "utf8proc.hpp"
-#include <simdutf.h>
 
 namespace duckdb {
-
-bool IsAscii(const char *input, idx_t n) {
-	return simdutf::validate_ascii(input, n);
-}
 
 idx_t DecodeCodepoint(const char *input, idx_t size, int32_t &codepoint) {
 	D_ASSERT(size > 0);
@@ -25,7 +20,7 @@ namespace {
 struct StripAccentsOperator {
 	template <class INPUT_TYPE, class RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input, StringHeap &heap) {
-		if (IsAscii(input.GetData(), input.GetSize())) {
+		if (Utf8Proc::IsAscii(input.GetData(), input.GetSize())) {
 			return input;
 		}
 

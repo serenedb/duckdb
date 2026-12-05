@@ -1161,7 +1161,7 @@ KeyPress Linenoise::Search(KeyPress key_press) {
 	case CTRL_H:    /* ctrl-h */
 	case CTRL_W:    /* ctrl-w */
 		// remove trailing UTF-8 bytes (if any)
-		while (!search_buf.empty() && ((search_buf.back() & 0xc0) == 0x80)) {
+		while (!search_buf.empty() && Utf8Proc::IsContinuation(search_buf.back())) {
 			search_buf.pop_back();
 		}
 		// finally remove the first UTF-8 byte
@@ -1686,7 +1686,8 @@ int Linenoise::Edit() {
 			if (Terminal::IsMultiline() && len > 0) {
 				// check if this forms a complete SQL statement or not
 				buf[len] = '\0';
-				if (buf[0] != '.' && !AllWhitespace(buf) && !duckdb_shell::ShellState::SQLIsComplete(buf)) {
+				if (buf[0] != '.' && !AllWhitespace(buf) && !duckdb_shell::ShellState::SQLIsComplete(buf) &&
+				    !duckdb_shell::ShellState::EndsWithBackslashCommand(buf)) {
 					// not a complete SQL statement yet! continuation
 					pos = len;
 					if (key_press.action != CTRL_G) {

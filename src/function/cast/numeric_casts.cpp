@@ -2,6 +2,7 @@
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "duckdb/common/operator/numeric_cast.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/types/bignum.hpp"
@@ -42,6 +43,58 @@ static BoundCastInfo GetNumericCast() {
 	return result;
 }
 
+template <class ARCH, class SRC>
+[[gnu::always_inline]] static inline void IntegerToVarcharLoop(const UnifiedVectorFormat &data, bool constant,
+                                                               idx_t rows, Vector &result) {
+	const auto values = UnifiedVectorFormat::GetData<SRC>(data);
+	if (constant) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	} else {
+		result.SetVectorType(VectorType::FLAT_VECTOR);
+	}
+	auto strings = constant ? ConstantVector::GetData<string_t>(result) : FlatVector::GetDataMutable<string_t>(result);
+	auto &validity = constant ? ConstantVector::Validity(result) : FlatVector::ValidityMutable(result);
+	auto &heap = StringVector::GetStringHeap(result);
+	for (idx_t row = 0; row < rows; row++) {
+		const auto idx = data.sel->get_index(row);
+		if (!data.validity.RowIsValid(idx)) {
+			validity.SetInvalid(row);
+			continue;
+		}
+		const SRC value = values[idx];
+		bool negative = false;
+		if constexpr (std::is_signed<SRC>::value && !ARCH::NON_NEGATIVE) {
+			negative = value < 0;
+		}
+		const uint64_t magnitude = NumberText::Magnitude(value);
+		const uint32_t digits = NumberText::Digits(magnitude);
+		auto &target = strings[row];
+		target = heap.EmptyString(digits + negative);
+		char *out = target.GetDataWriteable();
+		*out = '-';
+		ARCH::WriteUnsignedExact(magnitude, digits, out + negative);
+		target.Finalize();
+	}
+}
+
+template <class SRC>
+static bool IntegerToVarchar(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	UnifiedVectorFormat data;
+	source.ToUnifiedFormat(count, data);
+	const auto values = UnifiedVectorFormat::GetData<SRC>(data);
+	const bool constant = source.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	const idx_t rows = constant ? 1 : count;
+	const auto choice = NumberText::ChooseIntegers<SRC>(rows, [&](idx_t row) {
+		const auto idx = data.sel->get_index(row);
+		return data.validity.RowIsValid(idx) ? values[idx] : SRC();
+	});
+	NumberText::WithIntegers<SRC>(
+	    choice, [&](auto arch) __attribute__((always_inline)) {
+		    IntegerToVarcharLoop<decltype(arch), SRC>(data, constant, rows, result);
+	    });
+	return true;
+}
+
 template <class SRC>
 static BoundCastInfo InternalNumericCastSwitch(const LogicalType &source, const LogicalType &target) {
 	// now switch on the result type
@@ -75,6 +128,9 @@ static BoundCastInfo InternalNumericCastSwitch(const LogicalType &source, const 
 	case LogicalTypeId::DECIMAL:
 		return BoundCastInfo(&VectorCastHelpers::ToDecimalCast<SRC>);
 	case LogicalTypeId::VARCHAR:
+		if constexpr (std::is_integral<SRC>::value && !std::is_same<SRC, bool>::value) {
+			return BoundCastInfo(&IntegerToVarchar<SRC>);
+		}
 		return BoundCastInfo(&VectorCastHelpers::StringCast<SRC, duckdb::StringCast>);
 	case LogicalTypeId::BIT:
 		return BoundCastInfo(&VectorCastHelpers::StringCast<SRC, duckdb::NumericTryCastToBit>);

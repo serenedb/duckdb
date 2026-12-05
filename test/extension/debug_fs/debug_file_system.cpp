@@ -125,6 +125,11 @@ int64_t DebugFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes
 	return inner.file_system.Read(inner, buffer, nr_bytes);
 }
 
+void DebugFileSystem::ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) {
+	auto &inner = *handle.Cast<DebugFileHandle>().inner;
+	inner.file_system.ReadInPlace(inner, nr_bytes, location);
+}
+
 void DebugFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) {
 	ApplyDelay();
 	auto &inner = *handle.Cast<DebugFileHandle>().inner;
@@ -297,6 +302,11 @@ void DebugFileSystem::RegisterSubSystem(unique_ptr<FileSystem> sub_fs) {
 
 void DebugFileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSystem> fs) {
 	inner_fs->RegisterCompressionFilesystem(std::move(fs));
+}
+
+optional_ptr<CompressedFileSystem> DebugFileSystem::GetCompressedFileSystem(const FileCompressionType &compression,
+                                                                            const string &path) {
+	return inner_fs->GetCompressedFileSystem(compression, path);
 }
 
 void DebugFileSystem::UnregisterSubSystem(const string &name) {

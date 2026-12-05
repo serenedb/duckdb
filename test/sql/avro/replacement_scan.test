@@ -1,0 +1,22 @@
+# name: test/sql/avro/replacement_scan.test
+# description: a file or glob ending in .avro in FROM reads with read_avro
+# group: [avro]
+
+require avro
+
+query III
+FROM 'data/avro/users.avro'
+----
+Alyssa	256	NULL
+Ben	7	red
+
+query I
+SELECT count(*) FROM 'data/avro/userdata*.avro'
+----
+4998
+
+query II
+SELECT users.name, users.favorite_number FROM 'data/avro/users.avro' AS users ORDER BY ALL
+----
+Alyssa	256
+Ben	7

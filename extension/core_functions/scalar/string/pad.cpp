@@ -11,13 +11,13 @@
 namespace duckdb {
 
 static idx_t CharacterOffset(const char *data, idx_t size, idx_t chars) {
-	auto ascii = FirstNonAscii(data, MinValue(size, chars));
+	auto ascii = Utf8Proc::AsciiPrefix(data, MinValue(size, chars));
 	if (ascii == chars) {
 		return chars;
 	}
 	idx_t seen = ascii;
 	for (idx_t i = ascii; i < size; i++) {
-		if (IsCharacter(data[i])) {
+		if (!Utf8Proc::IsContinuation(data[i])) {
 			if (seen == chars) {
 				return i;
 			}

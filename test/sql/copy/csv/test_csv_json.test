@@ -7,7 +7,7 @@ require json
 statement error
 FROM read_csv('{DATA_DIR}/csv/error/json.csv', columns={'a':'JSON'})
 ----
-Error when converting column "a". Could not convert string "[not a json]" to 'JSON'
+Error when converting column "a". Could not convert string '[not a json]' to JSON
 
 query I
 FROM read_csv('{DATA_DIR}/csv/error/json.csv', columns={'a':'JSON'}, ignore_errors = true)

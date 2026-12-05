@@ -52,7 +52,7 @@ struct GraphemeSegments {
 
 	static idx_t NextComplex(const char *input, idx_t pos, idx_t size) {
 		while (pos < size) {
-			pos += FirstNonAscii(input + pos, size - pos);
+			pos += Utf8Proc::AsciiPrefix(input + pos, size - pos);
 			if (pos < size && IsSimpleTwoByte(input, pos, size)) {
 				pos += 2;
 				continue;

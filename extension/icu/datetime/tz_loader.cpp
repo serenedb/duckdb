@@ -4,7 +4,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
-#include "zstd.h"
+#include "duckdb/formats/block_codecs.hpp"
 
 namespace duckdb {
 namespace datetime {
@@ -99,9 +99,9 @@ static void ReadZone(const uint8_t *base, TZZoneData &zone) {
 static unique_ptr<TZBlock> Decompress() {
 	auto block = make_uniq<TZBlock>();
 	block->bytes = unique_ptr<uint8_t[]>(new uint8_t[TZ_UNCOMPRESSED_SIZE]);
-	const auto size =
-	    duckdb_zstd::ZSTD_decompress(block->bytes.get(), TZ_UNCOMPRESSED_SIZE, TZ_COMPRESSED, TZ_COMPRESSED_SIZE);
-	if (duckdb_zstd::ZSTD_isError(size) || size != TZ_UNCOMPRESSED_SIZE) {
+	string error;
+	if (!BlockDecompressor().TryDecompress(BlockCodec::ZSTD, TZ_COMPRESSED, TZ_COMPRESSED_SIZE, block->bytes.get(),
+	                                       TZ_UNCOMPRESSED_SIZE, error)) {
 		throw InternalException("Failed to decompress the time zone data");
 	}
 

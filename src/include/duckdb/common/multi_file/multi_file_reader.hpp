@@ -213,6 +213,9 @@ public:
 
 	DUCKDB_API static void GetVirtualColumns(ClientContext &context, MultiFileReaderBindData &bind_data,
 	                                         virtual_column_map_t &result);
+	DUCKDB_API static void AddFileRowNumberColumn(virtual_column_map_t &result);
+	DUCKDB_API static virtual_column_map_t FileRowNumberColumns(ClientContext &context,
+	                                                            optional_ptr<FunctionData> bind_data);
 
 	MultiFileReaderBindData BindUnionReader(ClientContext &context, vector<LogicalType> &return_types,
 	                                        vector<Identifier> &names, MultiFileList &files, MultiFileBindData &result,

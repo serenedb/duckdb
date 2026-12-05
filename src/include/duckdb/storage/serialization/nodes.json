@@ -1380,6 +1380,33 @@
         "type": "idx_t",
         "property": "options.rejects_line_size_limit",
         "default": "10000"
+      },
+      {
+        "id": 16529,
+        "name": "rendering",
+        "type": "ValueRendering",
+        "property": "options.rendering",
+        "default": "ValueRendering::NATIVE"
+      },
+      {
+        "id": 16530,
+        "name": "force_null",
+        "type": "vector<bool>",
+        "property": "options.force_null"
+      },
+      {
+        "id": 16531,
+        "name": "escape_sequences",
+        "type": "bool",
+        "property": "options.escape_sequences",
+        "default": "false"
+      },
+      {
+        "id": 16532,
+        "name": "utf8_validation",
+        "type": "Utf8Validation",
+        "property": "options.utf8_validation",
+        "default": "Utf8Validation::STRICT_UTF8"
       }
     ],
     "constructor": [
@@ -1857,6 +1884,52 @@
         "name": "randomize",
         "type": "Value",
         "default": "Value::INTERVAL(interval_t())"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "FieldID",
+    "includes": [
+      "duckdb/formats/field_ids.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "set",
+        "type": "bool"
+      },
+      {
+        "id": 101,
+        "name": "field_id",
+        "type": "int32_t"
+      },
+      {
+        "id": 102,
+        "name": "child_field_ids",
+        "type": "ChildFieldIDs"
+      },
+      {
+        "id": 103,
+        "name": "nullable",
+        "type": "bool",
+        "default": "true"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "ChildFieldIDs",
+    "includes": [
+      "duckdb/formats/field_ids.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "ids",
+        "type": "identifier_map_t<FieldID>",
+        "serialize_property": "ids.operator*()",
+        "deserialize_property": "ids.operator*()"
       }
     ],
     "pointer_type": "none"

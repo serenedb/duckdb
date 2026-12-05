@@ -1,0 +1,26 @@
+# name: test/sql/markdown/markdown_variant_path.test
+# description: The readers take a path given as a VARIANT, as DuckDB's multi-file readers do
+# group: [markdown]
+
+require markdown
+
+query I
+SELECT count(*) FROM read_markdown('data/markdown/markdown/simple.md'::VARIANT);
+----
+1
+
+query T
+SELECT section_id FROM read_markdown_sections('data/markdown/markdown/simple.md'::VARIANT) ORDER BY start_line;
+----
+simple-document
+features
+
+query I
+SELECT count(*) > 0 FROM read_markdown_blocks('data/markdown/markdown/simple.md'::VARIANT);
+----
+true
+
+statement error
+SELECT * FROM read_markdown_sections(42::VARIANT);
+----
+reader can only take a list of strings, structs or variants as a parameter

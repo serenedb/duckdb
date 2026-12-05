@@ -15,7 +15,7 @@ copy (
     range % 10000 l_suppkey,
     range % 7 l_linenumber,
     from range(6_000_000)
-) to '{TEST_DIR}/test_efc_lineitem.parquet' (row_group_size 6_000_000);
+) to '{TEST_DIR}/test_efc_lineitem.parquet' (row_group_size 6_000_000, compression snappy);
 
 # this is empty since we didn't query anything yet
 # throughout this file we round the bytes to whole MBs due to small differences between OSs somehow

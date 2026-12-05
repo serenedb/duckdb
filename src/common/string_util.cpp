@@ -128,16 +128,11 @@ double StringUtil::ToDouble(std::string_view str) {
 }
 
 void StringUtil::LTrim(string &str) {
-	auto it = str.begin();
-	while (it != str.end() && CharacterIsSpace(*it)) {
-		it++;
-	}
-	str.erase(str.begin(), it);
+	absl::StripLeadingAsciiWhitespace(&str);
 }
 
-// Remove trailing ' ', '\f', '\n', '\r', '\t', '\v'
 void StringUtil::RTrim(string &str) {
-	str.erase(find_if(str.rbegin(), str.rend(), [](char ch) { return !CharacterIsSpace(ch); }).base(), str.end());
+	absl::StripTrailingAsciiWhitespace(&str);
 }
 
 void StringUtil::RTrim(string &str, std::string_view chars_to_trim) {
@@ -148,8 +143,7 @@ void StringUtil::RTrim(string &str, std::string_view chars_to_trim) {
 }
 
 void StringUtil::Trim(string &str) {
-	StringUtil::LTrim(str);
-	StringUtil::RTrim(str);
+	absl::StripAsciiWhitespace(&str);
 }
 
 bool StringUtil::StartsWith(std::string_view str, std::string_view prefix) {
@@ -808,22 +802,20 @@ unordered_map<string, string> StringUtil::ParseJSONMap(std::string_view json, bo
 }
 
 string StringUtil::ToJSONMap(const unordered_map<string, string> &map) {
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
+	JSONStringWriter writer(JSONWriteFlags::ALLOW_INVALID_UNICODE);
+	writer.StartObject();
 	for (auto &entry : map) {
-		obj.AddString(entry.first, entry.second);
+		writer.Key(entry.first);
+		writer.String(entry.second);
 	}
-	writer.SetRoot(obj);
-	return writer.ToString(JSONWriteFlags::ALLOW_INVALID_UNICODE);
+	writer.EndObject();
+	return writer.ToString();
 }
 
 string StringUtil::ValidateJSON(const char *data, const idx_t &len) {
-	// Same flags as in JSON extension
-	static constexpr auto READ_FLAGS =
-	    JSONReadFlags::ALLOW_INF_AND_NAN | JSONReadFlags::ALLOW_TRAILING_COMMAS | JSONReadFlags::BIGNUM_AS_RAW;
+	thread_local JSONTreeParser parser(JSON_TYPE_READ_FLAGS);
 	JSONParseError error;
-	auto doc = JSONDocument::TryParse(data, len, error, READ_FLAGS);
-	if (error.HasError()) {
+	if (!parser.IsValid(data, len, error)) {
 		return StringUtil::Format("Malformed JSON at byte %lld of input: %s. Input: \"%s\"", error.position,
 		                          error.message, string(data, len));
 	}
@@ -835,15 +827,18 @@ string StringUtil::ExceptionToJSONMap(ExceptionType type, std::string_view messa
 	D_ASSERT(map.find("exception_type") == map.end());
 	D_ASSERT(map.find("exception_message") == map.end());
 
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
-	obj.AddString("exception_type", Exception::ExceptionTypeToString(type));
-	obj.AddString("exception_message", message);
+	JSONStringWriter writer(JSONWriteFlags::ALLOW_INVALID_UNICODE);
+	writer.StartObject();
+	writer.Key("exception_type");
+	writer.String(Exception::ExceptionTypeToString(type));
+	writer.Key("exception_message");
+	writer.String(message);
 	for (auto &entry : map) {
-		obj.AddString(entry.first, entry.second);
+		writer.Key(entry.first);
+		writer.String(entry.second);
 	}
-	writer.SetRoot(obj);
-	return writer.ToString(JSONWriteFlags::ALLOW_INVALID_UNICODE);
+	writer.EndObject();
+	return writer.ToString();
 }
 
 string StringUtil::GetFileName(std::string_view file_path) {
@@ -1007,8 +1002,7 @@ void StringUtil::URLDecodeBuffer(const char *input, idx_t input_size, char *outp
 }
 
 void StringUtil::SkipBOM(const char *buffer_ptr, const idx_t &buffer_size, idx_t &buffer_pos) {
-	if (buffer_size >= 3 && buffer_ptr[0] == '\xEF' && buffer_ptr[1] == '\xBB' && buffer_ptr[2] == '\xBF' &&
-	    buffer_pos == 0) {
+	if (buffer_pos == 0 && StartsWithBOM(std::string_view(buffer_ptr, buffer_size))) {
 		buffer_pos = 3;
 	}
 }

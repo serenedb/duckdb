@@ -58,7 +58,7 @@ public:
 	}
 
 	static bool CharacterIsSpace(char c) {
-		return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+		return c == ' ' || (c >= '\t' && c <= '\r');
 	}
 	static bool CharacterIsNewline(char c) {
 		return c == '\n' || c == '\r';
@@ -186,6 +186,9 @@ public:
 
 	//! BOM skipping (https://en.wikipedia.org/wiki/Byte_order_mark)
 	DUCKDB_API static void SkipBOM(const char *buffer_ptr, const idx_t &buffer_size, idx_t &buffer_pos);
+	static bool StartsWithBOM(std::string_view text) {
+		return text.starts_with("\xEF\xBB\xBF");
+	}
 
 	DUCKDB_API static idx_t ToUnsigned(std::string_view str);
 	DUCKDB_API static int64_t ToSigned(std::string_view str);

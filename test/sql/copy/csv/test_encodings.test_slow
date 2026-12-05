@@ -21,7 +21,14 @@ COPY test FROM '{DATA_DIR}/csv/test/test.csv' (encoding 'utf-8');
 statement error
 FROM read_csv('{DATA_DIR}/csv/test/test.csv', encoding = 'Shift-JIS')
 ----
-The CSV Reader does not support the encoding: "Shift-JIS"
+The CSV Reader does not support the encoding: "shift-jis"
+
+# an encoding has the same names in every dialect: case, '-' and '_' do not matter, LATIN1 is latin-1
+query I
+SELECT count(*) = (SELECT count(*) FROM read_csv('{DATA_DIR}/csv/encodings/latin1.csv', encoding = 'latin-1'))
+FROM read_csv('{DATA_DIR}/csv/encodings/latin1.csv', encoding = 'LATIN1')
+----
+true
 
 # Writing not supported
 statement error

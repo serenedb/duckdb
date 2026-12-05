@@ -15,6 +15,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/types/hash.hpp"
 
 #include <cstring>
@@ -58,6 +59,18 @@ public:
 		value.inlined.length = len;
 		D_ASSERT(data || GetSize() == 0);
 		if (IsInlined()) {
+			if (!DUCKDB_IS_BIG_ENDIAN && GetSize() != 0 && ReadableWithinPage(data, INLINE_BYTES)) {
+				uint64_t head;
+				uint32_t tail;
+				memcpy(&head, data, sizeof(head));
+				memcpy(&tail, data + sizeof(head), sizeof(tail));
+				const uint32_t bits = GetSize() * 8;
+				head &= bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
+				tail &= bits <= 64 ? 0 : static_cast<uint32_t>((uint64_t(1) << (bits - 64)) - 1);
+				const uint64_t words[2] = {GetSize() | head << 32, head >> 32 | uint64_t(tail) << 32};
+				memcpy(static_cast<void *>(this), words, sizeof(words));
+				return;
+			}
 			// zero initialize the prefix first
 			// this makes sure that strings with length smaller than 4 still have an equal prefix
 			memset(value.inlined.inlined, 0, INLINE_BYTES);

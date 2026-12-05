@@ -145,49 +145,9 @@
       {
         "id": 109,
         "name": "utf8_validation",
-        "type": "StringColumnReader::Utf8ValidationOption",
-        "default": "StringColumnReader::Utf8ValidationOption::STRICT_UTF8",
+        "type": "Utf8Validation",
+        "default": "Utf8Validation::STRICT_UTF8",
         "property": "parquet_options.utf8_validation_option"
-      }
-    ],
-    "pointer_type": "none"
-  },
-  {
-    "class": "FieldID",
-    "includes": [
-      "parquet_field_id.hpp"
-    ],
-    "members": [
-      {
-        "id": 100,
-        "name": "set",
-        "type": "bool"
-      },
-      {
-        "id": 101,
-        "name": "field_id",
-        "type": "int32_t"
-      },
-      {
-        "id": 102,
-        "name": "child_field_ids",
-        "type": "ChildFieldIDs"
-      }
-    ],
-    "pointer_type": "none"
-  },
-  {
-    "class": "ChildFieldIDs",
-    "includes": [
-      "parquet_field_id.hpp"
-    ],
-    "members": [
-      {
-        "id": 100,
-        "name": "ids",
-        "type": "identifier_map_t<FieldID>",
-        "serialize_property": "ids.operator*()",
-        "deserialize_property": "ids.operator*()"
       }
     ],
     "pointer_type": "none"

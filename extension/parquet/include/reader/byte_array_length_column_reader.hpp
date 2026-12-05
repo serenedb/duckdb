@@ -32,7 +32,7 @@ public:
 
 	idx_t fixed_width_string_length;
 
-	unique_ptr<BaseStatistics> Stats(idx_t, const vector<ColumnChunk> &) override {
+	unique_ptr<BaseStatistics> Stats(idx_t, const ArenaSpan<ColumnChunk> &) override {
 		return {};
 	}
 

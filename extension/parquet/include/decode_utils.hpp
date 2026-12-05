@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/serializer/encoding_util.hpp"
+
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/bitpacking.hpp"
 #include "resizable_buffer.hpp"
@@ -146,86 +148,36 @@ public:
 	}
 
 	//===--------------------------------------------------------------------===//
-	// Zigzag
+	// Zigzag and varint, through EncodingUtil
 	//===--------------------------------------------------------------------===//
-private:
-	//! https://lemire.me/blog/2022/11/25/making-all-your-integers-positive-with-zigzag-encoding/
-	template <class UNSIGNED>
-	static typename std::enable_if<std::is_unsigned<UNSIGNED>::value, typename std::make_signed<UNSIGNED>::type>::type
-	ZigzagToIntInternal(UNSIGNED x) {
-		return (x >> 1) ^ (-(x & 1));
-	}
-
-	template <typename SIGNED>
-	static typename std::enable_if<std::is_signed<SIGNED>::value, typename std::make_unsigned<SIGNED>::type>::type
-	IntToZigzagInternal(SIGNED x) {
-		using UNSIGNED = typename std::make_unsigned<SIGNED>::type;
-		return (static_cast<UNSIGNED>(x) << 1) ^ static_cast<UNSIGNED>(x >> (sizeof(SIGNED) * 8 - 1));
-	}
-
 public:
 	template <class UNSIGNED>
 	static typename std::enable_if<std::is_unsigned<UNSIGNED>::value, typename std::make_signed<UNSIGNED>::type>::type
 	ZigzagToInt(UNSIGNED x) {
-		auto integer = ZigzagToIntInternal(x);
-		D_ASSERT(x == IntToZigzagInternal(integer)); // test roundtrip
-		return integer;
+		return EncodingUtil::ZigZagDecode(x);
 	}
 
 	template <typename SIGNED>
 	static typename std::enable_if<std::is_signed<SIGNED>::value, typename std::make_unsigned<SIGNED>::type>::type
 	IntToZigzag(SIGNED x) {
-		auto zigzag = IntToZigzagInternal(x);
-		D_ASSERT(x == ZigzagToIntInternal(zigzag)); // test roundtrip
-		return zigzag;
-	}
-
-	//===--------------------------------------------------------------------===//
-	// Varint
-	//===--------------------------------------------------------------------===//
-public:
-	template <class T>
-	static uint8_t GetVarintSize(T val) {
-		uint8_t res = 0;
-		do {
-			val >>= 7;
-			res++;
-		} while (val != 0);
-		return res;
+		return EncodingUtil::ZigZagEncode(x);
 	}
 
 	template <class T>
-	static void VarintEncode(T val, WriteStream &ser) {
-		do {
-			uint8_t byte = val & 127;
-			val >>= 7;
-			if (val != 0) {
-				byte |= 128;
-			}
-			ser.Write<uint8_t>(byte);
-		} while (val != 0);
-	}
-
-	template <class T, bool CHECKED = true>
 	static T VarintDecode(ByteBuffer &buf) {
-		T result = 0;
-		uint8_t shift = 0;
-		while (true) {
-			uint8_t byte;
-			if (CHECKED) {
-				byte = buf.read<uint8_t>();
-			} else {
-				byte = buf.unsafe_read<uint8_t>();
-			}
-			result |= T(byte & 127) << shift;
-			if ((byte & 128) == 0) {
-				break;
-			}
-			shift += 7;
-			if (shift > sizeof(T) * 8) {
-				throw std::runtime_error("Varint-decoding found too large number");
-			}
+		buf.available(1);
+		if (!(*buf.ptr & 0x80)) {
+			const T result = *buf.ptr;
+			buf.unsafe_inc(1);
+			return result;
 		}
+		T result;
+		const auto size = EncodingUtil::TryDecodeUnsignedLEB128(buf.ptr, buf.len, result);
+		if (size == 0) {
+			buf.available(EncodingUtil::MaxLEB128Size<T>());
+			throw std::runtime_error("Varint-decoding found too large number");
+		}
+		buf.unsafe_inc(size);
 		return result;
 	}
 };

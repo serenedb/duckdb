@@ -3,6 +3,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -377,18 +378,7 @@ bool MultiFileReader::ParseCopyOption(const Identifier &key, const vector<Value>
 	if (key != "file_row_number") {
 		return false;
 	}
-	// a boolean COPY option that is given without a value is set
-	if (values.empty()) {
-		options.file_row_number = true;
-		return true;
-	}
-	string error_message;
-	auto value = values[0].DefaultTryCastAs(LogicalType::BOOLEAN, &error_message);
-	if (!value) {
-		throw InvalidInputException("Unable to cast \"%s\" to BOOLEAN for boolean option %s", values[0].ToString(),
-		                            key);
-	}
-	options.file_row_number = BooleanValue::Get(*value);
+	options.file_row_number = CopyOptionBool(values, key);
 	return true;
 }
 
@@ -610,6 +600,16 @@ void MultiFileReader::GetVirtualColumns(ClientContext &context, MultiFileReaderB
 	result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 }
 
+void MultiFileReader::AddFileRowNumberColumn(virtual_column_map_t &result) {
+	result.emplace(COLUMN_IDENTIFIER_FILE_ROW_NUMBER, TableColumn("file_row_number", LogicalType::BIGINT));
+}
+
+virtual_column_map_t MultiFileReader::FileRowNumberColumns(ClientContext &, optional_ptr<FunctionData>) {
+	virtual_column_map_t result;
+	AddFileRowNumberColumn(result);
+	return result;
+}
+
 // Resolves `column_id` to a Value from info known without opening the file: filename, file_index,
 // or hive partitioning columns. `hive_partitions` is a caller-owned lazy cache.
 static bool TryResolvePreOpenConstant(column_t column_id, const OpenFileInfo &file, idx_t file_list_idx,
@@ -767,7 +767,7 @@ static string GetExtendedMultiFileError(const MultiFileBindData &bind_data, cons
 		    reader.GetFileName(), local_col.name, source_type, target_type, reader_type, reader_type, reader_type);
 	}
 	first_message =
-	    StringUtil::Format("failed to cast column %s from type %s to %s: ", local_col.name, source_type, target_type);
+	    StringUtil::Format("failed to cast column %s from type %s to %s", local_col.name, source_type, target_type);
 	return extended_error;
 }
 
@@ -789,8 +789,15 @@ void MultiFileReader::FinalizeChunk(ClientContext &context, const MultiFileBindD
 			string first_message;
 			string extended_error =
 			    GetExtendedMultiFileError(bind_data, *executor.expressions[i], reader, i, first_message);
-			throw ConversionException("Error while reading file \"%s\": %s: %s\n\n%s", reader.GetFileName(),
-			                          first_message, original_error, extended_error);
+			auto message = StringUtil::Format("Error while reading file \"%s\": ", reader.GetFileName());
+			if (!first_message.empty()) {
+				message += first_message + ": ";
+			}
+			message += original_error;
+			if (!extended_error.empty()) {
+				message += "\n\n" + extended_error;
+			}
+			throw ConversionException(message);
 		}
 	}
 }

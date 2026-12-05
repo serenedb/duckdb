@@ -174,6 +174,8 @@ public:
 
 	//! Returns a pointer to the raw payload of a fixed-width primitive value
 	const_data_ptr_t GetDataPointer() const;
+	//! The size of the data BLOB of the row an unshredded value lives in, 0 for any other value
+	idx_t BlobSize() const;
 	//! Returns the decimal payload of a DECIMAL value
 	VariantDecimalData GetDecimal() const;
 

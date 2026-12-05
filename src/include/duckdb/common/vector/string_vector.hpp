@@ -126,6 +126,12 @@ struct StringVector {
 		allocator.ShrinkHead(shrink_count);
 		return string_t(const_char_ptr_cast(buffer), UnsafeNumericCast<uint32_t>(str_len));
 	}
+	template <class WRITE>
+	static inline string_t WriteToHeap(ArenaAllocator &allocator, idx_t max_len, WRITE &&write) {
+		const auto buffer = AllocateShrinkableBuffer(allocator, max_len);
+		const idx_t len = write(char_ptr_cast(buffer));
+		return FinalizeShrinkableBuffer(allocator, buffer, max_len, len);
+	}
 };
 
 } // namespace duckdb

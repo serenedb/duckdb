@@ -174,7 +174,7 @@ COPY blob_test TO '{TEST_DIR}/blob_test.parquet' (RETURN_STATS);
 query IIIIIII
 COPY decimal_test TO '{TEST_DIR}/decimal_test.parquet' (RETURN_STATS);
 ----
-<REGEX>:.*decimal_test.parquet	2	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:{'"dec_i128"'={column_size_bytes=51, max=12345678912345678912345678912345678.912, max_is_exact=true, min=4.567, min_is_exact=true, null_count=0, num_values=2}, '"dec_i16"'={column_size_bytes=27, max=25.3, max_is_exact=true, min=1.1, min_is_exact=true, null_count=0, num_values=2}, '"dec_i32"'={column_size_bytes=27, max=123456.789, max_is_exact=true, min=2.123, min_is_exact=true, null_count=0, num_values=2}, '"dec_i64"'={column_size_bytes=35, max=123456789123.456, max_is_exact=true, min=3.456, min_is_exact=true, null_count=0, num_values=2}}	NULL	{row_group_count=1}
+<REGEX>:.*decimal_test.parquet	2	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:{'"dec_i128"'={column_size_bytes=51, max=12345678912345678912345678912345678.912, max_is_exact=true, min=4.567, min_is_exact=true, null_count=0, num_values=2}, '"dec_i16"'={column_size_bytes=34, max=25.3, max_is_exact=true, min=1.1, min_is_exact=true, null_count=0, num_values=2}, '"dec_i32"'={column_size_bytes=34, max=123456.789, max_is_exact=true, min=2.123, min_is_exact=true, null_count=0, num_values=2}, '"dec_i64"'={column_size_bytes=42, max=123456789123.456, max_is_exact=true, min=3.456, min_is_exact=true, null_count=0, num_values=2}}	NULL	{row_group_count=1}
 
 # time with time zone, stored as UTC microseconds
 query IIIIIII
@@ -329,11 +329,11 @@ COPY multi_partitioned_test TO '{TEST_DIR}/multi_partitioned_test' (FORMAT PARQU
 statement ok
 COPY (SELECT * EXCLUDE (empty_struct) FROM test_all_types()) TO '{TEST_DIR}/test_all_types.parquet' (RETURN_STATS);
 
-# unsupported format (CSV)
-statement error
+# row formats report their row count and file size
+query IIIIIII
 COPY integers TO '{TEST_DIR}/test_copy_to_file.csv' (RETURN_STATS);
 ----
-not supported
+<REGEX>:.*test_copy_to_file.csv	200000	1288892	NULL	{}	NULL	{}
 
 # 128-bit decimal stats are big-endian; unifying row-group bounds must decode
 # before comparing, otherwise the file-level min/max get swapped

@@ -144,6 +144,7 @@ public:
 	DUCKDB_API static string ToString(date_t date);
 	//! Try to convert the string as a give "special" date (e.g, PINF, ...)
 	//! Returns true if it was successful and updates the scan pos.
+	DUCKDB_API static bool IsSpecialText(const char *buf, idx_t len);
 	DUCKDB_API static bool TryConvertDateSpecial(const char *buf, idx_t len, idx_t &pos, const DateSpecial &special);
 	DUCKDB_API static bool TryParseEra(const char *buf, idx_t len, bool &bc);
 	DUCKDB_API static bool TryCutEra(const char *buf, idx_t &len, bool &bc);
@@ -151,7 +152,7 @@ public:
 	//! If the date was a "special" value, the special flag will be set.
 	DUCKDB_API static DateCastResult TryConvertDate(const char *buf, idx_t len, idx_t &pos, date_t &result,
 	                                                bool &special, bool strict = false, bool canonical = false,
-	                                                bool bc = false);
+	                                                optional_ptr<bool> month_range = nullptr, bool bc = false);
 
 	//! Create a string "YYYY-MM-DD" from a specified (year, month, day)
 	//! combination
@@ -161,7 +162,24 @@ public:
 	DUCKDB_API static void Convert(date_t date, int32_t &out_year, int32_t &out_month, int32_t &out_day);
 	//! Create a Date object from a specified (year, month, day) combination
 	DUCKDB_API static date_t FromDate(int32_t year, int32_t month, int32_t day);
-	DUCKDB_API static bool TryFromDate(int32_t year, int32_t month, int32_t day, date_t &result);
+	static bool TryFromDate(int32_t year, int32_t month, int32_t day, date_t &result) {
+		const auto shifted = static_cast<uint32_t>(year - (EPOCH_YEAR - YEAR_INTERVAL));
+		if (shifted >= 2 * YEAR_INTERVAL || month < 1 || month > 12 || day < 1) {
+			return TryFromDateSlow(year, month, day, result);
+		}
+		const bool late = shifted >= YEAR_INTERVAL;
+		const uint32_t index = late ? shifted - YEAR_INTERVAL : shifted;
+		const int32_t year_days = CUMULATIVE_YEAR_DAYS[index];
+		const bool leap_year = CUMULATIVE_YEAR_DAYS[index + 1] - year_days == 366;
+		const int32_t *cumulative = leap_year ? CUMULATIVE_LEAP_DAYS : CUMULATIVE_DAYS;
+		if (day > cumulative[month] - cumulative[month - 1]) {
+			return false;
+		}
+		const int32_t year_start = late ? year_days : year_days - DAYS_PER_YEAR_INTERVAL;
+		result = date_t(year_start + cumulative[month - 1] + day - 1);
+		return true;
+	}
+	DUCKDB_API static bool TryFromDateSlow(int32_t year, int32_t month, int32_t day, date_t &result);
 
 	//! Returns true if (year) is a leap year, and false otherwise
 	DUCKDB_API static bool IsLeapYear(int32_t year);

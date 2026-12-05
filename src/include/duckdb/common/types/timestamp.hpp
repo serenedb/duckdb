@@ -52,18 +52,19 @@ public:
 	//! Convert a string where the offset can also be a time zone string: / [A_Za-z0-9/_]+/
 	//! If has_offset is true, then the result is an instant that was offset from UTC
 	//! If the tz is not empty, the result is still an instant, but the parts can be extracted and applied to the TZ
-	DUCKDB_API static TimestampCastResult TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result,
-	                                                            const bool use_offset, bool &has_offset, string_t &tz,
-	                                                            optional_ptr<int32_t> nanos = nullptr,
-	                                                            bool strict = false,
-	                                                            optional_ptr<dtime_t> time_of_day = nullptr);
+	DUCKDB_API static TimestampCastResult
+	TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, const bool use_offset, bool &has_offset,
+	                      string_t &tz, optional_ptr<int32_t> nanos = nullptr, bool strict = false,
+	                      optional_ptr<bool> month_range = nullptr, optional_ptr<dtime_t> time_of_day = nullptr);
 	//! Strict Timestamp does not accept offsets.
 	DUCKDB_API static TimestampCastResult TryConvertTimestamp(const char *str, idx_t len, timestamp_t &result,
 	                                                          const bool use_offset,
 	                                                          optional_ptr<int32_t> nanos = nullptr,
-	                                                          bool strict = false);
+	                                                          bool strict = false,
+	                                                          optional_ptr<bool> month_range = nullptr);
 	DUCKDB_API static TimestampCastResult TryConvertTimestamp(const char *str, idx_t len, timestamp_ns_t &result,
-	                                                          bool use_offset, bool strict = false);
+	                                                          bool use_offset, bool strict = false,
+	                                                          optional_ptr<bool> month_range = nullptr);
 	DUCKDB_API static timestamp_t FromCString(const char *str, idx_t len, bool use_offset = false,
 	                                          optional_ptr<int32_t> nanos = nullptr);
 	//! Convert a date object to a string in the format "YYYY-MM-DD hh:mm:ss"
@@ -93,6 +94,14 @@ public:
 	DUCKDB_API static void Convert(timestamp_ns_t date, date_t &out_date, dtime_t &out_time, int32_t &out_nanos);
 	//! Returns current timestamp
 	DUCKDB_API static timestamp_t GetCurrentTimestamp();
+
+	static bool TryFromEpochUnits(int64_t value, int64_t factor, int64_t &result) {
+		if (value == std::numeric_limits<int64_t>::max() || value <= -std::numeric_limits<int64_t>::max()) {
+			result = value == std::numeric_limits<int64_t>::max() ? value : -std::numeric_limits<int64_t>::max();
+			return true;
+		}
+		return !__builtin_mul_overflow(value, factor, &result);
+	}
 
 	//! Convert the epoch (in sec) to a timestamp
 	DUCKDB_API static timestamp_t FromEpochSecondsPossiblyInfinite(int64_t s);

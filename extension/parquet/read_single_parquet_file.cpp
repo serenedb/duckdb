@@ -196,16 +196,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 	vector<ColumnIndex> column_indexes;
 	for (auto &column_index : input.column_indexes) {
 		const auto col_id = column_index.GetPrimaryIndex();
-		// a virtual column is either projected under its own id, or - when our caller reads several files - under
-		// an index of its own past the columns of this file
-		auto virtual_id = col_id;
-		if (file_input.virtual_columns) {
-			auto entry = file_input.virtual_columns->find(col_id);
-			if (entry != file_input.virtual_columns->end()) {
-				virtual_id = entry->second;
-			}
-		}
-		if (!IsVirtualColumn(virtual_id)) {
+		const auto virtual_id = file_input.VirtualColumn(col_id);
+		if (virtual_id == DConstants::INVALID_INDEX) {
 			reader.column_ids.push_back(MultiFileLocalColumnId(col_id));
 			column_indexes.push_back(column_index);
 			continue;
@@ -311,6 +303,7 @@ static void LoadClaimedRowGroup(ClientContext &context, ReadSingleParquetFileGlo
 static bool ReadSingleParquetFileClaimBatch(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	// our caller hands out the row groups, so we must not claim the next one ourselves
 	lstate.claimed_externally = true;
 	return ClaimNextRowGroup(context, gstate, lstate);
@@ -331,6 +324,7 @@ static bool ReadSingleParquetFileSupportsReadAhead(optional_ptr<const FunctionDa
 static AsyncResult ReadSingleParquetFileScheduleIO(ClientContext &context, TableFunctionInput &input) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	if (!lstate.has_row_group) {
 		return SourceResultType::HAVE_MORE_OUTPUT;
 	}
@@ -346,6 +340,7 @@ static void ReadSingleParquetFileFinishBatch(ClientContext &context, TableFuncti
 static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	auto &scanned = gstate.CanRemoveFilterColumns() ? lstate.all_columns : output;
 
 	bool resuming_blocked_scan = false;
@@ -366,7 +361,7 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 			// from an empty chunk
 			scanned.Reset();
 		}
-		auto scan_result = gstate.reader->Scan(context, gstate.state, lstate.state, scanned);
+		auto scan_result = gstate.reader->Scan(context, gstate.state, lstate.state, scanned, nullptr);
 		resuming_blocked_scan = scan_result.GetResultType() == AsyncResultType::BLOCKED;
 		switch (scan_result.GetResultType()) {
 		case AsyncResultType::BLOCKED:
@@ -401,6 +396,7 @@ static void ReadSingleParquetFileFunction(ClientContext &context, TableFunctionI
 static void ReadSingleParquetFileLookup(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleParquetFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleParquetFileLocalState>();
+	lstate.state.scan_state.filter_order = input.filter_order;
 	auto &reader = *gstate.reader;
 	if (!lstate.lookup) {
 		vector<idx_t> output_to_scan_col(output.ColumnCount());
@@ -436,10 +432,7 @@ static unique_ptr<NodeStatistics> ReadSingleParquetFileCardinality(ClientContext
 static virtual_column_map_t ReadSingleParquetFileVirtualColumns(ClientContext &context,
                                                                 optional_ptr<FunctionData> bind_data) {
 	virtual_column_map_t result;
-	result.insert(make_pair(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	                        TableColumn("file_row_number", LogicalType::BIGINT)));
-	result.insert(make_pair(ParquetReader::COLUMN_IDENTIFIER_FILE_ROW_GROUP_NUMBER,
-	                        TableColumn("file_row_group_number", LogicalType::UBIGINT)));
+	ParquetMultiFileInfo::AddVirtualColumns(result);
 	return result;
 }
 

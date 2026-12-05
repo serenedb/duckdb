@@ -123,13 +123,12 @@ public:
 		return bind_data.file_options.allow_empty && bind_data.file_list->IsEmpty();
 	}
 
-	static unique_ptr<FunctionData> MultiFileBindInternal(ClientContext &context,
-	                                                      unique_ptr<MultiFileReader> multi_file_reader_p,
-	                                                      shared_ptr<MultiFileList> multi_file_list_p,
-	                                                      vector<LogicalType> &return_types, vector<Identifier> &names,
-	                                                      MultiFileOptions file_options_p,
-	                                                      unique_ptr<BaseFileReaderOptions> options_p,
-	                                                      unique_ptr<MultiFileReaderInterface> interface_p) {
+	static unique_ptr<FunctionData>
+	MultiFileBindInternal(ClientContext &context, unique_ptr<MultiFileReader> multi_file_reader_p,
+	                      shared_ptr<MultiFileList> multi_file_list_p, vector<LogicalType> &return_types,
+	                      vector<Identifier> &names, MultiFileOptions file_options_p,
+	                      unique_ptr<BaseFileReaderOptions> options_p, unique_ptr<MultiFileReaderInterface> interface_p,
+	                      const Identifier &function_name) {
 		auto &interface = *interface_p;
 
 		auto result = make_uniq<MultiFileBindData>();
@@ -213,7 +212,7 @@ public:
 					}
 					extended_error += names[col_idx] + " " + return_types[col_idx].ToString();
 				}
-				extended_error += "\nParquet schema: ";
+				extended_error += "\nFile schema: ";
 				for (idx_t col_idx = 0; col_idx < result->types.size(); col_idx++) {
 					if (col_idx > 0) {
 						extended_error += ", ";
@@ -222,7 +221,8 @@ public:
 				}
 				extended_error += "\n\nPossible solutions:";
 				extended_error += "\n* Manually specify which columns to insert using \"INSERT INTO tbl SELECT ... "
-				                  "FROM read_parquet(...)\"";
+				                  "FROM " +
+				                  function_name.GetIdentifierName() + "(...)\"";
 				throw ConversionException(
 				    "Failed to read file(s) \"%s\" - column count mismatch: expected %d columns but found %d\n%s",
 				    file_string, return_types.size(), result->types.size(), extended_error);
@@ -243,7 +243,8 @@ public:
 	//! Bind using an explicitly provided interface - used by wrappers that construct the interface themselves
 	static unique_ptr<FunctionData> MultiFileBindInterface(ClientContext &context, TableFunctionBindInput &input,
 	                                                       vector<LogicalType> &return_types, vector<Identifier> &names,
-	                                                       unique_ptr<MultiFileReaderInterface> interface_p) {
+	                                                       unique_ptr<MultiFileReaderInterface> interface_p,
+	                                                       shared_ptr<MultiFileList> expanded = nullptr) {
 		auto interface = std::move(interface_p);
 		auto multi_file_reader = MultiFileReader::Create(input.table_function);
 
@@ -261,7 +262,8 @@ public:
 			}
 		}
 
-		auto file_list = multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
+		auto file_list =
+		    expanded ? std::move(expanded) : multi_file_reader->CreateFileList(context, input.inputs[0], glob_input);
 
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
@@ -276,7 +278,8 @@ public:
 			throw NotImplementedException("Unimplemented option %s", kv.first);
 		}
 		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), return_types, names,
-		                             std::move(file_options), std::move(options), std::move(interface));
+		                             std::move(file_options), std::move(options), std::move(interface),
+		                             input.table_function.GetName());
 	}
 
 	static unique_ptr<FunctionData> MultiFileBindCopy(ClientContext &context, CopyFromFunctionBindInput &input,
@@ -316,7 +319,8 @@ public:
 		interface->FinalizeCopyBind(context, *options, expected_names, expected_types);
 
 		return MultiFileBindInternal(context, std::move(multi_file_reader), std::move(file_list), expected_types,
-		                             expected_names, std::move(file_options), std::move(options), std::move(interface));
+		                             expected_names, std::move(file_options), std::move(options), std::move(interface),
+		                             input.tf.name);
 	}
 
 	static unique_ptr<MultiFileList> MultiFileFilterPushdown(ClientContext &context, const MultiFileBindData &data,
@@ -379,7 +383,8 @@ public:
 	//! Opens a file already marked OPENING. The parallel lock must not be held on entry, it is re-locked on return.
 	static bool OpenMarkedFile(ClientContext &context, const MultiFileBindData &bind_data,
 	                           MultiFileGlobalState &global_state, MultiFileReaderData &current_reader_data,
-	                           idx_t current_file_index, unique_lock<mutex> &parallel_lock) {
+	                           idx_t current_file_index, unique_lock<mutex> &parallel_lock,
+	                           optional_ptr<LocalTableFunctionState> local_state = nullptr) {
 		D_ASSERT(!parallel_lock.owns_lock());
 		D_ASSERT(current_reader_data.file_state == MultiFileFileState::OPENING);
 		try {
@@ -406,6 +411,9 @@ public:
 				if (global_state.read_ahead) {
 					current_reader_data.reader->PrepareReadAhead(context, *global_state.global_state);
 				}
+				if (local_state && current_reader_data.reader->NeedsLocalState(*local_state)) {
+					current_reader_data.reader->PrepareLocalState(context, *local_state);
+				}
 			}
 
 			// Now re-lock the state and add the reader
@@ -429,12 +437,13 @@ public:
 
 	static bool OpenFile(ClientContext &context, const MultiFileBindData &bind_data, MultiFileGlobalState &global_state,
 	                     MultiFileReaderData &current_reader_data, idx_t current_file_index,
-	                     unique_lock<mutex> &parallel_lock) {
+	                     unique_lock<mutex> &parallel_lock, optional_ptr<LocalTableFunctionState> local_state) {
 		D_ASSERT(parallel_lock.owns_lock());
 		D_ASSERT(current_reader_data.file_state == MultiFileFileState::UNOPENED);
 		current_reader_data.file_state = MultiFileFileState::OPENING;
 		parallel_lock.unlock();
-		return OpenMarkedFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock);
+		return OpenMarkedFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock,
+		                      local_state);
 	}
 
 	//! Record an error of an async file open. Read-ahead is optional, and a scan drains the opens it scheduled
@@ -517,7 +526,8 @@ public:
 
 	//! Helper function that try to start opening a next file. Parallel lock should be locked when calling.
 	static bool TryOpenNextFile(ClientContext &context, const MultiFileBindData &bind_data,
-	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock) {
+	                            MultiFileGlobalState &global_state, unique_lock<mutex> &parallel_lock,
+	                            idx_t &opened_index, optional_ptr<LocalTableFunctionState> local_state) {
 		if (!parallel_lock.owns_lock()) {
 			throw InternalException("parallel_lock is not held in TryOpenNextFile, this should not happen");
 		}
@@ -525,6 +535,9 @@ public:
 		const auto file_lookahead_limit = TaskScheduler::QueryThreads(context);
 
 		idx_t file_index = global_state.file_index;
+		if (!global_state.claims_in_order) {
+			file_index = MaxValue<idx_t>(file_index, global_state.first_unopened);
+		}
 		idx_t i = 0;
 		while (i < file_lookahead_limit) {
 			// Try to get new files to open in this loop too otherwise we will only ever open 1 file ahead
@@ -536,16 +549,18 @@ public:
 
 			auto &current_reader_data = *global_state.readers[current_file_index];
 			if (current_reader_data.file_state == MultiFileFileState::UNOPENED) {
+				global_state.first_unopened = current_file_index + 1;
 				if (TrySkipFileFromFilters(context, bind_data, global_state, current_reader_data, current_file_index)) {
 					//! Intentionally do not increase 'i'
 					continue;
 				}
 
-				if (!OpenFile(context, bind_data, global_state, current_reader_data, current_file_index,
-				              parallel_lock)) {
+				if (!OpenFile(context, bind_data, global_state, current_reader_data, current_file_index, parallel_lock,
+				              local_state)) {
 					//! Intentionally do not increase 'i'
 					continue;
 				}
+				opened_index = current_file_index;
 				return true;
 			}
 			i++;
@@ -677,8 +692,10 @@ public:
 				}
 			}
 		}
-		scan_chunk.Destroy();
-		scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
+		if (scan_chunk.ColumnCount() == 0 || scan_chunk.GetTypes() != intermediate_chunk_types) {
+			scan_chunk.Destroy();
+			scan_chunk.Initialize(BufferAllocator::Get(context), intermediate_chunk_types);
+		}
 
 		executor.ClearExpressions();
 		if (!projection_ids.empty()) {
@@ -1028,7 +1045,8 @@ public:
 	static MultiFileClaimResult ClaimPlannedJob(ClientContext &context, const MultiFileBindData &bind_data,
 	                                            MultiFileGlobalState &gstate,
 	                                            ScanReadAheadJobWrapper<MultiFileScanJobState> &job,
-	                                            unique_lock<mutex> &parallel_lock) {
+	                                            unique_lock<mutex> &parallel_lock,
+	                                            vector<shared_ptr<BaseFileReader>> &retired) {
 		while (gstate.planned_claim < gstate.planned_files.size()) {
 			if (gstate.error_opening_file) {
 				return MultiFileClaimResult::EXHAUSTED;
@@ -1059,7 +1077,7 @@ public:
 				reader_data.file_state = MultiFileFileState::CLOSED;
 				reader->FinishFile(context, *gstate.global_state);
 				reader_data.closed_reader = reader;
-				reader_data.reader = nullptr;
+				retired.push_back(std::move(reader_data.reader));
 			}
 			if (!claimed) {
 				continue;
@@ -1076,12 +1094,58 @@ public:
 		return MultiFileClaimResult::EXHAUSTED;
 	}
 
+	static FileClaim TryClaimFile(ClientContext &context, MultiFileGlobalState &gstate,
+	                              ScanReadAheadJobWrapper<MultiFileScanJobState> &job, idx_t file_index,
+	                              unique_lock<mutex> &parallel_lock) {
+		if (auto reader = gstate.readers[file_index]->reader; reader && reader->NeedsLocalState(*job.scan_state)) {
+			parallel_lock.unlock();
+			reader->PrepareLocalState(context, *job.scan_state);
+			parallel_lock.lock();
+			const auto &now = *gstate.readers[file_index];
+			if (now.file_state != MultiFileFileState::OPEN || now.reader != reader) {
+				return FileClaim::RETRY;
+			}
+		}
+		auto &reader_data = *gstate.readers[file_index];
+		if (!reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
+			return FileClaim::DONE;
+		}
+		job.reader = reader_data.reader;
+		job.reader_data = reader_data;
+		job.batch_index = gstate.batch_index++;
+		job.file_index = file_index;
+		parallel_lock.unlock();
+		job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
+		return FileClaim::CLAIMED;
+	}
+
+	static void CloseFile(ClientContext &context, MultiFileGlobalState &gstate, MultiFileReaderData &reader_data,
+	                      vector<shared_ptr<BaseFileReader>> &retired) {
+		reader_data.file_state = MultiFileFileState::CLOSED;
+		reader_data.reader->FinishFile(context, *gstate.global_state);
+		reader_data.closed_reader = reader_data.reader;
+		retired.push_back(std::move(reader_data.reader));
+	}
+
 	static MultiFileClaimResult ClaimNextJobInternal(ClientContext &context, const MultiFileBindData &bind_data,
 	                                                 MultiFileGlobalState &gstate,
 	                                                 ScanReadAheadJobWrapper<MultiFileScanJobState> &job) {
+		const auto previous = std::move(job.reader);
+		const auto previous_file = job.file_index;
+		vector<shared_ptr<BaseFileReader>> retired;
 		unique_lock<mutex> parallel_lock(gstate.lock);
 		if (gstate.planned) {
-			return ClaimPlannedJob(context, bind_data, gstate, job, parallel_lock);
+			return ClaimPlannedJob(context, bind_data, gstate, job, parallel_lock, retired);
+		}
+		if (!gstate.claims_in_order && previous &&
+		    gstate.readers[previous_file]->file_state == MultiFileFileState::OPEN) {
+			const auto claim = TryClaimFile(context, gstate, job, previous_file, parallel_lock);
+			if (claim == FileClaim::CLAIMED) {
+				return MultiFileClaimResult::CLAIMED;
+			}
+			if (claim == FileClaim::DONE) {
+				CloseFile(context, gstate, *gstate.readers[previous_file], retired);
+			}
 		}
 
 		while (true) {
@@ -1101,34 +1165,19 @@ public:
 
 			auto &current_reader_data = *gstate.readers[gstate.file_index];
 			if (current_reader_data.file_state == MultiFileFileState::OPEN) {
-				if (current_reader_data.reader->TryInitializeScan(context, *gstate.global_state, *job.scan_state)) {
-					job.reader = current_reader_data.reader;
-					if (!job.reader) {
-						throw InternalException("MultiFileReader was moved");
-					}
-					// The current reader has data left to be scanned
-					job.reader_data = current_reader_data;
-					job.batch_index = gstate.batch_index++;
-					job.file_index = gstate.file_index;
-					parallel_lock.unlock();
-					job.reader->PrepareScan(context, *gstate.global_state, *job.scan_state);
+				const auto claim = TryClaimFile(context, gstate, job, gstate.file_index, parallel_lock);
+				if (claim == FileClaim::CLAIMED) {
 					return MultiFileClaimResult::CLAIMED;
-				} else {
-					// Set state to the next file
-					++gstate.file_index;
-
-					// Close current file
-					current_reader_data.file_state = MultiFileFileState::CLOSED;
-
-					//! Finish processing the file
-					current_reader_data.reader->FinishFile(context, *gstate.global_state);
-					current_reader_data.closed_reader = current_reader_data.reader;
-					current_reader_data.reader = nullptr;
+				}
+				if (claim == FileClaim::RETRY) {
 					continue;
 				}
-			} else if (current_reader_data.file_state == MultiFileFileState::SKIPPED) {
-				//! This file does not need to be opened or closed, the filters have determined that this file can be
-				//! skipped entirely
+				// Set state to the next file
+				++gstate.file_index;
+				CloseFile(context, gstate, current_reader_data, retired);
+				continue;
+			} else if (current_reader_data.file_state == MultiFileFileState::SKIPPED ||
+			           current_reader_data.file_state == MultiFileFileState::CLOSED) {
 				++gstate.file_index;
 				continue;
 			}
@@ -1136,8 +1185,17 @@ public:
 			if (gstate.read_ahead) {
 				// read-ahead: open files on the async pool ahead of decoding, then wait for the front one
 				ScheduleFileOpens(context, bind_data, gstate, parallel_lock);
-			} else if (TryOpenNextFile(context, bind_data, gstate, parallel_lock)) {
-				continue;
+			} else {
+				idx_t opened_index;
+				const auto local_state =
+				    gstate.claims_in_order ? nullptr : optional_ptr<LocalTableFunctionState>(job.scan_state.get());
+				if (TryOpenNextFile(context, bind_data, gstate, parallel_lock, opened_index, local_state)) {
+					if (!gstate.claims_in_order &&
+					    TryClaimFile(context, gstate, job, opened_index, parallel_lock) == FileClaim::CLAIMED) {
+						return MultiFileClaimResult::CLAIMED;
+					}
+					continue;
+				}
 			}
 
 			// Check if the current file is being opened, in that case we need to wait for it.
@@ -1249,6 +1307,7 @@ public:
 		result->global_state = bind_data.interface->InitializeGlobalState(context, bind_data, *result);
 		result->max_threads = TaskScheduler::QueryThreads(context);
 		const bool plans_partitions = bind_data.PlansPartitions() || PlansSample(*result);
+		result->claims_in_order = MultiFileGlobalState::ClaimsInOrder(context);
 
 		// Ensure all readers are initialized and FileListScan is sync with readers list
 		for (auto &reader_data : result->readers) {
@@ -1538,7 +1597,10 @@ public:
 			// keep. Hence, we only reset if we are not resuming from a blocked scan.
 			scan_chunk.Reset();
 		}
-		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk);
+		const auto interrupt = data_p.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR
+		                           ? data_p.interrupt_state
+		                           : nullptr;
+		auto res = job.reader->Scan(context, *gstate.global_state, *job.scan_state, scan_chunk, interrupt);
 
 		data.resuming_blocked_scan = res.GetResultType() == AsyncResultType::BLOCKED;
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {

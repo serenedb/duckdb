@@ -18,6 +18,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/number_text.hpp"
 #include "fmt/format.h"
 
 namespace duckdb {
@@ -31,7 +32,10 @@ public:
 
 public:
 	template <class T>
-	static int UnsignedLength(T value);
+	static int UnsignedLength(T value) {
+		static_assert(std::is_integral<T>::value && sizeof(T) <= sizeof(uint64_t), "UnsignedLength takes 64 bits");
+		return static_cast<int>(NumberText::Digits(static_cast<uint64_t>(value)));
+	}
 
 	template <class SIGNED, class UNSIGNED>
 	static int SignedLength(SIGNED value) {
@@ -43,51 +47,29 @@ public:
 	// Formats value in reverse and returns a pointer to the beginning.
 	template <class T>
 	static char *FormatUnsigned(T value, char *ptr) {
-		if constexpr (std::is_same<T, uint64_t>::value) {
-			while (value >= 100000000ULL) {
-				auto chunk = static_cast<uint32_t>(value % 100000000ULL);
-				value /= 100000000ULL;
-				for (idx_t i = 0; i < 4; i++) {
-					ptr -= 2;
-					memcpy(ptr, fmt::detail::digits2(chunk % 100), 2);
-					chunk /= 100;
-				}
-			}
-			return FormatUnsigned<uint32_t>(static_cast<uint32_t>(value), ptr);
-		}
-		while (value >= 100) {
-			// Integer division is slow so do it for a group of two digits instead
-			// of for every digit. The idea comes from the talk by Alexandrescu
-			// "Three Optimization Tips for C++".
-			auto rem = NumericCast<size_t>(value % 100);
-			value /= 100;
-			ptr -= 2;
-			memcpy(ptr, fmt::detail::digits2(rem), 2);
-		}
-		if (value < 10) {
-			*--ptr = NumericCast<char>('0' + value);
-			return ptr;
-		}
-		ptr -= 2;
-		memcpy(ptr, fmt::detail::digits2(NumericCast<size_t>(value)), 2);
+		static_assert(std::is_integral<T>::value && sizeof(T) <= sizeof(uint64_t), "FormatUnsigned takes 64 bits");
+		const auto magnitude = static_cast<uint64_t>(value);
+		const auto digits = NumberText::Digits(magnitude);
+		ptr -= digits;
+		NumberText::Portable::WriteUnsignedExact(magnitude, digits, ptr);
 		return ptr;
 	}
 
 	template <class T>
 	static string_t FormatSigned(T value, StringHeap &heap) {
-		typedef typename MakeUnsigned<T>::type unsigned_t;
-		int8_t sign = -(value < 0);
-		unsigned_t unsigned_value = unsigned_t(value ^ T(sign)) + unsigned_t(AbsValue(sign));
-		auto length = UnsafeNumericCast<idx_t>(UnsignedLength<unsigned_t>(unsigned_value) + AbsValue(sign));
-		string_t result = heap.EmptyString(length);
-		auto dataptr = result.GetDataWriteable();
-		auto endptr = dataptr + length;
-		endptr = FormatUnsigned(unsigned_value, endptr);
-		if (sign) {
-			*--endptr = '-';
-		}
-		result.Finalize();
-		return result;
+		return StringVector::WriteToHeap(heap.GetAllocator(), NumberText::SLACK, [&](char *buffer) {
+			char *end;
+			if constexpr (std::is_same<T, hugeint_t>::value) {
+				end = NumberText::WriteSigned(value, buffer);
+			} else if constexpr (std::is_same<T, uhugeint_t>::value) {
+				end = NumberText::WriteUnsigned(value, buffer);
+			} else if constexpr (std::is_signed<T>::value) {
+				end = NumberText::WriteSigned(static_cast<int64_t>(value), buffer);
+			} else {
+				end = NumberText::WriteUnsigned(static_cast<uint64_t>(value), buffer);
+			}
+			return NumericCast<idx_t>(end - buffer);
+		});
 	}
 
 	template <class T>
@@ -97,71 +79,20 @@ public:
 };
 
 template <>
-int NumericHelper::UnsignedLength(uint8_t value);
-template <>
-int NumericHelper::UnsignedLength(uint16_t value);
-template <>
-int NumericHelper::UnsignedLength(uint32_t value);
-template <>
-int NumericHelper::UnsignedLength(uint64_t value);
-template <>
-int NumericHelper::UnsignedLength(hugeint_t value);
-
-template <>
-char *NumericHelper::FormatUnsigned(hugeint_t value, char *ptr);
-
-template <>
 std::string NumericHelper::ToString(hugeint_t value);
 
 template <>
 std::string NumericHelper::ToString(uhugeint_t value);
 
-template <>
-string_t NumericHelper::FormatSigned(hugeint_t value, StringHeap &heap);
-
 struct DecimalToString {
 	template <class SIGNED>
 	static int DecimalLength(SIGNED value, uint8_t width, uint8_t scale) {
-		using UNSIGNED = typename MakeUnsigned<SIGNED>::type;
-		if (scale == 0) {
-			// scale is 0: regular number
-			return NumericHelper::SignedLength<SIGNED, UNSIGNED>(value);
-		}
-		// PG-compatible: always print leading zero for values in (-1, 1).
-		// Length is max of:
-		//   scale + 2 ("0.XXX") — when |value| < 1
-		//   integer_length + 1 — when |value| >= 1 (digits + '.')
-		return MaxValue(scale + 2 + (value < 0 ? 1 : 0), NumericHelper::SignedLength<SIGNED, UNSIGNED>(value) + 1);
+		return static_cast<int>(NumberText::DecimalSize(value, scale));
 	}
 
 	template <class SIGNED>
 	static void FormatDecimal(SIGNED value, uint8_t width, uint8_t scale, char *dst, idx_t len) {
-		using UNSIGNED = typename MakeUnsigned<SIGNED>::type;
-		char *end = dst + len;
-		if (value < 0) {
-			value = static_cast<SIGNED>(-value);
-			*dst = '-';
-		}
-		if (scale == 0) {
-			NumericHelper::FormatUnsigned<UNSIGNED>(UnsafeNumericCast<UNSIGNED>(value), end);
-			return;
-		}
-		// we write two numbers:
-		// the numbers BEFORE the decimal (major)
-		// and the numbers AFTER the decimal (minor)
-		auto minor =
-		    UnsafeNumericCast<UNSIGNED>(value) % UnsafeNumericCast<UNSIGNED>(NumericHelper::POWERS_OF_TEN[scale]);
-		auto major =
-		    UnsafeNumericCast<UNSIGNED>(value) / UnsafeNumericCast<UNSIGNED>(NumericHelper::POWERS_OF_TEN[scale]);
-		// write the number after the decimal
-		dst = NumericHelper::FormatUnsigned<UNSIGNED>(UnsafeNumericCast<UNSIGNED>(minor), end);
-		// (optionally) pad with zeros and add the decimal point
-		while (dst > (end - scale)) {
-			*--dst = '0';
-		}
-		*--dst = '.';
-		// PG-compatible: always write the integer part (at least "0").
-		dst = NumericHelper::FormatUnsigned<UNSIGNED>(UnsafeNumericCast<UNSIGNED>(major), dst);
+		NumberText::WriteDecimalWith<NumberText::Default>(value, scale, dst);
 	}
 
 	template <class SIGNED>
@@ -174,24 +105,9 @@ struct DecimalToString {
 	}
 };
 
-template <>
-int DecimalToString::DecimalLength(hugeint_t value, uint8_t width, uint8_t scale);
-
-template <>
-string_t DecimalToString::Format(hugeint_t value, uint8_t width, uint8_t scale, StringHeap &heap);
-
-template <>
-void DecimalToString::FormatDecimal(hugeint_t value, uint8_t width, uint8_t scale, char *dst, idx_t len);
-
 struct UhugeintToStringCast {
 	static string_t Format(uhugeint_t value, StringHeap &heap) {
-		std::string str = value.ToString();
-		string_t result = heap.EmptyString(str.length());
-		auto data = result.GetDataWriteable();
-
-		memcpy(data, str.data(), str.length()); // NOLINT: null-termination not required
-		result.Finalize();
-		return result;
+		return NumericHelper::FormatSigned(value, heap);
 	}
 };
 
@@ -218,10 +134,6 @@ struct DateToStringCast {
 		return length;
 	}
 
-	static idx_t Length(int32_t date[], idx_t &year_length, bool &add_bc) {
-		return YearLength(date[0], year_length, add_bc);
-	}
-
 	static void FormatComponent(char *&ptr, int32_t number) {
 		ptr[0] = '-';
 		memcpy(ptr + 1, fmt::detail::digits2(UnsafeNumericCast<size_t>(number)), 2);
@@ -246,9 +158,9 @@ struct DateToStringCast {
 		}
 	}
 
-	static void Format(char *data, int32_t date[], idx_t year_length, bool add_bc) {
-		Format(data, date[0], date[1], date[2], year_length, add_bc);
-	}
+	static constexpr idx_t MAX_LENGTH = 19;
+	DUCKDB_API static idx_t Write(date_t date, char *data);
+	DUCKDB_API static idx_t WriteFields(int32_t year, int32_t month, int32_t day, char *data);
 };
 
 struct TimeToStringCast {
@@ -327,9 +239,26 @@ struct TimeToStringCast {
 	static void Format(char *data, idx_t length, int32_t time[], char micro_buffer[]) {
 		Format(data, length, time[0], time[1], time[2], time[3], micro_buffer);
 	}
+
+	static constexpr idx_t MAX_LENGTH = 15 + 6;
+	DUCKDB_API static idx_t Write(dtime_t time, char *data);
+	DUCKDB_API static idx_t Write(dtime_ns_t time, char *data);
+};
+
+struct TimeTzToStringCast {
+	static constexpr idx_t MAX_LENGTH = TimeToStringCast::MAX_LENGTH + 9;
+	DUCKDB_API static idx_t Write(dtime_tz_t value, char *data);
+};
+
+struct TimestampToStringCast {
+	static constexpr idx_t MAX_LENGTH = DateToStringCast::MAX_LENGTH + 1 + TimeToStringCast::MAX_LENGTH + 3;
+	DUCKDB_API static idx_t Write(timestamp_t timestamp, char *data);
+	DUCKDB_API static idx_t Write(timestamp_ns_t timestamp, char *data);
 };
 
 struct IntervalToStringCast {
+	static constexpr idx_t MAX_LENGTH = 70;
+
 	static void FormatSignedNumber(int64_t value, char buffer[], idx_t &length) {
 		int sign = -(value < 0);
 		auto unsigned_value = NumericCast<uint64_t>((value ^ sign) - sign);

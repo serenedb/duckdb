@@ -135,38 +135,19 @@ QueryResult::~QueryResult() {
 	Close();
 }
 
-void QueryResult::DeduplicateColumns(vector<string> &names) {
-	auto identifiers = StringsToIdentifiers(names);
-	DeduplicateColumns(identifiers);
-	names = IdentifiersToStrings(identifiers);
+void QueryResult::DeduplicateColumns(vector<string> &names, const string &separator) {
+	DeduplicateNames(
+	    names.size(), [&](idx_t i) -> const string & { return names[i]; },
+	    [&](idx_t i, string &&name) { names[i] = std::move(name); }, [](idx_t) { return true; }, separator);
 }
 
 void QueryResult::DeduplicateColumns(vector<Identifier> &names,
-                                     const std::function<bool(const Identifier &)> &can_rename) {
-	// every original name is reserved up front, so a generated name never takes one a later column still needs
-	identifier_set_t taken_names;
-	for (auto &column_name : names) {
-		taken_names.insert(column_name);
-	}
-	identifier_set_t seen_names;
-	for (auto &column_name : names) {
-		if (seen_names.insert(column_name).second) {
-			// first occurrence - keeps its name
-			continue;
-		}
-		if (can_rename && !can_rename(column_name)) {
-			continue;
-		}
-		// we add :x where x is the repetition number. `:` cannot appear in an unquoted identifier, so the
-		// disambiguated name can never collide with a real column name
-		idx_t index = 1;
-		Identifier new_column_name(column_name + ":" + std::to_string(index));
-		while (!taken_names.insert(new_column_name).second) {
-			new_column_name = Identifier(column_name + ":" + std::to_string(++index));
-		}
-		seen_names.insert(new_column_name);
-		column_name = new_column_name;
-	}
+                                     const std::function<bool(const Identifier &)> &can_rename,
+                                     const string &separator) {
+	DeduplicateNames(
+	    names.size(), [&](idx_t i) -> const string & { return names[i].GetIdentifierName(); },
+	    [&](idx_t i, string &&name) { names[i] = Identifier(std::move(name)); },
+	    [&](idx_t i) { return !can_rename || can_rename(names[i]); }, separator);
 }
 
 const Identifier &QueryResult::ColumnName(idx_t index) const {
@@ -370,7 +351,8 @@ void QueryResult::CompleteInternal(ClientContextLock &lock) {
 	buffer->Decide(ResultLifetime::RETAINED);
 	QueryResultState state;
 	while (!IsTerminal(state = context->ExecuteTaskInternal(lock, *this))) {
-		if (state == QueryResultState::BLOCKED || state == QueryResultState::READY) {
+		if (state == QueryResultState::BLOCKED || state == QueryResultState::READY ||
+		    state == QueryResultState::NO_TASKS_AVAILABLE) {
 			context->WaitForTask(lock, *this);
 		}
 	}

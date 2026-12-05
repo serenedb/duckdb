@@ -15,13 +15,7 @@
 namespace duckdb {
 class CSVBuffer;
 class CSVStateMachine;
-
-//! Residency of a buffer
-enum class CSVBufferResidency : uint8_t {
-	IN_MEMORY,  //! The buffer is loaded
-	NEEDS_LOAD, //! The buffer is not materialized or was evicted
-	END_OF_FILE //! The buffer position lies past the end of the file
-};
+class MappedRowSource;
 
 //! This class is used to manage the CSV buffers.  Buffers are cached when used for auto detection.
 //! When parsing, buffer are not cached and just returned.
@@ -40,17 +34,26 @@ public:
 	//! Returns a buffer from a buffer id (starting from 0). If it's in the auto-detection then we cache new buffers
 	//! Otherwise we remove them from the cache if they are already there, or just return them bypassing the cache.
 	virtual shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) = 0;
-	//! Pins and returns the buffer if that requires no I/O, otherwise only reports the buffer's residency
-	virtual CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) = 0;
 	virtual void ResetBuffer(const idx_t buffer_idx) = 0;
 	//! If this buffer manager is done. In the context of a buffer manager it means that it read all buffers at least
 	//! once.
 	virtual bool Done() const = 0;
+	virtual optional_idx KnownEnd() {
+		return optional_idx();
+	}
+	idx_t ReadBuffered(char *data, idx_t count, idx_t offset, bool cached_only = false);
+	virtual idx_t ReadInOrder(char *data, idx_t count, idx_t offset) {
+		return ReadBuffered(data, count, offset);
+	}
+	virtual shared_ptr<CSVBufferHandle> CachedBuffer(const idx_t buffer_idx) {
+		return GetBuffer(buffer_idx);
+	}
 	//! Resets the buffer manager so the file can be scanned again from the top (e.g., a recursive CTE rescan)
 	virtual void ResetBufferManager() = 0;
 
 	//! unique_ptr to the file handle, gets stolen after sniffing
 	unique_ptr<CSVFileHandle> file_handle;
+	shared_ptr<MappedRowSource> mapped;
 
 	//! Whether buffer byte ranges follow deterministically from the file size
 	bool HasKnownBufferRanges() const;
@@ -66,7 +69,7 @@ public:
 
 	string GetFilePath() const;
 
-	bool AnyBlockUnloaded();
+	bool AnyBufferUnpinned() const;
 
 	ClientContext &context;
 	bool sniffing = false;

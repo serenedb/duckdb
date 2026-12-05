@@ -4,7 +4,7 @@
 
 require json
 
-# we support full precision in JSON - yyjson supports RAW values
+# numbers keep their full precision in JSON
 query I
 SELECT to_json(1::HUGEINT << 100)
 ----

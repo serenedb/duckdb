@@ -25,10 +25,6 @@ static idx_t RenderLength(const string &str) {
 static idx_t RenderLength(const char *str, idx_t len) {
 	return Utf8Proc::RenderWidth(string(str, len));
 }
-//! Whether the byte starts a codepoint (i.e. is not a UTF8 continuation byte)
-static bool IsCharacter(char c) {
-	return (static_cast<uint8_t>(c) & 0xC0) != 0x80;
-}
 
 //===--------------------------------------------------------------------===//
 // Styled text primitives
@@ -204,10 +200,10 @@ static bool RenderCharEquals(const ExplainLine &line, idx_t col, const char *exp
 		auto &text = span.RawText();
 		idx_t char_idx = 0;
 		for (idx_t i = 0; i < text.size(); i++) {
-			if (IsCharacter(text[i])) {
+			if (!Utf8Proc::IsContinuation(text[i])) {
 				if (char_idx == col - col_offset) {
 					idx_t j = i + 1;
-					while (j < text.size() && !IsCharacter(text[j])) {
+					while (j < text.size() && Utf8Proc::IsContinuation(text[j])) {
 						j++;
 					}
 					return text.compare(i, j - i, expected) == 0;
@@ -234,7 +230,7 @@ static void SetLayoutChar(ExplainLine &line, idx_t col, const char *replacement)
 		idx_t byte_start = 0;
 		idx_t byte_end = text.size();
 		for (idx_t i = 0; i < text.size(); i++) {
-			if (IsCharacter(text[i])) {
+			if (!Utf8Proc::IsContinuation(text[i])) {
 				if (char_idx == col - col_offset) {
 					byte_start = i;
 				} else if (char_idx == col - col_offset + 1) {
@@ -575,7 +571,7 @@ static string TruncateText(const string &text, idx_t max_width) {
 	idx_t width = 0;
 	for (idx_t i = 0; i < text.size();) {
 		idx_t next = i + 1;
-		while (next < text.size() && !IsCharacter(text[next])) {
+		while (next < text.size() && Utf8Proc::IsContinuation(text[next])) {
 			next++;
 		}
 		auto char_width = RenderLength(text.c_str() + i, next - i);
@@ -601,7 +597,7 @@ static string TruncateHead(const string &text, idx_t max_width) {
 	idx_t budget = max_width - 1;
 	vector<idx_t> char_starts;
 	for (idx_t i = 0; i < text.size(); i++) {
-		if (IsCharacter(text[i])) {
+		if (!Utf8Proc::IsContinuation(text[i])) {
 			char_starts.push_back(i);
 		}
 	}
@@ -628,7 +624,7 @@ static string CutToWidth(const string &text, idx_t width) {
 	idx_t rendered = 0;
 	for (idx_t i = 0; i < text.size();) {
 		idx_t next = i + 1;
-		while (next < text.size() && !IsCharacter(text[next])) {
+		while (next < text.size() && Utf8Proc::IsContinuation(text[next])) {
 			next++;
 		}
 		auto char_width = RenderLength(text.c_str() + i, next - i);

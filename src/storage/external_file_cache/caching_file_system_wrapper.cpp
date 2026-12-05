@@ -4,7 +4,9 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/formats/row_remote.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -37,9 +39,9 @@ CachingFileHandleWrapper::~CachingFileHandleWrapper() {
 }
 
 void CachingFileHandleWrapper::Close() {
-	if (caching_handle) {
-		caching_handle.reset();
-	}
+	ahead.reset();
+	ahead_source.reset();
+	caching_handle.reset();
 }
 
 //===----------------------------------------------------------------------===//
@@ -76,6 +78,14 @@ CachingFileHandle *CachingFileSystemWrapper::GetCachingHandleIfPossible(FileHand
 }
 
 CachingFileSystemWrapper::~CachingFileSystemWrapper() {
+}
+
+optional_ptr<CachingFileHandle> CachingFileSystemWrapper::CachingHandle(FileHandle &handle) {
+	auto wrapper = dynamic_cast<CachingFileHandleWrapper *>(&handle);
+	if (!wrapper) {
+		return nullptr;
+	}
+	return wrapper->caching_handle.get();
 }
 
 std::string CachingFileSystemWrapper::GetName() const {
@@ -166,15 +176,32 @@ void CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr
 		return underlying_file_system.Read(handle, buffer, nr_bytes, location);
 	}
 
-	auto group = caching_handle->ReadInOrder(NumericCast<idx_t>(nr_bytes), location);
+	auto group = caching_handle->Read(NumericCast<idx_t>(nr_bytes), location);
 	group.CopyTo(static_cast<data_ptr_t>(buffer), NumericCast<idx_t>(nr_bytes));
+}
+
+void CachingFileSystemWrapper::ReadInPlace(FileHandle &handle, idx_t nr_bytes, idx_t location) {
+	auto file = handle.Cast<CachingFileHandleWrapper>().caching_handle->GetFileHandle();
+	file->file_system.ReadInPlace(*file, nr_bytes, location);
 }
 
 int64_t CachingFileSystemWrapper::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
 	const idx_t current_position = SeekPosition(handle);
 	const idx_t max_read = NumericCast<idx_t>(GetFileSize(handle)) - current_position;
 	nr_bytes = MinValue<int64_t>(NumericCast<int64_t>(max_read), nr_bytes);
-	Read(handle, buffer, nr_bytes, current_position);
+	auto *caching_handle = GetCachingHandleIfPossible(handle);
+	if (!caching_handle || nr_bytes <= 0 || !caching_handle->CacheAllowed()) {
+		Read(handle, buffer, nr_bytes, current_position);
+	} else {
+		auto &wrapper = handle.Cast<CachingFileHandleWrapper>();
+		if (!wrapper.ahead) {
+			auto &db = caching_handle->GetDatabase();
+			wrapper.ahead_source = make_uniq<RemoteRowSource>(handle, caching_handle->GetFileSize(), Allocator::Get(db),
+			                                                  TaskScheduler::GetScheduler(db));
+			wrapper.ahead = wrapper.ahead_source->Cursor();
+		}
+		wrapper.ahead->Read(static_cast<char *>(buffer), NumericCast<idx_t>(nr_bytes), current_position);
+	}
 	Seek(handle, current_position + NumericCast<idx_t>(nr_bytes));
 	return nr_bytes;
 }
@@ -401,6 +428,11 @@ bool CachingFileSystemWrapper::OnDiskFile(FileHandle &handle) {
 unique_ptr<FileHandle> CachingFileSystemWrapper::OpenCompressedFile(QueryContext context, unique_ptr<FileHandle> handle,
                                                                     bool write) {
 	return underlying_file_system.OpenCompressedFile(context, std::move(handle), write);
+}
+
+optional_ptr<CompressedFileSystem>
+CachingFileSystemWrapper::GetCompressedFileSystem(const FileCompressionType &compression, const string &path) {
+	return underlying_file_system.GetCompressedFileSystem(compression, path);
 }
 
 void CachingFileSystemWrapper::SetDisabledFileSystems(const vector<string> &names) {

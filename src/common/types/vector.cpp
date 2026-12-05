@@ -470,23 +470,19 @@ void Vector::RecursiveToUnifiedFormat(const Vector &input, RecursiveUnifiedVecto
 	data.logical_type = input.GetType();
 
 	if (input.GetType().InternalType() == PhysicalType::LIST) {
-		auto &child = ListVector::GetChild(input);
-		data.children.emplace_back();
-		RecursiveToUnifiedFormat(child, data.children.back());
-
+		data.children.resize(1);
+		RecursiveToUnifiedFormat(ListVector::GetChild(input), data.children[0]);
 	} else if (input.GetType().InternalType() == PhysicalType::ARRAY) {
-		auto &child = ArrayVector::GetChild(input);
-		data.children.emplace_back();
-		RecursiveToUnifiedFormat(child, data.children.back());
-
+		data.children.resize(1);
+		RecursiveToUnifiedFormat(ArrayVector::GetChild(input), data.children[0]);
 	} else if (input.GetType().InternalType() == PhysicalType::STRUCT) {
 		auto &children = StructVector::GetEntries(input);
-		for (idx_t i = 0; i < children.size(); i++) {
-			data.children.emplace_back();
-		}
+		data.children.resize(children.size());
 		for (idx_t i = 0; i < children.size(); i++) {
 			RecursiveToUnifiedFormat(children[i], data.children[i]);
 		}
+	} else {
+		data.children.clear();
 	}
 }
 

@@ -17,11 +17,6 @@
 #include "writer/templated_column_writer.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
-#include "brotli/encode.h"
-#include "lz4.h"
-#include "miniz_wrapper.hpp"
-#include "snappy.h"
-#include "zstd.h"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/limits.hpp"
@@ -33,7 +28,8 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/uhugeint.hpp"
-#include "parquet_field_id.hpp"
+#include "parquet_codecs.hpp"
+#include "duckdb/formats/field_ids.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
 #include "parquet_types.h"
@@ -51,7 +47,6 @@ using duckdb_parquet::ConvertedType;
 using duckdb_parquet::Encoding;
 using duckdb_parquet::FieldRepetitionType;
 using duckdb_parquet::FileMetaData;
-using duckdb_parquet::PageHeader;
 using duckdb_parquet::PageType;
 using ParquetRowGroup = duckdb_parquet::RowGroup;
 using duckdb_parquet::Type;
@@ -112,8 +107,36 @@ optional_ptr<GeometryStatsData> ColumnWriterStatistics::GetGeoStats() {
 	return nullptr;
 }
 
-void ColumnWriterStatistics::WriteGeoStats(duckdb_parquet::GeospatialStatistics &stats) {
+void ColumnWriterStatistics::WriteGeoStats(ParquetWriter &writer, duckdb_parquet::GeospatialStatistics &stats) {
 	D_ASSERT(false); // this should never be called
+}
+
+void GeoStatisticsState::WriteGeoStats(ParquetWriter &writer, duckdb_parquet::GeospatialStatistics &stats) {
+	const auto &types = geo_stats.types;
+	const auto &bbox = geo_stats.extent;
+
+	if (bbox.HasXY()) {
+		stats.__isset.bbox = true;
+		stats.bbox.xmin = bbox.x_min;
+		stats.bbox.xmax = bbox.x_max;
+		stats.bbox.ymin = bbox.y_min;
+		stats.bbox.ymax = bbox.y_max;
+
+		if (bbox.HasZ()) {
+			stats.bbox.__isset.zmin = true;
+			stats.bbox.__isset.zmax = true;
+			stats.bbox.zmin = bbox.z_min;
+			stats.bbox.zmax = bbox.z_max;
+		}
+		if (bbox.HasM()) {
+			stats.bbox.__isset.mmin = true;
+			stats.bbox.__isset.mmax = true;
+			stats.bbox.mmin = bbox.m_min;
+			stats.bbox.mmax = bbox.m_max;
+		}
+	}
+
+	stats.__set_geospatial_types(writer.KeepList(types.ToWKBList()));
 }
 
 //===--------------------------------------------------------------------===//
@@ -169,58 +192,19 @@ ColumnWriterState::~ColumnWriterState() {
 
 void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
                                 AllocatedData &compressed_buf) {
-	switch (writer.GetCodec()) {
-	case CompressionCodec::UNCOMPRESSED:
+	const auto codec = writer.GetCodec();
+	BlockCodec block_codec;
+	if (codec == CompressionCodec::UNCOMPRESSED) {
 		compressed_size = temp_writer.GetPosition();
 		compressed_data = temp_writer.GetData();
-		break;
-
-	case CompressionCodec::SNAPPY: {
-		compressed_size = duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_snappy::RawCompress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		                           char_ptr_cast(compressed_buf.get()), &compressed_size);
+	} else if (TryGetParquetBlockCodec(codec, block_codec)) {
+		auto compressor = writer.Compressors().Take();
+		const auto bound = compressor->MaxCompressedSize(temp_writer.GetPosition());
+		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(bound);
+		compressed_size =
+		    compressor->Compress(temp_writer.GetData(), temp_writer.GetPosition(), compressed_buf.get(), bound);
 		compressed_data = compressed_buf.get();
-		D_ASSERT(compressed_size <= duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition()));
-		break;
-	}
-	case CompressionCodec::LZ4_RAW: {
-		compressed_size = duckdb_lz4::LZ4_compressBound(UnsafeNumericCast<int32_t>(temp_writer.GetPosition()));
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		compressed_size = duckdb_lz4::LZ4_compress_default(
-		    const_char_ptr_cast(temp_writer.GetData()), char_ptr_cast(compressed_buf.get()),
-		    UnsafeNumericCast<int32_t>(temp_writer.GetPosition()), UnsafeNumericCast<int32_t>(compressed_size));
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::GZIP: {
-		MiniZStream s;
-		compressed_size = s.MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		s.Compress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		           char_ptr_cast(compressed_buf.get()), &compressed_size);
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::ZSTD: {
-		compressed_size = duckdb_zstd::ZSTD_compressBound(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		compressed_size = duckdb_zstd::ZSTD_compress((void *)compressed_buf.get(), compressed_size,
-		                                             (const void *)temp_writer.GetData(), temp_writer.GetPosition(),
-		                                             UnsafeNumericCast<int32_t>(writer.CompressionLevel()));
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::BROTLI: {
-		compressed_size = duckdb_brotli::BrotliEncoderMaxCompressedSize(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_brotli::BrotliEncoderCompress(BROTLI_DEFAULT_QUALITY, BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE,
-		                                     temp_writer.GetPosition(), temp_writer.GetData(), &compressed_size,
-		                                     compressed_buf.get());
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	default:
+	} else {
 		throw InternalException("Unsupported codec for Parquet Writer");
 	}
 
@@ -260,7 +244,8 @@ void ColumnWriter::HandleDefineLevels(ColumnWriterState &state, ColumnWriterStat
 			} else {
 				//! Produce a null define
 				if (!can_have_nulls) {
-					throw IOException("Parquet writer: map key column is not allowed to contain NULL values");
+					throw IOException("Parquet writer: a REQUIRED column (a map key, or a field FIELD_IDS marks as not "
+					                  "nullable) is not allowed to contain NULL values");
 				}
 				state.null_count++;
 				state.definition_levels.push_back(null_value);
@@ -284,7 +269,8 @@ void ColumnWriter::HandleDefineLevels(ColumnWriterState &state, ColumnWriterStat
 		}
 	}
 	if (!can_have_nulls && state.null_count != 0) {
-		throw IOException("Parquet writer: map key column is not allowed to contain NULL values");
+		throw IOException("Parquet writer: a REQUIRED column (a map key, or a field FIELD_IDS marks as not nullable) "
+		                  "is not allowed to contain NULL values");
 	}
 }
 
@@ -301,21 +287,16 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 	const bool parquet_write_timestamp_as_int96 = writer.WriteTimestampAsInt96();
 	path_in_schema.emplace_back(name);
 
+	optional_ptr<const FieldID> field_id = field_ids ? field_ids->Find(name) : nullptr;
+	optional_ptr<const ChildFieldIDs> child_field_ids = field_id ? &field_id->child_field_ids : nullptr;
+	optional_ptr<const ShreddingType> shredding_type;
+	if (field_id && !field_id->nullable) {
+		can_have_nulls = false;
+	}
 	if (!can_have_nulls) {
 		max_define--;
 	}
 	auto null_type = can_have_nulls ? FieldRepetitionType::OPTIONAL : FieldRepetitionType::REQUIRED;
-
-	optional_ptr<const FieldID> field_id;
-	optional_ptr<const ChildFieldIDs> child_field_ids;
-	optional_ptr<const ShreddingType> shredding_type;
-	if (field_ids) {
-		auto field_id_it = field_ids->ids->find(name);
-		if (field_id_it != field_ids->ids->end()) {
-			field_id = &field_id_it->second;
-			child_field_ids = &field_id->child_field_ids;
-		}
-	}
 	if (shredding_types) {
 		shredding_type = shredding_types->GetChild(name);
 	}

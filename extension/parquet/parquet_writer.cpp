@@ -1,7 +1,10 @@
 #include "parquet_writer.hpp"
+#include "parquet_codecs.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include "parquet_crypto.hpp"
@@ -15,6 +18,8 @@
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/type_visitor.hpp"
@@ -43,17 +48,8 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_geometry.hpp"
 #include "parquet_statistics.hpp"
-#include "thrift/TBase.h"
-#include "thrift/protocol/TCompactProtocol.h"
-#include "thrift/protocol/TProtocol.h"
-#include "thrift/protocol/TVirtualProtocol.h"
-#include "thrift/transport/TTransport.h"
 
 namespace duckdb {
-
-using namespace duckdb_apache::thrift;            // NOLINT
-using namespace duckdb_apache::thrift::protocol;  // NOLINT
-using namespace duckdb_apache::thrift::transport; // NOLINT
 
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::ConvertedType;
@@ -61,32 +57,25 @@ using duckdb_parquet::Encoding;
 using duckdb_parquet::FieldRepetitionType;
 using duckdb_parquet::FileCryptoMetaData;
 using duckdb_parquet::FileMetaData;
-using duckdb_parquet::PageHeader;
 using duckdb_parquet::PageType;
 using ParquetRowGroup = duckdb_parquet::RowGroup;
 using duckdb_parquet::Type;
 
-class MyTransport : public TTransport {
+class ParquetStringWriteBuffer : public AsyncWriteBuffer {
 public:
-	explicit MyTransport(WriteStream &serializer) : serializer(serializer) {
+	explicit ParquetStringWriteBuffer(string bytes_p) : bytes(std::move(bytes_p)) {
 	}
 
-	bool isOpen() const override {
-		return true;
+	data_ptr_t Ptr() override {
+		return data_ptr_cast(bytes.data());
 	}
 
-	void open() override {
-	}
-
-	void close() override {
-	}
-
-	void write_virt(const uint8_t *buf, uint32_t len) override {
-		serializer.WriteData(const_data_ptr_cast(buf), len);
+	idx_t Size() const override {
+		return bytes.size();
 	}
 
 private:
-	WriteStream &serializer;
+	string bytes;
 };
 
 class ParquetPreparedWriteBuffer : public AsyncWriteBuffer {
@@ -364,13 +353,13 @@ void ParquetWriter::SetSchemaProperties(const LogicalType &duckdb_type, duckdb_p
 					    CoordinateReferenceSystem::TryConvert(context, crs, CoordinateReferenceSystemType::PROJJSON);
 					if (lookup) {
 						schema_ele.logicalType.GEOMETRY.__isset.crs = true;
-						schema_ele.logicalType.GEOMETRY.crs = lookup->GetDefinition();
+						schema_ele.logicalType.GEOMETRY.crs = KeepString(lookup->GetDefinition());
 						break;
 					}
 				}
 
 				schema_ele.logicalType.GEOMETRY.__isset.crs = true;
-				schema_ele.logicalType.GEOMETRY.crs = crs.GetDefinition();
+				schema_ele.logicalType.GEOMETRY.crs = KeepString(crs.GetDefinition());
 			}
 		}
 		break;
@@ -383,54 +372,40 @@ void ParquetWriter::SetSchemaProperties(const LogicalType &duckdb_type, duckdb_p
 	}
 }
 
-uint32_t ParquetWriter::Write(const duckdb_apache::thrift::TBase &object) {
-	if (options.encryption_config) {
-		return ParquetCrypto::Write(object, *protocol, options.encryption_config->GetFooterKey(), *encryption_util);
-	} else {
-		return object.write(protocol.get());
-	}
-}
-
 uint32_t ParquetWriter::WriteData(const const_data_ptr_t buffer, const uint32_t buffer_size) {
 	if (options.encryption_config) {
-		return ParquetCrypto::WriteData(*protocol, buffer, buffer_size, options.encryption_config->GetFooterKey(),
+		return ParquetCrypto::WriteData(*batch, buffer, buffer_size, options.encryption_config->GetFooterKey(),
 		                                *encryption_util);
-	} else {
-		protocol->getTransport()->write(buffer, buffer_size);
-		return buffer_size;
 	}
+	batch->WriteData(buffer, buffer_size);
+	return buffer_size;
 }
 
-unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareWrite(const duckdb_apache::thrift::TBase &object) {
-	auto stream = make_uniq<MemoryStream>(BufferAllocator::Get(context));
-	TCompactProtocolFactoryT<MyTransport> tproto_factory;
-	auto stream_protocol = tproto_factory.getProtocol(duckdb_base_std::make_shared<MyTransport>(*stream));
-	if (options.encryption_config) {
-		ParquetCrypto::Write(object, *stream_protocol, options.encryption_config->GetFooterKey(), *encryption_util);
-	} else {
-		object.write(stream_protocol.get());
+unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareWriteBytes(string bytes) {
+	if (!options.encryption_config) {
+		return make_uniq<ParquetStringWriteBuffer>(std::move(bytes));
 	}
-	return make_uniq<ParquetPreparedWriteBuffer>(std::move(stream));
+	return PrepareEncrypted(const_data_ptr_cast(bytes.data()), bytes.size());
 }
 
 unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareWriteData(unique_ptr<AsyncWriteBuffer> buffer) {
 	if (!options.encryption_config) {
 		return buffer;
 	}
+	return PrepareEncrypted(buffer->Ptr(), buffer->Size());
+}
 
-	auto required_capacity =
-	    buffer->Size() + ParquetCrypto::LENGTH_BYTES + ParquetCrypto::NONCE_BYTES + ParquetCrypto::TAG_BYTES;
+unique_ptr<AsyncWriteBuffer> ParquetWriter::PrepareEncrypted(const_data_ptr_t data, idx_t size) {
+	auto required_capacity = size + ParquetCrypto::LENGTH_BYTES + ParquetCrypto::NONCE_BYTES + ParquetCrypto::TAG_BYTES;
 	auto stream = make_uniq<MemoryStream>(BufferAllocator::Get(context), NextPowerOfTwo(required_capacity));
-	TCompactProtocolFactoryT<MyTransport> tproto_factory;
-	auto stream_protocol = tproto_factory.getProtocol(duckdb_base_std::make_shared<MyTransport>(*stream));
-	ParquetCrypto::WriteData(*stream_protocol, buffer->Ptr(), NumericCast<uint32_t>(buffer->Size()),
-	                         options.encryption_config->GetFooterKey(), *encryption_util);
+	ParquetCrypto::WriteData(*stream, data, NumericCast<uint32_t>(size), options.encryption_config->GetFooterKey(),
+	                         *encryption_util);
 	return make_uniq<ParquetPreparedWriteBuffer>(std::move(stream));
 }
 
 uint32_t ParquetWriter::WriteData(unique_ptr<AsyncWriteBuffer> buffer) {
 	auto buffer_size = NumericCast<uint32_t>(buffer->Size());
-	writer->WriteData(std::move(buffer));
+	batch->WriteData(std::move(buffer));
 	return buffer_size;
 }
 
@@ -473,7 +448,7 @@ struct ColumnStatsUnifier {
 	virtual void UnifyGeoStats(const GeometryStatsData &other) {
 	}
 
-	virtual void UnifyMinMax(const string &new_min, const string &new_max) = 0;
+	virtual void UnifyMinMax(std::string_view new_min, std::string_view new_max) = 0;
 	virtual string StatsToString(const string &stats) = 0;
 };
 
@@ -515,38 +490,38 @@ ColumnDataCollection &ParquetWriteTransformData::ApplyTransform(ColumnDataCollec
 
 ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWriterOptions &&options_p,
                              const vector<pair<string, string>> &kv_metadata)
-    : context(context), options(std::move(options_p)) {
+    : context(context), options(std::move(options_p)),
+      arena(make_shared_ptr<ArenaAllocator>(BufferAllocator::Get(context))) {
+	BlockCodec block_codec;
+	if (TryGetParquetBlockCodec(options.codec, block_codec)) {
+		compressors = make_uniq<BlockCompressorPool>(block_codec, NumericCast<int>(options.compression_level));
+	}
 	// initialize the file writer
-	writer = make_uniq<AsyncFileWriter>(context, fs, options.file_name.c_str(), options.open_flags);
-
+	file = make_uniq<CopyFileWriter>(context, fs, options.file_name, FileCompressionType::UNCOMPRESSED, string(),
+	                                 nullopt, true);
 	if (options.encryption_config) {
 		// Get the encryption util
 		encryption_util = context.db->GetEncryptionUtil(false);
 		// encrypted parquet files start with the string "PARE"
-		writer->WriteData(const_data_ptr_cast("PARE"), 4);
+		file->WriteFrame(const_data_ptr_cast("PARE"), 4);
 		// we only support this one for now, not "AES_GCM_CTR_V1"
 		file_meta_data.encryption_algorithm.__isset.AES_GCM_V1 = true;
 	} else {
 		// parquet files start with the string "PAR1"
-		writer->WriteData(const_data_ptr_cast("PAR1"), 4);
+		file->WriteFrame(const_data_ptr_cast("PAR1"), 4);
 	}
-
-	TCompactProtocolFactoryT<MyTransport> tproto_factory;
-	protocol = tproto_factory.getProtocol(duckdb_base_std::make_shared<MyTransport>(*writer));
 
 	file_meta_data.num_rows = 0;
 	file_meta_data.version = UnsafeNumericCast<int32_t>(options.parquet_version);
 
-	file_meta_data.__isset.created_by = true;
-	file_meta_data.created_by =
-	    StringUtil::Format("DuckDB version %s (build %s)", DuckDB::LibraryVersion(), DuckDB::SourceID());
+	file_meta_data.__set_created_by(
+	    KeepString(StringUtil::Format("DuckDB version %s (build %s)", DuckDB::LibraryVersion(), DuckDB::SourceID())));
 
 	for (auto &kv_pair : kv_metadata) {
 		duckdb_parquet::KeyValue kv;
-		kv.__set_key(kv_pair.first);
-		kv.__set_value(kv_pair.second);
-		file_meta_data.key_value_metadata.push_back(kv);
-		file_meta_data.__isset.key_value_metadata = true;
+		kv.__set_key(KeepString(kv_pair.first));
+		kv.__set_value(KeepString(kv_pair.second));
+		key_values.push_back(kv);
 	}
 
 	if (options.enable_bloom_filters) {
@@ -558,8 +533,7 @@ ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWrit
 			kv.__set_key(ParquetStatisticsUtils::INTERVAL_BLOOM_FILTER_KEY);
 			kv.__set_value(ParquetStatisticsUtils::INTERVAL_BLOOM_FILTER_VALUE);
 			// Readers require this capability before probing the additional normalized hashes.
-			file_meta_data.key_value_metadata.push_back(std::move(kv));
-			file_meta_data.__isset.key_value_metadata = true;
+			key_values.push_back(kv);
 			break;
 		}
 	}
@@ -638,7 +612,7 @@ void ParquetWriter::AnalyzeSchema(ColumnDataCollection &buffer, vector<unique_pt
 
 PreparedParquetLayout ParquetWriter::ExportPreparedLayout() const {
 	PreparedParquetLayout result;
-	result.schema = file_meta_data.schema;
+	result.schema = schema;
 	for (auto &column_writer : column_writers) {
 		ShreddingType column_shredding_type;
 		if (!column_writer->TryExportPreparedShreddingType(column_shredding_type)) {
@@ -726,9 +700,6 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 	}
 	auto &buffer = buffer_ref.get();
 
-	// We write 8 columns at a time so that iterating over ColumnDataCollection is more efficient
-	static constexpr idx_t COLUMNS_PER_PASS = 8;
-
 	// We want these to be buffer-managed
 	D_ASSERT(buffer.GetAllocatorType() == ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR);
 
@@ -742,64 +713,58 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 		lock_guard<mutex> glock(lock);
 		result.layout = ExportPreparedLayout();
 	}
+	result.arena = arena;
 
 	auto &states = result.states;
-	// iterate over each of the columns of the chunk collection and write them
 	D_ASSERT(buffer.ColumnCount() == column_writers.size());
-	for (idx_t col_idx = 0; col_idx < buffer.ColumnCount(); col_idx += COLUMNS_PER_PASS) {
-		const auto next = MinValue<idx_t>(buffer.ColumnCount() - col_idx, COLUMNS_PER_PASS);
-		vector<column_t> column_ids;
-		vector<reference<ColumnWriter>> col_writers;
-		vector<unique_ptr<ColumnWriterState>> write_states;
-		for (idx_t i = 0; i < next; i++) {
-			column_ids.emplace_back(col_idx + i);
-			col_writers.emplace_back(*column_writers[column_ids.back()]);
-			write_states.emplace_back(col_writers.back().get().InitializeWriteState(row_group));
-		}
-
-		for (auto &chunk : buffer.Chunks(column_ids)) {
-			for (idx_t i = 0; i < next; i++) {
-				if (col_writers[i].get().HasAnalyze()) {
-					col_writers[i].get().Analyze(*write_states[i], nullptr, chunk.data[i], chunk.size());
-				}
-			}
-		}
-
-		for (idx_t i = 0; i < next; i++) {
-			if (col_writers[i].get().HasAnalyze()) {
-				col_writers[i].get().FinalizeAnalyze(*write_states[i]);
-			}
-		}
-
-		// Reserving these once at the start really pays off
-		for (auto &write_state : write_states) {
-			write_state->definition_levels.reserve(buffer.Count());
-		}
-
-		for (auto &chunk : buffer.Chunks({column_ids})) {
-			for (idx_t i = 0; i < next; i++) {
-				col_writers[i].get().Prepare(*write_states[i], nullptr, chunk.data[i], chunk.size(), true);
-			}
-		}
-
-		for (idx_t i = 0; i < next; i++) {
-			col_writers[i].get().BeginWrite(*write_states[i]);
-		}
-
-		for (auto &chunk : buffer.Chunks({column_ids})) {
-			for (idx_t i = 0; i < next; i++) {
-				col_writers[i].get().Write(*write_states[i], chunk.data[i], chunk.size());
-			}
-		}
-
-		for (idx_t i = 0; i < next; i++) {
-			col_writers[i].get().PrepareWrite(*write_states[i]);
-		}
-
-		for (auto &write_state : write_states) {
-			states.push_back(std::move(write_state));
-		}
+	for (idx_t col_idx = 0; col_idx < buffer.ColumnCount(); col_idx++) {
+		states.push_back(column_writers[col_idx]->InitializeWriteState(row_group));
 	}
+	const auto write_column = [&](idx_t col_idx) {
+		auto &col_writer = *column_writers[col_idx];
+		auto &write_state = *states[col_idx];
+		const vector<column_t> column_ids {col_idx};
+		if (col_writer.HasAnalyze()) {
+			for (auto &chunk : buffer.Chunks(column_ids)) {
+				col_writer.Analyze(write_state, nullptr, chunk.data[0], chunk.size());
+			}
+			col_writer.FinalizeAnalyze(write_state);
+		}
+		write_state.definition_levels.reserve(buffer.Count());
+		for (auto &chunk : buffer.Chunks(column_ids)) {
+			col_writer.Prepare(write_state, nullptr, chunk.data[0], chunk.size(), true);
+		}
+		col_writer.BeginWrite(write_state);
+		for (auto &chunk : buffer.Chunks(column_ids)) {
+			col_writer.Write(write_state, chunk.data[0], chunk.size());
+		}
+		col_writer.PrepareWrite(write_state);
+	};
+	vector<idx_t> order(buffer.ColumnCount());
+	std::iota(order.begin(), order.end(), idx_t(0));
+	const auto codec = GetCodec();
+	if (codec == CompressionCodec::GZIP || codec == CompressionCodec::ZSTD || codec == CompressionCodec::BROTLI) {
+		const auto width = [&](idx_t col_idx) {
+			const auto physical = buffer.Types()[col_idx].InternalType();
+			return TypeIsConstantSize(physical) ? GetTypeIdSize(physical) : NumericLimits<idx_t>::Maximum();
+		};
+		std::stable_sort(order.begin(), order.end(), [&](idx_t a, idx_t b) { return width(a) > width(b); });
+	}
+	atomic<idx_t> next {0};
+	const auto write_columns = [&]() {
+		for (auto i = next.fetch_add(1, std::memory_order_relaxed); i < order.size();
+		     i = next.fetch_add(1, std::memory_order_relaxed)) {
+			write_column(order[i]);
+		}
+	};
+	const auto workers = MinValue<idx_t>(TaskScheduler::QueryThreads(context), order.size());
+	TaskExecutor executor(context);
+	for (idx_t worker = 1; worker < workers; worker++) {
+		executor.ScheduleTask(write_columns, "ParquetColumnTask");
+	}
+	TaskExecutor::JoinGuard join(executor);
+	write_columns();
+	executor.WorkOnTasks();
 }
 
 // Validation code adapted from Impala
@@ -845,30 +810,33 @@ static void ValidateColumnOffsets(const string &filename, idx_t file_length, con
 }
 
 void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
-	auto batch_guard = writer->StartBatch();
-	{
+	batch = make_uniq<CopyFileWriter::Batch>(*file);
+	try {
 		lock_guard<mutex> glock(lock);
 		auto &row_group = prepared.row_group;
 		auto &states = prepared.states;
 		if (states.empty()) {
 			throw InternalException("Attempting to flush a row group with no rows");
 		}
+		if (prepared.arena != arena) {
+			flushed_arenas.push_back(prepared.arena);
+		}
 		InitializeSchemaFromPreparedRowGroup(prepared);
 		VerifyPreparedRowGroup(prepared);
-		row_group.file_offset = NumericCast<int64_t>(writer->GetTotalWritten());
+		row_group.file_offset = NumericCast<int64_t>(batch->GetTotalWritten());
 		for (idx_t col_idx = 0; col_idx < states.size(); col_idx++) {
 			const auto &col_writer = column_writers[col_idx];
 			auto write_state = std::move(states[col_idx]);
 			col_writer->FinalizeWrite(*write_state);
 		}
 		// let's make sure all offsets are ay-okay
-		ValidateColumnOffsets(options.file_name, writer->GetTotalWritten(), row_group);
+		ValidateColumnOffsets(options.file_name, batch->GetTotalWritten(), row_group);
 
-		row_group.total_compressed_size = NumericCast<int64_t>(writer->GetTotalWritten()) - row_group.file_offset;
+		row_group.total_compressed_size = NumericCast<int64_t>(batch->GetTotalWritten()) - row_group.file_offset;
 		row_group.__isset.total_compressed_size = true;
 
 		if (options.encryption_config) {
-			const auto row_group_ordinal = file_meta_data.row_groups.size();
+			const auto row_group_ordinal = row_groups.size();
 			if (row_group_ordinal > std::numeric_limits<int16_t>::max()) {
 				throw InvalidInputException("RowGroup ordinal exceeds 32767 when encryption enabled");
 			}
@@ -877,10 +845,15 @@ void ParquetWriter::FlushRowGroup(PreparedRowGroup &prepared) {
 		}
 
 		// append the row group to the file metadata
-		file_meta_data.row_groups.push_back(row_group);
+		row_groups.push_back(row_group);
 		file_meta_data.num_rows += row_group.num_rows;
+		file->AddRows(NumericCast<idx_t>(row_group.num_rows));
+		batch->Finish();
+	} catch (...) {
+		batch.reset();
+		throw;
 	}
-	batch_guard.Finish();
+	batch.reset();
 }
 
 void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteTransformData> &transform_data) {
@@ -897,7 +870,7 @@ void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteT
 
 template <class T>
 struct BaseNumericStatsUnifier : public ColumnStatsUnifier {
-	void UnifyMinMax(const string &new_min, const string &new_max) override {
+	void UnifyMinMax(std::string_view new_min, std::string_view new_max) override {
 		if (new_min.size() != sizeof(T) || new_max.size() != sizeof(T)) {
 			throw InternalException("Incorrect size for stats in UnifyMinMax");
 		}
@@ -965,7 +938,7 @@ struct DecimalStatsUnifier : public NumericStatsUnifier<T> {
 		}
 	}
 
-	void UnifyMinMax(const string &new_min, const string &new_max) override {
+	void UnifyMinMax(std::string_view new_min, std::string_view new_max) override {
 		if (sizeof(T) != sizeof(hugeint_t)) {
 			// INT32/INT64-backed decimals are little-endian; the base compare is correct.
 			BaseNumericStatsUnifier<T>::UnifyMinMax(new_min, new_max);
@@ -973,7 +946,7 @@ struct DecimalStatsUnifier : public NumericStatsUnifier<T> {
 			// FLBA decimal stats are big-endian two's complement (most significant byte
 			// first), so a native little-endian Load would compare the wrong value; decode
 			// the bytes into a hugeint_t before comparing.
-			auto decode = [](const string &stats) {
+			auto decode = [](std::string_view stats) {
 				auto schema = ParquetColumnSchema(); // schema unused for FLBA/hugeint_t
 				return ParquetDecimalUtils::ReadDecimalValue<hugeint_t>(const_data_ptr_cast(stats.data()), stats.size(),
 				                                                        schema);
@@ -997,7 +970,7 @@ struct DecimalStatsUnifier : public NumericStatsUnifier<T> {
 };
 
 struct BaseStringStatsUnifier : public ColumnStatsUnifier {
-	void UnifyMinMax(const string &new_min, const string &new_max) override {
+	void UnifyMinMax(std::string_view new_min, std::string_view new_max) override {
 		if (!min_is_set) {
 			global_min = new_min;
 			min_is_set = true;
@@ -1052,7 +1025,7 @@ struct GeoStatsUnifier : public ColumnStatsUnifier {
 		}
 	}
 
-	void UnifyMinMax(const string &new_min, const string &new_max) override {
+	void UnifyMinMax(std::string_view new_min, std::string_view new_max) override {
 		// Do nothing
 	}
 
@@ -1103,7 +1076,7 @@ struct UUIDStatsUnifier : public BaseStringStatsUnifier {
 	}
 };
 struct NullStatsUnifier : public ColumnStatsUnifier {
-	void UnifyMinMax(const string &new_min, const string &new_max) override {
+	void UnifyMinMax(std::string_view new_min, std::string_view new_max) override {
 	}
 
 	string StatsToString(const string &stats) override {
@@ -1228,7 +1201,7 @@ static void GetStatsUnifier(const ColumnWriter &column_writer, ParquetStatsAccum
 }
 
 void ParquetWriter::FlushNestedColumnStats(idx_t schema_idx, idx_t null_count, idx_t num_values) {
-	if (!written_stats) {
+	if (!stats_accumulator) {
 		return;
 	}
 	auto entry = stats_accumulator->nested_stats.find(schema_idx);
@@ -1240,7 +1213,7 @@ void ParquetWriter::FlushNestedColumnStats(idx_t schema_idx, idx_t null_count, i
 
 void ParquetWriter::FlushColumnStats(idx_t col_idx, duckdb_parquet::ColumnChunk &column,
                                      optional_ptr<ColumnWriterStatistics> writer_stats) {
-	if (!written_stats) {
+	if (!stats_accumulator) {
 		return;
 	}
 
@@ -1285,15 +1258,13 @@ void ParquetWriter::FlushColumnStats(idx_t col_idx, duckdb_parquet::ColumnChunk 
 	}
 }
 
-void ParquetWriter::GatherWrittenStatistics() {
-	written_stats->row_count = file_meta_data.num_rows;
-
+void ParquetWriter::GatherWrittenStatistics(CopyFunctionFileStatistics &written_stats) {
 	for (auto &entry : stats_accumulator->nested_stats) {
 		auto &stats = entry.second;
 		case_insensitive_map_t<Value> column_stats;
 		column_stats["null_count"] = Value::UBIGINT(stats.null_count);
 		column_stats["num_values"] = Value::UBIGINT(stats.num_values);
-		written_stats->column_statistics.emplace(stats.column_name, std::move(column_stats));
+		written_stats.column_statistics.emplace(stats.column_name, std::move(column_stats));
 	}
 
 	// finalize the min/max values and write to column stats
@@ -1353,14 +1324,14 @@ void ParquetWriter::GatherWrittenStatistics() {
 				column_stats["geo_types"] = Value::LIST(type_strings);
 			}
 		}
-		written_stats->column_statistics.emplace(stats_unifier->column_name, std::move(column_stats));
+		written_stats.column_statistics.emplace(stats_unifier->column_name, std::move(column_stats));
 	}
 }
 
 void ParquetWriter::InitializeSchemaElements() {
 	//! Populate the schema elements of the parquet file we're writing
 	lock_guard<mutex> glock(lock);
-	if (!file_meta_data.schema.empty()) {
+	if (!schema.empty()) {
 		return;
 	}
 	auto unique_columns = InitializeColumnWriterSchemaIndices();
@@ -1370,16 +1341,17 @@ void ParquetWriter::InitializeSchemaElements() {
 
 idx_t ParquetWriter::InitializeColumnWriterSchemaIndices() {
 	// populate root schema object
-	file_meta_data.schema.resize(1);
-	file_meta_data.schema[0].name = "duckdb_schema";
-	file_meta_data.schema[0].num_children = NumericCast<int32_t>(options.sql_types.size());
-	file_meta_data.schema[0].__isset.num_children = true;
-	file_meta_data.schema[0].repetition_type = duckdb_parquet::FieldRepetitionType::REQUIRED;
-	file_meta_data.schema[0].__isset.repetition_type = true;
+	schema.resize(1);
+	schema[0] = duckdb_parquet::SchemaElement();
+	schema[0].name = "duckdb_schema";
+	schema[0].num_children = NumericCast<int32_t>(options.sql_types.size());
+	schema[0].__isset.num_children = true;
+	schema[0].repetition_type = duckdb_parquet::FieldRepetitionType::REQUIRED;
+	schema[0].__isset.repetition_type = true;
 
 	idx_t unique_columns = 0;
 	for (auto &column_writer : column_writers) {
-		unique_columns += column_writer->FinalizeSchema(file_meta_data.schema);
+		unique_columns += column_writer->FinalizeSchema(schema);
 	}
 	return unique_columns;
 }
@@ -1390,12 +1362,11 @@ void ParquetWriter::InitializeColumnOrders(idx_t unique_columns) {
 	}
 	duckdb_parquet::ColumnOrder column_order;
 	column_order.__set_TYPE_ORDER(duckdb_parquet::TypeDefinedOrder());
-	file_meta_data.column_orders.resize(unique_columns, column_order);
-	file_meta_data.__isset.column_orders = true;
+	file_meta_data.__set_column_orders(KeepList(vector<duckdb_parquet::ColumnOrder>(unique_columns, column_order)));
 }
 
 void ParquetWriter::InitializeStatsUnifiers() {
-	if (!written_stats || !stats_accumulator->stats_unifiers.empty()) {
+	if (!stats_accumulator || !stats_accumulator->stats_unifiers.empty()) {
 		return;
 	}
 	for (auto &column_writer : column_writers) {
@@ -1409,7 +1380,7 @@ static bool HasPreparedShreddingTypes(const ShreddingType &shredding_types) {
 
 void ParquetWriter::InitializeSchemaFromPreparedRowGroup(const PreparedRowGroup &prepared) {
 	auto &layout = prepared.layout;
-	if (file_meta_data.schema.empty()) {
+	if (schema.empty()) {
 		if (layout.schema.empty()) {
 			throw InternalException("Prepared Parquet row group is missing schema");
 		}
@@ -1419,8 +1390,8 @@ void ParquetWriter::InitializeSchemaFromPreparedRowGroup(const PreparedRowGroup 
 		}
 		auto unique_columns = InitializeColumnWriterSchemaIndices();
 		D_ASSERT(unique_columns == prepared.row_group.columns.size());
-		D_ASSERT(file_meta_data.schema.size() == layout.schema.size());
-		file_meta_data.schema = layout.schema;
+		D_ASSERT(schema.size() == layout.schema.size());
+		schema = layout.schema;
 		InitializeColumnOrders(unique_columns);
 	}
 	InitializeStatsUnifiers();
@@ -1428,7 +1399,20 @@ void ParquetWriter::InitializeSchemaFromPreparedRowGroup(const PreparedRowGroup 
 
 void ParquetWriter::Finalize() {
 	InitializeSchemaElements();
+	batch = make_uniq<CopyFileWriter::Batch>(*file);
+	try {
+		WriteFooter();
+		batch->Finish();
+	} catch (...) {
+		batch.reset();
+		throw;
+	}
+	batch.reset();
+	file->Close();
+	file.reset();
+}
 
+void ParquetWriter::WriteFooter() {
 	// dump the bloom filters right before footer, not if stuff is encrypted
 
 	for (auto &bloom_filter_entry : bloom_filters) {
@@ -1442,11 +1426,10 @@ void ParquetWriter::Finalize() {
 		filter_header.hash.__set_XXHASH(duckdb_parquet::XxHash());
 
 		// set metadata flags
-		auto &column_chunk =
-		    file_meta_data.row_groups[bloom_filter_entry.row_group_idx].columns[bloom_filter_entry.column_idx];
+		auto &column_chunk = row_groups[bloom_filter_entry.row_group_idx].columns[bloom_filter_entry.column_idx];
 
 		column_chunk.meta_data.__isset.bloom_filter_offset = true;
-		column_chunk.meta_data.bloom_filter_offset = NumericCast<int64_t>(writer->GetTotalWritten());
+		column_chunk.meta_data.bloom_filter_offset = NumericCast<int64_t>(batch->GetTotalWritten());
 
 		auto bloom_filter_header_size = Write(filter_header);
 		// write actual data
@@ -1457,7 +1440,7 @@ void ParquetWriter::Finalize() {
 		    NumericCast<int32_t>(bloom_filter_header_size + bloom_filter_bytes->len);
 	}
 
-	const auto metadata_start_offset = writer->GetTotalWritten();
+	const auto metadata_start_offset = batch->GetTotalWritten();
 	if (options.encryption_config) {
 		// Crypto metadata is written unencrypted
 		FileCryptoMetaData crypto_metadata;
@@ -1465,38 +1448,42 @@ void ParquetWriter::Finalize() {
 		duckdb_parquet::EncryptionAlgorithm alg;
 		alg.__set_AES_GCM_V1(aes_gcm_v1);
 		crypto_metadata.__set_encryption_algorithm(alg);
-		crypto_metadata.write(protocol.get());
+		const auto bytes = ThriftSerialize(crypto_metadata);
+		batch->WriteData(const_data_ptr_cast(bytes.data()), bytes.size());
 	}
 
 	// Add geoparquet metadata to the file metadata
 	if (geoparquet_data && GeoParquetFileMetadata::IsGeoParquetConversionEnabled(context) &&
 	    GetGeoParquetVersion() != GeoParquetVersion::NONE) {
-		geoparquet_data->Write(file_meta_data);
+		duckdb_parquet::KeyValue geo;
+		if (geoparquet_data->MetadataEntry(*this, geo)) {
+			key_values.push_back(geo);
+		}
+	}
+	file_meta_data.schema = KeepList(schema);
+	file_meta_data.row_groups = KeepList(row_groups);
+	if (!key_values.empty()) {
+		file_meta_data.__set_key_value_metadata(KeepList(key_values));
 	}
 
 	Write(file_meta_data);
 
-	auto footer_size = NumericCast<uint32_t>(writer->GetTotalWritten() - metadata_start_offset);
-	writer->Write<uint32_t>(footer_size);
+	auto footer_size = NumericCast<uint32_t>(batch->GetTotalWritten() - metadata_start_offset);
+	batch->Write<uint32_t>(footer_size);
 
 	if (options.encryption_config) {
 		// encrypted parquet files also end with the string "PARE"
-		writer->WriteData(const_data_ptr_cast("PARE"), 4);
+		batch->WriteData(const_data_ptr_cast("PARE"), 4);
 	} else {
 		// parquet files also end with the string "PAR1"
-		writer->WriteData(const_data_ptr_cast("PAR1"), 4);
+		batch->WriteData(const_data_ptr_cast("PAR1"), 4);
 	}
-	if (written_stats) {
+	if (auto written_stats = file->WrittenStatistics()) {
 		// gather written statistics from the metadata
-		GatherWrittenStatistics();
-		written_stats->file_size_bytes = writer->GetTotalWritten();
+		GatherWrittenStatistics(*written_stats);
 		written_stats->footer_size_bytes = Value::UBIGINT(footer_size);
 		written_stats->extra_info["row_group_count"] = Value::UBIGINT(NumberOfRowGroups());
 	}
-
-	// flush to disk
-	writer->Close();
-	writer.reset();
 }
 
 GeoParquetFileMetadata &ParquetWriter::GetGeoParquetData() {
@@ -1513,16 +1500,24 @@ void ParquetWriter::BufferBloomFilter(idx_t col_idx, unique_ptr<ParquetBloomFilt
 	ParquetBloomFilterEntry new_entry;
 	new_entry.bloom_filter = std::move(bloom_filter);
 	new_entry.column_idx = col_idx;
-	new_entry.row_group_idx = file_meta_data.row_groups.size();
+	new_entry.row_group_idx = row_groups.size();
 	bloom_filters.push_back(std::move(new_entry));
 }
 
-void ParquetWriter::SetWrittenStatistics(CopyFunctionFileStatistics &written_stats_p) {
-	written_stats = written_stats_p;
+void ParquetWriter::SetWrittenStatistics(CopyFunctionFileStatistics &written_stats) {
+	file->SetWrittenStatistics(written_stats);
 	stats_accumulator = make_uniq<ParquetStatsAccumulator>();
 	//! NOTE: the actual accumulators for the writers are created after FinalizeSchema() is called
 }
 
 ParquetWriteGlobalState::ParquetWriteGlobalState() = default;
+
+CopyFileWriter &ParquetWriteGlobalState::File() {
+	return writer->File();
+}
+
+void ParquetWriteGlobalState::SetWrittenStatistics(CopyFunctionFileStatistics &statistics) {
+	writer->SetWrittenStatistics(statistics);
+}
 
 } // namespace duckdb

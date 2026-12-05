@@ -1,14 +1,156 @@
 #include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/formats/block_codecs.hpp"
 #include "duckdb/main/client_context.hpp"
 
+#define ZLIB_CONST
+#include <zlib.h>
+
 namespace duckdb {
+
+static constexpr idx_t DIRECT_READ_BYTES = 1 << 16;
+
+namespace {
+
+class CodecStreamWrapper : public StreamWrapper {
+public:
+	CodecStreamWrapper(BlockCodec codec_p, string name_p, bool require_stream_p)
+	    : codec(codec_p), name(std::move(name_p)), require_stream(require_stream_p) {
+	}
+
+	void Initialize(QueryContext context, CompressedFile &file_p, bool write) override {
+		D_ASSERT(!write);
+		file = &file_p;
+		started = false;
+		decoder = make_uniq<BlockStreamDecoder>(codec);
+		if (file->ignore_checksums) {
+			decoder->IgnoreChecksums();
+		}
+	}
+	bool Read(StreamData &sd) override {
+		if (sd.in_buff_start == sd.in_buff_end) {
+			return false;
+		}
+		started = true;
+		const_data_ptr_t in = sd.in_buff_start;
+		idx_t in_size = NumericCast<idx_t>(sd.in_buff_end - sd.in_buff_start);
+		data_ptr_t out = sd.out_buff_end;
+		idx_t out_size = NumericCast<idx_t>(sd.out_buff_limit - sd.out_buff_end);
+		string error;
+		if (!decoder->Decode(in, in_size, out, out_size, error)) {
+			if (require_stream && error == "incorrect header check") {
+				throw IOException("Input is not a %s stream: %s", name, file->path);
+			}
+			throw IOException("Failed to decode %s stream %s: %s", name, file->path, error);
+		}
+		sd.in_buff_start = const_cast<data_ptr_t>(in);
+		sd.out_buff_end = out;
+		return false;
+	}
+	void FinalizeRead(StreamData &) override {
+		if (require_stream && !started) {
+			throw IOException("Input is not a %s stream: %s", name, file->path);
+		}
+		if (decoder->InStream()) {
+			throw IOException("Unexpected end of %s stream: %s", name, file->path);
+		}
+	}
+	void IgnoreChecksums() override {
+		if (decoder) {
+			decoder->IgnoreChecksums();
+		}
+	}
+	void Close() override {
+		decoder.reset();
+		file = nullptr;
+	}
+
+private:
+	const BlockCodec codec;
+	const string name;
+	const bool require_stream;
+	CompressedFile *file = nullptr;
+	unique_ptr<BlockStreamDecoder> decoder;
+	bool started = false;
+};
+
+class CodecPieceCompressor : public PieceCompressor {
+public:
+	CodecPieceCompressor(BlockCodec codec, int level, bool whole_frames_p, bool crc_p)
+	    : compressor(codec, level), whole_frames(whole_frames_p), crc(crc_p) {
+	}
+
+	void Compress(std::span<const std::span<const data_t>> inputs, bool last, CompressedPiece &piece) override {
+		idx_t total = 0;
+		auto checksum = crc32_z(0, nullptr, 0);
+		for (auto &input : inputs) {
+			total += input.size();
+			if (crc) {
+				checksum = crc32_z(checksum, input.data(), input.size());
+			}
+		}
+		piece.size = 0;
+		piece.Reserve(compressor.MaxCompressedSize(total));
+		piece.size = compressor.Compress(inputs, whole_frames || last, piece.data.get(), piece.data.GetSize());
+		piece.input_size = total;
+		piece.input_crc = crc ? UnsafeNumericCast<uint32_t>(checksum) : 0;
+		piece.last = last;
+	}
+
+private:
+	BlockCompressor compressor;
+	const bool whole_frames;
+	const bool crc;
+};
+
+} // namespace
+
+unique_ptr<StreamWrapper> CreateCodecStream(BlockCodec codec, string name, bool require_stream) {
+	return make_uniq<CodecStreamWrapper>(codec, std::move(name), require_stream);
+}
+
+unique_ptr<PieceCompressor> CreateCodecPieceCompressor(BlockCodec codec, int level, bool whole_frames, bool crc) {
+	return make_uniq<CodecPieceCompressor>(codec, level, whole_frames, crc);
+}
+
+data_ptr_t CompressedPiece::Reserve(idx_t count) {
+	if (data.GetSize() - size < count) {
+		GrowAllocatedData(Allocator::DefaultAllocator(), data, size, MaxValue(size + count, 2 * data.GetSize()));
+	}
+	return data.get() + size;
+}
+
+PieceCompressor::~PieceCompressor() {
+}
+
+void PieceCompressor::Compress(const_data_ptr_t data, idx_t size, CompressedPiece &piece, bool last) {
+	const std::span<const data_t> input(data, size);
+	Compress(std::span<const std::span<const data_t>>(&input, 1), last, piece);
+}
+
+PiecedFile::~PiecedFile() {
+}
+
+string PiecedFile::Head() const {
+	return string();
+}
+
+void PiecedFile::Append(const CompressedPiece &) {
+}
+
+string PiecedFile::Tail() const {
+	return string();
+}
 
 StreamWrapper::~StreamWrapper() {
 }
 
 void StreamWrapper::FinalizeRead(StreamData &) {
+}
+
+void StreamWrapper::Write(CompressedFile &file, StreamData &, data_ptr_t, int64_t) {
+	throw NotImplementedException("Writing is not supported for compressed file \"%s\"", file.path);
 }
 
 void StreamWrapper::AbortWrite() {
@@ -17,6 +159,27 @@ void StreamWrapper::AbortWrite() {
 
 bool CompressedFileSystem::CanHandleFile(const string &fpath) {
 	return false;
+}
+
+unique_ptr<PiecedFile> CompressedFileSystem::CreatePieces(optional<int64_t>) {
+	return nullptr;
+}
+
+bool CompressedFileSystem::FindPieces(const_data_ptr_t, idx_t, vector<PieceSpan> &) {
+	return false;
+}
+
+unique_ptr<PieceDecompressor> CompressedFileSystem::CreateDecompressor() {
+	return nullptr;
+}
+
+PieceDecompressor::~PieceDecompressor() {
+}
+
+unique_ptr<PiecedFile> CreatePiecedFile(FileSystem &fs, const FileCompressionType &compression, const string &path,
+                                        optional<int64_t> level) {
+	auto compressed = fs.GetCompressedFileSystem(compression, path);
+	return compressed ? compressed->CreatePieces(level) : nullptr;
 }
 
 CompressedFile::CompressedFile(CompressedFileSystem &fs, unique_ptr<FileHandle> child_handle_p, const string &path) try
@@ -65,29 +228,56 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 
 	this->context = context;
 	this->write = write;
-	stream_data.in_buf_size = compressed_fs.InBufferSize();
-	stream_data.out_buf_size = compressed_fs.OutBufferSize();
-	stream_data.in_buff = make_unsafe_uniq_array<data_t>(stream_data.in_buf_size);
-	stream_data.in_buff_start = stream_data.in_buff.get();
-	stream_data.in_buff_end = stream_data.in_buff.get();
-	stream_data.out_buff = make_unsafe_uniq_array<data_t>(stream_data.out_buf_size);
-	stream_data.out_buff_start = stream_data.out_buff.get();
-	stream_data.out_buff_end = stream_data.out_buff.get();
-
 	compressed_bytes_read = 0;
 	compressed_bytes_consumed.store(0, std::memory_order_relaxed);
+	if (write) {
+		pieced = compressed_fs.CreatePieces(nullopt);
+	}
+	if (pieced) {
+		compressor = pieced->CreateCompressor();
+		auto head = pieced->Head();
+		if (!head.empty()) {
+			child_handle->Write(context, head.data(), head.size());
+		}
+		initialized = true;
+		return;
+	}
+	stream_data.in_buf_size = compressed_fs.InBufferSize();
+	stream_data.out_buf_size = compressed_fs.OutBufferSize();
+	stream_data.in_buff = make_unsafe_uniq_array_uninitialized<data_t>(stream_data.in_buf_size);
+	stream_data.in_buff_start = stream_data.in_buff.get();
+	stream_data.in_buff_end = stream_data.in_buff.get();
+	stream_data.out_buff = make_unsafe_uniq_array_uninitialized<data_t>(stream_data.out_buf_size);
+	stream_data.out_buff_start = stream_data.out_buff.get();
+	stream_data.out_buff_end = stream_data.out_buff.get();
+	stream_data.out_buff_limit = stream_data.out_buff.get() + stream_data.out_buf_size;
 
 	stream_wrapper = compressed_fs.CreateStream();
 	stream_wrapper->Initialize(context, *this, write);
 	initialized = true;
 }
 
+void CompressedFile::IgnoreChecksums() {
+	ignore_checksums = true;
+	if (stream_wrapper) {
+		stream_wrapper->IgnoreChecksums();
+	}
+}
+
+void StreamWrapper::IgnoreChecksums() {
+}
+
 idx_t CompressedFile::GetProgress() {
 	return compressed_bytes_consumed.load(std::memory_order_relaxed);
 }
 
+bool CompressedFile::IsPipe() {
+	return child_handle->IsPipe();
+}
+
 int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 	idx_t total_read = 0;
+	const bool direct = UnsafeNumericCast<idx_t>(remaining) >= DIRECT_READ_BYTES;
 	while (true) {
 		// first check if there are input bytes available in the output buffers
 		if (stream_data.out_buff_start != stream_data.out_buff_end) {
@@ -112,6 +302,7 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 		// ran out of buffer: read more data from the child stream
 		stream_data.out_buff_start = stream_data.out_buff.get();
 		stream_data.out_buff_end = stream_data.out_buff.get();
+		stream_data.out_buff_limit = stream_data.out_buff.get() + stream_data.out_buf_size;
 		D_ASSERT(stream_data.in_buff_start <= stream_data.in_buff_end);
 		D_ASSERT(stream_data.in_buff_end <= stream_data.in_buff_start + stream_data.in_buf_size);
 
@@ -132,7 +323,22 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 			}
 		}
 
+		if (direct) {
+			stream_data.out_buff_start = static_cast<data_ptr_t>(buffer) + total_read;
+			stream_data.out_buff_end = stream_data.out_buff_start;
+			stream_data.out_buff_limit =
+			    stream_data.out_buff_start +
+			    MinValue<idx_t>(UnsafeNumericCast<idx_t>(remaining), NumericLimits<uint32_t>::Maximum());
+		}
 		auto finished = stream_wrapper->Read(stream_data);
+		if (direct) {
+			const auto produced = UnsafeNumericCast<idx_t>(stream_data.out_buff_end - stream_data.out_buff_start);
+			total_read += produced;
+			remaining = UnsafeNumericCast<int64_t>(UnsafeNumericCast<idx_t>(remaining) - produced);
+			stream_data.out_buff_start = stream_data.out_buff.get();
+			stream_data.out_buff_end = stream_data.out_buff.get();
+			stream_data.out_buff_limit = stream_data.out_buff.get() + stream_data.out_buf_size;
+		}
 		// the input that remains in the buffer has not been consumed by the decompressor yet
 		auto unconsumed = static_cast<idx_t>(stream_data.in_buff_end - stream_data.in_buff_start);
 		compressed_bytes_consumed.store(compressed_bytes_read - MinValue(unconsumed, compressed_bytes_read),
@@ -140,19 +346,64 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 		if (finished) {
 			stream_wrapper.reset();
 		}
+		if (remaining == 0) {
+			return UnsafeNumericCast<int64_t>(total_read);
+		}
 	}
 	return UnsafeNumericCast<int64_t>(total_read);
 }
 
 int64_t CompressedFile::WriteData(data_ptr_t buffer, int64_t nr_bytes) {
-	stream_wrapper->Write(*this, stream_data, buffer, nr_bytes);
+	if (!pieced) {
+		stream_wrapper->Write(*this, stream_data, buffer, nr_bytes);
+		return nr_bytes;
+	}
+	const auto total = UnsafeNumericCast<idx_t>(nr_bytes);
+	idx_t offset = 0;
+	while (offset < total) {
+		if (pending_size == 0 && total - offset >= PIECE_BYTES) {
+			WritePiece(buffer + offset, PIECE_BYTES, false);
+			offset += PIECE_BYTES;
+			continue;
+		}
+		if (!pending) {
+			pending = make_unsafe_uniq_array_uninitialized<data_t>(PIECE_BYTES);
+		}
+		const auto count = MinValue(PIECE_BYTES - pending_size, total - offset);
+		memcpy(pending.get() + pending_size, buffer + offset, count);
+		pending_size += count;
+		offset += count;
+		if (pending_size == PIECE_BYTES) {
+			WritePiece(pending.get(), pending_size, false);
+			pending_size = 0;
+		}
+	}
 	return nr_bytes;
+}
+
+void CompressedFile::WritePiece(const_data_ptr_t data, idx_t size, bool last) {
+	compressor->Compress(data, size, piece, last);
+	child_handle->Write(context, piece.data.get(), piece.size);
+	pieced->Append(piece);
 }
 
 // Clear does most of the heavy lifting of a close, but leaves the child_handle intact. Specifically it is separated out
 // to support upstream Reset() calls from the FileSystem, which should tear down / reset ephemeral state but leave
 // persistent state (child_handle) intact.
 void CompressedFile::Clear() {
+	if (pieced) {
+		if (pending_size > 0) {
+			WritePiece(pending.get(), pending_size, true);
+			pending_size = 0;
+		}
+		auto tail = pieced->Tail();
+		pieced.reset();
+		compressor.reset();
+		pending.reset();
+		if (!tail.empty()) {
+			child_handle->Write(context, tail.data(), tail.size());
+		}
+	}
 	if (stream_wrapper) {
 		stream_wrapper->Close();
 		stream_wrapper.reset();
@@ -165,11 +416,11 @@ void CompressedFile::ResetStreamData() {
 	stream_data.out_buff.reset();
 	stream_data.out_buff_start = nullptr;
 	stream_data.out_buff_end = nullptr;
+	stream_data.out_buff_limit = nullptr;
 	stream_data.in_buff_start = nullptr;
 	stream_data.in_buff_end = nullptr;
 	stream_data.in_buf_size = 0;
 	stream_data.out_buf_size = 0;
-	stream_data.refresh = false;
 }
 
 void CompressedFile::Close() {
@@ -192,6 +443,10 @@ void CompressedFile::Close() {
 
 void CompressedFile::AbortCompressedWrite() {
 	initialized = false;
+	pieced.reset();
+	compressor.reset();
+	pending.reset();
+	pending_size = 0;
 	std::exception_ptr error;
 	auto wrapper = std::move(stream_wrapper);
 	if (wrapper) {
