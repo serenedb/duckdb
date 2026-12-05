@@ -813,8 +813,7 @@ FilterPropagateResult StringStats::CheckZonemap(string_t min, StringStatsType mi
 //! A bound as a value of the column's type; a VARCHAR bound whose bytes (a truncated prefix) are not valid UTF-8 is
 //! a BLOB
 static Value StringStatsBoundValue(const LogicalType &type, const string_t &bound) {
-	if (type.id() == LogicalTypeId::VARCHAR &&
-	    Utf8Proc::Analyze(bound.GetData(), bound.GetSize()) != UnicodeType::INVALID) {
+	if (type.id() == LogicalTypeId::VARCHAR && Utf8Proc::IsValid(bound.GetData(), bound.GetSize())) {
 		return Value(bound.GetString());
 	}
 	return Value::BLOB(const_data_ptr_cast(bound.GetData()), bound.GetSize());

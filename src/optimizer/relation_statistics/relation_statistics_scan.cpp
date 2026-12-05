@@ -209,16 +209,12 @@ public:
 			values.clear();
 			return;
 		}
-		for (auto it = values.begin(); it != values.end();) {
+		absl::erase_if(values, [&](const Value &value) {
 			auto pruning = ExpressionFilter::CheckZonemapAgainstConstants(*statistics, ExpressionType::COMPARE_EQUAL,
-			                                                              array_ptr<const Value>(&*it, 1));
-			if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-			    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
-				it = values.erase(it);
-			} else {
-				++it;
-			}
-		}
+			                                                              array_ptr<const Value>(&value, 1));
+			return pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			       pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		});
 	}
 
 private:

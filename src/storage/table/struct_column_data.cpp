@@ -557,7 +557,8 @@ void StructColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_in
 }
 
 void StructColumnData::Verify(RowGroup &parent) {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	ColumnData::Verify(parent);
 	validity->Verify(parent);
 	for (auto &sub_column : sub_columns) {

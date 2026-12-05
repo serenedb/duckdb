@@ -68,6 +68,8 @@
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 
+#include <span>
+
 namespace duckdb {
 
 // Forward declare
@@ -4636,7 +4638,7 @@ public:
 
 	PEGTransformerFactory(const PEGTransformerFactory &) = delete;
 
-	static const case_insensitive_map_t<const TransformFrameOps *> &GeneratedTransformFrameOps();
+	static std::span<const TransformFrameOps> GeneratedTransformFrameOps();
 
 	//! Shared trampolines for generated rules, driven by TransformFrameOps::plan
 	static void InitializePlannedTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);

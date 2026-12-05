@@ -294,7 +294,7 @@ static vector<string> ReadStringList(const Value &value, const string &argument_
 }
 
 static vector<string> ReadNamedStringList(TableFunctionBindInput &input, const string &argument_name) {
-	auto entry = input.named_parameters.find(Identifier(argument_name));
+	auto entry = input.named_parameters.find(argument_name);
 	if (entry == input.named_parameters.end()) {
 		return {};
 	}
@@ -302,7 +302,7 @@ static vector<string> ReadNamedStringList(TableFunctionBindInput &input, const s
 }
 
 static bool ReadNamedBoolean(TableFunctionBindInput &input, const string &argument_name, bool default_value) {
-	auto entry = input.named_parameters.find(Identifier(argument_name));
+	auto entry = input.named_parameters.find(argument_name);
 	if (entry == input.named_parameters.end()) {
 		return default_value;
 	}
@@ -310,7 +310,7 @@ static bool ReadNamedBoolean(TableFunctionBindInput &input, const string &argume
 }
 
 static string ReadNamedString(TableFunctionBindInput &input, const string &argument_name) {
-	auto entry = input.named_parameters.find(Identifier(argument_name));
+	auto entry = input.named_parameters.find(argument_name);
 	if (entry == input.named_parameters.end() || entry->second.IsNull()) {
 		return "";
 	}

@@ -117,8 +117,7 @@ idx_t ValidityMask::Capacity() const {
 
 void ValidityMask::Slice(const ValidityMask &other, idx_t source_offset, idx_t count) {
 	if (other.CannotHaveNull()) {
-		validity_mask = nullptr;
-		validity_data.reset();
+		Reset(MaxValue<idx_t>(count, STANDARD_VECTOR_SIZE));
 		return;
 	}
 	if (source_offset == 0) {
@@ -145,14 +144,34 @@ void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel
 		return;
 	}
 
-	if (!sel.IsSet() && IsAligned(source_offset) && IsAligned(target_offset)) {
-		// common case where we are shifting into an aligned mask using a flat vector
+	if (!sel.IsSet()) {
 		SliceInPlace(other, target_offset, source_offset, copy_count);
 		return;
 	}
-	for (idx_t i = 0; i < copy_count; i++) {
-		auto source_idx = sel.get_index(source_offset + i);
-		Set(target_offset + i, other.RowIsValid(source_idx));
+	const auto source = other.GetData();
+	for (idx_t i = 0; i < copy_count;) {
+		const idx_t row = target_offset + i;
+		const idx_t shift = row % BITS_PER_VALUE;
+		const idx_t take = MinValue<idx_t>(BITS_PER_VALUE - shift, copy_count - i);
+		const validity_t span =
+		    take == BITS_PER_VALUE ? ValidityBuffer::MAX_ENTRY : (validity_t(1) << take) - validity_t(1);
+		validity_t bits = span;
+		if (source) {
+			bits = 0;
+			for (idx_t k = 0; k < take; k++) {
+				const auto source_idx = sel.get_index(source_offset + i + k);
+				bits |= ((source[source_idx / BITS_PER_VALUE] >> (source_idx % BITS_PER_VALUE)) & validity_t(1)) << k;
+			}
+		}
+		i += take;
+		if (!validity_mask) {
+			if (bits == span) {
+				continue;
+			}
+			Initialize(capacity);
+		}
+		auto &entry = validity_mask[row / BITS_PER_VALUE];
+		entry = (entry & ~(span << shift)) | (bits << shift);
 	}
 }
 

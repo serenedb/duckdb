@@ -353,7 +353,7 @@ public:
 	DUCKDB_API bool ExecutionIsFinished();
 
 	//! Process an error for display to the user
-	DUCKDB_API void ProcessError(ErrorData &error, const string &query) const;
+	DUCKDB_API void ProcessError(ErrorData &error, std::string_view query) const;
 	//! Invalidates the active transaction (or for fatal errors the database) when the current invalidation policy says
 	//! this error type should
 	DUCKDB_API void ApplyInvalidationPolicy(const ErrorData &error);
@@ -436,7 +436,7 @@ private:
 	unique_ptr<QueryResult> RunStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
 	                                             const QueryParameters &parameters, bool verify = true);
 	unique_ptr<PreparedStatement> PrepareInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement);
-	void LogQueryInternal(ClientContextLock &lock, const string &query);
+	void LogQueryInternal(ClientContextLock &lock, std::string_view query);
 	//! Run the statements of a query string one after the other
 	unique_ptr<QueryResult> QueryInternal(ClientContextLock &lock, const string &query,
 	                                      QueryParameters query_parameters);
@@ -490,7 +490,7 @@ private:
 	void UpdateProgressInternal(QueryResultState state);
 
 	template <class T>
-	unique_ptr<T> ErrorResult(ErrorData error, const string &query = string());
+	unique_ptr<T> ErrorResult(ErrorData error, std::string_view query = string());
 
 	shared_ptr<PreparedStatementData> CreatePreparedStatementInternal(ClientContextLock &lock,
 	                                                                  unique_ptr<SQLStatement> statement,

@@ -121,7 +121,7 @@ VirtualFileSystem::~VirtualFileSystem() {
 }
 
 BaseFileSystem &VirtualFileSystem::GetDefaultFileSystem() {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	return *registry->default_fs->file_system;
 }
 
@@ -218,7 +218,7 @@ FileCompressionType VirtualFileSystem::ParseCompression(const string &compressio
 	}
 	// an unsupported name is not interned, as interned names are never freed
 	auto lower_compression = StringUtil::Lower(compression);
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	if (registry->compressed_fs.find(lower_compression) == registry->compressed_fs.end()) {
 		throw UnsupportedCompression(lower_compression, string());
 	}
@@ -230,7 +230,7 @@ unique_ptr<FileHandle> VirtualFileSystem::OpenFile(Context &context, const OpenF
 	// open the base file handle in UNCOMPRESSED mode
 	flags.SetCompression(FileCompressionType::UNCOMPRESSED);
 
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	auto &internal_filesystem = FindFileSystem(registry, file.path, context.GetDatabase());
 	auto file_handle = internal_filesystem.OpenFile(context, file, flags);
 	if (!file_handle) {
@@ -243,7 +243,7 @@ unique_ptr<FileHandle> VirtualFileSystem::OpenFile(Context &context, const OpenF
 unique_ptr<FileHandle> VirtualFileSystem::WrapOpenedFile(Context &context, unique_ptr<FileHandle> file_handle,
                                                          const OpenFileInfo &file, const FileOpenFlags &flags) {
 	const auto &compression = flags.Compression();
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	try {
 		// Evaluate and apply compression option then.
 		// a handle shared between clients must not hold on to the context of the client that opened it
@@ -297,7 +297,7 @@ void VirtualFileSystem::SetDisabledFileSystems(const vector<string> &names) {
 }
 
 vector<string> VirtualFileSystem::GetDisabledFileSystems() {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	auto &disabled_file_systems = registry->disabled_file_systems;
 	vector<string> names;
 	for (auto &name : disabled_file_systems) {
@@ -318,7 +318,7 @@ unique_ptr<BaseFileSystem> VirtualFileSystem::ExtractSubSystem(const string &nam
 }
 
 vector<string> VirtualFileSystem::ListSubSystems() {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	auto &sub_systems = registry->sub_systems;
 	vector<string> names;
 	for (auto &sub_system : sub_systems) {
@@ -332,13 +332,13 @@ std::string VirtualFileSystem::GetName() const {
 }
 
 bool VirtualFileSystem::SubSystemIsDisabled(const string &name) {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	auto &disabled_file_systems = registry->disabled_file_systems;
 	return disabled_file_systems.find(name) != disabled_file_systems.end();
 }
 
 bool VirtualFileSystem::IsDisabledForPath(const string &path) {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	auto &disabled_file_systems = registry->disabled_file_systems;
 	if (disabled_file_systems.empty()) {
 		return false;
@@ -351,12 +351,12 @@ bool VirtualFileSystem::IsDisabledForPath(const string &path) {
 }
 
 BaseFileSystem &VirtualFileSystem::FindFileSystem(const string &path) {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	return FindFileSystem(registry, path, nullptr);
 }
 
 BaseFileSystem &VirtualFileSystem::FindFileSystem(Context &context, const string &path) {
-	auto registry = file_system_registry.atomic_load();
+	auto registry = file_system_registry.plain_load();
 	return FindFileSystem(registry, path, context.GetDatabase());
 }
 
@@ -367,7 +367,7 @@ BaseFileSystem &VirtualFileSystem::FindFileSystem(shared_ptr<FileSystemRegistry>
 	if (!fs && autoload_db) {
 		ExtensionHelper::AutoLoadExtensionForPath(*autoload_db, path);
 		// refresh the registry after loading extensions
-		registry = file_system_registry.atomic_load();
+		registry = file_system_registry.plain_load();
 
 		// Retry after having autoloaded
 		fs = FindFileSystemInternal(*registry, path);
