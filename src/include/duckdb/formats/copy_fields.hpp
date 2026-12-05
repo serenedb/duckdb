@@ -86,6 +86,7 @@ public:
 private:
 	std::string_view Hold(std::string_view chunk, idx_t at);
 	std::string_view ScanChunk(std::string_view chunk);
+	void LearnLineBreak(const char *data, idx_t at, idx_t size);
 
 private:
 	string pending;
@@ -93,6 +94,9 @@ private:
 	uint64_t escape_carry = 0;
 	bool at_line_start = true;
 	bool ended = false;
+	char line_break = '\0';
+	bool crlf = false;
+	bool cr_pending = false;
 };
 
 string CopyPrintout(std::string_view value);

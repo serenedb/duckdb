@@ -394,15 +394,25 @@ TEST_CASE("COPY finds the line break of a long first line as it does byte by byt
 namespace {
 
 string BeforeEndMarker(const string &input) {
+	char line_break = '\0';
+	bool crlf = false;
 	bool line_start = true;
 	for (idx_t i = 0; i < input.size(); i++) {
-		if (input[i] != '\\') {
-			line_start = input[i] == '\n';
+		const char c = input[i];
+		if (c != '\\') {
+			if (line_break == '\0' && (c == '\n' || c == '\r')) {
+				crlf = c == '\r' && i + 1 < input.size() && input[i + 1] == '\n';
+				line_break = c == '\r' && !crlf ? '\r' : '\n';
+			}
+			line_start = line_break != '\0' && c == line_break;
 			continue;
 		}
-		if (line_start && i + 1 < input.size() && input[i + 1] == '.') {
-			if (i + 2 == input.size() || input[i + 2] == '\n' ||
-			    (input[i + 2] == '\r' && i + 3 < input.size() && input[i + 3] == '\n')) {
+		if (line_start && i + 2 < input.size() && input[i + 1] == '.') {
+			const char next = input[i + 2];
+			const bool end = line_break == '\0' ? next == '\n' || next == '\r'
+			                 : !crlf            ? next == line_break
+			                                    : next == '\r' && i + 3 < input.size() && input[i + 3] == '\n';
+			if (end) {
 				return input.substr(0, i);
 			}
 		}
@@ -432,12 +442,13 @@ string ScanForEndMarker(const string &input, const vector<idx_t> &cuts) {
 } // namespace
 
 TEST_CASE("COPY's text stream ends at a line of only the end marker, however it is split", "[copy]") {
-	const vector<string> cases = {"a\n\\.\nb",   "a\\\n\\.\nb", "\\.\r\nb",     "\\.",       "a\n\\.\r",
-	                              "\\\\.\nb",    "a\\.\nb",     "x\\\\\n\\.\n", "\\\\\\.\n", "a\n\\.x\n\\.\n",
-	                              "a\r\\.\nb\n", "\\",          "\\.\rb\n\\.\n"};
-	const vector<string> expected = {"a\n",         "a\\\n\\.\nb", "",        "",          "a\n\\.\r",
-	                                 "\\\\.\nb",    "a\\.\nb",     "x\\\\\n", "\\\\\\.\n", "a\n\\.x\n",
-	                                 "a\r\\.\nb\n", "\\",          "\\.\rb\n"};
+	const vector<string> cases = {
+	    "a\n\\.\nb",    "a\\\n\\.\nb",   "\\.\r\nb",        "\\.",         "a\n\\.\r", "\\\\.\nb",      "a\\.\nb",
+	    "x\\\\\n\\.\n", "\\\\\\.\n",     "a\n\\.x\n\\.\n",  "a\r\\.\nb\n", "\\",       "\\.\rb\n\\.\n", "a\n\\.",
+	    "a\r\\.\rb",    "a\r\n\\.\r\nb", "a\r\n\\.\nb\r\n", "a\r\n\\.\rb"};
+	const vector<string> expected = {
+	    "a\n",       "a\\\n\\.\nb", "",   "\\.", "a\n\\.\r", "\\\\.\nb", "a\\.\nb", "x\\\\\n",         "\\\\\\.\n",
+	    "a\n\\.x\n", "a\r\\.\nb\n", "\\", "",    "a\n\\.",   "a\r",      "a\r\n",   "a\r\n\\.\nb\r\n", "a\r\n\\.\rb"};
 	for (idx_t c = 0; c < cases.size(); c++) {
 		const auto &input = cases[c];
 		REQUIRE(BeforeEndMarker(input) == expected[c]);

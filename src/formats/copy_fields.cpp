@@ -14,8 +14,26 @@ namespace {
 constexpr const char *SQLSTATE_BAD_COPY_FILE_FORMAT = "22P04";
 constexpr idx_t PRINTOUT_BYTES = 100;
 
-bool IsEndMarkerPrefix(std::string_view bytes) {
-	return bytes == "\\" || bytes == "\\." || bytes == "\\.\r";
+enum class Marker : uint8_t { END, DATA, MORE };
+
+Marker AfterMarker(char line_break, bool crlf, const char *after, idx_t size) {
+	if (size == 0) {
+		return Marker::MORE;
+	}
+	const char next = after[0];
+	if (line_break == '\0') {
+		return next == '\n' || next == '\r' ? Marker::END : Marker::DATA;
+	}
+	if (!crlf) {
+		return next == line_break ? Marker::END : Marker::DATA;
+	}
+	if (next != '\r') {
+		return Marker::DATA;
+	}
+	if (size == 1) {
+		return Marker::MORE;
+	}
+	return after[1] == '\n' ? Marker::END : Marker::DATA;
 }
 
 } // namespace
@@ -124,19 +142,22 @@ CopyEndScan CopyEndMarkerScanner::Scan(std::string_view chunk) {
 	if (ended) {
 		return result;
 	}
+	if (cr_pending && !chunk.empty()) {
+		cr_pending = false;
+		crlf = chunk.front() == '\n';
+		line_break = crlf ? '\n' : '\r';
+		at_line_start = !crlf;
+	}
 	while (!pending.empty() && !chunk.empty()) {
-		if (pending == "\\.\r" && chunk.front() != '\n') {
-			ended = true;
-			pending.clear();
-			return result;
-		}
 		pending.push_back(chunk.front());
-		if (pending == "\\.\n" || pending == "\\.\r\n") {
+		const auto marker = pending.size() == 2 ? (pending[1] == '.' ? Marker::MORE : Marker::DATA)
+		                                        : AfterMarker(line_break, crlf, pending.data() + 2, pending.size() - 2);
+		if (marker == Marker::END) {
 			ended = true;
 			pending.clear();
 			return result;
 		}
-		if (IsEndMarkerPrefix(pending)) {
+		if (marker == Marker::MORE) {
 			chunk.remove_prefix(1);
 			continue;
 		}
@@ -156,8 +177,7 @@ CopyEndScan CopyEndMarkerScanner::Scan(std::string_view chunk) {
 }
 
 std::string_view CopyEndMarkerScanner::Finish() {
-	if (ended || pending == "\\." || pending == "\\.\r") {
-		ended = true;
+	if (ended) {
 		pending.clear();
 		return std::string_view();
 	}
@@ -179,28 +199,34 @@ std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
 		const idx_t last = block.available - 1;
 		uint64_t candidates = block.escapes & ~block.escaped;
 		const bool line_start = at_line_start;
-		const char final_byte = data[block.offset + last];
-		at_line_start = (final_byte == '\n' || final_byte == '\r') && !((block.escaped >> last) & 1);
+		if (line_break == '\0' && !cr_pending) {
+			const uint64_t breaks = block.vector.EqualAny('\n', '\r') & ~block.escaped & block.valid;
+			if (breaks) {
+				LearnLineBreak(data, block.offset + NumericCast<idx_t>(std::countr_zero(breaks)), size);
+			}
+		}
+		at_line_start = line_break != '\0' && data[block.offset + last] == line_break && !((block.escaped >> last) & 1);
 		if (!candidates) {
 			return true;
 		}
-		candidates &= ((block.vector.EqualAny('\n', '\r') & ~block.escaped) << 1) | uint64_t(line_start);
+		const uint64_t starts = line_break == '\0' ? 0 : (block.vector.Equal(line_break) & ~block.escaped) << 1;
+		candidates &= starts | uint64_t(line_start);
 		for (; candidates; candidates &= candidates - 1) {
 			const idx_t at = block.offset + NumericCast<idx_t>(std::countr_zero(candidates));
-			if (at + 1 == size || (data[at + 1] == '.' && at + 2 == size)) {
+			if (at + 1 == size) {
 				result = Hold(chunk, at);
 				return false;
 			}
 			if (data[at + 1] != '.') {
 				continue;
 			}
-			if (data[at + 2] == '\r') {
-				if (at + 3 == size) {
-					result = Hold(chunk, at);
-					return false;
-				}
-			} else if (data[at + 2] != '\n') {
+			const auto marker = AfterMarker(line_break, crlf, data + at + 2, size - at - 2);
+			if (marker == Marker::DATA) {
 				continue;
+			}
+			if (marker == Marker::MORE) {
+				result = Hold(chunk, at);
+				return false;
 			}
 			ended = true;
 			result = chunk.substr(0, at);
