@@ -67,6 +67,9 @@ struct JSONCheckVisitor {
 	simdjson::error_code on_null() {
 		return simdjson::SUCCESS;
 	}
+	simdjson::error_code on_big_integer(const char *) {
+		return simdjson::SUCCESS;
+	}
 };
 
 inline simdjson::error_code ValidateJSONValue(simdjson::ondemand::value &value) {
@@ -112,6 +115,7 @@ struct JSONSource {
 	const char *input = nullptr;
 	const char *original = nullptr;
 	const vector<idx_t> *commas = nullptr;
+	bool checked = false;
 };
 
 class JSONReader {
