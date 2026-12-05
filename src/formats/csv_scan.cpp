@@ -2188,7 +2188,6 @@ bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
 			                        !global.columns.empty() &&
 			                            options.utf8_validation == Utf8Validation::STRICT_UTF8)) {
 				done = true;
-				output.Reset();
 				return global.AllFinished();
 			}
 		}
