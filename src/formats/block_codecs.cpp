@@ -199,14 +199,26 @@ private:
 	idx_t used = 0;
 };
 
-BlockDecompressor::BlockDecompressor() {
+namespace {
+
+struct ThreadDecompressor {
+	~ThreadDecompressor() {
+		if (zstd) {
+			duckdb_zstd::ZSTD_freeDCtx(zstd);
+		}
+	}
+
+	duckdb_zstd::ZSTD_DCtx *zstd = nullptr;
+	unique_ptr<BlockStreamDecoder> stream;
+	BlockCodec stream_codec = BlockCodec::GZIP;
+};
+
+ThreadDecompressor &DecompressorState() {
+	thread_local ThreadDecompressor state;
+	return state;
 }
 
-BlockDecompressor::~BlockDecompressor() {
-	if (zstd) {
-		duckdb_zstd::ZSTD_freeDCtx(zstd);
-	}
-}
+} // namespace
 
 bool BlockDecompressor::TryDecompress(BlockCodec codec, const_data_ptr_t src, idx_t src_size, data_ptr_t dst,
                                       idx_t dst_size, string &error) {
@@ -253,22 +265,24 @@ bool BlockDecompressor::Decompress(BlockCodec codec, const_data_ptr_t src, idx_t
 }
 
 bool BlockDecompressor::Stream(BlockCodec codec, const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
-	if (!stream || stream_codec != codec) {
-		stream = make_uniq<BlockStreamDecoder>(codec);
-		stream_codec = codec;
+	auto &state = DecompressorState();
+	if (!state.stream || state.stream_codec != codec) {
+		state.stream = make_uniq<BlockStreamDecoder>(codec);
+		state.stream_codec = codec;
 	} else {
-		stream->Reset();
+		state.stream->Reset();
 	}
+	auto &stream = *state.stream;
 	out.Expect(MaxValue(src_size * 4, MIN_GROWN_BYTES));
 	while (true) {
 		auto position = out.Position();
 		const auto room = out.Room();
 		auto left = room;
-		if (!stream->Decode(src, src_size, position, left, error)) {
+		if (!stream.Decode(src, src_size, position, left, error)) {
 			return false;
 		}
 		out.Advance(room - left);
-		if (stream->Ended() || (src_size == 0 && !stream->InStream())) {
+		if (stream.Ended() || (src_size == 0 && !stream.InStream())) {
 			return true;
 		}
 		if (left != 0 || (src_size == 0 && out.Fixed())) {
@@ -303,14 +317,15 @@ bool BlockDecompressor::Snappy(const_data_ptr_t src, idx_t src_size, Output &out
 }
 
 bool BlockDecompressor::Zstd(const_data_ptr_t src, idx_t src_size, Output &out, string &error) {
-	if (!zstd) {
-		zstd = duckdb_zstd::ZSTD_createDCtx();
-		if (!zstd) {
+	auto &state = DecompressorState();
+	if (!state.zstd) {
+		state.zstd = duckdb_zstd::ZSTD_createDCtx();
+		if (!state.zstd) {
 			throw OutOfMemoryException("Failed to allocate the zstd decoder");
 		}
 	}
 	if (out.Fixed()) {
-		const auto ret = duckdb_zstd::ZSTD_decompressDCtx(zstd, out.Position(), out.Room(), src, src_size);
+		const auto ret = duckdb_zstd::ZSTD_decompressDCtx(state.zstd, out.Position(), out.Room(), src, src_size);
 		if (duckdb_zstd::ZSTD_isError(ret)) {
 			error = duckdb_zstd::ZSTD_getErrorName(ret);
 			return false;

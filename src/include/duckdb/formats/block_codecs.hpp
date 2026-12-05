@@ -62,11 +62,6 @@ idx_t ZstdStreamOutSize();
 
 class BlockDecompressor {
 public:
-	BlockDecompressor();
-	~BlockDecompressor();
-	BlockDecompressor(const BlockDecompressor &) = delete;
-	BlockDecompressor &operator=(const BlockDecompressor &) = delete;
-
 	bool TryDecompress(BlockCodec codec, const_data_ptr_t src, idx_t src_size, data_ptr_t dst, idx_t dst_size,
 	                   string &error);
 	bool TryDecompress(BlockCodec codec, const_data_ptr_t src, idx_t src_size, Allocator &allocator, idx_t padding,
@@ -82,10 +77,6 @@ private:
 	bool Lz4(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 	bool Lz4Hadoop(const_data_ptr_t src, idx_t src_size, Output &out, string &error);
 
-private:
-	ZSTD_DCtx_s *zstd = nullptr;
-	unique_ptr<BlockStreamDecoder> stream;
-	BlockCodec stream_codec = BlockCodec::GZIP;
 };
 
 class BlockCompressor {
