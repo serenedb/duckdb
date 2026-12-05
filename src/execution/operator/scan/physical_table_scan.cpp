@@ -61,6 +61,7 @@ public:
 	PhysicalTableScanExecutionStrategy physical_table_scan_execution_strategy;
 	//! Combined dynamic table filters - before global_state, which references them during teardown
 	unique_ptr<TableFilterSet> table_filters;
+	unique_ptr<TableFunctionInitInput> local_input;
 	unique_ptr<GlobalTableFunctionState> global_state;
 	idx_t function_state_id = 0;
 	bool in_out_final = false;
@@ -89,10 +90,16 @@ public:
 private:
 	void InitializeFunction(ClientContext &context) {
 		global_state.reset();
+		local_input.reset();
 		table_filters.reset();
 		function_state_id = NextTableFunctionStateId();
 		if (op.dynamic_filters && op.dynamic_filters->HasFilters()) {
 			table_filters = op.dynamic_filters->GetFinalTableFilters(op, op.table_filters.get());
+		}
+		if (op.function.init_local) {
+			local_input = make_uniq<TableFunctionInitInput>(op.bind_data.get(), op.column_ids, op.projection_ids,
+			                                                GetTableFilters(), op.extra_info.sample_options, &op);
+			local_input->bound_role = op.bound_role;
 		}
 		if (!op.function.init_global) {
 			max_threads = 1;
@@ -137,10 +144,7 @@ private:
 		local_state.reset();
 		function_state_id = gstate.function_state_id;
 		if (op.function.init_local) {
-			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids, gstate.GetTableFilters(),
-			                             op.extra_info.sample_options, &op);
-			input.bound_role = op.bound_role;
-			local_state = op.function.init_local(context, input, gstate.global_state.get());
+			local_state = op.function.init_local(context, *gstate.local_input, gstate.global_state.get());
 		}
 	}
 };
