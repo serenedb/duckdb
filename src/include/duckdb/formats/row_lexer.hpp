@@ -22,7 +22,8 @@ struct RowDialect {
 	static RowDialect DuckDB(const CsvGrammar &grammar);
 	static RowDialect PostgresCsv(char delimiter, char quote, char escape, char line_break = '\n');
 	static RowDialect PostgresText(char delimiter, char line_break = '\n');
-	static RowDialect Postgres(const CopyFormatOptions &options, char line_break = '\n');
+	static RowDialect Postgres(const CopyFormatOptions &options,
+	                           NewLineIdentifier line_ends = NewLineIdentifier::NOT_SET);
 
 	bool operator==(const RowDialect &other) const = default;
 
@@ -66,6 +67,7 @@ struct RowEvent {
 	uint32_t row;
 	uint32_t column;
 	uint32_t position;
+	char line_end = '\0';
 };
 
 struct RowFields {

@@ -209,7 +209,7 @@ public:
 
 private:
 	void FindStart(idx_t size, const RowSource &rows);
-	char CopyInputLineBreak(const RowSource &rows) const;
+	NewLineIdentifier CopyInputLineEnds(const RowSource &rows) const;
 	void MatchCopyHeader(RowSource &rows) const;
 };
 
@@ -278,6 +278,7 @@ private:
 	CsvRow LeanRow(idx_t row) const;
 	bool LeanNullExtra(idx_t begin, idx_t end, uint32_t end_bits) const;
 	CSVErrorType EventType(const RowEvent &event) const;
+	CsvRowError EventError(const RowEvent &event) const;
 	void LeanRowErrors(idx_t row, const RowAnomaly *anomaly, vector<RowEvent>::const_iterator &event, bool unfinished,
 	                   bool long_row, vector<CsvRowError> &values, vector<CsvRowError> &errors);
 	idx_t LeanLinesAt(idx_t position);

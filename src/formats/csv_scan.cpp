@@ -495,7 +495,7 @@ CsvScanGlobal::CsvScanGlobal(ClientContext &context_p, const CSVReaderOptions &o
 	}
 	RowSource &head = *rows;
 	if (copy) {
-		const auto dialect = RowDialect::Postgres(copy->options, CopyInputLineBreak(head));
+		const auto dialect = RowDialect::Postgres(copy->options, CopyInputLineEnds(head));
 		lean = make_uniq<RowLexer>(dialect, num_columns, NumericLimits<idx_t>::Maximum(), true, false, true);
 	} else {
 		auto dialect = RowDialect::DuckDB(grammar);
@@ -558,11 +558,11 @@ void CsvScanGlobal::FindStart(idx_t size, const RowSource &rows) {
 	start_lines = skip.Lines();
 }
 
-char CsvScanGlobal::CopyInputLineBreak(const RowSource &rows) const {
+NewLineIdentifier CsvScanGlobal::CopyInputLineEnds(const RowSource &rows) const {
 	RowLineBreakSearch search(RowDialect::Postgres(copy->options), false);
 	ReadHead(rows, true,
 	         [&](std::string_view head, idx_t, bool last) { return search.Feed(head.data(), head.size(), last); });
-	return search.Kind() == NewLineIdentifier::SINGLE_R ? '\r' : '\n';
+	return search.Kind();
 }
 
 void CsvScanGlobal::MatchCopyHeader(RowSource &rows) const {
@@ -1855,6 +1855,26 @@ CSVErrorType CsvScan::EventType(const RowEvent &event) const {
 	return quoted ? CSVErrorType::UNTERMINATED_QUOTES : CSVErrorType::INVALID_STATE;
 }
 
+CsvRowError CsvScan::EventError(const RowEvent &event) const {
+	const idx_t position = cursor.anchor + event.position;
+	if (!event.line_end) {
+		return {EventType(event), event.column, position, string()};
+	}
+	const bool text = global.copy && global.copy->options.format == CopyFormat::TEXT;
+	const bool carriage = event.line_end == '\r';
+	CsvRowError error {CSVErrorType::INVALID_STATE, event.column, position,
+	                   string(text ? "literal " : "unquoted ") + (carriage ? "carriage return" : "newline") +
+	                       " found in data"};
+	error.sqlstate = "22P04";
+	if (text) {
+		error.hint = carriage ? "Use \"\\r\" to represent carriage return." : "Use \"\\n\" to represent newline.";
+	} else {
+		error.hint = carriage ? "Use quoted CSV field to represent carriage return."
+		                      : "Use quoted CSV field to represent newline.";
+	}
+	return error;
+}
+
 void CsvScan::LeanRowErrors(idx_t row, const RowAnomaly *anomaly, vector<RowEvent>::const_iterator &event,
                             bool unfinished, bool long_row, vector<CsvRowError> &values, vector<CsvRowError> &errors) {
 	const idx_t columns = global.num_columns;
@@ -1872,7 +1892,7 @@ void CsvScan::LeanRowErrors(idx_t row, const RowAnomaly *anomaly, vector<RowEven
 	idx_t value = 0;
 	const auto add_events_until = [&](idx_t column) {
 		while (event != events_end && event->row == event_row && event->column <= column) {
-			errors.push_back({EventType(*event), event->column, cursor.anchor + event->position, string()});
+			errors.push_back(EventError(*event));
 			++event;
 		}
 	};
