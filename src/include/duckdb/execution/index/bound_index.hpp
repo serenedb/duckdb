@@ -198,7 +198,7 @@ public:
 	void VerifyBuffers() DUCKDB_EXCLUDES(lock);
 
 	//! Returns true if the index is affected by updates on the specified column IDs, and false otherwise
-	bool IndexIsUpdated(const vector<PhysicalIndex> &column_ids) const;
+	bool IndexIsUpdated(std::span<const PhysicalIndex> column_ids) const;
 
 	//! Serializes index memory to the WAL, the caller must have exclusive access to the index.
 	virtual IndexStorageInfo SerializeToWAL(StorageVersion storage_version);

@@ -1,14 +1,17 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/common/condition_variable.hpp
+// duckdb/common/enums/integer_overflow_mode.hpp
+//
 //
 //===----------------------------------------------------------------------===//
 
 #pragma once
 
-#include <condition_variable>
+#include "duckdb/common/constants.hpp"
 
 namespace duckdb {
-using condition_variable = std::condition_variable;
+
+enum class IntegerOverflowMode : uint8_t { ERROR = 0, WRAP = 1 };
+
 } // namespace duckdb

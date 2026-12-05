@@ -40,6 +40,8 @@ struct CatalogTransaction {
 	//! The system transaction of the client of the services, or of the database if they do not belong to a client
 	static CatalogTransaction GetSystemCatalogTransaction(Context &context);
 	static CatalogTransaction GetSystemTransaction(DatabaseInstance &db);
+	//! Sees every committed entry and none still being created, for a lookup outside any client context
+	static CatalogTransaction GetLatestCommittedTransaction(DatabaseInstance &db);
 };
 
 } // namespace duckdb

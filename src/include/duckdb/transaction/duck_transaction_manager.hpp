@@ -13,8 +13,6 @@
 #include "duckdb/common/enums/checkpoint_type.hpp"
 #include "duckdb/common/queue.hpp"
 
-#include <condition_variable>
-
 namespace duckdb {
 class DataTable;
 class DuckTransactionManager;
@@ -226,8 +224,6 @@ private:
 	vector<UnsyncedCommit> unsynced_commits;
 	vector<pair<const DuckTransaction *, bool>> retiring;
 	atomic<int32_t> sync_window {0};
-	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync
-	std::condition_variable durability_cv;
 
 	atomic<idx_t> last_uncommitted_catalog_version = {TRANSACTION_ID_START};
 	atomic<idx_t> last_committed_version = {0};

@@ -29,6 +29,7 @@ public:
 	bool CanSeek() override {
 		return false;
 	}
+	bool WritesMayBlock(FileHandle &handle) override;
 	bool IsPipe(Context &context, const string &filename) override {
 		return true;
 	}

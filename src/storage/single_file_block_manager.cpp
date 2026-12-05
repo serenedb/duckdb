@@ -1400,17 +1400,16 @@ void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header
 		all_free_blocks.insert(block);
 	}
 	auto written_multi_use_blocks = multi_use_blocks;
-	for (auto entry = newly_used_blocks.begin(); entry != newly_used_blocks.end();) {
-		if (entry->second < bound) {
+	erase_if(newly_used_blocks, [&](const auto &entry) {
+		if (entry.second < bound) {
 			// committed before the bound: this checkpoint includes the block
-			entry = newly_used_blocks.erase(entry);
-			continue;
+			return true;
 		}
 		// newly used blocks are still free blocks for this checkpoint - so add them to the free list that we write
-		all_free_blocks.insert(entry->first);
-		written_multi_use_blocks.erase(entry->first);
-		entry++;
-	}
+		all_free_blocks.insert(entry.first);
+		written_multi_use_blocks.erase(entry.first);
+		return false;
+	});
 
 	if (!free_list_blocks.empty()) {
 		// there are blocks to write, either in the free_list or in the modified_blocks

@@ -157,7 +157,7 @@ void MetricsManager::RegisterMetric(MetricInfo info) {
 	registered_metrics.push_back(std::move(info));
 }
 
-bool MetricsManager::IsRegisteredMetric(const string &name) const {
+bool MetricsManager::IsRegisteredMetric(std::string_view name) const {
 	lock_guard<mutex> guard(registered_metrics_lock);
 	for (const auto &existing : registered_metrics) {
 		if (existing.name == name) {

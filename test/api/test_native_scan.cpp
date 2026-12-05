@@ -13,7 +13,6 @@
 
 #ifndef DUCKDB_NO_THREADS
 #include <chrono>
-#include <condition_variable>
 #include <future>
 #endif
 
@@ -44,11 +43,10 @@ public:
 
 	void Read(FileHandle &handle, void *buffer, int64_t bytes, idx_t offset) override {
 		{
-			std::unique_lock<std::mutex> guard(lock);
+			lock_guard<mutex> guard(lock);
 			if (armed) {
 				entered = true;
-				changed.notify_all();
-				if (!changed.wait_for(guard, std::chrono::seconds(25), [&]() { return released; })) {
+				if (!lock.AwaitWithTimeout(absl::Condition(&released), absl::Seconds(25))) {
 					throw IOException("Test did not release the native scan read");
 				}
 			}
@@ -57,25 +55,23 @@ public:
 	}
 
 	void Arm() {
-		std::lock_guard<std::mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		armed = true;
 	}
 
 	bool WaitForRead() {
-		std::unique_lock<std::mutex> guard(lock);
-		return changed.wait_for(guard, std::chrono::seconds(10), [&]() { return entered; });
+		lock_guard<mutex> guard(lock);
+		return lock.AwaitWithTimeout(absl::Condition(&entered), absl::Seconds(10));
 	}
 
 	void Release() {
-		std::lock_guard<std::mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		released = true;
-		changed.notify_all();
 	}
 
 private:
 	const string path;
-	std::mutex lock;
-	std::condition_variable changed;
+	mutex lock;
 	bool armed = false;
 	bool entered = false;
 	bool released = false;

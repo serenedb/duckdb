@@ -9,16 +9,9 @@
 #pragma once
 
 #include <stdint.h>
+#include <type_traits>
 
 namespace duckdb {
-
-//! Result of an unsigned 128-bit division, split into 64-bit halves
-struct Uint128DivModResult {
-	uint64_t quotient_upper;
-	uint64_t quotient_lower;
-	uint64_t remainder_upper;
-	uint64_t remainder_lower;
-};
 
 //! The number of leading zero bits of a non-zero value
 constexpr uint32_t Uint64LeadingZeros(uint64_t value) {
@@ -98,6 +91,13 @@ constexpr uint64_t Uint128DivRem64Portable(uint64_t high, uint64_t low, uint64_t
 
 //! Divides high * 2^64 + low by a divisor larger than high, so that the quotient fits 64 bits; sets the remainder
 constexpr uint64_t Uint128DivRem64(uint64_t high, uint64_t low, uint64_t divisor, uint64_t &remainder) {
+#if defined(__x86_64__)
+	if (!std::is_constant_evaluated()) {
+		uint64_t quotient;
+		__asm__("divq %[divisor]" : "=a"(quotient), "=d"(remainder) : [divisor] "r"(divisor), "a"(low), "d"(high));
+		return quotient;
+	}
+#endif
 	// clang-cl has the 128-bit type but links no runtime support for dividing it
 #if ((__GNUC__ >= 5) || defined(__clang__)) && defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
 	const auto quotient = static_cast<uint64_t>(((static_cast<__uint128_t>(high) << 64) | low) / divisor);
@@ -106,59 +106,6 @@ constexpr uint64_t Uint128DivRem64(uint64_t high, uint64_t low, uint64_t divisor
 #else
 	return Uint128DivRem64Portable(high, low, divisor, remainder);
 #endif
-}
-
-//! Unsigned 128-bit division by a divisor of at least 2^64, so that the quotient fits 64 bits (Hacker's Delight
-//! divDouble): the quotient is estimated from the normalized top bits of the divisor and corrected by at most one.
-constexpr Uint128DivModResult Uint128DivModLargeDivisor(uint64_t lhs_upper, uint64_t lhs_lower, uint64_t rhs_upper,
-                                                        uint64_t rhs_lower) {
-	if (lhs_upper < rhs_upper) {
-		return Uint128DivModResult {0, 0, lhs_upper, lhs_lower};
-	}
-	const uint32_t shift = Uint64LeadingZeros(rhs_upper);
-	const uint64_t divisor_top = shift == 0 ? rhs_upper : (rhs_upper << shift) | (rhs_lower >> (64 - shift));
-	// halving keeps the high half of the dividend below the normalized divisor, as the 128-by-64-bit step requires
-	uint64_t unused_remainder = 0;
-	const uint64_t estimate =
-	    Uint128DivRem64(lhs_upper >> 1, (lhs_upper << 63) | (lhs_lower >> 1), divisor_top, unused_remainder);
-	uint64_t quotient = estimate >> (63 - shift);
-	if (quotient != 0) {
-		quotient--;
-	}
-	// the quotient does not exceed the exact one, so the product fits 128 bits and the remainder is non-negative
-	uint64_t product_upper = 0;
-	const uint64_t product_lower = Uint64MultiplyFull(quotient, rhs_lower, product_upper);
-	product_upper += quotient * rhs_upper;
-	uint64_t remainder_lower = lhs_lower - product_lower;
-	uint64_t remainder_upper = lhs_upper - product_upper - (lhs_lower < product_lower ? 1 : 0);
-	if (remainder_upper > rhs_upper || (remainder_upper == rhs_upper && remainder_lower >= rhs_lower)) {
-		const uint64_t borrow = remainder_lower < rhs_lower ? 1 : 0;
-		remainder_lower -= rhs_lower;
-		remainder_upper -= rhs_upper + borrow;
-		quotient++;
-	}
-	return Uint128DivModResult {0, quotient, remainder_upper, remainder_lower};
-}
-
-//! Unsigned division of a 128-bit dividend by a non-zero 64-bit divisor
-constexpr Uint128DivModResult Uint128DivModSmallDivisor(uint64_t lhs_upper, uint64_t lhs_lower, uint64_t divisor) {
-	if (lhs_upper == 0) {
-		return Uint128DivModResult {0, lhs_lower / divisor, 0, lhs_lower % divisor};
-	}
-	// the high step leaves a remainder below the divisor, as the low step requires
-	const uint64_t quotient_upper = lhs_upper / divisor;
-	uint64_t remainder = 0;
-	const uint64_t quotient_lower = Uint128DivRem64(lhs_upper % divisor, lhs_lower, divisor, remainder);
-	return Uint128DivModResult {quotient_upper, quotient_lower, 0, remainder};
-}
-
-//! Unsigned 128-bit division. Precondition: the divisor is not zero.
-constexpr Uint128DivModResult Uint128DivMod(uint64_t lhs_upper, uint64_t lhs_lower, uint64_t rhs_upper,
-                                            uint64_t rhs_lower) {
-	if (rhs_upper != 0) {
-		return Uint128DivModLargeDivisor(lhs_upper, lhs_lower, rhs_upper, rhs_lower);
-	}
-	return Uint128DivModSmallDivisor(lhs_upper, lhs_lower, rhs_lower);
 }
 
 } // namespace duckdb
