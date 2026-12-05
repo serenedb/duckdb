@@ -10,7 +10,6 @@
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
 #include <chrono>
-#include <condition_variable>
 #include <future>
 #include <thread>
 
@@ -55,17 +54,14 @@ public:
 	}
 
 	bool WaitUntilParked() {
-		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(60), [&]() { return parked; });
+		lock_guard<mutex> guard(lock);
+		return lock.AwaitWithTimeout(absl::Condition(&parked), absl::Seconds(60));
 	}
 
 	void Release() {
-		{
-			lock_guard<mutex> guard(lock);
-			released = true;
-			armed = false;
-		}
-		cv.notify_all();
+		lock_guard<mutex> guard(lock);
+		released = true;
+		armed = false;
 	}
 
 private:
@@ -73,14 +69,13 @@ private:
 		if (!StringUtil::EndsWith(handle.GetPath(), database_name)) {
 			return false;
 		}
-		unique_lock<mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		if (!armed || gate_reads != reading) {
 			return false;
 		}
 		armed = false;
 		parked = true;
-		cv.notify_all();
-		if (!cv.wait_for(guard, std::chrono::seconds(60), [&]() { return released; })) {
+		if (!lock.AwaitWithTimeout(absl::Condition(&released), absl::Seconds(60))) {
 			throw IOException("Timed out waiting to release gated file I/O");
 		}
 		return fail_checkpoint;
@@ -89,7 +84,6 @@ private:
 private:
 	string database_name;
 	mutex lock;
-	std::condition_variable cv;
 	bool armed = false;
 	bool parked = false;
 	bool released = false;

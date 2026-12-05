@@ -48,7 +48,7 @@ public:
 		return false;
 	}
 	//! Whether any entry equals the value, ignoring ASCII case
-	bool ContainsCaseInsensitive(const string &value) const {
+	bool ContainsCaseInsensitive(std::string_view value) const {
 		for (auto entry : *this) {
 			if (EqualsCaseInsensitive(entry, value)) {
 				return true;
@@ -57,7 +57,7 @@ public:
 		return false;
 	}
 
-	static bool EqualsCaseInsensitive(const char *literal, const string &value) {
+	static bool EqualsCaseInsensitive(const char *literal, std::string_view value) {
 		idx_t i = 0;
 		for (; literal[i] != '\0'; i++) {
 			if (i >= value.size() || ToLower(literal[i]) != ToLower(value[i])) {
@@ -101,7 +101,7 @@ public:
 	}
 
 	//! The value of the entry whose key equals the argument, if any
-	optional_ptr<const T> Find(const string &key) const {
+	optional_ptr<const T> Find(std::string_view key) const {
 		for (auto &entry : *this) {
 			if (key == entry.key) {
 				return entry.value;
@@ -110,7 +110,7 @@ public:
 		return nullptr;
 	}
 	//! The value of the entry whose key equals the argument ignoring ASCII case, if any
-	optional_ptr<const T> FindCaseInsensitive(const string &key) const {
+	optional_ptr<const T> FindCaseInsensitive(std::string_view key) const {
 		for (auto &entry : *this) {
 			if (StaticStringSet::EqualsCaseInsensitive(entry.key, key)) {
 				return entry.value;

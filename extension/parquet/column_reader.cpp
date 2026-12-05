@@ -748,7 +748,7 @@ uint32_t ColumnReader::GetOnDiskPageSize(const PageHeader &page_hdr) const {
 
 void ColumnReader::AllocateBlock(idx_t payload_size) {
 	const auto allocation_size = payload_size + 1;
-	if (!block) {
+	if (!block || block.use_count() > 1) {
 		block = make_shared_ptr<ResizeableBuffer>();
 	}
 	block->Resize(GetAllocator(), GetBufferManager(), allocation_size);

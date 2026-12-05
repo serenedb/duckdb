@@ -61,11 +61,11 @@ struct QueryProfileResult {
 	vector<unique_ptr<QueryProfileResult>> children;
 
 	//! Add a named VALUE leaf to this OBJECT node
-	void AddValue(const string &k, Value val);
+	void AddValue(std::string_view k, Value val);
 	//! Add a named OBJECT child to this OBJECT node; returns the new child
-	QueryProfileResult &AddObject(const string &k);
+	QueryProfileResult &AddObject(std::string_view k);
 	//! Add a named LIST child to this OBJECT node; returns the new child
-	QueryProfileResult &AddList(const string &k);
+	QueryProfileResult &AddList(std::string_view k);
 	//! Append an anonymous OBJECT item to this LIST node; returns the new item
 	QueryProfileResult &AppendObject();
 	//! Append an anonymous LIST item to this node; returns the new item
@@ -99,9 +99,10 @@ public:
 	DUCKDB_API static QueryProfiler &Get(ClientContext &context);
 	DUCKDB_API static QueryProfiler &Get(Context &context);
 
-	DUCKDB_API void Start(const string &query);
+	DUCKDB_API void Start(std::string_view query);
 	DUCKDB_API void Reset();
-	DUCKDB_API void StartQuery(const string &query, bool is_explain_analyze = false, bool start_at_optimizer = false);
+	DUCKDB_API void StartQuery(std::string_view query, bool is_explain_analyze = false,
+	                           bool start_at_optimizer = false);
 	DUCKDB_API void EndQuery();
 	//! Let the next StartQuery reset the live counters, also when the previous call never ended its query.
 	DUCKDB_API void ResetQueryStart();
@@ -129,11 +130,11 @@ public:
 	// next query.
 
 	//! Add to a metric counter (profiling-only, thread-safe).
-	DUCKDB_API void AddToMetricCounter(const string &key, idx_t amount);
+	DUCKDB_API void AddToMetricCounter(std::string_view key, idx_t amount);
 	//! Add time measured elsewhere, in nanoseconds, to a timing metric, which is reported in seconds (profiling-only,
 	//! thread-safe). Unlike a timer it records no start and end time. For time a timer cannot measure, e.g. requests
 	//! that were made on other threads.
-	DUCKDB_API void AddToMetricTiming(const string &key, idx_t elapsed_ns);
+	DUCKDB_API void AddToMetricTiming(std::string_view key, idx_t elapsed_ns);
 	//! Add parser time measured before the per-statement profiler was started.
 	void AddParserTime(const Profiler &parser_timer, timestamp_t start_time, timestamp_t end_time);
 
@@ -141,10 +142,10 @@ public:
 	//! (profiling-only). Any other name, including the profiler's own metrics, is ignored. Thread-safe, and may be
 	//! called while the statement binds or executes; a value set while a prepared statement binds is not kept for its
 	//! executions.
-	DUCKDB_API void SetMetric(const string &key, Value new_value);
+	DUCKDB_API void SetMetric(std::string_view key, Value new_value);
 	//! Returns true if the given metric is being tracked for the running query, also while the statement binds.
 	//! Always returns false when profiling is disabled or no query is being profiled.
-	DUCKDB_API bool MetricIsTracked(const string &key) const;
+	DUCKDB_API bool MetricIsTracked(std::string_view key) const;
 
 	//! Start a timer for a metric identified by its struct type.
 	template <class METRIC>
@@ -152,7 +153,7 @@ public:
 		return StartTimerInternal(METRIC::Name);
 	}
 	//! Start a timer for a string-keyed metric (use the template overload when possible).
-	DUCKDB_API MetricsTimer StartTimerInternal(const string &key);
+	DUCKDB_API MetricsTimer StartTimerInternal(std::string key);
 
 	DUCKDB_API void StartExplainAnalyze();
 
@@ -184,8 +185,14 @@ public:
 
 	// Sanitize a Value::MAP
 	static Value JSONSanitize(const Value &input);
-	static string JSONSanitize(const string &text);
-	static string DrawPadded(const string &str, idx_t width);
+	static string JSONSanitize(std::string_view text);
+	static string JSONSanitize(const string &text) {
+		return JSONSanitize(std::string_view(text));
+	}
+	static string JSONSanitize(const char *text) {
+		return JSONSanitize(std::string_view(text));
+	}
+	static string DrawPadded(std::string_view str, idx_t width);
 	DUCKDB_API void ToLog() const;
 	DUCKDB_API string ToJSON() const;
 	DUCKDB_API void WriteToFile(const char *path, string &info) const;
@@ -213,7 +220,7 @@ public:
 	//! Provides access to the root of the query tree, but ensures there are no concurrent modifications
 	//! This can be useful when implementing continuous profiling or making customizations
 	DUCKDB_API void GetRootUnderLock(const std::function<void(optional_ptr<ProfilingNode>)> &callback) {
-		lock_guard<std::mutex> guard(lock);
+		lock_guard<mutex> guard(lock);
 		callback(root.get());
 	}
 	//! Provides access to the finalized metrics and query tree of the last profiled query, both null while a query is
@@ -230,7 +237,7 @@ private:
 	//! Whether StartQuery was called for the current query; only the first call resets the live counters
 	bool query_started;
 	//! The lock used for accessing the global query profiler or flushing information to it from a thread
-	mutable std::mutex lock;
+	mutable mutex lock;
 
 	//! Whether or not the query requires profiling
 	bool query_requires_profiling;

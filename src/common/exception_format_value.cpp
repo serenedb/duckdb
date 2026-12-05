@@ -98,7 +98,7 @@ ExceptionFormatValue ExceptionFormatValue::CreateFormatValue(const uhugeint_t &v
 }
 
 //! Whether a placeholder of the format string that receives a quoted identifier is itself wrapped in quotes
-[[maybe_unused]] static bool HasDoubleQuotedIdentifier(const string &msg,
+[[maybe_unused]] static bool HasDoubleQuotedIdentifier(std::string_view msg,
                                                        const std::vector<ExceptionFormatValue> &values) {
 	idx_t arg_idx = 0;
 	for (idx_t i = 0; i < msg.size(); i++) {
@@ -127,7 +127,7 @@ ExceptionFormatValue ExceptionFormatValue::CreateFormatValue(const uhugeint_t &v
 	return false;
 }
 
-string ExceptionFormatValue::Format(const string &msg, std::vector<ExceptionFormatValue> &values) {
+string ExceptionFormatValue::Format(std::string_view msg, std::vector<ExceptionFormatValue> &values) {
 	// identifiers are quoted by the formatter, the format string must not quote them again
 	D_ASSERT(!HasDoubleQuotedIdentifier(msg, values));
 	try {
@@ -152,8 +152,8 @@ string ExceptionFormatValue::Format(const string &msg, std::vector<ExceptionForm
 		if (StringUtil::Contains(ex.what(), "fuzz mode")) {
 			throw InvalidInputException(msg);
 		}
-		throw InternalException(std::string("Primary exception: ") + msg +
-		                        "\nSecondary exception in ExceptionFormatValue: " + ex.what());
+		throw InternalException(
+		    absl::StrCat("Primary exception: ", msg, "\nSecondary exception in ExceptionFormatValue: ", ex.what()));
 	} // LCOV_EXCL_STOP
 }
 

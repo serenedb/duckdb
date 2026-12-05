@@ -7,6 +7,7 @@
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector.hpp"
 
@@ -397,4 +398,21 @@ TEST_CASE("Test nanoseconds of strings without fractional seconds", "[cast]") {
 	REQUIRE(Cast::Operation<string_t, timestamp_ns_t>(string_t(ts_str)).value == expected_ns);
 	REQUIRE(Cast::Operation<string_t, timestamp_tz_ns_t>(string_t(ts_str)).value == expected_ns);
 	REQUIRE(Cast::Operation<string_t, timestamp_ns_t>(string_t(frac_str)).value == expected_ns + 123456789);
+}
+
+TEST_CASE("UUID text parses from a C string, and strictly only with its dashes in place", "[cast]") {
+	const string valid = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+	hugeint_t expected;
+	REQUIRE(BaseUUID::FromString(string_t(valid), expected, true));
+	hugeint_t from_c_string;
+	REQUIRE(BaseUUID::FromCString(valid.c_str(), valid.size(), from_c_string));
+	REQUIRE(from_c_string == expected);
+	for (const string moved : {"a0eebc99-9c0-b4ef8-bb6d-6bb9bd380a11", "a0eebc99-9c0b-4ef-8bb6d-6bb9bd380a11",
+	                           "a0eebc99-9c0b-4ef8-bb6-d6bb9bd380a11"}) {
+		hugeint_t lenient;
+		REQUIRE(BaseUUID::FromString(string_t(moved), lenient, false));
+		REQUIRE(lenient == expected);
+		hugeint_t strict;
+		REQUIRE(!BaseUUID::FromString(string_t(moved), strict, true));
+	}
 }

@@ -120,22 +120,21 @@ static column_binding_map_t<vector<unique_ptr<Expression>>> GetDisjunctedPredica
 			continue;
 		}
 		// Bindings must appear in every disjunct to be considered for predicate factoring
-		for (auto it = result.begin(); it != result.end();) {
-			auto child_it = child_binding_map.find(it->first);
+		erase_if(result, [&](auto &entry) {
+			auto child_it = child_binding_map.find(entry.first);
 			if (child_it == child_binding_map.end()) {
-				it = result.erase(it);
-				continue;
+				return true;
 			}
 			auto restriction = CombineConjuncts(child_it->second);
 			bool found = false;
-			for (auto &existing : it->second) {
+			for (auto &existing : entry.second) {
 				found = found || restriction->Equals(*existing);
 			}
 			if (!found) {
-				it->second.push_back(std::move(restriction));
+				entry.second.push_back(std::move(restriction));
 			}
-			it++;
-		}
+			return false;
+		});
 	}
 	return result;
 }

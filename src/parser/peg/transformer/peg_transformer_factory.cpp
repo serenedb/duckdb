@@ -123,7 +123,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 }
 
 PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar(grammar_p) {
-	case_insensitive_set_t collapsible_rules;
+	case_insensitive_set_view_t collapsible_rules;
 	//===--------------------------------------------------------------------===//
 	// START GENERATED COLLAPSIBLE RULES
 	//===--------------------------------------------------------------------===//
@@ -156,15 +156,15 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	// END GENERATED COLLAPSIBLE RULES
 	//===--------------------------------------------------------------------===//
 
-	for (auto &entry : GeneratedTransformFrameOps()) {
-		auto process_info = entry.second;
+	for (auto &ops : GeneratedTransformFrameOps()) {
+		auto process_info = &ops;
 		grammar.SetTransformProcess(
-		    entry.first,
+		    ops.name,
 		    [process_info](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
 			    return transformer.MakeProcess<GeneratedTransformProcess>(transformer, TransformInput {parse_result},
 			                                                              *process_info);
 		    },
-		    collapsible_rules.count(entry.first) > 0);
+		    collapsible_rules.contains(ops.name));
 	}
 	//===--------------------------------------------------------------------===//
 	// START GENERATED EXPRESSION DEPTH RULES

@@ -767,7 +767,7 @@ static constexpr idx_t MIN_ESTIMATED_BYTES_PER_ROW = 10;
 //! The row count the caller gives for the whole scan, read_parquet's explicit_cardinality (0 means not given). Looked
 //! up by name, by convention: read_parquet is the only wrapped function that declares it
 static optional_idx ExplicitCardinality(Context &context, const TableFunctionMultiFileData &data) {
-	auto entry = data.options.named_parameters.find(Identifier("explicit_cardinality"));
+	auto entry = data.options.named_parameters.find("explicit_cardinality");
 	if (entry == data.options.named_parameters.end() || entry->second.IsNull()) {
 		return optional_idx();
 	}
