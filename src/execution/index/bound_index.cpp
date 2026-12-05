@@ -98,8 +98,11 @@ bool BoundIndex::MergeIndexes(BoundIndex &other_index) {
 }
 
 void BoundIndex::Verify() {
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	IndexLock l(*this);
 	Verify(l);
+#endif
 }
 
 string BoundIndex::ToString(bool display_ascii) {
@@ -156,7 +159,7 @@ unique_ptr<Expression> BoundIndex::BindExpression(unique_ptr<Expression> root_ex
 	return root_expr;
 }
 
-bool BoundIndex::IndexIsUpdated(const vector<PhysicalIndex> &column_ids_p) const {
+bool BoundIndex::IndexIsUpdated(std::span<const PhysicalIndex> column_ids_p) const {
 	for (auto &column : column_ids_p) {
 		if (column_id_set.find(column.index) != column_id_set.end()) {
 			return true;

@@ -126,6 +126,7 @@ public:
 	vector<shared_ptr<ClientContextState>> States() {
 		lock_guard<mutex> l(lock);
 		vector<shared_ptr<ClientContextState>> states;
+		states.reserve(registered_state.size());
 		for (auto &entry : registered_state) {
 			states.push_back(entry.second);
 		}

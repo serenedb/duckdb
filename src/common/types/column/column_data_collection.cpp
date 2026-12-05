@@ -1235,7 +1235,7 @@ void ColumnDataCollection::ScanAtIndex(ColumnDataParallelScanState &state, Colum
 
 bool ColumnDataCollection::Scan(ColumnDataScanState &state, DataChunk &result) const {
 	for (idx_t i = 0; i < state.column_ids.size(); i++) {
-		D_ASSERT(result.GetTypes()[i] == types[state.column_ids[i]]);
+		D_ASSERT(result.data[i].GetType() == types[state.column_ids[i]]);
 	}
 
 	result.Reset();
@@ -1292,7 +1292,14 @@ ColumnDataRowCollection ColumnDataCollection::GetRows() const {
 }
 
 Value ColumnDataCollection::GetValue(idx_t column, idx_t index) const {
-	return GetRows().GetValue(column, index);
+	ColumnDataScanState state;
+	InitializeScan(state, vector<column_t> {column});
+	DataChunk chunk;
+	InitializeScanChunk(state, chunk);
+	if (!Seek(index, state, chunk)) {
+		throw InternalException("ColumnDataCollection::GetValue - row %llu is out of range", index);
+	}
+	return chunk.GetValue(0, index - state.current_row_index);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1356,7 +1363,8 @@ void ColumnDataCollection::FetchChunk(idx_t chunk_idx, DataChunk &result) const 
 // Helpers
 //===--------------------------------------------------------------------===//
 void ColumnDataCollection::Verify() {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	// verify counts
 	idx_t total_segment_count = 0;
 	for (auto &segment : segments) {

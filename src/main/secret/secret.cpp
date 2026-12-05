@@ -147,7 +147,7 @@ void KeyValueSecretReader::Initialize(const char **secret_types, idx_t secret_ty
 
 	auto &secret_manager = db->GetSecretManager();
 	auto transaction = context ? CatalogTransaction::GetSystemCatalogTransaction(*context)
-	                           : CatalogTransaction::GetSystemTransaction(*db);
+	                           : CatalogTransaction::GetLatestCommittedTransaction(*db);
 
 	SecretMatch secret_match;
 	for (idx_t i = 0; i < secret_types_len; i++) {
@@ -253,7 +253,7 @@ void KeyValueSecretReader::ThrowNotFoundError(const Identifier &secret_key, cons
 }
 
 bool CreateSecretFunctionSet::ProviderExists(const Identifier &provider_name) {
-	return functions.find(Identifier(provider_name)) != functions.end();
+	return functions.find(provider_name) != functions.end();
 }
 
 void CreateSecretFunctionSet::AddFunction(CreateSecretFunction &function, OnCreateConflict on_conflict) {
@@ -273,7 +273,7 @@ void CreateSecretFunctionSet::AddFunction(CreateSecretFunction &function, OnCrea
 }
 
 CreateSecretFunction &CreateSecretFunctionSet::GetFunction(const string &provider) {
-	const auto &lookup = functions.find(Identifier(provider));
+	const auto &lookup = functions.find(provider);
 
 	if (lookup == functions.end()) {
 		throw InternalException("Could not find Create Secret Function with provider %s");

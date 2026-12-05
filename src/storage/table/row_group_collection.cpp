@@ -285,7 +285,8 @@ void RowGroupCollection::SetRowGroup(int64_t index, shared_ptr<RowGroup> new_row
 }
 
 void RowGroupCollection::Verify() {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	idx_t current_total_rows = 0;
 	auto row_groups = GetRowGroups();
 	row_groups->Verify(SegmentTreeVerifyMode::NON_OVERLAPPING);
@@ -1002,7 +1003,7 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupCollection::NextUpdateRowGroup(RowGr
 }
 
 void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids,
-                                const vector<PhysicalIndex> &column_ids, DataChunk &updates) {
+                                std::span<const PhysicalIndex> column_ids, DataChunk &updates) {
 	D_ASSERT(updates.size() >= 1);
 	idx_t pos = 0;
 	auto row_groups = GetRowGroups();

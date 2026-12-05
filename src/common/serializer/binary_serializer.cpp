@@ -172,4 +172,9 @@ void BinarySerializer::WriteDataPtr(const_data_ptr_t ptr, idx_t count) {
 	WriteData(ptr, count);
 }
 
+optional_ptr<WriteStream> BinarySerializer::BeginDataParts(idx_t size) {
+	VarIntEncode(static_cast<uint64_t>(size));
+	return &stream;
+}
+
 } // namespace duckdb
