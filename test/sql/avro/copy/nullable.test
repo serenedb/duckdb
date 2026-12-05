@@ -197,7 +197,7 @@ COPY (select
 		    '__duckdb_nullable': false
 		},
 		'field_list': {
-		    'element': 3,
+		    'list': 3,
 		    '__duckdb_field_id': 4,
 		    '__duckdb_nullable': false
 		},
@@ -240,7 +240,7 @@ COPY (
 	SELECT i AS id, CASE WHEN i % 2 = 0 THEN NULL ELSE [i::INTEGER, i::INTEGER + 1] END AS l FROM range(4) t(i)
 ) TO '{TEST_DIR}/null_list_required_element.avro' (
 	FIELD_IDS {
-		'l': {'__duckdb_field_id': 1, 'element': {'__duckdb_field_id': 2, '__duckdb_nullable': false}}
+		'l': {'__duckdb_field_id': 1, 'list': {'__duckdb_field_id': 2, '__duckdb_nullable': false}}
 	}
 );
 
@@ -256,7 +256,7 @@ SELECT id, l FROM read_avro('{TEST_DIR}/null_list_required_element.avro') ORDER 
 statement error
 COPY (SELECT [1, NULL]::INTEGER[] AS l) TO '{TEST_DIR}/null_required_element.avro' (
 	FIELD_IDS {
-		'l': {'__duckdb_field_id': 1, 'element': {'__duckdb_field_id': 2, '__duckdb_nullable': false}}
+		'l': {'__duckdb_field_id': 1, 'list': {'__duckdb_field_id': 2, '__duckdb_nullable': false}}
 	}
 );
 ----
@@ -316,7 +316,7 @@ Cannot insert NULL to non-nullable field of type INTEGER
 statement error
 COPY (SELECT * FROM (VALUES ([1, 2]), ([NULL, 3]), ([4])) t(l)) TO '{TEST_DIR}/null_element_lists.avro' (
 	FIELD_IDS {
-		'l': {'__duckdb_field_id': 1, 'element': {'__duckdb_field_id': 2, '__duckdb_nullable': false}}
+		'l': {'__duckdb_field_id': 1, 'list': {'__duckdb_field_id': 2, '__duckdb_nullable': false}}
 	}
 );
 ----

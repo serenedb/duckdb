@@ -216,7 +216,7 @@ public:
 		if (it->second.empty()) {
 			throw InvalidInputException("FIELD_IDS can not be provided without a value");
 		}
-		field_ids = FieldID::Parse(it->second[0], names, types);
+		field_ids = FieldID::Parse(it->second[0], names, types, "list");
 	}
 
 	void ParseRootName(const identifier_map_t<vector<Value>> &options) {
@@ -360,7 +360,7 @@ private:
 		}
 		case LogicalTypeId::LIST: {
 			auto &list_child = ListType::GetChildType(type);
-			auto element_field_id = GetChildFieldIdByName(field_id, "element");
+			auto element_field_id = GetChildFieldIdByName(field_id, "list");
 			AvroWriteSchema items;
 			if (list_child.id() == LogicalTypeId::STRUCT && HasId(element_field_id)) {
 				auto preset = StringUtil::Format("r%d", element_field_id->field_id);

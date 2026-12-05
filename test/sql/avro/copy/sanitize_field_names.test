@@ -94,7 +94,7 @@ COPY (SELECT 1 AS valid) TO '{TEST_DIR}/sanitize.avro' (SANITIZE_FIELD_NAMES 'ma
 statement ok
 COPY (SELECT [{'list child': 8}] AS items, MAP {'a b': {'map child': 9}} AS mapping)
 TO '{TEST_DIR}/sanitize_nested_ids.avro' (SANITIZE_FIELD_NAMES true, FIELD_IDS {
-    'items': {'__duckdb_field_id': 1, 'element': {'__duckdb_field_id': 2, 'list child': 3}},
+    'items': {'__duckdb_field_id': 1, 'list': {'__duckdb_field_id': 2, 'list child': 3}},
     'mapping': {'__duckdb_field_id': 4, 'key': 5, 'value': {'__duckdb_field_id': 6, 'map child': 7}}
 });
 

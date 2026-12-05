@@ -84,7 +84,7 @@ COPY (
 ) TO '{TEST_DIR}/partitions.avro' (
 	FIELD_IDS {
 		'partitions': {
-			'element': {
+			'list': {
 				'contains_null': 509,
 				'contains_nan': 518,
 				'lower_bound': 510,
@@ -112,7 +112,7 @@ SELECT s FROM read_avro('{TEST_DIR}/field_ids_children_only.avro');
 {'a': 42, 'b': x}
 
 statement ok
-COPY (SELECT [{'a': 1}] AS l, MAP {'k': 2} AS m) TO '{TEST_DIR}/field_ids_children_only_nested.avro' (FIELD_IDS {'l': {'element': {'a': 3}}, 'm': {'key': 4}});
+COPY (SELECT [{'a': 1}] AS l, MAP {'k': 2} AS m) TO '{TEST_DIR}/field_ids_children_only_nested.avro' (FIELD_IDS {'l': {'list': {'a': 3}}, 'm': {'key': 4}});
 
 query II
 SELECT l, m FROM read_avro('{TEST_DIR}/field_ids_children_only_nested.avro');
