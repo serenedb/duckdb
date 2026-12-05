@@ -363,7 +363,7 @@ void Pipeline::ResetSink() {
 	}
 }
 
-void Pipeline::ResetSinkForReschedule() {
+void Pipeline::ResetSinkForReschedule(idx_t thread_count) {
 	if (!sink) {
 		return;
 	}
@@ -375,7 +375,7 @@ void Pipeline::ResetSinkForReschedule() {
 	auto &client = GetClientContext();
 	auto allow_reuse = Settings::Get<EnableCachingOperatorsSetting>(client);
 	if (allow_reuse && sink->sink_state && sink->sink_state->SupportsReuse()) {
-		sink->sink_state->Reset(client);
+		sink->sink_state->ResetForThreads(client, thread_count);
 		return;
 	}
 	sink->sink_state = sink->GetGlobalSinkState(client);
@@ -411,21 +411,26 @@ void Pipeline::Reset() {
 	initialized = true;
 }
 
-void Pipeline::ResetForReschedule(bool reset_sink) {
-	NotifyProgressReset();
-	if (reset_sink) {
-		ResetSinkForReschedule();
-	}
+void Pipeline::ResetOperatorsForReschedule(reference_set_t<PhysicalOperator> &reset_operators) {
 	auto &client = GetClientContext();
 	auto allow_reuse = Settings::Get<EnableCachingOperatorsSetting>(client);
 	for (auto &op_ref : operators) {
 		auto &op = op_ref.get();
+		if (!reset_operators.insert(op).second) {
+			continue;
+		}
 		lock_guard<mutex> guard(op.lock);
 		if (allow_reuse && op.op_state && op.ResetGlobalOperatorState(client, *op.op_state)) {
 			continue;
 		}
 		op.op_state = op.GetGlobalOperatorState(client);
 	}
+}
+
+void Pipeline::ResetSourceForReschedule() {
+	NotifyProgressReset();
+	auto &client = GetClientContext();
+	auto allow_reuse = Settings::Get<EnableCachingOperatorsSetting>(client);
 	if (source && !source->IsSource()) {
 		throw InternalException("Source of pipeline does not have IsSource set");
 	}
@@ -756,6 +761,25 @@ void Pipeline::ClearSource() {
 	}
 	state.reset();
 	ResetBatchIndexes();
+}
+
+void Pipeline::ClearStates() {
+	ClearSource();
+	for (auto &op_ref : operators) {
+		auto &op = op_ref.get();
+		unique_ptr<GlobalOperatorState> state;
+		{
+			lock_guard<mutex> guard(op.lock);
+			std::swap(op.op_state, state);
+		}
+	}
+	if (sink) {
+		unique_ptr<GlobalSinkState> state;
+		{
+			lock_guard<mutex> guard(sink->lock);
+			std::swap(sink->sink_state, state);
+		}
+	}
 }
 
 void Pipeline::ResetBatchIndexes() {

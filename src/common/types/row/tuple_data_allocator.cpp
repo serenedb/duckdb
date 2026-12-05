@@ -1,11 +1,15 @@
 #include "duckdb/common/types/row/tuple_data_allocator.hpp"
 
+#include "duckdb/common/atomic.hpp"
+
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
+
+#include <absl/cleanup/cleanup.h>
 
 namespace duckdb {
 
@@ -184,6 +188,11 @@ void TupleDataAllocator::Build(TupleDataSegment &segment, TupleDataPinState &pin
 		// Build the chunk parts for the incoming data
 		chunk_state.chunk_part_indices.clear();
 		idx_t offset = 0;
+		absl::Cleanup drop_empty = [&] {
+			if (!chunks.empty() && chunks.back()->count == 0) {
+				chunks.pop_back();
+			}
+		};
 		while (offset != append_count) {
 			if (chunks.empty() || chunks.back()->count == STANDARD_VECTOR_SIZE) {
 				chunks.push_back(stl_allocator->MakeUnsafePtr<TupleDataChunk>(*stl_allocator->Make<mutex>()));
@@ -216,6 +225,7 @@ void TupleDataAllocator::Build(TupleDataSegment &segment, TupleDataPinState &pin
 			offset += next;
 			chunk_state.chunk_part_indices.emplace_back(chunks.size() - 1, chunk.part_ids.End() - 1);
 		}
+		std::move(drop_empty).Cancel();
 
 		// Now initialize the pointers to write the data to
 		chunk_state.chunk_parts.clear();
@@ -434,11 +444,12 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
 		}
 
 		// Check if heap block has changed - re-compute the pointers within each row if so
+		std::atomic_ref<data_ptr_t> base_heap_ptr(part.base_heap_ptr);
 		if (recompute && pin_state.properties != TupleDataPinProperties::ALREADY_PINNED) {
 			const auto new_base_heap_ptr = GetBaseHeapPointer(pin_state, part);
-			if (part.base_heap_ptr != new_base_heap_ptr) {
+			if (base_heap_ptr.load(std::memory_order_acquire) != new_base_heap_ptr) {
 				lock_guard<mutex> guard(part.lock);
-				const auto old_base_heap_ptr = part.base_heap_ptr;
+				const auto old_base_heap_ptr = base_heap_ptr.load(std::memory_order_relaxed);
 				if (old_base_heap_ptr != new_base_heap_ptr) {
 					Vector old_heap_ptrs(Value::POINTER(CastPointerToValue(old_base_heap_ptr + part.heap_block_offset)),
 					                     count_t(next));
@@ -446,7 +457,7 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
 					                     count_t(next));
 					RecomputeHeapPointers(old_heap_ptrs, *ConstantVector::ZeroSelectionVector(), row_locations,
 					                      new_heap_ptrs, offset, next, layout, 0);
-					part.base_heap_ptr = new_base_heap_ptr;
+					base_heap_ptr.store(new_base_heap_ptr, std::memory_order_release);
 				}
 			}
 		}
@@ -457,7 +468,7 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
 
 		if (init_heap_pointers) {
 			// Set the pointers where the heap data will be written (if needed)
-			heap_locations[offset] = part.base_heap_ptr + part.heap_block_offset;
+			heap_locations[offset] = base_heap_ptr.load(std::memory_order_acquire) + part.heap_block_offset;
 			for (idx_t i = 1; i < next; i++) {
 				auto idx = offset + i;
 				heap_locations[idx] = heap_locations[idx - 1] + heap_sizes[idx - 1];
