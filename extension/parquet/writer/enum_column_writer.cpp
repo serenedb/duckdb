@@ -35,8 +35,9 @@ public:
 
 class EnumColumnWriterState : public PrimitiveColumnWriterState {
 public:
-	EnumColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, idx_t col_idx, idx_t enum_count)
-	    : PrimitiveColumnWriterState(writer, row_group, col_idx), seen_enum(enum_count, false) {
+	EnumColumnWriterState(ParquetWriter &writer, duckdb_parquet::RowGroup &row_group, ArenaAllocator &arena,
+	                      idx_t col_idx, idx_t enum_count)
+	    : PrimitiveColumnWriterState(writer, row_group, arena, col_idx), seen_enum(enum_count, false) {
 	}
 
 	//! Tracks which enum values have been written in this row group
@@ -61,10 +62,11 @@ EnumColumnWriter::EnumColumnWriter(ParquetWriter &writer, ParquetColumnSchema &&
 	bit_width = RleBpDecoder::ComputeBitWidthFromValueCount(EnumType::GetSize(Type()));
 }
 
-unique_ptr<ColumnWriterState> EnumColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group) {
+unique_ptr<ColumnWriterState> EnumColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+                                                                     ArenaAllocator &arena) {
 	auto result =
-	    make_uniq<EnumColumnWriterState>(writer, row_group, row_group.columns.size(), EnumType::GetSize(Type()));
-	RegisterToRowGroup(row_group);
+	    make_uniq<EnumColumnWriterState>(writer, row_group, arena, row_group.columns.size(), EnumType::GetSize(Type()));
+	RegisterToRowGroup(row_group, arena);
 	return std::move(result);
 }
 

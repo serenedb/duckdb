@@ -829,6 +829,8 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 	config.block_allocator->SetBufferPool(config.buffer_pool);
 	config.db_cache_entry = std::move(new_config.db_cache_entry);
 	config.path_manager = std::move(new_config.path_manager);
+	config.copy_to_written_type = new_config.copy_to_written_type;
+	config.create_postgres_decoder = new_config.create_postgres_decoder;
 }
 
 DBConfig &DBConfig::GetConfig(ClientContext &context) {

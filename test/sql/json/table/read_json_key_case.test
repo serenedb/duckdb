@@ -1,0 +1,72 @@
+# name: test/sql/json/table/read_json_key_case.test
+# group: [table]
+
+require json
+
+query II
+SELECT a, s.a FROM read_json('data/json/key_case.ndjson', columns={a: 'INT', s: 'STRUCT(a INT)'}, format='newline_delimited')
+----
+1	1
+2	2
+3	3
+4	4
+
+statement ok
+COPY (SELECT line FROM (VALUES
+	(1, '{"A":{"x":1},"a":{"x":5}}'),
+	(2, '{"a":{"X":1,"x":5}}'),
+	(3, '{"a":{"x":5},"A":{"x":1}}'),
+	(4, '{"A":{"X":5}}'),
+	(5, '{"A":{"x":5},"a":{"y":1}}')
+) t(i, line) ORDER BY i) TO '{TEMP_DIR}/key_case_filters.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT a.x, a.y FROM read_ndjson('{TEMP_DIR}/key_case_filters.ndjson', columns={a: 'STRUCT(x BIGINT, y BIGINT)'})
+----
+5	NULL
+5	NULL
+5	NULL
+5	NULL
+NULL	1
+
+query I
+SELECT count(*) FROM read_ndjson('{TEMP_DIR}/key_case_filters.ndjson', columns={a: 'STRUCT(x BIGINT, y BIGINT)'}) WHERE a.x = 5
+----
+4
+
+query I
+SELECT count(*) FROM read_ndjson('{TEMP_DIR}/key_case_filters.ndjson', columns={a: 'STRUCT(x BIGINT, y BIGINT)'}) WHERE a.x = 1
+----
+0
+
+statement ok
+COPY (SELECT line FROM (VALUES
+	(1, '{"A":"x","a":1,"L":["x"],"l":["2020-01-01"]}'),
+	(2, '{"a":2,"A":"x","l":["2020-01-02"],"L":["x"]}'),
+	(3, '{"A":3,"L":["2020-01-03"]}')
+) t(i, line) ORDER BY i) TO '{TEMP_DIR}/key_case_values.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query II
+SELECT a, l FROM read_ndjson('{TEMP_DIR}/key_case_values.ndjson', columns={a: 'INTEGER', l: 'DATE[]'})
+----
+1	[2020-01-01]
+2	[2020-01-02]
+3	[2020-01-03]
+
+statement ok
+COPY (SELECT '{"A":"x","l":[]}' AS line) TO '{TEMP_DIR}/key_case_error.ndjson' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+statement error
+SELECT a, l FROM read_ndjson('{TEMP_DIR}/key_case_error.ndjson', columns={a: 'INTEGER', l: 'DATE[]'})
+----
+Could not convert string
+
+query I
+SELECT from_json('{"A":{"x":1},"a":{},"B":"x","b":2}', '{"a":{"x":"INTEGER"},"b":"INTEGER"}')
+----
+{'a': {'x': NULL}, 'b': 2}
+
+query I
+SELECT from_json_strict('{"s":{"B":["x"],"b":[2]}}', '{"s":{"b":["INTEGER"]}}')
+----
+{'s': {'b': [2]}}

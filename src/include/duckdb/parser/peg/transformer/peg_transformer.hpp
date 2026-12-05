@@ -4652,6 +4652,7 @@ public:
 	                                                                     GeneratedTransformProcess &process);
 
 	static string ExtractFormat(const string &file_path);
+	static string ResolveCopyFormat(const string &format, const string &file_path);
 
 	static string TransformIdentifierOrKeyword(PEGTransformer &transformer, ParseResult &parse_result);
 

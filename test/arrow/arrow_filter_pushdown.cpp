@@ -1,7 +1,6 @@
 #include "catch.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
-#include "duckdb/common/adbc/single_batch_array_stream.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -337,9 +336,7 @@ public:
 		auto &names = parameters.projected_columns.columns;
 		auto &record = batch.get().Record(names.empty() ? batch.get().Names() : names);
 		auto wrapper = make_uniq<ArrowArrayStreamWrapper>();
-		AdbcError err {};
-		REQUIRE(duckdb_adbc::BatchToArrayStream(&record.array, &record.schema, &wrapper->arrow_array_stream, &err) ==
-		        ADBC_STATUS_OK);
+		ArrowTestHelper::SingleBatchStream(wrapper->arrow_array_stream, record.schema, record.array);
 		return wrapper;
 	}
 

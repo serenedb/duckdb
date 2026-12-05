@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
@@ -59,16 +60,18 @@ public:
 	static constexpr const ArrowTypeInfoType TYPE = ArrowTypeInfoType::STRUCT;
 
 public:
-	explicit ArrowStructInfo(vector<shared_ptr<ArrowType>> children);
+	explicit ArrowStructInfo(vector<shared_ptr<ArrowType>> children, vector<idx_t> union_members = {});
 	~ArrowStructInfo() override;
 
 public:
 	idx_t ChildCount() const;
 	const ArrowType &GetChild(idx_t index) const;
 	const vector<shared_ptr<ArrowType>> &GetChildren() const;
+	optional_idx GetUnionMember(int8_t type_id) const;
 
 private:
 	vector<shared_ptr<ArrowType>> children;
+	vector<idx_t> union_members;
 };
 
 struct ArrowDateTimeInfo : public ArrowTypeInfo {

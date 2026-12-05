@@ -8,14 +8,26 @@ add_library_unity(
   test_managed_async_task_queue.cpp
   test_bloom_filter.cpp
   test_bit_utils.cpp
+  test_block_codecs.cpp
+  test_array_tokenizer.cpp
+  test_byte_escaper.cpp
   test_memory_file_system.cpp
   test_memory_stream.cpp
+  test_number_text.cpp
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
   test_dictionary_hash_cache.cpp
   test_vector_hash.cpp
   test_civil_date.cpp
+  test_copy_fields.cpp
+  test_copy_from.cpp
+  test_csv_encoder.cpp
+  test_csv_splitter.cpp
+  test_encoding_util.cpp
+  test_json_document.cpp
+  test_json_ranges.cpp
+  test_row_ranges.cpp
   test_column_data_allocator.cpp
   test_column_data_append.cpp
   test_cow_ptr.cpp
@@ -27,7 +39,6 @@ add_library_unity(
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
   test_fsst.cpp
-  test_deflate.cpp
   test_gzip_file_system.cpp
   test_geometry_extent.cpp
   test_hashed_sort.cpp
@@ -48,6 +59,10 @@ add_library_unity(
   test_optional_idx.cpp
   test_time_point.cpp
   test_test_runner.cpp
+  test_page_residency.cpp
+  test_primitive_dictionary.cpp
+  test_protobuf.cpp
+  test_arena_span.cpp
   test_parse_expression.cpp
   test_parse_load_statement.cpp
   test_parse_external_resource_source.cpp
@@ -67,6 +82,8 @@ add_library_unity(
   test_logical_type_immutable.cpp
   test_type_visitor.cpp
   test_utf.cpp
+  test_text_parse.cpp
+  test_value_parsers.cpp
   test_allocator_debug_info.cpp
   test_buffer_pool_reservation.cpp
   test_storage_fuzz.cpp
@@ -85,6 +102,8 @@ add_library_unity(
   test_validity_mask_count.cpp
   test_validity_mask_slice.cpp
   test_validity_range.cpp
+  test_variant_to_json.cpp
+  test_variant_builder.cpp
   test_temporary_memory_manager.cpp
   test_tuple_data_allocation.cpp
   test_versioning_utils.cpp

@@ -13,217 +13,317 @@ namespace duckdb {
 
 namespace {
 
-constexpr idx_t STAGING_UNITS = 1024;
-
-template <class UNIT>
-bool IsAligned(const char *data) {
-	return reinterpret_cast<uintptr_t>(data) % alignof(UNIT) == 0;
-}
-
-constexpr bool IsNativeOrder(bool big_endian_order) {
-	return big_endian_order == (std::endian::native == std::endian::big);
-}
-
-[[noreturn]] void ThrowEncodeError(idx_t pos, const char *encoding) {
-	throw ConversionException("Could not encode the character at byte %llu in %s", pos, encoding);
-}
+constexpr idx_t BLOCK_BYTES = 4096;
 
 //! Every byte is a latin-1 character, 0x80-0x9F are the C1 controls U+0080-U+009F
-void DecodeLatin1ToUTF8(const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-                        idx_t &written) {
-	written = simdutf::convert_latin1_to_utf8(input, input_size, output);
-	consumed = input_size;
-}
+struct Latin1Text {
+	using UNIT = char;
+	static constexpr idx_t UTF8_PER_UNIT = 2;
+	static constexpr idx_t CHARACTER_BYTES = 1;
+	static constexpr bool SWAP = false;
+	static constexpr const char *FAMILY = "latin-1";
 
-void EncodeUTF8ToLatin1(const char *input, idx_t input_size, char *output, idx_t &written) {
-	const auto result = simdutf::convert_utf8_to_latin1_with_errors(input, input_size, output);
-	if (result.is_err()) {
-		ThrowEncodeError(result.count, "latin-1");
+	static bool StartsPair(const char *) {
+		return false;
 	}
-	written = result.count;
-}
+	static idx_t ToUtf8(const char *input, idx_t count, char *output) {
+		return simdutf::convert_latin1_to_utf8(input, count, output);
+	}
+	static idx_t ValidUnits(const char *, idx_t count) {
+		return count;
+	}
+	static simdutf::result FromUtf8(const char *input, idx_t size, char *output) {
+		return simdutf::convert_utf8_to_latin1_with_errors(input, size, output);
+	}
+};
 
-template <bool BIG_ENDIAN_ORDER>
-uint16_t LoadUTF16(const char *input, idx_t pos) {
-	const auto first = static_cast<unsigned char>(input[pos]);
-	const auto second = static_cast<unsigned char>(input[pos + 1]);
-	return BIG_ENDIAN_ORDER ? static_cast<uint16_t>((first << 8) | second)
-	                        : static_cast<uint16_t>(first | (second << 8));
-}
+template <std::endian ENDIAN>
+struct Utf16Text {
+	using UNIT = char16_t;
+	static constexpr idx_t UTF8_PER_UNIT = 3;
+	static constexpr idx_t CHARACTER_BYTES = 4;
+	static constexpr bool SWAP = false;
+	static constexpr const char *FAMILY = "utf-16";
 
-bool IsHighSurrogate(uint16_t unit) {
-	return unit >= 0xD800 && unit <= 0xDBFF;
-}
-
-template <bool BIG_ENDIAN_ORDER>
-simdutf::result ConvertUTF8ToUTF16(const char *input, idx_t input_size, char16_t *output) {
-	return BIG_ENDIAN_ORDER ? simdutf::convert_utf8_to_utf16be_with_errors(input, input_size, output)
-	                        : simdutf::convert_utf8_to_utf16le_with_errors(input, input_size, output);
-}
-
-template <bool BIG_ENDIAN_ORDER>
-simdutf::result ConvertUTF8ToUTF32(const char *input, idx_t input_size, char32_t *output) {
-	const auto result = simdutf::convert_utf8_to_utf32_with_errors(input, input_size, output);
-	if (!IsNativeOrder(BIG_ENDIAN_ORDER) && result.is_ok()) {
-		for (idx_t i = 0; i < result.count; i++) {
-			output[i] = BSwap(output[i]);
+	static bool StartsPair(const char *unit) {
+		return (static_cast<uint8_t>(unit[ENDIAN == std::endian::big ? 0 : 1]) & 0xFC) == 0xD8;
+	}
+	static idx_t ToUtf8(const char16_t *input, idx_t count, char *output) {
+		if constexpr (ENDIAN == std::endian::big) {
+			return simdutf::convert_utf16be_to_utf8(input, count, output);
+		} else {
+			return simdutf::convert_utf16le_to_utf8(input, count, output);
 		}
 	}
-	return result;
+	static idx_t ValidUnits(const char16_t *input, idx_t count) {
+		if constexpr (ENDIAN == std::endian::big) {
+			return simdutf::validate_utf16be_with_errors(input, count).count;
+		} else {
+			return simdutf::validate_utf16le_with_errors(input, count).count;
+		}
+	}
+	static simdutf::result FromUtf8(const char *input, idx_t size, char16_t *output) {
+		if constexpr (ENDIAN == std::endian::big) {
+			return simdutf::convert_utf8_to_utf16be_with_errors(input, size, output);
+		} else {
+			return simdutf::convert_utf8_to_utf16le_with_errors(input, size, output);
+		}
+	}
+};
+
+template <std::endian ENDIAN>
+struct Utf32Text {
+	using UNIT = char32_t;
+	static constexpr idx_t UTF8_PER_UNIT = 4;
+	static constexpr idx_t CHARACTER_BYTES = 4;
+	static constexpr bool SWAP = ENDIAN != std::endian::native;
+	static constexpr const char *FAMILY = "utf-32";
+
+	static bool StartsPair(const char *) {
+		return false;
+	}
+	static idx_t ToUtf8(const char32_t *input, idx_t count, char *output) {
+		return simdutf::convert_utf32_to_utf8(input, count, output);
+	}
+	static idx_t ValidUnits(const char32_t *input, idx_t count) {
+		return simdutf::validate_utf32_with_errors(input, count).count;
+	}
+	static simdutf::result FromUtf8(const char *input, idx_t size, char32_t *output) {
+		return simdutf::convert_utf8_to_utf32_with_errors(input, size, output);
+	}
+};
+
+template <typename OP>
+auto VisitEncoding(TextEncoding encoding, OP &&op) {
+	switch (encoding) {
+	case TextEncoding::LATIN1:
+		return op.template operator()<Latin1Text>();
+	case TextEncoding::UTF16_LE:
+		return op.template operator()<Utf16Text<std::endian::little>>();
+	case TextEncoding::UTF16_BE:
+		return op.template operator()<Utf16Text<std::endian::big>>();
+	case TextEncoding::UTF32_LE:
+		return op.template operator()<Utf32Text<std::endian::little>>();
+	case TextEncoding::UTF32_BE:
+		return op.template operator()<Utf32Text<std::endian::big>>();
+	}
+	throw InternalException("Unsupported text encoding");
 }
 
-template <class UNIT, simdutf::result (*CONVERT)(const char *, idx_t, UNIT *)>
-void EncodeUTF8ToUnits(const char *input, idx_t input_size, char *output, idx_t &written, const char *encoding) {
-	if (IsAligned<UNIT>(output)) {
-		const auto result = CONVERT(input, input_size, reinterpret_cast<UNIT *>(output));
+template <typename TEXT>
+bool IsAligned(const char *data) {
+	return reinterpret_cast<uintptr_t>(data) % alignof(typename TEXT::UNIT) == 0;
+}
+
+template <typename TEXT>
+void SwapUnits(typename TEXT::UNIT *units, idx_t count) {
+	if constexpr (TEXT::SWAP) {
+		for (idx_t i = 0; i < count; i++) {
+			units[i] = BSwap(units[i]);
+		}
+	}
+}
+
+template <typename TEXT>
+const typename TEXT::UNIT *CopyUnits(const char *input, idx_t count, typename TEXT::UNIT *units) {
+	memcpy(units, input, count * sizeof(typename TEXT::UNIT));
+	SwapUnits<TEXT>(units, count);
+	return units;
+}
+
+template <typename TEXT>
+Utf8DecodeResult DecodeUnits(const char *input, idx_t size, char *output, idx_t capacity) {
+	using UNIT = typename TEXT::UNIT;
+	const idx_t units = size / sizeof(UNIT);
+	const bool direct = !TEXT::SWAP && IsAligned<TEXT>(input);
+	UNIT block[BLOCK_BYTES / sizeof(UNIT)];
+	idx_t read = 0;
+	idx_t written = 0;
+	while (true) {
+		auto count = MinValue<idx_t>(units - read, (capacity - written) / TEXT::UTF8_PER_UNIT);
+		if (!direct) {
+			count = MinValue<idx_t>(count, BLOCK_BYTES / sizeof(UNIT));
+		}
+		if (count != 0 && TEXT::StartsPair(input + (read + count - 1) * sizeof(UNIT))) {
+			count--;
+		}
+		if (count == 0) {
+			break;
+		}
+		const auto batch = direct ? reinterpret_cast<const UNIT *>(input) + read
+		                          : CopyUnits<TEXT>(input + read * sizeof(UNIT), count, block);
+		const auto converted = TEXT::ToUtf8(batch, count, output + written);
+		if (converted == 0) {
+			const auto valid = TEXT::ValidUnits(batch, count);
+			written += TEXT::ToUtf8(batch, valid, output + written);
+			return {(read + valid) * sizeof(UNIT), written, Utf8DecodeStatus::INVALID};
+		}
+		read += count;
+		written += converted;
+	}
+	while (read < units) {
+		const auto sequence = input + read * sizeof(UNIT);
+		const idx_t length = TEXT::StartsPair(sequence) ? 2 : 1;
+		if (read + length > units) {
+			break;
+		}
+		if (written == capacity) {
+			return {read * sizeof(UNIT), written, Utf8DecodeStatus::FULL};
+		}
+		UNIT copy[2];
+		char utf8[4];
+		const auto converted = TEXT::ToUtf8(CopyUnits<TEXT>(sequence, length, copy), length, utf8);
+		if (converted == 0) {
+			return {read * sizeof(UNIT), written, Utf8DecodeStatus::INVALID};
+		}
+		if (converted > capacity - written) {
+			return {read * sizeof(UNIT), written, Utf8DecodeStatus::FULL};
+		}
+		memcpy(output + written, utf8, converted);
+		read += length;
+		written += converted;
+	}
+	const auto status = read * sizeof(UNIT) == size ? Utf8DecodeStatus::DONE : Utf8DecodeStatus::INCOMPLETE;
+	return {read * sizeof(UNIT), written, status};
+}
+
+template <typename TEXT>
+Utf8EncodeResult EncodeUnits(const char *input, idx_t size, char *output) {
+	using UNIT = typename TEXT::UNIT;
+	const bool direct = IsAligned<TEXT>(output);
+	UNIT block[BLOCK_BYTES / sizeof(UNIT)];
+	idx_t read = 0;
+	idx_t written = 0;
+	while (read < size) {
+		idx_t count = size - read;
+		if (!direct && count > BLOCK_BYTES / sizeof(UNIT)) {
+			count = simdutf::trim_partial_utf8(input + read, BLOCK_BYTES / sizeof(UNIT));
+		}
+		const auto units = direct ? reinterpret_cast<UNIT *>(output) : block;
+		const auto result = TEXT::FromUtf8(input + read, count, units);
 		if (result.is_err()) {
-			ThrowEncodeError(result.count, encoding);
+			return {read + result.count, written};
 		}
-		written = result.count * sizeof(UNIT);
-		return;
-	}
-	UNIT staging[STAGING_UNITS];
-	written = 0;
-	for (idx_t pos = 0; pos < input_size;) {
-		idx_t end = MinValue<idx_t>(input_size, pos + STAGING_UNITS);
-		while (end < input_size && end > pos && (static_cast<unsigned char>(input[end]) & 0xC0) == 0x80) {
-			end--;
+		SwapUnits<TEXT>(units, result.count);
+		if (!direct) {
+			memcpy(output + written, block, result.count * sizeof(UNIT));
 		}
-		if (end == pos) {
-			end = MinValue<idx_t>(input_size, pos + STAGING_UNITS);
-		}
-		const auto result = CONVERT(input + pos, end - pos, staging);
-		if (result.is_err()) {
-			ThrowEncodeError(pos + result.count, encoding);
-		}
-		memcpy(output + written, staging, result.count * sizeof(UNIT));
+		read += count;
 		written += result.count * sizeof(UNIT);
-		pos = end;
 	}
+	return {read, written};
 }
 
-template <bool BIG_ENDIAN_ORDER>
-void EncodeUTF8ToUTF16(const char *input, idx_t input_size, char *output, idx_t &written) {
-	EncodeUTF8ToUnits<char16_t, ConvertUTF8ToUTF16<BIG_ENDIAN_ORDER>>(input, input_size, output, written, "utf-16");
+struct BuiltinEncoding {
+	std::string_view name;
+	TextEncoding encoding;
+};
+
+constexpr BuiltinEncoding BUILTIN_ENCODINGS[] = {
+    {"latin-1", TextEncoding::LATIN1},    {"utf-16le", TextEncoding::UTF16_LE}, {"utf-16be", TextEncoding::UTF16_BE},
+    {"utf-32le", TextEncoding::UTF32_LE}, {"utf-32be", TextEncoding::UTF32_BE},
+};
+
+constexpr std::string_view UTF16_BE_MARK("\xFE\xFF", 2);
+constexpr std::string_view UTF16_LE_MARK("\xFF\xFE", 2);
+constexpr std::string_view UTF32_BE_MARK("\x00\x00\xFE\xFF", 4);
+constexpr std::string_view UTF32_LE_MARK("\xFF\xFE\x00\x00", 4);
+
+idx_t CharacterBytes(TextEncoding encoding) {
+	return VisitEncoding(encoding, []<typename TEXT>() { return TEXT::CHARACTER_BYTES; });
 }
 
-template <bool BIG_ENDIAN_ORDER>
-void EncodeUTF8ToUTF32(const char *input, idx_t input_size, char *output, idx_t &written) {
-	EncodeUTF8ToUnits<char32_t, ConvertUTF8ToUTF32<BIG_ENDIAN_ORDER>>(input, input_size, output, written, "utf-32");
+idx_t Utf8PerByte(TextEncoding encoding) {
+	return VisitEncoding(encoding, []<typename TEXT>() {
+		constexpr idx_t UNIT_BYTES = sizeof(typename TEXT::UNIT);
+		return (TEXT::UTF8_PER_UNIT + UNIT_BYTES - 1) / UNIT_BYTES;
+	});
 }
 
-template <bool BIG_ENDIAN_ORDER>
-idx_t ConvertUTF16ToUTF8(const char16_t *units, idx_t count, char *output) {
-	const auto result = BIG_ENDIAN_ORDER ? simdutf::convert_utf16be_to_utf8_with_errors(units, count, output)
-	                                     : simdutf::convert_utf16le_to_utf8_with_errors(units, count, output);
-	if (result.is_err()) {
-		throw InvalidInputException("Input is not valid UTF-16");
+void DecodeText(TextEncoding encoding, std::string_view input, bool is_last, char *output, idx_t &consumed,
+                idx_t &written) {
+	const auto result =
+	    DecodeToUtf8(encoding, input.data(), input.size(), output, input.size() * Utf8PerByte(encoding));
+	if (result.status == Utf8DecodeStatus::INVALID || (is_last && result.status != Utf8DecodeStatus::DONE)) {
+		ThrowInvalidEncoding(encoding, result.status);
 	}
-	return result.count;
+	consumed = result.read;
+	written = result.written;
 }
 
-template <bool BIG_ENDIAN_ORDER>
-void DecodeUTF16ToUTF8(const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-                       idx_t &written) {
-	idx_t units = input_size / 2;
-	// the low surrogate of a trailing high surrogate follows in the next buffer
-	const bool split_pair = units > 0 && IsHighSurrogate(LoadUTF16<BIG_ENDIAN_ORDER>(input, (units - 1) * 2));
-	if (is_last && (split_pair || input_size % 2 != 0)) {
-		throw InvalidInputException("Input is not valid UTF-16");
-	}
-	units -= split_pair;
-	if (IsAligned<char16_t>(input)) {
-		written = ConvertUTF16ToUTF8<BIG_ENDIAN_ORDER>(reinterpret_cast<const char16_t *>(input), units, output);
-	} else {
-		char16_t staging[STAGING_UNITS];
-		written = 0;
-		for (idx_t pos = 0; pos < units;) {
-			idx_t count = MinValue<idx_t>(units - pos, STAGING_UNITS);
-			if (pos + count < units && IsHighSurrogate(LoadUTF16<BIG_ENDIAN_ORDER>(input, (pos + count - 1) * 2))) {
-				count--;
-			}
-			memcpy(staging, input + pos * 2, count * 2);
-			written += ConvertUTF16ToUTF8<BIG_ENDIAN_ORDER>(staging, count, output + written);
-			pos += count;
+// Wrap the codecs in lambdas, a std::function holding a function pointer exports its typeinfo
+encode_t EncodeFunction(TextEncoding encoding) {
+	return [encoding](const char *input, idx_t input_size, char *output, idx_t &written) {
+		const auto result = EncodeFromUtf8(encoding, input, input_size, output);
+		if (result.read != input_size) {
+			const auto family = VisitEncoding(encoding, []<typename TEXT>() { return TEXT::FAMILY; });
+			throw ConversionException("Could not encode the character at byte %llu in %s", result.read, family);
 		}
-	}
-	consumed = units * 2;
+		written = result.written;
+	};
 }
 
-void DecodeUTF16WithBOMToUTF8(const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-                              idx_t &written) {
-	// A byte order mark picks the byte order and is dropped, without one utf-16 is little-endian
-	const uint16_t mark = input_size >= 2 ? LoadUTF16<true>(input, 0) : 0;
-	if (mark == 0xFEFF) {
-		DecodeUTF16ToUTF8<true>(input + 2, input_size - 2, is_last, output, consumed, written);
-	} else if (mark == 0xFFFE) {
-		DecodeUTF16ToUTF8<false>(input + 2, input_size - 2, is_last, output, consumed, written);
-	} else {
-		DecodeUTF16ToUTF8<false>(input, input_size, is_last, output, consumed, written);
-		return;
-	}
-	consumed += 2;
+ScalarFunctionSet CreateEncoding(const string &name, TextEncoding encoding) {
+	decode_t decode = [encoding](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
+	                             idx_t &written) {
+		DecodeText(encoding, std::string_view(input, input_size), is_last, output, consumed, written);
+	};
+	return EncodingFunction::Create(name, std::move(decode), EncodeFunction(encoding), CharacterBytes(encoding),
+	                                Utf8PerByte(encoding));
 }
 
-idx_t ConvertUTF32ToUTF8(const char32_t *units, idx_t count, char *output) {
-	const auto result = simdutf::convert_utf32_to_utf8_with_errors(units, count, output);
-	if (result.is_err()) {
-		throw InvalidInputException("Input is not valid UTF-32");
-	}
-	return result.count;
-}
-
-template <bool BIG_ENDIAN_ORDER>
-void DecodeUTF32ToUTF8(const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-                       idx_t &written) {
-	if (is_last && input_size % 4 != 0) {
-		throw InvalidInputException("Input is not valid UTF-32");
-	}
-	const idx_t units = input_size / 4;
-	if (IsNativeOrder(BIG_ENDIAN_ORDER) && IsAligned<char32_t>(input)) {
-		written = ConvertUTF32ToUTF8(reinterpret_cast<const char32_t *>(input), units, output);
-	} else {
-		char32_t staging[STAGING_UNITS];
-		written = 0;
-		for (idx_t pos = 0; pos < units;) {
-			const idx_t count = MinValue<idx_t>(units - pos, STAGING_UNITS);
-			memcpy(staging, input + pos * 4, count * 4);
-			if (!IsNativeOrder(BIG_ENDIAN_ORDER)) {
-				for (idx_t i = 0; i < count; i++) {
-					staging[i] = BSwap(staging[i]);
-				}
-			}
-			written += ConvertUTF32ToUTF8(staging, count, output + written);
-			pos += count;
-		}
-	}
-	consumed = units * 4;
-}
-
-void DecodeUTF32WithBOMToUTF8(const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-                              idx_t &written) {
-	// A byte order mark picks the byte order and is dropped, without one utf-32 is little-endian
-	uint32_t mark = 0;
-	if (input_size >= 4) {
-		memcpy(&mark, input, sizeof(mark));
-		mark = BSwapIfLE(mark);
-	}
-	if (mark == 0x0000FEFF) {
-		DecodeUTF32ToUTF8<true>(input + 4, input_size - 4, is_last, output, consumed, written);
-	} else if (mark == 0xFFFE0000) {
-		DecodeUTF32ToUTF8<false>(input + 4, input_size - 4, is_last, output, consumed, written);
-	} else {
-		DecodeUTF32ToUTF8<false>(input, input_size, is_last, output, consumed, written);
-		return;
-	}
-	consumed += 4;
-}
-
-Value ByteOrderMark(const string &mark, const string &encoding) {
-	return Value::STRUCT({{"mark", Value::BLOB_RAW(mark)}, {"encoding", Value(encoding)}});
+//! A byte order mark picks the byte order and is dropped, without one the text is little-endian
+ScalarFunctionSet CreateMarkedEncoding(const string &name, TextEncoding little, std::string_view little_mark,
+                                       TextEncoding big, std::string_view big_mark) {
+	decode_t decode = [=](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
+	                      idx_t &written) {
+		const std::string_view text(input, input_size);
+		const bool is_big = text.starts_with(big_mark);
+		const idx_t mark = is_big || text.starts_with(little_mark) ? big_mark.size() : 0;
+		DecodeText(is_big ? big : little, text.substr(mark), is_last, output, consumed, written);
+		consumed += mark;
+	};
+	auto set = EncodingFunction::Create(name, std::move(decode), EncodeFunction(little), CharacterBytes(little),
+	                                    Utf8PerByte(little));
+	// A stream is decoded with a fixed byte order, picked by the byte order mark at its start
+	const auto mark = [](std::string_view bytes, const string &encoding) {
+		return Value::STRUCT({{"mark", Value::BLOB_RAW(bytes)}, {"encoding", Value(encoding)}});
+	};
+	const auto marks =
+	    Value::LIST({mark(big_mark, name + "be"), mark(little_mark, name + "le"), mark("", name + "le")});
+	set.ApplyToFunctions([&](ScalarFunction &function) {
+		function.GetProperties().SetProperty(EncodingFunction::BYTE_ORDER_MARKS_PROPERTY, marks);
+	});
+	return set;
 }
 
 } // namespace
+
+std::optional<TextEncoding> FindTextEncoding(std::string_view name) {
+	for (auto &entry : BUILTIN_ENCODINGS) {
+		if (entry.name == name) {
+			return entry.encoding;
+		}
+	}
+	return std::nullopt;
+}
+
+Utf8DecodeResult DecodeToUtf8(TextEncoding encoding, const char *input, idx_t size, char *output, idx_t capacity) {
+	return VisitEncoding(encoding, [&]<typename TEXT>() { return DecodeUnits<TEXT>(input, size, output, capacity); });
+}
+
+Utf8EncodeResult EncodeFromUtf8(TextEncoding encoding, const char *input, idx_t size, char *output) {
+	return VisitEncoding(encoding, [&]<typename TEXT>() { return EncodeUnits<TEXT>(input, size, output); });
+}
+
+void ThrowInvalidEncoding(TextEncoding encoding, Utf8DecodeStatus status) {
+	const bool utf32 = encoding == TextEncoding::UTF32_LE || encoding == TextEncoding::UTF32_BE;
+	const char *reason = status != Utf8DecodeStatus::INVALID ? "incomplete character at the end of the input"
+	                     : utf32                             ? "invalid UTF-32 code point"
+	                                                         : "invalid UTF-16 code unit";
+	throw InvalidInputException(unordered_map<string, string> {{"encoding_error", reason}},
+	                            utf32 ? "Input is not valid UTF-32" : "Input is not valid UTF-16");
+}
 
 void BuiltinFunctions::RegisterEncodingFunctions() {
 	CreateSchemaInfo schema;
@@ -232,67 +332,15 @@ void BuiltinFunctions::RegisterEncodingFunctions() {
 	schema.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
 	catalog.CreateSchema(transaction, schema);
 
-	// Wrap the codecs in lambdas, a std::function holding a function pointer exports its typeinfo
-	decode_t latin1_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                            idx_t &written) {
-		DecodeLatin1ToUTF8(input, input_size, is_last, output, consumed, written);
-	};
-	encode_t latin1_encode = [](const char *input, idx_t input_size, char *output, idx_t &written) {
-		EncodeUTF8ToLatin1(input, input_size, output, written);
-	};
-	decode_t utf16_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                           idx_t &written) {
-		DecodeUTF16WithBOMToUTF8(input, input_size, is_last, output, consumed, written);
-	};
-	decode_t utf16_le_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                              idx_t &written) {
-		DecodeUTF16ToUTF8<false>(input, input_size, is_last, output, consumed, written);
-	};
-	encode_t utf16_le_encode = [](const char *input, idx_t input_size, char *output, idx_t &written) {
-		EncodeUTF8ToUTF16<false>(input, input_size, output, written);
-	};
-	decode_t utf16_be_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                              idx_t &written) {
-		DecodeUTF16ToUTF8<true>(input, input_size, is_last, output, consumed, written);
-	};
-	encode_t utf16_be_encode = [](const char *input, idx_t input_size, char *output, idx_t &written) {
-		EncodeUTF8ToUTF16<true>(input, input_size, output, written);
-	};
-	decode_t utf32_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                           idx_t &written) {
-		DecodeUTF32WithBOMToUTF8(input, input_size, is_last, output, consumed, written);
-	};
-	decode_t utf32_le_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                              idx_t &written) {
-		DecodeUTF32ToUTF8<false>(input, input_size, is_last, output, consumed, written);
-	};
-	encode_t utf32_le_encode = [](const char *input, idx_t input_size, char *output, idx_t &written) {
-		EncodeUTF8ToUTF32<false>(input, input_size, output, written);
-	};
-	decode_t utf32_be_decode = [](const char *input, idx_t input_size, bool is_last, char *output, idx_t &consumed,
-	                              idx_t &written) {
-		DecodeUTF32ToUTF8<true>(input, input_size, is_last, output, consumed, written);
-	};
-	encode_t utf32_be_encode = [](const char *input, idx_t input_size, char *output, idx_t &written) {
-		EncodeUTF8ToUTF32<true>(input, input_size, output, written);
-	};
-	// A stream is decoded with a fixed byte order, picked by the byte order mark at its start
-	auto utf16 = EncodingFunction::Create("utf-16", utf16_decode, utf16_le_encode, 4, 2);
-	auto utf16_marks = Value::LIST({ByteOrderMark("\xFE\xFF", "utf-16be"), ByteOrderMark("", "utf-16le")});
-	utf16.ApplyToFunctions([&](ScalarFunction &function) {
-		function.GetProperties().SetProperty(EncodingFunction::BYTE_ORDER_MARKS_PROPERTY, utf16_marks);
-	});
-	auto utf32 = EncodingFunction::Create("utf-32", utf32_decode, utf32_le_encode, 4, 1);
-	auto utf32_marks =
-	    Value::LIST({ByteOrderMark(string("\x00\x00\xFE\xFF", 4), "utf-32be"), ByteOrderMark("", "utf-32le")});
-	utf32.ApplyToFunctions([&](ScalarFunction &function) {
-		function.GetProperties().SetProperty(EncodingFunction::BYTE_ORDER_MARKS_PROPERTY, utf32_marks);
-	});
-	for (auto &set : {EncodingFunction::Create("latin-1", latin1_decode, latin1_encode, 1, 2), utf16,
-	                  EncodingFunction::Create("utf-16le", utf16_le_decode, utf16_le_encode, 4, 2),
-	                  EncodingFunction::Create("utf-16be", utf16_be_decode, utf16_be_encode, 4, 2), utf32,
-	                  EncodingFunction::Create("utf-32le", utf32_le_decode, utf32_le_encode, 4, 1),
-	                  EncodingFunction::Create("utf-32be", utf32_be_decode, utf32_be_encode, 4, 1)}) {
+	vector<ScalarFunctionSet> sets;
+	for (auto &entry : BUILTIN_ENCODINGS) {
+		sets.push_back(CreateEncoding(string(entry.name), entry.encoding));
+	}
+	sets.push_back(
+	    CreateMarkedEncoding("utf-16", TextEncoding::UTF16_LE, UTF16_LE_MARK, TextEncoding::UTF16_BE, UTF16_BE_MARK));
+	sets.push_back(
+	    CreateMarkedEncoding("utf-32", TextEncoding::UTF32_LE, UTF32_LE_MARK, TextEncoding::UTF32_BE, UTF32_BE_MARK));
+	for (auto &set : sets) {
 		CreateScalarFunctionInfo info(set);
 		EncodingFunction::SetSchema(info);
 		info.internal = true;

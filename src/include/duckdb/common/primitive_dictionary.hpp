@@ -16,8 +16,6 @@
 
 namespace duckdb {
 
-struct ParquetOperatorPageState;
-
 struct PrimitiveDictionaryTargetData {
 	AllocatedData data;
 	idx_t size = 0;
@@ -25,7 +23,7 @@ struct PrimitiveDictionaryTargetData {
 
 struct PrimitiveCastOperator {
 	template <class SRC, class TGT>
-	static TGT Operation(SRC input, ParquetOperatorPageState *state) {
+	static TGT Operation(SRC input) {
 		return TGT(input);
 	}
 	template <class SRC, class TGT>
@@ -42,6 +40,7 @@ template <class SRC, class TGT = SRC, class OP = PrimitiveCastOperator>
 class PrimitiveDictionary {
 private:
 	static constexpr idx_t LOAD_FACTOR = 2;
+	static constexpr idx_t INITIAL_CAPACITY = 1024;
 	//! Clear sweeps every slot once the occupied slots exceed this fraction of the capacity
 	static constexpr idx_t CLEAR_SWEEP_FACTOR = 8;
 
@@ -55,19 +54,19 @@ private:
 	};
 
 public:
-	static constexpr uint32_t MAXIMUM_POSSIBLE_SIZE = INVALID_INDEX - 1;
-	static constexpr idx_t INITIAL_TARGET_CAPACITY = 262144;
+	static constexpr uint32_t MAXIMUM_POSSIBLE_SIZE = INVALID_INDEX / LOAD_FACTOR;
+	static constexpr idx_t INITIAL_TARGET_CAPACITY = 16384;
 
-	//! PrimitiveDictionary is a fixed-size linear probing hash table for primitive types
+	//! PrimitiveDictionary is a linear probing hash table for primitive types, which holds up to a maximum size
 	//! It is used to dictionary-encode data in, e.g., Parquet files
 	PrimitiveDictionary(Allocator &allocator_p, idx_t maximum_size_p, idx_t maximum_target_capacity_p)
-	    : allocator(allocator_p), maximum_size(maximum_size_p), size(0),
-	      capacity(NextPowerOfTwo(maximum_size * LOAD_FACTOR)), capacity_mask(capacity - 1),
-	      maximum_target_capacity(maximum_target_capacity_p),
+	    : allocator(allocator_p), maximum_size(MinValue<idx_t>(maximum_size_p, MAXIMUM_POSSIBLE_SIZE)), size(0),
+	      maximum_capacity(NextPowerOfTwo(maximum_size * LOAD_FACTOR)),
+	      capacity(MinValue(maximum_capacity, INITIAL_CAPACITY)), capacity_mask(capacity - 1),
+	      maximum_target_capacity(std::is_same<TGT, string_t>::value ? maximum_target_capacity_p
+	                                                                 : maximum_capacity * sizeof(TGT)),
 	      allocated_dictionary(allocator.Allocate(capacity * sizeof(primitive_dictionary_entry_t))),
-	      allocated_target(allocator.Allocate(std::is_same<TGT, string_t>::value
-	                                              ? MinValue(INITIAL_TARGET_CAPACITY, maximum_target_capacity)
-	                                              : capacity * sizeof(TGT))),
+	      allocated_target(allocator.Allocate(MinValue(INITIAL_TARGET_CAPACITY, maximum_target_capacity))),
 	      target_stream(allocated_target.get(), allocated_target.GetSize()),
 	      dictionary(reinterpret_cast<primitive_dictionary_entry_t *>(allocated_dictionary.get())), full(false) {
 		ClearAllSlots();
@@ -76,30 +75,35 @@ public:
 public:
 	//! Insert value into dictionary (if not full)
 	template <bool ADD_TO_TARGET = false>
-	void Insert(SRC value) {
+	uint32_t Insert(SRC value) {
 		if (full) {
 			// nothing can be inserted anymore, so do not pay for the hash
-			return;
+			return INVALID_INDEX;
 		}
-		Insert<ADD_TO_TARGET>(value, Hash(value));
+		return Insert<ADD_TO_TARGET>(value, Hash(value));
 	}
 
 	//! Insert value into dictionary (if not full), reusing the hash a Lookup computed for it
 	template <bool ADD_TO_TARGET = false>
-	void Insert(SRC value, hash_t hash) {
+	uint32_t Insert(SRC value, hash_t hash) {
 		if (full) {
-			return;
+			return INVALID_INDEX;
 		}
-		auto &entry = Lookup(value, hash);
-		if (entry.IsEmpty()) {
+		auto *entry = &Lookup(value, hash);
+		if (entry->IsEmpty()) {
 			if (size + 1 > maximum_size || (ADD_TO_TARGET && !AddToTarget(value))) {
 				full = true;
-				return;
+				return INVALID_INDEX;
 			}
-			entry.value = value;
-			entry.index = size++;
-			occupied.push_back(UnsafeNumericCast<uint32_t>(&entry - dictionary));
+			if ((size + 1) * LOAD_FACTOR > capacity) {
+				Grow();
+				entry = &Lookup(value, hash);
+			}
+			entry->value = value;
+			entry->index = size++;
+			occupied.push_back(UnsafeNumericCast<uint32_t>(entry - dictionary));
 		}
+		return entry->index;
 	}
 
 	//! Get dictionary index of an already inserted value
@@ -216,6 +220,33 @@ public:
 	}
 
 private:
+	void Grow() {
+		const idx_t grown_capacity = capacity * 2;
+		D_ASSERT(grown_capacity <= maximum_capacity);
+		auto grown = allocator.Allocate(grown_capacity * sizeof(primitive_dictionary_entry_t));
+		auto grown_dictionary = reinterpret_cast<primitive_dictionary_entry_t *>(grown.get());
+		for (idx_t i = 0; i < grown_capacity; i++) {
+			grown_dictionary[i].index = INVALID_INDEX;
+		}
+		const idx_t grown_mask = grown_capacity - 1;
+		for (idx_t i = 0; i < capacity; i++) {
+			const auto &entry = dictionary[i];
+			if (entry.IsEmpty()) {
+				continue;
+			}
+			auto offset = Hash(entry.value) & grown_mask;
+			while (!grown_dictionary[offset].IsEmpty()) {
+				++offset &= grown_mask;
+			}
+			grown_dictionary[offset] = entry;
+			occupied[entry.index] = UnsafeNumericCast<uint32_t>(offset);
+		}
+		allocated_dictionary = std::move(grown);
+		dictionary = grown_dictionary;
+		capacity = grown_capacity;
+		capacity_mask = grown_mask;
+	}
+
 	void ClearAllSlots() {
 		for (idx_t i = 0; i < capacity; i++) {
 			dictionary[i].index = INVALID_INDEX;
@@ -226,7 +257,7 @@ private:
 	template <typename S = SRC, typename std::enable_if<!std::is_same<S, string_t>::value, int>::type = 0>
 	bool AddToTarget(const SRC &src_value) {
 		const auto tgt_value = OP::template Operation<SRC, TGT>(src_value);
-		if (target_stream.GetPosition() + OP::template WriteSize<SRC, TGT>(tgt_value) > target_stream.GetCapacity()) {
+		if (!ReserveTarget(OP::template WriteSize<SRC, TGT>(tgt_value))) {
 			return false; // Out of capacity
 		}
 		OP::template WriteToStream<SRC, TGT>(tgt_value, target_stream);
@@ -237,32 +268,12 @@ private:
 	template <typename S = SRC, typename std::enable_if<std::is_same<S, string_t>::value, int>::type = 0>
 	bool AddToTarget(SRC &src_value) {
 		// If source is string, target must also be string
-		const auto required_size = target_stream.GetPosition() + OP::template WriteSize<SRC, TGT>(src_value);
-		if (required_size > allocated_target.GetSize()) {
-			// Out of capacity, allocate a new buffer
-			idx_t new_target_capacity = allocated_target.GetSize();
-			while (new_target_capacity < required_size) {
-				if (new_target_capacity == maximum_target_capacity) {
-					return false; // Maximum capacity isn't enough
-				}
-				// Double the size, or add the maximum increment
-				new_target_capacity += MinValue(new_target_capacity, MAXIMUM_TARGET_CAPACITY_INCREMENT);
-				// Bound by maximum capacity
-				new_target_capacity = MinValue(new_target_capacity, maximum_target_capacity);
-			}
-			auto new_allocated_target = allocator.Allocate(new_target_capacity);
-
-			// Copy over data and replace
-			const auto old_ptr = allocated_target.get();
-			const auto new_ptr = new_allocated_target.get();
-			memcpy(new_ptr, old_ptr, allocated_target.GetSize());
-			allocated_target = std::move(new_allocated_target);
-
-			// Also replace the stream
-			MemoryStream new_target_stream(allocated_target.get(), allocated_target.GetSize());
-			new_target_stream.SetPosition(target_stream.GetPosition());
-			target_stream = std::move(new_target_stream);
-
+		const auto old_ptr = allocated_target.get();
+		if (!ReserveTarget(OP::template WriteSize<SRC, TGT>(src_value))) {
+			return false; // Out of capacity
+		}
+		const auto new_ptr = allocated_target.get();
+		if (new_ptr != old_ptr) {
 			// Recompute string pointers from old to new buffer
 			for (idx_t i = 0; i < capacity; i++) {
 				auto &entry = dictionary[i];
@@ -284,6 +295,36 @@ private:
 		return true;
 	}
 
+	bool ReserveTarget(idx_t write_size) {
+		const auto position = target_stream.GetPosition();
+		const auto required_size = position + write_size;
+		idx_t new_target_capacity = allocated_target.GetSize();
+		if (required_size <= new_target_capacity) {
+			return true;
+		}
+		while (new_target_capacity < required_size) {
+			if (new_target_capacity == maximum_target_capacity) {
+				return false; // Maximum capacity isn't enough
+			}
+			// Double the size, or add the maximum increment
+			new_target_capacity += MinValue(new_target_capacity, MAXIMUM_TARGET_CAPACITY_INCREMENT);
+			// Bound by maximum capacity
+			new_target_capacity =
+			    MinValue(MaxValue(new_target_capacity, MINIMUM_GROWN_TARGET_CAPACITY), maximum_target_capacity);
+		}
+		auto new_allocated_target = allocator.Allocate(new_target_capacity);
+
+		// Copy over data and replace
+		memcpy(new_allocated_target.get(), allocated_target.get(), position);
+		allocated_target = std::move(new_allocated_target);
+
+		// Also replace the stream
+		MemoryStream new_target_stream(allocated_target.get(), allocated_target.GetSize());
+		new_target_stream.SetPosition(position);
+		target_stream = std::move(new_target_stream);
+		return true;
+	}
+
 private:
 	Allocator &allocator;
 
@@ -292,11 +333,13 @@ private:
 	uint32_t size;
 
 	//! Dictionary capacity (power of two) and corresponding mask
-	const idx_t capacity;
-	const idx_t capacity_mask;
+	const idx_t maximum_capacity;
+	idx_t capacity;
+	idx_t capacity_mask;
 
 	//! Capacity of target encoded data
 	const idx_t maximum_target_capacity;
+	static constexpr idx_t MINIMUM_GROWN_TARGET_CAPACITY = 262144;
 	static constexpr idx_t MAXIMUM_TARGET_CAPACITY_INCREMENT = 33554432ULL;
 
 	//! Allocated regions for dictionary/target
@@ -305,8 +348,8 @@ private:
 	MemoryStream target_stream;
 
 	//! Pointers to allocated regions for convenience
-	primitive_dictionary_entry_t *const dictionary;
-	//! Offsets of the filled slots, so Clear does not have to sweep the whole capacity
+	primitive_dictionary_entry_t *dictionary;
+	//! Offsets of the filled slots by index, so Clear does not have to sweep the whole capacity
 	vector<uint32_t> occupied;
 
 	//! More values inserted than possible

@@ -6,6 +6,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/formats/copy_options.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -72,6 +73,9 @@ unique_ptr<FunctionData> MultiFileBindData::Copy() const {
 	result->names = names;
 	result->virtual_columns = virtual_columns;
 	result->table_columns = table_columns;
+	result->union_readers = union_readers;
+	result->scan_order = scan_order;
+	result->partitions_to_scan = partitions_to_scan;
 	return std::move(result);
 }
 
@@ -92,24 +96,6 @@ bool MultiFileBindData::MatchesPhysicalColumn(idx_t column_idx, const Identifier
                                               const LogicalType &physical_type) const {
 	return column_idx < names.size() && column_idx < types.size() && !IsGeneratedColumn(column_idx) &&
 	       names[column_idx] == physical_name && types[column_idx].EqualsIncludingCollation(physical_type);
-}
-
-bool MultiFileBindData::HasIdentityMapping(const vector<MultiFileColumnDefinition> &physical_columns) const {
-	if (physical_columns.size() > names.size() || names.size() != types.size()) {
-		return false;
-	}
-	for (idx_t i = 0; i < physical_columns.size(); i++) {
-		if (!MatchesPhysicalColumn(i, physical_columns[i].name, physical_columns[i].type)) {
-			return false;
-		}
-	}
-	// Appended generated columns have no physical statistics to misinterpret.
-	for (idx_t i = physical_columns.size(); i < names.size(); i++) {
-		if (!IsGeneratedColumn(i)) {
-			return false;
-		}
-	}
-	return true;
 }
 
 unique_ptr<MultiFileReader> MultiFileReader::CreateDefault(const string &function_name) {
@@ -510,18 +496,7 @@ bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, c
 	if (key != "file_row_number") {
 		return false;
 	}
-	// a boolean COPY option that is given without a value is set
-	if (values.empty()) {
-		options.file_row_number = true;
-		return true;
-	}
-	string error_message;
-	auto value = values[0].TryCastAs(context, LogicalType::BOOLEAN, &error_message);
-	if (!value) {
-		throw InvalidInputException("Unable to cast \"%s\" to BOOLEAN for boolean option %s", values[0].ToString(),
-		                            key);
-	}
-	options.file_row_number = BooleanValue::Get(*value);
+	options.file_row_number = CopyOptionBool(values, key);
 	return true;
 }
 
@@ -793,19 +768,29 @@ void MultiFileReader::GetVirtualColumns(ClientContext &context, MultiFileReaderB
 	result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 }
 
+void MultiFileReader::AddFileRowNumberColumn(virtual_column_map_t &result) {
+	result.emplace(COLUMN_IDENTIFIER_FILE_ROW_NUMBER, TableColumn("file_row_number", LogicalType::BIGINT));
+}
+
+virtual_column_map_t MultiFileReader::FileRowNumberColumns(ClientContext &, optional_ptr<FunctionData>) {
+	virtual_column_map_t result;
+	AddFileRowNumberColumn(result);
+	return result;
+}
+
 // Resolves `column_id` to a Value from info known without opening the file: filename, file_index,
 // or hive partitioning columns. `hive_partitions` is a caller-owned lazy cache.
-static bool TryResolvePreOpenConstant(column_t column_id, const string &file_path, idx_t file_list_idx,
+static bool TryResolvePreOpenConstant(column_t column_id, const OpenFileInfo &file, idx_t file_list_idx,
                                       const MultiFileReaderBindData &reader_bind, const MultiFileOptions &file_options,
                                       ClientContext &context, std::map<string, string> &hive_partitions,
                                       bool &hive_partitions_parsed, Value &out_constant) {
 	if ((reader_bind.filename_idx.IsValid() && column_id == reader_bind.filename_idx.GetIndex()) ||
 	    column_id == MultiFileReader::COLUMN_IDENTIFIER_FILENAME) {
-		out_constant = Value(file_path);
+		out_constant = Value(file.path);
 		return true;
 	}
 	if (column_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX) {
-		out_constant = Value::UBIGINT(file_list_idx);
+		out_constant = Value::UBIGINT(file.file_index.IsValid() ? file.file_index.GetIndex() : file_list_idx);
 		return true;
 	}
 	auto &hive = reader_bind.hive_partitioning_indexes;
@@ -815,7 +800,7 @@ static bool TryResolvePreOpenConstant(column_t column_id, const string &file_pat
 		return false;
 	}
 	if (!hive_partitions_parsed) {
-		hive_partitions = HivePartitioning::Parse(file_path);
+		hive_partitions = HivePartitioning::Parse(file.path);
 		hive_partitions_parsed = true;
 	}
 	auto entry = hive_partitions.find(hp->value);
@@ -833,7 +818,7 @@ void MultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const Multi
                                    optional_ptr<MultiFileReaderGlobalState> global_state) {
 	// create a map of name -> column index
 	auto &local_columns = reader_data.reader->GetColumns();
-	auto &filename = reader_data.reader->GetFileName();
+	auto &file = reader_data.reader->file;
 	case_insensitive_map_t<idx_t> name_map;
 	// a column a file lacks is read as NULL when the schema is a union of the files - a schema given up front instead
 	// says what such a column is read as, which the column mapper takes care of
@@ -851,7 +836,7 @@ void MultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const Multi
 		auto global_idx = MultiFileGlobalIndex(i);
 		auto &col_id = global_column_ids[i];
 		auto column_id = col_id.GetPrimaryIndex();
-		if (TryResolvePreOpenConstant(column_id, filename, reader_data.reader->file_list_idx.GetIndex(), options,
+		if (TryResolvePreOpenConstant(column_id, file, reader_data.reader->file_list_idx.GetIndex(), options,
 		                              file_options, context, hive_partitions, hive_partitions_parsed,
 		                              pre_open_constant)) {
 			reader_data.constant_map.Add(global_idx, pre_open_constant);
@@ -951,7 +936,7 @@ static string GetExtendedMultiFileError(const MultiFileBindData &bind_data, cons
 		    reader.GetFileName(), local_col.name, source_type, target_type, reader_type, reader_type, reader_type);
 	}
 	first_message =
-	    StringUtil::Format("failed to cast column %s from type %s to %s: ", local_col.name, source_type, target_type);
+	    StringUtil::Format("failed to cast column %s from type %s to %s", local_col.name, source_type, target_type);
 	return extended_error;
 }
 
@@ -973,8 +958,15 @@ void MultiFileReader::FinalizeChunk(ClientContext &context, const MultiFileBindD
 			string first_message;
 			string extended_error =
 			    GetExtendedMultiFileError(bind_data, *executor.expressions[i], reader, i, first_message);
-			throw ConversionException("Error while reading file \"%s\": %s: %s\n\n%s", reader.GetFileName(),
-			                          first_message, original_error, extended_error);
+			auto message = StringUtil::Format("Error while reading file \"%s\": ", reader.GetFileName());
+			if (!first_message.empty()) {
+				message += first_message + ": ";
+			}
+			message += original_error;
+			if (!extended_error.empty()) {
+				message += "\n\n" + extended_error;
+			}
+			throw ConversionException(message);
 		}
 	}
 }
@@ -1129,6 +1121,9 @@ void MultiFileReader::ReadFilesForStatistics(ClientContext &context, MultiFileLi
 	if (result.initial_reader) {
 		readers.insert(readers.begin(), result.initial_reader->GetUnionData(0));
 	}
+	for (auto &reader : readers) {
+		reader->reader.reset();
+	}
 	std::move(readers.begin(), readers.end(), std::back_inserter(result.union_readers));
 }
 
@@ -1249,7 +1244,7 @@ bool MultiFileReader::CanSkipFileFromFilters(ClientContext &context, const OpenF
 		auto projection_idx = it.GetIndex().GetIndex();
 		D_ASSERT(projection_idx < global_column_ids.size());
 		auto column_id = global_column_ids[projection_idx].GetPrimaryIndex();
-		if (!TryResolvePreOpenConstant(column_id, file.path, file_list_idx, reader_bind, file_options, context,
+		if (!TryResolvePreOpenConstant(column_id, file, file_list_idx, reader_bind, file_options, context,
 		                               hive_partitions, hive_partitions_parsed, constant)) {
 			continue;
 		}

@@ -1,0 +1,30 @@
+# name: test/sql/copy/parquet/recursive_parquet_files_for_stats.test
+# description: A scan that runs again in every iteration of a recursive CTE reads all of its files every time
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT i AS src, i + 1 AS dst FROM range(0, 4) t(i)) TO '{TEST_DIR}/recursive_stats_0.parquet'
+
+statement ok
+COPY (SELECT i AS src, i + 1 AS dst FROM range(4, 8) t(i)) TO '{TEST_DIR}/recursive_stats_1.parquet'
+
+statement ok
+SET disabled_optimizers = 'join_order,build_side_probe_side'
+
+foreach maximum_files 0 2
+
+query II
+WITH RECURSIVE walk(n) AS (
+	SELECT 0::BIGINT
+	UNION ALL
+	SELECT e.dst
+	FROM read_parquet(['{TEST_DIR}/recursive_stats_0.parquet', '{TEST_DIR}/recursive_stats_1.parquet'], maximum_files_for_stats = {maximum_files}) e
+	JOIN walk ON e.src = walk.n
+)
+SELECT max(n), count(*) FROM walk
+----
+8	9
+
+endloop

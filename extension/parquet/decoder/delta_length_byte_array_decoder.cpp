@@ -15,6 +15,7 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "resizable_buffer.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 class Vector;
@@ -70,10 +71,6 @@ void DeltaLengthByteArrayDecoder::DecodeToPlain(ResizeableBuffer &block, idx_t t
 	}
 }
 
-bool IsContinuationByte(uint8_t b) {
-	return (b & 0xC0) == 0x80;
-}
-
 void DeltaLengthByteArrayDecoder::Read(shared_ptr<ResizeableBuffer> &block_ref, uint8_t *defines, idx_t read_count,
                                        Vector &result, idx_t result_offset) {
 	if (decode_to_plain) {
@@ -110,8 +107,8 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 	// JSON and non-strict modes require individual validation: bytes are rewritten and the fast path discards its
 	// return value so it can't sanitize
 	const bool needs_full_individual_validation =
-	    reader.Type().IsJSONType() || reader.Cast<StringColumnReader>().reader.parquet_options.utf8_validation_option !=
-	                                      StringColumnReader::Utf8ValidationOption::STRICT_UTF8;
+	    reader.Type().IsJSONType() ||
+	    reader.Cast<StringColumnReader>().reader.parquet_options.utf8_validation_option != Utf8Validation::STRICT_UTF8;
 
 	const auto start_ptr = block.GetCurrentLoc();
 	auto current_ptr = start_ptr;
@@ -139,7 +136,7 @@ void DeltaLengthByteArrayDecoder::ReadInternal(shared_ptr<ResizeableBuffer> &blo
 		} else {
 			// Batch validation below catches incomplete trailing characters. Within a valid batch, a character
 			// can only cross a string boundary if the next nonempty string starts with a continuation byte.
-			if (str_len > 0 && IsContinuationByte(current_ptr[0])) {
+			if (str_len > 0 && Utf8Proc::IsContinuation(current_ptr[0])) {
 				string_column_reader.VerifyString(char_ptr_cast(current_ptr), str_len);
 			}
 			result_data.WriteStringRef(string_t(char_ptr_cast(current_ptr), str_len));

@@ -1,12 +1,15 @@
 #include "duckdb/function/table/arrow/arrow_duck_schema.hpp"
 #include "duckdb/common/arrow/arrow.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/arrow/schema_metadata.hpp"
 #include "duckdb/main/config.hpp"
 
 namespace duckdb {
+
+static constexpr idx_t MAX_UNION_TYPE_ID = NumericLimits<int8_t>::Maximum();
 
 void ArrowTableSchema::AddColumn(idx_t index, shared_ptr<ArrowType> type, const string &name) {
 	D_ASSERT(arrow_convert_data.find(index) == arrow_convert_data.end());
@@ -265,7 +268,6 @@ unique_ptr<ArrowType> ArrowType::GetTypeFromFormat(ClientContext &context, Arrow
 		D_ASSERT(format[3] == ':');
 
 		std::string prefix = "+us:";
-		// TODO: what are these type ids actually for?
 		auto type_ids = StringUtil::Split(format.substr(prefix.size()), ',');
 
 		child_list_t<LogicalType> members;
@@ -279,8 +281,22 @@ unique_ptr<ArrowType> ArrowType::GetTypeFromFormat(ClientContext &context, Arrow
 			children.emplace_back(GetArrowLogicalType(context, *type));
 			members.emplace_back(type->name, children.back()->GetDuckType());
 		}
+		if (type_ids.size() != children.size()) {
+			throw InvalidInputException("Arrow union of %d members lists %d type ids. Current format: %s",
+			                            children.size(), type_ids.size(), format);
+		}
+		vector<idx_t> union_members(MAX_UNION_TYPE_ID + 1, DConstants::INVALID_INDEX);
+		for (idx_t member = 0; member < type_ids.size(); member++) {
+			idx_t type_id;
+			if (!TryCast::Operation<string_t, idx_t>(string_t(type_ids[member]), type_id) ||
+			    type_id > MAX_UNION_TYPE_ID) {
+				throw InvalidInputException("Arrow union has the invalid type id \"%s\". Current format: %s",
+				                            type_ids[member], format);
+			}
+			union_members[type_id] = member;
+		}
 
-		auto type_info = make_uniq<ArrowStructInfo>(std::move(children));
+		auto type_info = make_uniq<ArrowStructInfo>(std::move(children), std::move(union_members));
 		auto union_type = make_uniq<ArrowType>(LogicalType::UNION(members), std::move(type_info));
 		return union_type;
 	} else if (format == "+r") {

@@ -400,6 +400,13 @@ TEST_CASE("Test nanoseconds of strings without fractional seconds", "[cast]") {
 	REQUIRE(Cast::Operation<string_t, timestamp_ns_t>(string_t(frac_str)).value == expected_ns + 123456789);
 }
 
+TEST_CASE("Casting a string with a UTC offset to a TIMESTAMPTZ applies the offset at every precision", "[cast]") {
+	const string_t input("2020-01-01 12:34:56+05");
+	const auto expected = Timestamp::FromDatetime(Date::FromDate(2020, 1, 1), Time::FromTime(7, 34, 56));
+	REQUIRE(Cast::Operation<string_t, timestamp_tz_t>(input).value == expected.value);
+	REQUIRE(Cast::Operation<string_t, timestamp_tz_ns_t>(input).value == expected.value * Interval::NANOS_PER_MICRO);
+}
+
 TEST_CASE("UUID text parses from a C string, and strictly only with its dashes in place", "[cast]") {
 	const string valid = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
 	hugeint_t expected;

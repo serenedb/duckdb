@@ -55,6 +55,7 @@ void ByteStreamSplitDecoder::Read(uint8_t *defines, idx_t read_count, Vector &re
 		// string readers can reference the decoded values, so the buffer must be able to outlive this call
 		auto plain_data = make_shared_ptr<ResizeableBuffer>(allocator, value_width * valid_count);
 		bss_decoder->GetBatch(plain_data->GetCurrentLoc(), NumericCast<uint32_t>(valid_count));
+		reader.PlainPage(*plain_data);
 		reader.Plain(plain_data, defines, read_count, result_offset, result);
 		return;
 	}

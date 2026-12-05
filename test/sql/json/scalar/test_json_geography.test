@@ -1,0 +1,50 @@
+# name: test/sql/json/scalar/test_json_geography.test
+# description: GEOGRAPHY is written to JSON as GEOMETRY is
+# group: [scalar]
+
+require json
+
+query III
+SELECT to_json('POINT(1 2)'::GEOGRAPHY), ('POINT(1 2)'::GEOGRAPHY)::JSON, json_object('g', 'POINT(1 2)'::GEOGRAPHY);
+----
+"POINT (1 2)"	"POINT (1 2)"	{"g":"POINT (1 2)"}
+
+query II
+SELECT to_json(['POINT(1 2)'::GEOGRAPHY, NULL]), {'g': 'POINT(1 2)'::GEOGRAPHY}::JSON;
+----
+["POINT (1 2)",null]	{"g":"POINT (1 2)"}
+
+statement ok
+SET json_geometry_format = 'geojson';
+
+query III
+SELECT to_json('POINT(1 2)'::GEOGRAPHY), ('POINT(1 2)'::GEOGRAPHY)::JSON, json_object('g', ['POINT(1 2)'::GEOGRAPHY]);
+----
+{"type":"Point","coordinates":[1.0,2.0]}	{"type":"Point","coordinates":[1.0,2.0]}	{"g":[{"type":"Point","coordinates":[1.0,2.0]}]}
+
+statement ok
+RESET json_geometry_format;
+
+statement ok
+COPY (SELECT 1 AS id, 'a' AS name, 'POINT(1 2)'::GEOGRAPHY AS g) TO '{TEST_DIR}/geography.geojsonl' (FORMAT GEOJSON, ARRAY false, BBOX);
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEST_DIR}/geography.geojsonl');
+----
+{"type":"Feature","id":1,"geometry":{"type":"Point","coordinates":[1.0,2.0]},"bbox":[1.0,2.0,1.0,2.0],"properties":{"name":"a"}}
+
+statement ok
+COPY (SELECT 'POINT(1 2)'::GEOGRAPHY AS g, 'POINT(3 4)'::GEOMETRY AS m) TO '{TEST_DIR}/geography_geometry.geojsonl' (FORMAT GEOJSON, ARRAY false);
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEST_DIR}/geography_geometry.geojsonl');
+----
+{"type":"Feature","geometry":{"type":"Point","coordinates":[3.0,4.0]},"properties":{"g":{"type":"Point","coordinates":[1.0,2.0]}}}
+
+statement ok
+COPY (SELECT 'POINT(1 2)'::GEOGRAPHY AS g, 'POINT(3 4)'::GEOMETRY AS m) TO '{TEST_DIR}/geography_column.geojsonl' (FORMAT GEOJSON, ARRAY false, GEOMETRY_COLUMN 'g');
+
+query I
+SELECT trim(content, chr(10)) FROM read_text('{TEST_DIR}/geography_column.geojsonl');
+----
+{"type":"Feature","geometry":{"type":"Point","coordinates":[1.0,2.0]},"properties":{"m":{"type":"Point","coordinates":[3.0,4.0]}}}

@@ -5,60 +5,42 @@
 #include "duckdb/common/vector/union_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 
 namespace duckdb {
 
-const bool NestedToVarcharCast::LOOKUP_TABLE[256] = {
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false,
-    true, // "
-    false, false, false, false,
-    true, // '
-    true, // (
-    true, // )
-    false, false,
-    true, // ,
-    false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, // :
-    false, false,
-    true, // =
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, // [
-    true, // backslash
-    true, // ]
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, // {
-    false,
-    true, // }
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false};
-
 namespace {
 
+constexpr NestedChildText PLAIN_TEXT {VectorCastHelpers::CalculateStringLength, VectorCastHelpers::WriteString};
+constexpr NestedChildText ESCAPED_TEXT {VectorCastHelpers::CalculateEscapedStringLength<false>,
+                                        VectorCastHelpers::WriteEscapedString<false>};
+constexpr NestedChildText OWN_TEXT {VectorCastHelpers::CalculateOwnTextLength,
+                                    VectorCastHelpers::WriteEscapedString<false>};
+
+bool WritesOwnText(BindCastInput &input, const LogicalType &type) {
+	return type.IsNested() && type.HasAlias() && input.function_set.HasExactRegisteredCast(type, LogicalType::VARCHAR);
+}
+
+NestedChildText ChildText(BindCastInput &input, const LogicalType &type) {
+	if (!type.IsNested()) {
+		return ESCAPED_TEXT;
+	}
+	return WritesOwnText(input, type) ? OWN_TEXT : PLAIN_TEXT;
+}
+
 struct QuotedChildCastData : public BoundCastData {
-	QuotedChildCastData(BoundCastInfo child_cast_p, LogicalType child_type_p, vector<bool> own_text_p)
-	    : child_cast(std::move(child_cast_p)), child_type(std::move(child_type_p)), own_text(std::move(own_text_p)) {
+	QuotedChildCastData(BoundCastInfo child_cast_p, vector<NestedChildText> member_texts_p)
+	    : child_cast(std::move(child_cast_p)), member_texts(std::move(member_texts_p)) {
 	}
 
 	BoundCastInfo child_cast;
-	LogicalType child_type;
-	//! The UNION members that write their own text
-	vector<bool> own_text;
+	//! How the members of a UNION are written
+	vector<NestedChildText> member_texts;
 
 public:
 	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<QuotedChildCastData>(child_cast.Copy(), child_type, own_text);
+		return make_uniq<QuotedChildCastData>(child_cast.Copy(), member_texts);
 	}
 };
 
@@ -71,12 +53,11 @@ unique_ptr<FunctionLocalState> InitQuotedChildLocalState(CastLocalStateParameter
 	return cast_data.child_cast.InitLocalState(child_parameters);
 }
 
-enum class RowText : uint8_t { AS_IS, ESCAPED, OWN_TEXT };
-
 //! NULL values and nested values (a nested UNION member that doesn't write its own text, or a VARIANT OBJECT or ARRAY)
 //! are written as they are
-void GetRowTexts(const Vector &source, const vector<bool> &own_text, idx_t count, vector<RowText> &row_texts) {
-	row_texts.assign(count, RowText::AS_IS);
+vector<reference<const NestedChildText>> GetRowTexts(const Vector &source, const vector<NestedChildText> &member_texts,
+                                                     idx_t count) {
+	vector<reference<const NestedChildText>> row_texts(count, PLAIN_TEXT);
 	auto &type = source.GetType();
 	if (type.id() == LogicalTypeId::UNION) {
 		vector<unique_ptr<VectorValidityIterator>> member_validity;
@@ -90,16 +71,11 @@ void GetRowTexts(const Vector &source, const vector<bool> &own_text, idx_t count
 				continue;
 			}
 			auto member_idx = tag.GetValue();
-			if (!member_validity[member_idx]->IsValid(i)) {
-				continue;
-			}
-			if (own_text[member_idx]) {
-				row_texts[i] = RowText::OWN_TEXT;
-			} else if (!UnionType::GetMemberType(type, member_idx).IsNested()) {
-				row_texts[i] = RowText::ESCAPED;
+			if (member_validity[member_idx]->IsValid(i)) {
+				row_texts[i] = member_texts[member_idx];
 			}
 		}
-		return;
+		return row_texts;
 	}
 	D_ASSERT(type.id() == LogicalTypeId::VARIANT);
 	VectorIterator<VectorVariantType> variants(source);
@@ -113,9 +89,10 @@ void GetRowTexts(const Vector &source, const vector<bool> &own_text, idx_t count
 		}
 		auto type_id = value.GetTypeId();
 		if (type_id != LogicalTypeId::STRUCT && type_id != LogicalTypeId::LIST) {
-			row_texts[i] = RowText::ESCAPED;
+			row_texts[i] = ESCAPED_TEXT;
 		}
 	}
+	return row_texts;
 }
 
 bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
@@ -124,9 +101,7 @@ bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters
 	CastParameters child_parameters(parameters, cast_data.child_cast.GetCastData(), parameters.local_state);
 	auto all_ok = cast_data.child_cast.Cast(source, varchar_values, count, child_parameters);
 
-	vector<RowText> row_texts;
-	GetRowTexts(source, cast_data.own_text, count, row_texts);
-
+	auto row_texts = GetRowTexts(source, cast_data.member_texts, count);
 	auto values = varchar_values.Values<string_t>();
 	auto writer = FlatVector::Writer<string_t>(result, count);
 	for (idx_t i = 0; i < count; i++) {
@@ -136,16 +111,10 @@ bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters
 			continue;
 		}
 		auto &value = entry.GetValue();
-		if (row_texts[i] == RowText::AS_IS) {
-			writer.WriteValue(value);
-			continue;
-		}
+		auto &text = row_texts[i].get();
 		bool needs_quotes;
-		auto length = row_texts[i] == RowText::OWN_TEXT
-		                  ? VectorCastHelpers::CalculateOwnTextLength(value, needs_quotes)
-		                  : VectorCastHelpers::CalculateEscapedStringLength<false>(value, needs_quotes);
-		auto &result_str = writer.WriteEmptyString(length);
-		VectorCastHelpers::WriteEscapedString<false>(result_str.GetDataWriteable(), value, needs_quotes);
+		auto &result_str = writer.WriteEmptyString(text.length(value, needs_quotes));
+		text.write(result_str.GetDataWriteable(), value, needs_quotes);
 		result_str.Finalize();
 	}
 	return all_ok;
@@ -153,30 +122,29 @@ bool QuotedChildCast(Vector &source, Vector &result, idx_t count, CastParameters
 
 } // namespace
 
-void NestedToVarcharCast::WrapChildCast(BindCastInput &input, BoundCastInfo &child_cast,
-                                        const LogicalType &child_type) {
-	if (child_type.id() != LogicalTypeId::UNION && child_type.id() != LogicalTypeId::VARIANT) {
-		return;
+NestedChildText NestedToVarcharCast::BindChildText(BindCastInput &input, const LogicalType &child_type,
+                                                   optional_ptr<BoundCastInfo> child_cast) {
+	const auto child_text = ChildText(input, child_type);
+	const auto is_union = child_type.id() == LogicalTypeId::UNION;
+	if ((!is_union && child_type.id() != LogicalTypeId::VARIANT) || WritesOwnText(input, child_type)) {
+		return child_text;
 	}
-	if (VectorCastHelpers::WritesOwnText(input, child_type)) {
-		return;
-	}
-	vector<bool> own_text;
-	if (child_type.id() == LogicalTypeId::UNION) {
+	vector<NestedChildText> member_texts;
+	if (is_union) {
 		for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(child_type); member_idx++) {
-			own_text.push_back(
-			    VectorCastHelpers::WritesOwnText(input, UnionType::GetMemberType(child_type, member_idx)));
+			member_texts.push_back(ChildText(input, UnionType::GetMemberType(child_type, member_idx)));
 		}
 	}
-	auto stability = child_cast.GetStability();
-	auto fallible = child_cast.IsFallible();
-	child_cast = BoundCastInfo(QuotedChildCast,
-	                           make_uniq<QuotedChildCastData>(std::move(child_cast), child_type, std::move(own_text)),
-	                           InitQuotedChildLocalState);
-	child_cast.SetStability(stability);
+	auto stability = child_cast->GetStability();
+	auto fallible = child_cast->IsFallible();
+	*child_cast =
+	    BoundCastInfo(QuotedChildCast, make_uniq<QuotedChildCastData>(std::move(*child_cast), std::move(member_texts)),
+	                  InitQuotedChildLocalState);
+	child_cast->SetStability(stability);
 	if (fallible) {
-		child_cast.SetFallible();
+		child_cast->SetFallible();
 	}
+	return child_text;
 }
 
 } // namespace duckdb

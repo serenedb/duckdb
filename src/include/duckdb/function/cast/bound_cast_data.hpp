@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast/nested_to_varchar_cast.hpp"
 
 namespace duckdb {
 
@@ -17,7 +18,7 @@ struct ListBoundCastData : public BoundCastData {
 	}
 
 	BoundCastInfo child_cast_info;
-	vector<bool> own_text;
+	vector<NestedChildText> child_texts;
 	static unique_ptr<BoundCastData> BindListToListCast(BindCastInput &input, const LogicalType &source,
 	                                                    const LogicalType &target);
 	static unique_ptr<FunctionLocalState> InitListLocalState(CastLocalStateParameters &parameters);
@@ -25,7 +26,7 @@ struct ListBoundCastData : public BoundCastData {
 public:
 	unique_ptr<BoundCastData> Copy() const override {
 		auto copy = make_uniq<ListBoundCastData>(child_cast_info.Copy());
-		copy->own_text = own_text;
+		copy->child_texts = child_texts;
 		return std::move(copy);
 	}
 };
@@ -35,7 +36,7 @@ struct ArrayBoundCastData : public BoundCastData {
 	}
 
 	BoundCastInfo child_cast_info;
-	bool own_text = false;
+	NestedChildText child_text = {};
 
 	static unique_ptr<BoundCastData> BindArrayToArrayCast(BindCastInput &input, const LogicalType &source,
 	                                                      const LogicalType &target);
@@ -44,7 +45,7 @@ struct ArrayBoundCastData : public BoundCastData {
 public:
 	unique_ptr<BoundCastData> Copy() const override {
 		auto copy = make_uniq<ArrayBoundCastData>(child_cast_info.Copy());
-		copy->own_text = own_text;
+		copy->child_text = child_text;
 		return std::move(copy);
 	}
 };
@@ -89,7 +90,7 @@ struct StructBoundCastData : public BoundCastData {
 	vector<idx_t> source_indexes;
 	vector<idx_t> target_indexes;
 	vector<idx_t> target_null_indexes;
-	vector<bool> own_text;
+	vector<NestedChildText> child_texts;
 
 	//! Computes the field pairing of a STRUCT -> STRUCT cast without binding the child casts
 	static StructCastFieldMapping GetFieldMapping(const LogicalType &source, const LogicalType &target);
@@ -102,12 +103,13 @@ struct StructBoundCastData : public BoundCastData {
 public:
 	unique_ptr<BoundCastData> Copy() const override {
 		vector<BoundCastInfo> copy_info;
+		copy_info.reserve(child_cast_info.size());
 		for (auto &info : child_cast_info) {
 			copy_info.push_back(info.Copy());
 		}
 		auto copy = make_uniq<StructBoundCastData>(std::move(copy_info), target, source_indexes, target_indexes,
 		                                           target_null_indexes);
-		copy->own_text = own_text;
+		copy->child_texts = child_texts;
 		return std::move(copy);
 	}
 };

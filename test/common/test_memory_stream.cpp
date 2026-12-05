@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/storage/external_file_cache/memory_reader.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
@@ -56,13 +57,17 @@ TEST_CASE("A memory stream over a borrowed buffer stops at its end", "[memory_st
 	MemoryStream stream(buffer, sizeof(buffer));
 	stream.Write<uint64_t>(1);
 	stream.Write<uint64_t>(2);
-	REQUIRE_THROWS_AS(stream.Write<data_t>(3), SerializationException);
+	REQUIRE_THROWS_MATCHES(
+	    stream.Write<data_t>(3), std::exception,
+	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("not enough space in buffer")));
 	REQUIRE(stream.GetPosition() == 16);
 	REQUIRE(stream.GetData() == buffer);
 	stream.Rewind();
 	REQUIRE(stream.Read<uint64_t>() == 1);
 	REQUIRE(stream.Read<uint64_t>() == 2);
-	REQUIRE_THROWS_AS(stream.Read<data_t>(), SerializationException);
+	REQUIRE_THROWS_MATCHES(
+	    stream.Read<data_t>(), std::exception,
+	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("not enough data in buffer")));
 
 	MemoryStream moved(std::move(stream));
 	REQUIRE(moved.GetPosition() == 16);
@@ -98,12 +103,15 @@ TEST_CASE("A memory stream reads the varints it wrote, at any distance from its 
 		REQUIRE(exact.ReadVarint<int64_t>() == static_cast<int64_t>(value));
 	}
 	REQUIRE(exact.GetPosition() == written);
-	REQUIRE_THROWS_AS(exact.ReadVarint<uint64_t>(), SerializationException);
+	REQUIRE_THROWS_MATCHES(
+	    exact.ReadVarint<uint64_t>(), std::exception,
+	    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("not enough data in buffer")));
 
 	data_t endless[32];
 	memset(endless, 0xFF, sizeof(endless));
 	MemoryStream corrupt(endless, sizeof(endless));
-	REQUIRE_THROWS_AS(corrupt.ReadVarint<uint64_t>(), IOException);
+	REQUIRE_THROWS_MATCHES(corrupt.ReadVarint<uint64_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("Failed to decode LEB128 integer")));
 	MemoryStream short_corrupt(endless, 5);
 	REQUIRE_THROWS(short_corrupt.ReadVarint<uint64_t>());
 }
@@ -145,6 +153,7 @@ TEST_CASE("A memory reader reads bytes that lie in one piece from any position",
 	REQUIRE(memcmp(tail, buffer + 60, 4) == 0);
 	REQUIRE(in.Position() == sizeof(buffer));
 	in.Seek(60);
-	REQUIRE_THROWS_AS(in.ReadData(tail, sizeof(tail)), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.ReadData(tail, sizeof(tail)), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 	REQUIRE(in.Position() == 60);
 }

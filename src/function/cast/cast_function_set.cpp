@@ -343,6 +343,22 @@ public:
 		return result;
 	}
 
+	bool HasExactEntry(const LogicalType &source, const LogicalType &target) const {
+		auto source_type_id_entry = casts.find(source.id());
+		if (source_type_id_entry == casts.end()) {
+			return false;
+		}
+		auto source_type_entry = source_type_id_entry->second.find(source);
+		if (source_type_entry == source_type_id_entry->second.end()) {
+			return false;
+		}
+		auto target_type_id_entry = source_type_entry->second.find(target.id());
+		if (target_type_id_entry == source_type_entry->second.end()) {
+			return false;
+		}
+		return target_type_id_entry->second.find(target) != target_type_id_entry->second.end();
+	}
+
 	void AddEntry(const LogicalType &source, const LogicalType &target, MapCastNode node) {
 		casts[source.id()][source][target.id()].insert(make_pair(target, std::move(node)));
 		auto source_id = static_cast<uint8_t>(source.id());
@@ -398,6 +414,10 @@ bool CastFunctionSet::HasRegisteredCast(const LogicalType &source, const Logical
 
 vector<LogicalType> CastFunctionSet::GetRegisteredCastSourceTypes(const LogicalType &target) const {
 	return map_info ? map_info->GetSourceTypes(target) : vector<LogicalType>();
+}
+
+bool CastFunctionSet::HasExactRegisteredCast(const LogicalType &source, const LogicalType &target) const {
+	return map_info && map_info->HasExactEntry(source, target);
 }
 
 bool CastFunctionSet::CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const {

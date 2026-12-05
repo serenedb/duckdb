@@ -1,0 +1,32 @@
+# name: test/sql/copy/csv/copy_csv_text_memory_limit.test
+# description: The text COPY TO prepares counts against the memory limit
+# group: [csv]
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+SET memory_limit = '50MB';
+
+statement error
+COPY (SELECT repeat('x', 1000000) AS s FROM range(100)) TO '{TEST_DIR}/text_memory_limit.csv';
+----
+<REGEX>:.*Out of Memory Error.*failed to allocate data.*
+
+statement ok
+COPY (SELECT repeat('x', 1000) AS s FROM range(100000)) TO '{TEST_DIR}/text_memory_limit.csv';
+
+statement ok
+COPY (SELECT repeat('x', 1000) AS s FROM range(100000)) TO '{TEST_DIR}/text_memory_limit.csv.gz';
+
+statement ok
+RESET memory_limit;
+
+query II
+SELECT count(*), min(length(s)) FROM read_csv('{TEST_DIR}/text_memory_limit.csv*', header = true, filename = true, columns = {'s': 'VARCHAR'}) GROUP BY filename;
+----
+100000	1000
+100000	1000

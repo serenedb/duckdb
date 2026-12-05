@@ -26,6 +26,7 @@
 #include "parquet_types.h"
 
 namespace duckdb {
+class ArenaAllocator;
 class ParquetWriter;
 class Vector;
 class WriteStream;
@@ -42,9 +43,6 @@ struct PageInformation {
 };
 
 struct PageWriteInformation {
-	explicit PageWriteInformation(const duckdb_parquet::PageHeader::allocator_type &alloc) : page_header(alloc) {
-	}
-
 	duckdb_parquet::PageHeader page_header;
 	unique_ptr<MemoryStream> temp_writer;
 	unique_ptr<ColumnWriterPageState> page_state;
@@ -66,14 +64,16 @@ struct PageWriteInformation {
 
 class PrimitiveColumnWriterState : public ColumnWriterState {
 public:
-	PrimitiveColumnWriterState(ParquetWriter &writer_p, duckdb_parquet::RowGroup &row_group, idx_t col_idx)
-	    : writer(writer_p), row_group(row_group), col_idx(col_idx) {
+	PrimitiveColumnWriterState(ParquetWriter &writer_p, duckdb_parquet::RowGroup &row_group, ArenaAllocator &arena,
+	                           idx_t col_idx)
+	    : writer(writer_p), row_group(row_group), arena(arena), col_idx(col_idx) {
 		page_info.emplace_back();
 	}
 	~PrimitiveColumnWriterState() override = default;
 
 	ParquetWriter &writer;
 	duckdb_parquet::RowGroup &row_group;
+	ArenaAllocator &arena;
 	idx_t col_idx;
 	vector<PageInformation> page_info;
 	vector<PageWriteInformation> write_info;
@@ -105,14 +105,15 @@ public:
 	static constexpr const idx_t MIN_COMPRESSED_TO_FILTER_RATIO = 2;
 
 public:
-	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group) override;
+	unique_ptr<ColumnWriterState> InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+	                                                   ArenaAllocator &arena) override;
 	void Prepare(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count,
 	             bool vector_can_span_multiple_pages) override;
 	void BeginWrite(ColumnWriterState &state) override;
 	void Write(ColumnWriterState &state, Vector &vector, idx_t count) override;
 	void PrepareWrite(ColumnWriterState &state) override;
 	void FinalizeWrite(ColumnWriterState &state) override;
-	idx_t FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) override;
+	idx_t FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) override;
 
 protected:
 	static void WriteLevels(Allocator &allocator, WriteStream &temp_writer, const unsafe_vector<uint16_t> &levels,
@@ -148,7 +149,7 @@ protected:
 	virtual void FlushDictionary(PrimitiveColumnWriterState &state, ColumnWriterStatistics *stats);
 
 	void SetParquetStatistics(PrimitiveColumnWriterState &state, duckdb_parquet::ColumnChunk &column);
-	void RegisterToRowGroup(duckdb_parquet::RowGroup &row_group);
+	void RegisterToRowGroup(duckdb_parquet::RowGroup &row_group, ArenaAllocator &arena);
 	//! Adds a page to the page index of the column chunk
 	void AddPageToPageIndex(PrimitiveColumnWriterState &state, const PageWriteInformation &write_info,
 	                        idx_t page_offset, idx_t header_size, ParquetPageIndexEntry &page_index,

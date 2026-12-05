@@ -1,7 +1,3 @@
-if(NOT CLANG_TIDY)
-  add_subdirectory(adbc)
-endif()
-
 add_subdirectory(capi)
 add_subdirectory(cpp)
 
@@ -33,6 +29,8 @@ set(TEST_API_OBJECTS
     test_alias_type_overload.cpp
     test_aggregate_state_bind_data.cpp
     test_cast_lookup.cpp
+    test_filtered_lookup.cpp
+    test_parquet_written_types.cpp
     test_function_transaction.cpp
     test_type_scoped_overload.cpp
     test_function_set_no_match_error.cpp
@@ -57,6 +55,8 @@ set(TEST_API_OBJECTS
     test_custom_allocator.cpp
     test_database_instance_partial_init.cpp
     test_extension_install_in_progress.cpp
+    test_json_document.cpp
+    test_json_document_allocator.cpp
     test_extension_repositories.cpp
     test_extension_signature_check.cpp
     test_external_extension_provider.cpp
@@ -96,6 +96,8 @@ set(TEST_API_OBJECTS
     test_read_head_affinity.cpp
     test_native_scan.cpp
     test_read_ahead_failure.cpp
+    test_csv_sniffer_failure.cpp
+    test_csv_short_reads.cpp
     test_row_id_deduplicator.cpp
     test_dbdir.cpp
     test_detach_held_reference.cpp
@@ -147,7 +149,7 @@ set_source_files_properties(
   test_read_head_affinity.cpp
   PROPERTIES
     INCLUDE_DIRECTORIES
-    "${PROJECT_SOURCE_DIR}/extension/parquet/include;${PROJECT_SOURCE_DIR}/third_party/thrift"
+    "${PROJECT_SOURCE_DIR}/extension/parquet/include;${PROJECT_SOURCE_DIR}/third_party/parquet"
 )
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_api>

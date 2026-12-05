@@ -1,16 +1,21 @@
-#include "duckdb/main/context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/literal.hpp"
+#include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/bound_parameter_map.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/legacy_case.hpp"
-#include "duckdb/main/connection.hpp"
-#include "duckdb/main/database.hpp"
-#include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
-#include "duckdb/parser/parser.hpp"
 #include "json_deserializer.hpp"
 #include "json_functions.hpp"
 #include "json_serializer.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
-#include "duckdb/parser/literal.hpp"
 
 namespace duckdb {
 
@@ -83,80 +88,68 @@ static unique_ptr<FunctionData> JsonSerializeBind(BindScalarFunctionInput &input
 
 static void JsonSerializeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
-	auto alc = local_state.json_allocator->GetYYAlc();
 	const auto &inputs = args.data[0];
 
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	const auto &info = func_expr.BindInfo()->Cast<JsonSerializeBindData>();
 
-	auto &heap = StringVector::GetStringHeap(result);
+	JSONBuilder builder(local_state.arena);
+	JSONStringWriter writer(info.format ? JSONCommon::WRITE_PRETTY_FLAG : JSONCommon::WRITE_FLAG);
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
-		auto doc = JSONCommon::CreateDocument(alc);
-		auto result_obj = yyjson_mut_obj(doc);
-		yyjson_mut_doc_set_root(doc, result_obj);
+		return JSONCommon::WriteTo(result, input.GetSize(), writer, [&]() {
+			try {
+				Parser parser(state.GetClientContext());
+				parser.ParseQuery(input.GetString());
 
-		try {
-			Parser parser(state.GetClientContext());
-			parser.ParseQuery(input.GetString());
+				writer.StartObject();
+				writer.Key("error");
+				writer.Boolean(false);
+				writer.Key("statements");
+				writer.StartArray();
+				for (auto &statement : parser.statements) {
+					if (statement->type != StatementType::SELECT_STATEMENT) {
+						throw NotImplementedException("Only SELECT statements can be serialized to json!");
+					}
+					auto &select = statement->Cast<SelectStatement>();
 
-			auto statements_arr = yyjson_mut_arr(doc);
+					auto options = make_uniq<SerializationOptions>();
+					auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
+					options->storage_compatibility =
+					    compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
+					if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
+					    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
+						// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
+						LegacyCase::Normalize(*select.node);
+						options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+					}
+					auto json = JsonSerializer::Serialize(select, builder, info.skip_if_null, info.skip_if_empty,
+					                                      info.skip_if_default, *options);
 
-			for (auto &statement : parser.statements) {
-				if (statement->type != StatementType::SELECT_STATEMENT) {
-					throw NotImplementedException("Only SELECT statements can be serialized to json!");
+					writer.Value(*json);
 				}
-				auto &select = statement->Cast<SelectStatement>();
-
-				auto options = make_uniq<SerializationOptions>();
-				auto &compatibility = state.GetContext().GetDatabase().config.options.storage_compatibility;
-				options->storage_compatibility =
-				    compatibility.manually_set ? compatibility : StorageCompatibility::Latest();
-				if (options->storage_compatibility.Compare(StorageVersion::V2_0_0) &&
-				    !options->storage_compatibility.Compare(StorageVersion::V2_1_0)) {
-					// v2.0 readers ignore the additive LATERAL field but need the searched CASE representation.
-					LegacyCase::Normalize(*select.node);
-					options->storage_compatibility.storage_version = StorageVersion::V2_1_0;
+				writer.EndArray();
+				writer.EndObject();
+			} catch (std::exception &ex) {
+				ErrorData error(ex);
+				if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
+					throw;
 				}
-				auto json = JsonSerializer::Serialize(select, doc, info.skip_if_null, info.skip_if_empty,
-				                                      info.skip_if_default, *options);
-
-				yyjson_mut_arr_append(statements_arr, json);
+				writer.Clear();
+				writer.StartObject();
+				writer.Key("error");
+				writer.Boolean(true);
+				writer.Key("error_type");
+				writer.String(StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())));
+				writer.Key("error_message");
+				writer.String(error.RawMessage());
+				// add extra info
+				for (auto &entry : error.ExtraInfo()) {
+					writer.Key(entry.first);
+					writer.String(entry.second);
+				}
+				writer.EndObject();
 			}
-
-			yyjson_mut_obj_add_false(doc, result_obj, "error");
-			yyjson_mut_obj_add_val(doc, result_obj, "statements", statements_arr);
-			size_t len_size_t;
-			auto data = yyjson_mut_val_write_opts(result_obj,
-			                                      info.format ? JSONCommon::WRITE_PRETTY_FLAG : JSONCommon::WRITE_FLAG,
-			                                      alc, &len_size_t, nullptr);
-			idx_t len = len_size_t;
-			if (data == nullptr) {
-				throw SerializationException(
-				    "Failed to serialize json, perhaps the query contains invalid utf8 characters?");
-			}
-			return heap.AddString(data, len);
-
-		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
-				throw;
-			}
-			yyjson_mut_obj_add_true(doc, result_obj, "error");
-			yyjson_mut_obj_add_strcpy(doc, result_obj, "error_type",
-			                          StringUtil::Lower(Exception::ExceptionTypeToString(error.Type())).c_str());
-			yyjson_mut_obj_add_strcpy(doc, result_obj, "error_message", error.RawMessage().c_str());
-			// add extra info
-			for (auto &entry : error.ExtraInfo()) {
-				yyjson_mut_obj_add_strcpy(doc, result_obj, entry.first.c_str(), entry.second.c_str());
-			}
-
-			size_t len_size_t;
-			auto data = yyjson_mut_val_write_opts(result_obj,
-			                                      info.format ? JSONCommon::WRITE_PRETTY_FLAG : JSONCommon::WRITE_FLAG,
-			                                      alc, &len_size_t, nullptr);
-			idx_t len = len_size_t;
-			return heap.AddString(data, len);
-		}
+		});
 	});
 }
 
@@ -184,29 +177,59 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 //----------------------------------------------------------------------
 // JSON DESERIALIZE
 //----------------------------------------------------------------------
-static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t input, yyjson_alc *alc) {
-	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
-	if (!doc) {
-		throw ParserException("Could not parse json");
+struct SerializedStatements {
+	vector<unique_ptr<SelectStatement>> statements;
+	bool has_parameters = false;
+
+	void Verify(QueryNode &node);
+	void Verify(ParsedExpression &expr);
+};
+
+void SerializedStatements::Verify(QueryNode &node) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(node, [&](unique_ptr<ParsedExpression> &child) {
+		if (!child) {
+			throw ParserException("Error parsing json: null expression found in json");
+		}
+		Verify(*child);
+	});
+}
+
+void SerializedStatements::Verify(ParsedExpression &expr) {
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Verify(child); });
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::SUBQUERY:
+		Verify(*expr.Cast<SubqueryExpression>().Subquery()->node);
+		break;
+	case ExpressionClass::CAST:
+		Verify(expr.Cast<CastExpression>().TargetTypeMutable());
+		break;
+	case ExpressionClass::PARAMETER:
+		has_parameters = true;
+		break;
+	default:
+		break;
 	}
-	auto root = doc->root;
-	auto err = yyjson_obj_get(root, "error");
-	if (err && yyjson_is_true(err)) {
-		auto err_type = yyjson_obj_get(root, "error_type");
-		auto err_msg = yyjson_obj_get(root, "error_message");
-		if (err_type && err_msg) {
-			throw ParserException("Error parsing json: %s: %s", yyjson_get_str(err_type), yyjson_get_str(err_msg));
+}
+
+static SerializedStatements DeserializeSelectStatement(string_t input, JSONTreeParser &parser) {
+	auto &root = JSONCommon::ReadDocument(parser, input);
+	auto err = root.Get("error");
+	if (err && err->type == JSONValueType::BOOLEAN && err->boolean) {
+		auto err_type = root.Get("error_type");
+		auto err_msg = root.Get("error_message");
+		if (err_type && err_msg && err_type->type == JSONValueType::STRING && err_msg->type == JSONValueType::STRING) {
+			throw ParserException("Error parsing json: %s: %s", string(err_type->GetString()),
+			                      string(err_msg->GetString()));
 		}
 		throw ParserException(
 		    "Error parsing json, expected error property to contain 'error_type' and 'error_message'");
 	}
 
-	auto statements = yyjson_obj_get(root, "statements");
-	if (!statements || !yyjson_is_arr(statements)) {
+	auto statements = root.Get("statements");
+	if (!statements || statements->type != JSONValueType::ARRAY) {
 		throw ParserException("Error parsing json: no statements array");
 	}
-	auto size = yyjson_arr_size(statements);
-	if (size == 0) {
+	if (statements->size == 0) {
 		throw ParserException("Error parsing json: no statements");
 	}
 
@@ -214,24 +237,17 @@ static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t i
 	policy.Disallow(LogicalTypeId::POINTER);
 	policy.Disallow(LiteralKind::POINTER);
 
-	vector<unique_ptr<SelectStatement>> result;
+	SerializedStatements result;
 
-	idx_t idx;
-	idx_t max;
-	yyjson_val *stmt_json;
-	yyjson_arr_foreach(statements, idx, max, stmt_json) {
-		JsonDeserializer deserializer(stmt_json, doc);
+	for (auto &stmt_json : statements->Elements()) {
+		JsonDeserializer deserializer(&stmt_json);
 		deserializer.SetPolicy(policy);
 		auto stmt = SelectStatement::Deserialize(deserializer);
 		if (!stmt->node) {
 			throw ParserException("Error parsing json: no select node found in json");
 		}
-		ParsedExpressionIterator::EnumerateQueryNodeChildren(*stmt->node, [](unique_ptr<ParsedExpression> &child) {
-			if (!child) {
-				throw ParserException("Error parsing json: null expression found in json");
-			}
-		});
-		result.push_back(std::move(stmt));
+		result.Verify(*stmt->node);
+		result.statements.push_back(std::move(stmt));
 	}
 
 	return result;
@@ -242,12 +258,11 @@ static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t i
 //----------------------------------------------------------------------
 static void JsonDeserializeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
-	auto alc = local_state.json_allocator->GetYYAlc();
 	const auto &inputs = args.data[0];
 
 	auto &heap = StringVector::GetStringHeap(result);
 	UnaryExecutor::Execute<string_t, string_t>(inputs, result, [&](string_t input) {
-		auto stmts = DeserializeSelectStatement(input, alc);
+		auto stmts = DeserializeSelectStatement(input, local_state.parser).statements;
 		// Combine all statements into a single semicolon separated string
 		string str;
 		for (idx_t i = 0; i < stmts.size(); i++) {
@@ -274,16 +289,15 @@ ScalarFunctionSet JSONFunctions::GetDeserializeSqlFunction() {
 //----------------------------------------------------------------------
 // JSON EXECUTE SERIALIZED SQL (PRAGMA)
 //----------------------------------------------------------------------
-static string ExecuteJsonSerializedSqlPragmaFunction(ClientContext &context, const FunctionParameters &parameters) {
-	JSONFunctionLocalState local_state(context.GetContext());
-	auto alc = local_state.json_allocator->GetYYAlc();
+static string ExecuteJsonSerializedSqlPragmaFunction(ClientContext &, const FunctionParameters &parameters) {
+	JSONTreeParser parser(JSONCommon::READ_FLAG);
 
 	if (parameters.values[0].IsNull()) {
 		throw BinderException("json_execute_serialized_sql cannot execute NULL plan");
 	}
 
 	auto input = parameters.values[0].GetValueUnsafe<string_t>();
-	auto stmts = DeserializeSelectStatement(input, alc);
+	auto stmts = DeserializeSelectStatement(input, parser).statements;
 	if (stmts.size() != 1) {
 		throw BinderException("json_execute_serialized_sql pragma expects exactly one statement");
 	}
@@ -299,108 +313,45 @@ PragmaFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlPragmaFunction() {
 //----------------------------------------------------------------------
 // JSON EXECUTE SERIALIZED SQL (TABLE FUNCTION)
 //----------------------------------------------------------------------
-struct ExecuteSqlTableFunction {
-	struct BindData : public TableFunctionData {
-		unique_ptr<QueryNode> node;
-		string query;
-		vector<Identifier> names;
-		vector<LogicalType> types;
-		unique_ptr<Connection> con;
-
-		bool SupportStatementCache() const override {
-			return false;
+static bool BindsParameters(ClientContext &context, const QueryNode &node) {
+	identifier_map_t<BoundParameterData> values;
+	BoundParameterMap parameters(values);
+	auto binder = Binder::CreateBinder(context);
+	binder->SetBindingMode(BindingMode::PREPARE);
+	binder->SetParameters(parameters);
+	auto copy = node.Copy();
+	try {
+		binder->Bind(*copy);
+	} catch (const std::exception &) {
+		if (parameters.GetParameters().empty()) {
+			throw;
 		}
-	};
-
-	// The result is scan state, not bind state: a scan can be initialized multiple times (e.g. per recursive
-	// CTE iteration) and must produce the full result each time.
-	struct State : public GlobalTableFunctionState {
-		unique_ptr<QueryResult> result;
-	};
-
-	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
-		return make_uniq<State>();
 	}
+	return !parameters.GetParameters().empty();
+}
 
-	static unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input,
-	                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-		JSONFunctionLocalState local_state(context.GetContext());
-		auto alc = local_state.json_allocator->GetYYAlc();
+static unique_ptr<TableRef> ExecuteJsonSerializedSqlBindReplace(ClientContext &context, TableFunctionBindInput &input) {
+	JSONTreeParser parser(JSONCommon::READ_FLAG);
 
-		auto result = make_uniq<BindData>();
-
-		result->con = make_uniq<Connection>(*context.db);
-		if (input.inputs[0].IsNull()) {
-			throw BinderException("json_execute_serialized_sql cannot execute NULL plan");
-		}
-		auto serialized = input.inputs[0].GetValueUnsafe<string>();
-		auto stmts = DeserializeSelectStatement(serialized, alc);
-		if (stmts.size() != 1) {
-			throw BinderException("json_execute_serialized_sql expects exactly one statement");
-		}
-		result->query = stmts[0]->ToString();
-		result->node = std::move(stmts[0]->node);
-
-		// without query text, a prepare error keeps its position for the outer query to report
-		auto statement = make_uniq<SelectStatement>();
-		statement->node = result->node->Copy();
-		auto prepared = result->con->Prepare(std::move(statement));
-		if (prepared->HasError()) {
-			prepared->GetErrorObject().Throw();
-		}
-		// a parameter whose type stays open leaves the result unknown, one with a type shows as an expected type
-		if (!prepared->MetadataAvailable() || !prepared->GetExpectedParameterTypes().empty()) {
-			throw BinderException("json_execute_serialized_sql cannot execute a statement with parameters");
-		}
-		result->names = prepared->GetNames();
-		result->types = prepared->GetTypes();
-		return_types = result->types;
-		names = result->names;
-		return std::move(result);
+	if (input.inputs[0].IsNull()) {
+		throw BinderException("json_execute_serialized_sql cannot execute NULL plan");
 	}
-
-	static void Function(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-		auto &data = data_p.bind_data->Cast<BindData>();
-		auto &state = data_p.global_state->Cast<State>();
-		if (!state.result) {
-			auto statement = make_uniq<SelectStatement>();
-			statement->node = data.node->Copy();
-			statement->query = data.query;
-			auto result = data.con->context->RunInternalStatement(std::move(statement), QueryParameters());
-			result->ThrowIfError();
-			if (result->GetTypes() != data.types || result->GetNames() != data.names) {
-				string error = "Result mismatch in query!\nExpected the following columns: [";
-				for (idx_t i = 0; i < data.types.size(); i++) {
-					error += i == 0 ? "" : ", ";
-					error += data.names[i] + " " + data.types[i].ToString();
-				}
-				error += "]\nBut result contained the following: ";
-				for (idx_t i = 0; i < result->GetTypes().size(); i++) {
-					error += i == 0 ? "[" : ", ";
-					error += result->ColumnName(i) + " " + result->GetTypes()[i].ToString();
-				}
-				error += "]";
-				if (result->GetNames() != data.names) {
-					error +=
-					    "\nIf no table or view the statement reads changed since it was bound, an unaliased expression "
-					    "may have been named differently at bind and at run; an alias keeps its name stable.";
-				}
-				ErrorData(error).Throw();
-			}
-			state.result = std::move(result);
-		}
-		auto result_chunk = state.result->Fetch();
-		if (!result_chunk) {
-			return;
-		}
-		output.Move(*result_chunk);
+	auto serialized = input.inputs[0].GetValueUnsafe<string>();
+	auto deserialized = DeserializeSelectStatement(serialized, parser);
+	auto &stmts = deserialized.statements;
+	if (stmts.size() != 1) {
+		throw BinderException("json_execute_serialized_sql expects exactly one statement");
 	}
-};
+	if (deserialized.has_parameters && BindsParameters(context, *stmts[0]->node)) {
+		throw BinderException("json_execute_serialized_sql cannot execute a statement with parameters");
+	}
+	return make_uniq<SubqueryRef>(std::move(stmts[0]));
+}
 
 TableFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlFunction() {
 	TableFunction func("json_execute_serialized_sql",
-	                   FunctionSignature().AddPositionalOnly("serialized_sql", LogicalType::VARCHAR),
-	                   ExecuteSqlTableFunction::Function, ExecuteSqlTableFunction::Bind, ExecuteSqlTableFunction::Init);
+	                   FunctionSignature().AddPositionalOnly("serialized_sql", LogicalType::VARCHAR), nullptr, nullptr);
+	func.bind_replace = ExecuteJsonSerializedSqlBindReplace;
 	return TableFunctionSet(func);
 }
 

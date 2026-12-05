@@ -51,51 +51,6 @@ static inline VertexXYZM BSwap(const VertexXYZM &v) {
 
 namespace {
 
-class BlobWriter {
-public:
-	template <class T>
-	void Write(const T &value) {
-		auto le_value = BSwapIfBE(value);
-		auto ptr = reinterpret_cast<const char *>(&le_value);
-		buffer.insert(buffer.end(), ptr, ptr + sizeof(T));
-	}
-
-	template <class T>
-	struct Reserved {
-		size_t offset;
-		T value;
-	};
-
-	template <class T>
-	Reserved<T> Reserve() {
-		auto offset = buffer.size();
-		buffer.resize(buffer.size() + sizeof(T));
-		return {offset, T()};
-	}
-
-	template <class T>
-	void Write(const Reserved<T> &reserved) {
-		if (reserved.offset + sizeof(T) > buffer.size()) {
-			throw InternalException("Write out of bounds in BinaryWriter");
-		}
-		auto le_value = BSwapIfBE(reserved.value);
-		auto ptr = reinterpret_cast<const char *>(&le_value);
-		// We've reserved 0 bytes, so we can safely memcpy
-		memcpy(buffer.data() + reserved.offset, ptr, sizeof(T));
-	}
-
-	const vector<char> &GetBuffer() const {
-		return buffer;
-	}
-
-	void Clear() {
-		buffer.clear();
-	}
-
-private:
-	vector<char> buffer;
-};
-
 class FixedSizeBlobWriter {
 public:
 	FixedSizeBlobWriter(char *data, uint32_t size) : beg(data), pos(data), end(data + size) {
@@ -139,89 +94,26 @@ private:
 	const char *end;
 };
 
-class BlobReader {
-public:
-	BlobReader(const char *data, uint32_t size) : beg(data), pos(data), end(data + size) {
-	}
-
-	template <class T>
-	T Read(const bool le) {
-		if (le) {
-			return Read<T, true>();
-		} else {
-			return Read<T, false>();
-		}
-	}
-
-	template <class T, bool LE = true>
-	T Read() {
-		if (pos + sizeof(T) > end) {
-			throw InvalidInputException("Unexpected end of binary data at position %zu", pos - beg);
-		}
-		T value;
-		memcpy(&value, pos, sizeof(T));
-		value = LE ? BSwapIfBE(value) : BSwapIfLE(value);
-		pos += sizeof(T);
-		return value;
-	}
-
-	void Skip(size_t size) {
-		if (pos + size > end) {
-			throw InvalidInputException("Skipping beyond end of binary data at position %zu", pos - beg);
-		}
-		pos += size;
-	}
-
-	const char *Reserve(size_t size) {
-		if (pos + size > end) {
-			throw InvalidInputException("Reserving beyond end of binary data at position %zu", pos - beg);
-		}
-		auto current_pos = pos;
-		pos += size;
-		return current_pos;
-	}
-
-	size_t GetPosition() const {
-		return static_cast<idx_t>(pos - beg);
-	}
-
-	const char *GetDataPtr() const {
-		return pos;
-	}
-
-	bool IsAtEnd() const {
-		return pos >= end;
-	}
-
-	void Reset() {
-		pos = beg;
-	}
-
-private:
-	const char *beg;
-	const char *pos;
-	const char *end;
-};
-
 class TextWriter {
 public:
-	void Write(const char *str) {
-		buffer.insert(buffer.end(), str, str + strlen(str));
+	explicit TextWriter(char *out_p) : out(out_p) {
+	}
+	void Write(std::string_view str) {
+		memcpy(out, str.data(), str.size());
+		out += str.size();
 	}
 	void Write(char c) {
-		buffer.push_back(c);
+		*out++ = c;
 	}
 	void Write(double value) {
-		char digits[32];
-		const auto result = duckdb_fmt::format_to_n(digits, sizeof(digits), FMT_COMPILE("{}"), value);
-		buffer.insert(buffer.end(), digits, digits + result.size);
+		out = duckdb_fmt::format_to(out, FMT_COMPILE("{}"), value);
 	}
-	const vector<char> &GetBuffer() const {
-		return buffer;
+	char *End() const {
+		return out;
 	}
 
 private:
-	vector<char> buffer;
+	char *out;
 };
 
 class TextReader {
@@ -340,7 +232,7 @@ private:
 };
 
 //! Returns false if the text is not valid WKT, the error is recorded in the reader
-bool FromStringRecursive(TextReader &reader, BlobWriter &writer, uint32_t depth, bool parent_has_z, bool parent_has_m) {
+bool FromStringRecursive(TextReader &reader, WKBWriter &writer, uint32_t depth, bool parent_has_z, bool parent_has_m) {
 	if (depth == Geometry::MAX_RECURSION_DEPTH) {
 		return reader.SetError("Geometry string exceeds maximum recursion depth of %d", Geometry::MAX_RECURSION_DEPTH);
 	}
@@ -652,7 +544,7 @@ bool FromStringRecursive(TextReader &reader, BlobWriter &writer, uint32_t depth,
 	return true;
 }
 
-void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool parent_has_z, bool parent_has_m) {
+void ToStringRecursive(WKBReader &reader, TextWriter &writer, idx_t depth, bool parent_has_z, bool parent_has_m) {
 	if (depth == Geometry::MAX_RECURSION_DEPTH) {
 		throw InvalidInputException("Geometry exceeds maximum recursion depth of %d", Geometry::MAX_RECURSION_DEPTH);
 	}
@@ -675,7 +567,8 @@ void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool
 	}
 
 	const uint32_t dims = 2 + (has_z ? 1 : 0) + (has_m ? 1 : 0);
-	const auto flag_str = has_z ? (has_m ? " ZM " : " Z ") : (has_m ? " M " : " ");
+	static constexpr std::string_view FLAGS[] = {" ", " Z ", " M ", " ZM "};
+	const auto flag_str = FLAGS[(has_z ? 1 : 0) + (has_m ? 2 : 0)];
 
 	switch (type) {
 	case GeometryType::POINT: {
@@ -975,7 +868,7 @@ struct WKBAnalysisFrame {
 	uint32_t part_type;
 };
 
-WKBAnalysis AnalyzeWKB(BlobReader &reader) {
+WKBAnalysis AnalyzeWKB(WKBReader &reader) {
 	WKBAnalysis result;
 	// Collection children are complete WKB objects embedded in the root object.
 	vector<WKBAnalysisFrame> collections;
@@ -1087,7 +980,7 @@ WKBAnalysis AnalyzeWKB(BlobReader &reader) {
 	return result;
 }
 
-void ConvertWKB(BlobReader &reader, FixedSizeBlobWriter &writer) {
+void ConvertWKB(WKBReader &reader, FixedSizeBlobWriter &writer) {
 	while (!reader.IsAtEnd()) {
 		const auto le = reader.Read<uint8_t>() == 1;
 		const auto meta = reader.Read<uint32_t>(le);
@@ -1167,7 +1060,7 @@ namespace duckdb {
 constexpr const idx_t Geometry::MAX_RECURSION_DEPTH;
 
 bool Geometry::FromBinary(const string_t &wkb, string_t &result, StringHeap &heap, bool strict) {
-	BlobReader reader(wkb.GetData(), static_cast<uint32_t>(wkb.GetSize()));
+	WKBReader reader(wkb.GetData(), static_cast<uint32_t>(wkb.GetSize()));
 
 	WKBAnalysis analysis;
 	try {
@@ -1239,7 +1132,7 @@ void Geometry::ToBinary(const Vector &source, Vector &result) {
 
 //! Returns false if the text is not valid WKT, the error is recorded in the reader
 static bool TryParseWKT(TextReader &reader, string_t &result, StringHeap &heap, bool &trailing_text) {
-	BlobWriter writer;
+	WKBWriter writer;
 	trailing_text = false;
 	if (!FromStringRecursive(reader, writer, 0, false, false)) {
 		return false;
@@ -1282,45 +1175,29 @@ bool Geometry::FromString(const string_t &wkt_text, string_t &result, Vector &re
 	return FromString(wkt_text, result, StringVector::GetStringHeap(result_vector), strict, optional_idx::Invalid());
 }
 
-string_t Geometry::ToString(StringHeap &heap, const string_t &geom) {
-	BlobReader reader(geom.GetData(), static_cast<uint32_t>(geom.GetSize()));
-	TextWriter writer;
-
-	ToStringRecursive(reader, writer, 0, false, false);
-
-	// Convert the buffer to string_t
-	const auto &buffer = writer.GetBuffer();
-	return heap.AddString(buffer.data(), buffer.size());
+idx_t Geometry::TextBound(const string_t &geom) {
+	return 6 * geom.GetSize() + 64;
 }
 
-//! Read and validate the byte order and type of a WKB geometry
-static pair<GeometryType, VertexType> ReadGeometryHeader(BlobReader &reader) {
-	// Read the byte order (should always be 1 for little-endian)
-	const auto byte_order = reader.Read<uint8_t>();
-	if (byte_order != 1) {
-		throw InvalidInputException("Unsupported byte order %d in WKB", byte_order);
-	}
+char *Geometry::WriteText(const string_t &geom, char *out) {
+	WKBReader reader(geom.GetData(), static_cast<uint32_t>(geom.GetSize()));
+	TextWriter writer(out);
+	ToStringRecursive(reader, writer, 0, false, false);
+	return writer.End();
+}
 
-	const auto meta = reader.Read<uint32_t>();
-	const auto type_id = (meta & 0x0000FFFF) % 1000;
-	const auto flag_id = (meta & 0x0000FFFF) / 1000;
-
-	if (type_id < 1 || type_id > 7) {
-		throw InvalidInputException("Unsupported geometry type %d in WKB", type_id);
-	}
-	if (flag_id > 3) {
-		throw InvalidInputException("Unsupported geometry flag %d in WKB", flag_id);
-	}
-
-	const auto geom_type = static_cast<GeometryType>(type_id);
-	const auto vert_type = static_cast<VertexType>(flag_id);
-
-	return {geom_type, vert_type};
+string_t Geometry::ToString(StringHeap &heap, const string_t &geom) {
+	auto &allocator = heap.GetAllocator();
+	const auto bound = TextBound(geom);
+	const auto buffer = StringVector::AllocateShrinkableBuffer(allocator, bound);
+	const auto end = WriteText(geom, char_ptr_cast(buffer));
+	return StringVector::FinalizeShrinkableBuffer(allocator, buffer, bound,
+	                                              NumericCast<idx_t>(end - char_ptr_cast(buffer)));
 }
 
 pair<GeometryType, VertexType> Geometry::GetType(const string_t &wkb) {
-	BlobReader reader(wkb.GetData(), static_cast<uint32_t>(wkb.GetSize()));
-	return ReadGeometryHeader(reader);
+	WKBReader reader(wkb.GetData(), static_cast<uint32_t>(wkb.GetSize()));
+	return reader.ReadHeader();
 }
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -1381,7 +1258,7 @@ template <class VERTEX_TYPE, class VISITOR>
 class GeometryWalker {
 public:
 	//! Visit a geometry of the given type, whose header has already been read
-	static void Visit(BlobReader &reader, GeometryType type, idx_t part_idx, VISITOR &visitor, idx_t depth) {
+	static void Visit(WKBReader &reader, GeometryType type, idx_t part_idx, VISITOR &visitor, idx_t depth) {
 		switch (type) {
 		case GeometryType::POINT:
 			VisitPoint(reader, part_idx, visitor);
@@ -1463,7 +1340,7 @@ private:
 		visitor.OnVertexXYZM(vertex);
 	}
 
-	static void VisitVertices(BlobReader &reader, uint32_t vert_count, VISITOR &visitor) {
+	static void VisitVertices(WKBReader &reader, uint32_t vert_count, VISITOR &visitor) {
 		// Issue a single .Reserve() for all vertices, to minimize bounds checking overhead
 		const auto ptr = const_data_ptr_cast(reader.Reserve(vert_count * sizeof(VERTEX_TYPE)));
 		for (uint32_t vert_idx = 0; vert_idx < vert_count; vert_idx++) {
@@ -1471,7 +1348,7 @@ private:
 		}
 	}
 
-	static void VisitPoint(BlobReader &reader, idx_t part_idx, VISITOR &visitor) {
+	static void VisitPoint(WKBReader &reader, idx_t part_idx, VISITOR &visitor) {
 		const auto vertex = LoadVertex(const_data_ptr_cast(reader.Reserve(sizeof(VERTEX_TYPE))));
 		// An empty point has all-NaN ordinates
 		const idx_t vert_count = vertex.AllNan() ? 0 : 1;
@@ -1482,14 +1359,14 @@ private:
 		visitor.LeavePoint(part_idx, vert_count);
 	}
 
-	static void VisitLineString(BlobReader &reader, idx_t part_idx, VISITOR &visitor) {
+	static void VisitLineString(WKBReader &reader, idx_t part_idx, VISITOR &visitor) {
 		const auto vert_count = reader.Read<uint32_t>();
 		visitor.EnterLineString(part_idx, vert_count);
 		VisitVertices(reader, vert_count, visitor);
 		visitor.LeaveLineString(part_idx, vert_count);
 	}
 
-	static void VisitPolygon(BlobReader &reader, idx_t part_idx, VISITOR &visitor) {
+	static void VisitPolygon(WKBReader &reader, idx_t part_idx, VISITOR &visitor) {
 		const auto ring_count = reader.Read<uint32_t>();
 		visitor.EnterPolygon(part_idx, ring_count);
 		for (uint32_t ring_idx = 0; ring_idx < ring_count; ring_idx++) {
@@ -1502,8 +1379,8 @@ private:
 	}
 
 	//! Read the header of a collection part, which must have the same vertex type as the root
-	static GeometryType ReadPartHeader(BlobReader &reader) {
-		const auto header = ReadGeometryHeader(reader);
+	static GeometryType ReadPartHeader(WKBReader &reader) {
+		const auto header = reader.ReadHeader();
 		if (header.second != VERTEX_TYPE::TYPE) {
 			throw InvalidInputException("Geometry has inconsistent Z/M dimensions, starting at position %zu",
 			                            reader.GetPosition());
@@ -1511,7 +1388,7 @@ private:
 		return header.first;
 	}
 
-	static void ReadPartHeader(BlobReader &reader, GeometryType expected_type) {
+	static void ReadPartHeader(WKBReader &reader, GeometryType expected_type) {
 		const auto type = ReadPartHeader(reader);
 		if (type != expected_type) {
 			throw InvalidInputException("Unexpected geometry type %d in a collection of type %d at position %zu",
@@ -1524,8 +1401,8 @@ private:
 //! Walk a WKB geometry, calling the visitor for each of its parts and vertices
 template <class VISITOR>
 void VisitGeometry(const string_t &wkb, VISITOR &visitor) {
-	BlobReader reader(wkb.GetData(), static_cast<uint32_t>(wkb.GetSize()));
-	const auto header = ReadGeometryHeader(reader);
+	WKBReader reader(wkb.GetData(), static_cast<uint32_t>(wkb.GetSize()));
+	const auto header = reader.ReadHeader();
 	switch (header.second) {
 	case VertexType::XY:
 		GeometryWalker<VertexXY, VISITOR>::Visit(reader, header.first, 0, visitor, 0);
@@ -2128,7 +2005,7 @@ static void ToPoints(const Vector &source_vec, Vector &target_vec, idx_t row_cou
 		const auto blob_data = blob.GetData();
 		const auto blob_size = blob.GetSize();
 
-		BlobReader reader(blob_data, static_cast<uint32_t>(blob_size));
+		WKBReader reader(blob_data, static_cast<uint32_t>(blob_size));
 
 		// Skip byte order and type/meta
 		reader.Skip(sizeof(uint8_t) + sizeof(uint32_t));
@@ -2180,7 +2057,7 @@ static void ToLineStrings(const Vector &source_vec, Vector &target_vec, idx_t ro
 		}
 
 		const auto &blob = geom_entry.GetValue();
-		BlobReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
+		WKBReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
 
 		// Skip byte order and type/meta
 		reader.Skip(sizeof(uint8_t) + sizeof(uint32_t));
@@ -2238,7 +2115,7 @@ static void ToPolygons(const Vector &source_vec, Vector &target_vec, idx_t row_c
 			continue;
 		}
 		const auto &blob = geom_entry.GetValue();
-		BlobReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
+		WKBReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
 		reader.Skip(sizeof(uint8_t) + sizeof(uint32_t));
 		const auto ring_count = reader.Read<uint32_t>();
 		for (auto &ring_writer : poly_writer.WriteList(ring_count)) {
@@ -2300,7 +2177,7 @@ static void ToMultiPoints(const Vector &source_vec, Vector &target_vec, idx_t ro
 			continue;
 		}
 		const auto &blob = geom_value.GetValue();
-		BlobReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
+		WKBReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
 		reader.Skip(sizeof(uint8_t) + sizeof(uint32_t));
 		const auto part_count = reader.Read<uint32_t>();
 		for (auto &vert_writer : mult_writer.WriteList(part_count)) {
@@ -2362,7 +2239,7 @@ static void ToMultiLineStrings(const Vector &source_vec, Vector &target_vec, idx
 			continue;
 		}
 		const auto &blob = geom_data[row_idx];
-		BlobReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
+		WKBReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
 		reader.Skip(sizeof(uint8_t) + sizeof(uint32_t));
 		const auto line_count = reader.Read<uint32_t>();
 		for (auto &line_writer : mult_writer.WriteList(line_count)) {
@@ -2433,7 +2310,7 @@ static void ToMultiPolygons(const Vector &source_vec, Vector &target_vec, idx_t 
 			continue;
 		}
 		const auto &blob = geom_data[row_idx];
-		BlobReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
+		WKBReader reader(blob.GetData(), static_cast<uint32_t>(blob.GetSize()));
 		reader.Skip(sizeof(uint8_t) + sizeof(uint32_t));
 		const auto poly_count = reader.Read<uint32_t>();
 		for (auto &poly_writer : mult_writer.WriteList(poly_count)) {
@@ -2716,7 +2593,7 @@ LogicalType Geometry::GetVectorizedType(GeometryType geom_type, VertexType vert_
 // LEGACY GEOMETRY CONVERSION
 //----------------------------------------------------------------------------------------------------------------------
 
-static uint32_t FromLegacyGeometryRequiredSize(BlobReader &reader) {
+static uint32_t FromLegacyGeometryRequiredSize(WKBReader &reader) {
 	reader.Skip(sizeof(uint8_t)); // type
 	const auto flags = reader.Read<uint8_t>();
 	reader.Skip(sizeof(uint16_t));
@@ -2784,7 +2661,7 @@ static uint32_t FromLegacyGeometryRequiredSize(BlobReader &reader) {
 	return total_size;
 }
 
-static void FromLegacyGeometryConversion(BlobReader &reader, FixedSizeBlobWriter &writer) {
+static void FromLegacyGeometryConversion(WKBReader &reader, FixedSizeBlobWriter &writer) {
 	reader.Skip(sizeof(uint8_t)); // type
 	const auto flags = reader.Read<uint8_t>();
 	reader.Skip(sizeof(uint16_t));
@@ -2866,7 +2743,7 @@ static void FromLegacyGeometryConversion(BlobReader &reader, FixedSizeBlobWriter
 }
 
 void Geometry::FromSpatialGeometry(const string_t &source, string_t &target, Vector &vector) {
-	BlobReader reader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
+	WKBReader reader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 	const auto required_size = FromLegacyGeometryRequiredSize(reader);
 
 	reader.Reset();
@@ -2898,7 +2775,7 @@ void Geometry::FromSpatialGeometry(const Vector &source_vec, Vector &target_vec,
 		}
 
 		const auto &source = entry.GetValue();
-		BlobReader reader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
+		WKBReader reader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 		const auto required_size = FromLegacyGeometryRequiredSize(reader);
 
 		reader.Reset();
@@ -2914,7 +2791,7 @@ void Geometry::FromSpatialGeometry(const Vector &source_vec, Vector &target_vec,
 }
 
 void Geometry::FromSpatialGeometry(const string_t &source, string &target) {
-	BlobReader reader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
+	WKBReader reader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 	const auto required_size = FromLegacyGeometryRequiredSize(reader);
 
 	reader.Reset();
@@ -2929,7 +2806,7 @@ namespace {
 
 struct ToSpatialGeometryState {
 	GeometryExtent extent = GeometryExtent::Empty();
-	BlobReader reader = BlobReader(nullptr, 0);
+	WKBReader reader = WKBReader(nullptr, 0);
 	GeometryType root_type = GeometryType::INVALID;
 	bool root_hasz = false;
 	bool root_hasm = false;
@@ -3191,7 +3068,7 @@ static void ToSpatialGeometryConvert(ToSpatialGeometryState &state, FixedSizeBlo
 
 void Geometry::ToSpatialGeometry(const string_t &source, string_t &target, Vector &vector) {
 	ToSpatialGeometryState state;
-	state.reader = BlobReader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
+	state.reader = WKBReader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 
 	ToSpatialGeometryAnalyze(state);
 
@@ -3217,7 +3094,7 @@ void Geometry::ToSpatialGeometry(const Vector &source, Vector &target, idx_t cou
 
 void Geometry::ToSpatialGeometry(const string_t &source, string &target) {
 	ToSpatialGeometryState state;
-	state.reader = BlobReader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
+	state.reader = WKBReader(source.GetData(), static_cast<uint32_t>(source.GetSize()));
 
 	ToSpatialGeometryAnalyze(state);
 

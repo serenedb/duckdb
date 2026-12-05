@@ -7,8 +7,8 @@
 #include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
-#include "yyjson_memory.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast/variant/variant_json_writer.hpp"
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/variant_visitor.hpp"
@@ -23,13 +23,10 @@
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
-#include "yyjson.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
-
-using namespace duckdb_yyjson; // NOLINT
 
 namespace duckdb {
 
@@ -38,7 +35,7 @@ namespace {
 struct FromVariantConversionData {
 public:
 	FromVariantConversionData(RecursiveUnifiedVectorFormat &variant_format, optional_ptr<ClientContext> client)
-	    : variant(variant_format), client(client) {
+	    : variant(variant_format), client(client), json_writer(client) {
 	}
 
 	optional<Value> TryCastAs(const Value &value, const LogicalType &target_type, string *error_message = nullptr) {
@@ -57,6 +54,7 @@ public:
 	optional<bool> varchar_cast_override;
 	//! If unsuccessful - the error of the conversion
 	string error;
+	VariantJSONWriter json_writer;
 };
 
 struct EmptyConversionPayloadFromVariant {};
@@ -949,8 +947,6 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
                               idx_t offset, idx_t count, optional_idx row) {
 	auto &error = conversion_data.error;
 
-	ConvertedJSONHolder holder(Allocator::DefaultAllocator());
-
 	auto &variant = conversion_data.variant;
 	auto result_data = FlatVector::Writer<string_t>(result, count, offset);
 	for (idx_t i = 0; i < count; i++) {
@@ -961,24 +957,16 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
 			result_data.WriteNull();
 			continue;
 		}
-		const auto json_val =
-		    VariantCasts::ConvertVariantToJSON(holder.GetDocument(), conversion_data.variant, row_index, sel[i]);
-		if (!json_val) {
-			error = StringUtil::Format("Failed to convert to JSON object");
+		const auto serialized =
+		    conversion_data.json_writer.Write(variant, row_index, sel[i], result_data.GetHeap(), error);
+		if (!serialized) {
 			// same as the list path: a TRY_CAST returns false instead of throwing, so the writer must be
 			// told it is deliberately short of count
 			result_data.Truncate();
 			return false;
 		}
 
-		const auto serialized = holder.Serialize(json_val, error);
-		if (!serialized) {
-			result_data.Truncate();
-			return false;
-		}
-
-		result_data.WriteValue(*serialized);
-		holder.Reset();
+		result_data.WriteStringRef(*serialized);
 	}
 
 	return true;
@@ -992,14 +980,19 @@ static bool CastVariantToJSON(FromVariantConversionData &conversion_data, Vector
 //! * @param row The row of the Variant to pull data from, if 'IsValid()' is true
 //! Maps cannot have NULL or duplicate keys - such rows are set to NULL, reporting the error
 static bool VerifyConvertedMaps(FromVariantConversionData &conversion_data, Vector &result, idx_t offset, idx_t count) {
+	idx_t map_idx = offset;
+	const idx_t end = offset + count;
+	while (map_idx < end && FlatVector::IsNull(result, map_idx)) {
+		map_idx++;
+	}
+	if (map_idx == end) {
+		return true;
+	}
 	bool all_valid = true;
-	SelectionVector row_sel(1);
-	for (idx_t i = 0; i < count; i++) {
-		if (FlatVector::IsNull(result, offset + i)) {
-			continue;
-		}
-		row_sel.set_index(0, offset + i);
-		auto reason = MapVector::CheckMapValidity(result, 1, row_sel);
+	MapValidityChecker checker(result, MapVector::GetKeys(result),
+	                           FlatVector::GetData<list_entry_t>(result)[map_idx].offset);
+	for (; map_idx < end; map_idx++) {
+		const auto reason = checker.CheckRow(map_idx);
 		if (reason == MapInvalidReason::VALID) {
 			continue;
 		}
@@ -1007,7 +1000,7 @@ static bool VerifyConvertedMaps(FromVariantConversionData &conversion_data, Vect
 			conversion_data.error =
 			    reason == MapInvalidReason::DUPLICATE_KEY ? "Map keys must be unique." : "Map keys can not be NULL.";
 		}
-		FlatVector::SetNull(result, offset + i, true);
+		FlatVector::SetNull(result, map_idx, true);
 		all_valid = false;
 	}
 	return all_valid;
@@ -1457,6 +1450,9 @@ BoundCastInfo DefaultCasts::VariantCastSwitch(BindCastInput &input, const Logica
                                               const LogicalType &target) {
 	auto cast_data = make_uniq<ToVariantCastData>(input.context);
 	D_ASSERT(source.id() == LogicalTypeId::VARIANT);
+	if (TypeVisitor::Contains(target, [](const LogicalType &type) { return type.IsJSONType(); })) {
+		input.stability = FunctionStability::CONSISTENT_WITHIN_QUERY;
+	}
 	switch (target.id()) {
 	case LogicalTypeId::BOOLEAN:
 	case LogicalTypeId::TINYINT:

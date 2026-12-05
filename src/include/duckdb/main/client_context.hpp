@@ -42,6 +42,7 @@ class AttachedDatabase;
 class Catalog;
 class CatalogSearchPath;
 class ColumnDataCollection;
+class CopyOutputGate;
 class DatabaseInstance;
 class Context;
 class LogicalOperator;
@@ -115,7 +116,7 @@ public:
 
 public:
 	DUCKDB_API explicit ClientContext(shared_ptr<DatabaseInstance> db);
-	DUCKDB_API ~ClientContext();
+	DUCKDB_API virtual ~ClientContext();
 
 	//! The database that this client is connected to
 	shared_ptr<DatabaseInstance> db;
@@ -145,6 +146,10 @@ public:
 	//! and returns true, the statement is treated as a no-op; otherwise DuckDB throws as usual.
 	typedef bool (*warning_handler_t)(ClientContext &context, const char *message);
 	warning_handler_t warning_handler = nullptr;
+
+	virtual optional_ptr<CopyOutputGate> GetCopyOutputGate(const string &file_path) {
+		return nullptr;
+	}
 
 	//! Filter for settings listings (duckdb_settings(), SHOW ALL, pg_settings).
 	//! Return false to hide the setting from listings. SET / SHOW <name> are

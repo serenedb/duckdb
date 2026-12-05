@@ -8,6 +8,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -337,8 +338,12 @@ TEST_CASE("Test buffer allocator", "[storage][.]") {
 		CHECK(buffer_manager.GetUsedMemory() == expected_size(pointer, requested_size));
 	}
 
+	REQUIRE_THROWS_MATCHES(allocator.ReallocateData(pointer, current_size, requested_size), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("failed to allocate data")));
+	CHECK(buffer_manager.GetUsedMemory() == expected_size(pointer, current_size));
+
 	// decrease
-	for (; requested_size >= block_size; requested_size /= 2) {
+	for (requested_size = current_size / 2; requested_size >= block_size; requested_size /= 2) {
 		pointer = allocator.ReallocateData(pointer, current_size, requested_size);
 		current_size = requested_size;
 		CHECK(buffer_manager.GetUsedMemory() == expected_size(pointer, requested_size));

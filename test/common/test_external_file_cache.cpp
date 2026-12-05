@@ -1,5 +1,6 @@
 #include "test_helpers.hpp"
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "caching_test_utils.hpp"
@@ -28,6 +29,8 @@
 #include "duckdb/storage/external_file_cache/cache_validation.hpp"
 #include "duckdb/storage/external_file_cache/input_file_reader.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system.hpp"
+#include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
+#include "duckdb/formats/row_remote.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
 #include "duckdb/storage/external_file_cache/read_ahead_window.hpp"
 
@@ -1687,7 +1690,8 @@ TEST_CASE("External file cache reads of no bytes take nothing", "[external_file_
 	const auto none = cached->PinCopy(BLOCK, 0);
 	REQUIRE(!none.IsValid());
 	REQUIRE(none.Size() == 0);
-	REQUIRE_THROWS_AS(cached->PinCopy(2 * BLOCK, BLOCK + 1), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(cached->PinCopy(2 * BLOCK, BLOCK + 1), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 	REQUIRE(fs.ReadCount() == 0);
 
 	auto memory = cache.CreateUnbackedFile("memory://no_bytes/file");
@@ -2362,10 +2366,12 @@ TEST_CASE("A cached file reader reads the bytes of a block in place and copies o
 	in.Seek(SIZE - 2);
 	REQUIRE(in.Peek(2));
 	REQUIRE_FALSE(in.Peek(3));
-	REQUIRE_THROWS_AS(in.Read<uint32_t>(), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Read<uint32_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 	in.Seek(SIZE);
 	REQUIRE_FALSE(in.Peek(1));
-	REQUIRE_THROWS_AS(in.Read<uint8_t>(), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Read<uint8_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 
 	InputFileReader moved(std::move(in));
 	moved.Seek(10);
@@ -2409,8 +2415,10 @@ TEST_CASE("A cached file reader pins the bytes of the block it is in with that b
 	REQUIRE(HoldsExpectedBytesAt(inside, BLOCK + 10));
 
 	REQUIRE(in.Pin(SIZE, 0).Size() == 0);
-	REQUIRE_THROWS_AS(in.Pin(SIZE - 1, 2), DataCorruptionException);
-	REQUIRE_THROWS_AS(in.Pin(SIZE + 1, 0), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Pin(SIZE - 1, 2), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
+	REQUIRE_THROWS_MATCHES(in.Pin(SIZE + 1, 0), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 }
 
 TEST_CASE("A cached file reader has the cache read ahead of values read through the ends of blocks, up to the end "
@@ -2620,7 +2628,8 @@ TEST_CASE("A cached file reader fetches the blocks of a long read at once, and r
 	REQUIRE(HoldsExpectedBytesAt(bytes.data(), 100, 50 * BLOCK - 10));
 	REQUIRE(in.Position() == 50 * BLOCK + 90);
 	REQUIRE(cache.IsCached(*cached, 49 * BLOCK, 2 * BLOCK));
-	REQUIRE_THROWS_AS(cached->ReadOnce(64 * BLOCK - 1, bytes.data(), 2), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(cached->ReadOnce(64 * BLOCK - 1, bytes.data(), 2), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 }
 
 TEST_CASE("A cached file reader of bytes in memory reads them in place and stops at their end",
@@ -2641,16 +2650,19 @@ TEST_CASE("A cached file reader of bytes in memory reads them in place and stops
 	REQUIRE_FALSE(pin.IsValid());
 	REQUIRE(pin.Ptr() == data.data() + 900);
 	REQUIRE(pin.Size() == 100);
-	REQUIRE_THROWS_AS(in.Pin(900, 101), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Pin(900, 101), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 	data_t copy[100];
 	in.Seek(500);
 	in.ReadOnce(copy, sizeof(copy));
 	REQUIRE(HoldsExpectedBytesAt(copy, sizeof(copy), 500));
 	REQUIRE(in.Position() == 600);
 	in.Seek(998);
-	REQUIRE_THROWS_AS(in.Read<uint32_t>(), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Read<uint32_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 	in.Seek(2000);
-	REQUIRE_THROWS_AS(in.Read<uint8_t>(), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Read<uint8_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 }
 
 TEST_CASE("A file system opens a local file mapped, and its readers read the mapping in place",
@@ -2671,7 +2683,8 @@ TEST_CASE("A file system opens a local file mapped, and its readers read the map
 	REQUIRE_FALSE(pin.IsValid());
 	REQUIRE(pin.Ptr() == mapped->Data() + BLOCK - 10);
 	REQUIRE(pin.Size() == 20);
-	REQUIRE_THROWS_AS(mapped->Pin(SIZE - 1, 2), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(mapped->Pin(SIZE - 1, 2), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 
 	InputFileReader in(*mapped);
 	REQUIRE(in.File().get() == mapped.get());
@@ -2681,7 +2694,8 @@ TEST_CASE("A file system opens a local file mapped, and its readers read the map
 	REQUIRE(in.Read<uint64_t>() == ExpectedValue<uint64_t>(2 * BLOCK - 3));
 	REQUIRE(in.Pin(BLOCK - 10, 20).Ptr() == pin.Ptr());
 	in.Seek(SIZE - 1);
-	REQUIRE_THROWS_AS(in.Read<uint16_t>(), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(in.Read<uint16_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 
 	MemoryReader unchecked(*mapped);
 	REQUIRE(unchecked);
@@ -2691,7 +2705,8 @@ TEST_CASE("A file system opens a local file mapped, and its readers read the map
 	REQUIRE(unchecked.Read<uint32_t>() == ExpectedValue<uint32_t>(BLOCK + 5));
 	unchecked.Seek(SIZE - 1);
 	data_t past[2];
-	REQUIRE_THROWS_AS(unchecked.ReadData(past, sizeof(past)), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(unchecked.ReadData(past, sizeof(past)), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 
 	// what the file remembers of its pages lasts until the process may have lost some
 	REQUIRE(mapped->Warm(0, 3 * PAGE) == 0);
@@ -2730,7 +2745,8 @@ TEST_CASE("A file system opens a local file mapped, and its readers read the map
 	in.ReadOnce(copy.data(), SIZE);
 	REQUIRE(HoldsExpectedBytesAt(copy.data(), SIZE, 0));
 	REQUIRE(in.Position() == SIZE);
-	REQUIRE_THROWS_AS(mapped->ReadOnce(1, copy.data(), SIZE), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(mapped->ReadOnce(1, copy.data(), SIZE), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 
 	// hints never fail and change no byte, whatever the kernel does with them
 	FileRange ranges[] = {{BLOCK, 100}, {0, 10}, {SIZE - 1, 1}};
@@ -2749,7 +2765,8 @@ TEST_CASE("A file system opens a local file mapped, and its readers read the map
 	MemoryReader nothing(*none);
 	REQUIRE(nothing);
 	REQUIRE(nothing.Position() == 0);
-	REQUIRE_THROWS_AS(InputFileReader(*none).Read<uint8_t>(), DataCorruptionException);
+	REQUIRE_THROWS_MATCHES(InputFileReader(*none).Read<uint8_t>(), std::exception,
+	                       ExceptionMatches(ExceptionType::DATA_CORRUPTION, Catch::Contains("Read past the end")));
 }
 
 TEST_CASE("A read-ahead window asks ahead of where its reader lands past what was asked", "[external_file_cache]") {
@@ -4936,6 +4953,77 @@ TEST_CASE("External file cache benchmark: concurrent buffer manager allocations 
 		                threads, double(threads * ALLOCATIONS) / elapsed / 1000.0,
 		                elapsed * 1000000.0 / double(ALLOCATIONS));
 	}
+}
+
+TEST_CASE("A remote row source has the cache fetch its next batch while its reader is still in the batch before",
+          "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &context = db.instance->GetContext();
+	CountingSourceFileSystem fs;
+	TestFile file("remote_row_source_ahead.bin", 40 * BLOCK);
+	BoundFileSystem bound_fs(fs, context);
+	auto wrapper = make_shared_ptr<CachingFileSystemWrapper>(bound_fs, *db.instance, CachingMode::ALWAYS_CACHE);
+	auto handle = wrapper->OpenFile(context, MakeTestOpenFileInfo(file.path), FileFlags::FILE_FLAGS_READ);
+	RemoteRowSource source(context, *handle, 40 * BLOCK, BufferAllocator::Get(*db.instance));
+	REQUIRE(source.cached);
+	auto cursor = source.Cursor();
+	fs.Hold(true);
+	fs.ReleaseRead(0);
+	fs.ReleaseRead(8 * BLOCK);
+	vector<uint8_t> bytes(40 * BLOCK);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data()), 8 * BLOCK, 0) == 8 * BLOCK);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data() + 8 * BLOCK), 1, 8 * BLOCK) == 1);
+	fs.AwaitReads(3);
+	auto reads = fs.TakeReads();
+	std::sort(reads.begin(), reads.end());
+	REQUIRE(reads == vector<pair<idx_t, idx_t>> {{0, 8 * BLOCK}, {8 * BLOCK, 16 * BLOCK}, {24 * BLOCK, 16 * BLOCK}});
+	fs.Hold(false);
+	const idx_t rest = 40 * BLOCK - (8 * BLOCK + 1);
+	REQUIRE(cursor->Read(char_ptr_cast(bytes.data() + 8 * BLOCK + 1), rest, 8 * BLOCK + 1) == rest);
+	REQUIRE(HoldsExpectedBytesAt(bytes.data(), bytes.size(), 0));
+	REQUIRE(fs.TakeReads().empty());
+}
+
+TEST_CASE("A remote row source asks again for what the cache left of a batch above its bytes in flight",
+          "[external_file_cache]") {
+	constexpr idx_t MEGABYTE = idx_t(1) << 20;
+	constexpr idx_t STEP = MEGABYTE / 4;
+	const idx_t file_size = 127 * MEGABYTE + ExternalFileCache::MAX_FILE_IN_FLIGHT + 32 * MEGABYTE;
+	const auto path = TestCreatePath("remote_row_source_budget.bin");
+	{
+		auto handle =
+		    TestLocalFileSystem().OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		data_t last = 0;
+		handle->Write(TestServicesContext(), &last, 1, file_size - 1);
+	}
+	{
+		DuckDB db = MakeCacheLocalFilesDB();
+		auto &context = db.instance->GetContext();
+		CountingSourceFileSystem fs;
+		BoundFileSystem bound_fs(fs, context);
+		auto wrapper = make_shared_ptr<CachingFileSystemWrapper>(bound_fs, *db.instance, CachingMode::ALWAYS_CACHE);
+		auto handle = wrapper->OpenFile(context, MakeTestOpenFileInfo(path), FileFlags::FILE_FLAGS_READ);
+		RemoteRowSource source(context, *handle, file_size, BufferAllocator::Get(*db.instance));
+		auto cursor = source.Cursor();
+		fs.Throttle(absl::Milliseconds(20), 0);
+		const vector<uint8_t> zeros(STEP);
+		idx_t equal_steps = 0;
+		for (idx_t offset = 0; offset < file_size; offset += STEP) {
+			vector<uint8_t> bytes(STEP, 1);
+			equal_steps += cursor->Read(char_ptr_cast(bytes.data()), STEP, offset) == STEP && bytes == zeros;
+		}
+		REQUIRE(equal_steps == file_size / STEP);
+		auto reads = fs.TakeReads();
+		REQUIRE(reads.size() <= file_size / (2 * MEGABYTE));
+		std::sort(reads.begin(), reads.end());
+		idx_t next = 0;
+		for (const auto &read : reads) {
+			REQUIRE(read.first == next);
+			next += read.second;
+		}
+		REQUIRE(next == file_size);
+	}
+	TestLocalFileSystem().RemoveFile(path);
 }
 
 TEST_CASE("External file cache benchmark: cold reads of a 16 MiB range from a slow source",

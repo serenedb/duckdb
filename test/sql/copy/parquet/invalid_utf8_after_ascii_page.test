@@ -1,0 +1,29 @@
+# name: test/sql/copy/parquet/invalid_utf8_after_ascii_page.test
+# description: DELTA_BYTE_ARRAY and BYTE_STREAM_SPLIT pages have their UTF-8 checked, also after an ASCII page of the same column chunk
+# group: [parquet]
+
+require parquet
+
+statement error
+SELECT * FROM '{DATA_DIR}/parquet-testing/broken/delta_byte_array_invalid_utf8.parquet'
+----
+Invalid string encoding found in Parquet file
+
+query I
+SELECT s FROM read_parquet('{DATA_DIR}/parquet-testing/broken/delta_byte_array_invalid_utf8.parquet', utf8_validation = 'replace')
+----
+ab
+cd
+??
+
+statement error
+SELECT * FROM '{DATA_DIR}/parquet-testing/broken/byte_stream_split_invalid_utf8.parquet'
+----
+Invalid string encoding found in Parquet file
+
+query I
+SELECT s FROM read_parquet('{DATA_DIR}/parquet-testing/broken/byte_stream_split_invalid_utf8.parquet', utf8_validation = 'replace')
+----
+ab
+cd
+??

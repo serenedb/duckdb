@@ -26,24 +26,22 @@ bool ConvertUnionToVariant(ToVariantSourceData &source, ToVariantGlobalResultDat
 		}
 	}
 
-	if (IGNORE_NULLS) {
-		return true;
-	}
-
 	//! For some reason we can have nulls in members, so we need this check
 	//! So we are sure that we handled all nulls
 	auto values_offset_data = OffsetData::GetValues(result.offsets);
 	auto blob_offset_data = OffsetData::GetBlob(result.offsets);
 	for (idx_t i = 0; i < count; i++) {
+		if (IGNORE_NULLS && !source.source_format.validity.RowIsValid(source[i])) {
+			continue;
+		}
 		bool is_null = true;
 		for (idx_t child_idx = 1; child_idx < children.size() && is_null; child_idx++) {
 			auto &child = children[child_idx];
 			if (child.GetType().id() == LogicalTypeId::SQLNULL) {
 				continue;
 			}
-			auto &member_format = member_data[child_idx - 1].source_format;
-			auto &member_validity = member_format.validity;
-			is_null = !member_validity.RowIsValid(member_format.sel->get_index(i));
+			auto &member = member_data[child_idx - 1];
+			is_null = !member.source_format.validity.RowIsValid(member[i]);
 		}
 		if (!is_null) {
 			continue;

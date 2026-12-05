@@ -170,8 +170,7 @@ FileGlobInput DirectMultiFileInfo<OP>::GetGlobInput() {
 
 template <class OP>
 void DirectMultiFileInfo<OP>::GetVirtualColumns(ClientContext &, MultiFileBindData &, virtual_column_map_t &result) {
-	result.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
-	               TableColumn("file_row_number", LogicalType::BIGINT));
+	MultiFileReader::AddFileRowNumberColumn(result);
 }
 
 //------------------------------------------------------------------------------

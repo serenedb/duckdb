@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 #include "duckdb/common/mutex.hpp"
@@ -170,5 +171,6 @@ TEST_CASE("A joined TaskExecutor keeps the error of a failed task for its owner"
 	executor.ScheduleTask([&] { ran.fetch_add(1); }, "RetiredTask");
 	executor.Join();
 	REQUIRE(ran.load() == 0);
-	REQUIRE_THROWS_AS(executor.WorkOnTasks(), IOException);
+	REQUIRE_THROWS_MATCHES(executor.WorkOnTasks(), std::exception,
+	                       ExceptionMatches(ExceptionType::IO, Catch::Contains("the first task fails")));
 }

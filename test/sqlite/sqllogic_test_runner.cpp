@@ -149,16 +149,20 @@ void SQLLogicTestRunner::EmitBegin(const string &test_name) {
 	if (!EmitTestEventsEnabled()) {
 		return;
 	}
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
-	obj.AddString("event", "begin");
+	JSONStringWriter writer;
+	writer.StartObject();
+	writer.Key("event");
+	writer.String("begin");
 	// Version 2 distinguishes the test body from initialization and cleanup.
-	obj.Add("version", writer.CreateUnsignedInteger(2));
-	obj.AddString("name", test_name);
+	writer.Key("version");
+	writer.UnsignedInteger(2);
+	writer.Key("name");
+	writer.String(test_name);
 	// Lets a consumer verify which invocation emitted this rather than inferring it from which
 	// subprocess it launched: under --temp-dir-root the prefix is what the driver passed in.
-	obj.AddString("temp_dir", emit_temp_dir);
-	writer.SetRoot(obj);
+	writer.Key("temp_dir");
+	writer.String(emit_temp_dir);
+	writer.EndObject();
 	SQLLogicTestLogger::EmitTestEvent(writer.ToString());
 }
 
@@ -175,12 +179,15 @@ void SQLLogicTestRunner::EmitError(const string &test_name, const string &data) 
 		return;
 	}
 	// Worker threads must report errors before joining, without reading the runner's mutable statistics.
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
-	obj.AddString("event", "error");
-	obj.AddString("name", test_name);
-	obj.AddString("data", data);
-	writer.SetRoot(obj);
+	JSONStringWriter writer;
+	writer.StartObject();
+	writer.Key("event");
+	writer.String("error");
+	writer.Key("name");
+	writer.String(test_name);
+	writer.Key("data");
+	writer.String(data);
+	writer.EndObject();
 	SQLLogicTestLogger::EmitTestEvent(writer.ToString());
 }
 
@@ -193,26 +200,35 @@ void SQLLogicTestRunner::EmitStatusEvent(const string &event, const string &test
 	if (!EmitTestEventsEnabled()) {
 		return;
 	}
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
-	obj.AddString("event", event);
-	obj.AddString("name", test_name);
-	obj.AddString("status", status);
-	obj.Add("passes", writer.CreateUnsignedInteger(test_stat_passes.load()));
-	obj.Add("fails", writer.CreateUnsignedInteger(test_stat_fails.load()));
-	obj.Add("skip-mode", writer.CreateUnsignedInteger(test_stat_skip_mode.load()));
+	JSONStringWriter writer;
+	writer.StartObject();
+	writer.Key("event");
+	writer.String(event);
+	writer.Key("name");
+	writer.String(test_name);
+	writer.Key("status");
+	writer.String(status);
+	writer.Key("passes");
+	writer.UnsignedInteger(test_stat_passes.load());
+	writer.Key("fails");
+	writer.UnsignedInteger(test_stat_fails.load());
+	writer.Key("skip-mode");
+	writer.UnsignedInteger(test_stat_skip_mode.load());
 	if (!partial_skip_reasons.empty()) {
-		auto reasons = writer.CreateArray();
+		writer.Key("partial-skip-reasons");
+		writer.StartArray();
 		for (auto &reason : partial_skip_reasons) {
-			reasons.AppendString(reason);
+			writer.String(reason);
 		}
-		obj.Add("partial-skip-reasons", reasons);
+		writer.EndArray();
 	}
 	if (!data.empty()) {
-		obj.AddString("data", data);
+		writer.Key("data");
+		writer.String(data);
 	}
-	obj.AddString("temp_dir", emit_temp_dir);
-	writer.SetRoot(obj);
+	writer.Key("temp_dir");
+	writer.String(emit_temp_dir);
+	writer.EndObject();
 	SQLLogicTestLogger::EmitTestEvent(writer.ToString());
 }
 

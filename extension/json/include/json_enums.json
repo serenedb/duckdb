@@ -61,7 +61,7 @@
     "values": [
       {
         "name": "EXACT",
-        "comment": "Object keys match names byte for byte"
+        "comment": "Object keys match names byte for byte, ignoring ASCII case where no key does"
       },
       {
         "name": "CASE_INSENSITIVE",

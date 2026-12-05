@@ -16,17 +16,10 @@
 #include "duckdb/common/vector.hpp"
 #include "parquet_types.h"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
-
 namespace duckdb {
 class ClientContext;
 class TableFilter;
+class ThriftFileTransport;
 struct ParquetColumnSchema;
 struct ParquetOptions;
 
@@ -38,7 +31,7 @@ struct ParquetPageRowRange {
 
 //! The page index (ColumnIndex / OffsetIndex) of the column chunks of one row group that a scan uses
 struct ParquetRowGroupPageIndex {
-	//! Backs the Thrift page index objects of the current row group
+	//! Backs the page index objects of the current row group
 	ArenaAllocator arena {Allocator::DefaultAllocator()};
 	//! The OffsetIndex per column chunk of the row group (empty entries for chunks without one)
 	vector<unique_ptr<duckdb_parquet::OffsetIndex>> offset_indexes;
@@ -59,11 +52,11 @@ struct ParquetRowGroupPageIndex {
 struct ParquetPageIndexUtils {
 	static bool HasColumnIndex(const duckdb_parquet::ColumnChunk &column_chunk);
 	static bool HasOffsetIndex(const duckdb_parquet::ColumnChunk &column_chunk);
-	//! Reads the ColumnIndex of a column chunk, the protocol must be positioned at the ColumnIndex
-	static void ReadColumnIndex(duckdb_apache::thrift::protocol::TProtocol &protocol,
+	//! Reads the ColumnIndex of a column chunk; its bounds point into the arena or the transport's prefetched bytes
+	static void ReadColumnIndex(ThriftFileTransport &transport, ArenaAllocator &arena,
 	                            const duckdb_parquet::ColumnChunk &column_chunk, duckdb_parquet::ColumnIndex &result);
-	//! Reads the OffsetIndex of a column chunk, the protocol must be positioned at the OffsetIndex
-	static void ReadOffsetIndex(duckdb_apache::thrift::protocol::TProtocol &protocol,
+	//! Reads the OffsetIndex of a column chunk into the arena
+	static void ReadOffsetIndex(ThriftFileTransport &transport, ArenaAllocator &arena,
 	                            const duckdb_parquet::ColumnChunk &column_chunk, duckdb_parquet::OffsetIndex &result);
 	//! Whether the OffsetIndex describes consecutive pages that start at the first row and lie inside the byte
 	//! range of their own column chunk

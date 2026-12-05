@@ -39,12 +39,13 @@ public:
 	idx_t own_null_count = 0;
 };
 
-unique_ptr<ColumnWriterState> StructColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group) {
+unique_ptr<ColumnWriterState> StructColumnWriter::InitializeWriteState(duckdb_parquet::RowGroup &row_group,
+                                                                       ArenaAllocator &arena) {
 	auto result = make_uniq<StructColumnWriterState>(row_group, row_group.columns.size());
 
 	result->child_states.reserve(child_writers.size());
 	for (auto &child_writer : child_writers) {
-		result->child_states.push_back(child_writer->InitializeWriteState(row_group));
+		result->child_states.push_back(child_writer->InitializeWriteState(row_group, arena));
 	}
 	return std::move(result);
 }
@@ -135,7 +136,7 @@ void StructColumnWriter::FinalizeWrite(ColumnWriterState &state_p) {
 	}
 }
 
-idx_t StructColumnWriter::FinalizeSchema(duckdb_parquet::SchemaElementList &schemas) {
+idx_t StructColumnWriter::FinalizeSchema(vector<duckdb_parquet::SchemaElement> &schemas) {
 	idx_t schema_idx = schemas.size();
 
 	auto &schema = column_schema;
@@ -153,7 +154,7 @@ idx_t StructColumnWriter::FinalizeSchema(duckdb_parquet::SchemaElementList &sche
 	schema_element.__isset.num_children = true;
 	schema_element.__isset.type = false;
 	schema_element.__isset.repetition_type = true;
-	schema_element.name = name;
+	schema_element.name = writer.KeepString(name);
 	if (field_id.IsValid()) {
 		schema_element.__isset.field_id = true;
 		schema_element.field_id = NumericCast<int32_t>(field_id.GetIndex());
