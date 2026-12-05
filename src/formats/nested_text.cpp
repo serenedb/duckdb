@@ -204,7 +204,7 @@ void TextQuotedColumn::Render(idx_t begin, idx_t count) {
 		total += raw_sizes[i];
 	}
 	offsets[count] = total;
-	scratch.resize(total);
+	scratch.resize_and_overwrite(total, [](char *, size_t size) { return size; });
 	raw_cursors.resize(count);
 	for (idx_t i = 0; i < count; i++) {
 		raw_cursors[i] = scratch.data() + offsets[i];

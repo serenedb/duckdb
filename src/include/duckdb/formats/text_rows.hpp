@@ -189,7 +189,7 @@ private:
 	vector<uint32_t> field_sizes;
 	vector<idx_t> row_sizes;
 	vector<bool> null_rows;
-	vector<char> null_scratch;
+	string null_scratch;
 	vector<char *> cursors;
 	idx_t begin = 0;
 	idx_t count = 0;

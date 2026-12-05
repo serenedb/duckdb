@@ -90,7 +90,7 @@ private:
 	idx_t first = 0;
 	vector<uint32_t> raw_sizes;
 	vector<idx_t> offsets;
-	vector<char> scratch;
+	string scratch;
 	vector<char *> raw_cursors;
 	vector<uint8_t> classes;
 };

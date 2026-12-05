@@ -263,7 +263,7 @@ void TextRows::Measure(const vector<TextColumn> &columns, idx_t begin_p, idx_t c
 			scratch = MaxValue(scratch, row_sizes[row]);
 			row_sizes[row] = shape.null_row.size();
 		}
-		null_scratch.resize(scratch);
+		null_scratch.resize_and_overwrite(scratch, [](char *, size_t size) { return size; });
 	}
 }
 
