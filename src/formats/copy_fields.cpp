@@ -108,6 +108,17 @@ std::string_view UnquotePostgresCsv(std::string_view field, char quote, char esc
 	return {out, static_cast<size_t>(end - out)};
 }
 
+void CopyEndMarkerScanner::LearnLineBreak(const char *data, idx_t at, idx_t size) {
+	if (data[at] == '\n') {
+		line_break = '\n';
+	} else if (at + 1 < size) {
+		crlf = data[at + 1] == '\n';
+		line_break = crlf ? '\n' : '\r';
+	} else {
+		cr_pending = true;
+	}
+}
+
 CopyEndScan CopyEndMarkerScanner::Scan(std::string_view chunk) {
 	CopyEndScan result;
 	if (ended) {
