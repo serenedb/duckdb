@@ -18,6 +18,8 @@
 #include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/types/hash.hpp"
 
+#include <absl/base/internal/endian.h>
+
 #include <cstring>
 #include <algorithm>
 #include <string_view>
@@ -59,17 +61,11 @@ public:
 		value.inlined.length = len;
 		D_ASSERT(data || GetSize() == 0);
 		if (IsInlined()) {
-			if (!DUCKDB_IS_BIG_ENDIAN && GetSize() != 0 && ReadableWithinPage(data, INLINE_BYTES)) {
-				uint64_t head;
-				uint32_t tail;
-				memcpy(&head, data, sizeof(head));
-				memcpy(&tail, data + sizeof(head), sizeof(tail));
-				const uint32_t bits = GetSize() * 8;
-				head &= bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
-				tail &= bits <= 64 ? 0 : static_cast<uint32_t>((uint64_t(1) << (bits - 64)) - 1);
-				const uint64_t words[2] = {GetSize() | head << 32, head >> 32 | uint64_t(tail) << 32};
-				memcpy(static_cast<void *>(this), words, sizeof(words));
-				return;
+			if (GetSize() != 0) {
+				if (const char *readable = ReadableWithinPage(data, INLINE_BYTES)) {
+					SetInlined(readable, len);
+					return;
+				}
 			}
 			// zero initialize the prefix first
 			// this makes sure that strings with length smaller than 4 still have an equal prefix
@@ -98,6 +94,18 @@ public:
 	}
 	string_t(std::string_view value) // NOLINT: Allow implicit conversion from `std::string_view`
 	    : string_t(value.data(), UnsafeNumericCast<uint32_t>(value.size())) {
+	}
+
+	[[gnu::always_inline]] void SetInlined(const char *readable, uint32_t len) {
+		D_ASSERT(len <= INLINE_LENGTH);
+		const uint32_t bits = len * 8;
+		uint64_t head = absl::little_endian::Load64(readable);
+		uint32_t tail = absl::little_endian::Load32(readable + sizeof(head));
+		head &= bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
+		tail &= bits <= 64 ? 0 : static_cast<uint32_t>((uint64_t(1) << (bits - 64)) - 1);
+		value.inlined.length = len;
+		absl::little_endian::Store64(value.inlined.inlined, head);
+		absl::little_endian::Store32(value.inlined.inlined + sizeof(head), tail);
 	}
 
 	bool IsInlined() const {
