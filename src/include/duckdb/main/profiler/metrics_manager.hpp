@@ -39,7 +39,7 @@ public:
 	DUCKDB_API void RegisterMetric(MetricInfo info);
 
 	//! Whether an extension registered the metric `name`. The profiler's own metrics cannot be registered.
-	DUCKDB_API bool IsRegisteredMetric(const string &name) const;
+	DUCKDB_API bool IsRegisteredMetric(std::string_view name) const;
 
 private:
 	mutable mutex registered_metrics_lock;

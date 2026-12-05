@@ -14,7 +14,6 @@
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/vector.hpp"
@@ -341,7 +340,7 @@ private:
 	vector<InterruptState> parked_scans;
 	//! An executing read guarantees another progress signal even if the worker pools stop.
 	atomic<idx_t> running_reads {0};
-	condition_variable progress;
+	absl::CondVar progress;
 	//! Async I/O executor (async pool)
 	shared_ptr<TaskExecutor> executor;
 };

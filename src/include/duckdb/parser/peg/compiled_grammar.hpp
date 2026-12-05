@@ -76,12 +76,12 @@ public:
 	shared_ptr<CompiledGrammar> GetPassthroughMatcher(const ClientContext &context);
 
 private:
-	std::mutex mutex;
+	mutex mutex;
 	shared_ptr<CompiledGrammar> matcher;
-	std::mutex extension_mutex;
+	duckdb::mutex extension_mutex;
 	//! The compiled grammars with the names of their grammar extensions in order, from least to most recently used
 	vector<pair<vector<string>, shared_ptr<CompiledGrammar>>> extension_matchers;
-	std::mutex passthrough_mutex;
+	duckdb::mutex passthrough_mutex;
 	unique_ptr<PassthroughDialect> passthrough_dialect;
 };
 

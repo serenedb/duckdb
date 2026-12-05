@@ -365,7 +365,7 @@ struct DuckDBAdbcDatabaseWrapper {
 	std::string uri_path;
 	bool uri_set = false;
 	//! Stores config options for round-tripping via GetOption (DuckDB does not have an API to get config options)
-	std::unordered_map<std::string, std::string> config_options;
+	duckdb::unordered_map<std::string, std::string> config_options;
 };
 
 // Helper for the ADBC GetOption buffer convention (two-pass pattern):

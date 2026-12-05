@@ -17,7 +17,6 @@
 
 #include <chrono>
 #include <cerrno>
-#include <condition_variable>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -2197,7 +2196,6 @@ TEST_CASE("BlockAllocator accounts for cached backing through thread exit", "[ap
 	Allocator fallback;
 	BlockAllocator allocator(fallback, BLOCK_SIZE, 64 * BLOCK_SIZE);
 	mutex gate;
-	std::condition_variable cv;
 	idx_t ready = 0;
 	bool release = false;
 	vector<std::thread> workers;
@@ -2210,15 +2208,17 @@ TEST_CASE("BlockAllocator accounts for cached backing through thread exit", "[ap
 			for (auto block : blocks) {
 				allocator.FreeData(block, BLOCK_SIZE);
 			}
-			unique_lock<mutex> guard(gate);
+			lock_guard<mutex> guard(gate);
 			ready++;
-			cv.notify_all();
-			cv.wait(guard, [&]() { return release; });
+			gate.Await(absl::Condition(&release));
 		});
 	}
 	{
-		unique_lock<mutex> guard(gate);
-		CHECK(cv.wait_for(guard, std::chrono::seconds(10), [&]() { return ready == THREADS; }));
+		lock_guard<mutex> guard(gate);
+		auto all_ready = [&]() {
+			return ready == THREADS;
+		};
+		CHECK(gate.AwaitWithTimeout(absl::Condition(&all_ready), absl::Seconds(10)));
 	}
 	CHECK(allocator.GetCachedMemory() == THREADS * BLOCKS_PER_THREAD * BLOCK_SIZE);
 	CHECK(BlockAllocatorTestHelper::FreeBlocks(allocator) == 0);
@@ -2228,7 +2228,6 @@ TEST_CASE("BlockAllocator accounts for cached backing through thread exit", "[ap
 		lock_guard<mutex> guard(gate);
 		release = true;
 	}
-	cv.notify_all();
 	for (auto &worker : workers) {
 		worker.join();
 	}
@@ -2290,7 +2289,6 @@ TEST_CASE("BlockAllocator allocation bounds reclamation and does not wait for ma
 	SECTION("Batch transfers continue while maintenance holds its lock") {
 		BlockAllocatorTestHelper::Expire(allocator);
 		mutex gate;
-		std::condition_variable cv;
 		bool finished = false;
 		bool preserved = true;
 		bool progressed;
@@ -2311,10 +2309,9 @@ TEST_CASE("BlockAllocator allocation bounds reclamation and does not wait for ma
 				}
 				lock_guard<mutex> guard(gate);
 				finished = true;
-				cv.notify_all();
 			});
-			unique_lock<mutex> guard(gate);
-			progressed = cv.wait_for(guard, std::chrono::seconds(10), [&] { return finished; });
+			lock_guard<mutex> guard(gate);
+			progressed = gate.AwaitWithTimeout(absl::Condition(&finished), absl::Seconds(10));
 		}
 		// Release maintenance before joining, including if a transfer blocked.
 		worker.join();
@@ -2525,13 +2522,12 @@ public:
 	}
 
 	bool WaitUntilBlocked() {
-		unique_lock<mutex> guard(lock);
-		return cv.wait_for(guard, std::chrono::seconds(10), [&]() { return blocked; });
+		lock_guard<mutex> guard(lock);
+		return lock.AwaitWithTimeout(absl::Condition(&blocked), absl::Seconds(10));
 	}
 	void Release() {
 		lock_guard<mutex> guard(lock);
 		released = true;
-		cv.notify_all();
 	}
 
 private:
@@ -2540,10 +2536,9 @@ private:
 		GateTask(TaskExecutor &executor, BlockAllocatorAsyncGate &gate) : BaseExecutorTask(executor), gate(gate) {
 		}
 		void ExecuteTask() override {
-			unique_lock<mutex> guard(gate.lock);
+			lock_guard<mutex> guard(gate.lock);
 			gate.blocked = true;
-			gate.cv.notify_all();
-			gate.cv.wait(guard, [&]() { return gate.released; });
+			gate.lock.Await(absl::Condition(&gate.released));
 		}
 
 	private:
@@ -2552,7 +2547,6 @@ private:
 
 	TaskExecutor executor;
 	mutex lock;
-	std::condition_variable cv;
 	bool blocked = false;
 	bool released = false;
 };

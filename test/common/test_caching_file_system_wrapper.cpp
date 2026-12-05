@@ -5,6 +5,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/thread_annotation.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/main/database.hpp"
@@ -1331,6 +1332,30 @@ TEST_CASE("CachingFileSystemWrapper handles report the seekability of the wrappe
 	NonSeekableFileSystem non_seekable_fs;
 	run_case(seekable_fs, true);
 	run_case(non_seekable_fs, false);
+}
+
+TEST_CASE("A caching file handle outlives the caching file system that opened it", "[file_system][caching]") {
+	TestFileGuard test_file("handle_outlives_file_system.txt", "payload");
+	LocalFileSystem fs;
+	DuckDB opened_in(nullptr);
+	DuckDB other(nullptr);
+	BoundFileSystem opened_in_fs(fs, opened_in.instance->GetContext());
+	BoundFileSystem other_fs(fs, other.instance->GetContext());
+	optional<CachingFileSystem> caching;
+	caching.emplace(opened_in_fs, *opened_in.instance);
+	auto handle = caching->OpenFile(opened_in.instance->GetContext(), test_file.GetPath(), FileFlags::FILE_FLAGS_READ);
+	caching.reset();
+	caching.emplace(other_fs, *other.instance);
+	auto &opened_in_buffers = BufferManager::GetBufferManager(*opened_in.instance);
+	auto &other_buffers = BufferManager::GetBufferManager(*other.instance);
+	const auto used_by_opened_in = opened_in_buffers.GetUsedMemory();
+	const auto used_by_other = other_buffers.GetUsedMemory();
+	auto group = handle->Read(7, 0);
+	string result(7, '\0');
+	group.CopyTo(data_ptr_cast(&result[0]), 7);
+	REQUIRE(result == "payload");
+	REQUIRE(opened_in_buffers.GetUsedMemory() > used_by_opened_in);
+	REQUIRE(other_buffers.GetUsedMemory() == used_by_other);
 }
 
 } // namespace duckdb

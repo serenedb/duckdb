@@ -726,7 +726,7 @@ struct GeoType {
 // **DEPRECATED**: Use EnumUtil directly instead.
 DUCKDB_API string LogicalTypeIdToString(LogicalTypeId type);
 
-DUCKDB_API LogicalTypeId TransformStringToLogicalTypeId(const string &str);
+DUCKDB_API LogicalTypeId TransformStringToLogicalTypeId(std::string_view str);
 
 //! Parses and binds a type from its SQL text, binding decimals within the limit, if one is given
 DUCKDB_API LogicalType TransformStringToLogicalType(const string &str, ClientContext &context,

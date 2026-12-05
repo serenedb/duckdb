@@ -15,8 +15,6 @@
 #include "duckdb/common/string_util.hpp"
 #include "utf8proc_wrapper.hpp"
 
-#include <unordered_set>
-
 namespace duckdb {
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -32,10 +30,10 @@ private:
 	const FormatterConfig &config;
 
 	// Keyword classification helpers
-	static bool IsClauseKeyword(const string &kw);
-	static bool IsJoinModifier(const string &kw);
-	static bool IsClauseKeywordLine(const string &trimmed);
-	static bool ShouldUppercase(const string &kw);
+	static bool IsClauseKeyword(std::string_view kw);
+	static bool IsJoinModifier(std::string_view kw);
+	static bool IsClauseKeywordLine(std::string_view trimmed);
+	static bool ShouldUppercase(std::string_view kw);
 
 	// Token helpers
 	static vector<MatcherToken> Tokenize(const string &sql);
@@ -179,7 +177,7 @@ string SQLFormatter::Format(const string &sql) {
 
 //! Returns true if kw (already uppercased) is a structural clause keyword that
 //! starts a new line in the formatted output.
-bool SQLFormatter::IsClauseKeyword(const string &kw) {
+bool SQLFormatter::IsClauseKeyword(std::string_view kw) {
 	static constexpr const char *const CLAUSE_KEYWORDS[] = {
 	    "SELECT",    "FROM",    "WHERE", "HAVING", "LIMIT",    "OFFSET",     "JOIN",  "UNION",
 	    "INTERSECT", "EXCEPT",  "WITH",  "INSERT", "UPDATE",   "DELETE",     "SET",   "RETURNING",
@@ -189,13 +187,13 @@ bool SQLFormatter::IsClauseKeyword(const string &kw) {
 	return clause_keywords.Contains(kw);
 }
 
-bool SQLFormatter::IsJoinModifier(const string &kw) {
+bool SQLFormatter::IsJoinModifier(std::string_view kw) {
 	return kw == "INNER" || kw == "LEFT" || kw == "RIGHT" || kw == "FULL" || kw == "CROSS" || kw == "NATURAL";
 }
 
 //! Complete set of clause keyword *strings* as they appear in the formatted
 //! output (single words AND compound forms).  Used by the post-processing pass.
-bool SQLFormatter::IsClauseKeywordLine(const string &trimmed) {
+bool SQLFormatter::IsClauseKeywordLine(std::string_view trimmed) {
 	static constexpr const char *const ALL_CLAUSE_STRINGS[] = {
 	    // Single-word clause starters
 	    "SELECT", "FROM", "WHERE", "HAVING", "LIMIT", "OFFSET", "JOIN", "UNION", "INTERSECT", "EXCEPT", "WITH",
@@ -214,13 +212,13 @@ bool SQLFormatter::IsClauseKeywordLine(const string &trimmed) {
 	    "CREATE OR REPLACE TEMP TABLE", "CREATE OR REPLACE TEMP VIEW", "CREATE OR REPLACE TEMPORARY TABLE",
 	    "CREATE OR REPLACE TEMPORARY VIEW", "ALTER TABLE"};
 	const StaticStringSet all_clause_strings(ALL_CLAUSE_STRINGS);
-	return all_clause_strings.Contains(StringUtil::Upper(trimmed));
+	return all_clause_strings.ContainsCaseInsensitive(trimmed);
 }
 
 //! Structural keywords that are always uppercased.  Unreserved keywords used
 //! as identifiers (e.g. "name", "value", "type") are excluded so their
 //! original casing is preserved.
-bool SQLFormatter::ShouldUppercase(const string &kw) {
+bool SQLFormatter::ShouldUppercase(std::string_view kw) {
 	static constexpr const char *const UPPERCASE_KEYWORDS[] = {
 	    "SELECT",     "DISTINCT",  "FROM",        "WHERE",      "HAVING",       "LIMIT",      "OFFSET",
 	    "GROUP",      "BY",        "ORDER",       "UNION",      "INTERSECT",    "EXCEPT",     "ALL",

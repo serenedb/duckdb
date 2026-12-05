@@ -6,6 +6,7 @@ add_library_unity(
   test_async_file_writer.cpp
   test_managed_async_task_queue.cpp
   test_bloom_filter.cpp
+  test_bit_utils.cpp
   test_cast.cpp
   test_checked_integer.cpp
   test_checksum.cpp
@@ -62,6 +63,7 @@ add_library_unity(
   test_buffer_pool_reservation.cpp
   test_storage_fuzz.cpp
   test_strftime.cpp
+  test_string_type.cpp
   test_string_util.cpp
   test_substring_oob.cpp
   test_swar.cpp
@@ -70,6 +72,10 @@ add_library_unity(
   test_radix_ht_sink.cpp
   test_random_engine.cpp
   test_utf8_codepoint_oob.cpp
+  test_validity_mask_copy_sel.cpp
+  test_validity_mask_count.cpp
+  test_validity_mask_slice.cpp
+  test_validity_range.cpp
   test_temporary_memory_manager.cpp
   test_tuple_data_allocation.cpp
   test_versioning_utils.cpp
@@ -82,6 +88,8 @@ add_library_unity(
   test_vector_buffer_validity.cpp
   test_wide_decimal_cast.cpp
   test_lazy_vector.cpp
+  test_vector_borrowed_data.cpp
+  test_vector_copy.cpp
   test_musl_stack_size.cpp)
 
 # Keep platform semaphore headers separate from DuckDB using-directives.

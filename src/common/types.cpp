@@ -760,7 +760,7 @@ string LogicalType::ToString() const {
 	return result;
 }
 
-LogicalTypeId TransformStringToLogicalTypeId(const string &str) {
+LogicalTypeId TransformStringToLogicalTypeId(std::string_view str) {
 	auto type = DefaultTypeGenerator::GetDefaultType(Identifier(str));
 	if (type == LogicalTypeId::INVALID) {
 		// This is a User Type, at this point we don't know if its one of the User Defined Types or an error
@@ -1480,7 +1480,8 @@ LogicalType LogicalType::MaxLogicalType(ClientContext &context, const LogicalTyp
 }
 
 void LogicalType::Verify() const {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	switch (id()) {
 	case LogicalTypeId::DECIMAL:
 		D_ASSERT(Decimal::IsValidWidthScale(DecimalType::GetWidth(*this), DecimalType::GetScale(*this)));
