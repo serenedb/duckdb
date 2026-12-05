@@ -90,50 +90,54 @@ TEST_CASE("JSON parsers, documents and writers keep working after a move", "[jso
 
 TEST_CASE("A raw JSON read returns slices of the original text, also when it retries without trailing commas",
           "[json]") {
-	std::string buffer;
+	JSONTreeParser parser(JSON_TYPE_READ_FLAGS);
 	const std::string text = "{\"a\": [1,  2,], \"b\": 3,}";
-	const auto padded = PadJSON(text, buffer);
-	REQUIRE(std::string_view(padded.data(), padded.length()) == text);
-	REQUIRE(padded.capacity() >= text.size() + JSONTreeParser::PADDING);
-
-	JSONRawReader reader;
 	idx_t attempts = 0;
+	bool retried = false;
 	std::string raw;
 	std::string token;
-	reader.Read(text, [&] {
-		if (++attempts == 1) {
-			throw std::runtime_error("strict");
-		}
-		simdjson::ondemand::document document;
-		if (reader.Iterate().get(document)) {
-			throw std::runtime_error("iterate");
-		}
-		simdjson::ondemand::object object;
-		if (document.get_object().get(object)) {
-			throw std::runtime_error("object");
-		}
-		simdjson::ondemand::value value;
-		if (object.find_field("a").get(value)) {
-			throw std::runtime_error("field");
-		}
-		std::string_view slice;
-		if (value.raw_json().get(slice)) {
-			throw std::runtime_error("raw");
-		}
-		raw = std::string(reader.Original(slice));
-		simdjson::ondemand::value b;
-		if (object.find_field("b").get(b)) {
-			throw std::runtime_error("b");
-		}
-		token = std::string(reader.Token(b.raw_json_token()));
-	});
+	JSONParseError error;
+	const bool read =
+	    JSONReader::Read(parser, text.data(), text.size(), error,
+	                     [&](simdjson::ondemand::document &document, const JSONSource &source) -> simdjson::error_code {
+		                     if (++attempts == 1) {
+			                     return simdjson::TAPE_ERROR;
+		                     }
+		                     retried = source.commas != nullptr;
+		                     simdjson::ondemand::object object;
+		                     if (auto failed = document.get_object().get(object)) {
+			                     return failed;
+		                     }
+		                     simdjson::ondemand::value value;
+		                     if (auto failed = object.find_field("a").get(value)) {
+			                     return failed;
+		                     }
+		                     std::string_view slice;
+		                     if (auto failed = value.raw_json().get(slice)) {
+			                     return failed;
+		                     }
+		                     raw = std::string(source.Original(slice));
+		                     simdjson::ondemand::value b;
+		                     if (auto failed = object.find_field("b").get(b)) {
+			                     return failed;
+		                     }
+		                     token = std::string(source.Token(b.raw_json_token()));
+		                     return simdjson::SUCCESS;
+	                     });
+	REQUIRE(read);
 	REQUIRE(attempts == 2);
-	REQUIRE(reader.Retried());
+	REQUIRE(retried);
 	REQUIRE(raw == "[1,  2,]");
 	REQUIRE(token == "3");
 
 	attempts = 0;
-	reader.Read(std::string_view("[1, 2]"), [&] { attempts++; });
+	const std::string plain = "[1, 2]";
+	REQUIRE(JSONReader::Read(parser, plain.data(), plain.size(), error,
+	                         [&](simdjson::ondemand::document &, const JSONSource &source) -> simdjson::error_code {
+		                         attempts++;
+		                         retried = source.commas != nullptr;
+		                         return simdjson::SUCCESS;
+	                         }));
 	REQUIRE(attempts == 1);
-	REQUIRE(!reader.Retried());
+	REQUIRE(!retried);
 }
