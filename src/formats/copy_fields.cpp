@@ -114,6 +114,11 @@ CopyEndScan CopyEndMarkerScanner::Scan(std::string_view chunk) {
 		return result;
 	}
 	while (!pending.empty() && !chunk.empty()) {
+		if (pending == "\\.\r" && chunk.front() != '\n') {
+			ended = true;
+			pending.clear();
+			return result;
+		}
 		pending.push_back(chunk.front());
 		if (pending == "\\.\n" || pending == "\\.\r\n") {
 			ended = true;
@@ -140,7 +145,7 @@ CopyEndScan CopyEndMarkerScanner::Scan(std::string_view chunk) {
 }
 
 std::string_view CopyEndMarkerScanner::Finish() {
-	if (ended || pending == "\\.") {
+	if (ended || pending == "\\." || pending == "\\.\r") {
 		ended = true;
 		pending.clear();
 		return std::string_view();
@@ -163,11 +168,12 @@ std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
 		const idx_t last = block.available - 1;
 		uint64_t candidates = block.escapes & ~block.escaped;
 		const bool line_start = at_line_start;
-		at_line_start = data[block.offset + last] == '\n' && !((block.escaped >> last) & 1);
+		const char final_byte = data[block.offset + last];
+		at_line_start = (final_byte == '\n' || final_byte == '\r') && !((block.escaped >> last) & 1);
 		if (!candidates) {
 			return true;
 		}
-		candidates &= ((block.vector.Equal('\n') & ~block.escaped) << 1) | uint64_t(line_start);
+		candidates &= ((block.vector.EqualAny('\n', '\r') & ~block.escaped) << 1) | uint64_t(line_start);
 		for (; candidates; candidates &= candidates - 1) {
 			const idx_t at = block.offset + NumericCast<idx_t>(std::countr_zero(candidates));
 			if (at + 1 == size || (data[at + 1] == '.' && at + 2 == size)) {
@@ -181,9 +187,6 @@ std::string_view CopyEndMarkerScanner::ScanChunk(std::string_view chunk) {
 				if (at + 3 == size) {
 					result = Hold(chunk, at);
 					return false;
-				}
-				if (data[at + 3] != '\n') {
-					continue;
 				}
 			} else if (data[at + 2] != '\n') {
 				continue;
