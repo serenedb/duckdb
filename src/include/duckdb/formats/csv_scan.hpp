@@ -309,6 +309,7 @@ private:
 	void Report(idx_t row, CSVError &error, bool force);
 	void FlushCasts(idx_t from, idx_t count, DataChunk &output, bool late, bool filter_pass,
 	                idx_t only = DConstants::INVALID_INDEX);
+	void FlushCast(idx_t column, idx_t from, idx_t count, DataChunk &output);
 	string LineText(const CsvRow &row, bool &first_nl) const;
 
 private:
@@ -355,6 +356,10 @@ private:
 	DataChunk scratch_chunk;
 	vector<unique_ptr<ValueDecoder>> type_decoders;
 	vector<optional_ptr<ValueDecoder>> decoders;
+	vector<idx_t> parse_slots;
+	idx_t parse_slot_count = 0;
+	idx_t shared_parse_slot = DConstants::INVALID_INDEX;
+	bool fused_casts = false;
 	bool decoded_text_shared = false;
 	vector<vector<idx_t>> copy_defaulted;
 	vector<unique_ptr<ExpressionExecutor>> copy_defaults;
