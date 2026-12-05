@@ -2,6 +2,7 @@
 
 #include "avro_reader.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
@@ -21,6 +22,7 @@ unique_ptr<FunctionData> AvroMetadataBind(ClientContext &context, TableFunctionB
                                           vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto result = make_uniq<AvroMetadataBindData>();
 	result->file_path = input.inputs[0].ToString();
+	context.CheckFileAccess(result->file_path, RoleCapability::ReadServerFiles);
 	names.emplace_back("key");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("value");
