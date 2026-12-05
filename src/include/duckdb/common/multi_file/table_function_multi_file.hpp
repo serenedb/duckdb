@@ -249,6 +249,26 @@ struct TableFunctionMultiFileInfo : public TableFunctionInfo {
 	TableFunctionMultiFileSettings settings;
 };
 
+class ColumnNameIndex {
+public:
+	template <class NAMES>
+	optional_idx Find(const NAMES &names, const Identifier &name) {
+		lock_guard<mutex> guard(lock);
+		if (indexes.empty()) {
+			indexes.reserve(names.size());
+			for (idx_t i = 0; i < names.size(); i++) {
+				indexes.emplace(Identifier(names[i]), i);
+			}
+		}
+		const auto entry = indexes.find(name);
+		return entry == indexes.end() ? optional_idx() : optional_idx(entry->second);
+	}
+
+private:
+	mutex lock;
+	identifier_map_t<idx_t> indexes;
+};
+
 //! Union data of a wrapped single-file table function
 class TableFunctionUnionData : public BaseUnionData {
 public:
@@ -261,6 +281,7 @@ public:
 	shared_ptr<FunctionData> bind_data;
 	//! The statistics callback of the wrapped function, which reads the statistics of this file from its bind data
 	table_statistics_t statistics = nullptr;
+	ColumnNameIndex name_index;
 
 	optional_idx TryGetCardinalityEstimate() const override {
 		return cardinality;
@@ -329,6 +350,7 @@ public:
 	//! The names/types the wrapped function bound to for this file
 	vector<Identifier> names;
 	vector<LogicalType> types;
+	ColumnNameIndex name_index;
 	//! The cardinality estimate of the wrapped function for this file (if it has one)
 	optional_idx cardinality;
 	//! The virtual columns that are read, as a map of the index they are projected in to their virtual column id
