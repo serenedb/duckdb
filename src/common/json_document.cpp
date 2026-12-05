@@ -247,6 +247,11 @@ struct JSONTreeParserState {
 	vector<JSONBuildFrame> frames;
 	vector<idx_t> open;
 	ArenaAllocator strings;
+	vector<uint32_t> active;
+	vector<uint64_t> stamps;
+	uint64_t stamp = 0;
+	vector<JSONWalkFrame> walk;
+	vector<idx_t> trailing;
 };
 
 bool ParseJSONInfOrNan(std::string_view token, double &result) {
