@@ -46,12 +46,12 @@ struct CsvSniffColumn {
 
 struct CsvNullMatcher {
 	CsvNullMatcher() = default;
-	CsvNullMatcher(vector<string> strings_p, char escape_p, bool quoted_p)
-	    : strings(std::move(strings_p)), escape(escape_p), quoted(quoted_p),
-	      empty_only(strings.size() == 1 && strings[0].empty()), empty_always(empty_only && quoted) {
+	CsvNullMatcher(vector<string> strings_p, bool quoted_p)
+	    : strings(std::move(strings_p)), quoted(quoted_p), empty_only(strings.size() == 1 && strings[0].empty()),
+	      empty_always(empty_only && quoted) {
 	}
 
-	bool Match(const char *value, idx_t size, bool quoted_field, bool escaped = false) const {
+	bool Match(const char *value, idx_t size, bool quoted_field) const {
 		if (empty_always) {
 			return size == 0;
 		}
@@ -62,11 +62,7 @@ struct CsvNullMatcher {
 			return size == 0;
 		}
 		for (auto &null_string : strings) {
-			if (escaped) {
-				if (null_string.size() == 2 && null_string[0] == escape && null_string[1] == value[0]) {
-					return true;
-				}
-			} else if (size == null_string.size() && memcmp(null_string.data(), value, size) == 0) {
+			if (size == null_string.size() && memcmp(null_string.data(), value, size) == 0) {
 				return true;
 			}
 		}
@@ -74,7 +70,6 @@ struct CsvNullMatcher {
 	}
 
 	vector<string> strings;
-	char escape = '\0';
 	bool quoted = true;
 	bool empty_only = false;
 	bool empty_always = false;
