@@ -235,6 +235,7 @@ struct JSONTreeParserState {
 
 	JSONParserBuffers buffers;
 	ondemand::parser parser;
+	ondemand::parser value_parser;
 	AllocatedData input;
 	std::string_view utf8_replacement = "\xEF\xBF\xBD";
 	string cleaned;
