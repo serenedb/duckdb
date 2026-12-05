@@ -349,8 +349,7 @@ public:
 private:
 	//! Take the operator and file count of the scan this file is read for from its state
 	void SetScanState(GlobalTableFunctionState &gstate);
-	//! The input the wrapped function is initialized with - "file_input" receives what the scan adds to it
-	TableFunctionInitInput GetInitInput(TableFunctionFileInitInput &file_input) const;
+	void PrepareInitInput();
 	//! Initialize the global state of the wrapped function (if it has not been initialized yet)
 	void InitializeFunctionState(ClientContext &context);
 	void InitLocalState(ClientContext &context, TableFunctionMultiFileLocalState &lstate);
@@ -366,6 +365,8 @@ private:
 	mutex lock;
 	//! The global state of the wrapped function - shared by all threads scanning this file
 	unique_ptr<GlobalTableFunctionState> global_state;
+	TableFunctionFileInitInput file_input;
+	unique_ptr<TableFunctionInitInput> init_input;
 	//! (Optional) The only partitions of the file that are read, in this order - see SetPartitionsToScan
 	unique_ptr<vector<idx_t>> partitions;
 	optional<ScanSamplingInfo> sampling;

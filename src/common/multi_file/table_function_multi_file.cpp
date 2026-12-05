@@ -218,11 +218,14 @@ void TableFunctionFileReader::FinishFile(ClientContext &context, GlobalTableFunc
 	CollectMetrics(context, gstate);
 }
 
-TableFunctionInitInput TableFunctionFileReader::GetInitInput(TableFunctionFileInitInput &file_input) const {
+void TableFunctionFileReader::PrepareInitInput() {
+	if (init_input) {
+		return;
+	}
 	// the multi file reader does the projection/filter pruning itself - the wrapped function only needs to emit the
 	// (local) columns it is asked for, in order
-	vector<idx_t> projection_ids;
-	TableFunctionInitInput input(bind_data.get(), column_indexes, projection_ids, filters.get());
+	init_input = make_uniq<TableFunctionInitInput>(bind_data.get(), column_indexes, vector<idx_t>(), filters.get());
+	auto &input = *init_input;
 	input.op = scan_op;
 	input.sample_options = sample_options;
 	if (!virtual_columns.empty()) {
@@ -249,7 +252,6 @@ TableFunctionInitInput TableFunctionFileReader::GetInitInput(TableFunctionFileIn
 		file_input.sampling = *sampling;
 	}
 	input.multi_file_input = file_input;
-	return input;
 }
 
 optional_idx TableFunctionFileReader::MaxThreads(ClientContext &context, GlobalTableFunctionState &gstate) {
@@ -275,12 +277,11 @@ void TableFunctionFileReader::SetScanState(GlobalTableFunctionState &gstate) {
 
 void TableFunctionFileReader::InitializeFunctionState(ClientContext &context) {
 	lock_guard<mutex> guard(lock);
+	PrepareInitInput();
 	if (global_state || !function.init_global) {
 		return;
 	}
-	TableFunctionFileInitInput file_input;
-	auto init_input = GetInitInput(file_input);
-	global_state = function.init_global(context, init_input);
+	global_state = function.init_global(context, *init_input);
 }
 
 void TableFunctionFileReader::PrepareReader(ClientContext &context, GlobalTableFunctionState &gstate) {
@@ -307,10 +308,12 @@ bool TableFunctionFileReader::NeedsLocalState(const LocalTableFunctionState &lst
 }
 
 void TableFunctionFileReader::InitLocalState(ClientContext &context, TableFunctionMultiFileLocalState &lstate) {
-	TableFunctionFileInitInput file_input;
-	auto init_input = GetInitInput(file_input);
+	{
+		lock_guard<mutex> guard(lock);
+		PrepareInitInput();
+	}
 	ExecutionContext execution_context(context, lstate.thread_context, nullptr);
-	lstate.local_state = function.init_local(execution_context, init_input, global_state.get());
+	lstate.local_state = function.init_local(execution_context, *init_input, global_state.get());
 }
 
 void TableFunctionFileReader::PrepareLocalState(ClientContext &context, LocalTableFunctionState &lstate_p) {
