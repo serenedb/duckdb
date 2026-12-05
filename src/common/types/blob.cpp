@@ -147,12 +147,13 @@ string Blob::ToBlob(string_t str, CastParameters &parameters) {
 	return string(buffer.get(), blob_len);
 }
 
-// base64 functions are adapted from https://gist.github.com/tomykaira/f0fd86b6c73063283afe550bc5d77594
 string Blob::ToBase64(string_t blob) {
-	auto base64_size = Blob::ToBase64Size(blob);
-	auto data = make_uniq_array<char>(base64_size);
-	Blob::ToBase64(blob, data.get());
-	return string(data.get(), base64_size);
+	string result;
+	result.resize_and_overwrite(Blob::ToBase64Size(blob), [&](char *data, size_t size) {
+		Blob::ToBase64(blob, data);
+		return size;
+	});
+	return result;
 }
 
 idx_t Blob::ToBase64Size(string_t blob) {
