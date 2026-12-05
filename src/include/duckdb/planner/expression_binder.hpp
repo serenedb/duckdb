@@ -178,6 +178,8 @@ public:
 	//! Unify the types of two bound operands and build the bound comparison over them
 	unique_ptr<Expression> CreateBoundComparison(ExpressionType comparison_type, unique_ptr<Expression> left,
 	                                             unique_ptr<Expression> right, ErrorData &error);
+	bool PrepareComparison(ExpressionType comparison_type, unique_ptr<Expression> &left, unique_ptr<Expression> &right,
+	                       ErrorData &error);
 
 	static bool PushCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
 	                          CollationType type = CollationType::ALL_COLLATIONS);

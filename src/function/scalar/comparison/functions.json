@@ -69,5 +69,13 @@
         "example": "NULL IS NOT DISTINCT FROM NULL",
         "type": "scalar_function",
         "struct": "IsNotDistinctFromFun"
+    },
+    {
+        "name": "__internal_row_compare",
+        "parameters": "args",
+        "description": "",
+        "example": "",
+        "type": "scalar_function",
+        "struct": "RowCompareFun"
     }
 ]

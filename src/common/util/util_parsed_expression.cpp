@@ -62,6 +62,9 @@ ConstChildrenView ParsedExpression::Children() const {
 			result.Append(*check.then_expr);
 		}
 		result.Append(cast_expr.Else());
+		if (cast_expr.Operand()) {
+			result.Append(*cast_expr.Operand());
+		}
 		break;
 	}
 	case ExpressionClass::CAST: {
@@ -220,6 +223,9 @@ ChildrenView ParsedExpression::ChildrenMutable() {
 			result.Append(check.then_expr);
 		}
 		result.Append(cast_expr.ElseMutable());
+		if (cast_expr.OperandMutable()) {
+			result.Append(cast_expr.OperandMutable());
+		}
 		break;
 	}
 	case ExpressionClass::CAST: {
@@ -417,6 +423,9 @@ bool CaseExpression::Equals(const ParsedExpression &other) const {
 	if (!ParsedExpression::Equals(else_expr, other_p.else_expr)) {
 		return false;
 	}
+	if (!ParsedExpression::Equals(operand, other_p.operand)) {
+		return false;
+	}
 	return true;
 }
 
@@ -431,6 +440,7 @@ unique_ptr<ParsedExpression> CaseExpression::Copy() const {
 		copy->case_checks.push_back(std::move(new_check));
 	}
 	copy->else_expr = else_expr ? else_expr->Copy() : nullptr;
+	copy->operand = operand ? operand->Copy() : nullptr;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

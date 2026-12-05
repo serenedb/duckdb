@@ -1,6 +1,7 @@
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/binder.hpp"
 
@@ -11,8 +12,20 @@ BindResult ExpressionBinder::BindExpression(CaseExpression &expr, idx_t depth) {
 	ErrorData error;
 	vector<pair<unique_ptr<Expression>, unique_ptr<Expression>>> checks;
 	for (auto &check : expr.CaseChecksMutable()) {
+		unique_ptr<Expression> tested;
+		if (expr.Operand()) {
+			auto operand = expr.Operand()->Copy();
+			tested = BindChild(operand, depth, error);
+		}
 		auto when_expr = BindChild(check.when_expr, depth, error);
 		auto then_expr = BindChild(check.then_expr, depth, error);
+		if (tested && when_expr) {
+			[[maybe_unused]] const auto prepared =
+			    PrepareComparison(ExpressionType::COMPARE_EQUAL, tested, when_expr, error);
+			D_ASSERT(prepared);
+			when_expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(tested),
+			                                              std::move(when_expr));
+		}
 		checks.emplace_back(std::move(when_expr), std::move(then_expr));
 	}
 	auto else_expr = BindChild(expr.ElseMutable(), depth, error);

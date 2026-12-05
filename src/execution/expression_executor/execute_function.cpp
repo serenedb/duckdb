@@ -332,6 +332,11 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 	}
 	state->intermediate_chunk.Reset();
 	auto &arguments = state->intermediate_chunk;
+	if (expr.Function().GetLazyArguments()) {
+		state->Cast<ExecuteFunctionState>().input_sel = sel;
+		arguments.SetCardinality(count);
+		return expr.Function().Select(arguments, *state, sel, true_sel, false_sel);
+	}
 	bool all_constant = true;
 	if (expr.Function().GetStability() == FunctionStability::VOLATILE) {
 		all_constant = false;

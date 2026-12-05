@@ -46,6 +46,15 @@ static inline bool IsExpressionRootPath(const LogicalPlanVerificationPath &path)
 	return false;
 }
 
+static bool IsRowConstructor(const ParsedExpression &expression) {
+	reference<const ParsedExpression> current = expression;
+	while (current.get().GetExpressionClass() == ExpressionClass::CAST) {
+		current = current.get().Cast<CastExpression>().Child();
+	}
+	return current.get().GetExpressionClass() == ExpressionClass::FUNCTION &&
+	       current.get().Cast<FunctionExpression>().FunctionName() == "row";
+}
+
 static LogicalPlanVerificationIssue UnsupportedExpression(const LogicalPlanVerificationPath &path,
                                                           ExpressionClass expression_class) {
 	return SQLExportHelpers::MakeIssue(
@@ -442,8 +451,14 @@ BoundExpressionSQLExportState::ExportComparison(const BoundFunctionExpression &e
 	if (!issues.empty()) {
 		return BoundExpressionSQLExportResult::Failure(std::move(issues));
 	}
-	return BoundExpressionSQLExportResult::Success(make_uniq<ComparisonExpression>(
-	    expression.GetExpressionType(), std::move(children[0]), std::move(children[1])));
+	auto type = expression.GetExpressionType();
+	if ((type == ExpressionType::COMPARE_EQUAL || type == ExpressionType::COMPARE_NOTEQUAL) &&
+	    IsRowConstructor(*children[0]) && IsRowConstructor(*children[1])) {
+		type = type == ExpressionType::COMPARE_EQUAL ? ExpressionType::COMPARE_NOT_DISTINCT_FROM
+		                                             : ExpressionType::COMPARE_DISTINCT_FROM;
+	}
+	return BoundExpressionSQLExportResult::Success(
+	    make_uniq<ComparisonExpression>(type, std::move(children[0]), std::move(children[1])));
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportBetween(const BoundFunctionExpression &expression,

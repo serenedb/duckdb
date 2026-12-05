@@ -1,6 +1,4 @@
 #include "duckdb/planner/table_filter_state.hpp"
-#include "duckdb/common/array.hpp"
-#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/type_util.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -46,21 +44,7 @@ void ExpressionFilterExecutor::FilterMask(Vector &vector, idx_t count, uint64_t 
 	throw InternalException("FilterMask called on a filter executor that does not filter masks");
 }
 
-static constexpr idx_t MASK_WORDS = STANDARD_VECTOR_SIZE / 64;
-static constexpr idx_t SPARSE_WORD_ROWS = 4;
-
-static constexpr auto BYTE_POSITIONS = [] {
-	array<array<uint8_t, 8>, 256> positions {};
-	for (idx_t byte = 0; byte < 256; byte++) {
-		idx_t count = 0;
-		for (uint8_t bit = 0; bit < 8; bit++) {
-			if ((byte >> bit) & 1) {
-				positions[byte][count++] = bit;
-			}
-		}
-	}
-	return positions;
-}();
+static constexpr idx_t MASK_WORDS = ValidityMask::STANDARD_ENTRY_COUNT;
 
 static idx_t CountRows(const uint64_t *mask, idx_t count) {
 	const auto words = (count + 63) / 64;
@@ -71,31 +55,10 @@ static idx_t CountRows(const uint64_t *mask, idx_t count) {
 	return rows;
 }
 
-static void WriteSelection(const uint64_t *mask, idx_t count, sel_t *sel) {
-	const auto words = (count + 63) / 64;
-	idx_t result_count = 0;
-	for (idx_t w = 0; w < words; w++) {
-		auto bits = mask[w];
-		if (UnsafeNumericCast<idx_t>(std::popcount(bits)) <= SPARSE_WORD_ROWS) {
-			for (; bits != 0; bits &= bits - 1) {
-				sel[result_count++] = UnsafeNumericCast<sel_t>(w * 64 + CountZeros<uint64_t>::Trailing(bits));
-			}
-			continue;
-		}
-		for (auto first = UnsafeNumericCast<sel_t>(w * 64); bits != 0; bits >>= 8, first += 8) {
-			const auto &positions = BYTE_POSITIONS[bits & 0xFF];
-			for (idx_t j = 0; j < 8; j++) {
-				sel[result_count + j] = first + positions[j];
-			}
-			result_count += UnsafeNumericCast<idx_t>(std::popcount(bits & 0xFF));
-		}
-	}
-}
-
-static idx_t MaskToSelection(const uint64_t *mask, idx_t count, sel_t *sel) {
+static idx_t MaskToSelection(const uint64_t *mask, idx_t count, SelectionVector &sel) {
 	const auto rows = CountRows(mask, count);
 	if (rows != count) {
-		WriteSelection(mask, count, sel);
+		sel.SelectMask(mask, count);
 	}
 	return rows;
 }
@@ -128,7 +91,7 @@ public:
 				if (!result_sel.IsSet()) {
 					result_sel.Initialize(STANDARD_VECTOR_SIZE);
 				}
-				WriteSelection(mask, approved_tuple_count, result_sel.data());
+				result_sel.SelectMask(mask, approved_tuple_count);
 				sel.Initialize(result_sel);
 				approved_tuple_count = rows;
 			}
@@ -305,7 +268,7 @@ public:
 			std::fill_n(mask, (approved_tuple_count + 63) / 64, ~uint64_t(0));
 			DispatchComparison(constant.type().InternalType(), comparison_type,
 			                   [&]<class T, class OP>() { MaskFlat<T, OP>(vector, approved_tuple_count, mask); });
-			approved_tuple_count = MaskToSelection(mask, approved_tuple_count, result_sel.data());
+			approved_tuple_count = MaskToSelection(mask, approved_tuple_count, result_sel);
 		} else {
 			UnifiedVectorFormat vdata;
 			vector.ToUnifiedFormat(vdata);
@@ -477,7 +440,7 @@ public:
 			uint64_t mask[MASK_WORDS];
 			std::fill_n(mask, (approved_tuple_count + 63) / 64, ~uint64_t(0));
 			MaskFlat(vector, approved_tuple_count, mask);
-			approved_tuple_count = MaskToSelection(mask, approved_tuple_count, result_sel.data());
+			approved_tuple_count = MaskToSelection(mask, approved_tuple_count, result_sel);
 		} else if (vector.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
 		           PrepareVerdicts(vector, approved_tuple_count)) {
 			auto &current_sel = sel.IsSet() ? sel : *FlatVector::IncrementalSelectionVector();

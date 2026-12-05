@@ -7,7 +7,7 @@ CaseExpression::CaseExpression() : ParsedExpression(ExpressionType::CASE_EXPR, E
 }
 
 string CaseExpression::ToString() const {
-	return ToString<CaseExpression, ParsedExpression>(*this);
+	return ToString<CaseExpression, ParsedExpression>(*this, operand.get());
 }
 
 } // namespace duckdb

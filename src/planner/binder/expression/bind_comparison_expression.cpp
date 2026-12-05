@@ -1,3 +1,6 @@
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/enums/sql_compatibility.hpp"
+#include "duckdb/function/scalar/row_comparison.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -167,11 +170,8 @@ LogicalType ExpressionBinder::GetExpressionReturnType(const Expression &expr) {
 	return expr.GetReturnType();
 }
 
-//! Unify the types of two bound operands and build the bound comparison over them. Returns nullptr and
-//! sets the error if the two types cannot be compared.
-unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType comparison_type,
-                                                               unique_ptr<Expression> left,
-                                                               unique_ptr<Expression> right, ErrorData &error) {
+bool ExpressionBinder::PrepareComparison(ExpressionType comparison_type, unique_ptr<Expression> &left,
+                                         unique_ptr<Expression> &right, ErrorData &error) {
 	auto left_sql_type = ExpressionBinder::GetExpressionReturnType(*left);
 	auto right_sql_type = ExpressionBinder::GetExpressionReturnType(*right);
 	// cast the input types to the same type
@@ -183,7 +183,7 @@ unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType co
 		    ErrorData(ExceptionType::BINDER,
 		              StringUtil::Format("Cannot compare values of type %s and type %s - an explicit cast is required",
 		                                 left_sql_type.ToString(), right_sql_type.ToString()));
-		return nullptr;
+		return false;
 	}
 	// add casts (if necessary)
 	left = BoundCastExpression::AddCastToType(context, std::move(left), input_type,
@@ -194,7 +194,64 @@ unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType co
 	const auto collation_type = ComparisonCollationType(comparison_type);
 	PushCollation(context, left, input_type, collation_type);
 	PushCollation(context, right, input_type, collation_type);
+	return true;
+}
 
+namespace {
+
+bool ComparesAsRow(ClientContext &context, const Expression &expr) {
+	return expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	       expr.Cast<BoundFunctionExpression>().Function().GetName() == "row" &&
+	       Catalog::DefaultCompatibility(context) == SqlCompatibility::POSTGRES;
+}
+
+bool IsRowComparison(ExpressionType type) {
+	switch (type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return true;
+	default:
+		return false;
+	}
+}
+
+unique_ptr<Expression> CreateRowComparison(ExpressionBinder &binder, ExpressionType type,
+                                           vector<unique_ptr<Expression>> &left, vector<unique_ptr<Expression>> &right,
+                                           ErrorData &error) {
+	if (left.size() != right.size()) {
+		error = ErrorData(ExceptionType::BINDER, "unequal number of entries in row expressions");
+		return nullptr;
+	}
+	if (left.empty()) {
+		error = ErrorData(ExceptionType::BINDER, "cannot compare rows of zero length");
+		return nullptr;
+	}
+	for (idx_t i = 0; i < left.size(); i++) {
+		if (!binder.PrepareComparison(type, left[i], right[i], error)) {
+			return nullptr;
+		}
+	}
+	return RowComparison::Create(type, std::move(left), std::move(right));
+}
+
+} // namespace
+
+//! Unify the types of two bound operands and build the bound comparison over them. Returns nullptr and
+//! sets the error if the two types cannot be compared.
+unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType comparison_type,
+                                                               unique_ptr<Expression> left,
+                                                               unique_ptr<Expression> right, ErrorData &error) {
+	if (IsRowComparison(comparison_type) && ComparesAsRow(context, *left) && ComparesAsRow(context, *right)) {
+		return CreateRowComparison(*this, comparison_type, left->Cast<BoundFunctionExpression>().GetChildrenMutable(),
+		                           right->Cast<BoundFunctionExpression>().GetChildrenMutable(), error);
+	}
+	if (!PrepareComparison(comparison_type, left, right, error)) {
+		return nullptr;
+	}
 	// now create the bound comparison expression
 	return BoundComparisonExpression::Create(comparison_type, std::move(left), std::move(right));
 }
