@@ -38,6 +38,7 @@ public:
 	virtual void OnStatementEnd(idx_t pos);
 	virtual void OnLastToken(const Tokenizer &tokenizer, TokenizeState state, std::string_view last_word,
 	                         idx_t last_pos);
+	virtual void OnInvalidPrefixedInteger(idx_t start, idx_t end);
 
 	//! Sentinel appended at the end of the token vector on a clean exit. Override to return
 	//! `END_OF_INPUT_AUTOCOMPLETE` for autocomplete behavior. Dirty exits (unterminated comment /
@@ -127,6 +128,23 @@ public:
 			return false;
 		}
 	}
+	static bool CharacterIsIntegerPrefix(char c) {
+		switch (c) {
+		case 'x':
+		case 'X':
+		case 'o':
+		case 'O':
+		case 'b':
+		case 'B':
+			return true;
+		default:
+			return false;
+		}
+	}
+	static bool CharacterIsIdentifierPart(char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '$' || static_cast<uint8_t>(c) >= 0x80;
+	}
+	static bool IsValidPrefixedInteger(std::string_view text);
 	static bool CharacterIsControlFlow(char c) {
 		switch (c) {
 		case '\'':
