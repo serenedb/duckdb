@@ -417,14 +417,12 @@ public:
 	                           CryptoMetaData &aad_crypto_metadata) const;
 
 	unique_ptr<BaseStatistics> ReadStatistics(const Identifier &name);
+	unique_ptr<BaseStatistics> ReadStatistics(idx_t file_col_idx);
 
 	CachingFileHandle &GetHandle() {
 		return *file_handle;
 	}
 
-	static unique_ptr<BaseStatistics> ReadStatistics(ClientContext &context, ParquetOptions parquet_options,
-	                                                 shared_ptr<ParquetFileMetadataCache> metadata,
-	                                                 const Identifier &name);
 	static unique_ptr<BaseStatistics> ReadStatistics(ClientContext &context, const ParquetUnionData &union_data,
 	                                                 const Identifier &name);
 	//! The statistics of a virtual column of a file, read from its metadata

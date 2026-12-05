@@ -668,21 +668,14 @@ unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(const Identifier &name)
 			break;
 		}
 	}
-	if (file_col_idx == columns.size()) {
-		return nullptr;
-	}
-
-	return ReadStatisticsInternal(*GetFileMetadata(), *root_schema, parquet_options, file_col_idx);
+	return ReadStatistics(file_col_idx);
 }
 
-unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(ClientContext &context, ParquetOptions parquet_options,
-                                                         shared_ptr<ParquetFileMetadataCache> metadata,
-                                                         const Identifier &name) {
-	if (!CanUseParquetMetadataStatistics(context, metadata, parquet_options)) {
+unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(idx_t file_col_idx) {
+	if (!can_use_metadata_statistics || file_col_idx >= columns.size()) {
 		return nullptr;
 	}
-	ParquetReader reader(context, std::move(parquet_options), std::move(metadata));
-	return reader.ReadStatistics(name);
+	return ReadStatisticsInternal(*GetFileMetadata(), *root_schema, parquet_options, file_col_idx);
 }
 
 unique_ptr<BaseStatistics>
