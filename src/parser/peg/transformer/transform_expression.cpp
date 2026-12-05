@@ -2037,7 +2037,7 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformAnonymousParameter(
 
 static int64_t TransformParameterNumber(const ParsedExpression &number_literal, const char *sigil) {
 	auto &literal = number_literal.Cast<ConstantExpression>().GetLiteral();
-	if (literal.kind == LiteralKind::INTEGER && literal.text.find_first_not_of("0123456789") != string::npos) {
+	if (literal.text.find_first_not_of("0123456789") != string::npos) {
 		throw ParserException(number_literal, "trailing junk after parameter at or near \"%s%s\"", sigil, literal.text);
 	}
 	int64_t param_number;
