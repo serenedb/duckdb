@@ -49,7 +49,8 @@ public:
 	static FieldID Deserialize(Deserializer &source);
 
 public:
-	static ChildFieldIDs Parse(const Value &input, const vector<Identifier> &names, const vector<LogicalType> &types);
+	static ChildFieldIDs Parse(const Value &input, const vector<Identifier> &names, const vector<LogicalType> &types,
+	                           const char *element = "element");
 };
 
 } // namespace duckdb

@@ -68,8 +68,16 @@ case_insensitive_map_t<LogicalType> NameToTypeMap(const vector<Identifier> &name
 	return result;
 }
 
-case_insensitive_map_t<LogicalType> ChildNameToTypeMap(const LogicalType &type) {
+child_list_t<LogicalType> NamedChildTypes(const LogicalType &type, const char *element) {
 	auto children = LogicalType::GetNamedChildTypes(type);
+	if (type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::ARRAY) {
+		children[0].first = Identifier(element);
+	}
+	return children;
+}
+
+case_insensitive_map_t<LogicalType> ChildNameToTypeMap(const LogicalType &type, const char *element) {
+	auto children = NamedChildTypes(type, element);
 	case_insensitive_map_t<LogicalType> result;
 	result.reserve(children.size());
 	for (auto &[name, child_type] : children) {
@@ -79,19 +87,20 @@ case_insensitive_map_t<LogicalType> ChildNameToTypeMap(const LogicalType &type) 
 	return result;
 }
 
-void GenerateFieldID(ChildFieldIDs &field_ids, idx_t &field_id, const Identifier &name, const LogicalType &type) {
+void GenerateFieldID(ChildFieldIDs &field_ids, idx_t &field_id, const Identifier &name, const LogicalType &type,
+                     const char *element) {
 	auto inserted = field_ids.ids->emplace(name, FieldID(UnsafeNumericCast<int32_t>(field_id++)));
 	D_ASSERT(inserted.second);
 	if (!HasNamedChildren(type)) {
 		return;
 	}
-	for (const auto &[child_name, child_type] : LogicalType::GetNamedChildTypes(type)) {
-		GenerateFieldID(inserted.first->second.child_field_ids, field_id, child_name, child_type);
+	for (const auto &[child_name, child_type] : NamedChildTypes(type, element)) {
+		GenerateFieldID(inserted.first->second.child_field_ids, field_id, child_name, child_type, element);
 	}
 }
 
 void ParseFieldIDs(const Value &field_ids_value, ChildFieldIDs &field_ids, unordered_set<uint32_t> &unique_field_ids,
-                   const case_insensitive_map_t<LogicalType> &name_to_type_map) {
+                   const case_insensitive_map_t<LogicalType> &name_to_type_map, const char *element) {
 	const auto &struct_type = field_ids_value.type();
 	if (struct_type.id() != LogicalTypeId::STRUCT) {
 		throw BinderException(
@@ -166,26 +175,27 @@ void ParseFieldIDs(const Value &field_ids_value, ChildFieldIDs &field_ids, unord
 				                      col_name.GetIdentifierName(), LogicalTypeIdToString(col_type.id()));
 			}
 			ParseFieldIDs(*child_field_ids_value, inserted.first->second.child_field_ids, unique_field_ids,
-			              ChildNameToTypeMap(col_type));
+			              ChildNameToTypeMap(col_type, element), element);
 		}
 	}
 }
 
 } // namespace
 
-ChildFieldIDs FieldID::Parse(const Value &input, const vector<Identifier> &names, const vector<LogicalType> &types) {
+ChildFieldIDs FieldID::Parse(const Value &input, const vector<Identifier> &names, const vector<LogicalType> &types,
+                             const char *element) {
 	ChildFieldIDs result;
 	if (input.type().id() == LogicalTypeId::VARCHAR && StringUtil::CIEquals(StringValue::Get(input), "auto")) {
 		D_ASSERT(names.size() == types.size());
 		result.ids->reserve(names.size());
 		idx_t field_id = 0;
 		for (idx_t i = 0; i < names.size(); i++) {
-			GenerateFieldID(result, field_id, names[i], types[i]);
+			GenerateFieldID(result, field_id, names[i], types[i], element);
 		}
 		return result;
 	}
 	unordered_set<uint32_t> unique_field_ids;
-	ParseFieldIDs(input, result, unique_field_ids, NameToTypeMap(names, types));
+	ParseFieldIDs(input, result, unique_field_ids, NameToTypeMap(names, types), element);
 	return result;
 }
 
