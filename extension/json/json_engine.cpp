@@ -1397,7 +1397,7 @@ JsonRecordResult JsonScan::DirectProperties(simdjson::ondemand::value &value, id
 			return JsonRecordResult::DECODED;
 		}
 		if (pass == JsonDirectPass::OTHERS || !transform_options.strict_cast) {
-			return value.validate() ? JsonRecordResult::SYNTAX : JsonRecordResult::DECODED;
+			return ValidateJSONValue(value) ? JsonRecordResult::SYNTAX : JsonRecordResult::DECODED;
 		}
 		decoder.FailExpected("OBJECT", value);
 		return DecodeStatus(decoder.Failure());
@@ -1484,7 +1484,10 @@ bool JsonScan::OpenRecord(const char *json, idx_t len, idx_t readable, simdjson:
                           simdjson::ondemand::object &object, JsonRecordResult &result) {
 	namespace ondemand = simdjson::ondemand;
 	result = JsonRecordResult::SYNTAX;
-	auto code = direct_parser.iterate(json, len, readable).get(document);
+	auto code = ReserveJSONParser(direct_parser, len);
+	if (!code) {
+		code = direct_parser.iterate(json, len, readable).get(document);
+	}
 	ThrowAllocation(code, &direct_memory);
 	ondemand::json_type type;
 	if (code || document.type().get(type)) {
@@ -1542,7 +1545,10 @@ JsonRecordResult JsonScan::DirectFields(simdjson::ondemand::document &document, 
 			    raw = TrimJSONToken(raw);
 			    const auto raw_readable = NumericCast<idx_t>(json + readable - raw.data());
 			    ondemand::document walked;
-			    const auto code = walk_parser.iterate(raw.data(), raw.size(), raw_readable).get(walked);
+			    auto code = ReserveJSONParser(walk_parser, raw.size());
+			    if (!code) {
+				    code = walk_parser.iterate(raw.data(), raw.size(), raw_readable).get(walked);
+			    }
 			    ThrowAllocation(code, &direct_memory);
 			    if (!code && WalkRejects(column, walked)) {
 				    rejected = true;

@@ -258,7 +258,10 @@ public:
 	                                                        optional_ptr<JSONParserBuffers> memory, const char *json,
 	                                                        idx_t len, idx_t readable, idx_t row) {
 		simdjson::ondemand::document document;
-		const auto code = document_parser.iterate(json, len, readable).get(document);
+		auto code = ReserveJSONParser(document_parser, len);
+		if (!code) {
+			code = document_parser.iterate(json, len, readable).get(document);
+		}
 		ThrowAllocation(code, memory);
 		if (code) {
 			return JsonDecodeStatus::SYNTAX;

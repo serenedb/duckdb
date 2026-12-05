@@ -522,7 +522,7 @@ bool JsonDirectDecoder::OtherShape(ondemand::value &value, ondemand::json_type t
 
 bool JsonDirectDecoder::Skip(ondemand::value &value, ValidityMask &validity, idx_t row) {
 	validity.SetInvalid(row);
-	return !value.validate();
+	return !ValidateJSONValue(value);
 }
 
 bool JsonDirectDecoder::Scalar(ondemand::value &value, JsonShape shape, bool raw_numbers, JsonScalar &scalar) {
@@ -627,7 +627,7 @@ bool JsonDirectDecoder::Mismatch(idx_t id, const char *expected, ondemand::value
 	if (options.strict_cast) {
 		return FailExpected(expected, value);
 	}
-	return !value.validate();
+	return !ValidateJSONValue(value);
 }
 
 optional_ptr<const JsonKeyHint> JsonDirectDecoder::UnescapedHint(const JsonKeyMap &keys, ondemand::field &field) {
@@ -659,7 +659,7 @@ bool JsonDirectDecoder::Struct(idx_t id, ondemand::value &value, idx_t row) {
 		if (options.strict_cast) {
 			return FailExpected("OBJECT", value);
 		}
-		return !value.validate();
+		return !ValidateJSONValue(value);
 	}
 	ondemand::object object;
 	if (value.get_object().get(object)) {
@@ -676,7 +676,7 @@ bool JsonDirectDecoder::Struct(idx_t id, ondemand::value &value, idx_t row) {
 	    [](ondemand::field &, std::string_view) { return JsonFieldIntercept::NONE; },
 	    [](ondemand::field &field) {
 		    auto child = std::move(field).value();
-		    return child.validate() == simdjson::SUCCESS;
+		    return ValidateJSONValue(child) == simdjson::SUCCESS;
 	    },
 	    [&](idx_t column, ondemand::field &field) {
 		    auto child = std::move(field).value();
@@ -824,7 +824,7 @@ bool JsonDirectDecoder::Tuple(idx_t id, ondemand::value &value, idx_t row) {
 			if (!Decode(node.children[index], element, row)) {
 				return false;
 			}
-		} else if (element.validate()) {
+		} else if (ValidateJSONValue(element)) {
 			return false;
 		}
 		index++;
@@ -858,7 +858,7 @@ bool JsonDirectDecoder::Array(idx_t id, ondemand::value &value, idx_t row) {
 		}
 		const bool decode = elements < node.size && failed == had_failed;
 		if (decode ? !Decode(node.child, element, row * node.size + elements)
-		           : element.validate() != simdjson::SUCCESS) {
+		           : ValidateJSONValue(element) != simdjson::SUCCESS) {
 			keep_going = going;
 			return false;
 		}
@@ -905,7 +905,7 @@ bool JsonDirectDecoder::Union(idx_t id, ondemand::value &value, idx_t row) {
 			return true;
 		}
 		if (!options.strict_cast) {
-			return !value.validate();
+			return !ValidateJSONValue(value);
 		}
 		auto error_node = ErrorNode(value);
 		return Fail(StringUtil::Format("Expected an object representing a union, got %s",
@@ -1004,7 +1004,7 @@ bool JsonDirectDecoder::GeometryValue(idx_t id, ondemand::value &value, idx_t ro
 		if (options.strict_cast) {
 			return Fail(CastStringExceptionText(ErrorValue(value), "GEOMETRY"));
 		}
-		return !value.validate();
+		return !ValidateJSONValue(value);
 	}
 }
 
@@ -1051,15 +1051,6 @@ bool JsonDirectDecoder::Json(idx_t id, ondemand::value &value, idx_t row) {
 }
 
 bool JsonDirectDecoder::ValueText(ondemand::value &value, Vector &target, string_t &result) {
-	const auto flags = parser.Flags();
-	const bool visitable =
-	    !HasFlag(flags, JSONReadFlags::NUMBER_AS_RAW) && !HasFlag(flags, JSONReadFlags::ALLOW_INVALID_UNICODE);
-	const auto token = value.raw_json_token();
-	const char *start = token.data();
-	if (visitable && JSONWriteToVector(target, token.size(), writer, result,
-	                                   [&]() { return !WriteJSONValue(value, writer, start, document_end, true); })) {
-		return true;
-	}
 	std::string_view raw;
 	if (value.raw_json().get(raw)) {
 		return false;
@@ -1101,7 +1092,7 @@ bool JsonDirectDecoder::Other(idx_t id, ondemand::value &value, idx_t row) {
 	case JsonDirectKind::UNION:
 		return Union(id, value, row);
 	default:
-		return !value.validate();
+		return !ValidateJSONValue(value);
 	}
 }
 
@@ -1146,7 +1137,7 @@ bool JsonDirectDecoder::Value(JsonDirectKind kind, data_ptr_t data, ValidityMask
 	if (strict) {
 		return Fail(CastStringExceptionText(ErrorValue(value), column_type.ToString()));
 	}
-	return shape == JsonShape::OBJECT || shape == JsonShape::ARRAY ? !value.validate() : true;
+	return shape == JsonShape::OBJECT || shape == JsonShape::ARRAY ? !ValidateJSONValue(value) : true;
 }
 
 template <class ERROR_TEXT>
@@ -1250,7 +1241,10 @@ JsonDecodeStatus JsonDirectDecoder::IterateWrapped(idx_t id, ondemand::parser &d
                                                    optional_ptr<JSONParserBuffers> memory, const char *json, idx_t len,
                                                    idx_t readable, idx_t row) {
 	ondemand::document document;
-	const auto code = document_parser.iterate(json, len, readable).get(document);
+	auto code = ReserveJSONParser(document_parser, len);
+	if (!code) {
+		code = document_parser.iterate(json, len, readable).get(document);
+	}
 	ThrowAllocation(code, memory);
 	if (code) {
 		return JsonDecodeStatus::SYNTAX;
