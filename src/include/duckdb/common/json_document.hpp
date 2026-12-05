@@ -160,7 +160,6 @@ const char *JSONTypeDescription(const JSONNode &node);
 
 bool ParseJSONInfOrNan(std::string_view token, double &result);
 bool CopyWithoutJSONTrailingCommas(const char *data, idx_t len, char *out, vector<idx_t> &commas);
-bool PadWithoutJSONTrailingCommas(std::string_view input, string &buffer, vector<idx_t> &commas);
 
 struct JSONParseError {
 	bool HasError() const {
