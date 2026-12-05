@@ -1,0 +1,44 @@
+# name: test/sql/copy/csv/test_stream_read_ahead.test
+# description: Compressed files without independent pieces and encoded files are read ahead of their reader in chunks the scan views in place, with the rows of the plain file
+# group: [csv]
+
+require json
+
+statement ok
+SET threads = 1;
+
+statement ok
+COPY (SELECT i, (i * 7) % 1000 AS j, i::VARCHAR || repeat('x', i % 50) AS s FROM range(400000) t(i)) TO '{TEST_DIR}/stream_ahead.csv' (HEADER);
+
+statement ok
+COPY (SELECT i, (i * 7) % 1000 AS j, i::VARCHAR || repeat('x', i % 50) AS s FROM range(400000) t(i)) TO '{TEST_DIR}/stream_ahead.csv.gz' (HEADER, COMPRESSION gzip);
+
+statement ok
+COPY (SELECT i, (i * 7) % 1000 AS j, i::VARCHAR || repeat('x', i % 50) AS s FROM range(400000) t(i)) TO '{TEST_DIR}/stream_ahead.json.gz' (COMPRESSION gzip);
+
+foreach threads 1 4
+
+statement ok
+SET threads = ${threads};
+
+query IIII
+SELECT count(*), sum(i), sum(j), sum(length(s)) FROM read_csv('{TEST_DIR}/stream_ahead.csv.gz');
+----
+400000	79999800000	199800000	12088890
+
+query IIII
+SELECT count(*), sum(i), sum(j), sum(length(s)) FROM read_csv('{TEST_DIR}/stream_ahead.csv', encoding = 'latin-1');
+----
+400000	79999800000	199800000	12088890
+
+query IIII
+SELECT count(*), sum(i), sum(j), sum(length(s)) FROM read_json('{TEST_DIR}/stream_ahead.json.gz');
+----
+400000	79999800000	199800000	12088890
+
+query I
+SELECT count(*) FROM (SELECT * FROM read_csv('{TEST_DIR}/stream_ahead.csv.gz') EXCEPT ALL SELECT * FROM read_csv('{TEST_DIR}/stream_ahead.csv'));
+----
+0
+
+endloop

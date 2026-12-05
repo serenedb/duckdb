@@ -19,7 +19,8 @@ public:
 	bool TryInitializeScan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &) override {
 		throw InternalException("Mapping test does not scan");
 	}
-	AsyncResult Scan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &, DataChunk &) override {
+	AsyncResult Scan(ClientContext &, GlobalTableFunctionState &, LocalTableFunctionState &, DataChunk &,
+	                 optional_ptr<const InterruptState>) override {
 		throw InternalException("Mapping test does not scan");
 	}
 	string GetReaderType() const override {

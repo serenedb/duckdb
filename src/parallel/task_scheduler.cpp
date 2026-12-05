@@ -573,6 +573,8 @@ bool TaskScheduler::TakeStarted(shared_ptr<Task> &task) {
 }
 
 void TaskScheduler::RunStarted(SchedulerWorker &worker, shared_ptr<Task> &task) {
+	Arrive(worker);
+	ReleaseHandoff(worker);
 	const auto account = worker.account;
 	if (account) {
 		ReleaseClaims(worker);
@@ -771,6 +773,9 @@ bool TaskScheduler::Park(SchedulerWorker &worker) {
 		return false;
 	}
 	SDB_PARK_ONCE_ON_FAILURE("scheduler_woken_worker_pauses");
+	if (worker.handoff_claimed) {
+		SDB_PARK_ONCE_ON_FAILURE("scheduler_handed_off_worker_pauses");
+	}
 	return true;
 #else
 	return false;

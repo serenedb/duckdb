@@ -1,0 +1,42 @@
+# name: test/sql/markdown/markdown_api.test
+# description: Test basic Markdown extraction API
+# group: [markdown]
+
+require markdown
+
+# Test basic extraction functions exist and work
+query I
+SELECT len(md_extract_code_blocks(''));
+----
+0
+
+query I
+SELECT len(md_extract_links(''));
+----
+0
+
+query I
+SELECT len(md_extract_images(''));
+----
+0
+
+query I
+SELECT len(md_extract_table_rows(''));
+----
+0
+
+query I
+SELECT len(md_extract_tables_json(''));
+----
+0
+
+# Test functions return correct types
+query I
+SELECT typeof(md_extract_code_blocks(''));
+----
+STRUCT("language" VARCHAR, code VARCHAR, line_number BIGINT, info_string VARCHAR)[]
+
+query I
+SELECT typeof(md_extract_links(''));
+----
+STRUCT("text" VARCHAR, url VARCHAR, title VARCHAR, is_reference BOOLEAN, line_number BIGINT)[]

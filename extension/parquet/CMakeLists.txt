@@ -6,7 +6,7 @@ project(ParquetExtension)
 # directory-wide definition
 set_extension_version_sources(parquet parquet_extension.cpp)
 
-include_directories(include ../../third_party/parquet ../../third_party/thrift)
+include_directories(include ../../third_party/parquet)
 
 add_subdirectory(decoder)
 add_subdirectory(reader)
@@ -24,7 +24,6 @@ set(PARQUET_EXTENSION_FILES
     parquet_metadata.cpp
     parquet_prefetch_cost_model.cpp
     parquet_reader.cpp
-    parquet_field_id.cpp
     parquet_statistics.cpp
     parquet_timestamp.cpp
     parquet_writer.cpp
@@ -35,19 +34,13 @@ set(PARQUET_EXTENSION_FILES
     zstd_file_system.cpp)
 
 if(NOT CLANG_TIDY)
-  # parquet/thrift
-  set(PARQUET_EXTENSION_FILES
-      ${PARQUET_EXTENSION_FILES}
-      ../../third_party/parquet/parquet_types.cpp
-      ../../third_party/thrift/thrift/protocol/TProtocol.cpp
-      ../../third_party/thrift/thrift/transport/TTransportException.cpp
-      ../../third_party/thrift/thrift/transport/TBufferTransports.cpp)
+  # parquet
+  set(PARQUET_EXTENSION_FILES ${PARQUET_EXTENSION_FILES}
+                              ../../third_party/parquet/parquet_types.cpp)
 endif()
 
 build_extension_library(parquet ${PARQUET_EXTENSION_FILES})
-target_link_libraries(parquet_extension snappy lz4_static brotlienc brotlidec)
-target_link_libraries(parquet_loadable_extension duckdb_mbedtls snappy
-                      lz4_static brotlienc brotlidec)
+target_link_libraries(parquet_loadable_extension duckdb_mbedtls)
 
 install(
   TARGETS parquet_extension

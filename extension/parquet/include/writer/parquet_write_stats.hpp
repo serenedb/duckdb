@@ -10,8 +10,11 @@
 
 #include "column_writer.hpp"
 #include "parquet_geometry.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
+
+class ParquetWriter;
 
 class ColumnWriterStatistics {
 public:
@@ -30,7 +33,7 @@ public:
 
 	virtual bool HasGeoStats();
 	virtual optional_ptr<GeometryStatsData> GetGeoStats();
-	virtual void WriteGeoStats(duckdb_parquet::GeospatialStatistics &stats);
+	virtual void WriteGeoStats(ParquetWriter &writer, duckdb_parquet::GeospatialStatistics &stats);
 
 public:
 	template <class TARGET>
@@ -146,10 +149,6 @@ public:
 		has_stats = true;
 	}
 
-	static inline bool IsCharacter(char c) {
-		return (c & 0xc0) != 0x80;
-	}
-
 	string TruncateMin(string_t str, idx_t max_size) {
 		// truncate a string for the min value
 		// since 'AAA' < 'AAAA', we can just truncate the string
@@ -162,7 +161,7 @@ public:
 		// for varchar we need to truncate to a valid UTF8 string - so we need to truncate to the last valid UTF8 byte
 		auto str_data = str.GetData();
 		for (; max_size > 0; max_size--) {
-			if (IsCharacter(str_data[max_size])) {
+			if (!Utf8Proc::IsContinuation(str_data[max_size])) {
 				break;
 			}
 		}
@@ -281,34 +280,7 @@ public:
 	optional_ptr<GeometryStatsData> GetGeoStats() override {
 		return geo_stats;
 	}
-	void WriteGeoStats(duckdb_parquet::GeospatialStatistics &stats) override {
-		const auto &types = geo_stats.types;
-		const auto &bbox = geo_stats.extent;
-
-		if (bbox.HasXY()) {
-			stats.__isset.bbox = true;
-			stats.bbox.xmin = bbox.x_min;
-			stats.bbox.xmax = bbox.x_max;
-			stats.bbox.ymin = bbox.y_min;
-			stats.bbox.ymax = bbox.y_max;
-
-			if (bbox.HasZ()) {
-				stats.bbox.__isset.zmin = true;
-				stats.bbox.__isset.zmax = true;
-				stats.bbox.zmin = bbox.z_min;
-				stats.bbox.zmax = bbox.z_max;
-			}
-			if (bbox.HasM()) {
-				stats.bbox.__isset.mmin = true;
-				stats.bbox.__isset.mmax = true;
-				stats.bbox.mmin = bbox.m_min;
-				stats.bbox.mmax = bbox.m_max;
-			}
-		}
-
-		stats.__isset.geospatial_types = true;
-		stats.geospatial_types = types.ToWKBList();
-	}
+	void WriteGeoStats(ParquetWriter &writer, duckdb_parquet::GeospatialStatistics &stats) override;
 };
 
 } // namespace duckdb

@@ -40,15 +40,15 @@ void CSVEncoderBuffer::Reset() {
 }
 
 CSVEncoder::CSVEncoder(ClientContext &context_p, const string &encoding_name_to_find, idx_t buffer_size)
-    : context(context_p), pass_on_byte(0) {
+    : context(context_p) {
 	auto &config = DBConfig::GetConfig(context_p);
-	encoding_name = StringUtil::Lower(encoding_name_to_find);
-	auto function = config.GetEncodeFunction(encoding_name_to_find);
+	encoding_name = encoding_name_to_find;
+	auto function = config.GetEncodeFunction(encoding_name);
 	if (!function) {
 		// Maybe we can try to auto-load from our encodings extension, if this somehow fails, we just error.
 		if (Catalog::TryAutoLoad(context_p, "encodings")) {
 			// If it successfully loaded, we can try to get our function again
-			function = config.GetEncodeFunction(encoding_name_to_find);
+			function = config.GetEncodeFunction(encoding_name);
 		}
 	}
 	if (!function) {
@@ -68,7 +68,6 @@ CSVEncoder::CSVEncoder(ClientContext &context_p, const string &encoding_name_to_
 		throw InvalidInputException(error.str());
 	}
 
-	// The encoded buffer is even for the two byte lookup of utf-16, and fits a full lookup plus the probe byte
 	const idx_t lookup_bytes = function->GetLookupBytes();
 	encoded_buffer.Initialize(MaxValue<idx_t>(buffer_size - buffer_size % 2, lookup_bytes + lookup_bytes % 2));
 	remaining_bytes_buffer.Initialize(function->GetBytesPerIteration());
@@ -79,7 +78,6 @@ void CSVEncoder::Reset() {
 	encoded_buffer.Reset();
 	encoded_buffer.last_buffer = false;
 	remaining_bytes_buffer.Reset();
-	has_pass_on_byte = false;
 }
 
 idx_t CSVEncoder::Encode(FileHandle &file_handle_input, char *output_buffer, const idx_t decoded_buffer_size) {
@@ -88,10 +86,8 @@ idx_t CSVEncoder::Encode(FileHandle &file_handle_input, char *output_buffer, con
 	// 1. missing decoded bytes
 	if (remaining_bytes_buffer.HasDataToRead()) {
 		D_ASSERT(remaining_bytes_buffer.cur_pos == 0);
-		const auto remaining_bytes_buffer_ptr = remaining_bytes_buffer.Ptr();
-		for (; remaining_bytes_buffer.cur_pos < remaining_bytes_buffer.GetSize(); remaining_bytes_buffer.cur_pos++) {
-			output_buffer[output_buffer_pos++] = remaining_bytes_buffer_ptr[remaining_bytes_buffer.cur_pos];
-		}
+		memcpy(output_buffer + output_buffer_pos, remaining_bytes_buffer.Ptr(), remaining_bytes_buffer.GetSize());
+		output_buffer_pos += remaining_bytes_buffer.GetSize();
 		remaining_bytes_buffer.Reset();
 	}
 	// 2. remaining encoded buffer
@@ -103,42 +99,23 @@ idx_t CSVEncoder::Encode(FileHandle &file_handle_input, char *output_buffer, con
 	// 3. a new encoded buffer from the file
 	while (output_buffer_pos < decoded_buffer_size) {
 		idx_t current_decoded_buffer_start = output_buffer_pos;
-		vector<char> pass_on_buffer;
+		idx_t carried = 0;
 		if (encoded_buffer.cur_pos != encoded_buffer.GetSize() &&
 		    encoding_function->GetLookupBytes() > encoded_buffer.GetSize() - encoded_buffer.cur_pos) {
-			// We don't have enough lookup bytes for it, if that's the case, we need to set off these bytes to the next
-			// buffer
-			for (idx_t i = encoded_buffer.cur_pos; i < encoded_buffer.GetSize(); i++) {
-				pass_on_buffer.push_back(encoded_buffer.Ptr()[i]);
-			}
+			carried = encoded_buffer.GetSize() - encoded_buffer.cur_pos;
+			memmove(encoded_buffer.Ptr(), encoded_buffer.Ptr() + encoded_buffer.cur_pos, carried);
 		}
 		encoded_buffer.Reset();
-		for (idx_t i = 0; i < pass_on_buffer.size(); i++) {
-			encoded_buffer.Ptr()[i] = pass_on_buffer[i];
-		}
-		if (has_pass_on_byte) {
-			encoded_buffer.Ptr()[pass_on_buffer.size()] = pass_on_byte;
-		}
-		const idx_t bytes_to_read = encoded_buffer.GetCapacity() - pass_on_buffer.size() - has_pass_on_byte;
-		auto actual_encoded_bytes = static_cast<idx_t>(file_handle_input.Read(
-		    context, encoded_buffer.Ptr() + pass_on_buffer.size() + has_pass_on_byte, bytes_to_read));
-		encoded_buffer.SetSize(actual_encoded_bytes + pass_on_buffer.size() + has_pass_on_byte);
-		if (actual_encoded_bytes < bytes_to_read) {
+		auto actual_encoded_bytes = static_cast<idx_t>(
+		    file_handle_input.Read(context, encoded_buffer.Ptr() + carried, encoded_buffer.GetCapacity() - carried));
+		encoded_buffer.SetSize(actual_encoded_bytes + carried);
+		if (actual_encoded_bytes == 0) {
 			encoded_buffer.last_buffer = true;
-			has_pass_on_byte = false;
-		} else {
-			auto bytes_read = static_cast<idx_t>(file_handle_input.Read(context, &pass_on_byte, 1));
-			if (bytes_read == 0) {
-				encoded_buffer.last_buffer = true;
-				has_pass_on_byte = false;
-			} else {
-				has_pass_on_byte = true;
-			}
 		}
 		encoding_function->GetFunction()(encoded_buffer, output_buffer, output_buffer_pos, decoded_buffer_size,
 		                                 remaining_bytes_buffer.Ptr(),
 		                                 remaining_bytes_buffer.actual_encoded_buffer_size, encoding_function.get());
-		if (output_buffer_pos == current_decoded_buffer_start) {
+		if (output_buffer_pos == current_decoded_buffer_start && encoded_buffer.last_buffer) {
 			return output_buffer_pos;
 		}
 	}

@@ -3,6 +3,8 @@
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/enums/cache_validation_mode.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/memory_mapped_file.hpp"
+#include "duckdb/formats/row_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -11,6 +13,8 @@
 namespace duckdb {
 
 namespace {
+
+constexpr idx_t MAPPED_READ_MIN_BYTES = idx_t(1) << 20;
 
 FileBufferHandleGroup OnePin(FilePin pin) {
 	vector<FilePin> pins;
@@ -177,17 +181,33 @@ FileBufferHandleGroup CachingFileHandle::ReadUncached(idx_t nr_bytes, idx_t loca
 	return OnePin(std::move(buf));
 }
 
+void CachingFileHandle::MapLocalFile() {
+	auto client = context.GetClientContext();
+	if (!client || CacheAllowed() || !OnDiskFile()) {
+		return;
+	}
+	auto mapping = MapForReading(*client, path.path, true, GetFileSize(), 0);
+	if (mapping) {
+		rows = make_shared_ptr<MappedRowSource>(shared_ptr<MemoryMappedFile>(std::move(mapping)), *client, nullptr);
+	}
+}
+
+FileBufferHandleGroup CachingFileHandle::ReadMapped(idx_t nr_bytes, idx_t location) {
+	const auto &mapping = rows->Mapping();
+	const auto data = mapping->GetData(location, nr_bytes);
+	rows->Want(location, location + nr_bytes);
+	GetFileHandle()->ReadInPlace(context, nr_bytes, location);
+	vector<FilePin> pins;
+	pins.emplace_back(make_shared_ptr<MappedRange>(mapping, location, location + nr_bytes), data, nr_bytes);
+	return FileBufferHandleGroup(std::move(pins));
+}
+
 FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location) {
-	return Read(nr_bytes, location, false);
-}
-
-FileBufferHandleGroup CachingFileHandle::ReadInOrder(const idx_t nr_bytes, const idx_t location) {
-	return Read(nr_bytes, location, true);
-}
-
-FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t location, const bool in_order) {
 	if (nr_bytes == 0) {
 		return FileBufferHandleGroup();
+	}
+	if (rows && nr_bytes >= MAPPED_READ_MIN_BYTES) {
+		return ReadMapped(nr_bytes, location);
 	}
 	auto file = GetInputFile();
 	if (!file) {
@@ -212,37 +232,28 @@ FileBufferHandleGroup CachingFileHandle::Read(const idx_t nr_bytes, const idx_t 
 		annotated_lock_guard<annotated_mutex> guard(file_handle_mutex);
 		cached_file.reset();
 		cache_valid_until = timestamp_t::ninfinity();
-	} else if (in_order && !file->IsMapped() && !file->IsUnbacked()) {
-		ReadAhead(*file, nr_bytes, location);
 	}
 	return FileBufferHandleGroup(std::move(pins));
 }
 
-void CachingFileHandle::ReadAhead(InputFile &file, const idx_t nr_bytes, const idx_t location) {
-	const auto end = MinValue(location + nr_bytes, file.GetSize());
-	FileRange range;
-	{
-		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-		if (location == ahead_next) {
-			range = ahead.Extend(end, ExternalFileCache::MAX_READ_AHEAD, 2 * file.BlockSize());
-		} else {
-			ahead.Arm(end, file.GetSize(), 0);
+bool CachingFileHandle::ReadAhead(const idx_t nr_bytes, const idx_t location) {
+	auto file = GetInputFile();
+	if (!file || file->IsUnbacked()) {
+		return false;
+	}
+	const auto size = file->GetSize();
+	if (location >= size || nr_bytes == 0) {
+		return true;
+	}
+	const auto count = MinValue(nr_bytes, size - location);
+	if (!file->HasSource()) {
+		if (file->GetCache().IsHeld(*file, location, count)) {
+			return true;
 		}
-		ahead_next = end;
+		file->SetSource(GetFileHandle());
 	}
-	if (range.size == 0) {
-		return;
-	}
-	if (!file.HasSource()) {
-		if (file.GetCache().IsHeld(file, range.offset, range.size)) {
-			return;
-		}
-		file.SetSource(GetFileHandle());
-	}
-	if (const auto asked = file.ReadAhead(range.offset, range.size, 0); asked < range.offset + range.size) {
-		annotated_lock_guard<annotated_mutex> guard(ahead_lock);
-		ahead.Rewind(asked);
-	}
+	file->ReadAhead(location, count, 0);
+	return true;
 }
 
 FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
@@ -271,7 +282,7 @@ FileBufferHandleGroup CachingFileHandle::Read(idx_t &nr_bytes) {
 	}
 
 	nr_bytes = MinValue(nr_bytes, file_size - position);
-	auto group = ReadInOrder(nr_bytes, position);
+	auto group = Read(nr_bytes, position);
 	position += nr_bytes;
 	return group;
 }

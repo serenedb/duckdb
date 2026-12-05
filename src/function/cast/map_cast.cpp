@@ -52,15 +52,12 @@ static bool MapToVarcharCast(Vector &source, Vector &result, idx_t count, CastPa
 	static constexpr const idx_t NULL_LENGTH = 4;
 	static constexpr const idx_t INVALID_LENGTH = 7;
 
-	auto &key_vec = MapVector::GetKeys(source);
-	auto &value_vec = MapVector::GetValues(source);
-
-	const auto &own_text = parameters.cast_data->Cast<ListBoundCastData>().own_text;
-	const auto key_text = VectorCastHelpers::ChildText(key_vec.GetType(), own_text.size() == 2 && own_text[0]);
+	const auto &child_texts = parameters.cast_data->Cast<ListBoundCastData>().child_texts;
+	const auto &key_text = child_texts[0];
 	auto key_strlen_func = key_text.length;
 	auto key_write_func = key_text.write;
 
-	const auto value_text = VectorCastHelpers::ChildText(value_vec.GetType(), own_text.size() == 2 && own_text[1]);
+	const auto &value_text = child_texts[1];
 	auto value_strlen_func = value_text.length;
 	auto value_write_func = value_text.write;
 
@@ -204,9 +201,9 @@ BoundCastInfo DefaultCasts::MapCastSwitch(BindCastInput &input, const LogicalTyp
 	case LogicalTypeId::VARCHAR: {
 		auto varchar_type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
 		auto data = ListBoundCastData::BindListToListCast(input, source, varchar_type);
-		data->Cast<ListBoundCastData>().own_text = {
-		    VectorCastHelpers::WritesOwnText(input, MapType::KeyType(source)),
-		    VectorCastHelpers::WritesOwnText(input, MapType::ValueType(source))};
+		data->Cast<ListBoundCastData>().child_texts = {
+		    VectorCastHelpers::BindChildText(input, MapType::KeyType(source)),
+		    VectorCastHelpers::BindChildText(input, MapType::ValueType(source))};
 		return BoundCastInfo(MapToVarcharCast, std::move(data), ListBoundCastData::InitListLocalState);
 	}
 	default:

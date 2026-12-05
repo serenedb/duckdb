@@ -295,9 +295,3 @@ statement error
 COPY places TO '{TEST_DIR}/bad_option.geojson' (FORMAT GEOJSON, NONSENSE 1);
 ----
 <REGEX>:.*Unknown option for COPY \.\.\. TO \.\.\. \(FORMAT GEOJSON\).*
-
-# The internal writer is not meant to be called directly
-statement error
-SELECT __internal_json_copy_to_geojson(1, NULL, NULL, NULL, NULL, false);
-----
-<REGEX>:.*internal use only.*

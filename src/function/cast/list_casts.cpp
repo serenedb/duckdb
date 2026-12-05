@@ -128,9 +128,7 @@ static bool ListToVarcharCast(Vector &source, Vector &result, idx_t count, CastP
 	ListCast::ListToListCast(source, varchar_list, count, parameters);
 
 	// now construct the actual varchar vector
-	auto &child_vec = ListVector::GetChild(source);
-	const auto &own_text = parameters.cast_data->Cast<ListBoundCastData>().own_text;
-	const auto child_text = VectorCastHelpers::ChildText(child_vec.GetType(), !own_text.empty() && own_text[0]);
+	const auto &child_text = parameters.cast_data->Cast<ListBoundCastData>().child_texts[0];
 	auto string_length_func = child_text.length;
 	auto write_string_func = child_text.write;
 
@@ -337,8 +335,8 @@ BoundCastInfo DefaultCasts::ListCastSwitch(BindCastInput &input, const LogicalTy
 		                     ListBoundCastData::InitListLocalState);
 	case LogicalTypeId::VARCHAR: {
 		auto data = ListBoundCastData::BindListToListCast(input, source, LogicalType::LIST(LogicalType::VARCHAR));
-		data->Cast<ListBoundCastData>().own_text = {
-		    VectorCastHelpers::WritesOwnText(input, ListType::GetChildType(source))};
+		data->Cast<ListBoundCastData>().child_texts = {
+		    VectorCastHelpers::BindChildText(input, ListType::GetChildType(source))};
 		return BoundCastInfo(ListToVarcharCast, std::move(data), ListBoundCastData::InitListLocalState);
 	}
 	case LogicalTypeId::ARRAY:

@@ -26,6 +26,13 @@ public:
 	//! padding character used in base64 encoding
 	static constexpr const char BASE64_PADDING = '=';
 
+	static int HexValue(char c) {
+		return HEX_MAP[static_cast<uint8_t>(c)];
+	}
+	static bool OctalDigit(char c, char last = '7') {
+		return c >= '0' && c <= last;
+	}
+
 public:
 	//! Returns the string size of a blob -> string conversion
 	DUCKDB_API static idx_t GetStringSize(string_t blob);
@@ -42,6 +49,7 @@ public:
 	//! Convert a string to a blob. This function should ONLY be called after calling GetBlobSize, since it does NOT
 	//! perform data validation.
 	DUCKDB_API static void ToBlob(string_t str, data_ptr_t output);
+	DUCKDB_API static bool TryToBlob(string_t str, data_ptr_t output, idx_t &size, CastParameters &parameters);
 	//! Convert a string object to a blob
 	DUCKDB_API static string ToBlob(string_t str);
 	DUCKDB_API static string ToBlob(string_t str, CastParameters &parameters);

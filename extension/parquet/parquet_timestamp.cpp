@@ -6,6 +6,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
 
 namespace duckdb {
 
@@ -50,11 +51,7 @@ timestamp_t ParquetTimestampMicrosToTimestamp(const int64_t &raw_ts) {
 }
 
 timestamp_t ParquetTimestampMsToTimestamp(const int64_t &raw_ts) {
-	timestamp_t input(raw_ts);
-	if (!input.IsFinite()) {
-		return input;
-	}
-	return Timestamp::FromEpochMs(raw_ts);
+	return Timestamp::FromEpochMsPossiblyInfinite(raw_ts);
 }
 
 timestamp_ns_t ParquetTimestampNsToTimestampNs(const int64_t &raw_ns) {
@@ -77,16 +74,20 @@ static T ParquetWrapTime(const T &raw, const T day) {
 	return modulus + (modulus < 0) * day;
 }
 
+int64_t ParquetDayTime(int64_t raw, int64_t day) {
+	return Time::CheckInDay(raw, day, "Parquet");
+}
+
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis) {
-	return Time::FromTimeMs(raw_millis);
+	return Time::FromTimeMs(ParquetDayTime(raw_millis, MILLISECONDS_PER_DAY));
 }
 
 dtime_t ParquetIntToTime(const int64_t &raw_micros) {
-	return dtime_t(raw_micros);
+	return dtime_t(ParquetDayTime(raw_micros, Interval::MICROS_PER_DAY));
 }
 
 dtime_ns_t ParquetIntToTimeNs(const int64_t &raw_nanos) {
-	return dtime_ns_t(raw_nanos);
+	return dtime_ns_t(ParquetDayTime(raw_nanos, Interval::NANOS_PER_DAY));
 }
 
 dtime_tz_t ParquetIntToTimeMsTZ(const int32_t &raw_millis) {

@@ -26,13 +26,14 @@
 #include "duckdb/storage/statistics/geometry_stats.hpp"
 
 namespace duckdb_parquet {
-class FileMetaData;
+struct FileMetaData;
 } // namespace duckdb_parquet
 
 namespace duckdb {
 
 struct ParquetColumnSchema;
 class ParquetReader;
+class ParquetWriter;
 class ColumnReader;
 class ClientContext;
 
@@ -101,16 +102,16 @@ public:
 	}
 	void AddGeoParquetStats(ClientContext &context, const string &column_name, const LogicalType &type,
 	                        const GeometryStatsData &stats, GeoParquetVersion version);
-	void Write(duckdb_parquet::FileMetaData &file_meta_data);
+	bool MetadataEntry(ParquetWriter &parquet_writer, duckdb_parquet::KeyValue &kv);
 
 	// Try to read GeoParquet metadata. Returns nullptr if not found, invalid or the required spatial extension is not
 	// available.
 	static unique_ptr<GeoParquetFileMetadata> TryRead(const duckdb_parquet::FileMetaData &file_meta_data,
 	                                                  ClientContext &context);
 	const unordered_map<string, GeoParquetColumnMetadata> &GetColumnMeta() const;
-	optional_ptr<const GeoParquetColumnMetadata> GetColumnMeta(const string &column_name) const;
+	optional_ptr<const GeoParquetColumnMetadata> GetColumnMeta(std::string_view column_name) const;
 
-	bool IsGeometryColumn(const string &column_name) const;
+	bool IsGeometryColumn(std::string_view column_name) const;
 
 	static bool IsGeoParquetConversionEnabled(const ClientContext &context);
 

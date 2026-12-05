@@ -81,7 +81,6 @@ class ArrowTestHelper {
 public:
 	//! Used in the Arrow Roundtrip Tests
 	static bool RunArrowComparison(Connection &con, const string &query, bool big_result = false);
-	//! Used in the ADBC Testing
 	static bool RunArrowComparison(Connection &con, const string &query, ArrowArrayStream &arrow_stream);
 
 private:
@@ -91,5 +90,7 @@ public:
 	static shared_ptr<ArrowScanFactory> ConstructArrowScan(ArrowTestFactory &factory);
 	static shared_ptr<ArrowScanFactory> ConstructArrowScan(ArrowArrayStream &stream);
 	static unique_ptr<QueryResult> ScanArrowObject(Connection &con, shared_ptr<ArrowScanFactory> factory);
+	//! A stream of one batch that takes over the schema and the array
+	static void SingleBatchStream(ArrowArrayStream &stream, ArrowSchema &schema, ArrowArray &array);
 };
 } // namespace duckdb

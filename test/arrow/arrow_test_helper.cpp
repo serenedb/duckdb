@@ -1,4 +1,5 @@
 #include "arrow/arrow_test_helper.hpp"
+#include "duckdb/common/arrow/arrow_schema_util.hpp"
 #include "duckdb/main/relation/setop_relation.hpp"
 #include "duckdb/main/relation/materialized_relation.hpp"
 #include "duckdb/common/enums/set_operation_type.hpp"
@@ -225,6 +226,46 @@ bool ArrowTestHelper::RunArrowComparison(Connection &con, const string &query, A
 	auto success = CompareResults(con, std::move(arrow_scan), query);
 	arrow_stream.release = nullptr;
 	return success;
+}
+
+namespace {
+
+struct SingleBatch {
+	ArrowSchemaWrapper schema;
+	ArrowArrayWrapper array;
+	bool sent = false;
+	string error;
+};
+
+} // namespace
+
+void ArrowTestHelper::SingleBatchStream(ArrowArrayStream &stream, ArrowSchema &schema, ArrowArray &array) {
+	auto batch = new SingleBatch();
+	batch->schema.arrow_schema = schema;
+	schema.release = nullptr;
+	batch->array.arrow_array = array;
+	array.release = nullptr;
+	stream.private_data = batch;
+	stream.get_schema = [](ArrowArrayStream *stream, ArrowSchema *out) {
+		ArrowSchemaCopy(static_cast<SingleBatch *>(stream->private_data)->schema.arrow_schema, *out);
+		return 0;
+	};
+	stream.get_next = [](ArrowArrayStream *stream, ArrowArray *out) {
+		auto &batch = *static_cast<SingleBatch *>(stream->private_data);
+		out->release = nullptr;
+		if (!batch.sent) {
+			batch.sent = true;
+			batch.array.MoveTo(*out);
+		}
+		return 0;
+	};
+	stream.get_last_error = [](ArrowArrayStream *stream) {
+		return static_cast<SingleBatch *>(stream->private_data)->error.c_str();
+	};
+	stream.release = [](ArrowArrayStream *stream) {
+		delete static_cast<SingleBatch *>(stream->private_data);
+		stream->release = nullptr;
+	};
 }
 
 } // namespace duckdb

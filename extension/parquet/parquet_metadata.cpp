@@ -50,7 +50,6 @@
 #include "parquet_column_schema.hpp"
 #include "parquet_file_metadata_cache.hpp"
 #include "parquet_types.h"
-#include "thrift/protocol/TCompactProtocol.h"
 #include "thrift_tools.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 
@@ -191,7 +190,7 @@ static string ConvertParquetElementToString(T &&entry) {
 template <class T>
 static string PrintParquetElementToString(T &&entry) {
 	duckdb::stringstream ss;
-	entry.printTo(ss);
+	ThriftPrint(ss, entry);
 	return ss.str();
 }
 
@@ -203,7 +202,7 @@ static Value ParquetElementString(T &&value, bool is_set) {
 	return Value(ConvertParquetElementToString(value));
 }
 
-static Value ParquetElementStringVal(const string &value, bool is_set) {
+static Value ParquetElementStringVal(std::string_view value, bool is_set) {
 	if (!is_set) {
 		return Value();
 	}
@@ -364,7 +363,7 @@ void ParquetMetaDataOperator::BindSchema<ParquetMetadataOperatorType::META_DATA>
 }
 
 static Value ConvertParquetStats(const LogicalType &type, const ParquetColumnSchema &schema_ele, bool stats_is_set,
-                                 const std::string &stats) {
+                                 std::string_view stats) {
 	if (!stats_is_set) {
 		return Value(LogicalType::VARCHAR);
 	}
@@ -494,7 +493,7 @@ void ParquetRowGroupMetadataProcessor::ReadRow(vector<reference<Vector>> &output
 	// num_values
 	output[7].get().Append(Value::BIGINT(col_meta.num_values));
 	// path_in_schema
-	output[8].get().Append(StringUtil::Join(col_meta.path_in_schema, ", "));
+	output[8].get().Append(JoinArenaStrings(col_meta.path_in_schema, ", "));
 	// type
 	output[9].get().Append(ConvertParquetElementToString(col_meta.type));
 	// stats_min
@@ -847,7 +846,7 @@ private:
 	Value probe_constant;
 	optional_idx probe_column_idx;
 
-	unique_ptr<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>> protocol;
+	unique_ptr<ThriftFileTransport> transport;
 	optional_ptr<Allocator> allocator;
 	unique_ptr<ExpressionFilter> filter;
 	optional<ParquetBloomFilterHashStrategy> hash_strategy;
@@ -884,8 +883,7 @@ void ParquetBloomProbeProcessor::InitializeInternal(ClientContext &context, Parq
 		throw InvalidInputException("Column %s not found in %s", probe_column_name, reader.file.path);
 	}
 
-	auto transport = duckdb_base_std::make_shared<ThriftFileTransport>(context, reader.GetHandle(), false);
-	protocol = make_uniq<duckdb_apache::thrift::protocol::TCompactProtocolT<ThriftFileTransport>>(std::move(transport));
+	transport = make_uniq<ThriftFileTransport>(context, reader.GetHandle(), false);
 	allocator = &BufferAllocator::Get(context);
 	auto column_type = reader.GetColumns()[probe_column_idx.GetIndex()].type;
 	filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL,
@@ -908,7 +906,7 @@ void ParquetBloomProbeProcessor::ReadRow(vector<reference<Vector>> &output, idx_
 
 	auto &column_schema = reader.root_schema->children[probe_column_idx.GetIndex()];
 	auto bloom_excludes =
-	    hash_strategy && ParquetStatisticsUtils::BloomFilterExcludes(*filter, column.meta_data, *protocol, *allocator,
+	    hash_strategy && ParquetStatisticsUtils::BloomFilterExcludes(*filter, column.meta_data, *transport, *allocator,
 	                                                                 column_schema, *hash_strategy);
 
 	output[0].get().Append(Value(reader.file.path));

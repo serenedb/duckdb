@@ -52,7 +52,6 @@
 #include "duckdb/storage/statistics/variant_stats.hpp"
 #include "parquet_column_schema.hpp"
 #include "parquet_types.h"
-#include "thrift/protocol/TProtocol.h"
 #include "thrift_tools.hpp"
 
 namespace duckdb {
@@ -117,7 +116,7 @@ bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet::Statistics &parque
 }
 
 Value ParquetStatisticsUtils::ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                           const std::string &stats) {
+                                           std::string_view stats) {
 	string error;
 	auto stats_val = ConvertValueInternal(type, schema_ele, stats);
 	auto result = stats_val.DefaultTryCastAs(type, &error);
@@ -127,8 +126,8 @@ Value ParquetStatisticsUtils::ConvertValue(const LogicalType &type, const Parque
 	return std::move(*result);
 }
 Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-                                                   const std::string &stats) {
-	auto stats_data = const_data_ptr_cast(stats.c_str());
+                                                   std::string_view stats) {
+	auto stats_data = const_data_ptr_cast(stats.data());
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN: {
 		if (stats.size() != sizeof(bool)) {
@@ -250,10 +249,10 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		}
 		switch (schema_ele.type_info) {
 		case ParquetExtraTypeInfo::UNIT_MS:
-			return Value::TIME(Time::FromTimeMs(val));
+			return Value::TIME(Time::FromTimeMs(ParquetDayTime(val, Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY)));
 		case ParquetExtraTypeInfo::UNIT_MICROS:
 		default:
-			return Value::TIME(dtime_t(val));
+			return Value::TIME(ParquetIntToTime(val));
 		}
 	}
 	case LogicalTypeId::TIME_NS: {
@@ -330,7 +329,7 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		if (stats.size() != 16) {
 			throw InvalidInputException("Incorrect stats size for type UUID");
 		}
-		auto uuid_val = UUIDValueConversion::ReadParquetUUID(const_data_ptr_cast(stats.c_str()));
+		auto uuid_val = UUIDValueConversion::ReadParquetUUID(const_data_ptr_cast(stats.data()));
 		return Value::UUID(uuid_val);
 	}
 	default:
@@ -426,7 +425,7 @@ static void ConvertShreddedStats(BaseStatistics &result, optional_ptr<BaseStatis
 	}
 }
 
-bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType stats_type) {
+static bool StringStatsAreValid(std::string_view stats, bool is_varchar, StringStatsType stats_type) {
 	if (stats_type == StringStatsType::TRUNCATED_STATS) {
 		// truncated stats can contain invalid UTF8 due to truncation - this is fine
 		return true;
@@ -434,10 +433,10 @@ bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType s
 	// for exact stats we need the stats to be valid because we might emit them
 	// we could optionally convert these into truncated stats...
 	// but if a file has corrupt exact string stats it's likely these are bogus, so just ignore them
-	return StringColumnReader::IsValid(stats, is_varchar);
+	return StringColumnReader::IsValid(stats.data(), UnsafeNumericCast<uint32_t>(stats.size()), is_varchar);
 }
 
-static bool TryGetStringStats(const string &value, bool has_value, const string &fallback, bool has_fallback,
+static bool TryGetStringStats(std::string_view value, bool has_value, std::string_view fallback, bool has_fallback,
                               bool is_varchar, StringStatsType stats_type, string &result) {
 	if (has_value && StringStatsAreValid(value, is_varchar, stats_type)) {
 		result = value;
@@ -579,7 +578,7 @@ ParquetStatisticsUtils::TransformParquetStatistics(const LogicalType &type, cons
 }
 
 unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
-                                                                             const vector<ColumnChunk> &columns,
+                                                                             const ArenaSpan<ColumnChunk> &columns,
                                                                              bool can_have_nan) {
 	// Not supported types
 	auto &type = schema.type;
@@ -1113,7 +1112,7 @@ ParquetStatisticsUtils::GetBloomFilterHashStrategy(const ParquetColumnSchema &sc
 
 bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filter,
                                                  const duckdb_parquet::ColumnMetaData &column_meta_data,
-                                                 TProtocol &file_proto, Allocator &allocator,
+                                                 ThriftFileTransport &transport, Allocator &allocator,
                                                  const ParquetColumnSchema &schema,
                                                  ParquetBloomFilterHashStrategy hash_strategy) {
 	if (!HasFilterConstants(duckdb_filter, hash_strategy) || !column_meta_data.__isset.bloom_filter_offset ||
@@ -1121,7 +1120,6 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filte
 		return false;
 	}
 
-	auto &transport = reinterpret_cast<ThriftFileTransport &>(*file_proto.getTransport());
 	auto bloom_filter_start = UnsafeNumericCast<idx_t>(column_meta_data.bloom_filter_offset);
 	if (bloom_filter_start >= transport.GetSize()) {
 		return false;
@@ -1145,7 +1143,9 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(const TableFilter &duckdb_filte
 
 	duckdb_parquet::BloomFilterHeader filter_header;
 	// TODO the bloom filter could be encrypted, too, so need to double check that this is NOT the case
-	filter_header.read(&file_proto);
+	ArenaAllocator header_arena(allocator);
+	ResizeableBuffer header_copy;
+	ReadThrift(transport, header_arena, allocator, header_copy, filter_header);
 	if (!filter_header.algorithm.__isset.BLOCK || !filter_header.compression.__isset.UNCOMPRESSED ||
 	    !filter_header.hash.__isset.XXHASH) {
 		return false;
