@@ -1505,14 +1505,18 @@ bool JSONPathTree::Add(const vector<JSONPathStep> &steps, idx_t path) {
 	return true;
 }
 
-static string_t KeepJSONText(ArenaAllocator &arena, std::string_view text, bool borrow) {
+DUCKDB_NOINLINE static string_t CopyJSONText(ArenaAllocator &arena, std::string_view text) {
 	const auto size = UnsafeNumericCast<uint32_t>(text.size());
-	if (borrow || size <= string_t::INLINE_LENGTH) {
-		return string_t(text.data(), size);
-	}
 	auto copy = char_ptr_cast(arena.Allocate(size));
 	memcpy(copy, text.data(), size);
 	return string_t(copy, size);
+}
+
+static inline string_t KeepJSONText(ArenaAllocator &arena, std::string_view text, bool borrow) {
+	if (borrow || text.size() <= string_t::INLINE_LENGTH) {
+		return string_t(text.data(), UnsafeNumericCast<uint32_t>(text.size()));
+	}
+	return CopyJSONText(arena, text);
 }
 
 static simdjson::error_code KeepMinifiedJSON(ArenaAllocator &arena, std::string_view text, string_t &result,
@@ -2087,10 +2091,23 @@ private:
 	}
 
 	void Append(const T &result, bool valid) {
-		matches.items.push_back(result);
-		matches.valid.push_back(valid);
+		const auto index = matches.item_count++;
+		if (index == matches.items.size()) {
+			GrowItems();
+		}
+		matches.items.template get<false>(index) = result;
+		matches.valid.template get<false>(index) = valid;
 		if (matches.named) {
-			matches.names.push_back(KeepJSONText(*matches.arena, member, matches.borrowed));
+			matches.names.template get<false>(index) = KeepJSONText(*matches.arena, member, matches.borrowed);
+		}
+	}
+
+	DUCKDB_NOINLINE void GrowItems() {
+		const auto capacity = MaxValue<idx_t>(16, matches.items.size() * 2);
+		matches.items.resize(capacity);
+		matches.valid.resize(capacity);
+		if (matches.named) {
+			matches.names.resize(capacity);
 		}
 	}
 
@@ -2255,11 +2272,7 @@ private:
 		for (idx_t i = begin; i < end; i++) {
 			for (const auto path : tree.Node(active[i]).paths) {
 				if (tree.Wildcard()) {
-					matches.items.push_back(result);
-					matches.valid.push_back(valid);
-					if (matches.named) {
-						matches.names.push_back(KeepJSONText(*matches.arena, member, matches.borrowed));
-					}
+					Append(result, valid);
 				} else {
 					matches.values[path] = result;
 					matches.found[path] = valid;

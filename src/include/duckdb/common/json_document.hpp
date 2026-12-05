@@ -332,9 +332,7 @@ struct JSONPathMatches {
 		} else if (values.size() < paths) {
 			values.resize(paths);
 		}
-		items.clear();
-		valid.clear();
-		names.clear();
+		item_count = 0;
 		nul = false;
 	}
 
@@ -343,6 +341,7 @@ struct JSONPathMatches {
 	vector<T> items;
 	vector<uint8_t> valid;
 	vector<string_t> names;
+	idx_t item_count = 0;
 	bool named = false;
 	bool borrowed = false;
 	bool nul = false;

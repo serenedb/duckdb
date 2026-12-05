@@ -191,7 +191,7 @@ private:
 		UnaryExecutor::Execute<string_t, list_entry_t>(args.data[0], result, args.size(), [&](string_t input) {
 			Walk<OUTPUT>(lstate, matches, input, tree);
 			const auto offset = ListVector::GetListSize(result);
-			const auto size = matches.items.size();
+			const auto size = matches.item_count;
 			ListVector::Reserve(result, offset + size);
 			auto &child = ListVector::GetChildMutable(result);
 			auto child_data = FlatVector::GetDataMutable<T>(child);
