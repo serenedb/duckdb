@@ -64,6 +64,9 @@ public:
 	static void ExtractJoinConditions(ClientContext &context, JoinType type, JoinRefType ref_type,
 	                                  unique_ptr<LogicalOperator> &left_child, unique_ptr<LogicalOperator> &right_child,
 	                                  unique_ptr<Expression> condition, vector<JoinCondition> &conditions);
+	static unique_ptr<Expression> TrySplitBetween(unique_ptr<Expression> &expr,
+	                                              const unordered_set<TableIndex> &left_bindings,
+	                                              const unordered_set<TableIndex> &right_bindings);
 
 	bool HasEquality(idx_t &range_count) const;
 	bool HasArbitraryConditions() const;

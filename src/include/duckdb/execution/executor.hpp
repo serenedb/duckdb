@@ -126,6 +126,7 @@ public:
 		executor_tasks++;
 	}
 	void UnregisterTask();
+	void WakeWaiters();
 
 	//! Set the buffer of the result this query produces. Called at submission, before execution starts
 	void SetResultBuffer(shared_ptr<BufferedData> result_buffer_p);
@@ -157,7 +158,7 @@ private:
 
 	//! Create the events of the pipelines and collect the ones without dependencies, which start the schedule
 	void ScheduleEventsInternal(ScheduleEventData &event_data);
-	//! Schedule the events without dependencies: this creates tasks, so the caller must not hold executor_lock
+	//! Schedule the events without dependencies: the caller must not hold executor_lock
 	static void ScheduleReadyEvents(const vector<shared_ptr<Event>> &ready_events);
 
 	static void VerifyScheduledEvents(const vector<shared_ptr<Event>> &events);
@@ -221,11 +222,10 @@ private:
 
 	//! Task that have been descheduled
 	reference_map_t<Task, shared_ptr<Task>> to_be_rescheduled_tasks;
-	//! The semaphore to signal task rescheduling
-	absl::CondVar task_reschedule;
 
 	//! Currently alive executor tasks
 	atomic<idx_t> executor_tasks;
+	atomic<bool> consumer_waits {false};
 	//! Leaf lock for the result buffer slot. It must not share executor_lock, which is held while
 	//! readiness is checked
 	mutex result_buffer_lock;

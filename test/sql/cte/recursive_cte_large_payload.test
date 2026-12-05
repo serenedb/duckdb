@@ -126,7 +126,7 @@ SELECT count(*), bool_and(list_sum(dom) = 4501500) FROM r;
 # A payload spanning several internal vectors stays intact over many iterations
 query II
 WITH RECURSIVE r(i, s, dom) AS (
-	SELECT 0::BIGINT, 0::BIGINT, (SELECT list(x) FROM range(1, 10001) t(x))
+	SELECT 0::BIGINT, 0::BIGINT, (SELECT list(x) FROM range_st(1, 10001) t(x))
 	UNION ALL
 	SELECT i + 1, s + dom[i + 1], dom FROM r WHERE i < 100
 )

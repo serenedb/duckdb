@@ -218,7 +218,7 @@ TEST_CASE("IN lists of 32 constants select through their filter executor", "[fil
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &context = *con.context;
-	for (auto &type : {LogicalType::BIGINT, LogicalType::DOUBLE}) {
+	for (auto &type : {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::DOUBLE}) {
 		Vector values(type, IN_ROWS);
 		vector<Value> constants;
 		for (idx_t row = 0; row < IN_ROWS; row++) {
@@ -232,22 +232,43 @@ TEST_CASE("IN lists of 32 constants select through their filter executor", "[fil
 	}
 }
 
-TEST_CASE("IN lists of more than four strings keep the expression executor", "[filter]") {
+TEST_CASE("IN lists over a stored dictionary decide each of its entries once", "[filter]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &context = *con.context;
-	const auto fast = [&](const LogicalType &type, idx_t count) {
-		vector<Value> constants;
-		for (idx_t k = 0; k < count; k++) {
-			constants.push_back(Value::BIGINT(static_cast<int64_t>(k)).DefaultCastAs(type));
-		}
-		const ExpressionFilter filter(InList(type, constants));
-		return TableFilterState::Initialize(context, filter)->Cast<ExpressionFilterState>().fast_executor != nullptr;
+	const auto word = [](idx_t k) {
+		return Value(k % 2 == 0 ? "w" + std::to_string(k) : "a value longer than twelve bytes " + std::to_string(k));
 	};
-	REQUIRE(fast(LogicalType::VARCHAR, 4));
-	REQUIRE(!fast(LogicalType::VARCHAR, 5));
-	REQUIRE(fast(LogicalType::BIGINT, 32));
-	REQUIRE(fast(LogicalType::DOUBLE, 32));
+	const vector<Value> constants {word(3), word(10), word(2999), word(2), Value("absent")};
+	const ExpressionFilter filter(InList(LogicalType::VARCHAR, constants));
+	auto state = TableFilterState::Initialize(context, filter);
+	REQUIRE(state->Cast<ExpressionFilterState>().fast_executor.get() != nullptr);
+	for (idx_t entries : {idx_t(40), idx_t(3000)}) {
+		for (idx_t shift : {idx_t(0), idx_t(1)}) {
+			INFO(entries << " entries shifted by " << shift);
+			auto values = StoredDictionaryRows(LogicalType::VARCHAR, entries, [&](idx_t k) { return word(k + shift); });
+			CheckRows(*state, values, constants, 3);
+			CheckRows(*state, values, constants, 1);
+			CheckRows(*state, values, constants, 3);
+		}
+	}
+	Vector flat(LogicalType::VARCHAR, IN_ROWS);
+	for (idx_t row = 0; row < IN_ROWS; row++) {
+		flat.SetValue(row, row % 7 == 0 ? Value(LogicalType::VARCHAR) : word(row % 12));
+	}
+	SelectionVector reversed(IN_ROWS);
+	for (idx_t row = 0; row < IN_ROWS; row++) {
+		reversed.set_index(row, IN_ROWS - 1 - row);
+	}
+	Vector sliced(flat, reversed, IN_ROWS);
+	CheckRows(*state, sliced, constants, 1);
+
+	const vector<Value> numbers {Value::BIGINT(5), Value::BIGINT(200000), Value::BIGINT(77)};
+	const ExpressionFilter numbers_filter(InList(LogicalType::BIGINT, numbers));
+	auto numbers_state = TableFilterState::Initialize(context, numbers_filter);
+	auto many = StoredDictionaryRows(LogicalType::BIGINT, 200001,
+	                                 [](idx_t k) { return Value::BIGINT(static_cast<int64_t>(k)); });
+	CheckRows(*numbers_state, many, numbers, 1);
 }
 
 TEST_CASE("IN lists keep every offered row one constant matches", "[filter]") {

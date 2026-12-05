@@ -245,7 +245,7 @@ ExpressionFilterState::~ExpressionFilterState() {
 }
 
 bool ExpressionFilterState::TryFilterDictionary(SelectionVector &sel, Vector &vector, idx_t &approved_tuple_count) {
-	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
+	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 200000;
 	if (!can_cache || vector.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 		return false;
 	}
@@ -281,7 +281,6 @@ void ExpressionFilterExecutor::FilterMask(Vector &vector, idx_t count, uint64_t 
 }
 
 static constexpr idx_t MASK_WORDS = (STANDARD_VECTOR_SIZE + 63) / 64;
-static constexpr idx_t MAX_STRING_IN_COMPARISONS = 4;
 
 static bool CanSelectByMask(const SelectionVector &sel, const Vector &vector, idx_t count) {
 	return !sel.IsSet() && vector.GetVectorType() == VectorType::FLAT_VECTOR && count <= STANDARD_VECTOR_SIZE;
@@ -1751,17 +1750,12 @@ static unique_ptr<ExpressionFilterExecutor> TryCreateBetweenExecutor(const Bound
 	});
 }
 
-static unique_ptr<ExpressionFilterExecutor> TryCreateInExecutor(const BoundOperatorExpression &expr,
-                                                                bool inside_selectivity_optional) {
+static unique_ptr<ExpressionFilterExecutor> TryCreateInExecutor(const BoundOperatorExpression &expr) {
 	if (!ExpressionFilter::IsNativeInFilter(expr)) {
 		return nullptr;
 	}
 	auto &children = expr.GetChildren();
 	const auto type = children[0]->GetReturnType().InternalType();
-	if (!inside_selectivity_optional && type == PhysicalType::VARCHAR &&
-	    children.size() - 1 > MAX_STRING_IN_COMPARISONS) {
-		return nullptr;
-	}
 	vector<Value> constants;
 	for (idx_t i = 1; i < children.size(); i++) {
 		constants.push_back(children[i]->Cast<BoundConstantExpression>().GetValue());
@@ -1840,7 +1834,7 @@ TryCreateFastExecutor(const Expression &expression, bool inside_selectivity_opti
 	case ExpressionClass::BOUND_OPERATOR: {
 		auto &op = expression.Cast<BoundOperatorExpression>();
 		if (op.GetExpressionType() == ExpressionType::COMPARE_IN) {
-			return TryCreateInExecutor(op, inside_selectivity_optional);
+			return TryCreateInExecutor(op);
 		}
 		if (op.GetChildren().size() != 1 || !IsColumnReferenceExpression(*op.GetChildren()[0])) {
 			return nullptr;
@@ -1912,9 +1906,8 @@ TryCreateFastExecutor(const Expression &expression, bool inside_selectivity_opti
 	}
 }
 
-unique_ptr<ExpressionFilterExecutor> ExpressionFilterExecutor::TryCreate(const Expression &expression,
-                                                                         bool inside_selectivity_optional) {
-	return TryCreateFastExecutor(expression, inside_selectivity_optional);
+unique_ptr<ExpressionFilterExecutor> ExpressionFilterExecutor::TryCreate(const Expression &expression) {
+	return TryCreateFastExecutor(expression, false);
 }
 
 unique_ptr<TableFilterState> TableFilterState::Initialize(ClientContext &context, const TableFilter &filter) {

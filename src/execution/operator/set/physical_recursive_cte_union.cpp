@@ -356,94 +356,154 @@ void RecursiveCTEUnionState::RebindRecursiveScans() {
 	}
 }
 
-SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, DataChunk &chunk,
-                                                 RecursiveCTEGlobalSourceState &source,
-                                                 const InterruptState &interrupt_state) {
-	if (source_phase == RecursiveCTESourcePhase::INITIAL) {
-		CurrentOutputTable().InitializeScan(scan_state);
-		source.StartIteration(CurrentOutputTable().Count());
-		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
+void RecursiveCTEUnionState::InitializeUnionScan(RecursiveCTEGlobalSourceState &source) {
+	auto &output = CurrentOutputTable();
+	output.InitializeScan(source.union_scan);
+	source.union_chunks.clear();
+	idx_t chunk_index;
+	idx_t segment_index;
+	idx_t row_index;
+	while (output.NextScanIndex(source.union_scan.scan_state, chunk_index, segment_index, row_index)) {
+		source.union_chunks.push_back({chunk_index, segment_index, row_index});
 	}
-	while (chunk.size() == 0) {
-		if (source_phase == RecursiveCTESourcePhase::SCANNING_UNION) {
-			// scan any chunks we have collected so far
-			CurrentOutputTable().Scan(scan_state, chunk);
-			if (chunk.size() != 0) {
-				source.AddEmittedRows(chunk.size());
-				break;
-			}
-		} else if (source_phase == RecursiveCTESourcePhase::FINISHED) {
-			break;
-		} else if (source_phase != RecursiveCTESourcePhase::EXECUTING_RECURSION) {
-			throw InternalException("Unsupported recursive CTE union source phase");
-		}
+	source.next_union_chunk.store(0, std::memory_order_relaxed);
+	source.StartIteration(output.Count());
+}
 
-		if (source_phase != RecursiveCTESourcePhase::EXECUTING_RECURSION) {
-			// we have run out of chunks
-			// now we need to recurse
-			// we set up the working table as the data we gathered in this iteration of the recursion
-			auto &current_output = CurrentOutputTable();
+void RecursiveCTEUnionState::PrepareNextIteration() {
+	// we set up the working table as the data we gathered in this iteration of the recursion
+	auto &current_output = CurrentOutputTable();
 
-			// After an iteration, we reset the recurring table
-			// and fill it up with the new hash table rows for the next iteration.
-			if (op.ref_recurring && current_output.Count() != 0) {
-				// copy since Combine would destroy the intermediate table
-				op.recurring_table->Append(current_output);
-			}
+	// After an iteration, we reset the recurring table
+	// and fill it up with the new hash table rows for the next iteration.
+	if (op.ref_recurring && current_output.Count() != 0) {
+		// copy since Combine would destroy the intermediate table
+		op.recurring_table->Append(current_output);
+	}
 
-			AdvanceIterationBuffers();
-			ResetCurrentOutputTableForReuse();
-			RebindRecursiveScans();
+	AdvanceIterationBuffers();
+	ResetCurrentOutputTableForReuse();
+	RebindRecursiveScans();
 
-			// Pre-grow the dedup HT to avoid costly Resize + ReinsertTuples during the next Sink phase.
-			// current_output.Count() is the count of rows output in the previous iteration — an upper bound
-			// on the number of new unique rows the next iteration can add (since the recursion is converging).
-			if (!op.UnionAll()) {
-				const idx_t expected_new = current_output.Count();
-				if (expected_new > 0) {
-					if (distinct_partitions.empty()) {
-						const idx_t desired_capacity =
-						    GroupedAggregateHashTable::GetCapacityForCount(ht->Count() + expected_new);
-						if (desired_capacity > ht->Capacity()) {
-							ht->Resize(desired_capacity);
-						}
-					} else {
-						const auto expected_per_partition =
-						    (expected_new + distinct_partitions.size() - 1) / distinct_partitions.size();
-						for (auto &partition : distinct_partitions) {
-							const auto desired_capacity = GroupedAggregateHashTable::GetCapacityForCount(
-							    partition->ht.Count() + expected_per_partition);
-							if (desired_capacity > partition->ht.Capacity()) {
-								partition->ht.Resize(desired_capacity);
-							}
-						}
+	// Pre-grow the dedup HT to avoid costly Resize + ReinsertTuples during the next Sink phase.
+	// current_output.Count() is the count of rows output in the previous iteration — an upper bound
+	// on the number of new unique rows the next iteration can add (since the recursion is converging).
+	if (!op.UnionAll()) {
+		const idx_t expected_new = current_output.Count();
+		if (expected_new > 0) {
+			if (distinct_partitions.empty()) {
+				const idx_t desired_capacity =
+				    GroupedAggregateHashTable::GetCapacityForCount(ht->Count() + expected_new);
+				if (desired_capacity > ht->Capacity()) {
+					ht->Resize(desired_capacity);
+				}
+			} else {
+				const auto expected_per_partition =
+				    (expected_new + distinct_partitions.size() - 1) / distinct_partitions.size();
+				for (auto &partition : distinct_partitions) {
+					const auto desired_capacity =
+					    GroupedAggregateHashTable::GetCapacityForCount(partition->ht.Count() + expected_per_partition);
+					if (desired_capacity > partition->ht.Capacity()) {
+						partition->ht.Resize(desired_capacity);
 					}
 				}
 			}
-
-			source_phase = RecursiveCTESourcePhase::EXECUTING_RECURSION;
 		}
-
-		// now we need to re-execute all of the pipelines that depend on the recursion
-		if (op.ExecuteRecursivePipelines(context, interrupt_state) == RecursiveEpochResult::BLOCKED) {
-			// the epoch waits for blocked inner work; the interrupt state re-enters this source
-			return SourceResultType::BLOCKED;
-		}
-
-		// check if we obtained any results
-		// if not, we are done
-		if (CurrentOutputTable().Count() == 0) {
-			source_phase = RecursiveCTESourcePhase::FINISHED;
-			source.Finish();
-			break;
-		}
-		// set up the scan again
-		source_phase = RecursiveCTESourcePhase::SCANNING_UNION;
-		CurrentOutputTable().InitializeScan(scan_state);
-		source.StartIteration(CurrentOutputTable().Count());
 	}
+}
 
-	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
+bool RecursiveCTEUnionState::FinishIteration(RecursiveCTEGlobalSourceState &source) {
+	// check if we obtained any results
+	// if not, we are done
+	const auto has_output = CurrentOutputTable().Count() != 0;
+	if (has_output) {
+		InitializeUnionScan(source);
+	} else {
+		source.Finish();
+	}
+	vector<InterruptState> woken_tasks;
+	{
+		annotated_lock_guard<annotated_mutex> guard(source.lock);
+		if (has_output) {
+			source.union_phase = RecursiveCTESourcePhase::SCANNING_UNION;
+			source.active_union_scans++;
+			woken_tasks = source.TakeBlockedTasks(source.union_chunks.size() - 1);
+		} else {
+			source.union_phase = RecursiveCTESourcePhase::FINISHED;
+			woken_tasks = source.TakeBlockedTasks();
+		}
+	}
+	for (auto &task : woken_tasks) {
+		task.Callback();
+	}
+	return has_output;
+}
+
+SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, DataChunk &chunk,
+                                                 OperatorSourceInput &input) {
+	auto &source = input.global_state.Cast<RecursiveCTEGlobalSourceState>();
+	auto &local = input.local_state.Cast<RecursiveCTELocalSourceState>();
+	while (true) {
+		if (local.driving) {
+			// now we need to re-execute all of the pipelines that depend on the recursion
+			if (op.ExecuteRecursivePipelines(context, input.interrupt_state) == RecursiveEpochResult::BLOCKED) {
+				// the epoch waits for blocked inner work; the interrupt state re-enters this source
+				return SourceResultType::BLOCKED;
+			}
+			local.driving = false;
+			if (!FinishIteration(source)) {
+				return SourceResultType::FINISHED;
+			}
+			local.scanning = true;
+		} else if (!local.scanning) {
+			annotated_lock_guard<annotated_mutex> guard(source.lock);
+			switch (source.union_phase) {
+			case RecursiveCTESourcePhase::INITIAL:
+				InitializeUnionScan(source);
+				source.union_phase = RecursiveCTESourcePhase::SCANNING_UNION;
+				break;
+			case RecursiveCTESourcePhase::SCANNING_UNION:
+				break;
+			case RecursiveCTESourcePhase::EXECUTING_RECURSION:
+				return source.BlockSource(input.interrupt_state);
+			case RecursiveCTESourcePhase::FINISHED:
+				return SourceResultType::FINISHED;
+			default:
+				throw InternalException("Unsupported recursive CTE union source phase");
+			}
+			source.active_union_scans++;
+			local.scanning = true;
+		}
+
+		// scan any chunks we have collected so far
+		const auto chunk_idx = source.next_union_chunk.fetch_add(1, std::memory_order_relaxed);
+		if (chunk_idx < source.union_chunks.size()) {
+			auto &entry = source.union_chunks[chunk_idx];
+			CurrentOutputTable().ScanAtIndex(source.union_scan, local.scan_state, chunk, entry.chunk_index,
+			                                 entry.segment_index, entry.row_index);
+			source.AddEmittedRows(chunk.size());
+			return SourceResultType::HAVE_MORE_OUTPUT;
+		}
+
+		// we have run out of chunks
+		// now we need to recurse
+		local.scan_state.current_chunk_state.handles.clear();
+		local.scanning = false;
+		{
+			annotated_lock_guard<annotated_mutex> guard(source.lock);
+			if (--source.active_union_scans > 0) {
+				return source.BlockSource(input.interrupt_state);
+			}
+			if (!source.CanBlock()) {
+				source.Finish();
+				source.union_phase = RecursiveCTESourcePhase::FINISHED;
+				return SourceResultType::FINISHED;
+			}
+			source.union_phase = RecursiveCTESourcePhase::EXECUTING_RECURSION;
+		}
+		PrepareNextIteration();
+		local.driving = true;
+	}
 }
 
 } // namespace duckdb

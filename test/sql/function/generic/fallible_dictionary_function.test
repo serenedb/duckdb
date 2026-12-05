@@ -1,0 +1,34 @@
+# name: test/sql/function/generic/fallible_dictionary_function.test
+# description: A function that can fail runs over a stored dictionary: an entry that no row selects does not fail the query
+# group: [generic]
+
+load {TEST_DIR}/fallible_dictionary_function.db
+
+statement ok
+SET force_compression = 'dict_fsst';
+
+statement ok
+CREATE TABLE t AS SELECT i, CASE WHEN i % 100 = 7 THEN 'no date' ELSE (DATE '2020-01-01' + (i % 100)::INTEGER)::VARCHAR END AS s FROM range(100000) r(i);
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT count(*), min(strptime(s, '%Y-%m-%d')), max(strptime(s, '%Y-%m-%d')) FROM t WHERE s != 'no date';
+----
+99000	2020-01-01 00:00:00	2020-04-09 00:00:00
+
+query I
+SELECT count(*) FROM t WHERE s != 'no date' AND strptime(s, ['%d.%m.%Y', '%Y-%m-%d']) >= TIMESTAMP '2020-04-01';
+----
+9000
+
+query I
+SELECT count(TRY(strptime(s, '%Y-%m-%d'))) FROM t;
+----
+99000
+
+statement error
+SELECT max(strptime(s, '%Y-%m-%d')) FROM t;
+----
+Could not parse string "no date" according to format specifier

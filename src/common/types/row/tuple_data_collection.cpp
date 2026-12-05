@@ -263,6 +263,24 @@ void TupleDataCollection::DestroyChunks(const idx_t chunk_idx_begin, const idx_t
 	}
 }
 
+void TupleDataCollection::RemoveFirstChunks(idx_t chunk_count) {
+	D_ASSERT(chunk_count <= ChunkCount());
+	for (idx_t segment_idx = 0; chunk_count != 0; segment_idx++) {
+		auto &segment = *segments[segment_idx];
+		const auto remove_count = MinValue(chunk_count, segment.ChunkCount());
+		for (idx_t chunk_idx = 0; chunk_idx < remove_count; chunk_idx++) {
+			const auto row_count = segment.chunks[chunk_idx]->count;
+			const auto chunk_size = row_count * layout.GetRowWidth() + segment.ChunkHeapSize(chunk_idx);
+			segment.count -= row_count;
+			segment.data_size -= chunk_size;
+			count -= row_count;
+			data_size -= chunk_size;
+		}
+		segment.chunks.erase(segment.chunks.begin(), segment.chunks.begin() + NumericCast<int64_t>(remove_count));
+		chunk_count -= remove_count;
+	}
+}
+
 // LCOV_EXCL_START
 void VerifyAppendColumns(const TupleDataLayout &layout, const vector<column_t> &column_ids) {
 #ifdef D_ASSERT_IS_ENABLED
@@ -675,30 +693,33 @@ void TupleDataCollection::Reset() {
 	static constexpr idx_t MAX_RESET_TASKS = 8;
 	count = 0;
 	data_size = 0;
-	// Find the first non-null segment.
-	// Segments may be null if they were moved out by a prior Combine() call.
+	// Find the first non-null segment of this collection's own arena.
+	// Segments may be null if they were moved out by a prior Combine() call, and segments that a Combine() brought in
+	// live in the arena of a collection that another thread may be appending to.
 	idx_t live_idx = segments.size(); // sentinel: no live segment
 	for (idx_t i = 0; i < segments.size(); i++) {
-		if (segments[i]) {
+		if (segments[i] && &segments[i]->allocator->GetStlAllocator() == stl_allocator.get()) {
 			live_idx = i;
 			break;
 		}
 	}
 
-	if (live_idx < segments.size()) {
+	const auto keep_segment = live_idx < segments.size();
+	if (keep_segment && live_idx > 0) {
+		segments[0] = std::move(segments[live_idx]);
+	}
+	const idx_t threads =
+	    segments.size() > PARALLEL_RESET_THRESHOLD ? TaskScheduler::QueryThreads(allocator->GetContext()) : 1;
+	if (threads > 1) {
+		// Keep the first segment for reuse, and join before resetting its shared allocator.
+		const auto task_count = MinValue<idx_t>(MAX_RESET_TASKS, threads);
+		ParallelDestroyTask<decltype(segments)>::Schedule(scheduler, segments.begin() + (keep_segment ? 1 : 0),
+		                                                  segments.end(), task_count);
+	}
+
+	if (keep_segment) {
 		// At least one live segment found. Keep exactly one live segment and make the collection-level allocator
 		// match that segment allocator before resetting to preserve segment/allocator consistency.
-		if (live_idx > 0) {
-			segments[0] = std::move(segments[live_idx]);
-		}
-		const idx_t threads =
-		    segments.size() > PARALLEL_RESET_THRESHOLD ? TaskScheduler::QueryThreads(allocator->GetContext()) : 1;
-		if (threads > 1) {
-			// Keep the first segment for reuse, and join before resetting its shared allocator.
-			const auto task_count = MinValue<idx_t>(MAX_RESET_TASKS, threads);
-			ParallelDestroyTask<decltype(segments)>::Schedule(scheduler, segments.begin() + 1, segments.end(),
-			                                                  task_count);
-		}
 		segments.resize(1);
 		allocator = segments[0]->allocator;
 		segments[0]->Reset();
@@ -708,8 +729,8 @@ void TupleDataCollection::Reset() {
 		D_ASSERT(segments[0]->chunks.empty());
 		D_ASSERT(segments[0]->chunk_parts.empty());
 	} else {
-		// All segments were null (moved out by Combine).  The old allocator is still shared by
-		// those moved-out segments and must keep its row_blocks intact.  Create a fresh allocator.
+		// The old allocator can still be shared by segments that Combine() moved out and must keep its row_blocks
+		// intact.  Create a fresh allocator.
 		segments.clear();
 
 		// Refreshes the TupleDataAllocator to prevent holding on to allocated data unnecessarily

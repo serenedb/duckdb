@@ -79,6 +79,7 @@ public:
 	}
 	vector<shared_ptr<Pipeline>> AddDependenciesFrom(Pipeline &dependant, optional_idx previous_idx, idx_t begin,
 	                                                 PipelineDependencyType dependency_type);
+	bool AnyExceedsThreadCount(const vector<shared_ptr<Pipeline>> &candidates) const;
 	//! Recursively makes all children of this MetaPipeline depend on the given Pipeline.
 	//! Force dependencies when ordering is mandatory, rather than using the pipeline/thread-count heuristic.
 	void

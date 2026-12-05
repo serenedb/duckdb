@@ -93,7 +93,7 @@ USE mem
 
 # 40 row groups with scattered keys; only the first 3 row groups have a matching key
 statement ok
-CREATE TABLE events AS SELECT i, (i * 2654435761) % 4294967296 AS k FROM range(40 * 122880) t(i);
+CREATE TABLE events AS SELECT i, (i * 2654435761) % 4294967296 AS k FROM range_st(40 * 122880) t(i);
 
 statement ok
 CREATE TABLE chosen AS SELECT (i * 122880 * 2654435761) % 4294967296 AS k FROM range(3) t(i);

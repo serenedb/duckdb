@@ -6,6 +6,8 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
 PhysicalPivot::PhysicalPivot(PhysicalPlan &physical_plan, vector<LogicalType> types_p, PhysicalOperator &child,
@@ -27,10 +29,15 @@ PhysicalPivot::PhysicalPivot(PhysicalPlan &physical_plan, vector<LogicalType> ty
 		AggregateStateInput state_input(aggr.Function(), aggr.BindInfo().get());
 		auto state = make_unsafe_uniq_array<data_t>(aggr.Function().GetStateSizeCallback()(state_input));
 		data_ptr_t state_ptr = state.get();
-		aggr.Function().GetStateInitCallback()(state_input, &state_ptr, 1);
 		Vector state_vector(Value::POINTER(CastPointerToValue(state.get())), count_t(1));
 		Vector result_vector(aggr_expr->GetReturnType());
 		AggregateFinalizeInputData aggr_input_data(aggr, physical_plan.ArenaRef());
+		aggr.Function().GetStateInitCallback()(state_input, &state_ptr, 1);
+		absl::Cleanup destroy_state = [&] {
+			if (aggr.Function().HasStateDestructorCallback()) {
+				aggr.Function().GetStateDestructorCallback()(state_vector, aggr_input_data, 1);
+			}
+		};
 		aggr.Function().GetStateFinalizeCallback()(state_vector, aggr_input_data, result_vector, 1, 0);
 		empty_aggregates.push_back(result_vector.GetValue(0));
 	}

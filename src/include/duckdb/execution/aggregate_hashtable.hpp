@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/row_operations/row_matcher.hpp"
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
@@ -121,6 +122,8 @@ public:
 	                              Vector &new_group_addresses, SelectionVector &new_groups_out);
 	optional_idx TryAddCompressedGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	optional_idx TryAddDictionaryGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
+	optional_idx TryAddDictionaryCombinationGroups(DataChunk &groups, DataChunk &payload,
+	                                               const unsafe_vector<idx_t> &filter);
 	optional_idx TryAddConstantGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	void SliceNewGroups(DataChunk &result, idx_t new_group_count);
 
@@ -152,9 +155,11 @@ public:
 	const PartitionedTupleData &GetPartitionedData() const;
 	//! Retained tuple blocks, allocator metadata, aggregate arena, and pointer table
 	idx_t GetSizeInBytes() const;
-	unique_ptr<PartitionedTupleData> AcquirePartitionedData();
+	unique_ptr<PartitionedTupleData> AcquirePartitionedData(unique_ptr<PartitionedTupleData> replacement = nullptr);
+	void MoveDataInto(PartitionedTupleData &target);
 	void Abandon();
 	void Repartition();
+	void DeferRepartition();
 	shared_ptr<ArenaAllocator> GetAggregateAllocator();
 
 	//! Resize an empty HT, or grow an HT with no abandoned groups.
@@ -188,6 +193,9 @@ public:
 	                     optional_ptr<atomic<idx_t>> combined_chunks);
 	idx_t CombineSliced(unique_ptr<TupleDataCollection> &data, ValidityMask &alive, idx_t radix_bits, idx_t slice_bits,
 	                    optional_ptr<atomic<idx_t>> combined_chunks);
+	static ErrorData DestroyStates(RowOperationsState &row_state, TupleDataCollection &data, idx_t chunk_from,
+	                               idx_t row_offset, optional_ptr<const ValidityMask> alive);
+	static void DestroyStates(PartitionedTupleData &data);
 	//! Reset the HT for a new execution while reusing internal allocations where possible
 	void ResetForNewIteration(idx_t radix_bits);
 
@@ -207,6 +215,8 @@ private:
 
 		//! The current dictionary vector id (if any)
 		string dictionary_id;
+		string combined_id;
+		SelectionVector combined_entries;
 		DataChunk unique_values;
 		Vector hashes;
 		Vector new_dictionary_pointers;
@@ -234,6 +244,13 @@ private:
 	//! The data of the HT
 	unique_ptr<PartitionedTupleData> partitioned_data;
 	unique_ptr<PartitionedTupleData> unpartitioned_data;
+	struct DeferredData {
+		vector<unique_ptr<PartitionedTupleData>> data;
+		idx_t count = 0;
+		idx_t data_size = 0;
+		idx_t allocated_size = 0;
+	};
+	DeferredData deferred;
 	//! Cache tuple allocations while the materialized groups and their storage stay unchanged.
 	struct TupleSizeCache {
 		optional_idx count;
@@ -274,6 +291,7 @@ private:
 		SelectionVector new_groups;
 		optional_ptr<DataChunk> created_from;
 		optional_ptr<const SelectionVector> created;
+		idx_t created_count = 0;
 		AggregateDictionaryState dict_state;
 
 		bool run_repeats[STANDARD_VECTOR_SIZE];
@@ -291,17 +309,26 @@ private:
 	GroupedAggregateHashTable(const GroupedAggregateHashTable &) = delete;
 	//! Destroy the HT
 	void Destroy();
-	void DestroyAggregateData(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state);
+	void DestroyAggregateData(PartitionedTupleData &data, ErrorData &first_error);
 
 	//! Initializes the PartitionedTupleData
 	void InitializePartitionedData();
 	//! Initializes the PartitionedTupleData that only has 1 partition
 	void InitializeUnpartitionedData();
+	void FlushPartitionedData();
+	unique_ptr<PartitionedTupleData> ReplacePartitionedData(unique_ptr<PartitionedTupleData> replacement);
+	void MoveDeferredData(PartitionedTupleData &target);
 	//! Apply bitmask to get the entry in the HT
 	inline idx_t ApplyBitMask(hash_t hash) const;
 	//! Reinserts tuples (triggered by Resize)
 	void ReinsertTuples(PartitionedTupleData &data);
 	void ReinsertEntries(const ht_entry_t *old_entries, idx_t old_capacity);
+
+	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
+	template <class SLICE>
+	optional_idx AddDictionaryGroups(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter,
+	                                 idx_t dict_size, const string &dictionary_id, const SelectionVector &offsets,
+	                                 const SLICE &slice);
 
 	void UpdateAggregates(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
 	                      bool ht_offsets_valid = true);

@@ -341,46 +341,40 @@ PhysicalOperator &PhysicalPlanGenerator::ExtractAggregateExpressions(PhysicalOpe
 			FunctionBinder::BindSortedAggregate(context, bound_aggr, groups, grouping_sets);
 		}
 	}
-	for (auto &group : groups) {
-		auto ref = make_uniq<BoundReferenceExpression>(group->GetReturnType(), expressions.size());
-		types.push_back(group->GetReturnType());
-		expressions.push_back(std::move(group));
-		group = std::move(ref);
-	}
-	// children and filters that several aggregates share are projected (and later evaluated) once
-	// distinct aggregates keep their own columns: their distinct hash tables are keyed on them
+	// groups, children and filters that are used several times are projected (and later evaluated) once
 	expression_map_t<idx_t> shared_columns;
-	auto extract = [&](unique_ptr<Expression> &expr, bool share) {
-		auto type = expr->GetReturnType();
-		share = share && !expr->IsVolatile();
-		auto entry = share ? shared_columns.find(*expr) : shared_columns.end();
-		idx_t index;
-		if (entry != shared_columns.end()) {
-			index = entry->second;
-		} else {
-			index = expressions.size();
-			types.push_back(type);
-			expressions.push_back(std::move(expr));
-			if (share) {
-				shared_columns.emplace(*expressions[index], index);
-			}
+	auto add_column = [&](unique_ptr<Expression> &expr) {
+		const idx_t index = expressions.size();
+		types.push_back(expr->GetReturnType());
+		if (!expr->IsVolatile()) {
+			shared_columns.emplace(*expr, index);
 		}
-		expr = make_uniq<BoundReferenceExpression>(type, index);
+		expressions.push_back(std::move(expr));
+		return index;
+	};
+	for (auto &group : groups) {
+		const idx_t index = add_column(group);
+		group = make_uniq<BoundReferenceExpression>(types[index], index);
+	}
+	auto extract = [&](unique_ptr<Expression> &expr) {
+		auto entry = expr->IsVolatile() ? shared_columns.end() : shared_columns.find(*expr);
+		const idx_t index = entry == shared_columns.end() ? add_column(expr) : entry->second;
+		expr = make_uniq<BoundReferenceExpression>(types[index], index);
 	};
 	for (auto &aggr : aggregates) {
 		auto &bound_aggr = aggr->Cast<BoundAggregateExpression>();
 		for (auto &child_expr : bound_aggr.GetChildrenMutable()) {
-			extract(child_expr, !bound_aggr.IsDistinct());
+			extract(child_expr);
 		}
 		if (bound_aggr.GetFilter()) {
 			auto &filter = bound_aggr.GetFilterMutable();
 			// volatile filters stay in the projection: evaluated per aggregate, and in order for nextval
 			if (extract_filters || filter->IsVolatile()) {
-				extract(filter, true);
+				extract(filter);
 			} else {
 				// the filter stays with the aggregate: only the columns it reads are projected
 				ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
-				    filter, [&](BoundReferenceExpression &, unique_ptr<Expression> &ref) { extract(ref, true); });
+				    filter, [&](BoundReferenceExpression &, unique_ptr<Expression> &ref) { extract(ref); });
 			}
 		}
 	}

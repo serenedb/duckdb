@@ -16,7 +16,6 @@
 namespace duckdb {
 
 class Event;
-class InterruptState;
 class Logger;
 
 struct RecursiveExecutorPool {
@@ -28,7 +27,7 @@ enum class RecursiveCTESourcePhase : uint8_t {
 	INITIAL,
 	SCANNING_UNION,
 	RECURSING_KEY,
-	//! A recursive epoch is in progress; its per-iteration setup already ran and must not rerun
+	//! A recursive epoch is in progress; its per-iteration setup runs once and must not rerun
 	EXECUTING_RECURSION,
 	DRAINING_FINAL_KEY_STATE,
 	FINISHED
@@ -108,35 +107,37 @@ private:
 
 struct RecursiveCTEScheduleStage {
 	RecursiveCTEScheduleStage(PipelineScheduleStageType type_p, Pipeline &pipeline_p, bool has_source_tasks_p,
-	                          RecursiveCTEPipelineMetricType metric_type_p, bool is_invariant_build_p)
+	                          RecursiveCTEPipelineMetricType metric_type_p, bool has_independent_work_p)
 	    : type(type_p), pipeline(pipeline_p), has_source_tasks(has_source_tasks_p),
-	      is_invariant_build(is_invariant_build_p), metric_type(metric_type_p), dependency_count(0) {
+	      has_independent_work(has_independent_work_p), metric_type(metric_type_p), dependency_count(0) {
 	}
 
 	PipelineScheduleStageType type;
 	reference<Pipeline> pipeline;
 	bool has_source_tasks;
-	bool is_invariant_build;
+	bool has_independent_work;
 	RecursiveCTEPipelineMetricType metric_type;
 	vector<idx_t> dependents;
 	idx_t dependency_count;
 };
 
-struct RecursiveCTESchedulePipeline {
-	RecursiveCTESchedulePipeline(Pipeline &pipeline_p, bool is_invariant_p)
-	    : pipeline(pipeline_p), is_invariant(is_invariant_p) {
+struct RecursiveCTESinkProducer {
+	RecursiveCTESinkProducer(Pipeline &pipeline_p, bool has_independent_work_p)
+	    : pipeline(pipeline_p), has_independent_work(has_independent_work_p) {
 	}
 
 	reference<Pipeline> pipeline;
-	//! Whether the pipeline's meta-pipeline is invariant; invariant producers keep the configured thread count
-	bool is_invariant;
+	//! Whether the source's work is independent of the recursive frontier; such producers keep the configured thread
+	//! count
+	bool has_independent_work;
 };
 
 struct RecursiveCTEPipelineSchedulePlan {
 	vector<RecursiveCTEScheduleStage> stages;
-	//! Every pipeline of the meta-pipelines this plan schedules, in traversal order, for the per-iteration resets
-	//! and executor registration; a pipeline shared by two meta-pipelines appears once per meta-pipeline
-	vector<RecursiveCTESchedulePipeline> pipelines;
+	//! Every pipeline of the meta-pipelines this plan schedules, in traversal order, for executor registration; a
+	//! pipeline shared by two meta-pipelines appears once per meta-pipeline
+	vector<reference<Pipeline>> pipelines;
+	vector<vector<RecursiveCTESinkProducer>> sinks;
 	vector<reference<Pipeline>> initialize_on_schedule_pipelines;
 	//! Deduplicated intermediate operators of this plan's execute stages. Their global operator
 	//! state is invalidated exactly once per iteration, before any stage prepares or executes.
@@ -315,6 +316,12 @@ private:
 //! iterations is not known up front
 class RecursiveCTEGlobalSourceState : public GlobalSourceState {
 public:
+	explicit RecursiveCTEGlobalSourceState(idx_t max_threads_p) : max_threads(max_threads_p) {
+	}
+
+	idx_t MaxThreads() override {
+		return max_threads;
+	}
 	void StartIteration(idx_t row_count);
 	void StartFinalDrain(idx_t row_count);
 	void AddEmittedRows(idx_t row_count) {
@@ -325,7 +332,21 @@ public:
 	}
 	ProgressData GetProgress();
 
+public:
+	struct UnionChunk {
+		idx_t chunk_index;
+		idx_t segment_index;
+		idx_t row_index;
+	};
+
+	ColumnDataParallelScanState union_scan;
+	vector<UnionChunk> union_chunks;
+	atomic<idx_t> next_union_chunk {0};
+	RecursiveCTESourcePhase union_phase DUCKDB_GUARDED_BY(lock) = RecursiveCTESourcePhase::INITIAL;
+	idx_t active_union_scans DUCKDB_GUARDED_BY(lock) = 0;
+
 private:
+	const idx_t max_threads;
 	atomic<idx_t> emitted_rows {0};
 	atomic<bool> finished {false};
 	//! Protects the iteration statistics, which are updated once per iteration
@@ -342,6 +363,13 @@ private:
 	MonotonicProgress progress;
 };
 
+class RecursiveCTELocalSourceState : public LocalSourceState {
+public:
+	ColumnDataLocalScanState scan_state;
+	bool scanning = false;
+	bool driving = false;
+};
+
 //! The part of the recursion every mode shares: the operator, the scheduler and the metrics of one invocation.
 //! RecursiveCTEUnionState and RecursiveCTEKeyedState own the state of their mode and implement the sink and source
 //! sides of the operator on top of it.
@@ -356,8 +384,7 @@ public:
 	virtual SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) = 0;
 	//! Source side: hands out result rows and drives the recursive iterations. May return BLOCKED
 	//! while a recursive epoch waits for blocked inner work; the interrupt state re-enters it.
-	virtual SourceResultType GetData(ExecutionContext &context, DataChunk &chunk, RecursiveCTEGlobalSourceState &source,
-	                                 const InterruptState &interrupt_state) = 0;
+	virtual SourceResultType GetData(ExecutionContext &context, DataChunk &chunk, OperatorSourceInput &input) = 0;
 	//! Frontier the recursive member scans in the current iteration
 	virtual const ColumnDataCollection &CurrentInputTable() const = 0;
 	//! Rows and chunks of the recurring state the member can scan in the current iteration
@@ -411,7 +438,6 @@ protected:
 	RecursiveCTEMetrics metrics;
 	RecursiveCTESchedulerState scheduler;
 	RecursiveCTEEpochProgress epoch_progress;
-	RecursiveCTESourcePhase source_phase = RecursiveCTESourcePhase::INITIAL;
 	//! Whether invariant recursive meta-pipelines have already been materialized for this state
 	bool invariant_meta_pipelines_materialized = false;
 	//! Optional epoch distributions and capacity metrics, allocated only when structured logging is active
