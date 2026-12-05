@@ -304,6 +304,11 @@ void DebugFileSystem::RegisterCompressionFilesystem(unique_ptr<CompressedFileSys
 	inner_fs->RegisterCompressionFilesystem(std::move(fs));
 }
 
+optional_ptr<CompressedFileSystem> DebugFileSystem::GetCompressedFileSystem(const FileCompressionType &compression,
+                                                                            const string &path) {
+	return inner_fs->GetCompressedFileSystem(compression, path);
+}
+
 void DebugFileSystem::UnregisterSubSystem(const string &name) {
 	inner_fs->UnregisterSubSystem(name);
 }

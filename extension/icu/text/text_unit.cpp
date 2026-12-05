@@ -4,7 +4,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/unordered_map.hpp"
-#include "zstd.h"
+#include "duckdb/formats/block_codecs.hpp"
 
 namespace duckdb {
 namespace text {
@@ -23,8 +23,9 @@ public:
 		auto &loaded = units[&unit];
 		if (!loaded) {
 			auto data = unique_ptr<uint8_t[]>(new uint8_t[unit.size]);
-			auto size = duckdb_zstd::ZSTD_decompress(data.get(), unit.size, unit.data, unit.compressed_size);
-			if (duckdb_zstd::ZSTD_isError(size) || size != unit.size) {
+			string error;
+			if (!decompressor.TryDecompress(BlockCodec::ZSTD, unit.data, unit.compressed_size, data.get(), unit.size,
+			                                error)) {
 				throw InternalException("Failed to decompress the text data");
 			}
 			loaded = std::move(data);
@@ -34,6 +35,7 @@ public:
 
 private:
 	mutex lock;
+	BlockDecompressor decompressor;
 	unordered_map<const TextUnit *, unique_ptr<uint8_t[]>> units;
 };
 

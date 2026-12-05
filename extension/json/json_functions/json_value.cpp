@@ -3,11 +3,11 @@
 namespace duckdb {
 
 static void ValueFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::BinaryExecute<string_t>(args, state, result, JSONCommon::JSONValue);
+	JSONExecutors::ExecutePath<JSONPathOutput::SCALAR>(args, state, result);
 }
 
 static void ValueManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecuteMany<string_t>(args, state, result, JSONCommon::JSONValue);
+	JSONExecutors::ExecutePaths<JSONPathOutput::SCALAR>(args, state, result);
 }
 
 static void GetValueFunctionsInternal(ScalarFunctionSet &set, const LogicalType &input_type) {

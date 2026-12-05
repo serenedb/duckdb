@@ -2,39 +2,7 @@
 
 namespace duckdb {
 
-const bool NestedToVarcharCast::LOOKUP_TABLE[256] = {
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false,
-    true, // "
-    false, false, false, false,
-    true, // '
-    true, // (
-    true, // )
-    false, false,
-    true, // ,
-    false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, // :
-    false, false,
-    true, // =
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, // [
-    false,
-    true, // ]
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    true, // {
-    false,
-    true, // }
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
-    false, false, false, false, false, false, false, false, false, false};
+const ByteSet NestedToVarcharCast::QUOTE_BYTES("\"'(),:=[]{}");
+const ByteSet NestedToVarcharCast::OWN_TEXT_QUOTE_BYTES(",'\"\\()[]{}=");
 
 } // namespace duckdb

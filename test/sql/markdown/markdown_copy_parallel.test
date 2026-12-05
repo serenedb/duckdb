@@ -1,0 +1,85 @@
+# name: test/sql/markdown/markdown_copy_parallel.test
+# description: COPY TO markdown writes table and document rows on every thread, in order unless the order is not kept, and blocks always in their order
+# group: [markdown]
+
+require markdown
+
+statement ok
+CREATE TABLE rows AS SELECT i AS id, 'name ' || i AS name, i % 3 + 1 AS level, 'Section ' || i AS title,
+	'Text of section ' || i AS content FROM range(200000) t(i);
+
+statement ok
+SET threads = 1;
+
+statement ok
+COPY rows TO '{TEST_DIR}/single_table.md' (FORMAT MARKDOWN);
+
+statement ok
+COPY rows TO '{TEST_DIR}/single_doc.md' (FORMAT MARKDOWN, markdown_mode 'document');
+
+statement ok
+SET threads = 8;
+
+statement ok
+COPY rows TO '{TEST_DIR}/ordered_table.md' (FORMAT MARKDOWN);
+
+statement ok
+COPY rows TO '{TEST_DIR}/ordered_doc.md' (FORMAT MARKDOWN, markdown_mode 'document');
+
+statement ok
+COPY rows TO '{TEST_DIR}/ordered.md.gz' (FORMAT MARKDOWN);
+
+query III
+SELECT (SELECT content FROM read_text('{TEST_DIR}/ordered_table.md')) = (SELECT content FROM read_text('{TEST_DIR}/single_table.md')),
+       (SELECT content FROM read_text('{TEST_DIR}/ordered_doc.md')) = (SELECT content FROM read_text('{TEST_DIR}/single_doc.md')),
+       (SELECT content FROM read_markdown('{TEST_DIR}/ordered.md.gz')) = (SELECT content FROM read_markdown('{TEST_DIR}/single_table.md'))
+----
+true	true	true
+
+statement ok
+SET preserve_insertion_order = false;
+
+statement ok
+COPY rows TO '{TEST_DIR}/parallel_table.md' (FORMAT MARKDOWN);
+
+statement ok
+COPY rows TO '{TEST_DIR}/parallel_doc.md' (FORMAT MARKDOWN, markdown_mode 'document');
+
+foreach kind table doc
+
+query II
+WITH lines(file, line) AS (
+	SELECT 'parallel', unnest(string_split(content, chr(10))) FROM read_text('{TEST_DIR}/parallel_{kind}.md')
+	UNION ALL
+	SELECT 'single', unnest(string_split(content, chr(10))) FROM read_text('{TEST_DIR}/single_{kind}.md'))
+SELECT (SELECT count(*) FROM (SELECT line FROM lines WHERE file = 'parallel' EXCEPT ALL SELECT line FROM lines WHERE file = 'single')),
+       (SELECT count(*) FROM (SELECT line FROM lines WHERE file = 'single' EXCEPT ALL SELECT line FROM lines WHERE file = 'parallel'))
+----
+0	0
+
+endloop
+
+statement ok
+CREATE TABLE blocks AS SELECT * FROM read_markdown_blocks('{TEST_DIR}/single_doc.md');
+
+statement ok
+COPY blocks TO '{TEST_DIR}/blocks_unordered.md' (FORMAT MARKDOWN, markdown_mode 'blocks');
+
+statement ok
+SET preserve_insertion_order = true;
+
+statement ok
+COPY blocks TO '{TEST_DIR}/blocks_ordered.md' (FORMAT MARKDOWN, markdown_mode 'blocks');
+
+query II
+SELECT (SELECT content FROM read_text('{TEST_DIR}/blocks_unordered.md')) = (SELECT content FROM read_text('{TEST_DIR}/blocks_ordered.md')),
+       (SELECT count(*) FROM read_markdown_sections('{TEST_DIR}/blocks_ordered.md'))
+----
+true	200000
+
+query I
+SELECT count(*) FROM (
+	SELECT level, title, content FROM read_markdown_sections('{TEST_DIR}/blocks_ordered.md')
+	EXCEPT ALL SELECT level, title, content FROM read_markdown_sections('{TEST_DIR}/single_doc.md'))
+----
+0

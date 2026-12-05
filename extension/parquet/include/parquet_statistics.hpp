@@ -21,28 +21,19 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 
-namespace duckdb_apache {
-namespace thrift {
-namespace protocol {
-class TProtocol;
-} // namespace protocol
-} // namespace thrift
-} // namespace duckdb_apache
 namespace duckdb_parquet {
-class ColumnChunk;
-class ColumnMetaData;
-class FileMetaData;
-class SchemaElement;
-class Statistics;
+struct ColumnChunk;
+struct ColumnMetaData;
+struct FileMetaData;
+struct SchemaElement;
+struct Statistics;
 } // namespace duckdb_parquet
 
 namespace duckdb {
 class Allocator;
 class TableFilter;
+class ThriftFileTransport;
 enum class LogicalTypeId : uint8_t;
-
-using duckdb_parquet::ColumnChunk;
-using duckdb_parquet::SchemaElement;
 
 struct LogicalType;
 struct ParquetColumnSchema;
@@ -57,17 +48,18 @@ struct ParquetStatisticsUtils {
 	static constexpr const char *INTERVAL_BLOOM_FILTER_VALUE = "normalized-v1";
 
 	static unique_ptr<BaseStatistics> TransformColumnStatistics(const ParquetColumnSchema &reader,
-	                                                            const vector<ColumnChunk> &columns, bool can_have_nan);
+	                                                            const ArenaSpan<duckdb_parquet::ColumnChunk> &columns,
+	                                                            bool can_have_nan);
 
 	static unique_ptr<BaseStatistics>
 	TransformParquetStatistics(const LogicalType &type, const ParquetColumnSchema &schema,
 	                           const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan,
-	                           optional_ptr<const ColumnChunk> column_chunk = nullptr);
+	                           optional_ptr<const duckdb_parquet::ColumnChunk> column_chunk = nullptr);
 
 	//! Whether the column can contain NaN values - uses nan_count if present, otherwise the can_have_nan option
 	static bool CanHaveNaN(const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan);
 
-	static Value ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele, const std::string &stats);
+	static Value ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele, std::string_view stats);
 
 	static ParquetIntervalBloomFilterVersion
 	GetIntervalBloomFilterVersion(const duckdb_parquet::FileMetaData &file_meta_data);
@@ -77,7 +69,7 @@ struct ParquetStatisticsUtils {
 	                           ParquetIntervalBloomFilterVersion interval_bloom_filter_version);
 
 	static bool BloomFilterExcludes(const TableFilter &filter, const duckdb_parquet::ColumnMetaData &column_meta_data,
-	                                duckdb_apache::thrift::protocol::TProtocol &file_proto, Allocator &allocator,
+	                                ThriftFileTransport &transport, Allocator &allocator,
 	                                const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy);
 
 	static unique_ptr<BaseStatistics> CreateNumericStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,
@@ -85,7 +77,7 @@ struct ParquetStatisticsUtils {
 
 private:
 	static Value ConvertValueInternal(const LogicalType &type, const ParquetColumnSchema &schema_ele,
-	                                  const std::string &stats);
+	                                  std::string_view stats);
 };
 
 class ParquetBloomFilter {

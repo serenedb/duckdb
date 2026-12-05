@@ -101,7 +101,8 @@ public:
 	bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
 	                       LocalTableFunctionState &lstate) override;
 	AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
+	                 LocalTableFunctionState &local_state, DataChunk &chunk,
+	                 optional_ptr<const InterruptState> interrupt_state) override;
 	void Lookup(ClientContext &context, GlobalTableFunctionState &global_state, LocalTableFunctionState &local_state,
 	            std::span<const int64_t> rows, std::span<idx_t> survivors, DataChunk &chunk) override;
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
@@ -336,7 +337,8 @@ bool DuckDBReader::TryInitializeScan(ClientContext &context, GlobalTableFunction
 }
 
 AsyncResult DuckDBReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate_p,
-                               LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+                               LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                               optional_ptr<const InterruptState>) {
 	auto &lstate = lstate_p.Cast<DuckDBReadLocalState>();
 	TableFunctionInput input(bind_data.get(), lstate.local_state, global_state);
 

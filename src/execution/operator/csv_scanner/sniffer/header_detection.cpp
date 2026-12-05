@@ -1,6 +1,7 @@
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
+#include "duckdb/main/query_result.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/simplified_token.hpp"
 
@@ -175,26 +176,25 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 	}
 
 	if (!has_header) {
-		bool all_varchar = true;
+		// The first row does not match the declared column names. With a known
+		// schema we only call it a header when it cannot be data: some non-VARCHAR
+		// column fails to cast. An all-VARCHAR schema is ambiguous (any string is
+		// valid data), so we keep the row instead of dropping it -- matching PG's
+		// COPY FROM, which never auto-skips a header.
 		bool first_row_consistent = true;
-		// We verify if the types are consistent
+		string number_buffer;
 		for (idx_t col = 0; col < set_columns.Size(); col++) {
 			// try cast to sql_type of column
 			const auto &sql_type = (*set_columns.types)[col];
-			if (sql_type != LogicalType::VARCHAR) {
-				all_varchar = false;
-				if (!CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, options.dialect_options,
-				                              best_header_row[col].IsNull(), options.decimal_separator[0],
-				                              options.thousands_separator)) {
-					first_row_consistent = false;
-				}
+			if (sql_type != LogicalType::VARCHAR &&
+			    !CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, options.dialect_options,
+			                              best_header_row[col].IsNull(), options.decimal_separator[0],
+			                              options.thousands_separator, number_buffer)) {
+				first_row_consistent = false;
 			}
 		}
 		if (!first_row_consistent) {
 			options.sniffer_user_mismatch_error += error.str();
-		}
-		if (all_varchar) {
-			return true;
 		}
 		return !first_row_consistent;
 	}
@@ -264,6 +264,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 		bool first_row_consistent = true;
 		bool all_varchar = true;
 		bool first_row_nulls = true;
+		string number_buffer;
 		for (idx_t col = 0; col < best_header_row.size(); col++) {
 			if (!best_header_row[col].IsNull()) {
 				first_row_nulls = false;
@@ -274,7 +275,7 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 				all_varchar = false;
 				if (!CanYouCastIt(context, best_header_row[col].value, sql_type, dialect_options,
 				                  best_header_row[col].IsNull(), options.decimal_separator[0],
-				                  options.thousands_separator)) {
+				                  options.thousands_separator, number_buffer)) {
 					first_row_consistent = false;
 				}
 			}
@@ -299,8 +300,6 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 				dialect_options.skip_rows = dialect_options.skip_rows.GetValue() - 1;
 			}
 		}
-		case_insensitive_map_t<idx_t> name_collision_count;
-
 		// get header names from CSV
 		for (idx_t col = 0; col < best_header_row.size(); col++) {
 			string &col_name = best_header_row[col].value;
@@ -316,14 +315,14 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 			} else {
 				col_name = TrimWhitespace(col_name);
 			}
-
-			// avoid duplicate header names
-			while (name_collision_count.find(col_name) != name_collision_count.end()) {
-				name_collision_count[col_name] += 1;
-				col_name = col_name + "_" + to_string(name_collision_count[col_name]);
-			}
-			detected_names.emplace_back(col_name);
-			name_collision_count[col_name] = 0;
+		}
+		QueryResult::DeduplicateNames(
+		    best_header_row.size(), [&](idx_t col) -> const string & { return best_header_row[col].value; },
+		    [&](idx_t col, string &&name) { best_header_row[col].value = std::move(name); }, [](idx_t) { return true; },
+		    "_");
+		detected_names.reserve(MaxValue<idx_t>(best_header_row.size(), dialect_options.num_cols));
+		for (auto &header : best_header_row) {
+			detected_names.emplace_back(header.value);
 		}
 		if (best_header_row.size() < dialect_options.num_cols && options.null_padding) {
 			for (idx_t col = best_header_row.size(); col < dialect_options.num_cols; col++) {

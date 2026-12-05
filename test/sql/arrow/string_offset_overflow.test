@@ -1,0 +1,18 @@
+# name: test/sql/arrow/string_offset_overflow.test
+# description: a record batch whose strings exceed 32-bit offsets is refused before its string buffer is allocated
+# group: [arrow]
+
+require arrow
+
+statement error
+COPY (SELECT repeat('x', 100000000) AS s FROM range(30)) TO '{TEMP_DIR}/string_offset_overflow.arrow' (FORMAT arrow)
+----
+The maximum total string size for regular string buffers is 2147483647 but the offset of 3000000000 exceeds this
+
+statement ok
+COPY (SELECT CASE WHEN i % 3 = 0 THEN NULL WHEN i % 3 = 1 THEN '' ELSE repeat('y', i % 50) END AS s FROM range(5000) t(i)) TO '{TEMP_DIR}/string_offset_mixed.arrow' (FORMAT arrow)
+
+query III
+SELECT count(*), count(s), sum(length(s)) FROM read_arrow('{TEMP_DIR}/string_offset_mixed.arrow')
+----
+5000	3333	40817

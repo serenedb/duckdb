@@ -1,68 +1,14 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
-#include "duckdb/function/cast/default_casts.hpp"
-#include "duckdb/execution/operator/csv_scanner/csv_casting.hpp"
+#include "duckdb/formats/value_parsers.hpp"
 
 namespace duckdb {
 bool CSVSniffer::TryCastVector(Vector &parse_chunk_col, idx_t size, const LogicalType &sql_type) const {
-	auto &sniffing_state_machine = best_candidate->GetStateMachine();
-	// try vector-cast from string to sql_type
-	Vector dummy_result(sql_type, size);
-	if (!sniffing_state_machine.dialect_options.date_format[LogicalTypeId::DATE].GetValue().Empty() &&
-	    sql_type.id() == LogicalTypeId::DATE) {
-		// use the date format to cast the chunk
-		string error_message;
-		CastParameters parameters(false, &error_message);
-		idx_t line_error;
-		return CSVCast::TryCastDateVector(sniffing_state_machine.dialect_options.date_format, parse_chunk_col,
-		                                  dummy_result, size, parameters, line_error);
-	}
-	if (!sniffing_state_machine.dialect_options.date_format[LogicalTypeId::TIMESTAMP].GetValue().Empty() &&
-	    sql_type.id() == LogicalTypeId::TIMESTAMP) {
-		// use the timestamp format to cast the chunk
-		string error_message;
-		CastParameters parameters(false, &error_message);
-		return CSVCast::TryCastTimestampVector(sniffing_state_machine.dialect_options.date_format, parse_chunk_col,
-		                                       dummy_result, size, parameters);
-	}
-	if ((sql_type.id() == LogicalTypeId::DOUBLE || sql_type.id() == LogicalTypeId::FLOAT) &&
-	    options.decimal_separator == ",") {
-		string error_message;
-		CastParameters parameters(false, &error_message);
-		idx_t line_error;
-		return CSVCast::TryCastFloatingVectorCommaSeparated(options, parse_chunk_col, dummy_result, size, parameters,
-		                                                    sql_type, line_error);
-	}
-	if (sql_type.id() == LogicalTypeId::DECIMAL && options.decimal_separator == ",") {
-		string error_message;
-		CastParameters parameters(false, &error_message);
-		idx_t line_error;
-		return CSVCast::TryCastDecimalVectorCommaSeparated(options, parse_chunk_col, dummy_result, size, parameters,
-		                                                   sql_type, line_error);
-	}
-	if (sql_type.id() == LogicalTypeId::BIGNUM) {
-		auto vector_data = FlatVector::GetData<string_t>(parse_chunk_col);
-		auto &validity = FlatVector::ValidityMutable(parse_chunk_col);
-		string strip_thousands;
-		for (idx_t row_idx = 0; row_idx < size; row_idx++) {
-			if (validity.RowIsValid(row_idx)) {
-				auto value_ptr = vector_data[row_idx].GetData();
-				auto value_size = vector_data[row_idx].GetSize();
-				if (sniffing_state_machine.options.thousands_separator != '\0') {
-					strip_thousands = BaseScanner::RemoveSeparator(value_ptr, value_size,
-					                                               sniffing_state_machine.options.thousands_separator);
-					value_ptr = strip_thousands.c_str();
-					value_size = strip_thousands.size();
-				}
-				if (!CSVSniffer::CanYouCastBignum(value_ptr, value_size)) {
-					return false;
-				}
-			}
-		}
-		return true;
-	}
-	// target type is not varchar: perform a cast
-	string error_message;
-	return VectorOperations::DefaultTryCast(parse_chunk_col, dummy_result, size, &error_message, true);
+	auto &state_machine = best_candidate->GetStateMachine();
+	const auto values = FlatVector::GetData<string_t>(parse_chunk_col);
+	const auto &validity = FlatVector::Validity(parse_chunk_col);
+	return FirstUncastValue(buffer_manager->context, values, validity, 0, size, sql_type, state_machine.dialect_options,
+	                        state_machine.options.decimal_separator[0],
+	                        state_machine.options.thousands_separator) == size;
 }
 
 void CSVSniffer::RefineTypes() {
@@ -73,6 +19,9 @@ void CSVSniffer::RefineTypes() {
 		// return all types varchar
 		return;
 	}
+	const char thousands_separator = sniffing_state_machine.options.thousands_separator;
+	const auto context =
+	    StrictParseContext(sniffing_state_machine.dialect_options, sniffing_state_machine.options.decimal_separator[0]);
 	for (idx_t i = 1; i < sniffing_state_machine.options.sample_size_chunks; i++) {
 		bool finished_file = best_candidate->FinishedFile();
 		if (finished_file) {
@@ -85,9 +34,23 @@ void CSVSniffer::RefineTypes() {
 			}
 			return;
 		}
+		vector<CsvSniffColumn> columns(best_candidate->ToChunk().ColumnCount());
+		for (idx_t col = 0; col < columns.size(); col++) {
+			const auto &col_type_candidates = best_sql_types_candidates_per_column_idx[col];
+			if (col_type_candidates.size() <= 1) {
+				columns[col].decode = CsvSniffDecode::SKIP;
+			} else if (ParsesTextDirectly(col_type_candidates.back(), thousands_separator, true)) {
+				columns[col].decode = CsvSniffDecode::CHECK;
+				columns[col].type = col_type_candidates.back();
+			}
+		}
+		best_candidate->SniffColumns(std::move(columns), context);
 		auto &parse_chunk = best_candidate->ParseChunk().ToChunk();
 
 		for (idx_t col = 0; col < parse_chunk.ColumnCount(); col++) {
+			if (best_candidate->SniffPassed(col)) {
+				continue;
+			}
 			vector<LogicalType> &col_type_candidates = best_sql_types_candidates_per_column_idx[col];
 			bool is_bool_type = col_type_candidates.back() == LogicalType::BOOLEAN;
 			while (col_type_candidates.size() > 1) {

@@ -437,8 +437,7 @@ struct ArrowGeometry {
 		throw InvalidInputException("Arrow extension type \"%s\" not supported for geoarrow.wkb", format.c_str());
 	}
 
-	static void WriteCRS(JSONWriter &writer, JSONMutableValue &root, const CoordinateReferenceSystem &crs,
-	                     ClientContext &context) {
+	static void WriteCRS(JSONStringWriter &writer, const CoordinateReferenceSystem &crs, ClientContext &context) {
 		// Try to convert to preferred formats, in order
 		auto converted = CoordinateReferenceSystem::TryConvert(context, crs, CoordinateReferenceSystemType::PROJJSON);
 		if (!converted) {
@@ -462,23 +461,31 @@ struct ArrowGeometry {
 			JSONParseError error;
 			auto projjson_doc = JSONDocument::TryParse(crs_def.c_str(), crs_def.size(), error);
 			if (projjson_doc) {
-				root.AddString("crs_type", "projjson");
-				root.Add("crs", writer.CreateCopy(projjson_doc->GetRoot()));
+				writer.Key("crs_type");
+				writer.String("projjson");
+				writer.Key("crs");
+				writer.Value(*projjson_doc->GetRoot().GetNode());
 			} else {
 				throw SerializationException("Could not parse PROJJSON CRS for GeoArrow metadata");
 			}
 		} break;
 		case CoordinateReferenceSystemType::AUTH_CODE: {
-			root.AddString("crs_type", "authority_code");
-			root.AddString("crs", crs_def);
+			writer.Key("crs_type");
+			writer.String("authority_code");
+			writer.Key("crs");
+			writer.String(crs_def);
 		} break;
 		case CoordinateReferenceSystemType::SRID: {
-			root.AddString("crs_type", "srid");
-			root.AddString("crs", crs_def);
+			writer.Key("crs_type");
+			writer.String("srid");
+			writer.Key("crs");
+			writer.String(crs_def);
 		} break;
 		case CoordinateReferenceSystemType::WKT2_2019: {
-			root.AddString("crs_type", "wkt2:2019");
-			root.AddString("crs", crs_def);
+			writer.Key("crs_type");
+			writer.String("wkt2:2019");
+			writer.Key("crs");
+			writer.String(crs_def);
 		} break;
 		default:
 			throw SerializationException("Could not serialize CRS of type %d for GeoArrow metadata",
@@ -493,15 +500,14 @@ struct ArrowGeometry {
 		schema_metadata.AddOption(ArrowSchemaMetadata::ARROW_EXTENSION_NAME, "geoarrow.wkb");
 
 		// Make a CRS entry if the type has a CRS
-		JSONWriter writer;
-		auto root = writer.CreateObject();
-		writer.SetRoot(root);
-
+		JSONStringWriter writer(JSONWriteFlags::NONE);
+		writer.StartObject();
 		if (GeoType::HasCRS(type)) {
-			WriteCRS(writer, root, GeoType::GetCRS(type), context);
+			WriteCRS(writer, GeoType::GetCRS(type), context);
 		}
+		writer.EndObject();
 
-		schema_metadata.AddOption(ArrowSchemaMetadata::ARROW_METADATA_KEY, writer.ToString(JSONWriteFlags::NONE));
+		schema_metadata.AddOption(ArrowSchemaMetadata::ARROW_METADATA_KEY, writer.ToString());
 
 		root_holder.metadata_info.emplace_back(schema_metadata.SerializeMetadata());
 		schema.metadata = root_holder.metadata_info.back().get();

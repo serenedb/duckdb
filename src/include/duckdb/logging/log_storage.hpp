@@ -28,7 +28,6 @@ struct ColumnDataScanState;
 class MemoryStream;
 struct LogStorageConfig;
 class CSVWriter;
-struct CSVWriterState;
 class BufferedFileWriter;
 struct CSVWriterOptions;
 struct CSVReaderOptions;

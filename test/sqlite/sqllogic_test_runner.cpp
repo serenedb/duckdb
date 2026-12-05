@@ -143,14 +143,17 @@ void SQLLogicTestRunner::EmitBegin(const string &test_name) {
 	if (!EmitTestEventsEnabled()) {
 		return;
 	}
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
-	obj.AddString("event", "begin");
-	obj.AddString("name", test_name);
+	JSONStringWriter writer;
+	writer.StartObject();
+	writer.Key("event");
+	writer.String("begin");
+	writer.Key("name");
+	writer.String(test_name);
 	// Lets a consumer verify which invocation emitted this rather than inferring it from which
 	// subprocess it launched: under --temp-dir-root the prefix is what the driver passed in.
-	obj.AddString("temp_dir", emit_temp_dir);
-	writer.SetRoot(obj);
+	writer.Key("temp_dir");
+	writer.String(emit_temp_dir);
+	writer.EndObject();
 	SQLLogicTestLogger::EmitTestEvent(writer.ToString());
 }
 
@@ -160,19 +163,27 @@ void SQLLogicTestRunner::EmitEnd(const string &test_name, const string &status, 
 	}
 	// One terminal per test: status in {ok, error, skip-requirement}, the statement tallies, and
 	// optional free-form data (skip reason / error text — multi-line safe via JSON escaping).
-	JSONWriter writer;
-	auto obj = writer.CreateObject();
-	obj.AddString("event", "end");
-	obj.AddString("name", test_name);
-	obj.AddString("status", status);
-	obj.Add("passes", writer.CreateUnsignedInteger(test_stat_passes.load()));
-	obj.Add("fails", writer.CreateUnsignedInteger(test_stat_fails.load()));
-	obj.Add("skip-mode", writer.CreateUnsignedInteger(test_stat_skip_mode.load()));
+	JSONStringWriter writer;
+	writer.StartObject();
+	writer.Key("event");
+	writer.String("end");
+	writer.Key("name");
+	writer.String(test_name);
+	writer.Key("status");
+	writer.String(status);
+	writer.Key("passes");
+	writer.UnsignedInteger(test_stat_passes.load());
+	writer.Key("fails");
+	writer.UnsignedInteger(test_stat_fails.load());
+	writer.Key("skip-mode");
+	writer.UnsignedInteger(test_stat_skip_mode.load());
 	if (!data.empty()) {
-		obj.AddString("data", data);
+		writer.Key("data");
+		writer.String(data);
 	}
-	obj.AddString("temp_dir", emit_temp_dir);
-	writer.SetRoot(obj);
+	writer.Key("temp_dir");
+	writer.String(emit_temp_dir);
+	writer.EndObject();
 	SQLLogicTestLogger::EmitTestEvent(writer.ToString());
 }
 

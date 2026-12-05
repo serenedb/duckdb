@@ -65,7 +65,7 @@ static idx_t RightTrimBegin(const char *data, idx_t begin, idx_t size) {
 			continue;
 		}
 		idx_t start = end - 1;
-		while (start > begin && (static_cast<unsigned char>(data[start]) & 0xC0) == 0x80) {
+		while (start > begin && Utf8Proc::IsContinuation(static_cast<uint8_t>(data[start]))) {
 			start--;
 		}
 		if (!IsSpaceSeparator(data + start, end - start)) {

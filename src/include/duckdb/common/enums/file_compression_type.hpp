@@ -48,4 +48,6 @@ DUCKDB_API string CompressionExtensionFromType(const FileCompressionType &type);
 
 DUCKDB_API bool IsFileCompressed(string path, const FileCompressionType &type);
 
+DUCKDB_API void AppendCompressionExtension(string &extension, const FileCompressionType &type);
+
 } // namespace duckdb

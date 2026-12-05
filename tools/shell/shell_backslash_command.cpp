@@ -83,19 +83,6 @@ private:
 		return c >= '0' && c <= '7';
 	}
 
-	static int HexValue(char c) {
-		if (c >= '0' && c <= '9') {
-			return c - '0';
-		}
-		if (c >= 'a' && c <= 'f') {
-			return c - 'a' + 10;
-		}
-		if (c >= 'A' && c <= 'F') {
-			return c - 'A' + 10;
-		}
-		return -1;
-	}
-
 	void ReadSingleQuoted(string &argument) {
 		quoted = true;
 		position++;
@@ -124,10 +111,10 @@ private:
 				argument += '\r';
 			} else if (c == 'f') {
 				argument += '\f';
-			} else if (c == 'x' && position < line.size() && HexValue(line[position]) >= 0) {
-				int value = HexValue(line[position++]);
-				if (position < line.size() && HexValue(line[position]) >= 0) {
-					value = value * 16 + HexValue(line[position++]);
+			} else if (c == 'x' && position < line.size() && duckdb::StringUtil::CharacterIsHex(line[position])) {
+				int value = duckdb::StringUtil::GetHexValue(line[position++]);
+				if (position < line.size() && duckdb::StringUtil::CharacterIsHex(line[position])) {
+					value = value * 16 + duckdb::StringUtil::GetHexValue(line[position++]);
 				}
 				argument += static_cast<char>(value);
 			} else if (IsOctalDigit(c)) {
