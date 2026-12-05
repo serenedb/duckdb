@@ -34,6 +34,7 @@ set(TEST_API_OBJECTS
     test_scalar_function_decimal_return.cpp
     test_alias_type_overload.cpp
     test_aggregate_state_bind_data.cpp
+    test_aggregate_interrupt.cpp
     test_cast_lookup.cpp
     test_function_transaction.cpp
     test_type_scoped_overload.cpp
@@ -62,6 +63,7 @@ set(TEST_API_OBJECTS
     test_custom_allocator.cpp
     test_database_instance_partial_init.cpp
     test_extension_install_in_progress.cpp
+    test_tuple_data_collection.cpp
     test_extension_repositories.cpp
     test_extension_signature_check.cpp
     test_external_extension_provider.cpp

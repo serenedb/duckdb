@@ -11,6 +11,8 @@
 #include "duckdb/common/enums/window_aggregation_mode.hpp"
 #include "duckdb/main/client_context.hpp"
 
+#include <absl/container/flat_hash_set.h>
+
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -40,29 +42,29 @@ WindowNaiveAggregator::~WindowNaiveAggregator() {
 
 class WindowNaiveLocalState : public WindowAggregatorLocalState {
 public:
+	struct HashedRow {
+		idx_t row;
+		hash_t hash;
+	};
+
 	struct HashRow {
-		explicit HashRow(WindowNaiveLocalState &state) : state(state) {
+		inline size_t operator()(const HashedRow &key) const {
+			return key.hash;
 		}
-
-		inline size_t operator()(const idx_t &i) const {
-			return state.Hash(i);
-		}
-
-		WindowNaiveLocalState &state;
 	};
 
 	struct EqualRow {
 		explicit EqualRow(WindowNaiveLocalState &state) : state(state) {
 		}
 
-		inline bool operator()(const idx_t &lhs, const idx_t &rhs) const {
-			return state.KeyEqual(lhs, rhs);
+		inline bool operator()(const HashedRow &lhs, const HashedRow &rhs) const {
+			return lhs.hash == rhs.hash && state.KeyEqual(lhs.row, rhs.row);
 		}
 
 		WindowNaiveLocalState &state;
 	};
 
-	using RowSet = unordered_set<idx_t, HashRow, EqualRow>;
+	using RowSet = absl::flat_hash_set<HashedRow, HashRow, EqualRow>;
 
 	WindowNaiveLocalState(ExecutionContext &context, const WindowNaiveAggregator &aggregator);
 	~WindowNaiveLocalState() override;
@@ -77,7 +79,7 @@ protected:
 	void FlushStates(const WindowAggregatorGlobalState &gsink);
 
 	//! Hashes a value for the hash table
-	size_t Hash(idx_t rid);
+	hash_t Hash(idx_t rid);
 	//! Compares two values for the hash table
 	bool KeyEqual(const idx_t &lhs, const idx_t &rhs);
 
@@ -212,7 +214,7 @@ void WindowNaiveLocalState::FlushStates(const WindowAggregatorGlobalState &gsink
 	flush_count = 0;
 }
 
-size_t WindowNaiveLocalState::Hash(idx_t rid) {
+hash_t WindowNaiveLocalState::Hash(idx_t rid) {
 	D_ASSERT(cursor->RowIsVisible(rid));
 	auto s = cursor->RowOffset(rid);
 	auto &scanned = cursor->chunk;
@@ -275,9 +277,7 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
 	D_ASSERT(live_count == 0);
 	allocator.Reset();
 
-	HashRow hash_row(*this);
-	EqualRow equal_row(*this);
-	RowSet row_set(STANDARD_VECTOR_SIZE, hash_row, equal_row);
+	RowSet row_set(0, HashRow(), EqualRow(*this));
 
 	AggregateStateInput state_input(aggr.function, aggr.GetFunctionData());
 	WindowAggregator::EvaluateSubFrames(bounds, aggregator.exclude_mode, count, row_idx, frames, [&](idx_t rid) {
@@ -353,7 +353,7 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
 					}
 
 					//	Filter out duplicates
-					if (aggr.IsDistinct() && !row_set.insert(f).second) {
+					if (aggr.IsDistinct() && !row_set.insert(HashedRow {f, Hash(f)}).second) {
 						continue;
 					}
 
@@ -382,7 +382,7 @@ void WindowNaiveLocalState::Evaluate(ExecutionContext &context, const WindowAggr
 				}
 
 				//	Filter out duplicates
-				if (aggr.IsDistinct() && !row_set.insert(f).second) {
+				if (aggr.IsDistinct() && !row_set.insert(HashedRow {f, Hash(f)}).second) {
 					continue;
 				}
 

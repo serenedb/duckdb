@@ -29,6 +29,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 
@@ -223,4 +224,31 @@ TEST_CASE("Expression filters offered no row select none", "[filter]") {
 		REQUIRE(approved == 0);
 		REQUIRE(!sel.IsSet());
 	}
+}
+
+TEST_CASE("The bound after a dynamic filter's reset reaches the states that saw the bound before it", "[filter]") {
+	constexpr idx_t ROWS = 10;
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto data = make_shared_ptr<DynamicFilterData>(ExpressionType::COMPARE_LESSTHANOREQUALTO, Value::BIGINT(0));
+	const ExpressionFilter filter(CreateDynamicFilterExpression(data, LogicalType::BIGINT));
+	auto state = TableFilterState::Initialize(*con.context, filter);
+	Vector values(LogicalType::BIGINT, ROWS);
+	auto writer = FlatVector::Writer<int64_t>(values, ROWS);
+	for (idx_t row = 0; row < ROWS; row++) {
+		writer.WriteValue(static_cast<int64_t>(row));
+	}
+	const auto selected = [&]() {
+		SelectionVector sel;
+		idx_t approved = ROWS;
+		return ColumnSegment::FilterSelection(sel, values, *state, ROWS, approved);
+	};
+	REQUIRE(selected() == ROWS);
+	data->SetValue(Value::BIGINT(2));
+	REQUIRE(selected() == 3);
+	data->Reset();
+	data->SetValue(Value::BIGINT(6));
+	REQUIRE(selected() == 7);
+	data->Reset();
+	REQUIRE(selected() == ROWS);
 }

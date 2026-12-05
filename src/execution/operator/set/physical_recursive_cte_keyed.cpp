@@ -1365,15 +1365,15 @@ idx_t RecursiveCTEKeyedState::RecurringStateChunks() const {
 }
 
 SourceResultType RecursiveCTEKeyedState::GetData(ExecutionContext &context, DataChunk &chunk,
-                                                 RecursiveCTEGlobalSourceState &source,
-                                                 const InterruptState &interrupt_state) {
+                                                 OperatorSourceInput &input) {
+	auto &source = input.global_state.Cast<RecursiveCTEGlobalSourceState>();
 	if (source_phase == RecursiveCTESourcePhase::INITIAL) {
 		source_phase = RecursiveCTESourcePhase::RECURSING_KEY;
 	}
 	if (metrics.Enabled()) {
-		return GetUsingKeyDataInternal<true>(context, chunk, source, interrupt_state);
+		return GetUsingKeyDataInternal<true>(context, chunk, source, input.interrupt_state);
 	}
-	return GetUsingKeyDataInternal<false>(context, chunk, source, interrupt_state);
+	return GetUsingKeyDataInternal<false>(context, chunk, source, input.interrupt_state);
 }
 
 template <bool COLLECT_METRICS>

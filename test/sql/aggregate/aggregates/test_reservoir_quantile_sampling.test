@@ -26,7 +26,7 @@ SELECT reservoir_quantile(x, 0.5) FROM range(10) t(x);
 
 # the samples are those of BaseReservoirSampling
 query I
-SELECT reservoir_quantile(x, 0.5, 20) FROM range(100000) t(x);
+SELECT reservoir_quantile(x, 0.5, 20) FROM range_st(100000) t(x);
 ----
 47368
 

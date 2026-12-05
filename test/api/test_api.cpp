@@ -221,7 +221,7 @@ TEST_CASE("Test max_temp_directory_size set at startup is enforced", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("PRAGMA memory_limit='4MB'"));
 
 	// the table does not fit in memory, so it has to be offloaded, which the limit does not allow
-	auto result = con.Query("CREATE TABLE t AS SELECT random() FROM range(1000000)");
+	auto result = con.Query("CREATE TABLE t AS SELECT random() FROM range_st(1000000)");
 	REQUIRE(result->HasError());
 	REQUIRE(result->GetErrorType() == ExceptionType::OUT_OF_MEMORY);
 	REQUIRE(StringUtil::Contains(result->GetError(), "failed to offload data block"));
@@ -851,7 +851,7 @@ TEST_CASE("Issue #6284: CachingPhysicalOperator in pull causes issues", "[api][.
 	Connection con(db);
 
 	REQUIRE_NO_FAIL(con.Query("select setseed(0.1); CREATE TABLE T0 AS SELECT DISTINCT (RANDOM()*9999999)::BIGINT "
-	                          "record_nb, 0.0 x_0, 1.0 y_0 FROM range(1000000) tbl"));
+	                          "record_nb, 0.0 x_0, 1.0 y_0 FROM range_st(1000000) tbl"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE T1 AS SELECT record_nb, 0.0 x_1, 1.0 y_1 FROM T0"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE T2 AS SELECT record_nb, 0.0 x_2, 1.0 y_2 FROM T0"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE T3 AS SELECT record_nb, 0.0 x_3, 1.0 y_3 FROM T0"));
@@ -1194,7 +1194,7 @@ TEST_CASE("Test internal connections follow the interrupts of their base client"
 
 	SECTION("A query running on behalf of the base stops when the base is interrupted") {
 		REQUIRE_NO_FAIL(
-		    con.Query("CREATE MACRO slow_deleter(h) AS TABLE SELECT sum(i) AS s FROM range(100000000000) t(i)"));
+		    con.Query("CREATE MACRO slow_deleter(h) AS TABLE SELECT sum(i) AS s FROM range_st(100000000000) t(i)"));
 		auto start = std::chrono::steady_clock::now();
 		std::thread interrupter([&]() {
 			std::this_thread::sleep_for(std::chrono::milliseconds(200));
