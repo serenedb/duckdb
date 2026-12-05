@@ -187,6 +187,11 @@ DUCKDB_API inline int8_t Comparator::Operation(const double &left, const double 
 	return ComparatorFloat<double>(left, right);
 }
 
+template <>
+inline int8_t Comparator::Operation(const string_t &left, const string_t &right) {
+	return string_t::StringComparisonOperators::Compare(left, right);
+}
+
 //===--------------------------------------------------------------------===//
 // Distinct Comparisons
 //===--------------------------------------------------------------------===//

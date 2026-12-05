@@ -35,17 +35,16 @@ GetKnownColumnValues(const string &filename, const HivePartitioningFilterInfo &f
 	if (filter_info.filename_enabled) {
 		auto lookup_column_id = column_map.find(filter_info.filename_column);
 		if (lookup_column_id != column_map.end()) {
-			result.insert(make_pair(lookup_column_id->second, PartitioningColumnValue(filename)));
+			result.emplace(lookup_column_id->second, PartitioningColumnValue(filename));
 		}
 	}
 
 	if (filter_info.hive_enabled) {
 		auto partitions = HivePartitioning::Parse(filename);
 		for (auto &partition : partitions) {
-			auto lookup_column_id = column_map.find(Identifier(partition.first));
+			auto lookup_column_id = column_map.find(partition.first);
 			if (lookup_column_id != column_map.end()) {
-				result.insert(
-				    make_pair(lookup_column_id->second, PartitioningColumnValue(partition.first, partition.second)));
+				result.emplace(lookup_column_id->second, PartitioningColumnValue(partition.first, partition.second));
 			}
 		}
 	}

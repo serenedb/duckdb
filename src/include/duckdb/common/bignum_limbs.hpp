@@ -180,7 +180,7 @@ struct BignumLimb {
 	//! The number of leading zero bits of a non-zero limb
 	static inline idx_t LeadingZeros(uint64_t value) {
 		D_ASSERT(value != 0);
-		return Uint64LeadingZeros(value);
+		return CountZeros<uint64_t>::Leading(value);
 	}
 	static inline idx_t LeadingZeros(uint32_t value) {
 		D_ASSERT(value != 0);

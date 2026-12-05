@@ -63,15 +63,12 @@ public:
 	AsyncTaskQueueTask(AsyncTaskQueue &queue_p, TaskExecutor &executor) : BaseExecutorTask(executor), queue(queue_p) {
 	}
 
-	~AsyncTaskQueueTask() override {
-		if (!started) {
-			queue.CancelScheduledTask();
-		}
+	void ExecuteTask() override {
+		queue.DrainRequest();
 	}
 
-	void ExecuteTask() override {
-		started = true;
-		queue.DrainRequest();
+	void Cancel() override {
+		queue.CancelScheduledTask();
 	}
 
 	string TaskType() const override {
@@ -80,7 +77,6 @@ public:
 
 private:
 	AsyncTaskQueue &queue;
-	bool started = false;
 };
 
 AsyncTaskQueue::AsyncTaskQueue(Context &context_p, idx_t max_active_tasks_p) : context(context_p) {
@@ -169,7 +165,7 @@ void AsyncTaskQueue::ScheduleTasksInternal() {
 		try {
 			executor->ScheduleTask(std::move(task));
 		} catch (...) {
-			// The task destructor releases this task's slot. Release the slots for tasks not yet created.
+			// The executor cancels the task, which releases its slot. Release the slots for tasks not yet created.
 			CancelScheduledTasks(schedule_count - task_idx - 1);
 			throw;
 		}

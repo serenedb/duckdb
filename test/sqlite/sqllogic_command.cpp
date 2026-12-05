@@ -18,9 +18,7 @@
 
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
 #include <list>
-#include <mutex>
 #include <random>
 #include <thread>
 
@@ -52,8 +50,8 @@ public:
 			return;
 		}
 		watchdog = std::thread([this, timeout_seconds]() {
-			std::unique_lock<std::mutex> guard(lock);
-			if (cv.wait_for(guard, std::chrono::duration<double>(timeout_seconds), [this]() { return done; })) {
+			lock_guard<mutex> guard(lock);
+			if (lock.AwaitWithTimeout(absl::Condition(&done), absl::Seconds(timeout_seconds))) {
 				return;
 			}
 			// Keep interrupting until the query ends: an interrupt delivered before query startup is erased by
@@ -61,7 +59,7 @@ public:
 			fired = true;
 			do {
 				connection.Interrupt();
-			} while (!cv.wait_for(guard, std::chrono::milliseconds(100), [this]() { return done; }));
+			} while (!lock.AwaitWithTimeout(absl::Condition(&done), absl::Milliseconds(100)));
 		});
 	}
 	//! Stops the watchdog and reports whether it interrupted the query.
@@ -70,10 +68,9 @@ public:
 			return false;
 		}
 		{
-			std::lock_guard<std::mutex> guard(lock);
+			lock_guard<mutex> guard(lock);
 			done = true;
 		}
-		cv.notify_all();
 		watchdog.join();
 		if (fired && connection.context->IsInterrupted()) {
 			// The interrupt may have raced with a successful query completion. Clear the flag so it cannot
@@ -90,8 +87,7 @@ public:
 
 private:
 	Connection &connection;
-	std::mutex lock;
-	std::condition_variable cv;
+	mutex lock;
 	bool done;
 	bool fired = false;
 	std::thread watchdog;

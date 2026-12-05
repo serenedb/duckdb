@@ -92,9 +92,9 @@ BufferHandle TryPinResidentBlock(CacheBlock &block) DUCKDB_REQUIRES(block.mtx) {
 		return BufferHandle();
 	}
 	auto pin = block.block_handle->TryPinResident();
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
 	if (pin.IsValid()) {
-		D_ASSERT(Checksum(pin.Ptr(), block.nr_bytes) == block.checksum);
+		D_ASSERT_V(Checksum(pin.Ptr(), block.nr_bytes) == block.checksum);
 	}
 #endif
 	return pin;
@@ -120,8 +120,8 @@ public:
 			case CacheBlockState::LOADED: {
 				auto pin = buffer_manager.Pin(block->block_handle);
 				if (pin.IsValid()) {
-#ifdef DEBUG
-					D_ASSERT(Checksum(pin.Ptr(), block->nr_bytes) == block->checksum);
+#ifdef D_ASSERT_IS_ENABLED
+					D_ASSERT_V(Checksum(pin.Ptr(), block->nr_bytes) == block->checksum);
 #endif
 					const idx_t nr_bytes = block->nr_bytes;
 					result_pin = std::move(pin);
@@ -167,7 +167,7 @@ public:
 					block->block_handle = buf.GetBlockHandle();
 					block->nr_bytes = to_read;
 					block->state = CacheBlockState::LOADED;
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
 					block->checksum = Checksum(buf.Ptr(), to_read);
 #endif
 					result_pin = std::move(buf);
@@ -181,8 +181,9 @@ public:
 				return;
 			}
 			case CacheBlockState::LOADING: {
-				block->cv.wait(lk,
-				               [&]() DUCKDB_REQUIRES(block->mtx) { return block->state != CacheBlockState::LOADING; });
+				while (block->state == CacheBlockState::LOADING) {
+					block->cv.Wait(&block->mtx);
+				}
 				continue;
 			}
 			case CacheBlockState::IO_ERROR: {

@@ -28,7 +28,7 @@
 
 namespace duckdb {
 
-void QueryProfileResult::AddValue(const string &k, Value val) {
+void QueryProfileResult::AddValue(std::string_view k, Value val) {
 	D_ASSERT(kind == QueryProfileResultKind::OBJECT);
 	auto child = make_uniq<QueryProfileResult>();
 	child->kind = QueryProfileResultKind::VALUE;
@@ -37,7 +37,7 @@ void QueryProfileResult::AddValue(const string &k, Value val) {
 	children.push_back(std::move(child));
 }
 
-QueryProfileResult &QueryProfileResult::AddObject(const string &k) {
+QueryProfileResult &QueryProfileResult::AddObject(std::string_view k) {
 	D_ASSERT(kind == QueryProfileResultKind::OBJECT);
 	auto child = make_uniq<QueryProfileResult>();
 	child->kind = QueryProfileResultKind::OBJECT;
@@ -47,7 +47,7 @@ QueryProfileResult &QueryProfileResult::AddObject(const string &k) {
 	return ref;
 }
 
-QueryProfileResult &QueryProfileResult::AddList(const string &k) {
+QueryProfileResult &QueryProfileResult::AddList(std::string_view k) {
 	D_ASSERT(kind == QueryProfileResultKind::OBJECT);
 	auto child = make_uniq<QueryProfileResult>();
 	child->kind = QueryProfileResultKind::LIST;
@@ -123,7 +123,7 @@ QueryProfiler &QueryProfiler::Get(Context &context) {
 	return context.GetQueryProfiler();
 }
 
-void QueryProfiler::Start(const string &query) {
+void QueryProfiler::Start(std::string_view query) {
 	Reset();
 	tracked_metric_patterns = make_uniq<GatheredMetrics>(Settings::Get<TrackedMetricsSetting>(context));
 	running = true;
@@ -142,8 +142,8 @@ void QueryProfiler::Reset() {
 	metrics_finalized = false;
 }
 
-void QueryProfiler::StartQuery(const string &query, bool is_explain_analyze_p, bool start_at_optimizer) {
-	lock_guard<std::mutex> guard(lock);
+void QueryProfiler::StartQuery(std::string_view query, bool is_explain_analyze_p, bool start_at_optimizer) {
+	lock_guard<mutex> guard(lock);
 	// the counters tracked without profiling hold per-query values: reset them once, as StartQuery is called
 	// several times for one query
 	if (!query_started) {
@@ -228,7 +228,7 @@ bool QueryProfiler::OperatorRequiresProfiling(const PhysicalOperatorType op_type
 }
 
 void QueryProfiler::ResetQueryStart() {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	query_started = false;
 }
 
@@ -237,7 +237,7 @@ void QueryProfiler::StartExplainAnalyze() {
 }
 
 void QueryProfiler::EndQuery() {
-	unique_lock<std::mutex> guard(lock);
+	unique_lock<mutex> guard(lock);
 	query_started = false;
 	if (!running) {
 		return;
@@ -281,13 +281,13 @@ void QueryProfiler::EndQuery() {
 }
 
 void QueryProfiler::FinalizeMetrics() {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	FinalizeMetricsInternal();
 }
 
 profiler_metrics_t QueryProfiler::GetLiveMetrics() const {
 	// StartQuery resets the counters under the lock, so a snapshot never mixes two queries
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	return query_metrics.GetLiveMetrics();
 }
 
@@ -315,19 +315,19 @@ void QueryProfiler::TrackTotalMemoryAllocated(const idx_t amount) {
 	query_metrics.UpdateTotalMemoryAllocated(amount);
 }
 
-void QueryProfiler::AddToMetricCounter(const string &key, const idx_t amount) {
+void QueryProfiler::AddToMetricCounter(std::string_view key, const idx_t amount) {
 	if (IsEnabled() && running) {
 		query_metrics.UpdateMetricCounter(key, amount);
 	}
 }
 
-void QueryProfiler::AddToMetricTiming(const string &key, const idx_t elapsed_ns) {
+void QueryProfiler::AddToMetricTiming(std::string_view key, const idx_t elapsed_ns) {
 	if (IsEnabled() && running) {
 		query_metrics.UpdateMetric(key, elapsed_ns);
 	}
 }
 
-void QueryProfiler::SetMetric(const string &key, Value new_value) {
+void QueryProfiler::SetMetric(std::string_view key, Value new_value) {
 	if (!IsEnabled() || !running) {
 		return;
 	}
@@ -340,7 +340,7 @@ void QueryProfiler::SetMetric(const string &key, Value new_value) {
 	query_metrics.SetMetricValue(key, std::move(new_value));
 }
 
-bool QueryProfiler::MetricIsTracked(const string &key) const {
+bool QueryProfiler::MetricIsTracked(std::string_view key) const {
 	if (!IsEnabled() || !running) {
 		return false;
 	}
@@ -363,8 +363,8 @@ idx_t QueryProfiler::GetBytesScanned() const {
 	return query_metrics.GetBytesScanned();
 }
 
-MetricsTimer QueryProfiler::StartTimerInternal(const string &key) {
-	return MetricsTimer(query_metrics, key, IsEnabled());
+MetricsTimer QueryProfiler::StartTimerInternal(std::string key) {
+	return MetricsTimer(query_metrics, std::move(key), IsEnabled());
 }
 
 string QueryProfiler::ToString(const ProfilerPrintFormat &format) const {
@@ -464,7 +464,7 @@ void QueryProfiler::PrintProfilerOutput(optional_ptr<TreeRenderer> renderer, con
 }
 
 void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRenderer &ss) const {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	// checking the tree to ensure the query is really empty
 	// the query string is empty when a logical plan is deserialized
 	if (query_metrics.query_sql.empty() || !root) {
@@ -604,7 +604,7 @@ void QueryProfiler::Flush(OperatorProfiler &profiler) {
 	if (!running.load(std::memory_order_relaxed)) {
 		return;
 	}
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	if (!IsEnabled() || !running) {
 		return;
 	}
@@ -639,7 +639,7 @@ void QueryProfiler::SetBlockedTime(const double &blocked_thread_time) {
 	if (!running.load(std::memory_order_relaxed)) {
 		return;
 	}
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	if (!IsEnabled() || !running) {
 		return;
 	}
@@ -648,16 +648,16 @@ void QueryProfiler::SetBlockedTime(const double &blocked_thread_time) {
 }
 
 void QueryProfiler::SetStreamingPeakBufferSize(idx_t peak_bytes) {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	if (!IsEnabled() || !running) {
 		return;
 	}
 	query_metrics.system_peak_streaming_buffer_size = peak_bytes;
 }
 
-string QueryProfiler::DrawPadded(const string &str, idx_t width) {
+string QueryProfiler::DrawPadded(std::string_view str, idx_t width) {
 	if (str.size() > width) {
-		return str.substr(0, width);
+		return string(str.substr(0, width));
 	} else {
 		width -= str.size();
 		auto half_spaces = width / 2;
@@ -691,7 +691,7 @@ void QueryProfiler::QueryTreeToStream(std::ostream &ss) const {
 }
 
 void QueryProfiler::RenderQueryTree(BaseTreeRenderer &ss) const {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 
 	// the query string is empty when a logical plan is deserialized
 	if (query_metrics.query_sql.empty() && !root) {
@@ -763,7 +763,7 @@ Value QueryProfiler::JSONSanitize(const Value &input) {
 	return Value::MAP(result);
 }
 
-string QueryProfiler::JSONSanitize(const std::string &text) {
+string QueryProfiler::JSONSanitize(std::string_view text) {
 	string result;
 	result.reserve(text.size());
 	for (char i : text) {
@@ -913,7 +913,7 @@ void QueryProfiler::ToLogInternal() const {
 }
 
 void QueryProfiler::ToLog() const {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	ToLogInternal();
 }
 
@@ -941,7 +941,7 @@ static LegacyCumulative LegacyOperatorToResultTree(const GatheredMetrics &info, 
                                                    QueryProfileResult &result) {
 	auto operator_metrics = node.GetOperatorMetrics().GetMetrics(info);
 
-	auto emit_as = [&](const string &old_key, const string &new_key) {
+	auto emit_as = [&](std::string_view old_key, std::string_view new_key) {
 		auto it = operator_metrics.find(old_key);
 		if (it != operator_metrics.end()) {
 			result.AddValue(new_key, it->second);
@@ -1003,7 +1003,7 @@ unique_ptr<QueryProfileResult> QueryProfiler::ToLegacyResultTree() const {
 
 	const auto &gathered = metrics->GetMetrics();
 
-	auto emit = [&](const string &new_key, const string &old_key) {
+	auto emit = [&](std::string_view new_key, std::string_view old_key) {
 		auto it = gathered.find(old_key);
 		if (it != gathered.end()) {
 			result->AddValue(new_key, it->second);
@@ -1073,7 +1073,7 @@ unique_ptr<QueryProfileResult> QueryProfiler::ToResultTree() const {
 }
 
 QueryProfileResult &QueryProfiler::GetResult() {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	if (!result_tree) {
 		result_tree = ToResultTree();
 	}
@@ -1082,7 +1082,7 @@ QueryProfileResult &QueryProfiler::GetResult() {
 
 void QueryProfiler::GetFinalizedProfileUnderLock(
     const std::function<void(optional_ptr<const GatheredMetrics>, optional_ptr<const ProfilingNode>)> &callback) const {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	// a profile left over from before profiling was disabled is stale, and a running one is not finalized yet
 	if (!IsEnabled() || running || !metrics_finalized) {
 		callback(nullptr, nullptr);
@@ -1096,7 +1096,7 @@ bool QueryProfiler::HasRoot() const {
 }
 
 string QueryProfiler::ToJSON() const {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	JSONWriter writer;
 	auto result = ToResultTree();
 	writer.SetRoot(QueryProfileResultToJSON(writer, *result));
@@ -1145,7 +1145,7 @@ unique_ptr<ProfilingNode> QueryProfiler::CreateTree(const PhysicalOperator &root
 }
 
 void QueryProfiler::Initialize(const PhysicalOperator &root_op) {
-	lock_guard<std::mutex> guard(lock);
+	lock_guard<mutex> guard(lock);
 	if (!IsEnabled() || !running) {
 		return;
 	}

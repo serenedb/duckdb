@@ -1520,7 +1520,8 @@ void ColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_index, v
 }
 
 void ColumnData::Verify(RowGroup &parent) {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	data.Verify();
 
 	const auto is_geo_type = [](LogicalTypeId id) {

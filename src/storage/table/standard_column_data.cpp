@@ -378,7 +378,8 @@ void StandardColumnData::GetColumnSegmentInfo(Context &context, duckdb::idx_t ro
 }
 
 void StandardColumnData::Verify(RowGroup &parent) {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	ColumnData::Verify(parent);
 	validity->Verify(parent);
 #endif

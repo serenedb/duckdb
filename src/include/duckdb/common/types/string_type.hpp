@@ -10,11 +10,15 @@
 
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/char_traits_u8.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/read_within_page.hpp"
 #include "duckdb/common/types/hash.hpp"
+
+#include <absl/base/internal/endian.h>
 
 #include <cstring>
 #include <algorithm>
@@ -48,6 +52,12 @@ public:
 		value.inlined.length = len;
 		D_ASSERT(data || GetSize() == 0);
 		if (IsInlined()) {
+			if (GetSize() != 0) {
+				if (const char *readable = ReadableWithinPage(data, INLINE_BYTES)) {
+					SetInlined(readable, len);
+					return;
+				}
+			}
 			// zero initialize the prefix first
 			// this makes sure that strings with length smaller than 4 still have an equal prefix
 			memset(value.inlined.inlined, 0, INLINE_BYTES);
@@ -72,6 +82,18 @@ public:
 	}
 	string_t(const string &value) // NOLINT: Allow implicit conversion from `const char*`
 	    : string_t(value.c_str(), UnsafeNumericCast<uint32_t>(value.size())) {
+	}
+
+	[[gnu::always_inline]] void SetInlined(const char *readable, uint32_t len) {
+		D_ASSERT(len <= INLINE_LENGTH);
+		const uint32_t bits = len * 8;
+		uint64_t head = absl::little_endian::Load64(readable);
+		uint32_t tail = absl::little_endian::Load32(readable + sizeof(head));
+		head &= bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
+		tail &= bits <= 64 ? 0 : static_cast<uint32_t>((uint64_t(1) << (bits - 64)) - 1);
+		value.inlined.length = len;
+		absl::little_endian::Store64(value.inlined.inlined, head);
+		absl::little_endian::Store32(value.inlined.inlined + sizeof(head), tail);
 	}
 
 	bool IsInlined() const {
@@ -130,6 +152,14 @@ public:
 
 	explicit operator string() const {
 		return GetString();
+	}
+
+	std::string_view AsView() const {
+		return std::string_view(GetData(), GetSize());
+	}
+
+	std::basic_string_view<data_t, CharTraitsU8> AsBytesView() const {
+		return std::basic_string_view<data_t, CharTraitsU8>(const_data_ptr_cast(GetData()), GetSize());
 	}
 
 	char *GetPointer() const {
@@ -230,6 +260,35 @@ public:
 			const auto min_length = MinValue(left_length, right_length);
 			auto memcmp_res = memcmp(left.GetData(), right.GetData(), min_length);
 			return memcmp_res > 0 || (memcmp_res == 0 && left_length > right_length);
+		}
+		static int8_t Compare(const string_t &left, const string_t &right) {
+			const uint32_t left_length = UnsafeNumericCast<uint32_t>(left.GetSize());
+			const uint32_t right_length = UnsafeNumericCast<uint32_t>(right.GetSize());
+			const uint32_t min_length = std::min<uint32_t>(left_length, right_length);
+			uint32_t compared = 0;
+#ifndef DUCKDB_DEBUG_NO_INLINE
+			const auto a_prefix = left.GetPrefixIntegerComparable();
+			const auto b_prefix = right.GetPrefixIntegerComparable();
+			if (a_prefix != b_prefix) {
+				return a_prefix > b_prefix ? 1 : -1;
+			}
+			if (min_length > PREFIX_LENGTH) {
+				const auto a_rest = Load<uint64_t>(const_data_ptr_cast(left.GetData()) + PREFIX_LENGTH);
+				const auto b_rest = Load<uint64_t>(const_data_ptr_cast(right.GetData()) + PREFIX_LENGTH);
+				if (a_rest != b_rest) {
+					return BSwapIfLE(a_rest) > BSwapIfLE(b_rest) ? 1 : -1;
+				}
+			}
+			compared = INLINE_LENGTH;
+#endif
+			if (min_length > compared) {
+				const auto memcmp_res =
+				    memcmp(left.GetData() + compared, right.GetData() + compared, min_length - compared);
+				if (memcmp_res != 0) {
+					return memcmp_res > 0 ? 1 : -1;
+				}
+			}
+			return left_length == right_length ? 0 : left_length > right_length ? 1 : -1;
 		}
 		//! Both strings must be inlined and have equal prefixes: the zero-padded inlined bytes are compared as one
 		//! big-endian integer, ties are broken by length (e.g. "a" < "a\0")

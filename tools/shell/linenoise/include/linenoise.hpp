@@ -145,7 +145,7 @@ public:
 
 #ifdef LINENOISE_EDITOR
 	bool EditBufferWithEditor(const char *editor);
-	bool EditFileWithEditor(const string &file_name, const char *editor);
+	bool EditFileWithEditor(std::string_view file_name, const char *editor);
 #endif
 
 	KeyPress Search(KeyPress key_press);
@@ -191,22 +191,22 @@ public:
 #ifdef LINENOISE_LOGGING
 	// Logging
 	template <typename... Args>
-	static void Log(const string &msg, Args... params) {
+	static void Log(std::string_view msg, Args... params) {
 		std::vector<ExceptionFormatValue> values;
 		LogMessageRecursive(msg, values, params...);
 	}
 
-	static void LogMessageRecursive(const string &msg, std::vector<ExceptionFormatValue> &values);
+	static void LogMessageRecursive(std::string_view msg, std::vector<ExceptionFormatValue> &values);
 
 	template <class T, typename... Args>
-	static void LogMessageRecursive(const string &msg, std::vector<ExceptionFormatValue> &values, T param,
+	static void LogMessageRecursive(std::string_view msg, std::vector<ExceptionFormatValue> &values, T param,
 	                                Args... params) {
 		values.push_back(ExceptionFormatValue::CreateFormatValue<T>(param));
 		LogMessageRecursive(msg, values, params...);
 	}
 #else
 	template <typename... Args>
-	static void Log(const string &msg, Args... params) {
+	static void Log(std::string_view msg, Args... params) {
 		// nop
 	}
 #endif

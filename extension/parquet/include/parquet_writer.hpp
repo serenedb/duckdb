@@ -123,6 +123,12 @@ enum class TimeStampIsAdjustedToUTC : uint8_t {
 	ALWAYS_FALSE,
 };
 
+template <>
+const char *EnumUtil::ToChars<TimeStampIsAdjustedToUTC>(TimeStampIsAdjustedToUTC value);
+
+template <>
+TimeStampIsAdjustedToUTC EnumUtil::FromString<TimeStampIsAdjustedToUTC>(std::string_view value);
+
 class ParquetWriteTransformData {
 public:
 	ParquetWriteTransformData(ClientContext &context, const vector<LogicalType> &types,
@@ -349,7 +355,7 @@ private:
 	//! Backs the Thrift metadata of the file - must outlive it
 	ArenaAllocator metadata_arena;
 	duckdb_parquet::FileMetaData file_meta_data;
-	std::mutex lock;
+	mutex lock;
 
 	vector<unique_ptr<ColumnWriter>> column_writers;
 

@@ -102,14 +102,14 @@ ParserCache::~ParserCache() {
 
 shared_ptr<CompiledGrammar> ParserCache::GetMatcher() {
 	{
-		std::unique_lock<std::mutex> lock(mutex);
+		std::unique_lock<duckdb::mutex> lock(mutex);
 		if (matcher) {
 			return matcher;
 		}
 	}
 	auto new_matcher = CompiledGrammar::DefaultGrammar();
 
-	std::unique_lock<std::mutex> lock(mutex);
+	std::unique_lock<duckdb::mutex> lock(mutex);
 	if (!matcher) {
 		matcher = std::move(new_matcher);
 	}
@@ -129,7 +129,7 @@ shared_ptr<CompiledGrammar> ParserCache::GetMatcher(const ClientContext &context
 		}
 	}
 	// compile while holding the lock, so concurrent first uses of the same extensions only compile once
-	lock_guard<std::mutex> lock(extension_mutex);
+	lock_guard<duckdb::mutex> lock(extension_mutex);
 	for (idx_t i = 0; i < extension_matchers.size(); i++) {
 		if (extension_matchers[i].first == extension_names) {
 			// move the entry to the back, which holds the most recently used grammar
@@ -150,7 +150,7 @@ shared_ptr<CompiledGrammar> ParserCache::GetMatcher(const ClientContext &context
 }
 
 shared_ptr<CompiledGrammar> ParserCache::GetPassthroughMatcher(const ClientContext &context) {
-	lock_guard<std::mutex> lock(passthrough_mutex);
+	lock_guard<duckdb::mutex> lock(passthrough_mutex);
 	if (!passthrough_dialect) {
 		passthrough_dialect = make_uniq<PassthroughDialect>();
 	}

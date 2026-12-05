@@ -11,7 +11,7 @@ ObjectCache &ObjectCache::GetObjectCache(ClientContext &context) {
 }
 
 shared_ptr<ObjectCacheEntry>
-ObjectCache::GetOrCreateObject(const string &key, const std::function<shared_ptr<ObjectCacheEntry>()> &create) {
+ObjectCache::GetOrCreateObject(std::string_view key, const std::function<shared_ptr<ObjectCacheEntry>()> &create) {
 	while (true) {
 		auto existing = GetObject(key);
 		if (existing) {
@@ -29,14 +29,14 @@ ObjectCache::GetOrCreateObject(const string &key, const std::function<shared_ptr
 			creation = slot;
 		}
 		if (!is_creator) {
-			unique_lock<mutex> guard(creation->lock);
-			creation->finished_cv.wait(guard, [&]() { return creation->finished; });
+			const lock_guard<mutex> guard(creation->lock);
+			creation->lock.Await(absl::Condition(&creation->finished));
 			// look up again: the creator may have failed, or the entry may already be gone
 			continue;
 		}
 		struct FinishOnExit {
 			ObjectCache &cache;
-			const string &key;
+			std::string_view key;
 			InFlightCreation &creation;
 			~FinishOnExit() {
 				cache.FinishCreation(key, creation);
@@ -55,16 +55,13 @@ ObjectCache::GetOrCreateObject(const string &key, const std::function<shared_ptr
 	}
 }
 
-void ObjectCache::FinishCreation(const string &key, InFlightCreation &creation) {
+void ObjectCache::FinishCreation(std::string_view key, InFlightCreation &creation) {
 	{
 		const lock_guard<mutex> guard(in_flight_lock);
 		in_flight_creations.erase(key);
 	}
-	{
-		const lock_guard<mutex> guard(creation.lock);
-		creation.finished = true;
-	}
-	creation.finished_cv.notify_all();
+	const lock_guard<mutex> guard(creation.lock);
+	creation.finished = true;
 }
 
 bool ObjectCache::EvictToMemoryLimit(idx_t memory_limit) {
