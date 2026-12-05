@@ -284,6 +284,7 @@ private:
 	idx_t reading = 0;
 	idx_t read_pos = 0;
 	idx_t serving = 0;
+	bool intake_drained = false;
 	bool failed = false;
 	RowChain<CsvRangeStart, CsvRangeEntry, CSV_RANGE_ORIGINS> chain;
 };

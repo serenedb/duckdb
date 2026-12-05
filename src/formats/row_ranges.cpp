@@ -330,6 +330,7 @@ void RowRanges::Layout(idx_t range_bytes_p) {
 	reading = 0;
 	read_pos = start;
 	serving = 0;
+	intake_drained = false;
 	failed = false;
 }
 
@@ -354,7 +355,7 @@ bool RowRanges::Park(idx_t range, TableFunctionInput &input) {
 	}
 	{
 		const absl::MutexLock guard(&lock);
-		if (failed) {
+		if (failed || intake_drained) {
 			return false;
 		}
 		if (reading != range || range > serving + INTAKE_AHEAD) {
@@ -555,7 +556,7 @@ bool RowRanges::Claim(idx_t &range) {
 
 bool RowRanges::ClaimRead(idx_t range, idx_t &from) {
 	const auto turn = [&]() {
-		return failed || (reading == range && range <= serving + INTAKE_AHEAD);
+		return failed || intake_drained || (reading == range && range <= serving + INTAKE_AHEAD);
 	};
 	{
 		const absl::MutexLock guard(&lock);
@@ -599,13 +600,14 @@ bool RowRanges::ClaimCut(idx_t range, RowClaim &claim) {
 		}
 	};
 	const auto turn = [&]() {
-		return failed || serving == range;
+		return failed || intake_drained || serving == range;
 	};
 	const auto take = [&]() ABSL_EXCLUSIVE_LOCKS_REQUIRED(lock) {
 		if (failed) {
 			return false;
 		}
 		if (intake_begin >= size.load(std::memory_order_relaxed)) {
+			intake_drained = true;
 			serving++;
 			finished_ranges++;
 			WakeAllParked(wake);
