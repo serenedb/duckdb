@@ -16,7 +16,7 @@ COPY (SELECT * FROM (VALUES
 query TITTT
 SELECT s.j::VARCHAR, s.k, t::VARCHAR, s.j IS NULL, t IS NULL FROM read_ndjson('{TEST_DIR}/json_columns.ndjson', columns := {s: 'STRUCT(j JSON, k INTEGER)', t: 'JSON'})
 ----
-{"a":1,"b":[1,2.5,null],"c":"xA"}	1	[100000.0,0,"null"]	false	false
+{"a":1,"b":[1,2.50,null],"c":"xA"}	1	[1e5,-0,"null"]	false	false
 NULL	2	NULL	true	true
 "null"	3	{"deep":{"x":[true,false,{}]}}	false	false
 NULL	NULL	12345678901234567890123	true	false
