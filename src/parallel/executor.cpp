@@ -317,7 +317,7 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 		physical_plan = &plan;
 
 		this->profiler = context.GetContext().GetQueryProfilerPtr();
-		this->producer = scheduler.CreateProducer();
+		this->producer = scheduler.CreateProducer(context.GetSchedulerAccount());
 
 		auto verify_progress = Settings::Get<DebugVerifyProgressSetting>(context);
 		if (verify_progress != DebugProgressVerification::NONE) {
@@ -359,8 +359,7 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 		VerifyPipelines();
 		ScheduleEventsInternal(event_data);
 	}
-	// scheduling creates tasks, and the destructor of a task takes executor_lock: a task destroyed because its
-	// scheduling fails must not find the lock held by this thread
+	// scheduling an event can finish it or fail, and both wake the driver: this thread must not hold executor_lock
 	ScheduleReadyEvents(event_data.ready_events);
 }
 
@@ -414,15 +413,22 @@ void Executor::CancelTasks() {
 	}
 #endif
 	// Now safe to destroy pipelines, events and states — no tasks reference them
-	lock_guard<mutex> elock(executor_lock);
-	for (auto &rec_cte_ref : recursive_ctes) {
-		auto &rec_cte = rec_cte_ref.get().Cast<PhysicalRecursiveCTE>();
-		rec_cte.recursive_meta_pipeline.reset();
+	vector<shared_ptr<Pipeline>> finished;
+	{
+		lock_guard<mutex> elock(executor_lock);
+		for (auto &rec_cte_ref : recursive_ctes) {
+			auto &rec_cte = rec_cte_ref.get().Cast<PhysicalRecursiveCTE>();
+			rec_cte.recursive_meta_pipeline.reset();
+		}
+		finished = std::move(pipelines);
+		pipelines.clear();
+		root_pipelines.clear();
+		to_be_rescheduled_tasks.clear();
+		events.clear();
 	}
-	pipelines.clear();
-	root_pipelines.clear();
-	to_be_rescheduled_tasks.clear();
-	events.clear();
+	for (auto &pipeline : finished) {
+		pipeline->ClearStates();
+	}
 }
 
 bool Executor::WorkOnTasks() {
@@ -450,7 +456,6 @@ bool Executor::WorkOnTasks() {
 }
 
 void Executor::SignalTaskRescheduled(lock_guard<mutex> &) {
-	task_reschedule.notify_one();
 	if (on_reschedule) {
 		std::exchange(on_reschedule, {})();
 	}
@@ -458,15 +463,26 @@ void Executor::SignalTaskRescheduled(lock_guard<mutex> &) {
 
 void Executor::UnregisterTask() {
 #ifndef DUCKDB_NO_THREADS
-	lock_guard<mutex> l(executor_lock);
-	{
-		const annotated_lock_guard<annotated_mutex> producer_lock(producer->producer_lock);
-		executor_tasks--;
-		producer->producer_cv.SignalAll();
+	auto tasks = executor_tasks.load(std::memory_order_relaxed);
+	while (tasks > 1 && !consumer_waits.load(std::memory_order_relaxed)) {
+		if (executor_tasks.compare_exchange_weak(tasks, tasks - 1)) {
+			return;
+		}
 	}
-	task_reschedule.notify_all();
+	const annotated_lock_guard<annotated_mutex> producer_lock(producer->producer_lock);
+	executor_tasks--;
+	producer->epoch++;
+	producer->producer_cv.SignalAll();
 #else
 	executor_tasks--;
+#endif
+}
+
+void Executor::WakeWaiters() {
+#ifndef DUCKDB_NO_THREADS
+	const annotated_lock_guard<annotated_mutex> producer_lock(producer->producer_lock);
+	producer->epoch++;
+	producer->producer_cv.SignalAll();
 #endif
 }
 
@@ -474,33 +490,39 @@ void Executor::WaitForTask() {
 #ifndef DUCKDB_NO_THREADS
 	static constexpr std::chrono::microseconds WAIT_TIME_MS = std::chrono::microseconds(WAIT_TIME * 1000);
 	auto begin = TimePoint::Tick();
-	std::unique_lock<mutex> l(executor_lock);
-	auto end = TimePoint::Tick();
-	auto blocked_micros = NumericCast<idx_t>(TimePoint::ElapsedMicros(begin, end));
-
-	if (ExecutionIsFinished()) {
-		blocked_thread_time += blocked_micros;
-		return;
-	}
-	if (ResultCollectorIsBlocked()) {
-		// Only the consumer's decision or pop lets the query progress, so waiting here is pointless
-		blocked_thread_time += blocked_micros;
-		return;
-	}
-	if (TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) > 0) {
-		// A new task is available for the calling thread, the next step will make progress without waiting
-		blocked_thread_time += blocked_micros;
-		return;
+	idx_t epoch;
+	{
+		lock_guard<mutex> l(executor_lock);
+		auto end = TimePoint::Tick();
+		blocked_thread_time += NumericCast<idx_t>(TimePoint::ElapsedMicros(begin, end));
+		{
+			const annotated_lock_guard<annotated_mutex> producer_guard(producer->producer_lock);
+			epoch = producer->epoch;
+		}
+		if (ExecutionIsFinished()) {
+			return;
+		}
+		if (ResultCollectorIsBlocked()) {
+			// Only the consumer's decision or pop lets the query progress, so waiting here is pointless
+			return;
+		}
+		if (TaskScheduler::GetScheduler(context).GetTaskCountForProducer(*producer) > 0) {
+			// A new task is available for the calling thread, the next step will make progress without waiting
+			return;
+		}
+		consumer_waits = ResultStoreCanPark();
 	}
 	// Nothing to run on this thread, all remaining tasks are either running on other threads or descheduled.
-	// Wait (bounded), but wake up on task completion or reschedule.
 	const auto wait_begin = TimePoint::Tick();
 	{
 		const TaskScheduler::BlockingScope blocking;
-		task_reschedule.WaitWithTimeout(l.mutex(), absl::FromChrono(WAIT_TIME_MS));
+		annotated_unique_lock<annotated_mutex> producer_guard(producer->producer_lock);
+		if (producer->epoch == epoch) {
+			producer->producer_cv.WaitWithTimeout(producer_guard.mutex(), absl::FromChrono(WAIT_TIME_MS));
+		}
 	}
-	const auto wait_micros = NumericCast<idx_t>(TimePoint::ElapsedMicros(wait_begin, TimePoint::Tick()));
-	blocked_thread_time += blocked_micros + wait_micros;
+	consumer_waits = false;
+	blocked_thread_time += NumericCast<idx_t>(TimePoint::ElapsedMicros(wait_begin, TimePoint::Tick()));
 #endif
 }
 
@@ -515,7 +537,7 @@ void Executor::RescheduleTask(shared_ptr<Task> &task_p) {
 		if (entry != to_be_rescheduled_tasks.end()) {
 			auto &scheduler = TaskScheduler::GetScheduler(context);
 			to_be_rescheduled_tasks.erase(*task_p);
-			scheduler.ScheduleTask(GetToken(), task_p);
+			scheduler.ScheduleConcurrentTask(GetToken(), task_p);
 			SignalTaskRescheduled(l);
 			break;
 		}
@@ -535,7 +557,7 @@ void Executor::AddToBeRescheduled(shared_ptr<Task> &task_p) {
 	to_be_rescheduled_tasks[task_ref] = std::move(task_p);
 	// Only a result-sink park needs the consumer, so only a store that can park wakes it
 	if (ResultStoreCanPark()) {
-		task_reschedule.notify_all();
+		WakeWaiters();
 		if (on_reschedule && ResultCollectorIsBlocked()) {
 			// A streaming result chunk is ready (the collector blocked waiting for Fetch): the next
 			// ExecuteTask will return READY. Wake an async driver parked on NO_TASKS.
@@ -762,6 +784,7 @@ void Executor::TryInterruptPipelines() {
 }
 
 void Executor::InterruptPipelines() {
+	WakeWaiters();
 	// interrupt execution of any other pipelines that belong to this executor
 	context.interrupt_state = ClientInterruptState::INTERRUPTED;
 	ClientContext::Notify();

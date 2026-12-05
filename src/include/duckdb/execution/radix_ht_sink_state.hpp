@@ -40,7 +40,7 @@ public:
 
 	explicit RadixHTConfig(RadixHTGlobalSinkState &sink);
 
-	void ResetForNewIteration(idx_t scheduled_workers);
+	void ResetForNewIteration();
 	//! Record local work before memory pressure can move rows out of the HT.
 	void ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht);
 	//! Choose a partition count from the local data size and shared combine work.
@@ -49,15 +49,18 @@ public:
 	bool SetRadixBitsToExternal();
 	idx_t GetRadixBits() const;
 	idx_t GetMaximumSinkRadixBits() const;
+	idx_t LocalSinkCapacity() const;
 
 private:
-	void GrowForSize(idx_t data_size);
+	void GrowForSize(idx_t data_size, idx_t maximum_radix_bits);
 	void GrowForParallelism(idx_t local_radix_bits, optional_ptr<Pipeline> pipeline);
 	idx_t RadixBitsForWork(double bytes, idx_t radix_bits, idx_t workers) const;
 	idx_t PartitioningBytesPerPartition() const;
 	void SetRadixBitsInternal(idx_t radix_bits_p, bool external);
 	idx_t InitialSinkRadixBits(idx_t num_threads) const;
 	idx_t ExternalRadixBits(bool dynamic) const;
+	static idx_t RadixBitsForWidth(idx_t width);
+	static idx_t RadixBitsForThreads(idx_t num_threads);
 	idx_t MaximumSinkRadixBits() const;
 	idx_t SinkCapacity() const;
 
@@ -78,6 +81,7 @@ private:
 public:
 	//! Maximum Sink radix bits (independent of threads)
 	static constexpr idx_t MAXIMUM_FINAL_SINK_RADIX_BITS = 8;
+	static constexpr idx_t MAXIMUM_FINALIZE_SLICE_BITS = 8;
 
 private:
 	//! Initial radix bits for this sink or recursive iteration
@@ -85,7 +89,7 @@ private:
 	//! Current thread-global sink radix bits
 	atomic<idx_t> sink_radix_bits;
 	//! Maximum Sink radix bits (set based on number of threads, if not external)
-	const idx_t maximum_sink_radix_bits;
+	idx_t maximum_sink_radix_bits;
 	//! Cumulative materialized rows reported at local adaptation boundaries
 	PaddedAtomic<idx_t> materialized_rows {0};
 
@@ -102,6 +106,7 @@ private:
 public:
 	//! If we have this many or less threads, we grow the HT, otherwise we abandon
 	static constexpr idx_t GROW_STRATEGY_THREAD_THRESHOLD = 2;
+	static constexpr idx_t GROW_STRATEGY_SINK_CAPACITY = 262144;
 	//! If we fill this many blocks per partition, we trigger a repartition
 	static constexpr double BLOCK_FILL_FACTOR = 0.5;
 	//! By how many bits to repartition if a repartition is triggered
@@ -118,9 +123,11 @@ public:
 
 class RadixHTGlobalSinkState : public GlobalSinkState {
 public:
+	static constexpr idx_t MAXIMUM_SPARE_BYTES_PER_PARTITION = 16384;
+
+public:
 	RadixHTGlobalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
 
-	//! Destroys aggregate states (if multi-scan)
 	~RadixHTGlobalSinkState() override;
 	void Destroy();
 	//! Minimum reservation to sink into HTs partitioned by the given radix bits
@@ -128,11 +135,17 @@ public:
 	//! Recomputes and publishes the reservation floor for the given radix bits
 	void SetReservationFloor(ClientContext &context, idx_t radix_bits);
 	//! Restarts the sink configuration for a recursive iteration and resets the floor to match
-	void ResetConfigForNewIteration(ClientContext &context, idx_t scheduled_workers);
+	void ResetConfigForNewIteration(ClientContext &context, idx_t workers);
+	unique_ptr<PartitionedTupleData> TakeSpareData(idx_t radix_bits);
+	void AddSpareData(unique_ptr<PartitionedTupleData> data);
+	void RecycleData();
 
 public:
+	idx_t SinkWorkers() const {
+		return MaxValue(scheduled_workers, active_threads.load(std::memory_order_relaxed));
+	}
 	idx_t GetThreadLimit() const {
-		return temporary_memory_state->GetReservation() / number_of_threads / 10 * 8;
+		return temporary_memory_state->GetReservation() / SinkWorkers() / 10 * 8;
 	}
 	//! Whether the aggregate arena may exceed the thread memory limit before the next check
 	bool StatePressureExceeded(const RadixHTLocalSinkState &lstate) const;
@@ -155,6 +168,7 @@ public:
 	atomic<idx_t> active_threads;
 	//! Number of threads (from TaskScheduler)
 	const idx_t number_of_threads;
+	idx_t scheduled_workers;
 	//! Memory limit (from BufferManager)
 	const idx_t memory_limit;
 	//! Block size (from BufferManager)
@@ -179,12 +193,14 @@ public:
 	SpillPhase spill_phase DUCKDB_GUARDED_BY(lock);
 	//! Uncombined exported data, aligned one-to-one with the partitions of uncombined_data
 	vector<unique_ptr<ColumnDataCollection>> uncombined_exported_data;
+	vector<unique_ptr<PartitionedTupleData>> spare_data DUCKDB_GUARDED_BY(lock);
 	//! Allocators used during the Sink/Finalize
 	vector<shared_ptr<ArenaAllocator>> stored_allocators;
 	idx_t stored_allocators_size;
 
 	//! Partitions that are finalized during GetData
 	vector<unique_ptr<AggregatePartition>> partitions;
+	idx_t filled_partitions;
 	//! For keeping track of progress
 	atomic<idx_t> finalize_done;
 
@@ -201,8 +217,10 @@ public:
 class RadixHTLocalSinkState : public LocalSinkState {
 public:
 	RadixHTLocalSinkState(ClientContext &context, const RadixPartitionedHashTable &radix_ht);
+	~RadixHTLocalSinkState() override;
 	void ResetForReuse(const RadixPartitionedHashTable &radix_ht, RadixHTGlobalSinkState &gstate);
 	void PrepareForSpill(RadixHTGlobalSinkState &gstate);
+	void DestroyAbandonedData();
 
 public:
 	//! Thread-local HT that is re-used after abandoning

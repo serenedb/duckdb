@@ -75,10 +75,10 @@ bool RadixHTAdaptivity::TryGrow(RadixHTGlobalSinkState &gstate, RadixHTLocalSink
 	}
 	// The old pointer table remains allocated until the new allocation succeeds.
 	const auto desired_size = current_size + table_size;
-	if (desired_size > gstate.GetThreadLimit() && desired_size <= gstate.memory_limit / gstate.number_of_threads) {
+	if (desired_size > gstate.GetThreadLimit() && desired_size <= gstate.memory_limit / gstate.SinkWorkers()) {
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
 		auto &memory_state = *gstate.temporary_memory_state;
-		const auto request = desired_size * gstate.number_of_threads;
+		const auto request = desired_size * gstate.SinkWorkers();
 		const auto doubled_request = request <= NumericLimits<idx_t>::Maximum() / 2 ? request * 2 : request;
 		memory_state.SetRemainingSizeAndUpdateReservation(gstate.context.GetContext(),
 		                                                  MaxValue(memory_state.GetRemainingSize(), doubled_request));

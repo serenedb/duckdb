@@ -48,7 +48,7 @@ bool KeepSmallest(KEY *keys, idx_t &count, idx_t limit) {
 	};
 	while (count >= limit) {
 		const auto end = keys + limit;
-		std::nth_element(keys, end - 1, keys + count);
+		duckdb_pdqsort::nth_element_branchless(keys, end - 1, keys + count);
 		duckdb_pdqsort::pdqsort_branchless(keys, end);
 		const auto distinct_end = std::unique(keys, end, equal);
 		if (distinct_end == end) {

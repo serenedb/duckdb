@@ -388,6 +388,7 @@ public:
 
 public:
 	void Initialize(Context &context_p, const vector<LogicalType> &types);
+	void ResetForReuse();
 	const vector<StorageIndex> &GetColumnIds();
 	ScanFilterInfo &GetFilterInfo();
 	ScanSamplingInfo &GetSamplingInfo();
@@ -484,6 +485,7 @@ public:
 	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
 	void Initialize(TableScanInput input, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
+	void ResetForReuse();
 
 	const vector<StorageIndex> &GetColumnIds();
 

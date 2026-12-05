@@ -299,6 +299,7 @@ public:
 	ExpressionType comparison_type;
 	Value constant DUCKDB_GUARDED_BY(lock);
 	atomic<idx_t> version = {0};
+	idx_t last_version DUCKDB_GUARDED_BY(lock) = 0;
 
 	unique_ptr<Expression> ToExpression(const Expression &column) const;
 

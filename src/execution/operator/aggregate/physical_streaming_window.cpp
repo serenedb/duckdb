@@ -42,7 +42,6 @@ public:
 			AggregateStateInput state_input(aggregate, bind_data);
 			state.resize(aggregate.GetCallbacks().GetStateSizeCallback()(state_input));
 			state_ptr = state.data();
-			aggregate.GetCallbacks().GetStateInitCallback()(state_input, &state_ptr, 1);
 			for (auto &child : wexpr.GetChildren()) {
 				arg_types.push_back(child->GetReturnType());
 				executor.AddExpression(*child);
@@ -60,6 +59,7 @@ public:
 				distinct_args.Initialize(allocator, arg_types);
 				distinct_sel.Initialize();
 			}
+			aggregate.GetCallbacks().GetStateInitCallback()(state_input, &state_ptr, 1);
 		}
 
 		~AggregateState() override {

@@ -28,6 +28,8 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 
+#include <absl/cleanup/cleanup.h>
+
 namespace duckdb {
 
 namespace {
@@ -161,6 +163,9 @@ void AggregateStateFinalize(DataChunk &input, ExpressionState &state_p, Vector &
 		bind_data.aggr.GetStateInitCallback()(state_input, &state_ptr, 1);
 		state_vec_writer.WriteValue(state_ptr);
 	}
+	absl::Cleanup destroy_states = [&] {
+		DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses, count, allocator);
+	};
 
 	AggregateStateSerialization::DeserializeStates(bind_data.aggr, bind_data.bind_data.get(), layout, input.data[0],
 	                                               count, local_state.state_buffer.get(), allocator,
@@ -171,7 +176,6 @@ void AggregateStateFinalize(DataChunk &input, ExpressionState &state_p, Vector &
 	if (result.GetType().InternalType() == PhysicalType::VARCHAR) {
 		HoldStateStrings(result, input.data[0]);
 	}
-	DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses, count, allocator);
 
 	auto validity = input.data[0].Validity();
 	for (idx_t i = 0; i < count; i++) {
@@ -215,6 +219,14 @@ void AggregateStateCombine(DataChunk &input, ExpressionState &state_p, Vector &r
 		state0_writer.WriteValue(ptr0);
 		state1_writer.WriteValue(ptr1);
 	}
+	// the combine/serialize may throw (e.g. combining approx_top_k states with different k) - always destroy the
+	// scratch states so their owned heap is not leaked
+	absl::Cleanup destroy_states = [&] {
+		DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses0, count,
+		                    local_state.allocator);
+		DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses1, count,
+		                    local_state.allocator);
+	};
 
 	// Deserialize both inputs — null rows are skipped by LoadOp, keeping the initialized empty state
 	AggregateStateSerialization::DeserializeStates(bind_data.aggr, bind_data.bind_data.get(), layout, input.data[0],
@@ -226,24 +238,9 @@ void AggregateStateCombine(DataChunk &input, ExpressionState &state_p, Vector &r
 
 	AggregateInputData aggr_input_data(bind_data.aggr, bind_data.bind_data.get(), local_state.allocator,
 	                                   AggregateCombineType::ALLOW_DESTRUCTIVE);
-	// the combine/serialize may throw (e.g. combining approx_top_k states with different k) - always destroy the
-	// scratch states so their owned heap is not leaked
-	auto destroy_states = [&]() {
-		DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses0, count,
-		                    local_state.allocator);
-		DestroyExportStates(bind_data.aggr, bind_data.bind_data.get(), local_state.addresses1, count,
-		                    local_state.allocator);
-	};
-	try {
-		bind_data.aggr.GetStateCombineCallback()(local_state.addresses0, local_state.addresses1, aggr_input_data,
-		                                         count);
-		AggregateStateSerialization::SerializeStates(bind_data.aggr, bind_data.bind_data.get(), layout,
-		                                             local_state.addresses1, count, result, local_state.allocator, 0);
-	} catch (...) {
-		destroy_states();
-		throw;
-	}
-	destroy_states();
+	bind_data.aggr.GetStateCombineCallback()(local_state.addresses0, local_state.addresses1, aggr_input_data, count);
+	AggregateStateSerialization::SerializeStates(bind_data.aggr, bind_data.bind_data.get(), layout,
+	                                             local_state.addresses1, count, result, local_state.allocator, 0);
 
 	// Rows where both inputs were NULL produce no meaningful combined state — mark result as NULL
 	for (idx_t i = 0; i < count; i++) {

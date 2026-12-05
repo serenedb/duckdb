@@ -15,6 +15,7 @@
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "pdqsort.h"
 #include <new>
 
 namespace duckdb {
@@ -47,28 +48,16 @@ struct HeapEntry<string_t> {
 	HeapEntry &operator=(const HeapEntry &other) = delete;
 
 	// But movable
-	HeapEntry(HeapEntry &&other) noexcept {
-		if (other.value.IsInlined()) {
-			value = other.value;
-			capacity = 0;
-			allocated_data = nullptr;
-		} else {
-			capacity = other.capacity;
-			allocated_data = other.allocated_data;
-			value = string_t(const_char_ptr_cast(allocated_data), UnsafeNumericCast<uint32_t>(other.value.GetSize()));
-			other.allocated_data = nullptr;
-		}
+	HeapEntry(HeapEntry &&other) noexcept : value(other.value), capacity(other.capacity) {
+		allocated_data = other.allocated_data;
+		other.allocated_data = nullptr;
 	}
 
 	HeapEntry &operator=(HeapEntry &&other) noexcept {
-		if (other.value.IsInlined()) {
-			value = other.value;
-		} else {
-			capacity = other.capacity;
-			allocated_data = other.allocated_data;
-			value = string_t(const_char_ptr_cast(allocated_data), UnsafeNumericCast<uint32_t>(other.value.GetSize()));
-			other.allocated_data = nullptr;
-		}
+		value = other.value;
+		capacity = other.capacity;
+		allocated_data = other.allocated_data;
+		other.allocated_data = nullptr;
 		return *this;
 	}
 
@@ -144,6 +133,10 @@ ENTRY *GrowHeap(ArenaAllocator &allocator, ENTRY *heap, idx_t &allocated_capacit
 template <class T, class T_COMPARATOR>
 class UnaryAggregateHeap {
 public:
+	struct SortedEntry {
+		T value;
+	};
+
 	UnaryAggregateHeap() = default;
 
 	UnaryAggregateHeap(ArenaAllocator &allocator, idx_t capacity_p) {
@@ -176,16 +169,20 @@ public:
 				heap = GrowHeap(allocator, heap, allocated_capacity, capacity, size + 1, GROW_TO_CAPACITY_DIVISOR);
 			}
 			heap[size++].Assign(allocator, value);
-			std::push_heap(heap, heap + size, Compare);
+			std::push_heap(heap, heap + size, Compare());
+			if (size == capacity) {
+				worst = heap[0].value;
+			}
 		}
 		// If the heap is full, check if the value is greater than the smallest value in the heap
 		// If it is, assign the new value to the slot and re-heapify
-		else if (T_COMPARATOR::Operation(value, heap[0].value)) {
-			std::pop_heap(heap, heap + size, Compare);
+		else if (T_COMPARATOR::Operation(value, worst)) {
+			std::pop_heap(heap, heap + size, Compare());
 			heap[size - 1].Assign(allocator, value);
-			std::push_heap(heap, heap + size, Compare);
+			std::push_heap(heap, heap + size, Compare());
+			worst = heap[0].value;
 		}
-		D_ASSERT(std::is_heap(heap, heap + size, Compare));
+		D_ASSERT(std::is_heap(heap, heap + size, Compare()));
 	}
 
 	void Insert(ArenaAllocator &allocator, const UnaryAggregateHeap &other) {
@@ -212,34 +209,35 @@ public:
 
 	//! Restores the heap order after AppendSlot - a valid heap keeps its slot order
 	void RestoreHeap() {
-		if (!std::is_heap(heap, heap + size, Compare)) {
-			std::make_heap(heap, heap + size, Compare);
+		if (!std::is_heap(heap, heap + size, Compare())) {
+			std::make_heap(heap, heap + size, Compare());
+		}
+		if (size == capacity) {
+			worst = heap[0].value;
 		}
 	}
 
-	//! Slot indexes in the order the heap would sort to, leaving the heap intact for later reads and inserts. The
-	//! indexes in heap order form the same heap, so sorting them as a heap yields the same order, ties included.
-	void SortedSlots(vector<idx_t> &order) const {
-		order.resize(size);
+	//! The values in sorted order, leaving the heap intact for later reads and inserts
+	void SortedValues(vector<SortedEntry> &sorted) const {
+		sorted.clear();
+		sorted.reserve(size);
 		for (idx_t slot = 0; slot < size; slot++) {
-			order[slot] = slot;
+			sorted.push_back(SortedEntry {heap[slot].value});
 		}
-		std::sort_heap(order.begin(), order.end(),
-		               [this](idx_t left, idx_t right) { return Compare(heap[left], heap[right]); });
+		duckdb_pdqsort::pdqsort_branchless(sorted.data(), sorted.data() + size, Compare());
 	}
 
 	const HeapEntry<T> &GetSlot(idx_t slot) const {
 		return heap[slot];
 	}
 
-	static const T &GetValue(const HeapEntry<T> &slot) {
-		return slot.value;
-	}
-
 private:
-	static bool Compare(const HeapEntry<T> &left, const HeapEntry<T> &right) {
-		return T_COMPARATOR::Operation(left.value, right.value);
-	}
+	struct Compare {
+		template <class ENTRY>
+		bool operator()(const ENTRY &left, const ENTRY &right) const {
+			return T_COMPARATOR::Operation(left.value, right.value);
+		}
+	};
 
 	//! Take all n slots once the heap holds more than n / 32: fewer abandoned arrays in heaps that fill up
 	static constexpr idx_t GROW_TO_CAPACITY_DIVISOR = 32;
@@ -248,6 +246,7 @@ private:
 	idx_t allocated_capacity = 0;
 	HeapEntry<T> *heap = nullptr;
 	idx_t size = 0;
+	T worst;
 };
 
 struct List {
@@ -261,6 +260,11 @@ class BinaryAggregateHeap {
 	using STORAGE_TYPE = pair<HeapEntry<K>, HeapEntry<V>>;
 
 public:
+	struct SortedEntry {
+		K key;
+		V value;
+	};
+
 	BinaryAggregateHeap() = default;
 
 	BinaryAggregateHeap(ArenaAllocator &allocator, idx_t capacity_p) {
@@ -295,17 +299,21 @@ public:
 			heap[size].first.Assign(allocator, key);
 			heap[size].second.Assign(allocator, value);
 			size++;
-			std::push_heap(heap, heap + size, Compare);
+			std::push_heap(heap, heap + size, Compare());
+			if (size == capacity) {
+				worst = heap[0].first.value;
+			}
 		}
 		// If the heap is full, check if the value is greater than the smallest value in the heap
 		// If it is, assign the new value to the slot and re-heapify
-		else if (K_COMPARATOR::Operation(key, heap[0].first.value)) {
-			std::pop_heap(heap, heap + size, Compare);
+		else if (K_COMPARATOR::Operation(key, worst)) {
+			std::pop_heap(heap, heap + size, Compare());
 			heap[size - 1].first.Assign(allocator, key);
 			heap[size - 1].second.Assign(allocator, value);
-			std::push_heap(heap, heap + size, Compare);
+			std::push_heap(heap, heap + size, Compare());
+			worst = heap[0].first.value;
 		}
-		D_ASSERT(std::is_heap(heap, heap + size, Compare));
+		D_ASSERT(std::is_heap(heap, heap + size, Compare()));
 	}
 
 	void Insert(ArenaAllocator &allocator, const BinaryAggregateHeap &other) {
@@ -334,34 +342,37 @@ public:
 
 	//! Restores the heap order after AppendSlot - a valid heap keeps its slot order
 	void RestoreHeap() {
-		if (!std::is_heap(heap, heap + size, Compare)) {
-			std::make_heap(heap, heap + size, Compare);
+		if (!std::is_heap(heap, heap + size, Compare())) {
+			std::make_heap(heap, heap + size, Compare());
+		}
+		if (size == capacity) {
+			worst = heap[0].first.value;
 		}
 	}
 
-	//! Slot indexes in the order the heap would sort to, leaving the heap intact for later reads and inserts. The
-	//! indexes in heap order form the same heap, so sorting them as a heap yields the same order, ties included.
-	void SortedSlots(vector<idx_t> &order) const {
-		order.resize(size);
+	//! The values in the order of their keys, leaving the heap intact for later reads and inserts
+	void SortedValues(vector<SortedEntry> &sorted) const {
+		sorted.clear();
+		sorted.reserve(size);
 		for (idx_t slot = 0; slot < size; slot++) {
-			order[slot] = slot;
+			sorted.push_back(SortedEntry {heap[slot].first.value, heap[slot].second.value});
 		}
-		std::sort_heap(order.begin(), order.end(),
-		               [this](idx_t left, idx_t right) { return Compare(heap[left], heap[right]); });
+		duckdb_pdqsort::pdqsort_branchless(sorted.data(), sorted.data() + size, Compare());
 	}
 
 	const STORAGE_TYPE &GetSlot(idx_t slot) const {
 		return heap[slot];
 	}
 
-	static const V &GetValue(const STORAGE_TYPE &slot) {
-		return slot.second.value;
-	}
-
 private:
-	static bool Compare(const STORAGE_TYPE &left, const STORAGE_TYPE &right) {
-		return K_COMPARATOR::Operation(left.first.value, right.first.value);
-	}
+	struct Compare {
+		bool operator()(const STORAGE_TYPE &left, const STORAGE_TYPE &right) const {
+			return K_COMPARATOR::Operation(left.first.value, right.first.value);
+		}
+		bool operator()(const SortedEntry &left, const SortedEntry &right) const {
+			return K_COMPARATOR::Operation(left.key, right.key);
+		}
+	};
 
 	//! Take all n slots past n / 2; an earlier jump makes sparse arg_max heaps several times larger
 	static constexpr idx_t GROW_TO_CAPACITY_DIVISOR = 2;
@@ -370,6 +381,7 @@ private:
 	idx_t allocated_capacity = 0;
 	STORAGE_TYPE *heap = nullptr;
 	idx_t size = 0;
+	K worst;
 };
 
 enum class ArgMinMaxNullHandling { IGNORE_ANY_NULL, HANDLE_ARG_NULL, HANDLE_ANY_NULL };
@@ -517,6 +529,120 @@ struct MinMaxFixedValueOrNull {
 	}
 };
 
+struct MinMaxWidenedValue {
+	using TYPE = int64_t;
+	using EXTRA_STATE = Vector;
+
+	static bool CanWiden(PhysicalType type) {
+		switch (type) {
+		case PhysicalType::BOOL:
+		case PhysicalType::INT8:
+		case PhysicalType::INT16:
+		case PhysicalType::UINT8:
+		case PhysicalType::UINT16:
+		case PhysicalType::UINT32:
+		case PhysicalType::UINT64:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
+		return UnifiedVectorFormat::GetData<int64_t>(format)[idx];
+	}
+
+	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
+		VisitType(vector.GetType(), [&](auto type) {
+			using T = decltype(type);
+			FlatVector::GetDataMutable<T>(vector)[idx] = Narrow<T>(value);
+		});
+	}
+
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return Vector(LogicalType::BIGINT, MaxValue<idx_t>(count, 1));
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
+	                        const bool nulls_last) {
+		VisitType(input.GetType(), [&](auto type) {
+			using T = decltype(type);
+			auto writer = FlatVector::Writer<int64_t>(extra_state, input.size());
+			for (auto entry : input.Values<T>()) {
+				if (entry.IsValid()) {
+					writer.WriteValue(Widen<T>(entry.GetValue()));
+				} else {
+					writer.WriteNull(0);
+				}
+			}
+		});
+		extra_state.ToUnifiedFormat(format);
+	}
+
+private:
+	static constexpr uint64_t SIGN_BIT = uint64_t(1) << 63;
+
+	template <class T>
+	static int64_t Widen(const T value) {
+		if constexpr (std::is_same_v<T, uint64_t>) {
+			return static_cast<int64_t>(value ^ SIGN_BIT);
+		} else {
+			return static_cast<int64_t>(value);
+		}
+	}
+
+	template <class T>
+	static T Narrow(const int64_t value) {
+		if constexpr (std::is_same_v<T, uint64_t>) {
+			return static_cast<uint64_t>(value) ^ SIGN_BIT;
+		} else {
+			return static_cast<T>(value);
+		}
+	}
+
+	template <class FUN>
+	static void VisitType(const LogicalType &type, FUN &&fun) {
+		switch (type.InternalType()) {
+		case PhysicalType::BOOL:
+			return fun(bool());
+		case PhysicalType::INT8:
+			return fun(int8_t());
+		case PhysicalType::INT16:
+			return fun(int16_t());
+		case PhysicalType::UINT8:
+			return fun(uint8_t());
+		case PhysicalType::UINT16:
+			return fun(uint16_t());
+		case PhysicalType::UINT32:
+			return fun(uint32_t());
+		case PhysicalType::UINT64:
+			return fun(uint64_t());
+		default:
+			throw InternalException("MinMaxWidenedValue: unsupported type %s", type.ToString());
+		}
+	}
+};
+
+template <bool NULLS_LAST>
+struct MinMaxWidenedValueOrNull : MinMaxFixedValueOrNull<int64_t, NULLS_LAST> {
+	using TYPE = typename MinMaxFixedValueOrNull<int64_t, NULLS_LAST>::TYPE;
+	using EXTRA_STATE = MinMaxWidenedValue::EXTRA_STATE;
+
+	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
+		FlatVector::ValidityMutable(vector).Set(idx, value.is_valid);
+		MinMaxWidenedValue::Assign(vector, idx, value.value, nulls_last);
+	}
+
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return MinMaxWidenedValue::CreateExtraState(count);
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
+	                        const bool nulls_last) {
+		MinMaxWidenedValue::PrepareData(input, extra_state, format, nulls_last);
+	}
+};
+
 //------------------------------------------------------------------------------
 // MinMaxN Operation (common for both ArgMinMaxN and MinMaxN)
 //------------------------------------------------------------------------------
@@ -567,7 +693,7 @@ struct MinMaxNOperation {
 		auto &child_data = ListVector::GetChildMutable(result);
 
 		idx_t current_offset = old_len;
-		vector<idx_t> sorted_slots;
+		vector<typename decltype(STATE::heap)::SortedEntry> sorted;
 		for (idx_t i = 0; i < count; i++) {
 			const auto state_idx = state_format.sel->get_index(i);
 			auto &state = *states[state_idx];
@@ -584,10 +710,9 @@ struct MinMaxNOperation {
 			result_data.WriteValue(list_entry);
 
 			// Read the heap in sorted order without disturbing it: a state can be read again and updated afterwards
-			state.heap.SortedSlots(sorted_slots);
-			for (const auto slot : sorted_slots) {
-				STATE::VAL_TYPE::Assign(child_data, current_offset++, state.heap.GetValue(state.heap.GetSlot(slot)),
-				                        nulls_last);
+			state.heap.SortedValues(sorted);
+			for (auto &entry : sorted) {
+				STATE::VAL_TYPE::Assign(child_data, current_offset++, entry.value, nulls_last);
 			}
 		}
 

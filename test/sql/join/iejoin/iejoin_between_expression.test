@@ -1,0 +1,128 @@
+# name: test/sql/join/iejoin/iejoin_between_expression.test
+# description: A BETWEEN whose input is computed joins on its bounds
+# group: [iejoin]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET merge_join_threshold = 0;
+
+statement ok
+CREATE TABLE points AS SELECT i AS x FROM range(1000) t(i) UNION ALL SELECT NULL;
+
+statement ok
+CREATE TABLE ranges AS SELECT i * 20 AS a, i * 20 + 10 AS b FROM range(50) t(i) UNION ALL VALUES (NULL, 10), (10, NULL);
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+549
+
+query II
+EXPLAIN SELECT count(*) FROM ranges, points WHERE x + 1 BETWEEN a AND b;
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT count(*) FROM ranges, points WHERE x + 1 BETWEEN a AND b;
+----
+549
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON x + 1 BETWEEN SYMMETRIC b AND a;
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON x + 1 BETWEEN SYMMETRIC b AND a;
+----
+549
+
+query II
+EXPLAIN SELECT count(*), count(a) FROM points LEFT JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+physical_plan	<REGEX>:.*IE_JOIN.*
+
+query II
+SELECT count(*), count(a) FROM points LEFT JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+1001	549
+
+query III
+SELECT count(*), count(x), count(a) FROM points FULL JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+1003	1000	550
+
+query I
+SELECT count(*) FROM points SEMI JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+549
+
+query I
+SELECT count(*) FROM points ANTI JOIN ranges ON x + 1 BETWEEN a AND b;
+----
+452
+
+query I
+SELECT count(*) FROM points JOIN ranges ON x % 50 = a // 20 AND x + 1 BETWEEN a AND b;
+----
+11
+
+query II
+EXPLAIN SELECT count(*) FROM points, ranges r1, ranges r2 WHERE x + 1 BETWEEN r1.a AND r2.b AND r2.a = r1.a + 20;
+----
+physical_plan	<!REGEX>:.*(BLOCKWISE_NL_JOIN|CROSS_PRODUCT).*
+
+query I
+SELECT count(*) FROM points, ranges r1, ranges r2 WHERE x + 1 BETWEEN r1.a AND r2.b AND r2.a = r1.a + 20;
+----
+1518
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON x + 1 BETWEEN x - 1 AND b;
+----
+physical_plan	<!REGEX>:.*BLOCKWISE_NL_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON x + 1 BETWEEN x - 1 AND b;
+----
+25010
+
+query II
+EXPLAIN SELECT count(*) FROM points JOIN ranges ON 5 BETWEEN a AND x;
+----
+physical_plan	<!REGEX>:.*BLOCKWISE_NL_JOIN.*
+
+query I
+SELECT count(*) FROM points JOIN ranges ON 5 BETWEEN a AND x;
+----
+995
+
+query II
+SELECT count(*), sum(a) FROM points ASOF JOIN ranges ON x >= a AND x + 1 BETWEEN a AND b;
+----
+500	245000
+
+statement ok
+CREATE TABLE empty_ranges AS SELECT 0.6 + i / 1000 AS lo, 0.4 - i / 1000 AS hi FROM range(50) t(i);
+
+query I
+SELECT count(*) FROM points JOIN empty_ranges ON least(random(), x + 2) BETWEEN lo AND hi;
+----
+0
+
+query I
+SELECT count(hi) FROM points LEFT JOIN empty_ranges ON least(random(), x + 2) BETWEEN lo AND hi;
+----
+0
+
+query I
+SELECT count(*) FROM points, empty_ranges WHERE least(random(), x + 2) BETWEEN lo AND hi;
+----
+0

@@ -20,7 +20,7 @@ SET preserve_insertion_order=false;
 query I
 SELECT count(*) FROM (
     SELECT k, first(wide) AS w
-    FROM (SELECT i % 62500 AS k, repeat(md5((i % 62500)::VARCHAR), 25) AS wide FROM range(125000) t(i)) s1
+    FROM (SELECT i % 62500 AS k, repeat(md5((i % 62500)::VARCHAR), 25) AS wide FROM range_st(125000) t(i)) s1
     GROUP BY k
 ) s2
 WHERE w != repeat(md5(k::VARCHAR), 25);
@@ -31,7 +31,7 @@ WHERE w != repeat(md5(k::VARCHAR), 25);
 query I
 SELECT count(*) FROM (
     SELECT k, last(wide) AS w
-    FROM (SELECT i % 62500 AS k, repeat(md5((i % 62500)::VARCHAR), 25) AS wide FROM range(125000) t(i)) s1
+    FROM (SELECT i % 62500 AS k, repeat(md5((i % 62500)::VARCHAR), 25) AS wide FROM range_st(125000) t(i)) s1
     GROUP BY k
 ) s2
 WHERE w != repeat(md5(k::VARCHAR), 25);
@@ -42,7 +42,7 @@ WHERE w != repeat(md5(k::VARCHAR), 25);
 query I
 SELECT count(*) FROM (
     SELECT k, min(wide) AS w
-    FROM (SELECT i % 62500 AS k, repeat(md5((i % 62500)::VARCHAR), 25) AS wide FROM range(125000) t(i)) s1
+    FROM (SELECT i % 62500 AS k, repeat(md5((i % 62500)::VARCHAR), 25) AS wide FROM range_st(125000) t(i)) s1
     GROUP BY k
 ) s2
 WHERE w != repeat(md5(k::VARCHAR), 25);
@@ -53,7 +53,7 @@ WHERE w != repeat(md5(k::VARCHAR), 25);
 query I
 SELECT count(*) FROM (
     SELECT k, string_agg(wide, ',') AS w
-    FROM (SELECT i % 31250 AS k, repeat(md5((i % 31250)::VARCHAR), 25) AS wide FROM range(62500) t(i)) s1
+    FROM (SELECT i % 31250 AS k, repeat(md5((i % 31250)::VARCHAR), 25) AS wide FROM range_st(62500) t(i)) s1
     GROUP BY k
 ) s2
 WHERE w != repeat(md5(k::VARCHAR), 25) || ',' || repeat(md5(k::VARCHAR), 25);
@@ -117,7 +117,7 @@ ORDER BY iter;
 query II
 SELECT count(*), sum(length(w)) FROM (
   SELECT k, first(wide) AS w
-  FROM (SELECT i % 100000 AS k, repeat(md5((i % 100000)::VARCHAR), 64) AS wide FROM range(200000) t(i))
+  FROM (SELECT i % 100000 AS k, repeat(md5((i % 100000)::VARCHAR), 64) AS wide FROM range_st(200000) t(i))
   GROUP BY k);
 ----
 100000	204800000

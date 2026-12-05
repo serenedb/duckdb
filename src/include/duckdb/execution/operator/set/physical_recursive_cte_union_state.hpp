@@ -26,8 +26,7 @@ public:
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override;
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) override;
 	SinkCombineResultType Combine(ExecutionContext &context, OperatorSinkCombineInput &input) override;
-	SourceResultType GetData(ExecutionContext &context, DataChunk &chunk, RecursiveCTEGlobalSourceState &source,
-	                         const InterruptState &interrupt_state) override;
+	SourceResultType GetData(ExecutionContext &context, DataChunk &chunk, OperatorSourceInput &input) override;
 	const ColumnDataCollection &CurrentInputTable() const override;
 	idx_t RecurringStateRows() const override;
 	idx_t RecurringStateChunks() const override;
@@ -58,13 +57,15 @@ private:
 	void AdvanceIterationBuffers();
 	void ResetCurrentOutputTableForReuse();
 	void RebindRecursiveScans();
+	void InitializeUnionScan(RecursiveCTEGlobalSourceState &source);
+	void PrepareNextIteration();
+	bool FinishIteration(RecursiveCTEGlobalSourceState &source);
 
 private:
 	mutex intermediate_table_lock;
 	ColumnDataCollection intermediate_table;
 	ColumnDataAppendState intermediate_append_state;
 	ColumnDataAppendState working_append_state;
-	ColumnDataScanState scan_state;
 	//! Which of the two output buffers the current iteration writes
 	bool output_is_working = false;
 	bool use_local_union_all_output = true;

@@ -6,6 +6,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/pipeline_executor.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 #include <cmath>
 
@@ -92,12 +93,16 @@ SinkCombineResultType PhysicalRecursiveCTE::Combine(ExecutionContext &context, O
 SourceResultType PhysicalRecursiveCTE::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                        OperatorSourceInput &input) const {
 	auto &gstate = sink_state->Cast<RecursiveCTEState>();
-	return gstate.GetData(context, chunk, input.global_state.Cast<RecursiveCTEGlobalSourceState>(),
-	                      input.interrupt_state);
+	return gstate.GetData(context, chunk, input);
 }
 
 unique_ptr<GlobalSourceState> PhysicalRecursiveCTE::GetGlobalSourceState(ClientContext &context) const {
-	return make_uniq<RecursiveCTEGlobalSourceState>();
+	return make_uniq<RecursiveCTEGlobalSourceState>(TaskScheduler::QueryThreads(context));
+}
+
+unique_ptr<LocalSourceState> PhysicalRecursiveCTE::GetLocalSourceState(ExecutionContext &context,
+                                                                       GlobalSourceState &gstate) const {
+	return make_uniq<RecursiveCTELocalSourceState>();
 }
 
 void RecursiveCTEGlobalSourceState::StartIteration(idx_t row_count) {

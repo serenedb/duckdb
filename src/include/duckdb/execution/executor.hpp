@@ -179,7 +179,7 @@ private:
 
 	//! Create the events of the pipelines and collect the ones without dependencies, which start the schedule
 	void ScheduleEventsInternal(ScheduleEventData &event_data);
-	//! Schedule the events without dependencies: this creates tasks, so the caller must not hold executor_lock
+	//! Schedule the events without dependencies: the caller must not hold executor_lock
 	static void ScheduleReadyEvents(const vector<shared_ptr<Event>> &ready_events);
 
 	static void VerifyScheduledEvents(const vector<shared_ptr<Event>> &events);
@@ -251,6 +251,7 @@ private:
 
 	//! Currently alive executor tasks
 	atomic<idx_t> executor_tasks;
+	atomic<bool> consumer_waits {false};
 	//! Leaf lock for the result buffer slot. It must not share executor_lock, which is held while
 	//! readiness is checked
 	mutex result_buffer_lock;

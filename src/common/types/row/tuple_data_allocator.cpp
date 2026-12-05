@@ -1,5 +1,7 @@
 #include "duckdb/common/types/row/tuple_data_allocator.hpp"
 
+#include "duckdb/common/atomic.hpp"
+
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
@@ -483,24 +485,26 @@ void TupleDataAllocator::InitializeChunkStateInternal(TupleDataPinState &pin_sta
 		}
 
 		// Check if heap block has changed - re-compute the pointers within each row if so. Independent scans may read
-		// the same chunk concurrently, so the comparison and the update of the stored pointer are both done under the
-		// part lock, and this scan uses the pointer it pinned rather than re-reading the stored one
+		// the same chunk concurrently, so this scan uses the pointer it pinned rather than re-reading the stored one
+		std::atomic_ref<data_ptr_t> stored_base_heap_ptr(part.base_heap_ptr);
 		data_ptr_t base_heap_ptr;
 		if (recompute && pin_state.properties != TupleDataPinProperties::ALREADY_PINNED) {
 			base_heap_ptr = GetBaseHeapPointer(pin_state, part);
-			lock_guard<mutex> guard(part.lock);
-			const auto old_base_heap_ptr = part.base_heap_ptr;
-			if (old_base_heap_ptr != base_heap_ptr) {
-				Vector old_heap_ptrs(Value::POINTER(CastPointerToValue(old_base_heap_ptr + part.heap_block_offset)),
-				                     count_t(next));
-				Vector new_heap_ptrs(Value::POINTER(CastPointerToValue(base_heap_ptr + part.heap_block_offset)),
-				                     count_t(next));
-				RecomputeHeapPointers(old_heap_ptrs, *ConstantVector::ZeroSelectionVector(), row_locations,
-				                      new_heap_ptrs, offset, next, layout, 0);
-				part.base_heap_ptr = base_heap_ptr;
+			if (stored_base_heap_ptr.load(std::memory_order_acquire) != base_heap_ptr) {
+				lock_guard<mutex> guard(part.lock);
+				const auto old_base_heap_ptr = stored_base_heap_ptr.load(std::memory_order_relaxed);
+				if (old_base_heap_ptr != base_heap_ptr) {
+					Vector old_heap_ptrs(Value::POINTER(CastPointerToValue(old_base_heap_ptr + part.heap_block_offset)),
+					                     count_t(next));
+					Vector new_heap_ptrs(Value::POINTER(CastPointerToValue(base_heap_ptr + part.heap_block_offset)),
+					                     count_t(next));
+					RecomputeHeapPointers(old_heap_ptrs, *ConstantVector::ZeroSelectionVector(), row_locations,
+					                      new_heap_ptrs, offset, next, layout, 0);
+					stored_base_heap_ptr.store(base_heap_ptr, std::memory_order_release);
+				}
 			}
 		} else {
-			base_heap_ptr = part.base_heap_ptr;
+			base_heap_ptr = stored_base_heap_ptr.load(std::memory_order_acquire);
 		}
 
 		if (init_heap_sizes) {
