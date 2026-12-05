@@ -401,7 +401,8 @@ void ArrayColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_ind
 }
 
 void ArrayColumnData::Verify(RowGroup &parent) {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	ColumnData::Verify(parent);
 	validity->Verify(parent);
 	child_column->Verify(parent);

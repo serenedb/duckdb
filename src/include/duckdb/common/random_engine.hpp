@@ -79,6 +79,8 @@ public:
 	mutex lock;
 
 private:
+	RandomState &GetState();
+
 	unique_ptr<RandomState> random_state;
 	//! Whether the engine was given a seed (at construction or with SetSeed) rather than seeded from entropy
 	bool explicitly_seeded;

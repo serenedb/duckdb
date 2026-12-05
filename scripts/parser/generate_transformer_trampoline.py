@@ -952,8 +952,7 @@ class UseGramPreviewEmitter:
         lines.append(
             '\n#include "duckdb/parser/peg/transformer/peg_transformer.hpp"\n'
             '#include "duckdb/parser/expression/star_expression.hpp"\n'
-            '#include "duckdb/parser/expression/columnref_expression.hpp"\n'
-            '#include "duckdb/common/no_destructor.hpp"\n\n'
+            '#include "duckdb/parser/expression/columnref_expression.hpp"\n\n'
         )
         lines.append("namespace duckdb {\n\n")
         lines.append("")
@@ -1007,22 +1006,8 @@ class UseGramPreviewEmitter:
 
     def emit_ops_lookup(self):
         lines = []
-        lines.append("static case_insensitive_map_t<const TransformFrameOps *> BuildGeneratedTransformFrameOps() {")
-        lines.append("\tcase_insensitive_map_t<const TransformFrameOps *> result;")
-        lines.append("\tfor (auto &ops : GENERATED_FRAME_OPS) {")
-        lines.append("\t\tresult.emplace(ops.name, &ops);")
-        lines.append("\t}")
-        lines.append("\treturn result;")
-        lines.append("}")
-        lines.append("")
-        lines.append(
-            "const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::GeneratedTransformFrameOps() {"
-        )
-        lines.append(
-            "\tstatic const NoDestructor<case_insensitive_map_t<const TransformFrameOps *>> result("
-            "BuildGeneratedTransformFrameOps());"
-        )
-        lines.append("\treturn *result;")
+        lines.append("std::span<const TransformFrameOps> PEGTransformerFactory::GeneratedTransformFrameOps() {")
+        lines.append("\treturn GENERATED_FRAME_OPS;")
         lines.append("}")
         return lines
 

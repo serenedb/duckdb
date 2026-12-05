@@ -45,21 +45,15 @@ bool HoldsNegativeInfinity(const Value &lo, const Value &hi) {
 
 // Equal bounds need not imply identical inputs for certain types, so we skip this optimization for those values.
 // Floating-point bounds lose information for the sign of zero and for the sign of NaN.
-bool CanInferConstantFromNumericBounds(const Value &value) {
-	switch (value.type().InternalType()) {
-	case PhysicalType::FLOAT: {
-		auto float_value = value.GetValue<float>();
-		return float_value != 0.0F && !Value::IsNan(float_value);
-	}
-	case PhysicalType::DOUBLE: {
-		auto double_value = value.GetValue<double>();
-		return double_value != 0.0 && !Value::IsNan(double_value);
-	}
-	case PhysicalType::INTERVAL:
-		return false;
-	default:
-		return true;
-	}
+bool CanInferConstantFromNumericBounds(const BaseStatistics &stats) {
+	return NumericStats::Visit(stats.GetType().InternalType(), [&]<class T>() {
+		if constexpr (std::is_floating_point_v<T>) {
+			auto min = NumericStats::GetMinUnsafe<T>(stats);
+			return min != 0 && !Value::IsNan(min);
+		} else {
+			return !std::is_same_v<T, interval_t>;
+		}
+	});
 }
 
 bool IsFiniteBound(const Value &value) {
@@ -83,12 +77,10 @@ bool TryInferConstantBounds(const BaseStatistics &stats, Value &constant) {
 		return false;
 	}
 	if (stats.GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(stats)) {
-		auto min = NumericStats::Min(stats);
-		auto max = NumericStats::Max(stats);
-		if (min != max || !CanInferConstantFromNumericBounds(min)) {
+		if (!NumericStats::IsConstant(stats) || !CanInferConstantFromNumericBounds(stats)) {
 			return false;
 		}
-		constant = std::move(min);
+		constant = NumericStats::Min(stats);
 		return true;
 	}
 	if ((stats.GetType().id() == LogicalTypeId::VARCHAR || stats.GetType().id() == LogicalTypeId::BLOB) &&

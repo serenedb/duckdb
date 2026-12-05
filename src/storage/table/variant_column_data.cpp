@@ -967,7 +967,8 @@ void VariantColumnData::GetColumnSegmentInfo(Context &context, idx_t row_group_i
 }
 
 void VariantColumnData::Verify(RowGroup &parent) {
-#ifdef DEBUG
+#ifdef D_ASSERT_IS_ENABLED
+	DUCKDB_DEBUG_VERIFY_GUARD();
 	ColumnData::Verify(parent);
 	validity->Verify(parent);
 	for (idx_t i = 0; i < sub_columns.size(); i++) {

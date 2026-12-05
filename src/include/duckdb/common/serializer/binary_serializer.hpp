@@ -16,8 +16,11 @@
 
 namespace duckdb {
 
-class BinarySerializer : public Serializer {
+class BinarySerializer final : public Serializer {
 public:
+	using List = TypedList<BinarySerializer>;
+	using Serializer::WriteValue;
+
 	explicit BinarySerializer(WriteStream &stream, SerializationOptions options_p = SerializationOptions())
 	    : stream(stream) {
 		options = std::move(options_p);
@@ -69,7 +72,7 @@ public:
 		OnObjectEnd();
 	}
 
-protected:
+public:
 	//-------------------------------------------------------------------------
 	// Nested Type Hooks
 	//-------------------------------------------------------------------------
@@ -107,6 +110,7 @@ protected:
 	void WriteValue(const char *value) final;
 	void WriteValue(bool value) final;
 	void WriteDataPtr(const_data_ptr_t ptr, idx_t count) final;
+	optional_ptr<WriteStream> BeginDataParts(idx_t size) final;
 
 private:
 	vector<DebugState> debug_stack;
