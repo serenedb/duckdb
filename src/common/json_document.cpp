@@ -20,6 +20,7 @@
 #include "duckdb/storage/arena_allocator.hpp"
 #include "simdutf.h"
 
+#include <absl/base/internal/endian.h>
 #include <bit>
 #ifdef __BMI2__
 #include <immintrin.h>
@@ -1915,21 +1916,15 @@ struct JSONPathCapture {
 static simdjson::error_code JSONMemberName(ondemand::field &field, bool replace, std::string_view &name,
                                            uint64_t &prefix, bool *unescaped = nullptr) {
 	name = field.escaped_key();
-	bool escaped;
-	if (DUCKDB_IS_BIG_ENDIAN) {
-		prefix = JSONKeyPrefix(name);
-		escaped = memchr(name.data(), '\\', name.size()) != nullptr;
-	} else {
-		memcpy(&prefix, name.data(), sizeof(prefix));
-		if (name.size() < sizeof(prefix)) {
-			prefix &= (uint64_t(1) << (8 * name.size())) - 1;
-		}
-		constexpr uint64_t ONES = 0x0101010101010101ULL;
-		const uint64_t backslashes = prefix ^ (ONES * '\\');
-		escaped = ((backslashes - ONES) & ~backslashes & (ONES << 7)) != 0;
-		if (!escaped && name.size() > sizeof(prefix)) {
-			escaped = memchr(name.data() + sizeof(prefix), '\\', name.size() - sizeof(prefix)) != nullptr;
-		}
+	prefix = absl::little_endian::Load64(name.data());
+	if (name.size() < sizeof(prefix)) {
+		prefix &= (uint64_t(1) << (8 * name.size())) - 1;
+	}
+	constexpr uint64_t ONES = 0x0101010101010101ULL;
+	const uint64_t backslashes = prefix ^ (ONES * '\\');
+	bool escaped = ((backslashes - ONES) & ~backslashes & (ONES << 7)) != 0;
+	if (!escaped && name.size() > sizeof(prefix)) {
+		escaped = memchr(name.data() + sizeof(prefix), '\\', name.size() - sizeof(prefix)) != nullptr;
 	}
 	if (!escaped) {
 		return simdjson::SUCCESS;
