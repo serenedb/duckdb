@@ -2035,15 +2035,23 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformAnonymousParameter(
 	return std::move(expr);
 }
 
+static int64_t TransformParameterNumber(const ParsedExpression &number_literal, const char *sigil) {
+	auto &literal = number_literal.Cast<ConstantExpression>().GetLiteral();
+	if (literal.kind == LiteralKind::INTEGER && literal.text.find_first_not_of("0123456789") != string::npos) {
+		throw ParserException(number_literal, "trailing junk after parameter at or near \"%s%s\"", sigil, literal.text);
+	}
+	int64_t param_number;
+	if (!literal.TryGetInt64(param_number) || param_number <= 0) {
+		throw ParserException("Parameter numbers must be greater than 0");
+	}
+	return param_number;
+}
+
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformQuestionMarkNumberedParameter(PEGTransformer &transformer,
                                                               unique_ptr<ParsedExpression> number_literal) {
 	// QuestionMarkNumberedParameter <- '?' NumberLiteral
-	auto &const_expr = number_literal->Cast<ConstantExpression>();
-	int64_t param_number;
-	if (!const_expr.GetLiteral().TryGetInt64(param_number) || param_number <= 0) {
-		throw ParserException("Parameter numbers must be greater than 0");
-	}
+	const auto param_number = TransformParameterNumber(*number_literal, "?");
 
 	auto expr = make_uniq<ParameterExpression>();
 	string identifier = std::to_string(param_number);
@@ -2065,11 +2073,7 @@ unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformNumberedParameter(PEGTransformer &transformer,
                                                   unique_ptr<ParsedExpression> number_literal) {
 	// NumberedParameter <- '$' NumberLiteral
-	auto &const_expr = number_literal->Cast<ConstantExpression>();
-	int64_t param_number;
-	if (!const_expr.GetLiteral().TryGetInt64(param_number) || param_number <= 0) {
-		throw ParserException("Parameter numbers must be greater than 0");
-	}
+	const auto param_number = TransformParameterNumber(*number_literal, "$");
 
 	auto expr = make_uniq<ParameterExpression>();
 	string identifier = std::to_string(param_number);
