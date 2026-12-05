@@ -388,9 +388,6 @@ JSONCommon::JSONPathType JSONCommon::ParsePath(const char *ptr, idx_t len, bool 
 		type = ReadPathElements(ptr, len, binder, path);
 		break;
 	}
-	if (type == JSONPathType::WILDCARD) {
-		return type;
-	}
 	path.steps.reserve(path.count);
 	for (idx_t i = 0; i < path.count; i++) {
 		const auto &element = path.elements[i];
@@ -402,11 +399,21 @@ JSONCommon::JSONPathType JSONCommon::ParsePath(const char *ptr, idx_t len, bool 
 			path.steps.push_back(JSONPathStep::Index(element.index));
 			break;
 		case JSONPathElementType::REVERSE_INDEX:
-			path.steps.push_back(JSONPathStep::ReverseIndex(element.index));
+			path.steps.push_back(JSONPathStep::Index(element.index, true));
 			break;
 		case JSONPathElementType::POINTER:
-			path.steps.push_back(
-			    JSONPathStep::Pointer(element.key, element.index != DConstants::INVALID_INDEX, element.index));
+			path.steps.push_back(element.index == DConstants::INVALID_INDEX
+			                         ? JSONPathStep::Key(element.key)
+			                         : JSONPathStep::Member(element.key, element.index));
+			break;
+		case JSONPathElementType::WILDCARD:
+			path.steps.push_back(JSONPathStep::Wildcard(JSONPathStepType::ELEMENTS));
+			break;
+		case JSONPathElementType::KEY_WILDCARD:
+			path.steps.push_back(JSONPathStep::Wildcard(JSONPathStepType::MEMBERS));
+			break;
+		case JSONPathElementType::RECURSIVE_WILDCARD:
+			path.steps.push_back(JSONPathStep::Wildcard(JSONPathStepType::DESCENT));
 			break;
 		default:
 			path.steps.push_back(JSONPathStep::Index(NumericLimits<idx_t>::Maximum()));

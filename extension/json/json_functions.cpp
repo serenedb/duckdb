@@ -58,12 +58,8 @@ JSONReadFunctionData::JSONReadFunctionData(bool constant, string path_p, idx_t l
 	if (!constant) {
 		return;
 	}
-	if (JSONCommon::ParsePath(path.c_str(), len, false, false, parsed) == JSONPathType::WILDCARD) {
-		parsed.elements.resize(parsed.count);
-		return;
-	}
-	trie.Add(parsed.steps, false, 0);
-	trie.Finish();
+	JSONCommon::ParsePath(path.c_str(), len, false, false, parsed);
+	tree.Add(parsed.steps, 0);
 }
 
 unique_ptr<FunctionData> JSONReadFunctionData::Copy() const {
@@ -103,9 +99,8 @@ JSONReadManyFunctionData::JSONReadManyFunctionData(vector<string> paths_p, vecto
     : paths(std::move(paths_p)), lens(std::move(lens_p)), parsed(paths.size()) {
 	for (idx_t i = 0; i < paths.size(); i++) {
 		JSONCommon::ParsePath(paths[i].c_str(), lens[i], false, false, parsed[i]);
-		trie.Add(parsed[i].steps, false, i);
+		tree.Add(parsed[i].steps, i);
 	}
-	trie.Finish();
 }
 
 unique_ptr<FunctionData> JSONReadManyFunctionData::Copy() const {
@@ -145,22 +140,20 @@ ArenaAllocator &JSONFunctionLocalState::Results(Vector &strings) {
 	return *results;
 }
 
-const JSONPathTrie &JSONFunctionLocalState::RowTrie(const string_t &path, bool integral) {
+const JSONPathTree &JSONFunctionLocalState::RowTree(const string_t &path, bool integral) {
 	if (JSONCommon::ParsePath(path.GetData(), path.GetSize(), integral, false, row_path) == JSONPathType::WILDCARD) {
 		throw InvalidInputException("JSON path cannot contain wildcards if the path is not a constant parameter");
 	}
-	row_trie.Clear();
-	row_trie.Add(row_path.steps, false, 0);
-	row_trie.Finish();
-	return row_trie;
+	row_tree.Clear();
+	row_tree.Add(row_path.steps, 0);
+	return row_tree;
 }
 
-const JSONPathTrie &JSONFunctionLocalState::RootTrie() {
+const JSONPathTree &JSONFunctionLocalState::RootTree() {
 	row_path.steps.clear();
-	row_trie.Clear();
-	row_trie.Add(row_path.steps, false, 0);
-	row_trie.Finish();
-	return row_trie;
+	row_tree.Clear();
+	row_tree.Add(row_path.steps, 0);
+	return row_tree;
 }
 
 static JSONReadFlags ClientReadFlags(ClientContext &context) {

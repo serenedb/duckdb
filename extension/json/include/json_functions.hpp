@@ -43,7 +43,7 @@ public:
 	const JSONCommon::JSONPathType path_type;
 	const idx_t len;
 	JSONPath parsed;
-	JSONPathTrie trie;
+	JSONPathTree tree;
 };
 
 struct JSONReadManyFunctionData : public FunctionData {
@@ -57,7 +57,7 @@ public:
 	const vector<string> paths;
 	const vector<idx_t> lens;
 	vector<JSONPath> parsed;
-	JSONPathTrie trie;
+	JSONPathTree tree;
 };
 
 struct JSONFunctionLocalState : public FunctionLocalState {

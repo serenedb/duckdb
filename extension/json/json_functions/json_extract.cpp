@@ -3,7 +3,7 @@
 namespace duckdb {
 
 static void ExtractFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecutePath<JSONPathOutput::JSON>(args, state, result, ExtractFromVal);
+	JSONExecutors::ExecutePath<JSONPathOutput::JSON>(args, state, result);
 }
 
 static void ExtractManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -11,7 +11,7 @@ static void ExtractManyFunction(DataChunk &args, ExpressionState &state, Vector 
 }
 
 static void ExtractStringFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	JSONExecutors::ExecutePath<JSONPathOutput::TEXT>(args, state, result, ExtractStringFromVal);
+	JSONExecutors::ExecutePath<JSONPathOutput::TEXT>(args, state, result);
 }
 
 static void ExtractStringManyFunction(DataChunk &args, ExpressionState &state, Vector &result) {

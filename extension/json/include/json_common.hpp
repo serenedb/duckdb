@@ -256,8 +256,9 @@ public:
 	//! Validate JSON Path ($.field[index]... syntax), returns true if there are wildcards in the path
 	static JSONPathType ValidatePath(const char *ptr, const idx_t &len, const bool binder);
 
-	//! Parse a path in any of its argument forms into [path]; its steps are set unless it has wildcards
 	static JSONPathType ParsePath(const char *ptr, idx_t len, bool integral, bool binder, JSONPath &path);
+	//! Get JSON path ($.field[index]... syntax)
+	static const JSONNode *GetPath(const JSONNode *val, const char *ptr, const idx_t &len);
 	//! Parse a JSON path ($.field[index]... syntax, no wildcards) into path elements
 	static vector<JSONPathElement> ParsePathElements(const char *ptr, idx_t len, bool binder);
 

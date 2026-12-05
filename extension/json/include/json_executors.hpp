@@ -106,21 +106,19 @@ public:
 
 		Bind<OUTPUT>(lstate, matches, child, count);
 		idx_t offset = 0;
-		Strict(lstate, [&](auto validate) {
-			for (idx_t i = 0; i < count; i++) {
-				const auto idx = input_data.sel->get_index(i);
-				if (!input_data.validity.RowIsValid(idx)) {
-					list_validity.SetInvalid(i);
-					continue;
-				}
-				Walk<OUTPUT, decltype(validate)::value>(lstate, inputs[idx], info.trie);
-				for (idx_t path = 0; path < num_paths; path++) {
-					const auto value = emit.Emit(lstate, path);
-					if (value.has_value()) {
-						child_data[offset + path] = value.value();
-					} else {
-						child_validity.SetInvalid(offset + path);
-					}
+		for (idx_t i = 0; i < count; i++) {
+			const auto idx = input_data.sel->get_index(i);
+			if (!input_data.validity.RowIsValid(idx)) {
+				list_validity.SetInvalid(i);
+				continue;
+			}
+			Walk<OUTPUT>(lstate, matches, inputs[idx], info.tree);
+			for (idx_t path = 0; path < num_paths; path++) {
+				const auto value = Emit<OUTPUT>(matches, path);
+				if (value.has_value()) {
+					child_data[offset + path] = value.value();
+				} else {
+					child_validity.SetInvalid(offset + path);
 				}
 			}
 			list_entries[i] = list_entry_t {offset, num_paths};
