@@ -255,7 +255,7 @@ public:
 	idx_t NodeCount() const {
 		return size;
 	}
-	idx_t FindKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
+	[[gnu::always_inline]] idx_t FindKey(const JSONPathNode &node, std::string_view key, uint64_t prefix) const {
 		for (const auto &known : node.keyed) {
 			if (known.size == key.size() && known.prefix == prefix &&
 			    (key.size() <= 8 || nodes[known.child].step.key.substr(8) == key.substr(8))) {
@@ -327,7 +327,8 @@ struct JSONPathValue<JSONPathOutput::LEAF> {
 template <class T>
 struct JSONPathMatches {
 	void Reset(idx_t paths) {
-		found.assign(paths, 0);
+		found.resize(paths);
+		std::fill(found.begin(), found.end(), 0);
 		if constexpr (std::is_same<T, JSONPathLeaf>::value) {
 			values.assign(paths, T());
 		} else if (values.size() < paths) {
