@@ -23,16 +23,16 @@ SELECT json_extract(s, ['$.user.id', '$.user.tags[1]']) FROM t
 ----
 [3, 5]
 
-# an error in the keys on the way to the value is still reported, and the value is returned as written
+# an error in the keys on the way to the value, or in the value, is still reported
 statement error
 SELECT s->'$.y' FROM (SELECT '{"x" 1,"y":1}' AS s)
 ----
 Malformed JSON
 
-query I
+statement error
 SELECT s->'$.user' FROM (SELECT '{"user":{"id":}}' AS s)
 ----
-{"id":}
+Malformed JSON
 
 statement error
 SELECT json_extract('[1, 2, 3', '$[1]')

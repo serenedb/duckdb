@@ -231,6 +231,7 @@ struct JSONTreeParserState {
 	explicit JSONTreeParserState(Allocator &allocator)
 	    : buffers(allocator), nodes(JSONStateAllocator<JSONNode>(allocator)), strings(allocator) {
 		parser.set_allocator(&buffers.callbacks);
+		value_parser.set_allocator(&buffers.callbacks);
 	}
 
 	JSONParserBuffers buffers;
@@ -1602,6 +1603,14 @@ struct JSONPathCapture {
 	template <class VALUE>
 	simdjson::error_code Scalar(VALUE &value, ondemand::json_type type, T &result, bool &valid) {
 		valid = true;
+		if constexpr (OUTPUT == JSONPathOutput::EXISTS || OUTPUT == JSONPathOutput::LENGTH ||
+		              OUTPUT == JSONPathOutput::KEYS) {
+			if (validate) {
+				if (auto error = ValidateScalar(value, type)) {
+					return error;
+				}
+			}
+		}
 		if constexpr (OUTPUT == JSONPathOutput::EXISTS) {
 			result = true;
 			return simdjson::SUCCESS;
@@ -1626,19 +1635,28 @@ struct JSONPathCapture {
 					return String(value, TrimJSONToken(token), result);
 				}
 			}
-			if (type == ondemand::json_type::null && OUTPUT != JSONPathOutput::JSON &&
-			    OUTPUT != JSONPathOutput::JSON_RAW) {
+			constexpr bool JSON_TEXT = OUTPUT == JSONPathOutput::JSON || OUTPUT == JSONPathOutput::JSON_RAW;
+			if (type == ondemand::json_type::null && (!JSON_TEXT || validate)) {
 				bool is_null;
 				if (auto error = JSONNullValue(value, is_null)) {
 					return error;
 				}
-				if (is_null) {
+				if (!is_null) {
+					if (validate) {
+						return simdjson::N_ATOM_ERROR;
+					}
+				} else if (!JSON_TEXT) {
 					valid = false;
 					return simdjson::SUCCESS;
 				}
-			}
-			if (type == ondemand::json_type::unknown && !InfOrNan(token)) {
-				return simdjson::INCORRECT_TYPE;
+			} else if (type == ondemand::json_type::unknown) {
+				if (!InfOrNan(token)) {
+					return simdjson::INCORRECT_TYPE;
+				}
+			} else if (validate) {
+				if (auto error = ValidateScalar(value, type)) {
+					return error;
+				}
 			}
 			if constexpr (RawJSONOutput(OUTPUT)) {
 				result = KeepJSONText(arena, TrimJSONToken(source.Token(token)), matches.borrowed);
@@ -1707,6 +1725,41 @@ struct JSONPathCapture {
 	}
 	template <class VALUE>
 	simdjson::error_code Type(VALUE &value, ondemand::json_type type, JSONValueType &result) {
+		if (validate && type == ondemand::json_type::number) {
+			ondemand::number number;
+			const auto error = value.get_number().get(number);
+			if (error == simdjson::BIGINT_ERROR) {
+				result = JSONValueType::RAW;
+				return simdjson::SUCCESS;
+			}
+			if (error) {
+				return error;
+			}
+			switch (number.get_number_type()) {
+			case ondemand::number_type::signed_integer:
+				result = JSONValueType::SIGNED_INTEGER;
+				break;
+			case ondemand::number_type::unsigned_integer:
+				result = JSONValueType::UNSIGNED_INTEGER;
+				break;
+			case ondemand::number_type::big_integer:
+				result = JSONValueType::RAW;
+				break;
+			default:
+				result = JSONValueType::DOUBLE;
+				break;
+			}
+			return simdjson::SUCCESS;
+		}
+		if (validate && type != ondemand::json_type::unknown) {
+			if (auto error = ValidateScalar(value, type)) {
+				return error;
+			}
+			if (type == ondemand::json_type::null) {
+				result = JSONValueType::JSON_NULL;
+				return simdjson::SUCCESS;
+			}
+		}
 		switch (type) {
 		case ondemand::json_type::string:
 			result = JSONValueType::STRING;
@@ -1793,12 +1846,68 @@ struct JSONPathCapture {
 		return simdjson::SUCCESS;
 	}
 
+	template <class VALUE>
+	simdjson::error_code ValidateScalar(VALUE &value, ondemand::json_type type) {
+		switch (type) {
+		case ondemand::json_type::boolean: {
+			bool boolean;
+			return value.get_bool().get(boolean);
+		}
+		case ondemand::json_type::null: {
+			bool is_null;
+			if (auto error = value.is_null().get(is_null)) {
+				return error;
+			}
+			return is_null ? simdjson::SUCCESS : simdjson::N_ATOM_ERROR;
+		}
+		case ondemand::json_type::number: {
+			ondemand::number number;
+			const auto error = value.get_number().get(number);
+			return error == simdjson::BIGINT_ERROR ? simdjson::SUCCESS : error;
+		}
+		default: {
+			std::string_view token;
+			if (auto error = JSONRawToken(value, token)) {
+				return error;
+			}
+			token = TrimJSONToken(token);
+			if (type != ondemand::json_type::string) {
+				return InfOrNan(token) ? simdjson::SUCCESS : simdjson::INCORRECT_TYPE;
+			}
+			if (!JSON_ESCAPED_BYTES.In(token.substr(1, token.size() - 2))) {
+				return simdjson::SUCCESS;
+			}
+			std::string_view text;
+			return value.get_string(replace).get(text);
+		}
+		}
+	}
+	simdjson::error_code ValidatedContainer(std::string_view raw, ondemand::document &document) {
+		auto &parser = validate->value_parser;
+		auto code = ReserveJSONParser(parser, raw.size());
+		if (!code) {
+			code = parser.iterate(raw.data(), raw.size(), raw.size() + JSONTreeParser::PADDING).get(document);
+		}
+		validate->buffers.ThrowIfFailed(code);
+		if (code) {
+			return code;
+		}
+		code = document.validate();
+		validate->buffers.ThrowIfFailed(code);
+		if (code) {
+			return code;
+		}
+		document.rewind();
+		return simdjson::SUCCESS;
+	}
+
 	ArenaAllocator &arena;
 	const JSONSource &source;
 	JSONPathMatches<T> &matches;
 	optional_ptr<vector<idx_t>> trailing;
 	bool replace;
 	bool nan;
+	optional_ptr<JSONTreeParserState> validate;
 };
 
 static simdjson::error_code JSONMemberName(ondemand::field &field, bool replace, std::string_view &name,
@@ -1920,24 +2029,37 @@ private:
 
 	template <class VALUE>
 	simdjson::error_code Capture(VALUE &value, ondemand::json_type type, T &result, bool &valid) {
-		switch (type) {
-		case ondemand::json_type::object: {
+		if (type != ondemand::json_type::object && type != ondemand::json_type::array) {
+			return capture.Scalar(value, type, result, valid);
+		}
+		if (!capture.validate) {
+			return CaptureContainer(value, type, result, valid);
+		}
+		std::string_view raw;
+		if (auto error = value.raw_json().get(raw)) {
+			return error;
+		}
+		ondemand::document checked;
+		if (auto error = capture.ValidatedContainer(raw, checked)) {
+			return error;
+		}
+		return CaptureContainer(checked, type, result, valid);
+	}
+
+	template <class VALUE>
+	simdjson::error_code CaptureContainer(VALUE &value, ondemand::json_type type, T &result, bool &valid) {
+		if (type == ondemand::json_type::object) {
 			ondemand::object object;
 			if (auto error = value.get_object().get(object)) {
 				return error;
 			}
 			return capture.Object(object, result, valid);
 		}
-		case ondemand::json_type::array: {
-			ondemand::array array;
-			if (auto error = value.get_array().get(array)) {
-				return error;
-			}
-			return capture.Array(array, result, valid);
+		ondemand::array array;
+		if (auto error = value.get_array().get(array)) {
+			return error;
 		}
-		default:
-			return capture.Scalar(value, type, result, valid);
-		}
+		return capture.Array(array, result, valid);
 	}
 
 	template <class VALUE>
@@ -2715,7 +2837,8 @@ bool JSONTreeParser::MatchPaths(const char *data, idx_t len, const JSONPathTree 
 		                                 matches,
 		                                 commas ? &st.trailing : nullptr,
 		                                 HasFlag(flags, JSONReadFlags::ALLOW_INVALID_UNICODE),
-		                                 HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN)};
+		                                 HasFlag(flags, JSONReadFlags::ALLOW_INF_AND_NAN),
+		                                 source.checked ? nullptr : &st};
 		JSONPathWalker<OUTPUT> walker(tree, capture, st);
 		return walker.Walk(document);
 	};
@@ -2757,7 +2880,8 @@ simdjson::error_code JSONReader::Match(JSONTreeParser &parser, ondemand::documen
 	                                 matches,
 	                                 nullptr,
 	                                 HasFlag(parser.flags, JSONReadFlags::ALLOW_INVALID_UNICODE),
-	                                 HasFlag(parser.flags, JSONReadFlags::ALLOW_INF_AND_NAN)};
+	                                 HasFlag(parser.flags, JSONReadFlags::ALLOW_INF_AND_NAN),
+	                                 nullptr};
 	JSONPathWalker<OUTPUT> walker(tree, capture, st);
 	return walker.Walk(document);
 }
@@ -2785,6 +2909,7 @@ simdjson::error_code JSONReader::Open(JSONTreeParser &parser, const char *data, 
 	source.input = input;
 	source.original = input == text ? nullptr : text;
 	source.commas = uncommaed == text ? nullptr : &st.commas;
+	source.checked = !first || HasFlag(flags, JSONReadFlags::VALIDATE_PATHS);
 	if (auto error = IterateJSON(st, input, len, document)) {
 		return error;
 	}

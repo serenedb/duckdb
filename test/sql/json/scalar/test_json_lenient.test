@@ -29,7 +29,7 @@ x,]	NaN,}
 query II
 SELECT '{"a": [1, {"b": 2,},], "c": inf,}'::JSON, json('{"a": [1, {"b": 2,},], "c": inf,}');
 ----
-{"a": [1, {"b": 2,},], "c": inf,}	{"a":[1,{"b":2}],"c":Infinity}
+{"a": [1, {"b": 2,},], "c": inf,}	{"a":[1,{"b":2}],"c":inf}
 
 # a document with a trailing comma and another error reports the other error
 statement error
