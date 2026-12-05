@@ -1,6 +1,6 @@
 AlterStatement <- 'ALTER' AlterOptions
 
-AlterOptions <- AlterSetSchemaStmt / AlterTableStmt / AlterViewStmt / AlterIndexStmt / AlterFunctionStmt / AlterSequenceStmt / AlterDatabaseStmt / AlterSchemaStmt / AlterJobStmt
+AlterOptions <- AlterSetSchemaStmt / AlterTableStmt / AlterViewStmt / AlterIndexStmt / AlterFunctionStmt / AlterSequenceStmt / AlterDatabaseStmt / AlterSchemaStmt / AlterJobStmt / AlterDomainStmt
 
 AlterSetSchemaStmt <- SetSchemaEntryType IfExists? BaseTableName 'SET' 'SCHEMA' ColId
 SetSchemaEntryType <- CommentTable / CommentView / CommentSequence / CommentType / CommentFunction / SetSchemaProcedure /
@@ -86,3 +86,19 @@ SeqRestart <- 'RESTART' SeqRestartValue?
 SeqRestartValue <- 'WITH'? Expression
 
 AlterDatabaseStmt <- 'DATABASE' IfExists? Identifier 'SET' 'ALIAS' 'TO' Identifier
+
+AlterDomainStmt <- 'DOMAIN' QualifiedName AlterDomainAction
+AlterDomainAction <- DomainSetDefault / DomainDropDefault / DomainSetNotNull / DomainDropNotNull /
+        AddDomainConstraint / DomainDropConstraint / DomainRenameConstraint / ValidateConstraint / DomainRename /
+        DomainSetSchema
+DomainSetDefault <- 'SET' 'DEFAULT' Expression
+DomainDropDefault <- 'DROP' 'DEFAULT'
+DomainSetNotNull <- 'SET' 'NOT' 'NULL'
+DomainDropNotNull <- 'DROP' 'NOT' 'NULL'
+DomainDropConstraint <- 'DROP' 'CONSTRAINT' IfExists? ConstraintName DropBehavior?
+DomainRenameConstraint <- 'RENAME' 'CONSTRAINT' ConstraintName 'TO' ConstraintName
+DomainRename <- 'RENAME' 'TO' ColIdOrString
+DomainSetSchema <- 'SET' 'SCHEMA' ColId
+AddDomainConstraint <- 'ADD' DomainConstraint NotValid?
+NotValid <- 'NOT' 'VALID'
+ValidateConstraint <- 'VALIDATE' 'CONSTRAINT' ConstraintName

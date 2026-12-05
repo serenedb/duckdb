@@ -111,8 +111,10 @@ struct Domain {
 		return Hugeint::Cast<int64_t>(IntegralValue::Get(value));
 	}
 
+	//! The value of the type with the key: Value::Numeric builds it from the id of the type alone, and the type can
+	//! carry more, such as a domain, which a constant compared with the input keeps
 	Value ToValue(int64_t key) const {
-		return floating ? Value::DOUBLE(KeyDouble(key)) : Value::Numeric(type, key);
+		return (floating ? Value::DOUBLE(KeyDouble(key)) : Value::Numeric(type, key)).WithType(type);
 	}
 };
 

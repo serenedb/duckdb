@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/execution/index/art/art.hpp"
@@ -21,6 +22,7 @@
 #include "duckdb/planner/operator/logical_create_index.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_alter.hpp"
+#include "duckdb/parser/parsed_data/alter_domain_info.hpp"
 
 namespace duckdb {
 
@@ -123,6 +125,15 @@ static void BindAlterTypes(Binder &binder, AlterStatement &stmt) {
 }
 
 static void QualifyAlterUserFunctions(Binder &binder, const SchemaCatalogEntry &schema, AlterStatement &stmt) {
+	if (stmt.info->type == AlterType::ALTER_DOMAIN) {
+		auto &domain_info = stmt.info->Cast<AlterDomainInfo>();
+		if (domain_info.alter_domain_type == AlterDomainType::SET_DEFAULT) {
+			binder.QualifyUserFunctions(schema, *domain_info.default_value);
+		} else if (domain_info.alter_domain_type == AlterDomainType::ADD_CONSTRAINT) {
+			binder.QualifyUserFunctions(schema, *domain_info.constraint->Cast<CheckConstraint>().expression);
+		}
+		return;
+	}
 	if (stmt.info->type != AlterType::ALTER_TABLE) {
 		return;
 	}
@@ -162,6 +173,12 @@ static void QualifyAlterUserFunctions(Binder &binder, const SchemaCatalogEntry &
 		extra_info["hint"] = hint;
 	}
 	throw CatalogException(extra_info, message);
+}
+
+static void VerifyDomain(const CatalogEntry &entry) {
+	if (!entry.Cast<TypeCatalogEntry>().IsDomain()) {
+		throw BinderException("%s is not a domain", entry.name.GetIdentifierName());
+	}
 }
 
 template <class LOOKUP>
@@ -230,6 +247,12 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 			stmt.info->SetQualifiedName(BindTableName(stmt.info->GetQualifiedName()));
 			auto &catalog = Catalog::GetCatalog(context, stmt.info->GetQualifiedName().Catalog());
 			properties.RegisterDBModify(catalog, context, DatabaseModificationType::ALTER_TABLE);
+			if (stmt.info->type == AlterType::ALTER_PERMISSIONS && stmt.info->Cast<AlterPermissionsInfo>().is_domain) {
+				EntryLookupInfo lookup_info(CatalogType::TYPE_ENTRY, stmt.info->GetQualifiedName());
+				if (auto entry = entry_retriever.GetEntry(lookup_info, stmt.info->if_not_found)) {
+					VerifyDomain(*entry);
+				}
+			}
 		}
 		result.plan = make_uniq<LogicalAlter>(std::move(stmt.info));
 		return result;
@@ -324,6 +347,11 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 	}
 
 	D_ASSERT(!entry->deleted);
+	if (stmt.info->type == AlterType::ALTER_DOMAIN ||
+	    (stmt.info->type == AlterType::SET_SCHEMA && stmt.info->Cast<SetSchemaInfo>().is_domain)) {
+		VerifyDomain(*entry);
+	}
+
 	auto &catalog = entry->ParentCatalog();
 
 	// Bind types in the same catalog as the entry

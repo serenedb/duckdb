@@ -3,12 +3,14 @@
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/list.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_binder/check_binder.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
+#include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/catalog/standard_entry.hpp"
 #include "duckdb/function/table/table_scan.hpp"
@@ -315,18 +317,22 @@ void Binder::QualifyUserFunctions(const SchemaCatalogEntry &home, ParsedExpressi
 	});
 }
 
-unique_ptr<ParsedExpression> Binder::QualifyTableExpression(ClientContext &context, const TableCatalogEntry &table,
+static unique_ptr<ParsedExpression> QualifySchemaExpression(ClientContext &context, const SchemaCatalogEntry &schema,
                                                             unique_ptr<ParsedExpression> expression) {
-	if (table.ParentCatalog().Compatibility() != SqlCompatibility::POSTGRES ||
-	    table.ParentCatalog().IsTemporaryCatalog()) {
+	auto &catalog = schema.ParentCatalog();
+	if (catalog.Compatibility() != SqlCompatibility::POSTGRES || catalog.IsTemporaryCatalog()) {
 		return expression;
 	}
-	CatalogEntryRetriever table_scope(context);
-	table_scope.SetTableSearchPath(table.ParentSchema(context));
+	CatalogEntryRetriever schema_scope(context);
+	schema_scope.SetTableSearchPath(schema);
 	ForEachName(
-	    table_scope, *expression,
-	    [&](TableExpressionName use) { use.Rename(FullName(use.entry, table.ParentCatalog())); }, true);
+	    schema_scope, *expression, [&](TableExpressionName use) { use.Rename(FullName(use.entry, catalog)); }, true);
 	return expression;
+}
+
+unique_ptr<ParsedExpression> Binder::QualifyTableExpression(ClientContext &context, const TableCatalogEntry &table,
+                                                            unique_ptr<ParsedExpression> expression) {
+	return QualifySchemaExpression(context, table.ParentSchema(context), std::move(expression));
 }
 
 static void RerootNames(ParsedExpression &expression, const Identifier &source, const Identifier &target,
@@ -357,6 +363,19 @@ void Binder::RerootTableExpressions(ClientContext &context, CreateTableInfo &inf
 	}
 }
 
+//! What a column of a domain without a DEFAULT of its own takes: the DEFAULT of its domain, as PostgreSQL's
+//! get_typdefault, or else a NULL cast to the domain, which a NOT NULL domain rejects; null for any other column
+static unique_ptr<ParsedExpression> DomainDefaultValue(ClientContext &context, const LogicalType &type) {
+	auto domain = TypeCatalogEntry::TryGetDomain(context, type);
+	if (!domain) {
+		return nullptr;
+	}
+	if (!domain->domain_info->default_value) {
+		return make_uniq<CastExpression>(type, ConstantExpression::Null());
+	}
+	return QualifySchemaExpression(context, domain->ParentSchema(context), domain->domain_info->default_value->Copy());
+}
+
 unique_ptr<ParsedExpression> Binder::QualifiedGeneratedExpression(ClientContext &context,
                                                                   const TableCatalogEntry &table,
                                                                   const ColumnDefinition &column) {
@@ -366,6 +385,9 @@ unique_ptr<ParsedExpression> Binder::QualifiedGeneratedExpression(ClientContext 
 unique_ptr<ParsedExpression> Binder::QualifiedDefaultValue(ClientContext &context, const TableCatalogEntry &table,
                                                            const ColumnDefinition &column) {
 	if (!column.HasDefaultValue()) {
+		if (auto domain_default = DomainDefaultValue(context, column.Type())) {
+			return domain_default;
+		}
 		return ConstantExpression::FromValue(Value(column.Type()));
 	}
 	return QualifyTableExpression(context, table, column.DefaultValue().Copy());
@@ -733,6 +755,10 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 			BindLogicalType(col.TypeMutable());
 			table_binding->SetColumnType(i.index, col.Type());
 		}
+		if (col.Category() == TableColumnType::GENERATED_VIRTUAL && TypeCatalogEntry::ContainsDomain(col.Type())) {
+			throw NotImplementedException("virtual generated column \"%s\" cannot have a domain type",
+			                              col.Name().GetIdentifierName());
+		}
 
 		bound_indices.insert(i);
 	}
@@ -761,6 +787,12 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 			ConstantBinder default_value_binder(*default_binder, context, "DEFAULT value");
 			default_value_binder.target_type = column.Type();
 			bound_default = default_value_binder.Bind(default_copy);
+		} else if (auto domain_default = DomainDefaultValue(context, column.Type())) {
+			auto domain_binder = CreateBinder(context, this);
+			domain_binder->SetCatalogLookupCallback(nullptr);
+			ConstantBinder default_value_binder(*domain_binder, context, "DEFAULT value");
+			default_value_binder.target_type = column.Type();
+			bound_default = default_value_binder.Bind(domain_default);
 		} else {
 			// no default value specified: push a default value of constant null
 			bound_default = make_uniq<BoundConstantExpression>(Value(column.Type()));
@@ -1114,12 +1146,8 @@ static void BindSerialSequences(ClientContext &context, SchemaCatalogEntry &sche
 }
 
 static bool NamesUserType(const LogicalType &type, idx_t oid) {
-	if (type.HasExtensionInfo()) {
-		auto &properties = type.GetExtensionInfo()->properties;
-		auto entry = properties.find(ExtensionTypeInfo::CATALOG_OID_PROPERTY);
-		if (entry != properties.end()) {
-			return entry->second.GetValue<idx_t>() == oid;
-		}
+	if (auto catalog_oid = ExtensionTypeInfo::GetCatalogOid(type); catalog_oid.IsValid()) {
+		return catalog_oid.GetIndex() == oid;
 	}
 	switch (type.id()) {
 	case LogicalTypeId::STRUCT:

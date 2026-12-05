@@ -8,6 +8,8 @@
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 
 namespace duckdb {
 
@@ -78,6 +80,23 @@ static BoundParameterData GetParameterValue(ClientContext &context, const identi
 		return BoundParameterData(std::move(variable_value));
 	}
 	throw BinderException("Could not find parameter with identifier %s", identifier);
+}
+
+//! Casts the value of a parameter to its type with the client context, so that a cast registered for the type takes
+//! part, such as the cast to a domain, whose check raises its own error; a value the type cannot take is no value
+static optional<Value> CastParameter(ClientContext &context, const Value &value, const LogicalType &type) {
+	if (value.type() == type) {
+		return value;
+	}
+	Vector input(value, count_t(1));
+	Vector result(type);
+	GetCastFunctionInput get_input(context);
+	try {
+		VectorOperations::TryCast(CastFunctionSet::Get(context), get_input, input, result, 1, nullptr);
+	} catch (ConversionException &) {
+		return nullopt;
+	}
+	return result.GetValue(0);
 }
 
 static identifier_map_t<idx_t> GetExpectedParameters(const bound_parameter_map_t &value_map) {
@@ -204,7 +223,7 @@ void PreparedStatementData::Bind(ClientContext &context, const identifier_map_t<
 		auto parameter_value = GetParameterValue(context, values, it.first, can_read_user_variable);
 		D_ASSERT(it.second);
 		const auto &value = parameter_value.GetValue();
-		auto cast_value = value.DefaultTryCastAs(it.second->return_type);
+		auto cast_value = CastParameter(context, value, it.second->return_type);
 		if (!cast_value) {
 			throw BinderException(
 			    "Type mismatch for binding parameter with identifier %s, expected type %s but got type %s", identifier,

@@ -36,7 +36,8 @@ enum class AlterType : uint8_t {
 	REPLACE_DEFINITION = 203,
 	ALTER_JOB = 204,
 	SET_SCHEMA = 205,
-	ALTER_TABLESPACE = 206
+	ALTER_TABLESPACE = 206,
+	ALTER_DOMAIN = 207
 };
 
 enum class AlterBindMode { BIND_ON_ALTER, SKIP_BINDING };
