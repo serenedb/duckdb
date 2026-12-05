@@ -1265,7 +1265,11 @@ static bool JSONVisitable(JSONReadFlags flags, const char *data, idx_t len) {
 }
 
 static const char *ReadableJSONInput(JSONTreeParserState &st, const char *data, idx_t len) {
-	return data == st.uncommaed.data() || JSONPaddingReadable(data, len) ? data : PadJSONInput(st, data, len);
+	if (data == st.uncommaed.data()) {
+		return data;
+	}
+	const char *readable = JSONPaddingReadable(data, len);
+	return readable ? readable : PadJSONInput(st, data, len);
 }
 
 static simdjson::error_code IterateJSON(JSONTreeParserState &st, const char *input, idx_t len,
