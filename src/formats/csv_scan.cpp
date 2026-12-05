@@ -652,6 +652,16 @@ CsvScan::CsvScan(CsvScanGlobal &global_p)
 	keep.Initialize(STANDARD_VECTOR_SIZE);
 	filter_candidates.Initialize(STANDARD_VECTOR_SIZE);
 	pushed_filters.Initialize(global.context, global.source.filters.get());
+}
+
+CsvScan::~CsvScan() {
+	if (reserved) {
+		global.ranges->FailIntake();
+	}
+}
+
+void CsvScan::Prepare() {
+	prepared = true;
 	scratch_chunk.Initialize(Allocator::Get(global.context), vector<LogicalType> {LogicalType::VARCHAR});
 	decoders.resize(global.columns.size());
 	type_map_t<idx_t> type_decoder;
@@ -680,12 +690,6 @@ CsvScan::CsvScan(CsvScanGlobal &global_p)
 				copy_defaults[i] = make_uniq<ExpressionExecutor>(global.context, *defaults[file_column]);
 			}
 		}
-	}
-}
-
-CsvScan::~CsvScan() {
-	if (reserved) {
-		global.ranges->FailIntake();
 	}
 }
 
@@ -809,6 +813,9 @@ bool CsvScan::ScanLean(DataChunk &output, idx_t max_rows) {
 
 idx_t CsvScan::Lookup(std::span<const int64_t> offsets, std::span<idx_t> result_rows, DataChunk &output) {
 	D_ASSERT(offsets.size() <= STANDARD_VECTOR_SIZE);
+	if (!prepared) {
+		Prepare();
+	}
 	if (!row_lookup) {
 		row_lookup = make_uniq<RowLookup>(*global.ranges);
 	}
@@ -2161,6 +2168,9 @@ bool CsvScan::ScanRange(DataChunk &output, idx_t max_rows) {
 				output.Reset();
 				return global.AllFinished();
 			}
+		}
+		if (!prepared) {
+			Prepare();
 		}
 	}
 	source.error_handler->ErrorIfNeeded();

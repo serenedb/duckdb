@@ -254,6 +254,7 @@ public:
 	static bool EvaluatesOnFieldBytes(const Expression &expr);
 
 private:
+	void Prepare();
 	void ReserveParseRows(idx_t rows);
 	bool ScanRange(DataChunk &output, idx_t max_rows);
 	bool ScanLean(DataChunk &output, idx_t max_rows);
@@ -348,6 +349,7 @@ private:
 	optional_ptr<const SelectionVector> survivors;
 	bool kept_sliced = false;
 	vector<CsvRowError> row_errors;
+	bool prepared = false;
 	idx_t parse_rows = 0;
 	DataChunk parse_chunk;
 	DataChunk scratch_chunk;
