@@ -105,4 +105,14 @@ struct IsNotDistinctFromFun {
 	static ScalarFunction GetFunction();
 };
 
+struct RowCompareFun {
+	static constexpr const char *Name = "__internal_row_compare";
+	static constexpr const char *Parameters = "args";
+	static constexpr const char *Description = "";
+	static constexpr const char *Example = "";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 } // namespace duckdb
