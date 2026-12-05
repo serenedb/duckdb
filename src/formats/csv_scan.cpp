@@ -13,6 +13,7 @@
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/type_map.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -658,15 +659,21 @@ CsvScan::CsvScan(CsvScanGlobal &global_p)
 	}
 	scratch_chunk.Initialize(allocator, vector<LogicalType> {LogicalType::VARCHAR});
 	decoders.resize(global.columns.size());
+	type_map_t<idx_t> type_decoder;
 	for (idx_t i = 0; i < global.columns.size(); i++) {
 		auto &column = global.columns[i];
-		if (NeedsFlushCast(column)) {
-			decoders[i] = MakeValueDecoder(global.context, column.type, options.rendering);
+		if (!NeedsFlushCast(column)) {
+			continue;
+		}
+		auto entry = type_decoder.try_emplace(column.type, type_decoders.size());
+		if (entry.second) {
+			type_decoders.push_back(MakeValueDecoder(global.context, column.type, options.rendering));
 			decoded_text_shared =
 			    decoded_text_shared || TypeVisitor::Contains(column.type, [](const LogicalType &type) {
 				    return type.InternalType() == PhysicalType::VARCHAR;
 			    });
 		}
+		decoders[i] = type_decoders[entry.first->second].get();
 	}
 	if (global.copy) {
 		copy_defaulted.resize(global.columns.size());

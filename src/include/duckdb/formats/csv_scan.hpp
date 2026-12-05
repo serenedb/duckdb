@@ -349,7 +349,8 @@ private:
 	vector<CsvRowError> row_errors;
 	DataChunk parse_chunk;
 	DataChunk scratch_chunk;
-	vector<unique_ptr<ValueDecoder>> decoders;
+	vector<unique_ptr<ValueDecoder>> type_decoders;
+	vector<optional_ptr<ValueDecoder>> decoders;
 	bool decoded_text_shared = false;
 	vector<vector<idx_t>> copy_defaulted;
 	vector<unique_ptr<ExpressionExecutor>> copy_defaults;
